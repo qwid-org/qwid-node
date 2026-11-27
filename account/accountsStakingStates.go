@@ -385,3 +385,13 @@ func IsAttester(delegatedAccount int, operator common.Address, height int64) boo
 	}
 	return MaturedStakeInDelegatedAccount(delegatedAccount, height-1, common.MinNumberOfBlocksInStake) >= common.MinStakingForAttester
 }
+
+// OperatorOfLocked is the operator consensus selects for delegatedAccount
+// (selectOperatorLocked), for readers such as RPC VALS. The caller holds
+// StakingRWMutex.
+func OperatorOfLocked(delegatedAccount int) ([common.AddressLength]byte, bool) {
+	if delegatedAccount <= 0 || delegatedAccount >= len(StakingAccounts) {
+		return [common.AddressLength]byte{}, false
+	}
+	return selectOperatorLocked(delegatedAccount)
+}

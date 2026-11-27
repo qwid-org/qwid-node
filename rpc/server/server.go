@@ -516,6 +516,10 @@ func handleENCR(line []byte, reply *[]byte) {
 		return
 	}
 	enb = append(enb, common.BytesToLenAndBytes(enb2)...)
+	// Then the chain parameters a client needs to decode blocks
+	// (attestations): clients do not read the genesis. Older clients read the
+	// two configs and ignore the rest.
+	enb = append(enb, common.ChainParamsBytes()...)
 	*reply = enb
 }
 
@@ -1425,20 +1429,17 @@ func handleVALS(line []byte, reply *[]byte) {
 		}
 		sum := int64(0)
 		activeStakers := 0
-		var operatorAddr [common.AddressLength]byte
-		hasOperator := false
 		for _, sa := range stakers {
 			if sa.StakedBalance > 0 {
 				sum += sa.StakedBalance
 				activeStakers++
 			}
-			if sa.OperationalAccount && sa.StakedBalance > 0 {
-				if !hasOperator || sa.StakedBalance > 0 {
-					copy(operatorAddr[:], sa.Address[:])
-					hasOperator = true
-				}
-			}
 		}
+		// The operator consensus selects (largest operational stake): the
+		// explorer matches block producers to validators by this address. Any
+		// operational staker - whichever the map handed out last - used to be
+		// named instead.
+		operatorAddr, hasOperator := account.OperatorOfLocked(i)
 		if sum == 0 {
 			continue
 		}

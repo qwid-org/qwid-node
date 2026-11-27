@@ -485,3 +485,35 @@ func WalletStakeMinimum(intendOperator bool) int64 {
 	}
 	return MinStakingUser
 }
+
+// ChainParamsBytes encodes, length-prefixed, the attestation parameters a
+// client needs to decode blocks: the node appends them to its ENCR answer.
+func ChainParamsBytes() []byte {
+	b := GetByteInt64(AttestationSlots)
+	b = append(b, GetByteInt64(AttestationProducerPerMille)...)
+	b = append(b, GetByteInt64(AttestationBonusDenominator)...)
+	b = append(b, GetByteInt64(MinStakingForAttester)...)
+	return BytesToLenAndBytes(b)
+}
+
+// ApplyChainParams sets the parameters ChainParamsBytes encoded. An empty
+// input - a node from before attestations, which sends nothing there - means
+// attestations are off.
+func ApplyChainParams(b []byte) error {
+	if len(b) == 0 {
+		AttestationSlots = 0
+		return nil
+	}
+	v, _, err := BytesWithLenToBytes(b)
+	if err != nil {
+		return fmt.Errorf("chain parameters: %w", err)
+	}
+	if len(v) < 32 {
+		return fmt.Errorf("chain parameters: %d bytes, want 32", len(v))
+	}
+	AttestationSlots = GetInt64FromByte(v[0:8])
+	AttestationProducerPerMille = GetInt64FromByte(v[8:16])
+	AttestationBonusDenominator = GetInt64FromByte(v[16:24])
+	MinStakingForAttester = GetInt64FromByte(v[24:32])
+	return nil
+}
