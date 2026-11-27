@@ -3,6 +3,7 @@ package handlers
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -11,7 +12,7 @@ import (
 // budget, and that the total survives a reload (a restart cannot reset it).
 func TestQWID29_FaucetLifetimeBudgetIsEnforced(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("FAUCET_LIFETIME_BUDGET_QWD", "10000") // room for exactly two 5000 payouts
+	t.Setenv("FAUCET_LIFETIME_BUDGET_QWD", strconv.Itoa(2*welcomeAmountQWD)) // room for exactly two payouts
 
 	saved := Faucet
 	t.Cleanup(func() { Faucet = saved })
@@ -20,7 +21,7 @@ func TestQWID29_FaucetLifetimeBudgetIsEnforced(t *testing.T) {
 		t.Fatalf("init: %v", err)
 	}
 
-	// Two payouts fit the 10000 budget; the third must be refused.
+	// Two payouts fit the budget; the third must be refused.
 	if !Faucet.reserve(welcomeAmountQWD) {
 		t.Fatal("first reserve should succeed")
 	}

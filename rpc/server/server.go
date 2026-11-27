@@ -160,8 +160,9 @@ func invalidateLocalWalletKeyCache() {
 
 // localWalletKeys returns the cached local wallet keys, scanning the wallet
 // directory on first use. Cached because the scan touches the filesystem and
-// runs on the RPC path; a wallet generated while the node is up is picked up
-// after a restart, which is when it becomes usable anyway.
+// runs on the RPC path. A wallet generated while the node is up is picked up
+// by walletKeysHoldingAddress, which rescans when no known wallet holds the
+// address it is asked about (refreshLocalWalletKeys).
 func localWalletKeys() []wallet.WalletPublicKeys {
 	localWalletKeyMutex.Lock()
 	defer localWalletKeyMutex.Unlock()
@@ -251,6 +252,38 @@ var nodeLevelOperations = map[string]bool{"MINE": true}
 // somebody else. An empty result means the request cannot be authenticated and
 // is refused, which is the intended answer for a stranger's account.
 func walletKeysHoldingAddress(addr common.Address, primary bool) [][]byte {
+	if keys := localKeysHoldingAddress(addr, primary); len(keys) > 0 {
+		return keys
+	}
+	// A wallet generated after the list was read - a new faucet wallet, say -
+	// can only authenticate this way until its key is registered on chain.
+	if refreshLocalWalletKeys() {
+		return localKeysHoldingAddress(addr, primary)
+	}
+	return [][]byte{}
+}
+
+// localWalletKeyRefreshInterval throttles the rescans of the wallet directory
+// that unknown addresses trigger.
+const localWalletKeyRefreshInterval = 10 * time.Second
+
+var localWalletKeyRefreshedAt time.Time
+
+// refreshLocalWalletKeys drops the cached wallet list, so the next read scans
+// the directory again - at most once per localWalletKeyRefreshInterval. It
+// reports whether it did.
+func refreshLocalWalletKeys() bool {
+	localWalletKeyMutex.Lock()
+	defer localWalletKeyMutex.Unlock()
+	if time.Since(localWalletKeyRefreshedAt) < localWalletKeyRefreshInterval {
+		return false
+	}
+	localWalletKeyRefreshedAt = time.Now()
+	localWalletKeyCache, localWalletKeyLoaded = nil, false
+	return true
+}
+
+func localKeysHoldingAddress(addr common.Address, primary bool) [][]byte {
 	want := addr.GetBytes()
 	keys := [][]byte{}
 	for _, w := range append(activeWalletKeys(), localWalletKeys()...) {

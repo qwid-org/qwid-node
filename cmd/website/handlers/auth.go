@@ -201,41 +201,39 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The email address is the account name (email_verify.go): the registry
+	// key, the session's username and the wallet directory all come from it,
+	// and the welcome QWD is paid once it is confirmed.
 	var req struct {
-		Username string `json:"username"`
+		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-
-	if len(req.Username) < 3 || len(req.Username) > 32 {
-		JsonError(w, "Username must be 3-32 characters", http.StatusBadRequest)
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		JsonError(w, "A valid email address is required", http.StatusBadRequest)
 		return
 	}
+	username := email
 	// WH-M1: enforce the shared minimum password strength (8+ chars).
 	if err := wallet.ValidatePasswordStrength(req.Password); err != nil {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	// Check for valid characters in username
-	for _, c := range req.Username {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-			JsonError(w, "Username can only contain letters, numbers, underscores, and hyphens", http.StatusBadRequest)
-			return
-		}
-	}
-
 	// Hold a per-username lock across the whole Exists → wallet write → Create
 	// sequence, closing the TOCTOU that let two concurrent same-username
 	// registrations clobber each other's wallet file (QWID-2026-31).
-	rlk := registrationLock(req.Username)
+	rlk := registrationLock(username)
 	rlk.Lock()
 	defer rlk.Unlock()
 
-	if Users.Exists(req.Username) {
+	// An address already registered gets the same generic answer as a taken
+	// username (WH-H3): no oracle for which addresses have accounts.
+	if Users.Exists(username) || Users.EmailTaken(email) {
 		// WH-H3: do not disclose that the username exists. Return the same generic
 		// 400 as other registration failures (not a distinct "already taken"/409),
 		// so the response is not a trivially-scriptable enumeration oracle. Bulk
@@ -247,7 +245,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create user wallet directory
-	walletDir := UserWalletDir(WebsiteBasePath, req.Username)
+	walletDir := UserWalletDir(WebsiteBasePath, username)
 	if err := os.MkdirAll(walletDir, 0700); err != nil {
 		JsonError(w, "Failed to create wallet directory", http.StatusInternalServerError)
 		return
@@ -314,7 +312,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	address := wl.MainAddress.GetHex()
 
 	// Register user
-	if err := Users.Create(req.Username, req.Password, walletDir, address); err != nil {
+	if err := Users.Create(username, req.Password, walletDir, address, email); err != nil {
 		// WH-H3: Create also guards duplicates; on a TOCTOU race with the Exists
 		// check above it returns "user already exists". Do not surface that — log
 		// server-side and return the same generic message so this path is not a
@@ -324,16 +322,15 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Send welcome transaction (5000 QWD) from node wallet, subject to BOTH the
-	// hourly pacing cap (WH-H2) AND the persisted lifetime budget (QWID-2026-29).
-	// The hourly cap only slows a drain; the lifetime budget bounds the total the
-	// faucet can ever pay. Registration still succeeds if either is exhausted.
-	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
-		logger.GetLogger().Println("welcome tx hourly cap reached; skipping for", req.Username)
-	} else if !Faucet.reserve(welcomeAmountQWD) {
-		logger.GetLogger().Println("welcome tx lifetime budget exhausted; skipping for", req.Username)
-	} else {
-		go sendWelcomeTransaction(wl.MainAddress)
+	// The welcome QWD waits for the confirmed address: mail the link. A mail
+	// that cannot go out does not fail the registration - the user can ask
+	// for a new link after logging in.
+	mailNote := "We sent a confirmation link to " + email + ". Confirm your address to receive " +
+		fmt.Sprint(welcomeAmountQWD) + " QWD."
+	if err := sendVerificationMail(username, email); err != nil {
+		logger.GetLogger().Println("register: verification mail for", username, "not sent:", err)
+		mailNote = "The confirmation mail could not be sent now; log in and use \"Resend confirmation\" to receive " +
+			fmt.Sprint(welcomeAmountQWD) + " QWD."
 	}
 
 	// No recovery phrase here either: the phrase must never cross HTTP (design
@@ -344,7 +341,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		"success":  true,
 		"address":  address,
 		"mnemonic": false,
-		"message": "Account created successfully. Please login. NOTE: this wallet has NO 24-word recovery phrase — " +
+		"message": "Account created successfully. " + mailNote + " Please login. NOTE: this wallet has NO 24-word recovery phrase — " +
 			"recovery phrases are never sent over the network. Your password and this site's encrypted wallet file " +
 			"are the only way to reach these funds.",
 	})
@@ -364,12 +361,19 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Username string `json:"username"`
+		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	// The email address is the account name; accounts from before email
+	// registration log in with their username (loginKey).
+	if req.Email != "" {
+		req.Username = req.Email
+	}
+	req.Username = loginKey(req.Username)
 
 	// WH-M11/S7-04: reject logins from a source that has hit the failed-attempt
 	// limit for this account, or once the account's overall ceiling is hit.
@@ -387,7 +391,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		releaseKDF()
 		recordLoginFailure(req.Username, ip)
-		JsonError(w, "Invalid username or password", http.StatusUnauthorized)
+		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
 	clearLoginFailures(req.Username, ip)
@@ -412,9 +416,12 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	Sessions.SetCookie(w, token)
 
 	JsonResponse(w, map[string]interface{}{
-		"success":  true,
-		"username": req.Username,
-		"address":  entry.Address,
+		"success":       true,
+		"username":      req.Username,
+		"address":       entry.Address,
+		"email":         entry.Email,
+		"emailVerified": entry.EmailVerified,
+		"welcomePaid":   entry.WelcomePaid,
 	})
 }
 
@@ -446,9 +453,16 @@ func GetSessionInfo(w http.ResponseWriter, r *http.Request) {
 		address = entry.Address
 	}
 
+	email, verified, paid := "", false, false
+	if entry != nil {
+		email, verified, paid = entry.Email, entry.EmailVerified, entry.WelcomePaid
+	}
 	JsonResponse(w, map[string]interface{}{
-		"username": sess.Username,
-		"address":  address,
+		"username":      sess.Username,
+		"address":       address,
+		"email":         email,
+		"emailVerified": verified,
+		"welcomePaid":   paid,
 	})
 }
 
@@ -456,17 +470,19 @@ func loadUserWallet(walletDir, password string) (*wallet.Wallet, error) {
 	return wallet.LoadJSONFromDir(walletDir, 0, password, SigName, SigName2)
 }
 
-const welcomeAmountQWD = 5000
+// welcomeAmountQWD is paid once an account confirms its email address.
+const welcomeAmountQWD = 15
 
-func sendWelcomeTransaction(recipient common.Address) {
+func sendWelcomeTransaction(username string, recipient common.Address) {
 	// QWID-2026-29: the caller reserved welcomeAmountQWD against the lifetime
 	// budget before dispatching. Refund it on any path that does not actually
 	// send the transaction, so a transient failure does not permanently burn a
-	// slice of the budget.
+	// slice of the budget - and release the account's claim, so it can retry.
 	sent := false
 	defer func() {
 		if !sent {
 			Faucet.refund(welcomeAmountQWD)
+			Users.ReleaseWelcome(username)
 		}
 	}()
 

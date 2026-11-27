@@ -163,13 +163,14 @@
                 <p>Login or create an account to manage your QWID wallet</p>
                 <div id="auth-alert"></div>
                 <div class="form-group">
-                    <label>Username</label>
-                    <input type="text" id="auth-username" placeholder="Enter username" autocomplete="username">
+                    <label>Email</label>
+                    <input type="email" id="auth-username" placeholder="you@example.com" autocomplete="username">
                 </div>
                 <div class="form-group">
                     <label>Password</label>
                     <input type="password" id="auth-password" placeholder="Enter password" autocomplete="current-password">
                 </div>
+                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 QWD.</p>
                 <div class="login-btns">
                     <button class="btn-primary" onclick="login()">Login</button>
                     <button class="btn-secondary" onclick="register()">Register</button>
@@ -209,6 +210,11 @@
         </div>
 
         <div class="container">
+            <!-- Email confirmation / welcome QWD (shown only when there is something to do) -->
+            <div id="email-banner" class="alert alert-success hidden" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <span id="email-banner-text"></span>
+                <button class="btn-secondary" id="email-banner-btn" onclick="resendVerification()"></button>
+            </div>
             <!-- Dashboard -->
             <div id="panel-dashboard" class="panel active">
                 <div class="card">
@@ -535,14 +541,15 @@ function truncAddr(addr) {
 async function login() {
     const username = document.getElementById('auth-username').value.trim();
     const password = document.getElementById('auth-password').value;
-    if (!username || !password) { setAlert('auth-alert', 'Enter username and password', true); return; }
+    if (!username || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
     try {
         const data = await api('/api/login', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({username, password})
         });
-        currentUser = {username: data.username, address: data.address};
+        currentUser = {username: data.username, address: data.address,
+            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid};
         enterApp();
     } catch(e) {
         setAlert('auth-alert', e.message, true);
@@ -550,18 +557,18 @@ async function login() {
 }
 
 async function register() {
-    const username = document.getElementById('auth-username').value.trim();
+    const email = document.getElementById('auth-username').value.trim();
     const password = document.getElementById('auth-password').value;
-    if (!username || !password) { setAlert('auth-alert', 'Enter username and password', true); return; }
-    if (username.length < 3) { setAlert('auth-alert', 'Username must be at least 3 characters', true); return; }
-    if (password.length < 6) { setAlert('auth-alert', 'Password must be at least 6 characters', true); return; }
+    if (!email || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
+    if (!email.includes('@')) { setAlert('auth-alert', 'Enter a valid email address - you receive 15 QWD once it is confirmed', true); return; }
+    if (password.length < 8) { setAlert('auth-alert', 'Password must be at least 8 characters', true); return; }
     try {
         const data = await api('/api/register', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({username, password})
+            body: JSON.stringify({email, password})
         });
-        setAlert('auth-alert', 'Account created! Address: ' + data.address + '. Please login.', false);
+        setAlert('auth-alert', data.message || ('Account created! Address: ' + data.address + '. Please login.'), false);
     } catch(e) {
         setAlert('auth-alert', e.message, true);
     }
@@ -580,7 +587,8 @@ async function logout() {
 async function checkSession() {
     try {
         const data = await api('/api/session');
-        currentUser = {username: data.username, address: data.address};
+        currentUser = {username: data.username, address: data.address,
+            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid};
         enterApp();
     } catch(e) {
         // Not logged in
@@ -591,8 +599,40 @@ function enterApp() {
     document.getElementById('auth-screen').classList.add('hidden');
     document.getElementById('app-screen').classList.remove('hidden');
     document.getElementById('user-btn').textContent = currentUser.username;
+    updateEmailBanner();
     loadDashboard();
     statsInterval = setInterval(loadStats, 10000);
+}
+
+// --- Email confirmation / welcome QWD ---
+function updateEmailBanner() {
+    const banner = document.getElementById('email-banner');
+    const text = document.getElementById('email-banner-text');
+    const btn = document.getElementById('email-banner-btn');
+    if (!currentUser || !currentUser.email || (currentUser.emailVerified && currentUser.welcomePaid)) {
+        banner.classList.add('hidden');
+        return;
+    }
+    if (!currentUser.emailVerified) {
+        text.textContent = 'Confirm your email (' + currentUser.email + ') with the link we sent to receive 15 QWD.';
+        btn.textContent = 'Resend confirmation';
+    } else {
+        text.textContent = 'Your email is confirmed. Your 15 QWD welcome payment has not gone out yet.';
+        btn.textContent = 'Claim welcome QWD';
+    }
+    banner.classList.remove('hidden');
+}
+
+async function resendVerification() {
+    try {
+        const data = await api('/api/email/resend', {method: 'POST'});
+        showMessage(data.message || 'Done', false);
+        const s = await api('/api/session');
+        Object.assign(currentUser, {email: s.email, emailVerified: s.emailVerified, welcomePaid: s.welcomePaid});
+        updateEmailBanner();
+    } catch(e) {
+        showMessage(e.message, true);
+    }
 }
 
 // --- Tabs ---

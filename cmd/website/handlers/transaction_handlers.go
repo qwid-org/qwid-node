@@ -320,8 +320,15 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	tx.GasUsage = tx.GasUsageEstimate()
 	tx.Height = st.Height
 	// An escrow or multisig sender pays for the pool slot (F-POOL-01).
-	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx,
-		clientrpc.Call(SignMessage(append([]byte("ACCT"), tx.TxParam.Sender.GetBytes()...)))); err != nil {
+	// The sender's account, read publicly (fetchAccount): with the refused
+	// ACCT the hold fee was silently skipped and the pool refused the
+	// transaction of every escrow or multisig sender.
+	_, senderRaw, err := fetchAccount(tx.TxParam.Sender)
+	if err != nil {
+		JsonError(w, "Failed to read account: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx, senderRaw); err != nil {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -368,16 +375,9 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wl := sess.Wallet
-	inb := append([]byte("ACCT"), wl.MainAddress.GetBytes()...)
-	re := clientrpc.Call(SignMessage(inb))
-	if bytes.Equal(re, []byte("Timeout")) {
-		JsonError(w, "Timeout", http.StatusGatewayTimeout)
-		return
-	}
-
-	var acc account.Account
-	if err := acc.Unmarshal(re); err != nil {
-		JsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
+	acc, _, err := fetchAccount(wl.MainAddress)
+	if err != nil {
+		JsonError(w, "Failed to read account: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 
