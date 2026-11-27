@@ -48,6 +48,23 @@ var (
 	NumberWhenWillBan                      = 100
 	MinStakingForNode              int64   = 100000000000000
 	MinStakingUser                 int64   = 100000000000 // should be 100000000000
+	// Attestations (docs/SPEC_attestation_difficulty.md). Operators of delegated
+	// accounts that cannot produce (outside the top 128, below the node
+	// minimum) sign nonces; a block that embeds them gets an easier lottery
+	// threshold and pays them a share of its reward. AttestationSlots == 0
+	// switches the whole mechanism off - the default, so a genesis that does
+	// not set it keeps the former rules and block encoding.
+	AttestationSlots int64 = 0
+	// AttestationProducerPerMille is the producer's share of the block
+	// reward; each embedded attestation is paid
+	// (reward - producer share) / AttestationSlots, the rest is not minted.
+	AttestationProducerPerMille int64 = 900
+	// AttestationBonusDenominator: with a embedded attestations the lottery
+	// threshold is multiplied by 1 + min(a, D)/D - twofold at most.
+	AttestationBonusDenominator int64 = 254
+	// MinStakingForAttester: what a delegated account must hold (matured for
+	// MinNumberOfBlocksInStake blocks) for its operator to attest. 10 QWD.
+	MinStakingForAttester         int64 = 1_000_000_000
 	OraclesHeightDistance          int64   = 6            // one minute on average
 	VotingHeightDistance           int64   = 60           // 60 => ten minute on average
 	MaxTransactionDelay            int64   = 60480        // one week
@@ -146,7 +163,10 @@ var (
 	// signature, so a full block ran to ~0.9 MB against a 225 KB cap. The
 	// proofs now have their own budget, MaxOracleProofBudgetBytes, which
 	// producers keep to (blocks.FitOracleProofs).
-	MaxMsgSizeNonce int32 = int32(MaxTransactionsPerBlock)*int32(HashLength) + MaxOracleProofBudgetBytes + MaxMsgSizeSmall
+	MaxMsgSizeNonce int32 = int32(MaxTransactionsPerBlock)*int32(HashLength) + MaxOracleProofBudgetBytes + MaxAttestationBudgetBytes + MaxMsgSizeSmall
+	// MaxAttestationBudgetBytes: the encoded attestations one block may carry
+	// (docs/SPEC_attestation_difficulty.md). ~127 nonces of 1-2 KB fit easily.
+	MaxAttestationBudgetBytes int32 = 512 << 10
 	// MaxOracleProofBudgetBytes: the encoded oracle proofs one block may
 	// broadcast - 16 KB on average for each of 255 delegated accounts, room
 	// for signature schemes far larger than Falcon and MAYO.
@@ -447,4 +467,21 @@ func VoidedReason(record []byte) string {
 		return "expired"
 	}
 	return ""
+}
+
+// AttestationsEnabled reports whether the genesis switched attestations on
+// (docs/SPEC_attestation_difficulty.md).
+func AttestationsEnabled() bool {
+	return AttestationSlots > 0
+}
+
+// WalletStakeMinimum is the smallest stake a wallet lets its user send. A
+// wallet does not read the genesis, so for a stake flagged "Intend to be an
+// Operator" it allows MinStakingForAttester - the node refuses it (pool
+// admission, blocks.MinOwnStake) unless attestations are on.
+func WalletStakeMinimum(intendOperator bool) int64 {
+	if intendOperator && MinStakingForAttester < MinStakingUser {
+		return MinStakingForAttester
+	}
+	return MinStakingUser
 }

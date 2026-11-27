@@ -55,6 +55,10 @@ type BaseBlock struct {
 	RandReveal []byte      `json:"rand_reveal"`
 	RandCommit common.Hash `json:"rand_commit"`
 	RandMix    common.Hash `json:"rand_mix"`
+	// Attestations are the nonces of attesting operators (outside the top
+	// 128) embedded in this block (docs/SPEC_attestation_difficulty.md).
+	// Encoded, and covered by BodyHash, only while common.AttestationsEnabled.
+	Attestations [][]byte `json:"attestations"`
 }
 
 const (
@@ -340,7 +344,17 @@ func (bb *BaseBlock) GetBytes() []byte {
 	// historical encoding has to be kept.
 	b = append(b, bytesSliceToBytes(bb.OracleProofs)...)
 	b = append(b, bb.randaoBytes()...)
+	b = append(b, bb.attestationBytes()...)
 	return b
+}
+
+// attestationBytes encodes the attestations - nothing at all while they are
+// switched off, so such a chain keeps the former encoding.
+func (bb *BaseBlock) attestationBytes() []byte {
+	if !common.AttestationsEnabled() {
+		return nil
+	}
+	return bytesSliceToBytes(bb.Attestations)
 }
 
 // randaoBytes encodes the RANDAO fields: reveal (length-prefixed), commitment,
@@ -403,7 +417,18 @@ func (bb *BaseBlock) GetFromBytes(b []byte) ([]byte, error) {
 	}
 	bb.RandCommit = common.GetHashFromBytes(b[:common.HashLength])
 	bb.RandMix = common.GetHashFromBytes(b[common.HashLength : 2*common.HashLength])
-	return b[2*common.HashLength:], nil
+	b = b[2*common.HashLength:]
+	bb.Attestations = nil
+	if common.AttestationsEnabled() {
+		bb.Attestations, b, err = bytesSliceFromBytes(b)
+		if err != nil {
+			return nil, fmt.Errorf("attestations: %w", err)
+		}
+		if len(bb.Attestations) == 0 {
+			bb.Attestations = nil
+		}
+	}
+	return b, nil
 }
 
 // bodyBytes is everything of the block body that BodyHash commits to: the
@@ -418,6 +443,7 @@ func (bb *BaseBlock) bodyBytes() []byte {
 	b = append(b, common.BytesToLenAndBytes(bb.RandOracleData)...)
 	b = append(b, bytesSliceToBytes(bb.OracleProofs)...)
 	b = append(b, bb.randaoBytes()...)
+	b = append(b, bb.attestationBytes()...)
 	return b
 }
 

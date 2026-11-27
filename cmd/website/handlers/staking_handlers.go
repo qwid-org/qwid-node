@@ -77,8 +77,10 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 
 	am := common.CoinToBaseUnits(req.Amount)
 
-	if req.Action == "stake" && am < common.MinStakingUser {
-		JsonError(w, fmt.Sprintf("Minimum staking amount is %f", float64(common.MinStakingUser)/1e8), http.StatusBadRequest)
+	// An operator stake may go down to the attester minimum; the node
+	// refuses it unless the chain has attestations on.
+	if minStake := common.WalletStakeMinimum(req.IntendOperator); req.Action == "stake" && am < minStake {
+		JsonError(w, fmt.Sprintf("Minimum staking amount is %f", float64(minStake)/1e8), http.StatusBadRequest)
 		return
 	}
 

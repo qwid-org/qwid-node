@@ -469,7 +469,9 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 	}
 	// Reject non-staking transactions to delegated accounts.
 	if n, err := account.IntDelegatedAccountFromAddress(t.TxData.Recipient); err == nil && n > 0 && n < 256 {
-		if t.TxData.Amount > 0 && t.TxData.Amount < common.MinStakingUser && t.GetLockedAmount() == 0 {
+		// The block rule's minimum (blocks.MinOwnStake): with attestations on,
+		// an operator stake needs only MinStakingForAttester.
+		if t.TxData.Amount > 0 && t.TxData.Amount < blocks.MinOwnStake(len(t.TxData.OptData) > 0) && t.GetLockedAmount() == 0 {
 			return refusedBelowMinStaking
 		}
 	}

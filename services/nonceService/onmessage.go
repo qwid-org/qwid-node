@@ -113,8 +113,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		// recipient is supplied by the sender, so a valid signature alone does not
 		// prove that the sender controls the delegated account named there.
 		mainAddress := transaction.GetSenderAddress()
-		if !account.IsTop128StakingNode(n, mainAddress) {
-			logger.GetLogger().Println("sender is not an eligible top-128 staking node", n, mainAddress.GetBytes()[:5])
+		role := nonceSenderRole(n, mainAddress, nonceHeight)
+		if role == roleNone {
+			logger.GetLogger().Println("sender is neither an eligible top-128 staking node nor an attester", n, mainAddress.GetBytes()[:5])
 			tcpip.ReduceAndCheckIfBanIP(addr)
 			return
 		}
@@ -140,36 +141,15 @@ func OnMessage(addr [4]byte, m []byte) {
 			logger.GetLogger().Println("nonce tx OptData too short for oracle/voting data")
 			return
 		}
-		optData := transaction.TxData.OptData[8+common.HashLength:]
-		_, stakedInDelAcc, _ := account.GetStakedInDelegatedAccount(n)
-		stakedInDelAccInt := int64(stakedInDelAcc)
-
-		err = oracles.SavePriceOracle(common.GetInt64FromByte(optData[:8]), nonceHeight, txDelAcc, stakedInDelAccInt)
-		if err != nil {
-			logger.GetLogger().Println("could not save price oracle", err)
-		}
-		// Retain the signed nonce transaction so it can be embedded in the block
-		// as a provenance proof for the oracle values above.
-		err = oracles.SaveOracleProof(txDelAcc, nonceHeight, transaction.GetBytes())
-		if err != nil {
-			logger.GetLogger().Println("could not save oracle proof", err)
-		}
-
-		vb, b2, err := common.BytesWithLenToBytes(optData[16:])
-		if err != nil {
-			logger.GetLogger().Println("could not save voting, parse bytes fails, 1", err)
-		}
-		err = voting.SaveVotesEncryption1(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
-		if err != nil {
-			logger.GetLogger().Println("could not save voting, 1", err)
-		}
-		vb, b2, err = common.BytesWithLenToBytes(b2[:])
-		if err != nil {
-			logger.GetLogger().Println("could not save voting, parse bytes fails, 2", err)
-		}
-		err = voting.SaveVotesEncryption2(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
-		if err != nil {
-			logger.GetLogger().Println("could not save voting, 2", err)
+		if role == roleAttester {
+			// An attestation (docs/SPEC_attestation_difficulty.md): kept for
+			// the block of this height, never counted in the price or the
+			// votes. It may still give this node a winning second - below.
+			if err := oracles.SaveAttestation(txDelAcc, nonceHeight, transaction.GetBytes()); err != nil {
+				logger.GetLogger().Println("could not save attestation", err)
+			}
+		} else {
+			saveValidatorNonce(transaction, txDelAcc, n, nonceHeight)
 		}
 
 		lastBlock, err := blocks.LoadBlock(h)
@@ -415,6 +395,13 @@ func OnMessage(addr [4]byte, m []byte) {
 					}
 				}
 				common.SetHeight(h + 1)
+				// Attest the new tip at once (docs/SPEC_attestation_difficulty.md):
+				// a nonce counts only in the block of its height, and the
+				// producers of that block look for their winning second within
+				// the next few seconds - the 10-second loop would often be late.
+				if common.AttestationsEnabled() {
+					go sendNonceMsg([4]byte{0, 0, 0, 0}, [2]byte{'N', 'N'})
+				}
 				sm := statistics.GetStatsManager()
 				sm.UpdateStatistics(newBlock, lastBlock)
 				logger.GetLogger().Println("TPS: ", sm.Stats.Tps)
@@ -445,4 +432,40 @@ func liveAdoption(ts, now int64) (wait int64, adopt bool) {
 		return 0, false
 	}
 	return 0, true
+}
+
+// saveValidatorNonce records a validator's nonce: its price submission, the
+// nonce itself as the oracle proof backing it, and its scheme votes.
+func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc common.Address, n int, nonceHeight int64) {
+	optData := transaction.TxData.OptData[8+common.HashLength:]
+	_, stakedInDelAcc, _ := account.GetStakedInDelegatedAccount(n)
+	stakedInDelAccInt := int64(stakedInDelAcc)
+
+	err := oracles.SavePriceOracle(common.GetInt64FromByte(optData[:8]), nonceHeight, txDelAcc, stakedInDelAccInt)
+	if err != nil {
+		logger.GetLogger().Println("could not save price oracle", err)
+	}
+	// Retain the signed nonce transaction so it can be embedded in the block
+	// as a provenance proof for the oracle values above.
+	err = oracles.SaveOracleProof(txDelAcc, nonceHeight, transaction.GetBytes())
+	if err != nil {
+		logger.GetLogger().Println("could not save oracle proof", err)
+	}
+
+	vb, b2, err := common.BytesWithLenToBytes(optData[16:])
+	if err != nil {
+		logger.GetLogger().Println("could not save voting, parse bytes fails, 1", err)
+	}
+	err = voting.SaveVotesEncryption1(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
+	if err != nil {
+		logger.GetLogger().Println("could not save voting, 1", err)
+	}
+	vb, b2, err = common.BytesWithLenToBytes(b2[:])
+	if err != nil {
+		logger.GetLogger().Println("could not save voting, parse bytes fails, 2", err)
+	}
+	err = voting.SaveVotesEncryption2(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
+	if err != nil {
+		logger.GetLogger().Println("could not save voting, 2", err)
+	}
 }

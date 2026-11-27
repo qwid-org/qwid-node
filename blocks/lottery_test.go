@@ -87,7 +87,7 @@ func TestWinningSecondIsTheEarliestThatWins(t *testing.T) {
 	parent.BaseBlock.BaseHeader.Difficulty = 600 // a few winners per hundred seconds
 	del := common.GetDelegatedAccountAddress(1)
 	from, to := parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+400
-	ts, diff, ok := WinningSecond(parent, k.addr, del, 10, from, to)
+	ts, diff, ok := WinningSecond(parent, k.addr, del, 10, from, to, 0)
 	if !ok {
 		t.Skip("no winning second in the range for this key; cannot tell")
 	}
@@ -100,7 +100,7 @@ func TestWinningSecondIsTheEarliestThatWins(t *testing.T) {
 	if diff != AdjustDifficulty(600, ts-parent.GetBlockTimeStamp()) {
 		t.Fatalf("difficulty %d is not the one the chosen second implies", diff)
 	}
-	if _, _, ok := WinningSecond(parent, k.addr, del, 10, parent.GetBlockTimeStamp(), parent.GetBlockTimeStamp()); ok {
+	if _, _, ok := WinningSecond(parent, k.addr, del, 10, parent.GetBlockTimeStamp(), parent.GetBlockTimeStamp(), 0); ok {
 		t.Fatal("the parent's own second was offered")
 	}
 }

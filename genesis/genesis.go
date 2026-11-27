@@ -80,6 +80,13 @@ type Genesis struct {
 	MaxTransactionInMultiSigPool int64  `json:"max_transaction_in_multi_sig_pool"`
 	MessageInitialization        []byte `json:"message_initialization"`
 	MaxMessageSizeBytes          int32  `json:"max_message_size_bytes"`
+	// Attestations (docs/SPEC_attestation_difficulty.md). Optional:
+	// omitempty keeps the digest of a genesis without them unchanged, and an
+	// absent attestation_slots leaves attestations off.
+	AttestationSlots            int64 `json:"attestation_slots,omitempty"`
+	AttestationProducerPerMille int64 `json:"attestation_producer_per_mille,omitempty"`
+	AttestationBonusDenominator int64 `json:"attestation_bonus_denominator,omitempty"`
+	MinStakingForAttester       int64 `json:"min_staking_for_attester,omitempty"`
 }
 
 // GenesisConfigDigest hashes the whole genesis configuration - consensus
@@ -526,6 +533,10 @@ func setInitParams(genesisConfig Genesis) {
 	if err := validateWireParams(genesisConfig); err != nil {
 		logger.GetLogger().Fatal("genesis: ", err)
 	}
+	if err := validateAttestationParams(genesisConfig); err != nil {
+		logger.GetLogger().Fatal("genesis: ", err)
+	}
+	applyAttestationParams(genesisConfig)
 	common.BlockTimeInterval = genesisConfig.BlockTimeInterval
 	common.MaxTotalSupply = genesisConfig.MaxTotalSupply
 	common.InitSupply = genesisConfig.InitSupply
@@ -632,4 +643,42 @@ func validateWireParams(g Genesis) error {
 			g.MessageInitialization, g.MaxMessageSizeBytes, common.GetByteInt32(g.MaxMessageSizeBytes))
 	}
 	return nil
+}
+
+// validateAttestationParams refuses attestation parameters the consensus code
+// cannot work with. Without attestation_slots attestations are off and the
+// other fields are not read.
+func validateAttestationParams(g Genesis) error {
+	if g.AttestationSlots == 0 {
+		return nil
+	}
+	if g.AttestationSlots < 0 || g.AttestationSlots > 255 {
+		return fmt.Errorf("attestation_slots %d must be in 1..255", g.AttestationSlots)
+	}
+	if g.AttestationProducerPerMille <= 0 || g.AttestationProducerPerMille > 1000 {
+		return fmt.Errorf("attestation_producer_per_mille %d must be in 1..1000", g.AttestationProducerPerMille)
+	}
+	if g.AttestationBonusDenominator <= 0 {
+		return fmt.Errorf("attestation_bonus_denominator %d must be positive", g.AttestationBonusDenominator)
+	}
+	if g.MinStakingForAttester <= 0 {
+		return fmt.Errorf("min_staking_for_attester %d must be positive", g.MinStakingForAttester)
+	}
+	return nil
+}
+
+// applyAttestationParams sets the attestation parameters from the genesis.
+// attestation_slots always (absent = off); the others only when present, so
+// the defaults in common stay for a genesis that leaves them out.
+func applyAttestationParams(g Genesis) {
+	common.AttestationSlots = g.AttestationSlots
+	if g.AttestationProducerPerMille != 0 {
+		common.AttestationProducerPerMille = g.AttestationProducerPerMille
+	}
+	if g.AttestationBonusDenominator != 0 {
+		common.AttestationBonusDenominator = g.AttestationBonusDenominator
+	}
+	if g.MinStakingForAttester != 0 {
+		common.MinStakingForAttester = g.MinStakingForAttester
+	}
 }
