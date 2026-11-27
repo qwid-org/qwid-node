@@ -28,6 +28,10 @@
         9
     ],
     "max_message_size_bytes": 151126018,
+    "attestation_slots": 127,
+    "attestation_producer_per_mille": 900,
+    "attestation_bonus_denominator": 254,
+    "min_staking_for_attester": 1000000000,
     "staked_balances": [
         {
             "account": "265b58a9f02dd71108e3a81e9312bb982db84426",
