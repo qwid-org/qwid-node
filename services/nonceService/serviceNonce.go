@@ -261,14 +261,64 @@ func canProduce() bool {
 	return isEligibleProducer(operator, delID, pkErr == nil)
 }
 
-// mayEmitNonce: a node that is behind, syncing, or not a registered, staked
-// producer must not emit nonces - neither in the send loop nor as a reply
-// (S2-09).
+// mayEmitNonce: a node that is behind, syncing, or neither a registered,
+// staked producer nor a registered attester must not emit nonces - neither in
+// the send loop nor as a reply (S2-09). An attester's nonce is an attestation
+// (docs/SPEC_attestation_difficulty.md).
 func mayEmitNonce() bool {
 	if common.IsBehindNetwork() || common.IsSyncing.Load() {
 		return false
 	}
-	return canProduce()
+	return canEmit()
+}
+
+// canEmit is canProduce widened to attesters.
+func canEmit() bool {
+	w := wallet.GetActiveWallet()
+	if w == nil {
+		return false
+	}
+	operator := w.MainAddress
+	_, pkErr := pubkeys.LoadPubKeyWithPrimary(operator, true)
+	delID, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
+	if err != nil {
+		return false
+	}
+	return isEligibleEmitter(operator, delID, pkErr == nil, common.GetHeight()+1)
+}
+
+// isEligibleEmitter is the testable core of canEmit: a registered operator
+// that may produce, or - attestations on - attest for a block at height.
+func isEligibleEmitter(operator common.Address, delID int, pubkeyRegistered bool, height int64) bool {
+	if !pubkeyRegistered {
+		return false
+	}
+	return nonceSenderRole(delID, operator, height) != roleNone
+}
+
+type nonceRole int
+
+const (
+	roleNone nonceRole = iota
+	// roleValidator: a top-128 operator; its nonce carries price and votes
+	// and backs them as an oracle proof.
+	roleValidator
+	// roleAttester: the operator of an account that cannot produce; its nonce
+	// is an attestation and nothing else.
+	roleAttester
+)
+
+// nonceSenderRole says what a nonce signed by sender for delegated account n
+// is to a node about to receive the block at height, in the current
+// (parent) staking state.
+func nonceSenderRole(n int, sender common.Address, height int64) nonceRole {
+	if account.IsTop128StakingNode(n, sender) {
+		return roleValidator
+	}
+	if common.AttestationsEnabled() && account.IsAttester(n, sender, height) {
+		return roleAttester
+	}
+	return roleNone
 }
 
 func sendNonceMsg(ip [4]byte, topic [2]byte) bool {

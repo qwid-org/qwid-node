@@ -126,7 +126,10 @@ func ShowStakingPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
-		withdrawMin := common.MinStakingUser
+		// An operator stake may go down to the attester minimum; the node
+		// refuses it unless the chain has attestations on.
+		withdrawMin := common.WalletStakeMinimum(operator.IsChecked())
+		stakeMin := withdrawMin
 		if withdrawButton.IsChecked() {
 			withdrawMin = 0
 		}
@@ -138,7 +141,7 @@ func ShowStakingPage() *widgets.QTabWidget {
 					return
 				}
 			} else {
-				v = fmt.Sprint("Staked amount cannot less than:", float64(common.MinStakingUser)/math.Pow10(int(common.Decimals)))
+				v = fmt.Sprint("Staked amount cannot less than:", float64(stakeMin)/math.Pow10(int(common.Decimals)))
 				info = &v
 				return
 			}

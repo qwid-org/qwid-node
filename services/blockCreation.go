@@ -47,7 +47,13 @@ func ProducerMayTry(lastBlock blocks.Block, height int64) bool {
 		return false
 	}
 	now := common.GetCurrentTimeStampInSecond()
-	_, _, ok := blocks.WinningSecond(lastBlock, w.MainAddress, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now)
+	// An upper bound of the attestations a candidate would embed - every
+	// stored nonce for this height, unfiltered: a node not winning even with
+	// all of them need not assemble anything. The candidate itself counts
+	// exactly (CreateBlockFromNonceMessage).
+	a := blocks.CandidateAttestationCount(lastBlock, height, common.GetDelegatedAccount(),
+		oracles.GenerateOracleProofs(height), oracles.GenerateAttestations(height))
+	_, _, ok := blocks.WinningSecond(lastBlock, w.MainAddress, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, a)
 	return ok
 }
 
@@ -86,9 +92,6 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		}
 	}
 
-	reward := account.GetReward(lastBlock.GetBlockSupply())
-	supply := lastBlock.GetBlockSupply() + reward
-
 	// Proof-of-synergy (whitepaper 3.3.3, audit 2026-11-12 F-CONS-01): one
 	// ticket per second. Take the earliest winning second of the last
 	// producerLookbackSeconds - never one ahead of our clock: validators accept
@@ -99,12 +102,22 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	if derr != nil || !blocks.ProducerStakeMatured(delID, heightTransaction) {
 		return blocks.Block{}, blocks.ErrStakeNotMatured
 	}
+	// The body's proofs and attestations are chosen first: how many fresh
+	// nonces the block embeds eases its lottery threshold
+	// (docs/SPEC_attestation_difficulty.md), so the winning second depends on
+	// them. Only proofs whose signers still operate their delegated accounts:
+	// a stale one would get every candidate rejected (AuthorizedOracleProofs).
+	oracleProofs := blocks.AuthorizedOracleProofs(oracles.GenerateOracleProofs(heightTransaction), lastBlock)
+	attestations := blocks.AuthorizedAttestations(oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID)
+	attested := blocks.CandidateAttestationCount(lastBlock, heightTransaction, common.GetDelegatedAccount(), oracleProofs, attestations)
 	now := common.GetCurrentTimeStampInSecond()
 	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, myWallet.MainAddress, common.GetDelegatedAccount(),
-		heightTransaction, now-producerLookbackSeconds, now)
+		heightTransaction, now-producerLookbackSeconds, now, attested)
 	if !won {
 		return blocks.Block{}, blocks.ErrNoWinningSecond
 	}
+	// The producer share plus one slot per embedded attestation.
+	supply := lastBlock.GetBlockSupply() + blocks.MintedReward(account.GetReward(lastBlock.GetBlockSupply()), len(attestations))
 	nonceMessage := blocks.NonceMessage(blockTimeStamp, myWallet.MainAddress, common.GetDelegatedAccount(), lastBlock, heightTransaction)
 	rootMerkleTrie := common.Hash{}
 	rootMerkleTrie.Set(merkleTrie.GetRootHash())
@@ -113,9 +126,6 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// S4-06: the oracle data is derived from exactly the proofs embedded, so
 	// the two always agree, and the values are computed the way validators
 	// recompute them.
-	// Only proofs whose signers still operate their delegated accounts: a
-	// stale one would get every candidate rejected (AuthorizedOracleProofs).
-	oracleProofs := blocks.AuthorizedOracleProofs(oracles.GenerateOracleProofs(heightTransaction), lastBlock)
 	priceOracleData, err := blocks.OracleDataFromProofs(oracleProofs)
 	if err != nil {
 		return blocks.Block{}, err
@@ -139,6 +149,7 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		RandOracle:       randOracle,
 		PriceOracleData:  priceOracleData,
 		OracleProofs:     oracleProofs,
+		Attestations:     attestations,
 		RandReveal:       randReveal,
 		RandCommit:       randCommit,
 		RandMix:          randMix,

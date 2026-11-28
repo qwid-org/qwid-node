@@ -89,7 +89,9 @@ func CheckLottery(newBlock, parent Block) error {
 	if !bytes.Equal(nonce, newBlock.GetHeader().SignatureMessage) {
 		return fmt.Errorf("the header does not carry the block nonce")
 	}
-	if !validProof(lotteryHash(nonce), newBlock.GetHeader().Difficulty) {
+	// Each embedded attestation eases the threshold
+	// (docs/SPEC_attestation_difficulty.md); the ticket itself is fixed.
+	if !validProofWithAttestations(lotteryHash(nonce), newBlock.GetHeader().Difficulty, attestationCount(newBlock, parent)) {
 		return fmt.Errorf("proof of synergy fails of block")
 	}
 	return nil
@@ -97,8 +99,9 @@ func CheckLottery(newBlock, parent Block) error {
 
 // WinningSecond returns the earliest second in [from, to] - after the parent's
 // - in which operator wins the lottery for delegated at height, with the
-// difficulty that second implies.
-func WinningSecond(parent Block, operator, delegated common.Address, height, from, to int64) (int64, int32, bool) {
+// difficulty that second implies, counting the attestations it would embed
+// (attestationCount of the block it builds).
+func WinningSecond(parent Block, operator, delegated common.Address, height, from, to, attestations int64) (int64, int32, bool) {
 	pts := parent.GetBlockTimeStamp()
 	if from <= pts {
 		from = pts + 1
@@ -106,7 +109,7 @@ func WinningSecond(parent Block, operator, delegated common.Address, height, fro
 	pd := parent.GetHeader().Difficulty
 	for s := from; s <= to; s++ {
 		d := AdjustDifficulty(pd, s-pts)
-		if validProof(lotteryHash(NonceMessage(s, operator, delegated, parent, height)), d) {
+		if validProofWithAttestations(lotteryHash(NonceMessage(s, operator, delegated, parent, height)), d, attestations) {
 			return s, d, true
 		}
 	}

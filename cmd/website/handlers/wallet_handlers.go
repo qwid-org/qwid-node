@@ -64,16 +64,9 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wl := sess.Wallet
-	inb := append([]byte("ACCT"), wl.MainAddress.GetBytes()...)
-	re := clientrpc.Call(SignMessage(inb))
-	if bytes.Equal(re, []byte("Timeout")) {
-		JsonError(w, "Timeout", http.StatusGatewayTimeout)
-		return
-	}
-
-	var acc account.Account
-	if err := acc.Unmarshal(re); err != nil {
-		JsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
+	acc, _, err := fetchAccount(wl.MainAddress)
+	if err != nil {
+		JsonError(w, "Failed to read account: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 
@@ -84,8 +77,8 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	stakingDetails := []StakingDetail{}
 
 	// One ACCS call returns the stake across all delegated accounts at once.
-	inb = append([]byte("ACCS"), wl.MainAddress.GetBytes()...)
-	re = clientrpc.Call(SignMessage(inb))
+	inb := append([]byte("ACCS"), wl.MainAddress.GetBytes()...)
+	re := clientrpc.Call(SignMessage(inb))
 	if !bytes.Equal(re, []byte("Timeout")) && len(re) >= 4 {
 		count := int(common.GetInt32FromByte(re[:4]))
 		b := re[4:]

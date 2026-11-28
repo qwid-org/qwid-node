@@ -103,3 +103,23 @@ func TestAdmitLocalReportsFullPool(t *testing.T) {
 		t.Fatalf("a submission to a full pool was answered %v", err)
 	}
 }
+
+// With attestations on, a stake flagged "Intend to be an Operator" needs only
+// MinStakingForAttester to enter the pool - the block rule (blocks.MinOwnStake).
+func TestAdmitLocalAcceptsAnOperatorStakeAtTheAttesterMinimum(t *testing.T) {
+	rich := admitAddr(6)
+	withAdmissionState(t, map[common.Address]int64{rich: 1_000_000_000_000})
+	saved := common.AttestationSlots
+	common.AttestationSlots = 127
+	t.Cleanup(func() { common.AttestationSlots = saved })
+	tx := admitTx(rich, common.GetDelegatedAccountAddress(200), common.MinStakingForAttester, common.GetHeight(), 1)
+	tx.TxData.OptData = []byte{1}
+	_ = tx.CalcHashAndSet()
+	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{tx}); err != nil {
+		t.Fatalf("an operator stake at the attester minimum was refused: %v", err)
+	}
+	plain := admitTx(rich, common.GetDelegatedAccountAddress(201), common.MinStakingForAttester, common.GetHeight(), 2)
+	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{plain}); err == nil || !strings.Contains(err.Error(), "minimum") {
+		t.Fatalf("a plain stake below MinStakingUser was answered %v", err)
+	}
+}

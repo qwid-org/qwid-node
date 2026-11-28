@@ -3,6 +3,7 @@ package serverrpc
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
@@ -261,5 +262,38 @@ func TestSchemeSelectionIsPassedToTheLookup(t *testing.T) {
 	candidateVerificationKeys("ACCT", addr.GetBytes(), true)
 	if !askedPrimary {
 		t.Error("a primary-scheme request looked up the secondary key")
+	}
+}
+
+// A wallet generated while the node runs (e.g. a dedicated faucet wallet) can
+// query its own account before its key is registered on chain: the node reads
+// ~/.qwid/wallet again when no known wallet holds the address. The list used
+// to be read once, so the new wallet's ACCT was refused ("Invalid signature")
+// and the wallet UI reported "Failed to unmarshal account".
+func TestAWalletCreatedAfterStartCanSignForItsAccount(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withStubbedPubKeyLookup(t, nil, errors.New("not registered on chain"))
+	newAddr := common.Address{}
+	newAddr.ByteValue[0] = 0xEE
+	keys := []wallet.WalletPublicKeys{{Number: 0, Primary: []byte{0x01}, Secondary: []byte{0x11}}}
+	saved := loadLocalWalletKeys
+	loadLocalWalletKeys = func() ([]wallet.WalletPublicKeys, error) { return keys, nil }
+	invalidateLocalWalletKeyCache()
+	t.Cleanup(func() {
+		loadLocalWalletKeys = saved
+		invalidateLocalWalletKeyCache()
+		localWalletKeyRefreshedAt = time.Time{}
+	})
+
+	if got := candidateVerificationKeys("ACCT", newAddr.GetBytes(), true); len(got) != 0 {
+		t.Fatalf("an unknown address was offered %d keys", len(got))
+	}
+	// The wallet file appears after the node read the list.
+	keys = append(keys, wallet.WalletPublicKeys{Number: 255, MainAddress: newAddr, Primary: []byte{0x0F}, Secondary: []byte{0x1F}})
+	localWalletKeyRefreshedAt = time.Time{} // past the refresh throttle
+	got := candidateVerificationKeys("ACCT", newAddr.GetBytes(), true)
+	if len(got) != 1 || got[0][0] != 0x0F {
+		t.Fatalf("the wallet created after start was not found: %v", got)
 	}
 }

@@ -20,11 +20,11 @@ func TestRegisterDoesNotDiscloseUsernameExists(t *testing.T) {
 	defer func() { Users, registerLimiter = savedUsers, savedLimiter }()
 
 	// Seed a registry with an existing username (direct map write; no file I/O).
-	Users = &UserRegistry{users: map[string]*UserEntry{"takenuser": {}}}
+	Users = &UserRegistry{users: map[string]*UserEntry{"taken@example.com": {Email: "taken@example.com"}}}
 	// Fresh limiter so a single request is never throttled.
 	registerLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
 
-	body := strings.NewReader(`{"username":"takenuser","password":"password123"}`)
+	body := strings.NewReader(`{"email":"taken@example.com","password":"password123"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/register", body)
 	req.RemoteAddr = "203.0.113.5:40000"
 	rr := httptest.NewRecorder()

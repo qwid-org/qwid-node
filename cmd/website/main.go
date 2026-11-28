@@ -126,6 +126,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Email verification: the welcome QWD is paid once the address is confirmed.
+	if err := handlers.InitEmailVerifications(basePath); err != nil {
+		fmt.Println("Failed to initialize email verifications:", err)
+		os.Exit(1)
+	}
+	if os.Getenv("WEBSITE_PUBLIC_URL") == "" {
+		fmt.Println("WARNING: WEBSITE_PUBLIC_URL is not set - confirmation mails cannot be sent, so no welcome QWD is paid")
+	}
+
 	mux := http.NewServeMux()
 
 	// Public routes (no auth required)
@@ -133,6 +142,8 @@ func main() {
 	mux.HandleFunc("/api/details", handlers.CorsMiddleware(handlers.PublicReadRateLimit(handlers.GetDetails)))
 	mux.HandleFunc("/api/register", handlers.CorsMiddleware(handlers.Register))
 	mux.HandleFunc("/api/login", handlers.CorsMiddleware(handlers.Login))
+	mux.HandleFunc("/api/verify-email", handlers.CorsMiddleware(handlers.VerifyEmail))
+	mux.HandleFunc("/api/email/resend", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.ResendVerification)))
 
 	// Authenticated routes
 	mux.HandleFunc("/api/logout", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.Logout)))

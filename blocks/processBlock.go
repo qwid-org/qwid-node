@@ -82,6 +82,9 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	if err := AuthorizeOracleProofSigners(newBlock.BaseBlock.OracleProofs); err != nil {
 		return fmt.Errorf("oracle proof authorization fails: %w", err)
 	}
+	if err := AuthorizeAttestationSigners(newBlock.BaseBlock.Attestations, blockHeight); err != nil {
+		return fmt.Errorf("attestation authorization fails: %w", err)
+	}
 	if err := VerifyEncryptionVotes(newBlock, lastBlock); err != nil {
 		return fmt.Errorf("scheme vote fails: %w", err)
 	}
@@ -207,6 +210,11 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 	// producer cannot fabricate values attributed to other validators.
 	if err := AuthenticateOracleProofs(newBlock, lastBlock); err != nil {
 		return nil, fmt.Errorf("oracle proof authentication fails: %w", err)
+	}
+	// Attestations (docs/SPEC_attestation_difficulty.md): every one valid, or
+	// the block is - CheckLottery already counted them by structure.
+	if err := AuthenticateAttestations(newBlock, lastBlock); err != nil {
+		return nil, fmt.Errorf("attestation authentication fails: %w", err)
 	}
 	if len(newBlock.BaseBlock.BaseHeader.Encryption1[:]) == 0 || len(newBlock.BaseBlock.BaseHeader.Encryption2[:]) == 0 {
 		return nil, fmt.Errorf("encryption opt data should be always present in block")
@@ -688,7 +696,10 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	if badTxErr != nil {
 		return 0, 0, badTxErr
 	}
-	reward := account.GetReward(lastSupply)
+	// With attestations on, the block mints the producer share plus one slot
+	// per embedded attestation (docs/SPEC_attestation_difficulty.md); the
+	// returned reward is what it minted and payBlockRewards pays.
+	reward := MintedReward(account.GetReward(lastSupply), len(block.BaseBlock.Attestations))
 
 	if lastSupply+reward != block.GetBlockSupply() {
 		logger.GetLogger().Println("lastSupply:", lastSupply, "block.GetBlockSupply()", block.GetBlockSupply())
@@ -754,55 +765,8 @@ func processBlockTransfers(block Block, reward int64, tree *transactionsPool.Mer
 			return err
 		}
 	}
-	addr := block.BaseBlock.BaseHeader.OperatorAccount.ByteValue
-	n, err := account.IntDelegatedAccountFromAddress(block.BaseBlock.BaseHeader.DelegatedAccount)
-	if err != nil || n < 1 || n > 255 {
-		return fmt.Errorf("wrong delegated account in block: ProcessBlockTransfers")
-	}
-	staked, sum, _ := account.GetStakedInDelegatedAccount(n)
-	if sum <= 0 {
-		return fmt.Errorf("no staked amount in delegated account which was rewarded: ProcessBlockTransfers")
-	}
-
-	rewardPerc := block.GetRewardPercentage()
-	if rewardPerc > 500 {
-		return fmt.Errorf("reward has to be smaller than 50")
-	}
-	// AC-H5/AC-M9: distribute rewards with exact integer arithmetic. Floating
-	// point lost precision above 2^53 and was non-deterministic risk; big.Int
-	// also prevents reward*balance from overflowing int64 before the divide.
-	rewardOper := reward * int64(rewardPerc) / 1000
-
-	err = account.Reward(addr[:], rewardOper, block.GetHeader().Height, n)
-	if err != nil {
+	if err := payBlockRewards(block, reward); err != nil {
 		return err
-	}
-
-	reward -= rewardOper
-	rest := reward
-	bigReward := big.NewInt(reward)
-	bigSum := big.NewInt(sum)
-	for _, acc := range staked {
-		if acc.Balance > 0 {
-			// userReward = reward * acc.Balance / sum, computed without overflow.
-			userReward := new(big.Int).Div(
-				new(big.Int).Mul(bigReward, big.NewInt(acc.Balance)),
-				bigSum,
-			).Int64()
-			rest -= userReward // in the case when rounding lose some fraction of coins
-			err := account.Reward(acc.Address[:], userReward, block.GetHeader().Height, n)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	if rest > 0 {
-		err := account.Reward(addr[:], rest, block.GetHeader().Height, n)
-		if err != nil {
-			return err
-		}
-	} else if rest < 0 {
-		return fmt.Errorf("this shouldn't happen anytime: ProcessBlockTransfers")
 	}
 	// The block's RANDAO commitment becomes its operator's live one (S4-06).
 	if err := applyRandaoCommit(block); err != nil {
@@ -1112,6 +1076,10 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	tSupply = time.Since(phase)
 	hashes := newBlock.GetBlockTransactionsHashes()
 	logger.GetLogger().Println("Number of transactions in block: ", len(hashes))
+	if common.AttestationsEnabled() {
+		logger.GetLogger().Printf("Attestations in block %d: %d embedded, %d fresh nonces counted for the lottery",
+			newBlock.GetHeader().Height, len(newBlock.BaseBlock.Attestations), attestationCount(*newBlock, lastBlock))
+	}
 	phase = time.Now()
 	err = ProcessBlockPubKey(*newBlock)
 	if err != nil {
@@ -1183,4 +1151,110 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 			"but cannot produce blocks or sign transactions under it; operator action required:", err)
 	}
 	return nil
+}
+
+// payBlockRewards pays the reward a block minted (docs/SPEC_attestation_difficulty.md):
+// one slot to each embedded attestation's account, the producer's share to
+// the producer's. With attestations off - or at genesis - the producer's
+// account gets all of minted, as before.
+func payBlockRewards(block Block, minted int64) error {
+	height := block.GetHeader().Height
+	producerReward := minted
+	if common.AttestationsEnabled() && height > 0 {
+		payees, err := attestationPayees(block.BaseBlock.Attestations)
+		if err != nil {
+			return err
+		}
+		// The supply check (CheckBlockTransfers) fixed minted as
+		// MintedReward(GetReward(lastSupply), len(payees)); the parent's
+		// supply is the block's minus it.
+		p, perSlot := AttestationRewardSplit(account.GetReward(block.GetBlockSupply() - minted))
+		if p+int64(len(payees))*perSlot != minted {
+			return fmt.Errorf("block mints %d, not the producer share %d plus %d attestation slots of %d",
+				minted, p, len(payees), perSlot)
+		}
+		producerReward = p
+		for _, pay := range payees {
+			// No operator fee on attestation rewards (spec D-2). A slot an
+			// account can no longer take - its stake left in this very
+			// block - goes to the producer, so the minted amount is paid
+			// in full.
+			left, err := distributeReward(pay.id, perSlot, pay.signer, 0, height, false)
+			if err != nil {
+				return err
+			}
+			producerReward += left
+		}
+	}
+	addr := block.BaseBlock.BaseHeader.OperatorAccount.ByteValue
+	n, err := account.IntDelegatedAccountFromAddress(block.BaseBlock.BaseHeader.DelegatedAccount)
+	if err != nil || n < 1 || n > 255 {
+		return fmt.Errorf("wrong delegated account in block: ProcessBlockTransfers")
+	}
+	rewardPerc := block.GetRewardPercentage()
+	if rewardPerc > 500 {
+		return fmt.Errorf("reward has to be smaller than 50")
+	}
+	left, err := distributeReward(n, producerReward, addr, int64(rewardPerc), height, true)
+	if err != nil {
+		return err
+	}
+	if left != 0 {
+		return fmt.Errorf("no staked amount in delegated account which was rewarded: ProcessBlockTransfers")
+	}
+	return nil
+}
+
+// distributeReward pays amount into delegated account n: operator first takes
+// perMille/1000 of it, the rest goes to n's stakers pro rata to their stake,
+// and the rounding remainder to the operator. It returns what it could not
+// pay - all of amount when n holds no stake or operator is not one of its
+// stakers. recordZero keeps the producer's payout exactly as it always was -
+// a zero operator fee and every staker's zero share recorded as a staking
+// detail; attestation payouts record only what they pay.
+//
+// AC-H5/AC-M9: exact integer arithmetic. Floating point lost precision above
+// 2^53 and was a non-determinism risk; big.Int also keeps reward*balance from
+// overflowing int64 before the divide.
+func distributeReward(n int, amount int64, operator [common.AddressLength]byte, perMille int64, height int64, recordZero bool) (int64, error) {
+	if amount <= 0 && !recordZero {
+		return 0, nil
+	}
+	staked, sum, _ := account.GetStakedInDelegatedAccount(n)
+	if sum <= 0 {
+		return amount, nil
+	}
+	if op := account.GetStakingAccountByAddressBytes(operator[:], n); !bytes.Equal(op.Address[:], operator[:]) {
+		return amount, nil
+	}
+	pay := func(a []byte, r int64) error {
+		if r == 0 && !recordZero {
+			return nil
+		}
+		return account.Reward(a, r, height, n)
+	}
+	rewardOper := amount * perMille / 1000
+	if err := pay(operator[:], rewardOper); err != nil {
+		return 0, err
+	}
+	rest := amount - rewardOper
+	bigReward := big.NewInt(rest)
+	bigSum := big.NewInt(sum)
+	for _, acc := range staked {
+		if acc.Balance <= 0 {
+			continue
+		}
+		userReward := new(big.Int).Div(new(big.Int).Mul(bigReward, big.NewInt(acc.Balance)), bigSum).Int64()
+		if err := pay(acc.Address[:], userReward); err != nil {
+			return 0, err
+		}
+		rest -= userReward
+	}
+	if rest < 0 {
+		return 0, fmt.Errorf("reward distribution overpaid delegated account %d", n)
+	}
+	if rest == 0 {
+		return 0, nil // the former code recorded no zero remainder either
+	}
+	return 0, pay(operator[:], rest)
 }

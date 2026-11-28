@@ -18,6 +18,15 @@ type UserEntry struct {
 	WalletDir    string `json:"wallet_dir"`
 	Address      string `json:"address"`
 	CreatedAt    string `json:"created_at"`
+	// Email is the normalized address the account registered with - one
+	// account per address (normalizeEmail). Accounts from before email
+	// registration have none.
+	Email         string `json:"email,omitempty"`
+	EmailVerified bool   `json:"email_verified,omitempty"`
+	// WelcomePaid: the welcome QWD for the confirmed address has been sent
+	// (or is being sent); set before sending so a double click cannot pay
+	// twice, and cleared again if the payment fails.
+	WelcomePaid bool `json:"welcome_paid,omitempty"`
 }
 
 type UserRegistry struct {
@@ -65,12 +74,15 @@ func (u *UserRegistry) Exists(username string) bool {
 	return ok
 }
 
-func (u *UserRegistry) Create(username, password, walletDir, address string) error {
+func (u *UserRegistry) Create(username, password, walletDir, address, email string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
 	if _, ok := u.users[username]; ok {
 		return fmt.Errorf("user already exists")
+	}
+	if email != "" && u.emailTakenLocked(email) {
+		return fmt.Errorf("email already registered")
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
@@ -83,8 +95,67 @@ func (u *UserRegistry) Create(username, password, walletDir, address string) err
 		WalletDir:    walletDir,
 		Address:      address,
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+		Email:        email,
 	}
 	return u.save()
+}
+
+// EmailTaken reports whether an account already registered email
+// (normalized) or another alias of its mailbox (emailKey).
+func (u *UserRegistry) EmailTaken(email string) bool {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return u.emailTakenLocked(email)
+}
+
+func (u *UserRegistry) emailTakenLocked(email string) bool {
+	key := emailKey(email)
+	for _, e := range u.users {
+		if e.Email != "" && emailKey(e.Email) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkEmailVerified records that username confirmed its address.
+func (u *UserRegistry) MarkEmailVerified(username string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok {
+		return fmt.Errorf("no such user")
+	}
+	e.EmailVerified = true
+	return u.save()
+}
+
+// ClaimWelcome atomically marks username's welcome payment as taken and
+// reports whether this call took it: only a verified account not paid yet.
+func (u *UserRegistry) ClaimWelcome(username string) (bool, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok || !e.EmailVerified || e.WelcomePaid {
+		return false, nil
+	}
+	e.WelcomePaid = true
+	if err := u.save(); err != nil {
+		e.WelcomePaid = false
+		return false, err
+	}
+	return true, nil
+}
+
+// ReleaseWelcome undoes ClaimWelcome after a payment that did not go out, so
+// the user can retry.
+func (u *UserRegistry) ReleaseWelcome(username string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if e, ok := u.users[username]; ok && e.WelcomePaid {
+		e.WelcomePaid = false
+		_ = u.save()
+	}
 }
 
 func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, error) {

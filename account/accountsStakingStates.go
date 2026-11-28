@@ -316,22 +316,8 @@ func eligibleOperatorLocked(totals *[256]int64, delegatedAccount int) ([common.A
 		return selectedOperator, false
 	}
 
-	selectedStake := int64(-1)
-	selectedSince := int64(0)
-	for address, staking := range StakingAccounts[delegatedAccount].AllStakingAccounts {
-		if !staking.OperationalAccount {
-			continue
-		}
-		if staking.StakedBalance > selectedStake ||
-			(staking.StakedBalance == selectedStake &&
-				(staking.OperationalSince < selectedSince ||
-					(staking.OperationalSince == selectedSince && bytes.Compare(address[:], selectedOperator[:]) < 0))) {
-			selectedStake = staking.StakedBalance
-			selectedSince = staking.OperationalSince
-			selectedOperator = address
-		}
-	}
-	if selectedStake < 0 {
+	selectedOperator, ok := selectOperatorLocked(delegatedAccount)
+	if !ok {
 		return selectedOperator, false
 	}
 
@@ -349,4 +335,63 @@ func eligibleOperatorLocked(totals *[256]int64, delegatedAccount int) ([common.A
 		}
 	}
 	return selectedOperator, rank <= MaxActiveStakingNodes
+}
+
+// selectOperatorLocked returns the operator of delegatedAccount: the
+// operational staker with the largest stake, the earlier operational signal,
+// then the smaller address. The caller holds StakingRWMutex.
+func selectOperatorLocked(delegatedAccount int) ([common.AddressLength]byte, bool) {
+	var selectedOperator [common.AddressLength]byte
+	selectedStake := int64(-1)
+	selectedSince := int64(0)
+	for address, staking := range StakingAccounts[delegatedAccount].AllStakingAccounts {
+		if !staking.OperationalAccount {
+			continue
+		}
+		if staking.StakedBalance > selectedStake ||
+			(staking.StakedBalance == selectedStake &&
+				(staking.OperationalSince < selectedSince ||
+					(staking.OperationalSince == selectedSince && bytes.Compare(address[:], selectedOperator[:]) < 0))) {
+			selectedStake = staking.StakedBalance
+			selectedSince = staking.OperationalSince
+			selectedOperator = address
+		}
+	}
+	return selectedOperator, selectedStake >= 0
+}
+
+// IsAttester reports whether operator may attest for delegatedAccount in a
+// block at height (docs/SPEC_attestation_difficulty.md): it operates the
+// account, the account cannot produce (IsTop128StakingNode would admit it),
+// and it holds at least MinStakingForAttester, matured over
+// MinNumberOfBlocksInStake blocks - an account funded just before a payout
+// cannot attest in it. Read against the staking state of the block's parent.
+func IsAttester(delegatedAccount int, operator common.Address, height int64) bool {
+	StakingRWMutex.RLock()
+	if delegatedAccount <= 0 || delegatedAccount >= len(StakingAccounts) {
+		StakingRWMutex.RUnlock()
+		return false
+	}
+	totals := delegatedTotalsLocked()
+	if _, validator := eligibleOperatorLocked(&totals, delegatedAccount); validator {
+		StakingRWMutex.RUnlock()
+		return false
+	}
+	selected, ok := selectOperatorLocked(delegatedAccount)
+	enough := totals[delegatedAccount] >= common.MinStakingForAttester
+	StakingRWMutex.RUnlock()
+	if !ok || !enough || !bytes.Equal(selected[:], operator.GetBytes()) {
+		return false
+	}
+	return MaturedStakeInDelegatedAccount(delegatedAccount, height-1, common.MinNumberOfBlocksInStake) >= common.MinStakingForAttester
+}
+
+// OperatorOfLocked is the operator consensus selects for delegatedAccount
+// (selectOperatorLocked), for readers such as RPC VALS. The caller holds
+// StakingRWMutex.
+func OperatorOfLocked(delegatedAccount int) ([common.AddressLength]byte, bool) {
+	if delegatedAccount <= 0 || delegatedAccount >= len(StakingAccounts) {
+		return [common.AddressLength]byte{}, false
+	}
+	return selectOperatorLocked(delegatedAccount)
 }

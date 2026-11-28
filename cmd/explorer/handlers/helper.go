@@ -34,9 +34,15 @@ func SyncEncryptionFromNode() error {
 	if err != nil {
 		return fmt.Errorf("cannot read primary encryption config: %w", err)
 	}
-	enc2b, _, err := common.BytesWithLenToBytes(left)
+	enc2b, left, err := common.BytesWithLenToBytes(left)
 	if err != nil {
 		return fmt.Errorf("cannot read secondary encryption config: %w", err)
+	}
+	// The chain's attestation parameters follow the two configs: blocks of a
+	// chain with attestations on carry an extra field, and the explorer -
+	// which does not read the genesis - read every one of them as malformed.
+	if err := common.ApplyChainParams(left); err != nil {
+		return fmt.Errorf("cannot read the chain parameters: %w", err)
 	}
 	enc1, err := blocks.FromBytesToEncryptionConfig(enc1b, true)
 	if err != nil {

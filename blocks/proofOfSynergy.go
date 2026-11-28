@@ -11,6 +11,16 @@ import (
 // float log2 it replaces could round differently across architectures at the
 // threshold (audit 2026-11-12 F-CONS-04).
 func validProof(hash common.Hash, difficulty int32) bool {
+	return validProofWithAttestations(hash, difficulty, 0)
+}
+
+// validProofWithAttestations is validProof with the threshold on num scaled
+// by 1 + min(a, D)/D, D = common.AttestationBonusDenominator - a block that
+// embeds a attestations wins more easily, twofold at most
+// (docs/SPEC_attestation_difficulty.md). Decided in integers:
+// num^10 * D^10 <= 2^e * (D + min(a, D))^10. The ticket itself is untouched,
+// so nothing can be ground: the bonus only grows with the attestations held.
+func validProofWithAttestations(hash common.Hash, difficulty int32, a int64) bool {
 	num := lotteryValue(hash)
 	if num.Sign() == 0 {
 		return true
@@ -19,8 +29,18 @@ func validProof(hash common.Hash, difficulty int32) bool {
 	if e < 0 {
 		return false
 	}
-	lhs := new(big.Int).Exp(num, big.NewInt(10), nil)
-	return lhs.Cmp(new(big.Int).Lsh(big.NewInt(1), uint(e))) <= 0
+	ten := big.NewInt(10)
+	lhs := new(big.Int).Exp(num, ten, nil)
+	rhs := new(big.Int).Lsh(big.NewInt(1), uint(e))
+	d := common.AttestationBonusDenominator
+	if a > 0 && d > 0 {
+		if a > d {
+			a = d
+		}
+		lhs.Mul(lhs, new(big.Int).Exp(big.NewInt(d), ten, nil))
+		rhs.Mul(rhs, new(big.Int).Exp(big.NewInt(d+a), ten, nil))
+	}
+	return lhs.Cmp(rhs) <= 0
 }
 
 func minimalHashProof(difficulty int32) float64 {

@@ -539,22 +539,28 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount in
 				}
 
 			}
-			if amount < common.MinStakingUser && amount > 0 {
-				logger.GetLogger().Println("staking amount has to be larger than ", common.MinStakingUser, ": CheckStakingTransaction")
+			// The amount's minimum depends on the transaction alone - the
+			// apply pass, possibly at an escrow settlement much later, uses
+			// the same (ProcessTransaction). The balance left may also rest on
+			// the account already being operational: a check-only rule.
+			minStake := MinOwnStake(operational)
+			minBalance := MinOwnStake(operational || accStaking.OperationalAccount)
+			if amount < minStake && amount > 0 {
+				logger.GetLogger().Println("staking amount has to be larger than ", minStake, ": CheckStakingTransaction")
 				return false
 			}
-			if accStaking.StakedBalance+amount < common.MinStakingUser && accStaking.StakedBalance+amount != 0 {
-				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", common.MinStakingUser, ": CheckStakingTransaction")
+			if accStaking.StakedBalance+amount < minBalance && accStaking.StakedBalance+amount != 0 {
+				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", minBalance, ": CheckStakingTransaction")
 				return false
 			}
 			// check for all transactions together
 
-			if sumAmount < common.MinStakingUser && sumAmount > 0 {
-				logger.GetLogger().Println("staking amount has to be larger than ", common.MinStakingUser, ": CheckStakingTransaction")
+			if sumAmount < minStake && sumAmount > 0 {
+				logger.GetLogger().Println("staking amount has to be larger than ", minStake, ": CheckStakingTransaction")
 				return false
 			}
-			if accStaking.StakedBalance+sumAmount < common.MinStakingUser && accStaking.StakedBalance+sumAmount != 0 {
-				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", common.MinStakingUser, ": CheckStakingTransaction")
+			if accStaking.StakedBalance+sumAmount < minBalance && accStaking.StakedBalance+sumAmount != 0 {
+				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", minBalance, ": CheckStakingTransaction")
 				return false
 			}
 		}
@@ -690,7 +696,9 @@ func ProcessTransaction(tx transactionsDefinition.Transaction, height int64, blo
 					return err
 				}
 			} else {
-				if amount >= common.MinStakingUser {
+				// The minimum CheckStakingTransaction applied, from the
+				// transaction alone.
+				if amount >= MinOwnStake(operational) {
 					err := account.Stake(address.GetBytes(), amount, height, blockTime, n, operational, 0, 0)
 					if err != nil {
 						return err
@@ -1081,4 +1089,16 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 			height, settled, settledAmount, movedToMultisig, delegatedSkipped, notReady, len(txs))
 	}
 	return nil
+}
+
+// MinOwnStake is the smallest own, unlocked stake - and the smallest staked
+// balance left after one - in a delegated account: MinStakingUser, or with
+// attestations on MinStakingForAttester for an operational staker, so the
+// operator of an account outside the top 128 can attest with little
+// (docs/SPEC_attestation_difficulty.md). Locks keep MinStakingUser.
+func MinOwnStake(operational bool) int64 {
+	if operational && common.AttestationsEnabled() && common.MinStakingForAttester < common.MinStakingUser {
+		return common.MinStakingForAttester
+	}
+	return common.MinStakingUser
 }

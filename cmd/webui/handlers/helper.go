@@ -38,6 +38,11 @@ func SetCurrentEncryptions() (string, string, error) {
 		return "", "", err
 	}
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
+	// The chain's attestation parameters follow: without them blocks of a
+	// chain with attestations on do not decode here.
+	if err := common.ApplyChainParams(left); err != nil {
+		return "", "", err
+	}
 	return enc1.SigName, enc2.SigName, nil
 }
 
