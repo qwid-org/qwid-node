@@ -30,6 +30,9 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wl := sess.Wallet
+	if !requireOpenAccount(w, wl) {
+		return
+	}
 
 	var req struct {
 		Action               string  `json:"action"`
@@ -93,15 +96,10 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		optData = []byte{1}
 	}
 
+	// The key is registered by requireOpenAccount; a stake carrying it would
+	// not be a pure registration and consensus would refuse it.
 	pk := common.PubKey{}
 	primary := req.UsePrimaryEncryption
-	if req.IncludePubKey {
-		if primary {
-			pk = wl.Account1.PublicKey
-		} else {
-			pk = wl.Account2.PublicKey
-		}
-	}
 
 	var recipient common.Address
 	var lockedAmount int64

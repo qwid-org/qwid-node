@@ -326,11 +326,11 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// that cannot go out does not fail the registration - the user can ask
 	// for a new link after logging in.
 	mailNote := "We sent a confirmation link to " + email + ". Confirm your address to receive " +
-		fmt.Sprint(welcomeAmountQWD) + " QWD."
+		fmt.Sprint(welcomeAmountQWD) + " test QWD."
 	if err := sendVerificationMail(username, email); err != nil {
 		logger.GetLogger().Println("register: verification mail for", username, "not sent:", err)
 		mailNote = "The confirmation mail could not be sent now; log in and use \"Resend confirmation\" to receive " +
-			fmt.Sprint(welcomeAmountQWD) + " QWD."
+			fmt.Sprint(welcomeAmountQWD) + " test QWD."
 	}
 
 	// No recovery phrase here either: the phrase must never cross HTTP (design

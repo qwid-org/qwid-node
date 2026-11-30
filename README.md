@@ -9,6 +9,34 @@ building.
 
 Only one network interface should be with external public IP
 
+## Server requirements for a node
+
+Measured on the current public testnet (reset 2026-11-27):
+
+| | Minimum | Recommended |
+|---|---|---|
+| OS | Ubuntu 24.04, x86-64 | Ubuntu 24.04, x86-64 |
+| CPU | 2 cores | 4 cores |
+| RAM | 4 GB | 8 GB (the node uses about 3.5 GB) |
+| Disk | 100 GB SSD | 250 GB+ NVMe SSD |
+| Network | public IPv4, 10 Mbit/s | public IPv4, 100 Mbit/s |
+
+- **Disk growth:** the database reached about 27 GB in the first three days
+  of this testnet (stress tests included). Plan for several GB a day and watch
+  `~/.qwid/db`. Logs (`-log`) add roughly 1 GB a day in `~/.qwid/logs`; delete
+  old ones or run without `-log`.
+- **Inbound TCP ports (open them):** 19023 (transactions), 18023 (nonce),
+  17023 (self-nonce), 16023 (sync).
+- **Keep closed:** 19009 (wallet <-> node RPC), bound to 127.0.0.1 by
+  default. Never expose it.
+- **Keys:** the node signs nonces and blocks with the operator wallet in
+  `~/.qwid/wallet` on the same machine (encrypted with its password). Generate
+  it on the node with `go run cmd/generateNewWallet/main.go`, and keep a copy
+  of the recovery phrase offline.
+- **Genesis:** the live public testnet runs on
+  `genesis/config/genesis_internal_tests.json` (see below). A node with any
+  other genesis file is on a different chain and cannot sync.
+
 Install prerequisites
 
     sudo apt update
@@ -102,7 +130,7 @@ install go modules
 
     mkdir -p ~/.qwid/genesis/config
 
-Copy genesis config file ex.:
+Copy the genesis config of the live public testnet:
 
     cp genesis/config/genesis_internal_tests.json ~/.qwid/genesis/config/genesis.json
 

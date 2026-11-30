@@ -170,11 +170,12 @@
                     <label>Password</label>
                     <input type="password" id="auth-password" placeholder="Enter password" autocomplete="current-password">
                 </div>
-                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 QWD.</p>
+                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 test QWD.</p>
                 <div class="login-btns">
                     <button class="btn-primary" onclick="login()">Login</button>
                     <button class="btn-secondary" onclick="register()">Register</button>
                 </div>
+                <p style="opacity:.75;font-size:.85em;border-top:1px solid rgba(255,255,255,.1);padding-top:10px"><strong>Testnet demo wallet.</strong> Test QWD have no monetary value and do not carry over to mainnet. This wallet is <strong>custodial</strong>: your keys are generated and stored on this server, encrypted with your password, and the server uses them while you are logged in. Do not use it for anything of value. To hold your own keys, generate a wallet locally with the open-source CLI or desktop app (<a href="https://github.com/qwid-org/qwid-node" target="_blank" rel="noopener">github.com/qwid-org/qwid-node</a>).</p>
             </div>
         </div>
     </div>
@@ -284,7 +285,7 @@
                     </div>
                     <div class="checkbox-group">
                         <input type="checkbox" id="send-pubkey">
-                        <label for="send-pubkey">Include public key</label>
+                        <label for="send-pubkey">Register my public key (opens the account; done automatically on your first transaction - recipient and amount are ignored)</label>
                     </div>
                     <div class="checkbox-group">
                         <input type="checkbox" id="send-primary" checked>
@@ -328,10 +329,6 @@
                     <div class="form-group">
                         <label>Amount (QWD)</label>
                         <input type="number" id="stk-amount" placeholder="0.00" step="0.00000001" min="0">
-                    </div>
-                    <div class="checkbox-group">
-                        <input type="checkbox" id="stk-pubkey">
-                        <label for="stk-pubkey">Include public key</label>
                     </div>
                     <div class="checkbox-group">
                         <input type="checkbox" id="stk-primary" checked>
@@ -560,7 +557,7 @@ async function register() {
     const email = document.getElementById('auth-username').value.trim();
     const password = document.getElementById('auth-password').value;
     if (!email || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
-    if (!email.includes('@')) { setAlert('auth-alert', 'Enter a valid email address - you receive 15 QWD once it is confirmed', true); return; }
+    if (!email.includes('@')) { setAlert('auth-alert', 'Enter a valid email address - you receive 15 test QWD once it is confirmed', true); return; }
     if (password.length < 8) { setAlert('auth-alert', 'Password must be at least 8 characters', true); return; }
     try {
         const data = await api('/api/register', {
@@ -614,10 +611,10 @@ function updateEmailBanner() {
         return;
     }
     if (!currentUser.emailVerified) {
-        text.textContent = 'Confirm your email (' + currentUser.email + ') with the link we sent to receive 15 QWD.';
+        text.textContent = 'Confirm your email (' + currentUser.email + ') with the link we sent to receive 15 test QWD.';
         btn.textContent = 'Resend confirmation';
     } else {
-        text.textContent = 'Your email is confirmed. Your 15 QWD welcome payment has not gone out yet.';
+        text.textContent = 'Your email is confirmed. Your 15 test QWD welcome payment has not gone out yet.';
         btn.textContent = 'Claim welcome QWD';
     }
     banner.classList.remove('hidden');
@@ -719,8 +716,12 @@ async function sendTransaction() {
     const includePubKey = document.getElementById('send-pubkey').checked;
     const usePrimary = document.getElementById('send-primary').checked;
 
-    if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
-    if (!amount || amount <= 0) { setAlert('send-alert', 'Enter valid amount', true); return; }
+    // "Include public key" sends only the key registration that opens the
+    // account; recipient and amount do not apply to it.
+    if (!includePubKey) {
+        if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
+        if (!amount || amount <= 0) { setAlert('send-alert', 'Enter valid amount', true); return; }
+    }
     setAlert('send-alert', '');
 
     try {
@@ -729,7 +730,7 @@ async function sendTransaction() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({recipient, amount, includePubKey, usePrimaryEncryption: usePrimary})
         });
-        setAlert('send-alert', 'Transaction sent! Hash: ' + data.txHash, false);
+        setAlert('send-alert', (data.message || 'Transaction sent!') + ' Hash: ' + data.txHash, false);
         document.getElementById('send-amount').value = '';
         loadAccount();
     } catch(e) {
@@ -742,7 +743,7 @@ async function executeStaking() {
     const action = document.getElementById('stk-action').value;
     const delegatedAccount = document.getElementById('stk-delegated').value.trim();
     const amount = parseFloat(document.getElementById('stk-amount').value);
-    const includePubKey = document.getElementById('stk-pubkey').checked;
+    const includePubKey = false; // the key is registered automatically (account opening)
     const usePrimary = document.getElementById('stk-primary').checked;
 
     if (!amount || amount <= 0) { setAlert('staking-alert', 'Enter valid amount', true); return; }
