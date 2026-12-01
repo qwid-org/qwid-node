@@ -223,7 +223,8 @@ func sendVerificationMail(username, email string) error {
 	link := base + "/api/verify-email?token=" + token
 	body := fmt.Sprintf("Hello %s,\n\n"+
 		"please confirm your email address for your QWID wallet by opening this link:\n\n%s\n\n"+
-		"Once it is confirmed, %d QWD are sent to your wallet. The link is valid for 24 hours.\n\n"+
+		"Once it is confirmed, %d test QWD are sent to your wallet. The link is valid for 24 hours.\n\n"+
+		"This is a custodial testnet demo wallet: test QWD have no monetary value and do not carry over to mainnet.\n\n"+
 		"If you did not create a QWID wallet, ignore this message.\n\n-- QWID\n",
 		username, link, welcomeAmountQWD)
 	runAsync(func() {

@@ -49,42 +49,10 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch staking info
-	stake := 0.0
-	rewards := 0.0
-	locks := 0.0
-	stakingDetails := []StakingDetail{}
-
-	for i := 1; i < 5; i++ {
-		inb := append([]byte("STAK"), addrBytes...)
-		inb = append(inb, byte(i))
-		re := clientrpc.Call(SignMessage(inb))
-		if bytes.Equal(re, []byte("Timeout")) {
-			continue
-		}
-
-		var stakeAcc account.StakingAccount
-		if err := stakeAcc.Unmarshal(re[:len(re)-8]); err != nil {
-			continue
-		}
-
-		stakedAmount := account.Int64toFloat64(stakeAcc.StakedBalance)
-		rewardsAmount := account.Int64toFloat64(stakeAcc.StakingRewards)
-		lockedAmount := account.Int64toFloat64(common.GetInt64FromByte(re[len(re)-8:]))
-
-		stake += stakedAmount
-		rewards += rewardsAmount
-		locks += lockedAmount
-
-		if stakeAcc.StakedBalance > 0 || stakeAcc.StakingRewards > 0 {
-			a := common.Address{}
-			a.Init(stakeAcc.DelegatedAccount[:])
-			stakingDetails = append(stakingDetails, StakingDetail{
-				DelegatedAddress: a.GetHex(),
-				Staked:           stakedAmount,
-				Rewards:          rewardsAmount,
-			})
-		}
-	}
+	// One ACCS call covers delegated accounts 1..255; the page used to ask
+	// about 1-4 only, hiding every stake (an attester's above all) above them.
+	stake, rewards, locks, stakingDetails := stakingFromACCS(
+		clientrpc.Call(SignMessage(append([]byte("ACCS"), addrBytes...))))
 
 	// Fetch recent transactions (last 20 sent + 20 received)
 	transactions := []map[string]interface{}{}
@@ -158,4 +126,41 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		"receivedCount":   acc.ReceivedCount,
 		"transactions":    transactions,
 	})
+}
+
+// stakingFromACCS totals the node's ACCS reply - a count, then one
+// length-prefixed (StakingAccount || locked int64) per delegated account the
+// address has a stake or rewards in. A malformed reply yields what parsed.
+func stakingFromACCS(re []byte) (stake, rewards, locks float64, details []StakingDetail) {
+	details = []StakingDetail{}
+	if len(re) < 4 || bytes.Equal(re, []byte("Timeout")) {
+		return
+	}
+	count := int(common.GetInt32FromByte(re[:4]))
+	b := re[4:]
+	for j := 0; j < count; j++ {
+		blob, rest, err := common.BytesWithLenToBytes(b)
+		if err != nil {
+			break
+		}
+		b = rest
+		if len(blob) < 8 {
+			continue
+		}
+		var sa account.StakingAccount
+		if err := sa.Unmarshal(blob[:len(blob)-8]); err != nil {
+			continue
+		}
+		staked := account.Int64toFloat64(sa.StakedBalance)
+		rew := account.Int64toFloat64(sa.StakingRewards)
+		stake += staked
+		rewards += rew
+		locks += account.Int64toFloat64(common.GetInt64FromByte(blob[len(blob)-8:]))
+		if sa.StakedBalance > 0 || sa.StakingRewards > 0 {
+			a := common.Address{}
+			a.Init(sa.DelegatedAccount[:])
+			details = append(details, StakingDetail{DelegatedAddress: a.GetHex(), Staked: staked, Rewards: rew})
+		}
+	}
+	return
 }

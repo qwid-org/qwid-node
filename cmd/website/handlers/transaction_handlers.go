@@ -228,6 +228,30 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// "Include public key" registers the account's key - the opening
+	// registration the spare rule requires (ensureAccountOpen); recipient and
+	// amount do not apply to it.
+	if req.IncludePubKey {
+		hash, err := ensureAccountOpen(wl)
+		if err != nil {
+			JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if hash == "" {
+			JsonError(w, "Your key is already registered. Send without \"Include public key\".", http.StatusBadRequest)
+			return
+		}
+		JsonResponse(w, map[string]string{
+			"success": "true",
+			"txHash":  hash,
+			"message": "Key registration sent. Wait about 20 seconds until it is in a block before sending QWD.",
+		})
+		return
+	}
+	if !requireOpenAccount(w, wl) {
+		return
+	}
+
 	ar := common.Address{}
 	if len(req.Recipient) < 20 {
 		i, err := strconv.Atoi(req.Recipient)
@@ -263,24 +287,6 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 
 	pk := common.PubKey{}
 	primary := req.UsePrimaryEncryption
-	if req.IncludePubKey {
-		registerPrimary := primary
-		if registerPrimary {
-			pk = wl.Account1.PublicKey
-		} else {
-			pk = wl.Account2.PublicKey
-		}
-		// A registration must be signed by a key Verify can check: the enclosed
-		// key itself for a bootstrap, a REGISTERED key otherwise (incident
-		// 2026-09-08; see wallet.RegistrationSigningPrimary).
-		primary = registrationSignPrimaryFor(wl.MainAddress, registerPrimary, primary)
-		// A paused signing slot admits only a PURE registration (Amount==0);
-		// reject loudly instead of letting the node drop the tx silently.
-		if am != 0 && ((primary && common.IsPaused()) || (!primary && common.IsPaused2())) {
-			JsonError(w, "Registering a key while its signing scheme is paused must be a pure registration: set the amount to 0 and send again (funds can be moved after the key is registered).", http.StatusBadRequest)
-			return
-		}
-	}
 
 	txd := transactionsDefinition.TxData{
 		Recipient:                  ar,

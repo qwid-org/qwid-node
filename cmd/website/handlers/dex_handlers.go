@@ -91,6 +91,9 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wl := sess.Wallet
+	if !requireOpenAccount(w, wl) {
+		return
+	}
 
 	var req struct {
 		TokenAddress         string  `json:"tokenAddress"`
@@ -225,6 +228,9 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wl := sess.Wallet
+	if !requireOpenAccount(w, wl) {
+		return
+	}
 
 	var req struct {
 		TokenAddress         string  `json:"tokenAddress"`

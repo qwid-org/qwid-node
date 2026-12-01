@@ -95,6 +95,10 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !requireOpenAccount(w, sess.Wallet) {
+		return
+	}
+
 	// Generate Solidity source
 	source := fmt.Sprintf(tokenContractTemplate, req.Name, req.Symbol)
 
@@ -153,14 +157,10 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
 
-	// Always include pubkey so the transaction can be verified
-	// even if the user hasn't sent any prior transactions
+	// No key travels with the deployment: a key-carrying transaction that is
+	// not a pure registration is refused by consensus. The account's key is
+	// registered beforehand (requireOpenAccount).
 	pk := common.PubKey{}
-	if primary {
-		pk = wl.Account1.PublicKey
-	} else {
-		pk = wl.Account2.PublicKey
-	}
 
 	txd := transactionsDefinition.TxData{
 		Recipient:                  common.EmptyAddress(),
