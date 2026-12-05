@@ -116,9 +116,18 @@ than risk paying a buyer twice. Fix the disk and restart. Every other error
 and never delete it.** Moving the bot means moving the store file with it.
 An empty or older store does not make the bot pay twice for a purchase it
 finds `Accepted` on the contract without its own `accept-sent` record: it
-parks it as `foreign` and alerts. But a restored backup's own `accept-sent`
-and `accepted` records may already have been delivered by the later store,
-so they must be parked by hand before the bot starts (below).
+parks it as `foreign` and alerts. A restored backup's own `accept-sent` and
+`accepted` records may already have been delivered by the later store; the
+**restored-store guard** catches that by itself. Each pass the bot reads the
+hot account's on-chain sent history (its `SentCount` and last 50 sent
+hashes, RPC `DETS`) and its pending transactions (`PEND`), and while any of
+them is neither a delivery in the store nor acknowledged by an operator it
+accepts nothing and builds nothing (settling and confirming known deliveries
+go on). The store remembers how far that history was checked, so a backup is
+behind the chain, and the deliveries signed after it are unknown to it. The
+guard starts counting the first time a store runs this version: a backup
+from an older version has no such record and is not protected - park it by
+hand (below) before starting.
 
 ### Restoring the store
 
@@ -134,7 +143,16 @@ already signed a delivery for it.
    holds the store lock.
 2. Start the bot. Each parked purchase raises `purchase N: Accepted on chain
    without our intent - possible lost/restored store` or `purchase N parked
-   (...)`.
+   (...)`. Each delivery the lost store had signed raises `restored-store
+   guard: hot account transaction H is on QWID but unknown to this store`
+   (or the `watchdog:` alert while it is still pending), and the bot accepts
+   and builds nothing until all are acknowledged. Stop the bot and, for each
+   H, run `go run ./cmd/saleBot ack-hot-tx -store <store> -hash H -note
+   "delivery of purchase N, lost store"`; note which purchase each one paid
+   (its recipient and amount) for step 3. If more transactions were sent
+   than the node lists (alert `... more than the node lists`), verify all of
+   them on the explorer and then run `saleBot hot-checked -store <store>
+   -count <SentCount>`. Restart.
 3. For each one, find out on QWID whether a delivery exists: look at the hot
    account's outgoing transactions to the purchase's QWID address
    (`purchases(id).qwid`) for the purchase's `qwdAmount` since the purchase
@@ -165,14 +183,16 @@ and fires again after every restart for a condition that still holds.
 | `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` / `accept sent but contract status S` | Someone else changed the purchase (a manual confirm or refund) | Check it matches a manual procedure below |
 | `purchase N: Accepted on chain without our intent - possible lost/restored store` / `purchase N parked (...)` | The contract says `Accepted` but this store never sent the `accept`; record `foreign`, never delivered by the bot | "Restoring the store", step 3: verify on QWID, then release or refund |
 | `purchase N: accept() sent but not mined, and now within ... of the refund timeout` | Our `accept` never mined in time; the bot does not resend it | Nothing; the buyer refunds after 24 h (the record becomes `rejected`) |
-| `cannot sign deliveries: the hot account has no registered key of the signature scheme in force` | The primary scheme is paused and the hot account's spare key is not registered: nothing is accepted or built | "After a primary-scheme pause" |
+| `cannot sign deliveries: the hot account has no registered key of the signature scheme in force` | The wallet's own key of the scheme in force is not registered for the hot account (the primary is paused and the spare is not registered, or the scheme was replaced): nothing is accepted or built | "After a primary-scheme pause" |
 | `purchase N accepted but its recipient is now refused` | The recipient became a DEX token after acceptance; no delivery was built | Owner refund (case "no delivery signed") |
 | `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it | Should not happen if the refund procedure below was followed (it refunds only after a cancel or an expiry). Cancel the delivery now if it is in escrow; if it is not on chain it expires by itself |
 | `purchase N: delivery ... expired unincluded ...; halted, safe to ownerRefund` | The delivery can never be included; record `halted` | Refund: case "signed but never included" below |
 | `purchase N: delivery ... was voided; halted` | The delivery was cancelled or expired | Expected after a cancel below; otherwise investigate, then owner refund |
 | `purchase N: delivery ... settled but the purchase was refunded` | QWD reached a buyer who was also refunded | Recover off-band; find how the refund happened |
 | `purchase N: delivery ... in unexpected state` / `was settled, now ...` / `delivered but contract status` | A state the bot cannot resolve; it waits and never re-signs | Investigate by hand |
-| `watchdog: hot account transaction ... is not a sale delivery` | A transfer from the hot account the bot did not make | See "Watchdog alert" |
+| `restored-store guard: hot account transaction H is on QWID but unknown to this store` | The store is a restored or older copy, or someone else used the hot key; nothing is accepted or built | A restored store: "Restoring the store". Otherwise: "Watchdog alert" |
+| `restored-store guard: the hot account sent N transactions since this store last checked ..., more than the node lists` | The bot was down while more than 50 hot-account transactions were sent; nothing is accepted or built | Verify them on the explorer, `ack-hot-tx` every one not in the store, then `hot-checked -count` |
+| `watchdog: hot account transaction ... is not a sale delivery` | A pending transfer from the hot account the bot did not make; nothing is accepted or built | See "Watchdog alert" |
 
 ## Hot account setup
 
@@ -235,8 +255,11 @@ UI "Details" or the explorer; RPC `DETS`).
   the escrow cancellation transaction (a transaction from the hot account to
   itself whose OptData names the delivery). Wait until the cancellation is in
   a block and the delivery reads voided, then `ownerRefund(id)`. After the
-  restart the bot marks the record `halted` and alerts; the watchdog may also
-  alert on the cancellation, a hot-account transaction; both are expected.
+  restart the bot marks the record `halted` and alerts. The cancellation is
+  itself a hot-account transaction the store does not know: before the
+  restart run `go run ./cmd/saleBot ack-hot-tx -store <store> -hash
+  <cancellation hash> -note "cancel of purchase N"`, or the guard stops new
+  accepts and deliveries until you do.
 - **Delivery signed but never included** (the node does not have it on chain:
   unknown, or only in the pending pool): until it expires anyone holding the
   bytes can still get it included. Wait until the QWID height is above its
@@ -271,8 +294,10 @@ When the chain votes the primary signature scheme paused, every delivery
 must be signed with the secondary scheme. The hot account was opened with a
 **commitment** to its spare key's address, not with the spare key itself, so
 until the spare is registered the node would refuse every delivery. The bot
-checks this each pass (RPC `PUBA`: a registered key of the scheme in force)
-and, while it fails, accepts nothing and builds nothing; purchases stay
+checks this each pass (RPC `PUBA`: the wallet's OWN key of the scheme in
+force is registered - its address, the hash of the key bytes, is among the
+keys in force, so a different key of the same length does not count) and,
+while it fails, accepts nothing and builds nothing; purchases stay
 `Pending` (buyer refund after 24 h if it lasts) or `accepted` (waiting), and
 it alerts once.
 
@@ -286,12 +311,18 @@ live scheme and the bot resumes within one poll, without a restart.
 ## Watchdog alert
 
 The watchdog compares every pending transaction from the hot account with
-the stored deliveries. It is best-effort (the node lists at most 50 entries
-per pool), and only alerts. On an alert:
+the stored deliveries and acknowledged transactions; the restored-store
+guard does the same for the hot account's on-chain history. The pending
+check is best-effort (the node lists at most 50 entries per pool). While
+either finds an unknown transaction the bot accepts nothing and builds
+nothing. On an alert:
 
 1. Check whether it is one of ours: an escrow cancellation from the refund
    procedure above, or a transfer the Foundation made from the hot account
-   by hand. If so, nothing to do.
+   by hand. If so, stop the bot, run `go run ./cmd/saleBot ack-hot-tx
+   -store <store> -hash H -note "<what it was>"`, and restart. (To avoid the
+   pause, acknowledge a Foundation transaction as soon as its hash is
+   known, before or right after sending it.)
 2. Otherwise treat the hot key as compromised. Every transfer from the hot
    account waits out the 2-day escrow delay, which is your time to act.
    - Stop the bot and `pause()` the sale (Safe), so nothing new is accepted

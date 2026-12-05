@@ -119,6 +119,25 @@ type fakeQwid struct {
 	cannotSign     bool
 	canSignErr     error
 	canSignCalls   int
+	sentCount      int64
+	sentRecent     [][32]byte
+	sentErr        error
+}
+
+func (q *fakeQwid) SentHistory(common.Address) (int64, [][32]byte, error) {
+	if q.sentErr != nil {
+		return 0, nil, q.sentErr
+	}
+	return q.sentCount, q.sentRecent, nil
+}
+
+// send records hash as the hot account's next on-chain sent transaction.
+func (q *fakeQwid) send(hash [32]byte) {
+	q.sentCount++
+	q.sentRecent = append(q.sentRecent, hash)
+	if len(q.sentRecent) > 50 {
+		q.sentRecent = q.sentRecent[len(q.sentRecent)-50:]
+	}
 }
 
 func newQwid() *fakeQwid {
@@ -537,6 +556,13 @@ func TestWatchdogAlertsOnForeignTransfer(t *testing.T) {
 	}
 	if len(h.chain.confirmed) != 0 || h.b.calls != 1 {
 		t.Fatal("the watchdog acted")
+	}
+	// A foreign pending transfer stops new accepts and deliveries.
+	h.purchase(2, 1e8)
+	h.step()
+	h.step()
+	if st := h.rec(2).State; st != store.StateSeen {
+		t.Fatalf("purchase 2 %q while a foreign hot transfer is pending, want seen", st)
 	}
 }
 
@@ -1004,5 +1030,126 @@ func TestRefundedSettledTooEarlyIsNotHalted(t *testing.T) {
 	h.step()
 	if got := h.rec(1); got.State != store.StateSigned {
 		t.Fatalf("halted as delivered before the escrow delay: %+v", got)
+	}
+}
+
+// A store restored from a backup taken before a delivery was signed must not
+// sign that delivery again once the first one is on chain.
+func TestRestoredStoreDoesNotDeliverTwice(t *testing.T) {
+	h := newHarness(t)
+	h.q.sentCount = 3 // the hot account's earlier history (opening, funding)
+	h.purchase(1, 1e8)
+	h.step() // guard initialised at 3; purchase 1 accepted
+	if st := h.rec(1).State; st != store.StateAccepted {
+		t.Fatalf("purchase 1 %q, want accepted", st)
+	}
+	backup, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.step() // delivery signed and broadcast
+	first := h.rec(1).QwidTxHash
+	if h.b.calls != 1 || first == ([32]byte{}) {
+		t.Fatalf("no delivery built: calls %d", h.b.calls)
+	}
+	h.q.send(first) // included on QWID
+
+	// The operator restores the backup.
+	if err := os.WriteFile(h.path, backup, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.reopen()
+	h.step()
+	h.step()
+	if h.b.calls != 1 {
+		t.Fatalf("restored store built %d deliveries, want the first only", h.b.calls)
+	}
+	if st := h.rec(1).State; st != store.StateAccepted {
+		t.Fatalf("purchase 1 %q, want it left accepted for the operator", st)
+	}
+	if h.al.count(hex.EncodeToString(first[:])) != 1 {
+		t.Fatalf("no single alert naming the unknown delivery: %q", h.al.msgs)
+	}
+	// New purchases wait too.
+	h.purchase(2, 1e8)
+	h.step()
+	if st := h.rec(2).State; st != store.StateSeen {
+		t.Fatalf("purchase 2 %q while blocked, want seen", st)
+	}
+
+	// Runbook: park-restored, then acknowledge the unknown delivery.
+	if _, err := h.st.ParkUnsigned("restored"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.AckHotTx(first, "delivery of purchase 1 from the lost store"); err != nil {
+		t.Fatal(err)
+	}
+	h.step()
+	h.step()
+	if st := h.rec(1).State; st != store.StateForeign {
+		t.Fatalf("purchase 1 %q, want foreign", st)
+	}
+	if st := h.rec(2).State; st != store.StateSigned || h.b.calls != 2 {
+		t.Fatalf("purchase 2 %q, %d builds; want it delivered once unblocked", st, h.b.calls)
+	}
+	if n, _ := h.st.HotSentChecked(); n != 4 {
+		t.Fatalf("checked index %d, want 4", n)
+	}
+}
+
+func TestHotGuardAcceptsOwnAndAckedHistory(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	h.q.send(h.rec(1).QwidTxHash) // our delivery
+	sweep := [32]byte{0x5e}
+	if err := h.st.AckHotTx(sweep, "Foundation sweep"); err != nil {
+		t.Fatal(err)
+	}
+	h.q.send(sweep)
+	h.purchase(2, 1e8)
+	h.step()
+	h.step()
+	if st := h.rec(2).State; st != store.StateSigned {
+		t.Fatalf("purchase 2 %q, want signed: own and acked history is clean", st)
+	}
+	if n, _ := h.st.HotSentChecked(); n != 2 {
+		t.Fatalf("checked index %d, want 2", n)
+	}
+	if h.al.count("restored-store guard") != 0 {
+		t.Fatalf("unexpected guard alert: %q", h.al.msgs)
+	}
+}
+
+func TestHotGuardGapAndErrorsBlock(t *testing.T) {
+	h := newHarness(t)
+	h.step() // initialised at 0
+	for i := 0; i < 60; i++ {
+		h.q.send([32]byte{0xaa, byte(i)})
+	}
+	h.purchase(1, 1e8)
+	h.step()
+	if st := h.rec(1).State; st != store.StateSeen {
+		t.Fatalf("purchase %q past an unverifiable gap, want seen", st)
+	}
+	if h.al.count("more than the node lists") != 1 {
+		t.Fatalf("no gap alert: %q", h.al.msgs)
+	}
+	// After the operator verified them: the index moves past the gap.
+	if err := h.st.SetHotSentChecked(60); err != nil {
+		t.Fatal(err)
+	}
+	h.q.sentErr = errors.New("DETS timeout")
+	if err := h.e.Step(); err == nil {
+		t.Fatal("history error not reported")
+	}
+	if st := h.rec(1).State; st != store.StateSeen {
+		t.Fatalf("purchase %q accepted with the history unreadable", st)
+	}
+	h.q.sentErr = nil
+	h.step()
+	if st := h.rec(1).State; st != store.StateAccepted {
+		t.Fatalf("purchase %q, want accepted once clean", st)
 	}
 }

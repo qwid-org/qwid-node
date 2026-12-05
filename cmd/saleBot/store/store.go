@@ -13,6 +13,7 @@ package store
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,6 +83,23 @@ type Record struct {
 type fileFormat struct {
 	LastEthBlock uint64
 	Records      map[uint64]Record
+	// HotSent is the restored-store guard: how much of the hot account's
+	// on-chain sent history this store has accounted for. Absent in a store
+	// that never ran the guard (nil).
+	HotSent *HotSentState `json:",omitempty"`
+}
+
+// HotSentState: every transaction the hot account sent on QWID below index
+// Checked (its account's SentCount) is a delivery in this store or an
+// operator-acknowledged one (Acked: hex hash -> note). A restored backup has an
+// older Checked than the chain, and the deliveries signed after the backup are
+// unknown to it - which is how a restore is detected.
+type HotSentState struct {
+	Checked int64
+	// Initialized: Checked was set by the guard (an ack alone does not
+	// initialise it).
+	Initialized bool
+	Acked       map[string]string `json:",omitempty"`
 }
 
 // Store is safe for concurrent use.
@@ -158,6 +176,83 @@ func (s *Store) SetLastEthBlock(n uint64) error {
 		return err
 	}
 	return nil
+}
+
+// HotSentChecked returns the guard's checked index and whether the guard was
+// ever initialised in this store.
+func (s *Store) HotSentChecked() (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.HotSent == nil {
+		return 0, false
+	}
+	return s.data.HotSent.Checked, s.data.HotSent.Initialized
+}
+
+// SetHotSentChecked durably records that the hot account's sent history below
+// n is accounted for (initialising the guard if needed).
+func (s *Store) SetHotSentChecked(n int64) error {
+	if n < 0 {
+		return fmt.Errorf("hot sent index %d < 0", n)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data.HotSent
+	next := &HotSentState{Checked: n, Initialized: true}
+	if old != nil {
+		next.Acked = old.Acked
+	}
+	s.data.HotSent = next
+	if err := s.flush(); err != nil {
+		s.data.HotSent = old
+		return err
+	}
+	return nil
+}
+
+// AckHotTx durably marks a hot-account transaction that is not a delivery of
+// this store as known (an operator's sweep or escrow cancellation, or - after
+// park-restored - a delivery a lost store had signed). Only an operator calls
+// it (saleBot ack-hot-tx).
+func (s *Store) AckHotTx(hash [32]byte, note string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data.HotSent
+	next := &HotSentState{Acked: map[string]string{}}
+	if old != nil {
+		next.Checked, next.Initialized = old.Checked, old.Initialized
+		for k, v := range old.Acked {
+			next.Acked[k] = v
+		}
+	}
+	next.Acked[hex.EncodeToString(hash[:])] = note
+	s.data.HotSent = next
+	if err := s.flush(); err != nil {
+		s.data.HotSent = old
+		return err
+	}
+	return nil
+}
+
+// KnownHotTx reports whether hash is a delivery signed in this store (any
+// record holding it) or an acknowledged hot-account transaction.
+func (s *Store) KnownHotTx(hash [32]byte) bool {
+	if hash == ([32]byte{}) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.HotSent != nil {
+		if _, ok := s.data.HotSent.Acked[hex.EncodeToString(hash[:])]; ok {
+			return true
+		}
+	}
+	for _, r := range s.data.Records {
+		if r.QwidTxHash == hash {
+			return true
+		}
+	}
+	return false
 }
 
 func hasTx(r Record) bool {

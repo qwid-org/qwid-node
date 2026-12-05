@@ -1,23 +1,42 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
 )
 
-// Offline store commands for the operator (runbook). Both take the store lock,
+// Offline store commands for the operator (runbook). All take the store lock,
 // so they refuse to run while the bot is running on the store.
 //
 //	saleBot release -store FILE -id N     Foreign -> Accepted, after verifying on
 //	                                      QWID that no delivery for N exists
 //	saleBot park-restored -store FILE     every AcceptSent/Accepted -> Foreign;
 //	                                      run on a restored backup before starting
+//	saleBot ack-hot-tx -store FILE -hash H [-note TEXT]
+//	                                      mark a hot-account transaction that is not
+//	                                      a delivery of this store as known (a
+//	                                      Foundation sweep or cancellation, or a
+//	                                      delivery a lost store signed - after
+//	                                      park-restored)
+//	saleBot hot-checked -store FILE -count N
+//	                                      the hot account's first N sent transactions
+//	                                      are verified by hand (more than the node
+//	                                      lists were sent while the bot was down)
 func isAdminCommand(args []string) bool {
-	return len(args) > 0 && (args[0] == "release" || args[0] == "park-restored")
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "release", "park-restored", "ack-hot-tx", "hot-checked":
+		return true
+	}
+	return false
 }
 
 func runAdmin(args []string, out io.Writer) error {
@@ -29,6 +48,9 @@ func runAdmin(args []string, out io.Writer) error {
 	fs.SetOutput(io.Discard)
 	path := fs.String("store", "", "sale store file (required)")
 	id := fs.Uint64("id", 0, "purchase id (release)")
+	hashHex := fs.String("hash", "", "QWID transaction hash, 64 hex digits (ack-hot-tx)")
+	note := fs.String("note", "acknowledged by an operator", "why the transaction is known (ack-hot-tx)")
+	count := fs.Int64("count", -1, "verified sent-transaction count (hot-checked)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -37,6 +59,17 @@ func runAdmin(args []string, out io.Writer) error {
 	}
 	if cmd == "release" && *id == 0 {
 		return errors.New("required: -id")
+	}
+	var hash [32]byte
+	if cmd == "ack-hot-tx" {
+		b, err := hex.DecodeString(strings.TrimPrefix(*hashHex, "0x"))
+		if err != nil || len(b) != 32 {
+			return errors.New("required: -hash, a 32-byte transaction hash in hex")
+		}
+		copy(hash[:], b)
+	}
+	if cmd == "hot-checked" && *count < 0 {
+		return errors.New("required: -count >= 0")
 	}
 	unlock, err := lockStore(*path)
 	if err != nil {
@@ -59,6 +92,16 @@ func runAdmin(args []string, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(out, "parked %d purchase(s): %v\n", len(ids), ids)
+	case "ack-hot-tx":
+		if err := st.AckHotTx(hash, *note); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "hot-account transaction %x acknowledged\n", hash)
+	case "hot-checked":
+		if err := st.SetHotSentChecked(*count); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "hot-account history verified up to %d sent transactions\n", *count)
 	}
 	return nil
 }

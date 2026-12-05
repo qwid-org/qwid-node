@@ -64,3 +64,26 @@ func TestParsePUBAReadsCommitments(t *testing.T) {
 		t.Fatalf("commitments not parsed: %+v", k)
 	}
 }
+
+func TestParsePUBAKeepsKeyAddresses(t *testing.T) {
+	a := "0102030405060708090a0b0c0d0e0f1011121314"
+	b := "1112131415161718191a1b1c1d1e1f2021222324"
+	k, err := ParsePUBA([]byte(`{"hasPrimary":true,"addresses":[{"address":"` + a + `","primary":true},{"address":"` + b + `","primary":false},{"address":"zz","primary":true}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(k.Keys) != 2 {
+		t.Fatalf("keys %+v, want the two well-formed addresses", k.Keys)
+	}
+	var wa, wb [common.AddressLength]byte
+	for i := range wa {
+		wa[i] = byte(i + 1)
+		wb[i] = byte(i + 0x11)
+	}
+	if !k.HasKey(wa, true) || !k.HasKey(wb, false) {
+		t.Fatal("registered key not found")
+	}
+	if k.HasKey(wa, false) || k.HasKey(wb, true) {
+		t.Fatal("a key matched in the wrong slot")
+	}
+}

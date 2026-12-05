@@ -226,7 +226,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 	if r := wallet.SendRefusal(keys, false, false, false); r != "" {
 		return hash, nil, errors.New(r)
 	}
-	if !CanSignWith(keys, !primary) {
+	if !CanSignWith(keys, w, !primary) {
 		return hash, nil, errors.New("the sale account has no registered key of the signature scheme in force; the node would refuse the delivery (after a primary pause: register the committed spare, runbook)")
 	}
 	if err := tx.Sign(w, primary); err != nil {
@@ -236,15 +236,31 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 	return hash, tx.GetBytes(), nil
 }
 
-// CanSignWith reports whether an identity with keys can sign a transaction the
-// node accepts: it has a registered key of the scheme in force - the primary
-// while it is live, the secondary once the primary is paused. (PUBA's
-// HasPrimary/HasSecondary already mean "a key of the CURRENT scheme".)
-func CanSignWith(keys wallet.RegisteredKeys, primaryPaused bool) bool {
-	if primaryPaused {
-		return keys.HasSecondary
+// CanSignWith reports whether w can sign a transaction the node accepts for an
+// identity with keys: w's OWN key of the scheme in force - the primary while
+// it is live, the secondary once the primary is paused - is registered in
+// force, and is of that scheme's key length. PUBA's HasPrimary/HasSecondary
+// alone are not enough: they compare key lengths only, so after a replacement
+// by a scheme with the same key length (Falcon-512 -> Falcon-padded-512) the
+// superseded key still passes. Same rule as services.SigningSlot, which
+// compares key bytes; a key's address is the hash of its bytes and slot.
+func CanSignWith(keys wallet.RegisteredKeys, w *wallet.Wallet, primaryPaused bool) bool {
+	if w == nil {
+		return false
 	}
-	return keys.HasPrimary
+	primary := !primaryPaused
+	pk, n, has := w.Account1.PublicKey.GetBytes(), common.PubKeyLength(false), keys.HasPrimary
+	if !primary {
+		pk, n, has = w.Account2.PublicKey.GetBytes(), common.PubKeyLength2(false), keys.HasSecondary
+	}
+	if !has || len(pk) == 0 || len(pk) != n {
+		return false
+	}
+	own, err := common.PubKeyToAddress(pk, primary)
+	if err != nil {
+		return false
+	}
+	return keys.HasKey(own.ByteValue, primary)
 }
 
 // StampHeight returns the QWID height stamped in a delivery's signed bytes
@@ -280,6 +296,11 @@ type Client interface {
 	CanSign() (bool, error)
 	Height() (int64, error)
 	Balance(common.Address) (int64, error)
+	// SentHistory returns how many transactions a has sent on chain (its
+	// SentCount) and the hashes of the most recent of them, oldest first:
+	// recent[i] is sent-history entry count-len(recent)+i. The node returns
+	// at most 50.
+	SentHistory(a common.Address) (count int64, recent [][32]byte, err error)
 	Location(hash [32]byte) (Location, error)
 	Broadcast(txBytes []byte) error
 	PendingFrom(common.Address) ([]PendingTx, error)
@@ -330,6 +351,27 @@ func (c *RPCClient) Balance(a common.Address) (int64, error) {
 	return acc.Balance, nil
 }
 
+// SentHistory implements Client (RPC DETS: the account with its SentCount and
+// its last 50 sent-transaction hashes).
+func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
+	reply := c.request(append([]byte("DETS"), a.GetBytes()...))
+	if len(reply) < 2 || string(reply[:2]) != "AC" {
+		return 0, nil, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
+	}
+	var acc account.Account
+	if err := acc.Unmarshal(reply[2:]); err != nil {
+		return 0, nil, fmt.Errorf("DETS account: %w", err)
+	}
+	if int64(len(acc.TransactionsSender)) > acc.SentCount {
+		return 0, nil, fmt.Errorf("DETS account: %d sent hashes but SentCount %d", len(acc.TransactionsSender), acc.SentCount)
+	}
+	recent := make([][32]byte, len(acc.TransactionsSender))
+	for i, h := range acc.TransactionsSender {
+		copy(recent[i][:], h.GetBytes())
+	}
+	return acc.SentCount, recent, nil
+}
+
 // Account returns a's bare account encoding, as BuildDelivery takes it.
 func (c *RPCClient) Account(a common.Address) ([]byte, error) {
 	reply := c.request(append([]byte("DETS"), a.GetBytes()...))
@@ -369,7 +411,7 @@ func (c *RPCClient) CanSign() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("PUBA: %w", err)
 	}
-	return CanSignWith(keys, common.IsPaused()), nil
+	return CanSignWith(keys, c.W, common.IsPaused()), nil
 }
 
 // RefreshEncryption reads the node's schemes (RPC ENCR, as the website's

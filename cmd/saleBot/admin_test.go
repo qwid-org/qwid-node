@@ -83,3 +83,42 @@ func TestIsAdminCommand(t *testing.T) {
 		t.Fatal("bot flags taken for an admin command")
 	}
 }
+
+func TestAdminAckHotTxAndHotChecked(t *testing.T) {
+	p := adminStore(t)
+	var out bytes.Buffer
+	h := strings.Repeat("ab", 32)
+	if err := runAdmin([]string{"ack-hot-tx", "-store", p, "-hash", "0x" + h, "-note", "sweep"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{
+		{"ack-hot-tx", "-store", p},
+		{"ack-hot-tx", "-store", p, "-hash", "abcd"},
+		{"hot-checked", "-store", p},
+		{"hot-checked", "-store", p, "-count", "-2"},
+	} {
+		if err := runAdmin(bad, &out); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	if err := runAdmin([]string{"hot-checked", "-store", p, "-count", "60"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want [32]byte
+	for i := range want {
+		want[i] = 0xab
+	}
+	if !st.KnownHotTx(want) {
+		t.Fatal("acked hash unknown")
+	}
+	if n, ok := st.HotSentChecked(); !ok || n != 60 {
+		t.Fatalf("checked = %d, %v", n, ok)
+	}
+	if !isAdminCommand([]string{"ack-hot-tx"}) || !isAdminCommand([]string{"hot-checked"}) {
+		t.Fatal("new commands not recognised")
+	}
+}

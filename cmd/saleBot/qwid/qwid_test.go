@@ -160,6 +160,24 @@ func withKeys(t *testing.T, keys wallet.RegisteredKeys, err error) {
 	t.Cleanup(func() { registeredKeys = old })
 }
 
+// ownKeys returns k with w's own primary and secondary keys listed as
+// registered in force (PUBA "addresses").
+func ownKeys(t *testing.T, w *wallet.Wallet, k wallet.RegisteredKeys) wallet.RegisteredKeys {
+	t.Helper()
+	k.Keys = append([]wallet.RegisteredKey(nil), k.Keys...)
+	for _, s := range []struct {
+		pk      []byte
+		primary bool
+	}{{w.Account1.PublicKey.GetBytes(), true}, {w.Account2.PublicKey.GetBytes(), false}} {
+		a, err := common.PubKeyToAddress(s.pk, s.primary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.Keys = append(k.Keys, wallet.RegisteredKey{Address: a.ByteValue, Primary: s.primary})
+	}
+	return k
+}
+
 var openKeys = wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: common.RecoveryBindAddress}
 
 func escrowAccount(w *wallet.Wallet) []byte {
@@ -168,7 +186,7 @@ func escrowAccount(w *wallet.Wallet) []byte {
 
 func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	w := newTestWallet(t)
-	withKeys(t, openKeys, nil)
+	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 
 	hash, txBytes, err := BuildDelivery(w, to, 123456789, 1000, escrowAccount(w))
@@ -215,12 +233,12 @@ func TestBuildDeliveryRefusals(t *testing.T) {
 	w := newTestWallet(t)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 
-	withKeys(t, wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}, nil)
+	withKeys(t, ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}), nil)
 	if _, _, err := BuildDelivery(w, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "spare") {
 		t.Errorf("unopened account: got %v, want spare-rule refusal", err)
 	}
 
-	withKeys(t, openKeys, nil)
+	withKeys(t, ownKeys(t, w, openKeys), nil)
 	if _, _, err := BuildDelivery(w, common.GetDexAccountAddress(), 1, 1, escrowAccount(w)); err == nil {
 		t.Error("special recipient accepted")
 	}
@@ -346,7 +364,7 @@ func decimalToUnits(s string) (int64, error) {
 
 func TestBroadcastRoundTrip(t *testing.T) {
 	w := newTestWallet(t)
-	withKeys(t, openKeys, nil)
+	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 	_, txBytes, err := BuildDelivery(w, to, 100, 10, escrowAccount(w))
 	if err != nil {
@@ -429,7 +447,7 @@ func TestRefreshEncryptionFollowsTheNode(t *testing.T) {
 
 func TestStampHeight(t *testing.T) {
 	w := newTestWallet(t)
-	withKeys(t, openKeys, nil)
+	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 	_, txBytes, err := BuildDelivery(w, to, 100, 4321, escrowAccount(w))
 	if err != nil {
@@ -444,34 +462,56 @@ func TestStampHeight(t *testing.T) {
 }
 
 func TestCanSignWith(t *testing.T) {
+	w := newTestWallet(t)
+	// What CanSignWith checks depends on the scheme lengths in force, which
+	// the test wallet was made for; the cases below pause nothing globally.
+	paused := common.IsPaused()
+	other := wallet.RegisteredKeys{Keys: []wallet.RegisteredKey{{Address: [20]byte{1, 2, 3}, Primary: true}, {Address: [20]byte{4, 5, 6}, Primary: false}}}
 	for _, c := range []struct {
-		name          string
-		keys          wallet.RegisteredKeys
-		primaryPaused bool
-		want          bool
+		name string
+		keys wallet.RegisteredKeys
+		w    *wallet.Wallet
+		want bool
 	}{
-		{"primary live, primary key", wallet.RegisteredKeys{HasPrimary: true}, false, true},
-		{"primary live, only secondary", wallet.RegisteredKeys{HasSecondary: true}, false, false},
-		// After a pause: the hot account opened with a spare COMMITMENT only
-		// has no secondary key registered until the spare registers itself.
-		{"primary paused, spare only committed", wallet.RegisteredKeys{HasPrimary: true, SpareCommit: common.RecoveryBindAddress}, true, false},
-		{"primary paused, spare registered", wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true}, true, true},
-		{"no keys", wallet.RegisteredKeys{}, false, false},
+		{"own keys of both slots, scheme in force", ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true}), w, true},
+		{"own key listed, but no key of the scheme in force", ownKeys(t, w, wallet.RegisteredKeys{}), w, false},
+		// After a replacement by a scheme with the same key length the slot
+		// still reads as "a key of the current length": only the bytes tell
+		// the superseded key apart.
+		{"a key of the right length, not ours", func() wallet.RegisteredKeys {
+			k := other
+			k.HasPrimary, k.HasSecondary = true, true
+			return k
+		}(), w, false},
+		{"no wallet", ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true}), nil, false},
+		{"no keys", wallet.RegisteredKeys{}, w, false},
 	} {
-		if got := CanSignWith(c.keys, c.primaryPaused); got != c.want {
+		if got := CanSignWith(c.keys, c.w, paused); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+	// The slot follows the pause: own key registered only in the slot that
+	// is not in force -> cannot sign.
+	k := wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true}
+	own := ownKeys(t, w, wallet.RegisteredKeys{})
+	for _, rk := range own.Keys {
+		if rk.Primary == paused { // keep only the slot NOT in force
+			k.Keys = append(k.Keys, rk)
+		}
+	}
+	if CanSignWith(k, w, paused) {
+		t.Error("own key of the other slot only: want false")
 	}
 }
 
 func TestRPCClientCanSign(t *testing.T) {
 	w := newTestWallet(t)
 	c := &RPCClient{W: w}
-	withKeys(t, wallet.RegisteredKeys{HasPrimary: !common.IsPaused(), HasSecondary: common.IsPaused()}, nil)
+	withKeys(t, ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: !common.IsPaused(), HasSecondary: common.IsPaused()}), nil)
 	if ok, err := c.CanSign(); err != nil || !ok {
 		t.Fatalf("CanSign = %v, %v; want true", ok, err)
 	}
-	withKeys(t, wallet.RegisteredKeys{HasPrimary: common.IsPaused(), HasSecondary: !common.IsPaused()}, nil)
+	withKeys(t, ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: common.IsPaused(), HasSecondary: !common.IsPaused()}), nil)
 	if ok, err := c.CanSign(); err != nil || ok {
 		t.Fatalf("CanSign = %v, %v; want false (no key of the scheme in force)", ok, err)
 	}
@@ -494,7 +534,15 @@ func TestBuildDeliveryRefusesWithoutKeyOfLiveScheme(t *testing.T) {
 	} else {
 		keys.HasSecondary, keys.AnySecondary = true, true
 	}
-	withKeys(t, keys, nil)
+	withKeys(t, ownKeys(t, w, keys), nil)
+	if _, _, err := BuildDelivery(w, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
+		t.Fatalf("got %v, want a missing-key refusal", err)
+	}
+	// A key of the scheme in force is registered, but it is not the wallet's
+	// own (a superseded key of the same length): refused too.
+	other := wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true, AnyPrimary: true, AnySecondary: true, SpareCommit: common.RecoveryBindAddress,
+		Keys: []wallet.RegisteredKey{{Address: [20]byte{9}, Primary: true}, {Address: [20]byte{8}, Primary: false}}}
+	withKeys(t, other, nil)
 	if _, _, err := BuildDelivery(w, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
 		t.Fatalf("got %v, want a missing-key refusal", err)
 	}
@@ -522,5 +570,28 @@ func TestSettledNotBeforeEscrowDelay(t *testing.T) {
 	}
 	if EscrowDelayBlocks != 17280 {
 		t.Fatalf("EscrowDelayBlocks = %d, want 17280 (the hot account's delay)", EscrowDelayBlocks)
+	}
+}
+
+func TestRPCClientSentHistory(t *testing.T) {
+	h1, h2 := common.Hash{}, common.Hash{}
+	h1.Set(bytes.Repeat([]byte{0xa1}, 32))
+	h2.Set(bytes.Repeat([]byte{0xa2}, 32))
+	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000, SentCount: 7, TransactionsSender: []common.Hash{h1, h2}}
+	f := &fakeCall{replies: map[string][]byte{"DETS": append([]byte("AC"), acc.Marshal()...)}}
+	c := &RPCClient{W: newTestWallet(t), call: f.call}
+	n, recent, err := c.SentHistory(addr(t, acc.Address[:]))
+	if err != nil || n != 7 || len(recent) != 2 || recent[0][0] != 0xa1 || recent[1][0] != 0xa2 {
+		t.Fatalf("SentHistory = %d %x %v", n, recent, err)
+	}
+	// More hashes than the count: a malformed answer, never trusted.
+	acc.SentCount = 1
+	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
+		t.Fatal("inconsistent history accepted")
+	}
+	f.replies["DETS"] = []byte("Timeout")
+	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
+		t.Fatal("timeout read as an empty history")
 	}
 }

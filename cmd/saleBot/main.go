@@ -10,8 +10,8 @@
 //
 // The QWID wallet password is read from the terminal without echo.
 //
-// Offline store commands (admin.go): saleBot release -store FILE -id N, and
-// saleBot park-restored -store FILE.
+// Offline store commands (admin.go): saleBot release, park-restored,
+// ack-hot-tx and hot-checked, each with -store FILE.
 package main
 
 import (

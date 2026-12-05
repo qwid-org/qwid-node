@@ -270,3 +270,57 @@ func TestParkRestoredMovesUnsignedAcceptsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestHotSentGuardState(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.json")
+	st, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.HotSentChecked(); ok {
+		t.Fatal("a new store reports an initialised guard")
+	}
+	foundation := [32]byte{7}
+	if err := st.AckHotTx(foundation, "sweep"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.HotSentChecked(); ok {
+		t.Fatal("an ack initialised the guard")
+	}
+	if err := st.SetHotSentChecked(12); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetHotSentChecked(-1); err == nil {
+		t.Fatal("negative index accepted")
+	}
+	delivery := [32]byte{9}
+	r := Record{ID: 1, State: StateSeen}
+	if err := st.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []State{StateAcceptSent, StateAccepted} {
+		r.State = s
+		if err := st.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.State, r.QwidTxHash, r.QwidTxBytes = StateSigned, delivery, []byte{1}
+	if err := st.Put(r); err != nil {
+		t.Fatal(err)
+	}
+
+	// Survives a reopen.
+	st2, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := st2.HotSentChecked(); !ok || n != 12 {
+		t.Fatalf("checked = %d, %v; want 12, true", n, ok)
+	}
+	if !st2.KnownHotTx(foundation) || !st2.KnownHotTx(delivery) {
+		t.Fatal("acked or stored delivery not known")
+	}
+	if st2.KnownHotTx([32]byte{5}) || st2.KnownHotTx([32]byte{}) {
+		t.Fatal("unknown or zero hash reported known")
+	}
+}
