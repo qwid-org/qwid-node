@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -1393,6 +1394,17 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]interface{}{"tokens": tokens})
 }
 
+// tokenDecimalsFunc returns a DEX token's decimals from the node's registered
+// token list (LTKN). Token amounts are scaled by them, never by the coin's 8
+// decimals. A variable so tests can stand in for the node.
+var tokenDecimalsFunc = func(wl *wallet.Wallet, token common.Address) (uint8, error) {
+	reply := clientrpc.Call(SignMessage(wl, []byte("LTKN")))
+	if bytes.Equal(reply, []byte("Timeout")) {
+		return 0, fmt.Errorf("the node did not answer the token list request")
+	}
+	return transactionsDefinition.TokenDecimalsFromLTKN(reply, token)
+}
+
 func GetPools(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]interface{}{"pools": []interface{}{}})
 }
@@ -2169,11 +2181,18 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	m = append(m, coinAddr.GetBytes()...)
 	reply := clientrpc.Call(SignMessage(wl, m))
 
+	// Token amounts are shown in the token's own decimals; when they are
+	// unknown (unregistered token, no node answer) no token amount is shown
+	// rather than one at the wrong scale.
+	decimals, decErr := tokenDecimalsFunc(wl, coinAddr)
+
 	poolInfo := map[string]interface{}{}
 	if len(reply) > 8 {
 		dexAcc := account.DexAccount{}
 		if err := dexAcc.Unmarshal(reply); err == nil {
-			poolInfo["tokenPool"] = account.Int64toFloat64(dexAcc.TokenPool)
+			if decErr == nil {
+				poolInfo["tokenPool"] = account.Int64toFloat64ByDecimals(dexAcc.TokenPool, decimals)
+			}
 			poolInfo["coinPool"] = account.Int64toFloat64(dexAcc.CoinPool)
 		}
 	}
@@ -2183,21 +2202,27 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	// a referrer-less GET. The balance lookup runs a view on a contract the
 	// caller names; only an authenticated session (whose SameSite=Strict
 	// cookie a cross-site request never carries) may trigger it.
-	if walletReady(wl) && isAuthed(r) {
+	if decErr == nil && walletReady(wl) && isAuthed(r) {
 		// Get token balance
 		m = []byte("GTBL")
 		m = append(m, wl.MainAddress.GetBytes()...)
 		m = append(m, coinAddr.GetBytes()...)
 		reply = clientrpc.Call(SignMessage(wl, m))
 		if len(reply) == 32 {
-			holdings["tokenBalance"] = account.Int64toFloat64(common.GetInt64FromSCByte(reply))
+			holdings["tokenBalance"] = account.Int64toFloat64ByDecimals(common.GetInt64FromSCByte(reply), decimals)
 		}
 	}
 
-	jsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"pool":     poolInfo,
 		"holdings": holdings,
-	})
+	}
+	if decErr == nil {
+		resp["tokenDecimals"] = decimals
+	} else {
+		resp["tokenError"] = decErr.Error()
+	}
+	jsonResponse(w, resp)
 }
 
 func ExecuteDex(w http.ResponseWriter, r *http.Request) {
@@ -2246,18 +2271,24 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokenAm, err := common.CoinToBaseUnitsChecked(req.TokenAmount)
-
-	if err != nil {
-
-		jsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
-
-		return
-
-	}
 	qwdAm, err := common.CoinToBaseUnitsChecked(req.QwdAmount)
 	if err != nil {
 		jsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
+		jsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
+		return
+	}
+	// The token amount is in the token's own decimals, not the coin's.
+	decimals, err := tokenDecimalsFunc(wl, coinAddr)
+	if err != nil {
+		jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	tokenAm, err := common.ToBaseUnitsChecked(req.TokenAmount, decimals)
+	if err != nil {
+		jsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -2385,8 +2416,18 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// AUD-M6: amount and limit are converted with checks, before anything is
-	// signed; a limit that rounds to 0 would silently mean "no limit".
-	am, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit)
+	// signed; a limit that rounds to 0 would silently mean "no limit". The
+	// amount is in tokens, scaled by the token's own decimals.
+	if err := transactionsDefinition.DexOrderPrecheck(req.Amount, req.Limit); err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	decimals, err := tokenDecimalsFunc(wl, coinAddr)
+	if err != nil {
+		jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	am, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit, decimals)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return

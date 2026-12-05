@@ -6,12 +6,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // AUD-M6: TradeDex refuses an unusable amount or limit before the account is
 // opened or anything is signed.
 func TestTradeDexRefusesBadAmounts(t *testing.T) {
 	wl := newOpeningTestWallet(t)
+	savedDec := tokenDecimalsFunc
+	tokenDecimalsFunc = func(common.Address) (uint8, error) { return 8, nil }
+	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
 	tok := "00000000000000000000000000000000000000aa"
 	cases := map[string]string{
 		"limit rounds to 0": `"amount":1,"limit":0.000000004`,

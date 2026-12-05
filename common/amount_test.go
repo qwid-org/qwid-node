@@ -53,3 +53,38 @@ func TestCoinToBaseUnitsChecked(t *testing.T) {
 		}
 	}
 }
+
+// DEX token amounts are scaled by the token's own decimals, not the coin's.
+func TestToBaseUnitsCheckedUsesDecimals(t *testing.T) {
+	cases := []struct {
+		amount   float64
+		decimals uint8
+		want     int64
+	}{
+		{1, 2, 100},
+		{1.25, 2, 125},
+		{0.01, 2, 1},
+		{3, 0, 3},
+		{1, 18, 1000000000000000000},
+		{2, 8, 200000000},
+	}
+	for _, c := range cases {
+		got, err := ToBaseUnitsChecked(c.amount, c.decimals)
+		if err != nil || got != c.want {
+			t.Fatalf("ToBaseUnitsChecked(%v, %d) = %d, %v; want %d", c.amount, c.decimals, got, err, c.want)
+		}
+	}
+	for _, c := range []struct {
+		amount   float64
+		decimals uint8
+	}{
+		{0.001, 2}, // more decimals than the token has
+		{0.5, 0},   // a 0-decimal token has no fractions
+		{100, 18},  // 1e20 base units: beyond int64
+		{-1, 2},
+	} {
+		if _, err := ToBaseUnitsChecked(c.amount, c.decimals); err == nil {
+			t.Fatalf("ToBaseUnitsChecked(%v, %d) must be refused", c.amount, c.decimals)
+		}
+	}
+}
