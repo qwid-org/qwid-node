@@ -90,7 +90,7 @@ go test -v ./wallet       # verbose output
 
 ### Database Prefix System
 
-RocksDB uses 2-byte prefixes: `BI` (blocks), `TT` (transactions), `AC` (accounts), `SA` (staking), `DA` (DEX), `PK` (public keys), `HB` (headers), `BH` (blocks by height), `EV` (EVM state snapshots, store-on-change), `HS`/`HR` (per-account sent/received tx-history index), `SC` (state commit marker: state root after a height, written last after all its snapshots; startup accepts a height only if it exists and matches the loaded state), `PJ` (pubkey registration journal, undone on rewind), `PR` (pubkey registration height - the historical key registry: block application reads keys as of the parent block via `pubkeys.*AsOf`, never the live registry - for transactions and for the oracle proofs and attestations a block embeds alike (`Transaction.VerifyNonceAsOf`; their binding authentication runs in `VerifyStakeDependent`, after the parent's registrations and scheme breaks are applied - `CheckBaseBlock`'s run is a precheck that in batched sync sees the pre-batch registry, audit 2026-12-04 H1); no record = height 0; a ninth byte 1 marks a voidable registration), `PB` (heights of the blocks that marked a signature scheme as broken; trimmed on rewind), `PS` (signature schemes the chain replaced, with the replacing block's height; trimmed on rewind).
+RocksDB uses 2-byte prefixes: `BI` (blocks), `TT` (transactions), `AC` (accounts), `SA` (staking), `DA` (DEX), `PK` (public keys), `HB` (headers), `BH` (blocks by height), `EV` (EVM state snapshots, store-on-change), `HS`/`HR` (per-account sent/received tx-history index), `SC` (state commit marker: state root after a height, written last after all its snapshots; startup accepts a height only if it exists and matches the loaded state), `PJ` (pubkey registration journal, undone on rewind), `PR` (pubkey registration height - the historical key registry: block application reads keys as of the parent block via `pubkeys.*AsOf`, never the live registry - for transactions and for the oracle proofs and attestations a block embeds alike (`Transaction.VerifyNonceAsOf`; their binding authentication runs in `VerifyStakeDependent`, after the parent's registrations and scheme breaks are applied - `CheckBaseBlock`'s run is a precheck that in batched sync sees the pre-batch registry, audit 2026-12-04 H1); no record = height 0; a ninth byte 1 marks a voidable registration), `PB` (heights of the blocks that marked a signature scheme as broken; trimmed on rewind), `PS` (signature schemes the chain replaced, with the replacing block's height; trimmed on rewind), `FK` (kept suffix, node-local: the blocks a fork rewind removed, `FK`+`META` the record, `FK`+height a block; re-applied if the adopted branch does not pass the old height within `services.ForkAdoptionWindow`, dropped once it does; `services/forkSuffix.go`, audit 2026-12-04 H2).
 
 State-size invariants: account snapshots must stay O(number of accounts) — per-account transaction history lives in the `HS`/`HR` index (`account/txHistory.go`) with only `SentCount`/`ReceivedCount` counters in state (a rewind restores the counters; re-applied txs overwrite the index tail). Staking detail entries older than `common.StakingDetailsRetentionBlocks` fold into one aggregate at key 0. Accounts/staking snapshots are written once per sync batch (per block on the live path), so snapshot heights have gaps — the highest stored height comes from a `prefix+"LAST"` meta key (`account/heightMeta.go`), never from contiguity-assuming search.
 
@@ -115,7 +115,28 @@ EVERY path, sync included; live nodes hold a block from the near future until
 its second and leave one stamped more than 15 s ago to sync
 (`nonceService.liveAdoption`). Two blocks at one height on the same parent:
 earlier second, then smaller ticket, then smaller hash (`BetterAtEqualHeight`);
-sync rewinds one block to take a better competing tip. Signature-scheme votes are
+sync rewinds one block to take a better competing tip. A fork rewind (sync's
+equal-height and deeper-fork paths) passes a pre-rewind gate first (audit
+2026-12-04 H2, `syncService.verifyCompetingBlock`/`strongerBranch`): the
+competing block must pass `CheckBaseBlock` against OUR block index-1 (declared
+difficulty, timestamp, body hash, RANDAO, proofs and attestations as of
+index-1) and its producer must be eligible (`blocks.ProducerEligibleIn`) in the
+staking snapshot of index-1, read without touching the live state
+(`account.ReadStakingSnapshotNear`; the nearest one below, refused more than
+`MinNumberOfBlocksInStake` lower); and its branch must beat ours - authentic
+linked headers (`linkedHeader`: signature, link, merkle list, timestamp,
+`ValidDifficulty`, lottery) above our height, or as high with the fork block
+winning `BetterAtEqualHeight` against ours. The answer to a fork request lies
+below our height, so the branch evidence from the batch that caused it travels
+with the request (`branchEvidence`). An adopted fork rewinds through
+`services.RewindForFork`, which keeps the removed blocks (`FK`) and re-applies
+them, with full validation, if the branch does not pass the old height within
+`ForkAdoptionWindow` (5 min; the sync loop's `settleKeptSuffix`); the branch
+given up on is refused for an hour (`IsAbandonedFork`). `CheckLottery` alone
+trusts the declared difficulty: never act on it without `CheckBaseBlock`.
+Producers re-verify stored oracle proofs and attestations against the parent's
+registry before embedding them (`AuthorizedOracleProofs`,
+`AuthorizedAttestations`, audit 2026-12-04 H1b). Signature-scheme votes are
 counted from the signed nonces embedded in the block (`OracleProofs`) against
 the parent's stake (`blocks/encryptionVote.go`). Every consensus threshold (price, pause,
 replace, un-pause) divides by the stake that can vote -

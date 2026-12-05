@@ -296,6 +296,12 @@ var (
 	// snapshot so the snapshot stops growing with transaction history.
 	TxHistorySentDBPrefix     = [2]byte{'H', 'S'}
 	TxHistoryReceivedDBPrefix = [2]byte{'H', 'R'}
+	// KeptSuffixDBPrefix holds the blocks a fork rewind removed from our chain,
+	// so they can be re-applied if the adopted branch does not pass the old
+	// tip in time (services/forkSuffix.go, audit 2026-12-04 H2): prefix+"META"
+	// is the record, prefix+height(8) a kept block. Node-local, never in the
+	// state root.
+	KeptSuffixDBPrefix = [2]byte{'F', 'K'}
 )
 
 // SnapshotRetentionBlocks is how far back a dense run of account/staking/DEX

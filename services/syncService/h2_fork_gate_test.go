@@ -1,0 +1,299 @@
+package syncServices
+
+import (
+	"testing"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/transactionsPool"
+)
+
+// Audit 2026-12-04 H2: the pre-rewind gate. A peer's block that differs from
+// ours used to rewind the node once it was hashed as declared, signed by some
+// registered key, linked to our parent and won its lottery at the difficulty
+// it declared itself - so any account with one registered key could make every
+// node it served delete its recent blocks, ~22 at a time. A rewind now needs a
+// competing block that is valid on our parent (CheckBaseBlock) from a producer
+// eligible in our parent's staking snapshot, on a branch stronger than ours.
+
+// h2Key is a registered operator key.
+type h2Key struct {
+	s  oqs.Signature
+	op common.Address
+}
+
+func newH2Key(t *testing.T) *h2Key {
+	t.Helper()
+	k := &h2Key{}
+	if err := k.s.Init(common.SigName(), nil); err != nil {
+		t.Skipf("liboqs unavailable: %v", err)
+	}
+	pub, err := k.s.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.op, err = common.PubKeyToAddress(pub, true); err != nil {
+		t.Fatal(err)
+	}
+	var pk common.PubKey
+	if err := pk.Init(pub, k.op); err != nil {
+		t.Fatal(err)
+	}
+	pk.MainAddress = k.op
+	if err := blocks.StorePubKey(pk); err != nil {
+		t.Fatal(err)
+	}
+	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+const h2Supply = int64(1_000_000_000_000_000)
+
+// storeH2Chain stores our chain 0..top: unsigned blocks stamped at second 0,
+// with accounts and staking snapshots at every height in which producer
+// operates delegated account 1 with the node minimum, staked at height 1.
+func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
+	t.Helper()
+	for i := 0; i < 256; i++ {
+		account.StakingAccounts[i] = account.StakingAccountsType{
+			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
+		}
+	}
+	staked := int64(0)
+	if producer != nil {
+		staked = common.MinStakingForNode
+		var op, del [common.AddressLength]byte
+		copy(op[:], producer.op.GetBytes())
+		delAddr := common.GetDelegatedAccountAddress(1)
+		copy(del[:], delAddr.GetBytes())
+		account.StakingAccounts[1].AllStakingAccounts[op] = account.StakingAccount{
+			StakedBalance:      staked,
+			DelegatedAccount:   del,
+			Address:            op,
+			OperationalAccount: true,
+			LastStakeHeight:    1,
+			StakingDetails:     map[int64][]account.StakingDetail{1: {{Amount: staked, LastUpdated: 1}}},
+		}
+	}
+	holder := [common.AddressLength]byte{1, 2, 3}
+	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
+		holder: {Address: holder, Balance: h2Supply - staked},
+	}}
+	chain := make([]blocks.Block, 0, top+1)
+	prev := common.EmptyHash()
+	for h := int64(0); h <= top; h++ {
+		if err := account.StoreAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		if err := account.StoreStakingAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		bl := unsignedTestBlock(t, h, prev, h2Supply, 0)
+		if err := bl.StoreBlock(); err != nil {
+			t.Fatal(err)
+		}
+		chain = append(chain, bl)
+		prev = bl.BlockHash
+	}
+	return chain
+}
+
+// withH2Chain prepares our chain at height 60 with producer staked, and
+// restores the globals the sync handler mutates.
+func withH2Chain(t *testing.T, producer func() *h2Key) ([]blocks.Block, *h2Key) {
+	t.Helper()
+	withTempDB(t)
+	blocks.InitStateDB()
+	withPubKeyTrie(t)
+	savedTrie := transactionsPool.GlobalMerkleTree
+	transactionsPool.InitPermanentTrie()
+	t.Cleanup(func() { transactionsPool.GlobalMerkleTree = savedTrie })
+	k := producer()
+	chain := storeH2Chain(t, 60, k)
+	savedH, savedMax, savedShift := common.GetHeight(), common.GetHeightMax(), common.ShiftToPastInReset
+	t.Cleanup(func() {
+		common.SetHeight(savedH)
+		common.SetHeightMax(savedMax)
+		common.ShiftToPastInReset = savedShift
+	})
+	common.SetHeight(60)
+	common.SetHeightMax(70)
+	common.ShiftToPastInReset = 1
+	clearHeaderRequests(requestedPeer)
+	lastForkHeaderRequestMutex.Lock()
+	delete(lastForkHeaderRequest, requestedPeer)
+	lastForkHeaderRequestMutex.Unlock()
+	return chain, k
+}
+
+// h2Stamp is the second fork blocks at height h are stamped with: in the
+// past, ten seconds apart, and always later than our chain's (second 0), so
+// at equal height our blocks win the order (BetterAtEqualHeight).
+func h2Stamp(h int64) int64 {
+	return common.GetCurrentTimeStampInSecond() - 100_000 + 10*h
+}
+
+// h2Block is a block on parent, produced by k for delegated account 1, that
+// is valid on parent in every respect that needs no state: the difficulty
+// that follows from the parent's, a winning nonce, body and header hashes,
+// RANDAO mix and scheme slots. difficultyDelta skews the declared difficulty.
+func h2Block(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32) blocks.Block {
+	t.Helper()
+	h := parent.GetHeader().Height + 1
+	ts := h2Stamp(h)
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegated := common.GetDelegatedAccountAddress(1)
+	bl := blocks.Block{
+		BaseBlock: blocks.BaseBlock{
+			BaseHeader: blocks.BaseHeader{
+				PreviousHash:     parent.BlockHash,
+				Difficulty:       blocks.AdjustDifficulty(parent.GetHeader().Difficulty, ts-parent.GetBlockTimeStamp()) + difficultyDelta,
+				Height:           h,
+				DelegatedAccount: delegated,
+				OperatorAccount:  k.op,
+				RootMerkleTree:   common.GetHashFromBytes(merkleRoot(nil)),
+				Encryption1:      enc1,
+				Encryption2:      enc2,
+			},
+			BlockTimeStamp:  ts,
+			Supply:          parent.GetBlockSupply(),
+			PriceOracleData: []byte{},
+			RandOracleData:  []byte{},
+		},
+		TransactionsHashes: []common.Hash{},
+	}
+	seed := make([]byte, 32)
+	seed[0], seed[1] = byte(h), byte(h>>8)
+	bl.BaseBlock.RandCommit, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = blocks.RandaoFields(parent, h, nil, seed)
+	body, err := bl.BaseBlock.CalcBodyHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl.BaseBlock.BaseHeader.BodyHash = body
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, k.op, delegated, parent, h)
+	digest, err := common.CalcHashToByte(bl.BaseBlock.BaseHeader.GetBytesWithoutSignature())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := k.s.Sign(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := common.GetSignatureFromBytes(append([]byte{0}, raw...), k.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl.BaseBlock.BaseHeader.Signature = sig
+	header := bl.GetHeader()
+	hh, err := header.CalcHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl.BaseBlock.BlockHeaderHash = hh
+	hash, err := bl.CalcBlockHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl.BlockHash = hash
+	return bl
+}
+
+// h2Branch builds n blocks by k on parent; the first may skew its difficulty.
+func h2Branch(t *testing.T, k *h2Key, parent blocks.Block, n int, firstDelta int32) []blocks.Block {
+	t.Helper()
+	out := make([]blocks.Block, 0, n)
+	for i := 0; i < n; i++ {
+		d := int32(0)
+		if i == 0 {
+			d = firstDelta
+		}
+		bl := h2Block(t, k, parent, d)
+		out = append(out, bl)
+		parent = bl
+	}
+	return out
+}
+
+func heightsFrom(first int64, n int) []int64 {
+	out := make([]int64, n)
+	for i := range out {
+		out[i] = first + int64(i)
+	}
+	return out
+}
+
+// The fixture itself: a block h2Block builds is valid on its parent.
+func TestH2FixtureBlockIsValidOnItsParent(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	bl := h2Block(t, k, chain[58], 0)
+	trie, err := blocks.CheckBaseBlock(bl, chain[58], false)
+	trie.Destroy()
+	if err != nil {
+		t.Fatalf("fixture block fails CheckBaseBlock: %v", err)
+	}
+}
+
+// (a) A longer branch whose first block declares a difficulty other than the
+// one that follows from our parent - its lottery "won" only at that declared
+// difficulty - must not rewind us, and neither must a block from a key that
+// is not an eligible producer.
+func TestH2InvalidDifficultyCandidateDoesNotRewind(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	branch := h2Branch(t, k, chain[58], 4, 7) // 59..62, longer than ours
+	recordHeaderRequest(requestedPeer, 50, 70)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(59, 4), branch))
+
+	assertChainIntact(t, 60)
+}
+
+func TestH2NonProducerCandidateDoesNotRewind(t *testing.T) {
+	var stranger *h2Key
+	chain, _ := withH2Chain(t, func() *h2Key {
+		stranger = newH2Key(t) // registered, but holds no stake
+		return newH2Key(t)
+	})
+	branch := h2Branch(t, stranger, chain[58], 4, 0)
+	recordHeaderRequest(requestedPeer, 50, 70)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(59, 4), branch))
+
+	assertChainIntact(t, 60)
+}
+
+// (b) A branch whose first block is valid and eligible but which is not
+// stronger than ours must not rewind us: it reaches only our height and our
+// block wins the equal-height order (earlier second).
+func TestH2WeakerBranchDoesNotRewind(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	branch := h2Branch(t, k, chain[58], 2, 0) // 59, 60: as long as ours
+	junk := unsignedTestBlock(t, 61, branch[1].BlockHash, 1, 0)
+	recordHeaderRequest(requestedPeer, 50, 70)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(59, 3), append(branch, junk)))
+
+	assertChainIntact(t, 60)
+}
+
+// (b) The answer to a fork request lies at or below our height by design; it
+// alone proves no stronger branch.
+func TestH2ForkAnswerWithoutEvidenceDoesNotRewind(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	branch := h2Branch(t, k, chain[58], 2, 0)
+	recordForkHeaderRequest(requestedPeer, 57, 60)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(57, 4), []blocks.Block{chain[57], chain[58], branch[0], branch[1]}))
+
+	assertChainIntact(t, 60)
+}

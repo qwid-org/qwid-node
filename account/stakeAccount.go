@@ -251,11 +251,16 @@ func StakeChangeRefusal(accb []byte, amount, height int64, n int) error {
 func MaturedStakeInDelegatedAccount(n int, height, window int64) int64 {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
-	if n <= 0 || n >= len(StakingAccounts) {
+	return maturedStakeOf(&StakingAccounts, n, height, window)
+}
+
+// maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s.
+func maturedStakeOf(s *[256]StakingAccountsType, n int, height, window int64) int64 {
+	if n <= 0 || n >= len(s) {
 		return 0
 	}
 	total := int64(0)
-	for _, sa := range StakingAccounts[n].AllStakingAccounts {
+	for _, sa := range s[n].AllStakingAccounts {
 		total += sa.StakedBalance
 		for h, details := range sa.StakingDetails {
 			if h <= 0 || h <= height-window || h > height {

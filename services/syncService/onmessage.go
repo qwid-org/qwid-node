@@ -718,6 +718,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		hmax := common.GetHeightMax()
 		forkAnswer := false
+		// carried: what this peer showed of its branch before we asked it for
+		// the headers that locate the fork point (audit 2026-12-04 H2).
+		var carried *branchEvidence
 		if len(indices) > 0 && len(indices) == len(blcks) {
 			first, last := indices[0], indices[0]
 			for _, i := range indices {
@@ -725,7 +728,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			// S2-01: act only on the answer to a request we sent this peer.
 			var ok bool
-			ok, forkAnswer = takeHeaderRequest(addr, first, last)
+			ok, forkAnswer, carried = takeHeaderRequestWithEvidence(addr, first, last)
 			if !ok {
 				logger.GetLogger().Printf("ignoring unsolicited sh from %s (heights %d..%d)", tcpip.PeerLabel(addr), first, last)
 				return
@@ -752,11 +755,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		// it is how the fork point is located (audit F3-03). Such a request is
 		// sent only after this peer served blocks above our height, so letting
 		// it through does not trade our chain for a shorter one.
-		// Equal height: the better of two competing tips wins (F-CONS-01).
+		// Equal height: the better of two competing tips wins (F-CONS-01). Our
+		// block is kept until the peer's replaces it (services.RewindForFork).
 		if indices[len(indices)-1] == h && !forkAnswer && betterTipAtOurHeight(blcks[len(blcks)-1], h) {
 			logger.GetLogger().Printf("block %d from %s wins over ours at equal height - rewinding one block to take it",
 				h, tcpip.PeerLabel(addr))
-			services.ResetAccountsAndBlocksSync(h - 1)
+			services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes()})
 			return
 		}
 		if indices[len(indices)-1] <= h && !forkAnswer {
@@ -826,19 +830,35 @@ func OnMessage(addr [4]byte, m []byte) {
 					continue
 				}
 				logger.GetLogger().Printf("Block hash mismatch at index %d - potential fork detected", index)
-				// S2-01: rewinding deletes blocks, so the competing block must
-				// prove itself first. Only a correctly hashed, producer-signed
-				// block that links to our own parent moves us back - and only to
-				// that common ancestor.
+				// S2-01, audit 2026-12-04 H2: rewinding deletes blocks, so the
+				// competing block must prove itself first - valid on our own
+				// parent, from an eligible producer (verifyCompetingBlock) - and
+				// its branch must beat ours: longer, or as long and better
+				// (strongerBranch). Only then do we move back, to that common
+				// ancestor, keeping our blocks until the branch passes our old
+				// height (services.RewindForFork).
 				switch verifyCompetingBlock(block, index) {
 				case forkVerified:
-					services.ResetAccountsAndBlocksSync(index - 1)
+					peerTip := branchTipFrom(blcks, indices, i, carried)
+					adopt, stronger := strongerBranch(block, index, peerTip, h)
+					if !stronger {
+						logger.GetLogger().Printf("competing branch from %s at %d reaches only %d, not stronger than ours at %d - not rewinding",
+							tcpip.PeerLabel(addr), index, peerTip, h)
+						return
+					}
+					services.RewindForFork(index-1, adopt)
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
 				case forkDeeper:
+					ev := evidenceFrom(blcks, indices, i, carried)
+					if ev.tip < h {
+						logger.GetLogger().Printf("competing branch from %s reaches only %d, below our %d - not looking for its fork point",
+							tcpip.PeerLabel(addr), ev.tip, h)
+						return
+					}
 					from := max(index-1-common.NumberOfHashesInBucket, 0)
 					logger.GetLogger().Printf("competing block %d from %s does not link to our block %d - asking for headers from %d",
 						index, tcpip.PeerLabel(addr), index-1, from)
-					sendForkHeaderRequest(addr, from, h)
+					sendForkHeaderRequest(addr, from, h, ev)
 				default:
 					logger.GetLogger().Printf("competing block %d from %s fails verification - not rewinding", index, tcpip.PeerLabel(addr))
 					tcpip.ReduceAndCheckIfBanIP(addr)
@@ -997,7 +1017,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if !parentFromPeer && !bytes.Equal(block.GetHeader().PreviousHash.GetBytes(), oldBlock.BlockHash.GetBytes()) {
 					from := max(h-common.NumberOfHashesInBucket, 0)
 					logger.GetLogger().Printf("block %d does not link to our tip %d - asking %s for headers from %d", index, index-1, tcpip.PeerLabel(addr), from)
-					sendForkHeaderRequest(addr, from, index)
+					sendForkHeaderRequest(addr, from, index, evidenceFrom(blcks, indices, i, carried))
 				} else {
 					tcpip.ReduceAndCheckIfBanIP(addr)
 				}

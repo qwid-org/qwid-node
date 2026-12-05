@@ -161,6 +161,14 @@ func ResetAccountsAndBlocksSync(height int64) {
 // ResetAccountsAndBlocksSyncLocked is ResetAccountsAndBlocksSync for callers that
 // already hold common.BlockMutex.
 func ResetAccountsAndBlocksSyncLocked(height int64) {
+	resetAccountsAndBlocksSyncLocked(height, nil)
+}
+
+// resetAccountsAndBlocksSyncLocked is the rewind. adopt is set by a fork
+// rewind (RewindForFork): the removed blocks are kept until the adopted
+// branch passes the old height (forkSuffix.go). Every rewind below a kept
+// record's fork point extends the record first.
+func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) {
 	logger.GetLogger().Println("reset to ", height)
 	if height < 0 {
 		logger.GetLogger().Println("try to reset from negative height")
@@ -181,6 +189,9 @@ func ResetAccountsAndBlocksSyncLocked(height int64) {
 		logger.GetLogger().Println("no state snapshot at height", height, "- rewinding to", target, "instead")
 		height = target
 	}
+	// H2: keep the blocks about to be removed (or extend a kept record down
+	// to the new target) before anything is deleted.
+	keepSuffixBeforeRewind(height, adopt)
 
 	if err := account.LoadAccounts(height); err != nil {
 		logger.GetLogger().Println("cannot load accounts at height", height, ":", err,
