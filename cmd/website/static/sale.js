@@ -77,34 +77,51 @@
         return ethers.formatUnits(base, 8) + ' QWD';
     }
 
-    function storageKey() {
-        return 'qwidSale:' + cfg.chainId + ':' + cfg.contract.toLowerCase() + ':' + cfg.qwidAddress;
+    // The purchase list is per session QWID address (and chain/contract), so
+    // one user of this browser never sees another user's purchases.
+    function storageKey(c) {
+        return 'qwidSale:' + c.chainId + ':' + c.contract.toLowerCase() + ':' + c.qwidAddress;
     }
 
-    function storedIds() {
+    function storedIds(c) {
         try {
-            const v = JSON.parse(localStorage.getItem(storageKey()) || '[]');
+            const v = JSON.parse(localStorage.getItem(storageKey(c)) || '[]');
             return Array.isArray(v) ? v.filter((x) => /^[0-9]+$/.test(String(x))).map(String) : [];
         } catch (e) {
             return [];
         }
     }
 
-    function rememberId(id) {
-        const ids = storedIds();
+    function rememberId(c, id) {
+        const ids = storedIds(c);
         if (!ids.includes(id)) ids.push(id);
-        localStorage.setItem(storageKey(), JSON.stringify(ids));
+        localStorage.setItem(storageKey(c), JSON.stringify(ids));
     }
 
+    // loadConfig asks the server again, every time: the logged-in user can
+    // change without a page reload (logout, another login), and the config
+    // carries the QWID address the QWD go to. On failure nothing stale stays.
     async function loadConfig() {
-        const res = await fetch('/api/sale/config');
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'The QWD sale is not available');
+        let res, data;
+        try {
+            res = await fetch('/api/sale/config');
+            data = await res.json();
+        } catch (e) {
+            res = null;
+        }
+        if (!res || !res.ok) {
+            cfg = null;
+            $('sale-qwid').textContent = '-';
+            $('sale-gate').textContent = '';
+            $('sale-purchases').textContent = '';
+            throw new Error((data && data.error) || 'The QWD sale is not available');
+        }
         cfg = data;
         $('sale-qwid').textContent = cfg.qwidAddress;
         $('sale-gate').textContent = cfg.gateOn
             ? 'This sale requires KYC approval of your account.'
             : '';
+        return cfg;
     }
 
     function injected() {
@@ -137,7 +154,7 @@
     async function connect() {
         setSaleAlert('');
         try {
-            if (!cfg) await loadConfig();
+            await loadConfig();
             const accounts = await injected().request({ method: 'eth_requestAccounts' });
             await ensureChain();
             account = ethers.getAddress(accounts[0]);
@@ -198,19 +215,28 @@
         const btn = $('sale-buy');
         btn.disabled = true;
         try {
+            // The address the buyer sees is the one QWD must go to: reload the
+            // config and refuse if the session's address is not that one.
+            const shown = $('sale-qwid').textContent;
+            const c = await loadConfig();
+            if (c.qwidAddress !== shown) {
+                refreshAll();
+                throw new Error('You are now logged in as a different user: QWD would go to ' + c.qwidAddress +
+                    ', not ' + shown + '. Check the address above and press Buy again.');
+            }
             const { asset, amount, qwd, sale } = await quote();
             const minQwd = qwd * 99n / 100n;
-            const voucher = cfg.gateOn ? await requestVoucher(await voucherMaxUsd(asset, amount, qwd, sale)) : '0x';
+            const voucher = c.gateOn ? await requestVoucher(await voucherMaxUsd(asset, amount, qwd, sale)) : '0x';
             const signer = await provider().getSigner();
-            const saleW = saleContract(signer);
-            const qwid = '0x' + cfg.qwidAddress;
+            const saleW = new ethers.Contract(c.contract, SALE_ABI, signer);
+            const qwid = '0x' + c.qwidAddress;
             let tx;
             if (asset === 'USDC') {
-                const usdc = new ethers.Contract(cfg.usdc, ERC20_ABI, signer);
-                const allowance = await usdc.allowance(account, cfg.contract);
+                const usdc = new ethers.Contract(c.usdc, ERC20_ABI, signer);
+                const allowance = await usdc.allowance(account, c.contract);
                 if (allowance < amount) {
                     setSaleAlert('Approve the USDC payment in your wallet...', false);
-                    await (await usdc.approve(cfg.contract, amount)).wait();
+                    await (await usdc.approve(c.contract, amount)).wait();
                 }
                 setSaleAlert('Confirm the purchase in your wallet...', false);
                 tx = await saleW.buyWithUSDC(qwid, amount, minQwd, voucher);
@@ -222,14 +248,14 @@
             const receipt = await tx.wait();
             let id = null;
             for (const log of receipt.logs) {
-                if (log.address.toLowerCase() !== cfg.contract.toLowerCase()) continue;
+                if (log.address.toLowerCase() !== c.contract.toLowerCase()) continue;
                 try {
                     const ev = saleW.interface.parseLog(log);
                     if (ev && ev.name === 'Purchased') id = ev.args.id.toString();
                 } catch (e) { /* another event */ }
             }
             if (id === null) throw new Error('Purchase sent (' + tx.hash + ') but its id was not found - check the status by id below.');
-            rememberId(id);
+            rememberId(c, id);
             setSaleAlert('Purchase #' + id + ' is pending. QWD arrive about 2 days after the Foundation accepts it.', false);
             refreshAll();
         } catch (e) {
@@ -318,8 +344,12 @@
 
     async function refreshAll() {
         const list = $('sale-purchases');
-        if (!cfg) return;
-        const ids = storedIds();
+        try {
+            await loadConfig();
+        } catch (e) {
+            return;
+        }
+        const ids = storedIds(cfg);
         list.textContent = '';
         if (ids.length === 0) {
             line(list, 'No purchases from this browser yet.', 'stat-label');
@@ -347,12 +377,13 @@
         }
     }
 
-    function track() {
+    async function track() {
         setSaleAlert('');
         const v = $('sale-track-id').value.trim();
         if (!/^[1-9][0-9]*$/.test(v)) { setSaleAlert('Enter a purchase id', true); return; }
-        if (!cfg) return;
-        rememberId(v);
+        let c;
+        try { c = await loadConfig(); } catch (e) { setSaleAlert(e.message, true); return; }
+        rememberId(c, v);
         $('sale-track-id').value = '';
         refreshAll();
     }
@@ -365,7 +396,7 @@
             setSaleAlert(e.message, true);
             return;
         }
-        refreshAll();
+        refreshAll(); // reloads the config itself, like every poll
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = setInterval(() => {
             if ($('panel-buy').classList.contains('active')) refreshAll();
