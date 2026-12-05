@@ -2,10 +2,13 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,7 +79,11 @@ func (u *UserRegistry) load() error {
 		}
 		return err
 	}
-	return json.Unmarshal(data, &u.users)
+	if err := json.Unmarshal(data, &u.users); err != nil {
+		return err
+	}
+	u.warnMissingWalletDirs()
+	return nil
 }
 
 func (u *UserRegistry) save() error {
@@ -180,6 +187,15 @@ func (u *UserRegistry) ExpireStale(username, email string) error {
 	return nil
 }
 
+// maxReleasedPerAddress bounds the released entries one address accumulates:
+// login tries only the newest ones (each costs a bcrypt), and a further stale
+// signup is not released once the address holds this many - Register then
+// refuses the address instead. Old released entries are never deleted: their
+// wallets may hold coins.
+const maxReleasedPerAddress = 3
+
+var errAddressReserved = errors.New("address reserved by released accounts")
+
 func (u *UserRegistry) expireOne(name string) error {
 	unlock := credLock(name)
 	defer unlock()
@@ -189,12 +205,27 @@ func (u *UserRegistry) expireOne(name string) error {
 	if !ok || !staleUnverified(e) { // changed since the scan
 		return nil
 	}
+	n := 0
+	for _, o := range u.users {
+		if o.ReleasedName != "" && ((e.Email != "" && o.ReleasedEmail == e.Email) || o.ReleasedName == name) {
+			n++
+		}
+	}
+	if n >= maxReleasedPerAddress {
+		return errAddressReserved
+	}
 	// '#' is in neither charset (normalizeEmail: a-z 0-9 . _ + - @; legacy
 	// usernames are never registered with it), so a released id collides with
 	// no address and no username.
 	newID := fmt.Sprintf("%s#%d", name, time.Now().Unix())
 	for i := 1; ; i++ {
-		if _, taken := u.users[newID]; !taken {
+		_, taken := u.users[newID]
+		if !taken && e.WalletDir != "" {
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(e.WalletDir), newID)); err == nil {
+				taken = true // never rename onto an existing directory
+			}
+		}
+		if !taken {
 			break
 		}
 		newID = fmt.Sprintf("%s#%d.%d", name, time.Now().Unix(), i)
@@ -234,8 +265,9 @@ func (u *UserRegistry) expireOne(name string) error {
 	return nil
 }
 
-// ReleasedIDs lists the released entries login name x reaches: those whose
-// address or name was x when they were released.
+// ReleasedIDs lists the released entries login name x reaches - those whose
+// address or name was x when they were released - newest first, at most
+// maxReleasedPerAddress.
 func (u *UserRegistry) ReleasedIDs(x string) []string {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
@@ -245,8 +277,45 @@ func (u *UserRegistry) ReleasedIDs(x string) []string {
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	sort.Slice(ids, func(i, j int) bool {
+		ti, tj := releasedAt(ids[i]), releasedAt(ids[j])
+		if ti != tj {
+			return ti > tj
+		}
+		return ids[i] > ids[j]
+	})
+	if len(ids) > maxReleasedPerAddress {
+		ids = ids[:maxReleasedPerAddress]
+	}
 	return ids
+}
+
+// releasedAt is the unix time in a released id (<name>#<unix>[.n]).
+func releasedAt(id string) float64 {
+	i := strings.LastIndex(id, "#")
+	if i < 0 {
+		return 0
+	}
+	f, _ := strconv.ParseFloat(id[i+1:], 64)
+	return f
+}
+
+// warnMissingWalletDirs logs, for operators, every entry whose wallet
+// directory is gone while a users/<name>#* directory exists: the trace of a
+// crash between moving a stale wallet and saving the registry. Nothing is
+// moved automatically.
+func (u *UserRegistry) warnMissingWalletDirs() {
+	for name, e := range u.users {
+		if e.WalletDir == "" {
+			continue
+		}
+		if _, err := os.Stat(e.WalletDir); err == nil || !os.IsNotExist(err) {
+			continue
+		}
+		m, _ := filepath.Glob(filepath.Join(filepath.Dir(e.WalletDir), name+"#*"))
+		logger.GetLogger().Println("WARNING: wallet directory of", name, "is missing:", e.WalletDir,
+			"- candidates from an interrupted release:", m)
+	}
 }
 
 // MarkEmailVerified records that username confirmed its address.

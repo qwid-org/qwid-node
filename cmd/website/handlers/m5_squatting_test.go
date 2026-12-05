@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,7 +138,7 @@ func TestM5ReleasedAccountKeepsCredentials(t *testing.T) {
 	if code, _ := m3Login(t, "vic@example.com", "wrong-pw-9999"); code != 401 {
 		t.Fatalf("wrong password: %d", code)
 	}
-	// It survives a restart and a second release of the same address.
+	// The released entry survives a restart.
 	if err := InitUserRegistry(WebsiteBasePath); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestM5ReleasedAccountKeepsCredentials(t *testing.T) {
 // account that replaced it, even if it survived the expiry.
 func TestM5TokenBoundToAccountGeneration(t *testing.T) {
 	env := newEmailTestEnv(t)
-	postRegister(t, `{"email":"vic@example.com","password":"squatter-pw1"}`)
+	mustRegister(t, "vic@example.com", "squatter-pw1")
 	oldTok := tokenOf(t, env)
 	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
 	// Keep the old token alive: the expiry's token cleanup fails or is raced.
@@ -180,7 +181,7 @@ func TestM5TokenBoundToAccountGeneration(t *testing.T) {
 
 func TestM5AliasOfStaleEntryReleased(t *testing.T) {
 	newEmailTestEnv(t)
-	postRegister(t, `{"email":"vic+x@example.com","password":"squatter-pw1"}`)
+	mustRegister(t, "vic+x@example.com", "squatter-pw1")
 	ageEntry(t, "vic+x@example.com", verificationTTL+time.Hour)
 	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
 		t.Fatalf("blocked: %d", rr.Code)
@@ -192,7 +193,7 @@ func TestM5AliasOfStaleEntryReleased(t *testing.T) {
 
 func TestM5YoungUnverifiedStillBlocks(t *testing.T) {
 	newEmailTestEnv(t)
-	postRegister(t, `{"email":"vic@example.com","password":"squatter-pw1"}`)
+	mustRegister(t, "vic@example.com", "squatter-pw1")
 	ageEntry(t, "vic@example.com", verificationTTL-time.Hour)
 	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 400 {
 		t.Fatalf("young unverified did not block: %d", rr.Code)
@@ -204,7 +205,7 @@ func TestM5YoungUnverifiedStillBlocks(t *testing.T) {
 
 func TestM5VerifiedStillBlocks(t *testing.T) {
 	env := newEmailTestEnv(t)
-	postRegister(t, `{"email":"vic@example.com","password":"squatter-pw1"}`)
+	mustRegister(t, "vic@example.com", "squatter-pw1")
 	if rr := verify(t, tokenOf(t, env)); rr.Code != 200 {
 		t.Fatal("verify")
 	}
@@ -227,7 +228,7 @@ func TestM5VerifiedStillBlocks(t *testing.T) {
 // The token is consumed only once MarkEmailVerified has saved.
 func TestM5TokenKeptWhenMarkVerifiedFails(t *testing.T) {
 	env := newEmailTestEnv(t)
-	postRegister(t, `{"email":"vic@example.com","password":"squatter-pw1"}`)
+	mustRegister(t, "vic@example.com", "squatter-pw1")
 	tok := tokenOf(t, env)
 	// Make users.json unwritable: a non-empty directory in its place.
 	up := filepath.Join(WebsiteBasePath, "users.json")
@@ -255,5 +256,81 @@ func TestM5TokenKeptWhenMarkVerifiedFails(t *testing.T) {
 	}
 	if rr := verify(t, tok); rr.Code != 200 {
 		t.Fatalf("token was consumed by the failed attempt: %d %s", rr.Code, strings.TrimSpace(rr.Body.String()))
+	}
+}
+
+func mustRegister(t *testing.T, email, pw string) {
+	t.Helper()
+	if rr := postRegister(t, `{"email":"`+email+`","password":"`+pw+`"}`); rr.Code != 200 {
+		t.Fatalf("register %s: %d %s", email, rr.Code, rr.Body.String())
+	}
+}
+
+// A released-entry login must not reset the owner's failure counters.
+func TestM5ReleasedLoginKeepsOwnerLockoutCounters(t *testing.T) {
+	newRotationEnv(t)
+	m3Register(t, "vic@example.com", "squatter-pw1")
+	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
+	mustRegister(t, "vic@example.com", "owner-pw-22")
+	t.Cleanup(func() { Sessions.DeleteByUsername("vic@example.com") })
+	ip := "203.0.113.9"
+	for i := 0; i < 3; i++ {
+		recordLoginFailure("vic@example.com", ip)
+	}
+	code, s := m3Login(t, "vic@example.com", "squatter-pw1")
+	if code != 200 {
+		t.Fatalf("released login: %d", code)
+	}
+	t.Cleanup(func() { Sessions.DeleteByUsername(s.Username) })
+	if n := len(loginLockoutGlobal.entries["vic@example.com"]); n != 3 {
+		t.Fatalf("global failures after released login: %d, want 3", n)
+	}
+	if n := len(loginLockout.entries[lockoutKey("vic@example.com", ip)]); n != 3 {
+		t.Fatalf("pair failures after released login: %d, want 3", n)
+	}
+}
+
+// At most maxReleasedPerAddress entries are tried; at the cap an address is
+// reserved, and nothing is deleted.
+func TestM5ReleasedCap(t *testing.T) {
+	newRotationEnv(t)
+	for i := 0; i < maxReleasedPerAddress; i++ {
+		mustRegister(t, "vic@example.com", "pw-generation-"+string(rune('a'+i)))
+		ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
+		time.Sleep(1100 * time.Millisecond) // distinct release ids
+	}
+	// maxReleased signups are stale (the last one still current): release them.
+	mustRegister(t, "vic@example.com", "current-pw-1")
+	if got := len(Users.ReleasedIDs("vic@example.com")); got != maxReleasedPerAddress {
+		t.Fatalf("released ids: %d", got)
+	}
+	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
+	rr := postRegister(t, `{"email":"vic@example.com","password":"another-pw-9"}`)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("registration at the cap: %d %s", rr.Code, rr.Body.String())
+	}
+	// The stale current entry stays, nothing deleted, all wallets present.
+	if _, _, err := Users.Authenticate("vic@example.com", "current-pw-1"); err != nil {
+		t.Fatal("current entry lost")
+	}
+	for _, id := range Users.ReleasedIDs("vic@example.com") {
+		if _, err := os.Stat(Users.GetEntry(id).WalletDir); err != nil {
+			t.Fatalf("released wallet missing: %v", err)
+		}
+	}
+	// A fourth released entry (forced) is not tried at login.
+	first := Users.ReleasedIDs("vic@example.com")[0]
+	Users.mu.Lock()
+	old := *Users.users[first]
+	old.ReleasedName = "vic@example.com"
+	Users.users["vic@example.com#1"] = &old // very old id
+	Users.mu.Unlock()
+	if ids := Users.ReleasedIDs("vic@example.com"); len(ids) != maxReleasedPerAddress {
+		t.Fatalf("login would try %d released entries", len(ids))
+	}
+	for _, id := range Users.ReleasedIDs("vic@example.com") {
+		if id == "vic@example.com#1" {
+			t.Fatal("oldest entry is tried")
+		}
 	}
 }

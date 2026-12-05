@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math/rand"
@@ -234,6 +235,10 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// AUD-M5: an abandoned signup (unconfirmed past the link's lifetime) no
 	// longer holds the name or the mailbox; its wallet is archived.
 	if err := Users.ExpireStale(username, email); err != nil {
+		if errors.Is(err, errAddressReserved) {
+			JsonError(w, "This address is reserved and cannot be registered. Contact support.", http.StatusConflict)
+			return
+		}
 		logger.GetLogger().Println("register: expiring a stale signup failed:", err)
 		JsonError(w, "Registration could not be completed. Please try different details.", http.StatusInternalServerError)
 		return
@@ -450,7 +455,11 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusInternalServerError)
 		return
 	}
-	clearLoginFailures(loginName, ip)
+	// A released account's login says nothing about the address's current
+	// owner: it must not reset the owner's failure counters (AUD-M5).
+	if matchedID == loginName {
+		clearLoginFailures(loginName, ip)
+	}
 
 	// Settle an interrupted rotation by the password that opened the wallet:
 	// the pending one means the wallet was re-encrypted (finish it), the old
