@@ -119,14 +119,20 @@ func OnMessage(addr [4]byte, m []byte) {
 			tcpip.ReduceAndCheckIfBanIP(addr)
 			return
 		}
-		if !claimNonce(nonceHash, nonceHeight, h) { // S2-08: concurrent duplicate
-			return
-		}
 		var self common.Address
 		if w := wallet.GetActiveWallet(); w != nil {
 			self = w.MainAddress
 		}
-		if !acceptNonceFrom(mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h) {
+		var tipHash []byte
+		if role == roleAttester {
+			if th, err := blocks.LoadHashOfBlock(h); err == nil {
+				tipHash = th
+			}
+		}
+		// AUD-M10: an attester nonce on another parent is dropped (not
+		// penalised) before it claims the replay slots; then S2-08 and one
+		// nonce per validator and height.
+		if !admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h) {
 			return
 		}
 		//delMy := common.GetDelegatedAccount()

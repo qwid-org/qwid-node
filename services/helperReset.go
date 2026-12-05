@@ -295,6 +295,11 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) {
 	// restarted. Keep tip+1: the next block's nonces build on our tip.
 	oracles.DropSubmissionsAbove(height + 1)
 	voting.DropVotesAbove(height + 1)
+	// AUD-M10: the same for attestations and for the nonce replay records
+	// (registered by the nonce service): a stale entry refused the new
+	// branch's attestation and nonce of the same validator and height.
+	oracles.DropAttestationsAbove(height + 1)
+	NotifyRewind(height)
 
 	common.SetHeight(height)
 	logger.GetLogger().Println("reset to ", height, " is successful")
