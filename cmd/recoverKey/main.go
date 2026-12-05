@@ -7,6 +7,8 @@
 //
 // Every command takes [-genesis PATH]: the genesis.json whose ChainTag is used
 // when the node does not answer CHTG (default ~/.qwid/genesis/config/genesis.json).
+// Such a tag only serves prepare: bind and reveal send nothing until the node
+// answers the same tag.
 package main
 
 import (
@@ -82,7 +84,8 @@ func main() {
 // resolveChainTag sets this process's ChainTag (stage 2A) from the node
 // (fetch, clientrpc.EnsureChainTag) or, when the node does not answer, from
 // the genesis.json at genesisPath. It returns the source used: "node" or
-// "genesis file <path>".
+// "genesis file <path>, unconfirmed by the node". A file tag serves prepare,
+// which sends nothing; signAndSend sends only once the node confirmed it.
 func resolveChainTag(fetch func() error, genesisPath string) (string, error) {
 	nodeErr := fetch()
 	if nodeErr == nil {
@@ -95,7 +98,10 @@ func resolveChainTag(fetch func() error, genesisPath string) (string, error) {
 	if err := common.SetChainTag(tag); err != nil {
 		return "", err
 	}
-	return "genesis file " + genesisPath, nil
+	// Unconfirmed: the node is asked again before anything is sent
+	// (signAndSend), and nothing goes out unless it answers this tag.
+	clientrpc.MarkChainTagUnconfirmed()
+	return "genesis file " + genesisPath + ", unconfirmed by the node", nil
 }
 
 func defaultGenesisPath() string {
@@ -227,7 +233,14 @@ func newTx(sender, recipient common.Address, opt []byte, pk common.PubKey) trans
 	}
 }
 
+// signAndSend signs and sends tx only for the network the node serves:
+// clientrpc.EnsureChainTag first, so a tag taken from genesis.json is
+// confirmed by the node (or refused: unreachable, another network) before a
+// bind or a reveal - which carries the recovery secret in clear - leaves.
 func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, primary bool) error {
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return fmt.Errorf("nothing sent: %w", err)
+	}
 	st := &statistics.Stats{} // only the node's reply is read; no stats manager runs here
 	if err := common.Unmarshal(noWallet("STAT", nil), common.StatDBPrefix, &st); err != nil {
 		return fmt.Errorf("cannot read node height: %w", err)

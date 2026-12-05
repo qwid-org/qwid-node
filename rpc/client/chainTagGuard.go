@@ -54,6 +54,12 @@ var (
 // node for its tag again.
 func markTagStale() { tagStale.Store(true) }
 
+// MarkChainTagUnconfirmed records that the tag this process holds was not
+// given by its node (recoverKey's genesis.json fallback): the next
+// EnsureChainTag asks the node and refuses on another network's tag or no
+// answer, so nothing is sent until the node confirmed the tag.
+func MarkChainTagUnconfirmed() { markTagStale() }
+
 // EnsureChainTag makes sure this process holds the ChainTag of the network
 // its node serves, fetching it (CHTG) when it has none yet or the connection
 // was re-established since it was confirmed. Call it before signing anything:

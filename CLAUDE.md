@@ -390,7 +390,11 @@ signature (a signed op, or `TRAN`) is not built without the tag, and
 website's welcome claim is released at once), sending nothing. recoverKey alone
 falls back to genesis.json (`-genesis`, default
 `~/.qwid/genesis/config/genesis.json`) when no node answers, and prints the
-source. The wallet-node RPC is loopback and unauthenticated: a wallet trusts its
+source; such a tag is unconfirmed (`clientrpc.MarkChainTagUnconfirmed`): it
+serves `prepare`, which sends nothing, while `bind` and `reveal` (`signAndSend`,
+`EnsureChainTag` first) send only once the node answers the same tag - never to
+an unreachable node or one of another network, since a reveal carries the
+recovery secret in clear. The wallet-node RPC is loopback and unauthenticated: a wallet trusts its
 node for the tag as it does for balances. saleBot pins the tag in its store
 (`store.PinChainTag`, hex `ChainTag`) before the engine starts: another tag is
 refused, a store without one is adopted only while it holds no purchase records
