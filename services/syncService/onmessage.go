@@ -1070,6 +1070,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}()
 		common.BlockMutex.Lock()
 		defer common.BlockMutex.Unlock()
+		// One D0 sweep for the whole batch, at its end (under BlockMutex:
+		// deferred after the lock, so it runs before the unlock).
+		defer transactionsPool.BeginBlockBatch()()
 
 		// Persist the account/staking/EVM state once per BATCH, not once per
 		// block. Accounts carry their full per-account transaction history and

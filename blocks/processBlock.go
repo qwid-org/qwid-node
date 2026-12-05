@@ -1159,10 +1159,10 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	RemoveAllTransactionsRelatedToBlock(*newBlock)
 	// Delete the D0 bodies of the pool entries that left without inclusion
 	// since the last block (audit 2026-12-04, D0 leak). Every caller holds
-	// common.BlockMutex, so no other block application is reading D0 now.
-	if n := transactionsPool.PoolsTx.SweepReleasedBodies(); n > 0 {
-		logger.GetLogger().Printf("deleted %d stored body(ies) of transaction(s) that left the pool unincluded", n)
-	}
+	// common.BlockMutex, so no other block application is reading D0 now;
+	// inside a batch (sync, kept-suffix re-application) it waits for the
+	// batch's end, as a later block of the batch may need such a body.
+	transactionsPool.SweepAfterBlock()
 	err = ProcessBlockEncryption(*newBlock, lastBlock)
 	if err != nil {
 		// Deliberately logged and not returned: the block itself is valid and has

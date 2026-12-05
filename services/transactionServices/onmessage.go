@@ -127,6 +127,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		unpayable := 0
 		unverifiable := 0
 		poolFull := 0
+		intrinsic := false
+		intrinsicChecks := 0
 		for _, t := range decoded.Transactions {
 			switch admitToPool(t) {
 			case refusedHeight, refusedUnpayable:
@@ -135,15 +137,20 @@ func OnMessage(addr [4]byte, m []byte) {
 				belowMinStaking++
 			case refusedSignature:
 				unverifiable++
+				if !intrinsic && intrinsicChecks < maxIntrinsicChecksPerFrame {
+					intrinsicChecks++
+					intrinsic = intrinsicVerifyFailure(t)
+				}
 			case refusedPoolFull:
 				poolFull++
 			}
 		}
 		// The source pays for the verification work it wasted (NP-H9): once
-		// per message, however many of its transactions failed, so a relay
-		// that forwarded one stale transaction loses one unit of trust, not
-		// one per transaction.
-		if unverifiable > 0 {
+		// per message, however many of its transactions failed, and only for
+		// a failure that holds in any chain state (intrinsicVerifyFailure) -
+		// a relay forwarding what this lagging node cannot verify yet is
+		// honest.
+		if intrinsic {
 			penalizeSource(addr)
 		}
 		// A full pool is a STATE that persists for as long as it takes the
@@ -519,9 +526,13 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 	}
 	// The full-pool guard (NP-H9), before the signature work: a full pool
 	// (count >= capacity) takes only a transaction that outbids its cheapest
-	// entry. One already pooled is not refused here, so resubmitting it
-	// still answers "already known".
-	if !poolAdmitsPriority(t.GetGasPrice()) && !transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) {
+	// entry. One already pooled or confirmed answers "already known", as
+	// below.
+	if !poolAdmitsPriority(t.GetGasPrice()) {
+		if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
+			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
+			return alreadyKnown
+		}
 		return refusedPoolFull
 	}
 	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
@@ -566,6 +577,7 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 		logger.GetLogger().Println("pool admission:", err)
 		return refusedLock
 	}
+	hadBody := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
 	if !added {
 		return alreadyKnown
@@ -573,7 +585,12 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 	if bytes.Equal(evicted, t.Hash.GetBytes()) {
 		// The pool evicted the candidate itself: it pays least, in a pool that
 		// filled up after the guard above. Its body is not stored - that was
-		// the D0 leak (audit 2026-12-04): nothing would ever delete it.
+		// the D0 leak (audit 2026-12-04): nothing would ever delete it. A body
+		// D0 held before (a bx body for a block not applied yet) is not this
+		// admission's to release.
+		if hadBody {
+			transactionsPool.PoolsTx.KeepBody(t.Hash.GetBytes())
+		}
 		return refusedPoolFull
 	}
 	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {

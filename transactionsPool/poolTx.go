@@ -433,21 +433,6 @@ func (tp *TransactionPool) GetTransactionByHash(hash []byte) (transactionsDefini
 	return tx, exists
 }
 
-func (tp *TransactionPool) PopTransactionByHash(hash []byte) transactionsDefinition.Transaction {
-	h := [common.HashLength]byte{}
-	copy(h[:], hash)
-	tp.rwmutex.Lock()
-	var tx transactionsDefinition.Transaction
-	if item, exists := tp.items[h]; exists {
-		tx = tp.transactions[h]
-		tp.removeItemLocked(item)
-		delete(tp.transactions, h)
-		delete(tp.items, h)
-	}
-	tp.rwmutex.Unlock()
-	return tx
-}
-
 func (tp *TransactionPool) NumberOfTransactions() int {
 	tp.rwmutex.RLock()
 	defer tp.rwmutex.RUnlock()

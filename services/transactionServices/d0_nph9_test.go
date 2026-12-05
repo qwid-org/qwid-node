@@ -158,6 +158,7 @@ func countPenalties(t *testing.T) *int {
 // NP-H9: the source of transactions that fail verification is charged - once
 // per message, however many of its transactions fail.
 func TestFailedVerificationChargesTheSourceOncePerMessage(t *testing.T) {
+	settledHeight(t)
 	victim, forger := m1NewKey(t), m1NewKey(t)
 	m1Fund(t, []common.Address{victim.addr})
 	victim.register(t)
@@ -181,6 +182,7 @@ func TestFailedVerificationChargesTheSourceOncePerMessage(t *testing.T) {
 
 // Wired to the real penalty: an unregistered source is banned.
 func TestFailedVerificationBansAnUntrustedSource(t *testing.T) {
+	settledHeight(t)
 	victim, forger := m1NewKey(t), m1NewKey(t)
 	m1Fund(t, []common.Address{victim.addr})
 	victim.register(t)

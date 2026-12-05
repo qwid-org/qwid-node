@@ -1,6 +1,8 @@
 package transactionsPool
 
 import (
+	"sync/atomic"
+
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -125,4 +127,49 @@ func (tp *TransactionPool) AdmitsPriority(priority int64) bool {
 		return false
 	}
 	return priority > tp.minQueue[0].priority
+}
+
+// KeepBody withdraws a release: the body under hash is not the pool's to
+// delete (D0 held it before this admission - a bx body for a block not
+// applied yet).
+func (tp *TransactionPool) KeepBody(hash []byte) {
+	h := [common.HashLength]byte{}
+	copy(h[:], hash)
+	tp.rwmutex.Lock()
+	delete(tp.released, h)
+	tp.rwmutex.Unlock()
+}
+
+// blockBatchDepth counts the open batches of block applications.
+var blockBatchDepth atomic.Int32
+
+// BeginBlockBatch opens a batch of block applications - a sync batch, a
+// kept-suffix re-application - and returns its end. Inside a batch the
+// per-block SweepAfterBlock does nothing: a later block of the batch may
+// read a body an earlier pool exit released. The outermost end sweeps.
+// Begin and end run under common.BlockMutex.
+func BeginBlockBatch() func() {
+	blockBatchDepth.Add(1)
+	return func() {
+		if blockBatchDepth.Add(-1) == 0 {
+			sweepAndLog()
+		}
+	}
+}
+
+// SweepAfterBlock sweeps the main pool's released bodies after one applied
+// block, unless a batch is open. The caller holds common.BlockMutex.
+func SweepAfterBlock() int {
+	if blockBatchDepth.Load() > 0 {
+		return 0
+	}
+	return sweepAndLog()
+}
+
+func sweepAndLog() int {
+	n := PoolsTx.SweepReleasedBodies()
+	if n > 0 {
+		logger.GetLogger().Printf("deleted %d stored body(ies) of transaction(s) that left the pool unincluded", n)
+	}
+	return n
 }

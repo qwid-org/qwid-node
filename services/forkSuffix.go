@@ -12,6 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // Kept suffix (audit 2026-12-04 H2, step 4).
@@ -368,7 +369,11 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 		clearKeptSuffix()
 		return false
 	}
+	// One D0 sweep for the whole re-application, at its end (audit
+	// 2026-12-04, D0 leak): a later kept block may need a released body.
+	endBatch := transactionsPool.BeginBlockBatch()
 	applied := reapplyKept(base, m.OldTip)
+	endBatch()
 	clearKeptSuffix()
 	logger.GetLogger().Printf("re-applied %d kept block(s); height %d", applied, common.GetHeight())
 	return applied > 0
