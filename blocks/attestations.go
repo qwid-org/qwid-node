@@ -174,13 +174,24 @@ func AuthorizedAttestations(atts [][]byte, lastBlock Block, height int64, produc
 	if !common.AttestationsEnabled() {
 		return nil
 	}
-	primaryPaused, _ := proofPauseFlags(lastBlock)
+	primaryPaused, isPaused2 := proofPauseFlags(lastBlock)
+	// H1b: re-verify each stored nonce against the parent's key registry, as
+	// AuthenticateAttestations will - a key the parent superseded or voided
+	// would otherwise get every candidate rejected.
+	sigName, sigName2, _, _, serr := lastBlock.GetSigNames()
+	if serr != nil {
+		return nil
+	}
+	asOf := lastBlock.GetHeader().Height
 	seen := map[int]struct{}{}
 	used := int64(4)
 	out := make([][]byte, 0, len(atts))
 	for _, pb := range atts {
 		tx, err := decodeProof(pb)
 		if err != nil || (primaryPaused && primarySigned(tx)) {
+			continue
+		}
+		if !tx.VerifyNonceAsOf(sigName, sigName2, primaryPaused, isPaused2, asOf) {
 			continue
 		}
 		id, ok := freshNonceAccountOf(tx, height, lastBlock.GetBlockHash())
