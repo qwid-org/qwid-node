@@ -1,7 +1,18 @@
 # QwidSale
 
-Ethereum contract through which the QWID Foundation sells native QWD for ETH or USDC.
-This stage: pricing and purchases (settlement and the voucher gate come later).
+Ethereum contract through which the QWID Foundation sells native QWD for ETH or USDC
+(USDT is not supported). It covers pricing and purchases, settlement (`accept`, `confirm`,
+`reject`, buyer `refund` after 24 h, `ownerRefund`) and the optional EIP-712 voucher gate
+with a per-address USD cap. The QWID side is `cmd/saleBot`; operations are in
+`docs/sale-runbook.md`.
+
+The voucher gate is NOT compliance-grade KYC: a voucher proves neither control of the
+QWID address nor a per-person limit (only a per-Ethereum-address cap). Do not enable it
+as a compliance control until both exist.
+
+The constructor requires an 8-decimal ETH/USD feed (`BadFeedDecimals`), and
+`setRemainingQwd` refuses values above int64 max (`RemainingTooLarge`), the QWID chain's
+amount type.
 
 The sale is closed until configured: the owner must call `setLimits` (`maxUsd == 0`
 means unconfigured) and `setRemainingQwd` before any purchase succeeds.
@@ -73,12 +84,19 @@ Verify both addresses below against the official Chainlink and Circle documentat
 ```bash
 export PATH=$HOME/.foundry/bin:$PATH
 cd ethereum/sale
-export OWNER=<sepolia Safe address> CONFIRMER=<saleBot hot address> TREASURY=<treasury address>
+# CONFIRMER is the saleBot's confirmer ETHEREUM account (the address of its -confirmer-key),
+# not the QWID hot account.
+export OWNER=<sepolia Safe address> CONFIRMER=<saleBot confirmer Ethereum address> TREASURY=<treasury address>
 export USDC=0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238
 export ETH_USD_FEED=0x694AA1769357215DE4FAC081bf1f309aDC325306
 export PRICE_USD=10000000   # 0.10 USD per QWD, 8 decimals
+export ETHERSCAN_API_KEY=<your Etherscan API key>   # required by --verify
 forge script script/Deploy.s.sol:Deploy --rpc-url $SEPOLIA_RPC_URL --account <keystore name> --broadcast --verify
 ```
+
+`--verify` submits the source to Etherscan and needs `ETHERSCAN_API_KEY` in the
+environment (or `--etherscan-api-key`); without it, drop `--verify` and verify later with
+`forge verify-contract`.
 
 Then, as the Safe: `setLimits`, `setRemainingQwd`, and (optionally) the voucher signer and per-address cap.
 
@@ -90,7 +108,7 @@ Then, as the Safe: `setLimits`, `setRemainingQwd`, and (optionally) the voucher 
 - [ ] Buyer refund after 24 h with the bot stopped
 - [ ] A delegated-account QWID address is rejected
 - [ ] Bot killed between sign and broadcast: one delivery only
-- [ ] Delivery cancelled via CNCL: bot halts and alerts, `ownerRefund` done per the runbook
+- [ ] Delivery cancelled with an escrow cancellation transaction (web UI Cancel; the `CNCL` RPC only answers that one is required): bot halts and alerts, `ownerRefund` done per the runbook
 - [ ] Gate on: a buy without voucher fails, with voucher succeeds
 
 External audit of `QwidSale` and the MiCA white paper are launch prerequisites outside this plan.

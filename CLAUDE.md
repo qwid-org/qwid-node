@@ -37,6 +37,10 @@ go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 go run cmd/website/main.go <node_ip> <port> <wallet_num>
 go run cmd/website/main.go 127.0.0.1 9090 0
 
+# QWD sale: delivery bot (docs/sale-runbook.md) and the Ethereum contract (ethereum/sale/README.md)
+go run ./cmd/saleBot -eth-rpc <url> -contract 0x<QwidSale> -confirmer-key <file> -store <file> -start-block <n>
+(cd ethereum/sale && forge build && forge test)
+
 # Run tests
 go test ./...
 go test ./account         # single package
@@ -61,6 +65,8 @@ go test -v ./wallet       # verbose output
 | `cmd/gui/` | Qt-based wallet GUI |
 | `cmd/webui/` | Web-based wallet UI (HTTP server) |
 | `cmd/website/` | Multi-user public wallet website (HTTP server, sessions, user registry) |
+| `cmd/saleBot/` | QWD sale bot: accepts `QwidSale` purchases, delivers QWD from the escrow hot account, confirms |
+| `ethereum/sale/` | `QwidSale` Solidity contract (Foundry): QWD sale for ETH/USDC, settlement, voucher gate |
 | `account/` | Account, staking, and DEX state management |
 | `blocks/` | Block creation, processing, and proof-of-synergy consensus |
 | `core/evm/` | Ethereum Virtual Machine implementation |
@@ -216,6 +222,8 @@ whatever hash we send. A rejection is logged at most once per peer address
 per ten minutes (`shouldLogRejection` in `onmessage.go`), with a `WARNING:`
 prefix — otherwise `hi`'s roughly-once-a-second broadcast, combined with the
 peer reconnecting after every drop, would log the same rejection forever.
+
+QWD sale: the `QwidSale` KYC voucher gate is NOT compliance-grade (no proof of control of the QWID address, no per-user cap) and must not be enabled until those exist.
 
 ## Configuration
 
