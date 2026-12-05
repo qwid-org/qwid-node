@@ -70,6 +70,12 @@ func main() {
 	statistics.InitStatsManager()
 	go clientrpc.ConnectRPC(ip)
 	time.Sleep(time.Second)
+	// Stage 2A: the network every signature is bound to comes from the node.
+	// Without it the site still comes up, and every signing handler answers
+	// why until a later attempt reaches the node.
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		fmt.Println("WARNING:", err, "- signing is refused until the node answers")
+	}
 
 	ipThis := tcpip.MyIP
 	ipStr := net.IPv4(ipThis[0], ipThis[1], ipThis[2], ipThis[3])

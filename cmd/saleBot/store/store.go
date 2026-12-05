@@ -87,6 +87,10 @@ type fileFormat struct {
 	// on-chain sent history this store has accounted for. Absent in a store
 	// that never ran the guard (nil).
 	HotSent *HotSentState `json:",omitempty"`
+	// ChainTag (hex) is the QWID network this store delivers on (stage 2A),
+	// pinned on the first run against a node (PinChainTag). Absent in a store
+	// that never ran with one.
+	ChainTag string `json:",omitempty"`
 }
 
 // HotSentState: every transaction the hot account sent on QWID below index
@@ -131,6 +135,35 @@ func Open(path string) (*Store, error) {
 		s.data.Records = map[uint64]Record{}
 	}
 	return s, nil
+}
+
+// PinChainTag binds the store to the QWID network whose ChainTag its node
+// answered (stage 2A), before the bot can accept or deliver anything: a store
+// from one network must never drive deliveries on another. The first run
+// records the tag; the same tag again is a no-op and another one an error. A
+// store without a tag is adopted only while it holds no purchase records -
+// one with records belongs to the chain before the new genesis.
+func (s *Store) PinChainTag(tag [32]byte) error {
+	if tag == ([32]byte{}) {
+		return errors.New("chain tag must not be zero")
+	}
+	want := hex.EncodeToString(tag[:])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.data.ChainTag == want:
+		return nil
+	case s.data.ChainTag != "":
+		return fmt.Errorf("store %s belongs to the QWID network with chain tag %s, but the node answers %s: refusing to deliver on another network", s.path, s.data.ChainTag, want)
+	case len(s.data.Records) > 0:
+		return fmt.Errorf("store %s holds %d purchase records but no chain tag: it belongs to the chain before the new genesis; settle it with the bot version that wrote it and start this network with a new store", s.path, len(s.data.Records))
+	}
+	s.data.ChainTag = want
+	if err := s.flush(); err != nil {
+		s.data.ChainTag = ""
+		return err
+	}
+	return nil
 }
 
 func clone(r Record) Record {

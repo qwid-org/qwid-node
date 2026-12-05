@@ -347,7 +347,9 @@ func (c *RPCClient) request(line []byte) []byte {
 	if call == nil {
 		call = clientrpc.Call
 	}
-	return call(wallet.SignRPCRequest(c.W, line))
+	// A request carrying a chain signature (and TRAN) is built only while
+	// the process holds its node's ChainTag; otherwise call answers why.
+	return call(clientrpc.SignRequest(c.W, line))
 }
 
 func (c *RPCClient) Height() (int64, error) {

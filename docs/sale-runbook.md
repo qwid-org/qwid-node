@@ -101,6 +101,15 @@ stop it after the current pass; a pass can take minutes while it waits for
 Ethereum receipts, so give it time. Killing it harder is safe (every step is
 resumed from the store) but not necessary.
 
+The store is bound to one QWID network: on its first run the bot records
+the ChainTag its node answers (`CHTG`) in the store (`ChainTag`, hex), and
+it refuses to start against a node with another tag - a testnet store must
+never drive deliveries on mainnet. A store written before the tag existed is
+adopted only while it holds no purchase records; one with records belongs to
+the chain before the new genesis and is refused (settle it with the bot
+version that wrote it, and start the new network with a new store). A node
+that answers another tag while the bot runs stops it (exit code 1).
+
 The bot takes an exclusive lock on `<store>.lock` before opening the store
 and refuses to start while another process holds it: two bots on one store
 would each sign their own delivery for the same purchase. The lock file stays

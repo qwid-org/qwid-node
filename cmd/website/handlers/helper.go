@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"fmt"
+	"net/http"
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
@@ -12,8 +13,24 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
+// SignMessage builds an RPC request signed, where the operation needs it, by
+// the site's node wallet. A request that carries a chain signature is built
+// only once the process holds its node's ChainTag (clientrpc.SignRequest);
+// otherwise nothing is sent and the reply says why.
 func SignMessage(line []byte) []byte {
-	return wallet.SignRPCRequest(NodeWallet, line)
+	return clientrpc.SignRequest(NodeWallet, line)
+}
+
+// chainTagReady is the check in front of every handler that signs (a
+// transaction or a request): false, with the reason answered, while this
+// process does not hold the ChainTag of its node's network - not fetched yet
+// (node unreachable) or the node now serves another network (stage 2A).
+func chainTagReady(w http.ResponseWriter) bool {
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		JsonError(w, err.Error(), http.StatusServiceUnavailable)
+		return false
+	}
+	return true
 }
 
 func SetCurrentEncryptions() (string, string, error) {

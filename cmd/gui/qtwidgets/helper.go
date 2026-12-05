@@ -13,8 +13,22 @@ import (
 	"os"
 )
 
+// SignMessage builds an RPC request signed, where the operation needs it,
+// by MainWallet. A request that carries a chain signature is built only once
+// the process holds its node's ChainTag (clientrpc.SignRequest); otherwise
+// nothing is sent and the reply says why.
 func SignMessage(line []byte) []byte {
-	return wallet.SignRPCRequest(MainWallet, line)
+	return clientrpc.SignRequest(MainWallet, line)
+}
+
+// signTxForNode signs tx with MainWallet only while the process holds the
+// ChainTag of its node's network (stage 2A): not fetched yet (node
+// unreachable) or the node now serves another network is an error to show.
+func signTxForNode(tx *transactionsDefinition.Transaction, primary bool) error {
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return err
+	}
+	return tx.SignTx(MainWallet, primary)
 }
 
 func StoreWalletNewGenerated(w *wallet.Wallet) error {

@@ -220,7 +220,7 @@ func ShowStakingPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
-		err = tx.SignTx(MainWallet, primaryChb.IsChecked())
+		err = signTxForNode(&tx, primaryChb.IsChecked())
 		if err != nil {
 			v = fmt.Sprint(err)
 			info = &v

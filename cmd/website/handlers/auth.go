@@ -572,6 +572,10 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 	if NodeWallet == nil {
 		return tx, errors.New("node wallet not loaded")
 	}
+	// Stage 2A: signed only for the network of the node the site talks to.
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return tx, err
+	}
 	amount := int64(welcomeAmountQWD * 1e8)
 
 	txd := transactionsDefinition.TxData{

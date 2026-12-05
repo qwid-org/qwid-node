@@ -18,6 +18,9 @@ import (
 )
 
 func GetTokens(w http.ResponseWriter, r *http.Request) {
+	if !chainTagReady(w) {
+		return
+	}
 	reply := clientrpc.Call(SignMessage([]byte("LTKN")))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		JsonError(w, "Timeout", http.StatusGatewayTimeout)
@@ -44,6 +47,9 @@ var tokenDecimalsFunc = func(token common.Address) (uint8, error) {
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {
+	if !chainTagReady(w) {
+		return
+	}
 	tokenAddr := r.URL.Query().Get("token")
 	if tokenAddr == "" {
 		JsonError(w, "Token address required", http.StatusBadRequest)

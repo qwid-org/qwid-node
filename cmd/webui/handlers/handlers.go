@@ -408,6 +408,9 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 
 	inb := append([]byte("ACCT"), wl.MainAddress.GetBytes()...)
 	re := clientrpc.Call(SignMessage(wl, inb))
@@ -501,6 +504,9 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 
@@ -780,6 +786,9 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 
 	var req struct {
 		TxHash string `json:"txHash"`
@@ -881,6 +890,9 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 
@@ -1101,6 +1113,9 @@ func GetPendingTransactions(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 	// Ask for THIS wallet's pending transactions. The pools hold the whole
 	// network's traffic, so an unnamed request answered with a list the wallet
 	// could not attribute to itself.
@@ -1138,6 +1153,9 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	wl := currentWallet()
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 
@@ -1379,6 +1397,9 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 	// (no tokens) is shown.
 	walletMu.RLock()
 	defer walletMu.RUnlock()
+	if !chainTagReady(w) {
+		return
+	}
 	wl := currentWallet()
 	reply := clientrpc.Call(SignMessage(wl, []byte("LTKN")))
 	if bytes.Equal(reply, []byte("Timeout")) {
@@ -1679,6 +1700,9 @@ func Vote(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 
 	var req struct {
 		Action         string `json:"action"`         // pausePrimary, unpausePrimary, replacePrimary, replaceSecondary
@@ -1769,6 +1793,9 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 
@@ -1914,6 +1941,9 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !chainTagReady(w) {
+		return
+	}
 	var req struct {
 		Address   string `json:"address"`
 		InputData string `json:"inputData"`
@@ -2174,6 +2204,9 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	// the session's wallet, so hold the read lock like RequireAuth does.
 	walletMu.RLock()
 	defer walletMu.RUnlock()
+	if !chainTagReady(w) {
+		return
+	}
 	wl := currentWallet()
 	tokenAddr := r.URL.Query().Get("token")
 	if tokenAddr == "" {
@@ -2252,6 +2285,9 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 
@@ -2400,6 +2436,9 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 
 	var req struct {
 		TokenAddress         string  `json:"tokenAddress"`
@@ -2526,6 +2565,9 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 
 // GetPeers returns information about connected and banned peers
 func GetPeers(w http.ResponseWriter, r *http.Request) {
+	if !chainTagReady(w) {
+		return
+	}
 	wl := currentWallet()
 	reply := clientrpc.Call(SignMessage(wl, []byte("PEER")))
 	if bytes.Equal(reply, []byte("Timeout")) {

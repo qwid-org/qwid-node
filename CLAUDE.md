@@ -265,7 +265,25 @@ The node sets it in `setInitParams`; with a stored block 0 the tag comes from
 its `StateRoot`, and a genesis.json whose digest differs stops the node,
 naming both digests (`chainTagAtStart`). Wallets fetch it with the no-wallet
 RPC `CHTG` (32 bytes; `clientrpc.FetchChainTag`), offline tools compute it
-with `genesis.ChainTagFromFile` (no wallet, no database). Signatures sign
+with `genesis.ChainTagFromFile` (no wallet, no database). Wallet-side
+processes (Qt wallet, webui, website, sendingTransaction, recoverKey, saleBot)
+go through `clientrpc.EnsureChainTag` (`rpc/client/chainTagGuard.go`): at
+start and again after every (re)connection (`connectDirect`, the RPC loop's
+redials) it asks `CHTG`; with no tag yet the answer is adopted, a different
+answer mid-run is never followed - the process keeps its tag, logs one
+`WARNING:` and refuses to sign until restarted (`ErrNodeOnAnotherNetwork`). A
+node unreachable at start does not stop a UI: every signing handler answers
+"network tag not known yet: node unreachable" (webui/website
+`chainTagReady`, Qt `signTxForNode`) and the next attempt fetches again. RPC
+requests are built with `clientrpc.SignRequest`: one carrying a chain
+signature (a signed op, or `TRAN`) is not built without the tag, and
+`Call`/the RPC loop answer such a nil request with the reason, sending
+nothing. recoverKey falls back to genesis.json (`-genesis`, default
+`~/.qwid/genesis/config/genesis.json`) and prints the source; no other
+process reads genesis.json for the tag. saleBot pins the tag in its store
+(`store.PinChainTag`, hex `ChainTag`) before the engine starts: another tag
+is refused, a store without one is adopted only while it holds no purchase
+records; a node that moves to another network mid-run stops the bot. Signatures sign
 `common.SigningMessage(kind, hash)` = `H(LB(kind) ‖ ChainTag ‖ hash)`, kinds
 `QWID-tx-v1`, `QWID-nonce-v1`, `QWID-header-v1`, `QWID-rpc-v1`: transactions
 `Transaction.SignTx` / `Verify`, validator nonces (oracle proofs, attestations)
@@ -286,7 +304,7 @@ hash passed to a `Sign`/`Verify`. Verifying or signing with the tag unset fails.
 Tests set the tag with `common.SetChainTagForTest` (`ClearChainTagForTest` to
 test the unset case), or once per package in `TestMain` with
 `common.SetChainTag` (`main_test.go` of blocks, transactionsDefinition,
-transactionServices, syncService, rpc/server, webui handlers, saleBot/qwid). Genesis refuses `oracles_height_distance` outside
+transactionServices, syncService, rpc/server, webui and website handlers, saleBot/qwid). Genesis refuses `oracles_height_distance` outside
 1..`common.MaxOraclesHeightDistance` (64).
 
 `ChainID` (int16, 23) is checked one layer down in `message.BaseMessage`, but it

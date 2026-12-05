@@ -71,6 +71,9 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 	resp := map[string]interface{}{
 		"identity":    wl.MainAddress.GetHex(),
 		"bindAddress": common.RecoveryBindAddress.GetHex(),
@@ -152,6 +155,9 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 	var req struct {
 		PayerWallet   int    `json:"payerWallet"`
 		PayerPassword string `json:"payerPassword"`
@@ -208,6 +214,9 @@ func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 	p, err := planForMainWallet(wl)

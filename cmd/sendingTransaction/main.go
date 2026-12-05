@@ -41,6 +41,11 @@ func main() {
 	}
 	ip := cfg.node
 	go clientrpc.ConnectRPC(ip)
+	// Stage 2A: every transaction is signed for the node's network; without
+	// its tag nothing is signed (each cycle asks again).
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		fmt.Println("WARNING:", err, "- nothing is signed until the node answers")
+	}
 	fmt.Print("Enter password: ")
 	password, err := terminal.ReadPassword(0)
 	if err != nil {
@@ -72,8 +77,10 @@ func main() {
 	}
 }
 
+// SignMessage builds an RPC request; one that carries a chain signature only
+// once the process holds its node's ChainTag (clientrpc.SignRequest).
 func SignMessage(line []byte) []byte {
-	return wallet.SignRPCRequest(MainWallet, line)
+	return clientrpc.SignRequest(MainWallet, line)
 }
 
 func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
@@ -157,6 +164,10 @@ func sendTransactions(w *wallet.Wallet, total int64) {
 		// everything it signs would be rejected.
 		if _, _, err := qtwidgets.SetCurrentEncryptions(); err != nil {
 			logger.GetLogger().Println("could not refresh encryption config:", err)
+		}
+		if err := clientrpc.EnsureChainTag(); err != nil {
+			fmt.Println("not signing:", err)
+			continue
 		}
 		var txs []transactionsDefinition.Transaction
 		for i := 0; i < batchSize; i++ {

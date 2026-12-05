@@ -159,6 +159,9 @@ func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 // true when the account may send; otherwise it has answered the request with
 // what happened (registration sent or pending, or why it cannot be).
 func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet) bool {
+	if !chainTagReady(w) {
+		return false
+	}
 	hash, err := ensureAccountOpen(wl)
 	if err != nil {
 		JsonError(w, "Your account is not yet registered on the chain and could not be registered: "+err.Error(),

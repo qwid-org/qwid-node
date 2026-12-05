@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -76,6 +77,11 @@ func run(cfg config) error {
 	go clientrpc.ConnectRPC(cfg.Node)
 	q := qwid.NewRPCClient(nil)
 	if err := q.RefreshEncryption(); err != nil {
+		return fmt.Errorf("QWID node %s: %w", cfg.Node, err)
+	}
+	// Stage 2A: before anything can be accepted or delivered, the store is
+	// bound to the network of this node.
+	if err := bindStoreToNode(st, clientrpc.EnsureChainTag); err != nil {
 		return fmt.Errorf("QWID node %s: %w", cfg.Node, err)
 	}
 	fmt.Print("QWID wallet password: ")
@@ -139,6 +145,9 @@ func run(cfg config) error {
 	// A delivery is signed with the wallet, at the QWID height and against
 	// the hot account as they are when it is built.
 	build := func(to common.Address, amount int64) ([32]byte, []byte, error) {
+		if err := clientrpc.EnsureChainTag(); err != nil {
+			return [32]byte{}, nil, err
+		}
 		h, err := q.Height()
 		if err != nil {
 			return [32]byte{}, nil, err
@@ -160,20 +169,46 @@ func run(cfg config) error {
 
 	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",
 		hot.GetHex(), cfg.Contract.Hex(), chainID, crypto.PubkeyToAddress(key.PublicKey).Hex(), cfg.Poll)
-	return loop(eng, cfg.Poll)
+	return loop(eng, cfg.Poll, clientrpc.EnsureChainTag)
+}
+
+// bindStoreToNode takes the ChainTag of the node's network (fetch sets it in
+// the process) and pins the store to it (store.PinChainTag): a store of one
+// network never drives deliveries on another.
+func bindStoreToNode(st *store.Store, fetch func() error) error {
+	if err := fetch(); err != nil {
+		return fmt.Errorf("network tag: %w", err)
+	}
+	tag, err := common.ChainTag()
+	if err != nil {
+		return err
+	}
+	if err := st.PinChainTag(tag); err != nil {
+		return fmt.Errorf("refusing to start: %w", err)
+	}
+	log.Printf("saleBot: QWID network (chain tag) %x", tag)
+	return nil
 }
 
 // loop runs Step every poll until SIGINT/SIGTERM, which is honoured between
 // passes, never inside one. A fatal (store) error ends the bot; any other
-// error is logged and the pass retried at the next poll.
-func loop(eng *engine.Engine, poll time.Duration) error {
+// error is logged and the pass retried at the next poll. Before each pass
+// nodeCheck (clientrpc.EnsureChainTag) confirms the node still serves the
+// store's network: a node now on another network ends the bot, one that
+// cannot confirm it (unreachable) skips the pass.
+func loop(eng *engine.Engine, poll time.Duration, nodeCheck func() error) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(stop)
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
-		if err := eng.Step(); err != nil {
+		if err := nodeCheck(); err != nil {
+			if errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) {
+				return fmt.Errorf("fatal, stopping: %w", err)
+			}
+			log.Printf("saleBot: pass skipped, retrying in %v: %v", poll, err)
+		} else if err := eng.Step(); err != nil {
 			if engine.IsFatal(err) {
 				return fmt.Errorf("fatal, stopping: %w", err)
 			}

@@ -596,7 +596,7 @@ func MakeTransaction(sender, coinAddr common.Address, primary bool) {
 			info = &v
 			return
 		}
-		err = tx.SignTx(MainWallet, primary)
+		err = signTxForNode(&tx, primary)
 		if err != nil {
 			v = fmt.Sprint(err)
 			info = &v
@@ -706,7 +706,7 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 			info = &v
 			return
 		}
-		err = tx.SignTx(MainWallet, primary)
+		err = signTxForNode(&tx, primary)
 		if err != nil {
 			v = fmt.Sprint(err)
 			info = &v

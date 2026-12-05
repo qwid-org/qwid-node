@@ -320,7 +320,7 @@ func ShowSendPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
-		err = tx.SignTx(MainWallet, primary)
+		err = signTxForNode(&tx, primary)
 		if err != nil {
 			v = fmt.Sprint(err)
 			info = &v

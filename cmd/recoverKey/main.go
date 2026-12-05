@@ -4,6 +4,9 @@
 //	recoverKey bind -wallet P -data HEX [-node IP]   send the bind from payer wallet P
 //	recoverKey reveal -wallet N [-node IP] [-gas-price P]
 //	                                                 send the reveal (after the bind matured)
+//
+// Every command takes [-genesis PATH]: the genesis.json whose ChainTag is used
+// when the node does not answer CHTG (default ~/.qwid/genesis/config/genesis.json).
 package main
 
 import (
@@ -13,10 +16,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/genesis"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/recoveryplan"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -38,6 +43,7 @@ func main() {
 	data := fs.String("data", "", "bind data hex (bind only)")
 	node := fs.String("node", "127.0.0.1", "node IP")
 	gasPrice := fs.Int64("gas-price", common.RecoveryRevealGasPrice, "gas price of the reveal (reveal only)")
+	genesisPath := fs.String("genesis", defaultGenesisPath(), "genesis.json to take the network tag from when the node does not answer")
 	_ = fs.Parse(os.Args[2:])
 	if *num < 0 || *num > 255 {
 		usage()
@@ -49,8 +55,14 @@ func main() {
 	defaultSchemes = []string{common.SigName(), common.SigName2()} // before the chain's are installed
 	go clientrpc.ConnectRPC(*node)
 	time.Sleep(time.Second)
+	source, err := resolveChainTag(clientrpc.EnsureChainTag, *genesisPath)
+	if err != nil {
+		fmt.Println("error:", err)
+		os.Exit(1)
+	}
+	tag, _ := common.ChainTag()
+	fmt.Printf("network tag %x (from %s)\n", tag, source)
 	w := loadWallet(uint8(*num))
-	var err error
 	switch os.Args[1] {
 	case "prepare":
 		err = prepare(w)
@@ -67,8 +79,35 @@ func main() {
 	}
 }
 
+// resolveChainTag sets this process's ChainTag (stage 2A) from the node
+// (fetch, clientrpc.EnsureChainTag) or, when the node does not answer, from
+// the genesis.json at genesisPath. It returns the source used: "node" or
+// "genesis file <path>".
+func resolveChainTag(fetch func() error, genesisPath string) (string, error) {
+	nodeErr := fetch()
+	if nodeErr == nil {
+		return "node", nil
+	}
+	tag, err := genesis.ChainTagFromFile(genesisPath)
+	if err != nil {
+		return "", fmt.Errorf("no network tag: the node did not give one (%v) and genesis file %s: %w", nodeErr, genesisPath, err)
+	}
+	if err := common.SetChainTag(tag); err != nil {
+		return "", err
+	}
+	return "genesis file " + genesisPath, nil
+}
+
+func defaultGenesisPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".qwid", "genesis", "config", "genesis.json")
+	}
+	return filepath.Join(home, ".qwid", "genesis", "config", "genesis.json")
+}
+
 func usage() {
-	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P]")
+	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P] [-genesis PATH]")
 	os.Exit(2)
 }
 

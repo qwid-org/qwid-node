@@ -214,6 +214,9 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Wallet not loaded", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 
 	wl := sess.Wallet
 
@@ -459,6 +462,9 @@ func GetPending(w http.ResponseWriter, r *http.Request) {
 	sess := GetSession(r.Context())
 	if sess == nil || sess.Wallet == nil {
 		JsonError(w, "Wallet not loaded", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 	reply := clientrpc.Call(SignMessage([]byte("PEND")))
