@@ -7,6 +7,7 @@ import (
 	"io"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -168,6 +169,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		droppedCount := 0
 		storeFailures := 0
 		storedUnverified := 0
+		unsolicited := 0
 		var firstDecodeErr error
 		var firstDropReason string
 		var firstStoreErr error
@@ -228,6 +230,13 @@ func OnMessage(addr [4]byte, m []byte) {
 							transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()) {
 							resMutex.Lock()
 							skippedExisting++
+							resMutex.Unlock()
+							return
+						}
+						// H5: only a body this node asked for is stored.
+						if !takeExpected(t.Hash.GetBytes()) {
+							resMutex.Lock()
+							unsolicited++
 							resMutex.Unlock()
 							return
 						}
@@ -313,6 +322,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		summary := fmt.Sprintf("bx: stored %d transaction(s), %d already present", storedCount, skippedExisting)
 		if storedUnverified > 0 {
 			summary += fmt.Sprintf("; %d stored despite failing verification under the CURRENT state (historical tx during sync)", storedUnverified)
+		}
+		if unsolicited > 0 {
+			atomic.AddUint64(&unsolicitedBodies, uint64(unsolicited))
+			summary += fmt.Sprintf("; %d unsolicited body(ies) ignored", unsolicited)
 		}
 		if undecodable > 0 {
 			summary += fmt.Sprintf("; %d undecodable (first: %v)", undecodable, firstDecodeErr)

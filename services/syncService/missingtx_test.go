@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
 )
 
 func withFreshMissingTx(t *testing.T) {
@@ -107,5 +108,22 @@ func TestMissingTxForget(t *testing.T) {
 	missingTxMutex.Unlock()
 	if n != 1 {
 		t.Fatalf("the map has %d entries, expected 1 (the old entry was forgotten)", n)
+	}
+}
+
+// H5: requested hashes become expected bodies; clearMissingTx forgets them.
+func TestDueMissingTxRegistersExpectedBodies(t *testing.T) {
+	clearMissingTx()
+	defer clearMissingTx()
+	h := make([]byte, common.HashLength)
+	h[0] = 9
+	dueMissingTxRequests([][]byte{h}, time.Now())
+	if !transactionServices.TakeExpectedForTest(h) {
+		t.Fatal("a requested hash was not registered")
+	}
+	dueMissingTxRequests([][]byte{h}, time.Now().Add(time.Hour))
+	clearMissingTx()
+	if transactionServices.TakeExpectedForTest(h) {
+		t.Fatal("clearMissingTx left the expectation")
 	}
 }
