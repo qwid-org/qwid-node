@@ -27,6 +27,11 @@ type UserEntry struct {
 	// (or is being sent); set before sending so a double click cannot pay
 	// twice, and cleared again if the payment fails.
 	WelcomePaid bool `json:"welcome_paid,omitempty"`
+	// KycApproved: the user passed KYC for the QWD sale, so the website signs
+	// sale vouchers for them (SALE-8, only while the gate is on). Default
+	// false; an admin sets it by hand in users.json with the website STOPPED
+	// (the running server rewrites users.json from memory on every change).
+	KycApproved bool `json:"kyc_approved,omitempty"`
 }
 
 type UserRegistry struct {
@@ -173,6 +178,14 @@ func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, erro
 		return nil, fmt.Errorf("invalid credentials")
 	}
 	return entry, nil
+}
+
+// IsKycApproved reports whether username may receive sale vouchers.
+func (u *UserRegistry) IsKycApproved(username string) bool {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	e, ok := u.users[username]
+	return ok && e.KycApproved
 }
 
 func (u *UserRegistry) GetEntry(username string) *UserEntry {

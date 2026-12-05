@@ -1,0 +1,309 @@
+// Package store is the sale bot's durable, crash-safe record of purchases.
+//
+// The invariant it protects: the signed QWID transaction of a delivery (bytes
+// and hash) is persisted before it is broadcast and can never be replaced.
+// A broadcast QWID transaction can be included until its stamped height is
+// common.MaxTransactionAgeBlocks (8640) below the tip, so re-signing a delivery
+// could pay a buyer twice. Put enforces the state machine and that
+// immutability.
+//
+// Pure Go, no cgo. The whole store is one JSON file, replaced atomically
+// (write path.tmp, fsync, rename, fsync the directory).
+package store
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+)
+
+// State is a purchase's position in the delivery state machine.
+type State string
+
+const (
+	StateSeen State = "seen"
+	// StateAcceptSent: the bot's intent to accept, stored BEFORE accept() is
+	// sent. Only a purchase in this state may be adopted as Accepted when
+	// the contract already says Accepted (a crash after accept() was mined).
+	StateAcceptSent State = "accept-sent"
+	StateAccepted   State = "accepted"
+	StateSigned     State = "signed"
+	StateSettled    State = "settled"
+	StateConfirmed  State = "confirmed" // terminal
+	StateRejected   State = "rejected"  // terminal (bad recipient, or refunded before signing)
+	// StateHalted: delivery cancelled/voided or unexpected state; needs a
+	// human. Terminal.
+	StateHalted State = "halted"
+	// StateForeign: the contract says Accepted but this store holds no intent
+	// to accept (a lost or restored store), or an operator parked it after a
+	// restore (ParkUnsigned). A delivery may already exist on QWID, so the bot
+	// never delivers it; an operator checks QWID and either Releases it
+	// (-> Accepted) or leaves it. Terminal for the bot except Refunded ->
+	// Rejected.
+	StateForeign State = "foreign"
+)
+
+// allowed lists every permitted change of state. Same-state rewrites are
+// permitted separately (see check).
+var allowed = map[State]map[State]bool{
+	StateSeen: {StateAcceptSent: true, StateRejected: true, StateForeign: true},
+	// AcceptSent -> Rejected: refunded on Ethereum before accept() was mined.
+	StateAcceptSent: {StateAccepted: true, StateRejected: true, StateForeign: true},
+	// Accepted -> Rejected: the purchase was refunded on Ethereum (owner
+	// refund) before any delivery was signed; nothing can reach the buyer.
+	// Accepted -> Foreign: ParkUnsigned after a store restore.
+	StateAccepted: {StateSigned: true, StateRejected: true, StateForeign: true},
+	// Foreign -> Accepted only through Release (an operator, after checking
+	// QWID); Foreign -> Rejected when refunded on Ethereum.
+	StateForeign: {StateAccepted: true, StateRejected: true},
+	StateSigned:  {StateSettled: true, StateHalted: true},
+	StateSettled: {StateConfirmed: true},
+}
+
+// Record is one purchase.
+type Record struct {
+	ID            uint64
+	Buyer         string
+	Qwid          [20]byte
+	QwdAmount     int64
+	CreatedAt     int64
+	State         State
+	QwidTxHash    [32]byte
+	QwidTxBytes   []byte
+	SettledHeight int64
+	Note          string
+}
+
+type fileFormat struct {
+	LastEthBlock uint64
+	Records      map[uint64]Record
+}
+
+// Store is safe for concurrent use.
+type Store struct {
+	mu   sync.Mutex
+	path string
+	data fileFormat
+}
+
+// Open loads the store at path, creating an empty one if the file does not
+// exist. A leftover path.tmp (a crash before the rename) is ignored: the main
+// file is always the last complete write.
+func Open(path string) (*Store, error) {
+	s := &Store{path: path, data: fileFormat{Records: map[uint64]Record{}}}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &s.data); err != nil {
+		return nil, fmt.Errorf("store %s: %w", path, err)
+	}
+	if s.data.Records == nil {
+		s.data.Records = map[uint64]Record{}
+	}
+	return s, nil
+}
+
+func clone(r Record) Record {
+	r.QwidTxBytes = append([]byte(nil), r.QwidTxBytes...)
+	if len(r.QwidTxBytes) == 0 {
+		r.QwidTxBytes = nil
+	}
+	return r
+}
+
+// Get returns a copy of the record.
+func (s *Store) Get(id uint64) (Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.data.Records[id]
+	return clone(r), ok
+}
+
+// ByState returns copies of the records in state st, ordered by ID.
+func (s *Store) ByState(st State) []Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Record
+	for _, r := range s.data.Records {
+		if r.State == st {
+			out = append(out, clone(r))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (s *Store) LastEthBlock() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.LastEthBlock
+}
+
+func (s *Store) SetLastEthBlock(n uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data.LastEthBlock
+	s.data.LastEthBlock = n
+	if err := s.flush(); err != nil {
+		s.data.LastEthBlock = old
+		return err
+	}
+	return nil
+}
+
+func hasTx(r Record) bool {
+	return len(r.QwidTxBytes) > 0 && r.QwidTxHash != [32]byte{}
+}
+
+// check validates replacing old (if any) with r.
+func check(old Record, exists bool, r Record) error {
+	if !exists {
+		if r.State != StateSeen {
+			return fmt.Errorf("purchase %d: new record must start %q, not %q", r.ID, StateSeen, r.State)
+		}
+		if len(r.QwidTxBytes) > 0 || r.QwidTxHash != [32]byte{} {
+			return fmt.Errorf("purchase %d: new record cannot carry a signed transaction", r.ID)
+		}
+		return nil
+	}
+	if r.State != old.State && !allowed[old.State][r.State] {
+		return fmt.Errorf("purchase %d: transition %q -> %q not allowed", r.ID, old.State, r.State)
+	}
+	// Once set, the signed transaction can never change or disappear.
+	if hasTx(old) || len(old.QwidTxBytes) > 0 || old.QwidTxHash != [32]byte{} {
+		if r.QwidTxHash != old.QwidTxHash || !bytes.Equal(r.QwidTxBytes, old.QwidTxBytes) {
+			return fmt.Errorf("purchase %d: signed transaction is immutable", r.ID)
+		}
+	}
+	if r.State == StateSigned && !hasTx(r) {
+		return fmt.Errorf("purchase %d: %q needs the signed transaction bytes and hash", r.ID, StateSigned)
+	}
+	if (r.State == StateSettled || r.State == StateConfirmed || r.State == StateHalted) && !hasTx(r) {
+		return fmt.Errorf("purchase %d: missing signed transaction", r.ID)
+	}
+	return nil
+}
+
+// Put stores r, durably, after validating the transition. It returns only
+// once the record is on disk; on error the stored state is unchanged.
+func (s *Store) Put(r Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, exists := s.data.Records[r.ID]
+	if err := check(old, exists, r); err != nil {
+		return err
+	}
+	return s.write(r)
+}
+
+// Release hands a Foreign purchase back to the bot as Accepted, so it delivers
+// it. Only an operator calls it (saleBot release), after verifying on QWID
+// that no delivery for this purchase exists.
+func (s *Store) Release(id uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.data.Records[id]
+	if !ok {
+		return fmt.Errorf("purchase %d: not in the store", id)
+	}
+	if old.State != StateForeign {
+		return fmt.Errorf("purchase %d: state %q, only %q can be released", id, old.State, StateForeign)
+	}
+	r := clone(old)
+	r.State = StateAccepted
+	r.Note = "released by an operator (was: " + old.Note + ")"
+	if err := check(old, true, r); err != nil {
+		return err
+	}
+	return s.write(r)
+}
+
+// ParkUnsigned moves every AcceptSent or Accepted purchase (no delivery signed
+// in this store) to Foreign with note, and returns their IDs in order. Run on a
+// restored backup before the bot starts: a later store may have signed a
+// delivery for any of them.
+func (s *Store) ParkUnsigned(note string) ([]uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []uint64
+	for id, r := range s.data.Records {
+		if r.State == StateAcceptSent || r.State == StateAccepted {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		old := s.data.Records[id]
+		r := clone(old)
+		r.State, r.Note = StateForeign, note
+		if err := check(old, true, r); err != nil {
+			return nil, err
+		}
+		if err := s.write(r); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+// putUnchecked bypasses validation (tests only).
+func (s *Store) putUnchecked(r Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.write(r)
+}
+
+func (s *Store) write(r Record) error {
+	old, existed := s.data.Records[r.ID]
+	s.data.Records[r.ID] = clone(r)
+	if err := s.flush(); err != nil {
+		if existed {
+			s.data.Records[r.ID] = old
+		} else {
+			delete(s.data.Records, r.ID)
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Store) flush() error {
+	b, err := json.Marshal(s.data)
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

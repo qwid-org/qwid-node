@@ -161,6 +161,10 @@ func main() {
 	mux.HandleFunc("/api/dex/trade", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.TradeDex))))
 	mux.HandleFunc("/api/dex/execute", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.ExecuteDex))))
 	mux.HandleFunc("/api/token/create", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.CreateToken))))
+	// SALE-8: Buy QWD (config, and KYC vouchers while SALE_VOUCHER_KEY_FILE is set).
+	for path, h := range handlers.SaleRoutes() {
+		mux.HandleFunc(path, h)
+	}
 
 	// Serve static files behind a security-headers middleware (QWID-2026-27).
 	staticFS, _ := fs.Sub(staticFiles, "static")

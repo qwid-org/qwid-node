@@ -37,6 +37,10 @@ go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 go run cmd/website/main.go <node_ip> <port> <wallet_num>
 go run cmd/website/main.go 127.0.0.1 9090 0
 
+# QWD sale: delivery bot (docs/sale-runbook.md) and the Ethereum contract (ethereum/sale/README.md)
+go run ./cmd/saleBot -eth-rpc <url> -contract 0x<QwidSale> -confirmer-key <file> -store <file> -start-block <n>
+(cd ethereum/sale && forge build && forge test)
+
 # Run tests
 go test ./...
 go test ./account         # single package
@@ -61,6 +65,8 @@ go test -v ./wallet       # verbose output
 | `cmd/gui/` | Qt-based wallet GUI |
 | `cmd/webui/` | Web-based wallet UI (HTTP server) |
 | `cmd/website/` | Multi-user public wallet website (HTTP server, sessions, user registry) |
+| `cmd/saleBot/` | QWD sale bot: accepts `QwidSale` purchases, delivers QWD from the escrow hot account, confirms |
+| `ethereum/sale/` | `QwidSale` Solidity contract (Foundry): QWD sale for ETH/USDC, settlement, voucher gate |
 | `account/` | Account, staking, and DEX state management |
 | `blocks/` | Block creation, processing, and proof-of-synergy consensus |
 | `core/evm/` | Ethereum Virtual Machine implementation |
@@ -217,6 +223,8 @@ per ten minutes (`shouldLogRejection` in `onmessage.go`), with a `WARNING:`
 prefix — otherwise `hi`'s roughly-once-a-second broadcast, combined with the
 peer reconnecting after every drop, would log the same rejection forever.
 
+QWD sale: the `QwidSale` KYC voucher gate is NOT compliance-grade (no proof of control of the QWID address, no per-user cap) and must not be enabled until those exist.
+
 ## Configuration
 
 Runtime config in `~/.qwid/.env`:
@@ -268,6 +276,8 @@ CONTACT_TO=support@qwid.org          # Where the contact form delivers.
 CONTACT_FROM=support@qwid.org        # Envelope + From: sender. MUST be an identity verified in SES, or SES rejects the message. Never SMTP_USER — the visitor's address goes in Reply-To.
 WEBSITE_PUBLIC_URL=https://<host>    # cmd/website: base URL of the email-confirmation link. Required to send confirmation mails (never taken from the Host header). Without it no welcome QWD is paid.
 MAIL_FROM=support@qwid.org           # cmd/website: sender of confirmation mails; defaults to CONTACT_FROM. Same SES rules. cmd/website also uses SMTP_USER/SMTP_PASS/SMTP_HOST/SMTP_PORT.
+SALE_CONTRACT / SALE_CHAIN_ID / SALE_USDC  # cmd/website "Buy QWD" (SALE-8): QwidSale address, its Ethereum chain id, the USDC token. Any unset -> /api/sale/config answers 503.
+SALE_VOUCHER_KEY_FILE=<path>         # cmd/website: hex secp256k1 key of the contract's voucherSigner; set = KYC gate on (vouchers only for users with "kyc_approved": true in users.json, edited by hand with the website stopped). It authorises purchases only, moves no funds.
 ```
 
 Website registration (`cmd/website`) takes an email address and a password: the normalized address (`normalizeEmail`: a-z 0-9 . _ + - @ only) IS the account name, registry key and wallet directory (`users/<address>`); login is by address, case-insensitive (`loginKey`), and accounts from before email registration still log in with their username. One account per mailbox (`emailKey` folds +tags and Gmail dots). It mails a confirmation link (`GET /api/verify-email`, valid 24 h, stored as a SHA-256 in `email_verifications.json`). Confirming pays the welcome QWD (`welcomeAmountQWD`, 15) once per account, within the hourly cap and the persisted lifetime budget (`faucet.go`). A logged-in user can ask for a new link, or retry a payment the hourly cap deferred, with `POST /api/email/resend`. A website account opens itself on the chain (spare rule): every transaction handler first calls `requireOpenAccount` (`cmd/website/handlers/account_open.go`), which, while the identity has no spare cover, sends the opening registration - the key its address comes from, to `common.RecoveryCommitAddress`, carrying the spare key's address - and asks the user to repeat after ~20 s; "Include public key" in the send form sends only that registration. No other website transaction carries a public key.

@@ -1,0 +1,1008 @@
+package engine
+
+import (
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qwid-org/qwid-node/cmd/saleBot/eth"
+	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
+	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
+	"github.com/qwid-org/qwid-node/common"
+)
+
+// ---- fakes ----
+
+type fakeChain struct {
+	purchases []eth.Purchase
+	finalized uint64
+	status    map[uint64]uint8
+	// finStatus overrides status at the finalized block, when set.
+	finStatus map[uint64]uint8
+	now       int64
+	accepted  []uint64
+	rejected  []uint64
+	confirmed map[uint64][32]byte
+	acceptErr error
+	// acceptPanic: accept() is mined, then the bot crashes before storing it.
+	acceptPanic bool
+}
+
+func newChain() *fakeChain {
+	return &fakeChain{finalized: 10, status: map[uint64]uint8{}, confirmed: map[uint64][32]byte{}, now: 1_000_000}
+}
+
+// add puts p in the next block and finalizes it.
+func (c *fakeChain) add(p eth.Purchase) {
+	c.finalized++
+	p.Block = c.finalized
+	c.purchases = append(c.purchases, p)
+	c.status[p.ID] = eth.StatusPending
+}
+
+func (c *fakeChain) FinalizedPurchases(from, to uint64) ([]eth.Purchase, uint64, error) {
+	end := to
+	if c.finalized < end {
+		end = c.finalized
+	}
+	if end < from {
+		return nil, from - 1, nil
+	}
+	var out []eth.Purchase
+	for _, p := range c.purchases {
+		if p.Block >= from && p.Block <= end {
+			out = append(out, p)
+		}
+	}
+	return out, end, nil
+}
+
+func (c *fakeChain) Status(id uint64) (uint8, error) { return c.status[id], nil }
+func (c *fakeChain) FinalizedStatus(id uint64) (uint8, error) {
+	if st, ok := c.finStatus[id]; ok {
+		return st, nil
+	}
+	return c.status[id], nil
+}
+func (c *fakeChain) Now() (int64, error) { return c.now, nil }
+
+func (c *fakeChain) Accept(id uint64) error {
+	if c.acceptErr != nil {
+		return c.acceptErr
+	}
+	if c.status[id] != eth.StatusPending {
+		return errors.New("BadStatus")
+	}
+	c.accepted = append(c.accepted, id)
+	c.status[id] = eth.StatusAccepted
+	if c.acceptPanic {
+		panic("crash after accept() was mined")
+	}
+	return nil
+}
+
+func (c *fakeChain) Reject(id uint64) error {
+	if c.status[id] != eth.StatusPending {
+		return errors.New("BadStatus")
+	}
+	c.rejected = append(c.rejected, id)
+	c.status[id] = eth.StatusRefunded
+	return nil
+}
+
+func (c *fakeChain) Confirm(id uint64, h [32]byte) error {
+	if c.status[id] != eth.StatusAccepted {
+		return errors.New("BadStatus")
+	}
+	c.confirmed[id] = h
+	c.status[id] = eth.StatusConfirmed
+	return nil
+}
+
+type fakeQwid struct {
+	height         int64
+	balance        int64
+	loc            map[[32]byte]qwid.Location
+	broadcasts     [][]byte
+	broadcastErr   error
+	broadcastPanic bool
+	pending        []qwid.PendingTx
+	tokens         map[common.Address]bool
+	refreshes      int
+	refreshErr     error
+	cannotSign     bool
+	canSignErr     error
+	canSignCalls   int
+}
+
+func newQwid() *fakeQwid {
+	return &fakeQwid{height: 50, balance: 1_000_000 * 1e8, loc: map[[32]byte]qwid.Location{}}
+}
+
+func (q *fakeQwid) RefreshEncryption() error {
+	if q.refreshErr != nil {
+		return q.refreshErr
+	}
+	q.refreshes++
+	return nil
+}
+func (q *fakeQwid) CanSign() (bool, error) {
+	q.canSignCalls++
+	if q.canSignErr != nil {
+		return false, q.canSignErr
+	}
+	return !q.cannotSign, nil
+}
+func (q *fakeQwid) Height() (int64, error)                { return q.height, nil }
+func (q *fakeQwid) Balance(common.Address) (int64, error) { return q.balance, nil }
+func (q *fakeQwid) Location(h [32]byte) (qwid.Location, error) {
+	return q.loc[h], nil
+}
+func (q *fakeQwid) Broadcast(b []byte) error {
+	if q.broadcastPanic {
+		panic("crash before the node got it")
+	}
+	q.broadcasts = append(q.broadcasts, append([]byte(nil), b...))
+	return q.broadcastErr
+}
+func (q *fakeQwid) PendingFrom(common.Address) ([]qwid.PendingTx, error) { return q.pending, nil }
+func (q *fakeQwid) Tokens() (map[common.Address]bool, error) {
+	out := map[common.Address]bool{}
+	for k, v := range q.tokens {
+		out[k] = v
+	}
+	return out, nil
+}
+
+type builder struct {
+	calls int
+	q     *fakeQwid
+	// refreshesAtBuild records how many encryption refreshes preceded each build.
+	refreshesAtBuild []int
+	err              error
+}
+
+func (b *builder) build(to common.Address, amount int64) ([32]byte, []byte, error) {
+	if b.err != nil {
+		return [32]byte{}, nil, b.err
+	}
+	b.calls++
+	b.refreshesAtBuild = append(b.refreshesAtBuild, b.q.refreshes)
+	var h [32]byte
+	h[0], h[1] = 0xd0, byte(b.calls)
+	// Fake bytes: 't','x', the build number, the amount's low byte, then the
+	// stamped height (the QWID height at build), read back by fakeStamp.
+	return h, append([]byte{'t', 'x', byte(b.calls), byte(amount)}, common.GetByteInt64(b.q.height)...), nil
+}
+
+// fakeStamp reads the stamped height out of the builder's fake bytes.
+func fakeStamp(b []byte) (int64, error) {
+	if len(b) != 12 || b[0] != 't' || b[1] != 'x' {
+		return 0, errors.New("not a fake delivery")
+	}
+	return common.GetInt64FromByte(b[4:]), nil
+}
+
+type alerts struct{ msgs []string }
+
+func (a *alerts) Alert(m string) { a.msgs = append(a.msgs, m) }
+func (a *alerts) count(sub string) int {
+	n := 0
+	for _, m := range a.msgs {
+		if strings.Contains(m, sub) {
+			n++
+		}
+	}
+	return n
+}
+
+// ---- harness ----
+
+type harness struct {
+	t     *testing.T
+	path  string
+	st    *store.Store
+	chain *fakeChain
+	q     *fakeQwid
+	b     *builder
+	al    *alerts
+	e     *Engine
+	cfg   Config
+}
+
+func addrOf(t *testing.T, b []byte) common.Address {
+	t.Helper()
+	var a common.Address
+	if err := a.Init(b); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+var buyerQwid = [20]byte{0x51, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	h := &harness{t: t, path: filepath.Join(t.TempDir(), "sale.json"), chain: newChain(), q: newQwid(), al: &alerts{}}
+	h.b = &builder{q: h.q}
+	h.cfg = Config{HotAddress: addrOf(t, bytes.Repeat([]byte{0x77}, 20))}
+	h.reopen()
+	return h
+}
+
+// reopen starts a new Engine over the same store file, as after a restart.
+func (h *harness) reopen() {
+	h.t.Helper()
+	st, err := store.Open(h.path)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.st = st
+	h.e = New(h.cfg, st, h.chain, h.q, h.b.build, h.al)
+	h.e.stamp = fakeStamp
+}
+
+func (h *harness) step() {
+	h.t.Helper()
+	if err := h.e.Step(); err != nil {
+		h.t.Fatalf("Step: %v", err)
+	}
+}
+
+func (h *harness) rec(id uint64) store.Record {
+	h.t.Helper()
+	r, ok := h.st.Get(id)
+	if !ok {
+		h.t.Fatalf("no record %d", id)
+	}
+	return r
+}
+
+func (h *harness) purchase(id uint64, qwd uint64) {
+	h.chain.add(eth.Purchase{ID: id, Qwid: buyerQwid, QwdAmount: qwd, CreatedAt: h.chain.now - 60})
+}
+
+// ---- tests ----
+
+func TestHappyPath(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+
+	h.step()
+	if r := h.rec(1); r.State != store.StateAccepted || r.QwdAmount != 500*1e8 || r.Qwid != buyerQwid {
+		t.Fatalf("after step 1: %+v", r)
+	}
+	if len(h.chain.accepted) != 1 {
+		t.Fatal("not accepted on Ethereum")
+	}
+	h.step()
+	r := h.rec(1)
+	if r.State != store.StateSigned || h.b.calls != 1 || len(h.q.broadcasts) != 1 || !bytes.Equal(h.q.broadcasts[0], r.QwidTxBytes) {
+		t.Fatalf("after step 2: %+v builds=%d broadcasts=%d", r, h.b.calls, len(h.q.broadcasts))
+	}
+	h.q.loc[r.QwidTxHash] = qwid.LocPending
+	h.step()
+	h.q.loc[r.QwidTxHash] = qwid.LocInEscrow
+	h.step()
+	if len(h.q.broadcasts) != 2 {
+		t.Fatalf("broadcasts = %d, want 2 (one re-broadcast while pending, none in escrow)", len(h.q.broadcasts))
+	}
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled
+	settle := int64(50 + qwid.EscrowDelayBlocks) // stamped at 50, never settled earlier (M6)
+	h.q.height = settle
+	h.step()
+	if r := h.rec(1); r.State != store.StateSettled || r.SettledHeight != settle {
+		t.Fatalf("after settle: %+v", r)
+	}
+	h.q.height = settle + 5
+	h.step()
+	if len(h.chain.confirmed) != 0 {
+		t.Fatal("confirmed before 6 blocks")
+	}
+	h.q.height = settle + 6
+	h.step()
+	if got := h.chain.confirmed[1]; got != r.QwidTxHash {
+		t.Fatalf("confirmed with %x, want %x", got, r.QwidTxHash)
+	}
+	if r := h.rec(1); r.State != store.StateConfirmed {
+		t.Fatalf("final: %+v", r)
+	}
+	if h.b.calls != 1 || h.st.LastEthBlock() != 11 {
+		t.Fatalf("builds=%d lastEthBlock=%d", h.b.calls, h.st.LastEthBlock())
+	}
+	// Idempotent: nothing more happens.
+	h.step()
+	if len(h.chain.confirmed) != 1 || len(h.chain.accepted) != 1 || h.b.calls != 1 {
+		t.Fatal("a later step repeated an action")
+	}
+}
+
+func crashOnce(t *testing.T, h *harness) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected the simulated crash")
+		}
+	}()
+	_ = h.e.Step()
+}
+
+func TestCrashAfterPutBeforeBroadcast(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.step() // accepted
+	h.q.broadcastPanic = true
+	crashOnce(t, h)
+	r := h.rec(1)
+	if r.State != store.StateSigned || h.b.calls != 1 || len(h.q.broadcasts) != 0 {
+		t.Fatalf("after crash: %+v builds=%d", r, h.b.calls)
+	}
+
+	h.q.broadcastPanic = false
+	h.reopen()
+	h.step()
+	if h.b.calls != 1 {
+		t.Fatalf("BuildDelivery called again (%d)", h.b.calls)
+	}
+	if len(h.q.broadcasts) != 1 || !bytes.Equal(h.q.broadcasts[0], r.QwidTxBytes) {
+		t.Fatalf("re-broadcast %x, want the stored bytes %x", h.q.broadcasts, r.QwidTxBytes)
+	}
+}
+
+func TestNeverResignsWhenUnknown(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.step()
+	h.step()
+	signed := h.rec(1)
+	// The node never hears of it, and broadcasting fails half the time.
+	for i := 0; i < 20; i++ {
+		if i%2 == 0 {
+			h.q.broadcastErr = errors.New("node refused")
+		} else {
+			h.q.broadcastErr = nil
+		}
+		_ = h.e.Step()
+		if i == 10 {
+			h.reopen()
+		}
+	}
+	if h.b.calls != 1 {
+		t.Fatalf("%d signatures, want 1", h.b.calls)
+	}
+	if len(h.q.broadcasts) != 21 {
+		t.Fatalf("%d broadcasts, want 21", len(h.q.broadcasts))
+	}
+	for _, b := range h.q.broadcasts {
+		if !bytes.Equal(b, signed.QwidTxBytes) {
+			t.Fatal("broadcast bytes changed")
+		}
+	}
+	if r := h.rec(1); r.State != store.StateSigned || r.QwidTxHash != signed.QwidTxHash {
+		t.Fatalf("record changed: %+v", r)
+	}
+}
+
+func TestRejectsDelegatedRecipient(t *testing.T) {
+	h := newHarness(t)
+	var deleg [20]byte
+	d := common.GetDelegatedAccountAddress(5)
+	copy(deleg[:], d.GetBytes())
+	h.chain.add(eth.Purchase{ID: 1, Qwid: deleg, QwdAmount: 1e8, CreatedAt: h.chain.now})
+	// A registered DEX token, read fresh from the node.
+	var tok [20]byte
+	copy(tok[:], bytes.Repeat([]byte{0x99}, 20))
+	h.q.tokens = map[common.Address]bool{addrOf(t, tok[:]): true}
+	h.chain.add(eth.Purchase{ID: 2, Qwid: tok, QwdAmount: 1e8, CreatedAt: h.chain.now})
+	h.step()
+	for _, id := range []uint64{1, 2} {
+		r := h.rec(id)
+		if r.State != store.StateRejected || r.Note == "" {
+			t.Fatalf("purchase %d: %+v", id, r)
+		}
+	}
+	if !strings.Contains(h.rec(1).Note, "delegated") || !strings.Contains(h.rec(2).Note, "token") {
+		t.Fatalf("notes: %q %q", h.rec(1).Note, h.rec(2).Note)
+	}
+	if len(h.chain.rejected) != 2 || len(h.chain.accepted) != 0 || h.b.calls != 0 {
+		t.Fatal("rejected purchases were accepted or delivered")
+	}
+}
+
+func TestRecipientCheckedAgainBeforeBuilding(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step() // accepted
+	// The buyer's address became a registered token after acceptance.
+	h.q.tokens = map[common.Address]bool{addrOf(t, buyerQwid[:]): true}
+	h.step()
+	h.step()
+	if h.b.calls != 0 || h.rec(1).State != store.StateAccepted {
+		t.Fatal("built a delivery to a refused recipient")
+	}
+	if h.al.count("purchase 1") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+}
+
+func TestDoesNotAcceptNearTimeout(t *testing.T) {
+	h := newHarness(t)
+	day := int64(24 * 3600)
+	margin := int64(4 * 3600)
+	// Exactly at the margin: too late.
+	h.chain.add(eth.Purchase{ID: 1, Qwid: buyerQwid, QwdAmount: 1e8, CreatedAt: h.chain.now - (day - margin)})
+	// One second earlier: still fine.
+	h.chain.add(eth.Purchase{ID: 2, Qwid: buyerQwid, QwdAmount: 1e8, CreatedAt: h.chain.now - (day - margin) + 1})
+	h.step()
+	h.step()
+	if r := h.rec(1); r.State != store.StateSeen {
+		t.Fatalf("purchase 1 accepted near timeout: %+v", r)
+	}
+	if r := h.rec(2); r.State == store.StateSeen {
+		t.Fatalf("purchase 2 not accepted: %+v", r)
+	}
+	if len(h.chain.rejected) != 0 {
+		t.Fatal("a late purchase must be left for the buyer to refund, not rejected")
+	}
+	if n := h.al.count("purchase 1"); n != 1 {
+		t.Fatalf("%d alerts for purchase 1, want exactly one: %q", n, h.al.msgs)
+	}
+}
+
+func TestDoesNotAcceptWithoutBalance(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.DeliveryFee = 10
+	h.reopen()
+	h.q.balance = 1000 + 3*10
+	h.purchase(1, 500) // accepted, then signed: outstanding
+	h.step()
+	h.purchase(2, 300) // accepted: outstanding
+	h.step()
+	if h.rec(1).State != store.StateSigned || h.rec(2).State != store.StateAccepted {
+		t.Fatalf("setup: %v %v", h.rec(1).State, h.rec(2).State)
+	}
+	h.purchase(3, 201) // 500+300+201 > 1000
+	h.step()
+	h.step()
+	if r := h.rec(3); r.State != store.StateSeen {
+		t.Fatalf("accepted without balance: %+v", r)
+	}
+	if h.al.count("purchase 3") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+	// Two at once that fit only one by one.
+	h.q.balance = 500 + 300 + 201 + 3*10
+	h.purchase(4, 201)
+	h.step()
+	if h.rec(3).State == store.StateSeen || h.rec(4).State != store.StateSeen {
+		t.Fatalf("one step accepted beyond the balance: 3=%v 4=%v", h.rec(3).State, h.rec(4).State)
+	}
+	// A settled delivery is no longer outstanding.
+	h.q.loc[h.rec(1).QwidTxHash] = qwid.LocSettled
+	h.q.height += qwid.EscrowDelayBlocks
+	h.step()
+	h.step()
+	if h.rec(1).State != store.StateSettled || h.rec(4).State == store.StateSeen {
+		t.Fatalf("settled delivery still counted: 1=%v 4=%v", h.rec(1).State, h.rec(4).State)
+	}
+}
+
+func TestCancelledDeliveryHalts(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.q.loc[r.QwidTxHash] = qwid.LocVoided
+	h.q.height = 1000
+	h.step()
+	n := len(h.q.broadcasts)
+	h.step()
+	h.step()
+	if got := h.rec(1); got.State != store.StateHalted {
+		t.Fatalf("state %v", got.State)
+	}
+	if len(h.chain.confirmed) != 0 || h.b.calls != 1 || len(h.q.broadcasts) != n {
+		t.Fatal("a cancelled delivery was confirmed, re-signed or re-broadcast")
+	}
+	if h.al.count("purchase 1") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+}
+
+func TestWatchdogAlertsOnForeignTransfer(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	ours := h.rec(1).QwidTxHash
+	foreign := [32]byte{0xfe, 0xed}
+	h.q.pending = []qwid.PendingTx{
+		{Hash: ours, Sender: h.cfg.HotAddress, Amount: 1e8, Pool: "escrow"},
+		{Hash: foreign, Sender: h.cfg.HotAddress, Amount: 1e8, Pool: "escrow"},
+	}
+	h.step()
+	h.step()
+	if n := h.al.count(hex.EncodeToString(foreign[:])); n != 1 {
+		t.Fatalf("%d alerts naming the foreign transfer, want 1: %q", n, h.al.msgs)
+	}
+	if h.al.count(hex.EncodeToString(ours[:])) != 0 {
+		t.Fatalf("alerted on our own delivery: %q", h.al.msgs)
+	}
+	if len(h.chain.confirmed) != 0 || h.b.calls != 1 {
+		t.Fatal("the watchdog acted")
+	}
+}
+
+func TestConfirmWaitsForSettledNotEscrow(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.q.loc[r.QwidTxHash] = qwid.LocInEscrow
+	for i := 0; i < 50; i++ {
+		h.q.height += 1000
+		h.step()
+	}
+	if len(h.chain.confirmed) != 0 || h.rec(1).State != store.StateSigned {
+		t.Fatal("confirmed a delivery still in escrow")
+	}
+	// Settled, then reverted to escrow before the confirmations: wait.
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled
+	h.step()
+	h.q.loc[r.QwidTxHash] = qwid.LocInEscrow
+	h.q.height += 100
+	h.step()
+	if len(h.chain.confirmed) != 0 {
+		t.Fatal("confirmed a delivery that is no longer settled")
+	}
+}
+
+func TestRefreshesEncryptionBeforeBuilding(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.q.refreshErr = errors.New("node down")
+	if err := h.e.Step(); err == nil {
+		t.Fatal("Step ignored a failed encryption refresh")
+	}
+	if h.b.calls != 0 || h.rec(1).State != store.StateAccepted {
+		t.Fatal("built a delivery without the node's current schemes")
+	}
+	h.q.refreshErr = nil
+	before := h.q.refreshes
+	h.step()
+	if h.b.calls != 1 || h.b.refreshesAtBuild[0] != before+1 {
+		t.Fatalf("build not preceded by this step's refresh: %v (before %d)", h.b.refreshesAtBuild, before)
+	}
+}
+
+func TestStoreWriteErrorIsFatal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step() // accepted
+	dir := filepath.Dir(h.path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	err := h.e.Step()
+	if err == nil || !IsFatal(err) {
+		t.Fatalf("Step = %v, want a fatal store error", err)
+	}
+	if len(h.q.broadcasts) != 0 {
+		t.Fatal("broadcast a delivery that was not stored")
+	}
+	if h.rec(1).State != store.StateAccepted {
+		t.Fatal("state changed without a write")
+	}
+
+	// Ingest: SetLastEthBlock failing is fatal too.
+	os.Chmod(dir, 0o700)
+	h2 := newHarness(t)
+	h2.purchase(1, 1e8)
+	os.Chmod(filepath.Dir(h2.path), 0o500)
+	defer os.Chmod(filepath.Dir(h2.path), 0o700)
+	if err := h2.e.Step(); err == nil || !IsFatal(err) {
+		t.Fatalf("ingest: Step = %v, want a fatal store error", err)
+	}
+	if len(h2.chain.accepted) != 0 {
+		t.Fatal("accepted a purchase that was never stored")
+	}
+}
+
+func TestRefundedWhileDown(t *testing.T) {
+	// Seen, refunded by its buyer while the bot was down: not accepted.
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.acceptErr = errors.New("rpc down")
+	_ = h.e.Step()
+	h.chain.acceptErr = nil
+	h.chain.status[1] = eth.StatusRefunded
+	h.purchase(2, 1e8)
+	h.purchase(3, 1e8)
+	h.reopen()
+	h.step()
+	if r := h.rec(1); r.State != store.StateRejected || !strings.Contains(r.Note, "refunded") {
+		t.Fatalf("purchase 1: %+v", r)
+	}
+	if len(h.chain.accepted) != 2 { // 2 and 3
+		t.Fatalf("accepted %v", h.chain.accepted)
+	}
+
+	// Accepted, owner-refunded before the delivery was signed: no delivery.
+	h.chain.status[2] = eth.StatusRefunded
+	h.step() // 3 gets signed
+	if r := h.rec(2); r.State != store.StateRejected {
+		t.Fatalf("purchase 2: %+v", r)
+	}
+	if h.b.calls != 1 {
+		t.Fatalf("builds = %d, want only purchase 3", h.b.calls)
+	}
+
+	// Signed, owner-refunded (the runbook): never broadcast again, never
+	// re-signed, Halted once the delivery is voided.
+	h.chain.status[3] = eth.StatusRefunded
+	n := len(h.q.broadcasts)
+	h.step()
+	h.step()
+	if len(h.q.broadcasts) != n || h.rec(3).State != store.StateSigned {
+		t.Fatalf("broadcast a delivery for a refunded purchase (%d -> %d)", n, len(h.q.broadcasts))
+	}
+	if h.al.count("purchase 3") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+	h.q.loc[h.rec(3).QwidTxHash] = qwid.LocVoided
+	h.step()
+	if h.rec(3).State != store.StateHalted || h.b.calls != 1 || len(h.chain.confirmed) != 0 {
+		t.Fatalf("purchase 3: %+v builds=%d", h.rec(3), h.b.calls)
+	}
+}
+
+func TestSeenAcceptedOnChainWithoutIntentIsParked(t *testing.T) {
+	// The contract says Accepted, but this store never recorded an intent to
+	// accept: a lost or restored store. A delivery may already exist on QWID,
+	// so the bot must not deliver (final review I1).
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.status[1] = eth.StatusAccepted
+	h.step()
+	r := h.rec(1)
+	if r.State != store.StateForeign || !strings.Contains(r.Note, "without our intent") {
+		t.Fatalf("%+v", r)
+	}
+	if h.al.count("without our intent") != 1 || h.al.count("release") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+	for i := 0; i < 3; i++ {
+		h.step()
+	}
+	if h.b.calls != 0 || len(h.q.broadcasts) != 0 || len(h.chain.accepted) != 0 {
+		t.Fatalf("acted on a foreign accept: builds=%d broadcasts=%d accepted=%v", h.b.calls, len(h.q.broadcasts), h.chain.accepted)
+	}
+	if h.rec(1).State != store.StateForeign {
+		t.Fatal("left Foreign on its own")
+	}
+
+	// The operator verified QWID and released it: delivered once.
+	if err := h.st.Release(1); err != nil {
+		t.Fatal(err)
+	}
+	h.step()
+	if h.b.calls != 1 || h.rec(1).State != store.StateSigned {
+		t.Fatalf("not delivered after release: builds=%d %+v", h.b.calls, h.rec(1))
+	}
+}
+
+func TestForeignRefundedBecomesRejected(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.status[1] = eth.StatusAccepted
+	h.step()
+	h.chain.status[1] = eth.StatusRefunded // the owner refunded it
+	h.step()
+	if r := h.rec(1); r.State != store.StateRejected || h.b.calls != 0 {
+		t.Fatalf("%+v builds=%d", r, h.b.calls)
+	}
+}
+
+func TestAcceptSentThenCrashAdoptsAccepted(t *testing.T) {
+	// The intent is stored, accept() is mined, the bot crashes before
+	// storing Accepted: on restart the purchase is ours and is delivered once.
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.acceptPanic = true
+	crashOnce(t, h)
+	if r := h.rec(1); r.State != store.StateAcceptSent {
+		t.Fatalf("intent not stored before accept(): %+v", r)
+	}
+	h.chain.acceptPanic = false
+	h.reopen()
+	h.step()
+	if r := h.rec(1); r.State != store.StateAccepted {
+		t.Fatalf("after restart: %+v", r)
+	}
+	h.step()
+	if h.b.calls != 1 || h.rec(1).State != store.StateSigned || len(h.chain.accepted) != 1 {
+		t.Fatalf("builds=%d state=%v accepted=%v", h.b.calls, h.rec(1).State, h.chain.accepted)
+	}
+	if h.al.count("intent") != 0 {
+		t.Fatalf("our own accept was reported as foreign: %q", h.al.msgs)
+	}
+}
+
+func TestAcceptSentPendingResentBeforeDeadline(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.acceptErr = errors.New("rpc down")
+	if err := h.e.Step(); err == nil {
+		t.Fatal("accept failure not reported")
+	}
+	if r := h.rec(1); r.State != store.StateAcceptSent || len(h.chain.accepted) != 0 {
+		t.Fatalf("%+v accepted=%v", r, h.chain.accepted)
+	}
+	h.chain.acceptErr = nil
+	h.step()
+	if r := h.rec(1); r.State != store.StateAccepted || len(h.chain.accepted) != 1 {
+		t.Fatalf("not resent: %+v accepted=%v", r, h.chain.accepted)
+	}
+}
+
+func TestAcceptSentPendingNotResentPastDeadline(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.acceptErr = errors.New("rpc down")
+	_ = h.e.Step()
+	h.chain.acceptErr = nil
+	h.chain.now += int64((RefundTimeout - 4*time.Hour) / time.Second) // past createdAt + 24h - margin
+	h.step()
+	h.step()
+	if r := h.rec(1); r.State != store.StateAcceptSent || len(h.chain.accepted) != 0 {
+		t.Fatalf("accept resent past the deadline: %+v accepted=%v", r, h.chain.accepted)
+	}
+	if h.al.count("purchase 1") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+	// The buyer refunds after the timeout.
+	h.chain.status[1] = eth.StatusRefunded
+	h.step()
+	if r := h.rec(1); r.State != store.StateRejected || h.b.calls != 0 {
+		t.Fatalf("%+v builds=%d", r, h.b.calls)
+	}
+}
+
+func TestCannotSignNeitherAcceptsNorBuilds(t *testing.T) {
+	// After a primary pause the hot account may have no registered key of the
+	// live scheme: every delivery would be refused (final review I2).
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.finStatus = map[uint64]uint8{1: eth.StatusPending}
+	h.step() // purchase 1 accepted while the bot can sign; build waits for finality
+	if h.rec(1).State != store.StateAccepted {
+		t.Fatalf("%+v", h.rec(1))
+	}
+	h.q.cannotSign = true
+	delete(h.chain.finStatus, 1)
+	h.purchase(2, 1e8)
+	for i := 0; i < 3; i++ {
+		h.step()
+	}
+	if h.b.calls != 0 || h.rec(1).State != store.StateAccepted {
+		t.Fatalf("built without a signing key: builds=%d %+v", h.b.calls, h.rec(1))
+	}
+	if r := h.rec(2); r.State != store.StateSeen || len(h.chain.accepted) != 1 {
+		t.Fatalf("accepted an undeliverable purchase: %+v accepted=%v", r, h.chain.accepted)
+	}
+	if n := h.al.count("cannot sign"); n != 1 {
+		t.Fatalf("%d signing alerts, want 1: %q", n, h.al.msgs)
+	}
+
+	// The spare is registered: the bot resumes.
+	h.q.cannotSign = false
+	h.step()
+	if h.b.calls != 1 || h.rec(2).State != store.StateAccepted {
+		t.Fatalf("did not resume: builds=%d %+v", h.b.calls, h.rec(2))
+	}
+}
+
+func TestCanSignErrorIsTreatedAsCannotSign(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.q.canSignErr = errors.New("PUBA timeout")
+	if err := h.e.Step(); err == nil {
+		t.Fatal("CanSign error not reported")
+	}
+	if r := h.rec(1); r.State != store.StateSeen || len(h.chain.accepted) != 0 {
+		t.Fatalf("accepted without knowing it can sign: %+v", r)
+	}
+}
+
+func TestSettledAlreadyConfirmedOnChain(t *testing.T) {
+	// Crash after confirm() was mined, before the store said so.
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled
+	h.q.height += qwid.EscrowDelayBlocks
+	h.step()
+	h.chain.status[1] = eth.StatusConfirmed
+	h.step()
+	if h.rec(1).State != store.StateConfirmed || len(h.chain.confirmed) != 0 {
+		t.Fatal("did not record the on-chain confirmation")
+	}
+}
+
+func TestQwdAmountBeyondInt64NotAccepted(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, math.MaxInt64+1)
+	h.purchase(2, 1e8)
+	h.step()
+	h.step()
+	if len(h.chain.accepted) != 1 || h.chain.accepted[0] != 2 || len(h.chain.rejected) != 0 {
+		t.Fatalf("accepted %v rejected %v", h.chain.accepted, h.chain.rejected)
+	}
+	if r, ok := h.st.Get(1); ok && r.State != store.StateSeen {
+		t.Fatalf("purchase 1: %+v", r)
+	}
+	if h.al.count("purchase 1") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+	if h.b.calls != 1 {
+		t.Fatal("built a delivery for the oversized purchase")
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	c := Config{}.withDefaults()
+	if c.AcceptMargin != 4*time.Hour || c.SettleConfirmations != 6 || c.DeliveryFee <= 0 || c.BlockRange == 0 {
+		t.Fatalf("defaults: %+v", c)
+	}
+}
+
+func TestBuildWaitsForFinalizedAccept(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.finStatus = map[uint64]uint8{1: eth.StatusPending}
+	h.step() // accepted: latest says Accepted, finalized still Pending
+	for i := 0; i < 5; i++ {
+		h.step()
+	}
+	if h.b.calls != 0 || h.rec(1).State != store.StateAccepted {
+		t.Fatalf("built before accept() was finalized: builds=%d state=%v", h.b.calls, h.rec(1).State)
+	}
+	if len(h.chain.accepted) != 1 {
+		t.Fatalf("accept re-sent: %v", h.chain.accepted)
+	}
+	if len(h.al.msgs) != 0 {
+		t.Fatalf("waiting for finality is normal, no alert: %q", h.al.msgs)
+	}
+	delete(h.chain.finStatus, 1) // finalized caught up
+	h.step()
+	if h.b.calls != 1 || h.rec(1).State != store.StateSigned {
+		t.Fatalf("not built after finality: builds=%d state=%v", h.b.calls, h.rec(1).State)
+	}
+}
+
+func TestExpiredUnincludedDeliveryHalts(t *testing.T) {
+	for _, loc := range []qwid.Location{qwid.LocUnknown, qwid.LocPending} {
+		h := newHarness(t)
+		h.purchase(1, 500*1e8)
+		h.step()
+		stamp := h.q.height
+		h.step()
+		signed := h.rec(1)
+		if signed.State != store.StateSigned {
+			t.Fatalf("not signed: %+v", signed)
+		}
+		h.q.loc[signed.QwidTxHash] = loc
+
+		// At the threshold (stamp + 8640 + 10) it could in principle still be
+		// included: keep re-broadcasting.
+		h.q.height = stamp + common.MaxTransactionAgeBlocks + ExpiryMarginBlocks
+		before := len(h.q.broadcasts)
+		h.step()
+		if r := h.rec(1); r.State != store.StateSigned {
+			t.Fatalf("%v: halted at the threshold: %+v", loc, r)
+		}
+		if len(h.q.broadcasts) != before+1 {
+			t.Fatalf("%v: no re-broadcast below expiry", loc)
+		}
+		if h.al.count("expired") != 0 {
+			t.Fatalf("%v: expiry alert too early: %q", loc, h.al.msgs)
+		}
+
+		// One block past it: it can never be included.
+		h.q.height++
+		before = len(h.q.broadcasts)
+		h.step()
+		r := h.rec(1)
+		if r.State != store.StateHalted || r.Note != "delivery expired unincluded - safe to ownerRefund" {
+			t.Fatalf("%v: after expiry: %+v", loc, r)
+		}
+		if r.QwidTxHash != signed.QwidTxHash || !bytes.Equal(r.QwidTxBytes, signed.QwidTxBytes) {
+			t.Fatalf("%v: delivery replaced", loc)
+		}
+		h.step()
+		if len(h.q.broadcasts) != before {
+			t.Fatalf("%v: broadcast after expiry", loc)
+		}
+		if h.b.calls != 1 {
+			t.Fatalf("%v: re-signed (%d builds)", loc, h.b.calls)
+		}
+		if n := h.al.count("expired unincluded"); n != 1 {
+			t.Fatalf("%v: %d expiry alerts, want 1: %q", loc, n, h.al.msgs)
+		}
+		if len(h.chain.confirmed) != 0 || len(h.chain.rejected) != 0 {
+			t.Fatalf("%v: touched the contract", loc)
+		}
+	}
+}
+
+func TestExpiryIgnoresEscrowedDelivery(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.q.loc[r.QwidTxHash] = qwid.LocInEscrow
+	h.q.height += 3 * common.MaxTransactionAgeBlocks
+	h.step()
+	if got := h.rec(1); got.State != store.StateSigned {
+		t.Fatalf("an included delivery was halted: %+v", got)
+	}
+}
+
+func TestSettledNotBeforeEscrowDelay(t *testing.T) {
+	// The node says confirmed_db, but the QWID height is still below the
+	// delivery's stamp + the escrow delay: it cannot have left escrow yet
+	// (final review M6). No Settled, no confirm().
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	stamp := h.q.height
+	h.step()
+	r := h.rec(1)
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled
+	h.q.height = stamp + qwid.EscrowDelayBlocks - 1
+	n := len(h.q.broadcasts)
+	for i := 0; i < 3; i++ {
+		h.step()
+	}
+	if got := h.rec(1); got.State != store.StateSigned || len(h.chain.confirmed) != 0 {
+		t.Fatalf("settled before stamp + escrow delay: %+v", got)
+	}
+	if len(h.q.broadcasts) != n {
+		t.Fatal("re-broadcast a delivery treated as in escrow")
+	}
+	h.q.height = stamp + qwid.EscrowDelayBlocks
+	h.step()
+	if got := h.rec(1); got.State != store.StateSettled || got.SettledHeight != h.q.height {
+		t.Fatalf("not settled at stamp + escrow delay: %+v", got)
+	}
+}
+
+func TestRefundedSettledTooEarlyIsNotHalted(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.chain.status[1] = eth.StatusRefunded
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled // too early to be true
+	h.step()
+	if got := h.rec(1); got.State != store.StateSigned {
+		t.Fatalf("halted as delivered before the escrow delay: %+v", got)
+	}
+}
