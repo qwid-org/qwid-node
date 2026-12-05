@@ -382,26 +382,62 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// AUD-M3: one credential operation per account at a time. A login reads
+	// the wallet and writes it back (loadWalletFromStruct always re-stores
+	// it); a password rotation between the two would be overwritten with the
+	// old ciphertext, and this login's DeleteByUsername would wipe the
+	// rotating session's wallet. Taken before the KDF slot, so logins queued
+	// on one account do not hold the slots other accounts need.
+	unlockCred := credLock(req.Username)
+	defer unlockCred()
+
 	// S7-03: bcrypt + Argon2id run in a bounded number of slots.
 	if !acquireKDF(r.Context()) {
 		JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}
-	entry, err := Users.Authenticate(req.Username, req.Password)
+	entry, viaPending, err := Users.Authenticate(req.Username, req.Password)
 	if err != nil {
 		releaseKDF()
 		recordLoginFailure(req.Username, ip)
 		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
-	clearLoginFailures(req.Username, ip)
 
 	// Load user's wallet
+	if loginBeforeLoadHook != nil {
+		loginBeforeLoadHook(req.Username)
+	}
 	userWallet, err := loadUserWallet(entry.WalletDir, req.Password)
 	releaseKDF()
 	if err != nil {
+		if entry.PendingPasswordHash != "" {
+			// An interrupted rotation (AUD-M3): both hashes are accepted, but
+			// only the password the wallet file is under opens it. This one
+			// does not; the other one will, and settles the rotation.
+			recordLoginFailure(req.Username, ip)
+			JsonError(w, "Invalid email or password", http.StatusUnauthorized)
+			return
+		}
 		JsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusInternalServerError)
 		return
+	}
+	clearLoginFailures(req.Username, ip)
+
+	// Settle an interrupted rotation by the password that opened the wallet:
+	// the pending one means the wallet was re-encrypted (finish it), the old
+	// one that it never was (abandon it). A save error keeps both hashes,
+	// which is still consistent; the next login retries.
+	if entry.PendingPasswordHash != "" {
+		var serr error
+		if viaPending {
+			serr = Users.CommitPendingPassword(req.Username, entry.PendingPasswordHash)
+		} else {
+			serr = Users.AbandonPendingPassword(req.Username, entry.PendingPasswordHash)
+		}
+		if serr != nil {
+			logger.GetLogger().Println("login: settling the interrupted password change of", req.Username, "not persisted:", serr)
+		}
 	}
 
 	// WH-H8: invalidate any prior sessions for this user before issuing a new one.

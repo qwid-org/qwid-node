@@ -16,9 +16,14 @@ const bcryptCost = 12
 
 type UserEntry struct {
 	PasswordHash string `json:"password_hash"`
-	WalletDir    string `json:"wallet_dir"`
-	Address      string `json:"address"`
-	CreatedAt    string `json:"created_at"`
+	// PendingPasswordHash is the bcrypt hash of a password rotation in
+	// flight (AUD-M3): set before the wallet is re-encrypted, folded into
+	// PasswordHash once it is. A crash in between leaves both hashes, and the
+	// next login settles it by which password opens the wallet.
+	PendingPasswordHash string `json:"pending_password_hash,omitempty"`
+	WalletDir           string `json:"wallet_dir"`
+	Address             string `json:"address"`
+	CreatedAt           string `json:"created_at"`
 	// Email is the normalized address the account registered with - one
 	// account per address (normalizeEmail). Accounts from before email
 	// registration have none.
@@ -183,21 +188,124 @@ func releaseWelcomeLogged(username string) {
 	}
 }
 
-func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, error) {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-
-	entry, ok := u.users[username]
-	if !ok {
+// Authenticate checks password against username's login hash and, while a
+// password rotation is in flight (AUD-M3), its pending hash too. It returns a
+// copy of the entry and whether the pending hash matched. bcrypt runs outside
+// the registry lock: holding it would stall every registry reader and writer
+// behind each login.
+func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, bool, error) {
+	entry := u.GetEntry(username)
+	if entry == nil {
 		// Still run bcrypt to prevent timing attacks
 		bcrypt.CompareHashAndPassword([]byte("$2a$12$000000000000000000000000000000000000000000000000000000"), []byte(password))
-		return nil, fmt.Errorf("invalid credentials")
+		return nil, false, fmt.Errorf("invalid credentials")
 	}
+	if bcrypt.CompareHashAndPassword([]byte(entry.PasswordHash), []byte(password)) == nil {
+		return entry, false, nil
+	}
+	if entry.PendingPasswordHash != "" &&
+		bcrypt.CompareHashAndPassword([]byte(entry.PendingPasswordHash), []byte(password)) == nil {
+		return entry, true, nil
+	}
+	return nil, false, fmt.Errorf("invalid credentials")
+}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(entry.PasswordHash), []byte(password)); err != nil {
-		return nil, fmt.Errorf("invalid credentials")
+// SetPendingPasswordHash records the hash of a rotation's new password, before
+// the wallet is re-encrypted under it (AUD-M3, step 1). Rolled back in memory
+// if the save fails.
+func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok {
+		return fmt.Errorf("no such user")
 	}
-	return entry, nil
+	prev := e.PendingPasswordHash
+	e.PendingPasswordHash = hash
+	if err := u.save(); err != nil {
+		e.PendingPasswordHash = prev
+		return err
+	}
+	return nil
+}
+
+// CommitPendingPassword makes the pending hash the login hash (AUD-M3, step
+// 3): the wallet is under the new password. A no-op unless the pending hash is
+// still pending.
+func (u *UserRegistry) CommitPendingPassword(username, pending string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok || pending == "" || e.PendingPasswordHash != pending {
+		return nil
+	}
+	prev := e.PasswordHash
+	e.PasswordHash, e.PendingPasswordHash = pending, ""
+	if err := u.save(); err != nil {
+		e.PasswordHash, e.PendingPasswordHash = prev, pending
+		return err
+	}
+	return nil
+}
+
+// AbandonPendingPassword drops a rotation that never re-encrypted the wallet:
+// the old password still opens it. A no-op unless pending is still pending.
+func (u *UserRegistry) AbandonPendingPassword(username, pending string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok || pending == "" || e.PendingPasswordHash != pending {
+		return nil
+	}
+	e.PendingPasswordHash = ""
+	if err := u.save(); err != nil {
+		e.PendingPasswordHash = pending
+		return err
+	}
+	return nil
+}
+
+// credLocks serialize the credential operations of ONE account (AUD-M3): a
+// login (authenticate, load and write back the wallet), a password rotation,
+// and any archive-and-replace of the account's wallet. Keyed by the exact
+// registry key, so one account's rotation never delays another's login (a
+// sharded pool like registrationLocks would, on a shard collision); entries
+// are reference-counted and removed when free, so the map stays bounded by
+// the requests in flight. Never held across a wait for anything but its own
+// work: take it BEFORE acquireKDF, so a queue of logins to one account does
+// not sit on the shared KDF slots. Lock order: registrationLock, then
+// credLock.
+type credLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	credLocksMu sync.Mutex
+	credLocks   = make(map[string]*credLockEntry)
+)
+
+// credLock locks username's credential lock and returns its unlock.
+func credLock(username string) func() {
+	credLocksMu.Lock()
+	e, ok := credLocks[username]
+	if !ok {
+		e = &credLockEntry{}
+		credLocks[username] = e
+	}
+	e.refs++
+	credLocksMu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		credLocksMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(credLocks, username)
+		}
+		credLocksMu.Unlock()
+	}
 }
 
 // IsKycApproved reports whether username may receive sale vouchers.
