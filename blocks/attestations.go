@@ -97,8 +97,11 @@ func attestationBudgetError(atts [][]byte) error {
 // state (rules A1-A3 and A5 of the spec): within the budget, each one a
 // signed nonce of a live scheme for this block's height and parent, one per
 // delegated account, none for the producer's own account. Any failure makes
-// the block invalid - attestationCount relies on it.
-func AuthenticateAttestations(newBlock, lastBlock Block) error {
+// the block invalid - attestationCount relies on it. Signatures are verified
+// against the key registry as of block asOf - the parent's height in block
+// validation; the binding run is the one of block application (H1, see
+// AuthenticateOracleProofs).
+func AuthenticateAttestations(newBlock, lastBlock Block, asOf int64) error {
 	atts := newBlock.BaseBlock.Attestations
 	if len(atts) == 0 {
 		return nil
@@ -136,7 +139,7 @@ func AuthenticateAttestations(newBlock, lastBlock Block) error {
 			return fmt.Errorf("attestation %d repeats delegated account %d", i, id)
 		}
 		seen[id] = struct{}{}
-		if !tx.VerifyNonce(sigName, sigName2, isPaused, isPaused2) {
+		if !tx.VerifyNonceAsOf(sigName, sigName2, isPaused, isPaused2, asOf) {
 			return fmt.Errorf("attestation %d signature verification failed", i)
 		}
 	}

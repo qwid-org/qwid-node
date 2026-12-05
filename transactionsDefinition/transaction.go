@@ -407,6 +407,16 @@ func (tx *Transaction) VerifyNonce(sigName, sigName2 string, isPausedTmp, isPaus
 	return tx.verify(txKindNonce, sigName, sigName2, isPausedTmp, isPaused2Tmp, pubkeys.NoHeightLimit)
 }
 
+// VerifyNonceAsOf is VerifyNonce against the key registry as it was after
+// block asOf (audit 2026-12-04 H1). A nonce embedded in a block - an oracle
+// proof or an attestation - is verified with asOf = the block's parent, so a
+// key the parent superseded or voided no longer verifies it, in every mode:
+// batched sync applies a block only after its parent's registrations and
+// scheme breaks are in the registry, like a live node.
+func (tx *Transaction) VerifyNonceAsOf(sigName, sigName2 string, isPausedTmp, isPaused2Tmp bool, asOf int64) bool {
+	return tx.verify(txKindNonce, sigName, sigName2, isPausedTmp, isPaused2Tmp, asOf)
+}
+
 // VerifyGenesis checks a transaction of the genesis block, exempt from gas.
 func (tx *Transaction) VerifyGenesis(sigName, sigName2 string, isPausedTmp, isPaused2Tmp bool) bool {
 	return tx.verify(txKindGenesis, sigName, sigName2, isPausedTmp, isPaused2Tmp, pubkeys.NoHeightLimit)

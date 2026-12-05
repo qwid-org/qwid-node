@@ -44,7 +44,7 @@ func TestSingleSignedPriceOfAValidatorWithASpareDoesNotCount(t *testing.T) {
 	fund(k.addr)
 	parent := parentAt(t, 99)
 	blk := blockWithProofs(parent, pricedNonce(t, k, 100, 60_000))
-	if err := AuthenticateOracleProofs(blk, parent); err == nil {
+	if err := AuthenticateOracleProofs(blk, parent, parent.GetHeader().Height); err == nil {
 		t.Fatal("a price signed with the primary scheme alone counted, although its validator holds a spare key")
 	}
 }
@@ -73,7 +73,7 @@ func TestDualSignedPriceCounts(t *testing.T) {
 	parent := parentAt(t, 99)
 	tx := pricedNonce(t, k, 100, 60_000)
 	signSecond(t, k, *k.spare, &tx)
-	if err := AuthenticateOracleProofs(blockWithProofs(parent, tx), parent); err != nil {
+	if err := AuthenticateOracleProofs(blockWithProofs(parent, tx), parent, parent.GetHeader().Height); err != nil {
 		t.Fatalf("a dual-signed price was refused: %v", err)
 	}
 }
@@ -86,7 +86,7 @@ func TestNonCountingProofLeavesTheBlockValid(t *testing.T) {
 	parent := parentAt(t, 99)
 	blk := blockWithProofs(parent, pricedNonce(t, k, 100, 60_000))
 	blk.BaseBlock.PriceOracleData = []byte{}
-	if err := AuthenticateOracleProofs(blk, parent); err != nil {
+	if err := AuthenticateOracleProofs(blk, parent, parent.GetHeader().Height); err != nil {
 		t.Fatalf("a block carrying a proof that does not count was refused: %v", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestValidatorWithoutAnEligibleSpareCountsSingleSigned(t *testing.T) {
 	}
 	fund(k.addr)
 	parent := parentAt(t, 99)
-	if err := AuthenticateOracleProofs(blockWithProofs(parent, pricedNonce(t, k, 100, 60_000)), parent); err != nil {
+	if err := AuthenticateOracleProofs(blockWithProofs(parent, pricedNonce(t, k, 100, 60_000)), parent, parent.GetHeader().Height); err != nil {
 		t.Fatalf("a validator with no eligible spare could not price with one signature: %v", err)
 	}
 }
@@ -118,7 +118,7 @@ func TestSubstitutedSpareKeyDoesNotCount(t *testing.T) {
 	parent := parentAt(t, 99)
 	tx := pricedNonce(t, k, 100, 60_000)
 	signSecond(t, k, planted, &tx)
-	if err := AuthenticateOracleProofs(blockWithProofs(parent, tx), parent); err == nil {
+	if err := AuthenticateOracleProofs(blockWithProofs(parent, tx), parent, parent.GetHeader().Height); err == nil {
 		t.Fatal("a second signature by a freshly planted spare key counted")
 	}
 }
