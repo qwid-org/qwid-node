@@ -158,7 +158,12 @@ Foundation's own Safe) or refund - griefing, not theft.
 
 - Follows `Purchased` events from the Ethereum **finalized** block tag only.
 - Durable store (crash-safe, one record per purchase id) with states:
-  `seen -> accepted -> qwidSigned(txHash, txBytes) -> qwidConfirmed -> confirmed`.
+  `seen -> acceptSent -> accepted -> signed(txHash, txBytes) -> settled -> confirmed`,
+  plus `rejected`, `halted` (delivery voided/expired, needs a human) and
+  `foreign` (Accepted on chain without our recorded accept intent - e.g. a
+  lost or restored store; never delivered automatically, released by an
+  operator after checking QWID). The accept intent is persisted before
+  `accept()` is sent (final review I1).
 - **Idempotency:** the signed QWID transaction and its hash are written to the
   store *before* broadcasting. On restart a purchase in `qwidSigned` is resolved
   by looking up that hash on QWID (RPC `DETS`) and re-broadcasting the same
