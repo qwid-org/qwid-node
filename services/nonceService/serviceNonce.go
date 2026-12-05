@@ -92,8 +92,18 @@ func shouldWarnNoSigningKey() bool {
 	return now-last >= 60 && lastNoSigningKeyWarning.CompareAndSwap(last, now)
 }
 
+// errNoTipHash: the node cannot read its tip's hash, so it sends no nonce. A
+// nonce names the block it was built on, and an embedded one must name the
+// containing block's ancestor (GENESIS-03): a nonce naming an empty hash would
+// be refused in every block.
+var errNoTipHash = errors.New("cannot read the hash of the tip block - not sending a nonce")
+
 func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 	h := common.GetHeight()
+	lastBlockHash, err := blocks.LoadHashOfBlock(h)
+	if err != nil || len(lastBlockHash) != common.HashLength {
+		return message.TransactionsMessage{}, errNoTipHash
+	}
 	w := wallet.GetActiveWallet()
 	primary := common.GetNodeSignPrimary(h)
 	sender := wallet.GetActiveWallet().MainAddress
@@ -104,10 +114,6 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 		Sender:      sender,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       0,
-	}
-	lastBlockHash, err := blocks.LoadHashOfBlock(h)
-	if err != nil {
-		lastBlockHash = common.EmptyHash().GetBytes()
 	}
 	optData := common.GetByteInt64(h)
 	optData = append(optData, lastBlockHash...)

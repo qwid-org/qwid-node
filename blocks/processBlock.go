@@ -85,6 +85,12 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	if err := AuthenticateOracleProofs(newBlock, lastBlock, asOf); err != nil {
 		return fmt.Errorf("oracle proof authentication fails: %w", err)
 	}
+	// GENESIS-03: every proof names this block's ancestry, read from the
+	// stored chain (every ancestor is stored here). Attestations are bound to
+	// the parent already (freshNonceAccountOf).
+	if err := verifyProofAncestry(newBlock, lastBlock); err != nil {
+		return fmt.Errorf("oracle proof authentication fails: %w", err)
+	}
 	if err := AuthenticateAttestations(newBlock, lastBlock, asOf); err != nil {
 		return fmt.Errorf("attestation authentication fails: %w", err)
 	}
@@ -231,6 +237,12 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 	// and rand entry must be backed by a signature-verified, fresh proof so a
 	// producer cannot fabricate values attributed to other validators.
 	if err := AuthenticateOracleProofs(newBlock, lastBlock, lastBlock.GetHeader().Height); err != nil {
+		return nil, fmt.Errorf("oracle proof authentication fails: %w", err)
+	}
+	// GENESIS-03 precheck: a proof naming a block of a sync batch not stored
+	// yet is skipped (VerifyStakeDependent decides it); found and different is
+	// refused.
+	if err := precheckProofAncestry(newBlock, lastBlock); err != nil {
 		return nil, fmt.Errorf("oracle proof authentication fails: %w", err)
 	}
 	// Attestations (docs/SPEC_attestation_difficulty.md): every one valid, or

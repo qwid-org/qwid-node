@@ -158,7 +158,19 @@ one that was advancing is not. `CheckLottery` alone
 trusts the declared difficulty: never act on it without `CheckBaseBlock`.
 Attestation slots (audit 2026-12-04 H3): the attestation reward share is split into `attestation_slots` parts, so a block with more attestations than slots would mint more than its reward. The internal-tests genesis carries 255 (the genesis maximum; at most 254 delegated ids besides the producer's), and regardless of genesis `AuthenticateAttestations` refuses `len(atts) > common.AttestationSlots` and `AuthorizedAttestations` stops at the slot count. A validity rule from genesis, no activation height. Producers re-verify stored oracle proofs and attestations against the parent's
 registry before embedding them (`AuthorizedOracleProofs`,
-`AuthorizedAttestations`, audit 2026-12-04 H1b). Signature-scheme votes are
+`AuthorizedAttestations`, audit 2026-12-04 H1b). An embedded oracle proof must name, as its parent
+(`OptData[8:40]`), the containing block's ancestor at `proof.Height - 1`
+(`blocks.ProofAncestryRefusal`, GENESIS-03, consensus from genesis; a proof for
+the block's own height names its `PreviousHash`, an older one the stored block
+at that height; `proof.Height < 1` is refused). The binding check runs in
+`VerifyStakeDependent`, where every ancestor is stored - one it cannot read
+refuses the block; `CheckBaseBlock` reads our stored chain only up to
+min(parent height, our height), skips a proof naming a block above it (a sync
+batch's block not stored yet, charging nobody) and refuses a hash found and
+different, so on the live path, the fork gate and kept-suffix re-application
+it is already binding. Producers leave such proofs out (`AuthorizedOracleProofs`),
+and a node that cannot read its tip's hash sends no nonce (`errNoTipHash`).
+Attestations are parent-bound already (`freshNonceAccountOf`). Signature-scheme votes are
 counted from the signed nonces embedded in the block (`OracleProofs`) against
 the parent's stake (`blocks/encryptionVote.go`). Every consensus threshold (price, pause,
 replace, un-pause) divides by the stake that can vote -
