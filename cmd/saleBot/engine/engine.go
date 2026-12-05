@@ -9,6 +9,8 @@
 //     to re-broadcasting the same bytes;
 //   - a delivery's state comes from Location(hash) alone, never from amounts
 //     or the (truncated) pending list;
+//   - a delivery is built only once accept() is final (the purchase reads
+//     Accepted at the finalized block);
 //   - confirm() only after the delivery left escrow as a completed transfer,
 //     plus SettleConfirmations blocks;
 //   - every store write error is fatal (IsFatal): the caller must stop.
@@ -311,6 +313,17 @@ func (e *Engine) accepted() error {
 		}
 		switch st {
 		case eth.StatusAccepted:
+			// Build only once accept() is final: before that a reorg can
+			// drop it and leave the purchase refundable. Wait, never
+			// re-send accept() while the latest block says Accepted.
+			fst, err := e.chain.FinalizedStatus(r.ID)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d finalized status: %w", r.ID, err))
+				continue
+			}
+			if fst != eth.StatusAccepted {
+				continue
+			}
 		case eth.StatusRefunded:
 			r.State, r.Note = store.StateRejected, "refunded on Ethereum before the delivery was signed"
 			if err := e.put(r); err != nil {

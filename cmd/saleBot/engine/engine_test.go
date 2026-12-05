@@ -23,6 +23,8 @@ type fakeChain struct {
 	purchases []eth.Purchase
 	finalized uint64
 	status    map[uint64]uint8
+	// finStatus overrides status at the finalized block, when set.
+	finStatus map[uint64]uint8
 	now       int64
 	accepted  []uint64
 	rejected  []uint64
@@ -60,6 +62,12 @@ func (c *fakeChain) FinalizedPurchases(from, to uint64) ([]eth.Purchase, uint64,
 }
 
 func (c *fakeChain) Status(id uint64) (uint8, error) { return c.status[id], nil }
+func (c *fakeChain) FinalizedStatus(id uint64) (uint8, error) {
+	if st, ok := c.finStatus[id]; ok {
+		return st, nil
+	}
+	return c.status[id], nil
+}
 func (c *fakeChain) Now() (int64, error)            { return c.now, nil }
 
 func (c *fakeChain) Accept(id uint64) error {
@@ -688,5 +696,29 @@ func TestDefaults(t *testing.T) {
 	c := Config{}.withDefaults()
 	if c.AcceptMargin != 4*time.Hour || c.SettleConfirmations != 6 || c.DeliveryFee <= 0 || c.BlockRange == 0 {
 		t.Fatalf("defaults: %+v", c)
+	}
+}
+
+func TestBuildWaitsForFinalizedAccept(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.finStatus = map[uint64]uint8{1: eth.StatusPending}
+	h.step() // accepted: latest says Accepted, finalized still Pending
+	for i := 0; i < 5; i++ {
+		h.step()
+	}
+	if h.b.calls != 0 || h.rec(1).State != store.StateAccepted {
+		t.Fatalf("built before accept() was finalized: builds=%d state=%v", h.b.calls, h.rec(1).State)
+	}
+	if len(h.chain.accepted) != 1 {
+		t.Fatalf("accept re-sent: %v", h.chain.accepted)
+	}
+	if len(h.al.msgs) != 0 {
+		t.Fatalf("waiting for finality is normal, no alert: %q", h.al.msgs)
+	}
+	delete(h.chain.finStatus, 1) // finalized caught up
+	h.step()
+	if h.b.calls != 1 || h.rec(1).State != store.StateSigned {
+		t.Fatalf("not built after finality: builds=%d state=%v", h.b.calls, h.rec(1).State)
 	}
 }

@@ -120,6 +120,16 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	if st, _ := c.Status(1); st != StatusAccepted {
 		t.Fatalf("after accept: %d", st)
 	}
+	// Not final yet; final after an epoch.
+	if st, err := c.FinalizedStatus(1); err != nil || st != StatusPending {
+		t.Fatalf("finalized status right after accept = %d %v", st, err)
+	}
+	for i := 0; i < 40; i++ {
+		b.Commit()
+	}
+	if st, err := c.FinalizedStatus(1); err != nil || st != StatusAccepted {
+		t.Fatalf("finalized status = %d %v", st, err)
+	}
 	if err := c.Confirm(1, [32]byte{0xde, 0xad}); err != nil {
 		t.Fatal(err)
 	}

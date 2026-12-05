@@ -44,6 +44,10 @@ type Chain interface {
 	FinalizedPurchases(from, to uint64) ([]Purchase, uint64, error)
 	// Status is the purchase's current (latest block) status.
 	Status(id uint64) (uint8, error)
+	// FinalizedStatus is the purchase's status at the finalized block: a
+	// delivery is built only once accept() is final there (no reorg can
+	// drop it and make the purchase refundable again).
+	FinalizedStatus(id uint64) (uint8, error)
 	// Accept, Confirm and Reject return once the transaction is mined and
 	// succeeded.
 	Accept(id uint64) error
@@ -139,6 +143,20 @@ func (c *Contract) Status(id uint64) (uint8, error) {
 	ctx, cancel := c.ctx()
 	defer cancel()
 	p, err := c.sale.Purchases(&bind.CallOpts{Context: ctx}, new(big.Int).SetUint64(id))
+	if err != nil {
+		return 0, err
+	}
+	return p.Status, nil
+}
+
+func (c *Contract) FinalizedStatus(id uint64) (uint8, error) {
+	ctx, cancel := c.ctx()
+	defer cancel()
+	fin, err := c.backend.HeaderByNumber(ctx, big.NewInt(int64(rpc.FinalizedBlockNumber)))
+	if err != nil {
+		return 0, fmt.Errorf("finalized block: %w", err)
+	}
+	p, err := c.sale.Purchases(&bind.CallOpts{Context: ctx, BlockNumber: fin.Number}, new(big.Int).SetUint64(id))
 	if err != nil {
 		return 0, err
 	}
