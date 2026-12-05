@@ -32,10 +32,10 @@ const (
 	// the contract already says Accepted (a crash after accept() was mined).
 	StateAcceptSent State = "accept-sent"
 	StateAccepted   State = "accepted"
-	StateSigned    State = "signed"
-	StateSettled   State = "settled"
-	StateConfirmed State = "confirmed" // terminal
-	StateRejected  State = "rejected"  // terminal (bad recipient, or refunded before signing)
+	StateSigned     State = "signed"
+	StateSettled    State = "settled"
+	StateConfirmed  State = "confirmed" // terminal
+	StateRejected   State = "rejected"  // terminal (bad recipient, or refunded before signing)
 	// StateHalted: delivery cancelled/voided or unexpected state; needs a
 	// human. Terminal.
 	StateHalted State = "halted"
@@ -61,8 +61,8 @@ var allowed = map[State]map[State]bool{
 	// Foreign -> Accepted only through Release (an operator, after checking
 	// QWID); Foreign -> Rejected when refunded on Ethereum.
 	StateForeign: {StateAccepted: true, StateRejected: true},
-	StateSigned:   {StateSettled: true, StateHalted: true},
-	StateSettled:  {StateConfirmed: true},
+	StateSigned:  {StateSettled: true, StateHalted: true},
+	StateSettled: {StateConfirmed: true},
 }
 
 // Record is one purchase.

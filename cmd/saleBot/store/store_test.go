@@ -161,9 +161,9 @@ func TestTransitionTable(t *testing.T) {
 		{StateAcceptSent, StateForeign}: true,
 		{StateAccepted, StateForeign}:   true,
 		// Operator release after checking QWID (Release), or refunded on Ethereum.
-		{StateForeign, StateAccepted}: true,
-		{StateForeign, StateRejected}: true,
-		{StateAccepted, StateSigned}:  true,
+		{StateForeign, StateAccepted}:  true,
+		{StateForeign, StateRejected}:  true,
+		{StateAccepted, StateSigned}:   true,
 		{StateSigned, StateSettled}:    true,
 		{StateSettled, StateConfirmed}: true,
 		{StateSeen, StateRejected}:     true,

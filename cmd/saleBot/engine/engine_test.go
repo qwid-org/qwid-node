@@ -70,7 +70,7 @@ func (c *fakeChain) FinalizedStatus(id uint64) (uint8, error) {
 	}
 	return c.status[id], nil
 }
-func (c *fakeChain) Now() (int64, error)            { return c.now, nil }
+func (c *fakeChain) Now() (int64, error) { return c.now, nil }
 
 func (c *fakeChain) Accept(id uint64) error {
 	if c.acceptErr != nil {
