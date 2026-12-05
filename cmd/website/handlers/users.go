@@ -319,20 +319,26 @@ func (u *UserRegistry) warnMissingWalletDirs() {
 	}
 }
 
-// MarkEmailVerified records that username confirmed its address.
-func (u *UserRegistry) MarkEmailVerified(username string) error {
+// MarkEmailVerifiedIfGen confirms username's address only while the account
+// is still the generation gen (its CreatedAt) the confirmation link was issued
+// for. The check and the mark share the registry lock (AUD-FINAL M2): a stale
+// signup released and registered again between the caller's lookup and the
+// mark keeps its name, and must not be confirmed by the old account's link.
+// It reports whether it marked; a save error undoes the mark.
+func (u *UserRegistry) MarkEmailVerifiedIfGen(username, gen string) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e, ok := u.users[username]
-	if !ok {
-		return fmt.Errorf("no such user")
+	if !ok || e.CreatedAt != gen {
+		return false, nil
 	}
+	prev := e.EmailVerified
 	e.EmailVerified = true
 	if err := u.save(); err != nil {
-		e.EmailVerified = false
-		return err
+		e.EmailVerified = prev
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 // ClaimWelcome atomically marks username's welcome payment as taken, together
@@ -353,21 +359,6 @@ func (u *UserRegistry) ClaimWelcome(username, txHash string, txHeight int64) (bo
 		return false, err
 	}
 	return true, nil
-}
-
-// ReleaseWelcome undoes ClaimWelcome after a payment that did not go out, so
-// the user can retry.
-// A save error is returned: the flag is released in memory regardless (the
-// payment did not go out), but if the file still says paid, the retry is lost
-// after a restart - the safe direction, never a double payment.
-func (u *UserRegistry) ReleaseWelcome(username string) error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if e, ok := u.users[username]; ok && e.WelcomePaid {
-		e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
-		return u.save()
-	}
-	return nil
 }
 
 // ReleaseWelcomeIf releases the claim only while it still names expectedHash
@@ -398,13 +389,6 @@ func (u *UserRegistry) PaidWithoutHash() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// releaseWelcomeLogged releases and logs a failure to persist the release.
-func releaseWelcomeLogged(username string) {
-	if err := Users.ReleaseWelcome(username); err != nil {
-		logger.GetLogger().Println("welcome release for", username, "not persisted:", err)
-	}
 }
 
 // Authenticate checks password against username's login hash and, while a

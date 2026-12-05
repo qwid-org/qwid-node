@@ -78,7 +78,7 @@ func m2Verified(t *testing.T, name string) {
 	if err := Users.Create(name, "password123", "wd-"+name, strings.Repeat("ab", 20), name+"@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Users.MarkEmailVerified(name); err != nil {
+	if _, err := Users.MarkEmailVerifiedIfGen(name, Users.GetEntry(name).CreatedAt); err != nil {
 		t.Fatal(err)
 	}
 }

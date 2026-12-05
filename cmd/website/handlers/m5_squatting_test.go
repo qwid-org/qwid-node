@@ -348,3 +348,31 @@ func TestM5ReleasedCapDoesNotBlockRegistration(t *testing.T) {
 		t.Fatalf("address failures after released-id login: %d, want 2", n)
 	}
 }
+
+// AUD-FINAL M2: the generation check and the mark happen under one lock, so a
+// release-and-re-register between VerifyEmail's lookup and its mark cannot
+// confirm the new account with the old account's link.
+func TestFinalM2MarkVerifiedOnlyForItsGeneration(t *testing.T) {
+	newRotationEnv(t)
+	mustRegister(t, "gen@example.com", "gen-password1")
+	gen := Users.GetEntry("gen@example.com").CreatedAt
+	// The account is released and the address registered again: a newer
+	// generation now sits under the same name.
+	ageEntry(t, "gen@example.com", verificationTTL+time.Hour)
+	if ok, err := Users.MarkEmailVerifiedIfGen("gen@example.com", gen+"x"); ok || err != nil {
+		t.Fatalf("stale generation marked: %v %v", ok, err)
+	}
+	if Users.GetEntry("gen@example.com").EmailVerified {
+		t.Fatal("newer generation confirmed by a stale link")
+	}
+	cur := Users.GetEntry("gen@example.com").CreatedAt
+	if ok, err := Users.MarkEmailVerifiedIfGen("gen@example.com", cur); !ok || err != nil {
+		t.Fatalf("current generation refused: %v %v", ok, err)
+	}
+	if !Users.GetEntry("gen@example.com").EmailVerified {
+		t.Fatal("not marked")
+	}
+	if ok, _ := Users.MarkEmailVerifiedIfGen("nobody@example.com", cur); ok {
+		t.Fatal("unknown user marked")
+	}
+}

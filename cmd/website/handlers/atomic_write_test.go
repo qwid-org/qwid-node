@@ -97,16 +97,16 @@ func TestReleaseWelcomeReportsSaveError(t *testing.T) {
 	if err := Users.Create("eve", "password1", "wd", "aa", "eve@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Users.MarkEmailVerified("eve"); err != nil {
+	if _, err := Users.MarkEmailVerifiedIfGen("eve", Users.GetEntry("eve").CreatedAt); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := Users.ClaimWelcome("eve", "", 0); !ok || err != nil {
+	if ok, err := Users.ClaimWelcome("eve", "ab", 0); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	atomicBeforeRename = func() error { return errors.New("io") }
 	defer func() { atomicBeforeRename = nil }()
-	if err := Users.ReleaseWelcome("eve"); err == nil {
-		t.Fatal("release save error swallowed")
+	if released, err := Users.ReleaseWelcomeIf("eve", "ab"); !released || err == nil {
+		t.Fatal("release save error swallowed", released, err)
 	}
 }
 

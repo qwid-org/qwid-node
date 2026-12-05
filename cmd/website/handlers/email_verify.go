@@ -410,8 +410,13 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link no longer matches an account.")
 		return
 	}
-	if err := Users.MarkEmailVerified(p.Username); err != nil {
+	marked, err := Users.MarkEmailVerifiedIfGen(p.Username, p.Gen)
+	if err != nil {
 		verifyPage(w, http.StatusInternalServerError, "Your address could not be confirmed. Try again later.")
+		return
+	}
+	if !marked {
+		verifyPage(w, http.StatusBadRequest, "This confirmation link no longer matches an account.")
 		return
 	}
 	if _, _, terr := Verifications.take(token); terr != nil {
