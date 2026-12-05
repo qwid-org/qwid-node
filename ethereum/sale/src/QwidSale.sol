@@ -39,6 +39,21 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
     error Slippage(uint64 qwd, uint64 minQwd);
     error SoldOut(uint64 qwd, uint64 remaining);
     error ZeroQwd();
+    error ZeroAddress();
+    error BadStatus(Status status);
+    error TooLate();
+    error TooEarly();
+    error QwidTxReused(bytes32 qwidTxHash);
+    error NotConfirmer();
+    error NotBuyer();
+    error TransferFailed();
+
+    event Accepted(uint256 indexed id);
+    event Confirmed(uint256 indexed id, bytes32 qwidTxHash);
+    event Refunded(uint256 indexed id, address indexed by);
+
+    /// @dev A Pending purchase the Foundation has not accepted within this time can be refunded by its buyer.
+    uint256 public constant REFUND_TIMEOUT = 24 hours;
 
     IERC20 public immutable usdc;
     AggregatorV3Interface public immutable ethUsdFeed;
@@ -57,6 +72,13 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
 
     uint256 public nextId = 1;
     mapping(uint256 => Purchase) private _purchases;
+    /// @dev QWID delivery transactions already used to confirm a purchase.
+    mapping(bytes32 => bool) public usedQwidTx;
+
+    modifier onlyConfirmer() {
+        if (msg.sender != confirmer) revert NotConfirmer();
+        _;
+    }
 
     constructor(
         address owner_,
@@ -66,6 +88,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
         AggregatorV3Interface ethUsdFeed_,
         uint256 priceUsd_
     ) Ownable(owner_) {
+        if (confirmer_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         confirmer = confirmer_;
         treasury = treasury_;
         usdc = usdc_;
@@ -115,6 +138,51 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
         usdc.safeTransferFrom(msg.sender, address(this), usdcAmount);
     }
 
+    // ---- settlement (works while paused) ----
+
+    /// @notice The Foundation commits to deliver; the buyer can no longer refund on their own.
+    function accept(uint256 id) external onlyConfirmer {
+        Purchase storage p = _purchases[id];
+        if (p.status != Status.Pending) revert BadStatus(p.status);
+        if (block.timestamp >= uint256(p.createdAt) + REFUND_TIMEOUT) revert TooLate();
+        p.status = Status.Accepted;
+        emit Accepted(id);
+    }
+
+    /// @notice QWD delivered on the QWID chain in `qwidTxHash`; the payment goes to the treasury.
+    function confirm(uint256 id, bytes32 qwidTxHash) external onlyConfirmer nonReentrant {
+        Purchase storage p = _purchases[id];
+        if (p.status != Status.Accepted) revert BadStatus(p.status);
+        if (usedQwidTx[qwidTxHash]) revert QwidTxReused(qwidTxHash);
+        usedQwidTx[qwidTxHash] = true;
+        p.status = Status.Confirmed;
+        emit Confirmed(id, qwidTxHash);
+        _pay(p.asset, treasury, p.amountPaid);
+    }
+
+    /// @notice The Foundation declines a Pending purchase; the buyer is refunded.
+    function reject(uint256 id) external onlyConfirmer nonReentrant {
+        Purchase storage p = _purchases[id];
+        if (p.status != Status.Pending) revert BadStatus(p.status);
+        _refund(id, p);
+    }
+
+    /// @notice Owner override for Pending or Accepted purchases (see the bot runbook for Accepted ones).
+    function ownerRefund(uint256 id) external onlyOwner nonReentrant {
+        Purchase storage p = _purchases[id];
+        if (p.status != Status.Pending && p.status != Status.Accepted) revert BadStatus(p.status);
+        _refund(id, p);
+    }
+
+    /// @notice The buyer reclaims an unaccepted purchase after REFUND_TIMEOUT.
+    function refund(uint256 id) external nonReentrant {
+        Purchase storage p = _purchases[id];
+        if (p.status != Status.Pending) revert BadStatus(p.status);
+        if (msg.sender != p.buyer) revert NotBuyer();
+        if (block.timestamp < uint256(p.createdAt) + REFUND_TIMEOUT) revert TooEarly();
+        _refund(id, p);
+    }
+
     // ---- owner ----
 
     error RenounceDisabled();
@@ -142,10 +210,12 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
     }
 
     function setConfirmer(address confirmer_) external onlyOwner {
+        if (confirmer_ == address(0)) revert ZeroAddress();
         confirmer = confirmer_;
     }
 
     function setTreasury(address treasury_) external onlyOwner {
+        if (treasury_ == address(0)) revert ZeroAddress();
         treasury = treasury_;
     }
 
@@ -158,6 +228,23 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
     }
 
     // ---- internals ----
+
+    /// @dev Effects first, then the payout; callers are nonReentrant.
+    function _refund(uint256 id, Purchase storage p) private {
+        p.status = Status.Refunded;
+        remainingQwd += p.qwdAmount;
+        emit Refunded(id, msg.sender);
+        _pay(p.asset, p.buyer, p.amountPaid);
+    }
+
+    function _pay(Asset asset, address to, uint256 amount) private {
+        if (asset == Asset.ETH) {
+            (bool ok,) = to.call{value: amount}("");
+            if (!ok) revert TransferFailed();
+        } else {
+            usdc.safeTransfer(to, amount);
+        }
+    }
 
     function _checkAndReserve(bytes20 qwid, uint256 usd, uint64 minQwd) private returns (uint64 qwd) {
         if (qwid == bytes20(0)) revert ZeroQwidAddress();
