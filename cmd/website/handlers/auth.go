@@ -231,6 +231,14 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	rlk.Lock()
 	defer rlk.Unlock()
 
+	// AUD-M5: an abandoned signup (unconfirmed past the link's lifetime) no
+	// longer holds the name or the mailbox; its wallet is archived.
+	if err := Users.ExpireStale(username, email); err != nil {
+		logger.GetLogger().Println("register: expiring a stale signup failed:", err)
+		JsonError(w, "Registration could not be completed. Please try different details.", http.StatusInternalServerError)
+		return
+	}
+
 	// An address already registered gets the same generic answer as a taken
 	// username (WH-H3): no oracle for which addresses have accounts.
 	if Users.Exists(username) || Users.EmailTaken(email) {

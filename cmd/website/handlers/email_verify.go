@@ -212,6 +212,37 @@ func (v *EmailVerifications) take(token string) (pendingVerification, bool, erro
 	return p, true, nil
 }
 
+// peek returns a token's verification without consuming it.
+func (v *EmailVerifications) peek(token string) (pendingVerification, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, ok := v.pending[tokenKey(token)]
+	if !ok || p.ExpiresAt < time.Now().Unix() {
+		return pendingVerification{}, false
+	}
+	return p, true
+}
+
+// dropUser removes every outstanding token of username (AUD-M5: an expired
+// signup's links must not map to the account that replaces it).
+func (v *EmailVerifications) dropUser(username string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	old := v.pending
+	next := make(map[string]pendingVerification, len(old))
+	for k, p := range old {
+		if p.Username != username {
+			next[k] = p
+		}
+	}
+	v.pending = next
+	if err := v.saveLocked(); err != nil {
+		v.pending = old
+		return err
+	}
+	return nil
+}
+
 // sendVerificationMail issues a token and mails the link, off the request.
 func sendVerificationMail(username, email string) error {
 	base := publicURLFunc()
@@ -293,12 +324,9 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid.")
 		return
 	}
-	p, ok, terr := Verifications.take(token)
-	if terr != nil {
-		logger.GetLogger().Println("email verification: token not consumed:", terr)
-		verifyPage(w, http.StatusInternalServerError, "Your address could not be confirmed. Try again later.")
-		return
-	}
+	// The token is consumed only once the confirmation has been saved
+	// (AUD-M5): a failed save leaves the link usable for a retry.
+	p, ok := Verifications.peek(token)
 	if !ok {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid, already used or expired. "+
 			"Log in and request a new one.")
@@ -312,6 +340,11 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	if err := Users.MarkEmailVerified(p.Username); err != nil {
 		verifyPage(w, http.StatusInternalServerError, "Your address could not be confirmed. Try again later.")
 		return
+	}
+	if _, _, terr := Verifications.take(token); terr != nil {
+		// Verified, but the token stays: a repeat click re-confirms, which is
+		// harmless (the welcome payment is claimed once).
+		logger.GetLogger().Println("email verification: token not consumed:", terr)
 	}
 	verifyPage(w, http.StatusOK, "Your email address is confirmed. "+tryPayWelcome(p.Username))
 }

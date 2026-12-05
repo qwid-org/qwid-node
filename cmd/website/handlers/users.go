@@ -126,11 +126,86 @@ func (u *UserRegistry) EmailTaken(email string) bool {
 func (u *UserRegistry) emailTakenLocked(email string) bool {
 	key := emailKey(email)
 	for _, e := range u.users {
-		if e.Email != "" && emailKey(e.Email) == key {
+		if e.Email != "" && emailKey(e.Email) == key && !staleUnverified(e) {
 			return true
 		}
 	}
 	return false
+}
+
+// staleUnverified: a signup nobody confirmed within verificationTTL (AUD-M5).
+// Such an entry reserves its address no longer: its confirmation link has
+// expired, and holding the address forever let anyone who typed a stranger's
+// address lock them out - or own the account their confirmation then verified.
+// Verified and welcome-paid entries never go stale; an unreadable date is not
+// treated as old.
+func staleUnverified(e *UserEntry) bool {
+	if e.EmailVerified || e.WelcomePaid {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, e.CreatedAt)
+	return err == nil && time.Since(t) > verificationTTL
+}
+
+// ExpireStale retires the abandoned unconfirmed signups that hold username or
+// the mailbox of email (AUD-M5): the wallet directory moves to
+// users/_expired/<name>-<unix> (its ciphertext is kept, never deleted), the
+// registry entry and the account's confirmation tokens go. The caller holds
+// registrationLock(username); each retired account is taken under its
+// credLock, so it cannot race that account's login or password rotation.
+func (u *UserRegistry) ExpireStale(username, email string) error {
+	key := emailKey(email)
+	u.mu.RLock()
+	var names []string
+	for name, e := range u.users {
+		if staleUnverified(e) && (name == username || (e.Email != "" && emailKey(e.Email) == key)) {
+			names = append(names, name)
+		}
+	}
+	u.mu.RUnlock()
+	for _, name := range names {
+		if err := u.expireOne(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (u *UserRegistry) expireOne(name string) error {
+	unlock := credLock(name)
+	defer unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[name]
+	if !ok || !staleUnverified(e) { // changed since the scan
+		return nil
+	}
+	archive := ""
+	if e.WalletDir != "" {
+		if _, err := os.Stat(e.WalletDir); err == nil {
+			archive = filepath.Join(filepath.Dir(e.WalletDir), "_expired", fmt.Sprintf("%s-%d", name, time.Now().Unix()))
+			if err := os.MkdirAll(filepath.Dir(archive), 0700); err != nil {
+				return err
+			}
+			if err := os.Rename(e.WalletDir, archive); err != nil {
+				return err
+			}
+		}
+	}
+	delete(u.users, name)
+	if err := u.save(); err != nil {
+		u.users[name] = e
+		if archive != "" {
+			_ = os.Rename(archive, e.WalletDir)
+		}
+		return err
+	}
+	if Verifications != nil {
+		if err := Verifications.dropUser(name); err != nil {
+			logger.GetLogger().Println("expire", name, ": tokens not dropped:", err)
+		}
+	}
+	return nil
 }
 
 // MarkEmailVerified records that username confirmed its address.
