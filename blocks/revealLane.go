@@ -2,10 +2,8 @@ package blocks
 
 import (
 	"bytes"
-	"errors"
 	"sort"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -18,8 +16,9 @@ import (
 // ordering the candidate by price alone let ~1,000 QWD of better-paying
 // transfers keep a gas-price-1 reveal out for all of them, after which the
 // copier's reveal took the identity. Producers therefore place usable reveals
-// first - at most MaxRevealsPerBlock, one per identity, the oldest bind of
-// each identity winning - and fill the rest by price.
+// first - at most MaxRevealsPerBlock and RevealLaneGasShare, one per
+// identity, the oldest bind of each identity winning - and fill the rest by
+// price.
 //
 // Producer POLICY only: no validity rule changes, so a block ordering or
 // omitting reveals otherwise stays valid, and the head start holds only while
@@ -52,10 +51,8 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 		s := tx.GetSenderAddress().ByteValue
 		bh, err := transactionsDefinition.RevealBindHeight(tx, height-1)
 		if err != nil {
-			// Left out either way; dropped only when it can never apply. A
-			// sender without an account may still get one: it stays pooled.
-			_, hasAccount := account.GetAccountByAddressBytes(s[:])
-			if hasAccount && !errors.Is(err, transactionsDefinition.ErrRevealBindImmature) {
+			// Left out either way; dropped only when it can never apply.
+			if transactionsDefinition.RevealCanNeverApply(err) {
 				logger.GetLogger().Printf("dropping recovery reveal %s from pool: %v", tx.Hash.GetHex(), err)
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			}
@@ -74,12 +71,15 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 }
 
 // revealsFirst moves the reveals named in bindHeight to the front, oldest bind
-// first (ties by hash), at most MaxRevealsPerBlock of them; everything else -
-// reveals past the lane included - keeps its order.
+// first (ties by hash): at most MaxRevealsPerBlock of them, declaring
+// together at most common.RevealLaneGasShare, each at most its own
+// GasUsageEstimate (a reveal runs no EVM; one declaring more would buy
+// priority over priced traffic with gas it never uses). Everything else -
+// reveals past the lane included - keeps its order and competes by price.
 func revealsFirst(txs []transactionsDefinition.Transaction, bindHeight map[common.Hash]int64) []transactionsDefinition.Transaction {
 	var lane []transactionsDefinition.Transaction
 	for _, tx := range txs {
-		if _, ok := bindHeight[tx.Hash]; ok && tx.IsRecoveryReveal() {
+		if _, ok := bindHeight[tx.Hash]; ok && tx.IsRecoveryReveal() && tx.GasUsage <= tx.GasUsageEstimate() {
 			lane = append(lane, tx)
 		}
 	}
@@ -93,9 +93,19 @@ func revealsFirst(txs []transactionsDefinition.Transaction, bindHeight map[commo
 		}
 		return bytes.Compare(lane[i].Hash.GetBytes(), lane[j].Hash.GetBytes()) < 0
 	})
-	if len(lane) > MaxRevealsPerBlock {
-		lane = lane[:MaxRevealsPerBlock]
+	taken := lane[:0]
+	var laneGas int64
+	for _, tx := range lane {
+		if len(taken) >= MaxRevealsPerBlock {
+			break
+		}
+		if laneGas+tx.GasUsage > common.RevealLaneGasShare {
+			continue
+		}
+		laneGas += tx.GasUsage
+		taken = append(taken, tx)
 	}
+	lane = taken
 	inLane := make(map[common.Hash]bool, len(lane))
 	for _, tx := range lane {
 		inLane[tx.Hash] = true
@@ -123,18 +133,11 @@ func revealsFirst(txs []transactionsDefinition.Transaction, bindHeight map[commo
 // does not fit is skipped, not the end of the block (KEYS-12): stopping there
 // let one large transaction keep everything after it out.
 func AssembleCandidate(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
-	txs = FilterUnbuildableTransactions(txs, height)
-	lane := map[common.Hash]int64{}
-	for _, tx := range txs {
-		if tx.IsRecoveryReveal() {
-			// FilterUnbuildableTransactions kept only usable reveals, one per
-			// identity; this reads their bind heights for the order.
-			if bh, err := transactionsDefinition.RevealBindHeight(tx, height-1); err == nil {
-				lane[tx.Hash] = bh
-			}
-		}
-	}
-	txs = revealsFirst(txs, lane)
+	// One bind-height read per pooled reveal (the pool holds one per
+	// identity), shared by the filter and the lane.
+	chosen := chooseReveals(txs, height)
+	txs = filterUnbuildable(txs, height, chosen)
+	txs = revealsFirst(txs, chosen)
 	budgeted := make([]transactionsDefinition.Transaction, 0, len(txs))
 	var gas int64
 	for _, tx := range txs {
@@ -152,4 +155,13 @@ func AssembleCandidate(txs []transactionsDefinition.Transaction, height int64) [
 		budgeted = append(budgeted, tx)
 	}
 	return budgeted
+}
+
+// afterBlockPoolCleanup is the pool maintenance every node runs after
+// applying block height: pooled recovery reveals that can no longer apply
+// leave (KEYS-12, at most MaxProtectedReveals checked per block), then the
+// released D0 bodies are swept. The caller holds common.BlockMutex.
+func afterBlockPoolCleanup(height int64) {
+	transactionsPool.PoolsTx.PruneDeadReveals(height, common.MaxProtectedReveals)
+	transactionsPool.SweepAfterBlock()
 }

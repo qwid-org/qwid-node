@@ -30,7 +30,16 @@ const (
 	// at by default (audit 2026-12-05 KEYS-12). Producers place usable reveals
 	// first whatever they pay; the price matters at producers that do not.
 	RecoveryRevealGasPrice int64 = 100
+	// MaxProtectedReveals bounds the pooled recovery reveals exempt from
+	// eviction by price - the oldest binds, one reveal per identity (KEYS-12).
+	// Past it a reveal is an ordinary priced entry.
+	MaxProtectedReveals = 1000
 )
+
+// RevealLaneGasShare is the declared gas the producer's reveal lane may take
+// of a block (one tenth of MaxGasUsagePerBlock); reveals past it compete by
+// price (KEYS-12).
+var RevealLaneGasShare = MaxGasUsagePerBlock / 10
 
 // Reserved recipients. Not delegated-format (byte 2.. is non-zero), so they
 // are never routed to staking, rewards or the DEX.

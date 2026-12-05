@@ -23,3 +23,12 @@ func TestRevealGasPriceFlag(t *testing.T) {
 		}
 	}
 }
+
+// A reveal runs no EVM, so it declares the validation floor (MinGasUsage):
+// at gas price 100 a Falcon reveal costs about 0.126 QWD, not ten times that.
+func TestRevealDeclaresTheFloor(t *testing.T) {
+	tx := newTx(common.Address{}, common.RecoveryRevealAddress, make([]byte, common.RecoveryRevealOptDataLength), common.PubKey{})
+	if tx.GasUsageEstimate() != tx.MinGasUsage() {
+		t.Fatalf("a reveal declares %d gas, its floor is %d", tx.GasUsageEstimate(), tx.MinGasUsage())
+	}
+}

@@ -1247,7 +1247,8 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	// common.BlockMutex, so no other block application is reading D0 now;
 	// inside a batch (sync, kept-suffix re-application) it waits for the
 	// batch's end, as a later block of the batch may need such a body.
-	transactionsPool.SweepAfterBlock()
+	// Pooled reveals that can no longer apply leave on every node (KEYS-12).
+	afterBlockPoolCleanup(newBlock.GetHeader().Height)
 	err = ProcessBlockEncryption(*newBlock, lastBlock)
 	if err != nil {
 		// Deliberately logged and not returned: the block itself is valid and has

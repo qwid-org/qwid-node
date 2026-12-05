@@ -14,6 +14,9 @@ import (
 // a full block of better-paying ones must still reach the candidate, where it
 // is placed first (blocks.AssembleCandidate).
 func TestPoolCandidatesIncludeRevealsBeyondThePeek(t *testing.T) {
+	saved := transactionsPool.RevealBindHeightOf
+	t.Cleanup(func() { transactionsPool.RevealBindHeightOf = saved })
+	transactionsPool.RevealBindHeightOf = func(transactionsDefinition.Transaction) (int64, error) { return 1, nil }
 	p := transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 0)
 	mk := func(i int, price int64, recipient common.Address) transactionsDefinition.Transaction {
 		tx := transactionsDefinition.Transaction{GasPrice: price, TxData: transactionsDefinition.TxData{Recipient: recipient}}

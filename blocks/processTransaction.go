@@ -207,7 +207,14 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 // 2026-12-05 KEYS-12). It used to be the first, i.e. the best-paying, which a
 // copier of the revealed secret could outbid.
 func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
-	reveals := chooseReveals(txs, height)
+	return filterUnbuildable(txs, height, chooseReveals(txs, height))
+}
+
+// filterUnbuildable is FilterUnbuildableTransactions with the reveals already
+// chosen (chooseReveals), so AssembleCandidate reads each bind height once.
+// The chosen reveal of an identity may still be left out by a later rule
+// (height window, say); that identity then waits for the next attempt.
+func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
 	kept := txs[:0]
 	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
 	// staker's rewards or that cancels one escrow transfer twice (audit

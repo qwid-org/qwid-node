@@ -212,7 +212,7 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 	}
 	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
 	if !ok {
-		return common.Address{}, account.Account{}, fmt.Errorf("no account for %s", sender.GetHex())
+		return common.Address{}, account.Account{}, fmt.Errorf("%w %s", ErrRevealNoAccount, sender.GetHex())
 	}
 	return pkAddr, acc, nil
 }
@@ -220,6 +220,17 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 // ErrRevealBindImmature: the reveal's bind exists but is younger than
 // RecoveryBindDelayBlocks; the reveal may apply later.
 var ErrRevealBindImmature = errors.New("recovery bind has not matured")
+
+// ErrRevealNoAccount: the reveal's sender has no account (yet).
+var ErrRevealNoAccount = errors.New("no account for")
+
+// RevealCanNeverApply reports whether err, from RevealBindHeight, says the
+// reveal can never apply on this chain - its commitment consumed or changed,
+// its bind gone or expired, its account opened, its key registered - rather
+// than not yet (bind immature, no account).
+func RevealCanNeverApply(err error) bool {
+	return err != nil && !errors.Is(err, ErrRevealBindImmature) && !errors.Is(err, ErrRevealNoAccount)
+}
 
 // revealBind returns the bind that authorises the reveal, judged at the
 // height after asOf: the secret (or, for an address opening, the old key)

@@ -44,6 +44,8 @@ func TestCandidateTakesRevealsBeforePricedTransactions(t *testing.T) {
 		t.Fatal("setup: bind not stored")
 	}
 	reveal := f.reveal(t, f.secret, f.newKey, f.newKey) // gas price 1
+	reveal.GasUsage = reveal.MinGasUsage()              // what the tools declare
+	signIn(t, &reveal, f.newKey, true)
 	freshMainPool(t)
 
 	// Better-paying transfers that alone fill the block's gas budget, best
@@ -173,5 +175,92 @@ func TestRevealLaneHoldsAtMostMaxRevealsPerBlock(t *testing.T) {
 	}
 	if got[MaxRevealsPerBlock].Hash != transfer.Hash {
 		t.Fatal("past the lane, the rest keeps its price order")
+	}
+}
+
+// After the block that recovers an identity is applied - on any node, not
+// only one that produces - the identity's other pooled reveal leaves the
+// pool: it can never apply, and it must not hold a protected place.
+func TestDeadRevealsSweptOnEveryNode(t *testing.T) {
+	f := newRecoveryFixture(t)
+	copier := freshPrimaryKey(t)
+	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks+40)
+	f.bindFor(t, f.secret, copier.addr, common.RecoveryBindDelayBlocks)
+	owner := f.reveal(t, f.secret, f.newKey, f.newKey)
+	stolen := f.reveal(t, f.secret, copier, copier)
+	freshMainPool(t, stolen) // this node only saw the copier's reveal
+
+	height := common.GetHeight() + 1
+	if err := ProcessTransaction(owner, height, 0); err != nil { // another producer's block
+		t.Fatal(err)
+	}
+	afterBlockPoolCleanup(height)
+	if transactionsPool.PoolsTx.TransactionExists(stolen.Hash.GetBytes()) {
+		t.Fatal("a reveal of an identity recovered by the applied block stayed pooled")
+	}
+}
+
+// A lane reveal declaring more gas than its estimate, or past the lane's
+// share of the block gas, gets no priority; priced transactions still enter.
+func TestRevealLaneGasShare(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
+	heavy := f.reveal(t, f.secret, f.newKey, f.newKey)
+	heavy.GasUsage = common.MaxGasUsage // a reveal runs no EVM
+	signIn(t, &heavy, f.newKey, true)
+	freshMainPool(t)
+	big := common.MaxGasUsagePerBlock / 12
+	var txs []transactionsDefinition.Transaction
+	for i := 0; i < 12; i++ {
+		txs = append(txs, pricedTransfer(byte(i), 100, big))
+	}
+	txs = append(txs, heavy)
+	got := AssembleCandidate(txs, common.GetHeight()+1)
+	if len(got) == 0 || got[0].Hash == heavy.Hash {
+		t.Fatal("a reveal declaring more gas than its estimate took lane priority")
+	}
+	priced := 0
+	for _, tx := range got {
+		if !tx.IsRecoveryReveal() {
+			priced++
+		}
+	}
+	if priced != 12 {
+		t.Fatalf("%d of the 12 priced transfers entered the block, want all", priced)
+	}
+
+	// The lane's share: reveals of 5M gas each, at their estimate; only
+	// those fitting in RevealLaneGasShare go first.
+	const each = 5_000_000
+	optLen := (each - 30000) / 100
+	bindHeight := map[common.Hash]int64{}
+	var lane []transactionsDefinition.Transaction
+	for i := 0; i < 4; i++ {
+		tx := pricedTransfer(byte(0x40+i), 1, 0)
+		tx.TxData.Recipient = common.RecoveryRevealAddress
+		tx.TxData.Amount = 0
+		tx.TxData.OptData = make([]byte, optLen)
+		tx.TxParam.Sender = testAddress(byte(0x40 + i))
+		tx.GasUsage = tx.GasUsageEstimate()
+		_ = tx.CalcHashAndSet()
+		bindHeight[tx.Hash] = int64(i)
+		lane = append(lane, tx)
+	}
+	transfer := pricedTransfer(0xF1, 100, 1)
+	ordered := revealsFirst(append([]transactionsDefinition.Transaction{transfer}, lane...), bindHeight)
+	var laneGas int64
+	n := 0
+	for _, tx := range ordered {
+		if !tx.IsRecoveryReveal() {
+			break
+		}
+		laneGas += tx.GasUsage
+		n++
+	}
+	if laneGas > common.RevealLaneGasShare || n != int(common.RevealLaneGasShare/lane[0].GasUsage) {
+		t.Fatalf("the lane took %d reveals declaring %d gas; its share is %d", n, laneGas, common.RevealLaneGasShare)
+	}
+	if ordered[n].Hash != transfer.Hash {
+		t.Fatal("past the lane's gas share a reveal kept priority over the priced transfer")
 	}
 }

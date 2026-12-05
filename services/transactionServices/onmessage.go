@@ -506,6 +506,7 @@ const (
 	refusedSignature
 	refusedPoolFull
 	refusedDexToken
+	refusedRevealSuperseded
 	storedSolicited
 )
 
@@ -516,14 +517,17 @@ var poolAdmitsPriority = func(priority int64) bool {
 }
 
 // poolAdmits is the full-pool guard for t: its price outbids the cheapest
-// entry, or it is a recovery reveal and a priced entry is left to evict
-// (audit 2026-12-05 KEYS-12: reveals are not kept out, nor evicted, for
-// price). A reveal passing the guard of a full pool costs Verify only its
-// state checks unless a matured bind with its exact payload exists - a bind
-// paid for and RecoveryBindDelayBlocks old.
+// entry not protected, or it is a recovery reveal the pool would keep - one
+// replacing its identity's reveal with an older bind, or one among the
+// oldest-bind reveals protected from eviction by price (audit 2026-12-05
+// KEYS-12, transactionsPool.AdmitsReveal). A reveal passing the guard of a
+// full pool costs Verify only its state checks unless a matured bind with its
+// exact payload exists - a bind paid for and RecoveryBindDelayBlocks old.
 func poolAdmits(t transactionsDefinition.Transaction) bool {
-	return poolAdmitsPriority(t.GetGasPrice()) ||
-		(t.IsRecoveryReveal() && transactionsPool.PoolsTx.AdmitsReveal())
+	if t.IsRecoveryReveal() {
+		return transactionsPool.PoolsTx.AdmitsReveal(t)
+	}
+	return poolAdmitsPriority(t.GetGasPrice())
 }
 
 // penalizeSource charges a gossip source for wasted work; a variable so a
@@ -548,6 +552,8 @@ func (a admission) String() string {
 		return "transaction would be held in the escrow or multisig pool and does not pay its hold fee, or is an approval no signer of a pending transaction may send"
 	case refusedDexToken:
 		return "DEX order for a contract that is not a registered token"
+	case refusedRevealSuperseded:
+		return "a recovery reveal of this identity whose bind is older is already pooled"
 	case refusedStore:
 		return "the node could not store the transaction"
 	case storedSolicited:
@@ -579,6 +585,10 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 	// (count >= capacity) takes only a transaction that outbids its cheapest
 	// entry, or a recovery reveal while a priced entry is left (KEYS-12). One already pooled or confirmed answers "already known", as
 	// below.
+	// One reveal per identity in the pool (KEYS-12): the oldest bind stays.
+	if transactionsPool.PoolsTx.RevealSuperseded(t) {
+		return refusedRevealSuperseded
+	}
 	if !poolAdmits(t) {
 		if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
 			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {

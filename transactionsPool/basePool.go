@@ -30,15 +30,15 @@ func (pq *PriorityQueue) Pop() interface{} {
 // minQueue orders the same Items cheapest-first (S4-08), so a full pool finds
 // its eviction candidate in O(log n) instead of scanning every entry - with
 // 50 000 pooled, one gossip message of 5 000 transactions used to cost ~250M
-// comparisons under the pool's write lock. Recovery reveals of the main pool
-// come after every priced entry (audit 2026-12-05 KEYS-12): eviction by price
-// takes a reveal only from a pool holding nothing else.
+// comparisons under the pool's write lock. Protected recovery reveals of the
+// main pool (at most protectCap of them, audit 2026-12-05 KEYS-12) come after
+// every other entry, so eviction by price passes over them.
 type minQueue []*Item
 
 func (q minQueue) Len() int { return len(q) }
 func (q minQueue) Less(i, j int) bool {
-	if q[i].reveal != q[j].reveal {
-		return !q[i].reveal
+	if q[i].protected != q[j].protected {
+		return !q[i].protected
 	}
 	return q[i].priority < q[j].priority
 }

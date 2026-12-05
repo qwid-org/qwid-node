@@ -84,9 +84,11 @@ func (mt *Transaction) GasUsageEstimate() int64 {
 }
 
 // runsEVM mirrors the transaction-side part of blocks.isContractCallTx:
-// OptData for a non-delegated recipient.
+// OptData for a non-delegated recipient that is not a recovery address
+// (binds, reveals and commitments carry recovery data, not EVM input, and
+// used to declare 10x their floor for nothing - KEYS-12).
 func (mt *Transaction) runsEVM() bool {
-	if len(mt.TxData.OptData) == 0 {
+	if len(mt.TxData.OptData) == 0 || common.IsRecoveryAddress(mt.TxData.Recipient) {
 		return false
 	}
 	_, err := account.IntDelegatedAccountFromAddress(mt.TxData.Recipient)
