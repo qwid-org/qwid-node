@@ -82,3 +82,28 @@ func clearLoginFailures(username, ip string) {
 	loginLockout.clearFailures(lockoutKey(username, ip))
 	loginLockoutGlobal.clearFailures(username)
 }
+
+// Audit 2026-12-05 WEB-05: every /api/dex/info call makes the node run a
+// contract view (GTBL) on a contract the caller names. A session gets
+// dexViewsPerMinute of them a minute. The key is the session's account: one
+// session per account (a login ends the old one, WH-H8), and logging in again
+// does not reset the count. allow() counts under its lock before the handler
+// runs, so parallel requests cannot pass the limit; entries older than an hour
+// are purged with the other limiters'.
+const dexViewsPerMinute = 30
+
+var dexViewLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+
+func DexViewRateLimit(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := "ip\x00" + getClientIP(r)
+		if sess := GetSession(r.Context()); sess != nil {
+			key = "user\x00" + sess.Username
+		}
+		if !dexViewLimiter.allow(key, dexViewsPerMinute, time.Minute) {
+			JsonError(w, "Too many requests. Please slow down.", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}

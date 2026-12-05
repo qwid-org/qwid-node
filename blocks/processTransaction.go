@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -192,16 +193,44 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 //
 // The validation rule itself is unchanged — a block containing such a
 // transaction is still invalid. This only stops the node from proposing one.
+//
+// Some transactions pass the block check and still fail when the block is
+// applied; those are left out here too (audit 2026-12-05 STATE-01/COORD-01).
+// An address reveal is checked against the parent, where its account is
+// unopened: one whose account has been opened since (a key registered, or
+// commitments set) never applies and is evicted, and one whose sender also
+// sends a commitment registration in this block fails if the registration is
+// applied first, so it waits for a later block.
+//
+// Of the recovery reveals, only those that can apply in this block are kept,
+// one per identity: the one with the oldest bind (chooseReveals, audit
+// 2026-12-05 KEYS-12). It used to be the first, i.e. the best-paying, which a
+// copier of the revealed secret could outbid.
 func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
+	return filterUnbuildable(txs, height, chooseReveals(txs, height))
+}
+
+// filterUnbuildable is FilterUnbuildableTransactions with the reveals already
+// chosen (chooseReveals), so AssembleCandidate reads each bind height once.
+// The chosen reveal of an identity may still be left out by a later rule
+// (height window, say); that identity then waits for the next attempt.
+func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
 	kept := txs[:0]
-	reveals := map[[common.AddressLength]byte]bool{}
+	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
+	// staker's rewards or that cancels one escrow transfer twice (audit
+	// 2026-12-05 STATE-02/03). The later one is held back, not evicted: a
+	// withdrawal may fit once rewards accrue.
+	withdrawn := rewardWithdrawals{}
+	cancelled := map[common.Hash]bool{}
 	for _, tx := range txs {
-		if tx.IsRecoveryReveal() {
-			s := tx.GetSenderAddress().ByteValue
-			if reveals[s] {
-				continue // a second reveal would fail against the consumed commitment
-			}
-			reveals[s] = true
+		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
+			continue
+		}
+		// One reveal per identity (a second would fail against the consumed
+		// commitment): the oldest bind, whatever it pays (KEYS-12). A reveal
+		// that cannot apply now is left out.
+		if _, ok := reveals[tx.Hash]; tx.IsRecoveryReveal() && !ok {
+			continue
 		}
 		// Outside the height window (S4-01) the block would be rejected; a
 		// transaction that has aged out can never become valid again.
@@ -235,12 +264,29 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
-		if _, isCancellation := tx.CancellationTarget(); !isCancellation {
+		// A DEX order naming a contract that is not a registered token is
+		// skipped by execution, its fee paid for nothing (audit 2026-12-05
+		// EVM-05): drop it, as pool admission refuses it.
+		if err := DexOrderRefusal(tx); err != nil {
+			logger.GetLogger().Printf("dropping DEX order %s from pool: %v", tx.Hash.GetHex(), err)
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
+		if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
+			!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
+			continue
+		}
+		target, isCancellation := tx.CancellationTarget()
+		if !isCancellation {
 			kept = append(kept, tx)
 			continue
 		}
 		_, err := validateEscrowCancellation(tx, height)
 		if err == nil {
+			if cancelled[target] {
+				continue
+			}
+			cancelled[target] = true
 			kept = append(kept, tx)
 			continue
 		}
@@ -256,6 +302,48 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 		// here yet): hold it back from this block, but leave it pooled.
 		logger.GetLogger().Printf("holding back cancellation %s: %v",
 			tx.Hash.GetHex(), err)
+	}
+	return withoutRevealsOfRegistrants(kept)
+}
+
+// addressRevealStale evicts, and reports, an address reveal whose account has
+// been opened since it was pooled: it can never apply again (COORD-01).
+func addressRevealStale(tx transactionsDefinition.Transaction, height int64) bool {
+	sender := tx.GetSenderAddress()
+	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	if !ok {
+		return false // the block check judges it; an account may still appear
+	}
+	err := transactionsDefinition.AddressOpeningRefusal(sender, acc, height-1)
+	if err == nil {
+		return false
+	}
+	logger.GetLogger().Printf("dropping address reveal %s from pool: %v", tx.Hash.GetHex(), err)
+	transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+	return true
+}
+
+// withoutRevealsOfRegistrants holds back the address reveals of senders that
+// also send a commitment registration in the candidate (STATE-01): applied
+// after the registration, a reveal finds its account opened and the block
+// fails. The reveal stays pooled. The block check does not refuse the pair -
+// ordered reveal first, it applies.
+func withoutRevealsOfRegistrants(txs []transactionsDefinition.Transaction) []transactionsDefinition.Transaction {
+	registrants := map[[common.AddressLength]byte]bool{}
+	for _, tx := range txs {
+		if tx.IsCommitmentRegistration() {
+			registrants[tx.GetSenderAddress().ByteValue] = true
+		}
+	}
+	if len(registrants) == 0 {
+		return txs
+	}
+	kept := txs[:0]
+	for _, tx := range txs {
+		if tx.IsAddressReveal() && registrants[tx.GetSenderAddress().ByteValue] {
+			continue
+		}
+		kept = append(kept, tx)
 	}
 	return kept
 }
@@ -441,6 +529,54 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 		return fmt.Errorf("%w (sender %s)", ErrLockFromRestrictedAccount, sender.GetHex())
 	}
 	return nil
+}
+
+// senderAndDelegated identifies one staker's reward account within a block.
+type senderAndDelegated struct {
+	sender [common.AddressLength]byte
+	n      int
+}
+
+// rewardWithdrawals is what a block's reward withdrawals have drawn so far,
+// per staker and delegated account (audit 2026-12-05 STATE-02).
+// CheckStakingTransaction judges each withdrawal against the parent's rewards
+// alone, but WithdrawReward applies them one after another: two withdrawals
+// whose sum exceeds the rewards passed the check and the second failed the
+// block on apply. Nothing else changes the rewards before the block's
+// transfers are applied (they are paid after them), so this refuses exactly
+// the withdrawals apply refuses.
+type rewardWithdrawals map[senderAndDelegated]int64
+
+// isRewardWithdrawal reports the delegated account (256..511) a reward
+// withdrawal draws from.
+func isRewardWithdrawal(tx transactionsDefinition.Transaction) (int, bool) {
+	if tx.GetLockedAmount() > 0 || tx.TxData.Amount >= 0 {
+		return 0, false
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+	if err != nil || n < 256 || n >= 512 {
+		return 0, false
+	}
+	return n, true
+}
+
+// draw records a withdrawal of amount (negative) from sender's rewards in
+// delegated account n (256..511) and reports whether the rewards, less what
+// the block already drew, still cover it. A refused withdrawal is not
+// recorded.
+func (w rewardWithdrawals) draw(sender [common.AddressLength]byte, n int, amount int64) bool {
+	key := senderAndDelegated{sender: sender, n: n}
+	drawn, ok := common.AddInt64Checked(w[key], amount)
+	if !ok {
+		return false
+	}
+	rewards := account.GetStakingAccountByAddressBytes(sender[:], n%256).StakingRewards
+	left, ok := common.AddInt64Checked(rewards, drawn)
+	if !ok || left < 0 {
+		return false
+	}
+	w[key] = drawn
+	return true
 }
 
 func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount int64, sumFee int64, block Block) bool {
@@ -997,6 +1133,10 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 	// DOUBLE-MOVE the amount. Do not break that invariant.
 
 	txs := transactionsPool.PoolTxEscrow.PeekTransactions(common.MaxTransactionInPool, height)
+	// AUD5-STATE-04: the pool hands its entries out in heap-array order, which
+	// depends on insertion order - block order on a continuous node, DB-key
+	// order after a restart. Settle in an order taken from chain data only.
+	sortEscrowSettlementOrder(txs)
 
 	// Counted, not narrated. This loop used to emit three to five lines PER
 	// TRANSACTION, and it walks the whole escrow pool — up to
@@ -1008,7 +1148,7 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 	// The per-transaction facts are all recoverable from the transaction
 	// itself; what an operator cannot reconstruct is how the batch was
 	// disposed of, so that is what gets reported.
-	var settled, notReady, movedToMultisig, delegatedSkipped int
+	var settled, notReady, movedToMultisig, delegatedSkipped, failed int
 	var settledAmount int64
 
 	for _, tx := range txs {
@@ -1021,7 +1161,11 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 		if tx.GetLockedAmount() > 0 {
 			n, err = account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
 			if n <= 0 || n >= 256 || err != nil {
-				return fmt.Errorf("DelegatedAccountForLocking must be a delegated account less than 256: ProcessTransaction")
+				// AUD5-STATE-04: a failed entry is skipped (it stays in the
+				// pool, as before); it no longer ends the batch, so what
+				// settles does not depend on its position.
+				failed++
+				continue
 			}
 		} else {
 			n, err = account.IntDelegatedAccountFromAddress(addressRecipient)
@@ -1035,7 +1179,9 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 		} else { // this is not delegated account so standard transaction
 			senderAcc, exist := account.GetAccountByAddressBytes(address.GetBytes())
 			if !exist {
-				return fmt.Errorf("no account found: Escrow")
+				// Skipped, stays in the pool (AUD5-STATE-04).
+				failed++
+				continue
 			}
 			if senderAcc.TransactionDelay > 0 && tx.GetHeight()+senderAcc.TransactionDelay > height && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
 				// Skip this one and keep going, as the delegated-account branch
@@ -1056,7 +1202,10 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 				// The escrow delay is over: the commitment change now takes
 				// effect, its maturity counting from here.
 				if err := settleCommitment(tx, height, false); err != nil {
-					return err
+					// Skipped, stays in the pool (AUD5-STATE-04).
+					logger.GetLogger().Printf("escrow commitment %x not settled: %v", tx.Hash.GetBytes()[:8], err)
+					failed++
+					continue
 				}
 				transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
 				settled++
@@ -1067,14 +1216,21 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 				err = AddBalance(address.ByteValue, -amount)
 				if err != nil {
 					// this can happen very rare. Only when escrow is multisign account
+					// AUD5-STATE-04: it leaves the pool, as before, and the
+					// batch goes on.
 					transactionsPool.RemoveBadTransactionByHash(tx.Hash.GetBytes(), height, tree)
-					return err
+					failed++
+					continue
 				}
 
 				// amount is always >= 0, so no error here will be
 				err = AddBalance(addressRecipient.ByteValue, amount)
 				if err != nil {
-					return err
+					// Unreachable while amounts are bounded by the supply
+					// (AUD5-COORD-06). Skipped, stays in the pool, as before.
+					logger.GetLogger().Printf("escrow transfer %x: recipient not credited: %v", tx.Hash.GetBytes()[:8], err)
+					failed++
+					continue
 				}
 				transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
 				settled++
@@ -1086,11 +1242,26 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 	// Silence when nothing happened. A pool full of entries that are merely not
 	// due yet is the steady state between settlements, repeated every ten
 	// seconds; reporting it says only that time passed.
-	if settled > 0 || movedToMultisig > 0 || delegatedSkipped > 0 {
-		logger.GetLogger().Printf("escrow at height %d: %d settled (%d total), %d moved to multisig, %d skipped as delegated, %d not due yet (%d in pool)",
-			height, settled, settledAmount, movedToMultisig, delegatedSkipped, notReady, len(txs))
+	if settled > 0 || movedToMultisig > 0 || delegatedSkipped > 0 || failed > 0 {
+		logger.GetLogger().Printf("escrow at height %d: %d settled (%d total), %d moved to multisig, %d skipped as delegated, %d failed, %d not due yet (%d in pool)",
+			height, settled, settledAmount, movedToMultisig, delegatedSkipped, failed, notReady, len(txs))
 	}
 	return nil
+}
+
+// sortEscrowSettlementOrder puts the due escrow entries in settlement order:
+// ascending by the transaction's Height, then by hash bytes (AUD5-STATE-04).
+// Both are chain data, so a continuous node, a restarted node and a node that
+// rewound across the settlement block settle in the same order, whatever the
+// pool's insertion order. Consensus rule: when an entry fails, the order
+// decides which of one sender's co-maturing transfers are paid.
+func sortEscrowSettlementOrder(txs []transactionsDefinition.Transaction) {
+	sort.SliceStable(txs, func(i, j int) bool {
+		if txs[i].GetHeight() != txs[j].GetHeight() {
+			return txs[i].GetHeight() < txs[j].GetHeight()
+		}
+		return bytes.Compare(txs[i].Hash.GetBytes(), txs[j].Hash.GetBytes()) < 0
+	})
 }
 
 // MinOwnStake is the smallest own, unlocked stake - and the smallest staked

@@ -206,6 +206,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		// that cannot be applied: the count alone would say sync is stuck without
 		// saying why.
 		storedCount := 0
+		var storedHashes []common.Hash
 		skippedExisting := 0
 		undecodable := 0
 		droppedCount := 0
@@ -268,6 +269,9 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
+						// Unsigned and unbounded; block execution writes its own
+						// (NETWORK-02).
+						t.ClearUnsignedFields()
 						if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) ||
 							transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()) {
 							resMutex.Lock()
@@ -303,30 +307,32 @@ func OnMessage(addr [4]byte, m []byte) {
 								canVerify = true
 							}
 						}
+						storedDespiteVerify := false
 						if canVerify && !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
-							// During an ACTIVE sync, do not drop: this verification
-							// runs under the node's CURRENT height's scheme config
-							// and key registry, while the transaction is historical
-							// — e.g. a key-registration authorized by a key whose
-							// own registration this node has not applied yet, or a
-							// tx signed under a since-changed scheme. Dropping it
-							// stalled sync forever at the block that contains it
-							// ("NOT FOUND in any DB" loop, incident 2026-09-08).
-							// Storing is safe: transactions are hash-addressed (a
-							// forged body changes the hash), and block application
-							// verifies every signature against the chain state of
-							// the block's parent (S3-06, verifyBlockTransactions).
-							// When NOT syncing, keep dropping (NP-C6: bounds junk a
-							// peer can push into the pool DB).
-							if !common.IsSyncing.Load() {
-								resMutex.Lock()
-								droppedCount++
-								if firstDropReason == "" {
-									firstDropReason = fmt.Sprintf("tx %x failed signature verification", t.Hash.GetBytes()[:8])
-								}
-								resMutex.Unlock()
-								return
-							}
+							// Do not drop: this verification runs under the
+							// node's CURRENT height's scheme config and key
+							// registry, while the transaction belongs to a block
+							// this node is fetching - e.g. a key registration
+							// authorised by a key, or a sender's spare commitment,
+							// that an earlier block of the same batch registers.
+							// Dropping it stalled sync forever at the block that
+							// contains it ("NOT FOUND in any DB" loop, incident
+							// 2026-09-08). Storing is safe: transactions are
+							// hash-addressed (a forged body changes the hash),
+							// and block application verifies every signature
+							// against the chain state of the block's parent
+							// (S3-06, verifyBlockTransactions). Nothing here
+							// enters the pool (M1: admission verifies).
+							//
+							// The exception is keyed on the request, not on
+							// IsSyncing (AUD5-FINAL, review Important 1): the
+							// hash was taken from the expected set above (H5),
+							// filled only from the lists of authentic headers
+							// (S2-05), which is the bound NP-C6 needed. Keyed on
+							// IsSyncing, a lapsed verified-ahead record cleared
+							// the flag mid-fetch and every retry of such a body
+							// was dropped, so the batch never completed.
+							storedDespiteVerify = true
 							resMutex.Lock()
 							storedUnverified++
 							resMutex.Unlock()
@@ -340,8 +346,15 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
+						if storedDespiteVerify {
+							// No pool owns it: if its block never applies,
+							// the D0 sweep deletes it once the expectation
+							// window has passed (an included one carries IX).
+							transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow().Add(expectedBodyForget))
+						}
 						resMutex.Lock()
 						storedCount++
+						storedHashes = append(storedHashes, t.Hash)
 						resMutex.Unlock()
 					}()
 				}
@@ -361,9 +374,15 @@ func OnMessage(addr [4]byte, m []byte) {
 		if storedCount > 0 || skippedExisting > 0 {
 			noteBxArrival()
 		}
+		// A stored body that the verified headers ahead list is progress on
+		// them: their record stays live (NETWORK-01). Any other requested
+		// body - one a merely signed header listed - renews nothing.
+		for _, h := range storedHashes {
+			common.RenewVerifiedAheadForBody(h)
+		}
 		summary := fmt.Sprintf("bx: stored %d transaction(s), %d already present", storedCount, skippedExisting)
 		if storedUnverified > 0 {
-			summary += fmt.Sprintf("; %d stored despite failing verification under the CURRENT state (historical tx during sync)", storedUnverified)
+			summary += fmt.Sprintf("; %d stored despite failing verification under the CURRENT state (requested for a block; verified when it applies)", storedUnverified)
 		}
 		if unsolicited > 0 {
 			atomic.AddUint64(&unsolicitedBodies, uint64(unsolicited))
@@ -408,36 +427,30 @@ func OnMessage(addr [4]byte, m []byte) {
 		// request used (AUD-FINAL I2): requests are sent under TT, and the
 		// requester's tx handler takes TT only - an answer under another
 		// field would be refused and its sender charged.
-		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
-		for _, v := range txn {
-			topic := tcpip.TransactionTopic
-			txs := []transactionsDefinition.Transaction{}
-			for _, hs := range v {
-				// First try to load from Pool
-				t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hs)
-				if err != nil {
-					// If not in Pool, try to load from confirmed DB
-					t, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hs)
-					if err != nil {
-						// If not in confirmed DB, try bad transaction DB
-						t, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hs)
-						if err != nil {
-							logger.GetLogger().Println("cannot load transaction from Pool, DB, or BadTx", err)
-							continue
-						}
-					}
-				}
-				if len(t.GetBytes()) > 0 {
-					txs = append(txs, t)
-				}
-			}
-			for _, transactionMsg := range GenerateTransactionMsgs(txs, []byte("tx"), topic) {
-				if !Send(addr, transactionMsg.GetBytes()) {
-					logger.GetLogger().Println("could not send transaction in sync")
-				}
-			}
-			logger.GetLogger().Println("SENT transaction is sync st to ", addr[:])
+		//
+		// One answer per request, de-duplicated and cut at one message's
+		// byte budget (audit 2026-12-05 NETWORK-02): one st naming a stored
+		// 4 MB body 64 times made the node load and queue 64 copies. A
+		// requester whose answer stopped at the budget asks again for what
+		// it still lacks.
+		if SendChannelCongested() {
+			noteDroppedSend()
+			return
 		}
+		budget := newAnswerBudget()
+		txs := []transactionsDefinition.Transaction{}
+		for _, v := range amsg.(message.TransactionsMessage).GetTransactionsBytes() {
+			txs = append(txs, budget.collect(v, loadForSt)...)
+		}
+		if len(txs) == 0 {
+			return
+		}
+		for _, transactionMsg := range GenerateTransactionMsgs(txs, []byte("tx"), tcpip.TransactionTopic) {
+			if !Send(addr, transactionMsg.GetBytes()) {
+				logger.GetLogger().Println("could not send transaction in sync")
+			}
+		}
+		logger.GetLogger().Println("SENT transaction is sync st to ", addr[:], "count:", len(txs))
 	case "bt":
 		// A bt answer is a multi-MB message. When the outbound channel is
 		// already backed up it would only be dropped on the way out (NP-M10) -
@@ -446,17 +459,19 @@ func OnMessage(addr [4]byte, m []byte) {
 			noteDroppedSend()
 			return
 		}
+		// De-duplicated and cut at one message's byte budget per request,
+		// as st (audit 2026-12-05 NETWORK-02); the requester re-asks for the
+		// hashes still missing after its retry interval.
+		budget := newAnswerBudget()
 		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
 		for topic, v := range txn {
-			txs := []transactionsDefinition.Transaction{}
-			for _, hs := range v {
-				t, ok := loadForBt(hs, func(t transactionsDefinition.Transaction) bool {
+			txs := budget.collect(v, func(hs []byte) (transactionsDefinition.Transaction, bool) {
+				return loadForBt(hs, func(t transactionsDefinition.Transaction) bool {
 					return t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
 				})
-				if !ok {
-					continue
-				}
-				txs = append(txs, t)
+			})
+			if len(txs) == 0 {
+				continue
 			}
 			logger.GetLogger().Println("  Found", len(txs), "transactions to send")
 			for _, transactionMsg := range GenerateTransactionMsgs(txs, []byte("bx"), topic) {
@@ -498,6 +513,8 @@ const (
 	refusedLock
 	refusedSignature
 	refusedPoolFull
+	refusedDexToken
+	refusedRevealSuperseded
 	storedSolicited
 )
 
@@ -505,6 +522,20 @@ const (
 // open it to reach the self-eviction path.
 var poolAdmitsPriority = func(priority int64) bool {
 	return transactionsPool.PoolsTx.AdmitsPriority(priority)
+}
+
+// poolAdmits is the full-pool guard for t: its price outbids the cheapest
+// entry not protected, or it is a recovery reveal the pool would keep - one
+// replacing its identity's reveal with an older bind, or one among the
+// oldest-bind reveals protected from eviction by price (audit 2026-12-05
+// KEYS-12, transactionsPool.AdmitsReveal). A reveal passing the guard of a
+// full pool costs Verify only its state checks unless a matured bind with its
+// exact payload exists - a bind paid for and RecoveryBindDelayBlocks old.
+func poolAdmits(t transactionsDefinition.Transaction) bool {
+	if t.IsRecoveryReveal() {
+		return transactionsPool.PoolsTx.AdmitsReveal(t)
+	}
+	return poolAdmitsPriority(t.GetGasPrice())
 }
 
 // penalizeSource charges a gossip source for wasted work; a variable so a
@@ -527,6 +558,10 @@ func (a admission) String() string {
 		return "escrow and multisig accounts cannot create locked stakes"
 	case refusedHeld:
 		return "transaction would be held in the escrow or multisig pool and does not pay its hold fee, or is an approval no signer of a pending transaction may send"
+	case refusedDexToken:
+		return "DEX order for a contract that is not a registered token"
+	case refusedRevealSuperseded:
+		return "a recovery reveal of this identity whose bind is older is already pooled"
 	case refusedStore:
 		return "the node could not store the transaction"
 	case storedSolicited:
@@ -548,14 +583,21 @@ func (a admission) String() string {
 // registrations, recovery reveals (signed by the new key), address reveals and
 // the committed spare verify through it as they did.
 func admitToPool(t transactionsDefinition.Transaction) admission {
+	// Unsigned and unbounded: what is pooled, stored and relayed is the
+	// signed transaction alone (audit 2026-12-05 NETWORK-02).
+	t.ClearUnsignedFields()
 	if !admissibleTxHeight(t.GetHeight()) {
 		return refusedHeight
 	}
 	// The full-pool guard (NP-H9), before the signature work: a full pool
 	// (count >= capacity) takes only a transaction that outbids its cheapest
-	// entry. One already pooled or confirmed answers "already known", as
+	// entry, or a recovery reveal while a priced entry is left (KEYS-12). One already pooled or confirmed answers "already known", as
 	// below.
-	if !poolAdmitsPriority(t.GetGasPrice()) {
+	// One reveal per identity in the pool (KEYS-12): the oldest bind stays.
+	if transactionsPool.PoolsTx.RevealSuperseded(t) {
+		return refusedRevealSuperseded
+	}
+	if !poolAdmits(t) {
 		if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
 			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
 			return alreadyKnown
@@ -596,8 +638,13 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	}
 	senderAddr := t.GetSenderAddress()
 	sacc, sok := account.GetAccountByAddressBytes(senderAddr.GetBytes())
-	cost := fee + t.TxData.Amount
-	if !sok || transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes())+cost > sacc.Balance {
+	// Checked sums (audit 2026-12-05 COORD-06): a wrapped fee+amount read as
+	// affordable and pooled a transfer no block could apply.
+	cost, costOK := common.AddInt64Checked(fee, t.TxData.Amount)
+	if !costOK || !sok {
+		return refusedUnpayable
+	}
+	if total, ok := common.AddInt64Checked(transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes()), cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
 	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
@@ -609,6 +656,12 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if err := blocks.LockRefusal(t); err != nil {
 		logger.GetLogger().Println("pool admission:", err)
 		return refusedLock
+	}
+	// Execution skips such an order without calling the contract (audit
+	// 2026-12-05 EVM-05); the pool does not hold it.
+	if err := blocks.DexOrderRefusal(t); err != nil {
+		logger.GetLogger().Println("pool admission:", err)
+		return refusedDexToken
 	}
 	hadBody := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
@@ -651,6 +704,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 // is, since the block needs it whatever the pool holds. The D0 sweep keeps it
 // for the expectation window (KeepSolicitedBody).
 func admitSolicited(t transactionsDefinition.Transaction) admission {
+	t.ClearUnsignedFields() // NETWORK-02, as admitToPool
 	h := t.Hash.GetBytes()
 	if !t.HashMatchesBody() {
 		return refusedSignature
@@ -668,7 +722,7 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 		return alreadyKnown // a concurrent answer took it
 	}
 	keepUntil := expectedBodiesNow().Add(expectedBodyForget)
-	if admissibleTxHeight(t.GetHeight()) && poolAdmitsPriority(t.GetGasPrice()) {
+	if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
 		if res := admitVerified(t); res == admitted || res == alreadyKnown {
 			// Pooled: a later eviction must not sweep it before the block.
 			transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)
@@ -818,4 +872,63 @@ func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) bool) 
 		return t, false
 	}
 	return t, true
+}
+
+// answerBudget bounds one st or bt answer (audit 2026-12-05 NETWORK-02): each
+// requested hash is loaded at most once, and loading stops once the bodies
+// collected fill one transaction message (MaxTxMessageBytes, counted as
+// chunkTransactions counts). A single body larger than the budget is still
+// sent when it is the first; the requester asks again for the rest.
+type answerBudget struct {
+	seen map[string]struct{}
+	left int
+	any  bool
+	full bool
+}
+
+func newAnswerBudget() *answerBudget {
+	return &answerBudget{seen: map[string]struct{}{}, left: common.MaxTxMessageBytes}
+}
+
+// collect loads the requested hashes in order, one body at a time, skipping
+// repeats and what load does not find, until the budget is spent.
+func (b *answerBudget) collect(hashes [][]byte, load func([]byte) (transactionsDefinition.Transaction, bool)) []transactionsDefinition.Transaction {
+	out := []transactionsDefinition.Transaction{}
+	for _, hs := range hashes {
+		if b.full {
+			break
+		}
+		if _, dup := b.seen[string(hs)]; dup {
+			continue
+		}
+		b.seen[string(hs)] = struct{}{}
+		t, ok := load(hs)
+		if !ok {
+			continue
+		}
+		n := len(t.GetBytes()) + 4
+		if n == 4 {
+			continue
+		}
+		if b.any && n > b.left {
+			b.full = true
+			break
+		}
+		b.left -= n
+		b.any = true
+		out = append(out, t)
+	}
+	return out
+}
+
+// loadForSt finds a requested body: pool DB, then confirmed DB, then the
+// bad-transaction DB.
+func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
+	for _, prefix := range [][2]byte{common.TransactionPoolHashesDBPrefix, common.TransactionDBPrefix, common.BadTransactionDBPrefix} {
+		if t, err := transactionsDefinition.LoadFromDBPoolTx(prefix[:], hs); err == nil {
+			return t, true
+		}
+	}
+	logger.GetLogger().Printf("  tx %x not in the pool, confirmed or bad-transaction DB", hs[:min(8, len(hs))])
+	return transactionsDefinition.Transaction{}, false
 }

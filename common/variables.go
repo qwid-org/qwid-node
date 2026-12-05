@@ -19,18 +19,71 @@ const heightMaxTTL = 3 * time.Minute
 
 // syncTarget is the height the network is believed to be at, derived from live
 // peer height claims by the sync service. Unlike heightMax it is the raw
-// observed network height, not the throttled per-round sync target, so it is the
-// value that answers "am I still behind the network?".
+// observed network height, not the throttled per-round sync target. Being
+// claims, it steers what the node asks for, never whether it may produce
+// (IsBehindNetwork).
 var syncTarget int64
 
-// productionTarget is the CORROBORATED network height — a height at least two
-// distinct live peers agree on. Unlike syncTarget (which trusts a single peer so
-// a two-node network can still catch up) it gates BLOCK PRODUCTION: a single
-// uncorroborated claim — a lone peer, a liar, or two nodes behind one NAT that
-// collapse to one claim key — must never be able to stop this node from
-// producing, only to make it sync (harmless even against a lie, since bogus
-// blocks never verify). Set by the sync service; 0 means "no corroboration".
-var productionTarget int64
+// verifiedAhead is the top of a header run this node VERIFIED above its own
+// tip (audit 2026-12-05 NETWORK-01): headers of a sync batch that link to our
+// block and pass the producer signature, lottery and producer-eligibility
+// checks. Together with the operator's HEIGHT_OF_NETWORK it is the only thing
+// that makes this node "behind" and so stops it producing; a peer's height
+// claim never does. It lapses at verifiedAheadUntil - VerifiedAheadTTL after it
+// was set or last renewed by progress (RenewVerifiedAhead) - or once our height
+// reaches it, which may open the catch-up grace (StartCatchUpGrace).
+// verifiedAheadArmedAt is our height when it was set (see SetVerifiedAhead).
+var verifiedAhead int64
+var verifiedAheadUntil time.Time
+var verifiedAheadArmedAt int64
+
+// verifiedAheadBodies holds the transaction hashes the record's verified
+// headers list: only a body for one of them is progress on the record
+// (RenewVerifiedAheadForBody). Replaced when the record is re-armed, dropped
+// when it lapses, is reached, or is cleared.
+var verifiedAheadBodies map[Hash]struct{}
+
+// verifiedAheadBodyCeiling is the latest time body arrivals alone can keep
+// the record alive to: VerifiedBodyFetchLimit after it was armed or after the
+// last block of it was applied, whichever is later.
+var verifiedAheadBodyCeiling time.Time
+
+// catchUpGraceUntil / catchUpGracePeer: after a verified batch brought our
+// height to the record's top, the node stays behind until catchUpGraceUntil
+// unless catchUpGracePeer, the peer that served the batch, answers a header
+// request with nothing above our height first (EndCatchUpGraceFrom), or a new
+// verified batch re-arms the record.
+var catchUpGraceUntil time.Time
+var catchUpGracePeer [4]byte
+
+// verifiedAheadClock is the time source of the verified-ahead record and the
+// catch-up grace (SetVerifiedAheadClockForTest).
+var verifiedAheadClock = time.Now
+
+// VerifiedAheadTTL is how long verified headers keep this node "behind" after
+// they arrived or after the last progress on them (a block of their batch
+// applied, a body for it stored): a peer that shows valid headers and then
+// withholds the blocks cannot stop production for longer.
+const VerifiedAheadTTL = 90 * time.Second
+
+// CatchUpGrace is how long a node that applied a verified batch up to its top
+// stays behind, so the request for the next batch can be answered before it
+// counts itself synced (otherwise every batch boundary of a long catch-up
+// would let it produce on a stale tip).
+const CatchUpGrace = 20 * time.Second
+
+// VerifiedBodyFetchLimit bounds how long body arrivals alone, with no block
+// of the verified batch applied, keep one record alive: an eligible producer
+// that withholds its own blocks' bodies and drips them out holds a node
+// behind for at most this long per verified batch.
+const VerifiedBodyFetchLimit = 5 * time.Minute
+
+// maxVerifiedAheadBodies bounds verifiedAheadBodies: what one header request
+// (NumberOfHashesInBucket+1 blocks) of full blocks can list.
+func maxVerifiedAheadBodies() int {
+	return int(NumberOfHashesInBucket+1) * int(MaxTransactionsPerBlock)
+}
+
 var heightMutex sync.RWMutex
 var BlockMutex sync.Mutex
 var NonceMutex sync.Mutex
@@ -99,28 +152,189 @@ func SetSyncTarget(h int64) {
 	syncTarget = h
 }
 
-// SetProductionTarget records the corroborated network height (see
-// productionTarget). Pass 0 when no height is confirmed by enough peers.
-func SetProductionTarget(h int64) {
+// SetVerifiedAhead records that this node verified headers up to h above its
+// tip, valid until until. It is refused - the record is left as it is - for
+// a height at or below our own, and for a height not above the one already
+// recorded while our height has not advanced since it was recorded: the same
+// headers shown again (or a lower branch) cannot extend the lapse of a record,
+// only new headers above it or our own progress can. A real header chain
+// above the recorded one is a chain we are behind, so it re-arms the record.
+//
+// bodies are the transaction hashes the verified headers list (at most
+// maxVerifiedAheadBodies are kept): the bodies whose arrival renews it.
+func SetVerifiedAhead(h int64, until time.Time, bodies ...Hash) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
-	productionTarget = h
+	if h <= height {
+		return
+	}
+	if h <= verifiedAhead && height <= verifiedAheadArmedAt {
+		return
+	}
+	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = h, until, height
+	verifiedAheadBodyCeiling = verifiedAheadClock().Add(VerifiedBodyFetchLimit)
+	limit := maxVerifiedAheadBodies()
+	verifiedAheadBodies = make(map[Hash]struct{}, min(len(bodies), limit))
+	for _, b := range bodies {
+		if len(verifiedAheadBodies) >= limit {
+			break
+		}
+		verifiedAheadBodies[b] = struct{}{}
+	}
+	// New verified headers are the answer the catch-up grace waited for.
+	catchUpGraceUntil = time.Time{}
+}
+
+// VerifiedAheadNow is the record's clock: callers compute SetVerifiedAhead's
+// until from it.
+func VerifiedAheadNow() time.Time {
+	heightMutex.RLock()
+	defer heightMutex.RUnlock()
+	return verifiedAheadClock()
+}
+
+// SetVerifiedAheadClockForTest replaces the record's clock and returns the
+// function that restores it. For tests only.
+func SetVerifiedAheadClockForTest(now func() time.Time) (restore func()) {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	saved := verifiedAheadClock
+	verifiedAheadClock = now
+	return func() {
+		heightMutex.Lock()
+		defer heightMutex.Unlock()
+		verifiedAheadClock = saved
+	}
+}
+
+// RenewVerifiedAhead extends a live record to VerifiedAheadTTL from now: the
+// node applied a block of the verified batch. That also restarts the
+// body-only ceiling (VerifiedBodyFetchLimit). A lapsed or reached record is
+// not revived.
+func RenewVerifiedAhead() {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	if liveVerifiedAhead() > 0 {
+		now := verifiedAheadClock()
+		verifiedAheadUntil = now.Add(VerifiedAheadTTL)
+		verifiedAheadBodyCeiling = now.Add(VerifiedBodyFetchLimit)
+	} else {
+		verifiedAheadBodies = nil
+	}
+}
+
+// RenewVerifiedAheadForBody renews a live record when a body the node stored
+// is one its verified headers list - progress on them - to VerifiedAheadTTL
+// from now, but never past the body-only ceiling (verifiedAheadBodyCeiling).
+// A body for any other hash, even a requested one (a header that is merely
+// signed, not verified ahead, also fills the request set), renews nothing.
+// It reports whether it renewed.
+func RenewVerifiedAheadForBody(hash Hash) bool {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	if liveVerifiedAhead() == 0 {
+		verifiedAheadBodies = nil
+		return false
+	}
+	if _, ok := verifiedAheadBodies[hash]; !ok {
+		return false
+	}
+	delete(verifiedAheadBodies, hash)
+	until := verifiedAheadClock().Add(VerifiedAheadTTL)
+	if until.After(verifiedAheadBodyCeiling) {
+		until = verifiedAheadBodyCeiling
+	}
+	if until.After(verifiedAheadUntil) {
+		verifiedAheadUntil = until
+	}
+	return true
+}
+
+// StartCatchUpGrace opens the catch-up grace (CatchUpGrace, see
+// catchUpGraceUntil) once a verified batch served by peer brought our height
+// to the record's top - only for a record that made the node behind when it
+// was set (more than SyncedTolerance above our height then), and only once
+// per record. It reports whether the grace started.
+func StartCatchUpGrace(peer [4]byte) bool {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	now := verifiedAheadClock()
+	if verifiedAhead == 0 || height < verifiedAhead || !now.Before(verifiedAheadUntil) ||
+		verifiedAhead-verifiedAheadArmedAt <= SyncedTolerance {
+		return false
+	}
+	verifiedAheadUntil = time.Time{} // spent: one grace per record
+	verifiedAheadBodies = nil
+	catchUpGraceUntil, catchUpGracePeer = now.Add(CatchUpGrace), peer
+	return true
+}
+
+// EndCatchUpGraceFrom ends a live catch-up grace when peer is the one it
+// waits for, which has just answered a header request with nothing above our
+// height. Any other peer leaves it running. It reports whether it ended one.
+func EndCatchUpGraceFrom(peer [4]byte) bool {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	if !liveCatchUpGrace() || peer != catchUpGracePeer {
+		return false
+	}
+	catchUpGraceUntil = time.Time{}
+	return true
+}
+
+// liveCatchUpGrace reports a running catch-up grace; caller holds heightMutex.
+func liveCatchUpGrace() bool {
+	return verifiedAheadClock().Before(catchUpGraceUntil)
+}
+
+// VerifiedAhead returns the live verified-ahead height (see verifiedAhead),
+// or 0 when there is none: never set, lapsed, or reached by our height.
+func VerifiedAhead() int64 {
+	heightMutex.RLock()
+	defer heightMutex.RUnlock()
+	return liveVerifiedAhead()
+}
+
+// liveVerifiedAhead is VerifiedAhead for a caller holding heightMutex.
+func liveVerifiedAhead() int64 {
+	if verifiedAhead <= height || !verifiedAheadClock().Before(verifiedAheadUntil) {
+		return 0
+	}
+	return verifiedAhead
+}
+
+// ClearVerifiedAhead forgets the verified-ahead record, refusal memory
+// included. For tests, which share this process-wide state.
+func ClearVerifiedAhead() {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = 0, time.Time{}, 0
+	verifiedAheadBodies, verifiedAheadBodyCeiling = nil, time.Time{}
+	catchUpGraceUntil, catchUpGracePeer = time.Time{}, [4]byte{}
 }
 
 // IsBehindNetwork reports whether this node is too far behind the network to act
 // as a block producer. It is the single source of truth for that question; block
-// production and the IsSyncing flag both derive from it.
+// production, nonce emission and the IsSyncing flag derive from it.
 //
-// It gates on the CORROBORATED height (productionTarget), NOT the single-peer
-// syncTarget: a lone/lying/NAT-collapsed peer can make this node SYNC but never
-// STOP PRODUCING on an unverified claim (a DoS vector). The operator's explicit
-// HEIGHT_OF_NETWORK still gates production below it, so cold start and genesis
-// are unaffected.
+// It gates only on evidence a peer cannot fake (audit 2026-12-05 NETWORK-01):
+// headers this node verified above its tip (VerifiedAhead), the catch-up grace
+// after applying such headers up to their top (StartCatchUpGrace), and the
+// operator's explicit HEIGHT_OF_NETWORK while the local height is below it.
+// Peers' height
+// claims are NOT consulted: they drive syncTarget and the header requests, so a
+// lone, lying or NAT-collapsed peer - or any number of them - can make this
+// node ASK for headers but never STOP PRODUCING. A node really behind stops as
+// soon as the first header batch from an honest peer verifies (a few seconds
+// after its 'hi'), and cold start below HEIGHT_OF_NETWORK stops at once.
 func IsBehindNetwork() bool {
 	heightMutex.RLock()
 	defer heightMutex.RUnlock()
-	target := productionTarget
-	if CurrentHeightOfNetwork > height {
+	if liveCatchUpGrace() {
+		return true
+	}
+	target := liveVerifiedAhead()
+	if CurrentHeightOfNetwork > height && CurrentHeightOfNetwork > target {
 		target = CurrentHeightOfNetwork
 	}
 	return target-height > SyncedTolerance

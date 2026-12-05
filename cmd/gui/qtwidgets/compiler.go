@@ -34,6 +34,12 @@ func SendPasiveFunctionQuery(pf blocks.PasiveFunction) string {
 	b, _ := json.Marshal(pf)
 	clientrpc.InRPC <- SignMessage(append([]byte("VIEW"), b...))
 	reply = <-clientrpc.OutRPC
+	if string(reply) == common.RPCViewBusyReply {
+		return common.RPCViewBusyReply
+	}
+	if strings.HasPrefix(string(reply), common.RPCViewErrorPrefix) {
+		return string(reply) // reverted or out of gas: shown as the error
+	}
 	return hex.EncodeToString(reply)
 }
 

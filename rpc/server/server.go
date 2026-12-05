@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/rpc"
@@ -710,7 +711,12 @@ func handleGTBL(byt []byte, reply *[]byte) {
 			return
 		}
 
-		output, _, _, _, _, err := blocks.GetViewFunctionReturns(coin, inputs, bl)
+		// The RPC view: gas-capped, reverted, concurrency-bounded (WEB-05).
+		output, _, _, _, _, err := blocks.GetViewFunctionReturnsRPC(coin, inputs, bl)
+		if errors.Is(err, blocks.ErrRPCViewBusy) {
+			*reply = []byte(common.RPCViewBusyReply)
+			return
+		}
 		if err != nil {
 			*reply = []byte("Some error in SC query GTBL")
 			return
@@ -756,19 +762,32 @@ func handleVIEW(line []byte, reply *[]byte) {
 
 	err := json.Unmarshal(line, &m)
 	if err != nil {
-		*reply = []byte(fmt.Sprint(err))
+		*reply = []byte(common.RPCViewErrorPrefix + err.Error())
 		return
 	}
 
 	bl, err := blocks.LoadBlock(m.Height)
 	if err != nil {
-		*reply = []byte(fmt.Sprint(err))
+		*reply = []byte(common.RPCViewErrorPrefix + err.Error())
 		return
 	}
 
-	l, logs, _, _, _, err := blocks.GetViewFunctionReturns(m.Address, m.OptData, bl)
+	// The RPC view: gas-capped, reverted, concurrency-bounded (WEB-05).
+	l, _, _, _, _, err := blocks.GetViewFunctionReturnsRPC(m.Address, m.OptData, bl)
+	if errors.Is(err, blocks.ErrRPCViewBusy) {
+		*reply = []byte(common.RPCViewBusyReply)
+		return
+	}
 	if err != nil {
-		*reply = []byte(fmt.Sprint(logs))
+		// A failed run is an error reply, never success with empty output
+		// (AUD5-FINAL), with what the contract returned (a revert reason's
+		// ABI encoding, if any) in hex.
+		msg := common.RPCViewErrorPrefix + err.Error()
+		if l != "" {
+			msg += " (returned 0x" + l + ")"
+		}
+		*reply = []byte(msg)
+		return
 	}
 	*reply, _ = hex.DecodeString(l)
 }

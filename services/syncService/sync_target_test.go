@@ -18,9 +18,6 @@ func withClaims(t *testing.T, claims map[[4]byte]peerHeightClaim, fn func()) {
 		peerHeightClaimsMutex.Lock()
 		peerHeightClaims = saved
 		peerHeightClaimsMutex.Unlock()
-		// Tests drive the production gate through updateSyncTarget; reset it so a
-		// leftover corroborated height cannot leak into a later test.
-		common.SetProductionTarget(0)
 	}()
 	fn()
 }
@@ -113,6 +110,11 @@ func TestNetworkHeight(t *testing.T) {
 // TestBehindNetworkIgnoresHeightHint is the regression test for the reported bug:
 // with HEIGHT_OF_NETWORK=0 the node used to declare itself synced after every
 // sync batch and start producing its own blocks while 100k blocks behind.
+// NETWORK-01: what makes it behind is now headers it verified above its tip
+// (common.SetVerifiedAhead), not peers' claims - two of which used to suffice -
+// and applying a batch up to their top opens the catch-up grace, so it is not
+// "synced" at the batch boundary either. TestBehindThroughoutMultiBatchCatchUp
+// drives the same through the sync handler, batch after batch.
 func TestBehindNetworkIgnoresHeightHint(t *testing.T) {
 	savedHint := common.CurrentHeightOfNetwork
 	savedHeight := common.GetHeight()
@@ -121,14 +123,13 @@ func TestBehindNetworkIgnoresHeightHint(t *testing.T) {
 		common.CurrentHeightOfNetwork = savedHint
 		common.SetHeight(savedHeight)
 		common.SetSyncTarget(savedTarget)
+		common.ClearVerifiedAhead()
 	}()
 
 	common.CurrentHeightOfNetwork = 0
 	common.SetHeight(500)
+	common.ClearVerifiedAhead()
 
-	// Two distinct peers corroborate the height, so this is a genuine "behind"
-	// (unlike a single unverified claim, which must NOT stop production - see
-	// TestSingleClaimDoesNotStopProduction).
 	withClaims(t, map[[4]byte]peerHeightClaim{
 		{1}: claim(105000, time.Second),
 		{2}: claim(105000, time.Second),
@@ -137,8 +138,19 @@ func TestBehindNetworkIgnoresHeightHint(t *testing.T) {
 		if got := common.GetSyncTarget(); got != 105000 {
 			t.Fatalf("GetSyncTarget() = %d, want 105000", got)
 		}
+		if common.IsBehindNetwork() {
+			t.Fatal("claims alone, corroborated or not, must not stop production (NETWORK-01)")
+		}
+		common.SetVerifiedAhead(520, time.Now().Add(time.Minute))
 		if !common.IsBehindNetwork() {
-			t.Fatal("node 104500 blocks behind (corroborated) must count as behind the network")
+			t.Fatal("node with verified headers 20 blocks above its tip must count as behind the network")
+		}
+		// The batch is applied: our height reaches the verified top, 104480
+		// blocks below the claims. The node must not declare itself synced.
+		common.SetHeight(520)
+		common.StartCatchUpGrace([4]byte{1})
+		if !common.IsBehindNetwork() {
+			t.Fatal("node counted itself synced right after a sync batch, 104480 blocks behind")
 		}
 	})
 }
@@ -239,8 +251,10 @@ func TestPeersTakeOverAboveHint(t *testing.T) {
 	common.CurrentHeightOfNetwork = 105000
 	common.SetHeight(105000)
 
-	// Two peers corroborate 200000, so the production gate fires once the hint is
-	// spent (a single claim would drive sync but not stop production).
+	// Two peers corroborate 200000: once the hint is spent the sync target
+	// follows them, but production stops only on verified headers (NETWORK-01).
+	common.ClearVerifiedAhead()
+	defer common.ClearVerifiedAhead()
 	withClaims(t, map[[4]byte]peerHeightClaim{
 		{1}: claim(200000, time.Second),
 		{2}: claim(200000, time.Second),
@@ -249,8 +263,12 @@ func TestPeersTakeOverAboveHint(t *testing.T) {
 		if got := common.GetSyncTarget(); got != 200000 {
 			t.Fatalf("GetSyncTarget() = %d, want the peer view 200000 once the hint is reached", got)
 		}
+		if common.IsBehindNetwork() {
+			t.Fatal("claims above a spent hint must not stop production (NETWORK-01)")
+		}
+		common.SetVerifiedAhead(105020, time.Now().Add(time.Minute))
 		if !common.IsBehindNetwork() {
-			t.Fatal("node 95000 blocks behind the peer view (corroborated) must count as behind")
+			t.Fatal("node with verified headers 20 blocks above its tip must count as behind")
 		}
 	})
 }

@@ -144,6 +144,12 @@ func h2Stamp(h int64) int64 {
 // RANDAO mix and scheme slots. difficultyDelta skews the declared difficulty.
 func h2Block(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32) blocks.Block {
 	t.Helper()
+	return h2BlockWithTxs(t, k, parent, difficultyDelta, []common.Hash{})
+}
+
+// h2BlockWithTxs is h2Block listing txs, with the merkle root signed over them.
+func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32, txs []common.Hash) blocks.Block {
+	t.Helper()
 	h := parent.GetHeader().Height + 1
 	ts := h2Stamp(h)
 	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
@@ -163,7 +169,7 @@ func h2Block(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32)
 				Height:           h,
 				DelegatedAccount: delegated,
 				OperatorAccount:  k.op,
-				RootMerkleTree:   common.GetHashFromBytes(merkleRoot(nil)),
+				RootMerkleTree:   common.GetHashFromBytes(merkleRoot(txs)),
 				Encryption1:      enc1,
 				Encryption2:      enc2,
 			},
@@ -172,7 +178,7 @@ func h2Block(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32)
 			PriceOracleData: []byte{},
 			RandOracleData:  []byte{},
 		},
-		TransactionsHashes: []common.Hash{},
+		TransactionsHashes: txs,
 	}
 	seed := make([]byte, 32)
 	seed[0], seed[1] = byte(h), byte(h>>8)

@@ -1,6 +1,9 @@
 package stateDB
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"math"
 	"math/big"
 
@@ -15,6 +18,51 @@ type TokenInfo struct {
 	Name     string `json:"name"`
 	Symbols  string `json:"symbols"`
 	Decimals uint8  `json:"decimals"`
+}
+
+// tokenInfoJSON is TokenInfo's wire form. encoding/json turns the bytes of a
+// string that is not valid UTF-8 into U+FFFD, and the state root hashes the
+// raw bytes, so a node that reloaded its snapshot would compute another root
+// (AUD5-EVM-04). The exact bytes travel as base64 under name_b64/symbols_b64;
+// the legacy string keys stay for the readers of the RPC token list and for
+// snapshots written before.
+type tokenInfoJSON struct {
+	Name       string  `json:"name"`
+	Symbols    string  `json:"symbols"`
+	NameB64    *string `json:"name_b64,omitempty"`
+	SymbolsB64 *string `json:"symbols_b64,omitempty"`
+	Decimals   uint8   `json:"decimals"`
+}
+
+func (t TokenInfo) MarshalJSON() ([]byte, error) {
+	n := base64.StdEncoding.EncodeToString([]byte(t.Name))
+	s := base64.StdEncoding.EncodeToString([]byte(t.Symbols))
+	return json.Marshal(tokenInfoJSON{Name: t.Name, Symbols: t.Symbols, NameB64: &n, SymbolsB64: &s, Decimals: t.Decimals})
+}
+
+// UnmarshalJSON prefers the byte-exact keys and falls back to the legacy
+// string keys.
+func (t *TokenInfo) UnmarshalJSON(b []byte) error {
+	var j tokenInfoJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	t.Name, t.Symbols, t.Decimals = j.Name, j.Symbols, j.Decimals
+	if j.NameB64 != nil {
+		raw, err := base64.StdEncoding.DecodeString(*j.NameB64)
+		if err != nil {
+			return fmt.Errorf("token name_b64: %w", err)
+		}
+		t.Name = string(raw)
+	}
+	if j.SymbolsB64 != nil {
+		raw, err := base64.StdEncoding.DecodeString(*j.SymbolsB64)
+		if err != nil {
+			return fmt.Errorf("token symbols_b64: %w", err)
+		}
+		t.Symbols = string(raw)
+	}
+	return nil
 }
 
 type StateAccount struct {

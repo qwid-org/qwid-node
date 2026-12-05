@@ -3,6 +3,7 @@ package qtwidgets
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -365,7 +366,10 @@ func GetAllTokens() map[string]stateDB.TokenInfo {
 	return map[string]stateDB.TokenInfo{}
 }
 
-func GetBalance(addr common.Address, coin common.Address) int64 {
+// GetBalance is addr's balance of token coin. An error says the balance is
+// unknown - the node refused the view as busy (WEB-05), timed out or failed -
+// never that it is 0.
+func GetBalance(addr common.Address, coin common.Address) (int64, error) {
 
 	m := []byte("GTBL")
 	m = append(m, addr.GetBytes()...)
@@ -373,14 +377,15 @@ func GetBalance(addr common.Address, coin common.Address) int64 {
 	clientrpc.InRPC <- SignMessage(m)
 	var reply []byte
 	reply = <-clientrpc.OutRPC
-	if string(reply) == "Timeout" {
-		return 0
+	switch {
+	case string(reply) == common.RPCViewBusyReply:
+		return 0, errors.New(common.RPCViewBusyReply)
+	case len(reply) == 32:
+		return common.GetInt64FromSCByte(reply), nil
+	case string(reply) == "Timeout":
+		return 0, errors.New("the node did not answer")
 	}
-	if len(reply) == 32 {
-		ts := common.GetInt64FromSCByte(reply)
-		return ts
-	}
-	return 0
+	return 0, errors.New("token balance unavailable")
 }
 
 func GetAccountDex(coin common.Address) account.DexAccount {
@@ -468,9 +473,13 @@ func GetAllTokensAccountInfo(a common.Address, symbolAddr common.Address) string
 		if bytes.Equal(coinAddr.GetBytes(), symbolAddr.GetBytes()) {
 			symbol = strings.Trim(info.Symbols, string(byte(0)))
 		}
-		balCoin := GetBalance(a, coinAddr)
-		humanReadable := account.Int64toFloat64ByDecimals(balCoin, info.Decimals)
 		symb := strings.Trim(info.Symbols, string(byte(0)))
+		balCoin, err := GetBalance(a, coinAddr)
+		if err != nil {
+			txt += fmt.Sprintln(addr, " = ", err, " ", symb)
+			continue
+		}
+		humanReadable := account.Int64toFloat64ByDecimals(balCoin, info.Decimals)
 		tmptxt := fmt.Sprintln(addr, " = ", humanReadable, " ", symb)
 		txt += tmptxt
 	}
@@ -609,7 +618,7 @@ func MakeTransaction(sender, coinAddr common.Address, primary bool) {
 }
 
 func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
-	balance := GetBalance(sender, coinAddr)
+	balance, balanceErr := GetBalance(sender, coinAddr)
 	ti, ok := TokenList[coinAddr.GetHex()]
 	if ok {
 		var info *string
@@ -639,6 +648,11 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 		operation = 3
 		if !isBuy {
 			operation = 4
+		}
+		if af < 0 && balanceErr != nil {
+			v = fmt.Sprint("Cannot read the token balance: ", balanceErr)
+			info = &v
+			return
 		}
 		if -af > float64(balance) {
 			v = fmt.Sprint("Not enough balance at account")

@@ -14,21 +14,21 @@ import (
 )
 
 var (
-	Decimals                       uint8   = 8
-	MaxTotalSupply                 int64   = 230000000000000000
-	InitSupply                     int64   = 23000000000000000
-	RewardRatio                            = 2e-8
+	Decimals       uint8 = 8
+	MaxTotalSupply int64 = 230000000000000000
+	InitSupply     int64 = 23000000000000000
+	RewardRatio          = 2e-8
 	// RewardRatioPerE10 is RewardRatio in units of 1e-10, the exact integer
 	// form GetReward uses (S9-02); set from genesis reward_ratio.
-	RewardRatioPerE10 int64 = 200
-	ValidationTag                          = "validationTag"
-	DifficultyMultiplier           int32   = 10
-	BlockTimeInterval              float32 = 10 // 10 sec.
-	MaxBlockTimeInterval           int64   = 2000
-	MinNumberOfBlocksInStake       int64   = 36 // should be 36 but for testnet is released this number
-	MaxBlockForwardInTime          int64   = 15
-	DifficultyChange               float32 = 10
-	MaxGasUsage                    int64   = 13700000 // per-transaction / per-EVM-call gas ceiling
+	RewardRatioPerE10        int64   = 200
+	ValidationTag                    = "validationTag"
+	DifficultyMultiplier     int32   = 10
+	BlockTimeInterval        float32 = 10 // 10 sec.
+	MaxBlockTimeInterval     int64   = 2000
+	MinNumberOfBlocksInStake int64   = 36 // should be 36 but for testnet is released this number
+	MaxBlockForwardInTime    int64   = 15
+	DifficultyChange         float32 = 10
+	MaxGasUsage              int64   = 13700000 // per-transaction / per-EVM-call gas ceiling
 	// MaxGasUsagePerBlock caps the SUM of every transaction's declared GasUsage in
 	// one block. It must accommodate a full block of minimum-gas transfers, each
 	// of which declares GasUsageEstimate()'s 30000 floor, so it is sized as
@@ -36,18 +36,18 @@ var (
 	// the block sum cap instead limited a block to 13.7M/30000 ~= 456 transfers
 	// (QWID-2026-38 regression): MaxGasUsage bounds a SINGLE transaction / EVM
 	// call, not the whole block's fee-basis gas total.
-	MaxGasUsagePerBlock int64 = int64(MaxTransactionsPerBlock) * 30000
-	MaxGasPrice                    int64   = 100000
-	MaxTransactionsPerBlock        int16   = 5000 // on average 500 TPS
-	MaxTransactionInPool                   = 50000
-	MaxPeersConnected              int     = 6
-	MaxPeersSharedInHi             int     = 3 // NP-M14: cap peer IPs shared per 'hi' message (topology-leak reduction)
-	NumberOfHashesInBucket         int64   = 20
-	NumberOfBlocksInBucket         int64   = 20
-	MaxNumberOfTxBans              int     = 50 // number of bans
-	NumberWhenWillBan                      = 100
-	MinStakingForNode              int64   = 100000000000000
-	MinStakingUser                 int64   = 100000000000 // should be 100000000000
+	MaxGasUsagePerBlock     int64 = int64(MaxTransactionsPerBlock) * 30000
+	MaxGasPrice             int64 = 100000
+	MaxTransactionsPerBlock int16 = 5000 // on average 500 TPS
+	MaxTransactionInPool          = 50000
+	MaxPeersConnected       int   = 6
+	MaxPeersSharedInHi      int   = 3 // NP-M14: cap peer IPs shared per 'hi' message (topology-leak reduction)
+	NumberOfHashesInBucket  int64 = 20
+	NumberOfBlocksInBucket  int64 = 20
+	MaxNumberOfTxBans       int   = 50 // number of bans
+	NumberWhenWillBan             = 100
+	MinStakingForNode       int64 = 100000000000000
+	MinStakingUser          int64 = 100000000000 // should be 100000000000
 	// Attestations (docs/SPEC_attestation_difficulty.md). Operators of delegated
 	// accounts that cannot produce (outside the top 128, below the node
 	// minimum) sign nonces; a block that embeds them gets an easier lottery
@@ -64,10 +64,10 @@ var (
 	AttestationBonusDenominator int64 = 254
 	// MinStakingForAttester: what a delegated account must hold (matured for
 	// MinNumberOfBlocksInStake blocks) for its operator to attest. 10 QWD.
-	MinStakingForAttester         int64 = 1_000_000_000
-	OraclesHeightDistance          int64   = 6            // one minute on average
-	VotingHeightDistance           int64   = 60           // 60 => ten minute on average
-	MaxTransactionDelay            int64   = 60480        // one week
+	MinStakingForAttester int64 = 1_000_000_000
+	OraclesHeightDistance int64 = 6     // one minute on average
+	VotingHeightDistance  int64 = 60    // 60 => ten minute on average
+	MaxTransactionDelay   int64 = 60480 // one week
 	// HeldTxFeePerWeek is what holding one slot of the escrow or multisig pool
 	// for MaxTransactionDelay blocks costs, on top of the ordinary fee, pro
 	// rata for shorter holds (audit 2026-11-13, F-POOL-01). 1 QWD.
@@ -88,11 +88,18 @@ var (
 	// operation; it is part of a DEX transaction's minimum gas (S6-03), so the
 	// execution is paid for.
 	DexTokenCallGas int64 = 210000
+	// RPCViewGasLimit is the gas of a contract view run for a wallet over RPC
+	// (GTBL, VIEW; audit 2026-12-05 WEB-05). Not a consensus value: views
+	// inside block application keep MaxGasUsage.
+	RPCViewGasLimit int64 = 1_000_000
+	// RPCViewConcurrency is how many RPC views may run or wait for the state
+	// at once; a further one is refused (RPCViewBusyReply), never queued.
+	RPCViewConcurrency = 2
 	// EVMGasEstimateHeadroom: wallets declare this multiple of the minimum for
 	// contract calls and deployments. The EVM runs on exactly the declared
 	// gas, so the headroom is paid for, not given away (S6-03).
-	EVMGasEstimateHeadroom int64 = 10
-	MaxTransactionInMultiSigPool   int64   = 60480        //one week
+	EVMGasEstimateHeadroom       int64 = 10
+	MaxTransactionInMultiSigPool int64 = 60480 //one week
 	// MaxNumberTransactionInChunk sizes one bt request / bx answer during
 	// missing-transaction recovery. 500 txs ≈ up to ~3MB with embedded pubkeys,
 	// comfortably under the TransactionTopic message cap; the request itself is
@@ -100,15 +107,15 @@ var (
 	// writes are safe since the write deadline scales with message size
 	// (tcpip Send) - a flat deadline used to cut them mid-record and
 	// desynchronise the encrypted stream.
-	MaxNumberTransactionInChunk = 500
-	ConnectionMaxTries                     = 10
-	BannedTimeSeconds              int64   = 60                  // DoS hardening: was 2s; ~6 block intervals
-	MessageInitialization                  = [4]byte{2, 0, 2, 9} // will be overwrite in init() by MaxMessageSizeBytes
-	MaxMessageSizeBytes            int32   = 151126018           // should be adjusted to maximal message sent
-	DefaultWalletHomePath                  = "/.qwid/wallet/"
-	DefaultBlockchainHomePath              = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification         = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("ADEX"), []byte("PUBA"), []byte("HELO"), []byte("VALS")}
-	CurrentHeightOfNetwork         int64   = 23
+	MaxNumberTransactionInChunk          = 500
+	ConnectionMaxTries                   = 10
+	BannedTimeSeconds              int64 = 60                  // DoS hardening: was 2s; ~6 block intervals
+	MessageInitialization                = [4]byte{2, 0, 2, 9} // will be overwrite in init() by MaxMessageSizeBytes
+	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
+	DefaultWalletHomePath                = "/.qwid/wallet/"
+	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("ADEX"), []byte("PUBA"), []byte("HELO"), []byte("VALS")}
+	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this
 	// node may be and still count as synced. The network keeps producing while we
@@ -171,7 +178,7 @@ var (
 	// broadcast - 16 KB on average for each of 255 delegated accounts, room
 	// for signature schemes far larger than Falcon and MAYO.
 	MaxOracleProofBudgetBytes int32 = 4 << 20
-	MaxMsgSizeSync  int32 = 16777216 // 16MB  — Sync (block-header batches, ~3.2MB real max)
+	MaxMsgSizeSync            int32 = 16777216 // 16MB  — Sync (block-header batches, ~3.2MB real max)
 	// MaxTxMessageBytes is the byte budget of one transaction-topic message
 	// (tx gossip, st and bx answers): senders split longer batches. One
 	// transaction is at most a few MB (data bounded by gas, signature by 64KB,
@@ -180,8 +187,8 @@ var (
 	// MaxMsgSizeTx caps a transaction-topic frame: the budget plus headroom. It
 	// used to be the global 151MB - memory a peer could make us hold for every
 	// half-sent frame, on every connection (audit 2026-11-13, F-NET-01).
-	MaxMsgSizeTx int32 = 16<<20 + MaxMsgSizeSmall
-	MaxMsgSizeRPC   int32 = 1048576  // 1MB   — RPC (localhost-bound)
+	MaxMsgSizeTx  int32 = 16<<20 + MaxMsgSizeSmall
+	MaxMsgSizeRPC int32 = 1048576 // 1MB   — RPC (localhost-bound)
 
 	// Per-IP rate limits — DoS hardening.
 	MessageRateLimit            int   = 100 // max messages per window per IP
@@ -195,12 +202,12 @@ var (
 
 // db prefixes
 var (
-	BlocksDBPrefix                     = [2]byte{'B', 'I'}
-	StatDBPrefix                       = [2]byte{'M', 'S'}
-	BlockHeaderDBPrefix                = [2]byte{'H', 'B'}
-	WalletDBPrefix                     = [2]byte{'W', '0'}
-	PubKeyDBPrefix                     = [2]byte{'P', 'K'}
-	PubKeyMarshalDBPrefix              = [2]byte{'P', 'M'}
+	BlocksDBPrefix        = [2]byte{'B', 'I'}
+	StatDBPrefix          = [2]byte{'M', 'S'}
+	BlockHeaderDBPrefix   = [2]byte{'H', 'B'}
+	WalletDBPrefix        = [2]byte{'W', '0'}
+	PubKeyDBPrefix        = [2]byte{'P', 'K'}
+	PubKeyMarshalDBPrefix = [2]byte{'P', 'M'}
 	// VoidedTxDBPrefix marks a transaction that is recorded on the chain but
 	// whose value never moved. Nothing else records this: both ways it can
 	// happen — an escrow cancellation, or a multisig transaction that expired
@@ -209,7 +216,7 @@ var (
 	// one. That is how a reversed 20M QWD transfer came to be listed as
 	// "Confirmed". The stored value is the height it was voided at followed by
 	// one reason byte.
-	VoidedTxDBPrefix = [2]byte{'C', 'X'}
+	VoidedTxDBPrefix                   = [2]byte{'C', 'X'}
 	PubKeyMerkleTrieDBPrefix           = [2]byte{'M', 'K'}
 	PubKeyRootHashMerkleTreeDBPrefix   = [2]byte{'R', 'K'}
 	PubKeyBytesMerkleTrieDBPrefix      = [2]byte{'B', 'K'}
@@ -278,9 +285,9 @@ var (
 	// StateCommitDBPrefix + height holds the state root after that block,
 	// written LAST after all of its snapshots (S9-03): its presence commits
 	// the height, its value lets startup verify the stored state.
-	StateCommitDBPrefix = [2]byte{'S', 'C'}
-	BadTransactionDBPrefix           = [2]byte{'B', 'T'}
-	EscrowPoolDBPrefix               = [2]byte{'E', 'P'}
+	StateCommitDBPrefix    = [2]byte{'S', 'C'}
+	BadTransactionDBPrefix = [2]byte{'B', 'T'}
+	EscrowPoolDBPrefix     = [2]byte{'E', 'P'}
 	// MultiSignPoolDBPrefix mirrors EscrowPoolDBPrefix for the multisig pool.
 	// That pool is consensus state rebuilt from applied blocks (main txs and
 	// their confirmations enter it at block-apply time), so losing it on a
@@ -542,3 +549,14 @@ func ApplyChainParams(b []byte) error {
 // a rewind or an equal-height replacement can still include it). Shared by the
 // sale bot and the website welcome payment.
 const ExpiryMarginBlocks int64 = 10
+
+// RPCViewBusyReply is the whole RPC reply to a GTBL or VIEW the node refused
+// because RPCViewConcurrency views are already running or waiting. Clients
+// compare a reply with it before reading the reply as a view's output.
+const RPCViewBusyReply = "node busy: too many contract views running, try again shortly"
+
+// RPCViewErrorPrefix starts the RPC reply to a VIEW whose run failed -
+// reverted, out of gas, any EVM error - followed by the error and the
+// returned data. Clients test for it before reading a reply as the view's
+// output; without it a failed view read as success with empty output.
+const RPCViewErrorPrefix = "view failed: "
