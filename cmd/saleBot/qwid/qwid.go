@@ -52,6 +52,22 @@ func (l Location) String() string {
 	return "other"
 }
 
+// EscrowDelayBlocks is the hot sale account's escrow delay (2 days at 10 s per
+// block). A delivery leaves escrow at the earliest this many blocks after the
+// block that included it, and that block is at or above its stamped height.
+const EscrowDelayBlocks = 17280
+
+// SettledNotBefore never lets a delivery count as settled before the QWID
+// height reaches its stamped height + EscrowDelayBlocks: before that its value
+// can only still be in escrow, whatever the node's location string says (final
+// review M6). Any other location is returned unchanged.
+func SettledNotBefore(loc Location, stamped, height int64) Location {
+	if loc == LocSettled && height < stamped+EscrowDelayBlocks {
+		return LocInEscrow
+	}
+	return loc
+}
+
 // ParseDETSLocation reads the node's DETS reply for a 32-byte hash:
 // "TX" + 1 byte length + location + transaction bytes, or a bare "TX" when the
 // node has no such transaction (rpc/server/server.go handleDETS, txLocation).
@@ -173,6 +189,8 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 		return hash, nil, fmt.Errorf("sender account bytes are for %x, not %x", acc.Address[:], sender.GetBytes())
 	}
 
+	// Exactly one scheme is in force (common.IsPaused2 is !IsPaused): the
+	// primary while it is live, else the secondary.
 	primary := !common.IsPaused()
 	tx := transactionsDefinition.Transaction{
 		TxData: transactionsDefinition.TxData{
@@ -203,15 +221,30 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 	if err != nil {
 		return hash, nil, fmt.Errorf("cannot read the sale account's keys: %w", err)
 	}
-	signingPaused := (primary && common.IsPaused()) || (!primary && common.IsPaused2())
-	if r := wallet.SendRefusal(keys, false, false, signingPaused); r != "" {
+	// A plain transfer carries no key, so the paused-scheme rule of
+	// SendRefusal does not apply; the spare rule does.
+	if r := wallet.SendRefusal(keys, false, false, false); r != "" {
 		return hash, nil, errors.New(r)
+	}
+	if !CanSignWith(keys, !primary) {
+		return hash, nil, errors.New("the sale account has no registered key of the signature scheme in force; the node would refuse the delivery (after a primary pause: register the committed spare, runbook)")
 	}
 	if err := tx.Sign(w, primary); err != nil {
 		return hash, nil, err
 	}
 	copy(hash[:], tx.Hash.GetBytes())
 	return hash, tx.GetBytes(), nil
+}
+
+// CanSignWith reports whether an identity with keys can sign a transaction the
+// node accepts: it has a registered key of the scheme in force - the primary
+// while it is live, the secondary once the primary is paused. (PUBA's
+// HasPrimary/HasSecondary already mean "a key of the CURRENT scheme".)
+func CanSignWith(keys wallet.RegisteredKeys, primaryPaused bool) bool {
+	if primaryPaused {
+		return keys.HasSecondary
+	}
+	return keys.HasPrimary
 }
 
 // StampHeight returns the QWID height stamped in a delivery's signed bytes
@@ -241,6 +274,10 @@ type Client interface {
 	// which paused) into this process, so the next delivery is signed with
 	// a live one.
 	RefreshEncryption() error
+	// CanSign reports whether the hot account has a registered key of the
+	// scheme the bot signs with now (RPC PUBA; see CanSignWith). Call after
+	// RefreshEncryption.
+	CanSign() (bool, error)
 	Height() (int64, error)
 	Balance(common.Address) (int64, error)
 	Location(hash [32]byte) (Location, error)
@@ -321,6 +358,18 @@ func (c *RPCClient) Broadcast(txBytes []byte) error {
 		return err
 	}
 	return clientrpc.TransactionAccepted(c.request(append([]byte("TRAN"), msg.GetBytes()...)))
+}
+
+// CanSign implements Client for the wallet's main address (the hot account).
+func (c *RPCClient) CanSign() (bool, error) {
+	if c.W == nil {
+		return false, errors.New("no wallet")
+	}
+	keys, err := registeredKeys(c.W.MainAddress)
+	if err != nil {
+		return false, fmt.Errorf("PUBA: %w", err)
+	}
+	return CanSignWith(keys, common.IsPaused()), nil
 }
 
 // RefreshEncryption reads the node's schemes (RPC ENCR, as the website's

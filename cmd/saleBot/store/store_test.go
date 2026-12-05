@@ -149,10 +149,21 @@ func TestPutRejectsBackwardTransition(t *testing.T) {
 }
 
 func TestTransitionTable(t *testing.T) {
-	all := []State{StateSeen, StateAccepted, StateSigned, StateSettled, StateConfirmed, StateRejected, StateHalted}
+	all := []State{StateSeen, StateAcceptSent, StateAccepted, StateSigned, StateSettled, StateConfirmed, StateRejected, StateHalted, StateForeign}
 	ok := map[[2]State]bool{
-		{StateSeen, StateAccepted}:     true,
-		{StateAccepted, StateSigned}:   true,
+		// The intent to accept is stored before accept() is sent (final review I1).
+		{StateSeen, StateAcceptSent}:     true,
+		{StateAcceptSent, StateAccepted}: true,
+		{StateAcceptSent, StateRejected}: true,
+		// Accepted on Ethereum without our stored intent (lost or restored store),
+		// or parked by an operator after a restore: never delivered by the bot.
+		{StateSeen, StateForeign}:       true,
+		{StateAcceptSent, StateForeign}: true,
+		{StateAccepted, StateForeign}:   true,
+		// Operator release after checking QWID (Release), or refunded on Ethereum.
+		{StateForeign, StateAccepted}: true,
+		{StateForeign, StateRejected}: true,
+		{StateAccepted, StateSigned}:  true,
 		{StateSigned, StateSettled}:    true,
 		{StateSettled, StateConfirmed}: true,
 		{StateSeen, StateRejected}:     true,
@@ -201,5 +212,61 @@ func TestNewRecordMustStartAtSeen(t *testing.T) {
 	s, _ := open(t)
 	if err := s.Put(rec(1, StateConfirmed)); err == nil {
 		t.Fatal("new record must start Seen")
+	}
+}
+
+func TestSeenCannotSkipTheAcceptIntent(t *testing.T) {
+	s, _ := open(t)
+	if err := s.Put(rec(1, StateSeen)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(rec(1, StateAccepted)); err == nil {
+		t.Fatal("Seen -> Accepted must go through AcceptSent")
+	}
+}
+
+func TestReleaseOnlyFromForeign(t *testing.T) {
+	s, _ := open(t)
+	s.Put(rec(1, StateSeen))
+	if err := s.Release(1); err == nil {
+		t.Fatal("released a Seen record")
+	}
+	if err := s.Release(9); err == nil {
+		t.Fatal("released a missing record")
+	}
+	f := rec(1, StateForeign)
+	f.Note = "accepted on chain without our intent"
+	if err := s.Put(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Release(1); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := s.Get(1)
+	if g.State != StateAccepted || g.Note == "" {
+		t.Fatalf("after release: %+v", g)
+	}
+}
+
+func TestParkRestoredMovesUnsignedAcceptsOnly(t *testing.T) {
+	s, _ := open(t)
+	s.Put(rec(1, StateSeen))
+	s.Put(rec(2, StateSeen))
+	s.Put(rec(2, StateAcceptSent))
+	s.Put(rec(3, StateSeen))
+	s.Put(rec(3, StateAcceptSent))
+	s.Put(rec(3, StateAccepted))
+	s.putUnchecked(signed(4))
+	got, err := s.ParkUnsigned("restored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != 2 || got[1] != 3 {
+		t.Fatalf("parked %v, want [2 3]", got)
+	}
+	for id, want := range map[uint64]State{1: StateSeen, 2: StateForeign, 3: StateForeign, 4: StateSigned} {
+		if g, _ := s.Get(id); g.State != want {
+			t.Errorf("record %d: %s, want %s", id, g.State, want)
+		}
 	}
 }

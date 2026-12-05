@@ -26,8 +26,12 @@ import (
 type State string
 
 const (
-	StateSeen      State = "seen"
-	StateAccepted  State = "accepted"
+	StateSeen State = "seen"
+	// StateAcceptSent: the bot's intent to accept, stored BEFORE accept() is
+	// sent. Only a purchase in this state may be adopted as Accepted when
+	// the contract already says Accepted (a crash after accept() was mined).
+	StateAcceptSent State = "accept-sent"
+	StateAccepted   State = "accepted"
 	StateSigned    State = "signed"
 	StateSettled   State = "settled"
 	StateConfirmed State = "confirmed" // terminal
@@ -35,15 +39,28 @@ const (
 	// StateHalted: delivery cancelled/voided or unexpected state; needs a
 	// human. Terminal.
 	StateHalted State = "halted"
+	// StateForeign: the contract says Accepted but this store holds no intent
+	// to accept (a lost or restored store), or an operator parked it after a
+	// restore (ParkUnsigned). A delivery may already exist on QWID, so the bot
+	// never delivers it; an operator checks QWID and either Releases it
+	// (-> Accepted) or leaves it. Terminal for the bot except Refunded ->
+	// Rejected.
+	StateForeign State = "foreign"
 )
 
 // allowed lists every permitted change of state. Same-state rewrites are
 // permitted separately (see check).
 var allowed = map[State]map[State]bool{
-	StateSeen:     {StateAccepted: true, StateRejected: true},
+	StateSeen: {StateAcceptSent: true, StateRejected: true, StateForeign: true},
+	// AcceptSent -> Rejected: refunded on Ethereum before accept() was mined.
+	StateAcceptSent: {StateAccepted: true, StateRejected: true, StateForeign: true},
 	// Accepted -> Rejected: the purchase was refunded on Ethereum (owner
 	// refund) before any delivery was signed; nothing can reach the buyer.
-	StateAccepted: {StateSigned: true, StateRejected: true},
+	// Accepted -> Foreign: ParkUnsigned after a store restore.
+	StateAccepted: {StateSigned: true, StateRejected: true, StateForeign: true},
+	// Foreign -> Accepted only through Release (an operator, after checking
+	// QWID); Foreign -> Rejected when refunded on Ethereum.
+	StateForeign: {StateAccepted: true, StateRejected: true},
 	StateSigned:   {StateSettled: true, StateHalted: true},
 	StateSettled:  {StateConfirmed: true},
 }
@@ -186,6 +203,56 @@ func (s *Store) Put(r Record) error {
 		return err
 	}
 	return s.write(r)
+}
+
+// Release hands a Foreign purchase back to the bot as Accepted, so it delivers
+// it. Only an operator calls it (saleBot release), after verifying on QWID
+// that no delivery for this purchase exists.
+func (s *Store) Release(id uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.data.Records[id]
+	if !ok {
+		return fmt.Errorf("purchase %d: not in the store", id)
+	}
+	if old.State != StateForeign {
+		return fmt.Errorf("purchase %d: state %q, only %q can be released", id, old.State, StateForeign)
+	}
+	r := clone(old)
+	r.State = StateAccepted
+	r.Note = "released by an operator (was: " + old.Note + ")"
+	if err := check(old, true, r); err != nil {
+		return err
+	}
+	return s.write(r)
+}
+
+// ParkUnsigned moves every AcceptSent or Accepted purchase (no delivery signed
+// in this store) to Foreign with note, and returns their IDs in order. Run on a
+// restored backup before the bot starts: a later store may have signed a
+// delivery for any of them.
+func (s *Store) ParkUnsigned(note string) ([]uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []uint64
+	for id, r := range s.data.Records {
+		if r.State == StateAcceptSent || r.State == StateAccepted {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		old := s.data.Records[id]
+		r := clone(old)
+		r.State, r.Note = StateForeign, note
+		if err := check(old, true, r); err != nil {
+			return nil, err
+		}
+		if err := s.write(r); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
 }
 
 // putUnchecked bypasses validation (tests only).

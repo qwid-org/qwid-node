@@ -14,6 +14,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -22,7 +23,7 @@ import (
 // must have: 2 days at 10 s per block. It is what makes a stolen hot key
 // survivable (every transfer waits two days, the watchdog alerts and the
 // Foundation cancels) and what the delivery's hold fee is computed for.
-const hotEscrowDelay = 17280
+const hotEscrowDelay = qwid.EscrowDelayBlocks
 
 // config is the bot's command line. Every flag can also be set through the
 // environment as SALEBOT_<NAME> (upper case, '-' -> '_'); a flag on the command

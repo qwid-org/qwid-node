@@ -27,9 +27,13 @@ Roles used below:
    accounts, the DEX account, recovery addresses, DEX tokens, the hot account
    itself) it calls `reject` (buyer refunded). Otherwise it calls `accept` if
    the purchase is at least `-accept-margin` (default 4 h) away from its 24 h
-   refund timeout and the hot balance covers it plus every outstanding
-   delivery plus `-delivery-fee` (default 1 QWD) each. If not, it leaves the
-   purchase `Pending` and raises an alert.
+   refund timeout, the hot balance covers it plus every outstanding
+   delivery plus `-delivery-fee` (default 1 QWD) each, and the hot account
+   can sign (it has a registered key of the signature scheme in force; see
+   "After a primary-scheme pause"). If not, it leaves the purchase `Pending`
+   and raises an alert. Before sending `accept` the bot stores its intent
+   (`accept-sent`); only a purchase with that intent is ever adopted as
+   accepted when the contract already says `Accepted`.
 3. A delivery is built only once `accept()` is itself **finalized** (another
    ~15 min): one plain QWID transfer per purchase, stored (hash and bytes)
    before it is broadcast, stamped with the current QWID height. The bot
@@ -42,12 +46,17 @@ Roles used below:
    and alerts. It never re-signs it automatically.
 4. The delivery enters the escrow pool and **settles about 2 days later**
    (17280 blocks). The buyer gets the QWD only then; the website says so.
+   The bot never counts a delivery as settled before the QWID height reaches
+   its stamped height + 17280, whatever the node reports.
 5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
    `confirm(id, deliveryHash)` and the payment goes to the treasury.
 
-Store states (`-store` file): `seen -> accepted -> signed -> settled ->
-confirmed`, plus `rejected` and `halted` (needs a human: the delivery was
-voided, expired unincluded, or settled for a refunded purchase).
+Store states (`-store` file): `seen -> accept-sent -> accepted -> signed ->
+settled -> confirmed`, plus `rejected`, `halted` (needs a human: the delivery
+was voided, expired unincluded, or settled for a refunded purchase) and
+`foreign` (the contract says `Accepted` but this store never sent the
+`accept`: a lost or restored store; the bot never delivers it, see "Restoring
+the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
 
 ## Requirements and placement
 
@@ -104,10 +113,43 @@ than risk paying a buyer twice. Fix the disk and restart. Every other error
 (RPC down, a call refused) is logged and retried at the next poll.
 
 **The store is the only record of which deliveries were signed. Back it up,
-and never delete it or start the bot with an empty or older store while any
-purchase is accepted on the contract**: a fresh store would see those
-purchases as `Accepted` and sign a second delivery for each, paying those
-buyers twice. Moving the bot means moving the store file with it.
+and never delete it.** Moving the bot means moving the store file with it.
+An empty or older store does not make the bot pay twice for a purchase it
+finds `Accepted` on the contract without its own `accept-sent` record: it
+parks it as `foreign` and alerts. But a restored backup's own `accept-sent`
+and `accepted` records may already have been delivered by the later store,
+so they must be parked by hand before the bot starts (below).
+
+### Restoring the store
+
+Restoring a backup (or starting with an empty store) **parks every purchase
+accepted after the backup**: the bot cannot tell whether the lost store
+already signed a delivery for it.
+
+1. With the bot stopped, put the backup in place and run
+   `go run ./cmd/saleBot park-restored -store <store>`. It moves every
+   `accept-sent` and `accepted` record of the backup to `foreign` and prints
+   their ids. (Records accepted after the backup are not in it; the bot
+   parks those itself when it meets them.) It refuses to run while the bot
+   holds the store lock.
+2. Start the bot. Each parked purchase raises `purchase N: Accepted on chain
+   without our intent - possible lost/restored store` or `purchase N parked
+   (...)`.
+3. For each one, find out on QWID whether a delivery exists: look at the hot
+   account's outgoing transactions to the purchase's QWID address
+   (`purchases(id).qwid`) for the purchase's `qwdAmount` since the purchase
+   time, on the explorer **and** on a second, independent node (a pending or
+   escrowed delivery is a delivery). Remember a broadcast delivery can still
+   be included until its stamped height + 8640: if the lost store may have
+   signed one in the last day, wait a day and look again.
+   - **A delivery exists**: leave the record `foreign`. Once that delivery
+     has settled, `confirm(id, thatHash)` by hand with the confirmer key
+     (bot stopped); if it was cancelled, `ownerRefund(id)` from the Safe.
+   - **No delivery exists**: stop the bot, run
+     `go run ./cmd/saleBot release -store <store> -id N` (moves it from
+     `foreign` to `accepted`), and restart: the bot builds and sends one
+     delivery. Or `ownerRefund(id)` from the Safe instead; the record then
+     becomes `rejected`.
 
 ## Alerts
 
@@ -120,7 +162,10 @@ and fires again after every restart for a condition that still holds.
 | `purchase N waiting: hot balance ...` | Not enough QWD in the hot account | Top up (below) before the purchase gets within `-accept-margin` of its refund timeout |
 | `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely | Nothing; the buyer refunds after 24 h |
 | `purchase N not accepted: qwdAmount ... does not fit int64` | Amount outside int64 | Nothing; the buyer refunds after 24 h |
-| `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` | Someone else changed the purchase (a manual accept, confirm or refund) | Check it matches a manual procedure below |
+| `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` / `accept sent but contract status S` | Someone else changed the purchase (a manual confirm or refund) | Check it matches a manual procedure below |
+| `purchase N: Accepted on chain without our intent - possible lost/restored store` / `purchase N parked (...)` | The contract says `Accepted` but this store never sent the `accept`; record `foreign`, never delivered by the bot | "Restoring the store", step 3: verify on QWID, then release or refund |
+| `purchase N: accept() sent but not mined, and now within ... of the refund timeout` | Our `accept` never mined in time; the bot does not resend it | Nothing; the buyer refunds after 24 h (the record becomes `rejected`) |
+| `cannot sign deliveries: the hot account has no registered key of the signature scheme in force` | The primary scheme is paused and the hot account's spare key is not registered: nothing is accepted or built | "After a primary-scheme pause" |
 | `purchase N accepted but its recipient is now refused` | The recipient became a DEX token after acceptance; no delivery was built | Owner refund (case "no delivery signed") |
 | `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it | Should not happen if the refund procedure below was followed (it refunds only after a cancel or an expiry). Cancel the delivery now if it is in escrow; if it is not on chain it expires by itself |
 | `purchase N: delivery ... expired unincluded ...; halted, safe to ownerRefund` | The delivery can never be included; record `halted` | Refund: case "signed but never included" below |
@@ -179,7 +224,7 @@ Then find out where the delivery is: the purchase's record in the store
 (`QwidTxHash`, all zero when none was signed) and that hash on the node (web
 UI "Details" or the explorer; RPC `DETS`).
 
-- **No delivery signed** (store state `accepted`, zero hash): `ownerRefund(id)`
+- **No delivery signed** (store state `accept-sent`, `accepted` or `foreign`, zero hash): `ownerRefund(id)`
   from the Safe, with the bot stopped. After the restart the bot moves the
   record to `rejected` and never builds a delivery for it.
 - **Delivery in a block, still in its 2-day escrow window**: cancel it with an
@@ -212,12 +257,31 @@ out of the contract: `accept` (possible only within 24 h of the purchase),
 deliver QWD by hand (from the QWID multisig, to a QWID address agreed with
 the buyer), then `confirm(id, thatTransactionHash)`. Both calls need the
 confirmer key, so stop the bot while you send them by hand (two senders on
-one key collide on nonces), then restart it. The record may stay `seen` or
-`accepted` in the store, with an alert after each restart. **A record left
-`accepted` keeps its amount (plus `-delivery-fee`) reserved from the hot
-balance** for good, so top up by that much more. Past 24 h the purchase can
+one key collide on nonces), then restart it. The bot then finds the purchase
+`Accepted` without its own intent and parks it as `foreign` (alert after each
+restart; never delivered by the bot, nothing reserved from the hot balance).
+If the record was already `accept-sent` or `accepted`, run `saleBot
+park-restored` before restarting, so the bot does not deliver it as well. Past 24 h the purchase can
 no longer be accepted, and its funds stay locked until the payout can
 succeed.
+
+## After a primary-scheme pause
+
+When the chain votes the primary signature scheme paused, every delivery
+must be signed with the secondary scheme. The hot account was opened with a
+**commitment** to its spare key's address, not with the spare key itself, so
+until the spare is registered the node would refuse every delivery. The bot
+checks this each pass (RPC `PUBA`: a registered key of the scheme in force)
+and, while it fails, accepts nothing and builds nothing; purchases stay
+`Pending` (buyer refund after 24 h if it lasts) or `accepted` (waiting), and
+it alerts once.
+
+To resume, register the committed spare. On the node host, in the web UI
+with the hot wallet loaded, send with "Include public key": with the primary
+paused, the web UI registers the committed spare key, signed by that key
+itself. A self-registration of the committed spare is exempt from the pause.
+Once its block is applied, `PUBA` (the web UI's key info) shows a key of the
+live scheme and the bot resumes within one poll, without a restart.
 
 ## Watchdog alert
 

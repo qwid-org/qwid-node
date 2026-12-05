@@ -9,6 +9,9 @@
 //	    [-accept-margin 4h] [-confirmations 6] [-delivery-fee 100000000]
 //
 // The QWID wallet password is read from the terminal without echo.
+//
+// Offline store commands (admin.go): saleBot release -store FILE -id N, and
+// saleBot park-restored -store FILE.
 package main
 
 import (
@@ -34,6 +37,13 @@ import (
 )
 
 func main() {
+	if isAdminCommand(os.Args[1:]) {
+		if err := runAdmin(os.Args[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "saleBot:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg, err := parseConfig(os.Args[1:], os.Getenv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "saleBot:", err)

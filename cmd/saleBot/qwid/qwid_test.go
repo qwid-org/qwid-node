@@ -1,6 +1,7 @@
 package qwid
 
 import (
+	"errors"
 	"bytes"
 	"encoding/json"
 	"strings"
@@ -439,5 +440,87 @@ func TestStampHeight(t *testing.T) {
 	}
 	if _, err := StampHeight([]byte("junk")); err == nil {
 		t.Fatal("junk bytes read")
+	}
+}
+
+func TestCanSignWith(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		keys          wallet.RegisteredKeys
+		primaryPaused bool
+		want          bool
+	}{
+		{"primary live, primary key", wallet.RegisteredKeys{HasPrimary: true}, false, true},
+		{"primary live, only secondary", wallet.RegisteredKeys{HasSecondary: true}, false, false},
+		// After a pause: the hot account opened with a spare COMMITMENT only
+		// has no secondary key registered until the spare registers itself.
+		{"primary paused, spare only committed", wallet.RegisteredKeys{HasPrimary: true, SpareCommit: common.RecoveryBindAddress}, true, false},
+		{"primary paused, spare registered", wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true}, true, true},
+		{"no keys", wallet.RegisteredKeys{}, false, false},
+	} {
+		if got := CanSignWith(c.keys, c.primaryPaused); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRPCClientCanSign(t *testing.T) {
+	w := newTestWallet(t)
+	c := &RPCClient{W: w}
+	withKeys(t, wallet.RegisteredKeys{HasPrimary: !common.IsPaused(), HasSecondary: common.IsPaused()}, nil)
+	if ok, err := c.CanSign(); err != nil || !ok {
+		t.Fatalf("CanSign = %v, %v; want true", ok, err)
+	}
+	withKeys(t, wallet.RegisteredKeys{HasPrimary: common.IsPaused(), HasSecondary: !common.IsPaused()}, nil)
+	if ok, err := c.CanSign(); err != nil || ok {
+		t.Fatalf("CanSign = %v, %v; want false (no key of the scheme in force)", ok, err)
+	}
+	withKeys(t, wallet.RegisteredKeys{}, errors.New("PUBA timeout"))
+	if ok, err := c.CanSign(); err == nil || ok {
+		t.Fatalf("CanSign = %v, %v; want an error", ok, err)
+	}
+	if ok, err := (&RPCClient{}).CanSign(); err == nil || ok {
+		t.Fatal("CanSign without a wallet must fail")
+	}
+}
+
+func TestBuildDeliveryRefusesWithoutKeyOfLiveScheme(t *testing.T) {
+	w := newTestWallet(t)
+	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
+	// Open (spare committed) but no key of the scheme in force.
+	keys := wallet.RegisteredKeys{SpareCommit: common.RecoveryBindAddress}
+	if common.IsPaused() {
+		keys.HasPrimary, keys.AnyPrimary = true, true
+	} else {
+		keys.HasSecondary, keys.AnySecondary = true, true
+	}
+	withKeys(t, keys, nil)
+	if _, _, err := BuildDelivery(w, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
+		t.Fatalf("got %v, want a missing-key refusal", err)
+	}
+}
+
+func TestSettledNotBeforeEscrowDelay(t *testing.T) {
+	const stamp = 1000
+	for _, c := range []struct {
+		loc    Location
+		height int64
+		want   Location
+	}{
+		{LocSettled, stamp, LocInEscrow},
+		{LocSettled, stamp + EscrowDelayBlocks - 1, LocInEscrow},
+		{LocSettled, stamp + EscrowDelayBlocks, LocSettled},
+		{LocSettled, stamp + 3*EscrowDelayBlocks, LocSettled},
+		{LocPending, stamp, LocPending},
+		{LocInEscrow, stamp + 3*EscrowDelayBlocks, LocInEscrow},
+		{LocVoided, stamp, LocVoided},
+		{LocUnknown, stamp, LocUnknown},
+	} {
+		if got := SettledNotBefore(c.loc, stamp, c.height); got != c.want {
+			t.Errorf("%v at height %d: %v, want %v", c.loc, c.height, got, c.want)
+		}
+	}
+	if EscrowDelayBlocks != 17280 {
+		t.Fatalf("EscrowDelayBlocks = %d, want 17280 (the hot account's delay)", EscrowDelayBlocks)
 	}
 }

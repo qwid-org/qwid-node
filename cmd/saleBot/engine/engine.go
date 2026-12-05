@@ -16,12 +16,19 @@
 //     or the (truncated) pending list;
 //   - a delivery is built only once accept() is final (the purchase reads
 //     Accepted at the finalized block);
+//   - the intent to accept (AcceptSent) is stored before accept() is sent;
+//     a purchase the contract says is Accepted without that intent (a lost
+//     or restored store) is parked as Foreign and never delivered by the bot
+//     (an operator checks QWID, then releases it);
+//   - nothing is accepted and nothing is built while the hot account has no
+//     registered key of the scheme it would sign with (qwid.Client.CanSign:
+//     after a primary pause, until the committed spare is registered);
 //   - confirm() only after the delivery left escrow as a completed transfer,
 //     plus SettleConfirmations blocks;
 //   - every store write error is fatal (IsFatal): the caller must stop.
 //
 // Ruling on purchases refunded on Ethereum while the bot was down (or at any
-// time): Seen -> Rejected without accept(); Accepted with no delivery signed
+// time): Seen or AcceptSent -> Rejected without accept(); Accepted with no delivery signed
 // -> Rejected without building one; Signed -> never broadcast again, never
 // re-signed, alert once; it stays Signed until the delivery is voided
 // (-> Halted, the runbook's cancel) or settles (-> Halted with an alert: QWD
@@ -114,6 +121,8 @@ type Engine struct {
 	build   BuildFunc
 	al      Alerter
 	alerted map[string]bool
+	// canSign is this pass's qwid.Client.CanSign answer (false on error).
+	canSign bool
 	// stamp reads a stored delivery's stamped QWID height (qwid.StampHeight;
 	// replaced in tests).
 	stamp func(txBytes []byte) (int64, error)
@@ -154,7 +163,19 @@ func (e *Engine) Step() error {
 		return fmt.Errorf("refresh encryption: %w", err)
 	}
 	var errs []error
-	for _, phase := range []func() error{e.ingest, e.settled, e.signed, e.accepted, e.seen, e.watchdog} {
+	ok, err := e.q.CanSign()
+	if err != nil {
+		errs = append(errs, fmt.Errorf("can sign: %w", err))
+		ok = false
+	}
+	e.canSign = ok
+	if ok {
+		delete(e.alerted, "cansign") // alert again on the next loss
+	} else if err == nil {
+		e.alertOnce("cansign", "cannot sign deliveries: the hot account has no registered key of the signature scheme in force (primary paused?): "+
+			"not accepting purchases, not building deliveries; register the committed spare key (runbook), the bot resumes by itself")
+	}
+	for _, phase := range []func() error{e.ingest, e.settled, e.signed, e.accepted, e.acceptSent, e.foreign, e.seen, e.watchdog} {
 		if err := phase(); err != nil {
 			if IsFatal(err) {
 				return err
@@ -211,11 +232,11 @@ func qwidAddress(b [20]byte) common.Address {
 	return a
 }
 
-// outstanding is what the hot account still owes: every Accepted or Signed
-// (not yet settled) delivery, with its fee reserve.
+// outstanding is what the hot account still owes: every AcceptSent, Accepted
+// or Signed (not yet settled) delivery, with its fee reserve.
 func (e *Engine) outstanding() int64 {
 	var sum int64
-	for _, st := range []store.State{store.StateAccepted, store.StateSigned} {
+	for _, st := range []store.State{store.StateAcceptSent, store.StateAccepted, store.StateSigned} {
 		for _, r := range e.st.ByState(st) {
 			sum += r.QwdAmount + e.cfg.DeliveryFee
 		}
@@ -262,12 +283,14 @@ func (e *Engine) seen() error {
 			}
 			continue
 		case eth.StatusAccepted:
-			// accept() was mined, then the bot stopped before storing it.
-			r.State = store.StateAccepted
+			// No stored intent to accept: this store is not the one that
+			// accepted it (lost, or restored from a backup), so a delivery
+			// may already exist on QWID. Never deliver it from here.
+			r.State, r.Note = store.StateForeign, "accepted on chain without our intent - possible lost/restored store"
 			if err := e.put(r); err != nil {
 				return err
 			}
-			owed += r.QwdAmount + e.cfg.DeliveryFee
+			e.alertOnce(fmt.Sprintf("foreign:%d", r.ID), fmt.Sprintf("purchase %d: Accepted on chain without our intent - possible lost/restored store; parked, not delivering. Operator must verify on QWID that no delivery exists, then release it (saleBot release, runbook) or ownerRefund", r.ID))
 			continue
 		default:
 			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: contract status %d for an unaccepted purchase", r.ID, st))
@@ -284,8 +307,10 @@ func (e *Engine) seen() error {
 			}
 			continue
 		}
-		deadline := r.CreatedAt + int64((RefundTimeout-e.cfg.AcceptMargin)/time.Second)
-		if now >= deadline {
+		if !e.canSign {
+			continue // alerted once in Step
+		}
+		if now >= e.acceptDeadline(r) {
 			e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d not accepted: within %s of the refund timeout; left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
 			continue
 		}
@@ -294,6 +319,13 @@ func (e *Engine) seen() error {
 			e.alertOnce(fmt.Sprintf("balance:%d", r.ID), fmt.Sprintf("purchase %d waiting: hot balance %d, owed %d, needs %d more; top up the sale account", r.ID, balance, owed, need))
 			continue
 		}
+		// Store the intent before sending: only an AcceptSent purchase may
+		// later be adopted as Accepted.
+		r.State = store.StateAcceptSent
+		if err := e.put(r); err != nil {
+			return err
+		}
+		owed += need
 		if err := e.chain.Accept(r.ID); err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d accept: %w", r.ID, err))
 			continue
@@ -302,7 +334,90 @@ func (e *Engine) seen() error {
 		if err := e.put(r); err != nil {
 			return err
 		}
-		owed += need
+	}
+	return errors.Join(errs...)
+}
+
+// acceptDeadline is the last moment (exclusive, Ethereum time) accept() may
+// be sent for r: AcceptMargin before the buyer may refund.
+func (e *Engine) acceptDeadline(r store.Record) int64 {
+	return r.CreatedAt + int64((RefundTimeout-e.cfg.AcceptMargin)/time.Second)
+}
+
+// acceptSent resolves purchases whose accept() was sent (the intent stored)
+// but not yet recorded as mined.
+func (e *Engine) acceptSent() error {
+	recs := e.st.ByState(store.StateAcceptSent)
+	if len(recs) == 0 {
+		return nil
+	}
+	now, err := e.chain.Now()
+	if err != nil {
+		return fmt.Errorf("ethereum time: %w", err)
+	}
+	var errs []error
+	for _, r := range recs {
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		switch st {
+		case eth.StatusAccepted:
+			// Our accept() was mined, then the bot stopped (or the call
+			// reported an error) before storing it.
+			r.State = store.StateAccepted
+			if err := e.put(r); err != nil {
+				return err
+			}
+		case eth.StatusRefunded:
+			r.State, r.Note = store.StateRejected, "refunded on Ethereum before accept() was mined"
+			if err := e.put(r); err != nil {
+				return err
+			}
+		case eth.StatusPending:
+			// accept() never mined: send it again, only while still before
+			// the deadline margin and while a delivery could be signed.
+			if !e.canSign {
+				continue
+			}
+			if now >= e.acceptDeadline(r) {
+				e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d: accept() sent but not mined, and now within %s of the refund timeout; not resending, left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
+				continue
+			}
+			if err := e.chain.Accept(r.ID); err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d accept (resend): %w", r.ID, err))
+				continue
+			}
+			r.State = store.StateAccepted
+			if err := e.put(r); err != nil {
+				return err
+			}
+		default:
+			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: accept sent but contract status %d; waiting", r.ID, st))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// foreign keeps parked purchases parked; only a refund on Ethereum moves one
+// (to Rejected). Release is an operator's act (store.Release).
+func (e *Engine) foreign() error {
+	var errs []error
+	for _, r := range e.st.ByState(store.StateForeign) {
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		if st == eth.StatusRefunded {
+			r.State, r.Note = store.StateRejected, "refunded on Ethereum while parked ("+r.Note+")"
+			if err := e.put(r); err != nil {
+				return err
+			}
+			continue
+		}
+		e.alertOnce(fmt.Sprintf("foreign:%d", r.ID), fmt.Sprintf("purchase %d parked (%s): not delivering; verify on QWID that no delivery exists, then release it (saleBot release, runbook) or ownerRefund", r.ID, r.Note))
 	}
 	return errors.Join(errs...)
 }
@@ -310,8 +425,8 @@ func (e *Engine) seen() error {
 // accepted signs, stores and broadcasts each accepted purchase's delivery.
 func (e *Engine) accepted() error {
 	recs := e.st.ByState(store.StateAccepted)
-	if len(recs) == 0 {
-		return nil
+	if len(recs) == 0 || !e.canSign {
+		return nil // cannot sign: alerted once in Step, wait as Accepted
 	}
 	tokens, err := e.q.Tokens()
 	if err != nil {
@@ -388,10 +503,13 @@ func (e *Engine) signed() error {
 			continue
 		}
 		h := hex.EncodeToString(r.QwidTxHash[:])
-		if loc == qwid.LocPending || loc == qwid.LocUnknown {
+		if loc == qwid.LocPending || loc == qwid.LocUnknown || loc == qwid.LocSettled {
 			stamped, err := e.stamp(r.QwidTxBytes)
 			if err != nil {
-				e.alertOnce(fmt.Sprintf("stamp:%d", r.ID), fmt.Sprintf("purchase %d: stored delivery %s unreadable (%v); cannot tell when it expires", r.ID, h, err))
+				e.alertOnce(fmt.Sprintf("stamp:%d", r.ID), fmt.Sprintf("purchase %d: stored delivery %s unreadable (%v); cannot tell when it expires or settles", r.ID, h, err))
+				if loc == qwid.LocSettled {
+					loc = qwid.LocInEscrow // cannot show the escrow delay has passed
+				}
 			} else {
 				if !haveHeight {
 					if height, err = e.q.Height(); err != nil {
@@ -400,7 +518,10 @@ func (e *Engine) signed() error {
 					}
 					haveHeight = true
 				}
-				if height > stamped+common.MaxTransactionAgeBlocks+ExpiryMarginBlocks {
+				if loc == qwid.LocSettled {
+					// Never settled before stamp + the escrow delay (M6).
+					loc = qwid.SettledNotBefore(loc, stamped, height)
+				} else if height > stamped+common.MaxTransactionAgeBlocks+ExpiryMarginBlocks {
 					r.State, r.Note = store.StateHalted, "delivery expired unincluded - safe to ownerRefund"
 					if err := e.put(r); err != nil {
 						return err
@@ -431,11 +552,7 @@ func (e *Engine) signed() error {
 				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s settled but the purchase was refunded on Ethereum; halted", r.ID, h))
 				continue
 			}
-			height, err := e.q.Height()
-			if err != nil {
-				errs = append(errs, fmt.Errorf("height: %w", err))
-				continue
-			}
+			// height was read above, for the escrow-delay check.
 			r.State, r.SettledHeight = store.StateSettled, height
 			if err := e.put(r); err != nil {
 				return err
@@ -490,6 +607,14 @@ func (e *Engine) settled() error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d location: %w", r.ID, err))
 			continue
+		}
+		if loc == qwid.LocSettled {
+			stamped, err := e.stamp(r.QwidTxBytes)
+			if err != nil {
+				loc = qwid.LocInEscrow
+			} else {
+				loc = qwid.SettledNotBefore(loc, stamped, height)
+			}
 		}
 		if loc != qwid.LocSettled {
 			e.alertOnce(fmt.Sprintf("unsettled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x was settled, now %s; not confirming", r.ID, r.QwidTxHash, loc))
