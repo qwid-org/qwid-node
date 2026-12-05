@@ -45,7 +45,11 @@ Measured on the current public testnet (reset 2026-11-27):
   their node moves to another network (restart them). The node takes the tag from
   its stored genesis block and **refuses to start when `genesis.json` differs from
   its database** - restore the right file, or delete the database to start a new
-  chain. Test vectors for other implementations: `docs/chain-tag-vectors.md`.
+  chain. The tag is "this exact genesis config": a network restarted from an
+  unchanged `genesis.json`, or a mainnet config equal to a public test config,
+  shares the tag and old transactions can be replayed on it - every network and
+  every restart must differ in the config (e.g. its `date` field). Test vectors
+  for other implementations: `docs/chain-tag-vectors.md`.
 
 Install prerequisites
 
@@ -418,10 +422,9 @@ registered on chain, before you can use your account under it.
    It asks the node which schemes are in force (default `127.0.0.1`). It signs
    nothing and needs no ChainTag, but the recovery commitment of your account is
    derived later, per network, by a tool that has fetched the tag from its node.
-   Write
-   the 24 words down and keep them offline: the phrase is the only backup that
-   can recreate your keys for any future scheme. Wallets created in the web UI
-   or on the public website have **no** phrase and cannot use the recovery
+   Write the 24 words down and keep them offline: the phrase is the only backup
+   that can recreate your keys for any future scheme. Wallets created in the web
+   UI or on the public website have **no** phrase and cannot use the recovery
    below.
 2. **Open your account.** In the web UI, on the Send tab, tick
    **Include Public Key** and send (amount 0, to your own address - both are

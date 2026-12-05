@@ -321,7 +321,10 @@ order do not matter and a new `Genesis` field without `omitempty` would change
 every network's tag (pinned by `genesis.TestChainTagOfPinnedConfig`). "Network"
 therefore means "this exact genesis.json": a copied or edited config is another
 network. This is how signatures are bound to the network, since `ChainID`
-cannot be widened (below).
+cannot be widened (below). Release checklist: a network restarted from an
+UNCHANGED genesis.json, or a mainnet config equal to a public test config,
+shares the tag, and old transactions replay on it - every network and every
+restart must differ in the config (e.g. its `date` field).
 
 **In the process.** Set once (`common.SetChainTag`: the same tag again is a no-op,
 another one or the zero tag is refused); `common.ChainTag()` while unset is an
@@ -399,8 +402,8 @@ recovery secret in clear. The wallet-node RPC is loopback and unauthenticated: a
 node for the tag as it does for balances. saleBot pins the tag in its store
 (`store.PinChainTag`, hex `ChainTag`) before the engine starts: another tag is
 refused, a store without one is adopted only while it holds no purchase records
-and no hot-account sent-history state ("store refused: belongs to the chain
-before the new genesis"); its QWID client (`qwid.RPCClient.request`, also the
+and no hot-account sent-history state ("refusing to start: store ... belongs
+to the chain before the new genesis"); its QWID client (`qwid.RPCClient.request`, also the
 PUBA read) uses an answer only when the guard passes before AND after the call,
 so no state is decided from another network's DETS/STAT; a node that moves to
 another network mid-run stops the bot (sendingTransaction exits likewise). The
