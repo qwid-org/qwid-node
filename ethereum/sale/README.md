@@ -54,3 +54,68 @@ done
 abigen --abi $T/QwidSale.abi --bin $T/QwidSale.bin --pkg eth --type QwidSale --out cmd/saleBot/eth/bindings.go
 abigen --abi $T/MockFeed.abi --bin $T/MockFeed.bin --pkg eth --type MockFeed --out cmd/saleBot/eth/mockfeed_bindings_test.go
 ```
+
+## Sepolia E2E
+
+### Deploy script
+
+`script/Deploy.s.sol` has two contracts. `Deploy` reads `OWNER`, `CONFIRMER`, `TREASURY`, `USDC`,
+`ETH_USD_FEED` and `PRICE_USD` (8 decimals) from the environment, deploys `QwidSale` and logs its
+address. It does not set limits or `remainingQwd`: the sale stays closed until the owner (a Safe)
+configures it. `DeployLocal` also deploys `MockFeed` (ETH/USD 2000) and `MockUSDC` for a local anvil chain.
+
+Sepolia (run by the user; nothing in this repository has been run against Sepolia or any public RPC).
+Verify both addresses below against the official Chainlink and Circle documentation before use:
+
+- Chainlink ETH/USD feed, Sepolia: `0x694AA1769357215DE4FAC081bf1f309aDC325306`
+- Circle USDC, Sepolia: `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`
+
+```bash
+export PATH=$HOME/.foundry/bin:$PATH
+cd ethereum/sale
+export OWNER=<sepolia Safe address> CONFIRMER=<saleBot hot address> TREASURY=<treasury address>
+export USDC=0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238
+export ETH_USD_FEED=0x694AA1769357215DE4FAC081bf1f309aDC325306
+export PRICE_USD=10000000   # 0.10 USD per QWD, 8 decimals
+forge script script/Deploy.s.sol:Deploy --rpc-url $SEPOLIA_RPC_URL --account <keystore name> --broadcast --verify
+```
+
+Then, as the Safe: `setLimits`, `setRemainingQwd`, and (optionally) the voucher signer and per-address cap.
+
+### Checklist (run with the QWID testnet, saleBot and the website)
+
+- [ ] QWID testnet: create the hot account per the runbook, run `saleBot`, run the website with `SALE_*` set
+- [ ] ETH buy is delivered on QWID and confirmed after settlement
+- [ ] USDC buy: same
+- [ ] Buyer refund after 24 h with the bot stopped
+- [ ] A delegated-account QWID address is rejected
+- [ ] Bot killed between sign and broadcast: one delivery only
+- [ ] Delivery cancelled via CNCL: bot halts and alerts, `ownerRefund` done per the runbook
+- [ ] Gate on: a buy without voucher fails, with voucher succeeds
+
+External audit of `QwidSale` and the MiCA white paper are launch prerequisites outside this plan.
+
+### Local anvil run (record, 2026-12-05)
+
+`anvil --port 18545`, default dev accounts: owner = (0), confirmer = (1), treasury = (2), buyer = (3).
+`OWNER/CONFIRMER/TREASURY` exported, then
+`forge script script/Deploy.s.sol:DeployLocal --rpc-url http://127.0.0.1:18545 --private-key <key 0> --broadcast`:
+
+```
+MockFeed 0x5FbDB2315678afecb367f032d93F642f64180aa3
+MockUSDC 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512
+QwidSale 0x9fE46736679d2D9a65F0992F2272de9f3c7fa6e0
+remainingQwd() -> 0                     (sale closed after deploy)
+quoteETH(1 ether) -> 2000000000000      (20,000 QWD at 2000 USD/ETH, 0.10 USD)
+setLimits(10000000000, 100000000000000) status 1   (owner)
+setRemainingQwd(100000000000000)        status 1   (owner)
+buyWithETH(qwid, 0, 0x) value 1 ether   status 1   (buyer) -> purchase 1, status Pending
+accept(1)                               status 1   (confirmer)
+confirm(1, 0xabab...ab)                 status 1   (confirmer) -> purchase 1 status Confirmed
+buyWithETH second purchase              status 1   -> purchase 2 Pending
+evm_increaseTime 86500; evm_mine
+refund(2)                               status 1   (buyer) -> purchase 2 Refunded
+buyer balance 9997.9998 -> 9998.9998 ETH (1 ETH back); treasury 10001 ETH (1 ETH from purchase 1)
+```
+
+Anvil was stopped afterwards.
