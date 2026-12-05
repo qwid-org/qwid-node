@@ -554,7 +554,11 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Amount cannot be negative", http.StatusBadRequest)
 		return
 	}
-	am := common.CoinToBaseUnits(req.Amount)
+	am, err := common.CoinToBaseUnitsChecked(req.Amount)
+	if err != nil {
+		jsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	if req.LockedAmount < 0 {
 		jsonError(w, "Locked amount cannot be negative", http.StatusBadRequest)
@@ -564,7 +568,11 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Locked amount cannot be larger than amount", http.StatusBadRequest)
 		return
 	}
-	lam := common.CoinToBaseUnits(req.LockedAmount)
+	lam, err := common.CoinToBaseUnitsChecked(req.LockedAmount)
+	if err != nil {
+		jsonError(w, "LockedAmount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	if req.ReleasePerBlock < 0 {
 		jsonError(w, "Release per block cannot be negative", http.StatusBadRequest)
@@ -574,7 +582,11 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Release per block cannot be larger than locked amount", http.StatusBadRequest)
 		return
 	}
-	rlam := common.CoinToBaseUnits(req.ReleasePerBlock)
+	rlam, err := common.CoinToBaseUnitsChecked(req.ReleasePerBlock)
+	if err != nil {
+		jsonError(w, "ReleasePerBlock: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// Parse delegated account for locking
 	lar := common.Address{}
@@ -917,7 +929,15 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	am := common.CoinToBaseUnits(req.Amount)
+	am, err := common.CoinToBaseUnitsChecked(req.Amount)
+
+	if err != nil {
+
+		jsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
+
+		return
+
+	}
 
 	// Check minimum staking
 	// An operator stake may go down to the attester minimum; the node
@@ -2226,8 +2246,20 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokenAm := common.CoinToBaseUnits(req.TokenAmount)
-	qwdAm := common.CoinToBaseUnits(req.QwdAmount)
+	tokenAm, err := common.CoinToBaseUnitsChecked(req.TokenAmount)
+
+	if err != nil {
+
+		jsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
+
+		return
+
+	}
+	qwdAm, err := common.CoinToBaseUnitsChecked(req.QwdAmount)
+	if err != nil {
+		jsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	sender := common.Address{}
 	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
@@ -2352,9 +2384,11 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	am := common.CoinToBaseUnits(req.Amount)
-	if req.Limit < 0 {
-		jsonError(w, "Limit must not be negative", http.StatusBadRequest)
+	// AUD-M6: amount and limit are converted with checks, before anything is
+	// signed; a limit that rounds to 0 would silently mean "no limit".
+	am, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -2365,7 +2399,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	txd := transactionsDefinition.TxData{
 		Recipient:                  ar,
 		Amount:                     am,
-		OptData:                    transactionsDefinition.DexOrderOptData(am, common.CoinToBaseUnits(req.Limit)),
+		OptData:                    optData,
 		Pubkey:                     common.PubKey{},
 		LockedAmount:               0,
 		ReleasePerBlock:            0,

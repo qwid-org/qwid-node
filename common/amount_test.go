@@ -1,6 +1,9 @@
 package common
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // TestCoinToBaseUnits verifies WH-M4: conversion rounds to the nearest base unit
 // rather than truncating.
@@ -18,6 +21,35 @@ func TestCoinToBaseUnits(t *testing.T) {
 	for _, c := range cases {
 		if got := CoinToBaseUnits(c.in); got != c.want {
 			t.Fatalf("CoinToBaseUnits(%v) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+// AUD-M6: the checked conversion for amounts typed into a browser.
+func TestCoinToBaseUnitsChecked(t *testing.T) {
+	good := []struct {
+		in   float64
+		want int64
+	}{
+		{0, 0}, {1e-8, 1}, {0.29, 29000000}, {1, 100000000}, {1.5, 150000000},
+		{123456.78901234, 12345678901234}, {1000000, 100000000000000},
+	}
+	for _, c := range good {
+		got, err := CoinToBaseUnitsChecked(c.in)
+		if err != nil || got != c.want {
+			t.Fatalf("CoinToBaseUnitsChecked(%v) = %d, %v; want %d", c.in, got, err, c.want)
+		}
+	}
+	bad := map[string]float64{
+		"NaN": math.NaN(), "+Inf": math.Inf(1), "-Inf": math.Inf(-1),
+		"negative": -1, "tiny negative": -1e-9,
+		"2^53/1e8": float64(1<<53) / 1e8, "1e11": 1e11, "1e12": 1e12, "1e300": 1e300,
+		"rounds to 0": 4e-9, "below 1 unit": 1e-9,
+		"9 decimals": 1.000000001, "9 decimals above 1 unit": 0.000000015,
+	}
+	for name, in := range bad {
+		if got, err := CoinToBaseUnitsChecked(in); err == nil {
+			t.Fatalf("%s: CoinToBaseUnitsChecked(%v) = %d, want an error", name, in, got)
 		}
 	}
 }

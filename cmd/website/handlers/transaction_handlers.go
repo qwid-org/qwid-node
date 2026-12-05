@@ -283,7 +283,15 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	am := common.CoinToBaseUnits(req.Amount)
+	am, err := common.CoinToBaseUnitsChecked(req.Amount)
+
+	if err != nil {
+
+		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
+
+		return
+
+	}
 
 	pk := common.PubKey{}
 	primary := req.UsePrimaryEncryption
