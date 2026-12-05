@@ -506,7 +506,8 @@ func TestCanSignWith(t *testing.T) {
 
 func TestRPCClientCanSign(t *testing.T) {
 	w := newTestWallet(t)
-	c := &RPCClient{W: w}
+	c := &RPCClient{}
+	c.SetWallet(w, common.SigName(), common.SigName2())
 	withKeys(t, ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: !common.IsPaused(), HasSecondary: common.IsPaused()}), nil)
 	if ok, err := c.CanSign(); err != nil || !ok {
 		t.Fatalf("CanSign = %v, %v; want true", ok, err)
@@ -521,6 +522,68 @@ func TestRPCClientCanSign(t *testing.T) {
 	}
 	if ok, err := (&RPCClient{}).CanSign(); err == nil || ok {
 		t.Fatal("CanSign without a wallet must fail")
+	}
+	// A wallet whose schemes were never recorded cannot be checked.
+	if ok, err := (&RPCClient{W: w}).CanSign(); err == nil || ok {
+		t.Fatal("CanSign without the wallet's schemes must fail")
+	}
+}
+
+// The wallet's keys and signers are loaded once, at startup. A replacement of
+// the scheme in force by one with the same key length (Falcon-512 ->
+// Falcon-padded-512) while the bot runs leaves the old key registered and of
+// the right length, but the wallet would still sign with the old scheme.
+func TestRPCClientCanSignRefusesSchemeReplacedSinceStart(t *testing.T) {
+	w := newTestWallet(t)
+	c := &RPCClient{}
+	c.SetWallet(w, common.SigName(), common.SigName2())
+	withKeys(t, ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true}), nil)
+	if ok, err := c.CanSign(); err != nil || !ok {
+		t.Fatalf("CanSign = %v, %v before the replacement; want true", ok, err)
+	}
+	primary := !common.IsPaused()
+	name, pkLen, skLen, sigLen := common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false)
+	if !primary {
+		name, pkLen, skLen, sigLen = common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false)
+	}
+	t.Cleanup(func() { common.SetEncryption(name, pkLen, skLen, sigLen, !primary, primary) })
+	replacement := "Falcon-padded-512"
+	if name == replacement {
+		replacement = "Falcon-512"
+	}
+	// Same lengths, another scheme: only the name tells them apart.
+	common.SetEncryption(replacement, pkLen, skLen, sigLen, false, primary)
+	ok, err := c.CanSign()
+	if ok || !errors.Is(err, ErrSchemeReplaced) {
+		t.Fatalf("CanSign = %v, %v after the scheme in force was replaced; want ErrSchemeReplaced", ok, err)
+	}
+	if !strings.Contains(err.Error(), "restart the bot") {
+		t.Fatalf("error %q does not tell the operator to restart", err)
+	}
+}
+
+// The node verifies a transaction carrying no key with the NEWEST key of the
+// slot (pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf, last of the address list).
+// The wallet's own key registered earlier, with a newer one after it, would
+// not verify the delivery.
+func TestCanSignWithRequiresNewestKeyOfSlot(t *testing.T) {
+	w := newTestWallet(t)
+	paused := common.IsPaused()
+	primary := !paused
+	k := ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true})
+	if !CanSignWith(k, w, paused) {
+		t.Fatal("own key, newest of its slot: want true")
+	}
+	newer := k
+	newer.Keys = append(append([]wallet.RegisteredKey(nil), k.Keys...), wallet.RegisteredKey{Address: [20]byte{0xee}, Primary: primary})
+	if CanSignWith(newer, w, paused) {
+		t.Fatal("a newer key of the slot registered after ours: want false")
+	}
+	// A newer key of the OTHER slot does not matter.
+	other := k
+	other.Keys = append(append([]wallet.RegisteredKey(nil), k.Keys...), wallet.RegisteredKey{Address: [20]byte{0xee}, Primary: !primary})
+	if !CanSignWith(other, w, paused) {
+		t.Fatal("a newer key of the other slot: want true")
 	}
 }
 

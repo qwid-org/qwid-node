@@ -99,7 +99,10 @@ type HotSentState struct {
 	// Initialized: Checked was set by the guard (an ack alone does not
 	// initialise it).
 	Initialized bool
-	Acked       map[string]string `json:",omitempty"`
+	// HotAddress is the hot account (20-byte hex) Checked counts for. Empty
+	// in a store whose guard predates it.
+	HotAddress string            `json:",omitempty"`
+	Acked      map[string]string `json:",omitempty"`
 }
 
 // Store is safe for concurrent use.
@@ -200,6 +203,38 @@ func (s *Store) SetHotSentChecked(n int64) error {
 	old := s.data.HotSent
 	next := &HotSentState{Checked: n, Initialized: true}
 	if old != nil {
+		next.Acked, next.HotAddress = old.Acked, old.HotAddress
+	}
+	s.data.HotSent = next
+	if err := s.flush(); err != nil {
+		s.data.HotSent = old
+		return err
+	}
+	return nil
+}
+
+// HotSentAddress returns the hot account (hex) the guard's checked index
+// counts for, "" if none is recorded.
+func (s *Store) HotSentAddress() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.HotSent == nil {
+		return ""
+	}
+	return s.data.HotSent.HotAddress
+}
+
+// ResetHotSent durably (re)starts the guard for hot account hot (hex) at its
+// sent index n, keeping the acknowledgements.
+func (s *Store) ResetHotSent(hot string, n int64) error {
+	if n < 0 {
+		return fmt.Errorf("hot sent index %d < 0", n)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data.HotSent
+	next := &HotSentState{Checked: n, Initialized: true, HotAddress: hot}
+	if old != nil {
 		next.Acked = old.Acked
 	}
 	s.data.HotSent = next
@@ -220,7 +255,7 @@ func (s *Store) AckHotTx(hash [32]byte, note string) error {
 	old := s.data.HotSent
 	next := &HotSentState{Acked: map[string]string{}}
 	if old != nil {
-		next.Checked, next.Initialized = old.Checked, old.Initialized
+		next.Checked, next.Initialized, next.HotAddress = old.Checked, old.Initialized, old.HotAddress
 		for k, v := range old.Acked {
 			next.Acked[k] = v
 		}

@@ -3,7 +3,9 @@ package engine
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -1151,5 +1153,204 @@ func TestHotGuardGapAndErrorsBlock(t *testing.T) {
 	h.step()
 	if st := h.rec(1).State; st != store.StateAccepted {
 		t.Fatalf("purchase %q, want accepted once clean", st)
+	}
+}
+
+// A scheme replaced since the bot started: its wallet still holds the old
+// signer, so nothing is accepted or built, and the alert says to restart.
+func TestSchemeReplacedSinceStartBlocksAndAsksRestart(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.q.canSignErr = fmt.Errorf("can sign: %w", qwid.ErrSchemeReplaced)
+	h.step() // not a pass error: the condition is alerted, not retried
+	h.step()
+	if r := h.rec(1); r.State != store.StateSeen || len(h.chain.accepted) != 0 {
+		t.Fatalf("accepted with a superseded signer: %+v", r)
+	}
+	if n := h.al.count("signature scheme replaced since the bot started: restart the bot (and register the new key)"); n != 1 {
+		t.Fatalf("%d replacement alerts, want 1: %q", n, h.al.msgs)
+	}
+}
+
+// A small drop of the hot account's sent count (a reorg of a few blocks)
+// re-initialises the guard there.
+func TestHotGuardSmallDropReinitialises(t *testing.T) {
+	h := newHarness(t)
+	h.q.sentCount = 5
+	h.step()
+	if n, _ := h.st.HotSentChecked(); n != 5 {
+		t.Fatalf("checked %d, want 5", n)
+	}
+	h.q.sentCount = 2 // a drop of 3
+	h.purchase(1, 1e8)
+	h.step()
+	if n, _ := h.st.HotSentChecked(); n != 2 {
+		t.Fatalf("checked %d after a small drop, want 2", n)
+	}
+	if st := h.rec(1).State; st != store.StateAccepted {
+		t.Fatalf("purchase %q after a small reorg, want accepted", st)
+	}
+}
+
+// A large drop is a node behind or a lost history: nothing is accepted or
+// built, the checked index is kept, and the bot resumes once the node is back.
+func TestHotGuardLargeDropBlocksAndKeepsChecked(t *testing.T) {
+	h := newHarness(t)
+	h.q.sentCount = 10
+	h.step()
+	h.q.sentCount = 6 // a drop of 4
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	if st := h.rec(1).State; st != store.StateSeen {
+		t.Fatalf("purchase %q while the node is behind, want seen", st)
+	}
+	if n, _ := h.st.HotSentChecked(); n != 10 {
+		t.Fatalf("checked %d, want 10 kept", n)
+	}
+	want := "the node reports 6 sent hot-account transactions, below the store's checked 10: the node is behind or its history was lost; not accepting or delivering until it catches up"
+	if n := h.al.count(want); n != 1 {
+		t.Fatalf("%d behind alerts, want 1: %q", n, h.al.msgs)
+	}
+	h.q.sentCount = 10
+	h.step()
+	if st := h.rec(1).State; st != store.StateAccepted {
+		t.Fatalf("purchase %q once the node caught up, want accepted", st)
+	}
+}
+
+// The guard's checked index belongs to one hot account: a new hot account
+// restarts it at that account's count, keeping the acknowledgements.
+func TestHotGuardRestartsForNewHotAccount(t *testing.T) {
+	h := newHarness(t)
+	h.q.sentCount = 40
+	sweep := [32]byte{0x5e}
+	if err := h.st.AckHotTx(sweep, "sweep"); err != nil {
+		t.Fatal(err)
+	}
+	h.step()
+	if a := h.st.HotSentAddress(); a != hex.EncodeToString(h.cfg.HotAddress.GetBytes()) {
+		t.Fatalf("guard address %q, want the hot account", a)
+	}
+	h.cfg.HotAddress = addrOf(t, bytes.Repeat([]byte{0x78}, 20))
+	h.q.sentCount, h.q.sentRecent = 2, [][32]byte{{0xc1}, {0xc2}}
+	h.reopen()
+	h.purchase(1, 1e8)
+	h.step()
+	if n := h.al.count("hot account changed: restored-store guard restarted for the new account"); n != 1 {
+		t.Fatalf("%d hot-change alerts, want 1: %q", n, h.al.msgs)
+	}
+	if n, _ := h.st.HotSentChecked(); n != 2 {
+		t.Fatalf("checked %d, want the new account's 2", n)
+	}
+	if a := h.st.HotSentAddress(); a != hex.EncodeToString(h.cfg.HotAddress.GetBytes()) {
+		t.Fatalf("guard address %q, want the new hot account", a)
+	}
+	if !h.st.KnownHotTx(sweep) {
+		t.Fatal("acknowledgement lost")
+	}
+	if st := h.rec(1).State; st != store.StateAccepted {
+		t.Fatalf("purchase %q, want accepted", st)
+	}
+	h.step()
+	if n := h.al.count("hot account changed"); n != 1 {
+		t.Fatalf("hot-change alert repeated: %q", h.al.msgs)
+	}
+}
+
+// A pending key registration from the hot account (amount 0, to itself or
+// to the commitment marker) still blocks, but is named as such.
+func TestPendingKeyRegistrationNamedAndBlocks(t *testing.T) {
+	for _, to := range []common.Address{{}, common.RecoveryCommitAddress} {
+		h := newHarness(t)
+		if to == (common.Address{}) {
+			to = h.cfg.HotAddress
+		}
+		reg := [32]byte{0x4e, to.ByteValue[0]}
+		h.q.pending = []qwid.PendingTx{{Hash: reg, Sender: h.cfg.HotAddress, Recipient: to, Amount: 0, Pool: "main"}}
+		h.purchase(1, 1e8)
+		h.step()
+		if st := h.rec(1).State; st != store.StateSeen {
+			t.Fatalf("purchase %q with an unacked registration pending, want seen", st)
+		}
+		x := hex.EncodeToString(reg[:])
+		if n := h.al.count("hot account key registration " + x + " pending: if you sent it, ack-hot-tx it"); n != 1 {
+			t.Fatalf("%d registration alerts, want 1: %q", n, h.al.msgs)
+		}
+		if err := h.st.AckHotTx(reg, "spare registration"); err != nil {
+			t.Fatal(err)
+		}
+		h.step()
+		if st := h.rec(1).State; st != store.StateAccepted {
+			t.Fatalf("purchase %q after the ack, want accepted", st)
+		}
+	}
+	// A non-zero amount to the hot account itself is not a registration.
+	h := newHarness(t)
+	h.q.pending = []qwid.PendingTx{{Hash: [32]byte{0x4f}, Sender: h.cfg.HotAddress, Recipient: h.cfg.HotAddress, Amount: 1, Pool: "main"}}
+	h.step()
+	if h.al.count("key registration") != 0 || h.al.count("watchdog") != 1 {
+		t.Fatalf("transfer named a registration: %q", h.al.msgs)
+	}
+}
+
+// The guard's first write failing is fatal, like any store write.
+func TestHotGuardStoreWriteErrorIsFatal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	h := newHarness(t)
+	h.q.sentCount = 3
+	dir := filepath.Dir(h.path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	err := h.e.Step()
+	if err == nil || !IsFatal(err) || !strings.Contains(err.Error(), "hot sent index") {
+		t.Fatalf("Step = %v, want a fatal hot-guard store error", err)
+	}
+}
+
+// First run of the guard on a store that already holds accepted records (a
+// store from before the guard): the guard starts at the chain's count, so
+// history from before it is not checked - the runbook's "not protected" case.
+// The accepted record is delivered once.
+func TestHotGuardFirstRunWithAcceptedRecords(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.chain.finStatus = map[uint64]uint8{1: eth.StatusPending}
+	h.step() // accepted, guard initialised at 0
+	// Make it a pre-guard store: drop the guard state from the file.
+	b, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "HotSent")
+	if b, err = json.Marshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.q.sentCount, h.q.sentRecent = 7, [][32]byte{{0x01}}
+	delete(h.chain.finStatus, 1)
+	h.reopen()
+	if _, ok := h.st.HotSentChecked(); ok {
+		t.Fatal("guard state survived")
+	}
+	h.step()
+	if n, ok := h.st.HotSentChecked(); !ok || n != 7 {
+		t.Fatalf("checked %d, %v; want initialised at 7", n, ok)
+	}
+	if st := h.rec(1).State; st != store.StateSigned || h.b.calls != 1 {
+		t.Fatalf("purchase %q, %d builds; want delivered once", st, h.b.calls)
+	}
+	if h.al.count("restored-store guard") != 0 {
+		t.Fatalf("history before the guard flagged: %q", h.al.msgs)
 	}
 }

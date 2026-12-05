@@ -22,7 +22,10 @@
 //     (an operator checks QWID, then releases it);
 //   - nothing is accepted and nothing is built while the hot account has no
 //     registered key of the scheme it would sign with (qwid.Client.CanSign:
-//     after a primary pause, until the committed spare is registered);
+//     after a primary pause, until the committed spare is registered; after
+//     a scheme replacement, until a restart loads the new key), nor while
+//     the restored-store guard (hotGuard) finds a hot-account transaction
+//     this store does not know;
 //   - confirm() only after the delivery left escrow as a completed transfer,
 //     plus SettleConfirmations blocks;
 //   - every store write error is fatal (IsFatal): the caller must stop.
@@ -48,6 +51,11 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
 	"github.com/qwid-org/qwid-node/common"
 )
+
+// MaxHotSentReorgDrop is the largest fall of the hot account's sent count
+// below the guard's checked index that is taken for a reorg (the index
+// follows it down). A larger fall blocks deliveries until the node catches up.
+const MaxHotSentReorgDrop = 3
 
 // ExpiryMarginBlocks is added to common.MaxTransactionAgeBlocks before an
 // unincluded delivery is declared expired, so a block being applied at the
@@ -168,16 +176,24 @@ func (e *Engine) Step() error {
 	}
 	var errs []error
 	ok, err := e.q.CanSign()
+	replaced := errors.Is(err, qwid.ErrSchemeReplaced)
 	if err != nil {
-		errs = append(errs, fmt.Errorf("can sign: %w", err))
+		if !replaced {
+			errs = append(errs, fmt.Errorf("can sign: %w", err))
+		}
 		ok = false
 	}
 	e.canSign = ok
-	if ok {
+	switch {
+	case ok:
 		delete(e.alerted, "cansign") // alert again on the next loss
-	} else if err == nil {
-		e.alertOnce("cansign", "cannot sign deliveries: the hot account has no registered key of the signature scheme in force that is this wallet's own (primary paused, or scheme replaced?): "+
-			"not accepting purchases, not building deliveries; register the committed spare key (runbook), the bot resumes by itself")
+	case replaced:
+		// The wallet holds the superseded scheme's signer until a restart.
+		e.alertOnce("schemereplaced", "cannot sign deliveries: "+qwid.ErrSchemeReplaced.Error()+
+			"; not accepting purchases, not building deliveries (runbook: After a scheme replacement)")
+	case err == nil:
+		e.alertOnce("cansign", "cannot sign deliveries: the hot account has no registered key of the signature scheme in force that is this wallet's own, as its newest key of that slot (primary paused?): "+
+			"not accepting purchases, not building deliveries; stop the bot, register the committed spare key, ack-hot-tx the registration and restart (runbook)")
 	}
 	if err := e.hotGuard(); err != nil {
 		if IsFatal(err) {
@@ -666,10 +682,41 @@ func (e *Engine) hotGuard() error {
 	if err != nil {
 		return fmt.Errorf("hot account history: %w", err)
 	}
+	hotHex := hex.EncodeToString(hot.GetBytes())
 	checked, initialised := e.st.HotSentChecked()
-	if !initialised || count < checked {
-		// First run of the guard on this store, or the chain rewound below
-		// the checked index: account for the history from here.
+	switch stored := e.st.HotSentAddress(); {
+	case !initialised:
+		// First run of the guard on this store: account for the history
+		// from here.
+		if err := e.st.ResetHotSent(hotHex, count); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+		checked = count
+	case stored == "":
+		// A guard from before the address was recorded: it counted for
+		// this account (the checks below still apply to its index).
+		if err := e.st.ResetHotSent(hotHex, checked); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+	case stored != hotHex:
+		// The index counts another account's history: start over for this
+		// one, keeping the acknowledgements.
+		if err := e.st.ResetHotSent(hotHex, count); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+		checked = count
+		e.alertOnce("hotchanged:"+hotHex, "hot account changed: restored-store guard restarted for the new account "+hot.GetHex()+
+			fmt.Sprintf(" at its sent index %d (was %s)", count, stored))
+	}
+	if count < checked {
+		if checked-count > MaxHotSentReorgDrop {
+			// Not a reorg: the node is behind or lost its history. Keep
+			// the index; deliveries made meanwhile stay unverifiable.
+			e.alertOnce(fmt.Sprintf("hotbehind:%d", checked), fmt.Sprintf("restored-store guard: the node reports %d sent hot-account transactions, below the store's checked %d: "+
+				"the node is behind or its history was lost; not accepting or delivering until it catches up", count, checked))
+			return nil
+		}
+		// A small reorg removed a few of them: account from here.
 		if err := e.st.SetHotSentChecked(count); err != nil {
 			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
 		}
@@ -710,9 +757,28 @@ func (e *Engine) hotGuard() error {
 		}
 		clean = false
 		x := hex.EncodeToString(p.Hash[:])
+		if isKeyRegistration(p, hot) {
+			// The runbook's spare or new-key registration, most likely; it
+			// still blocks until an operator acknowledges it.
+			e.alertOnce("pendtx:"+x, fmt.Sprintf("watchdog: hot account key registration %s pending: if you sent it, ack-hot-tx it (stop the bot, saleBot ack-hot-tx -hash %s, restart; runbook). "+
+				"Otherwise treat the hot key as compromised. Not accepting or delivering until then", x, x))
+			continue
+		}
 		e.alertOnce("pendtx:"+x, fmt.Sprintf("watchdog: hot account transaction %s (%d base units to %s, pool %s) is not a sale delivery; not accepting or delivering. "+
 			"Cancel it within the escrow window, or if the Foundation sent it run saleBot ack-hot-tx -hash %s (runbook)", x, p.Amount, p.Recipient.GetHex(), p.Pool, x))
 	}
 	e.hotClean = clean
 	return nil
+}
+
+// isKeyRegistration: what PEND shows of a key registration from the hot
+// account - amount 0, to the account itself or to the commitment marker
+// (common.RecoveryCommitAddress). PEND does not say whether a key is carried,
+// so this only words the alert; it never clears the transaction.
+func isKeyRegistration(p qwid.PendingTx, hot common.Address) bool {
+	if p.Amount != 0 {
+		return false
+	}
+	to := p.Recipient.ByteValue
+	return to == hot.ByteValue || to == common.RecoveryCommitAddress.ByteValue
 }

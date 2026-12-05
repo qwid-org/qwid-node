@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
@@ -18,12 +19,14 @@ import (
 //	                                      QWID that no delivery for N exists
 //	saleBot park-restored -store FILE     every AcceptSent/Accepted -> Foreign;
 //	                                      run on a restored backup before starting
-//	saleBot ack-hot-tx -store FILE -hash H [-note TEXT]
+//	saleBot ack-hot-tx -store FILE -hash H [-note TEXT] [-confirm]
 //	                                      mark a hot-account transaction that is not
 //	                                      a delivery of this store as known (a
-//	                                      Foundation sweep or cancellation, or a
-//	                                      delivery a lost store signed - after
-//	                                      park-restored)
+//	                                      Foundation sweep or cancellation, a key
+//	                                      registration, or a delivery a lost store
+//	                                      signed - after park-restored). Refused
+//	                                      while accept-sent/accepted records exist,
+//	                                      unless -confirm
 //	saleBot hot-checked -store FILE -count N
 //	                                      the hot account's first N sent transactions
 //	                                      are verified by hand (more than the node
@@ -51,6 +54,7 @@ func runAdmin(args []string, out io.Writer) error {
 	hashHex := fs.String("hash", "", "QWID transaction hash, 64 hex digits (ack-hot-tx)")
 	note := fs.String("note", "acknowledged by an operator", "why the transaction is known (ack-hot-tx)")
 	count := fs.Int64("count", -1, "verified sent-transaction count (hot-checked)")
+	confirm := fs.Bool("confirm", false, "acknowledge although accept-sent/accepted records exist (ack-hot-tx)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -93,6 +97,13 @@ func runAdmin(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "parked %d purchase(s): %v\n", len(ids), ids)
 	case "ack-hot-tx":
+		// An unknown hot-account transaction may be a delivery a lost store
+		// signed for one of these records; acknowledging it without parking
+		// them lets the bot deliver that purchase a second time.
+		if ids := unparkedIDs(st); len(ids) > 0 && !*confirm {
+			return fmt.Errorf("the store holds accept-sent/accepted purchases %v: if this store was restored, run park-restored first; "+
+				"a delivery of one of these would be paid twice (re-run with -confirm if the store was not restored)", ids)
+		}
 		if err := st.AckHotTx(hash, *note); err != nil {
 			return err
 		}
@@ -104,4 +115,16 @@ func runAdmin(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "hot-account history verified up to %d sent transactions\n", *count)
 	}
 	return nil
+}
+
+// unparkedIDs returns the accept-sent and accepted purchases, in id order.
+func unparkedIDs(st *store.Store) []uint64 {
+	var ids []uint64
+	for _, s := range []store.State{store.StateAcceptSent, store.StateAccepted} {
+		for _, r := range st.ByState(s) {
+			ids = append(ids, r.ID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }

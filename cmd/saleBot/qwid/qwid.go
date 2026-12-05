@@ -239,11 +239,15 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 // CanSignWith reports whether w can sign a transaction the node accepts for an
 // identity with keys: w's OWN key of the scheme in force - the primary while
 // it is live, the secondary once the primary is paused - is registered in
-// force, and is of that scheme's key length. PUBA's HasPrimary/HasSecondary
-// alone are not enough: they compare key lengths only, so after a replacement
-// by a scheme with the same key length (Falcon-512 -> Falcon-padded-512) the
-// superseded key still passes. Same rule as services.SigningSlot, which
-// compares key bytes; a key's address is the hash of its bytes and slot.
+// force as the NEWEST key of its slot, and is of that scheme's key length.
+// PUBA's HasPrimary/HasSecondary alone are not enough: they compare key
+// lengths only, so after a replacement by a scheme with the same key length
+// (Falcon-512 -> Falcon-padded-512) the superseded key still passes. Same rule
+// as services.SigningSlot, which compares key bytes; a key's address is the
+// hash of its bytes and slot. Newest: the node verifies a transaction that
+// carries no key with the last key of the slot and length it has registered
+// (wallet.RegisteredKeys.NewestKey); requiring the last of the slot is that
+// rule or stricter (PUBA gives no key lengths).
 func CanSignWith(keys wallet.RegisteredKeys, w *wallet.Wallet, primaryPaused bool) bool {
 	if w == nil {
 		return false
@@ -260,7 +264,8 @@ func CanSignWith(keys wallet.RegisteredKeys, w *wallet.Wallet, primaryPaused boo
 	if err != nil {
 		return false
 	}
-	return keys.HasKey(own.ByteValue, primary)
+	newest, ok := keys.NewestKey(primary)
+	return ok && newest == own.ByteValue
 }
 
 // StampHeight returns the QWID height stamped in a delivery's signed bytes
@@ -292,7 +297,8 @@ type Client interface {
 	RefreshEncryption() error
 	// CanSign reports whether the hot account has a registered key of the
 	// scheme the bot signs with now (RPC PUBA; see CanSignWith). Call after
-	// RefreshEncryption.
+	// RefreshEncryption. An error wrapping ErrSchemeReplaced: the scheme in
+	// force is not the one the wallet was loaded with.
 	CanSign() (bool, error)
 	Height() (int64, error)
 	Balance(common.Address) (int64, error)
@@ -314,6 +320,20 @@ type Client interface {
 type RPCClient struct {
 	W    *wallet.Wallet
 	call func([]byte) []byte
+	// sigName, sigName2: the primary and secondary schemes W's keys and
+	// signers were loaded for (SetWallet). The wallet never reloads them, so
+	// once the scheme in force differs W would sign with a superseded one.
+	sigName, sigName2 string
+}
+
+// ErrSchemeReplaced: the signature scheme in force is not the one the wallet
+// was loaded with; only a restart loads the new key and signer.
+var ErrSchemeReplaced = errors.New("signature scheme replaced since the bot started: restart the bot (and register the new key)")
+
+// SetWallet sets the wallet and the schemes (common.SigName, SigName2 at the
+// time) it was loaded with.
+func (c *RPCClient) SetWallet(w *wallet.Wallet, sigName, sigName2 string) {
+	c.W, c.sigName, c.sigName2 = w, sigName, sigName2
 }
 
 var _ Client = (*RPCClient)(nil)
@@ -406,6 +426,16 @@ func (c *RPCClient) Broadcast(txBytes []byte) error {
 func (c *RPCClient) CanSign() (bool, error) {
 	if c.W == nil {
 		return false, errors.New("no wallet")
+	}
+	if c.sigName == "" || c.sigName2 == "" {
+		return false, errors.New("the wallet's signature schemes are not recorded (SetWallet)")
+	}
+	loaded, now := c.sigName, common.SigName()
+	if common.IsPaused() {
+		loaded, now = c.sigName2, common.SigName2()
+	}
+	if loaded != now {
+		return false, fmt.Errorf("%w (wallet loaded for %s, in force now %s)", ErrSchemeReplaced, loaded, now)
 	}
 	keys, err := registeredKeys(c.W.MainAddress)
 	if err != nil {

@@ -324,3 +324,43 @@ func TestHotSentGuardState(t *testing.T) {
 		t.Fatal("unknown or zero hash reported known")
 	}
 }
+
+// The guard state names the hot account it counts for; ResetHotSent restarts
+// it for another account, keeping the acknowledgements, and SetHotSentChecked
+// keeps the address.
+func TestHotSentStateTiedToHotAddress(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.json")
+	st, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.HotSentAddress() != "" {
+		t.Fatal("a new store names a hot account")
+	}
+	ack := [32]byte{7}
+	if err := st.AckHotTx(ack, "sweep"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetHotSent("aa", 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetHotSentChecked(31); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetHotSent("bb", -1); err == nil {
+		t.Fatal("negative index accepted")
+	}
+	st2, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := st2.HotSentChecked(); !ok || n != 31 || st2.HotSentAddress() != "aa" {
+		t.Fatalf("checked %d, %v, address %q; want 31, true, aa", n, ok, st2.HotSentAddress())
+	}
+	if err := st2.ResetHotSent("bb", 2); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := st2.HotSentChecked(); n != 2 || st2.HotSentAddress() != "bb" || !st2.KnownHotTx(ack) {
+		t.Fatalf("after reset: checked %d, address %q, ack known %v", n, st2.HotSentAddress(), st2.KnownHotTx(ack))
+	}
+}

@@ -84,9 +84,10 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("reading password: %w", err)
 	}
-	wallet.InitActiveWallet(cfg.Wallet, string(password), common.SigName(), common.SigName2()) // exits on a wrong password
+	sigName, sigName2 := common.SigName(), common.SigName2()
+	wallet.InitActiveWallet(cfg.Wallet, string(password), sigName, sigName2) // exits on a wrong password
 	w := wallet.GetActiveWallet()
-	q.W = w
+	q.SetWallet(w, sigName, sigName2)
 	hot := w.MainAddress
 
 	accBytes, err := q.Account(hot)

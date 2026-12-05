@@ -87,3 +87,24 @@ func TestParsePUBAKeepsKeyAddresses(t *testing.T) {
 		t.Fatal("a key matched in the wrong slot")
 	}
 }
+
+// PUBA lists keys in registration order (the identity's address list, which
+// every registration appends to); the node verifies a key-less transaction with
+// the newest key of the slot, so NewestKey is the last entry of that slot.
+func TestNewestKeyIsLastOfSlot(t *testing.T) {
+	k := RegisteredKeys{Keys: []RegisteredKey{
+		{Address: [common.AddressLength]byte{1}, Primary: true},
+		{Address: [common.AddressLength]byte{2}, Primary: false},
+		{Address: [common.AddressLength]byte{3}, Primary: true},
+		{Address: [common.AddressLength]byte{4}, Primary: false},
+	}}
+	if a, ok := k.NewestKey(true); !ok || a != ([common.AddressLength]byte{3}) {
+		t.Fatalf("newest primary = %x, %v; want 03..", a, ok)
+	}
+	if a, ok := k.NewestKey(false); !ok || a != ([common.AddressLength]byte{4}) {
+		t.Fatalf("newest secondary = %x, %v; want 04..", a, ok)
+	}
+	if _, ok := (RegisteredKeys{}).NewestKey(true); ok {
+		t.Fatal("newest key of an empty list")
+	}
+}

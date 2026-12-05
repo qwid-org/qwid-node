@@ -88,7 +88,8 @@ func TestAdminAckHotTxAndHotChecked(t *testing.T) {
 	p := adminStore(t)
 	var out bytes.Buffer
 	h := strings.Repeat("ab", 32)
-	if err := runAdmin([]string{"ack-hot-tx", "-store", p, "-hash", "0x" + h, "-note", "sweep"}, &out); err != nil {
+	// Purchase 2 is accept-sent: the ack needs -confirm (TestAdminAckHotTxRefusesUnparked).
+	if err := runAdmin([]string{"ack-hot-tx", "-store", p, "-hash", "0x" + h, "-note", "sweep", "-confirm"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range [][]string{
@@ -120,5 +121,56 @@ func TestAdminAckHotTxAndHotChecked(t *testing.T) {
 	}
 	if !isAdminCommand([]string{"ack-hot-tx"}) || !isAdminCommand([]string{"hot-checked"}) {
 		t.Fatal("new commands not recognised")
+	}
+}
+
+// ack-hot-tx on a store that still holds accept-sent or accepted records may
+// be an operator skipping park-restored: refused unless -confirm.
+func TestAdminAckHotTxRefusesUnparked(t *testing.T) {
+	p := adminStore(t) // purchase 2 accept-sent
+	st, err := store.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(store.Record{ID: 4, State: store.StateSeen, QwdAmount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(store.Record{ID: 4, State: store.StateAcceptSent, QwdAmount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(store.Record{ID: 4, State: store.StateAccepted, QwdAmount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	h := strings.Repeat("cd", 32)
+	var hash [32]byte
+	for i := range hash {
+		hash[i] = 0xcd
+	}
+	var out bytes.Buffer
+	err = runAdmin([]string{"ack-hot-tx", "-store", p, "-hash", h}, &out)
+	if err == nil {
+		t.Fatal("acked with unparked accepted records")
+	}
+	for _, want := range []string{"[2 4]", "if this store was restored, run park-restored first; a delivery of one of these would be paid twice"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q lacks %q", err, want)
+		}
+	}
+	if st, _ := store.Open(p); st.KnownHotTx(hash) {
+		t.Fatal("refused ack was stored")
+	}
+	if err := runAdmin([]string{"ack-hot-tx", "-store", p, "-hash", h, "-confirm"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := store.Open(p); !st.KnownHotTx(hash) {
+		t.Fatal("confirmed ack not stored")
+	}
+	// After park-restored no -confirm is needed.
+	p2 := adminStore(t)
+	if err := runAdmin([]string{"park-restored", "-store", p2}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAdmin([]string{"ack-hot-tx", "-store", p2, "-hash", h}, &out); err != nil {
+		t.Fatalf("ack after park-restored: %v", err)
 	}
 }

@@ -25,7 +25,8 @@ type RegisteredKeys struct {
 	// hash of each key's bytes with its slot. Comparing an own key's address
 	// against it tells "this exact key is registered" apart from "some key of
 	// this length is" (HasPrimary/HasSecondary only check the length, and
-	// Falcon-512 and Falcon-padded-512 keys share one).
+	// Falcon-512 and Falcon-padded-512 keys share one). In PUBA's order,
+	// which is registration order (see NewestKey).
 	Keys []RegisteredKey
 }
 
@@ -44,6 +45,21 @@ func (k RegisteredKeys) HasKey(addr [common.AddressLength]byte, primary bool) bo
 		}
 	}
 	return false
+}
+
+// NewestKey returns the address of the last key in force of the given slot.
+// PUBA lists the identity's keys in registration order (every registration
+// appends to the address list, blocks.StorePubKeyInPatriciaTrie), and the node verifies
+// a transaction that carries no key with the newest key of its slot and
+// length (pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf walks the list from its
+// end).
+func (k RegisteredKeys) NewestKey(primary bool) ([common.AddressLength]byte, bool) {
+	for i := len(k.Keys) - 1; i >= 0; i-- {
+		if k.Keys[i].Primary == primary {
+			return k.Keys[i].Address, true
+		}
+	}
+	return [common.AddressLength]byte{}, false
 }
 
 // ParsePUBA reads the node's PUBA reply.
