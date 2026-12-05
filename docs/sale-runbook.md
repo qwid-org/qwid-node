@@ -1,0 +1,243 @@
+# QWD sale bot runbook
+
+Operating `cmd/saleBot`, the Foundation bot that delivers QWD for purchases
+made through the `QwidSale` Ethereum contract (`ethereum/sale`). Design:
+`docs/superpowers/specs/2026-12-05-qwd-sale-contract-design.md`.
+
+Roles used below:
+
+- **Safe**: the Foundation's Ethereum multisig, `owner()` and `treasury()` of
+  the contract. Every owner call (`ownerRefund`, `setPrice`, `pause`,
+  `setConfirmer`, ...) is a Safe transaction.
+- **Confirmer**: the bot's Ethereum EOA, `confirmer()`. It can only
+  `accept`, `confirm` (payment to the treasury) and `reject` (payment back to
+  the buyer).
+- **Hot account**: the QWID account deliveries are sent from. An escrow
+  account with a delay of exactly 17280 blocks (2 days), holding a bounded
+  balance.
+- **QWID multisig**: the Foundation's QWID treasury, which tops up the hot
+  account.
+
+## How a purchase flows
+
+1. The buyer pays on Ethereum; the purchase is `Pending`. The buyer can take
+   the payment back with `refund(id)` after 24 h if nobody accepted it.
+2. Once the purchase's block is **finalized** (~13-15 min), the bot sees it.
+   If the QWID address is one it must never pay (zero/precompile, delegated
+   accounts, the DEX account, recovery addresses, DEX tokens, the hot account
+   itself) it calls `reject` (buyer refunded). Otherwise it calls `accept` if
+   the purchase is at least `-accept-margin` (default 4 h) away from its 24 h
+   refund timeout and the hot balance covers it plus every outstanding
+   delivery plus `-delivery-fee` (default 1 QWD) each. If not, it leaves the
+   purchase `Pending` and raises an alert.
+3. A delivery is built only once `accept()` is itself **finalized** (another
+   ~15 min): one plain QWID transfer per purchase, stored (hash and bytes)
+   before it is broadcast. The bot never signs a second delivery for a
+   purchase; it only re-broadcasts the same bytes.
+4. The delivery enters the escrow pool and **settles about 2 days later**
+   (17280 blocks). The buyer gets the QWD only then; the website says so.
+5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
+   `confirm(id, deliveryHash)` and the payment goes to the treasury.
+
+Store states (`-store` file): `seen -> accepted -> signed -> settled ->
+confirmed`, plus `rejected` and `halted` (needs a human).
+
+## Requirements and placement
+
+- **The hot wallet must live on the QWID node's host**, and the bot runs
+  there too. The node's wallet RPC (port 19009) is loopback-only, `LTKN`
+  (DEX token list) is answered only for a request signed by a wallet on the
+  node's machine, and `PEND` only for one signed with the hot key itself.
+- The confirmer EOA pays gas for every `accept`, `confirm` and `reject`
+  (two transactions per completed purchase). **Monitor its ETH balance** and
+  keep enough for a few days of sales; when it runs dry every call fails and
+  the bot logs the error each poll, while purchases drift toward their 24 h
+  refund timeout.
+- The confirmer key file holds the hex private key (with or without `0x`)
+  and must be mode `0600` (or `0400`); the bot refuses anything readable by
+  group or others.
+- At startup the bot refuses to run unless: the hot account exists on the
+  node, is an escrow account with delay exactly 17280, and is open (has spare
+  cover, so a plain transfer passes the spare rule); and the confirmer key's
+  address equals the contract's `confirmer()`.
+
+## Running the bot
+
+```bash
+go run ./cmd/saleBot \
+  -eth-rpc https://<provider>/<key> \
+  -contract 0x<QwidSale> \
+  -confirmer-key /etc/qwid-sale/confirmer.key \
+  -store /var/lib/qwid-sale/store.json \
+  -start-block <contract deployment block> \
+  -node 127.0.0.1 -wallet <hot wallet number>
+```
+
+Optional: `-poll 15s`, `-accept-margin 4h`, `-confirmations 6`,
+`-delivery-fee 100000000` (base units), `-block-range 2000`. Every flag can
+also be given in the environment as `SALEBOT_<NAME>` (for example
+`SALEBOT_ETH_RPC`, useful to keep a provider key out of the process list); a
+flag on the command line wins.
+
+The QWID wallet password is read from the terminal without echo, so run the
+bot in `tmux`/`screen` (or another session with a TTY). `SIGINT`/`SIGTERM`
+stop it after the current pass; a pass can take minutes while it waits for
+Ethereum receipts, so give it time. Killing it harder is safe (every step is
+resumed from the store) but not necessary.
+
+Exit codes: 2 for a bad command line, 1 for a refused startup check or a
+fatal error. A failed store write is fatal: the bot logs it and exits rather
+than risk paying a buyer twice. Fix the disk and restart. Every other error
+(RPC down, a call refused) is logged and retried at the next poll.
+
+**The store is the only record of which deliveries were signed. Back it up,
+and never delete it or start the bot with an empty or older store while any
+purchase is accepted on the contract**: a fresh store would see those
+purchases as `Accepted` and sign a second delivery for each, paying those
+buyers twice. Moving the bot means moving the store file with it.
+
+## Alerts
+
+Alerts are log lines starting `ALERT:`. Route the bot's log to whatever pages
+a human. They are de-duplicated **in memory only**: each fires once per run,
+and fires again after every restart for a condition that still holds.
+
+| Alert | Meaning | Response |
+| --- | --- | --- |
+| `purchase N waiting: hot balance ...` | Not enough QWD in the hot account | Top up (below) before the purchase gets within `-accept-margin` of its refund timeout |
+| `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely | Nothing; the buyer refunds after 24 h |
+| `purchase N not accepted: qwdAmount ... does not fit int64` | Amount outside int64 | Nothing; the buyer refunds after 24 h |
+| `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` | Someone else changed the purchase (a manual accept, confirm or refund) | Check it matches a manual procedure below |
+| `purchase N accepted but its recipient is now refused` | The recipient became a DEX token after acceptance; no delivery was built | Owner refund (case "no delivery signed") |
+| `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it | Finish the matching refund case below (cancel or drain) |
+| `purchase N: delivery ... was voided; halted` | The delivery was cancelled or expired | Expected after a cancel below; otherwise investigate, then owner refund |
+| `purchase N: delivery ... settled but the purchase was refunded` | QWD reached a buyer who was also refunded | Recover off-band; find how the refund happened |
+| `purchase N: delivery ... in unexpected state` / `was settled, now ...` / `delivered but contract status` | A state the bot cannot resolve; it waits and never re-signs | Investigate by hand |
+| `watchdog: hot account transaction ... is not a sale delivery` | A transfer from the hot account the bot did not make | See "Watchdog alert" |
+
+## Hot account setup
+
+Do this once per hot account. **An escrow delay cannot be changed once set**
+(a mistake means a new hot account), so check the number before sending.
+
+1. Create the wallet **on the node host** with the CLI generator, which
+   gives a 24-word recovery phrase (store it offline, like any Foundation
+   key): `go run cmd/generateNewWallet/main.go 127.0.0.1`.
+2. From the QWID multisig send a small amount (a few QWD) to its address to
+   pay the setup fees.
+3. **Open the account** (spare rule: until it is open the only thing it can
+   send is a key registration): in the web UI (`go run cmd/webui/main.go`,
+   on the node host) load the hot wallet and send with "Include public key".
+   That sends the opening registration to `common.RecoveryCommitAddress`,
+   carrying the spare key's address and the recovery commitment. Wait for
+   the block; the web UI's key info should then show the spare commitment.
+4. **Set the escrow delay to 17280** (web UI, escrow form: delay 17280,
+   multisig number 0, no addresses). Wait for the block and check the
+   account's escrow delay reads 17280.
+5. Fund it from the QWID multisig (see "Top-up").
+6. Start the bot with this wallet number. Its startup check confirms all of
+   the above.
+
+## Top-up
+
+The hot account holds only a bounded balance (a few days of expected sales);
+the multisig never sends it the whole allocation. To top up, send a plain
+transfer from the QWID multisig to the hot address. Incoming transfers do not
+trip the watchdog. Each delivery costs the amount plus about 0.29 QWD in fees
+(minimum fee plus the escrow hold fee); the bot reserves `-delivery-fee`
+(1 QWD) per outstanding delivery. Keep the contract's `remainingQwd` in step
+with what the Foundation is actually willing to deliver (`setRemainingQwd`
+via the Safe).
+
+## Manual refund of an Accepted purchase
+
+The buyer cannot refund an `Accepted` purchase; only the Safe can, with
+`ownerRefund(id)`. Because a signed QWID transaction **never expires**, find
+out where the delivery is before refunding. Look up the purchase in the
+store (`QwidTxHash`) and the hash on the node (web UI "Details" or the
+explorer).
+
+- **No delivery signed** (store state `accepted`, zero hash): call
+  `ownerRefund(id)` from the Safe. The bot moves the record to `rejected`
+  and never builds a delivery for it.
+- **Delivery in a block, still in its 2-day escrow window**: cancel it from
+  the hot account (web UI with the hot wallet: pending transactions, Cancel
+  on that hash; this sends the signed escrow cancellation, `CNCL`). Wait
+  until the cancellation is in a block and the delivery reads voided; the bot
+  then marks the record `halted` and alerts. Then `ownerRefund(id)` from the
+  Safe. The cancellation is a transaction from the hot account, so the
+  watchdog alerts on it; that is expected.
+- **Delivery never included** (the node does not know it, or it sits in the
+  pending pool): it can still be included at any later time, by anyone who
+  re-broadcasts the bytes. First move the hot account's balance out to the
+  QWID multisig so the delivery can never be paid (itself a 2-day escrow
+  transfer, which trips the watchdog, expected), and wait for that transfer
+  to settle. Re-check the delivery: if it got into a block meanwhile, use the
+  case above or below instead. Then `ownerRefund(id)`. Draining stops every
+  other delivery too: deal with all outstanding purchases first, or refund
+  them together, then top up again. The record stays `signed` in the store
+  (the bot keeps watching that hash and alerts once per run); that is
+  expected.
+- **Delivery settled**: the buyer has the QWD. No refund.
+
+### Payouts that always fail
+
+`reject`, `refund` and `ownerRefund` all pay the buyer back. If that payout
+always reverts (a USDC-blacklisted buyer, or a buyer contract that rejects
+ETH) the purchase's funds are **stranded**: no refund path can complete. For
+a `Pending` purchase whose QWID address the bot refuses, the bot retries
+`reject` every poll and logs the failure. The only exit is the other way
+out of the contract: `accept` (possible only within 24 h of the purchase),
+deliver QWD by hand (from the QWID multisig, to a QWID address agreed with
+the buyer), then `confirm(id, thatTransactionHash)`. Both calls need the
+confirmer key, so stop the bot while you send them by hand (two senders on
+one key collide on nonces), then restart it. The record may stay `seen` or
+`accepted` in the store, with an alert after each restart; that is
+expected. Past 24 h the purchase can no longer be accepted, and its funds
+stay locked until the payout can succeed.
+
+## Watchdog alert
+
+The watchdog compares every pending transaction from the hot account with
+the stored deliveries. It is best-effort (the node lists at most 50 entries
+per pool), and only alerts. On an alert:
+
+1. Check whether it is one of ours: a cancellation or drain from a procedure
+   above. If so, nothing to do.
+2. Otherwise treat the hot key as compromised. You have the escrow delay
+   (2 days) to act.
+   - Pause the sale (Safe: `pause()`) so no new purchases come in.
+   - Cancel the foreign transaction from the hot account (web UI, Cancel).
+     The thief holds the same key and can cancel the Foundation's own
+     cancellations and sweeps: keep watching and repeat as needed.
+   - Move the remaining balance to the QWID multisig.
+   - Set up a new hot account (above), restart the bot with it, keeping the
+     same store. Deliveries already signed from the old account keep being
+     tracked by hash; let them settle, or cancel and owner-refund them.
+   - Unpause when the new account is funded.
+
+## Price change and pause
+
+Both are Safe transactions on the contract:
+
+- `setPrice(priceUsd)`: USD per whole QWD with 8 decimals
+  (`10000000` = 0.10 USD). Buyers are protected by their `minQwd`: a purchase
+  quoted before the change and mined after it reverts rather than giving
+  fewer QWD.
+- `setLimits(minUsd, maxUsd)`, `setRemainingQwd(amount)`: as at deployment.
+- `pause()` / `unpause()`: pausing stops new purchases only. Settlement
+  (`accept`, `confirm`, `reject`, refunds) keeps working, so the bot finishes
+  what is in flight.
+
+## Confirmer key rotation
+
+1. Generate a new key and write it to a file with mode `0600`. Fund the new
+   address with ETH for gas.
+2. Stop the bot (`SIGTERM`; it finishes the current pass).
+3. From the Safe: `setConfirmer(newAddress)`. Wait until it is mined.
+4. Restart the bot with `-confirmer-key` pointing at the new file. It
+   refuses to start while the key does not match `confirmer()`.
+5. Move any ETH left on the old address out, and destroy the old key file.
+
+In-flight purchases are unaffected: the store carries over and the contract
+does not care which confirmer accepted a purchase.
