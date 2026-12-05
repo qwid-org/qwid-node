@@ -482,7 +482,7 @@ func sendWelcomeTransaction(username string, recipient common.Address) {
 	defer func() {
 		if !sent {
 			Faucet.refund(welcomeAmountQWD)
-			Users.ReleaseWelcome(username)
+			releaseWelcomeLogged(username)
 		}
 	}()
 

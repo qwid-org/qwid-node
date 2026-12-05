@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qwid-org/qwid-node/logger"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -69,7 +70,7 @@ func (u *UserRegistry) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(u.filePath, data, 0600)
+	return writeFileAtomic(u.filePath, data, 0600)
 }
 
 func (u *UserRegistry) Exists(username string) bool {
@@ -102,7 +103,11 @@ func (u *UserRegistry) Create(username, password, walletDir, address, email stri
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 		Email:        email,
 	}
-	return u.save()
+	if err := u.save(); err != nil {
+		delete(u.users, username) // not persisted: do not keep a ghost account
+		return err
+	}
+	return nil
 }
 
 // EmailTaken reports whether an account already registered email
@@ -132,7 +137,11 @@ func (u *UserRegistry) MarkEmailVerified(username string) error {
 		return fmt.Errorf("no such user")
 	}
 	e.EmailVerified = true
-	return u.save()
+	if err := u.save(); err != nil {
+		e.EmailVerified = false
+		return err
+	}
+	return nil
 }
 
 // ClaimWelcome atomically marks username's welcome payment as taken and
@@ -154,12 +163,23 @@ func (u *UserRegistry) ClaimWelcome(username string) (bool, error) {
 
 // ReleaseWelcome undoes ClaimWelcome after a payment that did not go out, so
 // the user can retry.
-func (u *UserRegistry) ReleaseWelcome(username string) {
+// A save error is returned: the flag is released in memory regardless (the
+// payment did not go out), but if the file still says paid, the retry is lost
+// after a restart - the safe direction, never a double payment.
+func (u *UserRegistry) ReleaseWelcome(username string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if e, ok := u.users[username]; ok && e.WelcomePaid {
 		e.WelcomePaid = false
-		_ = u.save()
+		return u.save()
+	}
+	return nil
+}
+
+// releaseWelcomeLogged releases and logs a failure to persist the release.
+func releaseWelcomeLogged(username string) {
+	if err := Users.ReleaseWelcome(username); err != nil {
+		logger.GetLogger().Println("welcome release for", username, "not persisted:", err)
 	}
 }
 
@@ -188,10 +208,19 @@ func (u *UserRegistry) IsKycApproved(username string) bool {
 	return ok && e.KycApproved
 }
 
+// GetEntry returns a copy of username's entry, or nil: callers read it without
+// the registry lock while writers mutate the shared entry under it. Changes go
+// through the locked setters (MarkEmailVerified, ClaimWelcome, ...), never
+// through the copy.
 func (u *UserRegistry) GetEntry(username string) *UserEntry {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	return u.users[username]
+	e, ok := u.users[username]
+	if !ok {
+		return nil
+	}
+	c := *e
+	return &c
 }
 
 func UserWalletDir(basePath, username string) string {

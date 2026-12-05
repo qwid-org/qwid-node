@@ -81,7 +81,7 @@ func (f *FaucetLedger) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(f.filePath, data, 0600)
+	return writeFileAtomic(f.filePath, data, 0600)
 }
 
 // reserve atomically checks the lifetime budget and, if amountQWD fits, records

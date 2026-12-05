@@ -158,7 +158,7 @@ func (v *EmailVerifications) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(v.filePath, data, 0600)
+	return writeFileAtomic(v.filePath, data, 0600)
 }
 
 func tokenKey(token string) string {
@@ -191,20 +191,25 @@ func (v *EmailVerifications) issue(username, email string) (string, error) {
 
 // take consumes a token: its verification if the token is known and not
 // expired. A token works once.
-func (v *EmailVerifications) take(token string) (pendingVerification, bool) {
+// If the consumption cannot be persisted the token is kept (an error is
+// returned): otherwise a restart would resurrect an already used link.
+func (v *EmailVerifications) take(token string) (pendingVerification, bool, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	k := tokenKey(token)
 	p, ok := v.pending[k]
 	if !ok {
-		return pendingVerification{}, false
+		return pendingVerification{}, false, nil
 	}
 	delete(v.pending, k)
-	_ = v.saveLocked()
-	if p.ExpiresAt < time.Now().Unix() {
-		return pendingVerification{}, false
+	if err := v.saveLocked(); err != nil {
+		v.pending[k] = p
+		return pendingVerification{}, false, err
 	}
-	return p, true
+	if p.ExpiresAt < time.Now().Unix() {
+		return pendingVerification{}, false, nil
+	}
+	return p, true, nil
 }
 
 // sendVerificationMail issues a token and mails the link, off the request.
@@ -251,12 +256,12 @@ func tryPayWelcome(username string) string {
 		return "Confirm your email address first."
 	}
 	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
-		Users.ReleaseWelcome(username)
+		releaseWelcomeLogged(username)
 		logger.GetLogger().Println("welcome tx hourly cap reached; deferring", username)
 		return "Too many welcome payments this hour. Log in later and use \"Claim welcome QWD\"."
 	}
 	if !Faucet.reserve(welcomeAmountQWD) {
-		Users.ReleaseWelcome(username)
+		releaseWelcomeLogged(username)
 		logger.GetLogger().Println("welcome tx lifetime budget exhausted; skipping", username)
 		return "The welcome faucet is exhausted."
 	}
@@ -264,7 +269,7 @@ func tryPayWelcome(username string) string {
 	addr := common.Address{}
 	if b, err := hex.DecodeString(entry.Address); err != nil || addr.Init(b) != nil {
 		Faucet.refund(welcomeAmountQWD)
-		Users.ReleaseWelcome(username)
+		releaseWelcomeLogged(username)
 		return "The account address is invalid."
 	}
 	payWelcomeFunc(username, addr)
@@ -288,7 +293,12 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid.")
 		return
 	}
-	p, ok := Verifications.take(token)
+	p, ok, terr := Verifications.take(token)
+	if terr != nil {
+		logger.GetLogger().Println("email verification: token not consumed:", terr)
+		verifyPage(w, http.StatusInternalServerError, "Your address could not be confirmed. Try again later.")
+		return
+	}
 	if !ok {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid, already used or expired. "+
 			"Log in and request a new one.")
