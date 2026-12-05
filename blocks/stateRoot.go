@@ -23,17 +23,29 @@ import (
 // every validator compares it with its own before applying the block.
 //
 // Only consensus-relevant fields are hashed. Histories (transaction index
-// counters, staking detail logs, EVM preimages) and wall-clock stamps are left
-// out: they are bookkeeping, and staking details carry time.Now() values that
+// counters, EVM preimages) and wall-clock stamps are left out: they are
+// bookkeeping, and staking details carry time.Now() values (LastUpdated) that
 // differ between nodes by design.
-func ComputeStateRoot() (common.Hash, error) {
-	return computeStateRoot(nil)
+//
+// Producer eligibility is consensus, so its inputs are in (audit 2026-12-04
+// M9): each non-empty delegated account's StakeChangedAt, which breaks ties
+// between equal totals in IsTop128StakingNode, and, per staker, the positive
+// deposits per height inside the maturity window (parentHeight -
+// MinNumberOfBlocksInStake, parentHeight] - exactly what ProducerStakeMatured
+// subtracts for the block after parentHeight (account.MaturityWindowDeposits).
+// The rest of the staking detail log (rewards, withdrawals, older deposits,
+// the folded aggregate at key 0) stays out. parentHeight is the height of the
+// block whose resulting state is hashed: the producer passes its lastBlock's
+// height, VerifyStateRoot the block's height - 1, the state commit marker the
+// height it commits.
+func ComputeStateRoot(parentHeight int64) (common.Hash, error) {
+	return computeStateRoot(parentHeight, nil)
 }
 
 // computeStateRoot is ComputeStateRoot that also writes every hashed field,
 // one per line, to dump when it is not nil - the same walk, so a dump always
 // shows exactly what the root covers.
-func computeStateRoot(dump io.Writer) (common.Hash, error) {
+func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 	h, err := blake2b.New256(nil)
 	if err != nil {
 		return common.Hash{}, err
@@ -78,6 +90,8 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 			continue
 		}
 		w.i64(int64(id))
+		// M9: the tie-break of equal delegated totals (IsTop128StakingNode).
+		w.i64(account.StakingAccounts[id].StakeChangedAt)
 		for _, k := range sortedAddrKeys(all) {
 			sa := all[k]
 			w.bytes(k[:])
@@ -92,6 +106,14 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 			w.i64(sa.LastStakeHeight)
 			w.bytes(sa.RandCommit[:])
 			w.i64(sa.RandCommitHeight)
+			// M9: the deposits ProducerStakeMatured (and attester
+			// eligibility) subtract for the block after parentHeight.
+			deposits := account.MaturityWindowDeposits(sa, parentHeight, common.MinNumberOfBlocksInStake)
+			w.i64(int64(len(deposits)))
+			for _, d := range deposits {
+				w.i64(d.Height)
+				w.i64(d.Amount)
+			}
 		}
 	}
 	account.StakingRWMutex.RUnlock()
@@ -159,7 +181,7 @@ func VerifyStateRoot(block Block) error {
 	if block.GetHeader().Height == 0 {
 		return nil
 	}
-	ours, err := ComputeStateRoot()
+	ours, err := ComputeStateRoot(block.GetHeader().Height - 1)
 	if err != nil {
 		return err
 	}
@@ -213,7 +235,7 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	}
 	defer f.Close()
 	bw := bufio.NewWriter(f)
-	root, _ := computeStateRoot(bw)
+	root, _ := computeStateRoot(height-1, bw)
 	fmt.Fprintf(bw, "root %x\n", root.GetBytes())
 	_ = bw.Flush()
 }
@@ -277,7 +299,7 @@ func sortedAddrKeys[V any](m map[[common.AddressLength]byte]V) [][common.Address
 // snapshots of that height are loaded, accepts the height only if the marker
 // exists and the loaded state hashes to it.
 func StoreStateCommit(height int64) error {
-	root, err := ComputeStateRoot()
+	root, err := ComputeStateRoot(height)
 	if err != nil {
 		return err
 	}
@@ -289,7 +311,7 @@ func VerifyStateCommit(height int64) error {
 	if err != nil || len(want) != common.HashLength {
 		return fmt.Errorf("height %d was never committed (no state commit marker)", height)
 	}
-	root, err := ComputeStateRoot()
+	root, err := ComputeStateRoot(height)
 	if err != nil {
 		return err
 	}

@@ -41,9 +41,10 @@ type StakingDetail struct {
 // common.StakingDetailsRetentionBlocks below height into a single aggregate
 // entry at key 0. Rewards append an entry EVERY block, so without this the
 // map grows one entry per block forever and the staking snapshot marshals
-// O(chain history). Details are informational (wallet display) - consensus
-// reads only StakedBalance/StakingRewards/locks - so folding them changes no
-// validation, and the totals a wallet shows stay exact because amounts and
+// O(chain history). Consensus reads details only inside the maturity window
+// (MinNumberOfBlocksInStake blocks below the parent, far inside the
+// retention; maturedStakeOf, and the state root via MaturityWindowDeposits),
+// so folding them changes no validation, and the totals a wallet shows stay exact because amounts and
 // rewards are summed, never dropped. Callers hold StakingRWMutex.
 func pruneStakingDetails(acc *StakingAccount, height int64) {
 	cutoff := height - common.StakingDetailsRetentionBlocks
@@ -263,17 +264,55 @@ func maturedStakeOf(s *[256]StakingAccountsType, n int, height, window int64) in
 	for _, sa := range s[n].AllStakingAccounts {
 		total += sa.StakedBalance
 		for h, details := range sa.StakingDetails {
-			if h <= 0 || h <= height-window || h > height {
+			if !inMaturityWindow(h, height, window) {
 				continue
 			}
-			for _, d := range details {
-				if d.Amount > 0 {
-					total -= d.Amount
-				}
-			}
+			total -= positiveDeposits(details)
 		}
 	}
 	return total
+}
+
+// inMaturityWindow reports whether staking detail key h falls in the window
+// blocks up to and including height. Key 0 (genesis details and the
+// pruneStakingDetails aggregate) never does.
+func inMaturityWindow(h, height, window int64) bool {
+	return h > 0 && h > height-window && h <= height
+}
+
+func positiveDeposits(details []StakingDetail) int64 {
+	sum := int64(0)
+	for _, d := range details {
+		if d.Amount > 0 {
+			sum += d.Amount
+		}
+	}
+	return sum
+}
+
+// HeightAmount is one height and an amount at it.
+type HeightAmount struct {
+	Height int64
+	Amount int64
+}
+
+// MaturityWindowDeposits is exactly what maturedStakeOf subtracts for sa: the
+// positive deposits per height in the window blocks up to and including
+// height, by ascending height, heights without a positive deposit left out.
+// The state root commits to it (audit 2026-12-04 M9). The caller holds
+// StakingRWMutex.
+func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmount {
+	var out []HeightAmount
+	for h, details := range sa.StakingDetails {
+		if !inMaturityWindow(h, height, window) {
+			continue
+		}
+		if amt := positiveDeposits(details); amt != 0 {
+			out = append(out, HeightAmount{Height: h, Amount: amt})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Height < out[j].Height })
+	return out
 }
 
 func Unstake(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int) error {

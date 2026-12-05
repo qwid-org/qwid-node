@@ -99,7 +99,15 @@ State-size invariants: account snapshots must stay O(number of accounts) — per
 `BaseHeader` carries `BodyHash` (timestamp, reward percentage, supply, oracle
 values and proofs) and `StateRoot` (`blocks.ComputeStateRoot`: canonical hash
 of accounts, staking, DEX and EVM state **after the parent block**), both
-covered by the producer's signature. Validators recompute `BlockHeaderHash`,
+covered by the producer's signature. The staking commitment includes every
+input of producer eligibility (audit 2026-12-04 M9): each non-empty delegated
+account's `StakeChangedAt` (the tie-break of equal totals) and, per staker, the
+positive deposits per height in the maturity window (parent height -
+`MinNumberOfBlocksInStake`, parent height] (`account.MaturityWindowDeposits`,
+what `ProducerStakeMatured` subtracts); `ComputeStateRoot(parentHeight)` takes
+that height (producer: lastBlock's, validator: block height - 1, `SC` marker:
+the committed height). `LastUpdated`, rewards, withdrawals and the folded key-0
+aggregate stay out. Validators recompute `BlockHeaderHash`,
 `BodyHash` and `StateRoot` before applying a block. Proof-of-synergy (whitepaper 3.3.3, audit 2026-11-12 F-CONS-01): the lottery
 is the hash of the BLOCK NONCE, carried in `SignatureMessage` -
 `blocks.NonceMessage(block second, operator, delegated account, parent's RandMix,

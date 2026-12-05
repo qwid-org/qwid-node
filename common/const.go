@@ -336,8 +336,10 @@ var SnapshotCheckpointInterval int64 = 8640 // ~1 day
 // detail (stakes, unstakes, per-block rewards) a staking account keeps in the
 // state. Rewards append an entry EVERY block, so an unbounded map made the
 // staking snapshot marshal O(chain history) - entries older than this window
-// are folded into a single aggregate entry at key 0. Details are informational
-// (wallet display); consensus reads only the balances, so the fold changes no
+// are folded into a single aggregate entry at key 0. Consensus reads the
+// details only inside the maturity window (MinNumberOfBlocksInStake blocks,
+// ProducerStakeMatured, committed by the state root - audit 2026-12-04 M9),
+// which must stay far inside this retention, so the fold changes no
 // validation. ~1 day of blocks.
 var StakingDetailsRetentionBlocks int64 = 8640
 
