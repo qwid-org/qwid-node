@@ -177,7 +177,6 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	probe := nonce
-	probe.TxData.OptData = opt
 	probe.TxData.OptData = append(append([]byte{}, opt...), lb("")...)
 	if err := probe.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
@@ -186,10 +185,119 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 		t.Fatal("NonceSecondSignatureMessage drifted from H(LB(domain) || ChainTag || hash)")
 	}
 
+	// 5b. Real signatures under the document's construction: a transaction
+	// signed with SignTx and a nonce signed with SignNonce verify against
+	// H(LB(kind) || ChainTag || hash) for their own kind and not for the other
+	// - a wrong kind in signTagged or in verify fails here.
+	sw := vectorTestWallet(t)
+	pub := sw.Account1.PublicKey.GetBytes()
+	docMsg := func(kind string, hash []byte) []byte { return h256(t, lb(kind), tag[:], hash) }
+	verifies := func(msg []byte, sig common.Signature) bool {
+		return wallet.Verify(msg, sig.GetBytes(), pub, common.SigName(), common.SigName2(), false, false)
+	}
+	signedTx := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sw.MainAddress, SendingTime: 1, Nonce: 1},
+		TxData:  transactionsDefinition.TxData{Recipient: sw.MainAddress, Amount: 1},
+		Height:  1, GasPrice: 1, GasUsage: 100000,
+	}
+	if err := signedTx.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	if err := signedTx.SignTx(sw, true); err != nil {
+		t.Fatal(err)
+	}
+	signedNonce := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sw.MainAddress, SendingTime: 1},
+		TxData:  transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(1), OptData: opt},
+		Height:  1,
+	}
+	if err := signedNonce.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	if err := signedNonce.SignNonce(sw, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name       string
+		tx         transactionsDefinition.Transaction
+		own, other string
+	}{
+		{"SignTx", signedTx, common.KindTx, common.KindNonce},
+		{"SignNonce", signedNonce, common.KindNonce, common.KindTx},
+	} {
+		h := c.tx.Hash.GetBytes()
+		if !verifies(docMsg(c.own, h), c.tx.Signature) {
+			t.Errorf("%s: the signature does not verify against the document's %s message", c.name, c.own)
+		}
+		if verifies(docMsg(c.other, h), c.tx.Signature) {
+			t.Errorf("%s: the signature verifies against the %s message too", c.name, c.other)
+		}
+		if verifies(h, c.tx.Signature) {
+			t.Errorf("%s: the signature verifies against the bare hash", c.name)
+		}
+	}
+	// And the verifiers judge by role: Verify takes the SignTx signature and
+	// VerifyNonce the SignNonce one, neither the other's (the wallet's keys
+	// registered, so the signatures are checked against them).
+	withTempRegistry(t)
+	for _, k := range []common.PubKey{sw.Account1.PublicKey, sw.Account2.PublicKey} {
+		k.MainAddress = sw.MainAddress
+		if err := blocks.StorePubKey(k); err != nil {
+			t.Fatal(err)
+		}
+		if err := blocks.StorePubKeyInPatriciaTrie(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func() (string, string, bool, bool) { return common.SigName(), common.SigName2(), false, false }
+	if !signedTx.Verify(names()) {
+		t.Error("Verify refuses a transaction signed with SignTx")
+	}
+	if !signedNonce.VerifyNonce(names()) {
+		t.Error("VerifyNonce refuses a nonce signed with SignNonce")
+	}
+	nonceSignedAsTx := signedNonce
+	if err := nonceSignedAsTx.SignTx(sw, true); err != nil {
+		t.Fatal(err)
+	}
+	if nonceSignedAsTx.VerifyNonce(names()) {
+		t.Error("VerifyNonce accepts a nonce signed with the transaction kind")
+	}
+	txSignedAsNonce := signedTx
+	if err := txSignedAsNonce.SignNonce(sw, true); err != nil {
+		t.Fatal(err)
+	}
+	if txSignedAsNonce.Verify(names()) {
+		t.Error("Verify accepts a transaction signed with the nonce kind")
+	}
+
+	// 5c. Address opening: H( LB("qwid-address-open") || LB(identity) ||
+	// LB(newKey) || LB(next) || LB(spare) || LB(ChainTag) ).
+	in := get("example_address_open_inputs", 4*common.AddressLength)
+	var addrs [4]common.Address
+	for i := range addrs {
+		if err := addrs[i].Init(in[i*common.AddressLength : (i+1)*common.AddressLength]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openPre := lb("qwid-address-open")
+	for i := range addrs {
+		openPre = append(openPre, common.BytesToLenAndBytes(addrs[i].GetBytes())...)
+	}
+	openPre = append(openPre, common.BytesToLenAndBytes(tag[:])...)
+	same("address_open_preimage", openPre)
+	openMsg, err := common.AddressOpenMessage(addrs[0], addrs[1], addrs[2], addrs[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(openMsg, h256(t, openPre)) {
+		t.Fatal("AddressOpenMessage drifted from H(address_open_preimage)")
+	}
+	same("address_open_message", openMsg)
+
 	// 6. Derived secrets, with an obviously fake seed.
 	seed := get("example_fake_seed", 64)
-	pub := bytes.Repeat([]byte{1}, 32)
-	w := wallet.NewTestRecoveryWallet(seed, pub)
+	w := wallet.NewTestRecoveryWallet(seed, bytes.Repeat([]byte{1}, 32))
 	main := w.MainAddress.GetBytes()
 	same("example_main_address", main)
 	var n0 [4]byte
@@ -226,4 +334,24 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 	if len(stray) > 0 {
 		t.Fatalf("labels in the document that no check covers: %v", stray)
 	}
+}
+
+// vectorTestWallet is a wallet with a freshly generated primary key, for the
+// real-signature checks of the vectors test.
+func vectorTestWallet(t *testing.T) *wallet.Wallet {
+	t.Helper()
+	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+	w.SetPassword("vector-test-password")
+	acc, err := wallet.GenerateNewAccount(w, common.SigName())
+	if err != nil {
+		t.Skipf("cannot build wallet: %v", err)
+	}
+	w.Account1 = acc
+	acc2, err := wallet.GenerateNewAccount(w, common.SigName2())
+	if err != nil {
+		t.Skipf("cannot build wallet: %v", err)
+	}
+	w.Account2 = acc2
+	w.SetMainAddressFromLiveScheme(false)
+	return &w
 }

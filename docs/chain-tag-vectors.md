@@ -103,6 +103,24 @@ example_nonce_core_hash: 606162636465666768696a6b6c6d6e6f707172737475767778797a7
 second_signature_preimage: 00000012515749442d4e4f4e43452d534947322d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
 second_signature_message: 10c697126cc5b7cc4d5040c266943302a747504c2581190b2ebe31b6b862debe
 
+### Address opening, domain `qwid-address-open`
+
+An address opening (an account that never registered a key, opened with the old
+key its address is the hash of) signs, with that old key,
+
+```
+AddressOpenMessage = H( LB("qwid-address-open") || LB(identity) || LB(newKey) || LB(next) || LB(spare) || LB(ChainTag) )
+```
+
+where `identity`, `newKey` (the address of the key registered), `next` (the next
+recovery commitment) and `spare` (the spare key's address) are 20-byte addresses.
+The ChainTag is LB-wrapped like the other parts. The example inputs are those four
+addresses in that order: 20 bytes of 0x11, 0x22, 0x33 and 0x44.
+
+example_address_open_inputs: 1111111111111111111111111111111111111111222222222222222222222222222222222222222233333333333333333333333333333333333333334444444444444444444444444444444444444444
+address_open_preimage: 00000011717769642d616464726573732d6f70656e000000141111111111111111111111111111111111111111000000142222222222222222222222222222222222222222000000143333333333333333333333333333333333333333000000144444444444444444444444444444444444444444000000207070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6
+address_open_message: af39578b3297a8c95a537ba47d3cbba4010f0b4b2edab24ccf1374824f0a19ec
+
 ## Derived secrets (per network)
 
 Both take the ChainTag, so the same phrase gives different values on different
