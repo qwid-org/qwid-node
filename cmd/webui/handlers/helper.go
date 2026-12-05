@@ -11,12 +11,15 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
-func SignMessage(line []byte) []byte {
-	return wallet.SignRPCRequest(MainWallet, line)
+// SignMessage signs an RPC request with wl, the wallet the calling handler
+// read once (AUD-H4). Operations the node answers without a signature (STAT,
+// ENCR, HELO, ...) need no wallet; wl may be nil for them.
+func SignMessage(wl *wallet.Wallet, line []byte) []byte {
+	return wallet.SignRPCRequest(wl, line)
 }
 
 func SetCurrentEncryptions() (string, string, error) {
-	reply := clientrpc.Call(SignMessage([]byte("ENCR")))
+	reply := clientrpc.Call(SignMessage(nil, []byte("ENCR")))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		return "", "", fmt.Errorf("timout")
 	}
@@ -51,7 +54,7 @@ func SetCurrentEncryptions() (string, string, error) {
 // which encryption to use.
 func TestAndSetEncryption() {
 
-	reply := clientrpc.Call(SignMessage([]byte("HELO")))
+	reply := clientrpc.Call(SignMessage(nil, []byte("HELO")))
 	if len(reply) < 3 || string(reply[:2]) != "Hi" {
 		logger.GetLogger().Println("HELO test: invalid response")
 		return

@@ -19,7 +19,6 @@ import (
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/tcpip"
-	"github.com/qwid-org/qwid-node/wallet"
 )
 
 //go:embed static/*
@@ -67,8 +66,8 @@ func main() {
 		time.Sleep(2 * time.Second)
 	}
 
-	w := wallet.EmptyWallet(0, sigName, sigName2)
-	handlers.MainWallet = &w
+	// No wallet is published until LoadWallet/CreateWallet start a session
+	// (AUD-H4): the open read routes need none.
 	handlers.NodeIP = ipStr.String()
 	handlers.DelegatedAccount = int(common.NumericalDelegatedAccountAddress(common.GetDelegatedAccount()))
 

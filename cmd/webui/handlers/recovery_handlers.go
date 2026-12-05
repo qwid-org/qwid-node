@@ -27,19 +27,19 @@ import (
 // account's address may come from a key of one of them.
 var defaultRecoverySchemes = []string{common.SigName(), common.SigName2()}
 
-func pubaKeys(addr common.Address) (wallet.RegisteredKeys, error) {
-	return wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), addr.GetBytes()...))))
+func pubaKeys(wl *wallet.Wallet, addr common.Address) (wallet.RegisteredKeys, error) {
+	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), addr.GetBytes()...))))
 }
 
 // planForMainWallet plans the loaded wallet's recovery under the chain's
 // current schemes.
-func planForMainWallet() (recoveryplan.Plan, error) {
+func planForMainWallet(wl *wallet.Wallet) (recoveryplan.Plan, error) {
 	SetCurrentEncryptions()
-	keys, err := pubaKeys(MainWallet.MainAddress)
+	keys, err := pubaKeys(wl, wl.MainAddress)
 	if err != nil {
 		return recoveryplan.Plan{}, fmt.Errorf("cannot ask the node about this identity: %v", err)
 	}
-	return recoveryplan.Make(MainWallet, keys, common.IsPaused(), defaultRecoverySchemes)
+	return recoveryplan.Make(wl, keys, common.IsPaused(), defaultRecoverySchemes)
 }
 
 type bindStatus struct {
@@ -49,15 +49,15 @@ type bindStatus struct {
 	ExpiresAt int64 `json:"expiresAt,omitempty"`
 }
 
-func bindOnChain(key [32]byte) bindStatus {
+func bindOnChain(wl *wallet.Wallet, key [32]byte) bindStatus {
 	var b bindStatus
-	_ = json.Unmarshal(clientrpc.Call(SignMessage(append([]byte("RBND"), key[:]...))), &b)
+	_ = json.Unmarshal(clientrpc.Call(SignMessage(wl, append([]byte("RBND"), key[:]...))), &b)
 	return b
 }
 
-func chainHeight() (int64, error) {
+func chainHeight(wl *wallet.Wallet) (int64, error) {
 	st := statistics.GetStatsManager().Stats
-	if err := common.Unmarshal(clientrpc.Call(SignMessage([]byte("STAT"))), common.StatDBPrefix, &st); err != nil {
+	if err := common.Unmarshal(clientrpc.Call(SignMessage(wl, []byte("STAT"))), common.StatDBPrefix, &st); err != nil {
 		return 0, err
 	}
 	return st.Height, nil
@@ -66,19 +66,20 @@ func chainHeight() (int64, error) {
 // RecoveryStatus says whether the loaded wallet's account needs recovering,
 // by which route, and where its bind stands.
 func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
-	if !walletReady() {
+	wl := currentWallet()
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
 	resp := map[string]interface{}{
-		"identity":    MainWallet.MainAddress.GetHex(),
+		"identity":    wl.MainAddress.GetHex(),
 		"bindAddress": common.RecoveryBindAddress.GetHex(),
 		"delayBlocks": common.RecoveryBindDelayBlocks,
 	}
-	if h, err := chainHeight(); err == nil {
+	if h, err := chainHeight(wl); err == nil {
 		resp["height"] = h
 	}
-	p, err := planForMainWallet()
+	p, err := planForMainWallet(wl)
 	if err != nil {
 		resp["mode"] = "none"
 		resp["reason"] = err.Error()
@@ -92,14 +93,14 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 		resp["oldScheme"] = p.OldScheme
 	}
 	resp["bindData"] = hex.EncodeToString(p.BindData)
-	resp["bind"] = bindOnChain(p.BindKey)
+	resp["bind"] = bindOnChain(wl, p.BindKey)
 	jsonResponse(w, resp)
 }
 
 // recoveryTx builds, signs with signer's key in slot primary and submits a
 // recovery transaction.
 func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool) (string, error) {
-	h, err := chainHeight()
+	h, err := chainHeight(signer)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the chain height: %v", err)
 	}
@@ -121,7 +122,7 @@ func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk 
 	if err != nil {
 		return "", err
 	}
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(signer, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
 		return "", err
 	}
 	return tx.Hash.GetHex(), nil
@@ -132,11 +133,12 @@ func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk 
 // cannot). That wallet is loaded only to sign and is wiped right after; the
 // wallet loaded in the session is untouched.
 func RecoveryBind(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -148,17 +150,17 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Give the number (0-255) and password of the wallet that pays for the bind", http.StatusBadRequest)
 		return
 	}
-	p, err := planForMainWallet()
+	p, err := planForMainWallet(wl)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if b := bindOnChain(p.BindKey); b.Exists {
+	if b := bindOnChain(wl, p.BindKey); b.Exists {
 		jsonError(w, fmt.Sprintf("the bind is already on chain (block %d); the reveal is possible from block %d", b.Height, b.ReadyAt), http.StatusConflict)
 		return
 	}
-	payer := MainWallet
-	if uint8(req.PayerWallet) != MainWallet.WalletNumber {
+	payer := wl
+	if uint8(req.PayerWallet) != wl.WalletNumber {
 		sigName, sigName2, err := SetCurrentEncryptions()
 		if err != nil {
 			jsonError(w, "Cannot read the chain's signature schemes", http.StatusInternalServerError)
@@ -171,7 +173,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		}
 		defer payer.Wipe()
 	}
-	if bytes.Equal(payer.MainAddress.GetBytes(), MainWallet.MainAddress.GetBytes()) && payer != MainWallet {
+	if bytes.Equal(payer.MainAddress.GetBytes(), wl.MainAddress.GetBytes()) && payer != wl {
 		jsonError(w, "The paying wallet is this same identity; choose a wallet that can still send", http.StatusBadRequest)
 		return
 	}
@@ -189,29 +191,30 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 // RecoveryReveal sends phase 2 - the reveal - from the account itself,
 // signed by its new key: it registers that key and sets the next commitments.
 func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
-	p, err := planForMainWallet()
+	p, err := planForMainWallet(wl)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	b := bindOnChain(p.BindKey)
+	b := bindOnChain(wl, p.BindKey)
 	if !b.Exists {
 		jsonError(w, "No bind on chain yet: send the bind first, and wait until it is included", http.StatusConflict)
 		return
 	}
-	if h, err := chainHeight(); err == nil && h+1 < b.ReadyAt {
+	if h, err := chainHeight(wl); err == nil && h+1 < b.ReadyAt {
 		jsonError(w, fmt.Sprintf("Too early: the reveal is possible from block %d (now %d, %d blocks to go)", b.ReadyAt, h, b.ReadyAt-h-1), http.StatusConflict)
 		return
 	}
-	txHash, err := recoveryTx(MainWallet, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey, p.SlotPrimary)
+	txHash, err := recoveryTx(wl, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey, p.SlotPrimary)
 	if err != nil {
 		jsonError(w, "The reveal was refused: "+err.Error(), http.StatusBadGateway)
 		return
