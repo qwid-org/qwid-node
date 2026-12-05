@@ -161,6 +161,10 @@ func main() {
 	mux.HandleFunc("/api/dex/trade", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.TradeDex))))
 	mux.HandleFunc("/api/dex/execute", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.ExecuteDex))))
 	mux.HandleFunc("/api/token/create", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.CreateToken))))
+	// SALE-8: Buy QWD (config, and KYC vouchers while SALE_VOUCHER_KEY_FILE is set).
+	for path, h := range handlers.SaleRoutes() {
+		mux.HandleFunc(path, h)
+	}
 
 	// Serve static files behind a security-headers middleware (QWID-2026-27).
 	staticFS, _ := fs.Sub(staticFiles, "static")
@@ -209,21 +213,21 @@ func main() {
 }
 
 // staticSecurityHeaders sets defense-in-depth response headers on the static
-// site (QWID-2026-27). The single-page app carries inline <script>, inline
-// <style>, and inline on*= handlers, so a fully strict CSP (as the explorer
-// uses) would break it — that would require moving all inline code into separate
-// files first, left as a follow-up. This pragmatic policy still adds real
-// protection: default-src 'self' plus connect-src/img-src/font-src 'self' block
-// exfiltration of a stolen session or data to an attacker-controlled host,
-// object-src 'none' blocks plugin vectors, and frame-ancestors 'none' blocks
-// clickjacking. 'unsafe-inline' is present ONLY for script-src/style-src, which
-// the inline SPA requires.
+// site (QWID-2026-27). Scripts come only from files served here (SALE-8: the
+// page runs a wallet flow that sends Ethereum transactions, so it has no inline
+// script or on*= handler - app.js, sale.js and the vendored, integrity-pinned
+// ethers): script-src 'self', no 'unsafe-inline', no 'unsafe-eval'. The
+// injected Ethereum wallet needs no connect-src: its requests go through the
+// browser extension, not the page. default-src/connect-src/img-src/font-src
+// 'self' block exfiltration, object-src 'none' plugin vectors and
+// frame-ancestors 'none' clickjacking. style-src keeps 'unsafe-inline' for the
+// page's inline style attributes (styles cannot run code).
 func staticSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; "+
-				"script-src 'self' 'unsafe-inline'; "+
+				"script-src 'self'; "+
 				"style-src 'self' 'unsafe-inline'; "+
 				"img-src 'self' data:; "+
 				"font-src 'self'; "+
