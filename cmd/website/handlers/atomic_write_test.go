@@ -100,7 +100,7 @@ func TestReleaseWelcomeReportsSaveError(t *testing.T) {
 	if err := Users.MarkEmailVerified("eve"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := Users.ClaimWelcome("eve"); !ok || err != nil {
+	if ok, err := Users.ClaimWelcome("eve", "", 0); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	atomicBeforeRename = func() error { return errors.New("io") }

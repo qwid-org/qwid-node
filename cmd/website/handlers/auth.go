@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math/rand"
@@ -541,24 +542,22 @@ func loadUserWallet(walletDir, password string) (*wallet.Wallet, error) {
 // welcomeAmountQWD is paid once an account confirms its email address.
 const welcomeAmountQWD = 15
 
-func sendWelcomeTransaction(username string, recipient common.Address) {
-	// QWID-2026-29: the caller reserved welcomeAmountQWD against the lifetime
-	// budget before dispatching. Refund it on any path that does not actually
-	// send the transaction, so a transient failure does not permanently burn a
-	// slice of the budget - and release the account's claim, so it can retry.
-	sent := false
-	defer func() {
-		if !sent {
-			Faucet.refund(welcomeAmountQWD)
-			releaseWelcomeLogged(username)
-		}
-	}()
+// buildWelcomeTxFunc builds and signs the welcome transaction; tests replace
+// it. It sends nothing: the caller records the hash before the send (AUD-M2).
+var buildWelcomeTxFunc = buildWelcomeTransaction
 
+// submitWelcomeFunc hands the signed transaction to the node; tests replace it.
+var submitWelcomeFunc = submitWelcomeTx
+
+// welcomeLookupFunc asks the node whether it knows the transaction (in a pool
+// or on the chain) and for its current height; tests replace it.
+var welcomeLookupFunc = lookupWelcomeTx
+
+func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.Transaction, error) {
+	var tx transactionsDefinition.Transaction
 	if NodeWallet == nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: node wallet not loaded")
-		return
+		return tx, errors.New("node wallet not loaded")
 	}
-
 	amount := int64(welcomeAmountQWD * 1e8)
 
 	txd := transactionsDefinition.TxData{
@@ -578,7 +577,7 @@ func sendWelcomeTransaction(username string, recipient common.Address) {
 		Nonce:       common.RandomNonce(),
 	}
 
-	tx := transactionsDefinition.Transaction{
+	tx = transactionsDefinition.Transaction{
 		TxData:    txd,
 		TxParam:   par,
 		Hash:      common.Hash{},
@@ -588,25 +587,16 @@ func sendWelcomeTransaction(username string, recipient common.Address) {
 		GasUsage:  0,
 	}
 
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
-	if bytes.Equal(reply, []byte("Timeout")) {
-		logger.GetLogger().Println("sendWelcomeTransaction: timeout getting stats")
-		return
-	}
-
-	sm := statistics.GetStatsManager()
-	st := sm.Stats
-	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to unmarshal stats:", err)
-		return
+	height, err := nodeHeight()
+	if err != nil {
+		return tx, err
 	}
 
 	tx.GasUsage = tx.GasUsageEstimate()
-	tx.Height = st.Height
+	tx.Height = height
 
 	if err := tx.CalcHashAndSet(); err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to calc hash:", err)
-		return
+		return tx, fmt.Errorf("failed to calc hash: %w", err)
 	}
 
 	// Refresh the scheme state from the node before choosing which key signs.
@@ -616,23 +606,72 @@ func sendWelcomeTransaction(username string, recipient common.Address) {
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
 	if err := tx.Sign(NodeWallet, primary); err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to sign:", err)
-		return
+		return tx, fmt.Errorf("failed to sign: %w", err)
 	}
+	return tx, nil
+}
 
+// nodeHeight reads the node's current height with STAT.
+func nodeHeight() (int64, error) {
+	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	if bytes.Equal(reply, []byte("Timeout")) {
+		return 0, errors.New("timeout getting stats")
+	}
+	sm := statistics.GetStatsManager()
+	st := sm.Stats
+	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
+		return 0, fmt.Errorf("failed to unmarshal stats: %w", err)
+	}
+	return st.Height, nil
+}
+
+// lookupWelcomeTx: DETS on the hash answers "TX" + location + bytes for a
+// transaction the node holds (pool or chain) and a bare "TX" for an unknown
+// one.
+func lookupWelcomeTx(h common.Hash) (bool, int64, error) {
+	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
+	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
+		return false, 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
+	}
+	known := len(reply) > 3
+	height, err := nodeHeight()
+	if err != nil {
+		return false, 0, err
+	}
+	return known, height, nil
+}
+
+func submitWelcomeTx(tx transactionsDefinition.Transaction) error {
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
 	if err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to generate msg:", err)
+		return fmt.Errorf("transaction rejected: failed to generate msg: %w", err) // nothing was sent
+	}
+	return clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...)))
+}
+
+// isExplicitRejection: only the node's own refusal (handleTRAN answers
+// "transaction rejected: ...") proves the transaction was not admitted. A
+// timeout, an empty reply or a reply lost on reconnect may hide an admitted
+// transaction (AUD-M2).
+func isExplicitRejection(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), "transaction rejected")
+}
+
+// submitWelcomeTransaction sends the already claimed, already signed welcome
+// transaction. The claim and the budget reservation are given back only on an
+// explicit rejection; on any other outcome both stay, and a later resend
+// reconciles them against the node by the stored hash.
+func submitWelcomeTransaction(username string, tx transactionsDefinition.Transaction) {
+	err := submitWelcomeFunc(tx)
+	if err == nil {
+		logger.GetLogger().Println("sendWelcomeTransaction: sent", welcomeAmountQWD, "QWD to", tx.TxData.Recipient.GetHex())
 		return
 	}
-
-	// S7-05: a rejected welcome payment is not "sent" - the deferred refund
-	// returns its amount to the faucet budget.
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+	if isExplicitRejection(err) {
 		logger.GetLogger().Println("sendWelcomeTransaction: node rejected the transaction:", err)
+		Faucet.refund(welcomeAmountQWD)
+		releaseWelcomeLogged(username)
 		return
 	}
-	sent = true
-
-	logger.GetLogger().Println("sendWelcomeTransaction: sent", welcomeAmountQWD, "QWD to", recipient.GetHex())
+	logger.GetLogger().Println("sendWelcomeTransaction: outcome unknown (", err, "); claim kept for", username, "tx", tx.Hash.GetHex())
 }

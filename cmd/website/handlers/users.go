@@ -36,6 +36,12 @@ type UserEntry struct {
 	// (or is being sent); set before sending so a double click cannot pay
 	// twice, and cleared again if the payment fails.
 	WelcomePaid bool `json:"welcome_paid,omitempty"`
+	// WelcomeTxHash / WelcomeTxHeight (AUD-M2): the signed welcome transaction
+	// (hex hash) and the height it was stamped with, saved in the same write as
+	// WelcomePaid. A resend asks the node about the hash instead of trusting
+	// the flag or paying blindly; empty on a claim from before this field.
+	WelcomeTxHash   string `json:"welcome_tx_hash,omitempty"`
+	WelcomeTxHeight int64  `json:"welcome_tx_height,omitempty"`
 	// KycApproved: the user passed KYC for the QWD sale, so the website signs
 	// sale vouchers for them (SALE-8, only while the gate is on). Default
 	// false; an admin sets it by hand in users.json with the website STOPPED
@@ -82,6 +88,9 @@ func (u *UserRegistry) load() error {
 		return err
 	}
 	u.warnMissingWalletDirs()
+	if n := u.PaidWithoutHash(); len(n) > 0 {
+		logger.GetLogger().Println("WARNING: welcome payment marked paid without a transaction hash (may have been stranded by a stop before sending; check by hand):", n)
+	}
 	return nil
 }
 
@@ -324,18 +333,21 @@ func (u *UserRegistry) MarkEmailVerified(username string) error {
 	return nil
 }
 
-// ClaimWelcome atomically marks username's welcome payment as taken and
-// reports whether this call took it: only a verified account not paid yet.
-func (u *UserRegistry) ClaimWelcome(username string) (bool, error) {
+// ClaimWelcome atomically marks username's welcome payment as taken, together
+// with the hash and height of the already signed transaction that pays it
+// (AUD-M2: one save, so a crash leaves either nothing or a claim that names its
+// transaction), and reports whether this call took it: only a verified account
+// not paid yet.
+func (u *UserRegistry) ClaimWelcome(username, txHash string, txHeight int64) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e, ok := u.users[username]
 	if !ok || !e.EmailVerified || e.WelcomePaid {
 		return false, nil
 	}
-	e.WelcomePaid = true
+	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = true, txHash, txHeight
 	if err := u.save(); err != nil {
-		e.WelcomePaid = false
+		e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
 		return false, err
 	}
 	return true, nil
@@ -350,10 +362,26 @@ func (u *UserRegistry) ReleaseWelcome(username string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if e, ok := u.users[username]; ok && e.WelcomePaid {
-		e.WelcomePaid = false
+		e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
 		return u.save()
 	}
 	return nil
+}
+
+// PaidWithoutHash lists the accounts marked paid that name no transaction:
+// claims from before WelcomeTxHash. If the process stopped before sending,
+// nothing can tell; the operator checks them by hand.
+func (u *UserRegistry) PaidWithoutHash() []string {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	var out []string
+	for name, e := range u.users {
+		if e.WelcomePaid && e.WelcomeTxHash == "" && e.ReleasedEmail == "" {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // releaseWelcomeLogged releases and logs a failure to persist the release.

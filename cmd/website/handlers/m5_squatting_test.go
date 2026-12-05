@@ -132,7 +132,7 @@ func TestM5ReleasedAccountKeepsCredentials(t *testing.T) {
 		t.Fatal("logins interfere")
 	}
 	// The released account cannot be verified, resent to, or paid.
-	if ok, _ := Users.ClaimWelcome(s1.Username); ok {
+	if ok, _ := Users.ClaimWelcome(s1.Username, "", 0); ok {
 		t.Fatal("released account claimed the welcome payment")
 	}
 	if code, _ := m3Login(t, "vic@example.com", "wrong-pw-9999"); code != 401 {

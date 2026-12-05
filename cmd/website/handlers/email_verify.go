@@ -17,6 +17,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // Email verification. Registration takes an email address (one account per
@@ -46,8 +47,8 @@ var publicURLFunc = func() string {
 }
 
 // payWelcomeFunc sends the welcome payment; tests replace it.
-var payWelcomeFunc = func(username string, recipient common.Address) {
-	go sendWelcomeTransaction(username, recipient)
+var payWelcomeFunc = func(username string, tx transactionsDefinition.Transaction) {
+	go submitWelcomeTransaction(username, tx)
 }
 
 // runAsync runs the slow side of a request (SMTP) off the request; tests run
@@ -278,39 +279,92 @@ func sendVerificationMail(username, email string) error {
 	return nil
 }
 
+// reconcileWelcome handles a resend for an account already marked paid whose
+// transaction hash is stored (AUD-M2). It reports whether the account is free
+// to be paid again (the claim was released) and the message for the user.
+// Only a transaction the node does not know AND whose height window has
+// passed (it can no longer be included) frees the account.
+func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
+	raw, err := hex.DecodeString(e.WelcomeTxHash)
+	var h common.Hash
+	if err != nil || len(raw) != common.HashLength {
+		return false, "The welcome QWD has already been sent to this account."
+	}
+	copy(h[:], raw)
+	known, height, err := welcomeLookupFunc(h)
+	if err != nil {
+		logger.GetLogger().Println("welcome reconcile for", username, "failed:", err)
+		return false, "The welcome payment is being checked. Try again later."
+	}
+	if known {
+		return false, "The welcome QWD has already been sent to this account."
+	}
+	if height <= e.WelcomeTxHeight+common.MaxTransactionAgeBlocks {
+		return false, "The welcome payment is still being processed. Try again later."
+	}
+	// Unknown and out of its window: it never made it. Return the stale
+	// reservation and the claim.
+	Faucet.refund(welcomeAmountQWD)
+	releaseWelcomeLogged(username)
+	return true, ""
+}
+
 // tryPayWelcome pays username its welcome QWD if its address is confirmed and
 // it has not been paid, within the hourly cap and the lifetime budget. It
 // says what happened, for the user.
+//
+// The transaction is built and signed BEFORE the claim, and the claim stores
+// its hash in the same save (AUD-M2).
 func tryPayWelcome(username string) string {
-	claimed, err := Users.ClaimWelcome(username)
+	e := Users.GetEntry(username)
+	if e != nil && e.EmailVerified && e.WelcomePaid {
+		if e.WelcomeTxHash == "" {
+			return "The welcome QWD has already been sent to this account."
+		}
+		retry, msg := reconcileWelcome(username, e)
+		if !retry {
+			return msg
+		}
+	}
+	e = Users.GetEntry(username)
+	if e == nil || !e.EmailVerified || e.WelcomePaid {
+		if e != nil && e.WelcomePaid {
+			return "The welcome QWD has already been sent to this account."
+		}
+		return "Confirm your email address first."
+	}
+	addr := common.Address{}
+	if b, err := hex.DecodeString(e.Address); err != nil || addr.Init(b) != nil {
+		return "The account address is invalid."
+	}
+	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
+		logger.GetLogger().Println("welcome tx hourly cap reached; deferring", username)
+		return "Too many welcome payments this hour. Log in later and use \"Claim welcome QWD\"."
+	}
+	if !Faucet.reserve(welcomeAmountQWD) {
+		logger.GetLogger().Println("welcome tx lifetime budget exhausted; skipping", username)
+		return "The welcome faucet is exhausted."
+	}
+	tx, err := buildWelcomeTxFunc(addr)
 	if err != nil {
+		Faucet.refund(welcomeAmountQWD)
+		logger.GetLogger().Println("welcome tx for", username, "not built:", err)
+		return "The welcome payment could not be prepared. Try again later."
+	}
+	claimed, err := Users.ClaimWelcome(username, tx.Hash.GetHex(), tx.Height)
+	if err != nil {
+		Faucet.refund(welcomeAmountQWD)
 		logger.GetLogger().Println("welcome claim for", username, "failed:", err)
 		return "The welcome payment could not be recorded. Try again later."
 	}
 	if !claimed {
+		Faucet.refund(welcomeAmountQWD)
 		if e := Users.GetEntry(username); e != nil && e.WelcomePaid {
 			return "The welcome QWD has already been sent to this account."
 		}
 		return "Confirm your email address first."
 	}
-	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
-		releaseWelcomeLogged(username)
-		logger.GetLogger().Println("welcome tx hourly cap reached; deferring", username)
-		return "Too many welcome payments this hour. Log in later and use \"Claim welcome QWD\"."
-	}
-	if !Faucet.reserve(welcomeAmountQWD) {
-		releaseWelcomeLogged(username)
-		logger.GetLogger().Println("welcome tx lifetime budget exhausted; skipping", username)
-		return "The welcome faucet is exhausted."
-	}
-	entry := Users.GetEntry(username)
-	addr := common.Address{}
-	if b, err := hex.DecodeString(entry.Address); err != nil || addr.Init(b) != nil {
-		Faucet.refund(welcomeAmountQWD)
-		releaseWelcomeLogged(username)
-		return "The account address is invalid."
-	}
-	payWelcomeFunc(username, addr)
+	payWelcomeFunc(username, tx)
 	return fmt.Sprintf("%d QWD are on their way to your wallet.", welcomeAmountQWD)
 }
 
