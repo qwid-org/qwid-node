@@ -29,6 +29,18 @@ type Item struct {
 	priority int64
 	index    int
 	minIndex int // position in TransactionPool.minQueue
+	// reveal marks a recovery reveal of the main pool whose bind height was
+	// read at admission (bindHeight); protected marks one of the protectCap
+	// oldest-bind lane-eligible reveals, which eviction by price passes over (audit
+	// 2026-12-05 KEYS-12). rIndex is its position in the protected or the
+	// unprotected reveal heap.
+	reveal     bool
+	protected  bool
+	bindHeight int64
+	rIndex     int
+	// eligible: transactionsDefinition.RevealLaneEligible - only such a
+	// reveal is ranked for, and may hold, a protected place.
+	eligible bool
 }
 
 func NewItem(tx transactionsDefinition.Transaction, priority int64) *Item {
@@ -70,6 +82,11 @@ type TransactionPool struct {
 	// block production (incident 2026-09-08). Maintained under rwmutex on every
 	// add / evict / remove.
 	pendingBySender map[[common.AddressLength]byte]int64
+	// Recovery reveals (KEYS-12, revealProtection.go): one per identity
+	// (revealOf), the oldest binds protected from eviction by price.
+	revealOf    map[[common.AddressLength]byte]*Item
+	protectedQ  revealWorstFirst
+	unprotected revealBestFirst
 	// released holds the hashes of main-pool entries that left the pool
 	// without being included (evicted, dropped, flushed). Their D0 bodies are
 	// deleted by SweepReleasedBodies (audit 2026-12-04, D0 leak).
@@ -125,6 +142,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		minQueue:           make(minQueue, 0),
 		items:              map[[common.HashLength]byte]*Item{},
 		pendingBySender:    make(map[[common.AddressLength]byte]int64),
+		revealOf:           make(map[[common.AddressLength]byte]*Item),
 		released:           make(map[[common.HashLength]byte]struct{}),
 		solicited:          make(map[[common.HashLength]byte]time.Time),
 		typePool:           typePool,
@@ -145,6 +163,14 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	var hash [common.HashLength]byte
 	var evicted []byte
 	copy(hash[:], tx.GetHash().GetBytes())
+	// A reveal's bind height, read before the lock: it reads account state.
+	bindHeight, isReveal, eligible := int64(0), false, false
+	if tp.typePool == 0 && tx.IsRecoveryReveal() {
+		if bh, err := RevealBindHeightOf(tx); err == nil {
+			bindHeight, isReveal = bh, true
+			eligible = transactionsDefinition.RevealLaneEligible(tx)
+		}
+	}
 	tp.rwmutex.Lock()
 	// Bans gate ADMISSION to the main pool only. The escrow and multisig pools
 	// hold transfers a block has already put on the chain; a node's own bans
@@ -165,11 +191,27 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 		}
 	}
 	if _, exists := tp.transactions[hash]; !exists {
+		if isReveal {
+			// One reveal per identity, the oldest bind (KEYS-12).
+			cand := &Item{value: hash, bindHeight: bindHeight, eligible: eligible}
+			if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
+				if !revealPreferred(cand, cur) {
+					tp.rwmutex.Unlock()
+					return true, hash[:] // superseded: not pooled
+				}
+				evicted = append([]byte(nil), cur.value[:]...)
+				tp.dropItemLocked(cur)
+			}
+		}
 		tp.transactions[hash] = tx
 		tp.addPendingLocked(tx)
 		item := &Item{}
 		if tp.typePool == uint8(0) {
 			item = NewItem(tx, tx.GetGasPrice())
+			if isReveal {
+				item.reveal, item.bindHeight, item.eligible = true, bindHeight, eligible
+				tp.addRevealLocked(item)
+			}
 		} else if tp.typePool == uint8(1) {
 			item = NewItem(tx, tx.GetHeight()+tx.TxData.EscrowTransactionsDelay)
 		} else if tp.typePool == uint8(2) {
@@ -205,14 +247,10 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 				logger.GetLogger().Println("escrow/multisign pool full: refusing new entry rather than evicting a pending settlement")
 				return false, nil
 			}
+			// The cheapest entry not protected: protectCap leaves at least
+			// half the capacity to priced competition.
 			removed := tp.minQueue[0]
-			tp.removeItemLocked(removed)
-			if evTx, ok := tp.transactions[removed.value]; ok {
-				tp.subPendingLocked(evTx)
-			}
-			delete(tp.transactions, removed.value)
-			delete(tp.items, removed.value)
-			tp.releaseLocked(removed.value)
+			tp.dropItemLocked(removed)
 			evicted = append([]byte(nil), removed.value[:]...)
 		}
 	}
@@ -247,6 +285,9 @@ func (tp *TransactionPool) Clear() int {
 	tp.priorityQueue = make(PriorityQueue, 0)
 	tp.minQueue = make(minQueue, 0)
 	tp.pendingBySender = make(map[[common.AddressLength]byte]int64)
+	tp.revealOf = make(map[[common.AddressLength]byte]*Item)
+	tp.protectedQ = nil
+	tp.unprotected = nil
 	return n
 }
 
@@ -268,6 +309,19 @@ func (tp *TransactionPool) removeItemLocked(item *Item) {
 	if item.minIndex >= 0 && item.minIndex < len(tp.minQueue) && tp.minQueue[item.minIndex] == item {
 		heap.Remove(&tp.minQueue, item.minIndex)
 	}
+	tp.removeRevealLocked(item)
+}
+
+// dropItemLocked takes a pooled entry out without inclusion and releases its
+// D0 body (eviction, a superseded reveal). The caller holds the write lock.
+func (tp *TransactionPool) dropItemLocked(item *Item) {
+	tp.removeItemLocked(item)
+	if tx, ok := tp.transactions[item.value]; ok {
+		tp.subPendingLocked(tx)
+	}
+	delete(tp.transactions, item.value)
+	delete(tp.items, item.value)
+	tp.releaseLocked(item.value)
 }
 
 func (tp *TransactionPool) PeekTransactions(n int, heightOrHash int64) []transactionsDefinition.Transaction {

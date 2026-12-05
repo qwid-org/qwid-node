@@ -16,17 +16,21 @@ func handleFor(t *testing.T, tag byte, realIP [4]byte) [4]byte {
 }
 
 // S2-03: two keys behind one source IP are one witness, not two - they must
-// not "corroborate" a height and stop block production.
+// not "corroborate" a height. The sync target takes the second-highest
+// independent claim, so here it is the one source's own claim, and (since
+// NETWORK-01 for any number of sources) nothing stops block production.
 func TestClaimsFromOneSourceDoNotCorroborate(t *testing.T) {
 	src := [4]byte{203, 0, 113, 90}
 	h1, h2 := handleFor(t, 1, src), handleFor(t, 2, src)
+	h3 := handleFor(t, 5, [4]byte{203, 0, 113, 94})
 	now := time.Now()
 	withClaims(t, map[[4]byte]peerHeightClaim{
 		h1: {height: 1_000_000, timestamp: now},
 		h2: {height: 1_000_000, timestamp: now},
+		h3: {height: 300, timestamp: now},
 	}, func() {
-		if got := corroboratedNetworkHeight(); got != 0 {
-			t.Fatalf("two handles of one source IP corroborated height %d", got)
+		if got, _ := peerNetworkHeight(); got != 300 {
+			t.Fatalf("two handles of one source IP corroborated height %d, want the other source's 300", got)
 		}
 	})
 }
@@ -40,8 +44,8 @@ func TestClaimsFromTwoSourcesCorroborate(t *testing.T) {
 		h1: {height: 500, timestamp: now},
 		h2: {height: 400, timestamp: now},
 	}, func() {
-		if got := corroboratedNetworkHeight(); got != 400 {
-			t.Fatalf("corroborated height %d, want the second-highest independent claim 400", got)
+		if got, _ := peerNetworkHeight(); got != 400 {
+			t.Fatalf("network height %d, want the second-highest independent claim 400", got)
 		}
 	})
 }

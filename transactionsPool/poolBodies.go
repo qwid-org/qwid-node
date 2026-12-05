@@ -135,22 +135,6 @@ func (tp *TransactionPool) IsFull() bool {
 	return tp.priorityQueue.Len() >= tp.maxTransactions
 }
 
-// AdmitsPriority reports whether a candidate of the given priority would stay
-// in the pool: there is room, or it strictly outbids the cheapest entry, which
-// it would evict. A candidate that only ties the cheapest one would be the
-// entry evicted (or one of equal pay), so it is not admitted.
-func (tp *TransactionPool) AdmitsPriority(priority int64) bool {
-	tp.rwmutex.RLock()
-	defer tp.rwmutex.RUnlock()
-	if tp.priorityQueue.Len() < tp.maxTransactions {
-		return true
-	}
-	if len(tp.minQueue) == 0 {
-		return false
-	}
-	return priority > tp.minQueue[0].priority
-}
-
 // KeepBody withdraws a release: the body under hash is not the pool's to
 // delete (D0 held it before this admission - a bx body for a block not
 // applied yet).

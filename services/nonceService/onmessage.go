@@ -67,11 +67,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			nonceTransaction[k] = v[0]
 		}
-		var transaction transactionsDefinition.Transaction
-		for _, v := range nonceTransaction {
-			transaction = v
-			break
-		}
+		transaction := firstNonce(nonceTransaction)
 
 		nonceHeight := transaction.GetHeight()
 		// checking if proper height
@@ -176,7 +172,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		if !services.ProducerMayTry(lastBlock, nonceHeight) {
 			return
 		}
-		rawTxs := transactionsPool.PoolsTx.PeekTransactions(int(common.MaxTransactionsPerBlock), nonceHeight)
+		rawTxs := poolCandidates(transactionsPool.PoolsTx)
 		// Filter out transactions that are already confirmed in the blockchain.
 		// Under concurrent load, the memory pool can still hold transactions that
 		// were confirmed moments ago by a parallel block handler, causing
@@ -190,44 +186,18 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			txs = append(txs, tx)
 		}
-		// Drop escrow cancellations that this block's height would reject.
-		// Without this, one matured cancellation left in the pool fails
+		// Drop what this block's height would reject (FilterUnbuildableTransactions:
+		// without it, one matured escrow cancellation left in the pool fails
 		// CheckBlockTransfers below on every attempt and the node stops
-		// producing blocks entirely.
+		// producing blocks entirely), place usable recovery reveals first
+		// (KEYS-12) and fit the count and gas budgets (QWID-2026-38(a)).
 		//
 		// nonceHeight, not h+1: it is the nonce transaction's height that
 		// becomes the block header height in CreateBlockFromNonceMessage, and
 		// therefore the height CheckBlockTransfers validates against. The two
 		// are equal here thanks to the guard above, but this must not silently
 		// diverge from validation if that guard ever changes.
-		txs = blocks.FilterUnbuildableTransactions(txs, nonceHeight)
-		// Gas-aware selection: keep transactions only while their cumulative gas
-		// fits the block gas limit. Validation caps a block's total gas at
-		// MaxGasUsage (QWID-2026-11); selecting purely by COUNT produced
-		// candidates over that cap, which every node then rejected — and because
-		// nothing was evicted, the same over-budget set was re-selected every
-		// round and no node could produce a block (QWID-2026-38(a)).
-		// PeekTransactions returns the best-paying first, so truncating to the
-		// budget keeps the most valuable transactions.
-		{
-			budgeted := make([]transactionsDefinition.Transaction, 0, len(txs))
-			var gas int64
-			for _, tx := range txs {
-				g := tx.GasUsage
-				if g < 0 {
-					g = 0
-				}
-				if g > common.MaxGasUsagePerBlock {
-					continue // a single transaction over the whole block budget can never fit
-				}
-				if gas+g > common.MaxGasUsagePerBlock {
-					break
-				}
-				gas += g
-				budgeted = append(budgeted, tx)
-			}
-			txs = budgeted
-		}
+		txs = blocks.AssembleCandidate(txs, nonceHeight)
 		// Clean capacity so the producer's merkle root matches the validator's
 		// (both build cleanly now) — see QWID-2026-23 in processBlock.go.
 		txsBytes := make([][]byte, 0, len(txs))
@@ -481,4 +451,37 @@ func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, 2", err)
 	}
+}
+
+// firstNonce picks the nonce a message carries, with its unsigned fields
+// cleared (audit 2026-12-05 NETWORK-02): the nonce's bytes are kept as the
+// oracle proof or attestation a block embeds, so padding outside its hash
+// would ride along into every candidate.
+func firstNonce(nonces map[[2]byte]transactionsDefinition.Transaction) transactionsDefinition.Transaction {
+	var transaction transactionsDefinition.Transaction
+	for _, v := range nonces {
+		transaction = v
+		break
+	}
+	transaction.ClearUnsignedFields()
+	return transaction
+}
+
+// poolCandidates is what the producer reads from pool p: the best-paying
+// MaxTransactionsPerBlock entries, then every pooled recovery reveal not
+// among them (audit 2026-12-05 KEYS-12) - blocks.AssembleCandidate places
+// usable reveals first, so a full block of better-paying transactions must
+// not hide them.
+func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinition.Transaction {
+	txs := p.PeekTransactions(int(common.MaxTransactionsPerBlock), 0)
+	seen := make(map[common.Hash]bool, len(txs))
+	for _, tx := range txs {
+		seen[tx.Hash] = true
+	}
+	for _, tx := range p.PeekRecoveryReveals() {
+		if !seen[tx.Hash] {
+			txs = append(txs, tx)
+		}
+	}
+	return txs
 }

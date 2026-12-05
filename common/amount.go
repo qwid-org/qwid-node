@@ -94,3 +94,14 @@ func ToBaseUnitsChecked(amount float64, decimals uint8) (int64, error) {
 	}
 	return v.Int64(), nil
 }
+
+// AddInt64Checked returns a+b, and false when the sum does not fit an int64
+// (audit 2026-12-05 COORD-06: fee+amount wrapped in the block check and pool
+// admission, turning an unpayable transaction into a payable one).
+func AddInt64Checked(a, b int64) (int64, bool) {
+	s := a + b
+	if (b > 0 && s < a) || (b < 0 && s > a) {
+		return 0, false
+	}
+	return s, true
+}

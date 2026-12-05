@@ -84,9 +84,11 @@ func (mt *Transaction) GasUsageEstimate() int64 {
 }
 
 // runsEVM mirrors the transaction-side part of blocks.isContractCallTx:
-// OptData for a non-delegated recipient.
+// OptData for a non-delegated recipient that is not a recovery address
+// (binds, reveals and commitments carry recovery data, not EVM input, and
+// used to declare 10x their floor for nothing - KEYS-12).
 func (mt *Transaction) runsEVM() bool {
-	if len(mt.TxData.OptData) == 0 {
+	if len(mt.TxData.OptData) == 0 || common.IsRecoveryAddress(mt.TxData.Recipient) {
 		return false
 	}
 	_, err := account.IntDelegatedAccountFromAddress(mt.TxData.Recipient)
@@ -264,10 +266,29 @@ func (mt *Transaction) HashMatchesBody() bool {
 // hash of a stored transaction.
 func (mt *Transaction) hashPreimage() []byte {
 	b := mt.GetBytesWithoutSignature(false)
-	if isDexOperation(mt.TxData.Recipient) {
+	if mt.contractAddressSigned() {
 		b = append(b, mt.ContractAddress.GetBytes()...)
 	}
 	return b
+}
+
+// contractAddressSigned reports whether ContractAddress is part of the hash
+// preimage (a DEX order's token) rather than an execution output.
+func (mt *Transaction) contractAddressSigned() bool {
+	return isDexOperation(mt.TxData.Recipient)
+}
+
+// ClearUnsignedFields empties what the transaction hash does not cover:
+// OutputLogs always, ContractAddress unless it is signed (contractAddressSigned).
+// Block execution writes both; a transaction arriving from outside carries
+// them only as unsigned, unbounded padding (audit 2026-12-05 NETWORK-02), so
+// every receive path clears them before verification, storage or relay. The
+// hash is unchanged.
+func (mt *Transaction) ClearUnsignedFields() {
+	mt.OutputLogs = nil
+	if !mt.contractAddressSigned() {
+		mt.ContractAddress = common.Address{}
+	}
 }
 
 func isDexOperation(recipient common.Address) bool {
@@ -373,6 +394,13 @@ func CheckFromDBPoolTx(prefix []byte, hashTransaction []byte) bool {
 	return isKey
 }
 
+// AmountOutOfRange reports whether an amount lies beyond the total supply in
+// either direction (audit 2026-12-05 COORD-06). It reads MaxTotalSupply at
+// call time: genesis sets it.
+func AmountOutOfRange(amount int64) bool {
+	return amount > common.MaxTotalSupply || amount < -common.MaxTotalSupply
+}
+
 // Verify - checking if hash is correct and signature
 // txKind says in which role a transaction is verified. The gas exemption used
 // to follow from fields the sender chooses - Height==0 meant "genesis", a
@@ -476,6 +504,18 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// F-TX-03).
 	if tx.GetData().Amount < 0 && !(err == nil && n > 0 && n < 512) {
 		logger.GetLogger().Println("transaction amount has to be larger or equal 0")
+		return false
+	}
+	// |Amount| <= MaxTotalSupply, and the same for the locking fields
+	// (audit 2026-12-05 COORD-06). Unbounded, fee+amount wrapped in the pool's
+	// and the block check's balance accounting: a stake of MaxInt64 after a
+	// spend of the whole balance passed the check and applied as a credit of
+	// ~2^63, and a transfer of MaxInt64 passed the check and failed on apply.
+	// With every amount within the supply and the fee within
+	// MaxGasPrice*MaxGasUsage, no such sum can wrap.
+	if AmountOutOfRange(tx.GetData().Amount) || AmountOutOfRange(tx.GetLockedAmount()) ||
+		AmountOutOfRange(tx.GetReleasePerBlock()) {
+		logger.GetLogger().Println("transaction amount is beyond the total supply")
 		return false
 	}
 	// An account is escrow or multisig, never both: such a transaction can

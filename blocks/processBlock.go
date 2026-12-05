@@ -3,8 +3,10 @@ package blocks
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/big"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
 func validateBlockTimestamp(newBlock Block, lastBlock Block, shouldCheck bool) error {
@@ -425,6 +428,12 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		n      int
 	}
 	ownStakeOps := map[stakeOp]bool{}
+	// Rewards drawn so far by each staker's withdrawals (STATE-02), and the
+	// escrow transfers cancelled so far (STATE-03): the second of either is
+	// judged against the parent alone below, and fails when applied after the
+	// first (audit 2026-12-05).
+	withdrawn := rewardWithdrawals{}
+	cancelled := map[common.Hash]bool{}
 	// Keys each sender adds in this block, against the per-identity limit:
 	// each registration is verified against the parent alone (F-TX-04).
 	newKeys := map[[common.AddressLength]byte]map[[common.AddressLength]byte]bool{}
@@ -608,13 +617,27 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 		}
 		amount := poolTx.TxData.Amount
-		total_amount := fee + amount
 		address := poolTx.GetSenderAddress()
+		// Checked (audit 2026-12-05 COORD-06): Verify bounds the amount by the
+		// supply, so this cannot wrap; if it ever did, a wrapped total would
+		// pass the running-balance check below as a credit.
+		total_amount, sumOK := common.AddInt64Checked(fee, amount)
+		if !sumOK {
+			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			if badTxErr == nil {
+				badTxErr = fmt.Errorf("transaction %x: fee+amount overflows: CheckBlockTransfers", hash[:8])
+			}
+			continue
+		}
 		recipientAddress := poolTx.TxData.Recipient
-		if _, isCancellation := poolTx.CancellationTarget(); isCancellation {
+		if target, isCancellation := poolTx.CancellationTarget(); isCancellation {
 			if _, err := validateEscrowCancellation(poolTx, block.GetHeader().Height); err != nil {
 				return 0, 0, fmt.Errorf("invalid escrow cancellation: %w", err)
 			}
+			if cancelled[target] {
+				return 0, 0, fmt.Errorf("invalid escrow cancellation: escrow transaction %x already cancelled in this block", target.GetBytes()[:8])
+			}
+			cancelled[target] = true
 		}
 		// EvaluateSCForBlock cannot execute a deployment from an escrow or
 		// multisig account, so accepting one would charge the fee for a
@@ -654,8 +677,17 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			if _, ok := stakingAccounts[stakingAcc.Address]; ok {
 				stakingAcc = stakingAccounts[stakingAcc.Address]
 			}
-			stakingAcc.StakedBalance += amount
-			stakingAcc.StakingRewards += fee // just using for fee in the local copy
+			staked, stakedOK := common.AddInt64Checked(stakingAcc.StakedBalance, amount)
+			fees, feesOK := common.AddInt64Checked(stakingAcc.StakingRewards, fee) // just using for fee in the local copy
+			if !stakedOK || !feesOK {
+				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				if badTxErr == nil {
+					badTxErr = fmt.Errorf("transaction %x: staking sum overflows: CheckBlockTransfers", hash[:8])
+				}
+				continue
+			}
+			stakingAcc.StakedBalance = staked
+			stakingAcc.StakingRewards = fees
 			stakingAccounts[stakingAcc.Address] = stakingAcc
 			ret := CheckStakingTransaction(poolTx, stakingAccounts[stakingAcc.Address].StakedBalance, stakingAccounts[stakingAcc.Address].StakingRewards, block)
 			if ret == false {
@@ -666,6 +698,13 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("staking transactions checking fails: CheckBlockTransfers")
+				}
+				continue
+			}
+			if wn, isWithdrawal := isRewardWithdrawal(poolTx); isWithdrawal && !withdrawn.draw(address.ByteValue, wn, amount) {
+				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				if badTxErr == nil {
+					badTxErr = fmt.Errorf("reward withdrawals of %s from delegated account %d exceed its rewards in one block: CheckBlockTransfers", address.GetHex(), wn)
 				}
 				continue
 			}
@@ -693,7 +732,8 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		if a, ok := accounts[acc.Address]; ok {
 			cur = a
 		}
-		if cur.Balance-total_amount < 0 {
+		remaining, remOK := common.AddInt64Checked(cur.Balance, -total_amount)
+		if total_amount == math.MinInt64 || !remOK || remaining < 0 {
 			// Unpayable — a transactional-DDoS transaction whose sender lacks the
 			// funds. Drop+ban it and SKIP WITHOUT debiting, so other transactions
 			// from the same sender are still judged against the true balance.
@@ -704,7 +744,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 			continue
 		}
-		cur.Balance -= total_amount
+		cur.Balance = remaining
 		accounts[acc.Address] = cur
 
 	}
@@ -736,6 +776,33 @@ func ProcessBlockTransfers(block Block, reward int64, tree *transactionsPool.Mer
 	takeHoldRefunds()
 	err := processBlockTransfers(block, reward, tree)
 	return takeHoldRefunds(), err
+}
+
+// removeFailedTransaction takes a transaction whose application made block
+// fail out of the pools. In this node's own block it is blocked outright
+// (audit 2026-12-05 STATE-01): the node chose it through its own filter, so
+// ban-counting it let it break up to MaxNumberOfTxBans candidates in a row.
+// In another producer's block it is only ban-counted - that producer chose
+// the order, and may have arranged for an honest transaction to fail.
+func removeFailedTransaction(block Block, hash []byte, tree *transactionsPool.MerkleTree) {
+	height := block.GetHeader().Height
+	if ownBlock(block) {
+		transactionsPool.RemoveBlockBreakingTransactionByHash(hash, height)
+		return
+	}
+	transactionsPool.RemoveBadTransactionByHash(hash, height, tree)
+}
+
+// ownBlock reports whether this node produced block: its delegated account
+// and its active wallet as the operator.
+func ownBlock(block Block) bool {
+	w := wallet.GetActiveWallet()
+	if w == nil {
+		return false
+	}
+	h := block.GetHeader()
+	return h.DelegatedAccount.ByteValue == common.GetDelegatedAccount().ByteValue &&
+		h.OperatorAccount.ByteValue == w.MainAddress.ByteValue
 }
 
 func processBlockTransfers(block Block, reward int64, tree *transactionsPool.MerkleTree) error {
@@ -773,14 +840,12 @@ func processBlockTransfers(block Block, reward int64, tree *transactionsPool.Mer
 
 		err = ProcessTransaction(poolTx, block.GetHeader().Height, block.GetBlockTimeStamp())
 		if err != nil {
-			// remove bad transaction from pool
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			removeFailedTransaction(block, poolTx.Hash.GetBytes(), tree)
 			return err
 		}
 		err = ProcessTransactionsMultiSign(poolTx, block.GetHeader().Height, tree)
 		if err != nil {
-			// remove bad transaction from pool
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			removeFailedTransaction(block, poolTx.Hash.GetBytes(), tree)
 			return err
 		}
 	}
@@ -996,7 +1061,31 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 // this names WHERE inside the funds phase a slow block spends its time.
 const slowApplyThreshold = 300 * time.Millisecond
 
-func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) error {
+// CheckBlockAndTransferFunds validates newBlock on lastBlock and applies it.
+// On an error the state may be partly applied: every caller resets it to the
+// parent (services.ResetAccountsAndBlocksSyncLocked). A panic during
+// application is that error too (audit 2026-12-05 EVM-05): unwinding past the
+// callers left the block half applied, with no reset, and a sync batch's
+// deferred snapshot store could persist that state.
+func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			height := int64(-1)
+			if newBlock != nil {
+				height = newBlock.GetHeader().Height
+			}
+			logger.GetLogger().Printf("PANIC in block application at height %d: %v\n%s", height, r, debug.Stack())
+			// A lock taken without defer on the apply path (state, account,
+			// staking, pool) may still be held: the reset that follows can
+			// then block for good.
+			logger.GetLogger().Printf("WARNING: a panic was recovered in block application at height %d - restart the node: a lock held at the panic may stay held and stall it", height)
+			err = fmt.Errorf("panic in block application at height %d: %v: CheckBlockAndTransferFunds", height, r)
+		}
+	}()
+	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync)
+}
+
+func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) error {
 
 	applyStart := time.Now()
 	var tStakeDep, tTransfers, tSC, tSupply, tPubKeys, tHeader, tProcess, tTxStore time.Duration
@@ -1162,7 +1251,8 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	// common.BlockMutex, so no other block application is reading D0 now;
 	// inside a batch (sync, kept-suffix re-application) it waits for the
 	// batch's end, as a later block of the batch may need such a body.
-	transactionsPool.SweepAfterBlock()
+	// Pooled reveals that can no longer apply leave on every node (KEYS-12).
+	afterBlockPoolCleanup(newBlock.GetHeader().Height)
 	err = ProcessBlockEncryption(*newBlock, lastBlock)
 	if err != nil {
 		// Deliberately logged and not returned: the block itself is valid and has

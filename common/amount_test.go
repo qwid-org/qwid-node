@@ -88,3 +88,28 @@ func TestToBaseUnitsCheckedUsesDecimals(t *testing.T) {
 		}
 	}
 }
+
+// AddInt64Checked reports a wrap instead of returning it (audit 2026-12-05
+// COORD-06: fee+amount wrapped in the block check and pool admission).
+func TestAddInt64Checked(t *testing.T) {
+	cases := []struct {
+		a, b int64
+		sum  int64
+		ok   bool
+	}{
+		{1, 2, 3, true},
+		{math.MaxInt64, 0, math.MaxInt64, true},
+		{math.MaxInt64, 1, 0, false},
+		{100_000, math.MaxInt64, 0, false},
+		{math.MinInt64, -1, 0, false},
+		{math.MinInt64, 0, math.MinInt64, true},
+		{math.MaxInt64, math.MinInt64, -1, true},
+		{-5, 3, -2, true},
+	}
+	for _, c := range cases {
+		sum, ok := AddInt64Checked(c.a, c.b)
+		if ok != c.ok || (ok && sum != c.sum) {
+			t.Errorf("AddInt64Checked(%d, %d) = (%d, %v), want (%d, %v)", c.a, c.b, sum, ok, c.sum, c.ok)
+		}
+	}
+}
