@@ -133,13 +133,13 @@ func TestParseCoinbaseSpotRoundsRatherThanTruncates(t *testing.T) {
 
 func TestParseCoinbaseSpotRejectsBadPayloads(t *testing.T) {
 	cases := map[string]string{
-		"not json":        `<html>rate limited</html>`,
-		"wrong currency":  `{"data":{"amount":"64188.42","currency":"EUR"}}`,
-		"missing amount":  `{"data":{"currency":"USD"}}`,
+		"not json":            `<html>rate limited</html>`,
+		"wrong currency":      `{"data":{"amount":"64188.42","currency":"EUR"}}`,
+		"missing amount":      `{"data":{"currency":"USD"}}`,
 		"amount not a number": `{"data":{"amount":"n/a","currency":"USD"}}`,
-		"zero amount":     `{"data":{"amount":"0","currency":"USD"}}`,
-		"negative amount": `{"data":{"amount":"-5","currency":"USD"}}`,
-		"empty":           ``,
+		"zero amount":         `{"data":{"amount":"0","currency":"USD"}}`,
+		"negative amount":     `{"data":{"amount":"-5","currency":"USD"}}`,
+		"empty":               ``,
 	}
 	for name, body := range cases {
 		if _, err := ParseCoinbaseSpot([]byte(body)); err == nil {
@@ -161,4 +161,23 @@ func TestPollerSurvivesAPermanentlyFailingUpstream(t *testing.T) {
 	if _, ok := CurrentPrice(); ok {
 		t.Fatal("a price was offered although every fetch failed")
 	}
+}
+
+// For now every node submits a fixed QWD/USD price of 0.1 USD per QWD
+// (8-decimal fixed point) instead of a market quote.
+func TestDefaultPriceFeedIsFixedQWDUSD(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	StartPriceFeed(nil, stop)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if p, ok := CurrentPrice(); ok {
+			if p != 10_000_000 {
+				t.Fatalf("default price %d, want 10000000 (0.1 USD per QWD)", p)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("default price feed published no price")
 }

@@ -201,10 +201,10 @@ func main() {
 	// Initialize statistics
 	statistics.InitStatsManager()
 
-	// Keep a BTC/USD quote warm in the background. The nonce path reads the
-	// cache without blocking, so an unreachable feed costs this node its
-	// contribution to the price median and nothing else — never a stalled
-	// block. Runs for the process lifetime; nothing closes the channel.
+	// Keep the price quote warm in the background: for now the fixed QWD/USD
+	// price of 0.1 USD per QWD (oracles.FixedQWDUSDPrice). The nonce path
+	// reads the cache without blocking. Runs for the process lifetime;
+	// nothing closes the channel.
 	oracles.StartPriceFeed(nil, make(chan struct{}))
 
 	//Load Main Blockchain

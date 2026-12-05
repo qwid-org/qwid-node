@@ -178,7 +178,7 @@ carry at most 2/3 of the stake) is the parent's carried forward, never 0. Contra
 precompile, the price its PARENT established (`Block.withContractPrice`, set by
 `EvaluateSmartContracts(bl, lastBlock)`; F-CONS-02): the producer decides
 whether its own block updates the price and orders its transactions. RPC views
-on a stored block see that block's own price. The price is the STAKE-weighted median of the embedded
+on a stored block see that block's own price. Nodes currently submit a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000, the default of `oracles.StartPriceFeed`; `FetchBTCUSD` is the old test-network market feed). The price is the STAKE-weighted median of the embedded
 submissions (`oracles.stakeWeightedMedian`, audit 2026-11-12 F-CONS-02; at an
 exact half split, the midpoint of the two prices) - each delegated account no
 longer counts once, which let a few minimum-stake accounts set the price.

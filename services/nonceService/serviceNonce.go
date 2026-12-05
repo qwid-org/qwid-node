@@ -112,7 +112,7 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 	optData := common.GetByteInt64(h)
 	optData = append(optData, lastBlockHash...)
 
-	// The real BTC/USD quote, taken from the cache the background price feed
+	// The QWD/USD quote (for now the fixed 0.1, oracles.FixedQWDUSDPrice), taken from the cache the background price feed
 	// keeps warm (oracles.StartPriceFeed). This read never blocks and never
 	// fails: a node whose feed is down submits 0, which GeneratePriceData skips,
 	// so it drops out of the median instead of dragging it with a made-up
