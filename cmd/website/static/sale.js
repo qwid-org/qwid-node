@@ -22,7 +22,9 @@
         'error SoldOut(uint64 qwd, uint64 remaining)', 'error ZeroQwd()', 'error BadStatus(uint8 status)',
         'error TooLate()', 'error TooEarly()', 'error NotBuyer()', 'error TransferFailed()',
         'error VoucherRequired()', 'error BadVoucher()', 'error VoucherExpired()', 'error VoucherUsed()',
-        'error VoucherAmount()', 'error CapExceeded(uint256 bought, uint256 cap)', 'error EnforcedPause()'
+        'error VoucherAmount()', 'error CapExceeded(uint256 bought, uint256 cap)', 'error EnforcedPause()',
+        // Owner/deploy-time only (final review I3/I4); listed so a revert still decodes by name.
+        'error BadFeedDecimals(uint8 decimals)', 'error RemainingTooLarge(uint64 remaining)'
     ];
     const ERC20_ABI = [
         'function allowance(address owner, address spender) view returns (uint256)',

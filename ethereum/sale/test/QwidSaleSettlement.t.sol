@@ -8,6 +8,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {QwidSale} from "../src/QwidSale.sol";
 import {MockFeed} from "./mocks/MockFeed.sol";
 import {MockUSDC} from "./mocks/MockUSDC.sol";
+import {MockFeedDecimals} from "./mocks/MockFeedDecimals.sol";
 
 /// @dev Buyer that tries to re-enter refund() from its receive hook.
 contract ReentrantBuyer {
@@ -463,6 +464,53 @@ contract QwidSaleSettlementTest is Test {
         vm.stopPrank();
         assertEq(uint8(_status(id)), uint8(QwidSale.Status.Accepted));
         assertFalse(sale.usedQwidTx(txh));
+    }
+
+    // ---- int64 bounds of remainingQwd (final review I3) ----
+
+    function test_setRemainingQwd_aboveInt64Max_reverts() public {
+        uint64 max = uint64(type(int64).max);
+        vm.startPrank(owner);
+        vm.expectRevert(abi.encodeWithSelector(QwidSale.RemainingTooLarge.selector, max + 1));
+        sale.setRemainingQwd(max + 1);
+        sale.setRemainingQwd(max);
+        vm.stopPrank();
+        assertEq(sale.remainingQwd(), max);
+    }
+
+    function test_refund_saturatesRemainingAtInt64Max() public {
+        uint256 id = _buyETH();
+        uint64 max = uint64(type(int64).max);
+        vm.prank(owner);
+        sale.setRemainingQwd(max);
+        vm.prank(owner);
+        sale.ownerRefund(id);
+        assertEq(sale.remainingQwd(), max);
+        assertEq(uint8(_status(id)), uint8(QwidSale.Status.Refunded));
+    }
+
+    function test_refund_nearInt64Max_capsInsteadOfAdding() public {
+        uint256 id = _buyETH();
+        uint64 max = uint64(type(int64).max);
+        vm.prank(owner);
+        sale.setRemainingQwd(max - 1);
+        vm.prank(confirmer);
+        sale.reject(id);
+        assertEq(sale.remainingQwd(), max);
+    }
+
+    // ---- feed decimals (final review I4) ----
+
+    function test_constructor_feedWith18Decimals_reverts() public {
+        MockFeedDecimals f18 = new MockFeedDecimals(18);
+        vm.expectRevert(abi.encodeWithSelector(QwidSale.BadFeedDecimals.selector, uint8(18)));
+        new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f18)), PRICE);
+    }
+
+    function test_constructor_feedWith8Decimals_ok() public {
+        MockFeedDecimals f8 = new MockFeedDecimals(8);
+        QwidSale s = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f8)), PRICE);
+        assertEq(address(s.ethUsdFeed()), address(f8));
     }
 
     // ---- zero-address guards ----

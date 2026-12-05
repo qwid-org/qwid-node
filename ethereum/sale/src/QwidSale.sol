@@ -12,8 +12,8 @@ import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 
 /// @notice Sale of native QWID (QWD) for ETH or USDC. The buyer's payment is held
-/// here until the Foundation delivers QWD on the QWID chain (settlement is added
-/// in later tasks). QWD amounts are int64 base units (8 decimals).
+/// here until the Foundation delivers QWD on the QWID chain and the confirmer
+/// confirms the delivery. QWD amounts are int64 base units (8 decimals).
 contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     using SafeERC20 for IERC20;
 
@@ -55,6 +55,8 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     error VoucherUsed();
     error VoucherAmount();
     error CapExceeded(uint256 bought, uint256 cap);
+    error BadFeedDecimals(uint8 decimals);
+    error RemainingTooLarge(uint64 remaining);
 
     event Accepted(uint256 indexed id);
     event Confirmed(uint256 indexed id, bytes32 qwidTxHash);
@@ -74,8 +76,12 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     /// @dev Purchase size limits in USD (8 decimals). maxUsd == 0 means unconfigured: the sale is closed.
     uint256 public minUsd;
     uint256 public maxUsd;
-    /// @dev QWD (base units) still on offer; 0 until the owner sets it.
+    /// @dev QWD (base units) still on offer; 0 until the owner sets it. Never above int64 max
+    /// (the QWID chain's amount type), so a refund adding back cannot overflow.
     uint64 public remainingQwd;
+    uint64 private constant MAX_QWD = uint64(type(int64).max);
+    /// @dev The USD arithmetic assumes an 8-decimal ETH/USD feed.
+    uint8 private constant FEED_DECIMALS = 8;
     uint256 public maxFeedAge = 3600;
 
     uint256 public nextId = 1;
@@ -110,6 +116,8 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         uint256 priceUsd_
     ) Ownable(owner_) EIP712("QwidSale", "1") {
         if (confirmer_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
+        uint8 d = ethUsdFeed_.decimals();
+        if (d != FEED_DECIMALS) revert BadFeedDecimals(d);
         confirmer = confirmer_;
         treasury = treasury_;
         usdc = usdc_;
@@ -223,6 +231,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     }
 
     function setRemainingQwd(uint64 remaining) external onlyOwner {
+        if (remaining > MAX_QWD) revert RemainingTooLarge(remaining);
         remainingQwd = remaining;
     }
 
@@ -263,7 +272,9 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     /// @dev Effects first, then the payout; callers are nonReentrant.
     function _refund(uint256 id, Purchase storage p) private {
         p.status = Status.Refunded;
-        remainingQwd += p.qwdAmount;
+        // Saturating: an overflow here would block every refund.
+        uint256 restored = uint256(remainingQwd) + p.qwdAmount;
+        remainingQwd = restored > MAX_QWD ? MAX_QWD : uint64(restored);
         boughtUsd[p.buyer] -= _purchaseUsd[id];
         emit Refunded(id, msg.sender);
         _pay(p.asset, p.buyer, p.amountPaid);
@@ -343,7 +354,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     /// @dev Rounds down (against the buyer); the result must fit the chain's int64 amounts.
     function _qwdFor(uint256 usd) private view returns (uint64) {
         uint256 qwd = usd * 1e8 / priceUsd;
-        if (qwd == 0 || qwd > uint256(uint64(type(int64).max))) revert ZeroQwd();
+        if (qwd == 0 || qwd > uint256(MAX_QWD)) revert ZeroQwd();
         return uint64(qwd);
     }
 }
