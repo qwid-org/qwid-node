@@ -183,12 +183,20 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 	seed := make([]byte, 32)
 	seed[0], seed[1] = byte(h), byte(h>>8)
 	bl.BaseBlock.RandCommit, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = blocks.RandaoFields(parent, h, nil, seed)
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, k.op, delegated, parent, h)
+	sealH2Block(t, k, &bl)
+	return bl
+}
+
+// sealH2Block recomputes bl's body hash, header signature (by k), header hash
+// and block hash, after its body was built or changed.
+func sealH2Block(t *testing.T, k *h2Key, bl *blocks.Block) {
+	t.Helper()
 	body, err := bl.BaseBlock.CalcBodyHash()
 	if err != nil {
 		t.Fatal(err)
 	}
 	bl.BaseBlock.BaseHeader.BodyHash = body
-	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, k.op, delegated, parent, h)
 	digest, err := bl.BaseBlock.BaseHeader.HeaderSigningMessage()
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +221,6 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 		t.Fatal(err)
 	}
 	bl.BlockHash = hash
-	return bl
 }
 
 // h2Branch builds n blocks by k on parent; the first may skew its difficulty.
