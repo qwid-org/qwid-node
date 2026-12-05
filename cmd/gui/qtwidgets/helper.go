@@ -133,11 +133,16 @@ func openingCommitmentsGUI(registerPrimary bool) (spare common.Address, recovery
 }
 
 // openingCommitmentsFromPUBA is openingCommitmentsGUI on the node's PUBA
-// reply; ok=false without an error when the node cannot say.
+// reply; an error when the reply does not parse - the node did not say which
+// keys are registered, and a plain self-registration would open the account
+// without its commitments.
 func openingCommitmentsFromPUBA(w *wallet.Wallet, reply []byte, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
 	keys, perr := wallet.ParsePUBA(reply)
 	if perr != nil {
-		return common.Address{}, nil, false, nil
+		if len(reply) > 80 {
+			reply = reply[:80]
+		}
+		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
 	}
 	return w.OpeningCommitments(keys, registerPrimary)
 }

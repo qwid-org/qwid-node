@@ -412,7 +412,9 @@ ChainTag ‖ LB(seed) ‖ main ‖ uint32 n)` and `wallet.RandaoSeed` = `H(LB("Q
 one is useless on another - and refused while the tag is unset. Only
 `ErrNoRecoveryPhrase` lets an account open without a recovery commitment
 (`Wallet.OpeningCommitments`); any other derivation error, the unset tag above
-all, stops the opening. A producer that cannot derive a RANDAO seed produces no
+all, stops the opening - and so does a PUBA reply the web UI or Qt wallet
+cannot parse ("node did not answer which keys are registered - try again"), which
+used to send a plain self-registration without commitments. A producer that cannot derive a RANDAO seed produces no
 block (`services.ErrRandaoSeedUnavailable`).
 
 **Consensus rules that go with it** (valid from genesis, no activation height;

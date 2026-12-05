@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -54,5 +55,27 @@ func TestWebUIOpeningRefusedWhenRecoveryDerivationFails(t *testing.T) {
 	_, rec, ok, err = openingCommitmentsFromPUBA(wl, []byte(`{}`), true)
 	if err != nil || !ok || len(rec) != common.AddressLength {
 		t.Fatalf("opening with the tag: rec %x ok %v err %v", rec, ok, err)
+	}
+}
+
+// Final review M1: a PUBA reply that does not parse ("Timeout", an error
+// text) says nothing about the identity's keys. The opening must be refused
+// with a clear message - sending it as a plain self-registration would open
+// the account without its spare and recovery commitments.
+func TestWebUIOpeningRefusedWhenNodeDoesNotAnswerPUBA(t *testing.T) {
+	wl := phraseTestWallet(t)
+	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
+	for _, reply := range [][]byte{[]byte("Timeout"), nil, []byte("request not sent: node unreachable")} {
+		spare, rec, ok, err := openingCommitmentsFromPUBA(wl, reply, true)
+		if err == nil || !strings.Contains(err.Error(), "node did not answer which keys are registered - try again") {
+			t.Fatalf("PUBA reply %q: err %v", reply, err)
+		}
+		if ok || rec != nil || spare != (common.Address{}) {
+			t.Fatalf("PUBA reply %q: commitments returned with the error", reply)
+		}
+	}
+	// The account already open (commitments on record): no opening, no error.
+	if _, _, ok, err := openingCommitmentsFromPUBA(wl, []byte(`{"spareCommit":"`+strings.Repeat("ab", common.AddressLength)+`"}`), true); ok || err != nil {
+		t.Fatalf("account already open: ok %v err %v", ok, err)
 	}
 }

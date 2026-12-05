@@ -1489,10 +1489,11 @@ func registrationSignPrimary(wl *wallet.Wallet, registerPrimary, defaultPrimary 
 // commitment address and carries the spare key's ADDRESS and the recovery
 // commitment C_0 (transactionsDefinition.CommitmentRegistration), so the
 // spare's public key stays unpublished until it is needed.
-// ok=false when the identity already has commitments - or when the node
-// cannot say, in which case it stays a plain self-registration. An error when
-// the recovery commitment of a phrase wallet cannot be derived: the caller
-// sends nothing (stage 2A, GENESIS-02).
+// ok=false when the identity already has commitments. An error when the node
+// does not say which keys are registered (its PUBA reply does not parse), or
+// when the recovery commitment of a phrase wallet cannot be derived: the
+// caller sends nothing (stage 2A, GENESIS-02) - a plain self-registration
+// would open the account without its commitments.
 func openingCommitments(wl *wallet.Wallet, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
 	reply := clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))
 	return openingCommitmentsFromPUBA(wl, reply, registerPrimary)
@@ -1502,7 +1503,10 @@ func openingCommitments(wl *wallet.Wallet, registerPrimary bool) (spare common.A
 func openingCommitmentsFromPUBA(wl *wallet.Wallet, reply []byte, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
 	keys, perr := wallet.ParsePUBA(reply)
 	if perr != nil {
-		return common.Address{}, nil, false, nil
+		if len(reply) > 80 {
+			reply = reply[:80]
+		}
+		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
 	}
 	return wl.OpeningCommitments(keys, registerPrimary)
 }

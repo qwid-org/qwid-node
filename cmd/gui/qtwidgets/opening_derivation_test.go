@@ -2,6 +2,7 @@ package qtwidgets
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -46,5 +47,12 @@ func TestGUIOpeningRefusedWhenRecoveryDerivationFails(t *testing.T) {
 	_, rec, ok, err = openingCommitmentsFromPUBA(&w, []byte(`{}`), true)
 	if err != nil || !ok || len(rec) != common.AddressLength {
 		t.Fatalf("opening with the tag: rec %x ok %v err %v", rec, ok, err)
+	}
+
+	// Final review M1: a PUBA reply that does not parse refuses the opening
+	// instead of sending it without commitments.
+	if _, rec, ok, err = openingCommitmentsFromPUBA(&w, []byte("Timeout"), true); err == nil ||
+		!strings.Contains(err.Error(), "node did not answer which keys are registered - try again") || ok || rec != nil {
+		t.Fatalf("PUBA timeout: rec %x ok %v err %v", rec, ok, err)
 	}
 }
