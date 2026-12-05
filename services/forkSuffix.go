@@ -371,9 +371,10 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 	}
 	// One D0 sweep for the whole re-application, at its end (audit
 	// 2026-12-04, D0 leak): a later kept block may need a released body.
-	endBatch := transactionsPool.BeginBlockBatch()
-	applied := reapplyKept(base, m.OldTip)
-	endBatch()
+	applied := func() int {
+		defer transactionsPool.BeginBlockBatch()()
+		return reapplyKept(base, m.OldTip)
+	}()
 	clearKeptSuffix()
 	logger.GetLogger().Printf("re-applied %d kept block(s); height %d", applied, common.GetHeight())
 	return applied > 0
