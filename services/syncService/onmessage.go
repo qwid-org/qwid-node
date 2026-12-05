@@ -56,6 +56,15 @@ var (
 	syncProcessMutex     sync.Mutex
 )
 
+// maxPendingDials is the global budget of discovery dials in flight (NP-H12).
+func maxPendingDials() int { return 3 * common.MaxPeersConnected }
+
+// reserveDialSlot reports whether another discovery dial may start. The caller
+// holds connectingPeersMutex and adds the dial's key right after a true answer;
+// a dial over the budget is skipped (discovery repeats in every 'hi'), never
+// queued. The slot is freed when the dial's goroutine deletes its key.
+func reserveDialSlot() bool { return len(connectingPeers) < maxPendingDials() }
+
 // peerHeightClaim tracks a peer's claimed height with timestamp
 type peerHeightClaim struct {
 	height    int64
@@ -574,11 +583,18 @@ func OnMessage(addr [4]byte, m []byte) {
 				if tcpip.IsSelfIP(ip4) {
 					continue
 				}
+				// NP-H12: only globally routable addresses are dialled on a
+				// peer's say-so (LAN/loopback/reserved ranges would aim the node
+				// at its own network), unless whitelisted, operator-configured
+				// or ALLOW_PRIVATE_PEERS=true.
+				if !tcpip.DiscoveredPeerDialable(ip4) {
+					continue
+				}
 				// Connection maps are keyed by peer handle, so "is this address
 				// already connected" must translate through the handle table.
 				connectingPeersMutex.Lock()
 				copy(topicip[:2], tcpip.NonceTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] {
+				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
 					connectingPeers[topicip] = true
 					go func(pip [4]byte, key [6]byte) {
 						nonceServices.StartSubscribingNonceMsg(pip)
@@ -588,7 +604,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.SyncTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] {
+				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
 					connectingPeers[topicip] = true
 					go func(pip [4]byte, key [6]byte) {
 						StartSubscribingSyncMsg(pip)
@@ -598,7 +614,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.TransactionTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] {
+				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
 					connectingPeers[topicip] = true
 					go func(pip [4]byte, key [6]byte) {
 						transactionServices.StartSubscribingTransactionMsg(pip)

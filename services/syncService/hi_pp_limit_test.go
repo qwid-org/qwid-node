@@ -7,6 +7,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/message"
+	"github.com/qwid-org/qwid-node/tcpip"
 )
 
 // S2-04: one 'hi' must not start a dial lifecycle per advertised address -
@@ -17,6 +18,8 @@ func TestHiDialsAtMostMaxPeersSharedInHi(t *testing.T) {
 	storeTestChain(t, 2)
 	withMyIP(t, [4]byte{10, 0, 0, 7})
 	withGenesisHash(t, bytes.Repeat([]byte{0x11}, 32))
+	tcpip.AllowPrivatePeers = true // the test dials reserved addresses on purpose
+	t.Cleanup(func() { tcpip.AllowPrivatePeers = false })
 	pp := [][]byte{}
 	for i := 0; i < 300; i++ {
 		pp = append(pp, []byte{240, 201, byte(i >> 8), byte(i)}) // reserved, unroutable

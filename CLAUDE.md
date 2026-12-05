@@ -267,6 +267,11 @@ DELEGATED_ACCOUNT=1          # Staking account (1-254, use 1 for genesis node)
 REWARD_PERCENTAGE=200        # Operator reward (0-500, where 500=50%)
 NODE_IP=<your_external_ip>
 WHITELIST_IP=<optional_ip>   # IP to EXEMPT from banning/rate-limiting (never banned)
+ALLOW_PRIVATE_PEERS=true     # Optional, default OFF (NP-H12). Peer addresses learned from other peers' `hi` messages are dialled only
+                             # when global unicast (not loopback, private, CGNAT 100.64/10, link-local, multicast, reserved,
+                             # documentation) and while at most 3*MaxPeersConnected discovery dials are in flight. Set true for
+                             # LAN/devnet setups (e.g. the Docker 3-node harness). WHITELIST_IP addresses and the CLI peer
+                             # arguments are always dialled; NODE_IP / NODE_IP_SELF_NONCE are operator dials, never scoped.
 BLACKLIST_IP=<optional_ips>  # Comma-separated IPs to PERMANENTLY ban (no inbound/outbound/discovery connections; overrides whitelist)
 HEIGHT_OF_NETWORK=<current_height>  # Sync target while the local chain is BELOW it: this value
                                     # overrides the height derived from peers. Once the local

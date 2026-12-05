@@ -168,6 +168,7 @@ func init() {
 	logger.GetLogger().Printf("Successfully set NODE_IP to %d.%d.%d.%d", int(MyIP[0]), int(MyIP[1]), int(MyIP[2]), int(MyIP[3]))
 	validPeersConnected[MyIP] = 100
 	validPeersConnected[MyIPSelfNonce] = 100
+	AllowPrivatePeers = os.Getenv("ALLOW_PRIVATE_PEERS") == "true"
 	// Get BLACKLIST_IP environment variable (comma-separated, permanent bans)
 	ips = os.Getenv("BLACKLIST_IP")
 	if ips != "" {

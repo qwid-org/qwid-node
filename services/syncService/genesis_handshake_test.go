@@ -77,6 +77,9 @@ const maxFreshPPAddrs = 1 << 24
 // does; -count=200 over the tests that call this consumes a few hundred.
 func freshPPAddr(t *testing.T) []byte {
 	t.Helper()
+	// NP-H12: these addresses are reserved ones; lift the discovery scope.
+	tcpip.AllowPrivatePeers = true
+	t.Cleanup(func() { tcpip.AllowPrivatePeers = false })
 	n := atomic.AddUint32(&ppAddrCounter, 1)
 	if n >= maxFreshPPAddrs {
 		t.Fatalf("freshPPAddr: exhausted its %d-address space at call %d - widen it further before trusting its uniqueness guarantee", maxFreshPPAddrs, n)
