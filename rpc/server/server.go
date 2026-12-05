@@ -231,7 +231,10 @@ func candidateVerificationKeys(operation string, payload []byte, primary bool) [
 		}
 		return walletKeysHoldingAddress(addr, primary)
 	}
-	if nodeLevelOperations[operation] {
+	// AUD-M7: the unnamed CNCL (a bare hash) resolves its owner from the
+	// node's active wallet (callerAddress), so only that wallet's keys may
+	// authenticate it - exactly like MINE.
+	if nodeLevelOperations[operation] || operation == "CNCL" {
 		return schemeHalves(activeWalletKeys(), primary)
 	}
 	return everyLocalWalletKey(primary)
