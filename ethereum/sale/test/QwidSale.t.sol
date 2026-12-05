@@ -195,4 +195,22 @@ contract QwidSaleTest is Test {
         sale.pause();
         vm.stopPrank();
     }
+
+    function test_ownershipTransferIsTwoStep() public {
+        address newOwner = address(0xBEEF);
+        vm.prank(owner);
+        sale.transferOwnership(newOwner);
+        assertEq(sale.owner(), owner);
+        assertEq(sale.pendingOwner(), newOwner);
+        vm.prank(newOwner);
+        sale.acceptOwnership();
+        assertEq(sale.owner(), newOwner);
+    }
+
+    function test_renounceOwnershipReverts() public {
+        vm.prank(owner);
+        vm.expectRevert(QwidSale.RenounceDisabled.selector);
+        sale.renounceOwnership();
+        assertEq(sale.owner(), owner);
+    }
 }

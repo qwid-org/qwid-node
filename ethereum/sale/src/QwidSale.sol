@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -11,7 +12,7 @@ import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/Aggre
 /// @notice Sale of native QWID (QWD) for ETH or USDC. The buyer's payment is held
 /// here until the Foundation delivers QWD on the QWID chain (settlement is added
 /// in later tasks). QWD amounts are int64 base units (8 decimals).
-contract QwidSale is Ownable, Pausable, ReentrancyGuard {
+contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     enum Asset { ETH, USDC }
@@ -115,6 +116,13 @@ contract QwidSale is Ownable, Pausable, ReentrancyGuard {
     }
 
     // ---- owner ----
+
+    error RenounceDisabled();
+
+    /// @dev Settlement and refunds depend on the owner; renouncing would strand pending funds.
+    function renounceOwnership() public view override onlyOwner {
+        revert RenounceDisabled();
+    }
 
     function setPrice(uint256 priceUsd_) external onlyOwner {
         priceUsd = priceUsd_;
