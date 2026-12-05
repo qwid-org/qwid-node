@@ -264,10 +264,29 @@ func (mt *Transaction) HashMatchesBody() bool {
 // hash of a stored transaction.
 func (mt *Transaction) hashPreimage() []byte {
 	b := mt.GetBytesWithoutSignature(false)
-	if isDexOperation(mt.TxData.Recipient) {
+	if mt.contractAddressSigned() {
 		b = append(b, mt.ContractAddress.GetBytes()...)
 	}
 	return b
+}
+
+// contractAddressSigned reports whether ContractAddress is part of the hash
+// preimage (a DEX order's token) rather than an execution output.
+func (mt *Transaction) contractAddressSigned() bool {
+	return isDexOperation(mt.TxData.Recipient)
+}
+
+// ClearUnsignedFields empties what the transaction hash does not cover:
+// OutputLogs always, ContractAddress unless it is signed (contractAddressSigned).
+// Block execution writes both; a transaction arriving from outside carries
+// them only as unsigned, unbounded padding (audit 2026-12-05 NETWORK-02), so
+// every receive path clears them before verification, storage or relay. The
+// hash is unchanged.
+func (mt *Transaction) ClearUnsignedFields() {
+	mt.OutputLogs = nil
+	if !mt.contractAddressSigned() {
+		mt.ContractAddress = common.Address{}
+	}
 }
 
 func isDexOperation(recipient common.Address) bool {

@@ -67,11 +67,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			nonceTransaction[k] = v[0]
 		}
-		var transaction transactionsDefinition.Transaction
-		for _, v := range nonceTransaction {
-			transaction = v
-			break
-		}
+		transaction := firstNonce(nonceTransaction)
 
 		nonceHeight := transaction.GetHeight()
 		// checking if proper height
@@ -481,4 +477,18 @@ func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, 2", err)
 	}
+}
+
+// firstNonce picks the nonce a message carries, with its unsigned fields
+// cleared (audit 2026-12-05 NETWORK-02): the nonce's bytes are kept as the
+// oracle proof or attestation a block embeds, so padding outside its hash
+// would ride along into every candidate.
+func firstNonce(nonces map[[2]byte]transactionsDefinition.Transaction) transactionsDefinition.Transaction {
+	var transaction transactionsDefinition.Transaction
+	for _, v := range nonces {
+		transaction = v
+		break
+	}
+	transaction.ClearUnsignedFields()
+	return transaction
 }

@@ -268,6 +268,9 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
+						// Unsigned and unbounded; block execution writes its own
+						// (NETWORK-02).
+						t.ClearUnsignedFields()
 						if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) ||
 							transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()) {
 							resMutex.Lock()
@@ -408,36 +411,30 @@ func OnMessage(addr [4]byte, m []byte) {
 		// request used (AUD-FINAL I2): requests are sent under TT, and the
 		// requester's tx handler takes TT only - an answer under another
 		// field would be refused and its sender charged.
-		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
-		for _, v := range txn {
-			topic := tcpip.TransactionTopic
-			txs := []transactionsDefinition.Transaction{}
-			for _, hs := range v {
-				// First try to load from Pool
-				t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hs)
-				if err != nil {
-					// If not in Pool, try to load from confirmed DB
-					t, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hs)
-					if err != nil {
-						// If not in confirmed DB, try bad transaction DB
-						t, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hs)
-						if err != nil {
-							logger.GetLogger().Println("cannot load transaction from Pool, DB, or BadTx", err)
-							continue
-						}
-					}
-				}
-				if len(t.GetBytes()) > 0 {
-					txs = append(txs, t)
-				}
-			}
-			for _, transactionMsg := range GenerateTransactionMsgs(txs, []byte("tx"), topic) {
-				if !Send(addr, transactionMsg.GetBytes()) {
-					logger.GetLogger().Println("could not send transaction in sync")
-				}
-			}
-			logger.GetLogger().Println("SENT transaction is sync st to ", addr[:])
+		//
+		// One answer per request, de-duplicated and cut at one message's
+		// byte budget (audit 2026-12-05 NETWORK-02): one st naming a stored
+		// 4 MB body 64 times made the node load and queue 64 copies. A
+		// requester whose answer stopped at the budget asks again for what
+		// it still lacks.
+		if SendChannelCongested() {
+			noteDroppedSend()
+			return
 		}
+		budget := newAnswerBudget()
+		txs := []transactionsDefinition.Transaction{}
+		for _, v := range amsg.(message.TransactionsMessage).GetTransactionsBytes() {
+			txs = append(txs, budget.collect(v, loadForSt)...)
+		}
+		if len(txs) == 0 {
+			return
+		}
+		for _, transactionMsg := range GenerateTransactionMsgs(txs, []byte("tx"), tcpip.TransactionTopic) {
+			if !Send(addr, transactionMsg.GetBytes()) {
+				logger.GetLogger().Println("could not send transaction in sync")
+			}
+		}
+		logger.GetLogger().Println("SENT transaction is sync st to ", addr[:], "count:", len(txs))
 	case "bt":
 		// A bt answer is a multi-MB message. When the outbound channel is
 		// already backed up it would only be dropped on the way out (NP-M10) -
@@ -446,17 +443,19 @@ func OnMessage(addr [4]byte, m []byte) {
 			noteDroppedSend()
 			return
 		}
+		// De-duplicated and cut at one message's byte budget per request,
+		// as st (audit 2026-12-05 NETWORK-02); the requester re-asks for the
+		// hashes still missing after its retry interval.
+		budget := newAnswerBudget()
 		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
 		for topic, v := range txn {
-			txs := []transactionsDefinition.Transaction{}
-			for _, hs := range v {
-				t, ok := loadForBt(hs, func(t transactionsDefinition.Transaction) bool {
+			txs := budget.collect(v, func(hs []byte) (transactionsDefinition.Transaction, bool) {
+				return loadForBt(hs, func(t transactionsDefinition.Transaction) bool {
 					return t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
 				})
-				if !ok {
-					continue
-				}
-				txs = append(txs, t)
+			})
+			if len(txs) == 0 {
+				continue
 			}
 			logger.GetLogger().Println("  Found", len(txs), "transactions to send")
 			for _, transactionMsg := range GenerateTransactionMsgs(txs, []byte("bx"), topic) {
@@ -551,6 +550,9 @@ func (a admission) String() string {
 // registrations, recovery reveals (signed by the new key), address reveals and
 // the committed spare verify through it as they did.
 func admitToPool(t transactionsDefinition.Transaction) admission {
+	// Unsigned and unbounded: what is pooled, stored and relayed is the
+	// signed transaction alone (audit 2026-12-05 NETWORK-02).
+	t.ClearUnsignedFields()
 	if !admissibleTxHeight(t.GetHeight()) {
 		return refusedHeight
 	}
@@ -665,6 +667,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 // is, since the block needs it whatever the pool holds. The D0 sweep keeps it
 // for the expectation window (KeepSolicitedBody).
 func admitSolicited(t transactionsDefinition.Transaction) admission {
+	t.ClearUnsignedFields() // NETWORK-02, as admitToPool
 	h := t.Hash.GetBytes()
 	if !t.HashMatchesBody() {
 		return refusedSignature
@@ -832,4 +835,63 @@ func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) bool) 
 		return t, false
 	}
 	return t, true
+}
+
+// answerBudget bounds one st or bt answer (audit 2026-12-05 NETWORK-02): each
+// requested hash is loaded at most once, and loading stops once the bodies
+// collected fill one transaction message (MaxTxMessageBytes, counted as
+// chunkTransactions counts). A single body larger than the budget is still
+// sent when it is the first; the requester asks again for the rest.
+type answerBudget struct {
+	seen map[string]struct{}
+	left int
+	any  bool
+	full bool
+}
+
+func newAnswerBudget() *answerBudget {
+	return &answerBudget{seen: map[string]struct{}{}, left: common.MaxTxMessageBytes}
+}
+
+// collect loads the requested hashes in order, one body at a time, skipping
+// repeats and what load does not find, until the budget is spent.
+func (b *answerBudget) collect(hashes [][]byte, load func([]byte) (transactionsDefinition.Transaction, bool)) []transactionsDefinition.Transaction {
+	out := []transactionsDefinition.Transaction{}
+	for _, hs := range hashes {
+		if b.full {
+			break
+		}
+		if _, dup := b.seen[string(hs)]; dup {
+			continue
+		}
+		b.seen[string(hs)] = struct{}{}
+		t, ok := load(hs)
+		if !ok {
+			continue
+		}
+		n := len(t.GetBytes()) + 4
+		if n == 4 {
+			continue
+		}
+		if b.any && n > b.left {
+			b.full = true
+			break
+		}
+		b.left -= n
+		b.any = true
+		out = append(out, t)
+	}
+	return out
+}
+
+// loadForSt finds a requested body: pool DB, then confirmed DB, then the
+// bad-transaction DB.
+func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
+	for _, prefix := range [][2]byte{common.TransactionPoolHashesDBPrefix, common.TransactionDBPrefix, common.BadTransactionDBPrefix} {
+		if t, err := transactionsDefinition.LoadFromDBPoolTx(prefix[:], hs); err == nil {
+			return t, true
+		}
+	}
+	logger.GetLogger().Printf("  tx %x not in the pool, confirmed or bad-transaction DB", hs[:min(8, len(hs))])
+	return transactionsDefinition.Transaction{}, false
 }
