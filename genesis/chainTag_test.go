@@ -234,3 +234,37 @@ func TestStoredGenesisDigestReadsBlockZero(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Final review M3: the start-up decision setInitParams makes - the oracle
+// distance check and the tag from the STORED block 0 - is one function, so its
+// wiring is tested, not only its leaves: with a stored block 0 whose digest
+// differs from the file's it must refuse, as setInitParams then stops.
+func TestStartChainTagRefusesFileDifferingFromStoredBlockZero(t *testing.T) {
+	withTempRegistry(t)
+	d, _ := GenesisConfigDigest(pinnedGenesis())
+	bl := blocks.Block{BaseBlock: blocks.BaseBlock{BaseHeader: blocks.BaseHeader{
+		PreviousHash: common.EmptyHash(), Height: 0, StateRoot: d,
+		Signature: common.Signature{ByteValue: []byte{0, 1, 2}},
+	}}}
+	bl.BlockHash = common.GetHashFromBytes(bytes.Repeat([]byte{0x42}, 32))
+	if err := bl.StoreBlock(); err != nil {
+		t.Fatal(err)
+	}
+
+	edited := pinnedGenesis()
+	edited.MaxGasUsage++
+	if tag, err := startChainTag(edited); err == nil {
+		t.Fatalf("a genesis.json differing from the stored block 0 gave tag %x", tag)
+	}
+
+	badDistance := pinnedGenesis()
+	badDistance.OraclesHeightDistance = common.MaxOraclesHeightDistance + 1
+	if _, err := startChainTag(badDistance); err == nil {
+		t.Fatal("an out-of-range oracles_height_distance was accepted")
+	}
+
+	want, _ := ChainTagOf(pinnedGenesis())
+	if got, err := startChainTag(pinnedGenesis()); err != nil || got != want {
+		t.Fatalf("matching genesis.json: tag %x, %v; want %x", got, err, want)
+	}
+}

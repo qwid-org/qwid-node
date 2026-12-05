@@ -329,7 +329,8 @@ error - there is no default, no zero tag and no constant fallback anywhere. The
 node sets it in `setInitParams` (before pools, RPC, sync and nonces); with a
 stored block 0 the tag comes from its `StateRoot`, and **a genesis.json whose
 digest differs from the stored block 0 stops the node**, naming both digests
-(`chainTagAtStart`) - the file alone decides only while the genesis block is
+(`startChainTag`: the oracle-distance check and `chainTagAtStart` on the stored
+block 0) - the file alone decides only while the genesis block is
 being created, so an edited file can never make the node sign for a network
 that does not exist. Offline tools compute it with `genesis.ChainTagFromFile`
 (no wallet, no database); the explorer, scanChain, checkSupply, registerPubKey,

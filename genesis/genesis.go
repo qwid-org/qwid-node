@@ -537,12 +537,9 @@ func setInitParams(genesisConfig Genesis) {
 	if err := validateAttestationParams(genesisConfig); err != nil {
 		logger.GetLogger().Fatal("genesis: ", err)
 	}
-	if err := validateOraclesHeightDistance(genesisConfig); err != nil {
-		logger.GetLogger().Fatal("genesis: ", err)
-	}
 	// The network every signature is bound to, set before anything signs or
 	// verifies: before the pools reload, the RPC server, sync and nonces.
-	tag, err := chainTagAtStart(genesisConfig, storedGenesisDigest)
+	tag, err := startChainTag(genesisConfig)
 	if err != nil {
 		logger.GetLogger().Fatal("genesis: ", err)
 	}

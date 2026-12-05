@@ -102,6 +102,16 @@ func chainTagAtStart(g Genesis, stored func() (common.Hash, bool, error)) ([32]b
 	return ChainTagFromDigest(storedDigest)
 }
 
+// startChainTag is setInitParams' start-up decision: the oracle distance
+// check, then the tag from the stored block 0 (chainTagAtStart with the
+// database reader), refusing a genesis.json that differs from it.
+func startChainTag(g Genesis) ([32]byte, error) {
+	if err := validateOraclesHeightDistance(g); err != nil {
+		return [32]byte{}, err
+	}
+	return chainTagAtStart(g, storedGenesisDigest)
+}
+
 // validateOraclesHeightDistance refuses an oracle distance outside
 // 1..MaxOraclesHeightDistance.
 func validateOraclesHeightDistance(g Genesis) error {
