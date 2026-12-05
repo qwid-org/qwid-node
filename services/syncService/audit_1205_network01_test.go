@@ -410,33 +410,51 @@ func n01Bx(txs ...transactionsDefinition.Transaction) []byte {
 	return m.GetBytes()
 }
 
-// Requested bodies arriving over longer than VerifiedAheadTTL keep the node
-// behind while they keep coming; once none has come for the TTL the record
-// lapses and the sync loop leaves sync mode.
-func TestVerifiedAheadRenewedByProgress(t *testing.T) {
+// bodyBatch is a verified-ahead batch 61..65 by k on our block 60 whose
+// first block lists n requested bodies, and those bodies.
+func bodyBatch(t *testing.T, k *h2Key, tip blocks.Block, n int, marker byte) ([]blocks.Block, []transactionsDefinition.Transaction) {
+	t.Helper()
+	bodies := make([]transactionsDefinition.Transaction, 0, n)
+	hashes := make([]common.Hash, 0, n)
+	for i := 0; i < n; i++ {
+		b := n01Body(t, marker+byte(i))
+		bodies, hashes = append(bodies, b), append(hashes, b.Hash)
+	}
+	first := h2BlockWithTxs(t, k, tip, 0, hashes)
+	return append([]blocks.Block{first}, h2Branch(t, k, first, 4, 0)...), bodies
+}
+
+// withBodyFetch prepares the node at 60 with an eligible producer, the
+// record's clock and a clean expected-body set.
+func withBodyFetch(t *testing.T) ([]blocks.Block, *h2Key, *n01Clock) {
+	t.Helper()
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	withN01Node(t)
 	withFreshMissingTx(t)
 	clock := withN01Clock(t)
 	transactionServices.ClearExpectedTxBodies()
 	t.Cleanup(transactionServices.ClearExpectedTxBodies)
-	bodies := []transactionsDefinition.Transaction{n01Body(t, 1), n01Body(t, 2), n01Body(t, 3)}
-	hashes := []common.Hash{bodies[0].Hash, bodies[1].Hash, bodies[2].Hash}
-	first := h2BlockWithTxs(t, k, chain[60], 0, hashes)
-	batch := append([]blocks.Block{first}, h2Branch(t, k, first, 4, 0)...) // 61..65
+	return chain, k, clock
+}
 
+var bodyServer = [4]byte{203, 0, 113, 213}
+
+// Requested bodies of the verified batch arriving over longer than
+// VerifiedAheadTTL keep the node behind while they keep coming; once none
+// has come for the TTL the record lapses and the sync loop leaves sync mode.
+func TestVerifiedAheadRenewedByProgress(t *testing.T) {
+	chain, k, clock := withBodyFetch(t)
+	batch, bodies := bodyBatch(t, k, chain[60], 2, 1)
 	recordHeaderRequest(requestedPeer, 60, 70)
 	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
 	assertBehindAndSyncing(t, "after the verified batch", true)
 
-	// A body every 80 s: three of them carry the node 240 s, far past one
-	// TTL, and it stays behind throughout.
-	server := [4]byte{203, 0, 113, 213}
+	// A body every 80 s carries the node 160 s, past one TTL.
 	for i := range bodies {
 		clock.advance(80 * time.Second)
 		releaseLapsedSyncMode()
 		assertBehindAndSyncing(t, fmt.Sprintf("%d s after the batch, before body %d", 80*(i+1), i+1), true)
-		transactionServices.OnMessage(server, n01Bx(bodies[i]))
+		transactionServices.OnMessage(bodyServer, n01Bx(bodies[i]))
 	}
 
 	clock.advance(common.VerifiedAheadTTL - time.Second)
@@ -445,6 +463,69 @@ func TestVerifiedAheadRenewedByProgress(t *testing.T) {
 	clock.advance(2 * time.Second)
 	releaseLapsedSyncMode()
 	assertBehindAndSyncing(t, "VerifiedAheadTTL after the last body", false)
+}
+
+// A body of the verified batch renews the record past its first TTL.
+func TestVerifiedBatchBodiesRenew(t *testing.T) {
+	chain, k, clock := withBodyFetch(t)
+	batch, bodies := bodyBatch(t, k, chain[60], 1, 0x21)
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+
+	clock.advance(80 * time.Second)
+	transactionServices.OnMessage(bodyServer, n01Bx(bodies[0]))
+	clock.advance(80 * time.Second)
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "160 s after the batch, 80 s after its body", true)
+}
+
+// Bodies a merely signed header lists - here a registered key that is not an
+// eligible producer, whose block on our tip fills the request set - are
+// stored but are no progress on the verified record: it lapses at its TTL.
+func TestUnverifiedBatchBodiesDoNotRenew(t *testing.T) {
+	chain, k, clock := withBodyFetch(t)
+	batch, _ := bodyBatch(t, k, chain[60], 1, 0x31)
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+	assertBehindAndSyncing(t, "after the verified batch", true)
+
+	forger := newH2Key(t) // registered, not staked
+	fake, fakeBodies := bodyBatch(t, forger, chain[60], 2, 0x41)
+	other := [4]byte{203, 0, 113, 214}
+	forgetHeaderRequests(other)
+	t.Cleanup(func() { forgetHeaderRequests(other) })
+	recordHeaderRequest(other, 60, 70)
+	OnMessage(other, shMessage(heightsFrom(61, 1), fake[:1]))
+
+	clock.advance(80 * time.Second)
+	transactionServices.OnMessage(bodyServer, n01Bx(fakeBodies[0]))
+	if _, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], fakeBodies[0].Hash.GetBytes()); err != nil {
+		t.Fatal("the requested body of the signed header was not stored:", err)
+	}
+	clock.advance(common.VerifiedAheadTTL - 80*time.Second + time.Second)
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "VerifiedAheadTTL after the verified batch, with only unverified bodies since", false)
+}
+
+// Body arrivals alone, with no block of the batch applied, keep the record
+// no longer than VerifiedBodyFetchLimit after it was armed.
+func TestBodyOnlyRenewalStopsAtFetchLimit(t *testing.T) {
+	chain, k, clock := withBodyFetch(t)
+	batch, bodies := bodyBatch(t, k, chain[60], 5, 0x51)
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+
+	elapsed := time.Duration(0)
+	for i := 0; elapsed+80*time.Second < common.VerifiedBodyFetchLimit; i++ {
+		clock.advance(80 * time.Second)
+		elapsed += 80 * time.Second
+		transactionServices.OnMessage(bodyServer, n01Bx(bodies[i]))
+		releaseLapsedSyncMode()
+		assertBehindAndSyncing(t, fmt.Sprintf("%s after the batch, body %d just stored", elapsed, i+1), true)
+	}
+	clock.advance(common.VerifiedBodyFetchLimit - elapsed + time.Second)
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "past VerifiedBodyFetchLimit with bodies still arriving", false)
 }
 
 // The catch-up grace expires unanswered: the node is no longer behind and

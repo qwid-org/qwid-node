@@ -206,6 +206,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		// that cannot be applied: the count alone would say sync is stuck without
 		// saying why.
 		storedCount := 0
+		var storedHashes []common.Hash
 		skippedExisting := 0
 		undecodable := 0
 		droppedCount := 0
@@ -345,6 +346,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						}
 						resMutex.Lock()
 						storedCount++
+						storedHashes = append(storedHashes, t.Hash)
 						resMutex.Unlock()
 					}()
 				}
@@ -364,11 +366,11 @@ func OnMessage(addr [4]byte, m []byte) {
 		if storedCount > 0 || skippedExisting > 0 {
 			noteBxArrival()
 		}
-		// Bodies we asked for arriving is progress on the verified headers
-		// that listed them: their record stays live (NETWORK-01). A bx body
-		// is stored only for a hash this node requested (H5).
-		if storedCount > 0 {
-			common.RenewVerifiedAhead()
+		// A stored body that the verified headers ahead list is progress on
+		// them: their record stays live (NETWORK-01). Any other requested
+		// body - one a merely signed header listed - renews nothing.
+		for _, h := range storedHashes {
+			common.RenewVerifiedAheadForBody(h)
 		}
 		summary := fmt.Sprintf("bx: stored %d transaction(s), %d already present", storedCount, skippedExisting)
 		if storedUnverified > 0 {

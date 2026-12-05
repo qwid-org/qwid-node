@@ -37,6 +37,17 @@ var verifiedAhead int64
 var verifiedAheadUntil time.Time
 var verifiedAheadArmedAt int64
 
+// verifiedAheadBodies holds the transaction hashes the record's verified
+// headers list: only a body for one of them is progress on the record
+// (RenewVerifiedAheadForBody). Replaced when the record is re-armed, dropped
+// when it lapses, is reached, or is cleared.
+var verifiedAheadBodies map[Hash]struct{}
+
+// verifiedAheadBodyCeiling is the latest time body arrivals alone can keep
+// the record alive to: VerifiedBodyFetchLimit after it was armed or after the
+// last block of it was applied, whichever is later.
+var verifiedAheadBodyCeiling time.Time
+
 // catchUpGraceUntil / catchUpGracePeer: after a verified batch brought our
 // height to the record's top, the node stays behind until catchUpGraceUntil
 // unless catchUpGracePeer, the peer that served the batch, answers a header
@@ -60,6 +71,18 @@ const VerifiedAheadTTL = 90 * time.Second
 // counts itself synced (otherwise every batch boundary of a long catch-up
 // would let it produce on a stale tip).
 const CatchUpGrace = 20 * time.Second
+
+// VerifiedBodyFetchLimit bounds how long body arrivals alone, with no block
+// of the verified batch applied, keep one record alive: an eligible producer
+// that withholds its own blocks' bodies and drips them out holds a node
+// behind for at most this long per verified batch.
+const VerifiedBodyFetchLimit = 5 * time.Minute
+
+// maxVerifiedAheadBodies bounds verifiedAheadBodies: what one header request
+// (NumberOfHashesInBucket+1 blocks) of full blocks can list.
+func maxVerifiedAheadBodies() int {
+	return int(NumberOfHashesInBucket+1) * int(MaxTransactionsPerBlock)
+}
 
 var heightMutex sync.RWMutex
 var BlockMutex sync.Mutex
@@ -136,7 +159,10 @@ func SetSyncTarget(h int64) {
 // headers shown again (or a lower branch) cannot extend the lapse of a record,
 // only new headers above it or our own progress can. A real header chain
 // above the recorded one is a chain we are behind, so it re-arms the record.
-func SetVerifiedAhead(h int64, until time.Time) {
+//
+// bodies are the transaction hashes the verified headers list (at most
+// maxVerifiedAheadBodies are kept): the bodies whose arrival renews it.
+func SetVerifiedAhead(h int64, until time.Time, bodies ...Hash) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	if h <= height {
@@ -146,6 +172,15 @@ func SetVerifiedAhead(h int64, until time.Time) {
 		return
 	}
 	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = h, until, height
+	verifiedAheadBodyCeiling = verifiedAheadClock().Add(VerifiedBodyFetchLimit)
+	limit := maxVerifiedAheadBodies()
+	verifiedAheadBodies = make(map[Hash]struct{}, min(len(bodies), limit))
+	for _, b := range bodies {
+		if len(verifiedAheadBodies) >= limit {
+			break
+		}
+		verifiedAheadBodies[b] = struct{}{}
+	}
 	// New verified headers are the answer the catch-up grace waited for.
 	catchUpGraceUntil = time.Time{}
 }
@@ -173,14 +208,46 @@ func SetVerifiedAheadClockForTest(now func() time.Time) (restore func()) {
 }
 
 // RenewVerifiedAhead extends a live record to VerifiedAheadTTL from now: the
-// node made progress on the headers it holds (applied a block of their batch,
-// stored a requested body). A lapsed or reached record is not revived.
+// node applied a block of the verified batch. That also restarts the
+// body-only ceiling (VerifiedBodyFetchLimit). A lapsed or reached record is
+// not revived.
 func RenewVerifiedAhead() {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	if liveVerifiedAhead() > 0 {
-		verifiedAheadUntil = verifiedAheadClock().Add(VerifiedAheadTTL)
+		now := verifiedAheadClock()
+		verifiedAheadUntil = now.Add(VerifiedAheadTTL)
+		verifiedAheadBodyCeiling = now.Add(VerifiedBodyFetchLimit)
+	} else {
+		verifiedAheadBodies = nil
 	}
+}
+
+// RenewVerifiedAheadForBody renews a live record when a body the node stored
+// is one its verified headers list - progress on them - to VerifiedAheadTTL
+// from now, but never past the body-only ceiling (verifiedAheadBodyCeiling).
+// A body for any other hash, even a requested one (a header that is merely
+// signed, not verified ahead, also fills the request set), renews nothing.
+// It reports whether it renewed.
+func RenewVerifiedAheadForBody(hash Hash) bool {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	if liveVerifiedAhead() == 0 {
+		verifiedAheadBodies = nil
+		return false
+	}
+	if _, ok := verifiedAheadBodies[hash]; !ok {
+		return false
+	}
+	delete(verifiedAheadBodies, hash)
+	until := verifiedAheadClock().Add(VerifiedAheadTTL)
+	if until.After(verifiedAheadBodyCeiling) {
+		until = verifiedAheadBodyCeiling
+	}
+	if until.After(verifiedAheadUntil) {
+		verifiedAheadUntil = until
+	}
+	return true
 }
 
 // StartCatchUpGrace opens the catch-up grace (CatchUpGrace, see
@@ -197,6 +264,7 @@ func StartCatchUpGrace(peer [4]byte) bool {
 		return false
 	}
 	verifiedAheadUntil = time.Time{} // spent: one grace per record
+	verifiedAheadBodies = nil
 	catchUpGraceUntil, catchUpGracePeer = now.Add(CatchUpGrace), peer
 	return true
 }
@@ -241,6 +309,7 @@ func ClearVerifiedAhead() {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = 0, time.Time{}, 0
+	verifiedAheadBodies, verifiedAheadBodyCeiling = nil, time.Time{}
 	catchUpGraceUntil, catchUpGracePeer = time.Time{}, [4]byte{}
 }
 

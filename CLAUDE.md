@@ -312,8 +312,13 @@ HEIGHT_OF_NETWORK=<current_height>  # Sync target while the local chain is BELOW
                                     # syncService.verifiedAheadTop -> common.SetVerifiedAhead,
                                     # which also sets IsSyncing). The record lapses
                                     # common.VerifiedAheadTTL (90 s) after it was set or last
-                                    # renewed by progress (a block of the batch applied, a
-                                    # requested bx body stored: RenewVerifiedAhead), and is not
+                                    # renewed by progress: a block of the batch applied
+                                    # (RenewVerifiedAhead), or a bx body stored whose hash
+                                    # those VERIFIED headers list (RenewVerifiedAheadForBody;
+                                    # bodies a merely signed header listed renew nothing).
+                                    # Body arrivals alone keep it at most
+                                    # common.VerifiedBodyFetchLimit (5 min) after it was armed
+                                    # or its last block applied. It is not
                                     # re-armed by headers no higher than it while our height
                                     # stands still. Applying a batch up to the record's top
                                     # opens the catch-up grace (common.CatchUpGrace, 20 s, once

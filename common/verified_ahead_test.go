@@ -105,3 +105,32 @@ func TestCatchUpGraceRules(t *testing.T) {
 		t.Fatal("a new verified batch within SyncedTolerance did not end the grace")
 	}
 }
+
+func TestBodyRenewalOnlyForVerifiedBodiesAndUnderTheCeiling(t *testing.T) {
+	now := withRecordAt(t, 100)
+	listed := []Hash{{1}, {2}, {3}}
+	SetVerifiedAhead(120, now.Add(VerifiedAheadTTL), listed...)
+	if RenewVerifiedAheadForBody(Hash{9}) {
+		t.Fatal("a body the verified headers do not list renewed the record")
+	}
+	*now = now.Add(80 * time.Second)
+	RenewVerifiedAhead() // a block of the batch applied: the ceiling restarts at +80 s
+	for _, h := range listed {
+		*now = now.Add(80 * time.Second)
+		if !RenewVerifiedAheadForBody(h) {
+			t.Fatalf("listed body %x did not renew the record", h[0])
+		}
+	}
+	if RenewVerifiedAheadForBody(listed[0]) {
+		t.Fatal("one body renewed the record twice")
+	}
+	// Now +320 s: the last renewal is capped at the restarted ceiling, +380 s.
+	*now = now.Add(50 * time.Second)
+	if VerifiedAhead() != 120 {
+		t.Fatal("the record lapsed at the first ceiling, though a block applied since restarted it")
+	}
+	*now = now.Add(11 * time.Second)
+	if VerifiedAhead() != 0 {
+		t.Fatal("body renewals carried the record past VerifiedBodyFetchLimit after the last applied block")
+	}
+}

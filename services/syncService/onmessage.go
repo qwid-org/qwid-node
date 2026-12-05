@@ -958,8 +958,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		// passes without progress on them or our height reaches them (then
 		// the catch-up grace below). Set before the missing
 		// transactions are requested: their bodies arrive while syncing.
-		if top := verifiedAheadTop(blcks, indices, h); top > h {
-			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL))
+		if top, bodies := verifiedAheadTop(blcks, indices, h); top > h {
+			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 			if common.VerifiedAhead() > 0 {
 				common.IsSyncing.Store(true)
 				syncModeFromEvidence.Store(true)
