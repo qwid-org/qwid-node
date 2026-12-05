@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,12 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	}
 	randReveal, randCommit, randMix, randOracle, err := randaoForBlock(myWallet, lastBlock, heightTransaction)
 	if err != nil {
+		// No seed, no block: never a commitment to a zero or network-free
+		// seed. Logged here at most once a minute - this runs every second
+		// the node wins - and the caller stays quiet about it.
+		if errors.Is(err, ErrRandaoSeedUnavailable) && shouldLogRandaoSeedFailure() {
+			logger.GetLogger().Printf("no block produced at height %d: %v", heightTransaction, err)
+		}
 		return blocks.Block{}, err
 	}
 	bb := blocks.BaseBlock{
@@ -274,10 +281,23 @@ func randaoForBlock(w *wallet.Wallet, lastBlock blocks.Block, height int64) (rev
 	if err != nil || n < 1 || n > 255 {
 		return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("wrong delegated account for RANDAO")
 	}
+	return randaoForBlockOf(w, n, lastBlock, height)
+}
+
+// ErrRandaoSeedUnavailable: the wallet cannot derive a RANDAO seed now - the
+// ChainTag is not set (seeds are per network, stage 2A GENESIS-07) or its
+// secret is locked or wiped. The node produces no block meanwhile.
+var ErrRandaoSeedUnavailable = errors.New("cannot derive this node's RANDAO seed")
+
+// randaoForBlockOf is randaoForBlock for delegated account n.
+func randaoForBlockOf(w *wallet.Wallet, n int, lastBlock blocks.Block, height int64) (reveal []byte, commit, mix common.Hash, rand int64, err error) {
 	held, heldAt := account.GetRandCommit(n, w.MainAddress.ByteValue)
 	if blocks.RevealDue(heldAt, height) {
 		seed, serr := w.RandaoSeed(heldAt)
-		if serr != nil || !bytes.Equal(blocks.RandaoCommitment(seed).GetBytes(), held[:]) {
+		if serr != nil {
+			return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("%w (reveal of height %d): %w", ErrRandaoSeedUnavailable, heldAt, serr)
+		}
+		if !bytes.Equal(blocks.RandaoCommitment(seed).GetBytes(), held[:]) {
 			return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf(
 				"cannot open this node's RANDAO commitment from height %d (wallet secret changed?): "+
 					"it can produce again from height %d", heldAt, heldAt+common.RandaoCommitExpiry+1)
@@ -286,7 +306,7 @@ func randaoForBlock(w *wallet.Wallet, lastBlock blocks.Block, height int64) (rev
 	}
 	next, err := w.RandaoSeed(height)
 	if err != nil {
-		return nil, common.Hash{}, common.Hash{}, 0, err
+		return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("%w (commitment at height %d): %w", ErrRandaoSeedUnavailable, height, err)
 	}
 	commit, mix, rand = blocks.RandaoFields(lastBlock, height, reveal, next)
 	return reveal, commit, mix, rand, nil
@@ -316,6 +336,15 @@ func ownSchemeVote(proofs [][]byte, lastBlock blocks.Block, vote []byte, primary
 }
 
 var lastVoteRefusalLog [2]atomic.Int64
+
+// lastRandaoSeedLog: when a failed RANDAO seed derivation was last logged.
+var lastRandaoSeedLog atomic.Int64
+
+func shouldLogRandaoSeedFailure() bool {
+	now := time.Now().Unix()
+	last := lastRandaoSeedLog.Load()
+	return now-last >= 60 && lastRandaoSeedLog.CompareAndSwap(last, now)
+}
 
 func shouldLogVoteRefusal(primary bool) bool {
 	i := 0

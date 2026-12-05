@@ -62,26 +62,26 @@ func TestOpeningCommitments(t *testing.T) {
 	w.Account2.Address.ByteValue[0] = 0x22
 	c0, _ := w.RecoveryCommitmentAddress(0)
 
-	spare, rec, ok := w.OpeningCommitments(RegisteredKeys{}, true)
-	if !ok || spare != w.Account2.Address || !bytes.Equal(rec, c0.GetBytes()) {
+	spare, rec, ok, err := w.OpeningCommitments(RegisteredKeys{}, true)
+	if err != nil || !ok || spare != w.Account2.Address || !bytes.Equal(rec, c0.GetBytes()) {
 		t.Fatalf("opening with the primary key: spare %v rec %x ok %v", spare, rec, ok)
 	}
-	spare, _, _ = w.OpeningCommitments(RegisteredKeys{}, false)
+	spare, _, _, _ = w.OpeningCommitments(RegisteredKeys{}, false)
 	if spare != w.Account1.Address {
 		t.Fatal("opening with the spare-slot key must point at the primary-slot key")
 	}
 	var some common.Address
 	some.ByteValue[0] = 5
 	for _, k := range []RegisteredKeys{{RecoveryCommit: some}, {SpareCommit: some}, {RecoveryPending: some}, {SparePending: some}} {
-		if _, _, ok := w.OpeningCommitments(k, true); ok {
+		if _, _, ok, _ := w.OpeningCommitments(k, true); ok {
 			t.Fatalf("existing commitments would be overwritten: %+v", k)
 		}
 	}
 	// Without a phrase there is no recovery secret, but the spare still counts.
 	nophrase := &Wallet{}
 	nophrase.Account2.Address.ByteValue[0] = 0x22
-	spare, rec, ok = nophrase.OpeningCommitments(RegisteredKeys{}, true)
-	if !ok || spare != nophrase.Account2.Address || rec != nil {
+	spare, rec, ok, err = nophrase.OpeningCommitments(RegisteredKeys{}, true)
+	if err != nil || !ok || spare != nophrase.Account2.Address || rec != nil {
 		t.Fatalf("phrase-less opening: spare %v rec %x ok %v", spare, rec, ok)
 	}
 }

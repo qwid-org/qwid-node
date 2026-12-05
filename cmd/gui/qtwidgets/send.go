@@ -250,7 +250,13 @@ func ShowSendPage() *widgets.QTabWidget {
 			signingPaused := (primary && common.IsPaused()) || (!primary && common.IsPaused2())
 			if am == 0 && len(scData) == 0 && lam == 0 && !signingPaused &&
 				bytes.Equal(ar.GetBytes(), MainWallet.MainAddress.GetBytes()) {
-				if spare, rec, ok := openingCommitmentsGUI(registerPrimary); ok {
+				spare, rec, ok, err := openingCommitmentsGUI(registerPrimary)
+				if err != nil {
+					v = "Not sent: " + err.Error()
+					info = &v
+					return
+				}
+				if ok {
 					ar, scData = transactionsDefinition.CommitmentRegistration(spare, rec)
 				}
 			}

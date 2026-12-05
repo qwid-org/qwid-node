@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -104,5 +105,35 @@ func TestOpeningRegistrationRefusedWhenSigningSchemePaused(t *testing.T) {
 	wl := newOpeningTestWallet(t)
 	if _, _, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, true, false); err == nil {
 		t.Fatal("expected an error when the key that must sign belongs to a paused scheme")
+	}
+}
+
+// Stage 2A (GENESIS-02): a wallet with a recovery phrase whose recovery
+// commitment cannot be derived - the ChainTag not known yet - must not open
+// its account at all. Opened without C_0, it would stay without recovery for
+// good. Only a phrase-less wallet opens without one.
+func TestOpeningNotBuiltWhenRecoveryDerivationFails(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	phrase, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wl.SetMnemonic(phrase); err != nil {
+		t.Fatal(err)
+	}
+	common.ClearChainTagForTest(t)
+	txd, _, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, false, false)
+	if !errors.Is(err, common.ErrChainTagUnset) {
+		t.Fatalf("opening built without the tag: err %v, recipient %s", err, txd.Recipient.GetHex())
+	}
+	if len(txd.OptData) != 0 || txd.Pubkey.GetBytes() != nil {
+		t.Fatal("transaction data returned together with the error")
+	}
+
+	// The website's own (phrase-less) wallets still open, without C_0.
+	nophrase := newOpeningTestWallet(t)
+	txd, _, err = openingRegistrationData(nophrase, wallet.RegisteredKeys{}, false, false)
+	if err != nil || len(txd.OptData) != common.AddressLength {
+		t.Fatalf("phrase-less opening: err %v, OptData %d bytes", err, len(txd.OptData))
 	}
 }

@@ -63,7 +63,13 @@ func openingRegistrationData(wl *wallet.Wallet, keys wallet.RegisteredKeys, prim
 		return transactionsDefinition.TxData{}, false, fmt.Errorf("the key that must open this account belongs to a " +
 			"paused signature scheme; wait until it is un-paused")
 	}
-	spare, rec, ok := wl.OpeningCommitments(keys, registerPrimary)
+	// A failed derivation of the recovery commitment (other than "no
+	// phrase") stops the opening: sent without C_0, the account would stay
+	// without recovery for good (stage 2A, GENESIS-02).
+	spare, rec, ok, err := wl.OpeningCommitments(keys, registerPrimary)
+	if err != nil {
+		return transactionsDefinition.TxData{}, false, err
+	}
 	if !ok {
 		return transactionsDefinition.TxData{}, false, fmt.Errorf("this account already has a recovery commitment " +
 			"but no spare key; it cannot be opened from the website")

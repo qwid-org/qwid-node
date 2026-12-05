@@ -2,6 +2,7 @@ package recoveryplan
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -67,5 +68,19 @@ func TestNothingToRecoverWithALiveRegisteredKey(t *testing.T) {
 	// The same account once its primary scheme is paused does need one.
 	if _, err := Make(w, keys, true, nil); err != nil && err.Error() == errNothingToRecover.Error() {
 		t.Fatal("no recovery offered although the only registered key is paused")
+	}
+}
+
+// Stage 2A: without the ChainTag no recovery secret derives, and a plan says
+// so - an address opening in particular must not go ahead without C_0.
+func TestPlanRefusedWithoutTag(t *testing.T) {
+	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength(false)))
+	c0, _ := w.RecoveryCommitmentAddress(0)
+	common.ClearChainTagForTest(t)
+	if _, err := Make(w, wallet.RegisteredKeys{HasSecondary: true, RecoveryCommit: c0}, false, nil); !errors.Is(err, common.ErrChainTagUnset) {
+		t.Fatalf("commitment recovery without the tag: %v", err)
+	}
+	if _, err := Make(w, wallet.RegisteredKeys{}, false, nil); !errors.Is(err, common.ErrChainTagUnset) {
+		t.Fatalf("address opening without the tag: %v", err)
 	}
 }

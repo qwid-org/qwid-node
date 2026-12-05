@@ -686,7 +686,12 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 		if am == 0 && len(scData) == 0 && lam == 0 && !signingPaused &&
 			bytes.Equal(ar.GetBytes(), wl.MainAddress.GetBytes()) {
-			if spare, rec, ok := openingCommitments(wl, registerPrimary); ok {
+			spare, rec, ok, err := openingCommitments(wl, registerPrimary)
+			if err != nil {
+				jsonError(w, "Not sent: "+err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			if ok {
 				ar, scData = transactionsDefinition.CommitmentRegistration(spare, rec)
 			}
 		}
@@ -1485,11 +1490,19 @@ func registrationSignPrimary(wl *wallet.Wallet, registerPrimary, defaultPrimary 
 // commitment C_0 (transactionsDefinition.CommitmentRegistration), so the
 // spare's public key stays unpublished until it is needed.
 // ok=false when the identity already has commitments - or when the node
-// cannot say, in which case it stays a plain self-registration.
-func openingCommitments(wl *wallet.Wallet, registerPrimary bool) (spare common.Address, recovery []byte, ok bool) {
-	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...))))
-	if err != nil {
-		return common.Address{}, nil, false
+// cannot say, in which case it stays a plain self-registration. An error when
+// the recovery commitment of a phrase wallet cannot be derived: the caller
+// sends nothing (stage 2A, GENESIS-02).
+func openingCommitments(wl *wallet.Wallet, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
+	reply := clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))
+	return openingCommitmentsFromPUBA(wl, reply, registerPrimary)
+}
+
+// openingCommitmentsFromPUBA is openingCommitments on the node's PUBA reply.
+func openingCommitmentsFromPUBA(wl *wallet.Wallet, reply []byte, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
+	keys, perr := wallet.ParsePUBA(reply)
+	if perr != nil {
+		return common.Address{}, nil, false, nil
 	}
 	return wl.OpeningCommitments(keys, registerPrimary)
 }
@@ -1597,7 +1610,12 @@ func RegistrationRecipient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-	spare, rec, ok := openingCommitments(wl, registerPrimary)
+	spare, rec, ok, err := openingCommitments(wl, registerPrimary)
+	if err != nil {
+		resp["error"] = err.Error()
+		jsonResponse(w, resp)
+		return
+	}
 	switch {
 	case ok && !signingPaused:
 		resp["commitment"] = true

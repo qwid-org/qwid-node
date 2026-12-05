@@ -5,6 +5,7 @@
 package recoveryplan
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -113,8 +114,12 @@ func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []s
 		return r, fmt.Errorf("the wallet has no key of the live scheme; load it with the current schemes")
 	}
 	r.NewKey.MainAddress = w.MainAddress
+	// Only a wallet without a phrase opens without C_0; any other failure
+	// (the ChainTag unset above all) stops the plan (stage 2A, GENESIS-02).
 	if c, err := w.RecoveryCommitmentAddress(0); err == nil {
 		r.Next = c
+	} else if !errors.Is(err, wallet.ErrNoRecoveryPhrase) {
+		return r, fmt.Errorf("cannot derive the recovery commitment: %w", err)
 	}
 	msg, err := common.AddressOpenMessage(w.MainAddress, r.NewKey.Address, r.Next, r.Spare)
 	if err != nil {

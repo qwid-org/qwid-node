@@ -125,13 +125,21 @@ func registrationSignPrimaryGUI(registerPrimary, defaultPrimary bool) bool {
 
 // openingCommitmentsGUI mirrors the webui's openingCommitments: the account's
 // opening registration points at the spare key's address and carries C_0.
-func openingCommitmentsGUI(registerPrimary bool) (spare common.Address, recovery []byte, ok bool) {
+// An error when the recovery commitment of a phrase wallet cannot be derived:
+// the caller sends nothing (stage 2A, GENESIS-02).
+func openingCommitmentsGUI(registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
 	clientrpc.InRPC <- SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...))
-	keys, err := wallet.ParsePUBA(<-clientrpc.OutRPC)
-	if err != nil {
-		return common.Address{}, nil, false
+	return openingCommitmentsFromPUBA(MainWallet, <-clientrpc.OutRPC, registerPrimary)
+}
+
+// openingCommitmentsFromPUBA is openingCommitmentsGUI on the node's PUBA
+// reply; ok=false without an error when the node cannot say.
+func openingCommitmentsFromPUBA(w *wallet.Wallet, reply []byte, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
+	keys, perr := wallet.ParsePUBA(reply)
+	if perr != nil {
+		return common.Address{}, nil, false, nil
 	}
-	return MainWallet.OpeningCommitments(keys, registerPrimary)
+	return w.OpeningCommitments(keys, registerPrimary)
 }
 
 // sendRefusalGUI reports why consensus would refuse tx because of the sender's

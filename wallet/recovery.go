@@ -3,6 +3,7 @@ package wallet
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -11,11 +12,21 @@ import (
 
 const recoverySecretDomain = "qwid-recovery-secret"
 
+// ErrNoRecoveryPhrase is what RecoverySecret returns for a wallet without a
+// recovery phrase. It is the ONLY derivation failure that lets an account open
+// without a recovery commitment (OpeningCommitments): any other one, the
+// unset ChainTag above all, stops the opening.
+var ErrNoRecoveryPhrase = errors.New("wallet has no recovery phrase: recovery secrets cannot be derived")
+
 // RecoverySecret is S_n, the n-th one-time recovery secret of this identity
 // (CLAUDE.md "Recovery commitment"). It is derived from the BIP39 seed and
 // never stored: the phrase is its only backup. There is deliberately no
 // fallback to a secret key - breaking a signature scheme can expose secret
 // keys, and S must survive exactly that.
+//
+// S_n = H( LB(domain) || ChainTag || LB(seed) || main || uint32 n ): it is per
+// network (stage 2A, GENESIS-02), so a secret revealed on one network opens
+// nothing on another, and it is refused while the ChainTag is unset.
 func (w *Wallet) RecoverySecret(n uint32) ([]byte, error) {
 	if w == nil {
 		return nil, fmt.Errorf("no wallet")
@@ -24,9 +35,14 @@ func (w *Wallet) RecoverySecret(n uint32) ([]byte, error) {
 	m.RLock()
 	defer m.RUnlock()
 	if len(w.seed) == 0 {
-		return nil, fmt.Errorf("wallet has no recovery phrase: recovery secrets cannot be derived")
+		return nil, ErrNoRecoveryPhrase
+	}
+	tag, err := common.ChainTag()
+	if err != nil {
+		return nil, err
 	}
 	b := common.BytesToLenAndBytes([]byte(recoverySecretDomain))
+	b = append(b, tag[:]...)
 	b = append(b, common.BytesToLenAndBytes(w.seed)...)
 	b = append(b, w.MainAddress.GetBytes()...)
 	b = binary.BigEndian.AppendUint32(b, n)
@@ -68,18 +84,28 @@ func (w *Wallet) FindRecoveryIndex(c common.Address, limit uint32) (uint32, erro
 // them into the transaction's Recipient and OptData with
 // transactionsDefinition.CommitmentRegistration. ok is false once the
 // identity has commitments: later registrations leave them.
-func (w *Wallet) OpeningCommitments(keys RegisteredKeys, registerPrimary bool) (spare common.Address, recovery []byte, ok bool) {
+//
+// recovery is nil ONLY for a wallet without a phrase (ErrNoRecoveryPhrase).
+// Any other derivation failure - the ChainTag not fetched yet, above all - is
+// returned with no commitments at all, and the caller sends nothing: an
+// opening sent without C_0 would leave a phrase wallet without recovery for
+// good, since later registrations do not set commitments.
+func (w *Wallet) OpeningCommitments(keys RegisteredKeys, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
 	if keys.HasCommitments() {
-		return common.Address{}, nil, false
+		return common.Address{}, nil, false, nil
 	}
 	spare = w.Account2.Address
 	if !registerPrimary {
 		spare = w.Account1.Address
 	}
-	if c, err := w.RecoveryCommitmentAddress(0); err == nil {
+	c, err := w.RecoveryCommitmentAddress(0)
+	switch {
+	case err == nil:
 		recovery = c.GetBytes()
+	case !errors.Is(err, ErrNoRecoveryPhrase):
+		return common.Address{}, nil, false, fmt.Errorf("cannot derive the recovery commitment for the opening registration: %w", err)
 	}
-	return spare, recovery, true
+	return spare, recovery, true, nil
 }
 
 // NewTestRecoveryWallet builds a wallet with a seed and a primary public key

@@ -222,8 +222,10 @@ func OnMessage(addr [4]byte, m []byte) {
 
 		if err != nil {
 			// Not our second, or our stake has not matured: the normal case,
-			// once a second - nothing to report.
-			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) {
+			// once a second - nothing to report. A RANDAO seed that cannot be
+			// derived is logged, once a minute, where it is found.
+			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) &&
+				!errors.Is(err, services.ErrRandaoSeedUnavailable) {
 				logger.GetLogger().Println(err)
 			}
 			return
