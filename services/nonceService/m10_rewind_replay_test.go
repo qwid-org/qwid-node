@@ -1,9 +1,12 @@
 package nonceServices
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
@@ -80,12 +83,55 @@ func TestM10OffTipAttesterNonceDoesNotBlockTheRightOne(t *testing.T) {
 	if admitNonce(roleAttester, m10Nonce(0x11), tip, [32]byte{3}, attester, self, now+1, now+1, 60, 59) {
 		t.Fatal("a second attester nonce on our tip for the same height was accepted")
 	}
-	if admitNonce(roleAttester, m10Nonce(0x11), nil, [32]byte{4}, self, self, now, now, 60, 59) {
-		t.Fatal("an attester nonce was acted on without a known tip")
+	var other common.Address
+	other.ByteValue[0] = 5
+	if admitNonce(roleAttester, m10Nonce(0x11), nil, [32]byte{4}, other, self, now, now, 60, 59) {
+		t.Fatal("another node's nonce was acted on without a known tip")
 	}
-	var validator common.Address
-	validator.ByteValue[0] = 4
-	if !admitNonce(roleValidator, m10Nonce(0x22), tip, [32]byte{5}, validator, self, now, now, 60, 59) {
-		t.Fatal("a validator nonce took the attester-only parent check")
+	// Our own nonce is the production trigger: never parent-gated.
+	if !admitNonce(roleValidator, m10Nonce(0x22), tip, [32]byte{5}, self, self, now, now, 60, 59) {
+		t.Fatal("our own nonce took the parent check")
+	}
+}
+
+// AUD-M10 fix round 1: a validator nonce on another parent is dropped too,
+// before it takes the validator's replay slot or its oracle proof is kept;
+// the validator's nonce on our tip that follows is acted on and its proof is
+// the one stored. A second nonce on our tip is still a replay.
+func TestM10OffTipValidatorNonceDoesNotBlockTheRightOne(t *testing.T) {
+	logger.InitLogger()
+	validator, _ := attesterSetup(t)
+	resetSeenNonces()
+	defer resetSeenNonces()
+	oracles.DropSubmissionsAbove(0)
+	defer oracles.DropSubmissionsAbove(0)
+	var self common.Address
+	self.ByteValue[0] = 1
+	now := int64(1_000_000)
+	tip := make([]byte, common.HashLength)
+	tip[0] = 0x11
+	n := 1
+	del := common.GetDelegatedAccountAddress(int16(n))
+	act := func(tx *transactionsDefinition.Transaction, hash byte, ts int64) bool {
+		tx.TxData.Recipient = del
+		if !admitNonce(roleValidator, tx, tip, [32]byte{hash}, validator, self, ts, ts, 60, 59) {
+			return false
+		}
+		saveValidatorNonce(*tx, del, n, 60)
+		return true
+	}
+	if act(m10Nonce(0x22), 1, now) {
+		t.Fatal("a validator nonce on a non-tip parent was acted on")
+	}
+	onTip := m10Nonce(0x11)
+	if !act(onTip, 2, now) {
+		t.Fatal("the validator's nonce on our tip was refused after an off-tip one")
+	}
+	proofs := oracles.GenerateOracleProofs(60)
+	if len(proofs) != 1 || !bytes.Equal(proofs[0], onTip.GetBytes()) {
+		t.Fatalf("the stored proof is not the on-tip nonce: %d proofs", len(proofs))
+	}
+	if act(m10Nonce(0x11), 3, now+1) {
+		t.Fatal("a second validator nonce on our tip for the same height was accepted")
 	}
 }

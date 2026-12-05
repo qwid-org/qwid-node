@@ -123,15 +123,22 @@ func OnMessage(addr [4]byte, m []byte) {
 		if w := wallet.GetActiveWallet(); w != nil {
 			self = w.MainAddress
 		}
-		var tipHash []byte
-		if role == roleAttester {
-			if th, err := blocks.LoadHashOfBlock(h); err == nil {
-				tipHash = th
+		// AUD-M10: a nonce of another node on a parent other than our tip is
+		// dropped (not penalised) before it claims the replay slots; then
+		// S2-08 and one nonce per validator and height. Our own nonces are
+		// exempt. A narrow race remains: h and the tip hash are read here
+		// without common.BlockMutex, so a rewind running concurrently can
+		// change the tip after this check, and the nonce then records a
+		// replay slot and a stale proof/attestation after the rewind hooks
+		// ran. The next rewind or tip advance clears them (entries below the
+		// tip are pruned); holding BlockMutex on this path would close it.
+		tipHash, terr := blocks.LoadHashOfBlock(h)
+		if terr != nil {
+			tipHash = nil
+			if shouldLogMissingTipHash(common.GetCurrentTimeStampInSecond()) {
+				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
 			}
 		}
-		// AUD-M10: an attester nonce on another parent is dropped (not
-		// penalised) before it claims the replay slots; then S2-08 and one
-		// nonce per validator and height.
 		if !admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h) {
 			return
 		}

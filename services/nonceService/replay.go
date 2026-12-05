@@ -120,18 +120,38 @@ func nonceBuiltOn(optData, tipHash []byte) bool {
 }
 
 // admitNonce decides, after a nonce's signature and its sender's role were
-// checked, whether to act on it. An attester nonce built on a parent other
-// than our tip is dropped first (AUD-M10): it can never be embedded (the
-// producer and the validators check the parent), and claiming its replay
-// slots refused the attester's nonce on our tip for the same height. The
-// sender is not penalised - honest nodes on a competing tip send these.
-// Then the replay rules: once per nonce, once per validator and height.
+// checked, whether to act on it. A nonce of another node built on a parent
+// other than our tip - validator or attester - is dropped first (AUD-M10):
+// it can never count in our next block (attestations and the fresh oracle
+// proofs of attestationCount must be on the block's parent), and claiming
+// its replay slots refused the same node's nonce on our tip for the same
+// height, and SaveOracleProof/SaveAttestation kept the stale one. The sender
+// is not penalised - honest nodes on a competing tip send these. Our own
+// nonces (the once-a-second production trigger) are exempt. Then the replay
+// rules: once per nonce, once per validator and height.
 func admitNonce(role nonceRole, tx *transactionsDefinition.Transaction, tipHash []byte, nonceHash [32]byte, sender, self common.Address, sendingTime, now, height, tip int64) bool {
-	if role == roleAttester && !nonceBuiltOn(tx.TxData.OptData, tipHash) {
+	if sender.ByteValue != self.ByteValue && !nonceBuiltOn(tx.TxData.OptData, tipHash) {
 		return false
 	}
 	if !claimNonce(nonceHash, height, tip) { // S2-08: concurrent duplicate
 		return false
 	}
 	return acceptNonceFrom(sender, self, sendingTime, now, height, tip)
+}
+
+var (
+	tipHashLogMu   sync.Mutex
+	tipHashLogLast int64
+)
+
+// shouldLogMissingTipHash rate-limits the log of a tip hash that could not be
+// loaded (every nonce of another node is dropped meanwhile): once a minute.
+func shouldLogMissingTipHash(now int64) bool {
+	tipHashLogMu.Lock()
+	defer tipHashLogMu.Unlock()
+	if now-tipHashLogLast < 60 {
+		return false
+	}
+	tipHashLogLast = now
+	return true
 }
