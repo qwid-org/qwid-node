@@ -2,6 +2,7 @@ package transactionsDefinition
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -146,92 +147,34 @@ func recoveryHeight(asOf int64) int64 {
 // public - never from a signature scheme the identity held, all of which may
 // be broken. The revealed key signs for itself, exempt from pause, for the
 // same reason the self-registration of an unpublished key is.
+//
+// The state checks (revealBind: commitment, matured bind with exactly this
+// payload) come before any signature is verified, so a reveal without a bind -
+// which costs its sender nothing - costs the node no signature work either.
 func (tx *Transaction) verifyRecoveryReveal(hash []byte, sigName, sigName2 string, asOf int64) error {
 	if !noPolicyFields(tx) {
 		return fmt.Errorf("recovery reveal must not move coins or set account policy")
 	}
-	sender := tx.GetSenderAddress()
 	pk := tx.TxData.Pubkey
 	pkb := pk.GetBytes()
-	if len(pkb) == 0 || !keyNamesSender(pk.MainAddress, sender) {
-		return fmt.Errorf("recovery reveal must enclose a key naming its sender")
-	}
 	if !common.IsValidPubKeyLength(len(pkb), pk.Primary) {
 		return fmt.Errorf("revealed key length %d matches no active scheme", len(pkb))
 	}
-	pkAddr, err := common.PubKeyToAddress(pkb, pk.Primary)
+	pkAddr, acc, err := tx.revealedKey(asOf)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(pk.Address.GetBytes(), pkAddr.GetBytes()) {
-		return fmt.Errorf("revealed key's address does not derive from it")
+	if _, err := tx.revealBind(pkAddr, acc, asOf); err != nil {
+		return err
 	}
-	// Registered to the sender already: nothing to recover with it. Registered
-	// to ANOTHER identity does not block the reveal - it is signed with the
-	// revealed key, which whoever bound it elsewhere could not do (F-KEY-01).
-	if stored, err := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); err == nil &&
-		bytes.Equal(stored.MainAddress.GetBytes(), sender.GetBytes()) {
-		return fmt.Errorf("revealed key is already registered")
-	}
-	height := recoveryHeight(asOf)
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-	if !ok {
-		return fmt.Errorf("no account for %s", sender.GetHex())
-	}
-
-	// The two modes differ only in what opens the bind: the secret behind the
-	// recovery commitment, or the key behind the address itself.
-	var secret []byte
-	var payload [32]byte
 	if tx.IsAddressReveal() {
 		r, err := ParseAddressReveal(tx.TxData.OptData)
 		if err != nil {
 			return err
 		}
-		if err := verifyAddressOpening(sender, pkAddr, r, acc, asOf, sigName, sigName2); err != nil {
+		if err := verifyAddressOpening(tx.GetSenderAddress(), pkAddr, r, acc, asOf, sigName, sigName2); err != nil {
 			return err
 		}
-		secret = r.OldPub
-		if payload, err = common.AddressOpenPayload(sender, pkAddr, r.Next, r.Spare, r.OldPub); err != nil {
-			return err
-		}
-	} else {
-		var next common.Address
-		secret, next, err = ParseRecoveryReveal(tx.TxData.OptData)
-		if err != nil {
-			return err
-		}
-		want := acc.EffectiveRecoveryCommit(height)
-		if want == ([common.AddressLength]byte{}) {
-			return fmt.Errorf("%s has no effective recovery commitment", sender.GetHex())
-		}
-		c, err := common.RecoveryCommitment(secret)
-		if err != nil {
-			return err
-		}
-		if c.ByteValue != want {
-			return fmt.Errorf("secret does not open the recovery commitment")
-		}
-		if payload, err = common.RecoveryPayload(sender, pkAddr, next, secret); err != nil {
-			return err
-		}
-	}
-
-	tag, err := common.RecoveryTag(secret)
-	if err != nil {
-		return err
-	}
-	// The bind with exactly this reveal's payload (P-03): other binds of the
-	// same tag - copies landed first by a front-runner - are not in the way.
-	bind, ok := account.GetRecoveryBind(common.RecoveryBindKey(sender, tag, payload))
-	if !ok || bind.Identity != sender.ByteValue || bind.Payload != payload {
-		return fmt.Errorf("no recovery bind for this secret, key and next commitment")
-	}
-	if height < bind.Height+common.RecoveryBindDelayBlocks {
-		return fmt.Errorf("recovery bind from height %d matures at %d", bind.Height, bind.Height+common.RecoveryBindDelayBlocks)
-	}
-	if height > bind.Height+common.RecoveryBindExpiryBlocks {
-		return fmt.Errorf("recovery bind from height %d expired", bind.Height)
 	}
 	sig := tx.GetSignature().GetBytes()
 	if len(sig) < 1 || (sig[0] == 0) != pk.Primary {
@@ -241,6 +184,130 @@ func (tx *Transaction) verifyRecoveryReveal(hash []byte, sigName, sigName2 strin
 		return fmt.Errorf("recovery reveal signature does not verify against the revealed key")
 	}
 	return nil
+}
+
+// revealedKey checks the key a reveal registers - enclosed, naming the sender,
+// its address derived from it, not registered to the sender already - and
+// returns its address and the sender's account.
+func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account, error) {
+	sender := tx.GetSenderAddress()
+	pk := tx.TxData.Pubkey
+	pkb := pk.GetBytes()
+	if len(pkb) == 0 || !keyNamesSender(pk.MainAddress, sender) {
+		return common.Address{}, account.Account{}, fmt.Errorf("recovery reveal must enclose a key naming its sender")
+	}
+	pkAddr, err := common.PubKeyToAddress(pkb, pk.Primary)
+	if err != nil {
+		return common.Address{}, account.Account{}, err
+	}
+	if !bytes.Equal(pk.Address.GetBytes(), pkAddr.GetBytes()) {
+		return common.Address{}, account.Account{}, fmt.Errorf("revealed key's address does not derive from it")
+	}
+	// Registered to the sender already: nothing to recover with it. Registered
+	// to ANOTHER identity does not block the reveal - it is signed with the
+	// revealed key, which whoever bound it elsewhere could not do (F-KEY-01).
+	if stored, err := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); err == nil &&
+		bytes.Equal(stored.MainAddress.GetBytes(), sender.GetBytes()) {
+		return common.Address{}, account.Account{}, fmt.Errorf("revealed key is already registered")
+	}
+	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	if !ok {
+		return common.Address{}, account.Account{}, fmt.Errorf("no account for %s", sender.GetHex())
+	}
+	return pkAddr, acc, nil
+}
+
+// ErrRevealBindImmature: the reveal's bind exists but is younger than
+// RecoveryBindDelayBlocks; the reveal may apply later.
+var ErrRevealBindImmature = errors.New("recovery bind has not matured")
+
+// revealBind returns the bind that authorises the reveal, judged at the
+// height after asOf: the secret (or, for an address opening, the old key)
+// opens the account and a bind with exactly this reveal's payload has matured
+// and not expired. The signatures are not checked here.
+func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, asOf int64) (account.RecoveryBind, error) {
+	sender := tx.GetSenderAddress()
+	height := recoveryHeight(asOf)
+	// The two modes differ only in what opens the bind: the secret behind the
+	// recovery commitment, or the key behind the address itself.
+	var secret []byte
+	var payload [32]byte
+	if tx.IsAddressReveal() {
+		r, err := ParseAddressReveal(tx.TxData.OptData)
+		if err != nil {
+			return account.RecoveryBind{}, err
+		}
+		if err := AddressOpeningRefusal(sender, acc, asOf); err != nil {
+			return account.RecoveryBind{}, err
+		}
+		secret = r.OldPub
+		if payload, err = common.AddressOpenPayload(sender, pkAddr, r.Next, r.Spare, r.OldPub); err != nil {
+			return account.RecoveryBind{}, err
+		}
+	} else {
+		var next common.Address
+		var err error
+		secret, next, err = ParseRecoveryReveal(tx.TxData.OptData)
+		if err != nil {
+			return account.RecoveryBind{}, err
+		}
+		want := acc.EffectiveRecoveryCommit(height)
+		if want == ([common.AddressLength]byte{}) {
+			return account.RecoveryBind{}, fmt.Errorf("%s has no effective recovery commitment", sender.GetHex())
+		}
+		c, err := common.RecoveryCommitment(secret)
+		if err != nil {
+			return account.RecoveryBind{}, err
+		}
+		if c.ByteValue != want {
+			return account.RecoveryBind{}, fmt.Errorf("secret does not open the recovery commitment")
+		}
+		if payload, err = common.RecoveryPayload(sender, pkAddr, next, secret); err != nil {
+			return account.RecoveryBind{}, err
+		}
+	}
+
+	tag, err := common.RecoveryTag(secret)
+	if err != nil {
+		return account.RecoveryBind{}, err
+	}
+	// The bind with exactly this reveal's payload (P-03): other binds of the
+	// same tag - copies landed first by a front-runner - are not in the way.
+	bind, ok := account.GetRecoveryBind(common.RecoveryBindKey(sender, tag, payload))
+	if !ok || bind.Identity != sender.ByteValue || bind.Payload != payload {
+		return account.RecoveryBind{}, fmt.Errorf("no recovery bind for this secret, key and next commitment")
+	}
+	if height < bind.Height+common.RecoveryBindDelayBlocks {
+		return account.RecoveryBind{}, fmt.Errorf("%w: bind from height %d matures at %d", ErrRevealBindImmature, bind.Height, bind.Height+common.RecoveryBindDelayBlocks)
+	}
+	if height > bind.Height+common.RecoveryBindExpiryBlocks {
+		return account.RecoveryBind{}, fmt.Errorf("recovery bind from height %d expired", bind.Height)
+	}
+	return bind, nil
+}
+
+// RevealBindHeight is the height of the bind that lets the reveal tx apply in
+// the block after asOf, checked against the state as Verify checks it minus
+// the signatures (pool admission verified those): the producer's reveal lane
+// (audit 2026-12-05 KEYS-12) ranks competing reveals of one identity by it.
+// ErrRevealBindImmature means the reveal may apply later; any other error that
+// it never will on this chain.
+func RevealBindHeight(tx Transaction, asOf int64) (int64, error) {
+	if !tx.IsRecoveryReveal() {
+		return 0, fmt.Errorf("not a recovery reveal")
+	}
+	if !noPolicyFields(&tx) {
+		return 0, fmt.Errorf("recovery reveal must not move coins or set account policy")
+	}
+	pkAddr, acc, err := tx.revealedKey(asOf)
+	if err != nil {
+		return 0, err
+	}
+	bind, err := tx.revealBind(pkAddr, acc, asOf)
+	if err != nil {
+		return 0, err
+	}
+	return bind.Height, nil
 }
 
 // verifyAddressOpening checks the authority of an address opening: the account

@@ -97,6 +97,16 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, resp)
 }
 
+// recoveryGasPrice: a bind goes at a random low gas price, a reveal at
+// common.RecoveryRevealGasPrice (audit 2026-12-05 KEYS-12), so a producer
+// that orders by price alone does not leave it behind cheap traffic.
+func recoveryGasPrice(recipient common.Address) int64 {
+	if bytes.Equal(recipient.GetBytes(), common.RecoveryRevealAddress.GetBytes()) {
+		return common.RecoveryRevealGasPrice
+	}
+	return int64(rand.Intn(0x0000000f)) + 1
+}
+
 // recoveryTx builds, signs with signer's key in slot primary and submits a
 // recovery transaction.
 func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool) (string, error) {
@@ -109,7 +119,7 @@ func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk 
 			SendingTime: common.GetCurrentTimeStampInSecond(), Nonce: common.RandomNonce()},
 		TxData:   transactionsDefinition.TxData{Recipient: recipient, OptData: opt, Pubkey: pk},
 		Height:   h,
-		GasPrice: int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice: recoveryGasPrice(recipient),
 	}
 	tx.GasUsage = tx.GasUsageEstimate()
 	if err := tx.CalcHashAndSet(); err != nil {

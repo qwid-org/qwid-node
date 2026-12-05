@@ -355,8 +355,10 @@ func TestFilterKeepsOneRevealPerIdentity(t *testing.T) {
 		_ = tx.CalcHashAndSet()
 		return tx
 	}
-	if got := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{mk(1), mk(2)}, 100); len(got) != 1 {
-		t.Fatalf("kept %d reveals for one identity, want 1", len(got))
+	// Neither can apply (no key, no bind), so neither is kept; which of two
+	// usable ones stays is TestCompetingRevealsKeepOldestBind (KEYS-12).
+	if got := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{mk(1), mk(2)}, 100); len(got) > 1 {
+		t.Fatalf("kept %d reveals for one identity, want at most 1", len(got))
 	}
 }
 

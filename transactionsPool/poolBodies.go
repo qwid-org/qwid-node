@@ -1,6 +1,8 @@
 package transactionsPool
 
 import (
+	"bytes"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -148,7 +150,40 @@ func (tp *TransactionPool) AdmitsPriority(priority int64) bool {
 	if len(tp.minQueue) == 0 {
 		return false
 	}
-	return priority > tp.minQueue[0].priority
+	return !tp.minQueue[0].reveal && priority > tp.minQueue[0].priority
+}
+
+// AdmitsReveal reports whether a recovery reveal would stay in the pool: there
+// is room, or a priced (non-reveal) entry is left to evict (audit 2026-12-05
+// KEYS-12). Reveals are not evicted for price, so a full pool of better-paying
+// transfers cannot keep one out.
+func (tp *TransactionPool) AdmitsReveal() bool {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	if tp.priorityQueue.Len() < tp.maxTransactions {
+		return true
+	}
+	return len(tp.minQueue) > 0 && !tp.minQueue[0].reveal
+}
+
+// PeekRecoveryReveals returns every pooled recovery reveal, however little it
+// pays: the producer places usable ones ahead of the priced transactions
+// (blocks.AssembleCandidate), so they must reach it even when the best-paying
+// MaxTransactionsPerBlock entries leave them out. Ordered by hash.
+func (tp *TransactionPool) PeekRecoveryReveals() []transactionsDefinition.Transaction {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	var out []transactionsDefinition.Transaction
+	for _, item := range tp.items {
+		if !item.reveal {
+			continue
+		}
+		if tx, ok := tp.transactions[item.value]; ok {
+			out = append(out, tx)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Hash.GetBytes(), out[j].Hash.GetBytes()) < 0 })
+	return out
 }
 
 // KeepBody withdraws a release: the body under hash is not the pool's to

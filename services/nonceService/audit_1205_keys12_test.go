@@ -1,0 +1,44 @@
+package nonceServices
+
+import (
+	"encoding/binary"
+	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/transactionsPool"
+)
+
+// Audit 2026-12-05 KEYS-12: the producer reads the pool's best-paying
+// MaxTransactionsPerBlock transactions; a recovery reveal at gas price 1 under
+// a full block of better-paying ones must still reach the candidate, where it
+// is placed first (blocks.AssembleCandidate).
+func TestPoolCandidatesIncludeRevealsBeyondThePeek(t *testing.T) {
+	p := transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 0)
+	mk := func(i int, price int64, recipient common.Address) transactionsDefinition.Transaction {
+		tx := transactionsDefinition.Transaction{GasPrice: price, TxData: transactionsDefinition.TxData{Recipient: recipient}}
+		b := make([]byte, common.HashLength)
+		binary.BigEndian.PutUint32(b, uint32(i))
+		tx.Hash.Set(b)
+		return tx
+	}
+	for i := 1; i <= int(common.MaxTransactionsPerBlock); i++ {
+		p.AddTransaction(mk(i, 100, common.Address{}), common.Hash{})
+	}
+	reveal := mk(0, 1, common.RecoveryRevealAddress)
+	p.AddTransaction(reveal, common.Hash{})
+
+	got := poolCandidates(p)
+	found := 0
+	for _, tx := range got {
+		if tx.Hash == reveal.Hash {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("the pooled reveal appears %d times among the producer's candidates, want once", found)
+	}
+	if len(got) != int(common.MaxTransactionsPerBlock)+1 {
+		t.Fatalf("got %d candidates, want the best-paying %d and the reveal", len(got), common.MaxTransactionsPerBlock)
+	}
+}

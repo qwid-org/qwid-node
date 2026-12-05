@@ -2,7 +2,8 @@
 //
 //	recoverKey prepare -wallet N [-node IP]          print bind data for identity wallet N
 //	recoverKey bind -wallet P -data HEX [-node IP]   send the bind from payer wallet P
-//	recoverKey reveal -wallet N [-node IP]           send the reveal (after the bind matured)
+//	recoverKey reveal -wallet N [-node IP] [-gas-price P]
+//	                                                 send the reveal (after the bind matured)
 package main
 
 import (
@@ -36,9 +37,14 @@ func main() {
 	num := fs.Int("wallet", -1, "wallet number")
 	data := fs.String("data", "", "bind data hex (bind only)")
 	node := fs.String("node", "127.0.0.1", "node IP")
+	gasPrice := fs.Int64("gas-price", common.RecoveryRevealGasPrice, "gas price of the reveal (reveal only)")
 	_ = fs.Parse(os.Args[2:])
 	if *num < 0 || *num > 255 {
 		usage()
+	}
+	if err := checkGasPrice(*gasPrice); err != nil {
+		fmt.Println("error:", err)
+		os.Exit(2)
 	}
 	defaultSchemes = []string{common.SigName(), common.SigName2()} // before the chain's are installed
 	go clientrpc.ConnectRPC(*node)
@@ -51,7 +57,7 @@ func main() {
 	case "bind":
 		err = bind(w, *data)
 	case "reveal":
-		err = reveal(w)
+		err = reveal(w, *gasPrice)
 	default:
 		usage()
 	}
@@ -62,7 +68,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP]")
+	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P]")
 	os.Exit(2)
 }
 
@@ -145,7 +151,15 @@ func bind(payer *wallet.Wallet, dataHex string) error {
 	return signAndSend(payer, &tx, !common.IsPaused())
 }
 
-func reveal(w *wallet.Wallet) error {
+// checkGasPrice refuses a gas price no node admits.
+func checkGasPrice(p int64) error {
+	if p < 1 || p > common.MaxGasPrice {
+		return fmt.Errorf("-gas-price must be between 1 and %d, got %d", common.MaxGasPrice, p)
+	}
+	return nil
+}
+
+func reveal(w *wallet.Wallet, gasPrice int64) error {
 	keys, err := keysOf(w)
 	if err != nil {
 		return err
@@ -158,6 +172,10 @@ func reveal(w *wallet.Wallet) error {
 		fmt.Printf("opening an account that never registered a key, with its old %s key\n", p.OldScheme)
 	}
 	tx := newTx(w.MainAddress, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey)
+	// Above gas price 1 (KEYS-12): a producer that orders by price alone
+	// must not leave the reveal behind cheap traffic. The node refuses it if
+	// the account cannot pay the fee.
+	tx.GasPrice = gasPrice
 	return signAndSend(w, &tx, p.SlotPrimary)
 }
 

@@ -201,9 +201,14 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 // commitments set) never applies and is evicted, and one whose sender also
 // sends a commitment registration in this block fails if the registration is
 // applied first, so it waits for a later block.
+//
+// Of the recovery reveals, only those that can apply in this block are kept,
+// one per identity: the one with the oldest bind (chooseReveals, audit
+// 2026-12-05 KEYS-12). It used to be the first, i.e. the best-paying, which a
+// copier of the revealed secret could outbid.
 func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
+	reveals := chooseReveals(txs, height)
 	kept := txs[:0]
-	reveals := map[[common.AddressLength]byte]bool{}
 	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
 	// staker's rewards or that cancels one escrow transfer twice (audit
 	// 2026-12-05 STATE-02/03). The later one is held back, not evicted: a
@@ -214,12 +219,11 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
 			continue
 		}
-		if tx.IsRecoveryReveal() {
-			s := tx.GetSenderAddress().ByteValue
-			if reveals[s] {
-				continue // a second reveal would fail against the consumed commitment
-			}
-			reveals[s] = true
+		// One reveal per identity (a second would fail against the consumed
+		// commitment): the oldest bind, whatever it pays (KEYS-12). A reveal
+		// that cannot apply now is left out.
+		if _, ok := reveals[tx.Hash]; tx.IsRecoveryReveal() && !ok {
+			continue
 		}
 		// Outside the height window (S4-01) the block would be rejected; a
 		// transaction that has aged out can never become valid again.

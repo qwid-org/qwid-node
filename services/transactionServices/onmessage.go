@@ -515,6 +515,17 @@ var poolAdmitsPriority = func(priority int64) bool {
 	return transactionsPool.PoolsTx.AdmitsPriority(priority)
 }
 
+// poolAdmits is the full-pool guard for t: its price outbids the cheapest
+// entry, or it is a recovery reveal and a priced entry is left to evict
+// (audit 2026-12-05 KEYS-12: reveals are not kept out, nor evicted, for
+// price). A reveal passing the guard of a full pool costs Verify only its
+// state checks unless a matured bind with its exact payload exists - a bind
+// paid for and RecoveryBindDelayBlocks old.
+func poolAdmits(t transactionsDefinition.Transaction) bool {
+	return poolAdmitsPriority(t.GetGasPrice()) ||
+		(t.IsRecoveryReveal() && transactionsPool.PoolsTx.AdmitsReveal())
+}
+
 // penalizeSource charges a gossip source for wasted work; a variable so a
 // test can count the charges.
 var penalizeSource = tcpip.ReduceAndCheckIfBanIP
@@ -566,9 +577,9 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 	}
 	// The full-pool guard (NP-H9), before the signature work: a full pool
 	// (count >= capacity) takes only a transaction that outbids its cheapest
-	// entry. One already pooled or confirmed answers "already known", as
+	// entry, or a recovery reveal while a priced entry is left (KEYS-12). One already pooled or confirmed answers "already known", as
 	// below.
-	if !poolAdmitsPriority(t.GetGasPrice()) {
+	if !poolAdmits(t) {
 		if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
 			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
 			return alreadyKnown
@@ -693,7 +704,7 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 		return alreadyKnown // a concurrent answer took it
 	}
 	keepUntil := expectedBodiesNow().Add(expectedBodyForget)
-	if admissibleTxHeight(t.GetHeight()) && poolAdmitsPriority(t.GetGasPrice()) {
+	if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
 		if res := admitVerified(t); res == admitted || res == alreadyKnown {
 			// Pooled: a later eviction must not sweep it before the block.
 			transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)

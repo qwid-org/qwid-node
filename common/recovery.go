@@ -26,6 +26,10 @@ const (
 	RecoverySecretLength              = 32
 	RecoveryBindOptDataLength         = AddressLength + 32 + 32
 	RecoveryRevealOptDataLength       = RecoverySecretLength + AddressLength
+	// RecoveryRevealGasPrice is the gas price the recovery tools send a reveal
+	// at by default (audit 2026-12-05 KEYS-12). Producers place usable reveals
+	// first whatever they pay; the price matters at producers that do not.
+	RecoveryRevealGasPrice int64 = 100
 )
 
 // Reserved recipients. Not delegated-format (byte 2.. is non-zero), so they

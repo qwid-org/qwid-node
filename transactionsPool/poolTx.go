@@ -29,6 +29,9 @@ type Item struct {
 	priority int64
 	index    int
 	minIndex int // position in TransactionPool.minQueue
+	// reveal marks a recovery reveal in the main pool, which eviction by
+	// price passes over (audit 2026-12-05 KEYS-12).
+	reveal bool
 }
 
 func NewItem(tx transactionsDefinition.Transaction, priority int64) *Item {
@@ -170,6 +173,7 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 		item := &Item{}
 		if tp.typePool == uint8(0) {
 			item = NewItem(tx, tx.GetGasPrice())
+			item.reveal = tx.IsRecoveryReveal()
 		} else if tp.typePool == uint8(1) {
 			item = NewItem(tx, tx.GetHeight()+tx.TxData.EscrowTransactionsDelay)
 		} else if tp.typePool == uint8(2) {
