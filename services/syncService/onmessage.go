@@ -887,9 +887,15 @@ func OnMessage(addr [4]byte, m []byte) {
 					logger.GetLogger().Printf("competing block %d from %s does not link to our block %d - asking for headers from %d",
 						index, tcpip.PeerLabel(addr), index-1, from)
 					sendForkHeaderRequest(addr, from, h, ev)
+				case forkRefused:
+					// Our state's verdict, not the block's (AUD-FINAL I1): no
+					// penalty, or a node that gave up on the network's branch
+					// would ban every honest peer serving it.
+					logger.GetLogger().Printf("competing block %d from %s refused on our own state - not rewinding", index, tcpip.PeerLabel(addr))
+					warnIfMajorityBranchRefused(blcks[i:], index)
 				default:
 					logger.GetLogger().Printf("competing block %d from %s fails verification - not rewinding", index, tcpip.PeerLabel(addr))
-					tcpip.ReduceAndCheckIfBanIP(addr)
+					penalizeForkSource(addr)
 				}
 				return
 			}

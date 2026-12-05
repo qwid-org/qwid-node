@@ -2,12 +2,15 @@ package syncServices
 
 import (
 	"bytes"
+	"sync"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/services"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
@@ -23,6 +26,18 @@ const (
 	// forkDeeper: an authentic block whose parent is not ours - the fork point
 	// lies further back and needs earlier headers to locate.
 	forkDeeper
+	// forkRefused: not adopted, on a verdict that depends on OUR state rather
+	// than on the block (AUD-FINAL I1): a branch this node gave up on within
+	// the last hour, a parent or staking snapshot we cannot read, a producer
+	// not eligible in our nearest older snapshot. An honest peer serving the
+	// network's branch can meet any of these, so it is not penalised.
+	forkRefused
+)
+
+// Variables so tests can reach the state-dependent refusals.
+var (
+	isAbandonedFork         = services.IsAbandonedFork
+	readStakingSnapshotNear = account.ReadStakingSnapshotNear
 )
 
 // verifyCompetingBlock judges a peer's block that differs from ours at index
@@ -52,18 +67,18 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	if err != nil || !bytes.Equal(hash.GetBytes(), block.BlockHash.GetBytes()) {
 		return forkInvalid
 	}
-	if services.IsAbandonedFork(block.BlockHash.GetBytes()) {
+	if isAbandonedFork(block.BlockHash.GetBytes()) {
 		logger.GetLogger().Println("competing block", index, "starts a branch this node already gave up on")
-		return forkInvalid
+		return forkRefused
 	}
 	parent, err := blocks.LoadBlock(index - 1)
 	if err != nil {
 		logger.GetLogger().Println("cannot load our block", index-1, "to judge a competing block:", err)
-		return forkInvalid
+		return forkRefused
 	}
 	sigName, sigName2, isPaused, isPaused2, err := parent.GetSigNames()
 	if err != nil {
-		return forkInvalid
+		return forkRefused
 	}
 	header := block.GetHeader()
 	if len(header.Signature.GetBytes()) == 0 || !header.Verify(sigName, sigName2, isPaused, isPaused2) {
@@ -72,9 +87,9 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	if !bytes.Equal(header.PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
 		return forkDeeper
 	}
-	if err := competingBlockValidOn(block, parent); err != nil {
+	if verdict, err := competingBlockValidOn(block, parent); err != nil {
 		logger.GetLogger().Println("competing block", index, "is not valid on our block", index-1, ":", err)
-		return forkInvalid
+		return verdict
 	}
 	return forkVerified
 }
@@ -84,17 +99,24 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 // and the producer's eligibility in the staking snapshot of parent's height.
 // A snapshot more than MinNumberOfBlocksInStake blocks below it is too far to
 // judge eligibility by, and the block is refused.
-func competingBlockValidOn(block, parent blocks.Block) error {
+//
+// On an error it also says which: a CheckBaseBlock failure is the block's own
+// (forkInvalid); a missing snapshot, or eligibility judged on our nearest
+// older one, is our state's (forkRefused, AUD-FINAL I1).
+func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 	trie, err := blocks.CheckBaseBlock(block, parent, false)
 	trie.Destroy()
 	if err != nil {
-		return err
+		return forkInvalid, err
 	}
-	snap, err := account.ReadStakingSnapshotNear(parent.GetHeader().Height, common.MinNumberOfBlocksInStake)
+	snap, err := readStakingSnapshotNear(parent.GetHeader().Height, common.MinNumberOfBlocksInStake)
 	if err != nil {
-		return err
+		return forkRefused, err
 	}
-	return blocks.ProducerEligibleIn(snap, block)
+	if err := blocks.ProducerEligibleIn(snap, block); err != nil {
+		return forkRefused, err
+	}
+	return forkVerified, nil
 }
 
 // branchEvidence is what a peer has shown of its branch above a fork point
@@ -281,4 +303,78 @@ func betterTipAtOurHeight(peer blocks.Block, h int64) bool {
 		return false
 	}
 	return verifyCompetingBlock(peer, h) == forkVerified
+}
+
+// penalizeForkSource charges a peer whose competing block fails a check of
+// its own (forkInvalid); a variable so tests can count the charges.
+var penalizeForkSource = tcpip.ReduceAndCheckIfBanIP
+
+var (
+	majorityRefusedMutex sync.Mutex
+	majorityRefusedLast  time.Time
+	// majorityRefusedLogInterval bounds the operator warning below: the
+	// refusal repeats with every batch the peers send.
+	majorityRefusedLogInterval = 10 * time.Minute
+)
+
+// branchServedByMost reports whether the branch shown in branch (a run of
+// blocks starting at the refused one) is the one most of our live peers
+// serve: more than half the live claim sources either name, at their claimed
+// height, the hash this run holds there, or claim a height above both the
+// run and our own tip - a chain longer than ours that is not ours, which a
+// batch rarely reaches the top of.
+func branchServedByMost(branch []blocks.Block) bool {
+	hashes := map[int64][]byte{}
+	top := common.GetHeight()
+	for _, b := range branch {
+		hashes[b.GetHeader().Height] = b.BlockHash.GetBytes()
+		top = max(top, b.GetHeader().Height)
+	}
+	peerHeightClaimsMutex.RLock()
+	defer peerHeightClaimsMutex.RUnlock()
+	now := time.Now()
+	type vote struct{ live, on bool }
+	bySource := map[[4]byte]vote{}
+	for addr, claim := range peerHeightClaims {
+		if now.Sub(claim.timestamp) > ClaimExpiryDuration || tcpip.IsSelfIP(addr) {
+			continue
+		}
+		src := addr
+		if real, ok := tcpip.RealIPForHandle(addr); ok {
+			src = real
+		}
+		v := bySource[src]
+		v.live = true
+		if h, ok := hashes[claim.height]; (ok && bytes.Equal(h, claim.blockHash)) || claim.height > top {
+			v.on = true
+		}
+		bySource[src] = v
+	}
+	on := 0
+	for _, v := range bySource {
+		if v.on {
+			on++
+		}
+	}
+	return len(bySource) > 0 && 2*on > len(bySource)
+}
+
+// warnIfMajorityBranchRefused tells the operator, at most once per
+// majorityRefusedLogInterval, when the branch this node just refused on its
+// own state is the one most peers serve: the node is probably on a minority
+// branch and may need a manual resync (AUD-FINAL I1).
+func warnIfMajorityBranchRefused(branch []blocks.Block, index int64) {
+	if !branchServedByMost(branch) {
+		return
+	}
+	majorityRefusedMutex.Lock()
+	now := time.Now()
+	due := now.Sub(majorityRefusedLast) >= majorityRefusedLogInterval
+	if due {
+		majorityRefusedLast = now
+	}
+	majorityRefusedMutex.Unlock()
+	if due {
+		logger.GetLogger().Printf("WARNING: this node refuses, on its own state (a branch it gave up on, a missing staking snapshot or producer eligibility), the branch most peers serve from height %d; it may be on a minority branch - check the log and resync if it does not recover", index)
+	}
 }
