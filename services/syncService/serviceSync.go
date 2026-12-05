@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math/rand"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/blocks"
@@ -395,6 +396,28 @@ func takeHeaderRequestWithEvidence(addr [4]byte, first, last int64) (matched, fo
 	return matched, fork, ev
 }
 
+// takeAnyHeaderRequest consumes addr's oldest live routine header request,
+// reporting whether there was one: the match for an answer that carries no
+// heights (an empty sh), which takeHeaderRequest cannot place.
+func takeAnyHeaderRequest(addr [4]byte) bool {
+	pendingHeaderRequestsMutex.Lock()
+	defer pendingHeaderRequestsMutex.Unlock()
+	now := time.Now()
+	for i, r := range pendingHeaderRequests[addr] {
+		if r.fork || now.Sub(r.at) > headerRequestTTL {
+			continue
+		}
+		reqs := append(append([]headerRequest{}, pendingHeaderRequests[addr][:i]...), pendingHeaderRequests[addr][i+1:]...)
+		if len(reqs) == 0 {
+			delete(pendingHeaderRequests, addr)
+		} else {
+			pendingHeaderRequests[addr] = reqs
+		}
+		return true
+	}
+	return false
+}
+
 func Send(addr [4]byte, nb []byte) bool {
 	nb = append(addr[:], nb...)
 	if services.SendMutexSync.TryLock() {
@@ -565,9 +588,40 @@ func settleKeptSuffix(now time.Time) {
 	services.RestoreKeptSuffixIfDue(now)
 }
 
+// syncModeFromEvidence: IsSyncing was set because of verified headers ahead
+// or the catch-up grace after them (audit 2026-12-05 NETWORK-01), so
+// releaseLapsedSyncMode may clear it once that evidence lapses.
+var syncModeFromEvidence atomic.Bool
+
+// releaseLapsedSyncMode clears IsSyncing set by verified headers once they
+// lapsed - VerifiedAheadTTL without progress on them, or the catch-up grace
+// expired unanswered - and nothing else keeps the node behind. Without it the
+// flag stayed set until some peer's 'hi' at our height happened to clear it.
+// syncProcessMutex keeps it out of an in-flight batch. Run by the sync loop.
+func releaseLapsedSyncMode() {
+	if !syncModeFromEvidence.Load() {
+		return
+	}
+	if !common.IsSyncing.Load() {
+		syncModeFromEvidence.Store(false) // cleared elsewhere meanwhile
+		return
+	}
+	if common.VerifiedAhead() > 0 || common.IsBehindNetwork() || !syncProcessMutex.TryLock() {
+		return
+	}
+	defer syncProcessMutex.Unlock()
+	if common.VerifiedAhead() > 0 || common.IsBehindNetwork() {
+		return
+	}
+	logger.GetLogger().Println("verified headers ahead lapsed without progress - leaving sync mode")
+	syncModeFromEvidence.Store(false)
+	common.IsSyncing.Store(false)
+}
+
 func sendSyncMsgInLoop() {
 	for {
 		settleKeptSuffix(time.Now())
+		releaseLapsedSyncMode()
 		if len(tcpip.GetPeersConnected(tcpip.SyncTopic)) == 0 {
 			time.Sleep(3 * time.Second)
 			continue

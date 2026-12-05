@@ -3,12 +3,17 @@ package syncServices
 import (
 	"bytes"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/message"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
+	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // Audit 2026-12-05 NETWORK-01: a height claim in a peer's 'hi' is proof of
@@ -117,17 +122,39 @@ func TestSingleClaimDoesNotSetIsSyncing(t *testing.T) {
 	}
 }
 
-// withVerifiedAheadTTL shortens common.VerifiedAheadTTL and starts from no
-// verified-ahead record.
-func withVerifiedAheadTTL(t *testing.T, ttl time.Duration) {
+// n01Clock is the verified-ahead record's clock in these tests, so its TTL
+// and the catch-up grace pass without sleeping.
+type n01Clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *n01Clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *n01Clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// withN01Clock installs a settable clock for the verified-ahead record and
+// starts from no record.
+func withN01Clock(t *testing.T) *n01Clock {
 	t.Helper()
-	saved := common.VerifiedAheadTTL
-	common.VerifiedAheadTTL = ttl
+	c := &n01Clock{now: time.Now()}
+	restore := common.SetVerifiedAheadClockForTest(c.Now)
 	common.ClearVerifiedAhead()
+	syncModeFromEvidence.Store(false)
 	t.Cleanup(func() {
-		common.VerifiedAheadTTL = saved
+		restore()
 		common.ClearVerifiedAhead()
+		syncModeFromEvidence.Store(false)
 	})
+	return c
 }
 
 // aheadBatch is n authentic headers by k on top of tip, the first listing
@@ -145,7 +172,7 @@ func TestVerifiedHeaderBatchAheadStopsProduction(t *testing.T) {
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	withN01Node(t)
 	withFreshMissingTx(t)
-	withVerifiedAheadTTL(t, time.Second)
+	clock := withN01Clock(t)
 	n := int(common.SyncedTolerance + 1)
 	batch := aheadBatch(t, k, chain[60], n) // 61..65
 	recordHeaderRequest(requestedPeer, 60, 70)
@@ -169,7 +196,7 @@ func TestVerifiedHeaderBatchAheadStopsProduction(t *testing.T) {
 	if !common.IsBehindNetwork() {
 		t.Fatal("the verified-ahead record lapsed before its TTL")
 	}
-	time.Sleep(common.VerifiedAheadTTL + 100*time.Millisecond)
+	clock.advance(common.VerifiedAheadTTL + time.Second)
 	if common.IsBehindNetwork() {
 		t.Fatal("still behind after VerifiedAheadTTL passed")
 	}
@@ -182,7 +209,7 @@ func TestHeadersFromIneligibleProducerDoNotStopProduction(t *testing.T) {
 	k := newH2Key(t) // registered, not staked
 	withN01Node(t)
 	withFreshMissingTx(t)
-	withVerifiedAheadTTL(t, time.Minute)
+	withN01Clock(t)
 	n := int(common.SyncedTolerance + 1)
 	batch := aheadBatch(t, k, chain[60], n)
 	recordHeaderRequest(requestedPeer, 60, 70)
@@ -203,7 +230,7 @@ func TestVerifiedAheadNotReArmedWithoutProgress(t *testing.T) {
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	withN01Node(t)
 	withFreshMissingTx(t)
-	withVerifiedAheadTTL(t, 500*time.Millisecond)
+	clock := withN01Clock(t)
 	n := int(common.SyncedTolerance + 1)
 	batch := aheadBatch(t, k, chain[60], n) // 61..65
 	recordHeaderRequest(requestedPeer, 60, 70)
@@ -211,7 +238,7 @@ func TestVerifiedAheadNotReArmedWithoutProgress(t *testing.T) {
 	if !common.IsBehindNetwork() {
 		t.Fatal("the first batch did not make the node count as behind")
 	}
-	time.Sleep(common.VerifiedAheadTTL + 100*time.Millisecond)
+	clock.advance(common.VerifiedAheadTTL + time.Second)
 
 	recordHeaderRequest(requestedPeer, 60, 70)
 	OnMessage(requestedPeer, shMessage(heightsFrom(61, n), batch))
@@ -232,7 +259,7 @@ func TestVerifiedAheadNotReArmedWithoutProgress(t *testing.T) {
 func TestOperatorHeightOfNetworkStillGates(t *testing.T) {
 	chain := withChainAt30(t)
 	withN01Node(t)
-	withVerifiedAheadTTL(t, time.Minute)
+	withN01Clock(t)
 	common.CurrentHeightOfNetwork = 100
 
 	if !common.IsBehindNetwork() {
@@ -258,7 +285,7 @@ func TestColdNodeBehindStillSyncs(t *testing.T) {
 			chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 			withN01Node(t)
 			withFreshMissingTx(t)
-			withVerifiedAheadTTL(t, time.Minute)
+			withN01Clock(t)
 			common.CurrentHeightOfNetwork = hint
 			n := int(common.SyncedTolerance + 1)
 			batch := aheadBatch(t, k, chain[60], n) // 61..65
@@ -284,4 +311,161 @@ func TestColdNodeBehindStillSyncs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withAppliedFunds makes the sync handler apply fixture blocks, which carry
+// no state commitment, as if their transfers applied.
+func withAppliedFunds(t *testing.T) {
+	t.Helper()
+	saved := applyBlockFunds
+	applyBlockFunds = func(*blocks.Block, blocks.Block, *transactionsPool.MerkleTree, bool) error { return nil }
+	t.Cleanup(func() { applyBlockFunds = saved })
+	if statistics.GetStatsManager() == nil {
+		statistics.InitStatsManager() // the handler refreshes stats after a batch
+	}
+}
+
+// assertBehindAndSyncing fails unless the node counts as behind and is in
+// sync mode - the two switches that stop nonces, production and live blocks.
+func assertBehindAndSyncing(t *testing.T, when string, want bool) {
+	t.Helper()
+	if b, s := common.IsBehindNetwork(), common.IsSyncing.Load(); b != want || s != want {
+		t.Fatalf("%s: IsBehindNetwork=%v IsSyncing=%v, want both %v", when, b, s, want)
+	}
+}
+
+// A node two batches behind stays behind across the batch boundary: the
+// catch-up grace holds after the first batch is applied, and neither a
+// zero-stake peer's 'hi' at our height nor an unsolicited empty sh ends it.
+// The second batch re-arms and applies; the serving peer's empty answer at
+// the tip ends the catch-up.
+func TestBehindThroughoutMultiBatchCatchUp(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withN01Node(t)
+	withFreshMissingTx(t)
+	withN01Clock(t)
+	withAppliedFunds(t)
+	b1 := h2Branch(t, k, chain[60], 6, 0) // 61..66
+	b2 := h2Branch(t, k, b1[5], 6, 0)     // 67..72
+	stranger := [4]byte{203, 0, 113, 212}
+	forgetHeaderRequests(stranger)
+
+	recordHeaderRequest(requestedPeer, 60, 72)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 7), append([]blocks.Block{chain[60]}, b1...)))
+	if h := common.GetHeight(); h != 66 {
+		t.Fatalf("first batch: height %d, want 66", h)
+	}
+	assertBehindAndSyncing(t, "after the first batch is applied", true)
+
+	OnMessage(stranger, n01Hi(66, b1[5].BlockHash.GetBytes()))
+	assertBehindAndSyncing(t, "after a zero-stake peer's hi at our height", true)
+	OnMessage(stranger, shMessage(nil, nil))
+	assertBehindAndSyncing(t, "after an unsolicited empty sh", true)
+	recordHeaderRequest(stranger, 66, 80)
+	OnMessage(stranger, shMessage(nil, nil))
+	assertBehindAndSyncing(t, "after another peer's empty answer to our request", true)
+
+	recordHeaderRequest(requestedPeer, 66, 80)
+	OnMessage(requestedPeer, shMessage(heightsFrom(66, 7), append([]blocks.Block{b1[5]}, b2...)))
+	if h := common.GetHeight(); h != 72 {
+		t.Fatalf("second batch: height %d, want 72", h)
+	}
+	assertBehindAndSyncing(t, "after the second batch is applied", true)
+
+	recordHeaderRequest(requestedPeer, 72, 92)
+	OnMessage(requestedPeer, shMessage(nil, nil))
+	assertBehindAndSyncing(t, "after the serving peer's empty answer at the tip", false)
+}
+
+// n01Body is a requested transaction body: a keyless transfer, stored by the
+// bx handler while syncing.
+func n01Body(t *testing.T, marker byte) transactionsDefinition.Transaction {
+	t.Helper()
+	var sender, recipient common.Address
+	sender.ByteValue[0], recipient.ByteValue[0] = 0xAB, marker
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := transactionsDefinition.Transaction{
+		TxParam:   transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sender, SendingTime: 1, Nonce: int64(marker)},
+		TxData:    transactionsDefinition.TxData{Recipient: recipient, Amount: 1000},
+		Signature: sig,
+		Height:    5, GasPrice: 1, GasUsage: 1000,
+	}
+	if err := tx.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+func n01Bx(txs ...transactionsDefinition.Transaction) []byte {
+	m := message.TransactionsMessage{
+		BaseMessage:       message.BaseMessage{Head: []byte("bx"), ChainID: common.GetChainID()},
+		TransactionsBytes: map[[2]byte][][]byte{},
+	}
+	for _, tx := range txs {
+		m.TransactionsBytes[[2]byte{'T', 'T'}] = append(m.TransactionsBytes[[2]byte{'T', 'T'}], tx.GetBytes())
+	}
+	return m.GetBytes()
+}
+
+// Requested bodies arriving over longer than VerifiedAheadTTL keep the node
+// behind while they keep coming; once none has come for the TTL the record
+// lapses and the sync loop leaves sync mode.
+func TestVerifiedAheadRenewedByProgress(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withN01Node(t)
+	withFreshMissingTx(t)
+	clock := withN01Clock(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	bodies := []transactionsDefinition.Transaction{n01Body(t, 1), n01Body(t, 2), n01Body(t, 3)}
+	hashes := []common.Hash{bodies[0].Hash, bodies[1].Hash, bodies[2].Hash}
+	first := h2BlockWithTxs(t, k, chain[60], 0, hashes)
+	batch := append([]blocks.Block{first}, h2Branch(t, k, first, 4, 0)...) // 61..65
+
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+	assertBehindAndSyncing(t, "after the verified batch", true)
+
+	// A body every 80 s: three of them carry the node 240 s, far past one
+	// TTL, and it stays behind throughout.
+	server := [4]byte{203, 0, 113, 213}
+	for i := range bodies {
+		clock.advance(80 * time.Second)
+		releaseLapsedSyncMode()
+		assertBehindAndSyncing(t, fmt.Sprintf("%d s after the batch, before body %d", 80*(i+1), i+1), true)
+		transactionServices.OnMessage(server, n01Bx(bodies[i]))
+	}
+
+	clock.advance(common.VerifiedAheadTTL - time.Second)
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "just under VerifiedAheadTTL after the last body", true)
+	clock.advance(2 * time.Second)
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "VerifiedAheadTTL after the last body", false)
+}
+
+// The catch-up grace expires unanswered: the node is no longer behind and
+// the sync loop leaves sync mode.
+func TestCatchUpGraceExpires(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withN01Node(t)
+	withFreshMissingTx(t)
+	clock := withN01Clock(t)
+	withAppliedFunds(t)
+	b1 := h2Branch(t, k, chain[60], 6, 0) // 61..66
+
+	recordHeaderRequest(requestedPeer, 60, 72)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 7), append([]blocks.Block{chain[60]}, b1...)))
+	assertBehindAndSyncing(t, "right after the batch is applied", true)
+
+	clock.advance(common.CatchUpGrace - time.Second)
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "within the catch-up grace", true)
+
+	clock.advance(2 * time.Second)
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "after the catch-up grace expired unanswered", false)
 }

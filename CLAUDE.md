@@ -304,17 +304,29 @@ HEIGHT_OF_NETWORK=<current_height>  # Sync target while the local chain is BELOW
                                     # fully verified).
                                     # Production gate (audit 2026-12-05 NETWORK-01):
                                     # common.IsBehindNetwork - which stops nonces and block
-                                    # production - is true only below this value or while
-                                    # headers the node VERIFIED above its tip are live: an `sh`
-                                    # batch whose headers link to our block and pass
-                                    # linkedHeader (signature, lottery, eligible producer;
+                                    # production - is true only below this value, while
+                                    # headers the node VERIFIED above its tip are live, or
+                                    # during the catch-up grace. Verified: an `sh` batch whose
+                                    # headers link to our block and pass linkedHeader
+                                    # (signature, lottery, eligible producer;
                                     # syncService.verifiedAheadTop -> common.SetVerifiedAhead,
-                                    # which also sets IsSyncing). The record lapses after
-                                    # common.VerifiedAheadTTL (90 s) or when our height reaches
-                                    # it, and is not re-armed by headers no higher than it while
-                                    # our height stands still. Peer height claims (`hi`) only
-                                    # make the node ask for headers; they never set IsSyncing
-                                    # nor stop production.
+                                    # which also sets IsSyncing). The record lapses
+                                    # common.VerifiedAheadTTL (90 s) after it was set or last
+                                    # renewed by progress (a block of the batch applied, a
+                                    # requested bx body stored: RenewVerifiedAhead), and is not
+                                    # re-armed by headers no higher than it while our height
+                                    # stands still. Applying a batch up to the record's top
+                                    # opens the catch-up grace (common.CatchUpGrace, 20 s, once
+                                    # per record that made the node behind): still behind until
+                                    # the serving peer answers our next header request with
+                                    # nothing above our height, a new verified batch re-arms the
+                                    # record, or the grace expires; other peers' `hi`/`sh` do
+                                    # not end it. The sync loop clears IsSyncing set this way
+                                    # once record and grace lapse (releaseLapsedSyncMode). Peer
+                                    # height claims (`hi`) only make the node ask for headers;
+                                    # they neither set nor keep IsSyncing and never stop
+                                    # production - so a node on a minority fork keeps producing
+                                    # until the fork path moves it.
 COMPRESS_BX=true             # Optional, default OFF. Enables flate compression of large bx sync answers (sent as
                              # bz messages) on the SERVING node; receivers always understand bz. ~25% fewer wire
                              # bytes for a few ms CPU per answer.

@@ -111,7 +111,10 @@ func TestNetworkHeight(t *testing.T) {
 // with HEIGHT_OF_NETWORK=0 the node used to declare itself synced after every
 // sync batch and start producing its own blocks while 100k blocks behind.
 // NETWORK-01: what makes it behind is now headers it verified above its tip
-// (common.SetVerifiedAhead), not peers' claims - two of which used to suffice.
+// (common.SetVerifiedAhead), not peers' claims - two of which used to suffice -
+// and applying a batch up to their top opens the catch-up grace, so it is not
+// "synced" at the batch boundary either. TestBehindThroughoutMultiBatchCatchUp
+// drives the same through the sync handler, batch after batch.
 func TestBehindNetworkIgnoresHeightHint(t *testing.T) {
 	savedHint := common.CurrentHeightOfNetwork
 	savedHeight := common.GetHeight()
@@ -141,6 +144,13 @@ func TestBehindNetworkIgnoresHeightHint(t *testing.T) {
 		common.SetVerifiedAhead(520, time.Now().Add(time.Minute))
 		if !common.IsBehindNetwork() {
 			t.Fatal("node with verified headers 20 blocks above its tip must count as behind the network")
+		}
+		// The batch is applied: our height reaches the verified top, 104480
+		// blocks below the claims. The node must not declare itself synced.
+		common.SetHeight(520)
+		common.StartCatchUpGrace([4]byte{1})
+		if !common.IsBehindNetwork() {
+			t.Fatal("node counted itself synced right after a sync batch, 104480 blocks behind")
 		}
 	})
 }

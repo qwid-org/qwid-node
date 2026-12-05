@@ -399,6 +399,11 @@ func requestHeadersFromPeersAhead(height int64) (sent int, live int) {
 	return sent, live
 }
 
+// applyBlockFunds applies a verified sync block's transfers and state; a
+// variable so tests can drive whole batches through the handler with fixture
+// blocks that carry no state commitment.
+var applyBlockFunds = blocks.CheckBlockAndTransferFunds
+
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
 // logs the block individually, so a pathological block is visible by height.
 const slowBlockThreshold = 250 * time.Millisecond
@@ -759,6 +764,11 @@ func OnMessage(addr [4]byte, m []byte) {
 		if len(indices) == 0 || len(blcks) == 0 || len(indices) != len(blcks) {
 			logger.GetLogger().Println("empty blocks received from peer - possible fake height claim")
 			tcpip.ReduceAndCheckIfBanIP(addr)
+			// An empty answer to our request from the peer the catch-up
+			// grace waits for: it has nothing above us (NETWORK-01).
+			if takeAnyHeaderRequest(addr) {
+				common.EndCatchUpGraceFrom(addr)
+			}
 			// Exit sync if we have no progress
 			if !common.IsBehindNetwork() {
 				common.IsSyncing.Store(false)
@@ -787,7 +797,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		if indices[len(indices)-1] <= h && !forkAnswer {
 			logger.GetLogger().Println("shorter other chain")
-			// Peer claimed higher but sent lower blocks - suspicious
+			// Peer claimed higher but sent lower blocks - suspicious. If it is
+			// the peer the catch-up grace waits for, this answer to our request
+			// shows it has nothing above us: the catch-up is over (NETWORK-01).
+			common.EndCatchUpGraceFrom(addr)
 			if !common.IsBehindNetwork() {
 				common.IsSyncing.Store(false)
 			}
@@ -942,12 +955,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		// signature, link, lottery, eligible producer - are proof that the
 		// network is ahead, which no claim is. They, not the peer's 'hi', put
 		// the node in sync mode and stop production, until VerifiedAheadTTL
-		// passes or our height reaches them. Set before the missing
+		// passes without progress on them or our height reaches them (then
+		// the catch-up grace below). Set before the missing
 		// transactions are requested: their bodies arrive while syncing.
 		if top := verifiedAheadTop(blcks, indices, h); top > h {
-			common.SetVerifiedAhead(top, time.Now().Add(common.VerifiedAheadTTL))
+			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL))
 			if common.VerifiedAhead() > 0 {
 				common.IsSyncing.Store(true)
+				syncModeFromEvidence.Store(true)
 			}
 		}
 
@@ -1089,23 +1104,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		logger.GetLogger().Println("Starting final block processing and fund transfers")
 
 		defer func() {
-			// Stay in sync mode while the peer we ACTUALLY imported this batch
-			// from is still ahead — even if that height is not corroborated.
-			// Reaching this code means we applied real blocks from `addr`, which
-			// a liar cannot produce, so this cannot be abused: a claim-only liar
-			// serves no batch and never gets here. This keeps a genuine two-node
-			// catch-up (one honest peer) from producing on a short fork in the
-			// gap between batches, while still never letting an unverified claim
-			// alone stop production (IsBehindNetwork reads no claims).
-			servingStillAhead := false
-			peerHeightClaimsMutex.RLock()
-			if c, ok := peerHeightClaims[addr]; ok &&
-				time.Since(c.timestamp) <= ClaimExpiryDuration &&
-				c.height > common.GetHeight() {
-				servingStillAhead = true
-			}
-			peerHeightClaimsMutex.RUnlock()
-			if !common.IsBehindNetwork() && !servingStillAhead {
+			// Leave sync mode only when no longer behind. Between the batches
+			// of a long catch-up the catch-up grace keeps the node behind
+			// (StartCatchUpGrace below); a peer's claim does not (NETWORK-01).
+			if !common.IsBehindNetwork() {
 				common.IsSyncing.Store(false)
 			}
 		}()
@@ -1203,7 +1205,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			blockStart := time.Now()
 			var fundsDur time.Duration
 			fundsErr, storeErr := timing.applyBlock(&block, oldBlock, func() error {
-				err := blocks.CheckBlockAndTransferFunds(&block, oldBlock, merkleTries[index], false)
+				err := applyBlockFunds(&block, oldBlock, merkleTries[index], false)
 				fundsDur = time.Since(blockStart)
 				timing.funds += fundsDur
 				return err
@@ -1236,6 +1238,8 @@ func OnMessage(addr [4]byte, m []byte) {
 			// deferred store above - marshaling the full account history for
 			// every single block was where nearly all sync time went.
 			common.SetHeight(block.GetHeader().Height)
+			// Progress on the verified headers keeps their record alive.
+			common.RenewVerifiedAhead()
 
 			if slow := time.Since(blockStart); slow > slowBlockThreshold {
 				logger.GetLogger().Printf("slow sync block %d: %s total, %s of it in CheckBlockAndTransferFunds",
@@ -1261,9 +1265,22 @@ func OnMessage(addr [4]byte, m []byte) {
 		// only a peer whose live claim is still above us: a claim may make us
 		// ask, and IsBehindNetwork, which no longer reads claims, would stop
 		// the pipeline after every batch (its verified headers are applied).
+		//
+		// NETWORK-01: a batch that brought us to the top of the verified
+		// headers opens the catch-up grace: we stay behind until this peer
+		// answers the next request (nothing above us ends it) or CatchUpGrace
+		// passes, so a long catch-up does not count itself synced, and produce,
+		// at every batch boundary. The request goes out even without a live
+		// claim above us: only its answer can end the grace early.
+		grace := common.StartCatchUpGrace(addr)
+		if grace {
+			syncModeFromEvidence.Store(true)
+		}
 		if newH := common.GetHeight(); newH > h {
 			if target, ok := nextBatchTarget(addr, newH); ok {
 				SendGetHeaders(addr, target)
+			} else if grace {
+				SendGetHeaders(addr, newH+common.NumberOfHashesInBucket)
 			}
 		}
 

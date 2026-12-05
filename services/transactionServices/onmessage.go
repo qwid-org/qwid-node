@@ -364,6 +364,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		if storedCount > 0 || skippedExisting > 0 {
 			noteBxArrival()
 		}
+		// Bodies we asked for arriving is progress on the verified headers
+		// that listed them: their record stays live (NETWORK-01). A bx body
+		// is stored only for a hash this node requested (H5).
+		if storedCount > 0 {
+			common.RenewVerifiedAhead()
+		}
 		summary := fmt.Sprintf("bx: stored %d transaction(s), %d already present", storedCount, skippedExisting)
 		if storedUnverified > 0 {
 			summary += fmt.Sprintf("; %d stored despite failing verification under the CURRENT state (historical tx during sync)", storedUnverified)
