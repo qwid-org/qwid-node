@@ -373,6 +373,13 @@ func CheckFromDBPoolTx(prefix []byte, hashTransaction []byte) bool {
 	return isKey
 }
 
+// AmountOutOfRange reports whether an amount lies beyond the total supply in
+// either direction (audit 2026-12-05 COORD-06). It reads MaxTotalSupply at
+// call time: genesis sets it.
+func AmountOutOfRange(amount int64) bool {
+	return amount > common.MaxTotalSupply || amount < -common.MaxTotalSupply
+}
+
 // Verify - checking if hash is correct and signature
 // txKind says in which role a transaction is verified. The gas exemption used
 // to follow from fields the sender chooses - Height==0 meant "genesis", a
@@ -476,6 +483,18 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// F-TX-03).
 	if tx.GetData().Amount < 0 && !(err == nil && n > 0 && n < 512) {
 		logger.GetLogger().Println("transaction amount has to be larger or equal 0")
+		return false
+	}
+	// |Amount| <= MaxTotalSupply, and the same for the locking fields
+	// (audit 2026-12-05 COORD-06). Unbounded, fee+amount wrapped in the pool's
+	// and the block check's balance accounting: a stake of MaxInt64 after a
+	// spend of the whole balance passed the check and applied as a credit of
+	// ~2^63, and a transfer of MaxInt64 passed the check and failed on apply.
+	// With every amount within the supply and the fee within
+	// MaxGasPrice*MaxGasUsage, no such sum can wrap.
+	if AmountOutOfRange(tx.GetData().Amount) || AmountOutOfRange(tx.GetLockedAmount()) ||
+		AmountOutOfRange(tx.GetReleasePerBlock()) {
+		logger.GetLogger().Println("transaction amount is beyond the total supply")
 		return false
 	}
 	// An account is escrow or multisig, never both: such a transaction can

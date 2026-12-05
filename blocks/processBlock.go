@@ -3,6 +3,7 @@ package blocks
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/big"
 	"runtime"
 	"sync"
@@ -608,8 +609,18 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 		}
 		amount := poolTx.TxData.Amount
-		total_amount := fee + amount
 		address := poolTx.GetSenderAddress()
+		// Checked (audit 2026-12-05 COORD-06): Verify bounds the amount by the
+		// supply, so this cannot wrap; if it ever did, a wrapped total would
+		// pass the running-balance check below as a credit.
+		total_amount, sumOK := common.AddInt64Checked(fee, amount)
+		if !sumOK {
+			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			if badTxErr == nil {
+				badTxErr = fmt.Errorf("transaction %x: fee+amount overflows: CheckBlockTransfers", hash[:8])
+			}
+			continue
+		}
 		recipientAddress := poolTx.TxData.Recipient
 		if _, isCancellation := poolTx.CancellationTarget(); isCancellation {
 			if _, err := validateEscrowCancellation(poolTx, block.GetHeader().Height); err != nil {
@@ -654,8 +665,17 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			if _, ok := stakingAccounts[stakingAcc.Address]; ok {
 				stakingAcc = stakingAccounts[stakingAcc.Address]
 			}
-			stakingAcc.StakedBalance += amount
-			stakingAcc.StakingRewards += fee // just using for fee in the local copy
+			staked, stakedOK := common.AddInt64Checked(stakingAcc.StakedBalance, amount)
+			fees, feesOK := common.AddInt64Checked(stakingAcc.StakingRewards, fee) // just using for fee in the local copy
+			if !stakedOK || !feesOK {
+				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				if badTxErr == nil {
+					badTxErr = fmt.Errorf("transaction %x: staking sum overflows: CheckBlockTransfers", hash[:8])
+				}
+				continue
+			}
+			stakingAcc.StakedBalance = staked
+			stakingAcc.StakingRewards = fees
 			stakingAccounts[stakingAcc.Address] = stakingAcc
 			ret := CheckStakingTransaction(poolTx, stakingAccounts[stakingAcc.Address].StakedBalance, stakingAccounts[stakingAcc.Address].StakingRewards, block)
 			if ret == false {
@@ -693,7 +713,8 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		if a, ok := accounts[acc.Address]; ok {
 			cur = a
 		}
-		if cur.Balance-total_amount < 0 {
+		remaining, remOK := common.AddInt64Checked(cur.Balance, -total_amount)
+		if total_amount == math.MinInt64 || !remOK || remaining < 0 {
 			// Unpayable — a transactional-DDoS transaction whose sender lacks the
 			// funds. Drop+ban it and SKIP WITHOUT debiting, so other transactions
 			// from the same sender are still judged against the true balance.
@@ -704,7 +725,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 			continue
 		}
-		cur.Balance -= total_amount
+		cur.Balance = remaining
 		accounts[acc.Address] = cur
 
 	}

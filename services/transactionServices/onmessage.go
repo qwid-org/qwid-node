@@ -596,8 +596,13 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	}
 	senderAddr := t.GetSenderAddress()
 	sacc, sok := account.GetAccountByAddressBytes(senderAddr.GetBytes())
-	cost := fee + t.TxData.Amount
-	if !sok || transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes())+cost > sacc.Balance {
+	// Checked sums (audit 2026-12-05 COORD-06): a wrapped fee+amount read as
+	// affordable and pooled a transfer no block could apply.
+	cost, costOK := common.AddInt64Checked(fee, t.TxData.Amount)
+	if !costOK || !sok {
+		return refusedUnpayable
+	}
+	if total, ok := common.AddInt64Checked(transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes()), cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
 	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
