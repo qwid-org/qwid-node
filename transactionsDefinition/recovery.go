@@ -256,11 +256,8 @@ func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc ac
 	if r.OldScheme != sigName && r.OldScheme != sigName2 && !pubkeys.SchemeRetiredAsOf(r.OldScheme, asOf) {
 		return fmt.Errorf("old signature scheme %q was never used by this chain", r.OldScheme)
 	}
-	if _, err := pubkeys.LoadAddressesAsOf(sender, asOf); err == nil {
-		return fmt.Errorf("%s has registered keys; it recovers through its commitments", sender.GetHex())
-	}
-	if acc.HasCommitments() {
-		return fmt.Errorf("%s already has commitments", sender.GetHex())
+	if err := AddressOpeningRefusal(sender, acc, asOf); err != nil {
+		return err
 	}
 	derived, err := common.PubKeyToAddress(r.OldPub, true)
 	if err != nil {
@@ -281,6 +278,19 @@ func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc ac
 	ok, err := v.Verify(msg, r.OldSig, r.OldPub)
 	if err != nil || !ok {
 		return fmt.Errorf("the old key's signature over the opening does not verify")
+	}
+	return nil
+}
+
+// AddressOpeningRefusal says why sender's account can no longer be opened by
+// an address reveal: a key of it registered by asOf, or commitments set. Both
+// last (only a rewind undoes them), so a reveal refused here never applies.
+func AddressOpeningRefusal(sender common.Address, acc account.Account, asOf int64) error {
+	if _, err := pubkeys.LoadAddressesAsOf(sender, asOf); err == nil {
+		return fmt.Errorf("%s has registered keys; it recovers through its commitments", sender.GetHex())
+	}
+	if acc.HasCommitments() {
+		return fmt.Errorf("%s already has commitments", sender.GetHex())
 	}
 	return nil
 }

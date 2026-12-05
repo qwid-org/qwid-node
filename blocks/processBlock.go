@@ -18,6 +18,7 @@ import (
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
 func validateBlockTimestamp(newBlock Block, lastBlock Block, shouldCheck bool) error {
@@ -776,6 +777,33 @@ func ProcessBlockTransfers(block Block, reward int64, tree *transactionsPool.Mer
 	return takeHoldRefunds(), err
 }
 
+// removeFailedTransaction takes a transaction whose application made block
+// fail out of the pools. In this node's own block it is blocked outright
+// (audit 2026-12-05 STATE-01): the node chose it through its own filter, so
+// ban-counting it let it break up to MaxNumberOfTxBans candidates in a row.
+// In another producer's block it is only ban-counted - that producer chose
+// the order, and may have arranged for an honest transaction to fail.
+func removeFailedTransaction(block Block, hash []byte, tree *transactionsPool.MerkleTree) {
+	height := block.GetHeader().Height
+	if ownBlock(block) {
+		transactionsPool.RemoveBlockBreakingTransactionByHash(hash, height)
+		return
+	}
+	transactionsPool.RemoveBadTransactionByHash(hash, height, tree)
+}
+
+// ownBlock reports whether this node produced block: its delegated account
+// and its active wallet as the operator.
+func ownBlock(block Block) bool {
+	w := wallet.GetActiveWallet()
+	if w == nil {
+		return false
+	}
+	h := block.GetHeader()
+	return h.DelegatedAccount.ByteValue == common.GetDelegatedAccount().ByteValue &&
+		h.OperatorAccount.ByteValue == w.MainAddress.ByteValue
+}
+
 func processBlockTransfers(block Block, reward int64, tree *transactionsPool.MerkleTree) error {
 	// Escrow settlement runs at the END of this function, not the start
 	// (QWID-2026-37). It moves balances and then removes the escrow entry from
@@ -811,14 +839,12 @@ func processBlockTransfers(block Block, reward int64, tree *transactionsPool.Mer
 
 		err = ProcessTransaction(poolTx, block.GetHeader().Height, block.GetBlockTimeStamp())
 		if err != nil {
-			// remove bad transaction from pool
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			removeFailedTransaction(block, poolTx.Hash.GetBytes(), tree)
 			return err
 		}
 		err = ProcessTransactionsMultiSign(poolTx, block.GetHeader().Height, tree)
 		if err != nil {
-			// remove bad transaction from pool
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			removeFailedTransaction(block, poolTx.Hash.GetBytes(), tree)
 			return err
 		}
 	}

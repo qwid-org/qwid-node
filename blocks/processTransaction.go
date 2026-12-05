@@ -192,6 +192,14 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 //
 // The validation rule itself is unchanged — a block containing such a
 // transaction is still invalid. This only stops the node from proposing one.
+//
+// Some transactions pass the block check and still fail when the block is
+// applied; those are left out here too (audit 2026-12-05 STATE-01/COORD-01).
+// An address reveal is checked against the parent, where its account is
+// unopened: one whose account has been opened since (a key registered, or
+// commitments set) never applies and is evicted, and one whose sender also
+// sends a commitment registration in this block fails if the registration is
+// applied first, so it waits for a later block.
 func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
 	kept := txs[:0]
 	reveals := map[[common.AddressLength]byte]bool{}
@@ -202,6 +210,9 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
 	for _, tx := range txs {
+		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
+			continue
+		}
 		if tx.IsRecoveryReveal() {
 			s := tx.GetSenderAddress().ByteValue
 			if reveals[s] {
@@ -271,6 +282,48 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 		// here yet): hold it back from this block, but leave it pooled.
 		logger.GetLogger().Printf("holding back cancellation %s: %v",
 			tx.Hash.GetHex(), err)
+	}
+	return withoutRevealsOfRegistrants(kept)
+}
+
+// addressRevealStale evicts, and reports, an address reveal whose account has
+// been opened since it was pooled: it can never apply again (COORD-01).
+func addressRevealStale(tx transactionsDefinition.Transaction, height int64) bool {
+	sender := tx.GetSenderAddress()
+	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	if !ok {
+		return false // the block check judges it; an account may still appear
+	}
+	err := transactionsDefinition.AddressOpeningRefusal(sender, acc, height-1)
+	if err == nil {
+		return false
+	}
+	logger.GetLogger().Printf("dropping address reveal %s from pool: %v", tx.Hash.GetHex(), err)
+	transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+	return true
+}
+
+// withoutRevealsOfRegistrants holds back the address reveals of senders that
+// also send a commitment registration in the candidate (STATE-01): applied
+// after the registration, a reveal finds its account opened and the block
+// fails. The reveal stays pooled. The block check does not refuse the pair -
+// ordered reveal first, it applies.
+func withoutRevealsOfRegistrants(txs []transactionsDefinition.Transaction) []transactionsDefinition.Transaction {
+	registrants := map[[common.AddressLength]byte]bool{}
+	for _, tx := range txs {
+		if tx.IsCommitmentRegistration() {
+			registrants[tx.GetSenderAddress().ByteValue] = true
+		}
+	}
+	if len(registrants) == 0 {
+		return txs
+	}
+	kept := txs[:0]
+	for _, tx := range txs {
+		if tx.IsAddressReveal() && registrants[tx.GetSenderAddress().ByteValue] {
+			continue
+		}
+		kept = append(kept, tx)
 	}
 	return kept
 }
