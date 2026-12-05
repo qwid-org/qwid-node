@@ -498,6 +498,7 @@ const (
 	refusedLock
 	refusedSignature
 	refusedPoolFull
+	refusedDexToken
 	storedSolicited
 )
 
@@ -527,6 +528,8 @@ func (a admission) String() string {
 		return "escrow and multisig accounts cannot create locked stakes"
 	case refusedHeld:
 		return "transaction would be held in the escrow or multisig pool and does not pay its hold fee, or is an approval no signer of a pending transaction may send"
+	case refusedDexToken:
+		return "DEX order for a contract that is not a registered token"
 	case refusedStore:
 		return "the node could not store the transaction"
 	case storedSolicited:
@@ -614,6 +617,12 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if err := blocks.LockRefusal(t); err != nil {
 		logger.GetLogger().Println("pool admission:", err)
 		return refusedLock
+	}
+	// Execution skips such an order without calling the contract (audit
+	// 2026-12-05 EVM-05); the pool does not hold it.
+	if err := blocks.DexOrderRefusal(t); err != nil {
+		logger.GetLogger().Println("pool admission:", err)
+		return refusedDexToken
 	}
 	hadBody := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)

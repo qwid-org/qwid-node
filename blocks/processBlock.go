@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/big"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -1060,7 +1061,27 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 // this names WHERE inside the funds phase a slow block spends its time.
 const slowApplyThreshold = 300 * time.Millisecond
 
-func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) error {
+// CheckBlockAndTransferFunds validates newBlock on lastBlock and applies it.
+// On an error the state may be partly applied: every caller resets it to the
+// parent (services.ResetAccountsAndBlocksSyncLocked). A panic during
+// application is that error too (audit 2026-12-05 EVM-05): unwinding past the
+// callers left the block half applied, with no reset, and a sync batch's
+// deferred snapshot store could persist that state.
+func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			height := int64(-1)
+			if newBlock != nil {
+				height = newBlock.GetHeader().Height
+			}
+			logger.GetLogger().Printf("PANIC in block application at height %d: %v\n%s", height, r, debug.Stack())
+			err = fmt.Errorf("panic in block application at height %d: %v: CheckBlockAndTransferFunds", height, r)
+		}
+	}()
+	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync)
+}
+
+func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) error {
 
 	applyStart := time.Now()
 	var tStakeDep, tTransfers, tSC, tSupply, tPubKeys, tHeader, tProcess, tTxStore time.Duration

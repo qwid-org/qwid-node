@@ -1109,8 +1109,13 @@ func OnMessage(addr [4]byte, m []byte) {
 		// the state, the height no longer matches the last applied block and
 		// the store is correctly skipped - the reset already stored/loaded a
 		// consistent state of its own.
+		// A block that failed to apply (an error, or a panic recovered into
+		// one, audit 2026-12-05 EVM-05) may have left its state half applied;
+		// its failure path resets, and nothing of this batch is stored after
+		// it, even when the reset could not move the height.
+		applyFailed := false
 		defer func() {
-			if timing.applied == 0 {
+			if timing.applied == 0 || applyFailed {
 				return
 			}
 			hNow := common.GetHeight()
@@ -1196,6 +1201,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					requestMissingTxs(addr, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.
+				applyFailed = true
 				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
 				return
 			}
@@ -1205,6 +1211,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			timing.storeBlock += time.Since(phase)
 			if err != nil {
 				logger.GetLogger().Printf("ERROR: Failed to store block %d: %v", index, err)
+				applyFailed = true
 				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
 				return
 			}

@@ -223,18 +223,17 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("withdraw one can perform on one currency the second should be 0")
 	}
 
+	// A registered token only, checked before the first call into the
+	// contract (audit 2026-12-05 EVM-05): any contract could be named, and
+	// the balance view below ran its code first.
+	ti, ok := registeredToken(tx.ContractAddress)
+	if !ok {
+		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("no token with a given address")
+	}
 	accDex := account.GetDexAccountByAddressBytes(tokenAddress.GetBytes())
 	balanceToken, err := GetBalance(tx.ContractAddress, sender)
 	if err != nil {
 		return nil, common.Address{}, 0, 0, 0, err
-	}
-	ba := [common.AddressLength]byte{}
-	copy(ba[:], tx.ContractAddress.GetBytes())
-	StateMutex.RLock()
-	ti, ok := State.Tokens[ba]
-	StateMutex.RUnlock()
-	if !ok {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("no token with a given address")
 	}
 
 	// dex account where all tokens liquidity are stored
@@ -330,6 +329,30 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 
 	loggerMain.GetLogger().Println(optData)
 	return common.Hex2Bytes(optData), fromAccountAddress, amountCoinInt64, amountTokenInt64, price, nil
+}
+
+// registeredToken is the registered-token entry of a contract.
+func registeredToken(contract common.Address) (stateDB.TokenInfo, bool) {
+	StateMutex.RLock()
+	defer StateMutex.RUnlock()
+	ti, ok := State.Tokens[contract.ByteValue]
+	return ti, ok
+}
+
+// DexOrderRefusal refuses a DEX order naming a contract that is not a
+// registered token (audit 2026-12-05 EVM-05). Execution skips such an order
+// before any call into the contract (GenerateOptDataDEX), so a block carrying
+// one stays valid and pays its fee for nothing; pool admission and the
+// producer filter keep it out instead.
+func DexOrderRefusal(tx transactionsDefinition.Transaction) error {
+	if n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); err != nil || n <= 512 {
+		return nil
+	}
+	if _, ok := registeredToken(tx.ContractAddress); !ok {
+		return fmt.Errorf("DEX order %x names %x, which is not a registered token",
+			tx.Hash.GetBytes()[:8], tx.ContractAddress.GetBytes())
+	}
+	return nil
 }
 
 // blockReservedSpend sums, per sender, what the block's transactions debit
@@ -778,7 +801,6 @@ func formatEVMLogs(evmLogs []*types.Log) string {
 
 func EvaluateSCDex(tokenAddress common.Address, sender common.Address, optData []byte, tx transactionsDefinition.Transaction, bl Block) (logs string, ret []byte, address common.Address, leftOverGas uint64, err error) {
 
-
 	// Publish this block's consensus oracle values for the oracle precompiles
 	// (0x100 price, 0x101 rand) before any EVM execution (deterministic:
 	// the values are sealed in the block being evaluated).
@@ -836,6 +858,9 @@ func EvaluateSCDex(tokenAddress common.Address, sender common.Address, optData [
 	// VM so warm access-list entries / suicide marks / journal from a prior
 	// EvaluateSC or EvaluateSCDex call don't bleed into this DEX execution.
 	State.ResetTransient()
+	// EIP-2929: warm the caller, the token and the precompiles, as EvaluateSC
+	// does (audit 2026-12-05 EVM-05).
+	State.PrepareAccessList(sender, &tokenAddress, vm.ActivePrecompiles(VM.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
 
 	ret, leftOverGas, err = VM.Call(vm.AccountRef(sender), tokenAddress, optData, uint64(common.DexTokenCallGas), new(big.Int).SetInt64(0))
 	if err != nil {
@@ -906,6 +931,9 @@ func GetViewFunctionReturns(contractAddr common.Address, OptData []byte, bl Bloc
 	// VM so warm access-list entries / suicide marks / journal from a prior
 	// EvaluateSC or EvaluateSCDex call don't bleed into this view execution.
 	State.ResetTransient()
+	// EIP-2929: warm the caller, the contract and the precompiles, as
+	// EvaluateSC does (audit 2026-12-05 EVM-05).
+	State.PrepareAccessList(origin, &contractAddr, vm.ActivePrecompiles(VM.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
 
 	ret, leftOverGas, err = VM.StaticCall(vm.AccountRef(origin), contractAddr, input, uint64(common.MaxGasUsage))
 	// The output is the call's return data, hex-encoded - what the tracer's

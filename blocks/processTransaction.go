@@ -253,6 +253,14 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
+		// A DEX order naming a contract that is not a registered token is
+		// skipped by execution, its fee paid for nothing (audit 2026-12-05
+		// EVM-05): drop it, as pool admission refuses it.
+		if err := DexOrderRefusal(tx); err != nil {
+			logger.GetLogger().Printf("dropping DEX order %s from pool: %v", tx.Hash.GetHex(), err)
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
 		if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
 			!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
 			continue
