@@ -1038,36 +1038,33 @@ func handleTRAN(byt []byte, reply *[]byte) {
 		*reply = []byte("transaction rejected: not a transaction message")
 		return
 	}
-	// Transactions arrive grouped by topic; the check applies to all of them.
-	byTopic, err := txMsg.GetTransactionsFromBytes(common.SigName(), common.SigName2(),
-		common.IsPaused(), common.IsPaused2())
-	if err != nil {
-		*reply = []byte("transaction rejected: " + err.Error())
+	// A submission travels under the transaction topic (TT) only, as every
+	// wallet files it. Items under NN or SS used to be decoded WITHOUT
+	// signature verification and admitted to the pool (audit 2026-12-04 M1);
+	// they are refused, whole, instead. The transactions are decoded
+	// unverified: AdmitLocalTransactions verifies each before admitting it.
+	decoded := txMsg.DecodeTransactionTopic()
+	if decoded.ForeignFields > 0 {
+		*reply = []byte(fmt.Sprintf("transaction rejected: %d field(s) under a topic other than the transaction topic TT; submit transactions under TT only",
+			decoded.ForeignFields))
 		return
 	}
-	txs := make([]transactionsDefinition.Transaction, 0, len(byTopic))
-	for _, group := range byTopic {
-		txs = append(txs, group...)
-	}
-	// GetTransactionsFromBytes drops what it cannot decode or verify without
-	// an error; answering "transaction sent" for a submission it discarded
-	// told the wallet a refused transaction existed.
-	submitted := 0
-	for _, tbs := range txMsg.TransactionsBytes {
-		submitted += len(tbs)
-	}
-	if len(txs) != submitted {
-		*reply = []byte(fmt.Sprintf("transaction rejected: %d of %d transaction(s) failed to decode or verify (the node log names the reason)",
-			submitted-len(txs), submitted))
+	// The decoder drops what it cannot decode without an error; answering
+	// "transaction sent" for a submission it discarded told the wallet a
+	// refused transaction existed.
+	if decoded.Undecodable > 0 {
+		*reply = []byte(fmt.Sprintf("transaction rejected: %d of %d transaction(s) failed to decode: %v",
+			decoded.Undecodable, decoded.Undecodable+len(decoded.Transactions), decoded.FirstDecodeErr))
 		return
 	}
+	txs := decoded.Transactions
 	if err := rejectUnacceptableTransactions(txs); err != nil {
 		logger.GetLogger().Println("refusing local submission:", err)
 		*reply = []byte("transaction rejected: " + err.Error())
 		return
 	}
 
-	// Pool admission (funds, height window, minimum stake) runs here, before
+	// Pool admission (signature, funds, height window, minimum stake) runs here, before
 	// the reply, not after it in OnMessage: a wallet told "transaction sent"
 	// for a transaction the pool then dropped believed in a transfer that
 	// never existed. Admitted transactions propagate through the pool's delta

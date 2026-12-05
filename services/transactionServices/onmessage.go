@@ -92,7 +92,7 @@ func OnMessage(addr [4]byte, m []byte) {
 
 		// Backpressure BEFORE the expensive work, not after it.
 		//
-		// GetTransactionsFromBytes verifies the post-quantum signature of every
+		// admitToPool verifies the post-quantum signature of every
 		// transaction in the batch, and a batch runs to MaxTransactionsPerBlock.
 		// With this check below the decode, a node whose pool was full verified
 		// thousands of signatures per gossip message and then dropped the whole
@@ -119,29 +119,31 @@ func OnMessage(addr [4]byte, m []byte) {
 			return
 		}
 
-		msg := amsg.(message.TransactionsMessage)
-		txn, err := msg.GetTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
-		if err != nil {
+		// Transaction gossip travels under the transaction topic (TT) only;
+		// every honest sender files it there. A frame with any other field is
+		// refused whole and its sender penalised: the shared decoder used to
+		// skip signature verification for items under NN and SS, so a forged
+		// transaction filed under NN reached the pool (audit 2026-12-04 M1).
+		decoded := amsg.(message.TransactionsMessage).DecodeTransactionTopic()
+		if decoded.ForeignFields > 0 {
+			tcpip.ReduceAndCheckIfBanIP(addr)
 			return
 		}
 		belowMinStaking := 0
 		unpayable := 0
-		//logger.GetLogger().Println("get tx from ", addr[:])
-		// need to check transactions
-		for _, v := range txn {
-			for _, t := range v {
-				//logger.GetLogger().Println("Processing transaction:", t.Hash.GetHex())
-				// pk := t.TxData.Pubkey
-				//if len(pk.GetBytes()) > 0 {
-				//	logger.GetLogger().Println("  Transaction has pubkey, length:", len(pk.GetBytes()))
-				//}
-				switch admitToPool(t) {
-				case refusedHeight, refusedUnpayable:
-					unpayable++ // counted together, as before the refactor
-				case refusedBelowMinStaking:
-					belowMinStaking++
-				}
+		unverifiable := 0
+		for _, t := range decoded.Transactions {
+			switch admitToPool(t) {
+			case refusedHeight, refusedUnpayable:
+				unpayable++ // counted together, as before the refactor
+			case refusedBelowMinStaking:
+				belowMinStaking++
+			case refusedSignature:
+				unverifiable++
 			}
+		}
+		if total := noteUnverifiableDropped(unverifiable); total > 0 {
+			logger.GetLogger().Printf("rejected %d gossiped transaction(s) over the last ~%s: signature does not verify or the sender may not send it (Verify)", total, unpayableLogPeriod)
 		}
 		if belowMinStaking > 0 {
 			logger.GetLogger().Printf("rejected %d transfer(s) to a delegated account below the minimum staking amount", belowMinStaking)
@@ -437,7 +439,7 @@ func OnMessage(addr [4]byte, m []byte) {
 // admissibleTxHeight reports whether a transaction stamped txHeight could go
 // into the next block (S4-01): blocks reject transactions above their height
 // or older than MaxTransactionAgeBlocks, so the pool need not hold them.
-// admission is the pool's verdict on one verified transaction.
+// admission is the pool's verdict on one transaction.
 type admission int
 
 const (
@@ -449,6 +451,7 @@ const (
 	refusedStore
 	refusedHeld
 	refusedLock
+	refusedSignature
 )
 
 func (a admission) String() string {
@@ -459,6 +462,8 @@ func (a admission) String() string {
 		return "transfer to a delegated account below the minimum staking amount"
 	case refusedUnpayable:
 		return "sender has insufficient funds (fee+amount, including its transactions already pooled)"
+	case refusedSignature:
+		return "transaction does not verify: bad signature or hash, a key not registered, or a transaction the sender may not send yet (the node log names the reason)"
 	case refusedLock:
 		return "escrow and multisig accounts cannot create locked stakes"
 	case refusedHeld:
@@ -469,12 +474,24 @@ func (a admission) String() string {
 	return "admitted"
 }
 
-// admitToPool applies the pool admission rules to one verified transaction
-// and adds it if they pass. Gossip and local submission (AdmitLocalTransactions)
+// admitToPool verifies one transaction, applies the pool admission rules and
+// adds it if they pass. Gossip and local submission (AdmitLocalTransactions)
 // share it, so a wallet is told exactly what gossip would have done.
+//
+// Verification is the first thing after the (free) height window and comes
+// before any read of pool state and every pool, pending-spend or D0 change:
+// the decoders feeding this take the transaction unverified
+// (message.DecodeTransactionTopic), so this is the one place the pool's
+// signature check happens (audit 2026-12-04 M1). It is Verify with the schemes
+// in force, the check the decoder applied to TT items before: key
+// registrations, recovery reveals (signed by the new key), address reveals and
+// the committed spare verify through it as they did.
 func admitToPool(t transactionsDefinition.Transaction) admission {
 	if !admissibleTxHeight(t.GetHeight()) {
 		return refusedHeight
+	}
+	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
+		return refusedSignature
 	}
 	if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
 		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
@@ -602,6 +619,32 @@ var (
 	unpayableLastLog   time.Time
 	unpayableLogPeriod = 10 * time.Second
 )
+
+// unverifiableDrops is noteUnpayableDropped's counterpart for gossiped
+// transactions that do not verify: anyone can send them, so they are counted
+// and reported periodically, never logged one by one.
+var (
+	unverifiableMutex   sync.Mutex
+	unverifiableDrops   int
+	unverifiableLastLog time.Time
+)
+
+func noteUnverifiableDropped(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	unverifiableMutex.Lock()
+	defer unverifiableMutex.Unlock()
+	unverifiableDrops += n
+	now := time.Now()
+	if !unverifiableLastLog.IsZero() && now.Sub(unverifiableLastLog) < unpayableLogPeriod {
+		return 0
+	}
+	unverifiableLastLog = now
+	total := unverifiableDrops
+	unverifiableDrops = 0
+	return total
+}
 
 func noteUnpayableDropped(n int) int {
 	if n <= 0 {

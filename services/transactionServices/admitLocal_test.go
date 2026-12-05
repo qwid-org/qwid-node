@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -49,10 +51,30 @@ func withAdmissionState(t *testing.T, balances map[common.Address]int64) {
 	t.Cleanup(func() { transactionsPool.PoolsTx = saved })
 }
 
+// admitSender is a sender admission accepts the signature of (M1): a
+// registered key with a spare commitment, holding balance.
+func admitSender(t *testing.T, balance int64) m1Key {
+	t.Helper()
+	k := m1NewKey(t)
+	withAdmissionState(t, map[common.Address]int64{k.addr: balance})
+	account.AccountsRWMutex.Lock()
+	acc := account.Accounts.AllAccounts[k.addr.ByteValue]
+	acc.SpareCommit = admitAddr(0xEE).ByteValue
+	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
+	account.AccountsRWMutex.Unlock()
+	k.register(t)
+	return k
+}
+
+func (k m1Key) signed(t *testing.T, tx transactionsDefinition.Transaction) transactionsDefinition.Transaction {
+	t.Helper()
+	k.sign(t, &tx)
+	return tx
+}
+
 func TestAdmitLocalReportsInsufficientFunds(t *testing.T) {
-	poor := admitAddr(1)
-	withAdmissionState(t, map[common.Address]int64{poor: 0})
-	err := AdmitLocalTransactions([]transactionsDefinition.Transaction{admitTx(poor, admitAddr(2), 5, common.GetHeight(), 1)})
+	poor := admitSender(t, 0)
+	err := AdmitLocalTransactions([]transactionsDefinition.Transaction{poor.signed(t, admitTx(poor.addr, admitAddr(2), 5, common.GetHeight(), 1))})
 	if err == nil || !strings.Contains(err.Error(), "insufficient funds") {
 		t.Fatalf("an unpayable submission was answered %v", err)
 	}
@@ -68,18 +90,16 @@ func TestAdmitLocalReportsHeightOutsideWindow(t *testing.T) {
 }
 
 func TestAdmitLocalReportsTransferBelowMinimumStake(t *testing.T) {
-	rich := admitAddr(4)
-	withAdmissionState(t, map[common.Address]int64{rich: 1_000_000_000_000})
-	tx := admitTx(rich, common.GetDelegatedAccountAddress(1), common.MinStakingUser-1, common.GetHeight(), 1)
+	rich := admitSender(t, 1_000_000_000_000)
+	tx := rich.signed(t, admitTx(rich.addr, common.GetDelegatedAccountAddress(1), common.MinStakingUser-1, common.GetHeight(), 1))
 	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{tx}); err == nil || !strings.Contains(err.Error(), "minimum") {
 		t.Fatalf("a stake below the minimum was answered %v", err)
 	}
 }
 
 func TestAdmitLocalAcceptsAndIsIdempotent(t *testing.T) {
-	rich := admitAddr(5)
-	withAdmissionState(t, map[common.Address]int64{rich: 1_000_000_000})
-	tx := admitTx(rich, admitAddr(2), 5, common.GetHeight(), 1)
+	rich := admitSender(t, 1_000_000_000)
+	tx := rich.signed(t, admitTx(rich.addr, admitAddr(2), 5, common.GetHeight(), 1))
 	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{tx}); err != nil {
 		t.Fatalf("a payable transaction was refused: %v", err)
 	}
@@ -107,19 +127,47 @@ func TestAdmitLocalReportsFullPool(t *testing.T) {
 // With attestations on, a stake flagged "Intend to be an Operator" needs only
 // MinStakingForAttester to enter the pool - the block rule (blocks.MinOwnStake).
 func TestAdmitLocalAcceptsAnOperatorStakeAtTheAttesterMinimum(t *testing.T) {
-	rich := admitAddr(6)
-	withAdmissionState(t, map[common.Address]int64{rich: 1_000_000_000_000})
+	rich := admitSender(t, 1_000_000_000_000)
+	registerSecondary(t, rich.addr) // Verify: an operator stake needs both keys
 	saved := common.AttestationSlots
 	common.AttestationSlots = 127
 	t.Cleanup(func() { common.AttestationSlots = saved })
-	tx := admitTx(rich, common.GetDelegatedAccountAddress(200), common.MinStakingForAttester, common.GetHeight(), 1)
+	tx := admitTx(rich.addr, common.GetDelegatedAccountAddress(200), common.MinStakingForAttester, common.GetHeight(), 1)
 	tx.TxData.OptData = []byte{1}
-	_ = tx.CalcHashAndSet()
+	tx = rich.signed(t, tx)
 	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{tx}); err != nil {
 		t.Fatalf("an operator stake at the attester minimum was refused: %v", err)
 	}
-	plain := admitTx(rich, common.GetDelegatedAccountAddress(201), common.MinStakingForAttester, common.GetHeight(), 2)
+	plain := rich.signed(t, admitTx(rich.addr, common.GetDelegatedAccountAddress(201), common.MinStakingForAttester, common.GetHeight(), 2))
 	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{plain}); err == nil || !strings.Contains(err.Error(), "minimum") {
 		t.Fatalf("a plain stake below MinStakingUser was answered %v", err)
+	}
+}
+
+// registerSecondary registers a fresh secondary-scheme key for identity.
+func registerSecondary(t *testing.T, identity common.Address) {
+	t.Helper()
+	var s oqs.Signature
+	if err := s.Init(common.SigName2(), nil); err != nil {
+		t.Skipf("liboqs unavailable: %v", err)
+	}
+	pub, err := s.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := common.PubKeyToAddress(pub, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pk common.PubKey
+	if err := pk.Init(pub, identity); err != nil {
+		t.Fatal(err)
+	}
+	pk.Primary, pk.Address, pk.MainAddress = false, addr, identity
+	if err := blocks.StorePubKey(pk); err != nil {
+		t.Fatal(err)
+	}
+	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+		t.Fatal(err)
 	}
 }
