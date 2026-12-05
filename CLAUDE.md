@@ -302,6 +302,19 @@ HEIGHT_OF_NETWORK=<current_height>  # Sync target while the local chain is BELOW
                                     # throttle in shouldSyncToHeight, so a node with a single
                                     # peer syncs toward it at full speed (blocks are still
                                     # fully verified).
+                                    # Production gate (audit 2026-12-05 NETWORK-01):
+                                    # common.IsBehindNetwork - which stops nonces and block
+                                    # production - is true only below this value or while
+                                    # headers the node VERIFIED above its tip are live: an `sh`
+                                    # batch whose headers link to our block and pass
+                                    # linkedHeader (signature, lottery, eligible producer;
+                                    # syncService.verifiedAheadTop -> common.SetVerifiedAhead,
+                                    # which also sets IsSyncing). The record lapses after
+                                    # common.VerifiedAheadTTL (90 s) or when our height reaches
+                                    # it, and is not re-armed by headers no higher than it while
+                                    # our height stands still. Peer height claims (`hi`) only
+                                    # make the node ask for headers; they never set IsSyncing
+                                    # nor stop production.
 COMPRESS_BX=true             # Optional, default OFF. Enables flate compression of large bx sync answers (sent as
                              # bz messages) on the SERVING node; receivers always understand bz. ~25% fewer wire
                              # bytes for a few ms CPU per answer.

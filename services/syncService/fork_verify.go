@@ -180,6 +180,40 @@ func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps st
 	return blocks.CheckLottery(block, parent) == nil
 }
 
+// verifiedAheadTop is the top of the run of headers in a sync batch that
+// extends OUR chain above our tip h: it starts at height h+1 on our block h and
+// continues over consecutive linkedHeader checks (signature, link, transaction
+// list, timestamp, difficulty, lottery, producer eligible in our staking
+// snapshot). It returns h when the batch holds no such header - a batch on a
+// competing fork among them, which the fork path gates on its own. This is the
+// evidence that makes the node "behind" (common.SetVerifiedAhead, audit
+// 2026-12-05 NETWORK-01).
+func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) int64 {
+	start := -1
+	for i, index := range indices {
+		if index == h+1 {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return h
+	}
+	parent, err := blocks.LoadBlock(h)
+	if err != nil {
+		return h
+	}
+	snaps := stakeSnapshots{}
+	top := h
+	for i := start; i < len(blcks) && indices[i] == top+1; i++ {
+		if !linkedHeader(blcks[i], indices[i], parent, snaps) {
+			break
+		}
+		top, parent = indices[i], blcks[i]
+	}
+	return top
+}
+
 // branchTipFrom walks a batch upward from blcks[from], whose authenticity the
 // caller has established or deferred, over consecutive linked headers, and
 // returns the highest height reached - joined with carried evidence when the
