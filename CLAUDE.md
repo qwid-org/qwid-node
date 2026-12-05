@@ -147,7 +147,7 @@ re-targets the record (keeping the old tip's height to pass). A branch given up
 on that never delivered a block is refused for an hour (`IsAbandonedFork`);
 one that was advancing is not. `CheckLottery` alone
 trusts the declared difficulty: never act on it without `CheckBaseBlock`.
-Producers re-verify stored oracle proofs and attestations against the parent's
+Attestation slots (audit 2026-12-04 H3): the attestation reward share is split into `attestation_slots` parts, so a block with more attestations than slots would mint more than its reward. The internal-tests genesis carries 255 (the genesis maximum; at most 254 delegated ids besides the producer's), and regardless of genesis `AuthenticateAttestations` refuses `len(atts) > common.AttestationSlots` and `AuthorizedAttestations` stops at the slot count. A validity rule from genesis, no activation height. Producers re-verify stored oracle proofs and attestations against the parent's
 registry before embedding them (`AuthorizedOracleProofs`,
 `AuthorizedAttestations`, audit 2026-12-04 H1b). Signature-scheme votes are
 counted from the signed nonces embedded in the block (`OracleProofs`) against

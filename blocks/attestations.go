@@ -109,6 +109,11 @@ func AuthenticateAttestations(newBlock, lastBlock Block, asOf int64) error {
 	if !common.AttestationsEnabled() {
 		return fmt.Errorf("attestations are switched off but the block carries %d", len(atts))
 	}
+	// H3: the reward is split into AttestationSlots parts; more attestations
+	// than slots would mint more than the reward.
+	if int64(len(atts)) > common.AttestationSlots {
+		return fmt.Errorf("block carries %d attestations but the chain has %d slots", len(atts), common.AttestationSlots)
+	}
 	if err := attestationBudgetError(atts); err != nil {
 		return err
 	}
@@ -187,6 +192,9 @@ func AuthorizedAttestations(atts [][]byte, lastBlock Block, height int64, produc
 	used := int64(4)
 	out := make([][]byte, 0, len(atts))
 	for _, pb := range atts {
+		if int64(len(out)) >= common.AttestationSlots {
+			break
+		}
 		tx, err := decodeProof(pb)
 		if err != nil || (primaryPaused && primarySigned(tx)) {
 			continue
