@@ -104,12 +104,19 @@ resumed from the store) but not necessary.
 The store is bound to one QWID network: on its first run the bot records
 the ChainTag its node answers (`CHTG`) in the store (`ChainTag`, hex), and
 it refuses to start against a node with another tag - a testnet store must
-never drive deliveries on mainnet. A store written before the tag existed is
-adopted only while it holds no purchase records and no hot-account
-sent-history state; one with either belongs to the chain before the new genesis and is refused (settle it with the bot
-version that wrote it, and start the new network with a new store). A node
-that answers another tag while the bot runs stops it (exit code 1); no
-answer it gave after the switch (reads included) is acted on.
+never drive deliveries on mainnet (use a new `-store` file per network). A
+store written before the tag existed is adopted only while it holds no
+purchase records and no hot-account sent-history state; one with either is
+refused at start with "... it belongs to the chain before the new genesis"
+(exit code 1). That store is the record of deliveries on the OLD chain: do not
+edit it to make the bot start. Settle its open purchases with the bot version
+that wrote it, keep it as the archive, and start the new network with a new
+`-store` file (and a `-start-block` at or after the new contract's
+deployment). A node that answers another tag while the bot runs stops it (exit
+code 1); no answer it gave after the switch (reads included) is acted on, so
+after a node is moved to another network, check which store belongs to it before
+restarting. The tag is a hash of the node's exact `genesis.json`; the node
+itself refuses to start when that file differs from its database.
 
 The bot takes an exclusive lock on `<store>.lock` before opening the store
 and refuses to start while another process holds it: two bots on one store

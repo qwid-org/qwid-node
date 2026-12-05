@@ -36,6 +36,16 @@ Measured on the current public testnet (reset 2026-11-27):
 - **Genesis:** the live public testnet runs on
   `genesis/config/genesis_internal_tests.json` (see below). A node with any
   other genesis file is on a different chain and cannot sync.
+- **Network binding:** every signature (transactions, nonces, block headers,
+  signed wallet requests) and every recovery secret and RANDAO seed is bound to
+  the network's *ChainTag*, a hash of the exact `genesis.json` (signature
+  excluded). Wallets and tools that sign (Qt wallet, web UI, website,
+  sendingTransaction, recoverKey, saleBot) take the tag from a reachable node of
+  the same network and refuse to sign until they have it; they stop signing if
+  their node moves to another network (restart them). The node takes the tag from
+  its stored genesis block and **refuses to start when `genesis.json` differs from
+  its database** - restore the right file, or delete the database to start a new
+  chain. Test vectors for other implementations: `docs/chain-tag-vectors.md`.
 
 Install prerequisites
 
@@ -133,6 +143,13 @@ install go modules
 Copy the genesis config of the live public testnet:
 
     cp genesis/config/genesis_internal_tests.json ~/.qwid/genesis/config/genesis.json
+
+If you edit a genesis config (you are creating a new network), its top-level
+`signature` must be made again: start the node on an empty database with that
+config as `~/.qwid/genesis/config/genesis.json` and the operator's wallet; it
+prints `Block Signature: <hex>` and stops. Put the hex into the file's
+`"signature"`. Changing any other field changes the network (its ChainTag), but
+not the signature field.
 
 Copy env file and change accordingly.
 
@@ -398,7 +415,10 @@ registered on chain, before you can use your account under it.
 
        go run cmd/generateNewWallet/main.go [node_ip]
 
-   It asks the node which schemes are in force (default `127.0.0.1`). Write
+   It asks the node which schemes are in force (default `127.0.0.1`). It signs
+   nothing and needs no ChainTag, but the recovery commitment of your account is
+   derived later, per network, by a tool that has fetched the tag from its node.
+   Write
    the 24 words down and keep them offline: the phrase is the only backup that
    can recreate your keys for any future scheme. Wallets created in the web UI
    or on the public website have **no** phrase and cannot use the recovery

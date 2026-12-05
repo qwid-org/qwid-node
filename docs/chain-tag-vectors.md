@@ -1,0 +1,126 @@
+# ChainTag test vectors
+
+For anyone writing an independent wallet or tool. Every hex value below is
+lowercase and is recomputed by `TestChainTagVectorsDocumentMatchesCode`
+(`genesis/chainTag_vectors_test.go`), which fails when this document or the
+code changes alone. A line of the form `label: hex` is a vector; the prose
+around them is not checked.
+
+## Primitives
+
+- `H(x)` is BLAKE2b with a 32-byte output and no key (`common.CalcHashToByte`,
+  `blake2b.New256(nil)`).
+- `LB(x)` is a 4-byte big-endian length of `x` followed by `x`
+  (`common.BytesToLenAndBytes`). `LB("QWID-tx-v1")` is `0000000a` followed by the
+  ten ASCII bytes.
+- `||` is concatenation. Integers in derivations are fixed width: a 32-bit
+  index is big-endian, a block height is 8 bytes little-endian
+  (`common.GetByteInt64`).
+
+## ChainTag
+
+```
+GenesisConfigDigest = H( canonical JSON of the genesis config, "signature" set to "" )
+ChainTag            = H( LB("QWID-chain-v1") || GenesisConfigDigest )     (32 bytes)
+```
+
+The canonical JSON is Go's `encoding/json` marshal of the `genesis.Genesis`
+struct (field order of the struct, `omitempty` fields absent when empty,
+`[]byte` as base64, `<`, `>`, `&` escaped as `\u003c`, `\u003e`, `\u0026`) with the
+top-level `signature` field blanked. The digest covers this RE-MARSHAL, not the raw
+bytes of the `genesis.json` file: whitespace, key order and unknown fields do not
+change it. A tool that does not run Go must reproduce the marshal exactly (float
+fields use Go's shortest representation; `2e-8` below is
+`reward_ratio`). The pinned config below is the one pinned by
+`TestChainTagOfPinnedConfig`; its marshal, on one line, is:
+
+```json
+{"date":1700000000,"chain_id":23,"difficulty":100,"reward_ratio":2e-8,"block_time_interval":10,"max_total_supply":2300000000000000000,"init_supply":1000000000000000000,"difficulty_multiplier":10,"difficulty_change":0.1,"max_gas_usage":13700000,"max_gas_price":100000,"max_transactions_per_block":5000,"max_transaction_in_pool":50000,"max_peers_connected":6,"number_of_hashes_in_bucket":100,"number_of_blocks_in_bucket":100,"min_staking_for_node":100000000000000,"min_staking_user":100000000000,"oracles_height_distance":6,"voting_height_distance":60,"staked_balances":[{"account":"aa","amount":5,"locked_amount":0,"released_per_block":0,"delegated_account":1,"operational_account":true,"pub_key":"bb"}],"transactions":[{"account":"cc","amount":7,"locked_amount":0,"released_per_block":0,"delegated_account":0,"pub_key":"dd","signature":"ee","escrow_transactions_delay":0,"multi_sign_number":0,"multi_sign_addresses":""}],"signature":"","operator_pub_key":"bb","max_transaction_delay":60480,"max_transaction_in_multi_sig_pool":100,"message_initialization":"CQIAAg==","max_message_size_bytes":151126018}
+```
+
+genesis_config_digest: cedeb26a457429411e961ea0377f5dce15ee822d7dae236d3e738a05b0753f77
+chain_tag_preimage: 0000000d515749442d636861696e2d7631cedeb26a457429411e961ea0377f5dce15ee822d7dae236d3e738a05b0753f77
+chain_tag: 7070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6
+
+## Signing messages
+
+Every signature of a transaction, validator nonce, block header or signed RPC
+request signs not the bare hash but
+
+```
+SigningMessage(kind, hash) = H( LB(kind) || ChainTag || hash )
+```
+
+| Signature | kind | `hash` |
+|---|---|---|
+| transaction | `QWID-tx-v1` | the transaction hash |
+| validator nonce (also oracle proofs and attestations) | `QWID-nonce-v1` | the nonce transaction's hash |
+| block header | `QWID-header-v1` | `H(header bytes without the signature)` |
+| signed RPC request | `QWID-rpc-v1` | `H(LB(line) || guard)`, guard = 8-byte LE unix time + 16 random bytes |
+
+Genesis TRANSACTIONS are the one exception (their signatures are inside the
+digest) and sign the bare hash. The genesis header signs the tagged message like
+every other header. The vectors use the pinned config's ChainTag above and example
+hashes of 32 bytes (`00..1f`, `20..3f`, `40..5f`).
+
+### Transaction, kind `QWID-tx-v1`
+
+example_tx_hash: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+tx_signing_preimage: 0000000a515749442d74782d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+tx_signing_message: 904eb117d92fa60f6a33bb2a943b2ddbb0a4e750f125674cd0412938f0d85e12
+
+### Validator nonce, kind `QWID-nonce-v1`
+
+example_nonce_hash: 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+nonce_signing_preimage: 0000000d515749442d6e6f6e63652d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+nonce_signing_message: 350dca1c41c7486df85c67e24583a10a543844f6a7aa0237ae260ca1596a690f
+
+### Block header, kind `QWID-header-v1`
+
+example_header_hash: 404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+header_signing_preimage: 0000000e515749442d6865616465722d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+header_signing_message: 78d1e53657d13793a34ac5b1af2eb2f122e4a5378ef045d03740ae74cd336ad1
+
+### Signed RPC request, kind `QWID-rpc-v1`
+
+The example is `LB("ACCT" || 20 bytes 0xcd)` followed by a guard (time
+1700000000, sixteen bytes 0xa5). The signature signs the message of its hash.
+
+example_rpc_request_and_guard: 0000001841434354cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd00f1536500000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5
+rpc_request_hash: c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
+rpc_signing_preimage: 0000000b515749442d7270632d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
+rpc_signing_message: 98a2fe6173cedcbd4e60ef420645260c017e7e3d96a3f4b89a33e7ff4e5989b5
+
+### Nonce second signature
+
+A validator nonce may carry a second signature (a spare key) in the third
+length-prefixed field after its votes. It signs
+`H( LB("QWID-NONCE-SIG2-v1") || ChainTag || hash )`, where `hash` is the hash of the
+nonce with that field set to `LB("")` (empty). The first signature covers the whole
+nonce, second signature included.
+
+example_nonce_core_hash: 606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+second_signature_preimage: 00000012515749442d4e4f4e43452d534947322d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+second_signature_message: 10c697126cc5b7cc4d5040c266943302a747504c2581190b2ebe31b6b862debe
+
+## Derived secrets (per network)
+
+Both take the ChainTag, so the same phrase gives different values on different
+networks, and are refused while the tag is unknown.
+
+```
+RecoverySecret S_n = H( LB("qwid-recovery-secret") || ChainTag || LB(seed) || main || uint32_be(n) )
+RandaoSeed(height) = H( LB("QWID-RANDAO-seed-v1")   || ChainTag || LB(secret) || int64_le(height) )
+```
+
+`seed` is the 64-byte BIP39 seed, `main` the 20-byte main address, `secret` the BIP39
+seed (or, for a wallet without a phrase, its primary secret key). The values below
+use an obviously fake seed (64 bytes of 0x07) and a main address of 0xaa followed by
+zeros; they are not secrets.
+
+example_fake_seed: 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+example_main_address: aa00000000000000000000000000000000000000
+recovery_secret_preimage: 00000014717769642d7265636f766572792d7365637265747070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb60000004007070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707aa0000000000000000000000000000000000000000000000
+recovery_secret_n0: 7aa69480d1e8f61db17db836739a5dc55ddd993fd4616935f776c3abd11d1412
+randao_seed_preimage: 00000013515749442d52414e44414f2d736565642d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb600000040070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070a00000000000000
+randao_seed_height_10: 66e1ab0e308972a9a675ab7b0fdc8a2be5dd836fc76f430a07bfe9a014bbb52f

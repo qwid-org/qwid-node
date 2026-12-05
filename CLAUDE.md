@@ -280,70 +280,13 @@ whole `genesis.json` minus its signature (consensus parameters, staking
 allocation, genesis transactions) - so the genesis hash, and with it `GB`,
 differs whenever two nodes' genesis configs differ in any byte.
 
-ChainTag (stage 2A, `common/chainTag.go`, `genesis/chainTag.go`):
-`H(LB("QWID-chain-v1") ‖ GenesisConfigDigest)`, set once per process
-(`common.SetChainTag`; the same tag again is a no-op, another one or zero is
-refused; `common.ChainTag()` while unset is an error, there is no default).
-The node sets it in `setInitParams`; with a stored block 0 the tag comes from
-its `StateRoot`, and a genesis.json whose digest differs stops the node,
-naming both digests (`chainTagAtStart`). Wallets fetch it with the no-wallet
-RPC `CHTG` (32 bytes; `clientrpc.FetchChainTag`), offline tools compute it
-with `genesis.ChainTagFromFile` (no wallet, no database). Wallet-side
-processes (Qt wallet, webui, website, sendingTransaction, recoverKey, saleBot)
-go through `clientrpc.EnsureChainTag` (`rpc/client/chainTagGuard.go`): at
-start and again after every (re)connection (`connectDirect`, the RPC loop's
-redials) it asks `CHTG`; with no tag yet the answer is adopted, a different
-answer mid-run is never followed - the process keeps its tag, logs one
-`WARNING:` and refuses to sign until restarted (`ErrNodeOnAnotherNetwork`). A
-node unreachable at start does not stop a UI: every signing handler answers
-"network tag not known yet: node unreachable" (webui/website
-`chainTagReady`, Qt `signTxForNode`) and the next attempt fetches again. RPC
-requests are built with `clientrpc.SignRequest`: one carrying a chain
-signature (a signed op, or `TRAN`) is not built without the tag, and
-`Call`/the RPC loop answer such a nil request with the reason
-(`clientrpc.RequestNotSentPrefix`, `NotSent`: a definite non-send, so the
-website's welcome claim is released at once, as after an explicit
-rejection), sending nothing. recoverKey falls back to genesis.json (`-genesis`, default
-`~/.qwid/genesis/config/genesis.json`) and prints the source; no other
-process reads genesis.json for the tag. saleBot pins the tag in its store
-(`store.PinChainTag`, hex `ChainTag`) before the engine starts: another tag
-is refused, a store without one is adopted only while it holds no purchase
-records and no hot-account sent-history state; its QWID client
-(`qwid.RPCClient.request`, also the PUBA read) uses an answer - reads
-included - only when the guard passes before AND after the call, so no state
-is decided from another network's DETS/STAT; a node that moves to another
-network mid-run stops the bot (sendingTransaction exits likewise). The
-website's welcome reconciliation (`lookupWelcomeTx`) guards its DETS/STAT
-reads the same way. Signatures sign
-`common.SigningMessage(kind, hash)` = `H(LB(kind) ‖ ChainTag ‖ hash)`, kinds
-`QWID-tx-v1`, `QWID-nonce-v1`, `QWID-header-v1`, `QWID-rpc-v1`: transactions
-`Transaction.SignTx` / `Verify`, validator nonces (oracle proofs, attestations)
-`SignNonce` / `VerifyNonce` - the role comes from the caller, never from
-fields; `Transaction.Sign` is gone - headers `BaseHeader.HeaderSigningMessage`
-(`Sign` / `Verify`; the genesis header too, no height-0 branch), the
-intrinsic-failure check (`transactionServices.intrinsicVerifyFailure`, tx
-kind), signed RPC requests `wallet.RPCSigningMessage` =
-`SigningMessage(KindRPC, H(LB(line) ‖ guard))` (`SignRPCRequest` signs nothing
-without a tag, the server refuses). The nonce second signature keeps its domain
-and gains the tag; `common.AddressOpenMessage` carries the tag in place of the
-chain id. Only genesis TRANSACTIONS sign the bare hash (their signatures are
-inside the digest): `SignGenesisLegacy` (genesis preparation) and the legacy
-branch of `VerifyGenesis` (`verifyGenesisLegacySignature`), called from
-`genesis/genesis.go` alone. A source scan (`common/sigguard_test.go`,
-`TestNoBareHashSignOrVerify`) fails on any other bare transaction or header
-hash passed to a `Sign`/`Verify`. Verifying or signing with the tag unset fails.
-Tests set the tag with `common.SetChainTagForTest` (`ClearChainTagForTest` to
-test the unset case), or once per package in `TestMain` with
-`common.SetChainTag` (`main_test.go` of blocks, transactionsDefinition,
-transactionServices, syncService, rpc/server, webui and website handlers, saleBot/qwid). Genesis refuses `oracles_height_distance` outside
-1..`common.MaxOraclesHeightDistance` (64).
-
 `ChainID` (int16, 23) is checked one layer down in `message.BaseMessage`, but it
 only says "some QWID chain": two networks started from different genesis configs
 share it. `ChainID` cannot itself be widened to the genesis hash — most
 importantly, it is part of the signed bytes of every transaction
 (`transactionsDefinition/baseTransaction.go`), so changing its width invalidates
-every existing signature. The EVM's CHAINID opcode answers the same number
+every existing signature. The ChainTag (below) is how signatures are bound to the
+network instead. The EVM's CHAINID opcode answers the same number
 (`blocks.evmChainConfig`, S6-06; it used to be the development id 1337). The EVM
 runs the Merge instruction set and `params.Rules` reports every fork through
 the Merge as active, matching it.
@@ -365,6 +308,114 @@ prefix — otherwise `hi`'s roughly-once-a-second broadcast, combined with the
 peer reconnecting after every drop, would log the same rejection forever.
 
 QWD sale: the `QwidSale` KYC voucher gate is NOT compliance-grade (no proof of control of the QWID address, no per-user cap) and must not be enabled until those exist.
+
+### ChainTag (network binding, stage 2A)
+
+Test vectors for an independent implementation: `docs/chain-tag-vectors.md`
+(kept in step with the code by `genesis.TestChainTagVectorsDocumentMatchesCode`).
+`ChainTag = H(LB("QWID-chain-v1") ‖ GenesisConfigDigest)` (`H` =
+`common.CalcHashToByte`, BLAKE2b-256; `LB` = `common.BytesToLenAndBytes`, 4-byte
+big-endian length prefix). The digest covers Go's re-marshal of the `Genesis`
+struct with the signature blanked, not the file's bytes, so whitespace and key
+order do not matter and a new `Genesis` field without `omitempty` would change
+every network's tag (pinned by `genesis.TestChainTagOfPinnedConfig`). "Network"
+therefore means "this exact genesis.json": a copied or edited config is another
+network. This is how signatures are bound to the network, since `ChainID`
+cannot be widened (below).
+
+**In the process.** Set once (`common.SetChainTag`: the same tag again is a no-op,
+another one or the zero tag is refused); `common.ChainTag()` while unset is an
+error - there is no default, no zero tag and no constant fallback anywhere. The
+node sets it in `setInitParams` (before pools, RPC, sync and nonces); with a
+stored block 0 the tag comes from its `StateRoot`, and **a genesis.json whose
+digest differs from the stored block 0 stops the node**, naming both digests
+(`chainTagAtStart`) - the file alone decides only while the genesis block is
+being created, so an edited file can never make the node sign for a network
+that does not exist. Offline tools compute it with `genesis.ChainTagFromFile`
+(no wallet, no database); the explorer, scanChain, checkSupply, registerPubKey,
+resetWallet and generateNewWallet need none (the generator creates the key that
+goes INTO genesis.json). Genesis refuses `oracles_height_distance` outside
+1..`common.MaxOraclesHeightDistance` (64).
+
+**What is signed.** `common.SigningMessage(kind, hash) = H(LB(kind) ‖ ChainTag ‖ hash)`;
+the signature covers that message, never the bare hash. The role comes from the
+caller, never from fields the sender chooses. `tx.Hash`, the header hash, merkle
+roots and every DB key are unchanged.
+
+| Signature | Kind | `hash` |
+|---|---|---|
+| transaction (`Transaction.SignTx` / `Verify`; `Sign` is gone) | `QWID-tx-v1` | `tx.Hash` |
+| validator nonce, oracle proof, attestation (`SignNonce` / `VerifyNonce`) | `QWID-nonce-v1` | `tx.Hash` |
+| block header (`BaseHeader.HeaderSigningMessage`, `Sign` / `Verify`) | `QWID-header-v1` | H(header bytes without the signature) |
+| signed RPC request (`wallet.RPCSigningMessage`) | `QWID-rpc-v1` | H(LB(line) ‖ guard) |
+| nonce second signature | own domain `QWID-NONCE-SIG2-v1` | `H(LB(domain) ‖ ChainTag ‖ hash)` |
+| address opening (`common.AddressOpenMessage`) | own domain | carries the tag where it carried the chain id |
+
+The intrinsic-failure check of `tx` gossip (`transactionServices.intrinsicVerifyFailure`)
+verifies the tx-kind message; with the tag unset it is "not intrinsic" (our
+state, nobody is charged). `SignRPCRequest` signs nothing without a tag and the
+server refuses an unsigned request. A source scan (`common/sigguard_test.go`,
+`TestNoBareHashSignOrVerify`) fails on any other bare transaction or header hash
+passed to a `Sign`/`Verify`. Tests set the tag with `common.SetChainTagForTest`
+(`ClearChainTagForTest` for the unset case) or once per package in `TestMain`
+with `common.SetChainTag`.
+
+**Genesis exemption.** Only genesis TRANSACTIONS sign the bare hash (their
+signatures are inside the digest and cannot cover it): `SignGenesisLegacy`
+(genesis preparation) and the legacy branch of `VerifyGenesis`
+(`verifyGenesisLegacySignature`), called from `genesis/genesis.go` alone (the
+scan above fails on any other caller). The genesis HEADER signs the tagged
+message like every header - no rule keyed on `Height == 0`. After changing a
+config its header `signature` must be regenerated: start the node on a fresh
+database with that config, it prints `Block Signature: <hex>` and stops; put the
+hex in the file's top-level `"signature"` (the digest blanks that field, so the
+tag does not change).
+
+**CHTG and wallet-side processes.** `CHTG` is a no-wallet RPC (in
+`ConnectionsWithoutVerification`) answering the 32 bytes, or an error text while
+the node's tag is unset. Every process that signs or verifies QWID signatures
+other than the node (Qt wallet, webui, website, sendingTransaction, recoverKey,
+saleBot) takes its tag from its node through `clientrpc.EnsureChainTag`
+(`rpc/client/chainTagGuard.go`, `FetchChainTag`): at start and again after every
+(re)connection (`connectDirect`, the RPC loop's redials). With no tag yet the
+answer is adopted; a different answer mid-run is never followed - the process
+keeps its tag, logs one `WARNING:` and refuses to sign until restarted
+(`ErrNodeOnAnotherNetwork`). A node unreachable at start does not stop a UI:
+every signing handler answers "network tag not known yet: node unreachable"
+(webui/website `chainTagReady`, Qt `signTxForNode`) and the next attempt fetches
+again. RPC requests are built with `clientrpc.SignRequest`; one carrying a chain
+signature (a signed op, or `TRAN`) is not built without the tag, and
+`Call`/the RPC loop answer that nil request with the reason
+(`clientrpc.RequestNotSentPrefix`, `NotSent`: a definite non-send, so the
+website's welcome claim is released at once), sending nothing. recoverKey alone
+falls back to genesis.json (`-genesis`, default
+`~/.qwid/genesis/config/genesis.json`) when no node answers, and prints the
+source. The wallet-node RPC is loopback and unauthenticated: a wallet trusts its
+node for the tag as it does for balances. saleBot pins the tag in its store
+(`store.PinChainTag`, hex `ChainTag`) before the engine starts: another tag is
+refused, a store without one is adopted only while it holds no purchase records
+and no hot-account sent-history state ("store refused: belongs to the chain
+before the new genesis"); its QWID client (`qwid.RPCClient.request`, also the
+PUBA read) uses an answer only when the guard passes before AND after the call,
+so no state is decided from another network's DETS/STAT; a node that moves to
+another network mid-run stops the bot (sendingTransaction exits likewise). The
+website's welcome reconciliation (`lookupWelcomeTx`) guards its DETS/STAT reads
+the same way.
+
+**Derived secrets.** `wallet.RecoverySecret` = `H(LB("qwid-recovery-secret") ‖
+ChainTag ‖ LB(seed) ‖ main ‖ uint32 n)` and `wallet.RandaoSeed` = `H(LB("QWID-RANDAO-seed-v1")
+‖ ChainTag ‖ LB(secret) ‖ height)` are per network - a secret or seed revealed on
+one is useless on another - and refused while the tag is unset. Only
+`ErrNoRecoveryPhrase` lets an account open without a recovery commitment
+(`Wallet.OpeningCommitments`); any other derivation error, the unset tag above
+all, stops the opening. A producer that cannot derive a RANDAO seed produces no
+block (`services.ErrRandaoSeedUnavailable`).
+
+**Consensus rules that go with it** (valid from genesis, no activation height;
+described where the block rules are): proof ancestry (every embedded oracle proof
+must name the containing block's ancestor at `proof.Height - 1`,
+`blocks.ProofAncestryRefusal`, GENESIS-03), and the nonce shape and per-proof
+size rules (`nonceShapeError`, `oracleProofBudgetError`, GENESIS-04).
 
 ## Configuration
 
