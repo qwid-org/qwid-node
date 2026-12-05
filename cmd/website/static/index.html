@@ -890,6 +890,8 @@ async function loadDexInfo() {
         }
         if (data.holdings && data.holdings.tokenBalance !== undefined) {
             html += `<div class="stat-item"><div class="stat-label">Your Token Balance</div><div class="stat-value highlight">${(data.holdings.tokenBalance || 0).toFixed(8)}</div></div>`;
+        } else if (data.holdings && data.holdings.tokenBalanceError) {
+            html += `<div class="stat-item"><div class="stat-label">Your Token Balance</div><div class="stat-value">${escapeHtml(data.holdings.tokenBalanceError)}</div></div>`;
         }
         html += '</div>';
         el.innerHTML = html;

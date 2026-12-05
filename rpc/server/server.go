@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/rpc"
@@ -710,7 +711,12 @@ func handleGTBL(byt []byte, reply *[]byte) {
 			return
 		}
 
-		output, _, _, _, _, err := blocks.GetViewFunctionReturns(coin, inputs, bl)
+		// The RPC view: gas-capped, reverted, concurrency-bounded (WEB-05).
+		output, _, _, _, _, err := blocks.GetViewFunctionReturnsRPC(coin, inputs, bl)
+		if errors.Is(err, blocks.ErrRPCViewBusy) {
+			*reply = []byte(common.RPCViewBusyReply)
+			return
+		}
 		if err != nil {
 			*reply = []byte("Some error in SC query GTBL")
 			return
@@ -766,7 +772,12 @@ func handleVIEW(line []byte, reply *[]byte) {
 		return
 	}
 
-	l, logs, _, _, _, err := blocks.GetViewFunctionReturns(m.Address, m.OptData, bl)
+	// The RPC view: gas-capped, reverted, concurrency-bounded (WEB-05).
+	l, logs, _, _, _, err := blocks.GetViewFunctionReturnsRPC(m.Address, m.OptData, bl)
+	if errors.Is(err, blocks.ErrRPCViewBusy) {
+		*reply = []byte(common.RPCViewBusyReply)
+		return
+	}
 	if err != nil {
 		*reply = []byte(fmt.Sprint(logs))
 	}

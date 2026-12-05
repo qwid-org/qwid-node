@@ -34,6 +34,9 @@ func SendPasiveFunctionQuery(pf blocks.PasiveFunction) string {
 	b, _ := json.Marshal(pf)
 	clientrpc.InRPC <- SignMessage(append([]byte("VIEW"), b...))
 	reply = <-clientrpc.OutRPC
+	if string(reply) == common.RPCViewBusyReply {
+		return common.RPCViewBusyReply
+	}
 	return hex.EncodeToString(reply)
 }
 

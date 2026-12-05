@@ -86,8 +86,13 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 		m = append(m, wl.MainAddress.GetBytes()...)
 		m = append(m, coinAddr.GetBytes()...)
 		reply = clientrpc.Call(SignMessage(m))
-		if len(reply) == 32 {
+		switch {
+		case string(reply) == common.RPCViewBusyReply:
+			holdings["tokenBalanceError"] = common.RPCViewBusyReply
+		case len(reply) == 32:
 			holdings["tokenBalance"] = account.Int64toFloat64ByDecimals(common.GetInt64FromSCByte(reply), decimals)
+		default:
+			holdings["tokenBalanceError"] = "token balance unavailable"
 		}
 	}
 

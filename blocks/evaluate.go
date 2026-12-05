@@ -1004,3 +1004,80 @@ func GetBalance(coin common.Address, owner common.Address) (int64, error) {
 		return 0, nil
 	}
 }
+
+// ErrRPCViewBusy refuses an RPC view while common.RPCViewConcurrency others
+// run or wait for the state (audit 2026-12-05 WEB-05).
+var ErrRPCViewBusy = errors.New(common.RPCViewBusyReply)
+
+// rpcViewSlots holds one token per RPC view running or waiting for StateMutex.
+var rpcViewSlots = make(chan struct{}, common.RPCViewConcurrency)
+
+// RPCViewsInFlight is the number of RPC views running or waiting for the state.
+func RPCViewsInFlight() int { return len(rpcViewSlots) }
+
+// GetViewFunctionReturnsRPC runs a contract view for a wallet (RPC GTBL,
+// VIEW), never for block application, which keeps GetViewFunctionReturns
+// (audit 2026-12-05 WEB-05, EVM-01). It differs from it in three ways:
+//   - the gas is common.RPCViewGasLimit, not MaxGasUsage;
+//   - everything the run journals - accounts it touched (a zero-value CALL
+//     creates the callee, EVM-01), storage, balances, logs, access list - is
+//     reverted, and the transient state reset, on every exit, panic included;
+//   - at most common.RPCViewConcurrency run or wait for StateMutex at once; a
+//     further one returns ErrRPCViewBusy at once, without taking the mutex.
+//
+// Like the consensus view it holds StateMutex exclusively, so it never runs
+// in the middle of an EVM execution of block application.
+func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl Block) (outputs string, logs string, ret []byte, address common.Address, leftOverGas uint64, err error) {
+	select {
+	case rpcViewSlots <- struct{}{}:
+	default:
+		return "", "", nil, address, 0, ErrRPCViewBusy
+	}
+	defer func() { <-rpcViewSlots }()
+
+	origin := common.EmptyAddress()
+	// The block context of GetViewFunctionReturns: a view answers what the
+	// consensus view would, within its gas.
+	blockCtx := vm.BlockContext{
+		CanTransfer: evmCanTransfer,
+		Transfer:    evmTransfer,
+		GetHash: func(height uint64) common.Hash {
+			hashBytes, _ := LoadHashOfBlock(int64(height))
+			return common.BytesToHash(hashBytes)
+		},
+		Coinbase:    common.EmptyAddress(),
+		GasLimit:    uint64(common.MaxGasUsage),
+		BlockNumber: new(big.Int).SetInt64(bl.GetHeader().Height),
+		Time:        new(big.Int).SetInt64(bl.GetBlockTimeStamp()),
+		Difficulty:  new(big.Int).SetInt64(int64(bl.GetHeader().Difficulty)),
+		BaseFee:     new(big.Int).SetInt64(int64(0)),
+		Random:      randaoFromParent(bl),
+	}
+	logger := vm.CreateGVMLogger()
+	configCtx := evmExecutionConfig(&logger)
+	txCtx := vm.TxContext{
+		Origin:   origin,
+		GasPrice: new(big.Int).SetInt64(0),
+	}
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	vm.SetQwidOracles(bl.contractOraclePrice(), bl.BaseBlock.RandOracle)
+	// Its own EVM: the package-level VM belongs to block application.
+	machine := vm.NewEVM(blockCtx, txCtx, &State, evmChainConfig(), configCtx)
+	defer machine.Cancel()
+	machine.Origin = origin
+	machine.GasPrice = new(big.Int).SetInt64(0)
+
+	State.ResetTransient()
+	snapshot := State.Snapshot()
+	// Registered after the lock, so it runs before the unlock.
+	defer func() {
+		State.RevertToSnapshot(snapshot)
+		State.ResetTransient()
+	}()
+	State.PrepareAccessList(origin, &contractAddr, vm.ActivePrecompiles(machine.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
+
+	ret, leftOverGas, err = machine.StaticCall(vm.AccountRef(origin), contractAddr, OptData, uint64(common.RPCViewGasLimit))
+	output := hex.EncodeToString(ret)
+	return output, string(ret), ret, address, leftOverGas, err
+}

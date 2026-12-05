@@ -1960,6 +1960,14 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 
 	b, _ := json.Marshal(pf)
 	reply = clientrpc.Call(SignMessage(wl, append([]byte("VIEW"), b...)))
+	if string(reply) == common.RPCViewBusyReply {
+		jsonError(w, common.RPCViewBusyReply, http.StatusServiceUnavailable)
+		return
+	}
+	if string(reply) == "Timeout" {
+		jsonError(w, "Timeout", http.StatusGatewayTimeout)
+		return
+	}
 
 	jsonResponse(w, map[string]string{
 		"success": "true",
@@ -2208,8 +2216,13 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 		m = append(m, wl.MainAddress.GetBytes()...)
 		m = append(m, coinAddr.GetBytes()...)
 		reply = clientrpc.Call(SignMessage(wl, m))
-		if len(reply) == 32 {
+		switch {
+		case string(reply) == common.RPCViewBusyReply:
+			holdings["tokenBalanceError"] = common.RPCViewBusyReply
+		case len(reply) == 32:
 			holdings["tokenBalance"] = account.Int64toFloat64ByDecimals(common.GetInt64FromSCByte(reply), decimals)
+		default:
+			holdings["tokenBalanceError"] = "token balance unavailable"
 		}
 	}
 

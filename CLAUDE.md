@@ -206,7 +206,16 @@ when it holds a winning second (`services.ProducerMayTry`). Transaction-topic
 messages are cut to `MaxTxMessageBytes` (12 MB) by the sender
 (`transactionServices.GenerateTransactionMsgs`) and the topic's frame cap is
 `MaxMsgSizeTx` (16 MB + 64 KB), no longer the global 151 MB. Produced blocks travel on the nonce topic, whose cap `MaxMsgSizeNonce` counts the transaction hashes plus `MaxOracleProofBudgetBytes` (4 MB) for the embedded oracle proofs; producers keep the proofs within that budget (`blocks.FitOracleProofs`, in `AuthorizedOracleProofs`), and a block whose proofs exceed it is invalid (`oracleProofBudgetError`, first check of `AuthenticateOracleProofs`, so on the live and sync paths). A panic in an RPC
-handler becomes an error reply (`serverrpc.safeDispatch`). The RPC server sets a
+handler becomes an error reply (`serverrpc.safeDispatch`). Contract views for
+wallets (RPC `GTBL`, `VIEW`) run through `blocks.GetViewFunctionReturnsRPC`
+(audit 2026-12-05 WEB-05/EVM-01): `common.RPCViewGasLimit` (1M) gas, every
+journalled change and the transient state reverted on every exit, and at most
+`common.RPCViewConcurrency` (2) running or waiting for `StateMutex` - a further
+one is answered `common.RPCViewBusyReply` at once, which clients show as "busy",
+never as a zero balance. Block application keeps `GetViewFunctionReturns`
+(MaxGasUsage, live state; DEX balance reads and token registration) unchanged.
+The website limits `/api/dex/info` to 30 a minute per account
+(`DexViewRateLimit`). The RPC server sets a
 10-minute read deadline per Read, freeing idle slots; the client redials before
 a call after 5 minutes idle and answers "Timeout" if that redial fails - a
 `TRAN` is never resent (AUD-M8).
