@@ -130,3 +130,51 @@ func TestEscrowSettlementSkipsUnpayableAndContinues(t *testing.T) {
 		t.Errorf("the unpayable transfer is still in the escrow pool")
 	}
 }
+
+// TestEscrowSettlementOrderHeightBeforeHash (AUD5-FINAL, review Important 2):
+// Height is the primary settlement key. Two co-maturing transfers of one
+// escrow sender holding funds for one of them, where the EARLIER transfer has
+// the LARGER hash: the earlier one settles, whatever the hash order says.
+func TestEscrowSettlementOrderHeightBeforeHash(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withBalanceTestDB(t)
+	state04Setup(t)
+
+	sender := testAddress(48)
+	const amount = int64(100_000_000)
+	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+		Address: sender.ByteValue, Balance: amount, TransactionDelay: 20,
+	}
+	atHeight := func(recipient, marker byte, height int64) transactionsDefinition.Transaction {
+		tx := transferTx(t, sender, testAddress(recipient), amount, common.EmptyHash(), marker)
+		tx.Height = height
+		if err := tx.CalcHashAndSet(); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	later := atHeight(50, 50, 100)
+	var earlier transactionsDefinition.Transaction
+	for marker := byte(51); ; marker++ {
+		earlier = atHeight(49, marker, 99)
+		if bytes.Compare(earlier.Hash.GetBytes(), later.Hash.GetBytes()) > 0 {
+			break
+		}
+	}
+	// Both due at 120; the later one pooled first.
+	for _, tx := range []transactionsDefinition.Transaction{later, earlier} {
+		if !transactionsPool.AddEscrowTransaction(tx) {
+			t.Fatalf("could not pool escrow transfer %x", tx.Hash.GetBytes()[:8])
+		}
+	}
+
+	_ = ProcessTransactionsEscrow(120, nil)
+
+	if got := balanceOf(t, earlier.TxData.Recipient); got != amount {
+		t.Errorf("the transfer of the earlier height (larger hash) paid %d, want %d: settlement did not order by Height first", got, amount)
+	}
+	if got := balanceOf(t, later.TxData.Recipient); got != 0 {
+		t.Errorf("the transfer of the later height (smaller hash) paid %d, want 0", got)
+	}
+}

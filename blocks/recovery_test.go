@@ -344,24 +344,6 @@ func TestRecoveryTransactionsAreNotContractCalls(t *testing.T) {
 	}
 }
 
-func TestFilterKeepsOneRevealPerIdentity(t *testing.T) {
-	id := testAddress(0x42)
-	mk := func(nonce int64) transactionsDefinition.Transaction {
-		tx := transactionsDefinition.Transaction{
-			TxParam: transactionsDefinition.TxParam{Sender: id, Nonce: nonce},
-			TxData:  transactionsDefinition.TxData{Recipient: common.RecoveryRevealAddress},
-			Height:  100,
-		}
-		_ = tx.CalcHashAndSet()
-		return tx
-	}
-	// Neither can apply (no key, no bind), so neither is kept; which of two
-	// usable ones stays is TestCompetingRevealsKeepOldestBind (KEYS-12).
-	if got := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{mk(1), mk(2)}, 100); len(got) > 1 {
-		t.Fatalf("kept %d reveals for one identity, want at most 1", len(got))
-	}
-}
-
 // A pending commitment is voided only when a block marks a scheme as broken:
 // the primary paused, or the spare replaced. Replacing an already-paused
 // primary or un-pausing changes nothing about which key could have been

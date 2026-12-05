@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // Audit 2026-12-05 COORD-06: transaction amounts are bounded by the total
@@ -65,6 +66,51 @@ func TestVerifyBoundsAmountBySupply(t *testing.T) {
 		tx := signedTx(t, k, c.recipient, c.amount, common.GetHeight(), int64(i+1))
 		if got := verifyNow(tx); got != c.want {
 			t.Errorf("%s: Verify = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// signedLockFieldsTx is a transfer of 5 base units from k carrying the given
+// locking fields, signed with k's registered key.
+func signedLockFieldsTx(t *testing.T, k stageBKey, locked, release, nonce int64) transactionsDefinition.Transaction {
+	t.Helper()
+	tx := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: nonce},
+		TxData: transactionsDefinition.TxData{Recipient: testAddress(0x96), Amount: 5,
+			LockedAmount: locked, ReleasePerBlock: release},
+		Height: common.GetHeight(), GasPrice: 1, GasUsage: 100000,
+	}
+	k.sign(t, &tx)
+	return tx
+}
+
+// AUD5-FINAL (review Important 2): the supply bound covers LockedAmount, also
+// when the field is otherwise ignored (LockedAmount <= 0), with Amount in
+// range.
+func TestLockedAmountOutOfRangeRefused(t *testing.T) {
+	k := registeredStageBKey(t)
+	fund(k.addr)
+	if !verifyNow(signedLockFieldsTx(t, k, 0, 0, 1)) {
+		t.Fatal("control: a plain in-range transfer does not verify")
+	}
+	for i, locked := range []int64{math.MinInt64, -common.MaxTotalSupply - 1, common.MaxTotalSupply + 1, math.MaxInt64} {
+		if verifyNow(signedLockFieldsTx(t, k, locked, 0, int64(i+2))) {
+			t.Errorf("LockedAmount %d beyond the supply verified", locked)
+		}
+	}
+}
+
+// AUD5-FINAL (review Important 2): the supply bound covers ReleasePerBlock,
+// also with LockedAmount = 0 (the field is then ignored by application).
+func TestReleasePerBlockOutOfRangeRefused(t *testing.T) {
+	k := registeredStageBKey(t)
+	fund(k.addr)
+	if !verifyNow(signedLockFieldsTx(t, k, 0, 0, 1)) {
+		t.Fatal("control: a plain in-range transfer does not verify")
+	}
+	for i, release := range []int64{math.MaxInt64, common.MaxTotalSupply + 1, -common.MaxTotalSupply - 1, math.MinInt64} {
+		if verifyNow(signedLockFieldsTx(t, k, 0, release, int64(i+2))) {
+			t.Errorf("ReleasePerBlock %d beyond the supply verified", release)
 		}
 	}
 }

@@ -1968,6 +1968,11 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
 	}
+	if strings.HasPrefix(string(reply), common.RPCViewErrorPrefix) {
+		// Reverted, out of gas, or no such block: an error, not empty output.
+		jsonError(w, string(reply), http.StatusUnprocessableEntity)
+		return
+	}
 
 	jsonResponse(w, map[string]string{
 		"success": "true",

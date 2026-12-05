@@ -1075,6 +1075,10 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 				height = newBlock.GetHeader().Height
 			}
 			logger.GetLogger().Printf("PANIC in block application at height %d: %v\n%s", height, r, debug.Stack())
+			// A lock taken without defer on the apply path (state, account,
+			// staking, pool) may still be held: the reset that follows can
+			// then block for good.
+			logger.GetLogger().Printf("WARNING: a panic was recovered in block application at height %d - restart the node: a lock held at the panic may stay held and stall it", height)
 			err = fmt.Errorf("panic in block application at height %d: %v: CheckBlockAndTransferFunds", height, r)
 		}
 	}()

@@ -307,30 +307,32 @@ func OnMessage(addr [4]byte, m []byte) {
 								canVerify = true
 							}
 						}
+						storedDespiteVerify := false
 						if canVerify && !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
-							// During an ACTIVE sync, do not drop: this verification
-							// runs under the node's CURRENT height's scheme config
-							// and key registry, while the transaction is historical
-							// — e.g. a key-registration authorized by a key whose
-							// own registration this node has not applied yet, or a
-							// tx signed under a since-changed scheme. Dropping it
-							// stalled sync forever at the block that contains it
-							// ("NOT FOUND in any DB" loop, incident 2026-09-08).
-							// Storing is safe: transactions are hash-addressed (a
-							// forged body changes the hash), and block application
-							// verifies every signature against the chain state of
-							// the block's parent (S3-06, verifyBlockTransactions).
-							// When NOT syncing, keep dropping (NP-C6: bounds junk a
-							// peer can push into the pool DB).
-							if !common.IsSyncing.Load() {
-								resMutex.Lock()
-								droppedCount++
-								if firstDropReason == "" {
-									firstDropReason = fmt.Sprintf("tx %x failed signature verification", t.Hash.GetBytes()[:8])
-								}
-								resMutex.Unlock()
-								return
-							}
+							// Do not drop: this verification runs under the
+							// node's CURRENT height's scheme config and key
+							// registry, while the transaction belongs to a block
+							// this node is fetching - e.g. a key registration
+							// authorised by a key, or a sender's spare commitment,
+							// that an earlier block of the same batch registers.
+							// Dropping it stalled sync forever at the block that
+							// contains it ("NOT FOUND in any DB" loop, incident
+							// 2026-09-08). Storing is safe: transactions are
+							// hash-addressed (a forged body changes the hash),
+							// and block application verifies every signature
+							// against the chain state of the block's parent
+							// (S3-06, verifyBlockTransactions). Nothing here
+							// enters the pool (M1: admission verifies).
+							//
+							// The exception is keyed on the request, not on
+							// IsSyncing (AUD5-FINAL, review Important 1): the
+							// hash was taken from the expected set above (H5),
+							// filled only from the lists of authentic headers
+							// (S2-05), which is the bound NP-C6 needed. Keyed on
+							// IsSyncing, a lapsed verified-ahead record cleared
+							// the flag mid-fetch and every retry of such a body
+							// was dropped, so the batch never completed.
+							storedDespiteVerify = true
 							resMutex.Lock()
 							storedUnverified++
 							resMutex.Unlock()
@@ -343,6 +345,12 @@ func OnMessage(addr [4]byte, m []byte) {
 							}
 							resMutex.Unlock()
 							return
+						}
+						if storedDespiteVerify {
+							// No pool owns it: if its block never applies,
+							// the D0 sweep deletes it once the expectation
+							// window has passed (an included one carries IX).
+							transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow().Add(expectedBodyForget))
 						}
 						resMutex.Lock()
 						storedCount++
@@ -374,7 +382,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		summary := fmt.Sprintf("bx: stored %d transaction(s), %d already present", storedCount, skippedExisting)
 		if storedUnverified > 0 {
-			summary += fmt.Sprintf("; %d stored despite failing verification under the CURRENT state (historical tx during sync)", storedUnverified)
+			summary += fmt.Sprintf("; %d stored despite failing verification under the CURRENT state (requested for a block; verified when it applies)", storedUnverified)
 		}
 		if unsolicited > 0 {
 			atomic.AddUint64(&unsolicitedBodies, uint64(unsolicited))

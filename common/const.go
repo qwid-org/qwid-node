@@ -554,3 +554,9 @@ const ExpiryMarginBlocks int64 = 10
 // because RPCViewConcurrency views are already running or waiting. Clients
 // compare a reply with it before reading the reply as a view's output.
 const RPCViewBusyReply = "node busy: too many contract views running, try again shortly"
+
+// RPCViewErrorPrefix starts the RPC reply to a VIEW whose run failed -
+// reverted, out of gas, any EVM error - followed by the error and the
+// returned data. Clients test for it before reading a reply as the view's
+// output; without it a failed view read as success with empty output.
+const RPCViewErrorPrefix = "view failed: "

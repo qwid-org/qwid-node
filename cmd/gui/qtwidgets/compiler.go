@@ -37,6 +37,9 @@ func SendPasiveFunctionQuery(pf blocks.PasiveFunction) string {
 	if string(reply) == common.RPCViewBusyReply {
 		return common.RPCViewBusyReply
 	}
+	if strings.HasPrefix(string(reply), common.RPCViewErrorPrefix) {
+		return string(reply) // reverted or out of gas: shown as the error
+	}
 	return hex.EncodeToString(reply)
 }
 
