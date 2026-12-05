@@ -427,16 +427,6 @@ const slowBlockThreshold = 250 * time.Millisecond
 // batchTiming accumulates per-phase durations across one "sh" batch. Sync speed
 // complaints are unanswerable from the regular logs - this prints one line per
 // batch naming where the time went.
-// storeBatchSnapshot says whether a sync batch stores its state snapshots at
-// its end: only when it applied blocks, none failed, and the height is the
-// last applied block's. A failed block may leave its state half applied
-// (audit 2026-12-05 EVM-05: a panic recovered into an error); its failure path
-// resets, and nothing is stored after it even when the reset could not move
-// the height.
-func storeBatchSnapshot(applied int, failed bool, height, lastApplied int64) bool {
-	return applied > 0 && !failed && height == lastApplied
-}
-
 type batchTiming struct {
 	start      time.Time
 	verify     time.Duration // CheckBaseBlock across the verify pass
@@ -446,8 +436,36 @@ type batchTiming struct {
 	staking    time.Duration // staking snapshots (256 buckets), once per batch
 	evm        time.Duration // EVM snapshot (store-on-change), once per batch
 	applied    int
+	failed     bool // a block of the batch failed to apply or to store
 	lastBlock  blocks.Block
 	lastParent blocks.Block
+}
+
+// applyBlock applies one block of the batch (apply) and stores it (store).
+// A failure of either marks the batch failed: the block may have left its
+// state half applied (audit 2026-12-05 EVM-05: a panic recovered into an
+// error), and the caller's failure path resets it. On success the block is
+// the batch's last applied one, read after apply (which may set its fee).
+func (t *batchTiming) applyBlock(block *blocks.Block, parent blocks.Block, apply, store func() error) (applyErr, storeErr error) {
+	if applyErr = apply(); applyErr != nil {
+		t.failed = true
+		return applyErr, nil
+	}
+	if storeErr = store(); storeErr != nil {
+		t.failed = true
+		return nil, storeErr
+	}
+	t.applied++
+	t.lastBlock, t.lastParent = *block, parent
+	return nil, nil
+}
+
+// storeSnapshot says whether the batch stores its state snapshots at its end,
+// at height: only when it applied blocks, none failed, and height is the last
+// applied block's. Nothing is stored after a failed block, even when its
+// reset could not move the height.
+func (t *batchTiming) storeSnapshot(height int64) bool {
+	return t.applied > 0 && !t.failed && height == t.lastBlock.GetHeader().Height
 }
 
 func (t *batchTiming) summary() string {
@@ -1119,14 +1137,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// the state, the height no longer matches the last applied block and
 		// the store is correctly skipped - the reset already stored/loaded a
 		// consistent state of its own.
-		// A block that failed to apply (an error, or a panic recovered into
-		// one, audit 2026-12-05 EVM-05) may have left its state half applied;
-		// its failure path resets, and nothing of this batch is stored after
-		// it, even when the reset could not move the height.
-		applyFailed := false
+		// Nothing is stored after a block that failed (timing.storeSnapshot).
 		defer func() {
 			hNow := common.GetHeight()
-			if !storeBatchSnapshot(timing.applied, applyFailed, hNow, timing.lastBlock.GetHeader().Height) {
+			if !timing.storeSnapshot(hNow) {
 				return
 			}
 			phase := time.Now()
@@ -1196,11 +1210,20 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 
 			blockStart := time.Now()
-			err := blocks.CheckBlockAndTransferFunds(&block, oldBlock, merkleTries[index], false)
-			fundsDur := time.Since(blockStart)
-			timing.funds += fundsDur
-			if err != nil {
-				logger.GetLogger().Printf("ERROR: Fund transfer failed for block %d: %v", index, err)
+			var fundsDur time.Duration
+			fundsErr, storeErr := timing.applyBlock(&block, oldBlock, func() error {
+				err := blocks.CheckBlockAndTransferFunds(&block, oldBlock, merkleTries[index], false)
+				fundsDur = time.Since(blockStart)
+				timing.funds += fundsDur
+				return err
+			}, func() error {
+				phase := time.Now()
+				err := block.StoreBlock()
+				timing.storeBlock += time.Since(phase)
+				return err
+			})
+			if fundsErr != nil {
+				logger.GetLogger().Printf("ERROR: Fund transfer failed for block %d: %v", index, fundsErr)
 				hashesMissing := blocks.IsAllTransactions(block)
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
@@ -1208,17 +1231,11 @@ func OnMessage(addr [4]byte, m []byte) {
 					requestMissingTxs(addr, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.
-				applyFailed = true
 				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
 				return
 			}
-
-			phase := time.Now()
-			err = block.StoreBlock()
-			timing.storeBlock += time.Since(phase)
-			if err != nil {
-				logger.GetLogger().Printf("ERROR: Failed to store block %d: %v", index, err)
-				applyFailed = true
+			if storeErr != nil {
+				logger.GetLogger().Printf("ERROR: Failed to store block %d: %v", index, storeErr)
 				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
 				return
 			}
@@ -1228,7 +1245,6 @@ func OnMessage(addr [4]byte, m []byte) {
 			// deferred store above - marshaling the full account history for
 			// every single block was where nearly all sync time went.
 			common.SetHeight(block.GetHeader().Height)
-			timing.applied++
 
 			if slow := time.Since(blockStart); slow > slowBlockThreshold {
 				logger.GetLogger().Printf("slow sync block %d: %s total, %s of it in CheckBlockAndTransferFunds",
@@ -1236,8 +1252,8 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 
 			// Stats are informational; refreshing them once per batch (below)
-			// instead of per block keeps their DB write off the hot path.
-			timing.lastBlock, timing.lastParent = block, oldBlock
+			// instead of per block keeps their DB write off the hot path
+			// (timing.lastBlock/lastParent, set by applyBlock).
 		}
 
 		if timing.applied > 0 {
