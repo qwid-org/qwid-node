@@ -195,7 +195,8 @@ func bindStoreToNode(st *store.Store, fetch func() error) error {
 // error is logged and the pass retried at the next poll. Before each pass
 // nodeCheck (clientrpc.EnsureChainTag) confirms the node still serves the
 // store's network: a node now on another network ends the bot, one that
-// cannot confirm it (unreachable) skips the pass.
+// cannot confirm it (unreachable) skips the pass. A pass that met the node on
+// another network (the QWID client checks every request) ends it too.
 func loop(eng *engine.Engine, poll time.Duration, nodeCheck func() error) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
@@ -209,7 +210,7 @@ func loop(eng *engine.Engine, poll time.Duration, nodeCheck func() error) error 
 			}
 			log.Printf("saleBot: pass skipped, retrying in %v: %v", poll, err)
 		} else if err := eng.Step(); err != nil {
-			if engine.IsFatal(err) {
+			if engine.IsFatal(err) || errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) {
 				return fmt.Errorf("fatal, stopping: %w", err)
 			}
 			log.Printf("saleBot: pass incomplete, retrying in %v: %v", poll, err)

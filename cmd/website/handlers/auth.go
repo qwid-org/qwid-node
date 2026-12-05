@@ -553,6 +553,10 @@ var submitWelcomeFunc = submitWelcomeTx
 // location, "" when unknown) and for its current height; tests replace it.
 var welcomeLookupFunc = lookupWelcomeTx
 
+// welcomeChainGuard confirms the node serves this process's network
+// (clientrpc.EnsureChainTag); tests replace it.
+var welcomeChainGuard = clientrpc.EnsureChainTag
+
 // welcomeLocks serialize tryPayWelcome per account (AUD-M2): reconcile,
 // refund, release and re-claim are one single-flight step.
 var welcomeLocks sync.Map
@@ -635,8 +639,7 @@ func nodeHeight() (int64, error) {
 	if bytes.Equal(reply, []byte("Timeout")) {
 		return 0, errors.New("timeout getting stats")
 	}
-	sm := statistics.GetStatsManager()
-	st := sm.Stats
+	var st statistics.Stats // only the node's reply is read
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
 		return 0, fmt.Errorf("failed to unmarshal stats: %w", err)
 	}
@@ -645,8 +648,25 @@ func nodeHeight() (int64, error) {
 
 // lookupWelcomeTx: DETS on the hash answers "TX" + location + bytes for a
 // transaction the node holds (pool or chain) and a bare "TX" for an unknown
-// one.
+// one. Both answers count only while the node is confirmed to serve this
+// process's network (stage 2A), checked before the reads and after them (a
+// reconnection in between may have reached a node of another network, where
+// our transaction is unknown and the height far past its window).
 func lookupWelcomeTx(h common.Hash) (string, int64, error) {
+	if err := welcomeChainGuard(); err != nil {
+		return "", 0, err
+	}
+	loc, height, err := readWelcomeTx(h)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := welcomeChainGuard(); err != nil {
+		return "", 0, err
+	}
+	return loc, height, nil
+}
+
+func readWelcomeTx(h common.Hash) (string, int64, error) {
 	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
 		return "", 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
@@ -680,7 +700,8 @@ func isExplicitRejection(err error) bool {
 
 // submitWelcomeTransaction sends the already claimed, already signed welcome
 // transaction. The claim and the budget reservation are given back only on an
-// explicit rejection; on any other outcome both stay, and a later resend
+// explicit rejection or a request that was never sent (clientrpc.NotSent); on
+// any other outcome both stay, and a later resend
 // reconciles them against the node by the stored hash.
 func submitWelcomeTransaction(username string, tx transactionsDefinition.Transaction) {
 	err := submitWelcomeFunc(tx)
@@ -688,8 +709,10 @@ func submitWelcomeTransaction(username string, tx transactionsDefinition.Transac
 		logger.GetLogger().Println("sendWelcomeTransaction: sent", welcomeAmountQWD, "QWD to", tx.TxData.Recipient.GetHex())
 		return
 	}
-	if isExplicitRejection(err) {
-		logger.GetLogger().Println("sendWelcomeTransaction: node rejected the transaction:", err)
+	if isExplicitRejection(err) || clientrpc.NotSent(err) {
+		// The node refused it, or it never left this process (no ChainTag):
+		// either way it was not admitted.
+		logger.GetLogger().Println("sendWelcomeTransaction: not admitted:", err)
 		releaseWelcomeIfLogged(username, tx.Hash.GetHex())
 		return
 	}

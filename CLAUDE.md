@@ -277,13 +277,21 @@ node unreachable at start does not stop a UI: every signing handler answers
 `chainTagReady`, Qt `signTxForNode`) and the next attempt fetches again. RPC
 requests are built with `clientrpc.SignRequest`: one carrying a chain
 signature (a signed op, or `TRAN`) is not built without the tag, and
-`Call`/the RPC loop answer such a nil request with the reason, sending
-nothing. recoverKey falls back to genesis.json (`-genesis`, default
+`Call`/the RPC loop answer such a nil request with the reason
+(`clientrpc.RequestNotSentPrefix`, `NotSent`: a definite non-send, so the
+website's welcome claim is released at once, as after an explicit
+rejection), sending nothing. recoverKey falls back to genesis.json (`-genesis`, default
 `~/.qwid/genesis/config/genesis.json`) and prints the source; no other
 process reads genesis.json for the tag. saleBot pins the tag in its store
 (`store.PinChainTag`, hex `ChainTag`) before the engine starts: another tag
 is refused, a store without one is adopted only while it holds no purchase
-records; a node that moves to another network mid-run stops the bot. Signatures sign
+records and no hot-account sent-history state; its QWID client
+(`qwid.RPCClient.request`, also the PUBA read) uses an answer - reads
+included - only when the guard passes before AND after the call, so no state
+is decided from another network's DETS/STAT; a node that moves to another
+network mid-run stops the bot (sendingTransaction exits likewise). The
+website's welcome reconciliation (`lookupWelcomeTx`) guards its DETS/STAT
+reads the same way. Signatures sign
 `common.SigningMessage(kind, hash)` = `H(LB(kind) ‖ ChainTag ‖ hash)`, kinds
 `QWID-tx-v1`, `QWID-nonce-v1`, `QWID-header-v1`, `QWID-rpc-v1`: transactions
 `Transaction.SignTx` / `Verify`, validator nonces (oracle proofs, attestations)

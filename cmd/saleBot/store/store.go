@@ -141,8 +141,9 @@ func Open(path string) (*Store, error) {
 // answered (stage 2A), before the bot can accept or deliver anything: a store
 // from one network must never drive deliveries on another. The first run
 // records the tag; the same tag again is a no-op and another one an error. A
-// store without a tag is adopted only while it holds no purchase records -
-// one with records belongs to the chain before the new genesis.
+// store without a tag is adopted only while it holds no purchase records and
+// no hot-account sent-history state - one with either belongs to the chain
+// before the new genesis.
 func (s *Store) PinChainTag(tag [32]byte) error {
 	if tag == ([32]byte{}) {
 		return errors.New("chain tag must not be zero")
@@ -157,6 +158,8 @@ func (s *Store) PinChainTag(tag [32]byte) error {
 		return fmt.Errorf("store %s belongs to the QWID network with chain tag %s, but the node answers %s: refusing to deliver on another network", s.path, s.data.ChainTag, want)
 	case len(s.data.Records) > 0:
 		return fmt.Errorf("store %s holds %d purchase records but no chain tag: it belongs to the chain before the new genesis; settle it with the bot version that wrote it and start this network with a new store", s.path, len(s.data.Records))
+	case s.data.HotSent != nil:
+		return fmt.Errorf("store %s holds the hot account's sent-history state but no chain tag: it belongs to the chain before the new genesis; start this network with a new store", s.path)
 	}
 	s.data.ChainTag = want
 	if err := s.flush(); err != nil {

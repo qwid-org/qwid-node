@@ -101,3 +101,23 @@ func TestSaleBotAdoptsUntaggedEmptyStore(t *testing.T) {
 		t.Fatalf("adoption lost the store's state: %d", s2.LastEthBlock())
 	}
 }
+
+// Fix round 1: an untagged store without purchases but with the hot
+// account's sent-history guard state also belongs to the old chain.
+func TestSaleBotRefusesUntaggedStoreWithHotSentState(t *testing.T) {
+	for name, set := range map[string]func(*Store) error{
+		"checked index": func(s *Store) error { return s.SetHotSentChecked(3) },
+		"acked tx":      func(s *Store) error { return s.AckHotTx([32]byte{7}, "sweep") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := open(t)
+			if err := set(s); err != nil {
+				t.Fatal(err)
+			}
+			err := s.PinChainTag(netA)
+			if err == nil || !strings.Contains(err.Error(), "before the new genesis") {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}

@@ -162,8 +162,11 @@ func TestTagRefreshedAfterRedial(t *testing.T) {
 		t.Fatalf("signed request built while refused: %q", req)
 	}
 	if err := SubmitTransaction(SignRequest(nil, []byte("TRANxyz"))); err == nil ||
-		!strings.Contains(err.Error(), "another network") {
+		!strings.Contains(err.Error(), "another network") || !NotSent(err) {
 		t.Fatalf("TRAN while refused: %v", err)
+	}
+	if NotSent(errors.New("Timeout")) || NotSent(nil) {
+		t.Fatal("an ambiguous outcome taken for a definite non-send")
 	}
 	if node.received() != before {
 		t.Fatalf("the node received %d requests while signing was refused", node.received()-before)

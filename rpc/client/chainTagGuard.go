@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -151,11 +152,22 @@ func carriesChainSignature(line []byte) bool {
 	return true
 }
 
+// RequestNotSentPrefix starts the answer to a request SignRequest refused
+// to build: such a request definitely never reached the node (a caller may
+// treat it like an explicit refusal, never as "outcome unknown").
+const RequestNotSentPrefix = "request not sent: "
+
+// NotSent reports whether err is the answer to a request that was never sent
+// (RequestNotSentPrefix), e.g. from SubmitTransaction.
+func NotSent(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), RequestNotSentPrefix)
+}
+
 // refusedReply answers a request SignRequest did not build.
 func refusedReply() []byte {
 	reason := "signing refused"
 	if s := lastRefusal.Load(); s != nil {
 		reason = *s
 	}
-	return []byte("request not sent: " + reason)
+	return []byte(RequestNotSentPrefix + reason)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -150,6 +151,22 @@ func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
 	return t
 }
 
+// cycleNetworkCheck runs the ChainTag guard (ensure) before a send cycle:
+// skip the cycle while the node cannot confirm the network (unreachable -
+// tried again next cycle); stop is set when the node now serves another
+// network, which only a restart can follow.
+func cycleNetworkCheck(ensure func() error) (skip bool, stop error) {
+	err := ensure()
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) {
+		return true, err
+	}
+	fmt.Println("not signing:", err)
+	return true, nil
+}
+
 func sendTransactions(w *wallet.Wallet, total int64) {
 
 	batchSize := 1
@@ -165,8 +182,12 @@ func sendTransactions(w *wallet.Wallet, total int64) {
 		if _, _, err := qtwidgets.SetCurrentEncryptions(); err != nil {
 			logger.GetLogger().Println("could not refresh encryption config:", err)
 		}
-		if err := clientrpc.EnsureChainTag(); err != nil {
-			fmt.Println("not signing:", err)
+		skip, stop := cycleNetworkCheck(clientrpc.EnsureChainTag)
+		if stop != nil {
+			fmt.Println("stopping:", stop)
+			os.Exit(1)
+		}
+		if skip {
 			continue
 		}
 		var txs []transactionsDefinition.Transaction
