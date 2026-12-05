@@ -115,10 +115,9 @@ func TestAdmitLocalReportsFullPool(t *testing.T) {
 	rich := admitAddr(6)
 	withAdmissionState(t, map[common.Address]int64{rich: 1_000_000_000})
 	pooled := admitTx(rich, admitAddr(7), 1, common.GetHeight(), 100)
+	// The guard reads the pool's own capacity (NP-H9): a pool of one, full.
+	transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(1, 0)
 	transactionsPool.PoolsTx.AddTransaction(pooled, pooled.Hash)
-	saved := common.MaxTransactionInPool
-	common.MaxTransactionInPool = 0
-	t.Cleanup(func() { common.MaxTransactionInPool = saved })
 	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{admitTx(rich, admitAddr(2), 5, common.GetHeight(), 1)}); err == nil || !strings.Contains(err.Error(), "full") {
 		t.Fatalf("a submission to a full pool was answered %v", err)
 	}

@@ -1,0 +1,128 @@
+package transactionsPool
+
+import (
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+)
+
+// D0 (TransactionPoolHashesDBPrefix) holds the body of every transaction the
+// main pool admitted, until block application moves it to TT. A main-pool
+// entry that leaves the pool WITHOUT inclusion - evicted by a better-paying
+// one, aged out, cancelled, dropped as unbuildable, flushed on a scheme change
+// - used to leave its body there for good, so a funded sender could persist
+// unlimited signed bodies that no block would ever include (audit 2026-12-04,
+// new issue 1).
+//
+// Such an entry is RELEASED: its hash is recorded, and SweepReleasedBodies
+// deletes the D0 record later, under common.BlockMutex. Deleting at once was
+// not safe: block application reads a transaction's body from D0 more than
+// once (CheckBlockTransfers, ProcessBlockTransfers, the commit batch), and an
+// eviction by concurrent gossip between those reads would fail a valid block.
+//
+// Only the main pool releases. The escrow and multisig pools hold transactions
+// a block already put on the chain (F-POOL-02); their bodies live under TT and
+// their persistence under their own prefixes, which this leaves alone.
+
+// maxReleasedBodies bounds the release set between two sweeps. Sweeps run
+// after every applied block; beyond the bound (a chain that stopped) a release
+// is dropped and its body stays, as before this fix.
+func (tp *TransactionPool) maxReleasedBodies() int {
+	return 4*tp.maxTransactions + 1024
+}
+
+// releaseLocked records that the entry hash left the main pool without
+// inclusion. The caller holds tp.rwmutex.
+func (tp *TransactionPool) releaseLocked(hash [common.HashLength]byte) {
+	if tp.typePool != 0 {
+		return
+	}
+	if len(tp.released) >= tp.maxReleasedBodies() {
+		return
+	}
+	tp.released[hash] = struct{}{}
+}
+
+// DropTransactionByHash removes an entry that leaves the pool WITHOUT being
+// included and releases its D0 body. Inclusion paths use
+// RemoveTransactionByHash, which keeps the body: block application moves it
+// to TT itself.
+func (tp *TransactionPool) DropTransactionByHash(hash []byte) {
+	h := [common.HashLength]byte{}
+	copy(h[:], hash)
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	item, exists := tp.items[h]
+	if !exists {
+		return
+	}
+	tp.removeItemLocked(item)
+	if tx, ok := tp.transactions[h]; ok {
+		tp.subPendingLocked(tx)
+	}
+	delete(tp.transactions, h)
+	delete(tp.items, h)
+	tp.releaseLocked(h)
+}
+
+// SweepReleasedBodies deletes the D0 records of the released entries and
+// returns how many it deleted. A body is kept when a block references it (the
+// inclusion mark IX, or the confirmed copy TT), or when the transaction is
+// pooled again - here, or in the escrow or multisig pool.
+//
+// The caller holds common.BlockMutex, so no block is being applied: a block
+// application never finds its body gone between two of its reads. The
+// presence test and the delete run under the pool's lock, and admission adds
+// to the pool before it writes D0, so a re-admission racing the sweep either
+// keeps the body or rewrites it.
+func (tp *TransactionPool) SweepReleasedBodies() int {
+	tp.rwmutex.Lock()
+	released := tp.released
+	tp.released = make(map[[common.HashLength]byte]struct{})
+	tp.rwmutex.Unlock()
+	deleted := 0
+	for h := range released {
+		hb := h[:]
+		if _, included := IncludedTxHeight(hb); included ||
+			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hb) ||
+			PoolTxEscrow.HasTransaction(hb) || PoolTxMultiSign.HasTransaction(hb) {
+			continue
+		}
+		tp.rwmutex.Lock()
+		if _, pooled := tp.transactions[h]; !pooled &&
+			transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hb) {
+			if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb); err != nil {
+				logger.GetLogger().Println("sweep released pool body:", err)
+			} else {
+				deleted++
+			}
+		}
+		tp.rwmutex.Unlock()
+	}
+	return deleted
+}
+
+// IsFull reports whether the pool holds as many entries as it may: one more
+// evicts (main pool) or is refused (escrow, multisig). NP-H9: the admission
+// guard used to test "more than the capacity", which the pool never reaches.
+func (tp *TransactionPool) IsFull() bool {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return tp.priorityQueue.Len() >= tp.maxTransactions
+}
+
+// AdmitsPriority reports whether a candidate of the given priority would stay
+// in the pool: there is room, or it strictly outbids the cheapest entry, which
+// it would evict. A candidate that only ties the cheapest one would be the
+// entry evicted (or one of equal pay), so it is not admitted.
+func (tp *TransactionPool) AdmitsPriority(priority int64) bool {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	if tp.priorityQueue.Len() < tp.maxTransactions {
+		return true
+	}
+	if len(tp.minQueue) == 0 {
+		return false
+	}
+	return priority > tp.minQueue[0].priority
+}

@@ -90,34 +90,28 @@ func OnMessage(addr [4]byte, m []byte) {
 	switch string(amsg.GetHead()) {
 	case "tx":
 
-		// Backpressure BEFORE the expensive work, not after it.
+		// Backpressure BEFORE the expensive work, not after it (NP-H9).
 		//
 		// admitToPool verifies the post-quantum signature of every
 		// transaction in the batch, and a batch runs to MaxTransactionsPerBlock.
-		// With this check below the decode, a node whose pool was full verified
-		// thousands of signatures per gossip message and then dropped the whole
-		// batch unused — burning the CPU that block processing and sync need,
-		// exactly while it was least able to spare it. The cost scales with the
-		// scheme in force, and a voted-in scheme can be far dearer than the one
-		// this was written under.
+		// A node whose pool was full verified thousands of signatures per
+		// gossip message and then dropped them unused - burning the CPU that
+		// block processing and sync need, exactly while it was least able to
+		// spare it. The guard here used to drop the whole message when the
+		// pool held MORE than its capacity, which it never does (it evicts at
+		// the capacity), so it never fired (audit 2026-12-04).
+		//
+		// The guard now lives in admitToPool, per transaction and before
+		// Verify: once the pool is full (count >= capacity) a transaction is
+		// refused unless its gas price strictly outbids the cheapest pooled
+		// entry, which it then evicts. A full pool keeps its fee market - a
+		// better-paying transaction still gets in - and nothing that cannot
+		// get in is verified. Decoding the frame is all a full pool spends on
+		// the rest.
 		//
 		// This affects gossip only. The sync answers "bx"/"bt"/"st" carry no
 		// such check and must not gain one: a node catching up has to accept the
 		// transactions of every block it is importing, whatever its pool holds.
-		if transactionsPool.PoolsTx.NumberOfTransactions() > common.MaxTransactionInPool {
-			// A full pool is a STATE that persists for as long as it takes the
-			// chain to drain it, not an event. Logging it on every gossip
-			// message meant one line per message from every peer for minutes on
-			// end; the logger writes synchronously to file and stdout, so under
-			// load that write became the slowest thing in the receive path and
-			// stalled the loop that also carries sync and nonce traffic —
-			// which is block production. Report it periodically, with the
-			// number of messages dropped meanwhile so the rate stays visible.
-			if dropped := notePoolFullDrop(); dropped > 0 {
-				logger.GetLogger().Printf("no more transactions can be accepted to the pool (%d gossip message(s) dropped since the last report)", dropped)
-			}
-			return
-		}
 
 		// Transaction gossip travels under the transaction topic (TT) only;
 		// every honest sender files it there. A frame with any other field is
@@ -132,6 +126,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		belowMinStaking := 0
 		unpayable := 0
 		unverifiable := 0
+		poolFull := 0
 		for _, t := range decoded.Transactions {
 			switch admitToPool(t) {
 			case refusedHeight, refusedUnpayable:
@@ -140,6 +135,25 @@ func OnMessage(addr [4]byte, m []byte) {
 				belowMinStaking++
 			case refusedSignature:
 				unverifiable++
+			case refusedPoolFull:
+				poolFull++
+			}
+		}
+		// The source pays for the verification work it wasted (NP-H9): once
+		// per message, however many of its transactions failed, so a relay
+		// that forwarded one stale transaction loses one unit of trust, not
+		// one per transaction.
+		if unverifiable > 0 {
+			penalizeSource(addr)
+		}
+		// A full pool is a STATE that persists for as long as it takes the
+		// chain to drain it, not an event: report it periodically, with the
+		// number of messages that carried refused transactions meanwhile, so
+		// the receive loop (which also carries sync and nonce traffic) never
+		// waits on a log write per message.
+		if poolFull > 0 {
+			if dropped := notePoolFullDrop(); dropped > 0 {
+				logger.GetLogger().Printf("transaction pool full: %d gossip message(s) carried transactions that do not outbid the cheapest pooled one since the last report", dropped)
 			}
 		}
 		if total := noteUnverifiableDropped(unverifiable); total > 0 {
@@ -452,7 +466,18 @@ const (
 	refusedHeld
 	refusedLock
 	refusedSignature
+	refusedPoolFull
 )
+
+// poolAdmitsPriority is the full-pool guard (NP-H9); a variable so a test can
+// open it to reach the self-eviction path.
+var poolAdmitsPriority = func(priority int64) bool {
+	return transactionsPool.PoolsTx.AdmitsPriority(priority)
+}
+
+// penalizeSource charges a gossip source for wasted work; a variable so a
+// test can count the charges.
+var penalizeSource = tcpip.ReduceAndCheckIfBanIP
 
 func (a admission) String() string {
 	switch a {
@@ -462,6 +487,8 @@ func (a admission) String() string {
 		return "transfer to a delegated account below the minimum staking amount"
 	case refusedUnpayable:
 		return "sender has insufficient funds (fee+amount, including its transactions already pooled)"
+	case refusedPoolFull:
+		return "the transaction pool is full and the transaction's gas price does not outbid the cheapest pooled one; raise the gas price or try again later"
 	case refusedSignature:
 		return "transaction does not verify: bad signature or hash, a key not registered, or a transaction the sender may not send yet (the node log names the reason)"
 	case refusedLock:
@@ -489,6 +516,13 @@ func (a admission) String() string {
 func admitToPool(t transactionsDefinition.Transaction) admission {
 	if !admissibleTxHeight(t.GetHeight()) {
 		return refusedHeight
+	}
+	// The full-pool guard (NP-H9), before the signature work: a full pool
+	// (count >= capacity) takes only a transaction that outbids its cheapest
+	// entry. One already pooled is not refused here, so resubmitting it
+	// still answers "already known".
+	if !poolAdmitsPriority(t.GetGasPrice()) && !transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) {
+		return refusedPoolFull
 	}
 	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 		return refusedSignature
@@ -532,8 +566,15 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 		logger.GetLogger().Println("pool admission:", err)
 		return refusedLock
 	}
-	if !transactionsPool.PoolsTx.AddTransaction(t, t.Hash) {
+	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
+	if !added {
 		return alreadyKnown
+	}
+	if bytes.Equal(evicted, t.Hash.GetBytes()) {
+		// The pool evicted the candidate itself: it pays least, in a pool that
+		// filled up after the guard above. Its body is not stored - that was
+		// the D0 leak (audit 2026-12-04): nothing would ever delete it.
+		return refusedPoolFull
 	}
 	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
 		transactionsPool.PoolsTx.RemoveTransactionByHash(t.Hash.GetBytes())
@@ -554,10 +595,10 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 // (RPC TRAN) synchronously, so the reply can name what the pool refused
 // instead of claiming success for a transaction it then dropped. Pooled or
 // confirmed duplicates count as accepted: resubmitting is harmless.
+//
+// A full pool is judged per transaction (admitToPool, NP-H9): one that
+// outbids the cheapest pooled entry is still admitted.
 func AdmitLocalTransactions(txs []transactionsDefinition.Transaction) error {
-	if transactionsPool.PoolsTx.NumberOfTransactions() > common.MaxTransactionInPool {
-		return fmt.Errorf("the transaction pool is full, try again later")
-	}
 	refused := 0
 	var first admission
 	for _, t := range txs {

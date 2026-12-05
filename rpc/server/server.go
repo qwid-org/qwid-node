@@ -1121,13 +1121,16 @@ func handleCNCL(byt []byte, reply *[]byte) {
 	}
 	ownerBytes := owner.GetBytes()
 
-	if transactionsPool.PoolsTx.TransactionExists(hash) {
-		tx := transactionsPool.PoolsTx.PopTransactionByHash(hash)
+	if tx, ok := transactionsPool.PoolsTx.GetTransactionByHash(hash); ok {
+		// Checked before anything is removed: the former pop-and-re-add left
+		// the sender's pending spend counted twice.
 		if bytes.Equal(tx.TxParam.Sender.GetBytes(), ownerBytes) == false {
-			transactionsPool.PoolsTx.AddTransaction(tx, tx.Hash)
 			*reply = []byte("you are not the owner of transaction")
 			return
 		}
+		// Dropped, not removed: it leaves unincluded, so its D0 body is swept
+		// after the next block (audit 2026-12-04, D0 leak).
+		transactionsPool.PoolsTx.DropTransactionByHash(hash)
 		transactionsPool.PoolsTx.BanTransactionByHash(hash)
 		*reply = []byte("transaction cancelled locally")
 		return
