@@ -82,7 +82,7 @@ func newEmailTestEnv(t *testing.T) *emailTestEnv {
 	}
 	savedBuild, savedLookup := buildWelcomeTxFunc, welcomeLookupFunc
 	t.Cleanup(func() { buildWelcomeTxFunc, welcomeLookupFunc = savedBuild, savedLookup })
-	welcomeLookupFunc = func(common.Hash) (bool, int64, error) { return true, 1, nil }
+	welcomeLookupFunc = func(common.Hash) (string, int64, error) { return "confirmed_db", 1, nil }
 	buildWelcomeTxFunc = func(r common.Address) (transactionsDefinition.Transaction, error) {
 		tx := transactionsDefinition.Transaction{Height: 1}
 		copy(tx.Hash[:], r.GetBytes())

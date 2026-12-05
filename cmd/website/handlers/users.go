@@ -32,9 +32,11 @@ type UserEntry struct {
 	// registration have none.
 	Email         string `json:"email,omitempty"`
 	EmailVerified bool   `json:"email_verified,omitempty"`
-	// WelcomePaid: the welcome QWD for the confirmed address has been sent
-	// (or is being sent); set before sending so a double click cannot pay
-	// twice, and cleared again if the payment fails.
+	// WelcomePaid: the welcome QWD is claimed for the confirmed address - its
+	// transaction is signed and about to be, or has been, sent. Set before
+	// sending so a double click cannot pay twice. Cleared only on an explicit
+	// node rejection, or by a resend that finds the transaction unknown to
+	// the node after its height window plus margin (see WelcomeTxHash).
 	WelcomePaid bool `json:"welcome_paid,omitempty"`
 	// WelcomeTxHash / WelcomeTxHeight (AUD-M2): the signed welcome transaction
 	// (hex hash) and the height it was stamped with, saved in the same write as
@@ -368,6 +370,20 @@ func (u *UserRegistry) ReleaseWelcome(username string) error {
 	return nil
 }
 
+// ReleaseWelcomeIf releases the claim only while it still names expectedHash
+// (AUD-M2): a stale lookup or a late rejection must not clear a newer claim
+// another call made. It reports whether it released.
+func (u *UserRegistry) ReleaseWelcomeIf(username, expectedHash string) (bool, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok || !e.WelcomePaid || e.WelcomeTxHash != expectedHash {
+		return false, nil
+	}
+	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
+	return true, u.save()
+}
+
 // PaidWithoutHash lists the accounts marked paid that name no transaction:
 // claims from before WelcomeTxHash. If the process stopped before sending,
 // nothing can tell; the operator checks them by hand.
@@ -544,4 +560,17 @@ func bcryptHash(password string) (string, error) {
 		return "", err
 	}
 	return string(hash), nil
+}
+
+// releaseWelcomeIfLogged releases the claim only if it still names hash and,
+// only then, returns the reserved amount to the faucet budget.
+func releaseWelcomeIfLogged(username, hash string) bool {
+	ok, err := Users.ReleaseWelcomeIf(username, hash)
+	if err != nil {
+		logger.GetLogger().Println("welcome release for", username, "not persisted:", err)
+	}
+	if ok {
+		Faucet.refund(welcomeAmountQWD)
+	}
+	return ok
 }

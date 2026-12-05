@@ -534,3 +534,9 @@ func ApplyChainParams(b []byte) error {
 	MinStakingForAttester = GetInt64FromByte(v[24:32])
 	return nil
 }
+
+// ExpiryMarginBlocks is added to MaxTransactionAgeBlocks before an unincluded
+// transaction is declared expired (a block applied at the edge of the window,
+// a rewind or an equal-height replacement can still include it). Shared by the
+// sale bot and the website welcome payment.
+const ExpiryMarginBlocks int64 = 10

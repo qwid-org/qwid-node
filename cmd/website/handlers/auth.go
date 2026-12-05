@@ -549,9 +549,23 @@ var buildWelcomeTxFunc = buildWelcomeTransaction
 // submitWelcomeFunc hands the signed transaction to the node; tests replace it.
 var submitWelcomeFunc = submitWelcomeTx
 
-// welcomeLookupFunc asks the node whether it knows the transaction (in a pool
-// or on the chain) and for its current height; tests replace it.
+// welcomeLookupFunc asks the node where it holds the transaction (DETS
+// location, "" when unknown) and for its current height; tests replace it.
 var welcomeLookupFunc = lookupWelcomeTx
+
+// welcomeLocks serialize tryPayWelcome per account (AUD-M2): reconcile,
+// refund, release and re-claim are one single-flight step.
+var welcomeLocks sync.Map
+
+func welcomeLock(username string) func() {
+	m, _ := welcomeLocks.LoadOrStore(username, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// welcomeReconcileLimiter bounds the node lookups a resend can cause per user.
+var welcomeReconcileLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
 
 func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.Transaction, error) {
 	var tx transactionsDefinition.Transaction
@@ -628,17 +642,20 @@ func nodeHeight() (int64, error) {
 // lookupWelcomeTx: DETS on the hash answers "TX" + location + bytes for a
 // transaction the node holds (pool or chain) and a bare "TX" for an unknown
 // one.
-func lookupWelcomeTx(h common.Hash) (bool, int64, error) {
+func lookupWelcomeTx(h common.Hash) (string, int64, error) {
 	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
-		return false, 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
+		return "", 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
 	}
-	known := len(reply) > 3
+	loc := ""
+	if len(reply) > 3 && len(reply) >= 3+int(reply[2]) {
+		loc = string(reply[3 : 3+int(reply[2])])
+	}
 	height, err := nodeHeight()
 	if err != nil {
-		return false, 0, err
+		return "", 0, err
 	}
-	return known, height, nil
+	return loc, height, nil
 }
 
 func submitWelcomeTx(tx transactionsDefinition.Transaction) error {
@@ -669,8 +686,7 @@ func submitWelcomeTransaction(username string, tx transactionsDefinition.Transac
 	}
 	if isExplicitRejection(err) {
 		logger.GetLogger().Println("sendWelcomeTransaction: node rejected the transaction:", err)
-		Faucet.refund(welcomeAmountQWD)
-		releaseWelcomeLogged(username)
+		releaseWelcomeIfLogged(username, tx.Hash.GetHex())
 		return
 	}
 	logger.GetLogger().Println("sendWelcomeTransaction: outcome unknown (", err, "); claim kept for", username, "tx", tx.Hash.GetHex())

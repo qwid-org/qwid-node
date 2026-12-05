@@ -285,27 +285,38 @@ func sendVerificationMail(username, email string) error {
 // Only a transaction the node does not know AND whose height window has
 // passed (it can no longer be included) frees the account.
 func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
+	if !welcomeReconcileLimiter.allow("user:"+username, 6, time.Hour) {
+		return false, "Too many checks. Try again later."
+	}
 	raw, err := hex.DecodeString(e.WelcomeTxHash)
 	var h common.Hash
 	if err != nil || len(raw) != common.HashLength {
 		return false, "The welcome QWD has already been sent to this account."
 	}
 	copy(h[:], raw)
-	known, height, err := welcomeLookupFunc(h)
+	loc, height, err := welcomeLookupFunc(h)
 	if err != nil {
 		logger.GetLogger().Println("welcome reconcile for", username, "failed:", err)
 		return false, "The welcome payment is being checked. Try again later."
 	}
-	if known {
+	switch loc {
+	case "":
+	case "cancelled", "expired", "pool_db":
+		// Voided, or only a stale pool-database body: the value did not move
+		// and may never. Never repaid automatically.
+		logger.GetLogger().Println("welcome tx of", username, "is", loc, "- operator check needed")
+		return false, "Your welcome payment needs a manual check. Please contact support."
+	default:
 		return false, "The welcome QWD has already been sent to this account."
 	}
-	if height <= e.WelcomeTxHeight+common.MaxTransactionAgeBlocks {
+	if height <= e.WelcomeTxHeight+common.MaxTransactionAgeBlocks+common.ExpiryMarginBlocks {
 		return false, "The welcome payment is still being processed. Try again later."
 	}
-	// Unknown and out of its window: it never made it. Return the stale
-	// reservation and the claim.
-	Faucet.refund(welcomeAmountQWD)
-	releaseWelcomeLogged(username)
+	// Unknown and out of its window (plus the reorg margin): it never made it.
+	// Return the claim, and the reservation only if this call released it.
+	if !releaseWelcomeIfLogged(username, e.WelcomeTxHash) {
+		return false, "The welcome payment is being processed. Try again later."
+	}
 	return true, ""
 }
 
@@ -316,6 +327,7 @@ func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
 // The transaction is built and signed BEFORE the claim, and the claim stores
 // its hash in the same save (AUD-M2).
 func tryPayWelcome(username string) string {
+	defer welcomeLock(username)()
 	e := Users.GetEntry(username)
 	if e != nil && e.EmailVerified && e.WelcomePaid {
 		if e.WelcomeTxHash == "" {

@@ -60,7 +60,7 @@ const MaxHotSentReorgDrop = 3
 // ExpiryMarginBlocks is added to common.MaxTransactionAgeBlocks before an
 // unincluded delivery is declared expired, so a block being applied at the
 // edge of the window cannot still include it.
-const ExpiryMarginBlocks = 10
+const ExpiryMarginBlocks = common.ExpiryMarginBlocks
 
 // RefundTimeout is QwidSale.REFUND_TIMEOUT.
 const RefundTimeout = 24 * time.Hour

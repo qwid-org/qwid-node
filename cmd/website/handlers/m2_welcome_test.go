@@ -3,7 +3,9 @@ package handlers
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -17,6 +19,8 @@ type m2Env struct {
 	submits    int
 	submitErr  error
 	known      bool
+	loc        string
+	lookupGate func()
 	nodeHeight int64
 	lookupErr  error
 	lookups    int
@@ -44,9 +48,23 @@ func newM2Env(t *testing.T) *m2Env {
 		e.submits++
 		return e.submitErr
 	}
-	welcomeLookupFunc = func(h common.Hash) (bool, int64, error) {
+	welcomeReconcileLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	welcomeLookupFunc = func(h common.Hash) (string, int64, error) {
+		e.mu.Lock()
 		e.lookups++
-		return e.known, e.nodeHeight, e.lookupErr
+		gate := e.lookupGate
+		known, loc := e.known, e.loc
+		e.mu.Unlock()
+		if gate != nil {
+			gate()
+		}
+		if h[0] != 1 { // only the first transaction is ever unknown
+			loc = "confirmed_db"
+		}
+		if known && loc == "" {
+			loc = "confirmed_db"
+		}
+		return loc, e.nodeHeight, e.lookupErr
 	}
 	// synchronous submission through the real path
 	payWelcomeFunc = func(username string, tx transactionsDefinition.Transaction) {
@@ -135,7 +153,7 @@ func TestM2ResendUnknownExpiredRetries(t *testing.T) {
 	tryPayWelcome("eve")
 	first := Users.GetEntry("eve").WelcomeTxHash
 	e.known = false
-	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + 1
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks + 1
 	e.submitErr = nil
 	tryPayWelcome("eve")
 	if e.builds != 2 || e.submits != 2 {
@@ -156,7 +174,7 @@ func TestM2ResendUnknownInsideWindowDoesNotRetry(t *testing.T) {
 	e.submitErr = errors.New("Timeout")
 	tryPayWelcome("eve")
 	e.known = false
-	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks // still valid at this height
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks // boundary: still inside
 	tryPayWelcome("eve")
 	if e.builds != 1 || e.submits != 1 {
 		t.Fatalf("retried inside the window: builds=%d submits=%d", e.builds, e.submits)
@@ -202,7 +220,7 @@ func TestM2CrashAfterClaimIsReconciled(t *testing.T) {
 	}
 	// never reached the node, window over: the resend pays
 	e.known = false
-	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + 10
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks + 10
 	payWelcomeFunc = func(username string, tx transactionsDefinition.Transaction) { submitWelcomeTransaction(username, tx) }
 	tryPayWelcome("eve")
 	if e.submits != 1 {
@@ -237,5 +255,80 @@ func TestIsExplicitRejection(t *testing.T) {
 		if got := isExplicitRejection(errors.New(msg)); got != want {
 			t.Errorf("%q: %v", msg, got)
 		}
+	}
+}
+
+func TestM2PastWindowWithoutMarginDoesNotRetry(t *testing.T) {
+	e := newM2Env(t)
+	m2Verified(t, "eve")
+	e.submitErr = errors.New("Timeout")
+	tryPayWelcome("eve")
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + 1 // past the window, inside the margin
+	tryPayWelcome("eve")
+	if e.builds != 1 {
+		t.Fatal("retried inside the reorg margin")
+	}
+}
+
+func TestM2VoidedOrStaleBodyNeedsSupport(t *testing.T) {
+	for _, loc := range []string{"cancelled", "expired", "pool_db"} {
+		e := newM2Env(t)
+		m2Verified(t, "eve")
+		e.submitErr = errors.New("Timeout")
+		tryPayWelcome("eve")
+		e.loc = loc
+		e.nodeHeight = 1 << 40
+		msg := tryPayWelcome("eve")
+		if e.builds != 1 || !strings.Contains(msg, "support") {
+			t.Fatalf("%s: builds=%d msg=%q", loc, e.builds, msg)
+		}
+	}
+}
+
+// Two resends racing on one stale claim: one new payment, one refund.
+func TestM2ConcurrentResendsPayOnce(t *testing.T) {
+	e := newM2Env(t)
+	m2Verified(t, "eve")
+	e.submitErr = errors.New("Timeout")
+	tryPayWelcome("eve")
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks + 1
+	e.submitErr = nil
+	release := make(chan struct{})
+	e.lookupGate = func() { <-release }
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); tryPayWelcome("eve") }()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	e.mu.Lock()
+	b, s := e.builds, e.submits
+	e.mu.Unlock()
+	if b != 2 || s != 2 {
+		t.Fatalf("builds=%d submits=%d (want 1 original + 1 retry)", b, s)
+	}
+	if faucetPaid() != welcomeAmountQWD {
+		t.Fatalf("budget %d: refunded twice or not at all", faucetPaid())
+	}
+}
+
+// A late rejection of an old transaction must not clear a newer claim.
+func TestM2LateRejectionKeepsNewerClaim(t *testing.T) {
+	e := newM2Env(t)
+	m2Verified(t, "eve")
+	e.submitErr = nil
+	tryPayWelcome("eve")
+	newer := Users.GetEntry("eve").WelcomeTxHash
+	old := transactionsDefinition.Transaction{}
+	old.Hash[0] = 0x77
+	e.submitErr = errors.New("transaction rejected: late")
+	submitWelcomeTransaction("eve", old)
+	if got := Users.GetEntry("eve"); !got.WelcomePaid || got.WelcomeTxHash != newer {
+		t.Fatalf("newer claim cleared: %+v", got)
+	}
+	if faucetPaid() != welcomeAmountQWD {
+		t.Fatalf("refunded for a stale rejection: %d", faucetPaid())
 	}
 }
