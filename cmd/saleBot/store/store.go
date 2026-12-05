@@ -29,7 +29,7 @@ const (
 	StateSigned    State = "signed"
 	StateSettled   State = "settled"
 	StateConfirmed State = "confirmed" // terminal
-	StateRejected  State = "rejected"  // terminal (bad recipient)
+	StateRejected  State = "rejected"  // terminal (bad recipient, or refunded before signing)
 	// StateHalted: delivery cancelled/voided or unexpected state; needs a
 	// human. Terminal.
 	StateHalted State = "halted"
@@ -39,7 +39,9 @@ const (
 // permitted separately (see check).
 var allowed = map[State]map[State]bool{
 	StateSeen:     {StateAccepted: true, StateRejected: true},
-	StateAccepted: {StateSigned: true},
+	// Accepted -> Rejected: the purchase was refunded on Ethereum (owner
+	// refund) before any delivery was signed; nothing can reach the buyer.
+	StateAccepted: {StateSigned: true, StateRejected: true},
 	StateSigned:   {StateSettled: true, StateHalted: true},
 	StateSettled:  {StateConfirmed: true},
 }

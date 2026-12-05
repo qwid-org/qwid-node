@@ -156,6 +156,8 @@ func TestTransitionTable(t *testing.T) {
 		{StateSigned, StateSettled}:    true,
 		{StateSettled, StateConfirmed}: true,
 		{StateSeen, StateRejected}:     true,
+		// Refunded on Ethereum before a delivery was signed.
+		{StateAccepted, StateRejected}: true,
 		{StateSigned, StateHalted}:     true,
 	}
 	for _, from := range all {
