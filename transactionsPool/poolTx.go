@@ -31,13 +31,16 @@ type Item struct {
 	minIndex int // position in TransactionPool.minQueue
 	// reveal marks a recovery reveal of the main pool whose bind height was
 	// read at admission (bindHeight); protected marks one of the protectCap
-	// oldest-bind reveals, which eviction by price passes over (audit
+	// oldest-bind lane-eligible reveals, which eviction by price passes over (audit
 	// 2026-12-05 KEYS-12). rIndex is its position in the protected or the
 	// unprotected reveal heap.
 	reveal     bool
 	protected  bool
 	bindHeight int64
 	rIndex     int
+	// eligible: transactionsDefinition.RevealLaneEligible - only such a
+	// reveal is ranked for, and may hold, a protected place.
+	eligible bool
 }
 
 func NewItem(tx transactionsDefinition.Transaction, priority int64) *Item {
@@ -161,10 +164,11 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	var evicted []byte
 	copy(hash[:], tx.GetHash().GetBytes())
 	// A reveal's bind height, read before the lock: it reads account state.
-	bindHeight, isReveal := int64(0), false
+	bindHeight, isReveal, eligible := int64(0), false, false
 	if tp.typePool == 0 && tx.IsRecoveryReveal() {
 		if bh, err := RevealBindHeightOf(tx); err == nil {
 			bindHeight, isReveal = bh, true
+			eligible = transactionsDefinition.RevealLaneEligible(tx)
 		}
 	}
 	tp.rwmutex.Lock()
@@ -189,9 +193,9 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	if _, exists := tp.transactions[hash]; !exists {
 		if isReveal {
 			// One reveal per identity, the oldest bind (KEYS-12).
-			cand := &Item{value: hash, bindHeight: bindHeight}
+			cand := &Item{value: hash, bindHeight: bindHeight, eligible: eligible}
 			if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
-				if !revealBetter(cand, cur) {
+				if !revealPreferred(cand, cur) {
 					tp.rwmutex.Unlock()
 					return true, hash[:] // superseded: not pooled
 				}
@@ -205,7 +209,7 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 		if tp.typePool == uint8(0) {
 			item = NewItem(tx, tx.GetGasPrice())
 			if isReveal {
-				item.reveal, item.bindHeight = true, bindHeight
+				item.reveal, item.bindHeight, item.eligible = true, bindHeight, eligible
 				tp.addRevealLocked(item)
 			}
 		} else if tp.typePool == uint8(1) {

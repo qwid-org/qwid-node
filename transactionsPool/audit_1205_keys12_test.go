@@ -166,8 +166,8 @@ func TestProtectedRevealsCapped(t *testing.T) {
 	p2.AddTransaction(revealFrom(3, 3, 1), common.Hash{}) // unprotected
 	p2.DropTransactionByHash(revealFrom(1, 1, 1).Hash.GetBytes())
 	p2.AddTransaction(transferN(0x100, 9), common.Hash{})
-	p2.AddTransaction(transferN(0x101, 9), common.Hash{})
-	if _, ev := p2.AddTransactionEvicting(transferN(0x102, 10), common.Hash{}); ev == nil || binary.BigEndian.Uint16(ev) != 0x100 {
+	p2.AddTransaction(transferN(0x101, 11), common.Hash{})
+	if _, ev := p2.AddTransactionEvicting(transferN(0x102, 12), common.Hash{}); ev == nil || binary.BigEndian.Uint16(ev) != 0x100 {
 		t.Fatal("the reveal promoted to a freed protected place was evicted by price")
 	}
 }
@@ -188,5 +188,55 @@ func TestPeekRecoveryRevealsBeyondTheBestPaying(t *testing.T) {
 	got := p.PeekRecoveryReveals()
 	if len(got) != 1 || got[0].Hash != reveal.Hash {
 		t.Fatalf("PeekRecoveryReveals returned %d transactions, want the pooled reveal", len(got))
+	}
+}
+
+// overEstimate makes a reveal declare one unit more than its estimate: it may
+// not take the lane, so it may not hold a protected place either.
+func overEstimate(tx transactionsDefinition.Transaction) transactionsDefinition.Transaction {
+	tx.GasUsage = tx.GasUsageEstimate() + 1
+	return tx
+}
+
+func TestOverEstimateRevealIsNotProtected(t *testing.T) {
+	fakeBinds(t, map[uint16]int64{1: 10})
+	p := NewTransactionPool(4, 0) // protects 2
+	heavy := overEstimate(revealFrom(1, 1, 1))
+	p.AddTransaction(heavy, common.Hash{})
+	for i, price := range []int64{5, 6, 7} {
+		p.AddTransaction(transferN(uint16(0x100+i), price), common.Hash{})
+	}
+	if len(p.protectedQ) != 0 {
+		t.Fatal("a reveal declaring more than its estimate took a protected place")
+	}
+	_, evicted := p.AddTransactionEvicting(transferN(0x200, 8), common.Hash{})
+	if evicted == nil || binary.BigEndian.Uint16(evicted) != 1 {
+		t.Fatal("a reveal declaring more than its estimate at gas price 1 was not evicted by a better-paying transfer")
+	}
+}
+
+func TestEligibleRevealReplacesIneligibleOfSameIdentity(t *testing.T) {
+	fakeBinds(t, map[uint16]int64{1: 10, 2: 100, 3: 5})
+	p := NewTransactionPool(100, 0)
+	old := overEstimate(revealFrom(7, 1, 1)) // the older bind, but ineligible
+	p.AddTransaction(old, common.Hash{})
+	eligible := revealFrom(7, 2, 1)
+	if p.RevealSuperseded(eligible) {
+		t.Fatal("an eligible reveal is reported superseded by an ineligible one of its identity")
+	}
+	if _, evicted := p.AddTransactionEvicting(eligible, common.Hash{}); evicted == nil || binary.BigEndian.Uint16(evicted) != 1 {
+		t.Fatal("the eligible reveal did not replace the ineligible one of its identity")
+	}
+	if p.NumberOfTransactions() != 1 || !p.TransactionExists(eligible.Hash.GetBytes()) {
+		t.Fatal("the identity's pool entry is not the eligible reveal")
+	}
+	// An ineligible reveal, even with an older bind, does not displace it.
+	older := overEstimate(revealFrom(7, 3, 1))
+	if !p.RevealSuperseded(older) {
+		t.Fatal("an ineligible reveal is not superseded by the identity's eligible one")
+	}
+	p.AddTransaction(older, common.Hash{})
+	if !p.TransactionExists(eligible.Hash.GetBytes()) || p.TransactionExists(older.Hash.GetBytes()) {
+		t.Fatal("an ineligible reveal displaced the identity's eligible one")
 	}
 }

@@ -13,11 +13,15 @@ import (
 
 // Recovery reveals in the main pool (audit 2026-12-05 KEYS-12), pool policy:
 //
-//   - One reveal per identity: of two reveals of one sender the one with the
-//     older bind stays (ties: the smaller hash); the other is refused or
-//     released. Many binds of one identity collapse to one pool entry.
-//   - The protectCap reveals with the oldest binds are not evicted for price;
-//     every other reveal is an ordinary priced entry. When a protected reveal
+//   - One reveal per identity: of two reveals of one sender a lane-eligible
+//     one (transactionsDefinition.RevealLaneEligible) beats one that is not,
+//     and between two of a kind the older bind stays (ties: the smaller
+//     hash); the other is refused or released. Many binds of one identity
+//     collapse to one pool entry.
+//   - The protectCap lane-eligible reveals with the oldest binds are not
+//     evicted for price; every other reveal is an ordinary priced entry. A
+//     protected reveal is always one the producer's lane takes, so the
+//     protected places drain as blocks include them. When a protected reveal
 //     leaves, the best unprotected one takes its place; a reveal with an older
 //     bind than the worst protected one displaces it. protectCap is at most
 //     half the pool, so a full pool always has a priced entry to evict.
@@ -46,6 +50,17 @@ func revealBetter(a, b *Item) bool {
 		return a.bindHeight < b.bindHeight
 	}
 	return bytes.Compare(a.value[:], b.value[:]) < 0
+}
+
+// revealPreferred decides between two reveals of ONE identity: a
+// lane-eligible one beats one that is not, whatever the binds; between two of
+// a kind the older bind (revealBetter). An ineligible reveal would otherwise
+// hold the identity's single pool entry without ever taking the lane.
+func revealPreferred(a, b *Item) bool {
+	if a.eligible != b.eligible {
+		return a.eligible
+	}
+	return revealBetter(a, b)
 }
 
 // revealWorstFirst holds the protected reveals, the youngest bind on top.
@@ -102,6 +117,9 @@ func (tp *TransactionPool) protectCap() int {
 
 // wouldProtect reports whether a reveal of the given bind would be protected.
 func (tp *TransactionPool) wouldProtect(cand *Item) bool {
+	if !cand.eligible || tp.protectCap() == 0 {
+		return false
+	}
 	return len(tp.protectedQ) < tp.protectCap() ||
 		(len(tp.protectedQ) > 0 && revealBetter(cand, tp.protectedQ[0]))
 }
@@ -121,6 +139,10 @@ func (tp *TransactionPool) setProtectedLocked(it *Item, protected bool) {
 func (tp *TransactionPool) addRevealLocked(it *Item) {
 	sender := it.Transaction.GetSenderAddress().ByteValue
 	tp.revealOf[sender] = it
+	it.rIndex = -1
+	if !it.eligible {
+		return // an ordinary priced entry: never protected nor promoted
+	}
 	if tp.protectCap() == 0 {
 		heap.Push(&tp.unprotected, it)
 		return
@@ -175,12 +197,12 @@ func (tp *TransactionPool) RevealSuperseded(tx transactionsDefinition.Transactio
 	if err != nil {
 		return false
 	}
-	cand := &Item{bindHeight: bh}
+	cand := &Item{bindHeight: bh, eligible: transactionsDefinition.RevealLaneEligible(tx)}
 	copy(cand.value[:], tx.Hash.GetBytes())
 	tp.rwmutex.RLock()
 	defer tp.rwmutex.RUnlock()
 	cur := tp.revealOf[tx.GetSenderAddress().ByteValue]
-	return cur != nil && cur.value != cand.value && !revealBetter(cand, cur)
+	return cur != nil && cur.value != cand.value && !revealPreferred(cand, cur)
 }
 
 // AdmitsPriority reports whether a candidate of the given priority would stay
@@ -215,10 +237,10 @@ func (tp *TransactionPool) AdmitsReveal(tx transactionsDefinition.Transaction) b
 		return true
 	}
 	if err == nil {
-		cand := &Item{bindHeight: bh}
+		cand := &Item{bindHeight: bh, eligible: transactionsDefinition.RevealLaneEligible(tx)}
 		copy(cand.value[:], tx.Hash.GetBytes())
 		if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
-			return revealBetter(cand, cur)
+			return revealPreferred(cand, cur)
 		}
 		if tp.wouldProtect(cand) {
 			return true
@@ -244,6 +266,21 @@ func (tp *TransactionPool) PeekRecoveryReveals() []transactionsDefinition.Transa
 	return out
 }
 
+// ProtectedReveals returns the reveals protected from eviction by price,
+// ordered by hash.
+func (tp *TransactionPool) ProtectedReveals() []transactionsDefinition.Transaction {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	out := make([]transactionsDefinition.Transaction, 0, len(tp.protectedQ))
+	for _, it := range tp.protectedQ {
+		if tx, ok := tp.transactions[it.value]; ok {
+			out = append(out, tx)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Hash.GetBytes(), out[j].Hash.GetBytes()) < 0 })
+	return out
+}
+
 // PruneDeadReveals drops, after block asOf has been applied, pooled reveals
 // that can never apply (transactionsDefinition.RevealCanNeverApply) - at most
 // limit are checked, the protected ones first. Every node runs it per block
@@ -252,14 +289,17 @@ func (tp *TransactionPool) PeekRecoveryReveals() []transactionsDefinition.Transa
 func (tp *TransactionPool) PruneDeadReveals(asOf int64, limit int) int {
 	tp.rwmutex.RLock()
 	var check []transactionsDefinition.Transaction
-	for _, q := range [][]*Item{tp.protectedQ, tp.unprotected} {
-		for _, it := range q {
-			if len(check) >= limit {
-				break
-			}
-			if tx, ok := tp.transactions[it.value]; ok {
-				check = append(check, tx)
-			}
+	add := func(it *Item) {
+		if tx, ok := tp.transactions[it.value]; ok && len(check) < limit {
+			check = append(check, tx)
+		}
+	}
+	for _, it := range tp.protectedQ {
+		add(it)
+	}
+	for _, it := range tp.revealOf {
+		if !it.protected {
+			add(it)
 		}
 	}
 	tp.rwmutex.RUnlock()

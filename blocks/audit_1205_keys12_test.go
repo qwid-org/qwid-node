@@ -264,3 +264,55 @@ func TestRevealLaneGasShare(t *testing.T) {
 		t.Fatal("past the lane's gas share a reveal kept priority over the priced transfer")
 	}
 }
+
+// The pool protects only reveals the lane takes: the same predicate
+// (transactionsDefinition.RevealLaneEligible) decides both, so a protected
+// place always drains through the lane.
+func TestProtectedRevealsAreLaneEligible(t *testing.T) {
+	binds := map[common.Hash]int64{}
+	saved := transactionsPool.RevealBindHeightOf
+	t.Cleanup(func() { transactionsPool.RevealBindHeightOf = saved })
+	transactionsPool.RevealBindHeightOf = func(tx transactionsDefinition.Transaction) (int64, error) {
+		return binds[tx.Hash], nil
+	}
+	pool := transactionsPool.NewTransactionPool(40, 0) // protects 20
+	var all []transactionsDefinition.Transaction
+	for i := 0; i < 30; i++ {
+		tx := pricedTransfer(byte(0x60+i), int64(1+i%3), 0)
+		tx.TxData.Recipient = common.RecoveryRevealAddress
+		tx.TxData.Amount = 0
+		tx.TxParam.Sender = testAddress(byte(0x60 + i))
+		tx.GasUsage = tx.GasUsageEstimate()
+		if i%2 == 1 {
+			tx.GasUsage++ // ineligible, with the OLDER binds
+		}
+		_ = tx.CalcHashAndSet()
+		binds[tx.Hash] = int64(100 - i)
+		pool.AddTransaction(tx, tx.Hash)
+		all = append(all, tx)
+	}
+	// Priced transfers first, as the pool serves them: whatever the lane does
+	// not take stays behind the first of them.
+	for i := 0; i < 5; i++ {
+		tx := pricedTransfer(byte(0xC0+i), 50, 1)
+		pool.AddTransaction(tx, tx.Hash)
+		all = append([]transactionsDefinition.Transaction{tx}, all...)
+	}
+	protected := pool.ProtectedReveals()
+	if len(protected) == 0 {
+		t.Fatal("setup: nothing protected")
+	}
+	ordered := revealsFirst(all, binds)
+	inLane := map[common.Hash]bool{}
+	for _, tx := range ordered {
+		if !tx.IsRecoveryReveal() {
+			break
+		}
+		inLane[tx.Hash] = true
+	}
+	for _, tx := range protected {
+		if !inLane[tx.Hash] {
+			t.Fatalf("protected reveal %x (gas %d, estimate %d) is not taken by the lane", tx.Hash.GetBytes()[:4], tx.GasUsage, tx.GasUsageEstimate())
+		}
+	}
+}

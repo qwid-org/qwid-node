@@ -72,14 +72,14 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 
 // revealsFirst moves the reveals named in bindHeight to the front, oldest bind
 // first (ties by hash): at most MaxRevealsPerBlock of them, declaring
-// together at most common.RevealLaneGasShare, each at most its own
-// GasUsageEstimate (a reveal runs no EVM; one declaring more would buy
-// priority over priced traffic with gas it never uses). Everything else -
+// together at most common.RevealLaneGasShare, each lane-eligible
+// (transactionsDefinition.RevealLaneEligible, the predicate the pool's
+// protection uses too). Everything else -
 // reveals past the lane included - keeps its order and competes by price.
 func revealsFirst(txs []transactionsDefinition.Transaction, bindHeight map[common.Hash]int64) []transactionsDefinition.Transaction {
 	var lane []transactionsDefinition.Transaction
 	for _, tx := range txs {
-		if _, ok := bindHeight[tx.Hash]; ok && tx.IsRecoveryReveal() && tx.GasUsage <= tx.GasUsageEstimate() {
+		if _, ok := bindHeight[tx.Hash]; ok && transactionsDefinition.RevealLaneEligible(tx) {
 			lane = append(lane, tx)
 		}
 	}

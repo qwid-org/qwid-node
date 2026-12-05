@@ -221,6 +221,15 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 // RecoveryBindDelayBlocks; the reveal may apply later.
 var ErrRevealBindImmature = errors.New("recovery bind has not matured")
 
+// RevealLaneEligible reports whether a reveal may take the producer's reveal
+// lane and a protected pool place (audit 2026-12-05 KEYS-12): it declares at
+// most its own GasUsageEstimate - a reveal runs no EVM, and one declaring more
+// would hold priority with gas it never uses. The pool and the lane use this
+// one predicate so they cannot drift.
+func RevealLaneEligible(tx Transaction) bool {
+	return tx.IsRecoveryReveal() && tx.GasUsage <= tx.GasUsageEstimate()
+}
+
 // ErrRevealNoAccount: the reveal's sender has no account (yet).
 var ErrRevealNoAccount = errors.New("no account for")
 
