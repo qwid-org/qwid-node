@@ -214,6 +214,18 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 	return hash, tx.GetBytes(), nil
 }
 
+// StampHeight returns the QWID height stamped in a delivery's signed bytes
+// (Transaction.Height): blocks above that height + common.MaxTransactionAgeBlocks
+// can no longer include it (S4-01).
+func StampHeight(txBytes []byte) (int64, error) {
+	var tx transactionsDefinition.Transaction
+	tx, _, err := tx.GetFromBytes(txBytes)
+	if err != nil {
+		return 0, fmt.Errorf("delivery bytes: %w", err)
+	}
+	return tx.Height, nil
+}
+
 // PendingTx is one entry of the node's PEND answer.
 type PendingTx struct {
 	Hash      [32]byte

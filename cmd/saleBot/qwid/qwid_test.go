@@ -425,3 +425,19 @@ func TestRefreshEncryptionFollowsTheNode(t *testing.T) {
 		t.Error("a failed refresh changed the schemes")
 	}
 }
+
+func TestStampHeight(t *testing.T) {
+	w := newTestWallet(t)
+	withKeys(t, openKeys, nil)
+	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
+	_, txBytes, err := BuildDelivery(w, to, 100, 4321, escrowAccount(w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := StampHeight(txBytes); err != nil || h != 4321 {
+		t.Fatalf("StampHeight = %d, %v; want 4321", h, err)
+	}
+	if _, err := StampHeight([]byte("junk")); err == nil {
+		t.Fatal("junk bytes read")
+	}
+}

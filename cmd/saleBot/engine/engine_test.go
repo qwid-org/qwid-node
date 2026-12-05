@@ -161,7 +161,17 @@ func (b *builder) build(to common.Address, amount int64) ([32]byte, []byte, erro
 	b.refreshesAtBuild = append(b.refreshesAtBuild, b.q.refreshes)
 	var h [32]byte
 	h[0], h[1] = 0xd0, byte(b.calls)
-	return h, []byte{'t', 'x', byte(b.calls), byte(amount)}, nil
+	// Fake bytes: 't','x', the build number, the amount's low byte, then the
+	// stamped height (the QWID height at build), read back by fakeStamp.
+	return h, append([]byte{'t', 'x', byte(b.calls), byte(amount)}, common.GetByteInt64(b.q.height)...), nil
+}
+
+// fakeStamp reads the stamped height out of the builder's fake bytes.
+func fakeStamp(b []byte) (int64, error) {
+	if len(b) != 12 || b[0] != 't' || b[1] != 'x' {
+		return 0, errors.New("not a fake delivery")
+	}
+	return common.GetInt64FromByte(b[4:]), nil
 }
 
 type alerts struct{ msgs []string }
@@ -220,6 +230,7 @@ func (h *harness) reopen() {
 	}
 	h.st = st
 	h.e = New(h.cfg, st, h.chain, h.q, h.b.build, h.al)
+	h.e.stamp = fakeStamp
 }
 
 func (h *harness) step() {
@@ -720,5 +731,74 @@ func TestBuildWaitsForFinalizedAccept(t *testing.T) {
 	h.step()
 	if h.b.calls != 1 || h.rec(1).State != store.StateSigned {
 		t.Fatalf("not built after finality: builds=%d state=%v", h.b.calls, h.rec(1).State)
+	}
+}
+
+func TestExpiredUnincludedDeliveryHalts(t *testing.T) {
+	for _, loc := range []qwid.Location{qwid.LocUnknown, qwid.LocPending} {
+		h := newHarness(t)
+		h.purchase(1, 500*1e8)
+		h.step()
+		stamp := h.q.height
+		h.step()
+		signed := h.rec(1)
+		if signed.State != store.StateSigned {
+			t.Fatalf("not signed: %+v", signed)
+		}
+		h.q.loc[signed.QwidTxHash] = loc
+
+		// At the threshold (stamp + 8640 + 10) it could in principle still be
+		// included: keep re-broadcasting.
+		h.q.height = stamp + common.MaxTransactionAgeBlocks + ExpiryMarginBlocks
+		before := len(h.q.broadcasts)
+		h.step()
+		if r := h.rec(1); r.State != store.StateSigned {
+			t.Fatalf("%v: halted at the threshold: %+v", loc, r)
+		}
+		if len(h.q.broadcasts) != before+1 {
+			t.Fatalf("%v: no re-broadcast below expiry", loc)
+		}
+		if h.al.count("expired") != 0 {
+			t.Fatalf("%v: expiry alert too early: %q", loc, h.al.msgs)
+		}
+
+		// One block past it: it can never be included.
+		h.q.height++
+		before = len(h.q.broadcasts)
+		h.step()
+		r := h.rec(1)
+		if r.State != store.StateHalted || r.Note != "delivery expired unincluded - safe to ownerRefund" {
+			t.Fatalf("%v: after expiry: %+v", loc, r)
+		}
+		if r.QwidTxHash != signed.QwidTxHash || !bytes.Equal(r.QwidTxBytes, signed.QwidTxBytes) {
+			t.Fatalf("%v: delivery replaced", loc)
+		}
+		h.step()
+		if len(h.q.broadcasts) != before {
+			t.Fatalf("%v: broadcast after expiry", loc)
+		}
+		if h.b.calls != 1 {
+			t.Fatalf("%v: re-signed (%d builds)", loc, h.b.calls)
+		}
+		if n := h.al.count("expired unincluded"); n != 1 {
+			t.Fatalf("%v: %d expiry alerts, want 1: %q", loc, n, h.al.msgs)
+		}
+		if len(h.chain.confirmed) != 0 || len(h.chain.rejected) != 0 {
+			t.Fatalf("%v: touched the contract", loc)
+		}
+	}
+}
+
+func TestExpiryIgnoresEscrowedDelivery(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.q.loc[r.QwidTxHash] = qwid.LocInEscrow
+	h.q.height += 3 * common.MaxTransactionAgeBlocks
+	h.step()
+	if got := h.rec(1); got.State != store.StateSigned {
+		t.Fatalf("an included delivery was halted: %+v", got)
 	}
 }

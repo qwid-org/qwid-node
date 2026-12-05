@@ -4,9 +4,14 @@
 // One Step is one idempotent pass; a crash at any point is resumed by the next
 // Step over the same store. The rules it keeps:
 //   - a delivery is stored (hash and bytes) before it is broadcast, and a
-//     purchase is never signed for twice: QWID transactions never expire, so a
-//     second signature could pay a buyer twice. Broadcast failures only lead
-//     to re-broadcasting the same bytes;
+//     purchase is never signed for twice: until it expires (S4-01: a block
+//     includes a transaction only up to common.MaxTransactionAgeBlocks = 8640
+//     above its stamped Height) a broadcast delivery can still be included,
+//     so a second signature could pay a buyer twice. Broadcast failures only
+//     lead to re-broadcasting the same bytes;
+//   - a delivery still not on chain once the QWID height is past its stamp +
+//     8640 + ExpiryMarginBlocks can never be included: it is Halted ("safe to
+//     ownerRefund") with an alert, never re-signed;
 //   - a delivery's state comes from Location(hash) alone, never from amounts
 //     or the (truncated) pending list;
 //   - a delivery is built only once accept() is final (the purchase reads
@@ -36,6 +41,11 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
 	"github.com/qwid-org/qwid-node/common"
 )
+
+// ExpiryMarginBlocks is added to common.MaxTransactionAgeBlocks before an
+// unincluded delivery is declared expired, so a block being applied at the
+// edge of the window cannot still include it.
+const ExpiryMarginBlocks = 10
 
 // RefundTimeout is QwidSale.REFUND_TIMEOUT.
 const RefundTimeout = 24 * time.Hour
@@ -104,13 +114,16 @@ type Engine struct {
 	build   BuildFunc
 	al      Alerter
 	alerted map[string]bool
+	// stamp reads a stored delivery's stamped QWID height (qwid.StampHeight;
+	// replaced in tests).
+	stamp func(txBytes []byte) (int64, error)
 }
 
 func New(cfg Config, st *store.Store, chain eth.Chain, q qwid.Client, build BuildFunc, al Alerter) *Engine {
 	if al == nil {
 		al = LogAlerter{}
 	}
-	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}}
+	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight}
 }
 
 // alertOnce raises msg once per key for the life of this Engine.
@@ -358,6 +371,10 @@ func (e *Engine) accepted() error {
 // signed follows each stored delivery by its hash.
 func (e *Engine) signed() error {
 	var errs []error
+	// The QWID height, read at most once per pass and only when a delivery
+	// is not on chain.
+	var height int64
+	haveHeight := false
 	for _, r := range e.st.ByState(store.StateSigned) {
 		st, err := e.chain.Status(r.ID)
 		if err != nil {
@@ -371,6 +388,28 @@ func (e *Engine) signed() error {
 			continue
 		}
 		h := hex.EncodeToString(r.QwidTxHash[:])
+		if loc == qwid.LocPending || loc == qwid.LocUnknown {
+			stamped, err := e.stamp(r.QwidTxBytes)
+			if err != nil {
+				e.alertOnce(fmt.Sprintf("stamp:%d", r.ID), fmt.Sprintf("purchase %d: stored delivery %s unreadable (%v); cannot tell when it expires", r.ID, h, err))
+			} else {
+				if !haveHeight {
+					if height, err = e.q.Height(); err != nil {
+						errs = append(errs, fmt.Errorf("height: %w", err))
+						continue
+					}
+					haveHeight = true
+				}
+				if height > stamped+common.MaxTransactionAgeBlocks+ExpiryMarginBlocks {
+					r.State, r.Note = store.StateHalted, "delivery expired unincluded - safe to ownerRefund"
+					if err := e.put(r); err != nil {
+						return err
+					}
+					e.alertOnce(fmt.Sprintf("expired:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s (stamped at QWID height %d) expired unincluded at height %d; halted, safe to ownerRefund (runbook); no new delivery is signed", r.ID, h, stamped, height))
+					continue
+				}
+			}
+		}
 		switch loc {
 		case qwid.LocPending, qwid.LocUnknown, qwid.LocInEscrow:
 			if refunded {

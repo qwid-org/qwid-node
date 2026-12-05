@@ -51,6 +51,11 @@ func run(cfg config) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockStore(cfg.Store)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := store.Open(cfg.Store)
 	if err != nil {
 		return fmt.Errorf("store %s: %w", cfg.Store, err)

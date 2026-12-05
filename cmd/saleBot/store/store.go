@@ -2,8 +2,10 @@
 //
 // The invariant it protects: the signed QWID transaction of a delivery (bytes
 // and hash) is persisted before it is broadcast and can never be replaced.
-// QWID transactions never expire, so re-signing a delivery could pay a buyer
-// twice. Put enforces the state machine and that immutability.
+// A broadcast QWID transaction can be included until its stamped height is
+// common.MaxTransactionAgeBlocks (8640) below the tip, so re-signing a delivery
+// could pay a buyer twice. Put enforces the state machine and that
+// immutability.
 //
 // Pure Go, no cgo. The whole store is one JSON file, replaced atomically
 // (write path.tmp, fsync, rename, fsync the directory).

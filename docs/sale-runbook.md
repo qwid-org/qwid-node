@@ -32,15 +32,22 @@ Roles used below:
    purchase `Pending` and raises an alert.
 3. A delivery is built only once `accept()` is itself **finalized** (another
    ~15 min): one plain QWID transfer per purchase, stored (hash and bytes)
-   before it is broadcast. The bot never signs a second delivery for a
-   purchase; it only re-broadcasts the same bytes.
+   before it is broadcast, stamped with the current QWID height. The bot
+   never signs a second delivery for a purchase; it only re-broadcasts the
+   same bytes. A QWID block includes a transaction only while its stamped
+   height is at most 8640 blocks (~1 day) below the block (S4-01,
+   `common.MaxTransactionAgeBlocks`): a delivery still not on chain once the
+   QWID height passes stamp + 8640 + 10 can never be included, and the bot
+   marks it `halted` ("delivery expired unincluded - safe to ownerRefund")
+   and alerts. It never re-signs it automatically.
 4. The delivery enters the escrow pool and **settles about 2 days later**
    (17280 blocks). The buyer gets the QWD only then; the website says so.
 5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
    `confirm(id, deliveryHash)` and the payment goes to the treasury.
 
 Store states (`-store` file): `seen -> accepted -> signed -> settled ->
-confirmed`, plus `rejected` and `halted` (needs a human).
+confirmed`, plus `rejected` and `halted` (needs a human: the delivery was
+voided, expired unincluded, or settled for a refunded purchase).
 
 ## Requirements and placement
 
@@ -85,6 +92,12 @@ stop it after the current pass; a pass can take minutes while it waits for
 Ethereum receipts, so give it time. Killing it harder is safe (every step is
 resumed from the store) but not necessary.
 
+The bot takes an exclusive lock on `<store>.lock` before opening the store
+and refuses to start while another process holds it: two bots on one store
+would each sign their own delivery for the same purchase. The lock file stays
+on disk after the bot exits; that is harmless (the lock is released with the
+process).
+
 Exit codes: 2 for a bad command line, 1 for a refused startup check or a
 fatal error. A failed store write is fatal: the bot logs it and exits rather
 than risk paying a buyer twice. Fix the disk and restart. Every other error
@@ -109,7 +122,8 @@ and fires again after every restart for a condition that still holds.
 | `purchase N not accepted: qwdAmount ... does not fit int64` | Amount outside int64 | Nothing; the buyer refunds after 24 h |
 | `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` | Someone else changed the purchase (a manual accept, confirm or refund) | Check it matches a manual procedure below |
 | `purchase N accepted but its recipient is now refused` | The recipient became a DEX token after acceptance; no delivery was built | Owner refund (case "no delivery signed") |
-| `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it | Finish the matching refund case below (cancel or drain) |
+| `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it | Should not happen if the refund procedure below was followed (it refunds only after a cancel or an expiry). Cancel the delivery now if it is in escrow; if it is not on chain it expires by itself |
+| `purchase N: delivery ... expired unincluded ...; halted, safe to ownerRefund` | The delivery can never be included; record `halted` | Refund: case "signed but never included" below |
 | `purchase N: delivery ... was voided; halted` | The delivery was cancelled or expired | Expected after a cancel below; otherwise investigate, then owner refund |
 | `purchase N: delivery ... settled but the purchase was refunded` | QWD reached a buyer who was also refunded | Recover off-band; find how the refund happened |
 | `purchase N: delivery ... in unexpected state` / `was settled, now ...` / `delivered but contract status` | A state the bot cannot resolve; it waits and never re-signs | Investigate by hand |
@@ -152,32 +166,39 @@ via the Safe).
 ## Manual refund of an Accepted purchase
 
 The buyer cannot refund an `Accepted` purchase; only the Safe can, with
-`ownerRefund(id)`. Because a signed QWID transaction **never expires**, find
-out where the delivery is before refunding. Look up the purchase in the
-store (`QwidTxHash`) and the hash on the node (web UI "Details" or the
-explorer).
+`ownerRefund(id)`.
 
-- **No delivery signed** (store state `accepted`, zero hash): call
-  `ownerRefund(id)` from the Safe. The bot moves the record to `rejected`
-  and never builds a delivery for it.
-- **Delivery in a block, still in its 2-day escrow window**: cancel it from
-  the hot account (web UI with the hot wallet: pending transactions, Cancel
-  on that hash; this sends the signed escrow cancellation, `CNCL`). Wait
-  until the cancellation is in a block and the delivery reads voided; the bot
-  then marks the record `halted` and alerts. Then `ownerRefund(id)` from the
-  Safe. The cancellation is a transaction from the hot account, so the
-  watchdog alerts on it; that is expected.
-- **Delivery never included** (the node does not know it, or it sits in the
-  pending pool): it can still be included at any later time, by anyone who
-  re-broadcasts the bytes. First move the hot account's balance out to the
-  QWID multisig so the delivery can never be paid (itself a 2-day escrow
-  transfer, which trips the watchdog, expected), and wait for that transfer
-  to settle. Re-check the delivery: if it got into a block meanwhile, use the
-  case above or below instead. Then `ownerRefund(id)`. Draining stops every
-  other delivery too: deal with all outstanding purchases first, or refund
-  them together, then top up again. The record stays `signed` in the store
-  (the bot keeps watching that hash and alerts once per run); that is
-  expected.
+**First stop the bot (`SIGTERM`, wait for it to exit) and `pause()` the sale
+from the Safe.** A running bot keeps accepting, signing and broadcasting while
+the Safe collects signatures: with no delivery signed yet it could build and
+send one in that time, and the buyer would get both the refund and the QWD.
+Restart the bot only after `ownerRefund` is mined, and unpause when you are
+done.
+
+Then find out where the delivery is: the purchase's record in the store
+(`QwidTxHash`, all zero when none was signed) and that hash on the node (web
+UI "Details" or the explorer; RPC `DETS`).
+
+- **No delivery signed** (store state `accepted`, zero hash): `ownerRefund(id)`
+  from the Safe, with the bot stopped. After the restart the bot moves the
+  record to `rejected` and never builds a delivery for it.
+- **Delivery in a block, still in its 2-day escrow window**: cancel it with an
+  escrow cancellation transaction from the hot account. In the web UI (on the
+  node host, hot wallet loaded) press Cancel on that hash: the web UI asks the
+  node through the `CNCL` RPC, which for an escrowed transfer only answers
+  "escrow cancellation transaction required", and then builds, signs and sends
+  the escrow cancellation transaction (a transaction from the hot account to
+  itself whose OptData names the delivery). Wait until the cancellation is in
+  a block and the delivery reads voided, then `ownerRefund(id)`. After the
+  restart the bot marks the record `halted` and alerts; the watchdog may also
+  alert on the cancellation, a hot-account transaction; both are expected.
+- **Delivery signed but never included** (the node does not have it on chain:
+  unknown, or only in the pending pool): until it expires anyone holding the
+  bytes can still get it included. Wait until the QWID height is above its
+  stamped height + 8640 (the bot's "expired unincluded" alert gives both
+  numbers; it fires at + 8640 + 10), confirm with `DETS` that the hash is not
+  on chain, then `ownerRefund(id)`. No balance sweep is needed. The record is
+  `halted` (or becomes so after the restart).
 - **Delivery settled**: the buyer has the QWD. No refund.
 
 ### Payouts that always fail
@@ -192,9 +213,11 @@ deliver QWD by hand (from the QWID multisig, to a QWID address agreed with
 the buyer), then `confirm(id, thatTransactionHash)`. Both calls need the
 confirmer key, so stop the bot while you send them by hand (two senders on
 one key collide on nonces), then restart it. The record may stay `seen` or
-`accepted` in the store, with an alert after each restart; that is
-expected. Past 24 h the purchase can no longer be accepted, and its funds
-stay locked until the payout can succeed.
+`accepted` in the store, with an alert after each restart. **A record left
+`accepted` keeps its amount (plus `-delivery-fee`) reserved from the hot
+balance** for good, so top up by that much more. Past 24 h the purchase can
+no longer be accepted, and its funds stay locked until the payout can
+succeed.
 
 ## Watchdog alert
 
@@ -202,18 +225,24 @@ The watchdog compares every pending transaction from the hot account with
 the stored deliveries. It is best-effort (the node lists at most 50 entries
 per pool), and only alerts. On an alert:
 
-1. Check whether it is one of ours: a cancellation or drain from a procedure
-   above. If so, nothing to do.
-2. Otherwise treat the hot key as compromised. You have the escrow delay
-   (2 days) to act.
-   - Pause the sale (Safe: `pause()`) so no new purchases come in.
-   - Cancel the foreign transaction from the hot account (web UI, Cancel).
-     The thief holds the same key and can cancel the Foundation's own
-     cancellations and sweeps: keep watching and repeat as needed.
-   - Move the remaining balance to the QWID multisig.
-   - Set up a new hot account (above), restart the bot with it, keeping the
-     same store. Deliveries already signed from the old account keep being
-     tracked by hash; let them settle, or cancel and owner-refund them.
+1. Check whether it is one of ours: an escrow cancellation from the refund
+   procedure above, or a transfer the Foundation made from the hot account
+   by hand. If so, nothing to do.
+2. Otherwise treat the hot key as compromised. Every transfer from the hot
+   account waits out the 2-day escrow delay, which is your time to act.
+   - Stop the bot and `pause()` the sale (Safe), so nothing new is accepted
+     or signed from the compromised account.
+   - Cancel the foreign transfer with an escrow cancellation transaction from
+     the hot account (web UI, Cancel). An escrow cancellation applies in its
+     block and cannot itself be cancelled, so the thief cannot undo it.
+   - Move the remaining balance to the QWID multisig. That transfer is itself
+     held in escrow for 2 days, and the thief, holding the same key, can
+     cancel it (and any later sweep); keep watching, and repeat or cancel
+     the thief's transfers as needed.
+   - Set up a new hot account (above) and restart the bot with it, keeping
+     the same store. Deliveries already signed from the old account keep
+     being tracked by hash; let them settle, or cancel and owner-refund them
+     (procedure above, bot stopped).
    - Unpause when the new account is funded.
 
 ## Price change and pause
