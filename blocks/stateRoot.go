@@ -55,6 +55,7 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 	w.section("accounts")
 	account.AccountsRWMutex.RLock()
 	accs := account.Accounts.AllAccounts
+	w.i64(int64(len(accs)))
 	for _, k := range sortedAddrKeys(accs) {
 		a := accs[k]
 		w.bytes(k[:])
@@ -73,6 +74,7 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 	}
 	w.section("recovery-binds")
 	binds := account.Accounts.RecoveryBinds
+	w.i64(int64(len(binds)))
 	for _, k := range account.SortRecoveryBindKeys(binds) {
 		b := binds[k]
 		w.bytes(k[:])
@@ -84,6 +86,13 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 
 	w.section("staking")
 	account.StakingRWMutex.RLock()
+	nonEmpty := 0
+	for id := range account.StakingAccounts {
+		if len(account.StakingAccounts[id].AllStakingAccounts) > 0 {
+			nonEmpty++
+		}
+	}
+	w.i64(int64(nonEmpty))
 	for id := range account.StakingAccounts {
 		all := account.StakingAccounts[id].AllStakingAccounts
 		if len(all) == 0 {
@@ -92,6 +101,7 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 		w.i64(int64(id))
 		// M9: the tie-break of equal delegated totals (IsTop128StakingNode).
 		w.i64(account.StakingAccounts[id].StakeChangedAt)
+		w.i64(int64(len(all)))
 		for _, k := range sortedAddrKeys(all) {
 			sa := all[k]
 			w.bytes(k[:])
@@ -121,12 +131,14 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 	w.section("dex")
 	account.DexRWMutex.RLock()
 	dex := account.DexAccounts.AllDexAccounts
+	w.i64(int64(len(dex)))
 	for _, k := range sortedAddrKeys(dex) {
 		d := dex[k]
 		w.bytes(k[:])
 		w.i64(d.CoinPool)
 		w.i64(d.TokenPool)
 		w.i64(d.TokenPrice)
+		w.i64(int64(len(d.Balances)))
 		for _, owner := range sortedAddrKeys(d.Balances) {
 			w.bytes(owner[:])
 			w.i64(d.Balances[owner].CoinBalance)
@@ -137,20 +149,25 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 
 	w.section("evm")
 	StateMutex.RLock()
+	w.i64(int64(len(State.Accounts)))
 	for _, k := range sortedAddrKeys(State.Accounts) {
 		w.bytes(k[:])
 	}
+	w.i64(int64(len(State.Codes)))
 	for _, k := range sortedAddrKeys(State.Codes) {
 		w.bytes(k[:])
 		w.bytes(State.Codes[k])
 	}
+	w.i64(int64(len(State.Nonces)))
 	for _, k := range sortedAddrKeys(State.Nonces) {
 		w.bytes(k[:])
 		w.i64(int64(State.Nonces[k]))
 	}
+	w.i64(int64(len(State.StatesHashes)))
 	for _, k := range sortedAddrKeys(State.StatesHashes) {
 		slots := State.StatesHashes[k]
 		w.bytes(k[:])
+		w.i64(int64(len(slots)))
 		keys := make([]common.Hash, 0, len(slots))
 		for s := range slots {
 			keys = append(keys, s)
@@ -162,6 +179,7 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 			w.bytes(v[:])
 		}
 	}
+	w.i64(int64(len(State.Tokens)))
 	for _, k := range sortedAddrKeys(State.Tokens) {
 		t := State.Tokens[k]
 		w.bytes(k[:])
@@ -240,8 +258,9 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	_ = bw.Flush()
 }
 
-// rootWriter writes length-delimited fields, so concatenations of different
-// fields can never produce the same byte stream. With dump set it also writes
+// rootWriter writes length-delimited fields, and every variable-length list is
+// preceded by its count (AUD-FINAL M1), so the encoding is prefix-free: two
+// different states can never produce the same byte stream. With dump set it also writes
 // each field as a text line.
 type rootWriter struct {
 	h    hash.Hash
