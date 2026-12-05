@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -1113,6 +1114,10 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 	// DOUBLE-MOVE the amount. Do not break that invariant.
 
 	txs := transactionsPool.PoolTxEscrow.PeekTransactions(common.MaxTransactionInPool, height)
+	// AUD5-STATE-04: the pool hands its entries out in heap-array order, which
+	// depends on insertion order - block order on a continuous node, DB-key
+	// order after a restart. Settle in an order taken from chain data only.
+	sortEscrowSettlementOrder(txs)
 
 	// Counted, not narrated. This loop used to emit three to five lines PER
 	// TRANSACTION, and it walks the whole escrow pool — up to
@@ -1124,7 +1129,7 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 	// The per-transaction facts are all recoverable from the transaction
 	// itself; what an operator cannot reconstruct is how the batch was
 	// disposed of, so that is what gets reported.
-	var settled, notReady, movedToMultisig, delegatedSkipped int
+	var settled, notReady, movedToMultisig, delegatedSkipped, failed int
 	var settledAmount int64
 
 	for _, tx := range txs {
@@ -1137,7 +1142,11 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 		if tx.GetLockedAmount() > 0 {
 			n, err = account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
 			if n <= 0 || n >= 256 || err != nil {
-				return fmt.Errorf("DelegatedAccountForLocking must be a delegated account less than 256: ProcessTransaction")
+				// AUD5-STATE-04: a failed entry is skipped (it stays in the
+				// pool, as before); it no longer ends the batch, so what
+				// settles does not depend on its position.
+				failed++
+				continue
 			}
 		} else {
 			n, err = account.IntDelegatedAccountFromAddress(addressRecipient)
@@ -1151,7 +1160,9 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 		} else { // this is not delegated account so standard transaction
 			senderAcc, exist := account.GetAccountByAddressBytes(address.GetBytes())
 			if !exist {
-				return fmt.Errorf("no account found: Escrow")
+				// Skipped, stays in the pool (AUD5-STATE-04).
+				failed++
+				continue
 			}
 			if senderAcc.TransactionDelay > 0 && tx.GetHeight()+senderAcc.TransactionDelay > height && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
 				// Skip this one and keep going, as the delegated-account branch
@@ -1172,7 +1183,10 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 				// The escrow delay is over: the commitment change now takes
 				// effect, its maturity counting from here.
 				if err := settleCommitment(tx, height, false); err != nil {
-					return err
+					// Skipped, stays in the pool (AUD5-STATE-04).
+					logger.GetLogger().Printf("escrow commitment %x not settled: %v", tx.Hash.GetBytes()[:8], err)
+					failed++
+					continue
 				}
 				transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
 				settled++
@@ -1183,14 +1197,21 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 				err = AddBalance(address.ByteValue, -amount)
 				if err != nil {
 					// this can happen very rare. Only when escrow is multisign account
+					// AUD5-STATE-04: it leaves the pool, as before, and the
+					// batch goes on.
 					transactionsPool.RemoveBadTransactionByHash(tx.Hash.GetBytes(), height, tree)
-					return err
+					failed++
+					continue
 				}
 
 				// amount is always >= 0, so no error here will be
 				err = AddBalance(addressRecipient.ByteValue, amount)
 				if err != nil {
-					return err
+					// Unreachable while amounts are bounded by the supply
+					// (AUD5-COORD-06). Skipped, stays in the pool, as before.
+					logger.GetLogger().Printf("escrow transfer %x: recipient not credited: %v", tx.Hash.GetBytes()[:8], err)
+					failed++
+					continue
 				}
 				transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
 				settled++
@@ -1202,11 +1223,26 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 	// Silence when nothing happened. A pool full of entries that are merely not
 	// due yet is the steady state between settlements, repeated every ten
 	// seconds; reporting it says only that time passed.
-	if settled > 0 || movedToMultisig > 0 || delegatedSkipped > 0 {
-		logger.GetLogger().Printf("escrow at height %d: %d settled (%d total), %d moved to multisig, %d skipped as delegated, %d not due yet (%d in pool)",
-			height, settled, settledAmount, movedToMultisig, delegatedSkipped, notReady, len(txs))
+	if settled > 0 || movedToMultisig > 0 || delegatedSkipped > 0 || failed > 0 {
+		logger.GetLogger().Printf("escrow at height %d: %d settled (%d total), %d moved to multisig, %d skipped as delegated, %d failed, %d not due yet (%d in pool)",
+			height, settled, settledAmount, movedToMultisig, delegatedSkipped, failed, notReady, len(txs))
 	}
 	return nil
+}
+
+// sortEscrowSettlementOrder puts the due escrow entries in settlement order:
+// ascending by the transaction's Height, then by hash bytes (AUD5-STATE-04).
+// Both are chain data, so a continuous node, a restarted node and a node that
+// rewound across the settlement block settle in the same order, whatever the
+// pool's insertion order. Consensus rule: when an entry fails, the order
+// decides which of one sender's co-maturing transfers are paid.
+func sortEscrowSettlementOrder(txs []transactionsDefinition.Transaction) {
+	sort.SliceStable(txs, func(i, j int) bool {
+		if txs[i].GetHeight() != txs[j].GetHeight() {
+			return txs[i].GetHeight() < txs[j].GetHeight()
+		}
+		return bytes.Compare(txs[i].Hash.GetBytes(), txs[j].Hash.GetBytes()) < 0
+	})
 }
 
 // MinOwnStake is the smallest own, unlocked stake - and the smallest staked
