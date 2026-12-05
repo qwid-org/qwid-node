@@ -78,7 +78,15 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	am := common.CoinToBaseUnits(req.Amount)
+	am, err := common.CoinToBaseUnitsChecked(req.Amount)
+
+	if err != nil {
+
+		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
+
+		return
+
+	}
 
 	// An operator stake may go down to the attester minimum; the node
 	// refuses it unless the chain has attestations on.

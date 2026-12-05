@@ -165,7 +165,7 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		common.BlockMutex.Unlock()
 		return blocks.Block{}, fmt.Errorf("height moved to %d while building on %d", common.GetHeight(), lastBlock.GetHeader().Height)
 	}
-	stateRoot, err := blocks.ComputeStateRoot()
+	stateRoot, err := blocks.ComputeStateRoot(lastBlock.GetHeader().Height)
 	// S4-05: our vote goes into the header only if the proofs in this very
 	// block carry enough stake for it; otherwise repeat the parent's config.
 	// Validators run the same tally, so a block is never built to be rejected.

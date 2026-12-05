@@ -58,6 +58,32 @@ func tryAcquireRPCSlot() bool {
 
 func releaseRPCSlot() { atomic.AddInt64(&rpcConnCount, -1) }
 
+// rpcReadIdleTimeout (AUD-M8): how long a connection may sit without sending a
+// byte before the server closes it and frees its slot. Idle clients would
+// otherwise hold every global slot forever. Not a first-request deadline: a
+// client may connect long before it first calls. A var so tests need not wait.
+var rpcReadIdleTimeout = 10 * time.Minute
+
+// idleDeadlineConn arms a fresh read deadline before every Read.
+type idleDeadlineConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+func (c idleDeadlineConn) Read(b []byte) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(c.idle))
+	return c.Conn.Read(b)
+}
+
+// serveRPCConn serves one connection and always closes it and frees its slot.
+func serveRPCConn(c net.Conn, ip string) {
+	defer releaseRPCSlot()
+	defer c.Close()
+	srv := rpc.NewServer()
+	srv.Register(&Listener{remoteIP: ip})
+	srv.ServeConn(idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout})
+}
+
 func ListenRPC() {
 	// NP-C4: bind the wallet-node RPC to loopback by default so unauthenticated
 	// operations (e.g. TRAN) are not exposed to the network. Operators who
@@ -87,12 +113,7 @@ func ListenRPC() {
 			continue
 		}
 		remoteIP := extractRemoteIP(conn.RemoteAddr().String())
-		go func(c net.Conn, ip string) {
-			defer releaseRPCSlot()
-			srv := rpc.NewServer()
-			srv.Register(&Listener{remoteIP: ip})
-			srv.ServeConn(c)
-		}(conn, remoteIP)
+		go serveRPCConn(conn, remoteIP)
 	}
 }
 
@@ -231,7 +252,10 @@ func candidateVerificationKeys(operation string, payload []byte, primary bool) [
 		}
 		return walletKeysHoldingAddress(addr, primary)
 	}
-	if nodeLevelOperations[operation] {
+	// AUD-M7: the unnamed CNCL (a bare hash) resolves its owner from the
+	// node's active wallet (callerAddress), so only that wallet's keys may
+	// authenticate it - exactly like MINE.
+	if nodeLevelOperations[operation] || operation == "CNCL" {
 		return schemeHalves(activeWalletKeys(), primary)
 	}
 	return everyLocalWalletKey(primary)
@@ -1038,36 +1062,33 @@ func handleTRAN(byt []byte, reply *[]byte) {
 		*reply = []byte("transaction rejected: not a transaction message")
 		return
 	}
-	// Transactions arrive grouped by topic; the check applies to all of them.
-	byTopic, err := txMsg.GetTransactionsFromBytes(common.SigName(), common.SigName2(),
-		common.IsPaused(), common.IsPaused2())
-	if err != nil {
-		*reply = []byte("transaction rejected: " + err.Error())
+	// A submission travels under the transaction topic (TT) only, as every
+	// wallet files it. Items under NN or SS used to be decoded WITHOUT
+	// signature verification and admitted to the pool (audit 2026-12-04 M1);
+	// they are refused, whole, instead. The transactions are decoded
+	// unverified: AdmitLocalTransactions verifies each before admitting it.
+	decoded := txMsg.DecodeTransactionTopic()
+	if decoded.ForeignFields > 0 {
+		*reply = []byte(fmt.Sprintf("transaction rejected: %d field(s) under a topic other than the transaction topic TT; submit transactions under TT only",
+			decoded.ForeignFields))
 		return
 	}
-	txs := make([]transactionsDefinition.Transaction, 0, len(byTopic))
-	for _, group := range byTopic {
-		txs = append(txs, group...)
-	}
-	// GetTransactionsFromBytes drops what it cannot decode or verify without
-	// an error; answering "transaction sent" for a submission it discarded
-	// told the wallet a refused transaction existed.
-	submitted := 0
-	for _, tbs := range txMsg.TransactionsBytes {
-		submitted += len(tbs)
-	}
-	if len(txs) != submitted {
-		*reply = []byte(fmt.Sprintf("transaction rejected: %d of %d transaction(s) failed to decode or verify (the node log names the reason)",
-			submitted-len(txs), submitted))
+	// The decoder drops what it cannot decode without an error; answering
+	// "transaction sent" for a submission it discarded told the wallet a
+	// refused transaction existed.
+	if decoded.Undecodable > 0 {
+		*reply = []byte(fmt.Sprintf("transaction rejected: %d of %d transaction(s) failed to decode: %v",
+			decoded.Undecodable, decoded.Undecodable+len(decoded.Transactions), decoded.FirstDecodeErr))
 		return
 	}
+	txs := decoded.Transactions
 	if err := rejectUnacceptableTransactions(txs); err != nil {
 		logger.GetLogger().Println("refusing local submission:", err)
 		*reply = []byte("transaction rejected: " + err.Error())
 		return
 	}
 
-	// Pool admission (funds, height window, minimum stake) runs here, before
+	// Pool admission (signature, funds, height window, minimum stake) runs here, before
 	// the reply, not after it in OnMessage: a wallet told "transaction sent"
 	// for a transaction the pool then dropped believed in a transfer that
 	// never existed. Admitted transactions propagate through the pool's delta
@@ -1124,13 +1145,16 @@ func handleCNCL(byt []byte, reply *[]byte) {
 	}
 	ownerBytes := owner.GetBytes()
 
-	if transactionsPool.PoolsTx.TransactionExists(hash) {
-		tx := transactionsPool.PoolsTx.PopTransactionByHash(hash)
+	if tx, ok := transactionsPool.PoolsTx.GetTransactionByHash(hash); ok {
+		// Checked before anything is removed: the former pop-and-re-add left
+		// the sender's pending spend counted twice.
 		if bytes.Equal(tx.TxParam.Sender.GetBytes(), ownerBytes) == false {
-			transactionsPool.PoolsTx.AddTransaction(tx, tx.Hash)
 			*reply = []byte("you are not the owner of transaction")
 			return
 		}
+		// Dropped, not removed: it leaves unincluded, so its D0 body is swept
+		// after the next block (audit 2026-12-04, D0 leak).
+		transactionsPool.PoolsTx.DropTransactionByHash(hash)
 		transactionsPool.PoolsTx.BanTransactionByHash(hash)
 		*reply = []byte("transaction cancelled locally")
 		return

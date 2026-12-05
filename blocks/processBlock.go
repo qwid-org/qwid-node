@@ -62,13 +62,29 @@ func validateBlockTimestamp(newBlock Block, lastBlock Block, shouldCheck bool) e
 
 // VerifyStakeDependent runs the block checks that depend on the staking snapshot
 // — the top-128 producer eligibility, the price oracle 2/3-stake threshold, the
-// RANDAO reveal (S4-06) and the signature-scheme vote (S4-05). It must
-// be called at block-application time, when the in-memory staking state reflects
-// height-1 (the block's parent). Running these inside CheckBaseBlock was wrong for
-// batched sync, where every batched block was verified against the same start-of-
-// batch snapshot instead of its own parent's.
+// RANDAO reveal (S4-06) and the signature-scheme vote (S4-05) — and the final
+// authentication of the embedded oracle proofs and attestations against the
+// parent's key registry (audit 2026-12-04 H1). It must be called at
+// block-application time, when the in-memory staking state and key registry
+// reflect height-1 (the block's parent). Running these inside CheckBaseBlock
+// was wrong for batched sync, where every batched block was verified against
+// the same start-of-batch snapshot and registry instead of its own parent's.
 func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	blockHeight := newBlock.GetHeader().Height
+	// H1: CheckBaseBlock's run of these, in the first pass of batched sync,
+	// saw the registry from before the batch - a key that an earlier block of
+	// the batch superseded or voided still verified, and a spare it registered
+	// did not yet require a second signature (proofCounts). Here the parent's
+	// registrations (ProcessBlockPubKey) and scheme breaks
+	// (applyRecoveryMaintenance) are applied and every ancestor is stored
+	// (sigNamesAtProofHeight), as on a live node.
+	asOf := lastBlock.GetHeader().Height
+	if err := AuthenticateOracleProofs(newBlock, lastBlock, asOf); err != nil {
+		return fmt.Errorf("oracle proof authentication fails: %w", err)
+	}
+	if err := AuthenticateAttestations(newBlock, lastBlock, asOf); err != nil {
+		return fmt.Errorf("attestation authentication fails: %w", err)
+	}
 	if blockHeight > 0 && !account.IsTop128StakingNode(
 		mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount),
 		newBlock.GetHeader().OperatorAccount,
@@ -203,17 +219,20 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 	}
 	// NOTE: the oracle 2/3-stake thresholds and the top-128 producer check depend
 	// on the staking snapshot and are enforced in VerifyStakeDependent at block-
-	// application time (see its doc comment). Only the stake-independent proof
-	// authentication below stays here, so it still runs during batched sync.
+	// application time (see its doc comment). The proof authentication below
+	// is a precheck: VerifyStakeDependent repeats it against the parent's key
+	// registry, which in batched sync exists only once the earlier blocks of
+	// the batch are applied (audit 2026-12-04 H1). Standalone callers keep the
+	// full check here.
 	// Bind the embedded oracle values to signed nonce transactions: every price
 	// and rand entry must be backed by a signature-verified, fresh proof so a
 	// producer cannot fabricate values attributed to other validators.
-	if err := AuthenticateOracleProofs(newBlock, lastBlock); err != nil {
+	if err := AuthenticateOracleProofs(newBlock, lastBlock, lastBlock.GetHeader().Height); err != nil {
 		return nil, fmt.Errorf("oracle proof authentication fails: %w", err)
 	}
 	// Attestations (docs/SPEC_attestation_difficulty.md): every one valid, or
 	// the block is - CheckLottery already counted them by structure.
-	if err := AuthenticateAttestations(newBlock, lastBlock); err != nil {
+	if err := AuthenticateAttestations(newBlock, lastBlock, lastBlock.GetHeader().Height); err != nil {
 		return nil, fmt.Errorf("attestation authentication fails: %w", err)
 	}
 	if len(newBlock.BaseBlock.BaseHeader.Encryption1[:]) == 0 || len(newBlock.BaseBlock.BaseHeader.Encryption2[:]) == 0 {
@@ -1138,6 +1157,12 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	// Success: sweep any in-memory pool remnants of this block (the loop above
 	// already moved every transaction pool->confirmed; this is idempotent).
 	RemoveAllTransactionsRelatedToBlock(*newBlock)
+	// Delete the D0 bodies of the pool entries that left without inclusion
+	// since the last block (audit 2026-12-04, D0 leak). Every caller holds
+	// common.BlockMutex, so no other block application is reading D0 now;
+	// inside a batch (sync, kept-suffix re-application) it waits for the
+	// batch's end, as a later block of the batch may need such a body.
+	transactionsPool.SweepAfterBlock()
 	err = ProcessBlockEncryption(*newBlock, lastBlock)
 	if err != nil {
 		// Deliberately logged and not returned: the block itself is valid and has

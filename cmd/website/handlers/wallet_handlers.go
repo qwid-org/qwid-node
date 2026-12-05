@@ -173,13 +173,32 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Too many password change attempts. Try again later.", http.StatusTooManyRequests)
 		return
 	}
+
+	// AUD-M3: the whole rotation runs under the account's credential lock, so
+	// no login of this account reads the wallet before and writes it back
+	// after it (taken before the KDF slot, as in Login).
+	unlockCred := credLock(sess.Username)
+	defer unlockCred()
+	// A login that ran before we got the lock ended this session and wiped
+	// its wallet (WH-H8); rotating that wallet would write wiped keys.
+	if !Sessions.Holds(sess) {
+		JsonError(w, "Session ended. Please log in again.", http.StatusUnauthorized)
+		return
+	}
+
 	if !acquireKDF(r.Context()) {
 		JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}
 	defer releaseKDF()
 
-	// Compute the new login hash BEFORE mutating the wallet, so a hashing
+	wl := sess.Wallet
+	if !wl.VerifyPassword(req.CurrentPassword) {
+		JsonError(w, "Wrong current password", http.StatusBadRequest)
+		return
+	}
+
+	// Compute the new login hash BEFORE mutating anything, so a hashing
 	// failure aborts with both stores still on the old password (QWID-2026-30).
 	newHash, err := bcryptHash(req.NewPassword)
 	if err != nil {
@@ -187,41 +206,62 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wl := sess.Wallet
-	if err := wl.ChangePasswordInPlace(req.CurrentPassword, req.NewPassword); err != nil {
-		JsonError(w, "Wrong current password", http.StatusBadRequest)
+	// AUD-M3: three durable steps, each leaving one password that both
+	// authenticates and opens the wallet; Login settles an interrupted one.
+	//  1. the registry records the new hash as PENDING (the old one stays);
+	//  2. the wallet file is re-encrypted under the new password;
+	//  3. the new hash becomes the login hash and the pending one is cleared.
+	if err := Users.SetPendingPasswordHash(sess.Username, newHash); err != nil {
+		logger.GetLogger().Println("change password: pending hash for", sess.Username, "not saved:", err)
+		JsonError(w, "Password change failed; no changes were applied", http.StatusInternalServerError)
+		return
+	}
+	if rotationStageHook != nil && rotationStageHook(stagePendingSaved) {
 		return
 	}
 
-	// The wallet file is now encrypted under the NEW password. Persist the
-	// matching login hash; if that fails, roll the wallet back to the old
-	// password so the login hash and the wallet file never diverge into a
-	// permanent lockout (QWID-2026-30). Errors are surfaced, never swallowed.
-	if Users != nil {
-		Users.mu.Lock()
-		entry, ok := Users.users[sess.Username]
-		var saveErr error
-		var oldHash string
-		if ok {
-			oldHash = entry.PasswordHash
-			entry.PasswordHash = newHash
-			saveErr = Users.save()
-			if saveErr != nil {
-				entry.PasswordHash = oldHash // undo the in-memory change
+	if err := wl.ChangePasswordInPlace(req.CurrentPassword, req.NewPassword); err != nil {
+		// The file may be under either password (the store itself may have
+		// failed after the in-memory switch). Put the wallet back under the
+		// old one; only when that is known to be on disk drop the pending
+		// hash. Otherwise both hashes stay and the next login settles it.
+		onDiskOld := true
+		if wl.VerifyPassword(req.NewPassword) {
+			if rbErr := wl.ChangePasswordInPlace(req.NewPassword, req.CurrentPassword); rbErr != nil {
+				onDiskOld = false
+				logger.GetLogger().Printf("change password for %q: wallet store failed (%v) and the rollback failed (%v); both passwords stay accepted until a login settles which one opens the wallet", sess.Username, err, rbErr)
 			}
 		}
-		Users.mu.Unlock()
-
-		if ok && saveErr != nil {
-			if rbErr := wl.ChangePasswordInPlace(req.NewPassword, req.CurrentPassword); rbErr != nil {
-				logger.GetLogger().Printf("CRITICAL: password-change desync for %q: registry save failed (%v) and wallet rollback failed (%v); wallet is under the NEW password but the login hash is OLD", sess.Username, saveErr, rbErr)
-				JsonError(w, "Password change failed and could not be rolled back; contact support before logging out", http.StatusInternalServerError)
-				return
+		if onDiskOld {
+			if aerr := Users.AbandonPendingPassword(sess.Username, newHash); aerr != nil {
+				logger.GetLogger().Println("change password: abandoning the pending hash of", sess.Username, "not saved:", aerr)
 			}
 			JsonError(w, "Password change failed; no changes were applied", http.StatusInternalServerError)
 			return
 		}
+		JsonError(w, "Password change failed. Log in again with your current or your new password.", http.StatusInternalServerError)
+		return
+	}
+	if rotationStageHook != nil && rotationStageHook(stageWalletWritten) {
+		return
+	}
+
+	if err := Users.CommitPendingPassword(sess.Username, newHash); err != nil {
+		// The wallet is under the new password and the registry accepts it
+		// as pending: the next login with it finishes the rotation.
+		logger.GetLogger().Println("change password: final hash for", sess.Username, "not saved, the next login finishes it:", err)
 	}
 
 	JsonResponse(w, map[string]string{"success": "Password changed"})
 }
+
+// Test seams for AUD-M3, nil in production: rotationStageHook runs after each
+// durable step of ChangePassword (true = stop there, as a crash would);
+// loginBeforeLoadHook runs in Login between authentication and the wallet load.
+const (
+	stagePendingSaved  = "pending-saved"
+	stageWalletWritten = "wallet-written"
+)
+
+var rotationStageHook func(stage string) (crash bool)
+var loginBeforeLoadHook func(username string)

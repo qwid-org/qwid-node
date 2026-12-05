@@ -236,7 +236,7 @@ func TestPrimarySignedProofDoesNotCountAfterAPause(t *testing.T) {
 		blk.BaseBlock.BaseHeader.Encryption1 = last.BaseBlock.BaseHeader.Encryption1
 		blk.BaseBlock.BaseHeader.Encryption2 = last.BaseBlock.BaseHeader.Encryption2
 		blk.BaseBlock.OracleProofs = [][]byte{proof}
-		err := AuthenticateOracleProofs(blk, last)
+		err := AuthenticateOracleProofs(blk, last, last.GetHeader().Height)
 		if tc.ok && err != nil {
 			t.Fatalf("a primary-signed proof under a live primary was refused: %v", err)
 		}

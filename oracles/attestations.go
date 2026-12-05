@@ -56,3 +56,23 @@ func GenerateAttestations(height int64) [][]byte {
 	}
 	return out
 }
+
+// DropAttestationsAbove forgets the attestations for heights above height
+// (AUD-M10). A rewind calls it with the new tip + 1, like
+// DropSubmissionsAbove: an entry from the abandoned branch would otherwise
+// refuse the replacement for its height (only a strictly newer height
+// replaces an entry), and the producer would discard it as built on another
+// parent - losing the attestation's reward and lottery weight. Entries for
+// tip + 1 are built on the kept tip and stay. Between rewinds the store holds
+// only attestations on our tip (the nonce service drops attester nonces on
+// any other parent before they are saved), so the first one for a height
+// remains the right one to keep.
+func DropAttestationsAbove(height int64) {
+	attestationsRWMutex.Lock()
+	defer attestationsRWMutex.Unlock()
+	for id, p := range attestations {
+		if p.height > height {
+			delete(attestations, id)
+		}
+	}
+}

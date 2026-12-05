@@ -42,3 +42,22 @@ func ParseDexOptData(optData []byte, op int) (amountToken, coinLimit int64, err 
 	}
 	return common.GetInt64FromByte(optData[:8]), coinLimit, nil
 }
+
+// DexOrderFromInput converts the amount and the optional coin limit a browser
+// sends (in coins, as floats) into the token amount and the signed OptData of
+// a DEX order (AUD-M6). Both go through common.CoinToBaseUnitsChecked: a
+// limit that is NaN, negative, too large or positive but below one base unit
+// is refused instead of silently becoming 0 ("no limit"); an explicit 0 or
+// omitted limit stays "no limit". A negative or unrepresentable amount is
+// refused.
+func DexOrderFromInput(amount, limit float64) (am int64, optData []byte, err error) {
+	am, err = common.CoinToBaseUnitsChecked(amount)
+	if err != nil {
+		return 0, nil, fmt.Errorf("DEX amount: %w", err)
+	}
+	lim, err := common.CoinToBaseUnitsChecked(limit)
+	if err != nil {
+		return 0, nil, fmt.Errorf("DEX limit: %w", err)
+	}
+	return am, DexOrderOptData(am, lim), nil
+}

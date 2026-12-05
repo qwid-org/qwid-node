@@ -17,6 +17,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // Email verification. Registration takes an email address (one account per
@@ -46,8 +47,8 @@ var publicURLFunc = func() string {
 }
 
 // payWelcomeFunc sends the welcome payment; tests replace it.
-var payWelcomeFunc = func(username string, recipient common.Address) {
-	go sendWelcomeTransaction(username, recipient)
+var payWelcomeFunc = func(username string, tx transactionsDefinition.Transaction) {
+	go submitWelcomeTransaction(username, tx)
 }
 
 // runAsync runs the slow side of a request (SMTP) off the request; tests run
@@ -119,8 +120,11 @@ func emailKey(email string) string {
 }
 
 type pendingVerification struct {
-	Username  string `json:"username"`
-	Email     string `json:"email"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	// Gen is the CreatedAt of the account the token was issued for: a token
+	// of an expired signup never verifies the account that took its name.
+	Gen       string `json:"gen"`
 	ExpiresAt int64  `json:"expires_at"`
 }
 
@@ -158,7 +162,7 @@ func (v *EmailVerifications) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(v.filePath, data, 0600)
+	return writeFileAtomic(v.filePath, data, 0600)
 }
 
 func tokenKey(token string) string {
@@ -168,7 +172,7 @@ func tokenKey(token string) string {
 
 // issue creates a token for username's address, replacing its earlier ones
 // and dropping expired ones.
-func (v *EmailVerifications) issue(username, email string) (string, error) {
+func (v *EmailVerifications) issue(username, email, gen string) (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -182,7 +186,7 @@ func (v *EmailVerifications) issue(username, email string) (string, error) {
 			delete(v.pending, k)
 		}
 	}
-	v.pending[tokenKey(token)] = pendingVerification{Username: username, Email: email, ExpiresAt: time.Now().Add(verificationTTL).Unix()}
+	v.pending[tokenKey(token)] = pendingVerification{Username: username, Email: email, Gen: gen, ExpiresAt: time.Now().Add(verificationTTL).Unix()}
 	if err := v.saveLocked(); err != nil {
 		return "", err
 	}
@@ -191,20 +195,56 @@ func (v *EmailVerifications) issue(username, email string) (string, error) {
 
 // take consumes a token: its verification if the token is known and not
 // expired. A token works once.
-func (v *EmailVerifications) take(token string) (pendingVerification, bool) {
+// If the consumption cannot be persisted the token is kept (an error is
+// returned): otherwise a restart would resurrect an already used link.
+func (v *EmailVerifications) take(token string) (pendingVerification, bool, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	k := tokenKey(token)
 	p, ok := v.pending[k]
 	if !ok {
-		return pendingVerification{}, false
+		return pendingVerification{}, false, nil
 	}
 	delete(v.pending, k)
-	_ = v.saveLocked()
+	if err := v.saveLocked(); err != nil {
+		v.pending[k] = p
+		return pendingVerification{}, false, err
+	}
 	if p.ExpiresAt < time.Now().Unix() {
+		return pendingVerification{}, false, nil
+	}
+	return p, true, nil
+}
+
+// peek returns a token's verification without consuming it.
+func (v *EmailVerifications) peek(token string) (pendingVerification, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, ok := v.pending[tokenKey(token)]
+	if !ok || p.ExpiresAt < time.Now().Unix() {
 		return pendingVerification{}, false
 	}
 	return p, true
+}
+
+// dropUser removes every outstanding token of username (AUD-M5: an expired
+// signup's links must not map to the account that replaces it).
+func (v *EmailVerifications) dropUser(username string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	old := v.pending
+	next := make(map[string]pendingVerification, len(old))
+	for k, p := range old {
+		if p.Username != username {
+			next[k] = p
+		}
+	}
+	v.pending = next
+	if err := v.saveLocked(); err != nil {
+		v.pending = old
+		return err
+	}
+	return nil
 }
 
 // sendVerificationMail issues a token and mails the link, off the request.
@@ -216,7 +256,11 @@ func sendVerificationMail(username, email string) error {
 	if !verificationMailLimiter.allow("global", maxVerificationMailsPerHour, time.Hour) {
 		return fmt.Errorf("too many confirmation mails this hour")
 	}
-	token, err := Verifications.issue(username, email)
+	ent := Users.GetEntry(username)
+	if ent == nil || ent.Email != email {
+		return fmt.Errorf("no such account")
+	}
+	token, err := Verifications.issue(username, email, ent.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -235,39 +279,104 @@ func sendVerificationMail(username, email string) error {
 	return nil
 }
 
+// reconcileWelcome handles a resend for an account already marked paid whose
+// transaction hash is stored (AUD-M2). It reports whether the account is free
+// to be paid again (the claim was released) and the message for the user.
+// Only a transaction the node does not know AND whose height window has
+// passed (it can no longer be included) frees the account.
+func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
+	if !welcomeReconcileLimiter.allow("user:"+username, 6, time.Hour) {
+		return false, "Too many checks. Try again later."
+	}
+	raw, err := hex.DecodeString(e.WelcomeTxHash)
+	var h common.Hash
+	if err != nil || len(raw) != common.HashLength {
+		return false, "The welcome QWD has already been sent to this account."
+	}
+	copy(h[:], raw)
+	loc, height, err := welcomeLookupFunc(h)
+	if err != nil {
+		logger.GetLogger().Println("welcome reconcile for", username, "failed:", err)
+		return false, "The welcome payment is being checked. Try again later."
+	}
+	switch loc {
+	case "":
+	case "cancelled", "expired", "pool_db":
+		// Voided, or only a stale pool-database body: the value did not move
+		// and may never. Never repaid automatically.
+		logger.GetLogger().Println("welcome tx of", username, "is", loc, "- operator check needed")
+		return false, "Your welcome payment needs a manual check. Please contact support."
+	default:
+		return false, "The welcome QWD has already been sent to this account."
+	}
+	if height <= e.WelcomeTxHeight+common.MaxTransactionAgeBlocks+common.ExpiryMarginBlocks {
+		return false, "The welcome payment is still being processed. Try again later."
+	}
+	// Unknown and out of its window (plus the reorg margin): it never made it.
+	// Return the claim, and the reservation only if this call released it.
+	if !releaseWelcomeIfLogged(username, e.WelcomeTxHash) {
+		return false, "The welcome payment is being processed. Try again later."
+	}
+	return true, ""
+}
+
 // tryPayWelcome pays username its welcome QWD if its address is confirmed and
 // it has not been paid, within the hourly cap and the lifetime budget. It
 // says what happened, for the user.
+//
+// The transaction is built and signed BEFORE the claim, and the claim stores
+// its hash in the same save (AUD-M2).
 func tryPayWelcome(username string) string {
-	claimed, err := Users.ClaimWelcome(username)
+	defer welcomeLock(username)()
+	e := Users.GetEntry(username)
+	if e != nil && e.EmailVerified && e.WelcomePaid {
+		if e.WelcomeTxHash == "" {
+			return "The welcome QWD has already been sent to this account."
+		}
+		retry, msg := reconcileWelcome(username, e)
+		if !retry {
+			return msg
+		}
+	}
+	e = Users.GetEntry(username)
+	if e == nil || !e.EmailVerified || e.WelcomePaid {
+		if e != nil && e.WelcomePaid {
+			return "The welcome QWD has already been sent to this account."
+		}
+		return "Confirm your email address first."
+	}
+	addr := common.Address{}
+	if b, err := hex.DecodeString(e.Address); err != nil || addr.Init(b) != nil {
+		return "The account address is invalid."
+	}
+	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
+		logger.GetLogger().Println("welcome tx hourly cap reached; deferring", username)
+		return "Too many welcome payments this hour. Log in later and use \"Claim welcome QWD\"."
+	}
+	if !Faucet.reserve(welcomeAmountQWD) {
+		logger.GetLogger().Println("welcome tx lifetime budget exhausted; skipping", username)
+		return "The welcome faucet is exhausted."
+	}
+	tx, err := buildWelcomeTxFunc(addr)
 	if err != nil {
+		Faucet.refund(welcomeAmountQWD)
+		logger.GetLogger().Println("welcome tx for", username, "not built:", err)
+		return "The welcome payment could not be prepared. Try again later."
+	}
+	claimed, err := Users.ClaimWelcome(username, tx.Hash.GetHex(), tx.Height)
+	if err != nil {
+		Faucet.refund(welcomeAmountQWD)
 		logger.GetLogger().Println("welcome claim for", username, "failed:", err)
 		return "The welcome payment could not be recorded. Try again later."
 	}
 	if !claimed {
+		Faucet.refund(welcomeAmountQWD)
 		if e := Users.GetEntry(username); e != nil && e.WelcomePaid {
 			return "The welcome QWD has already been sent to this account."
 		}
 		return "Confirm your email address first."
 	}
-	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
-		Users.ReleaseWelcome(username)
-		logger.GetLogger().Println("welcome tx hourly cap reached; deferring", username)
-		return "Too many welcome payments this hour. Log in later and use \"Claim welcome QWD\"."
-	}
-	if !Faucet.reserve(welcomeAmountQWD) {
-		Users.ReleaseWelcome(username)
-		logger.GetLogger().Println("welcome tx lifetime budget exhausted; skipping", username)
-		return "The welcome faucet is exhausted."
-	}
-	entry := Users.GetEntry(username)
-	addr := common.Address{}
-	if b, err := hex.DecodeString(entry.Address); err != nil || addr.Init(b) != nil {
-		Faucet.refund(welcomeAmountQWD)
-		Users.ReleaseWelcome(username)
-		return "The account address is invalid."
-	}
-	payWelcomeFunc(username, addr)
+	payWelcomeFunc(username, tx)
 	return fmt.Sprintf("%d QWD are on their way to your wallet.", welcomeAmountQWD)
 }
 
@@ -288,20 +397,32 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid.")
 		return
 	}
-	p, ok := Verifications.take(token)
+	// The token is consumed only once the confirmation has been saved
+	// (AUD-M5): a failed save leaves the link usable for a retry.
+	p, ok := Verifications.peek(token)
 	if !ok {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid, already used or expired. "+
 			"Log in and request a new one.")
 		return
 	}
 	e := Users.GetEntry(p.Username)
-	if e == nil || e.Email != p.Email {
+	if e == nil || e.Email != p.Email || e.CreatedAt != p.Gen {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link no longer matches an account.")
 		return
 	}
-	if err := Users.MarkEmailVerified(p.Username); err != nil {
+	marked, err := Users.MarkEmailVerifiedIfGen(p.Username, p.Gen)
+	if err != nil {
 		verifyPage(w, http.StatusInternalServerError, "Your address could not be confirmed. Try again later.")
 		return
+	}
+	if !marked {
+		verifyPage(w, http.StatusBadRequest, "This confirmation link no longer matches an account.")
+		return
+	}
+	if _, _, terr := Verifications.take(token); terr != nil {
+		// Verified, but the token stays: a repeat click re-confirms, which is
+		// harmless (the welcome payment is claimed once).
+		logger.GetLogger().Println("email verification: token not consumed:", terr)
 	}
 	verifyPage(w, http.StatusOK, "Your email address is confirmed. "+tryPayWelcome(p.Username))
 }

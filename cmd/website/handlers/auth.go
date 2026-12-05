@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math/rand"
@@ -231,6 +232,14 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	rlk.Lock()
 	defer rlk.Unlock()
 
+	// AUD-M5: an abandoned signup (unconfirmed past the link's lifetime) no
+	// longer holds the name or the mailbox; its wallet is archived.
+	if err := Users.ExpireStale(username, email); err != nil {
+		logger.GetLogger().Println("register: expiring a stale signup failed:", err)
+		JsonError(w, "Registration could not be completed. Please try different details.", http.StatusInternalServerError)
+		return
+	}
+
 	// An address already registered gets the same generic answer as a taken
 	// username (WH-H3): no oracle for which addresses have accounts.
 	if Users.Exists(username) || Users.EmailTaken(email) {
@@ -382,26 +391,86 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// S7-03: bcrypt + Argon2id run in a bounded number of slots.
-	if !acquireKDF(r.Context()) {
-		JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
-		return
+	// AUD-M3: one credential operation per account at a time. A login reads
+	// the wallet and writes it back (loadWalletFromStruct always re-stores
+	// it); a password rotation between the two would be overwritten with the
+	// old ciphertext, and this login's DeleteByUsername would wipe the
+	// rotating session's wallet. Taken before the KDF slot, so logins queued
+	// on one account do not hold the slots other accounts need.
+	// AUD-M5: the account is the entry named by the address - or, when no
+	// such entry takes the password, an entry released from that address when
+	// a new registrant took it over (credentials are never released with the
+	// address). The session runs under the id that matched.
+	loginName := req.Username
+	var (
+		entry      *UserEntry
+		viaPending bool
+		unlockCred func()
+		matchedID  string
+	)
+	for _, cand := range append([]string{loginName}, Users.ReleasedIDs(loginName)...) {
+		unlock := credLock(cand)
+		// S7-03: bcrypt + Argon2id run in a bounded number of slots.
+		if !acquireKDF(r.Context()) {
+			unlock()
+			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
+			return
+		}
+		en, vp, aerr := Users.Authenticate(cand, req.Password)
+		if aerr != nil {
+			releaseKDF()
+			unlock()
+			continue
+		}
+		entry, viaPending, unlockCred, matchedID = en, vp, unlock, cand
+		break
 	}
-	entry, err := Users.Authenticate(req.Username, req.Password)
-	if err != nil {
-		releaseKDF()
-		recordLoginFailure(req.Username, ip)
+	if entry == nil {
+		recordLoginFailure(loginName, ip)
 		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
-	clearLoginFailures(req.Username, ip)
+	defer unlockCred()
+	req.Username = matchedID
 
 	// Load user's wallet
+	if loginBeforeLoadHook != nil {
+		loginBeforeLoadHook(req.Username)
+	}
 	userWallet, err := loadUserWallet(entry.WalletDir, req.Password)
 	releaseKDF()
 	if err != nil {
+		if entry.PendingPasswordHash != "" {
+			// An interrupted rotation (AUD-M3): both hashes are accepted, but
+			// only the password the wallet file is under opens it. This one
+			// does not; the other one will, and settles the rotation.
+			recordLoginFailure(loginName, ip)
+			JsonError(w, "Invalid email or password", http.StatusUnauthorized)
+			return
+		}
 		JsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusInternalServerError)
 		return
+	}
+	// A released account's login says nothing about the address's current
+	// owner: it must not reset the owner's failure counters (AUD-M5).
+	if matchedID == loginName {
+		clearLoginFailures(loginName, ip)
+	}
+
+	// Settle an interrupted rotation by the password that opened the wallet:
+	// the pending one means the wallet was re-encrypted (finish it), the old
+	// one that it never was (abandon it). A save error keeps both hashes,
+	// which is still consistent; the next login retries.
+	if entry.PendingPasswordHash != "" {
+		var serr error
+		if viaPending {
+			serr = Users.CommitPendingPassword(req.Username, entry.PendingPasswordHash)
+		} else {
+			serr = Users.AbandonPendingPassword(req.Username, entry.PendingPasswordHash)
+		}
+		if serr != nil {
+			logger.GetLogger().Println("login: settling the interrupted password change of", req.Username, "not persisted:", serr)
+		}
 	}
 
 	// WH-H8: invalidate any prior sessions for this user before issuing a new one.
@@ -473,24 +542,36 @@ func loadUserWallet(walletDir, password string) (*wallet.Wallet, error) {
 // welcomeAmountQWD is paid once an account confirms its email address.
 const welcomeAmountQWD = 15
 
-func sendWelcomeTransaction(username string, recipient common.Address) {
-	// QWID-2026-29: the caller reserved welcomeAmountQWD against the lifetime
-	// budget before dispatching. Refund it on any path that does not actually
-	// send the transaction, so a transient failure does not permanently burn a
-	// slice of the budget - and release the account's claim, so it can retry.
-	sent := false
-	defer func() {
-		if !sent {
-			Faucet.refund(welcomeAmountQWD)
-			Users.ReleaseWelcome(username)
-		}
-	}()
+// buildWelcomeTxFunc builds and signs the welcome transaction; tests replace
+// it. It sends nothing: the caller records the hash before the send (AUD-M2).
+var buildWelcomeTxFunc = buildWelcomeTransaction
 
+// submitWelcomeFunc hands the signed transaction to the node; tests replace it.
+var submitWelcomeFunc = submitWelcomeTx
+
+// welcomeLookupFunc asks the node where it holds the transaction (DETS
+// location, "" when unknown) and for its current height; tests replace it.
+var welcomeLookupFunc = lookupWelcomeTx
+
+// welcomeLocks serialize tryPayWelcome per account (AUD-M2): reconcile,
+// refund, release and re-claim are one single-flight step.
+var welcomeLocks sync.Map
+
+func welcomeLock(username string) func() {
+	m, _ := welcomeLocks.LoadOrStore(username, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// welcomeReconcileLimiter bounds the node lookups a resend can cause per user.
+var welcomeReconcileLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+
+func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.Transaction, error) {
+	var tx transactionsDefinition.Transaction
 	if NodeWallet == nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: node wallet not loaded")
-		return
+		return tx, errors.New("node wallet not loaded")
 	}
-
 	amount := int64(welcomeAmountQWD * 1e8)
 
 	txd := transactionsDefinition.TxData{
@@ -510,7 +591,7 @@ func sendWelcomeTransaction(username string, recipient common.Address) {
 		Nonce:       common.RandomNonce(),
 	}
 
-	tx := transactionsDefinition.Transaction{
+	tx = transactionsDefinition.Transaction{
 		TxData:    txd,
 		TxParam:   par,
 		Hash:      common.Hash{},
@@ -520,25 +601,16 @@ func sendWelcomeTransaction(username string, recipient common.Address) {
 		GasUsage:  0,
 	}
 
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
-	if bytes.Equal(reply, []byte("Timeout")) {
-		logger.GetLogger().Println("sendWelcomeTransaction: timeout getting stats")
-		return
-	}
-
-	sm := statistics.GetStatsManager()
-	st := sm.Stats
-	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to unmarshal stats:", err)
-		return
+	height, err := nodeHeight()
+	if err != nil {
+		return tx, err
 	}
 
 	tx.GasUsage = tx.GasUsageEstimate()
-	tx.Height = st.Height
+	tx.Height = height
 
 	if err := tx.CalcHashAndSet(); err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to calc hash:", err)
-		return
+		return tx, fmt.Errorf("failed to calc hash: %w", err)
 	}
 
 	// Refresh the scheme state from the node before choosing which key signs.
@@ -548,23 +620,74 @@ func sendWelcomeTransaction(username string, recipient common.Address) {
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
 	if err := tx.Sign(NodeWallet, primary); err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to sign:", err)
-		return
+		return tx, fmt.Errorf("failed to sign: %w", err)
 	}
+	return tx, nil
+}
 
+// nodeHeight reads the node's current height with STAT.
+func nodeHeight() (int64, error) {
+	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	if bytes.Equal(reply, []byte("Timeout")) {
+		return 0, errors.New("timeout getting stats")
+	}
+	sm := statistics.GetStatsManager()
+	st := sm.Stats
+	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
+		return 0, fmt.Errorf("failed to unmarshal stats: %w", err)
+	}
+	return st.Height, nil
+}
+
+// lookupWelcomeTx: DETS on the hash answers "TX" + location + bytes for a
+// transaction the node holds (pool or chain) and a bare "TX" for an unknown
+// one.
+func lookupWelcomeTx(h common.Hash) (string, int64, error) {
+	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
+	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
+		return "", 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
+	}
+	loc := ""
+	if len(reply) > 3 && len(reply) >= 3+int(reply[2]) {
+		loc = string(reply[3 : 3+int(reply[2])])
+	}
+	height, err := nodeHeight()
+	if err != nil {
+		return "", 0, err
+	}
+	return loc, height, nil
+}
+
+func submitWelcomeTx(tx transactionsDefinition.Transaction) error {
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
 	if err != nil {
-		logger.GetLogger().Println("sendWelcomeTransaction: failed to generate msg:", err)
+		return fmt.Errorf("transaction rejected: failed to generate msg: %w", err) // nothing was sent
+	}
+	return clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...)))
+}
+
+// isExplicitRejection: only the node's own refusal (handleTRAN answers
+// "transaction rejected: ...") proves the transaction was not admitted. A
+// timeout, an empty reply or a reply lost on reconnect may hide an admitted
+// transaction (AUD-M2).
+func isExplicitRejection(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), "transaction rejected")
+}
+
+// submitWelcomeTransaction sends the already claimed, already signed welcome
+// transaction. The claim and the budget reservation are given back only on an
+// explicit rejection; on any other outcome both stay, and a later resend
+// reconciles them against the node by the stored hash.
+func submitWelcomeTransaction(username string, tx transactionsDefinition.Transaction) {
+	err := submitWelcomeFunc(tx)
+	if err == nil {
+		logger.GetLogger().Println("sendWelcomeTransaction: sent", welcomeAmountQWD, "QWD to", tx.TxData.Recipient.GetHex())
 		return
 	}
-
-	// S7-05: a rejected welcome payment is not "sent" - the deferred refund
-	// returns its amount to the faucet budget.
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+	if isExplicitRejection(err) {
 		logger.GetLogger().Println("sendWelcomeTransaction: node rejected the transaction:", err)
+		releaseWelcomeIfLogged(username, tx.Hash.GetHex())
 		return
 	}
-	sent = true
-
-	logger.GetLogger().Println("sendWelcomeTransaction: sent", welcomeAmountQWD, "QWD to", recipient.GetHex())
+	logger.GetLogger().Println("sendWelcomeTransaction: outcome unknown (", err, "); claim kept for", username, "tx", tx.Hash.GetHex())
 }

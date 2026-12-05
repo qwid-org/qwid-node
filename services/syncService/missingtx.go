@@ -90,6 +90,8 @@ func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalat
 			recycle = true
 		}
 	}
+	// H5: the bx handler stores only bodies of hashes this node asked for.
+	transactionServices.ExpectTxBodies(due)
 	return due, escalate, recycle
 }
 
@@ -112,6 +114,7 @@ func clearMissingTx() {
 	for k := range missingTx {
 		delete(missingTx, k)
 	}
+	transactionServices.ClearExpectedTxBodies()
 }
 
 // requestMissingTxs sends bt requests for the hashes that are due to addr,

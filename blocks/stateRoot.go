@@ -23,17 +23,29 @@ import (
 // every validator compares it with its own before applying the block.
 //
 // Only consensus-relevant fields are hashed. Histories (transaction index
-// counters, staking detail logs, EVM preimages) and wall-clock stamps are left
-// out: they are bookkeeping, and staking details carry time.Now() values that
+// counters, EVM preimages) and wall-clock stamps are left out: they are
+// bookkeeping, and staking details carry time.Now() values (LastUpdated) that
 // differ between nodes by design.
-func ComputeStateRoot() (common.Hash, error) {
-	return computeStateRoot(nil)
+//
+// Producer eligibility is consensus, so its inputs are in (audit 2026-12-04
+// M9): each non-empty delegated account's StakeChangedAt, which breaks ties
+// between equal totals in IsTop128StakingNode, and, per staker, the positive
+// deposits per height inside the maturity window (parentHeight -
+// MinNumberOfBlocksInStake, parentHeight] - exactly what ProducerStakeMatured
+// subtracts for the block after parentHeight (account.MaturityWindowDeposits).
+// The rest of the staking detail log (rewards, withdrawals, older deposits,
+// the folded aggregate at key 0) stays out. parentHeight is the height of the
+// block whose resulting state is hashed: the producer passes its lastBlock's
+// height, VerifyStateRoot the block's height - 1, the state commit marker the
+// height it commits.
+func ComputeStateRoot(parentHeight int64) (common.Hash, error) {
+	return computeStateRoot(parentHeight, nil)
 }
 
 // computeStateRoot is ComputeStateRoot that also writes every hashed field,
 // one per line, to dump when it is not nil - the same walk, so a dump always
 // shows exactly what the root covers.
-func computeStateRoot(dump io.Writer) (common.Hash, error) {
+func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 	h, err := blake2b.New256(nil)
 	if err != nil {
 		return common.Hash{}, err
@@ -43,6 +55,7 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 	w.section("accounts")
 	account.AccountsRWMutex.RLock()
 	accs := account.Accounts.AllAccounts
+	w.i64(int64(len(accs)))
 	for _, k := range sortedAddrKeys(accs) {
 		a := accs[k]
 		w.bytes(k[:])
@@ -61,6 +74,7 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 	}
 	w.section("recovery-binds")
 	binds := account.Accounts.RecoveryBinds
+	w.i64(int64(len(binds)))
 	for _, k := range account.SortRecoveryBindKeys(binds) {
 		b := binds[k]
 		w.bytes(k[:])
@@ -72,12 +86,22 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 
 	w.section("staking")
 	account.StakingRWMutex.RLock()
+	nonEmpty := 0
+	for id := range account.StakingAccounts {
+		if len(account.StakingAccounts[id].AllStakingAccounts) > 0 {
+			nonEmpty++
+		}
+	}
+	w.i64(int64(nonEmpty))
 	for id := range account.StakingAccounts {
 		all := account.StakingAccounts[id].AllStakingAccounts
 		if len(all) == 0 {
 			continue
 		}
 		w.i64(int64(id))
+		// M9: the tie-break of equal delegated totals (IsTop128StakingNode).
+		w.i64(account.StakingAccounts[id].StakeChangedAt)
+		w.i64(int64(len(all)))
 		for _, k := range sortedAddrKeys(all) {
 			sa := all[k]
 			w.bytes(k[:])
@@ -92,6 +116,14 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 			w.i64(sa.LastStakeHeight)
 			w.bytes(sa.RandCommit[:])
 			w.i64(sa.RandCommitHeight)
+			// M9: the deposits ProducerStakeMatured (and attester
+			// eligibility) subtract for the block after parentHeight.
+			deposits := account.MaturityWindowDeposits(sa, parentHeight, common.MinNumberOfBlocksInStake)
+			w.i64(int64(len(deposits)))
+			for _, d := range deposits {
+				w.i64(d.Height)
+				w.i64(d.Amount)
+			}
 		}
 	}
 	account.StakingRWMutex.RUnlock()
@@ -99,12 +131,14 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 	w.section("dex")
 	account.DexRWMutex.RLock()
 	dex := account.DexAccounts.AllDexAccounts
+	w.i64(int64(len(dex)))
 	for _, k := range sortedAddrKeys(dex) {
 		d := dex[k]
 		w.bytes(k[:])
 		w.i64(d.CoinPool)
 		w.i64(d.TokenPool)
 		w.i64(d.TokenPrice)
+		w.i64(int64(len(d.Balances)))
 		for _, owner := range sortedAddrKeys(d.Balances) {
 			w.bytes(owner[:])
 			w.i64(d.Balances[owner].CoinBalance)
@@ -115,20 +149,25 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 
 	w.section("evm")
 	StateMutex.RLock()
+	w.i64(int64(len(State.Accounts)))
 	for _, k := range sortedAddrKeys(State.Accounts) {
 		w.bytes(k[:])
 	}
+	w.i64(int64(len(State.Codes)))
 	for _, k := range sortedAddrKeys(State.Codes) {
 		w.bytes(k[:])
 		w.bytes(State.Codes[k])
 	}
+	w.i64(int64(len(State.Nonces)))
 	for _, k := range sortedAddrKeys(State.Nonces) {
 		w.bytes(k[:])
 		w.i64(int64(State.Nonces[k]))
 	}
+	w.i64(int64(len(State.StatesHashes)))
 	for _, k := range sortedAddrKeys(State.StatesHashes) {
 		slots := State.StatesHashes[k]
 		w.bytes(k[:])
+		w.i64(int64(len(slots)))
 		keys := make([]common.Hash, 0, len(slots))
 		for s := range slots {
 			keys = append(keys, s)
@@ -140,6 +179,7 @@ func computeStateRoot(dump io.Writer) (common.Hash, error) {
 			w.bytes(v[:])
 		}
 	}
+	w.i64(int64(len(State.Tokens)))
 	for _, k := range sortedAddrKeys(State.Tokens) {
 		t := State.Tokens[k]
 		w.bytes(k[:])
@@ -159,7 +199,7 @@ func VerifyStateRoot(block Block) error {
 	if block.GetHeader().Height == 0 {
 		return nil
 	}
-	ours, err := ComputeStateRoot()
+	ours, err := ComputeStateRoot(block.GetHeader().Height - 1)
 	if err != nil {
 		return err
 	}
@@ -213,13 +253,14 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	}
 	defer f.Close()
 	bw := bufio.NewWriter(f)
-	root, _ := computeStateRoot(bw)
+	root, _ := computeStateRoot(height-1, bw)
 	fmt.Fprintf(bw, "root %x\n", root.GetBytes())
 	_ = bw.Flush()
 }
 
-// rootWriter writes length-delimited fields, so concatenations of different
-// fields can never produce the same byte stream. With dump set it also writes
+// rootWriter writes length-delimited fields, and every variable-length list is
+// preceded by its count (AUD-FINAL M1), so the encoding is prefix-free: two
+// different states can never produce the same byte stream. With dump set it also writes
 // each field as a text line.
 type rootWriter struct {
 	h    hash.Hash
@@ -277,7 +318,7 @@ func sortedAddrKeys[V any](m map[[common.AddressLength]byte]V) [][common.Address
 // snapshots of that height are loaded, accepts the height only if the marker
 // exists and the loaded state hashes to it.
 func StoreStateCommit(height int64) error {
-	root, err := ComputeStateRoot()
+	root, err := ComputeStateRoot(height)
 	if err != nil {
 		return err
 	}
@@ -289,7 +330,7 @@ func VerifyStateCommit(height int64) error {
 	if err != nil || len(want) != common.HashLength {
 		return fmt.Errorf("height %d was never committed (no state commit marker)", height)
 	}
-	root, err := ComputeStateRoot()
+	root, err := ComputeStateRoot(height)
 	if err != nil {
 		return err
 	}

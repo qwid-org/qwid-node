@@ -3,7 +3,6 @@ package transactionServices
 import (
 	"testing"
 
-	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/message"
 	"github.com/qwid-org/qwid-node/tcpip"
@@ -25,16 +24,12 @@ func TestKeepaliveMessageIsValidAndEmpty(t *testing.T) {
 	if !isValid {
 		t.Fatal("keepalive message failed CheckValidMessage - receivers would ban the sender")
 	}
-	txn, err := amsg.(message.TransactionsMessage).GetTransactionsFromBytes(
-		common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
-	if err != nil {
-		t.Fatalf("GetTransactionsFromBytes: %v", err)
+	d := amsg.(message.TransactionsMessage).DecodeTransactionTopic()
+	// A keepalive under any other topic would get its sender penalised (M1).
+	if d.ForeignFields != 0 || d.Undecodable != 0 {
+		t.Fatalf("keepalive decodes with %d foreign field(s) and %d undecodable item(s)", d.ForeignFields, d.Undecodable)
 	}
-	total := 0
-	for _, v := range txn {
-		total += len(v)
-	}
-	if total != 0 {
+	if total := len(d.Transactions); total != 0 {
 		t.Fatalf("keepalive must carry zero transactions, got %d", total)
 	}
 }

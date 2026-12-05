@@ -53,7 +53,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		//defer common.NonceMutex.Unlock()
 		//fmt.Printf("%v", nonceTransaction)
 		//var topic [2]byte
-		txn, err := amsg.(message.TransactionsMessage).GetTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		txn, err := amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
 		if err != nil {
 			return
 		}
@@ -119,14 +119,27 @@ func OnMessage(addr [4]byte, m []byte) {
 			tcpip.ReduceAndCheckIfBanIP(addr)
 			return
 		}
-		if !claimNonce(nonceHash, nonceHeight, h) { // S2-08: concurrent duplicate
-			return
-		}
 		var self common.Address
 		if w := wallet.GetActiveWallet(); w != nil {
 			self = w.MainAddress
 		}
-		if !acceptNonceFrom(mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h) {
+		// AUD-M10: a nonce of another node on a parent other than our tip is
+		// dropped (not penalised) before it claims the replay slots; then
+		// S2-08 and one nonce per validator and height. Our own nonces are
+		// exempt. A narrow race remains: h and the tip hash are read here
+		// without common.BlockMutex, so a rewind running concurrently can
+		// change the tip after this check, and the nonce then records a
+		// replay slot and a stale proof/attestation after the rewind hooks
+		// ran. The next rewind or tip advance clears them (entries below the
+		// tip are pruned); holding BlockMutex on this path would close it.
+		tipHash, terr := blocks.LoadHashOfBlock(h)
+		if terr != nil {
+			tipHash = nil
+			if shouldLogMissingTipHash(common.GetCurrentTimeStampInSecond()) {
+				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
+			}
+		}
+		if !admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h) {
 			return
 		}
 		//delMy := common.GetDelegatedAccount()

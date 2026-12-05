@@ -10,8 +10,8 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
-// GetTransactionsFromBytes drops every transaction it cannot verify and
-// returns the rest without an error, so handleTRAN used to answer
+// The decoder used to drop every transaction it could not verify and return
+// the rest without an error, so handleTRAN used to answer
 // "transaction sent" for a submission it had silently discarded - the wallet
 // reported success for a transfer that never existed (found in the recovery
 // commitment harness: a transfer refused by the dual-key rule).

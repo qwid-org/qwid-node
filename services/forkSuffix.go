@@ -1,0 +1,460 @@
+package services
+
+import (
+	"bytes"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsPool"
+)
+
+// Kept suffix (audit 2026-12-04 H2, step 4).
+//
+// A fork rewind deletes our blocks above the fork point before the branch it
+// makes room for has been downloaded, let alone applied. The pre-rewind gate
+// (syncService.verifyCompetingBlock) admits only an authentic, eligible fork
+// block on a branch that is longer than ours (or better at equal height), but
+// "longer" is shown by headers alone: the peer may still fail to deliver the
+// transactions, or the branch may fail full validation further up. So the
+// removed blocks are kept under common.KeptSuffixDBPrefix, and if the adopted
+// branch stops advancing - our height does not grow along it for
+// ForkAdoptionWindow - before it passes the old height, they are re-applied on
+// top of the fork point with full validation: the old chain comes back. The
+// clock is progress, not wall time since the rewind, so a deep branch whose
+// transactions take long to fetch is never cut off while it keeps arriving,
+// and the window is re-armed when the node starts (a node that was down
+// cannot judge whether the branch stalled).
+//
+// The record is node-local and written before anything is deleted, in one
+// batch with the blocks it names. Every rewind below the record's fork point
+// first extends the record downwards (the blocks between are still the old
+// chain's), so a deeper rewind - another fork, the startup consistency check -
+// never strands it. The restore is idempotent: it rewinds to the fork point
+// and re-applies, and clears the record last, so a crash mid-restore restarts
+// it on the next round.
+
+// ForkAdoptionWindow is how long an adopted branch may go without advancing
+// before the kept blocks are re-applied.
+var ForkAdoptionWindow = 5 * time.Minute
+
+// ForkAdoption describes the branch a fork rewind makes room for.
+type ForkAdoption struct {
+	// Required is the height the adopted branch must reach: one above our
+	// old tip for a longer branch, our old tip for a better one at equal
+	// height.
+	Required int64
+	// ForkBlock is the hash of the adopted branch's first block, at
+	// ForkHeight. Progress counts only while our chain holds it there; after
+	// a restore of a branch that never advanced the node refuses it
+	// (IsAbandonedFork).
+	ForkBlock  []byte
+	ForkHeight int64
+}
+
+type keptSuffixMeta struct {
+	ForkParent int64
+	ParentHash []byte
+	OldTip     int64
+	Required   int64
+	ForkBlock  []byte
+	ForkHeight int64
+	// Progress is the highest height reached along the adopted branch,
+	// ProgressAt (unix seconds) when it was reached or the window re-armed.
+	Progress   int64
+	ProgressAt int64
+	// Advanced records that at least one block of the adopted branch was
+	// applied: a branch that was being delivered is not refused after a
+	// restore.
+	Advanced bool
+}
+
+const keptMetaLen = 8 + common.HashLength + 8 + 8 + common.HashLength + 8 + 8 + 8 + 1
+
+func keptMetaKey() []byte {
+	return append(common.KeptSuffixDBPrefix[:], []byte("META")...)
+}
+
+func keptBlockKey(h int64) []byte {
+	return append(common.KeptSuffixDBPrefix[:], common.GetByteInt64(h)...)
+}
+
+func (m keptSuffixMeta) marshal() []byte {
+	b := make([]byte, 0, keptMetaLen)
+	b = append(b, common.GetByteInt64(m.ForkParent)...)
+	b = append(b, fixedHash(m.ParentHash)...)
+	b = append(b, common.GetByteInt64(m.OldTip)...)
+	b = append(b, common.GetByteInt64(m.Required)...)
+	b = append(b, fixedHash(m.ForkBlock)...)
+	b = append(b, common.GetByteInt64(m.ForkHeight)...)
+	b = append(b, common.GetByteInt64(m.Progress)...)
+	b = append(b, common.GetByteInt64(m.ProgressAt)...)
+	adv := byte(0)
+	if m.Advanced {
+		adv = 1
+	}
+	return append(b, adv)
+}
+
+func fixedHash(h []byte) []byte {
+	out := make([]byte, common.HashLength)
+	copy(out, h)
+	return out
+}
+
+func unmarshalKeptMeta(b []byte) (keptSuffixMeta, error) {
+	if len(b) != keptMetaLen {
+		return keptSuffixMeta{}, fmt.Errorf("kept-suffix record has %d bytes, want %d", len(b), keptMetaLen)
+	}
+	i64 := func(o int) int64 { return common.GetInt64FromByte(b[o : o+8]) }
+	m := keptSuffixMeta{ForkParent: i64(0)}
+	o := 8
+	m.ParentHash = append([]byte{}, b[o:o+common.HashLength]...)
+	o += common.HashLength
+	m.OldTip, m.Required = i64(o), i64(o+8)
+	o += 16
+	m.ForkBlock = append([]byte{}, b[o:o+common.HashLength]...)
+	o += common.HashLength
+	m.ForkHeight, m.Progress, m.ProgressAt = i64(o), i64(o+8), i64(o+16)
+	m.Advanced = b[o+24] == 1
+	return m, nil
+}
+
+func loadKeptMeta() (keptSuffixMeta, bool) {
+	b, err := database.MainDB.Get(keptMetaKey())
+	if err != nil || len(b) == 0 {
+		return keptSuffixMeta{}, false
+	}
+	m, err := unmarshalKeptMeta(b)
+	if err != nil {
+		logger.GetLogger().Println(err, "- dropping it")
+		clearKeptSuffix()
+		return keptSuffixMeta{}, false
+	}
+	return m, true
+}
+
+// HasKeptSuffix reports whether a fork rewind's removed blocks are being kept.
+func HasKeptSuffix() bool {
+	_, ok := loadKeptMeta()
+	return ok
+}
+
+// storeKept writes the blocks (from, to] of our chain and the record in one
+// batch: a record never names blocks that are not stored.
+func storeKept(from, to int64, m keptSuffixMeta) error {
+	b := database.NewBatch()
+	for h := from + 1; h <= to; h++ {
+		bl, err := blocks.LoadBlock(h)
+		if err != nil {
+			return fmt.Errorf("cannot keep block %d: %w", h, err)
+		}
+		b.Put(keptBlockKey(h), bl.GetBytes())
+	}
+	b.Put(keptMetaKey(), m.marshal())
+	return database.MainDB.CommitBatch(b)
+}
+
+func clearKeptSuffix() {
+	keys, err := database.MainDB.LoadAllKeys(common.KeptSuffixDBPrefix[:])
+	if err != nil {
+		logger.GetLogger().Println("cannot list the kept suffix:", err)
+		return
+	}
+	b := database.NewBatch()
+	for _, k := range keys {
+		b.Delete(k)
+	}
+	if err := database.MainDB.CommitBatch(b); err != nil {
+		logger.GetLogger().Println("cannot clear the kept suffix:", err)
+	}
+}
+
+// keepSuffixBeforeRewind runs inside a rewind to target, before anything is
+// deleted. With a record present it extends the record down to target when
+// the rewind goes below its fork point, and a fork rewind (adopt != nil)
+// re-targets it at the newly adopted branch: the old tip, and so the height to
+// pass, stay those of our original chain. Without a record, a fork rewind
+// starts one keeping every block above target.
+func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
+	parentHash, err := blocks.LoadHashOfBlock(target)
+	if err != nil {
+		return
+	}
+	now := time.Now().Unix()
+	if m, ok := loadKeptMeta(); ok {
+		from := m.ForkParent
+		if target < from {
+			m.ForkParent, m.ParentHash = target, parentHash
+		}
+		if adopt != nil {
+			m.Required = max(m.Required, adopt.Required)
+			m.ForkBlock, m.ForkHeight = adopt.ForkBlock, adopt.ForkHeight
+			m.Progress, m.ProgressAt, m.Advanced = target, now, false
+		} else if target >= from {
+			return
+		}
+		if err := storeKept(target, from, m); err != nil {
+			logger.GetLogger().Println("cannot extend the kept suffix down to", target, ":", err, "- dropping it")
+			clearKeptSuffix()
+		}
+		return
+	}
+	if adopt == nil {
+		return
+	}
+	tip, err := blocks.LastHeightStoredInBlocks()
+	if err != nil || tip <= target {
+		return
+	}
+	m := keptSuffixMeta{
+		ForkParent: target,
+		ParentHash: parentHash,
+		OldTip:     tip,
+		Required:   adopt.Required,
+		ForkBlock:  adopt.ForkBlock,
+		ForkHeight: adopt.ForkHeight,
+		Progress:   target,
+		ProgressAt: now,
+	}
+	if err := storeKept(target, tip, m); err != nil {
+		// Degrade to the old behaviour rather than abort a rewind whose
+		// target state may already be loaded.
+		logger.GetLogger().Println("cannot keep blocks", target+1, "..", tip, "before the fork rewind:", err)
+		clearKeptSuffix()
+		return
+	}
+	keptArmed.Store(true)
+	logger.GetLogger().Printf("kept blocks %d..%d: re-applied if the adopted branch stops advancing for %s before it reaches %d",
+		target+1, tip, ForkAdoptionWindow, adopt.Required)
+}
+
+// RewindForFork rewinds to forkParent to adopt a branch that passed the
+// pre-rewind gate, keeping the removed blocks (see above).
+func RewindForFork(forkParent int64, adopt ForkAdoption) {
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
+	resetAccountsAndBlocksSyncLocked(forkParent, &adopt)
+}
+
+var (
+	abandonedForksMutex sync.Mutex
+	abandonedForks      = map[[common.HashLength]byte]time.Time{}
+)
+
+const (
+	maxAbandonedForks = 64
+	// abandonedForkMemory is how long a branch given up on stays refused: long
+	// enough that one shown but never delivered cannot rewind the node over
+	// and over, short enough that a genuine branch that was merely slow to
+	// arrive is taken once the network has moved on along it.
+	abandonedForkMemory = time.Hour
+)
+
+func markAbandonedFork(hash []byte) {
+	var k [common.HashLength]byte
+	copy(k[:], hash)
+	abandonedForksMutex.Lock()
+	defer abandonedForksMutex.Unlock()
+	now := time.Now()
+	for h, at := range abandonedForks {
+		if now.Sub(at) > abandonedForkMemory {
+			delete(abandonedForks, h)
+		}
+	}
+	if len(abandonedForks) >= maxAbandonedForks {
+		abandonedForks = map[[common.HashLength]byte]time.Time{}
+	}
+	abandonedForks[k] = now
+}
+
+// IsAbandonedFork reports whether hash is the first block of a branch this
+// node adopted and then gave up on within the last abandonedForkMemory,
+// because it did not pass the old height in time. The gate refuses it, so a
+// branch shown but never delivered cannot rewind the node again and again.
+func IsAbandonedFork(hash []byte) bool {
+	var k [common.HashLength]byte
+	copy(k[:], hash)
+	abandonedForksMutex.Lock()
+	defer abandonedForksMutex.Unlock()
+	at, ok := abandonedForks[k]
+	return ok && time.Since(at) <= abandonedForkMemory
+}
+
+// RestoreKeptSuffixIfDue settles the kept suffix: dropped once the node has
+// reached the height the adopted branch had to pass, re-applied once the
+// window has run out without that. Returns true when it re-applied blocks.
+// Takes common.BlockMutex; the caller must not hold it.
+func RestoreKeptSuffixIfDue(now time.Time) bool {
+	if _, ok := loadKeptMeta(); !ok {
+		return false
+	}
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
+	m, ok := loadKeptMeta()
+	if !ok {
+		return false
+	}
+	h := common.GetHeight()
+	if h >= m.Required {
+		logger.GetLogger().Println("the adopted branch reached height", m.Required, "- dropping the kept blocks")
+		clearKeptSuffix()
+		return false
+	}
+	// A node that was down cannot tell whether the branch stalled: the
+	// window starts again with this process.
+	if !keptArmed.Load() {
+		keptArmed.Store(true)
+		m.Progress, m.ProgressAt = h, now.Unix()
+		saveKeptMeta(m)
+		return false
+	}
+	if h > m.Progress && onAdoptedBranch(m) {
+		m.Progress, m.ProgressAt, m.Advanced = h, now.Unix(), true
+		saveKeptMeta(m)
+		return false
+	}
+	if now.Unix()-m.ProgressAt < int64(ForkAdoptionWindow/time.Second) {
+		return false
+	}
+	return restoreKeptSuffixLocked(m)
+}
+
+// keptArmed: this process has started the record's progress window (a fork
+// rewind it made, or the first look after a start).
+var keptArmed atomic.Bool
+
+// onAdoptedBranch: our chain holds the adopted branch's first block.
+func onAdoptedBranch(m keptSuffixMeta) bool {
+	got, err := blocks.LoadHashOfBlock(m.ForkHeight)
+	return err == nil && bytes.Equal(got, fixedHash(m.ForkBlock))
+}
+
+func saveKeptMeta(m keptSuffixMeta) {
+	if err := database.MainDB.Put(keptMetaKey(), m.marshal()); err != nil {
+		logger.GetLogger().Println("cannot update the kept-suffix record:", err)
+	}
+}
+
+func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
+	ourParent, err := blocks.LoadHashOfBlock(m.ForkParent)
+	if err != nil || !bytes.Equal(ourParent, m.ParentHash) {
+		logger.GetLogger().Println("our chain no longer holds the kept blocks' parent", m.ForkParent, "- dropping them")
+		clearKeptSuffix()
+		return false
+	}
+	logger.GetLogger().Printf("the adopted branch stopped below height %d - re-applying our blocks %d..%d",
+		m.Required, m.ForkParent+1, m.OldTip)
+	// A branch that never delivered a block is refused for a while; one
+	// that was being delivered may be the network's, merely slow, and stays
+	// adoptable.
+	if !m.Advanced {
+		markAbandonedFork(m.ForkBlock)
+	}
+	// Back to the fork point; a rewind that lands lower extends the record.
+	resetAccountsAndBlocksSyncLocked(m.ForkParent, nil)
+	m, ok := loadKeptMeta()
+	if !ok {
+		return false
+	}
+	base := common.GetHeight()
+	if base > m.ForkParent || base < 0 {
+		logger.GetLogger().Println("cannot rewind to the kept blocks' parent", m.ForkParent, "- dropping them")
+		clearKeptSuffix()
+		return false
+	}
+	// One D0 sweep for the whole re-application, at its end (audit
+	// 2026-12-04, D0 leak): a later kept block may need a released body.
+	applied := func() int {
+		defer transactionsPool.BeginBlockBatch()()
+		return reapplyKept(base, m.OldTip)
+	}()
+	clearKeptSuffix()
+	logger.GetLogger().Printf("re-applied %d kept block(s); height %d", applied, common.GetHeight())
+	return applied > 0
+}
+
+// applyKeptBlock applies one kept block on parent with the sync path's full
+// validation and stores it. A variable only so tests can apply blocks of a
+// synthetic chain.
+var applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
+	trie, err := blocks.CheckBaseBlock(*bl, parent, false)
+	defer trie.Destroy()
+	if err != nil {
+		return fmt.Errorf("verification fails: %w", err)
+	}
+	if err := blocks.CheckBlockAndTransferFunds(bl, parent, trie, false); err != nil {
+		return err
+	}
+	return bl.StoreBlock()
+}
+
+// reapplyKept applies the kept blocks (base, top] in order, storing the state
+// snapshots every NumberOfHashesInBucket blocks and at the end, like sync. A block that fails stops it: the
+// state goes back to the last stored one and sync takes over from there.
+func reapplyKept(base, top int64) int {
+	parent, err := blocks.LoadBlock(base)
+	if err != nil {
+		logger.GetLogger().Println("cannot load block", base, "to re-apply the kept blocks:", err)
+		return 0
+	}
+	applied := 0
+	for h := base + 1; h <= top; h++ {
+		raw, err := database.MainDB.Get(keptBlockKey(h))
+		if err != nil || len(raw) == 0 {
+			logger.GetLogger().Println("kept block", h, "is missing:", err)
+			break
+		}
+		bl, err := (&blocks.Block{}).GetFromBytes(raw)
+		if err != nil || bl.GetHeader().Height != h || !bytes.Equal(bl.GetHeader().PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
+			logger.GetLogger().Println("kept block", h, "does not decode or does not link:", err)
+			break
+		}
+		if err := applyKeptBlock(&bl, parent); err != nil {
+			logger.GetLogger().Println("cannot re-apply kept block", h, ":", err)
+			// The failed application may have changed the state: back to
+			// the last stored one.
+			clearKeptSuffix()
+			resetAccountsAndBlocksSyncLocked(parent.GetHeader().Height, nil)
+			return applied
+		}
+		common.SetHeight(h)
+		parent = bl
+		applied++
+		// Snapshots per bucket, as sync stores them per batch: a failure
+		// further up then falls back only this far.
+		if int64(applied)%common.NumberOfHashesInBucket == 0 {
+			storeStateSnapshots(h)
+		}
+	}
+	if applied > 0 {
+		storeStateSnapshots(common.GetHeight())
+	}
+	return applied
+}
+
+// storeStateSnapshots stores the state at h in the order a sync batch does,
+// the state commit marker last.
+func storeStateSnapshots(h int64) {
+	if err := account.StoreAccounts(h); err != nil {
+		logger.GetLogger().Println(err)
+	}
+	if err := blocks.CommitEVMStateIfChanged(h); err != nil {
+		logger.GetLogger().Println("cannot store EVM state", err)
+	}
+	if err := account.StoreStakingAccounts(h); err != nil {
+		logger.GetLogger().Println(err)
+	}
+	if err := account.StoreDexAccounts(h); err != nil {
+		logger.GetLogger().Println(err)
+	}
+	if err := blocks.StoreStateCommit(h); err != nil {
+		logger.GetLogger().Println("cannot store state commit marker", err)
+	}
+}

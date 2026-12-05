@@ -263,6 +263,7 @@ func main() {
 	if len(bootstrapPeers) > 0 {
 		logger.GetLogger().Println("Connecting to bootstrap peers:", bootstrapPeers)
 		for _, ip := range bootstrapPeers {
+			tcpip.AddOperatorPeer(ip) // NP-H12: operator-configured, exempt from the discovery scope
 			bootstrapDialer.connectToPeer(ip)
 		}
 	}

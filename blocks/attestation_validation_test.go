@@ -29,7 +29,7 @@ func TestAuthenticateAttestationsAcceptsAFreshSignedNonce(t *testing.T) {
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
 	blk, parent := attestationBlock(t, attestationFor(t, k, 5, 100, common.Hash{0x11}))
-	if err := AuthenticateAttestations(blk, parent); err != nil {
+	if err := AuthenticateAttestations(blk, parent, parent.GetHeader().Height); err != nil {
 		t.Fatalf("a fresh, signed attestation was refused: %v", err)
 	}
 }
@@ -54,7 +54,7 @@ func TestAuthenticateAttestationsRefusals(t *testing.T) {
 	}
 	for name, c := range cases {
 		blk, parent := attestationBlock(t, c.atts...)
-		err := AuthenticateAttestations(blk, parent)
+		err := AuthenticateAttestations(blk, parent, parent.GetHeader().Height)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("an attestation with %s: err = %v, want one mentioning %q", name, err, c.want)
 		}
@@ -69,7 +69,7 @@ func TestAttestationsOverTheBudgetAreRefused(t *testing.T) {
 	t.Cleanup(func() { common.MaxAttestationBudgetBytes = saved })
 	k := registeredStageBKey(t)
 	blk, parent := attestationBlock(t, attestationFor(t, k, 5, 100, common.Hash{0x11}))
-	if err := AuthenticateAttestations(blk, parent); err == nil || !strings.Contains(err.Error(), "budget") {
+	if err := AuthenticateAttestations(blk, parent, parent.GetHeader().Height); err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("attestations over the budget: err = %v, want a budget error", err)
 	}
 }
@@ -81,7 +81,7 @@ func TestAttestationsAreRefusedWhileSwitchedOff(t *testing.T) {
 	att := attestationFor(t, k, 5, 100, common.Hash{0x11})
 	common.AttestationSlots = 0
 	blk, parent := attestationBlock(t, att)
-	if err := AuthenticateAttestations(blk, parent); err == nil {
+	if err := AuthenticateAttestations(blk, parent, parent.GetHeader().Height); err == nil {
 		t.Fatal("a block carried attestations while they are switched off")
 	}
 }
