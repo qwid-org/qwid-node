@@ -1,0 +1,396 @@
+// Package qwid is the sale bot's QWID-node side: which recipients a delivery
+// must never go to, how a delivery is built and signed, how the node's DETS
+// locations map onto the bot's states, and a thin RPC client.
+//
+// It changes nothing on the node: every request is one the website or the
+// wallets already send.
+package qwid
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
+	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/wallet"
+)
+
+// Location is where the node says a delivery is.
+type Location int
+
+const (
+	LocUnknown  Location = iota // the node knows no such transaction
+	LocPending                  // waiting for a block: pool_db, memory_main
+	LocInEscrow                 // in a block, value held in escrow: confirmed_db+escrow, memory_escrow
+	LocSettled                  // in a block, nothing outstanding: confirmed_db
+	LocVoided                   // value never moved: cancelled, expired
+	LocOther                    // any other state (multisig, a string this bot does not know)
+)
+
+func (l Location) String() string {
+	switch l {
+	case LocUnknown:
+		return "unknown"
+	case LocPending:
+		return "pending"
+	case LocInEscrow:
+		return "in-escrow"
+	case LocSettled:
+		return "settled"
+	case LocVoided:
+		return "voided"
+	}
+	return "other"
+}
+
+// ParseDETSLocation reads the node's DETS reply for a 32-byte hash:
+// "TX" + 1 byte length + location + transaction bytes, or a bare "TX" when the
+// node has no such transaction (rpc/server/server.go handleDETS, txLocation).
+// Anything else - "Timeout", an error text, a truncated reply - is an error,
+// never LocUnknown: "unknown" is what lets a caller conclude a broadcast was
+// lost.
+func ParseDETSLocation(reply []byte) (Location, error) {
+	if len(reply) < 2 || string(reply[:2]) != "TX" {
+		return LocUnknown, fmt.Errorf("unexpected DETS reply: %.40q", reply)
+	}
+	if len(reply) == 2 {
+		return LocUnknown, nil
+	}
+	n := int(reply[2])
+	if n == 0 || len(reply) < 3+n {
+		return LocUnknown, fmt.Errorf("malformed DETS location: %.40q", reply)
+	}
+	switch string(reply[3 : 3+n]) {
+	case "pool_db", "memory_main":
+		return LocPending, nil
+	case "confirmed_db+escrow", "memory_escrow":
+		return LocInEscrow, nil
+	case "confirmed_db":
+		return LocSettled, nil
+	case "cancelled", "expired":
+		return LocVoided, nil
+	}
+	return LocOther, nil
+}
+
+// RecipientRefusal says why a plain transfer must not go to addr, or "" when
+// it may. Each refused address is one where a plain transfer stakes, withdraws,
+// trades, runs the EVM or vanishes instead of delivering. tokens are the DEX's
+// registered token contracts (RPC LTKN); hot is the sale account itself.
+//
+// Arbitrary contracts that are not registered tokens cannot be recognised
+// through the node's RPC; that residual risk is accepted (design spec).
+func RecipientRefusal(addr, hot common.Address, tokens map[common.Address]bool) string {
+	b := addr.GetBytes()
+	if len(b) != common.AddressLength {
+		return "not a 20-byte address"
+	}
+	if allZero(b[:common.AddressLength-2]) {
+		return "zero or precompile address"
+	}
+	if n, err := account.IntDelegatedAccountFromAddress(addr); err == nil && n > 0 {
+		switch {
+		case n < 256:
+			return fmt.Sprintf("delegated account %d: a transfer would stake", n)
+		case n < 512:
+			return fmt.Sprintf("delegated account %d: a transfer would withdraw rewards", n)
+		}
+		return fmt.Sprintf("delegated account %d: a transfer would be a DEX operation", n)
+	}
+	// Defence in depth: the delegated-account shape itself (non-zero first two
+	// bytes, eighteen zero bytes), whatever the helper above accepts.
+	if allZero(b[2:]) {
+		return "delegated-account-shaped address"
+	}
+	if dex := common.GetDexAccountAddress(); bytes.Equal(b, dex.GetBytes()) {
+		return "the DEX account"
+	}
+	if common.IsRecoveryAddress(addr) {
+		return "a key-recovery address"
+	}
+	// By bytes: Address also carries a Primary flag, which says nothing about
+	// where a transfer goes, so a map lookup could miss a token.
+	for t, registered := range tokens {
+		if registered && t.ByteValue == addr.ByteValue {
+			return "a registered DEX token contract"
+		}
+	}
+	if bytes.Equal(b, hot.GetBytes()) {
+		return "the sale account itself"
+	}
+	return ""
+}
+
+func allZero(b []byte) bool {
+	for _, x := range b {
+		if x != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// registeredKeys returns the identity's registered keys and commitments (RPC
+// PUBA, public). A variable so tests need no node.
+var registeredKeys = func(a common.Address) (wallet.RegisteredKeys, error) {
+	return wallet.ParsePUBA(clientrpc.Call(common.BytesToLenAndBytes(append([]byte("PUBA"), a.GetBytes()...))))
+}
+
+// BuildDelivery builds and signs the plain transfer of amount base units from
+// w's main address to `to`: no OptData (OptData to a non-delegated recipient
+// runs the EVM), no key, no lock; signed with the live scheme; the escrow hold
+// fee included. senderAccount is the sale account's bare account encoding (the
+// DETS "AC" reply without its prefix); it must be that account, so the hold fee
+// can never be skipped silently. The returned hash identifies txBytes.
+//
+// Every call yields a new hash (random Nonce): the caller must store the
+// result before broadcasting and never call this twice for one purchase.
+func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int64, senderAccount []byte) (hash [32]byte, txBytes []byte, err error) {
+	if w == nil {
+		return hash, nil, errors.New("no wallet")
+	}
+	if amount <= 0 {
+		return hash, nil, fmt.Errorf("amount must be positive, got %d", amount)
+	}
+	sender := w.MainAddress
+	if r := RecipientRefusal(to, sender, nil); r != "" {
+		return hash, nil, fmt.Errorf("refused recipient %x: %s", to.GetBytes(), r)
+	}
+	var acc account.Account
+	if err := acc.Unmarshal(senderAccount); err != nil {
+		return hash, nil, fmt.Errorf("sender account unreadable: %w", err)
+	}
+	if !bytes.Equal(acc.Address[:], sender.GetBytes()) {
+		return hash, nil, fmt.Errorf("sender account bytes are for %x, not %x", acc.Address[:], sender.GetBytes())
+	}
+
+	primary := !common.IsPaused()
+	tx := transactionsDefinition.Transaction{
+		TxData: transactionsDefinition.TxData{
+			Recipient:                  to,
+			Amount:                     amount,
+			OptData:                    nil,
+			Pubkey:                     common.PubKey{},
+			DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
+		},
+		TxParam: transactionsDefinition.TxParam{
+			ChainID:     common.GetChainID(),
+			Sender:      sender,
+			SendingTime: common.GetCurrentTimeStampInSecond(),
+			Nonce:       common.RandomNonce(),
+		},
+		Height:   height,
+		GasPrice: 1,
+	}
+	tx.GasUsage = tx.GasUsageEstimate()
+	if err := transactionsDefinition.ApplyHoldFee(&tx, transactionsDefinition.RequiredHoldFee(tx, acc, true)); err != nil {
+		return hash, nil, err
+	}
+	if err := tx.CalcHashAndSet(); err != nil {
+		return hash, nil, err
+	}
+
+	keys, err := registeredKeys(sender)
+	if err != nil {
+		return hash, nil, fmt.Errorf("cannot read the sale account's keys: %w", err)
+	}
+	signingPaused := (primary && common.IsPaused()) || (!primary && common.IsPaused2())
+	if r := wallet.SendRefusal(keys, false, false, signingPaused); r != "" {
+		return hash, nil, errors.New(r)
+	}
+	if err := tx.Sign(w, primary); err != nil {
+		return hash, nil, err
+	}
+	copy(hash[:], tx.Hash.GetBytes())
+	return hash, tx.GetBytes(), nil
+}
+
+// PendingTx is one entry of the node's PEND answer.
+type PendingTx struct {
+	Hash      [32]byte
+	Recipient common.Address
+	Amount    int64 // base units
+	Pool      string
+}
+
+// Client is what the sale engine needs from a QWID node.
+type Client interface {
+	Height() (int64, error)
+	Balance(common.Address) (int64, error)
+	Location(hash [32]byte) (Location, error)
+	Broadcast(txBytes []byte) error
+	PendingFrom(common.Address) ([]PendingTx, error)
+	Tokens() (map[common.Address]bool, error)
+}
+
+// RPCClient is Client over the node's wallet RPC (clientrpc.ConnectRPC must be
+// running). PEND and LTKN are signed with W: PEND names the sale account, so
+// the node checks the request against that account's registered key; LTKN
+// against the wallets on the node's machine.
+type RPCClient struct {
+	W    *wallet.Wallet
+	call func([]byte) []byte
+}
+
+var _ Client = (*RPCClient)(nil)
+
+func NewRPCClient(w *wallet.Wallet) *RPCClient {
+	return &RPCClient{W: w, call: clientrpc.Call}
+}
+
+func (c *RPCClient) request(line []byte) []byte {
+	call := c.call
+	if call == nil {
+		call = clientrpc.Call
+	}
+	return call(wallet.SignRPCRequest(c.W, line))
+}
+
+func (c *RPCClient) Height() (int64, error) {
+	reply := c.request([]byte("STAT"))
+	var st statistics.Stats
+	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
+		return 0, fmt.Errorf("STAT: %w (reply %.40q)", err, reply)
+	}
+	return st.Height, nil
+}
+
+func (c *RPCClient) Balance(a common.Address) (int64, error) {
+	reply := c.request(append([]byte("DETS"), a.GetBytes()...))
+	if len(reply) < 2 || string(reply[:2]) != "AC" {
+		return 0, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
+	}
+	var acc account.Account
+	if err := acc.Unmarshal(reply[2:]); err != nil {
+		return 0, fmt.Errorf("DETS account: %w", err)
+	}
+	return acc.Balance, nil
+}
+
+// Account returns a's bare account encoding, as BuildDelivery takes it.
+func (c *RPCClient) Account(a common.Address) ([]byte, error) {
+	reply := c.request(append([]byte("DETS"), a.GetBytes()...))
+	if len(reply) < 2 || string(reply[:2]) != "AC" {
+		return nil, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
+	}
+	return reply[2:], nil
+}
+
+func (c *RPCClient) Location(hash [32]byte) (Location, error) {
+	return ParseDETSLocation(c.request(append([]byte("DETS"), hash[:]...)))
+}
+
+// Broadcast submits signed transaction bytes (from BuildDelivery) unchanged.
+func (c *RPCClient) Broadcast(txBytes []byte) error {
+	var tx transactionsDefinition.Transaction
+	tx, rest, err := tx.GetFromBytes(txBytes)
+	if err != nil {
+		return fmt.Errorf("transaction bytes: %w", err)
+	}
+	if len(rest) != 0 || !tx.HashMatchesBody() {
+		return errors.New("transaction bytes are not one well-formed transaction")
+	}
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		return err
+	}
+	return clientrpc.TransactionAccepted(c.request(append([]byte("TRAN"), msg.GetBytes()...)))
+}
+
+func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
+	reply := c.request(append([]byte("PEND"), a.GetBytes()...))
+	var raw []struct {
+		Hash      string      `json:"hash"`
+		Recipient string      `json:"recipient"`
+		Amount    json.Number `json:"amount"`
+		Pool      string      `json:"pool"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(reply))
+	dec.UseNumber()
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("PEND: %w (reply %.40q)", err, reply)
+	}
+	out := make([]PendingTx, 0, len(raw))
+	for _, r := range raw {
+		var p PendingTx
+		hb, err := hex.DecodeString(r.Hash)
+		if err != nil || len(hb) != common.HashLength {
+			return nil, fmt.Errorf("PEND: bad hash %q", r.Hash)
+		}
+		copy(p.Hash[:], hb)
+		rb, err := hex.DecodeString(r.Recipient)
+		if err != nil {
+			return nil, fmt.Errorf("PEND: bad recipient %q", r.Recipient)
+		}
+		if err := p.Recipient.Init(rb); err != nil {
+			return nil, fmt.Errorf("PEND: bad recipient %q: %w", r.Recipient, err)
+		}
+		if p.Amount, err = qwdToBaseUnits(r.Amount); err != nil {
+			return nil, fmt.Errorf("PEND: amount %q: %w", r.Amount, err)
+		}
+		p.Pool = r.Pool
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// qwdToBaseUnits converts PEND's amount (float64 QWD, Amount/1e8 on the node)
+// to base units. The JSON number is read as an exact decimal and rounded to
+// the nearest base unit, so every amount below 2^53 base units comes back
+// exactly; the delivery hash, not the amount, is what identifies a delivery.
+func qwdToBaseUnits(n json.Number) (int64, error) {
+	r, ok := new(big.Rat).SetString(string(n))
+	if !ok {
+		return 0, errors.New("not a number")
+	}
+	r.Mul(r, big.NewRat(100_000_000, 1))
+	// Round half away from zero.
+	num, den := r.Num(), r.Denom()
+	q, m := new(big.Int).QuoRem(num, den, new(big.Int))
+	if new(big.Int).Mul(new(big.Int).Abs(m), big.NewInt(2)).Cmp(den) >= 0 {
+		if num.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		} else {
+			q.Add(q, big.NewInt(1))
+		}
+	}
+	if !q.IsInt64() {
+		return 0, errors.New("out of range")
+	}
+	return q.Int64(), nil
+}
+
+// Tokens returns the DEX's registered token contracts. An empty reply is the
+// node's answer for "none"; anything that is not that or a JSON object is an
+// error, never an empty set.
+func (c *RPCClient) Tokens() (map[common.Address]bool, error) {
+	reply := c.request([]byte("LTKN"))
+	out := map[common.Address]bool{}
+	if len(reply) == 0 {
+		return out, nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(reply, &raw); err != nil {
+		return nil, fmt.Errorf("LTKN: %w (reply %.40q)", err, reply)
+	}
+	for k := range raw {
+		b, err := hex.DecodeString(k)
+		if err != nil {
+			return nil, fmt.Errorf("LTKN: bad token address %q", k)
+		}
+		var a common.Address
+		if err := a.Init(b); err != nil {
+			return nil, fmt.Errorf("LTKN: bad token address %q: %w", k, err)
+		}
+		out[a] = true
+	}
+	return out, nil
+}
