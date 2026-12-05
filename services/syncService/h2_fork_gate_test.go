@@ -7,6 +7,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/message"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
@@ -296,4 +297,82 @@ func TestH2ForkAnswerWithoutEvidenceDoesNotRewind(t *testing.T) {
 	OnMessage(requestedPeer, shMessage(heightsFrom(57, 4), []blocks.Block{chain[57], chain[58], branch[0], branch[1]}))
 
 	assertChainIntact(t, 60)
+}
+
+// Fix round 1: the headers above the fork block must come from eligible
+// producers too. Here the fork block is valid and eligible, but the blocks
+// that make its branch "longer" are signed by a registered key with no stake
+// - with Sybil keys over every delegated id anyone could build them.
+func TestH2IneligibleSuffixHeadersDoNotRewind(t *testing.T) {
+	var stranger *h2Key
+	chain, k := withH2Chain(t, func() *h2Key {
+		stranger = newH2Key(t)
+		return newH2Key(t)
+	})
+	fork := h2Block(t, k, chain[58], 0)
+	b60 := h2Block(t, stranger, fork, 0)
+	b61 := h2Block(t, stranger, b60, 0)
+	recordHeaderRequest(requestedPeer, 50, 70)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(59, 3), []blocks.Block{fork, b60, b61}))
+
+	assertChainIntact(t, 60)
+}
+
+// withForkDepthCap lowers common.MaxForkRewindDepth for one test.
+func withForkDepthCap(t *testing.T, depth int64) {
+	t.Helper()
+	saved := common.MaxForkRewindDepth
+	common.MaxForkRewindDepth = depth
+	t.Cleanup(func() { common.MaxForkRewindDepth = saved })
+}
+
+// Fix round 1: a fork whose common ancestor lies deeper than
+// MaxForkRewindDepth below our tip is not adopted, even from a valid, eligible,
+// longer branch.
+func TestH2ForkDeeperThanTheCapDoesNotRewind(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withForkDepthCap(t, 5)
+	branch := h2Branch(t, k, chain[49], 12, 0) // 50..61, ancestor 49: 11 below our 60
+	recordHeaderRequest(requestedPeer, 40, 70)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(50, 12), branch))
+
+	assertChainIntact(t, 60)
+}
+
+// ... nor is the fork walk followed past the cap.
+func TestH2ForkWalkStopsAtTheCap(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withForkDepthCap(t, 5)
+	branch := h2Branch(t, k, chain[49], 12, 0) // 50..61
+	recordHeaderRequest(requestedPeer, 50, 70)
+	out := withSyncSendChannel(t)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(59, 3), branch[9:]))
+
+	var from, to int64
+	select {
+	case sent := <-out:
+		_, amsg := message.CheckValidMessage(sent[4:])
+		from = common.GetInt64FromByte(amsg.GetTransactionsBytes()[[2]byte{'B', 'H'}][0])
+		to = common.GetInt64FromByte(amsg.GetTransactionsBytes()[[2]byte{'E', 'H'}][0])
+	default:
+		t.Fatal("no fork header request was sent for a fork that may lie within the cap")
+	}
+	if from < 55 {
+		t.Fatalf("fork request starts at %d, below the cap's floor 55", from)
+	}
+	lastForkHeaderRequestMutex.Lock()
+	delete(lastForkHeaderRequest, requestedPeer)
+	lastForkHeaderRequestMutex.Unlock()
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(from, int(to-from+1)), branch[from-50:to-49]))
+
+	assertChainIntact(t, 60)
+	select {
+	case sent := <-out:
+		t.Fatalf("the fork walk went on past the cap: %q", sent)
+	default:
+	}
 }

@@ -168,3 +168,92 @@ func TestH2PlainRewindKeepsNothing(t *testing.T) {
 
 	require.False(t, HasKeptSuffix())
 }
+
+// adoptBranchBlocks stores blocks of the adopted branch on top of our tip up
+// to height top, as sync would, and returns the first one's hash.
+func adoptBranchBlocks(t *testing.T, top int64) []byte {
+	t.Helper()
+	prev, err := blocks.LoadBlock(common.GetHeight())
+	require.NoError(t, err)
+	var first []byte
+	for h := common.GetHeight() + 1; h <= top; h++ {
+		bl := linkedBlock(t, h, prev.BlockHash, prev.GetBlockSupply(), 0xB)
+		require.NoError(t, bl.StoreBlock())
+		common.SetHeight(h)
+		if first == nil {
+			first = bl.BlockHash.GetBytes()
+		}
+		prev = bl
+	}
+	return first
+}
+
+// The window counts from the adopted branch's last progress, not from the
+// rewind: a branch that keeps arriving is never cut off, however long it
+// takes, and is not refused when it finally stalls.
+func TestH2AdoptionThatKeepsProgressingIsNotRestored(t *testing.T) {
+	ours := withKeptSuffixChain(t)
+	b6 := linkedBlock(t, 6, common.GetHashFromBytes(ours[5]), 1_000_000_000, 0xB)
+
+	RewindForFork(5, ForkAdoption{Required: 11, ForkBlock: b6.BlockHash.GetBytes(), ForkHeight: 6})
+	t0 := time.Now()
+	step := ForkAdoptionWindow - time.Minute
+	for i, top := range []int64{6, 7, 8} {
+		adoptBranchBlocks(t, top)
+		now := t0.Add(time.Duration(i+1) * step)
+		require.False(t, RestoreKeptSuffixIfDue(now), "a branch still advancing is not restored")
+		require.Equal(t, top, common.GetHeight())
+	}
+	// 3 x 4 min after the rewind - well past one window - still adopted.
+	require.True(t, HasKeptSuffix())
+
+	// Then it stalls for a whole window: our chain comes back, but the
+	// branch, which was being delivered, is not refused.
+	require.True(t, RestoreKeptSuffixIfDue(t0.Add(3*step+ForkAdoptionWindow+time.Second)))
+	assertOurChain(t, ours)
+	require.False(t, IsAbandonedFork(b6.BlockHash.GetBytes()))
+}
+
+// A branch that delivers nothing is restored one window after the rewind, and
+// refused (TestH2FailedAdoptionRestoresTheOldSuffix covers the refusal).
+func TestH2StalledAdoptionIsRestored(t *testing.T) {
+	ours := withKeptSuffixChain(t)
+
+	RewindForFork(5, ForkAdoption{Required: 11, ForkBlock: adoptedFork, ForkHeight: 6})
+	t0 := time.Now()
+	require.False(t, RestoreKeptSuffixIfDue(t0.Add(ForkAdoptionWindow-time.Minute)))
+	require.True(t, RestoreKeptSuffixIfDue(t0.Add(ForkAdoptionWindow+time.Second)))
+	assertOurChain(t, ours)
+}
+
+// After a restart the window starts again: a node that was down cannot tell
+// whether the branch stalled.
+func TestH2RestartReArmsTheAdoptionWindow(t *testing.T) {
+	ours := withKeptSuffixChain(t)
+
+	RewindForFork(5, ForkAdoption{Required: 11, ForkBlock: adoptedFork, ForkHeight: 6})
+	keptArmed.Store(false) // the process restarts; the record is on disk
+	t1 := time.Now().Add(time.Hour)
+
+	require.False(t, RestoreKeptSuffixIfDue(t1), "the first look after a start re-arms the window")
+	require.False(t, RestoreKeptSuffixIfDue(t1.Add(ForkAdoptionWindow-time.Minute)))
+	require.True(t, RestoreKeptSuffixIfDue(t1.Add(ForkAdoptionWindow+time.Second)))
+	assertOurChain(t, ours)
+}
+
+// Minor 5: a second fork rewind re-targets the record at the new branch, and
+// a deeper one also extends it; the height to pass stays our old tip's.
+func TestH2SecondForkRewindRetargetsTheKeptSuffix(t *testing.T) {
+	withKeptSuffixChain(t)
+
+	RewindForFork(5, ForkAdoption{Required: 11, ForkBlock: adoptedFork, ForkHeight: 6})
+	second := []byte{0xBE, 0xEF}
+	RewindForFork(3, ForkAdoption{Required: 6, ForkBlock: second, ForkHeight: 4})
+
+	m, ok := loadKeptMeta()
+	require.True(t, ok)
+	require.Equal(t, int64(3), m.ForkParent)
+	require.Equal(t, int64(11), m.Required, "the height to pass is still our old tip's")
+	require.Equal(t, int64(4), m.ForkHeight)
+	require.True(t, bytes.Equal(fixedHash(second), m.ForkBlock))
+}

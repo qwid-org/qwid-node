@@ -760,7 +760,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		if indices[len(indices)-1] == h && !forkAnswer && betterTipAtOurHeight(blcks[len(blcks)-1], h) {
 			logger.GetLogger().Printf("block %d from %s wins over ours at equal height - rewinding one block to take it",
 				h, tcpip.PeerLabel(addr))
-			services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes()})
+			services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes(), ForkHeight: h})
 			return
 		}
 		if indices[len(indices)-1] <= h && !forkAnswer {
@@ -837,6 +837,11 @@ func OnMessage(addr [4]byte, m []byte) {
 				// (strongerBranch). Only then do we move back, to that common
 				// ancestor, keeping our blocks until the branch passes our old
 				// height (services.RewindForFork).
+				if forkTooDeep(index, h) {
+					logger.GetLogger().Printf("competing block %d from %s lies more than %d blocks below our tip %d - not adopting a fork that deep",
+						index, tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
+					return
+				}
 				switch verifyCompetingBlock(block, index) {
 				case forkVerified:
 					peerTip := branchTipFrom(blcks, indices, i, carried)
@@ -855,7 +860,14 @@ func OnMessage(addr [4]byte, m []byte) {
 							tcpip.PeerLabel(addr), ev.tip, h)
 						return
 					}
-					from := max(index-1-common.NumberOfHashesInBucket, 0)
+					// The fork point lies below index-1: past the cap once
+					// index-1 is at it.
+					if forkTooDeep(index-1, h) {
+						logger.GetLogger().Printf("the fork with %s lies more than %d blocks below our tip %d - not looking for it",
+							tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
+						return
+					}
+					from := max(index-1-common.NumberOfHashesInBucket, h-common.MaxForkRewindDepth, 0)
 					logger.GetLogger().Printf("competing block %d from %s does not link to our block %d - asking for headers from %d",
 						index, tcpip.PeerLabel(addr), index-1, from)
 					sendForkHeaderRequest(addr, from, h, ev)

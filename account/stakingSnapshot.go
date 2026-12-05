@@ -23,17 +23,31 @@ type StakingSnapshot struct {
 // once per sync batch, so the exact height often has none; a gap larger than
 // maxGap is refused rather than guessed across.
 func ReadStakingSnapshotNear(height, maxGap int64) (*StakingSnapshot, error) {
-	for h := height; h >= 0 && h >= height-maxGap; h-- {
-		if !StakingAccountsStoredAtHeight(h) {
-			continue
-		}
-		s, err := readStakingShards(h)
-		if err != nil {
-			return nil, err
-		}
-		return &StakingSnapshot{Height: h, accounts: s}, nil
+	at, ok := NearestStakingSnapshotHeight(height, maxGap)
+	if !ok {
+		return nil, fmt.Errorf("no staking snapshot within %d blocks at or below height %d", maxGap, height)
 	}
-	return nil, fmt.Errorf("no staking snapshot within %d blocks at or below height %d", maxGap, height)
+	return ReadStakingSnapshotAt(at)
+}
+
+// NearestStakingSnapshotHeight is the height ReadStakingSnapshotNear reads,
+// without reading it.
+func NearestStakingSnapshotHeight(height, maxGap int64) (int64, bool) {
+	for h := height; h >= 0 && h >= height-maxGap; h-- {
+		if StakingAccountsStoredAtHeight(h) {
+			return h, true
+		}
+	}
+	return 0, false
+}
+
+// ReadStakingSnapshotAt reads the staking checkpoint stored at exactly height.
+func ReadStakingSnapshotAt(height int64) (*StakingSnapshot, error) {
+	s, err := readStakingShards(height)
+	if err != nil {
+		return nil, err
+	}
+	return &StakingSnapshot{Height: height, accounts: s}, nil
 }
 
 // IsTop128StakingNode is account.IsTop128StakingNode over the snapshot.

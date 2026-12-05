@@ -108,14 +108,44 @@ type branchEvidence struct {
 	tip    int64
 }
 
+// stakeSnapshots caches our staking snapshots for one branch walk.
+type stakeSnapshots map[int64]*account.StakingSnapshot
+
+// near returns our staking snapshot at or at most MinNumberOfBlocksInStake
+// below height, or nil.
+func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
+	at, ok := account.NearestStakingSnapshotHeight(height, common.MinNumberOfBlocksInStake)
+	if !ok {
+		return nil
+	}
+	if s, ok := c[at]; ok {
+		return s
+	}
+	s, err := account.ReadStakingSnapshotAt(at)
+	if err != nil {
+		s = nil
+	}
+	c[at] = s
+	return s
+}
+
 // linkedHeader reports whether block, at index on top of parent, extends an
 // authentic branch: authenticBatchHeader (hash, link, transaction list,
 // producer signature) plus the stateless lottery rules - a timestamp after the
 // parent's and not ahead of our clock, the difficulty that follows from the
-// parent's, and a nonce that wins at it. Producer eligibility needs the
-// branch's own state and is left to full validation.
-func linkedHeader(block blocks.Block, index int64, parent blocks.Block) bool {
+// parent's, and a nonce that wins at it - and a producer eligible in OUR
+// staking snapshot near index-1 (blocks.ProducerEligibleIn). Without that
+// last rule any registered key - Sybil keys over all 255 delegated ids - could
+// sign a long header chain above one eligible fork block. Our snapshot stands
+// in for the branch's own state, which we do not have; fork adoption is
+// shallow (common.MaxForkRewindDepth), so the two differ little, and a header
+// with no snapshot of ours within MinNumberOfBlocksInStake ends the walk.
+func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeSnapshots) bool {
 	if !authenticBatchHeader(block, index, parent) {
+		return false
+	}
+	snap := snaps.near(index - 1)
+	if snap == nil || blocks.ProducerEligibleIn(snap, block) != nil {
 		return false
 	}
 	ts := block.GetBlockTimeStamp()
@@ -134,8 +164,9 @@ func linkedHeader(block blocks.Block, index int64, parent blocks.Block) bool {
 // walk meets it: either the batch holds the carried anchor itself, or the
 // anchor sits right on top of the walk's last block.
 func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence) int64 {
+	snaps := stakeSnapshots{}
 	i := from
-	for i+1 < len(blcks) && indices[i+1] == indices[i]+1 && linkedHeader(blcks[i+1], indices[i+1], blcks[i]) {
+	for i+1 < len(blcks) && indices[i+1] == indices[i]+1 && linkedHeader(blcks[i+1], indices[i+1], blcks[i], snaps) {
 		i++
 	}
 	tip := indices[i]
@@ -149,7 +180,7 @@ func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *bra
 			return max(tip, carried.tip)
 		}
 	case a == tip+1:
-		if linkedHeader(carried.anchor, a, blcks[i]) {
+		if linkedHeader(carried.anchor, a, blcks[i], snaps) {
 			return max(tip, carried.tip)
 		}
 	}
@@ -162,13 +193,20 @@ func evidenceFrom(blcks []blocks.Block, indices []int64, from int, carried *bran
 	return &branchEvidence{anchor: blcks[from], tip: branchTipFrom(blcks, indices, from, carried)}
 }
 
+// forkTooDeep: a fork whose common ancestor with us, index-1 or lower, lies
+// more than common.MaxForkRewindDepth below our tip h is never adopted
+// automatically (audit 2026-12-04 H2).
+func forkTooDeep(index, h int64) bool {
+	return h-(index-1) > common.MaxForkRewindDepth
+}
+
 // strongerBranch reports whether a branch whose first block fork (at index,
 // on our block index-1) reaches peerTip should replace ours at height h: it
 // is longer, or as long and its first block wins the equal-height order
 // against ours on the shared parent (BetterAtEqualHeight). A branch that only
 // matches ours, or is shorter, never moves us back (audit 2026-12-04 H2).
 func strongerBranch(fork blocks.Block, index, peerTip, h int64) (services.ForkAdoption, bool) {
-	adopt := services.ForkAdoption{Required: h + 1, ForkBlock: fork.BlockHash.GetBytes()}
+	adopt := services.ForkAdoption{Required: h + 1, ForkBlock: fork.BlockHash.GetBytes(), ForkHeight: index}
 	if peerTip > h {
 		return adopt, true
 	}

@@ -308,6 +308,17 @@ var (
 // snapshots is kept. Every rewind the node performs on its own — the startup
 // consistency check bounded by MaxStartupRewind, and the sync fork recovery —
 // stays inside this window, so keeping it dense costs nothing in capability.
+// MaxForkRewindDepth bounds how far below our tip the common ancestor of a
+// fork the sync service adopts may lie (audit 2026-12-04 H2): 128 blocks,
+// ~21 minutes, the same bound as the startup rewind (MaxStartupRewind).
+// Honest forks - two producers in one second, a short partition - are a few
+// blocks deep; the cap keeps the damage one eligible producer can do per fork
+// block to that, keeps our own staking snapshots (which stand in for the
+// branch's state when its headers are judged) close to the branch, and stays
+// far inside the dense snapshot window (SnapshotRetentionBlocks). A node left
+// on a minority branch for longer needs a manual resync.
+var MaxForkRewindDepth = MaxStartupRewind
+
 var SnapshotRetentionBlocks int64 = 4320 // ~12 hours at a 10 s block interval
 
 // SnapshotPruneInterval is how often the live path applies snapshot retention.

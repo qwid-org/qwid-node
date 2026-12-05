@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -21,9 +22,14 @@ import (
 // block on a branch that is longer than ours (or better at equal height), but
 // "longer" is shown by headers alone: the peer may still fail to deliver the
 // transactions, or the branch may fail full validation further up. So the
-// removed blocks are kept under common.KeptSuffixDBPrefix, and if the node has
-// not passed the old height within ForkAdoptionWindow they are re-applied on
-// top of the fork point with full validation - the old chain comes back.
+// removed blocks are kept under common.KeptSuffixDBPrefix, and if the adopted
+// branch stops advancing - our height does not grow along it for
+// ForkAdoptionWindow - before it passes the old height, they are re-applied on
+// top of the fork point with full validation: the old chain comes back. The
+// clock is progress, not wall time since the rewind, so a deep branch whose
+// transactions take long to fetch is never cut off while it keeps arriving,
+// and the window is re-armed when the node starts (a node that was down
+// cannot judge whether the branch stalled).
 //
 // The record is node-local and written before anything is deleted, in one
 // batch with the blocks it names. Every rewind below the record's fork point
@@ -33,8 +39,8 @@ import (
 // and re-applies, and clears the record last, so a crash mid-restore restarts
 // it on the next round.
 
-// ForkAdoptionWindow is how long an adopted branch has to pass the height the
-// node had before the fork rewind.
+// ForkAdoptionWindow is how long an adopted branch may go without advancing
+// before the kept blocks are re-applied.
 var ForkAdoptionWindow = 5 * time.Minute
 
 // ForkAdoption describes the branch a fork rewind makes room for.
@@ -43,9 +49,12 @@ type ForkAdoption struct {
 	// old tip for a longer branch, our old tip for a better one at equal
 	// height.
 	Required int64
-	// ForkBlock is the hash of the adopted branch's first block. After a
-	// restore the node refuses that branch (IsAbandonedFork).
-	ForkBlock []byte
+	// ForkBlock is the hash of the adopted branch's first block, at
+	// ForkHeight. Progress counts only while our chain holds it there; after
+	// a restore of a branch that never advanced the node refuses it
+	// (IsAbandonedFork).
+	ForkBlock  []byte
+	ForkHeight int64
 }
 
 type keptSuffixMeta struct {
@@ -53,11 +62,19 @@ type keptSuffixMeta struct {
 	ParentHash []byte
 	OldTip     int64
 	Required   int64
-	Deadline   int64
 	ForkBlock  []byte
+	ForkHeight int64
+	// Progress is the highest height reached along the adopted branch,
+	// ProgressAt (unix seconds) when it was reached or the window re-armed.
+	Progress   int64
+	ProgressAt int64
+	// Advanced records that at least one block of the adopted branch was
+	// applied: a branch that was being delivered is not refused after a
+	// restore.
+	Advanced bool
 }
 
-const keptMetaLen = 8 + common.HashLength + 8 + 8 + 8 + common.HashLength
+const keptMetaLen = 8 + common.HashLength + 8 + 8 + common.HashLength + 8 + 8 + 8 + 1
 
 func keptMetaKey() []byte {
 	return append(common.KeptSuffixDBPrefix[:], []byte("META")...)
@@ -73,9 +90,15 @@ func (m keptSuffixMeta) marshal() []byte {
 	b = append(b, fixedHash(m.ParentHash)...)
 	b = append(b, common.GetByteInt64(m.OldTip)...)
 	b = append(b, common.GetByteInt64(m.Required)...)
-	b = append(b, common.GetByteInt64(m.Deadline)...)
 	b = append(b, fixedHash(m.ForkBlock)...)
-	return b
+	b = append(b, common.GetByteInt64(m.ForkHeight)...)
+	b = append(b, common.GetByteInt64(m.Progress)...)
+	b = append(b, common.GetByteInt64(m.ProgressAt)...)
+	adv := byte(0)
+	if m.Advanced {
+		adv = 1
+	}
+	return append(b, adv)
 }
 
 func fixedHash(h []byte) []byte {
@@ -93,9 +116,12 @@ func unmarshalKeptMeta(b []byte) (keptSuffixMeta, error) {
 	o := 8
 	m.ParentHash = append([]byte{}, b[o:o+common.HashLength]...)
 	o += common.HashLength
-	m.OldTip, m.Required, m.Deadline = i64(o), i64(o+8), i64(o+16)
-	o += 24
+	m.OldTip, m.Required = i64(o), i64(o+8)
+	o += 16
 	m.ForkBlock = append([]byte{}, b[o:o+common.HashLength]...)
+	o += common.HashLength
+	m.ForkHeight, m.Progress, m.ProgressAt = i64(o), i64(o+8), i64(o+16)
+	m.Advanced = b[o+24] == 1
 	return m, nil
 }
 
@@ -150,20 +176,29 @@ func clearKeptSuffix() {
 }
 
 // keepSuffixBeforeRewind runs inside a rewind to target, before anything is
-// deleted. With a record present it only extends the record down to target;
-// otherwise, for a fork rewind (adopt != nil), it starts one keeping every
-// block above target.
+// deleted. With a record present it extends the record down to target when
+// the rewind goes below its fork point, and a fork rewind (adopt != nil)
+// re-targets it at the newly adopted branch: the old tip, and so the height to
+// pass, stay those of our original chain. Without a record, a fork rewind
+// starts one keeping every block above target.
 func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 	parentHash, err := blocks.LoadHashOfBlock(target)
 	if err != nil {
 		return
 	}
+	now := time.Now().Unix()
 	if m, ok := loadKeptMeta(); ok {
-		if target >= m.ForkParent {
+		from := m.ForkParent
+		if target < from {
+			m.ForkParent, m.ParentHash = target, parentHash
+		}
+		if adopt != nil {
+			m.Required = max(m.Required, adopt.Required)
+			m.ForkBlock, m.ForkHeight = adopt.ForkBlock, adopt.ForkHeight
+			m.Progress, m.ProgressAt, m.Advanced = target, now, false
+		} else if target >= from {
 			return
 		}
-		from := m.ForkParent
-		m.ForkParent, m.ParentHash = target, parentHash
 		if err := storeKept(target, from, m); err != nil {
 			logger.GetLogger().Println("cannot extend the kept suffix down to", target, ":", err, "- dropping it")
 			clearKeptSuffix()
@@ -182,8 +217,10 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 		ParentHash: parentHash,
 		OldTip:     tip,
 		Required:   adopt.Required,
-		Deadline:   time.Now().Add(ForkAdoptionWindow).Unix(),
 		ForkBlock:  adopt.ForkBlock,
+		ForkHeight: adopt.ForkHeight,
+		Progress:   target,
+		ProgressAt: now,
 	}
 	if err := storeKept(target, tip, m); err != nil {
 		// Degrade to the old behaviour rather than abort a rewind whose
@@ -192,8 +229,9 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 		clearKeptSuffix()
 		return
 	}
-	logger.GetLogger().Printf("kept blocks %d..%d: re-applied unless the adopted branch reaches %d within %s",
-		target+1, tip, adopt.Required, ForkAdoptionWindow)
+	keptArmed.Store(true)
+	logger.GetLogger().Printf("kept blocks %d..%d: re-applied if the adopted branch stops advancing for %s before it reaches %d",
+		target+1, tip, ForkAdoptionWindow, adopt.Required)
 }
 
 // RewindForFork rewinds to forkParent to adopt a branch that passed the
@@ -262,15 +300,45 @@ func RestoreKeptSuffixIfDue(now time.Time) bool {
 	if !ok {
 		return false
 	}
-	if common.GetHeight() >= m.Required {
+	h := common.GetHeight()
+	if h >= m.Required {
 		logger.GetLogger().Println("the adopted branch reached height", m.Required, "- dropping the kept blocks")
 		clearKeptSuffix()
 		return false
 	}
-	if now.Unix() < m.Deadline {
+	// A node that was down cannot tell whether the branch stalled: the
+	// window starts again with this process.
+	if !keptArmed.Load() {
+		keptArmed.Store(true)
+		m.Progress, m.ProgressAt = h, now.Unix()
+		saveKeptMeta(m)
+		return false
+	}
+	if h > m.Progress && onAdoptedBranch(m) {
+		m.Progress, m.ProgressAt, m.Advanced = h, now.Unix(), true
+		saveKeptMeta(m)
+		return false
+	}
+	if now.Unix()-m.ProgressAt < int64(ForkAdoptionWindow/time.Second) {
 		return false
 	}
 	return restoreKeptSuffixLocked(m)
+}
+
+// keptArmed: this process has started the record's progress window (a fork
+// rewind it made, or the first look after a start).
+var keptArmed atomic.Bool
+
+// onAdoptedBranch: our chain holds the adopted branch's first block.
+func onAdoptedBranch(m keptSuffixMeta) bool {
+	got, err := blocks.LoadHashOfBlock(m.ForkHeight)
+	return err == nil && bytes.Equal(got, fixedHash(m.ForkBlock))
+}
+
+func saveKeptMeta(m keptSuffixMeta) {
+	if err := database.MainDB.Put(keptMetaKey(), m.marshal()); err != nil {
+		logger.GetLogger().Println("cannot update the kept-suffix record:", err)
+	}
 }
 
 func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
@@ -280,9 +348,14 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 		clearKeptSuffix()
 		return false
 	}
-	logger.GetLogger().Printf("the adopted branch did not pass height %d in time - re-applying our blocks %d..%d",
-		m.OldTip, m.ForkParent+1, m.OldTip)
-	markAbandonedFork(m.ForkBlock)
+	logger.GetLogger().Printf("the adopted branch stopped below height %d - re-applying our blocks %d..%d",
+		m.Required, m.ForkParent+1, m.OldTip)
+	// A branch that never delivered a block is refused for a while; one
+	// that was being delivered may be the network's, merely slow, and stays
+	// adoptable.
+	if !m.Advanced {
+		markAbandonedFork(m.ForkBlock)
+	}
 	// Back to the fork point; a rewind that lands lower extends the record.
 	resetAccountsAndBlocksSyncLocked(m.ForkParent, nil)
 	m, ok := loadKeptMeta()
@@ -316,8 +389,8 @@ var applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
 	return bl.StoreBlock()
 }
 
-// reapplyKept applies the kept blocks (base, top] in order, then stores the
-// state snapshots once, like a sync batch. A block that fails stops it: the
+// reapplyKept applies the kept blocks (base, top] in order, storing the state
+// snapshots every NumberOfHashesInBucket blocks and at the end, like sync. A block that fails stops it: the
 // state goes back to the last stored one and sync takes over from there.
 func reapplyKept(base, top int64) int {
 	parent, err := blocks.LoadBlock(base)
@@ -348,6 +421,11 @@ func reapplyKept(base, top int64) int {
 		common.SetHeight(h)
 		parent = bl
 		applied++
+		// Snapshots per bucket, as sync stores them per batch: a failure
+		// further up then falls back only this far.
+		if int64(applied)%common.NumberOfHashesInBucket == 0 {
+			storeStateSnapshots(h)
+		}
 	}
 	if applied > 0 {
 		storeStateSnapshots(common.GetHeight())

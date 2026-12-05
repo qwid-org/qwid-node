@@ -125,14 +125,27 @@ staking snapshot of index-1, read without touching the live state
 (`account.ReadStakingSnapshotNear`; the nearest one below, refused more than
 `MinNumberOfBlocksInStake` lower); and its branch must beat ours - authentic
 linked headers (`linkedHeader`: signature, link, merkle list, timestamp,
-`ValidDifficulty`, lottery) above our height, or as high with the fork block
-winning `BetterAtEqualHeight` against ours. The answer to a fork request lies
+`ValidDifficulty`, lottery, and a producer eligible in OUR staking snapshot
+near the header's height-1, which stands in for the branch's state) above our
+height, or as high with the fork block winning `BetterAtEqualHeight` against
+ours. The common ancestor may lie at most `common.MaxForkRewindDepth` (=
+`MaxStartupRewind`, 128 blocks, ~21 min) below our tip; deeper forks are
+neither adopted nor walked to. Honest forks are a few blocks deep, the cap
+bounds what one eligible producer can make us drop per fork block and keeps
+our snapshots close to the branch. **A node left on a minority branch for
+longer than that (and in any case beyond the ~12 h dense snapshot window)
+needs a manual resync.** The answer to a fork request lies
 below our height, so the branch evidence from the batch that caused it travels
 with the request (`branchEvidence`). An adopted fork rewinds through
 `services.RewindForFork`, which keeps the removed blocks (`FK`) and re-applies
-them, with full validation, if the branch does not pass the old height within
-`ForkAdoptionWindow` (5 min; the sync loop's `settleKeptSuffix`); the branch
-given up on is refused for an hour (`IsAbandonedFork`). `CheckLottery` alone
+them, with full validation (snapshots every `NumberOfHashesInBucket` blocks),
+if the branch stops advancing - our height along it (block `ForkHeight` =
+`ForkBlock`) does not grow for `ForkAdoptionWindow` (5 min; the sync loop's
+`settleKeptSuffix`) - before it passes the old height. The window counts from
+the last progress and is re-armed when the node starts; a later fork rewind
+re-targets the record (keeping the old tip's height to pass). A branch given up
+on that never delivered a block is refused for an hour (`IsAbandonedFork`);
+one that was advancing is not. `CheckLottery` alone
 trusts the declared difficulty: never act on it without `CheckBaseBlock`.
 Producers re-verify stored oracle proofs and attestations against the parent's
 registry before embedding them (`AuthorizedOracleProofs`,
