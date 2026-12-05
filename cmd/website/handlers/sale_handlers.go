@@ -11,7 +11,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -220,8 +222,23 @@ func parseSaleUsd(s string) (*big.Int, bool) {
 }
 
 // loadVoucherKey reads the voucher signer's secp256k1 key: hex, optional 0x.
+// Like saleBot's confirmer key, a file that is not regular or that group or
+// others may access (any of mode 0o077) is refused; the caller answers a
+// generic 503 and logs nothing about the key.
 func loadVoucherKey(path string) (*ecdsa.PrivateKey, error) {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("voucher key file must be a regular file of mode 0600 or 0400")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 4096))
 	if err != nil {
 		return nil, err
 	}

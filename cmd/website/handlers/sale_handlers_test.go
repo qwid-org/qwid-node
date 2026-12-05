@@ -385,3 +385,29 @@ func TestVoucherQwidIsSessionNotRequest(t *testing.T) {
 		t.Fatal("voucher signs the QWID address taken from the request")
 	}
 }
+
+func TestVoucherRefusesGroupOrOtherReadableKey(t *testing.T) {
+	env := newSaleTestEnv(t)
+	env.approve()
+	body := map[string]string{"buyer": saleTestBuyer, "maxUsd": "100000000000"}
+	for _, mode := range []os.FileMode{0o640, 0o604, 0o660, 0o644, 0o610} {
+		if err := os.Chmod(env.keyFile, mode); err != nil {
+			t.Fatal(err)
+		}
+		rec := saleRequest(t, "/api/sale/voucher", "POST", body, env.cookie)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("key mode %04o: %d, want 503 (%s)", mode, rec.Code, rec.Body.String())
+		}
+		if s := rec.Body.String(); strings.Contains(s, "voucher\":") || strings.Contains(s, env.keyFile) || strings.Contains(s, "mode") {
+			t.Fatalf("key mode %04o: response says too much: %s", mode, s)
+		}
+	}
+	for _, mode := range []os.FileMode{0o600, 0o400} {
+		if err := os.Chmod(env.keyFile, mode); err != nil {
+			t.Fatal(err)
+		}
+		if rec := saleRequest(t, "/api/sale/voucher", "POST", body, env.cookie); rec.Code != http.StatusOK {
+			t.Fatalf("key mode %04o: %d, want 200 (%s)", mode, rec.Code, rec.Body.String())
+		}
+	}
+}

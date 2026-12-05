@@ -102,3 +102,51 @@ func TestSalePageAssets(t *testing.T) {
 		}
 	}
 }
+
+// TestSalePanelSaysNoUSDT: the Buy QWD panel states that only ETH and USDC
+// are accepted (final review M4), and the payment selector offers nothing else.
+func TestSalePanelSaysNoUSDT(t *testing.T) {
+	page, err := staticFiles.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(page)
+	start := strings.Index(html, `id="panel-buy"`)
+	if start < 0 {
+		t.Fatal("no Buy QWD panel")
+	}
+	panel := html[start:]
+	if end := strings.Index(panel, "<!-- "); end >= 0 {
+		panel = panel[:end]
+	}
+	if !strings.Contains(panel, "USDT is not supported") {
+		t.Error("the Buy QWD panel does not say USDT is not supported")
+	}
+	if strings.Contains(panel, `value="USDT"`) {
+		t.Error("the payment selector offers USDT")
+	}
+}
+
+// TestSaleConfirmedLookupHasFallback: the Confirmed-event lookup (a log query
+// from block 0, which public RPCs often refuse) is guarded, and a failure
+// falls back to the plain "Delivered" text (final review M2).
+func TestSaleConfirmedLookupHasFallback(t *testing.T) {
+	js, err := staticFiles.ReadFile("static/sale.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	i := strings.Index(src, "sale.filters.Confirmed(")
+	if i < 0 {
+		t.Fatal("no Confirmed lookup in sale.js")
+	}
+	before := src[:i]
+	if t0 := strings.LastIndex(before, "try {"); t0 < 0 || strings.LastIndex(before, "} else if (status === 3)") > t0 {
+		t.Error("the Confirmed lookup is not inside a try block")
+	}
+	after := src[i:]
+	c := strings.Index(after, "catch")
+	if c < 0 || !strings.Contains(after[c:], "Delivered on the QWID chain") {
+		t.Error("no catch falling back to the Delivered text")
+	}
+}

@@ -328,7 +328,14 @@
         } else if (status === 2) {
             line(row, 'Accepted: QWD arrive about 2 days after acceptance.');
         } else if (status === 3) {
-            const evs = await sale.queryFilter(sale.filters.Confirmed(id), 0, 'latest');
+            // A log query from block 0: many public RPCs refuse such a range.
+            // Without it, show the status without the transaction link.
+            let evs = [];
+            try {
+                evs = await sale.queryFilter(sale.filters.Confirmed(id), 0, 'latest');
+            } catch (e) {
+                evs = [];
+            }
             if (evs.length > 0) {
                 const hash = evs[evs.length - 1].args.qwidTxHash.slice(2);
                 const a = document.createElement('a');
