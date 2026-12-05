@@ -58,6 +58,32 @@ func tryAcquireRPCSlot() bool {
 
 func releaseRPCSlot() { atomic.AddInt64(&rpcConnCount, -1) }
 
+// rpcReadIdleTimeout (AUD-M8): how long a connection may sit without sending a
+// byte before the server closes it and frees its slot. Idle clients would
+// otherwise hold every global slot forever. Not a first-request deadline: a
+// client may connect long before it first calls. A var so tests need not wait.
+var rpcReadIdleTimeout = 10 * time.Minute
+
+// idleDeadlineConn arms a fresh read deadline before every Read.
+type idleDeadlineConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+func (c idleDeadlineConn) Read(b []byte) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(c.idle))
+	return c.Conn.Read(b)
+}
+
+// serveRPCConn serves one connection and always closes it and frees its slot.
+func serveRPCConn(c net.Conn, ip string) {
+	defer releaseRPCSlot()
+	defer c.Close()
+	srv := rpc.NewServer()
+	srv.Register(&Listener{remoteIP: ip})
+	srv.ServeConn(idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout})
+}
+
 func ListenRPC() {
 	// NP-C4: bind the wallet-node RPC to loopback by default so unauthenticated
 	// operations (e.g. TRAN) are not exposed to the network. Operators who
@@ -87,12 +113,7 @@ func ListenRPC() {
 			continue
 		}
 		remoteIP := extractRemoteIP(conn.RemoteAddr().String())
-		go func(c net.Conn, ip string) {
-			defer releaseRPCSlot()
-			srv := rpc.NewServer()
-			srv.Register(&Listener{remoteIP: ip})
-			srv.ServeConn(c)
-		}(conn, remoteIP)
+		go serveRPCConn(conn, remoteIP)
 	}
 }
 

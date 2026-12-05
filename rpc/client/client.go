@@ -49,7 +49,51 @@ var (
 	directAddr  string
 	redialing   atomic.Bool
 	callTimeout = 30 * time.Second
+
+	// AUD-M8: the node closes a connection that sends nothing for 10 minutes.
+	// A connection idle for longer than idleRedialAfter is replaced BEFORE a
+	// request is written, so a request is never written to a connection the
+	// server has already dropped. Never after: a TRAN written to a connection
+	// that then fails may have reached the node and must not be resent.
+	idleRedialAfter = 5 * time.Minute
+	nowFunc         = time.Now
+	lastUsedNano    atomic.Int64 // last activity on the direct connection
+	redialMu        sync.Mutex
 )
+
+func touchDirect() { lastUsedNano.Store(nowFunc().UnixNano()) }
+
+func directIdle() time.Duration {
+	return nowFunc().Sub(time.Unix(0, lastUsedNano.Load()))
+}
+
+// freshDirect returns the direct connection, replacing it first when it has
+// been idle too long. ok is false when that replacement failed (nothing was
+// sent).
+func freshDirect() (c *rpc.Client, ok bool) {
+	directMu.RLock()
+	c, addr := direct, directAddr
+	directMu.RUnlock()
+	if c == nil || directIdle() <= idleRedialAfter {
+		return c, true
+	}
+	redialMu.Lock()
+	defer redialMu.Unlock()
+	if directIdle() <= idleRedialAfter { // another caller already redialled
+		directMu.RLock()
+		c = direct
+		directMu.RUnlock()
+		return c, true
+	}
+	if err := connectDirect(addr); err != nil {
+		logger.GetLogger().Printf("RPC redial after idle failed: %v", err)
+		return nil, false
+	}
+	directMu.RLock()
+	c = direct
+	directMu.RUnlock()
+	return c, true
+}
 
 func connectDirect(addr string) error {
 	c, err := rpc.Dial("tcp", addr)
@@ -60,6 +104,7 @@ func connectDirect(addr string) error {
 	old := direct
 	direct, directAddr = c, addr
 	directMu.Unlock()
+	touchDirect()
 	if old != nil {
 		old.Close()
 	}
@@ -97,21 +142,26 @@ func redialDirect() {
 // Call performs one request/response, bounded by callTimeout. Without a
 // direct connection it falls back to the serialized channel pair.
 func Call(msg []byte) []byte {
-	directMu.RLock()
-	c := direct
-	directMu.RUnlock()
+	c, ok := freshDirect()
+	if !ok {
+		// Nothing was written; "Timeout" is also what callers treat as
+		// "outcome unknown", the safe reading for a TRAN.
+		return []byte("Timeout")
+	}
 	if c == nil {
 		reqMu.Lock()
 		defer reqMu.Unlock()
 		InRPC <- msg
 		return <-OutRPC
 	}
+	touchDirect()
 	var reply []byte
 	call := c.Go("Listener.Send", msg, &reply, make(chan *rpc.Call, 1))
 	timer := time.NewTimer(callTimeout)
 	defer timer.Stop()
 	select {
 	case done := <-call.Done:
+		touchDirect()
 		if done.Error != nil {
 			logger.GetLogger().Printf("RPC call failed: %v", done.Error)
 			if done.Error == rpc.ErrShutdown {
@@ -148,9 +198,17 @@ func ConnectRPC(ip string) {
 
 	// WH-C6: block on InRPC instead of polling with a 100ms sleep, which added
 	// latency to every RPC and burned a wakeup 10x/second while idle.
+	lastUse := nowFunc()
 	for {
 		line := <-InRPC
 		muRPC.Lock()
+		if nowFunc().Sub(lastUse) > idleRedialAfter {
+			// AUD-M8: replace an idle connection before writing to it.
+			if nc, derr := rpc.Dial("tcp", address); derr == nil {
+				client.Close()
+				client = nc
+			}
+		}
 		var reply []byte // NP-M7: net/rpc gob sizes the reply slice itself; no fixed pre-alloc
 		err = client.Call("Listener.Send", line, &reply)
 		if err != nil {
@@ -169,6 +227,7 @@ func ConnectRPC(ip string) {
 		} else {
 			OutRPC <- reply
 		}
+		lastUse = nowFunc()
 		muRPC.Unlock()
 	}
 }
