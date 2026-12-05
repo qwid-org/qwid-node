@@ -376,7 +376,7 @@ tag does not change).
 the node's tag is unset. Every process that signs or verifies QWID signatures
 other than the node (Qt wallet, webui, website, sendingTransaction, recoverKey,
 saleBot) takes its tag from its node through `clientrpc.EnsureChainTag`
-(`rpc/client/chainTagGuard.go`, `FetchChainTag`): at start and again after every
+(`rpc/client/chainTagGuard.go`, the only fetch path): at start and again after every
 (re)connection (`connectDirect`, the RPC loop's redials). With no tag yet the
 answer is adopted; a different answer mid-run is never followed - the process
 keeps its tag, logs one `WARNING:` and refuses to sign until restarted

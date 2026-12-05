@@ -1,6 +1,7 @@
 package clientrpc
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -8,43 +9,47 @@ import (
 
 var fakeChainTag = [32]byte{0x5e, 0x77, 0x01}
 
-// A wallet takes the tag from its node and sets it in its process.
-func TestFetchChainTagSetsTheProcessTag(t *testing.T) {
+// A wallet takes the tag from its node (EnsureChainTag, the only fetch path)
+// and sets it in its process.
+func TestEnsureChainTagSetsTheProcessTag(t *testing.T) {
+	resetClient(t)
+	resetTagGuardForTest(t)
+	common.ClearChainTagForTest(t)
 	addr := startFakeServer(t)
 	if err := connectDirect(addr); err != nil {
 		t.Fatal(err)
 	}
 	defer disconnectDirect()
-	common.ClearChainTagForTest(t)
 
-	got, err := FetchChainTag()
-	if err != nil {
+	if err := EnsureChainTag(); err != nil {
 		t.Fatal(err)
-	}
-	if got != fakeChainTag {
-		t.Fatalf("fetched %x, want %x", got, fakeChainTag)
 	}
 	if set, err := common.ChainTag(); err != nil || set != fakeChainTag {
 		t.Fatalf("process tag %x, %v; want %x", set, err, fakeChainTag)
 	}
 	// After a reconnect to the same network: the same tag again is fine.
-	if _, err := FetchChainTag(); err != nil {
+	if err := connectDirect(addr); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureChainTag(); err != nil {
 		t.Fatalf("refetching the same tag: %v", err)
 	}
 }
 
 // A node now on another network must not hand this process a new tag to sign
 // under: the process refuses.
-func TestFetchChainTagRefusesAnotherNetwork(t *testing.T) {
+func TestEnsureChainTagRefusesAnotherNetwork(t *testing.T) {
+	resetClient(t)
+	resetTagGuardForTest(t)
 	addr := startFakeServer(t)
-	if err := connectDirect(addr); err != nil {
+	common.SetChainTagForTest(t, [32]byte{0x01})
+	if err := connectDirect(addr); err != nil { // a (re)connection: asked again
 		t.Fatal(err)
 	}
 	defer disconnectDirect()
-	common.SetChainTagForTest(t, [32]byte{0x01})
 
-	if _, err := FetchChainTag(); err == nil {
-		t.Fatal("a tag differing from the process's was accepted")
+	if err := EnsureChainTag(); !errors.Is(err, ErrNodeOnAnotherNetwork) {
+		t.Fatalf("a tag differing from the process's: %v", err)
 	}
 	if set, _ := common.ChainTag(); set != ([32]byte{0x01}) {
 		t.Fatalf("process tag replaced by %x", set)

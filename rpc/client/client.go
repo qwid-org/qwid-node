@@ -3,7 +3,6 @@ package clientrpc
 import (
 	"errors"
 	"fmt"
-	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/tcpip"
 	"net/rpc"
@@ -265,21 +264,6 @@ func TransactionAccepted(reply []byte) error {
 // accepted it.
 func SubmitTransaction(signedMsg []byte) error {
 	return TransactionAccepted(Call(signedMsg))
-}
-
-// FetchChainTag asks the node for its ChainTag (CHTG, no signature) and sets
-// it in this process. Call it at start and after a reconnect, before signing
-// anything. A tag differing from one this process already holds is refused
-// (the node moved to another network): nothing may be signed for it.
-func FetchChainTag() ([32]byte, error) {
-	tag, err := chainTagFromReply(Call(common.BytesToLenAndBytes([]byte("CHTG"))))
-	if err != nil {
-		return [32]byte{}, err
-	}
-	if err := common.SetChainTag(tag); err != nil {
-		return [32]byte{}, err
-	}
-	return tag, nil
 }
 
 // chainTagFromReply reads a CHTG answer: exactly 32 bytes, not all zero.
