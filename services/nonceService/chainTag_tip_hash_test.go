@@ -27,3 +27,23 @@ func TestNoNonceSentWithoutTipHash(t *testing.T) {
 		t.Fatalf("generateNonceMsg without the tip's hash = %v, want errNoTipHash", err)
 	}
 }
+
+// The nonce paths try about once a second; a node that cannot read its tip
+// warns about it at most once a minute, like errNoSigningKey.
+func TestNoTipHashWarnedAtMostOnceAMinute(t *testing.T) {
+	saved := lastNoTipHashWarning.Load()
+	t.Cleanup(func() { lastNoTipHashWarning.Store(saved) })
+	lastNoTipHashWarning.Store(0)
+	if !shouldWarnNonceError(errNoTipHash) {
+		t.Fatal("the first errNoTipHash is not warned about")
+	}
+	if shouldWarnNonceError(errNoTipHash) {
+		t.Fatal("a second errNoTipHash within the minute is warned about again")
+	}
+	if shouldWarnNonceError(errNoSigningKey) {
+		t.Fatal("errNoSigningKey is logged by the paths (it is warned where it arises)")
+	}
+	if !shouldWarnNonceError(errors.New("other")) {
+		t.Fatal("another error is not logged")
+	}
+}

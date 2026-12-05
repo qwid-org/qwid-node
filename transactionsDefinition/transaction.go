@@ -1016,11 +1016,20 @@ func verifyGenesisLegacySignature(hash, sig, pubkey []byte, sigName, sigName2 st
 // every policy field are zero. Its free fields used to let one validator sign
 // any number of distinct nonces for one height, each a block candidate to every
 // receiver (audit 2026-11-13).
+//
+// Nor may a nonce carry anything outside its signature (GENESIS-04):
+// OutputLogs and ContractAddress are serialized after the signature and
+// outside the hash. The nonce topic clears them on receipt, but a nonce
+// embedded in a block - an oracle proof or an attestation - is under the
+// block's body hash and cannot be cleared, so there they are a refusal.
 func nonceShapeError(tx Transaction) error {
 	const head = 8 + common.HashLength + 16
 	d := tx.TxData
 	if tx.TxParam.Nonce != 0 || tx.GasPrice != 0 || tx.GasUsage != 0 {
 		return fmt.Errorf("nonce number and gas must be zero")
+	}
+	if len(tx.OutputLogs) != 0 || tx.ContractAddress.ByteValue != [common.AddressLength]byte{} {
+		return fmt.Errorf("a nonce carries nothing outside its signature (output logs, contract address)")
 	}
 	if len(d.Pubkey.GetBytes()) != 0 || d.LockedAmount != 0 || d.ReleasePerBlock != 0 || d.EscrowTransactionsDelay != 0 ||
 		d.MultiSignNumber != 0 || len(d.MultiSignAddresses) != 0 ||

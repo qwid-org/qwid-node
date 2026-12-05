@@ -211,3 +211,98 @@ func TestProducerLeavesOutOffBranchProof(t *testing.T) {
 		t.Fatalf("the candidate built from the filter's output is refused: %v", err)
 	}
 }
+
+// GENESIS-04: a stored nonce carrying bytes outside its signature (from
+// before the rule, or relayed by a node without the ingress clearing) is left
+// out by the producer, and the candidate it builds passes its own check; a
+// block embedding the padded proof is refused.
+func TestProducerCandidateWithPaddedProofPassesOwnCheck(t *testing.T) {
+	v, parent := ancestryApplyFixture(t)
+	clean := ancestryNonce(t, v, 102, parent.BlockHash)
+	logs := clean
+	logs.OutputLogs = []byte("padding")
+	addr := clean
+	addr.ContractAddress.ByteValue[0] = 1
+	for name, padded := range map[string]transactionsDefinition.Transaction{"output logs": logs, "contract address": addr} {
+		got := AuthorizedOracleProofs([][]byte{padded.GetBytes()}, parent)
+		if len(got) != 0 {
+			t.Fatalf("%s: the producer filter kept a padded proof", name)
+		}
+		bad := h1Block(parent, v, []transactionsDefinition.Transaction{padded}, nil)
+		if err := h1Precheck(bad, parent); err == nil {
+			t.Fatalf("%s: a block embedding a padded proof passed the check", name)
+		}
+		if err := VerifyStakeDependent(bad, parent); err == nil {
+			t.Fatalf("%s: a block embedding a padded proof passed block application's check", name)
+		}
+	}
+	got := AuthorizedOracleProofs([][]byte{logs.GetBytes(), clean.GetBytes()}, parent)
+	if len(got) != 1 || !bytes.Equal(got[0], clean.GetBytes()) {
+		t.Fatalf("the producer filter kept %d proof(s); want only the clean one", len(got))
+	}
+	blk := h1Block(parent, v, []transactionsDefinition.Transaction{clean}, nil)
+	if err := h1Precheck(blk, parent); err != nil {
+		t.Fatalf("the candidate built from the filter's output is refused: %v", err)
+	}
+	if err := VerifyStakeDependent(blk, parent); err != nil {
+		t.Fatalf("the candidate built from the filter's output is refused by block application: %v", err)
+	}
+}
+
+// The attestation filter leaves a padded nonce out too.
+func TestProducerLeavesOutPaddedAttestation(t *testing.T) {
+	logger.InitLogger()
+	withAttestationsEnabled(t)
+	v := primaryOnlyStageBKey(t)
+	h1Validator(t, v)
+	parent := parentAt(t, 101)
+	parent.BlockHash = common.Hash{0x11}
+	clean := attestationFor(t, v, 5, 102, parent.BlockHash)
+	var tx transactionsDefinition.Transaction
+	padded, _, err := tx.GetFromBytes(clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded.OutputLogs = []byte{1}
+	if got := AuthorizedAttestations([][]byte{padded.GetBytes()}, parent, 102, 1); len(got) != 0 {
+		t.Fatal("the producer filter kept an attestation carrying OutputLogs")
+	}
+	if got := AuthorizedAttestations([][]byte{clean}, parent, 102, 1); len(got) != 1 {
+		t.Fatal("control: the producer filter dropped the clean attestation")
+	}
+	blk := h1Block(parent, v, nil, [][]byte{padded.GetBytes()})
+	if err := AuthenticateAttestations(blk, parent, parent.GetHeader().Height); err == nil {
+		t.Fatal("a block embedding a padded attestation passed the check")
+	}
+}
+
+// One ancestry check or producer filter call reads each stored ancestor at
+// most once, however many proofs name it; found and not-found answers are
+// remembered as they are.
+func TestStoredAncestorsReadsEachHeightOnce(t *testing.T) {
+	reads := map[int64]int{}
+	saved := loadAncestorHash
+	loadAncestorHash = func(h int64) ([]byte, error) {
+		reads[h]++
+		if h == 7 {
+			return nil, errors.New("not found")
+		}
+		return hashOf(byte(h)).GetBytes(), nil
+	}
+	t.Cleanup(func() { loadAncestorHash = saved })
+	lookup := storedAncestors(10)
+	for i := 0; i < 3; i++ {
+		if got, ok := lookup(5); !ok || !bytes.Equal(got, hashOf(5).GetBytes()) {
+			t.Fatalf("height 5: got %x, %v", got, ok)
+		}
+		if _, ok := lookup(7); ok {
+			t.Fatal("height 7 reported found")
+		}
+		if _, ok := lookup(11); ok {
+			t.Fatal("a height above top reported found")
+		}
+	}
+	if reads[5] != 1 || reads[7] != 1 || reads[11] != 0 {
+		t.Fatalf("reads = %v; want one read of 5 and of 7, none above top", reads)
+	}
+}

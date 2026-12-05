@@ -98,6 +98,24 @@ func shouldWarnNoSigningKey() bool {
 // be refused in every block.
 var errNoTipHash = errors.New("cannot read the hash of the tip block - not sending a nonce")
 
+var lastNoTipHashWarning atomic.Int64
+
+// shouldWarnNonceError says whether a nonce path logs err from
+// generateNonceMsg: errNoSigningKey never (it is warned where it arises, at
+// most once a minute), errNoTipHash at most once a minute - the paths try
+// about once a second - and any other error always.
+func shouldWarnNonceError(err error) bool {
+	switch err {
+	case errNoSigningKey:
+		return false
+	case errNoTipHash:
+		now := time.Now().Unix()
+		last := lastNoTipHashWarning.Load()
+		return now-last >= 60 && lastNoTipHashWarning.CompareAndSwap(last, now)
+	}
+	return true
+}
+
 func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 	h := common.GetHeight()
 	lastBlockHash, err := blocks.LoadHashOfBlock(h)
@@ -333,7 +351,7 @@ func sendNonceMsg(ip [4]byte, topic [2]byte) bool {
 	}
 	n, err := generateNonceMsg(topic)
 	if err != nil {
-		if err != errNoSigningKey {
+		if shouldWarnNonceError(err) {
 			logger.GetLogger().Println(err)
 		}
 		return false
@@ -360,7 +378,7 @@ func sendNonceMsgSelf(ip [4]byte, topic [2]byte) bool {
 	}
 	n, err := generateNonceMsg(topic)
 	if err != nil {
-		if err != errNoSigningKey {
+		if shouldWarnNonceError(err) {
 			logger.GetLogger().Println(err)
 		}
 		return false
@@ -466,7 +484,7 @@ func sendReply(addr [4]byte) {
 	var topic = [2]byte{'N', 'N'}
 	n, err := generateNonceMsg(topic)
 	if err != nil {
-		if err != errNoSigningKey {
+		if shouldWarnNonceError(err) {
 			logger.GetLogger().Println(err)
 		}
 		return

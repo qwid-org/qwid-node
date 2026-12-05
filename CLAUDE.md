@@ -167,9 +167,12 @@ at that height; `proof.Height < 1` is refused). The binding check runs in
 refuses the block; `CheckBaseBlock` reads our stored chain only up to
 min(parent height, our height), skips a proof naming a block above it (a sync
 batch's block not stored yet, charging nobody) and refuses a hash found and
-different, so on the live path, the fork gate and kept-suffix re-application
-it is already binding. Producers leave such proofs out (`AuthorizedOracleProofs`),
-and a node that cannot read its tip's hash sends no nonce (`errNoTipHash`).
+different. On the live path, the fork gate and kept-suffix re-application every
+ancestor is found there, so it decides as the binding check does (the precheck
+still skips an ancestor it cannot read). The lookup reads each height once per
+check or filter call. Producers leave such proofs out (`AuthorizedOracleProofs`),
+and a node that cannot read its tip's hash sends no nonce (`errNoTipHash`,
+logged at most once a minute).
 Attestations are parent-bound already (`freshNonceAccountOf`). Signature-scheme votes are
 counted from the signed nonces embedded in the block (`OracleProofs`) against
 the parent's stake (`blocks/encryptionVote.go`). Every consensus threshold (price, pause,
@@ -209,8 +212,13 @@ a producer that cannot derive one produces no block (logged once a minute,
 and the nonce's rand slot is zero and ignored.
 
 A validator nonce has one shape (`transactionsDefinition.nonceShapeError`, in
-`VerifyNonce`, so also for embedded oracle proofs): nonce number, gas, key and
-policy fields zero, the rand slot zero, nothing after the two votes. A node acts
+`VerifyNonce`, so also for embedded oracle proofs and attestations): nonce number, gas, key and
+policy fields zero, the rand slot zero, nothing after the two votes (and the
+optional second signature), and nothing outside its signature - empty
+`OutputLogs` and an all-zero `ContractAddress` (GENESIS-04, consensus from
+genesis: the nonce topic clears both on receipt, but a nonce embedded in a
+block is under its body hash; the producer filters, which re-verify stored
+nonces, leave a padded one out). A node acts
 on one nonce per validator and height (`nonceService.acceptNonceFrom`; its own
 nonces, the once-a-second production trigger, are exempt) and only on nonces
 sent within `MaxBlockForwardInTime` of its clock; another node's nonce whose
@@ -220,7 +228,7 @@ and the replay records (`services.RegisterRewindHook` / `NotifyRewind`; AUD-M10)
 when it holds a winning second (`services.ProducerMayTry`). Transaction-topic
 messages are cut to `MaxTxMessageBytes` (12 MB) by the sender
 (`transactionServices.GenerateTransactionMsgs`) and the topic's frame cap is
-`MaxMsgSizeTx` (16 MB + 64 KB), no longer the global 151 MB. Produced blocks travel on the nonce topic, whose cap `MaxMsgSizeNonce` counts the transaction hashes plus `MaxOracleProofBudgetBytes` (4 MB) for the embedded oracle proofs; producers keep the proofs within that budget (`blocks.FitOracleProofs`, in `AuthorizedOracleProofs`), and a block whose proofs exceed it is invalid (`oracleProofBudgetError`, first check of `AuthenticateOracleProofs`, so on the live and sync paths). A panic in an RPC
+`MaxMsgSizeTx` (16 MB + 64 KB), no longer the global 151 MB. Produced blocks travel on the nonce topic, whose cap `MaxMsgSizeNonce` counts the transaction hashes plus `MaxOracleProofBudgetBytes` (4 MB) for the embedded oracle proofs; producers keep the proofs within that budget (`blocks.FitOracleProofs`, in `AuthorizedOracleProofs`), and a block whose proofs exceed it is invalid (`oracleProofBudgetError`, first check of `AuthenticateOracleProofs`, so on the live and sync paths). Each proof is also at most `blocks.MaxOracleProofSize` (1 MiB) in both - no longer only in the block decoder (GENESIS-04); attestations keep the decoder's per-item cap, and their own budget (`MaxAttestationBudgetBytes`, 512 KiB, `attestationBudgetError`) is below it. A panic in an RPC
 handler becomes an error reply (`serverrpc.safeDispatch`). Contract views for
 wallets (RPC `GTBL`, `VIEW`) run through `blocks.GetViewFunctionReturnsRPC`
 (audit 2026-12-05 WEB-05/EVM-01): `common.RPCViewGasLimit` (1M) gas, every

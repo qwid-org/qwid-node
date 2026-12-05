@@ -441,18 +441,37 @@ func ProofAncestryRefusal(proof transactionsDefinition.Transaction, containing B
 // above its target before another branch is stored, so the index never mixes
 // branches below top. A record above top - left by an abandoned branch, or a
 // block of a batch not stored yet - is never read.
+//
+// The lookup remembers each height's answer, found or not: one check or
+// producer filter call meets thousands of proofs but at most
+// OraclesHeightDistance distinct heights, and takes a fresh lookup each time.
+// Not safe for concurrent use.
 func storedAncestors(top int64) func(int64) ([]byte, bool) {
+	type answer struct {
+		hash []byte
+		ok   bool
+	}
+	memo := map[int64]answer{}
 	return func(height int64) ([]byte, bool) {
 		if height < 0 || height > top {
 			return nil, false
 		}
-		hb, err := LoadHashOfBlock(height)
-		if err != nil || len(hb) != common.HashLength {
-			return nil, false
+		if a, seen := memo[height]; seen {
+			return a.hash, a.ok
 		}
-		return hb, true
+		hb, err := loadAncestorHash(height)
+		a := answer{hb, err == nil && len(hb) == common.HashLength}
+		if !a.ok {
+			a.hash = nil
+		}
+		memo[height] = a
+		return a.hash, a.ok
 	}
 }
+
+// loadAncestorHash is the stored-chain read behind storedAncestors (a seam
+// for tests).
+var loadAncestorHash = LoadHashOfBlock
 
 // proofAncestryError applies ProofAncestryRefusal to every proof embedded in
 // newBlock. skipUnknown is the precheck's mode: a proof whose ancestor cannot
@@ -537,12 +556,17 @@ func filterProofsVerifiedAtParent(proofs [][]byte, lastBlock Block) [][]byte {
 
 // FitOracleProofs keeps proofs, in order, while their encoding fits
 // common.MaxOracleProofBudgetBytes, so the block carrying them fits the nonce
-// topic it is broadcast on (common.MaxMsgSizeNonce). Leaving a proof out is
-// always allowed: the price data lists exactly the embedded proofs.
+// topic it is broadcast on (common.MaxMsgSizeNonce), and leaves out a proof
+// above MaxOracleProofSize (GENESIS-04). Leaving a proof out is always
+// allowed: the price data lists exactly the embedded proofs.
 func FitOracleProofs(proofs [][]byte) [][]byte {
 	used := int64(4) // the count prefix
 	out := make([][]byte, 0, len(proofs))
 	for _, pb := range proofs {
+		if len(pb) > MaxOracleProofSize {
+			logger.GetLogger().Println("leaving out an oracle proof larger than MaxOracleProofSize")
+			continue
+		}
 		need := int64(len(pb)) + 4
 		if used+need > int64(common.MaxOracleProofBudgetBytes) {
 			logger.GetLogger().Println("leaving out an oracle proof: the block's proof budget is full")
@@ -557,11 +581,16 @@ func FitOracleProofs(proofs [][]byte) [][]byte {
 // oracleProofBudgetError is the consensus rule behind FitOracleProofs (audit
 // 2026-11-15): a block's encoded oracle proofs - count prefix and each
 // length-prefixed proof - must fit common.MaxOracleProofBudgetBytes, so every
-// valid block fits the nonce topic it is broadcast on. Checked before any
-// proof is decoded or verified.
+// valid block fits the nonce topic it is broadcast on. Each proof must also
+// be at most MaxOracleProofSize (GENESIS-04), the limit the block decoder
+// applies, so a block's validity does not depend on whether it was decoded.
+// Checked before any proof is decoded or verified.
 func oracleProofBudgetError(proofs [][]byte) error {
 	used := int64(4)
-	for _, pb := range proofs {
+	for i, pb := range proofs {
+		if len(pb) > MaxOracleProofSize {
+			return fmt.Errorf("oracle proof %d takes %d bytes, over MaxOracleProofSize %d", i, len(pb), MaxOracleProofSize)
+		}
 		used += int64(len(pb)) + 4
 	}
 	if used > int64(common.MaxOracleProofBudgetBytes) {

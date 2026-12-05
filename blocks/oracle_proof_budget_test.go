@@ -54,3 +54,35 @@ func TestWhatTheProducerKeepsFitsTheBudget(t *testing.T) {
 		t.Fatal("proofs one byte over the budget were accepted")
 	}
 }
+
+// GENESIS-04: the per-proof limit MaxOracleProofSize was enforced only by
+// the decoder. It is a rule of the block check and of the producer's fit
+// too, so a block assembled in memory obeys what a decoded one must.
+func TestOversizedProofRefusedByBudgetCheck(t *testing.T) {
+	oversized := [][]byte{make([]byte, MaxOracleProofSize+1)}
+	if err := oracleProofBudgetError(oversized); err == nil {
+		t.Fatal("a proof above MaxOracleProofSize, within the block's budget, was accepted")
+	}
+	if err := oracleProofBudgetError([][]byte{make([]byte, MaxOracleProofSize)}); err != nil {
+		t.Fatalf("a proof of exactly MaxOracleProofSize was refused: %v", err)
+	}
+	parent := parentAt(t, 99)
+	blk := childOf(parent)
+	blk.BaseBlock.OracleProofs = oversized
+	if err := AuthenticateOracleProofs(blk, parent, parent.GetHeader().Height); err == nil || !strings.Contains(err.Error(), "MaxOracleProofSize") {
+		t.Fatalf("AuthenticateOracleProofs = %v, want a per-proof size refusal", err)
+	}
+}
+
+func TestFitOracleProofsDropsOversizedProof(t *testing.T) {
+	small := bytes.Repeat([]byte{1}, 100)
+	at := make([]byte, MaxOracleProofSize)
+	over := make([]byte, MaxOracleProofSize+1)
+	kept := FitOracleProofs([][]byte{small, over, at})
+	if len(kept) != 2 || !bytes.Equal(kept[0], small) || len(kept[1]) != MaxOracleProofSize {
+		t.Fatalf("FitOracleProofs kept %d proof(s); want the small one and the one at the limit", len(kept))
+	}
+	if err := oracleProofBudgetError(kept); err != nil {
+		t.Fatalf("the proofs the producer keeps are refused: %v", err)
+	}
+}
