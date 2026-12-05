@@ -8,6 +8,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -361,5 +362,66 @@ func TestBroadcastRoundTrip(t *testing.T) {
 	}
 	if err := c.Broadcast([]byte{1, 2, 3}); err == nil {
 		t.Error("junk bytes broadcast")
+	}
+}
+
+func TestPendingFromKeepsOnlyTheSender(t *testing.T) {
+	hot := strings.Repeat("01", 20)
+	other := strings.Repeat("03", 20)
+	entry := func(h, sender, recipient string) string {
+		return `{"hash":"` + strings.Repeat(h, 32) + `","sender":"` + sender + `","recipient":"` + recipient +
+			`","amount":1,"height":5,"pool":"escrow"}`
+	}
+	// PEND for an account also lists what is coming TO it.
+	f := &fakeCall{replies: map[string][]byte{
+		"PEND": []byte("[" + entry("aa", hot, other) + "," + entry("bb", other, hot) + "]"),
+	}}
+	c := &RPCClient{W: newTestWallet(t), call: f.call}
+	p, err := c.PendingFrom(addr(t, bytes.Repeat([]byte{1}, 20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p) != 1 || p[0].Hash[0] != 0xaa || !bytes.Equal(p[0].Sender.GetBytes(), bytes.Repeat([]byte{1}, 20)) {
+		t.Fatalf("PendingFrom = %+v, want only the hot account's own transfer", p)
+	}
+	f.replies["PEND"] = []byte(`[{"hash":"` + strings.Repeat("aa", 32) + `","sender":"zz","recipient":"` + hot + `","amount":1}]`)
+	if _, err := c.PendingFrom(addr(t, bytes.Repeat([]byte{1}, 20))); err == nil {
+		t.Error("bad sender accepted")
+	}
+}
+
+func encrReply(t *testing.T, primaryPaused bool) []byte {
+	t.Helper()
+	e1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), primaryPaused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := append(common.BytesToLenAndBytes(e1), common.BytesToLenAndBytes(e2)...)
+	return append(r, common.ChainParamsBytes()...)
+}
+
+func TestRefreshEncryptionFollowsTheNode(t *testing.T) {
+	was := common.IsPaused()
+	defer func() {
+		common.SetEncryption(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), was, true)
+	}()
+	f := &fakeCall{replies: map[string][]byte{"ENCR": encrReply(t, !was)}}
+	c := &RPCClient{W: newTestWallet(t), call: f.call}
+	if err := c.RefreshEncryption(); err != nil {
+		t.Fatal(err)
+	}
+	if common.IsPaused() != !was {
+		t.Fatalf("primary paused = %v after ENCR said %v", common.IsPaused(), !was)
+	}
+	f.replies["ENCR"] = []byte("Timeout")
+	if err := c.RefreshEncryption(); err == nil {
+		t.Error("Timeout not an error")
+	}
+	if common.IsPaused() != !was {
+		t.Error("a failed refresh changed the schemes")
 	}
 }

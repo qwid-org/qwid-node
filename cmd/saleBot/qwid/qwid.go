@@ -15,6 +15,7 @@ import (
 	"math/big"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -216,6 +217,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 // PendingTx is one entry of the node's PEND answer.
 type PendingTx struct {
 	Hash      [32]byte
+	Sender    common.Address
 	Recipient common.Address
 	Amount    int64 // base units
 	Pool      string
@@ -223,6 +225,10 @@ type PendingTx struct {
 
 // Client is what the sale engine needs from a QWID node.
 type Client interface {
+	// RefreshEncryption loads the node's signature schemes (which is live,
+	// which paused) into this process, so the next delivery is signed with
+	// a live one.
+	RefreshEncryption() error
 	Height() (int64, error)
 	Balance(common.Address) (int64, error)
 	Location(hash [32]byte) (Location, error)
@@ -305,10 +311,46 @@ func (c *RPCClient) Broadcast(txBytes []byte) error {
 	return clientrpc.TransactionAccepted(c.request(append([]byte("TRAN"), msg.GetBytes()...)))
 }
 
+// RefreshEncryption reads the node's schemes (RPC ENCR, as the website's
+// SetCurrentEncryptions) and applies them only once the whole reply parsed.
+func (c *RPCClient) RefreshEncryption() error {
+	reply := c.request([]byte("ENCR"))
+	if bytes.Equal(reply, []byte("Timeout")) {
+		return errors.New("ENCR: timeout")
+	}
+	enc1b, left, err := common.BytesWithLenToBytes(reply)
+	if err != nil {
+		return fmt.Errorf("ENCR: %w", err)
+	}
+	enc2b, left, err := common.BytesWithLenToBytes(left)
+	if err != nil {
+		return fmt.Errorf("ENCR: %w", err)
+	}
+	enc1, err := blocks.FromBytesToEncryptionConfig(enc1b, true)
+	if err != nil {
+		return fmt.Errorf("ENCR primary: %w", err)
+	}
+	enc2, err := blocks.FromBytesToEncryptionConfig(enc2b, false)
+	if err != nil {
+		return fmt.Errorf("ENCR secondary: %w", err)
+	}
+	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
+	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
+	if err := common.ApplyChainParams(left); err != nil {
+		return fmt.Errorf("ENCR: %w", err)
+	}
+	return nil
+}
+
+// PendingFrom returns the transactions a sent that the node lists as pending
+// (RPC PEND; the node also lists what a receives, which is dropped here). The
+// node caps each pool at 50 entries, so this is best-effort: a delivery's
+// state comes from Location, never from this list.
 func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
 	reply := c.request(append([]byte("PEND"), a.GetBytes()...))
 	var raw []struct {
 		Hash      string      `json:"hash"`
+		Sender    string      `json:"sender"`
 		Recipient string      `json:"recipient"`
 		Amount    json.Number `json:"amount"`
 		Pool      string      `json:"pool"`
@@ -326,6 +368,13 @@ func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
 			return nil, fmt.Errorf("PEND: bad hash %q", r.Hash)
 		}
 		copy(p.Hash[:], hb)
+		sb, err := hex.DecodeString(r.Sender)
+		if err != nil {
+			return nil, fmt.Errorf("PEND: bad sender %q", r.Sender)
+		}
+		if err := p.Sender.Init(sb); err != nil {
+			return nil, fmt.Errorf("PEND: bad sender %q: %w", r.Sender, err)
+		}
 		rb, err := hex.DecodeString(r.Recipient)
 		if err != nil {
 			return nil, fmt.Errorf("PEND: bad recipient %q", r.Recipient)
@@ -337,6 +386,9 @@ func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
 			return nil, fmt.Errorf("PEND: amount %q: %w", r.Amount, err)
 		}
 		p.Pool = r.Pool
+		if p.Sender.ByteValue != a.ByteValue {
+			continue
+		}
 		out = append(out, p)
 	}
 	return out, nil
