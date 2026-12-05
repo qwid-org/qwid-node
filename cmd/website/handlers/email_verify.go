@@ -119,8 +119,11 @@ func emailKey(email string) string {
 }
 
 type pendingVerification struct {
-	Username  string `json:"username"`
-	Email     string `json:"email"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	// Gen is the CreatedAt of the account the token was issued for: a token
+	// of an expired signup never verifies the account that took its name.
+	Gen       string `json:"gen"`
 	ExpiresAt int64  `json:"expires_at"`
 }
 
@@ -168,7 +171,7 @@ func tokenKey(token string) string {
 
 // issue creates a token for username's address, replacing its earlier ones
 // and dropping expired ones.
-func (v *EmailVerifications) issue(username, email string) (string, error) {
+func (v *EmailVerifications) issue(username, email, gen string) (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -182,7 +185,7 @@ func (v *EmailVerifications) issue(username, email string) (string, error) {
 			delete(v.pending, k)
 		}
 	}
-	v.pending[tokenKey(token)] = pendingVerification{Username: username, Email: email, ExpiresAt: time.Now().Add(verificationTTL).Unix()}
+	v.pending[tokenKey(token)] = pendingVerification{Username: username, Email: email, Gen: gen, ExpiresAt: time.Now().Add(verificationTTL).Unix()}
 	if err := v.saveLocked(); err != nil {
 		return "", err
 	}
@@ -252,7 +255,11 @@ func sendVerificationMail(username, email string) error {
 	if !verificationMailLimiter.allow("global", maxVerificationMailsPerHour, time.Hour) {
 		return fmt.Errorf("too many confirmation mails this hour")
 	}
-	token, err := Verifications.issue(username, email)
+	ent := Users.GetEntry(username)
+	if ent == nil || ent.Email != email {
+		return fmt.Errorf("no such account")
+	}
+	token, err := Verifications.issue(username, email, ent.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -333,7 +340,7 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e := Users.GetEntry(p.Username)
-	if e == nil || e.Email != p.Email {
+	if e == nil || e.Email != p.Email || e.CreatedAt != p.Gen {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link no longer matches an account.")
 		return
 	}

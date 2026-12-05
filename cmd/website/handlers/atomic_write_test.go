@@ -115,7 +115,7 @@ func TestVerificationsTakeSaveFailure(t *testing.T) {
 	if err := InitEmailVerifications(dir); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := Verifications.issue("u", "u@example.com")
+	tok, err := Verifications.issue("u", "u@example.com", "g")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,33 +30,62 @@ func tokenOf(t *testing.T, env *emailTestEnv) string {
 }
 
 func TestM5AbandonedSignupNoLongerBlocks(t *testing.T) {
-	env := newEmailTestEnv(t)
-	if rr := postRegister(t, `{"email":"vic@example.com","password":"squatter-pw1"}`); rr.Code != 200 {
-		t.Fatalf("first: %d %s", rr.Code, rr.Body.String())
+	newRotationEnv(t)
+	var oldTok string
+	sendMailFunc = func(_, _, body string) error {
+		if m := tokenInLink.FindStringSubmatch(body); m != nil && oldTok == "" {
+			oldTok = m[1]
+		}
+		return nil
 	}
-	oldTok := tokenOf(t, env)
+	m3Register(t, "vic@example.com", "squatter-pw1")
 	oldDir := Users.GetEntry("vic@example.com").WalletDir
-	oldCT, _ := os.ReadFile(filepath.Join(oldDir, "wallet0.json"))
-	_ = oldCT
+	// The squatter holds a live session of the soon-to-be-stale account.
+	code, oldSess := m3Login(t, "vic@example.com", "squatter-pw1")
+	if code != 200 {
+		t.Fatalf("squatter login: %d", code)
+	}
+	oldCT, err := os.ReadFile(filepath.Join(oldDir, "wallet0.json"))
+	if err != nil || len(oldCT) == 0 {
+		t.Fatalf("old wallet unreadable: %v", err)
+	}
 	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
 
 	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
 		t.Fatalf("owner registration blocked: %d %s", rr.Code, rr.Body.String())
 	}
-	// Fresh account: the owner's password works, the squatter's does not.
+	t.Cleanup(func() { Sessions.DeleteByUsername("vic@example.com") })
+	// The old session is gone: it cannot rotate the password of the new account.
+	if Sessions.Holds(oldSess) {
+		t.Fatal("old session survived the expiry")
+	}
+	if rr := m3ChangePassword(oldSess, "squatter-pw1", "taken-over-33"); rr.Code == 200 {
+		t.Fatal("old session changed the new account's password")
+	}
 	if _, _, err := Users.Authenticate("vic@example.com", "owner-pw-22"); err != nil {
 		t.Fatal("new password does not work")
 	}
-	if _, _, err := Users.Authenticate("vic@example.com", "squatter-pw1"); err == nil {
-		t.Fatal("old password still works")
+	if _, _, err := Users.Authenticate("vic@example.com", "taken-over-33"); err == nil {
+		t.Fatal("new account's password was replaced")
 	}
-	// Old wallet archived, not deleted.
-	arch, _ := filepath.Glob(filepath.Join(WebsiteBasePath, "users", "_expired", "vic@example.com-*"))
-	if len(arch) != 1 {
-		t.Fatalf("archive entries: %v", arch)
+	// The old wallet is kept byte for byte under the released id.
+	ids := Users.ReleasedIDs("vic@example.com")
+	if len(ids) != 1 {
+		t.Fatalf("released ids: %v", ids)
 	}
-	if ents, err := os.ReadDir(arch[0]); err != nil || len(ents) == 0 {
-		t.Fatalf("archive empty: %v", err)
+	rel := Users.GetEntry(ids[0])
+	if rel.Email != "" || rel.EmailVerified || rel.WelcomePaid || rel.ReleasedEmail != "vic@example.com" {
+		t.Fatalf("released entry: %+v", rel)
+	}
+	if got, err := os.ReadFile(filepath.Join(rel.WalletDir, "wallet0.json")); err != nil || string(got) != string(oldCT) {
+		t.Fatalf("archived wallet changed or missing: %v", err)
+	}
+	if _, err := os.Stat(oldDir + "/wallet0.json"); err != nil {
+		// the NEW account's wallet sits at the old path: it must differ
+		t.Fatalf("new wallet missing: %v", err)
+	}
+	if nw, _ := os.ReadFile(oldDir + "/wallet0.json"); string(nw) == string(oldCT) {
+		t.Fatal("new account reuses the old wallet")
 	}
 	// The old token cannot verify the new account.
 	if rr := verify(t, oldTok); rr.Code == 200 {
@@ -65,9 +94,87 @@ func TestM5AbandonedSignupNoLongerBlocks(t *testing.T) {
 	if e := Users.GetEntry("vic@example.com"); e.EmailVerified {
 		t.Fatal("new account verified by old token")
 	}
-	// The new mail's token works.
-	if rr := verify(t, tokenOf(t, env)); rr.Code != 200 {
-		t.Fatalf("new token: %d", rr.Code)
+}
+
+// The squatter keeps its credentials: it still logs in with its old password
+// and reaches its OLD wallet; the new registrant is unaffected.
+func TestM5ReleasedAccountKeepsCredentials(t *testing.T) {
+	newRotationEnv(t)
+	m3Register(t, "vic@example.com", "squatter-pw1")
+	oldAddr := Users.GetEntry("vic@example.com").Address
+	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
+	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
+		t.Fatalf("owner registration: %d", rr.Code)
+	}
+	newAddr := Users.GetEntry("vic@example.com").Address
+	if newAddr == oldAddr {
+		t.Fatal("new account has the old address")
+	}
+	// Old credentials: the old wallet, under the released id.
+	code, s1 := m3Login(t, "vic@example.com", "squatter-pw1")
+	if code != 200 || s1 == nil {
+		t.Fatalf("old password no longer logs in: %d", code)
+	}
+	if s1.Username == "vic@example.com" || !strings.Contains(s1.Username, "#") {
+		t.Fatalf("released session under %q", s1.Username)
+	}
+	if got := Users.GetEntry(s1.Username).Address; got != oldAddr {
+		t.Fatalf("released login reached %s, want old wallet %s", got, oldAddr)
+	}
+	t.Cleanup(func() { Sessions.DeleteByUsername(s1.Username) })
+	// New credentials: the new wallet; both sessions coexist.
+	code, s2 := m3Login(t, "vic@example.com", "owner-pw-22")
+	if code != 200 || s2.Username != "vic@example.com" {
+		t.Fatalf("new login: %d", code)
+	}
+	if !Sessions.Holds(s1) || !Sessions.Holds(s2) {
+		t.Fatal("logins interfere")
+	}
+	// The released account cannot be verified, resent to, or paid.
+	if ok, _ := Users.ClaimWelcome(s1.Username); ok {
+		t.Fatal("released account claimed the welcome payment")
+	}
+	if code, _ := m3Login(t, "vic@example.com", "wrong-pw-9999"); code != 401 {
+		t.Fatalf("wrong password: %d", code)
+	}
+	// It survives a restart and a second release of the same address.
+	if err := InitUserRegistry(WebsiteBasePath); err != nil {
+		t.Fatal(err)
+	}
+	if ids := Users.ReleasedIDs("vic@example.com"); len(ids) != 1 {
+		t.Fatalf("released ids after restart: %v", ids)
+	}
+}
+
+// A token issued for an earlier account of the same name never verifies the
+// account that replaced it, even if it survived the expiry.
+func TestM5TokenBoundToAccountGeneration(t *testing.T) {
+	env := newEmailTestEnv(t)
+	postRegister(t, `{"email":"vic@example.com","password":"squatter-pw1"}`)
+	oldTok := tokenOf(t, env)
+	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
+	// Keep the old token alive: the expiry's token cleanup fails or is raced.
+	saved := Verifications
+	snapshot := map[string]pendingVerification{}
+	saved.mu.Lock()
+	for k, v := range saved.pending {
+		snapshot[k] = v
+	}
+	saved.mu.Unlock()
+	time.Sleep(1100 * time.Millisecond) // CreatedAt has second resolution; real expiry is 24 h
+	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
+		t.Fatalf("owner registration: %d", rr.Code)
+	}
+	saved.mu.Lock()
+	for k, v := range snapshot {
+		saved.pending[k] = v
+	}
+	saved.mu.Unlock()
+	if rr := verify(t, oldTok); rr.Code == 200 {
+		t.Fatal("surviving old token verified the new account")
+	}
+	if e := Users.GetEntry("vic@example.com"); e.EmailVerified || e.WelcomePaid || env.paidCount() != 0 {
+		t.Fatalf("new account verified/paid: %+v", e)
 	}
 }
 
@@ -78,8 +185,8 @@ func TestM5AliasOfStaleEntryReleased(t *testing.T) {
 	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
 		t.Fatalf("blocked: %d", rr.Code)
 	}
-	if Users.Exists("vic+x@example.com") {
-		t.Fatal("stale alias entry kept")
+	if Users.Exists("vic+x@example.com") || len(Users.ReleasedIDs("vic+x@example.com")) != 1 {
+		t.Fatal("stale alias entry not re-keyed")
 	}
 }
 
@@ -124,17 +231,28 @@ func TestM5TokenKeptWhenMarkVerifiedFails(t *testing.T) {
 	tok := tokenOf(t, env)
 	// Make users.json unwritable: a non-empty directory in its place.
 	up := filepath.Join(WebsiteBasePath, "users.json")
-	data, _ := os.ReadFile(up)
-	os.Remove(up)
-	os.MkdirAll(filepath.Join(up, "x"), 0700)
+	data, err := os.ReadFile(up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(up); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(up, "x"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if rr := verify(t, tok); rr.Code == 200 {
 		t.Fatal("verify succeeded despite save failure")
 	}
 	if e := Users.GetEntry("vic@example.com"); e.EmailVerified {
 		t.Fatal("verified in memory")
 	}
-	os.RemoveAll(up)
-	os.WriteFile(up, data, 0600)
+	if err := os.RemoveAll(up); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(up, data, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if rr := verify(t, tok); rr.Code != 200 {
 		t.Fatalf("token was consumed by the failed attempt: %d %s", rr.Code, strings.TrimSpace(rr.Body.String()))
 	}

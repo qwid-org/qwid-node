@@ -396,21 +396,41 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	// old ciphertext, and this login's DeleteByUsername would wipe the
 	// rotating session's wallet. Taken before the KDF slot, so logins queued
 	// on one account do not hold the slots other accounts need.
-	unlockCred := credLock(req.Username)
-	defer unlockCred()
-
-	// S7-03: bcrypt + Argon2id run in a bounded number of slots.
-	if !acquireKDF(r.Context()) {
-		JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
-		return
+	// AUD-M5: the account is the entry named by the address - or, when no
+	// such entry takes the password, an entry released from that address when
+	// a new registrant took it over (credentials are never released with the
+	// address). The session runs under the id that matched.
+	loginName := req.Username
+	var (
+		entry      *UserEntry
+		viaPending bool
+		unlockCred func()
+		matchedID  string
+	)
+	for _, cand := range append([]string{loginName}, Users.ReleasedIDs(loginName)...) {
+		unlock := credLock(cand)
+		// S7-03: bcrypt + Argon2id run in a bounded number of slots.
+		if !acquireKDF(r.Context()) {
+			unlock()
+			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
+			return
+		}
+		en, vp, aerr := Users.Authenticate(cand, req.Password)
+		if aerr != nil {
+			releaseKDF()
+			unlock()
+			continue
+		}
+		entry, viaPending, unlockCred, matchedID = en, vp, unlock, cand
+		break
 	}
-	entry, viaPending, err := Users.Authenticate(req.Username, req.Password)
-	if err != nil {
-		releaseKDF()
-		recordLoginFailure(req.Username, ip)
+	if entry == nil {
+		recordLoginFailure(loginName, ip)
 		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
+	defer unlockCred()
+	req.Username = matchedID
 
 	// Load user's wallet
 	if loginBeforeLoadHook != nil {
@@ -423,14 +443,14 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			// An interrupted rotation (AUD-M3): both hashes are accepted, but
 			// only the password the wallet file is under opens it. This one
 			// does not; the other one will, and settles the rotation.
-			recordLoginFailure(req.Username, ip)
+			recordLoginFailure(loginName, ip)
 			JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 			return
 		}
 		JsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusInternalServerError)
 		return
 	}
-	clearLoginFailures(req.Username, ip)
+	clearLoginFailures(loginName, ip)
 
 	// Settle an interrupted rotation by the password that opened the wallet:
 	// the pending one means the wallet was re-encrypted (finish it), the old

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -38,6 +39,14 @@ type UserEntry struct {
 	// false; an admin sets it by hand in users.json with the website STOPPED
 	// (the running server rewrites users.json from memory on every change).
 	KycApproved bool `json:"kyc_approved,omitempty"`
+	// ReleasedEmail / ReleasedName (AUD-M5): this entry was an abandoned
+	// signup whose address (and name) a new registrant took over. The entry
+	// keeps its credentials and wallet under a new id (<name>#<unix>), so
+	// whoever knows its password still logs in under the address it was
+	// registered with; it holds no address, never verifies, never receives
+	// the welcome payment. Mailbox access alone never transfers it.
+	ReleasedEmail string `json:"released_email,omitempty"`
+	ReleasedName  string `json:"released_name,omitempty"`
 }
 
 type UserRegistry struct {
@@ -180,25 +189,42 @@ func (u *UserRegistry) expireOne(name string) error {
 	if !ok || !staleUnverified(e) { // changed since the scan
 		return nil
 	}
-	archive := ""
-	if e.WalletDir != "" {
-		if _, err := os.Stat(e.WalletDir); err == nil {
-			archive = filepath.Join(filepath.Dir(e.WalletDir), "_expired", fmt.Sprintf("%s-%d", name, time.Now().Unix()))
-			if err := os.MkdirAll(filepath.Dir(archive), 0700); err != nil {
-				return err
-			}
-			if err := os.Rename(e.WalletDir, archive); err != nil {
+	// '#' is in neither charset (normalizeEmail: a-z 0-9 . _ + - @; legacy
+	// usernames are never registered with it), so a released id collides with
+	// no address and no username.
+	newID := fmt.Sprintf("%s#%d", name, time.Now().Unix())
+	for i := 1; ; i++ {
+		if _, taken := u.users[newID]; !taken {
+			break
+		}
+		newID = fmt.Sprintf("%s#%d.%d", name, time.Now().Unix(), i)
+	}
+	moved := *e
+	moved.ReleasedEmail, moved.ReleasedName = e.Email, name
+	moved.Email, moved.EmailVerified, moved.WelcomePaid = "", false, false
+	oldDir := e.WalletDir
+	if oldDir != "" {
+		moved.WalletDir = filepath.Join(filepath.Dir(oldDir), newID)
+		if _, err := os.Stat(oldDir); err == nil {
+			if err := os.Rename(oldDir, moved.WalletDir); err != nil {
 				return err
 			}
 		}
 	}
 	delete(u.users, name)
+	u.users[newID] = &moved
 	if err := u.save(); err != nil {
+		delete(u.users, newID)
 		u.users[name] = e
-		if archive != "" {
-			_ = os.Rename(archive, e.WalletDir)
+		if oldDir != "" {
+			_ = os.Rename(moved.WalletDir, oldDir)
 		}
 		return err
+	}
+	// The old account's sessions hold its wallet and name: left alive they
+	// would act on whatever account takes the name next.
+	if Sessions != nil {
+		Sessions.DeleteByUsername(name)
 	}
 	if Verifications != nil {
 		if err := Verifications.dropUser(name); err != nil {
@@ -206,6 +232,21 @@ func (u *UserRegistry) expireOne(name string) error {
 		}
 	}
 	return nil
+}
+
+// ReleasedIDs lists the released entries login name x reaches: those whose
+// address or name was x when they were released.
+func (u *UserRegistry) ReleasedIDs(x string) []string {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	var ids []string
+	for id, e := range u.users {
+		if e.ReleasedName != "" && (e.ReleasedEmail == x || e.ReleasedName == x) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // MarkEmailVerified records that username confirmed its address.
