@@ -536,6 +536,19 @@ func setInitParams(genesisConfig Genesis) {
 	if err := validateAttestationParams(genesisConfig); err != nil {
 		logger.GetLogger().Fatal("genesis: ", err)
 	}
+	if err := validateOraclesHeightDistance(genesisConfig); err != nil {
+		logger.GetLogger().Fatal("genesis: ", err)
+	}
+	// The network every signature is bound to, set before anything signs or
+	// verifies: before the pools reload, the RPC server, sync and nonces.
+	tag, err := chainTagAtStart(genesisConfig, storedGenesisDigest)
+	if err != nil {
+		logger.GetLogger().Fatal("genesis: ", err)
+	}
+	if err := common.SetChainTag(tag); err != nil {
+		logger.GetLogger().Fatal("genesis: ", err)
+	}
+	logger.GetLogger().Printf("chain tag: %x", tag)
 	applyAttestationParams(genesisConfig)
 	common.BlockTimeInterval = genesisConfig.BlockTimeInterval
 	common.MaxTotalSupply = genesisConfig.MaxTotalSupply

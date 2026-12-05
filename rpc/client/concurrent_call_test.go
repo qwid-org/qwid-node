@@ -1,17 +1,24 @@
 package clientrpc
 
 import (
+	"bytes"
 	"net"
 	"net/rpc"
 	"testing"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
-// fakeListener stands in for the node's RPC server: "SLOW" stalls, anything
-// else echoes at once.
+// fakeListener stands in for the node's RPC server: "SLOW" stalls, CHTG
+// answers fakeChainTag, anything else echoes at once.
 type Listener struct{}
 
 func (Listener) Send(line []byte, reply *[]byte) error {
+	if bytes.Equal(line, common.BytesToLenAndBytes([]byte("CHTG"))) {
+		*reply = append([]byte(nil), fakeChainTag[:]...)
+		return nil
+	}
 	if string(line) == "SLOW" {
 		time.Sleep(2 * time.Second)
 	}

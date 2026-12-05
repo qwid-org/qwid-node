@@ -114,7 +114,7 @@ var (
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
 	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("ADEX"), []byte("PUBA"), []byte("HELO"), []byte("VALS")}
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("ADEX"), []byte("PUBA"), []byte("HELO"), []byte("VALS"), []byte("CHTG")}
 	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this
@@ -549,6 +549,11 @@ func ApplyChainParams(b []byte) error {
 // a rewind or an equal-height replacement can still include it). Shared by the
 // sale bot and the website welcome payment.
 const ExpiryMarginBlocks int64 = 10
+
+// MaxOraclesHeightDistance bounds genesis oracles_height_distance (stage 2A
+// network binding): genesis refuses a distance outside 1..64, so an oracle
+// proof's ancestor is a few parents back by rule, not by the habit of configs.
+const MaxOraclesHeightDistance int64 = 64
 
 // RPCViewBusyReply is the whole RPC reply to a GTBL or VIEW the node refused
 // because RPCViewConcurrency views are already running or waiting. Clients

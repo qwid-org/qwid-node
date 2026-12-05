@@ -445,6 +445,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleCHECK(byt, reply)
 	case "ENCR":
 		handleENCR(byt, reply)
+	case "CHTG":
+		handleCHTG(reply)
 	case "VOTE":
 		handleVOTE(byt, reply)
 	case "DETS":
@@ -579,6 +581,18 @@ func handleENCR(line []byte, reply *[]byte) {
 	// two configs and ignore the rest.
 	enb = append(enb, common.ChainParamsBytes()...)
 	*reply = enb
+}
+
+// handleCHTG answers the node's ChainTag, 32 bytes: wallets fetch it (no
+// signature, they cannot sign before they have it) and bind every signature
+// to it. Unset, the answer is an error text, never 32 bytes.
+func handleCHTG(reply *[]byte) {
+	tag, err := common.ChainTag()
+	if err != nil {
+		*reply = []byte(err.Error())
+		return
+	}
+	*reply = append([]byte(nil), tag[:]...)
 }
 
 func handleHELO(line []byte, reply *[]byte) {

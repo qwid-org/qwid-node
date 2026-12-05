@@ -257,6 +257,21 @@ whole `genesis.json` minus its signature (consensus parameters, staking
 allocation, genesis transactions) - so the genesis hash, and with it `GB`,
 differs whenever two nodes' genesis configs differ in any byte.
 
+ChainTag (stage 2A, `common/chainTag.go`, `genesis/chainTag.go`):
+`H(LB("QWID-chain-v1") ‖ GenesisConfigDigest)`, set once per process
+(`common.SetChainTag`; the same tag again is a no-op, another one or zero is
+refused; `common.ChainTag()` while unset is an error, there is no default).
+The node sets it in `setInitParams`; with a stored block 0 the tag comes from
+its `StateRoot`, and a genesis.json whose digest differs stops the node,
+naming both digests (`chainTagAtStart`). Wallets fetch it with the no-wallet
+RPC `CHTG` (32 bytes; `clientrpc.FetchChainTag`), offline tools compute it
+with `genesis.ChainTagFromFile` (no wallet, no database). Signatures sign
+`common.SigningMessage(kind, hash)` = `H(LB(kind) ‖ ChainTag ‖ hash)`, kinds
+`QWID-tx-v1`, `QWID-nonce-v1`, `QWID-header-v1`, `QWID-rpc-v1`. Tests set the
+tag only with `common.SetChainTagForTest` (`ClearChainTagForTest` to test the
+unset case). Genesis refuses `oracles_height_distance` outside
+1..`common.MaxOraclesHeightDistance` (64).
+
 `ChainID` (int16, 23) is checked one layer down in `message.BaseMessage`, but it
 only says "some QWID chain": two networks started from different genesis configs
 share it. `ChainID` cannot itself be widened to the genesis hash — most
