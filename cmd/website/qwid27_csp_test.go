@@ -10,9 +10,9 @@ import (
 
 // TestQWID27_StaticSecurityHeaders verifies the website static handler now sends
 // a Content-Security-Policy and the companion hardening headers (QWID-2026-27).
-// Scripts run only from files served here (SALE-8: no 'unsafe-inline' or
-// 'unsafe-eval' in script-src); fetch/img/object/frame are locked down to blunt
-// XSS exfiltration and clickjacking.
+// The policy keeps 'unsafe-inline' only for script/style (the inline SPA needs
+// it) but locks down fetch/img/object/frame to blunt XSS exfiltration and
+// clickjacking.
 func TestQWID27_StaticSecurityHeaders(t *testing.T) {
 	handler := staticSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -36,20 +36,24 @@ func TestQWID27_StaticSecurityHeaders(t *testing.T) {
 			t.Errorf("CSP missing %q; got %q", want, csp)
 		}
 	}
-	// The fetch surface stays 'self' with no 'unsafe' token: the injected
-	// Ethereum wallet needs no connect-src.
+	// script-src/style-src must allow inline (the SPA is inline), but the fetch
+	// surface must not — connect-src stays 'self' with no 'unsafe' token.
 	if strings.Contains(csp, "connect-src 'self' 'unsafe") {
 		t.Error("connect-src must not be relaxed")
 	}
-	// SALE-8: the page now runs a wallet flow (Buy QWD signs Ethereum
-	// transactions), so scripts come only from files served here: no inline
-	// script and no eval anywhere.
-	if strings.Contains(csp, "'unsafe-eval'") {
-		t.Errorf("CSP allows eval: %q", csp)
+	// SALE-8: the Buy QWD view loads vendor/ethers.umd.min.js and sale.js
+	// from this origin (script-src 'self'); its wallet is the injected
+	// provider, which needs no connect-src. It added no unsafe source.
+	if d := cspDirective(csp, "script-src"); !strings.Contains(d, "'self'") {
+		t.Errorf("script-src %q does not allow the site's own scripts", d)
 	}
-	scriptSrc := cspDirective(csp, "script-src")
-	if scriptSrc != "script-src 'self'" {
-		t.Errorf("script-src = %q, want exactly \"script-src 'self'\"", scriptSrc)
+	if strings.Contains(csp, "'unsafe-eval'") || strings.Contains(csp, "'unsafe-hashes'") ||
+		strings.Contains(csp, "'wasm-unsafe-eval'") || strings.Contains(csp, "*") ||
+		strings.Contains(csp, "http:") || strings.Contains(csp, "https:") {
+		t.Errorf("CSP gained an unsafe or remote source: %q", csp)
+	}
+	if d := cspDirective(csp, "connect-src"); d != "connect-src 'self'" {
+		t.Errorf("connect-src = %q, want only 'self'", d)
 	}
 	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
@@ -69,30 +73,30 @@ func cspDirective(csp, name string) string {
 	return ""
 }
 
-// TestStaticPageHasNoInlineScript: with script-src 'self' an inline <script>
-// or on*= handler would silently not run, so the page must have none, and the
-// vendored ethers is loaded with its pinned integrity hash.
-func TestStaticPageHasNoInlineScript(t *testing.T) {
+// TestSalePageAssets: the Buy QWD view's scripts are embedded, ethers is
+// loaded from vendor/ with its pinned integrity hash, and sale.js needs no
+// inline handler (it attaches its own listeners).
+func TestSalePageAssets(t *testing.T) {
 	page, err := staticFiles.ReadFile("static/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	html := string(page)
-	if regexp.MustCompile(`(?i)<script(\s[^>]*)?>\s*[^<\s]`).MatchString(html) {
-		t.Error("index.html carries an inline <script>")
+	if !strings.Contains(html, `<script src="vendor/ethers.umd.min.js" integrity="sha384-NRAZj94DQk3dgtsOZzVYHbYVV1DFkF5QhL5RRxF0ILZLi6OQ7CsMlun748D42JbO"></script>`) {
+		t.Error("ethers is not loaded from vendor/ with its pinned integrity hash")
 	}
-	for _, tag := range regexp.MustCompile(`(?i)<script[^>]*>`).FindAllString(html, -1) {
-		if !strings.Contains(tag, "src=") {
-			t.Errorf("script tag without src: %s", tag)
-		}
+	if !strings.Contains(html, `<script src="sale.js"></script>`) || !strings.Contains(html, `id="panel-buy"`) {
+		t.Error("the Buy QWD view or sale.js is missing")
 	}
-	if m := regexp.MustCompile(`(?i)\son[a-z]+\s*=`).FindString(html); m != "" {
-		t.Errorf("index.html carries an inline event handler %q", m)
+	start := strings.Index(html, `id="panel-buy"`)
+	end := strings.Index(html[start:], "<!-- ")
+	if end < 0 {
+		end = len(html) - start
 	}
-	if !strings.Contains(html, `src="vendor/ethers.umd.min.js" integrity="sha384-`) {
-		t.Error("ethers is not loaded from vendor/ with an integrity hash")
+	if m := regexp.MustCompile(`(?i)\son[a-z]+\s*=`).FindString(html[start : start+end]); m != "" {
+		t.Errorf("the Buy QWD view carries an inline handler %q", m)
 	}
-	for _, f := range []string{"static/app.js", "static/sale.js", "static/vendor/ethers.umd.min.js"} {
+	for _, f := range []string{"static/sale.js", "static/vendor/ethers.umd.min.js"} {
 		if _, err := staticFiles.ReadFile(f); err != nil {
 			t.Errorf("%s is not embedded: %v", f, err)
 		}

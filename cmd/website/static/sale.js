@@ -373,6 +373,16 @@
         }, POLL_MS);
     }
 
+    // The Buy QWD tab: the page's showTab() does not know it, so switch here.
+    // showTab() of any other tab deactivates every .tab and .panel, this one included.
+    $('tab-buy').addEventListener('click', () => {
+        document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+        document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+        $('panel-buy').classList.add('active');
+        $('tab-buy').classList.add('active');
+        open();
+    });
+
     const ACTIONS = { connect: connect, quote: onQuote, buy: buy, track: track };
     document.addEventListener('click', (e) => {
         const el = e.target.closest('[data-sale]');
