@@ -427,6 +427,16 @@ const slowBlockThreshold = 250 * time.Millisecond
 // batchTiming accumulates per-phase durations across one "sh" batch. Sync speed
 // complaints are unanswerable from the regular logs - this prints one line per
 // batch naming where the time went.
+// storeBatchSnapshot says whether a sync batch stores its state snapshots at
+// its end: only when it applied blocks, none failed, and the height is the
+// last applied block's. A failed block may leave its state half applied
+// (audit 2026-12-05 EVM-05: a panic recovered into an error); its failure path
+// resets, and nothing is stored after it even when the reset could not move
+// the height.
+func storeBatchSnapshot(applied int, failed bool, height, lastApplied int64) bool {
+	return applied > 0 && !failed && height == lastApplied
+}
+
 type batchTiming struct {
 	start      time.Time
 	verify     time.Duration // CheckBaseBlock across the verify pass
@@ -1115,11 +1125,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		// it, even when the reset could not move the height.
 		applyFailed := false
 		defer func() {
-			if timing.applied == 0 || applyFailed {
-				return
-			}
 			hNow := common.GetHeight()
-			if hNow != timing.lastBlock.GetHeader().Height {
+			if !storeBatchSnapshot(timing.applied, applyFailed, hNow, timing.lastBlock.GetHeader().Height) {
 				return
 			}
 			phase := time.Now()
