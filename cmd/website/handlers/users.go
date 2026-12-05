@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -187,14 +186,12 @@ func (u *UserRegistry) ExpireStale(username, email string) error {
 	return nil
 }
 
-// maxReleasedPerAddress bounds the released entries one address accumulates:
-// login tries only the newest ones (each costs a bcrypt), and a further stale
-// signup is not released once the address holds this many - Register then
-// refuses the address instead. Old released entries are never deleted: their
-// wallets may hold coins.
+// maxReleasedPerAddress bounds the login cost: a login by address tries only
+// the newest released entries (each costs a bcrypt). Registration is never
+// refused because of it - a cap that refused would let a squatter reserve an
+// address for good. Older released entries stay (their wallets may hold
+// coins) and log in under their exact released id, which tries one entry.
 const maxReleasedPerAddress = 3
-
-var errAddressReserved = errors.New("address reserved by released accounts")
 
 func (u *UserRegistry) expireOne(name string) error {
 	unlock := credLock(name)
@@ -204,15 +201,6 @@ func (u *UserRegistry) expireOne(name string) error {
 	e, ok := u.users[name]
 	if !ok || !staleUnverified(e) { // changed since the scan
 		return nil
-	}
-	n := 0
-	for _, o := range u.users {
-		if o.ReleasedName != "" && ((e.Email != "" && o.ReleasedEmail == e.Email) || o.ReleasedName == name) {
-			n++
-		}
-	}
-	if n >= maxReleasedPerAddress {
-		return errAddressReserved
 	}
 	// '#' is in neither charset (normalizeEmail: a-z 0-9 . _ + - @; legacy
 	// usernames are never registered with it), so a released id collides with
@@ -252,6 +240,8 @@ func (u *UserRegistry) expireOne(name string) error {
 		}
 		return err
 	}
+	logger.GetLogger().Printf("AUD-M5: released the account of %s as %s (wallet %s); its owner logs in with that id as the username",
+		e.Email, newID, moved.WalletDir)
 	// The old account's sessions hold its wallet and name: left alive they
 	// would act on whatever account takes the name next.
 	if Sessions != nil {

@@ -290,47 +290,61 @@ func TestM5ReleasedLoginKeepsOwnerLockoutCounters(t *testing.T) {
 	}
 }
 
-// At most maxReleasedPerAddress entries are tried; at the cap an address is
-// reserved, and nothing is deleted.
-func TestM5ReleasedCap(t *testing.T) {
+// Registration is never refused for the number of released entries; login by
+// address tries only the newest ones, older ones log in by exact released id.
+func TestM5ReleasedCapDoesNotBlockRegistration(t *testing.T) {
 	newRotationEnv(t)
-	for i := 0; i < maxReleasedPerAddress; i++ {
+	n := maxReleasedPerAddress + 1
+	for i := 0; i <= n; i++ {
 		mustRegister(t, "vic@example.com", "pw-generation-"+string(rune('a'+i)))
-		ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
-		time.Sleep(1100 * time.Millisecond) // distinct release ids
-	}
-	// maxReleased signups are stale (the last one still current): release them.
-	mustRegister(t, "vic@example.com", "current-pw-1")
-	if got := len(Users.ReleasedIDs("vic@example.com")); got != maxReleasedPerAddress {
-		t.Fatalf("released ids: %d", got)
-	}
-	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
-	rr := postRegister(t, `{"email":"vic@example.com","password":"another-pw-9"}`)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("registration at the cap: %d %s", rr.Code, rr.Body.String())
-	}
-	// The stale current entry stays, nothing deleted, all wallets present.
-	if _, _, err := Users.Authenticate("vic@example.com", "current-pw-1"); err != nil {
-		t.Fatal("current entry lost")
-	}
-	for _, id := range Users.ReleasedIDs("vic@example.com") {
-		if _, err := os.Stat(Users.GetEntry(id).WalletDir); err != nil {
-			t.Fatalf("released wallet missing: %v", err)
+		if i < n {
+			ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
+			time.Sleep(1100 * time.Millisecond) // distinct release ids
 		}
 	}
-	// A fourth released entry (forced) is not tried at login.
-	first := Users.ReleasedIDs("vic@example.com")[0]
-	Users.mu.Lock()
-	old := *Users.users[first]
-	old.ReleasedName = "vic@example.com"
-	Users.users["vic@example.com#1"] = &old // very old id
-	Users.mu.Unlock()
-	if ids := Users.ReleasedIDs("vic@example.com"); len(ids) != maxReleasedPerAddress {
-		t.Fatalf("login would try %d released entries", len(ids))
-	}
-	for _, id := range Users.ReleasedIDs("vic@example.com") {
-		if id == "vic@example.com#1" {
-			t.Fatal("oldest entry is tried")
+	t.Cleanup(func() { Sessions.DeleteByUsername("vic@example.com") })
+	all := 0
+	Users.mu.RLock()
+	var oldest string
+	for id, e := range Users.users {
+		if e.ReleasedName != "" {
+			all++
+			if oldest == "" || releasedAt(id) < releasedAt(oldest) {
+				oldest = id
+			}
 		}
+	}
+	Users.mu.RUnlock()
+	if all != n {
+		t.Fatalf("released entries: %d, want %d", all, n)
+	}
+	ids := Users.ReleasedIDs("vic@example.com")
+	if len(ids) != maxReleasedPerAddress {
+		t.Fatalf("login by address would try %d entries", len(ids))
+	}
+	for _, id := range ids {
+		if id == oldest {
+			t.Fatal("login by address tries the oldest entry")
+		}
+	}
+	ip := "203.0.113.9"
+	recordLoginFailure("vic@example.com", ip)
+	// By address the oldest generation's password does not work...
+	if code, _ := m3Login(t, "vic@example.com", "pw-generation-a"); code != http.StatusUnauthorized {
+		t.Fatalf("login by address with the oldest password: %d", code)
+	}
+	// ...by its exact released id it opens that wallet ('#' survives loginKey).
+	code, s := m3Login(t, oldest, "pw-generation-a")
+	if code != 200 || s.Username != oldest {
+		t.Fatalf("login by released id: %d", code)
+	}
+	t.Cleanup(func() { Sessions.DeleteByUsername(oldest) })
+	if s.Wallet == nil || s.Wallet.HomePath != Users.GetEntry(oldest).WalletDir {
+		t.Fatal("session does not hold the released wallet")
+	}
+	// The address's counters are untouched by the id login (2 failures: the
+	// recorded one and the rejected login above).
+	if n := len(loginLockoutGlobal.entries["vic@example.com"]); n != 2 {
+		t.Fatalf("address failures after released-id login: %d, want 2", n)
 	}
 }

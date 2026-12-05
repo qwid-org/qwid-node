@@ -3,7 +3,6 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"math/rand"
@@ -235,10 +234,6 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// AUD-M5: an abandoned signup (unconfirmed past the link's lifetime) no
 	// longer holds the name or the mailbox; its wallet is archived.
 	if err := Users.ExpireStale(username, email); err != nil {
-		if errors.Is(err, errAddressReserved) {
-			JsonError(w, "This address is reserved and cannot be registered. Contact support.", http.StatusConflict)
-			return
-		}
 		logger.GetLogger().Println("register: expiring a stale signup failed:", err)
 		JsonError(w, "Registration could not be completed. Please try different details.", http.StatusInternalServerError)
 		return
