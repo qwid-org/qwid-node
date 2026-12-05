@@ -100,3 +100,37 @@ func TestWithTxHistoryLeavesUnknownAccountEmpty(t *testing.T) {
 		t.Error("an account with no history came back with entries")
 	}
 }
+
+// The lists must describe the history as of the account snapshot passed in:
+// a client (the sale bot's restored-store guard) reads list entry i as history
+// entry SentCount-len+i. A transaction applied between the snapshot and the
+// fill used to shift the list by one against the counter.
+func TestWithTxHistoryMatchesTheSnapshotCounters(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withHistoryTempDB(t)
+	withFreshAccounts(t)
+
+	addr := [common.AddressLength]byte{}
+	addr[0] = 10
+	for i := byte(1); i <= 3; i++ {
+		AddTransactionsSender(addr, hashOf(i))
+		AddTransactionsRecipient(addr, hashOf(i+100))
+	}
+	AccountsRWMutex.RLock()
+	snapshot := Accounts.AllAccounts[addr]
+	AccountsRWMutex.RUnlock()
+
+	// A block applied after the snapshot was taken.
+	AddTransactionsSender(addr, hashOf(4))
+	AddTransactionsRecipient(addr, hashOf(104))
+
+	filled := WithTxHistory(snapshot, addr, 2)
+	if filled.SentCount != 3 || len(filled.TransactionsSender) != 2 ||
+		filled.TransactionsSender[0] != hashOf(2) || filled.TransactionsSender[1] != hashOf(3) {
+		t.Fatalf("sent: count %d, list %x; want entries 1..2 of the snapshot's 3", filled.SentCount, filled.TransactionsSender)
+	}
+	if filled.ReceivedCount != 3 || len(filled.TransactionsRecipient) != 2 || filled.TransactionsRecipient[1] != hashOf(103) {
+		t.Fatalf("received: count %d, list %x; want the snapshot's last 2", filled.ReceivedCount, filled.TransactionsRecipient)
+	}
+}

@@ -101,10 +101,26 @@ func GetTxHistoryReceived(address [common.AddressLength]byte, lastN int64) []com
 //
 // SentCount/ReceivedCount are left untouched, so a client can still tell a
 // capped list from a complete history.
+//
+// The lists end at acc's OWN counters, not at the live account's: acc is a
+// snapshot, and a block applied since it was taken must not shift the lists
+// against SentCount/ReceivedCount. Clients (the sale bot's restored-store
+// guard) read list entry i as history entry SentCount-len+i. Entries below a
+// snapshot's counter are never rewritten except by a rewind, which also
+// lowers the counter.
 func WithTxHistory(acc Account, address [common.AddressLength]byte, lastN int64) Account {
-	acc.TransactionsSender = GetTxHistorySent(address, lastN)
-	acc.TransactionsRecipient = GetTxHistoryReceived(address, lastN)
+	acc.TransactionsSender = readTxHistory(common.TxHistorySentDBPrefix, address, tailFrom(acc.SentCount, lastN), acc.SentCount)
+	acc.TransactionsRecipient = readTxHistory(common.TxHistoryReceivedDBPrefix, address, tailFrom(acc.ReceivedCount, lastN), acc.ReceivedCount)
 	return acc
+}
+
+// tailFrom is the first index of the last lastN of count entries (all of
+// them when lastN <= 0).
+func tailFrom(count, lastN int64) int64 {
+	if lastN > 0 && count > lastN {
+		return count - lastN
+	}
+	return 0
 }
 
 // migrateTxHistoryLocked moves the in-state transaction-history lists of a

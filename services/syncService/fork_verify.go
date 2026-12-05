@@ -2,10 +2,15 @@ package syncServices
 
 import (
 	"bytes"
+	"sync"
+	"time"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/services"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
@@ -21,16 +26,39 @@ const (
 	// forkDeeper: an authentic block whose parent is not ours - the fork point
 	// lies further back and needs earlier headers to locate.
 	forkDeeper
+	// forkRefused: not adopted, on a verdict that depends on OUR state rather
+	// than on the block (AUD-FINAL I1): a branch this node gave up on within
+	// the last hour, a parent or staking snapshot we cannot read, a producer
+	// not eligible in our nearest older snapshot. An honest peer serving the
+	// network's branch can meet any of these, so it is not penalised.
+	forkRefused
+)
+
+// Variables so tests can reach the state-dependent refusals.
+var (
+	isAbandonedFork         = services.IsAbandonedFork
+	readStakingSnapshotNear = account.ReadStakingSnapshotNear
 )
 
 // verifyCompetingBlock judges a peer's block that differs from ours at index
-// (S2-01). Rewinding deletes blocks, so only a block a real producer signed,
-// hashed as declared, may move the chain back - and only to the ancestor it
-// demonstrably shares with us.
+// (S2-01). Rewinding deletes blocks, so only a block that a real, eligible
+// producer could have added to our block index-1 may move the chain back -
+// and only to the ancestor it demonstrably shares with us.
 //
 // The header signature is checked under the scheme configuration of our own
 // block index-1, the same rule verifyBlockHeaderSignature applies when a block
 // is applied: a block is signed under the rules in force before it.
+//
+// Audit 2026-12-04 H2 (the pre-rewind gate): a forkVerified block also passes
+// every check that needs no state but its parent's - CheckBaseBlock against
+// our block index-1, so the declared difficulty, timestamp, body hash, RANDAO
+// mix and the embedded proofs and attestations (against the key registry as
+// of index-1) - and its producer is eligible in the staking snapshot of
+// index-1, read without touching the live state (account.StakingSnapshot).
+// CheckLottery alone trusted the declared difficulty and an unverified
+// attestation count: any opened account could make every node rewind.
+// Whether the branch is worth adopting is the caller's question
+// (strongerBranch).
 func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	if index < 1 || block.GetHeader().Height != index {
 		return forkInvalid
@@ -39,14 +67,18 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	if err != nil || !bytes.Equal(hash.GetBytes(), block.BlockHash.GetBytes()) {
 		return forkInvalid
 	}
+	if isAbandonedFork(block.BlockHash.GetBytes()) {
+		logger.GetLogger().Println("competing block", index, "starts a branch this node already gave up on")
+		return forkRefused
+	}
 	parent, err := blocks.LoadBlock(index - 1)
 	if err != nil {
 		logger.GetLogger().Println("cannot load our block", index-1, "to judge a competing block:", err)
-		return forkInvalid
+		return forkRefused
 	}
 	sigName, sigName2, isPaused, isPaused2, err := parent.GetSigNames()
 	if err != nil {
-		return forkInvalid
+		return forkRefused
 	}
 	header := block.GetHeader()
 	if len(header.Signature.GetBytes()) == 0 || !header.Verify(sigName, sigName2, isPaused, isPaused2) {
@@ -55,11 +87,164 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	if !bytes.Equal(header.PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
 		return forkDeeper
 	}
-	// A rewind deletes blocks: the competitor must also have won its lottery.
-	if blocks.CheckLottery(block, parent) != nil {
-		return forkInvalid
+	if verdict, err := competingBlockValidOn(block, parent); err != nil {
+		logger.GetLogger().Println("competing block", index, "is not valid on our block", index-1, ":", err)
+		return verdict
 	}
 	return forkVerified
+}
+
+// competingBlockValidOn is the H2 gate proper: the stateless block checks
+// against parent (which includes the lottery, now at the verified difficulty)
+// and the producer's eligibility in the staking snapshot of parent's height.
+// A snapshot more than MinNumberOfBlocksInStake blocks below it is too far to
+// judge eligibility by, and the block is refused.
+//
+// On an error it also says which: a CheckBaseBlock failure is the block's own
+// (forkInvalid); a missing snapshot, or eligibility judged on our nearest
+// older one, is our state's (forkRefused, AUD-FINAL I1).
+func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
+	trie, err := blocks.CheckBaseBlock(block, parent, false)
+	trie.Destroy()
+	if err != nil {
+		return forkInvalid, err
+	}
+	snap, err := readStakingSnapshotNear(parent.GetHeader().Height, common.MinNumberOfBlocksInStake)
+	if err != nil {
+		return forkRefused, err
+	}
+	if err := blocks.ProducerEligibleIn(snap, block); err != nil {
+		return forkRefused, err
+	}
+	return forkVerified, nil
+}
+
+// branchEvidence is what a peer has shown of its branch above a fork point
+// that is still being located (audit 2026-12-04 H2): an authentic run of
+// headers from anchor up to tip. The anchor's own authenticity waits for its
+// parent, which the answer to the fork request supplies. It travels with the
+// fork request, because that answer lies at or below our height by design and
+// so cannot show by itself that the branch is longer than ours.
+type branchEvidence struct {
+	anchor blocks.Block
+	tip    int64
+}
+
+// stakeSnapshots caches our staking snapshots for one branch walk.
+type stakeSnapshots map[int64]*account.StakingSnapshot
+
+// near returns our staking snapshot at or at most MinNumberOfBlocksInStake
+// below height, or nil.
+func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
+	at, ok := account.NearestStakingSnapshotHeight(height, common.MinNumberOfBlocksInStake)
+	if !ok {
+		return nil
+	}
+	if s, ok := c[at]; ok {
+		return s
+	}
+	s, err := account.ReadStakingSnapshotAt(at)
+	if err != nil {
+		s = nil
+	}
+	c[at] = s
+	return s
+}
+
+// linkedHeader reports whether block, at index on top of parent, extends an
+// authentic branch: authenticBatchHeader (hash, link, transaction list,
+// producer signature) plus the stateless lottery rules - a timestamp after the
+// parent's and not ahead of our clock, the difficulty that follows from the
+// parent's, and a nonce that wins at it - and a producer eligible in OUR
+// staking snapshot near index-1 (blocks.ProducerEligibleIn). Without that
+// last rule any registered key - Sybil keys over all 255 delegated ids - could
+// sign a long header chain above one eligible fork block. Our snapshot stands
+// in for the branch's own state, which we do not have; fork adoption is
+// shallow (common.MaxForkRewindDepth), so the two differ little, and a header
+// with no snapshot of ours within MinNumberOfBlocksInStake ends the walk.
+func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeSnapshots) bool {
+	if !authenticBatchHeader(block, index, parent) {
+		return false
+	}
+	snap := snaps.near(index - 1)
+	if snap == nil || blocks.ProducerEligibleIn(snap, block) != nil {
+		return false
+	}
+	ts := block.GetBlockTimeStamp()
+	if ts <= parent.GetBlockTimeStamp() || ts > common.GetCurrentTimeStampInSecond()+common.MaxBlockForwardInTime {
+		return false
+	}
+	if !blocks.ValidDifficulty(block.GetHeader().Difficulty, parent.GetHeader().Difficulty, parent.GetBlockTimeStamp(), ts) {
+		return false
+	}
+	return blocks.CheckLottery(block, parent) == nil
+}
+
+// branchTipFrom walks a batch upward from blcks[from], whose authenticity the
+// caller has established or deferred, over consecutive linked headers, and
+// returns the highest height reached - joined with carried evidence when the
+// walk meets it: either the batch holds the carried anchor itself, or the
+// anchor sits right on top of the walk's last block.
+func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence) int64 {
+	snaps := stakeSnapshots{}
+	i := from
+	for i+1 < len(blcks) && indices[i+1] == indices[i]+1 && linkedHeader(blcks[i+1], indices[i+1], blcks[i], snaps) {
+		i++
+	}
+	tip := indices[i]
+	if carried == nil {
+		return tip
+	}
+	a := carried.anchor.GetHeader().Height
+	switch {
+	case a >= indices[from] && a <= tip:
+		if bytes.Equal(blcks[i-int(tip-a)].BlockHash.GetBytes(), carried.anchor.BlockHash.GetBytes()) {
+			return max(tip, carried.tip)
+		}
+	case a == tip+1:
+		if linkedHeader(carried.anchor, a, blcks[i], snaps) {
+			return max(tip, carried.tip)
+		}
+	}
+	return tip
+}
+
+// evidenceFrom is the branch evidence a batch shows from blcks[from] up,
+// joined with what an earlier step of the fork walk carried.
+func evidenceFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence) *branchEvidence {
+	return &branchEvidence{anchor: blcks[from], tip: branchTipFrom(blcks, indices, from, carried)}
+}
+
+// forkTooDeep: a fork whose common ancestor with us, index-1 or lower, lies
+// more than common.MaxForkRewindDepth below our tip h is never adopted
+// automatically (audit 2026-12-04 H2).
+func forkTooDeep(index, h int64) bool {
+	return h-(index-1) > common.MaxForkRewindDepth
+}
+
+// strongerBranch reports whether a branch whose first block fork (at index,
+// on our block index-1) reaches peerTip should replace ours at height h: it
+// is longer, or as long and its first block wins the equal-height order
+// against ours on the shared parent (BetterAtEqualHeight). A branch that only
+// matches ours, or is shorter, never moves us back (audit 2026-12-04 H2).
+func strongerBranch(fork blocks.Block, index, peerTip, h int64) (services.ForkAdoption, bool) {
+	adopt := services.ForkAdoption{Required: h + 1, ForkBlock: fork.BlockHash.GetBytes(), ForkHeight: index}
+	if peerTip > h {
+		return adopt, true
+	}
+	if peerTip < h {
+		return adopt, false
+	}
+	ours, err := blocks.LoadBlock(index)
+	if err != nil {
+		return adopt, false
+	}
+	parent, err := blocks.LoadBlock(index - 1)
+	if err != nil || !blocks.BetterAtEqualHeight(fork, ours, parent) {
+		return adopt, false
+	}
+	adopt.Required = h
+	return adopt, true
 }
 
 // authenticBatchHeader reports whether a block of a sync batch, at index on
@@ -103,8 +288,8 @@ func merkleRoot(hashes []common.Hash) []byte {
 
 // betterTipAtOurHeight: a peer's block at our own height h, on our parent,
 // that wins the equal-height order (earlier second, smaller ticket, smaller
-// hash) and verifies. Without it two blocks won in the same second split the
-// network until one side grew longer.
+// hash) and passes the pre-rewind gate (verifyCompetingBlock). Without it two
+// blocks won in the same second split the network until one side grew longer.
 func betterTipAtOurHeight(peer blocks.Block, h int64) bool {
 	if h < 1 {
 		return false
@@ -118,4 +303,78 @@ func betterTipAtOurHeight(peer blocks.Block, h int64) bool {
 		return false
 	}
 	return verifyCompetingBlock(peer, h) == forkVerified
+}
+
+// penalizeForkSource charges a peer whose competing block fails a check of
+// its own (forkInvalid); a variable so tests can count the charges.
+var penalizeForkSource = tcpip.ReduceAndCheckIfBanIP
+
+var (
+	majorityRefusedMutex sync.Mutex
+	majorityRefusedLast  time.Time
+	// majorityRefusedLogInterval bounds the operator warning below: the
+	// refusal repeats with every batch the peers send.
+	majorityRefusedLogInterval = 10 * time.Minute
+)
+
+// branchServedByMost reports whether the branch shown in branch (a run of
+// blocks starting at the refused one) is the one most of our live peers
+// serve: more than half the live claim sources either name, at their claimed
+// height, the hash this run holds there, or claim a height above both the
+// run and our own tip - a chain longer than ours that is not ours, which a
+// batch rarely reaches the top of.
+func branchServedByMost(branch []blocks.Block) bool {
+	hashes := map[int64][]byte{}
+	top := common.GetHeight()
+	for _, b := range branch {
+		hashes[b.GetHeader().Height] = b.BlockHash.GetBytes()
+		top = max(top, b.GetHeader().Height)
+	}
+	peerHeightClaimsMutex.RLock()
+	defer peerHeightClaimsMutex.RUnlock()
+	now := time.Now()
+	type vote struct{ live, on bool }
+	bySource := map[[4]byte]vote{}
+	for addr, claim := range peerHeightClaims {
+		if now.Sub(claim.timestamp) > ClaimExpiryDuration || tcpip.IsSelfIP(addr) {
+			continue
+		}
+		src := addr
+		if real, ok := tcpip.RealIPForHandle(addr); ok {
+			src = real
+		}
+		v := bySource[src]
+		v.live = true
+		if h, ok := hashes[claim.height]; (ok && bytes.Equal(h, claim.blockHash)) || claim.height > top {
+			v.on = true
+		}
+		bySource[src] = v
+	}
+	on := 0
+	for _, v := range bySource {
+		if v.on {
+			on++
+		}
+	}
+	return len(bySource) > 0 && 2*on > len(bySource)
+}
+
+// warnIfMajorityBranchRefused tells the operator, at most once per
+// majorityRefusedLogInterval, when the branch this node just refused on its
+// own state is the one most peers serve: the node is probably on a minority
+// branch and may need a manual resync (AUD-FINAL I1).
+func warnIfMajorityBranchRefused(branch []blocks.Block, index int64) {
+	if !branchServedByMost(branch) {
+		return
+	}
+	majorityRefusedMutex.Lock()
+	now := time.Now()
+	due := now.Sub(majorityRefusedLast) >= majorityRefusedLogInterval
+	if due {
+		majorityRefusedLast = now
+	}
+	majorityRefusedMutex.Unlock()
+	if due {
+		logger.GetLogger().Printf("WARNING: this node refuses, on its own state (a branch it gave up on, a missing staking snapshot or producer eligibility), the branch most peers serve from height %d; it may be on a minority branch - check the log and resync if it does not recover", index)
+	}
 }

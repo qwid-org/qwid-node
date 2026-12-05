@@ -3,6 +3,7 @@ package syncServices
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -249,9 +250,12 @@ func TestRequestedShInvalidBlockOnOurTipDoesNotRewind(t *testing.T) {
 	assertChainIntact(t, 30)
 }
 
-// Fork resolution must keep working: a properly signed competing block that
-// links to our parent rewinds us to the common ancestor.
-func TestRequestedShWithSignedForkRewindsToAncestor(t *testing.T) {
+// Audit 2026-12-04 H2: a signed competing block that links to our parent is
+// not enough any more. This one is signed by a registered key that holds no
+// stake, declares a difficulty of its own, and the rest of its "branch" is
+// unsigned - it used to rewind us to the common ancestor. A valid, stronger
+// branch still does (TestH2StrongerBranchIsAdopted).
+func TestRequestedShWithUnvalidatedSignedForkDoesNotRewind(t *testing.T) {
 	chain := withChainAt30(t)
 	withPubKeyTrie(t)
 	fork := signedForkBlock(t, 29, chain[28])
@@ -259,14 +263,39 @@ func TestRequestedShWithSignedForkRewindsToAncestor(t *testing.T) {
 
 	OnMessage(requestedPeer, shMessage([]int64{29, 30, 31}, []blocks.Block{fork, unsignedTestBlock(t, 30, fork.BlockHash, 1, 0), unsignedTestBlock(t, 31, fork.BlockHash, 1, 0)}))
 
-	if h := common.GetHeight(); h > 28 || h < 20 {
-		t.Fatalf("height after a verified fork at 29 = %d, want the ancestor 28 (or the nearest snapshot below)", h)
-	}
+	assertChainIntact(t, 30)
 }
 
 // A competing block that does not link to our parent says the fork is deeper:
-// ask for earlier headers instead of rewinding blind.
+// ask for earlier headers instead of rewinding blind - when the batch shows an
+// authentic branch reaching our height (audit 2026-12-04 H2).
 func TestRequestedShWithDeeperForkAsksForEarlierHeaders(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	branch := h2Branch(t, k, chain[49], 12, 0) // 50..61, its 59 not on our 58
+	recordHeaderRequest(requestedPeer, 50, 70)
+	out := withSyncSendChannel(t)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(59, 3), branch[9:]))
+
+	assertChainIntact(t, 60)
+	select {
+	case sent := <-out:
+		ok, amsg := message.CheckValidMessage(sent[4:])
+		if !ok || string(amsg.GetHead()) != "gh" {
+			t.Fatalf("expected a gh request, got %q", sent)
+		}
+		from := common.GetInt64FromByte(amsg.GetTransactionsBytes()[[2]byte{'B', 'H'}][0])
+		if from >= 59 {
+			t.Fatalf("header request starts at %d, want below the fork candidate 59", from)
+		}
+	default:
+		t.Fatal("no header request was sent")
+	}
+}
+
+// H2: a deeper fork whose batch shows no authentic branch up to our height is
+// not worth locating - no request, no rewind.
+func TestRequestedShWithDeeperUnprovenForkAsksForNothing(t *testing.T) {
 	chain := withChainAt30(t)
 	withPubKeyTrie(t)
 	other := signedForkBlock(t, 29, unsignedTestBlock(t, 28, chain[27].BlockHash, 1, 0)) // parent is NOT our 28
@@ -281,16 +310,8 @@ func TestRequestedShWithDeeperForkAsksForEarlierHeaders(t *testing.T) {
 	assertChainIntact(t, 30)
 	select {
 	case sent := <-out:
-		ok, amsg := message.CheckValidMessage(sent[4:])
-		if !ok || string(amsg.GetHead()) != "gh" {
-			t.Fatalf("expected a gh request, got %q", sent)
-		}
-		from := common.GetInt64FromByte(amsg.GetTransactionsBytes()[[2]byte{'B', 'H'}][0])
-		if from >= 29 {
-			t.Fatalf("header request starts at %d, want below the fork candidate 29", from)
-		}
+		t.Fatalf("a header request was sent for an unproven branch: %q", sent)
 	default:
-		t.Fatal("no header request was sent")
 	}
 }
 
@@ -387,18 +408,19 @@ func TestAuthenticHeaderFeedsMissingTx(t *testing.T) {
 // height. It used to be dropped as "shorter other chain" before the fork point
 // was looked for, so no fork was ever resolved. As the answer to a fork
 // request it must reach the fork point; the same batch answering a routine
-// request is still a shorter chain and changes nothing.
+// request is still a shorter chain and changes nothing. Audit 2026-12-04 H2:
+// the branch must still beat ours, which the evidence carried with the fork
+// request shows (a branch reaching 61).
 func TestForkAnswerBelowTipRewindsToAncestor(t *testing.T) {
-	chain := withChainAt30(t)
-	withPubKeyTrie(t)
-	fork := signedForkBlock(t, 29, chain[28])
-	clearHeaderRequests(requestedPeer)
-	recordForkHeaderRequest(requestedPeer, 27, 30)
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	branch := h2Branch(t, k, chain[58], 3, 0) // 59..61
+	addHeaderRequest(requestedPeer, headerRequest{from: 57, to: 60, at: time.Now(), fork: true,
+		evidence: &branchEvidence{anchor: branch[1], tip: 61}})
 
-	OnMessage(requestedPeer, shMessage([]int64{27, 28, 29}, []blocks.Block{chain[27], chain[28], fork}))
+	OnMessage(requestedPeer, shMessage(heightsFrom(57, 4), []blocks.Block{chain[57], chain[58], branch[0], branch[1]}))
 
-	if h := common.GetHeight(); h > 28 || h < 20 {
-		t.Fatalf("height after a fork answer with a verified fork at 29 = %d, want the ancestor 28 (or the nearest snapshot below)", h)
+	if h := common.GetHeight(); h != 58 {
+		t.Fatalf("height after a fork answer with a verified fork at 59 = %d, want the ancestor 58", h)
 	}
 }
 

@@ -137,12 +137,21 @@ func LoadStakingAccounts(height int64) error {
 		}
 	}
 
-	// Decode into a temporary array and swap into global state only after every
-	// shard is present and decodes. A missing or corrupt shard is a real
-	// integrity failure (each of the 256 shards is always written by a complete
-	// StoreStakingAccounts), so it now returns an error instead of silently
-	// leaving a zero/stale shard, and it never half-replaces the live validator
-	// set (QWID-2026-15).
+	loaded, err := readStakingShards(height)
+	if err != nil {
+		return err
+	}
+	StakingAccounts = *loaded
+	return nil
+}
+
+// readStakingShards decodes the staking checkpoint at height without touching
+// the live state, so a caller swaps it in only after every shard is present
+// and decodes. A missing or corrupt shard is a real integrity failure (each of
+// the 256 shards is always written by a complete StoreStakingAccounts), so it
+// returns an error instead of silently leaving a zero/stale shard, and the live
+// validator set is never half-replaced (QWID-2026-15).
+func readStakingShards(height int64) (*[256]StakingAccountsType, error) {
 	var loaded [256]StakingAccountsType
 	for i := 0; i < 256; i++ {
 		hb := common.GetByteInt64(height)
@@ -151,15 +160,14 @@ func LoadStakingAccounts(height int64) error {
 		b, gerr := database.MainDB.Get(prefix)
 		if gerr != nil || b == nil {
 			logger.GetLogger().Println("cannot load staking accounts shard", i, gerr)
-			return fmt.Errorf("staking checkpoint at height %d is missing shard %d (err=%v)", height, i, gerr)
+			return nil, fmt.Errorf("staking checkpoint at height %d is missing shard %d (err=%v)", height, i, gerr)
 		}
 		if uerr := (&loaded[i]).Unmarshal(b); uerr != nil {
 			logger.GetLogger().Println("cannot unmarshal staking accounts shard", i, uerr)
-			return fmt.Errorf("staking checkpoint at height %d shard %d is corrupt: %w", height, i, uerr)
+			return nil, fmt.Errorf("staking checkpoint at height %d shard %d is corrupt: %w", height, i, uerr)
 		}
 	}
-	StakingAccounts = loaded
-	return nil
+	return &loaded, nil
 }
 
 func GetStakingAccountByAddressBytes(address []byte, delegatedAccount int) StakingAccount {
@@ -254,8 +262,8 @@ func IsTop128StakingNode(delegatedAccount int, operator common.Address) bool {
 	if delegatedAccount <= 0 || delegatedAccount >= len(StakingAccounts) {
 		return false
 	}
-	totals := delegatedTotalsLocked()
-	selected, ok := eligibleOperatorLocked(&totals, delegatedAccount)
+	totals := delegatedTotalsOf(&StakingAccounts)
+	selected, ok := eligibleOperatorOf(&StakingAccounts, &totals, delegatedAccount)
 	return ok && bytes.Equal(selected[:], operator.GetBytes())
 }
 
@@ -271,10 +279,10 @@ func IsTop128StakingNode(delegatedAccount int, operator common.Address) bool {
 func GetStakedInEligibleDelegatedAccounts() int64 {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
-	totals := delegatedTotalsLocked()
+	totals := delegatedTotalsOf(&StakingAccounts)
 	sum := int64(0)
 	for id := 1; id < len(StakingAccounts); id++ {
-		if _, ok := eligibleOperatorLocked(&totals, id); ok {
+		if _, ok := eligibleOperatorOf(&StakingAccounts, &totals, id); ok {
 			sum += totals[id]
 		}
 	}
@@ -289,16 +297,16 @@ func IsEligibleDelegatedAccount(id int) bool {
 	if id <= 0 || id >= len(StakingAccounts) {
 		return false
 	}
-	totals := delegatedTotalsLocked()
-	_, ok := eligibleOperatorLocked(&totals, id)
+	totals := delegatedTotalsOf(&StakingAccounts)
+	_, ok := eligibleOperatorOf(&StakingAccounts, &totals, id)
 	return ok
 }
 
-// delegatedTotalsLocked sums every delegated account's stake. The caller
-// holds StakingRWMutex.
-func delegatedTotalsLocked() [256]int64 {
+// delegatedTotalsOf sums every delegated account's stake in s. For the live
+// state the caller holds StakingRWMutex.
+func delegatedTotalsOf(s *[256]StakingAccountsType) [256]int64 {
 	var totals [256]int64
-	for id, delegated := range StakingAccounts {
+	for id, delegated := range s {
 		for _, staking := range delegated.AllStakingAccounts {
 			totals[id] += staking.StakedBalance
 		}
@@ -306,28 +314,28 @@ func delegatedTotalsLocked() [256]int64 {
 	return totals
 }
 
-// eligibleOperatorLocked returns the operator selected for delegatedAccount
-// and whether the account is eligible to produce and vote. The caller holds
-// StakingRWMutex and passes delegatedTotalsLocked's totals.
-func eligibleOperatorLocked(totals *[256]int64, delegatedAccount int) ([common.AddressLength]byte, bool) {
+// eligibleOperatorOf returns the operator selected for delegatedAccount in s
+// and whether the account is eligible to produce and vote. The caller passes
+// delegatedTotalsOf(s); for the live state it holds StakingRWMutex.
+func eligibleOperatorOf(s *[256]StakingAccountsType, totals *[256]int64, delegatedAccount int) ([common.AddressLength]byte, bool) {
 	var selectedOperator [common.AddressLength]byte
 	targetStake := totals[delegatedAccount]
 	if targetStake < common.MinStakingForNode {
 		return selectedOperator, false
 	}
 
-	selectedOperator, ok := selectOperatorLocked(delegatedAccount)
+	selectedOperator, ok := selectOperatorOf(s, delegatedAccount)
 	if !ok {
 		return selectedOperator, false
 	}
 
-	targetTime := StakingAccounts[delegatedAccount].StakeChangedAt
+	targetTime := s[delegatedAccount].StakeChangedAt
 	rank := 1
 	for id, stake := range totals {
 		if id == delegatedAccount {
 			continue
 		}
-		candidateTime := StakingAccounts[id].StakeChangedAt
+		candidateTime := s[id].StakeChangedAt
 		if stake > targetStake ||
 			(stake == targetStake && (candidateTime < targetTime ||
 				(candidateTime == targetTime && id < delegatedAccount))) {
@@ -337,14 +345,15 @@ func eligibleOperatorLocked(totals *[256]int64, delegatedAccount int) ([common.A
 	return selectedOperator, rank <= MaxActiveStakingNodes
 }
 
-// selectOperatorLocked returns the operator of delegatedAccount: the
+// selectOperatorOf returns the operator of delegatedAccount in s: the
 // operational staker with the largest stake, the earlier operational signal,
-// then the smaller address. The caller holds StakingRWMutex.
-func selectOperatorLocked(delegatedAccount int) ([common.AddressLength]byte, bool) {
+// then the smaller address. For the live state the caller holds
+// StakingRWMutex.
+func selectOperatorOf(s *[256]StakingAccountsType, delegatedAccount int) ([common.AddressLength]byte, bool) {
 	var selectedOperator [common.AddressLength]byte
 	selectedStake := int64(-1)
 	selectedSince := int64(0)
-	for address, staking := range StakingAccounts[delegatedAccount].AllStakingAccounts {
+	for address, staking := range s[delegatedAccount].AllStakingAccounts {
 		if !staking.OperationalAccount {
 			continue
 		}
@@ -372,12 +381,12 @@ func IsAttester(delegatedAccount int, operator common.Address, height int64) boo
 		StakingRWMutex.RUnlock()
 		return false
 	}
-	totals := delegatedTotalsLocked()
-	if _, validator := eligibleOperatorLocked(&totals, delegatedAccount); validator {
+	totals := delegatedTotalsOf(&StakingAccounts)
+	if _, validator := eligibleOperatorOf(&StakingAccounts, &totals, delegatedAccount); validator {
 		StakingRWMutex.RUnlock()
 		return false
 	}
-	selected, ok := selectOperatorLocked(delegatedAccount)
+	selected, ok := selectOperatorOf(&StakingAccounts, delegatedAccount)
 	enough := totals[delegatedAccount] >= common.MinStakingForAttester
 	StakingRWMutex.RUnlock()
 	if !ok || !enough || !bytes.Equal(selected[:], operator.GetBytes()) {
@@ -387,11 +396,11 @@ func IsAttester(delegatedAccount int, operator common.Address, height int64) boo
 }
 
 // OperatorOfLocked is the operator consensus selects for delegatedAccount
-// (selectOperatorLocked), for readers such as RPC VALS. The caller holds
+// (selectOperatorOf), for readers such as RPC VALS. The caller holds
 // StakingRWMutex.
 func OperatorOfLocked(delegatedAccount int) ([common.AddressLength]byte, bool) {
 	if delegatedAccount <= 0 || delegatedAccount >= len(StakingAccounts) {
 		return [common.AddressLength]byte{}, false
 	}
-	return selectOperatorLocked(delegatedAccount)
+	return selectOperatorOf(&StakingAccounts, delegatedAccount)
 }

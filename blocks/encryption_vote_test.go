@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -137,5 +138,47 @@ func TestEncryptionChangeAuthorisedOnlyByBlockProofs(t *testing.T) {
 	}
 	if err := encryptionChangeAuthorised([][]byte{{2}}, parent, pause, true, 100, 100, decoderFor(txs, 0), stake, nil); err == nil {
 		t.Fatal("a change without votes in the block must be rejected")
+	}
+}
+
+// GOV-01 (audit 2026-12-04): a slot whose bytes differ from the parent's while
+// decoding to the same config (another pause byte) used to pass as "no change"
+// - no vote needed - while ProcessBlockEncryption, comparing raw bytes, took it
+// for a scheme change: it flushed every node's pool and reset every operator's
+// standing scheme vote. One producer could suppress scheme governance. Such a
+// header is now invalid; a producer's own check treats it as no change.
+func TestEncryptionChangeShapeRejectsAliasedEncoding(t *testing.T) {
+	logger.InitLogger()
+	alias := func(b []byte, pause byte) []byte {
+		out := append([]byte(nil), b...)
+		out[len(out)-1] = pause
+		return out
+	}
+	pausedParent := blockWithEnc(99, falcon512(t, true), mayo5(t))
+	liveParent := blockWithEnc(99, falcon512(t, false), mayo5(t))
+	for _, c := range []struct {
+		name    string
+		bytes   []byte
+		parent  Block
+		primary bool
+	}{
+		{"primary paused, pause byte 2", alias(falcon512(t, true), 2), pausedParent, true},
+		// The secondary's pause state is derived from the primary's, so even
+		// the canonical bytes 0/1 alias each other in the normal chain state.
+		{"secondary (derived paused), pause byte 1", alias(mayo5(t), 1), liveParent, false},
+		{"secondary (derived paused), pause byte 7", alias(mayo5(t), 7), liveParent, false},
+	} {
+		changed, err := checkEncryptionChangeShape(c.bytes, c.parent, c.primary)
+		if err == nil || !errors.Is(err, errAliasedEncryption) {
+			t.Errorf("%s: changed=%v err=%v, want errAliasedEncryption", c.name, changed, err)
+		}
+		// A producer checking its own vote: no change, keep the parent's bytes.
+		if err := EncryptionChangeRefusal(nil, c.parent, c.bytes, c.primary, 100, common.Address{}); !IsNoChange(err) {
+			t.Errorf("%s: producer refusal %v, want no change", c.name, err)
+		}
+	}
+	// The parent's own bytes are still simply no change.
+	if changed, err := checkEncryptionChangeShape(mayo5(t), liveParent, false); err != nil || changed {
+		t.Fatalf("parent's own secondary bytes: changed=%v err=%v", changed, err)
 	}
 }

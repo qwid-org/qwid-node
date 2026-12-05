@@ -13,6 +13,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // emailTestEnv isolates the registry, the verification store, the limiters
@@ -79,7 +80,16 @@ func newEmailTestEnv(t *testing.T) *emailTestEnv {
 		env.mu.Unlock()
 		return nil
 	}
-	payWelcomeFunc = func(username string, _ common.Address) {
+	savedBuild, savedLookup := buildWelcomeTxFunc, welcomeLookupFunc
+	t.Cleanup(func() { buildWelcomeTxFunc, welcomeLookupFunc = savedBuild, savedLookup })
+	welcomeLookupFunc = func(common.Hash) (string, int64, error) { return "confirmed_db", 1, nil }
+	buildWelcomeTxFunc = func(r common.Address) (transactionsDefinition.Transaction, error) {
+		tx := transactionsDefinition.Transaction{Height: 1}
+		copy(tx.Hash[:], r.GetBytes())
+		tx.Hash[31] = 1
+		return tx, nil
+	}
+	payWelcomeFunc = func(username string, _ transactionsDefinition.Transaction) {
 		env.mu.Lock()
 		env.paid = append(env.paid, username)
 		env.mu.Unlock()

@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/qwid-org/qwid-node/logger"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -15,18 +19,44 @@ const bcryptCost = 12
 
 type UserEntry struct {
 	PasswordHash string `json:"password_hash"`
-	WalletDir    string `json:"wallet_dir"`
-	Address      string `json:"address"`
-	CreatedAt    string `json:"created_at"`
+	// PendingPasswordHash is the bcrypt hash of a password rotation in
+	// flight (AUD-M3): set before the wallet is re-encrypted, folded into
+	// PasswordHash once it is. A crash in between leaves both hashes, and the
+	// next login settles it by which password opens the wallet.
+	PendingPasswordHash string `json:"pending_password_hash,omitempty"`
+	WalletDir           string `json:"wallet_dir"`
+	Address             string `json:"address"`
+	CreatedAt           string `json:"created_at"`
 	// Email is the normalized address the account registered with - one
 	// account per address (normalizeEmail). Accounts from before email
 	// registration have none.
 	Email         string `json:"email,omitempty"`
 	EmailVerified bool   `json:"email_verified,omitempty"`
-	// WelcomePaid: the welcome QWD for the confirmed address has been sent
-	// (or is being sent); set before sending so a double click cannot pay
-	// twice, and cleared again if the payment fails.
+	// WelcomePaid: the welcome QWD is claimed for the confirmed address - its
+	// transaction is signed and about to be, or has been, sent. Set before
+	// sending so a double click cannot pay twice. Cleared only on an explicit
+	// node rejection, or by a resend that finds the transaction unknown to
+	// the node after its height window plus margin (see WelcomeTxHash).
 	WelcomePaid bool `json:"welcome_paid,omitempty"`
+	// WelcomeTxHash / WelcomeTxHeight (AUD-M2): the signed welcome transaction
+	// (hex hash) and the height it was stamped with, saved in the same write as
+	// WelcomePaid. A resend asks the node about the hash instead of trusting
+	// the flag or paying blindly; empty on a claim from before this field.
+	WelcomeTxHash   string `json:"welcome_tx_hash,omitempty"`
+	WelcomeTxHeight int64  `json:"welcome_tx_height,omitempty"`
+	// KycApproved: the user passed KYC for the QWD sale, so the website signs
+	// sale vouchers for them (SALE-8, only while the gate is on). Default
+	// false; an admin sets it by hand in users.json with the website STOPPED
+	// (the running server rewrites users.json from memory on every change).
+	KycApproved bool `json:"kyc_approved,omitempty"`
+	// ReleasedEmail / ReleasedName (AUD-M5): this entry was an abandoned
+	// signup whose address (and name) a new registrant took over. The entry
+	// keeps its credentials and wallet under a new id (<name>#<unix>), so
+	// whoever knows its password still logs in under the address it was
+	// registered with; it holds no address, never verifies, never receives
+	// the welcome payment. Mailbox access alone never transfers it.
+	ReleasedEmail string `json:"released_email,omitempty"`
+	ReleasedName  string `json:"released_name,omitempty"`
 }
 
 type UserRegistry struct {
@@ -56,7 +86,14 @@ func (u *UserRegistry) load() error {
 		}
 		return err
 	}
-	return json.Unmarshal(data, &u.users)
+	if err := json.Unmarshal(data, &u.users); err != nil {
+		return err
+	}
+	u.warnMissingWalletDirs()
+	if n := u.PaidWithoutHash(); len(n) > 0 {
+		logger.GetLogger().Println("WARNING: welcome payment marked paid without a transaction hash (may have been stranded by a stop before sending; check by hand):", n)
+	}
+	return nil
 }
 
 func (u *UserRegistry) save() error {
@@ -64,7 +101,7 @@ func (u *UserRegistry) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(u.filePath, data, 0600)
+	return writeFileAtomic(u.filePath, data, 0600)
 }
 
 func (u *UserRegistry) Exists(username string) bool {
@@ -97,7 +134,11 @@ func (u *UserRegistry) Create(username, password, walletDir, address, email stri
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 		Email:        email,
 	}
-	return u.save()
+	if err := u.save(); err != nil {
+		delete(u.users, username) // not persisted: do not keep a ghost account
+		return err
+	}
+	return nil
 }
 
 // EmailTaken reports whether an account already registered email
@@ -111,74 +152,386 @@ func (u *UserRegistry) EmailTaken(email string) bool {
 func (u *UserRegistry) emailTakenLocked(email string) bool {
 	key := emailKey(email)
 	for _, e := range u.users {
-		if e.Email != "" && emailKey(e.Email) == key {
+		if e.Email != "" && emailKey(e.Email) == key && !staleUnverified(e) {
 			return true
 		}
 	}
 	return false
 }
 
-// MarkEmailVerified records that username confirmed its address.
-func (u *UserRegistry) MarkEmailVerified(username string) error {
+// staleUnverified: a signup nobody confirmed within verificationTTL (AUD-M5).
+// Such an entry reserves its address no longer: its confirmation link has
+// expired, and holding the address forever let anyone who typed a stranger's
+// address lock them out - or own the account their confirmation then verified.
+// Verified and welcome-paid entries never go stale; an unreadable date is not
+// treated as old.
+func staleUnverified(e *UserEntry) bool {
+	if e.EmailVerified || e.WelcomePaid {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, e.CreatedAt)
+	return err == nil && time.Since(t) > verificationTTL
+}
+
+// ExpireStale retires the abandoned unconfirmed signups that hold username or
+// the mailbox of email (AUD-M5): the wallet directory moves to
+// users/_expired/<name>-<unix> (its ciphertext is kept, never deleted), the
+// registry entry and the account's confirmation tokens go. The caller holds
+// registrationLock(username); each retired account is taken under its
+// credLock, so it cannot race that account's login or password rotation.
+func (u *UserRegistry) ExpireStale(username, email string) error {
+	key := emailKey(email)
+	u.mu.RLock()
+	var names []string
+	for name, e := range u.users {
+		if staleUnverified(e) && (name == username || (e.Email != "" && emailKey(e.Email) == key)) {
+			names = append(names, name)
+		}
+	}
+	u.mu.RUnlock()
+	for _, name := range names {
+		if err := u.expireOne(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// maxReleasedPerAddress bounds the login cost: a login by address tries only
+// the newest released entries (each costs a bcrypt). Registration is never
+// refused because of it - a cap that refused would let a squatter reserve an
+// address for good. Older released entries stay (their wallets may hold
+// coins) and log in under their exact released id, which tries one entry.
+const maxReleasedPerAddress = 3
+
+func (u *UserRegistry) expireOne(name string) error {
+	unlock := credLock(name)
+	defer unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[name]
+	if !ok || !staleUnverified(e) { // changed since the scan
+		return nil
+	}
+	// '#' is in neither charset (normalizeEmail: a-z 0-9 . _ + - @; legacy
+	// usernames are never registered with it), so a released id collides with
+	// no address and no username.
+	newID := fmt.Sprintf("%s#%d", name, time.Now().Unix())
+	for i := 1; ; i++ {
+		_, taken := u.users[newID]
+		if !taken && e.WalletDir != "" {
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(e.WalletDir), newID)); err == nil {
+				taken = true // never rename onto an existing directory
+			}
+		}
+		if !taken {
+			break
+		}
+		newID = fmt.Sprintf("%s#%d.%d", name, time.Now().Unix(), i)
+	}
+	moved := *e
+	moved.ReleasedEmail, moved.ReleasedName = e.Email, name
+	moved.Email, moved.EmailVerified, moved.WelcomePaid = "", false, false
+	oldDir := e.WalletDir
+	if oldDir != "" {
+		moved.WalletDir = filepath.Join(filepath.Dir(oldDir), newID)
+		if _, err := os.Stat(oldDir); err == nil {
+			if err := os.Rename(oldDir, moved.WalletDir); err != nil {
+				return err
+			}
+		}
+	}
+	delete(u.users, name)
+	u.users[newID] = &moved
+	if err := u.save(); err != nil {
+		delete(u.users, newID)
+		u.users[name] = e
+		if oldDir != "" {
+			_ = os.Rename(moved.WalletDir, oldDir)
+		}
+		return err
+	}
+	logger.GetLogger().Printf("AUD-M5: released the account of %s as %s (wallet %s); its owner logs in with that id as the username",
+		e.Email, newID, moved.WalletDir)
+	// The old account's sessions hold its wallet and name: left alive they
+	// would act on whatever account takes the name next.
+	if Sessions != nil {
+		Sessions.DeleteByUsername(name)
+	}
+	if Verifications != nil {
+		if err := Verifications.dropUser(name); err != nil {
+			logger.GetLogger().Println("expire", name, ": tokens not dropped:", err)
+		}
+	}
+	return nil
+}
+
+// ReleasedIDs lists the released entries login name x reaches - those whose
+// address or name was x when they were released - newest first, at most
+// maxReleasedPerAddress.
+func (u *UserRegistry) ReleasedIDs(x string) []string {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	var ids []string
+	for id, e := range u.users {
+		if e.ReleasedName != "" && (e.ReleasedEmail == x || e.ReleasedName == x) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		ti, tj := releasedAt(ids[i]), releasedAt(ids[j])
+		if ti != tj {
+			return ti > tj
+		}
+		return ids[i] > ids[j]
+	})
+	if len(ids) > maxReleasedPerAddress {
+		ids = ids[:maxReleasedPerAddress]
+	}
+	return ids
+}
+
+// releasedAt is the unix time in a released id (<name>#<unix>[.n]).
+func releasedAt(id string) float64 {
+	i := strings.LastIndex(id, "#")
+	if i < 0 {
+		return 0
+	}
+	f, _ := strconv.ParseFloat(id[i+1:], 64)
+	return f
+}
+
+// warnMissingWalletDirs logs, for operators, every entry whose wallet
+// directory is gone while a users/<name>#* directory exists: the trace of a
+// crash between moving a stale wallet and saving the registry. Nothing is
+// moved automatically.
+func (u *UserRegistry) warnMissingWalletDirs() {
+	for name, e := range u.users {
+		if e.WalletDir == "" {
+			continue
+		}
+		if _, err := os.Stat(e.WalletDir); err == nil || !os.IsNotExist(err) {
+			continue
+		}
+		m, _ := filepath.Glob(filepath.Join(filepath.Dir(e.WalletDir), name+"#*"))
+		logger.GetLogger().Println("WARNING: wallet directory of", name, "is missing:", e.WalletDir,
+			"- candidates from an interrupted release:", m)
+	}
+}
+
+// MarkEmailVerifiedIfGen confirms username's address only while the account
+// is still the generation gen (its CreatedAt) the confirmation link was issued
+// for. The check and the mark share the registry lock (AUD-FINAL M2): a stale
+// signup released and registered again between the caller's lookup and the
+// mark keeps its name, and must not be confirmed by the old account's link.
+// It reports whether it marked; a save error undoes the mark.
+func (u *UserRegistry) MarkEmailVerifiedIfGen(username, gen string) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e, ok := u.users[username]
-	if !ok {
-		return fmt.Errorf("no such user")
+	if !ok || e.CreatedAt != gen {
+		return false, nil
 	}
+	prev := e.EmailVerified
 	e.EmailVerified = true
-	return u.save()
+	if err := u.save(); err != nil {
+		e.EmailVerified = prev
+		return false, err
+	}
+	return true, nil
 }
 
-// ClaimWelcome atomically marks username's welcome payment as taken and
-// reports whether this call took it: only a verified account not paid yet.
-func (u *UserRegistry) ClaimWelcome(username string) (bool, error) {
+// ClaimWelcome atomically marks username's welcome payment as taken, together
+// with the hash and height of the already signed transaction that pays it
+// (AUD-M2: one save, so a crash leaves either nothing or a claim that names its
+// transaction), and reports whether this call took it: only a verified account
+// not paid yet.
+func (u *UserRegistry) ClaimWelcome(username, txHash string, txHeight int64) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e, ok := u.users[username]
 	if !ok || !e.EmailVerified || e.WelcomePaid {
 		return false, nil
 	}
-	e.WelcomePaid = true
+	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = true, txHash, txHeight
 	if err := u.save(); err != nil {
-		e.WelcomePaid = false
+		e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
 		return false, err
 	}
 	return true, nil
 }
 
-// ReleaseWelcome undoes ClaimWelcome after a payment that did not go out, so
-// the user can retry.
-func (u *UserRegistry) ReleaseWelcome(username string) {
+// ReleaseWelcomeIf releases the claim only while it still names expectedHash
+// (AUD-M2): a stale lookup or a late rejection must not clear a newer claim
+// another call made. It reports whether it released.
+func (u *UserRegistry) ReleaseWelcomeIf(username, expectedHash string) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if e, ok := u.users[username]; ok && e.WelcomePaid {
-		e.WelcomePaid = false
-		_ = u.save()
+	e, ok := u.users[username]
+	if !ok || !e.WelcomePaid || e.WelcomeTxHash != expectedHash {
+		return false, nil
 	}
+	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
+	return true, u.save()
 }
 
-func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, error) {
+// PaidWithoutHash lists the accounts marked paid that name no transaction:
+// claims from before WelcomeTxHash. If the process stopped before sending,
+// nothing can tell; the operator checks them by hand.
+func (u *UserRegistry) PaidWithoutHash() []string {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-
-	entry, ok := u.users[username]
-	if !ok {
-		// Still run bcrypt to prevent timing attacks
-		bcrypt.CompareHashAndPassword([]byte("$2a$12$000000000000000000000000000000000000000000000000000000"), []byte(password))
-		return nil, fmt.Errorf("invalid credentials")
+	var out []string
+	for name, e := range u.users {
+		if e.WelcomePaid && e.WelcomeTxHash == "" && e.ReleasedEmail == "" {
+			out = append(out, name)
+		}
 	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(entry.PasswordHash), []byte(password)); err != nil {
-		return nil, fmt.Errorf("invalid credentials")
-	}
-	return entry, nil
+	sort.Strings(out)
+	return out
 }
 
+// Authenticate checks password against username's login hash and, while a
+// password rotation is in flight (AUD-M3), its pending hash too. It returns a
+// copy of the entry and whether the pending hash matched. bcrypt runs outside
+// the registry lock: holding it would stall every registry reader and writer
+// behind each login.
+func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, bool, error) {
+	entry := u.GetEntry(username)
+	if entry == nil {
+		// Still run bcrypt to prevent timing attacks
+		bcrypt.CompareHashAndPassword([]byte("$2a$12$000000000000000000000000000000000000000000000000000000"), []byte(password))
+		return nil, false, fmt.Errorf("invalid credentials")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(entry.PasswordHash), []byte(password)) == nil {
+		return entry, false, nil
+	}
+	if entry.PendingPasswordHash != "" &&
+		bcrypt.CompareHashAndPassword([]byte(entry.PendingPasswordHash), []byte(password)) == nil {
+		return entry, true, nil
+	}
+	return nil, false, fmt.Errorf("invalid credentials")
+}
+
+// SetPendingPasswordHash records the hash of a rotation's new password, before
+// the wallet is re-encrypted under it (AUD-M3, step 1). Rolled back in memory
+// if the save fails.
+func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok {
+		return fmt.Errorf("no such user")
+	}
+	prev := e.PendingPasswordHash
+	e.PendingPasswordHash = hash
+	if err := u.save(); err != nil {
+		e.PendingPasswordHash = prev
+		return err
+	}
+	return nil
+}
+
+// CommitPendingPassword makes the pending hash the login hash (AUD-M3, step
+// 3): the wallet is under the new password. A no-op unless the pending hash is
+// still pending.
+func (u *UserRegistry) CommitPendingPassword(username, pending string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok || pending == "" || e.PendingPasswordHash != pending {
+		return nil
+	}
+	prev := e.PasswordHash
+	e.PasswordHash, e.PendingPasswordHash = pending, ""
+	if err := u.save(); err != nil {
+		e.PasswordHash, e.PendingPasswordHash = prev, pending
+		return err
+	}
+	return nil
+}
+
+// AbandonPendingPassword drops a rotation that never re-encrypted the wallet:
+// the old password still opens it. A no-op unless pending is still pending.
+func (u *UserRegistry) AbandonPendingPassword(username, pending string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	if !ok || pending == "" || e.PendingPasswordHash != pending {
+		return nil
+	}
+	e.PendingPasswordHash = ""
+	if err := u.save(); err != nil {
+		e.PendingPasswordHash = pending
+		return err
+	}
+	return nil
+}
+
+// credLocks serialize the credential operations of ONE account (AUD-M3): a
+// login (authenticate, load and write back the wallet), a password rotation,
+// and any archive-and-replace of the account's wallet. Keyed by the exact
+// registry key, so one account's rotation never delays another's login (a
+// sharded pool like registrationLocks would, on a shard collision); entries
+// are reference-counted and removed when free, so the map stays bounded by
+// the requests in flight. Never held across a wait for anything but its own
+// work: take it BEFORE acquireKDF, so a queue of logins to one account does
+// not sit on the shared KDF slots. Lock order: registrationLock, then
+// credLock.
+type credLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	credLocksMu sync.Mutex
+	credLocks   = make(map[string]*credLockEntry)
+)
+
+// credLock locks username's credential lock and returns its unlock.
+func credLock(username string) func() {
+	credLocksMu.Lock()
+	e, ok := credLocks[username]
+	if !ok {
+		e = &credLockEntry{}
+		credLocks[username] = e
+	}
+	e.refs++
+	credLocksMu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		credLocksMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(credLocks, username)
+		}
+		credLocksMu.Unlock()
+	}
+}
+
+// IsKycApproved reports whether username may receive sale vouchers.
+func (u *UserRegistry) IsKycApproved(username string) bool {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	e, ok := u.users[username]
+	return ok && e.KycApproved
+}
+
+// GetEntry returns a copy of username's entry, or nil: callers read it without
+// the registry lock while writers mutate the shared entry under it. Changes go
+// through the locked setters (MarkEmailVerified, ClaimWelcome, ...), never
+// through the copy.
 func (u *UserRegistry) GetEntry(username string) *UserEntry {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	return u.users[username]
+	e, ok := u.users[username]
+	if !ok {
+		return nil
+	}
+	c := *e
+	return &c
 }
 
 func UserWalletDir(basePath, username string) string {
@@ -191,4 +544,17 @@ func bcryptHash(password string) (string, error) {
 		return "", err
 	}
 	return string(hash), nil
+}
+
+// releaseWelcomeIfLogged releases the claim only if it still names hash and,
+// only then, returns the reserved amount to the faucet budget.
+func releaseWelcomeIfLogged(username, hash string) bool {
+	ok, err := Users.ReleaseWelcomeIf(username, hash)
+	if err != nil {
+		logger.GetLogger().Println("welcome release for", username, "not persisted:", err)
+	}
+	if ok {
+		Faucet.refund(welcomeAmountQWD)
+	}
+	return ok
 }

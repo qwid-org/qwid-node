@@ -179,7 +179,9 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 
 // FilterUnbuildableTransactions returns txs without the ones that would make a
 // block at the given height fail validation, and evicts the permanently dead
-// ones from the main pool.
+// ones from the main pool. They leave unincluded, so they are dropped
+// (DropTransactionByHash) and their D0 bodies swept after the next block
+// (audit 2026-12-04, D0 leak).
 //
 // Block assembly used to hand every pooled transaction to the block and let
 // CheckBlockTransfers judge the result. That is fine when a rejection is
@@ -205,7 +207,7 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 		// transaction that has aged out can never become valid again.
 		if !TransactionHeightInWindow(tx.GetHeight(), height) {
 			if tx.GetHeight() < height {
-				transactionsPool.PoolsTx.RemoveTransactionByHash(tx.Hash.GetBytes())
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			}
 			continue
 		}
@@ -220,7 +222,7 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 					}
 				}
 				logger.GetLogger().Printf("dropping held transaction %s from pool: %v", tx.Hash.GetHex(), err)
-				transactionsPool.PoolsTx.RemoveTransactionByHash(tx.Hash.GetBytes())
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				continue
 			}
 		}
@@ -230,7 +232,7 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 		if err := ValidateContractDeployment(tx); err != nil {
 			logger.GetLogger().Printf("dropping deployment %s from pool: %v",
 				tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.RemoveTransactionByHash(tx.Hash.GetBytes())
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
 		if _, isCancellation := tx.CancellationTarget(); !isCancellation {
@@ -247,7 +249,7 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 			// every subsequent block.
 			logger.GetLogger().Printf("dropping cancellation %s from pool: %v",
 				tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.RemoveTransactionByHash(tx.Hash.GetBytes())
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
 		// Possibly transient (e.g. the target's block has not been processed

@@ -21,6 +21,45 @@ type RegisteredKeys struct {
 	RecoveryPending common.Address // commitment still maturing, zero if none
 	SpareCommit     common.Address // spare key address in force, zero if none
 	SparePending    common.Address // spare key address still maturing, zero if none
+	// Keys lists the addresses of the keys in force (PUBA "addresses"): the
+	// hash of each key's bytes with its slot. Comparing an own key's address
+	// against it tells "this exact key is registered" apart from "some key of
+	// this length is" (HasPrimary/HasSecondary only check the length, and
+	// Falcon-512 and Falcon-padded-512 keys share one). In PUBA's order,
+	// which is registration order (see NewestKey).
+	Keys []RegisteredKey
+}
+
+// RegisteredKey is one key in force: its address and slot.
+type RegisteredKey struct {
+	Address [common.AddressLength]byte
+	Primary bool
+}
+
+// HasKey reports whether the key with address addr is registered in force in
+// the given slot.
+func (k RegisteredKeys) HasKey(addr [common.AddressLength]byte, primary bool) bool {
+	for _, r := range k.Keys {
+		if r.Address == addr && r.Primary == primary {
+			return true
+		}
+	}
+	return false
+}
+
+// NewestKey returns the address of the last key in force of the given slot.
+// PUBA lists the identity's keys in registration order (every registration
+// appends to the address list, blocks.StorePubKeyInPatriciaTrie), and the node verifies
+// a transaction that carries no key with the newest key of its slot and
+// length (pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf walks the list from its
+// end).
+func (k RegisteredKeys) NewestKey(primary bool) ([common.AddressLength]byte, bool) {
+	for i := len(k.Keys) - 1; i >= 0; i-- {
+		if k.Keys[i].Primary == primary {
+			return k.Keys[i].Address, true
+		}
+	}
+	return [common.AddressLength]byte{}, false
 }
 
 // ParsePUBA reads the node's PUBA reply.
@@ -29,7 +68,8 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 		HasPrimary   bool `json:"hasPrimary"`
 		HasSecondary bool `json:"hasSecondary"`
 		Addresses    []struct {
-			Primary bool `json:"primary"`
+			Address string `json:"address"`
+			Primary bool   `json:"primary"`
 		} `json:"addresses"`
 		RecoveryCommit  string `json:"recoveryCommit"`
 		RecoveryPending string `json:"recoveryPending"`
@@ -41,6 +81,12 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 	}
 	k := RegisteredKeys{HasPrimary: resp.HasPrimary, HasSecondary: resp.HasSecondary}
 	for _, a := range resp.Addresses {
+		if b, err := hex.DecodeString(a.Address); err == nil && len(b) == common.AddressLength {
+			var rk RegisteredKey
+			copy(rk.Address[:], b)
+			rk.Primary = a.Primary
+			k.Keys = append(k.Keys, rk)
+		}
 		if a.Primary {
 			k.AnyPrimary = true
 		} else {

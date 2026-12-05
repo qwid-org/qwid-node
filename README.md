@@ -327,7 +327,7 @@ precompiled contracts:
 | Price oracle | `0x0000000000000000000000000000000000000100` | QWD/USD (raw consensus `int64`) |
 | RAND oracle  | `0x0000000000000000000000000000000000000101` | consensus randomness (`int64`)  |
 
-On testnet temporary QWD/USD is replaced by BTC/USD just to show that flow is working.
+For now every node submits a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000 in 8-decimal fixed point), so the oracle reads 0.1 until a market feed replaces it.
 
 Calling convention: input is ignored; the return value is one 32-byte word
 holding the value sealed in the block that contains YOUR transaction

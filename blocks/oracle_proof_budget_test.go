@@ -29,7 +29,7 @@ func TestBlockOverTheProofBudgetIsRefused(t *testing.T) {
 	parent := parentAt(t, 99)
 	blk := childOf(parent)
 	blk.BaseBlock.OracleProofs = proofsOfTotal(int(common.MaxOracleProofBudgetBytes))
-	err := AuthenticateOracleProofs(blk, parent)
+	err := AuthenticateOracleProofs(blk, parent, parent.GetHeader().Height)
 	if err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("a block over the oracle proof budget was not refused for it: %v", err)
 	}

@@ -3,7 +3,9 @@ package transactionServices
 import (
 	"bytes"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -73,16 +75,54 @@ func TestBxRejectsBodyUnderForeignHash(t *testing.T) {
 	}
 }
 
-// The fix must not lose honest answers: a body whose hash is its own is kept.
-func TestBxStoresBodyWithMatchingHash(t *testing.T) {
+// H5: an unsolicited body, however valid, is not stored (and is counted).
+func TestBxIgnoresUnsolicitedBody(t *testing.T) {
 	withBxTestDB(t)
 	common.IsSyncing.Store(false)
+	ClearExpectedTxBodies()
 	honest := keylessTx(t, 0xCC)
+	before := atomic.LoadUint64(&unsolicitedBodies)
 
 	OnMessage([4]byte{203, 0, 113, 81}, bxMessage(honest))
 
+	if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], honest.Hash.GetBytes()) {
+		t.Fatal("an unsolicited body was stored")
+	}
+	if atomic.LoadUint64(&unsolicitedBodies) != before+1 {
+		t.Fatal("the unsolicited body was not counted")
+	}
+}
+
+// A requested body is stored, whichever peer delivers it (escalation).
+func TestBxStoresRequestedBodyFromAnyPeer(t *testing.T) {
+	withBxTestDB(t)
+	common.IsSyncing.Store(false)
+	ClearExpectedTxBodies()
+	honest := keylessTx(t, 0xCE)
+	ExpectTxBodies([][]byte{honest.Hash.GetBytes()})
+
+	OnMessage([4]byte{198, 51, 100, 9}, bxMessage(honest))
+
 	if !transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], honest.Hash.GetBytes()) {
-		t.Fatal("an honest bx answer was not stored")
+		t.Fatal("a requested bx answer was not stored")
+	}
+}
+
+func TestExpectedBodiesExpireAndClear(t *testing.T) {
+	ClearExpectedTxBodies()
+	now := time.Now()
+	expectedBodiesNow = func() time.Time { return now }
+	t.Cleanup(func() { expectedBodiesNow = time.Now; ClearExpectedTxBodies() })
+	h := bytes.Repeat([]byte{1}, 32)
+	ExpectTxBodies([][]byte{h})
+	now = now.Add(expectedBodyForget + time.Second)
+	if takeExpected(h) {
+		t.Fatal("an expectation outlived the 10 minute forget")
+	}
+	ExpectTxBodies([][]byte{h})
+	ClearExpectedTxBodies()
+	if takeExpected(h) {
+		t.Fatal("clear left an expectation")
 	}
 }
 

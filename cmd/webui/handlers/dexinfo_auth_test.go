@@ -26,9 +26,9 @@ func TestDexInfoWithoutSessionDoesNotQueryTokenBalance(t *testing.T) {
 		t.Skipf("cannot build wallet: %v", err)
 	}
 	w.Account2 = acc2
-	saved := MainWallet
-	MainWallet = &w
-	t.Cleanup(func() { MainWallet = saved })
+	saved := currentWallet()
+	mainWallet.Store(&w)
+	t.Cleanup(func() { mainWallet.Store(saved) })
 
 	// Stand-in RPC server: record every operation the handler sends.
 	ops := make(chan string, 8)

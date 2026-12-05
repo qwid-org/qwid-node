@@ -229,6 +229,11 @@ func SendTransactionMsg(ip [4]byte, topic [2]byte) bool {
 
 func SendGT(ip [4]byte, txsHashes [][]byte, syncPre string) {
 	topic := tcpip.TransactionTopic
+	if syncPre == "st" {
+		// Live recovery (AUD-FINAL I2): the answers come back as tx and are
+		// stored past the full-pool guard only for hashes asked for here.
+		expectLiveBodies(txsHashes)
+	}
 	transactionMsg, err := GenerateTransactionMsgGT(txsHashes, []byte(syncPre), topic)
 	if err != nil {
 		logger.GetLogger().Println("cannot generate transaction msg", err)

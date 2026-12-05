@@ -3,9 +3,9 @@ package account
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/stretchr/testify/assert"
 )
 
 func initTestStakingAccounts() {

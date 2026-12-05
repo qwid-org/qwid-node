@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -108,9 +109,21 @@ func parentSlotConfig(parent Block, primary bool) (oqs.ConfigEnc, error) {
 	return cfg, err
 }
 
+// errAliasedEncryption: a header slot whose bytes differ from the parent's but
+// decode to the same config (GOV-01, audit 2026-12-04).
+var errAliasedEncryption = errors.New("encryption config differs from the parent's in its bytes but not in its value")
+
 // checkEncryptionChangeShape validates one header slot against the parent's
 // config and reports whether it proposes a change. Nothing here reads the
 // node's own config or sync mode.
+//
+// A slot either repeats the parent's bytes exactly or changes the decoded
+// config. Bytes that differ but decode to the same config (another non-zero
+// pause byte; for the secondary slot, whose pause state is derived from the
+// primary's, any pause byte) are refused: they needed no vote here, yet
+// ProcessBlockEncryption compares raw bytes and took them for a scheme change
+// - flushing every node's pool and resetting every operator's standing scheme
+// vote, so one producer could suppress scheme governance (GOV-01).
 func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool) (bool, error) {
 	parentBytes := parent.GetHeader().Encryption1
 	if !primary {
@@ -131,7 +144,13 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool) (bo
 		return false, err
 	}
 	if next.SigName == cur.SigName && next.IsPaused == cur.IsPaused {
-		return false, nil
+		if len(parentBytes) == 0 {
+			// An empty parent slot means "unchanged" (FromBytesToEncryptionConfig):
+			// there are no parent bytes to alias. Headers are never empty
+			// (CheckBaseBlock), so this is only a parent without the field.
+			return false, nil
+		}
+		return false, fmt.Errorf("%w (%q)", errAliasedEncryption, next.SigName)
 	}
 	other, err := parentSlotConfig(parent, !primary)
 	if err != nil {
@@ -298,6 +317,11 @@ var errNoChange = fmt.Errorf("no change from the parent's config")
 // (operator) - and the staking state must be the parent's.
 func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) error {
 	changed, err := checkEncryptionChangeShape(want, lastBlock, primary)
+	if errors.Is(err, errAliasedEncryption) {
+		// The producer's vote is the parent's config in other bytes: nothing
+		// to change, and the header must keep the parent's bytes.
+		return errNoChange
+	}
 	if err != nil {
 		return err
 	}

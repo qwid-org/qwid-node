@@ -28,7 +28,72 @@ func (a TransactionsMessage) GetTransactionsBytes() map[[2]byte][][]byte {
 	return a.TransactionsBytes
 }
 
-func (a TransactionsMessage) GetTransactionsFromBytes(sigName, sigName2 string, isPaused, isPaused2 bool) (map[[2]byte][]transactionsDefinition.Transaction, error) {
+// DecodedTransactions is a transaction message decoded for pool admission:
+// the transactions under the transaction topic (TT), NOT verified - pool
+// admission verifies each one itself (transactionServices.admitToPool) - and
+// what the message carried besides them.
+type DecodedTransactions struct {
+	Transactions []transactionsDefinition.Transaction
+	// ForeignFields counts the fields under any key other than TT, empty or
+	// not. Gossip and RPC TRAN take the transaction topic only; every honest
+	// sender files transactions under TT (audit 2026-12-04 M1).
+	ForeignFields int
+	// Undecodable counts the TT items that do not decode to exactly one
+	// transaction; FirstDecodeErr is the first such failure.
+	Undecodable    int
+	FirstDecodeErr error
+}
+
+// DecodeTransactionTopic decodes the TT items of a transaction message
+// WITHOUT verifying them, for the paths that end in pool admission: tx gossip
+// and RPC TRAN. Verification happens once, in admitToPool, before any pool,
+// pending-spend or D0 change.
+//
+// These paths used the nonce decoder (GetNonceTransactionsFromBytes), which skips
+// Verify for items under NN and SS - keys the SENDER chooses - so a forged
+// transaction filed under NN went straight into the pool (audit 2026-12-04
+// M1). Fields under other keys are not decoded at all, only counted.
+func (a TransactionsMessage) DecodeTransactionTopic() DecodedTransactions {
+	var d DecodedTransactions
+	for key, items := range a.TransactionsBytes {
+		if key != tcpip.TransactionTopic {
+			d.ForeignFields++
+			continue
+		}
+		for _, tb := range items {
+			tx := transactionsDefinition.Transaction{}
+			at, rest, err := tx.GetFromBytes(tb)
+			if err != nil || len(rest) > 0 {
+				d.Undecodable++
+				if d.FirstDecodeErr == nil {
+					if err != nil {
+						d.FirstDecodeErr = err
+					} else {
+						d.FirstDecodeErr = fmt.Errorf("%v trailing bytes after transaction", len(rest))
+					}
+				}
+				continue
+			}
+			d.Transactions = append(d.Transactions, at)
+		}
+	}
+	if d.Undecodable > 0 {
+		if ok, skipped := shouldLogDropSummary(); ok {
+			logger.GetLogger().Printf("warning: dropped %d undecodable transaction(s) from this message; first decode error: %v%s",
+				d.Undecodable, d.FirstDecodeErr, dropSummarySuppressed(skipped))
+		}
+	}
+	return d
+}
+
+// GetNonceTransactionsFromBytes decodes a NONCE-topic message (head "nn") for
+// the nonce service, and only for it: items under NN and SS are returned
+// WITHOUT verification, because the nonce service checks them with
+// VerifyNonce itself; items under TT and BB are verified as ordinary
+// transactions. Never use it on a path that admits to the transaction pool -
+// the topic key is the sender's choice (audit 2026-12-04 M1); use
+// DecodeTransactionTopic there.
+func (a TransactionsMessage) GetNonceTransactionsFromBytes(sigName, sigName2 string, isPaused, isPaused2 bool) (map[[2]byte][]transactionsDefinition.Transaction, error) {
 	txn := map[[2]byte][]transactionsDefinition.Transaction{}
 	// One message can carry thousands of transactions, and a peer whose
 	// transactions this node cannot accept re-gossips them every round. Counting

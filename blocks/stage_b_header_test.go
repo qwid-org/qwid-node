@@ -146,14 +146,14 @@ func TestStateRootIsDeterministicAndSensitive(t *testing.T) {
 		account.Accounts = account.AccountsType{AllAccounts: m}
 	}
 	set([]common.Address{a, b}, 100)
-	r1, err := ComputeStateRoot()
+	r1, err := ComputeStateRoot(4)
 	if err != nil {
 		t.Fatal(err)
 	}
 	set([]common.Address{b, a}, 100)
-	r2, _ := ComputeStateRoot()
+	r2, _ := ComputeStateRoot(4)
 	set([]common.Address{a, b}, 101)
-	r3, _ := ComputeStateRoot()
+	r3, _ := ComputeStateRoot(4)
 	if r1 != r2 {
 		t.Fatal("the state root depends on map order")
 	}
@@ -167,7 +167,7 @@ func TestVerifyStateRootRejectsMismatch(t *testing.T) {
 	withBalanceTestDB(t)
 	InitStateDB()
 	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	ours, err := ComputeStateRoot()
+	ours, err := ComputeStateRoot(4)
 	if err != nil {
 		t.Fatal(err)
 	}

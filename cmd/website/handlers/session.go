@@ -91,6 +91,19 @@ func (s *SessionStore) DeleteByUsername(username string) {
 	}
 }
 
+// Holds reports whether sess is still a live session of the store (not ended
+// by logout, expiry or a newer login, each of which wipes its wallet).
+func (s *SessionStore) Holds(sess *Session) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, v := range s.sessions {
+		if v == sess {
+			return true
+		}
+	}
+	return false
+}
+
 // wipeSessionWallet zeroes the wallet's key material (WH-M9). Caller holds s.mu.
 func wipeSessionWallet(sess *Session) {
 	if sess != nil && sess.Wallet != nil {

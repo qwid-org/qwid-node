@@ -8,6 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"sort"
 	"sync"
+	"time"
 )
 
 var (
@@ -69,7 +70,14 @@ type TransactionPool struct {
 	// block production (incident 2026-09-08). Maintained under rwmutex on every
 	// add / evict / remove.
 	pendingBySender map[[common.AddressLength]byte]int64
-	rwmutex         sync.RWMutex
+	// released holds the hashes of main-pool entries that left the pool
+	// without being included (evicted, dropped, flushed). Their D0 bodies are
+	// deleted by SweepReleasedBodies (audit 2026-12-04, D0 leak).
+	released map[[common.HashLength]byte]struct{}
+	// solicited holds, per body stored for a block being applied (an st
+	// answer), the time until which the sweep keeps it (KeepSolicitedBody).
+	solicited map[[common.HashLength]byte]time.Time
+	rwmutex   sync.RWMutex
 }
 
 // txSpend is the balance a pooled transaction commits from its sender:
@@ -117,12 +125,25 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		minQueue:           make(minQueue, 0),
 		items:              map[[common.HashLength]byte]*Item{},
 		pendingBySender:    make(map[[common.AddressLength]byte]int64),
+		released:           make(map[[common.HashLength]byte]struct{}),
+		solicited:          make(map[[common.HashLength]byte]time.Time),
 		typePool:           typePool,
 		maxTransactions:    maxTransactions,
 	}
 }
 func (tp *TransactionPool) AddTransaction(tx transactionsDefinition.Transaction, hash2check common.Hash) bool {
+	ok, _ := tp.AddTransactionEvicting(tx, hash2check)
+	return ok
+}
+
+// AddTransactionEvicting is AddTransaction that also reports the hash of the
+// entry a full main pool evicted to make room, or nil. The evicted entry can
+// be tx itself, when it pays least: then tx is NOT in the pool although ok is
+// true, and the caller must not store its body (audit 2026-12-04, D0 leak).
+// An evicted entry's D0 body is released for SweepReleasedBodies.
+func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Transaction, hash2check common.Hash) (bool, []byte) {
 	var hash [common.HashLength]byte
+	var evicted []byte
 	copy(hash[:], tx.GetHash().GetBytes())
 	tp.rwmutex.Lock()
 	// Bans gate ADMISSION to the main pool only. The escrow and multisig pools
@@ -140,7 +161,7 @@ func (tp *TransactionPool) AddTransaction(tx transactionsDefinition.Transaction,
 			tp.rwmutex.Unlock()
 			logger.GetLogger().Println("transaction not added. banned")
 			tp.BanTransactionByHash(hash[:])
-			return false
+			return false, nil
 		}
 	}
 	if _, exists := tp.transactions[hash]; !exists {
@@ -160,7 +181,7 @@ func (tp *TransactionPool) AddTransaction(tx transactionsDefinition.Transaction,
 			// producer's PeekTransactions.
 			tp.rwmutex.Unlock()
 			logger.GetLogger().Println("not implemented, AddTransaction")
-			return false
+			return false, nil
 		}
 
 		heap.Push(&tp.priorityQueue, item)
@@ -182,7 +203,7 @@ func (tp *TransactionPool) AddTransaction(tx transactionsDefinition.Transaction,
 				delete(tp.items, hash)
 				tp.rwmutex.Unlock()
 				logger.GetLogger().Println("escrow/multisign pool full: refusing new entry rather than evicting a pending settlement")
-				return false
+				return false, nil
 			}
 			removed := tp.minQueue[0]
 			tp.removeItemLocked(removed)
@@ -191,10 +212,12 @@ func (tp *TransactionPool) AddTransaction(tx transactionsDefinition.Transaction,
 			}
 			delete(tp.transactions, removed.value)
 			delete(tp.items, removed.value)
+			tp.releaseLocked(removed.value)
+			evicted = append([]byte(nil), removed.value[:]...)
 		}
 	}
 	tp.rwmutex.Unlock()
-	return true
+	return true, evicted
 }
 
 // Clear drops every pending transaction and the per-sender spend accounting,
@@ -216,6 +239,9 @@ func (tp *TransactionPool) Clear() int {
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
 	n := len(tp.transactions)
+	for h := range tp.transactions {
+		tp.releaseLocked(h)
+	}
 	tp.transactions = make(map[[common.HashLength]byte]transactionsDefinition.Transaction)
 	tp.items = map[[common.HashLength]byte]*Item{}
 	tp.priorityQueue = make(PriorityQueue, 0)
@@ -410,21 +436,6 @@ func (tp *TransactionPool) GetTransactionByHash(hash []byte) (transactionsDefini
 	defer tp.rwmutex.RUnlock()
 	tx, exists := tp.transactions[h]
 	return tx, exists
-}
-
-func (tp *TransactionPool) PopTransactionByHash(hash []byte) transactionsDefinition.Transaction {
-	h := [common.HashLength]byte{}
-	copy(h[:], hash)
-	tp.rwmutex.Lock()
-	var tx transactionsDefinition.Transaction
-	if item, exists := tp.items[h]; exists {
-		tx = tp.transactions[h]
-		tp.removeItemLocked(item)
-		delete(tp.transactions, h)
-		delete(tp.items, h)
-	}
-	tp.rwmutex.Unlock()
-	return tx
 }
 
 func (tp *TransactionPool) NumberOfTransactions() int {

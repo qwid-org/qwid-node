@@ -1,0 +1,784 @@
+// Package engine drives each sale purchase from the Ethereum contract to a QWD
+// delivery on the QWID chain and back to confirm().
+//
+// One Step is one idempotent pass; a crash at any point is resumed by the next
+// Step over the same store. The rules it keeps:
+//   - a delivery is stored (hash and bytes) before it is broadcast, and a
+//     purchase is never signed for twice: until it expires (S4-01: a block
+//     includes a transaction only up to common.MaxTransactionAgeBlocks = 8640
+//     above its stamped Height) a broadcast delivery can still be included,
+//     so a second signature could pay a buyer twice. Broadcast failures only
+//     lead to re-broadcasting the same bytes;
+//   - a delivery still not on chain once the QWID height is past its stamp +
+//     8640 + ExpiryMarginBlocks can never be included: it is Halted ("safe to
+//     ownerRefund") with an alert, never re-signed;
+//   - a delivery's state comes from Location(hash) alone, never from amounts
+//     or the (truncated) pending list;
+//   - a delivery is built only once accept() is final (the purchase reads
+//     Accepted at the finalized block);
+//   - the intent to accept (AcceptSent) is stored before accept() is sent;
+//     a purchase the contract says is Accepted without that intent (a lost
+//     or restored store) is parked as Foreign and never delivered by the bot
+//     (an operator checks QWID, then releases it);
+//   - nothing is accepted and nothing is built while the hot account has no
+//     registered key of the scheme it would sign with (qwid.Client.CanSign:
+//     after a primary pause, until the committed spare is registered; after
+//     a scheme replacement, until a restart loads the new key), nor while
+//     the restored-store guard (hotGuard) finds a hot-account transaction
+//     this store does not know;
+//   - confirm() only after the delivery left escrow as a completed transfer,
+//     plus SettleConfirmations blocks;
+//   - every store write error is fatal (IsFatal): the caller must stop.
+//
+// Ruling on purchases refunded on Ethereum while the bot was down (or at any
+// time): Seen or AcceptSent -> Rejected without accept(); Accepted with no delivery signed
+// -> Rejected without building one; Signed -> never broadcast again, never
+// re-signed, alert once; it stays Signed until the delivery is voided
+// (-> Halted, the runbook's cancel) or settles (-> Halted with an alert: QWD
+// was delivered for a refunded purchase).
+package engine
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"time"
+
+	"github.com/qwid-org/qwid-node/cmd/saleBot/eth"
+	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
+	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
+	"github.com/qwid-org/qwid-node/common"
+)
+
+// MaxHotSentReorgDrop is the largest fall of the hot account's sent count
+// below the guard's checked index that is taken for a reorg (the index
+// follows it down). A larger fall blocks deliveries until the node catches up.
+const MaxHotSentReorgDrop = 3
+
+// ExpiryMarginBlocks is added to common.MaxTransactionAgeBlocks before an
+// unincluded delivery is declared expired, so a block being applied at the
+// edge of the window cannot still include it.
+const ExpiryMarginBlocks = common.ExpiryMarginBlocks
+
+// RefundTimeout is QwidSale.REFUND_TIMEOUT.
+const RefundTimeout = 24 * time.Hour
+
+type Config struct {
+	// HotAddress is the QWID sale account deliveries are sent from.
+	HotAddress common.Address
+	// AcceptMargin: a purchase is accepted only while now < createdAt +
+	// RefundTimeout - AcceptMargin. Default 4h.
+	AcceptMargin time.Duration
+	// SettleConfirmations: QWID blocks after settlement before confirm().
+	// Default 6.
+	SettleConfirmations int64
+	// StartBlock is the first Ethereum block scanned (the contract's
+	// deployment block). Default 0.
+	StartBlock uint64
+	// BlockRange caps one FinalizedPurchases query. Default 2000.
+	BlockRange uint64
+	// DeliveryFee is reserved per outstanding delivery for its fees (minimum
+	// fee plus the escrow hold fee, about 0.29 QWD). Base units; default
+	// 1 QWD.
+	DeliveryFee int64
+}
+
+func (c Config) withDefaults() Config {
+	if c.AcceptMargin == 0 {
+		c.AcceptMargin = 4 * time.Hour
+	}
+	if c.SettleConfirmations == 0 {
+		c.SettleConfirmations = 6
+	}
+	if c.BlockRange == 0 {
+		c.BlockRange = 2000
+	}
+	if c.DeliveryFee == 0 {
+		c.DeliveryFee = 100_000_000
+	}
+	return c
+}
+
+// BuildFunc builds and signs one delivery (qwid.BuildDelivery bound to the
+// wallet, the current height and the sale account). Every call yields a new
+// transaction; the engine calls it at most once per purchase.
+type BuildFunc func(to common.Address, amount int64) (hash [32]byte, txBytes []byte, err error)
+
+// Alerter tells a human something needs attention.
+type Alerter interface {
+	Alert(msg string)
+}
+
+// LogAlerter writes alerts to the standard logger.
+type LogAlerter struct{}
+
+func (LogAlerter) Alert(msg string) { log.Printf("ALERT: %s", msg) }
+
+var errStore = errors.New("sale store write failed")
+
+// IsFatal reports whether Step failed writing the store; the bot must stop.
+func IsFatal(err error) bool { return errors.Is(err, errStore) }
+
+type Engine struct {
+	cfg     Config
+	st      *store.Store
+	chain   eth.Chain
+	q       qwid.Client
+	build   BuildFunc
+	al      Alerter
+	alerted map[string]bool
+	// canSign is this pass's qwid.Client.CanSign answer (false on error).
+	canSign bool
+	// hotClean is this pass's restored-store guard answer (hotGuard): every
+	// transaction the hot account sent, on chain or pending, is known to this
+	// store. False on any error.
+	hotClean bool
+	// stamp reads a stored delivery's stamped QWID height (qwid.StampHeight;
+	// replaced in tests).
+	stamp func(txBytes []byte) (int64, error)
+}
+
+func New(cfg Config, st *store.Store, chain eth.Chain, q qwid.Client, build BuildFunc, al Alerter) *Engine {
+	if al == nil {
+		al = LogAlerter{}
+	}
+	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight}
+}
+
+// alertOnce raises msg once per key for the life of this Engine.
+func (e *Engine) alertOnce(key, msg string) {
+	if e.alerted[key] {
+		return
+	}
+	e.alerted[key] = true
+	e.al.Alert(msg)
+}
+
+func (e *Engine) put(r store.Record) error {
+	if err := e.st.Put(r); err != nil {
+		return fmt.Errorf("%w: purchase %d: %v", errStore, r.ID, err)
+	}
+	return nil
+}
+
+// Step runs one pass. A fatal error (IsFatal) is returned at once; other
+// errors (an RPC down, a refused call) are collected and returned after the
+// pass, and the affected purchase is retried next Step. Each purchase moves
+// at most one state per Step.
+func (e *Engine) Step() error {
+	// Load the node's live schemes before anything can be signed: after a
+	// primary pause a delivery signed with the paused scheme would never be
+	// included, and could never be replaced.
+	if err := e.q.RefreshEncryption(); err != nil {
+		return fmt.Errorf("refresh encryption: %w", err)
+	}
+	var errs []error
+	ok, err := e.q.CanSign()
+	replaced := errors.Is(err, qwid.ErrSchemeReplaced)
+	if err != nil {
+		if !replaced {
+			errs = append(errs, fmt.Errorf("can sign: %w", err))
+		}
+		ok = false
+	}
+	e.canSign = ok
+	switch {
+	case ok:
+		delete(e.alerted, "cansign") // alert again on the next loss
+	case replaced:
+		// The wallet holds the superseded scheme's signer until a restart.
+		e.alertOnce("schemereplaced", "cannot sign deliveries: "+qwid.ErrSchemeReplaced.Error()+
+			"; not accepting purchases, not building deliveries (runbook: After a scheme replacement)")
+	case err == nil:
+		e.alertOnce("cansign", "cannot sign deliveries: the hot account has no registered key of the signature scheme in force that is this wallet's own, as its newest key of that slot (primary paused?): "+
+			"not accepting purchases, not building deliveries; stop the bot, register the committed spare key, ack-hot-tx the registration and restart (runbook)")
+	}
+	if err := e.hotGuard(); err != nil {
+		if IsFatal(err) {
+			return err
+		}
+		errs = append(errs, err)
+	}
+	for _, phase := range []func() error{e.ingest, e.settled, e.signed, e.accepted, e.acceptSent, e.foreign, e.seen} {
+		if err := phase(); err != nil {
+			if IsFatal(err) {
+				return err
+			}
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ingest stores new finalized purchases as Seen.
+func (e *Engine) ingest() error {
+	for {
+		from := e.st.LastEthBlock() + 1
+		if from < e.cfg.StartBlock {
+			from = e.cfg.StartBlock
+		}
+		to := from + e.cfg.BlockRange - 1
+		ps, last, err := e.chain.FinalizedPurchases(from, to)
+		if err != nil {
+			return fmt.Errorf("purchases %d..%d: %w", from, to, err)
+		}
+		for _, p := range ps {
+			if _, ok := e.st.Get(p.ID); ok {
+				continue
+			}
+			r := store.Record{ID: p.ID, Buyer: p.Buyer.Hex(), Qwid: p.Qwid, CreatedAt: p.CreatedAt, State: store.StateSeen}
+			if p.QwdAmount > math.MaxInt64 {
+				// QWID amounts are int64; such a purchase stays Pending
+				// for its buyer to refund. QwdAmount 0 marks it.
+				r.Note = fmt.Sprintf("qwdAmount %d does not fit int64", p.QwdAmount)
+			} else {
+				r.QwdAmount = int64(p.QwdAmount)
+			}
+			if err := e.put(r); err != nil {
+				return err
+			}
+		}
+		if last < from {
+			return nil
+		}
+		if err := e.st.SetLastEthBlock(last); err != nil {
+			return fmt.Errorf("%w: last Ethereum block: %v", errStore, err)
+		}
+		if last < to {
+			return nil
+		}
+	}
+}
+
+func qwidAddress(b [20]byte) common.Address {
+	var a common.Address
+	_ = a.Init(b[:]) // 20 bytes: cannot fail
+	return a
+}
+
+// outstanding is what the hot account still owes: every AcceptSent, Accepted
+// or Signed (not yet settled) delivery, with its fee reserve.
+func (e *Engine) outstanding() int64 {
+	var sum int64
+	for _, st := range []store.State{store.StateAcceptSent, store.StateAccepted, store.StateSigned} {
+		for _, r := range e.st.ByState(st) {
+			sum += r.QwdAmount + e.cfg.DeliveryFee
+		}
+	}
+	return sum
+}
+
+// seen accepts or rejects new purchases.
+func (e *Engine) seen() error {
+	recs := e.st.ByState(store.StateSeen)
+	if len(recs) == 0 {
+		return nil
+	}
+	tokens, err := e.q.Tokens()
+	if err != nil {
+		return fmt.Errorf("tokens: %w", err)
+	}
+	now, err := e.chain.Now()
+	if err != nil {
+		return fmt.Errorf("ethereum time: %w", err)
+	}
+	balance, err := e.q.Balance(e.cfg.HotAddress)
+	if err != nil {
+		return fmt.Errorf("hot balance: %w", err)
+	}
+	owed := e.outstanding()
+	var errs []error
+	for _, r := range recs {
+		if r.QwdAmount <= 0 {
+			e.alertOnce(fmt.Sprintf("amount:%d", r.ID), fmt.Sprintf("purchase %d not accepted: %s; left for the buyer to refund", r.ID, r.Note))
+			continue
+		}
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		switch st {
+		case eth.StatusPending:
+		case eth.StatusRefunded:
+			r.State, r.Note = store.StateRejected, "refunded on Ethereum before acceptance"
+			if err := e.put(r); err != nil {
+				return err
+			}
+			continue
+		case eth.StatusAccepted:
+			// No stored intent to accept: this store is not the one that
+			// accepted it (lost, or restored from a backup), so a delivery
+			// may already exist on QWID. Never deliver it from here.
+			r.State, r.Note = store.StateForeign, "accepted on chain without our intent - possible lost/restored store"
+			if err := e.put(r); err != nil {
+				return err
+			}
+			e.alertOnce(fmt.Sprintf("foreign:%d", r.ID), fmt.Sprintf("purchase %d: Accepted on chain without our intent - possible lost/restored store; parked, not delivering. Operator must verify on QWID that no delivery exists, then release it (saleBot release, runbook) or ownerRefund", r.ID))
+			continue
+		default:
+			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: contract status %d for an unaccepted purchase", r.ID, st))
+			continue
+		}
+		if reason := qwid.RecipientRefusal(qwidAddress(r.Qwid), e.cfg.HotAddress, tokens); reason != "" {
+			if err := e.chain.Reject(r.ID); err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d reject: %w", r.ID, err))
+				continue
+			}
+			r.State, r.Note = store.StateRejected, "recipient refused: "+reason
+			if err := e.put(r); err != nil {
+				return err
+			}
+			continue
+		}
+		if !e.mayDeliver() {
+			continue // alerted once in Step / hotGuard
+		}
+		if now >= e.acceptDeadline(r) {
+			e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d not accepted: within %s of the refund timeout; left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
+			continue
+		}
+		need := r.QwdAmount + e.cfg.DeliveryFee
+		if balance-owed < need {
+			e.alertOnce(fmt.Sprintf("balance:%d", r.ID), fmt.Sprintf("purchase %d waiting: hot balance %d, owed %d, needs %d more; top up the sale account", r.ID, balance, owed, need))
+			continue
+		}
+		// Store the intent before sending: only an AcceptSent purchase may
+		// later be adopted as Accepted.
+		r.State = store.StateAcceptSent
+		if err := e.put(r); err != nil {
+			return err
+		}
+		owed += need
+		if err := e.chain.Accept(r.ID); err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d accept: %w", r.ID, err))
+			continue
+		}
+		r.State = store.StateAccepted
+		if err := e.put(r); err != nil {
+			return err
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// acceptDeadline is the last moment (exclusive, Ethereum time) accept() may
+// be sent for r: AcceptMargin before the buyer may refund.
+func (e *Engine) acceptDeadline(r store.Record) int64 {
+	return r.CreatedAt + int64((RefundTimeout-e.cfg.AcceptMargin)/time.Second)
+}
+
+// acceptSent resolves purchases whose accept() was sent (the intent stored)
+// but not yet recorded as mined.
+func (e *Engine) acceptSent() error {
+	recs := e.st.ByState(store.StateAcceptSent)
+	if len(recs) == 0 {
+		return nil
+	}
+	now, err := e.chain.Now()
+	if err != nil {
+		return fmt.Errorf("ethereum time: %w", err)
+	}
+	var errs []error
+	for _, r := range recs {
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		switch st {
+		case eth.StatusAccepted:
+			// Our accept() was mined, then the bot stopped (or the call
+			// reported an error) before storing it.
+			r.State = store.StateAccepted
+			if err := e.put(r); err != nil {
+				return err
+			}
+		case eth.StatusRefunded:
+			r.State, r.Note = store.StateRejected, "refunded on Ethereum before accept() was mined"
+			if err := e.put(r); err != nil {
+				return err
+			}
+		case eth.StatusPending:
+			// accept() never mined: send it again, only while still before
+			// the deadline margin and while a delivery could be signed.
+			if !e.mayDeliver() {
+				continue
+			}
+			if now >= e.acceptDeadline(r) {
+				e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d: accept() sent but not mined, and now within %s of the refund timeout; not resending, left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
+				continue
+			}
+			if err := e.chain.Accept(r.ID); err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d accept (resend): %w", r.ID, err))
+				continue
+			}
+			r.State = store.StateAccepted
+			if err := e.put(r); err != nil {
+				return err
+			}
+		default:
+			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: accept sent but contract status %d; waiting", r.ID, st))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// foreign keeps parked purchases parked; only a refund on Ethereum moves one
+// (to Rejected). Release is an operator's act (store.Release).
+func (e *Engine) foreign() error {
+	var errs []error
+	for _, r := range e.st.ByState(store.StateForeign) {
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		if st == eth.StatusRefunded {
+			r.State, r.Note = store.StateRejected, "refunded on Ethereum while parked ("+r.Note+")"
+			if err := e.put(r); err != nil {
+				return err
+			}
+			continue
+		}
+		e.alertOnce(fmt.Sprintf("foreign:%d", r.ID), fmt.Sprintf("purchase %d parked (%s): not delivering; verify on QWID that no delivery exists, then release it (saleBot release, runbook) or ownerRefund", r.ID, r.Note))
+	}
+	return errors.Join(errs...)
+}
+
+// accepted signs, stores and broadcasts each accepted purchase's delivery.
+func (e *Engine) accepted() error {
+	recs := e.st.ByState(store.StateAccepted)
+	if len(recs) == 0 || !e.mayDeliver() {
+		return nil // alerted once in Step / hotGuard; wait as Accepted
+	}
+	tokens, err := e.q.Tokens()
+	if err != nil {
+		return fmt.Errorf("tokens: %w", err)
+	}
+	var errs []error
+	for _, r := range recs {
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		switch st {
+		case eth.StatusAccepted:
+			// Build only once accept() is final: before that a reorg can
+			// drop it and leave the purchase refundable. Wait, never
+			// re-send accept() while the latest block says Accepted.
+			fst, err := e.chain.FinalizedStatus(r.ID)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d finalized status: %w", r.ID, err))
+				continue
+			}
+			if fst != eth.StatusAccepted {
+				continue
+			}
+		case eth.StatusRefunded:
+			r.State, r.Note = store.StateRejected, "refunded on Ethereum before the delivery was signed"
+			if err := e.put(r); err != nil {
+				return err
+			}
+			continue
+		default:
+			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: stored accepted but contract status %d; not delivering", r.ID, st))
+			continue
+		}
+		to := qwidAddress(r.Qwid)
+		if reason := qwid.RecipientRefusal(to, e.cfg.HotAddress, tokens); reason != "" {
+			e.alertOnce(fmt.Sprintf("refused:%d", r.ID), fmt.Sprintf("purchase %d accepted but its recipient is now refused (%s); not delivering, needs ownerRefund", r.ID, reason))
+			continue
+		}
+		hash, txBytes, err := e.build(to, r.QwdAmount)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d build: %w", r.ID, err))
+			continue
+		}
+		r.State, r.QwidTxHash, r.QwidTxBytes = store.StateSigned, hash, txBytes
+		if err := e.put(r); err != nil {
+			return err // never broadcast what is not stored
+		}
+		if err := e.q.Broadcast(txBytes); err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d broadcast %x: %w", r.ID, hash, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// signed follows each stored delivery by its hash.
+func (e *Engine) signed() error {
+	var errs []error
+	// The QWID height, read at most once per pass and only when a delivery
+	// is not on chain.
+	var height int64
+	haveHeight := false
+	for _, r := range e.st.ByState(store.StateSigned) {
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		refunded := st == eth.StatusRefunded
+		loc, err := e.q.Location(r.QwidTxHash)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d location: %w", r.ID, err))
+			continue
+		}
+		h := hex.EncodeToString(r.QwidTxHash[:])
+		if loc == qwid.LocPending || loc == qwid.LocUnknown || loc == qwid.LocSettled {
+			stamped, err := e.stamp(r.QwidTxBytes)
+			if err != nil {
+				e.alertOnce(fmt.Sprintf("stamp:%d", r.ID), fmt.Sprintf("purchase %d: stored delivery %s unreadable (%v); cannot tell when it expires or settles", r.ID, h, err))
+				if loc == qwid.LocSettled {
+					loc = qwid.LocInEscrow // cannot show the escrow delay has passed
+				}
+			} else {
+				if !haveHeight {
+					if height, err = e.q.Height(); err != nil {
+						errs = append(errs, fmt.Errorf("height: %w", err))
+						continue
+					}
+					haveHeight = true
+				}
+				if loc == qwid.LocSettled {
+					// Never settled before stamp + the escrow delay (M6).
+					loc = qwid.SettledNotBefore(loc, stamped, height)
+				} else if height > stamped+common.MaxTransactionAgeBlocks+ExpiryMarginBlocks {
+					r.State, r.Note = store.StateHalted, "delivery expired unincluded - safe to ownerRefund"
+					if err := e.put(r); err != nil {
+						return err
+					}
+					e.alertOnce(fmt.Sprintf("expired:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s (stamped at QWID height %d) expired unincluded at height %d; halted, safe to ownerRefund (runbook); no new delivery is signed", r.ID, h, stamped, height))
+					continue
+				}
+			}
+		}
+		switch loc {
+		case qwid.LocPending, qwid.LocUnknown, qwid.LocInEscrow:
+			if refunded {
+				e.alertOnce(fmt.Sprintf("refunded:%d", r.ID), fmt.Sprintf("purchase %d was refunded on Ethereum while its delivery %s is %s: not re-broadcasting; cancel it or drain the hot account (runbook)", r.ID, h, loc))
+				continue
+			}
+			if loc == qwid.LocInEscrow {
+				continue
+			}
+			if err := e.q.Broadcast(r.QwidTxBytes); err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d re-broadcast %s: %w", r.ID, h, err))
+			}
+		case qwid.LocSettled:
+			if refunded {
+				r.State, r.Note = store.StateHalted, "delivery settled but the purchase was refunded on Ethereum"
+				if err := e.put(r); err != nil {
+					return err
+				}
+				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s settled but the purchase was refunded on Ethereum; halted", r.ID, h))
+				continue
+			}
+			// height was read above, for the escrow-delay check.
+			r.State, r.SettledHeight = store.StateSettled, height
+			if err := e.put(r); err != nil {
+				return err
+			}
+		case qwid.LocVoided:
+			r.State, r.Note = store.StateHalted, "delivery voided (cancelled or expired)"
+			if err := e.put(r); err != nil {
+				return err
+			}
+			e.al.Alert(fmt.Sprintf("purchase %d: delivery %s was voided; halted, needs a human (no new delivery is signed)", r.ID, h))
+		default:
+			e.alertOnce(fmt.Sprintf("loc:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s in unexpected state %s; waiting", r.ID, h, loc))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// settled confirms deliveries SettleConfirmations blocks after settlement.
+func (e *Engine) settled() error {
+	recs := e.st.ByState(store.StateSettled)
+	if len(recs) == 0 {
+		return nil
+	}
+	height, err := e.q.Height()
+	if err != nil {
+		return fmt.Errorf("height: %w", err)
+	}
+	var errs []error
+	for _, r := range recs {
+		st, err := e.chain.Status(r.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
+			continue
+		}
+		switch st {
+		case eth.StatusAccepted:
+		case eth.StatusConfirmed:
+			// confirm() was mined, then the bot stopped before storing it.
+			r.State = store.StateConfirmed
+			if err := e.put(r); err != nil {
+				return err
+			}
+			continue
+		default:
+			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: delivered but contract status %d; cannot confirm", r.ID, st))
+			continue
+		}
+		if height < r.SettledHeight+e.cfg.SettleConfirmations {
+			continue
+		}
+		loc, err := e.q.Location(r.QwidTxHash)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d location: %w", r.ID, err))
+			continue
+		}
+		if loc == qwid.LocSettled {
+			stamped, err := e.stamp(r.QwidTxBytes)
+			if err != nil {
+				loc = qwid.LocInEscrow
+			} else {
+				loc = qwid.SettledNotBefore(loc, stamped, height)
+			}
+		}
+		if loc != qwid.LocSettled {
+			e.alertOnce(fmt.Sprintf("unsettled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x was settled, now %s; not confirming", r.ID, r.QwidTxHash, loc))
+			continue
+		}
+		if err := e.chain.Confirm(r.ID, r.QwidTxHash); err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d confirm: %w", r.ID, err))
+			continue
+		}
+		r.State = store.StateConfirmed
+		if err := e.put(r); err != nil {
+			return err
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// mayDeliver: new purchases may be accepted and deliveries built this pass.
+// Settling and confirming deliveries already signed never depend on it.
+func (e *Engine) mayDeliver() bool { return e.canSign && e.hotClean }
+
+// hotGuard is the restored-store guard and the hot-account watchdog. It sets
+// e.hotClean only when every transaction the hot account sent - on chain
+// (its sent history since the store's checked index) and pending (PEND) - is
+// a delivery of this store or one an operator acknowledged.
+//
+// Why: a store restored from a backup has forgotten the deliveries signed
+// after the backup; its AcceptSent/Accepted records would be delivered a
+// second time. Those deliveries are on QWID, sent by the hot account, and
+// unknown to the restored store - so the bot stops accepting and building
+// until an operator parks the restored records (saleBot park-restored) and
+// acknowledges the transactions (saleBot ack-hot-tx). The same check catches
+// a transfer someone else signed with the hot key. Settlement and confirm of
+// known deliveries go on regardless.
+func (e *Engine) hotGuard() error {
+	e.hotClean = false
+	hot := e.cfg.HotAddress
+	count, recent, err := e.q.SentHistory(hot)
+	if err != nil {
+		return fmt.Errorf("hot account history: %w", err)
+	}
+	hotHex := hex.EncodeToString(hot.GetBytes())
+	checked, initialised := e.st.HotSentChecked()
+	switch stored := e.st.HotSentAddress(); {
+	case !initialised:
+		// First run of the guard on this store: account for the history
+		// from here.
+		if err := e.st.ResetHotSent(hotHex, count); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+		checked = count
+	case stored == "":
+		// A guard from before the address was recorded: it counted for
+		// this account (the checks below still apply to its index).
+		if err := e.st.ResetHotSent(hotHex, checked); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+	case stored != hotHex:
+		// The index counts another account's history: start over for this
+		// one, keeping the acknowledgements.
+		if err := e.st.ResetHotSent(hotHex, count); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+		checked = count
+		e.alertOnce("hotchanged:"+hotHex, "hot account changed: restored-store guard restarted for the new account "+hot.GetHex()+
+			fmt.Sprintf(" at its sent index %d (was %s)", count, stored))
+	}
+	if count < checked {
+		if checked-count > MaxHotSentReorgDrop {
+			// Not a reorg: the node is behind or lost its history. Keep
+			// the index; deliveries made meanwhile stay unverifiable.
+			e.alertOnce(fmt.Sprintf("hotbehind:%d", checked), fmt.Sprintf("restored-store guard: the node reports %d sent hot-account transactions, below the store's checked %d: "+
+				"the node is behind or its history was lost; not accepting or delivering until it catches up", count, checked))
+			return nil
+		}
+		// A small reorg removed a few of them: account from here.
+		if err := e.st.SetHotSentChecked(count); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+		checked = count
+	}
+	first := count - int64(len(recent))
+	if checked < first {
+		e.alertOnce(fmt.Sprintf("hotgap:%d", checked), fmt.Sprintf("restored-store guard: the hot account sent %d transactions since this store last checked (index %d), more than the node lists (%d); "+
+			"not accepting or delivering. Verify them with the explorer, then run saleBot ack-hot-tx for each that is not a delivery of this store, and saleBot hot-checked -count %d (runbook)",
+			count-checked, checked, len(recent), count))
+		return nil
+	}
+	clean := true
+	for _, h := range recent[checked-first:] {
+		if e.st.KnownHotTx(h) {
+			continue
+		}
+		clean = false
+		x := hex.EncodeToString(h[:])
+		e.alertOnce("hottx:"+x, "restored-store guard: hot account transaction "+x+" is on QWID but unknown to this store - the store may be a restored backup, or someone else used the hot key; "+
+			"not accepting or delivering. If the store was restored: stop the bot, run saleBot park-restored, then saleBot ack-hot-tx -hash "+x+" (runbook)")
+	}
+	if !clean {
+		return nil
+	}
+	if count > checked {
+		if err := e.st.SetHotSentChecked(count); err != nil {
+			return fmt.Errorf("%w: hot sent index: %v", errStore, err)
+		}
+	}
+	ps, err := e.q.PendingFrom(hot)
+	if err != nil {
+		return fmt.Errorf("pending: %w", err)
+	}
+	for _, p := range ps {
+		if p.Sender.ByteValue != hot.ByteValue || e.st.KnownHotTx(p.Hash) {
+			continue
+		}
+		clean = false
+		x := hex.EncodeToString(p.Hash[:])
+		if isKeyRegistration(p, hot) {
+			// The runbook's spare or new-key registration, most likely; it
+			// still blocks until an operator acknowledges it.
+			e.alertOnce("pendtx:"+x, fmt.Sprintf("watchdog: hot account key registration %s pending: if you sent it, ack-hot-tx it (stop the bot, saleBot ack-hot-tx -hash %s, restart; runbook). "+
+				"Otherwise treat the hot key as compromised. Not accepting or delivering until then", x, x))
+			continue
+		}
+		e.alertOnce("pendtx:"+x, fmt.Sprintf("watchdog: hot account transaction %s (%d base units to %s, pool %s) is not a sale delivery; not accepting or delivering. "+
+			"Cancel it within the escrow window, or if the Foundation sent it run saleBot ack-hot-tx -hash %s (runbook)", x, p.Amount, p.Recipient.GetHex(), p.Pool, x))
+	}
+	e.hotClean = clean
+	return nil
+}
+
+// isKeyRegistration: what PEND shows of a key registration from the hot
+// account - amount 0, to the account itself or to the commitment marker
+// (common.RecoveryCommitAddress). PEND does not say whether a key is carried,
+// so this only words the alert; it never clears the transaction.
+func isKeyRegistration(p qwid.PendingTx, hot common.Address) bool {
+	if p.Amount != 0 {
+		return false
+	}
+	to := p.Recipient.ByteValue
+	return to == hot.ByteValue || to == common.RecoveryCommitAddress.ByteValue
+}

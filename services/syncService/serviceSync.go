@@ -281,11 +281,18 @@ func allowForkHeaderRequest(addr [4]byte, from int64) bool {
 }
 
 // sendForkHeaderRequest asks addr for the headers that locate a fork point.
-func sendForkHeaderRequest(addr [4]byte, bHeight, eHeight int64) {
+// ev is what the peer has shown of its branch so far; it comes back with the
+// answer (takeHeaderRequestWithEvidence), which by itself lies at or below
+// our height (audit 2026-12-04 H2).
+func sendForkHeaderRequest(addr [4]byte, bHeight, eHeight int64, ev *branchEvidence) {
 	if !allowForkHeaderRequest(addr, bHeight) {
 		return
 	}
-	sendHeaderRequest(addr, bHeight, eHeight, true)
+	if !Send(addr, generateSyncMsgGetHeadersRange(bHeight, eHeight)) {
+		logger.GetLogger().Println("could not send get headers")
+		return
+	}
+	addHeaderRequest(addr, headerRequest{from: bHeight, to: eHeight, at: time.Now(), fork: true, evidence: ev})
 }
 
 func sendHeaderRequest(addr [4]byte, bHeight, eHeight int64, fork bool) {
@@ -310,6 +317,9 @@ type headerRequest struct {
 	// point. Its answer lies entirely at or below our height, so it must not
 	// meet the "shorter other chain" rejection a routine batch does.
 	fork bool
+	// evidence is what the peer showed of its branch in the batch that
+	// caused a fork request (nil for others).
+	evidence *branchEvidence
 }
 
 const (
@@ -347,6 +357,13 @@ func addHeaderRequest(addr [4]byte, r headerRequest) {
 // the request consumed was a fork-resolution one; when both kinds match, the
 // fork request is taken, since only it lets a batch below our tip through.
 func takeHeaderRequest(addr [4]byte, first, last int64) (matched, fork bool) {
+	matched, fork, _ = takeHeaderRequestWithEvidence(addr, first, last)
+	return matched, fork
+}
+
+// takeHeaderRequestWithEvidence is takeHeaderRequest that also returns the
+// branch evidence a consumed fork request carries.
+func takeHeaderRequestWithEvidence(addr [4]byte, first, last int64) (matched, fork bool, ev *branchEvidence) {
 	pendingHeaderRequestsMutex.Lock()
 	defer pendingHeaderRequestsMutex.Unlock()
 	now := time.Now()
@@ -362,7 +379,7 @@ func takeHeaderRequest(addr [4]byte, first, last int64) (matched, fork bool) {
 	kept := make([]headerRequest, 0, len(pendingHeaderRequests[addr]))
 	for i, r := range pendingHeaderRequests[addr] {
 		if i == pick {
-			matched, fork = true, r.fork
+			matched, fork, ev = true, r.fork, r.evidence
 			continue
 		}
 		if now.Sub(r.at) > headerRequestTTL {
@@ -375,7 +392,7 @@ func takeHeaderRequest(addr [4]byte, first, last int64) (matched, fork bool) {
 	} else {
 		pendingHeaderRequests[addr] = kept
 	}
-	return matched, fork
+	return matched, fork, ev
 }
 
 func Send(addr [4]byte, nb []byte) bool {
@@ -535,8 +552,22 @@ func checkSyncStall(now time.Time) {
 	progress.since = now
 }
 
+// settleKeptSuffix drops or re-applies the blocks a fork rewind kept
+// (services.RestoreKeptSuffixIfDue, audit 2026-12-04 H2). It runs with no peer
+// connected too: a branch whose peers vanished is exactly the one to give up.
+// syncProcessMutex keeps it out of an in-flight batch.
+func settleKeptSuffix(now time.Time) {
+	if !services.HasKeptSuffix() {
+		return
+	}
+	syncProcessMutex.Lock()
+	defer syncProcessMutex.Unlock()
+	services.RestoreKeptSuffixIfDue(now)
+}
+
 func sendSyncMsgInLoop() {
 	for {
+		settleKeptSuffix(time.Now())
 		if len(tcpip.GetPeersConnected(tcpip.SyncTopic)) == 0 {
 			time.Sleep(3 * time.Second)
 			continue

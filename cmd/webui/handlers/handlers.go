@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -28,7 +29,6 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
-var MainWallet *wallet.Wallet
 var NodeIP string
 var DelegatedAccount int
 
@@ -87,18 +87,19 @@ type WalletInfoResponse struct {
 
 // walletReady checks if the wallet is loaded and the appropriate account
 // (based on encryption pause state) is available.
-func walletReady() bool {
-	if MainWallet == nil {
+func walletReady(wl *wallet.Wallet) bool {
+	if wl == nil {
 		return false
 	}
 	if !common.IsPaused() {
-		return MainWallet.Check()
+		return wl.Check()
 	}
-	return MainWallet.Check2()
+	return wl.Check2()
 }
 
 func GetStats(w http.ResponseWriter, r *http.Request) {
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	// Open route: STAT needs no signature, so no wallet is involved.
+	reply := clientrpc.Call(SignMessage(nil, []byte("STAT")))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
@@ -139,17 +140,18 @@ func GetStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
-	if !walletReady() {
+	wl := currentWallet()
+	if !walletReady(wl) {
 		jsonResponse(w, WalletInfoResponse{Loaded: false})
 		return
 	}
 
 	resp := WalletInfoResponse{
 		Loaded:    true,
-		Address:   MainWallet.MainAddress.GetHex(),
-		PubKeyHex: common.HexPrefix(MainWallet.Account1.PublicKey.GetHex(), 64),
-		SigName:   MainWallet.GetSigName(true),
-		SigName2:  MainWallet.GetSigName(false),
+		Address:   wl.MainAddress.GetHex(),
+		PubKeyHex: common.HexPrefix(wl.Account1.PublicKey.GetHex(), 64),
+		SigName:   wl.GetSigName(true),
+		SigName2:  wl.GetSigName(false),
 	}
 	jsonResponse(w, resp)
 }
@@ -197,21 +199,25 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	loadWalletThrottleReset() // correct password: clear the brute-force counter
-	MainWallet = loadedWallet
 	TestAndSetEncryption()
-	startSession(w) // WH-C3: authenticate this browser session
+	// Publish the wallet with its session and wipe the one it replaces, after
+	// any request using that one finishes (AUD-H4, WH-M9).
+	if !publishWallet(w, r, loadedWallet) { // WH-C3: authenticate this browser session
+		return
+	}
+	wl := loadedWallet
 
 	warnings := []string{}
-	if MainWallet.GetSigName(true) != common.SigName() {
+	if wl.GetSigName(true) != common.SigName() {
 		warnings = append(warnings, "Primary encryption has changed. You may need to update wallet.")
 	}
-	if MainWallet.GetSigName(false) != common.SigName2() {
+	if wl.GetSigName(false) != common.SigName2() {
 		warnings = append(warnings, "Secondary encryption has changed. You may need to update wallet.")
 	}
 
 	jsonResponse(w, map[string]interface{}{
 		"success":  true,
-		"address":  MainWallet.MainAddress.GetHex(),
+		"address":  wl.MainAddress.GetHex(),
 		"warnings": warnings,
 	})
 }
@@ -314,19 +320,23 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 
 	err = os.MkdirAll(wl.HomePath, 0700) // CW-H3: owner-only; matches StoreJSON's 0700 (MkdirAll won't chmod an existing dir)
 	if err != nil {
+		wl.Wipe()
 		jsonError(w, fmt.Sprintf("Failed to create wallet directory: %v", err), http.StatusInternalServerError)
 		return
 	}
 
 	err = wl.StoreJSON()
 	if err != nil {
+		wl.Wipe()
 		jsonError(w, fmt.Sprintf("Failed to store wallet: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	MainWallet = &wl
 	TestAndSetEncryption()
-	startSession(w) // WH-C3: authenticate this browser session
+	// Publish the wallet with its session and wipe the one it replaces (AUD-H4).
+	if !publishWallet(w, r, &wl) { // WH-C3: authenticate this browser session
+		return
+	}
 
 	// Be explicit that this wallet has NO recovery phrase. The phrase must never
 	// cross HTTP (design decision 3), so a wallet created here is generated with
@@ -347,12 +357,13 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 }
 
 func ChangePassword(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -373,7 +384,7 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := MainWallet.ChangePassword(req.CurrentPassword, req.NewPassword); err != nil {
+	if err := wl.ChangePassword(req.CurrentPassword, req.NewPassword); err != nil {
 		jsonError(w, fmt.Sprintf("Password change failed: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -392,13 +403,14 @@ func GetMnemonic(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetAccount(w http.ResponseWriter, r *http.Request) {
-	if !walletReady() {
+	wl := currentWallet()
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
 
-	inb := append([]byte("ACCT"), MainWallet.MainAddress.GetBytes()...)
-	re := clientrpc.Call(SignMessage(inb))
+	inb := append([]byte("ACCT"), wl.MainAddress.GetBytes()...)
+	re := clientrpc.Call(SignMessage(wl, inb))
 	if bytes.Equal(re, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
@@ -417,8 +429,8 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	stakingDetails := []StakingDetail{}
 
 	// One ACCS call returns the stake across all delegated accounts at once.
-	inb = append([]byte("ACCS"), MainWallet.MainAddress.GetBytes()...)
-	re = clientrpc.Call(SignMessage(inb))
+	inb = append([]byte("ACCS"), wl.MainAddress.GetBytes()...)
+	re = clientrpc.Call(SignMessage(wl, inb))
 	if !bytes.Equal(re, []byte("Timeout")) && len(re) >= 4 {
 		count := int(common.GetInt32FromByte(re[:4]))
 		b := re[4:]
@@ -464,7 +476,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := AccountResponse{
-		Address:            MainWallet.MainAddress.GetHex(),
+		Address:            wl.MainAddress.GetHex(),
 		Balance:            conf,
 		StakedAmount:       stake,
 		LockedAmount:       locks,
@@ -481,12 +493,13 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func SendTransaction(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -542,7 +555,11 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Amount cannot be negative", http.StatusBadRequest)
 		return
 	}
-	am := common.CoinToBaseUnits(req.Amount)
+	am, err := common.CoinToBaseUnitsChecked(req.Amount)
+	if err != nil {
+		jsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	if req.LockedAmount < 0 {
 		jsonError(w, "Locked amount cannot be negative", http.StatusBadRequest)
@@ -552,7 +569,11 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Locked amount cannot be larger than amount", http.StatusBadRequest)
 		return
 	}
-	lam := common.CoinToBaseUnits(req.LockedAmount)
+	lam, err := common.CoinToBaseUnitsChecked(req.LockedAmount)
+	if err != nil {
+		jsonError(w, "LockedAmount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	if req.ReleasePerBlock < 0 {
 		jsonError(w, "Release per block cannot be negative", http.StatusBadRequest)
@@ -562,7 +583,11 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Release per block cannot be larger than locked amount", http.StatusBadRequest)
 		return
 	}
-	rlam := common.CoinToBaseUnits(req.ReleasePerBlock)
+	rlam, err := common.CoinToBaseUnitsChecked(req.ReleasePerBlock)
+	if err != nil {
+		jsonError(w, "ReleasePerBlock: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// Parse delegated account for locking
 	lar := common.Address{}
@@ -633,7 +658,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	if req.IncludePubKey {
 		var perr error
 		var registerPrimary bool
-		pk, registerPrimary, signPrimary, perr = planRegistration(req.UsePrimaryEncryption)
+		pk, registerPrimary, signPrimary, perr = planRegistration(wl, req.UsePrimaryEncryption)
 		if perr != nil {
 			jsonError(w, perr.Error(), http.StatusBadRequest)
 			return
@@ -654,8 +679,8 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		// its own), so only a live-signed registration carries them.
 		signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 		if am == 0 && len(scData) == 0 && lam == 0 && !signingPaused &&
-			bytes.Equal(ar.GetBytes(), MainWallet.MainAddress.GetBytes()) {
-			if spare, rec, ok := openingCommitments(registerPrimary); ok {
+			bytes.Equal(ar.GetBytes(), wl.MainAddress.GetBytes()) {
+			if spare, rec, ok := openingCommitments(wl, registerPrimary); ok {
 				ar, scData = transactionsDefinition.CommitmentRegistration(spare, rec)
 			}
 		}
@@ -674,7 +699,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 
 	par := transactionsDefinition.TxParam{
 		ChainID:     int16(23),
-		Sender:      MainWallet.MainAddress,
+		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
 	}
@@ -692,13 +717,13 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		GasUsage:  0,
 	}
 
-	if refusal := sendRefusal(&tx, signPrimary); refusal != "" {
+	if refusal := sendRefusal(wl, &tx, signPrimary); refusal != "" {
 		jsonError(w, refusal, http.StatusBadRequest)
 		return
 	}
 
 	// Get current height from stats
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	sm := statistics.GetStatsManager()
 	st := sm.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
@@ -710,7 +735,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	tx.Height = st.Height
 	// An escrow or multisig sender pays for the pool slot (F-POOL-01).
 	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx,
-		clientrpc.Call(SignMessage(append([]byte("ACCT"), tx.TxParam.Sender.GetBytes()...)))); err != nil {
+		clientrpc.Call(SignMessage(wl, append([]byte("ACCT"), tx.TxParam.Sender.GetBytes()...)))); err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -720,7 +745,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(MainWallet, signPrimary); err != nil {
+	if err := tx.Sign(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -732,7 +757,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmm := msg.GetBytes()
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), tmm...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
 		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -745,12 +770,13 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 }
 
 func CancelTransaction(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -772,8 +798,8 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	// Name the account the cancellation is for. Without it the node checks
 	// ownership against the wallet it mines with, so any other wallet was told
 	// "you are not the owner" about its own transaction.
-	cancel := append([]byte("CNCL"), MainWallet.MainAddress.GetBytes()...)
-	reply := clientrpc.Call(SignMessage(append(cancel, tmm...)))
+	cancel := append([]byte("CNCL"), wl.MainAddress.GetBytes()...)
+	reply := clientrpc.Call(SignMessage(wl, append(cancel, tmm...)))
 	if string(reply) != "escrow cancellation transaction required" {
 		jsonResponse(w, map[string]string{"message": string(reply)})
 		return
@@ -783,19 +809,19 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	target.Set(tmm)
 	tx := transactionsDefinition.Transaction{
 		TxData: transactionsDefinition.TxData{
-			Recipient: MainWallet.MainAddress,
+			Recipient: wl.MainAddress,
 			Amount:    0,
 			OptData:   transactionsDefinition.CancellationOptData(target),
 		},
 		TxParam: transactionsDefinition.TxParam{
 			ChainID:     int16(23),
-			Sender:      MainWallet.MainAddress,
+			Sender:      wl.MainAddress,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       common.RandomNonce(),
 		},
 		GasPrice: int64(rand.Intn(0x0000000f)) + 1,
 	}
-	statsReply := clientrpc.Call(SignMessage([]byte("STAT")))
+	statsReply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	stats := statistics.GetStatsManager().Stats
 	if err := common.Unmarshal(statsReply, common.StatDBPrefix, &stats); err != nil {
 		jsonError(w, "Failed to get network stats", http.StatusInternalServerError)
@@ -813,7 +839,7 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	// scheme the node has since paused, and every such transaction is rejected.
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
-	if err := tx.Sign(MainWallet, primary); err != nil {
+	if err := tx.Sign(wl, primary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign cancellation: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -822,7 +848,7 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, fmt.Sprintf("Failed to generate cancellation message: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
 		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -847,12 +873,13 @@ func ClaimRewards(w http.ResponseWriter, r *http.Request) {
 }
 
 func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -903,7 +930,15 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	am := common.CoinToBaseUnits(req.Amount)
+	am, err := common.CoinToBaseUnitsChecked(req.Amount)
+
+	if err != nil {
+
+		jsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
+
+		return
+
+	}
 
 	// Check minimum staking
 	// An operator stake may go down to the attester minimum; the node
@@ -946,16 +981,16 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		// else the live scheme is the one in use, so attach its key.
 		registerPrimary := signPrimary
 		if registerPrimary {
-			pk = MainWallet.Account1.PublicKey
+			pk = wl.Account1.PublicKey
 		} else {
-			pk = MainWallet.Account2.PublicKey
+			pk = wl.Account2.PublicKey
 		}
 		logger.GetLogger().Printf("including pubkey for registration: %s slot (%s), %d bytes",
 			map[bool]string{true: "primary", false: "secondary"}[registerPrimary],
 			map[bool]string{true: common.SigName(), false: common.SigName2()}[registerPrimary],
 			len(pk.GetBytes()))
 		// Sign with a key Verify can check (see the Send handler; incident 2026-09-08).
-		signPrimary = registrationSignPrimary(registerPrimary, signPrimary)
+		signPrimary = registrationSignPrimary(wl, registerPrimary, signPrimary)
 		// A paused signing slot admits only a PURE registration (Amount==0),
 		// and a staking transaction always moves funds — so this combination
 		// can never verify. Point the operator at the working flow.
@@ -1004,7 +1039,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 
 	par := transactionsDefinition.TxParam{
 		ChainID:     int16(23),
-		Sender:      MainWallet.MainAddress,
+		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
 	}
@@ -1020,7 +1055,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get current height
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	sm := statistics.GetStatsManager()
 	st := sm.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
@@ -1036,7 +1071,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(MainWallet, signPrimary); err != nil {
+	if err := tx.Sign(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -1048,7 +1083,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmm := msg.GetBytes()
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), tmm...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
 		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -1061,14 +1096,15 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetPendingTransactions(w http.ResponseWriter, r *http.Request) {
-	if !walletReady() {
+	wl := currentWallet()
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
 	// Ask for THIS wallet's pending transactions. The pools hold the whole
 	// network's traffic, so an unnamed request answered with a list the wallet
 	// could not attribute to itself.
-	reply := clientrpc.Call(SignMessage(append([]byte("PEND"), MainWallet.MainAddress.GetBytes()...)))
+	reply := clientrpc.Call(SignMessage(wl, append([]byte("PEND"), wl.MainAddress.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
@@ -1099,14 +1135,15 @@ func GetPendingTransactions(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetHistory(w http.ResponseWriter, r *http.Request) {
-	if !walletReady() {
+	wl := currentWallet()
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
 
 	// Get account to fetch transaction hashes
-	inb := append([]byte("ACCT"), MainWallet.MainAddress.GetBytes()...)
-	re := clientrpc.Call(SignMessage(inb))
+	inb := append([]byte("ACCT"), wl.MainAddress.GetBytes()...)
+	re := clientrpc.Call(SignMessage(wl, inb))
 	if bytes.Equal(re, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
@@ -1127,7 +1164,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := len(sentHashes) - 1; i >= 0; i-- {
 		h := sentHashes[i]
-		reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
+		reply := clientrpc.Call(SignMessage(wl, append([]byte("DETS"), h.GetBytes()...)))
 		if len(reply) > 3 && string(reply[:2]) == "TX" {
 			locLen := int(reply[2])
 			if len(reply) > 3+locLen {
@@ -1158,7 +1195,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := len(recvHashes) - 1; i >= 0; i-- {
 		h := recvHashes[i]
-		reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
+		reply := clientrpc.Call(SignMessage(wl, append([]byte("DETS"), h.GetBytes()...)))
 		if len(reply) > 3 && string(reply[:2]) == "TX" {
 			locLen := int(reply[2])
 			if len(reply) > 3+locLen {
@@ -1181,11 +1218,12 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 
 	jsonResponse(w, map[string]interface{}{
 		"transactions": transactions,
-		"address":      MainWallet.MainAddress.GetHex(),
+		"address":      wl.MainAddress.GetHex(),
 	})
 }
 
 func GetDetails(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	hash := r.URL.Query().Get("hash")
 	if hash == "" {
 		jsonError(w, "Hash parameter required", http.StatusBadRequest)
@@ -1209,7 +1247,7 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), b...)))
+	reply := clientrpc.Call(SignMessage(wl, append([]byte("DETS"), b...)))
 	if len(reply) <= 2 {
 		jsonError(w, "Not found", http.StatusNotFound)
 		return
@@ -1256,7 +1294,7 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := len(sentHashes) - 1; i >= 0; i-- {
 			h := sentHashes[i]
-			txReply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
+			txReply := clientrpc.Call(SignMessage(wl, append([]byte("DETS"), h.GetBytes()...)))
 			if len(txReply) > 3 && string(txReply[:2]) == "TX" {
 				locLen := int(txReply[2])
 				if len(txReply) > 3+locLen {
@@ -1282,7 +1320,7 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := len(recvHashes) - 1; i >= 0; i-- {
 			h := recvHashes[i]
-			txReply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
+			txReply := clientrpc.Call(SignMessage(wl, append([]byte("DETS"), h.GetBytes()...)))
 			if len(txReply) > 3 && string(txReply[:2]) == "TX" {
 				locLen := int(txReply[2])
 				if len(txReply) > 3+locLen {
@@ -1335,7 +1373,14 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetTokens(w http.ResponseWriter, r *http.Request) {
-	reply := clientrpc.Call(SignMessage([]byte("LTKN")))
+	// Open route (not under RequireAuth): LTKN is signed by the published
+	// wallet if there is one, so hold the read lock against its wipe while
+	// signing. With no wallet the request goes unsigned and the node's answer
+	// (no tokens) is shown.
+	walletMu.RLock()
+	defer walletMu.RUnlock()
+	wl := currentWallet()
+	reply := clientrpc.Call(SignMessage(wl, []byte("LTKN")))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
@@ -1347,6 +1392,17 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, map[string]interface{}{"tokens": tokens})
+}
+
+// tokenDecimalsFunc returns a DEX token's decimals from the node's registered
+// token list (LTKN). Token amounts are scaled by them, never by the coin's 8
+// decimals. A variable so tests can stand in for the node.
+var tokenDecimalsFunc = func(wl *wallet.Wallet, token common.Address) (uint8, error) {
+	reply := clientrpc.Call(SignMessage(wl, []byte("LTKN")))
+	if bytes.Equal(reply, []byte("Timeout")) {
+		return 0, fmt.Errorf("the node did not answer the token list request")
+	}
+	return transactionsDefinition.TokenDecimalsFromLTKN(reply, token)
 }
 
 func GetPools(w http.ResponseWriter, r *http.Request) {
@@ -1368,8 +1424,8 @@ func Trade(w http.ResponseWriter, r *http.Request) {
 // registeredSlots asks the node (PUBA) which slots hold a registered key of the
 // CURRENT scheme for this wallet's identity. ok=false means the node could not
 // answer; callers should then fall back to their defaults.
-func registeredSlots() (hasPrimary, hasSecondary, ok bool) {
-	reply := clientrpc.Call(SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...)))
+func registeredSlots(wl *wallet.Wallet) (hasPrimary, hasSecondary, ok bool) {
+	reply := clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		logger.GetLogger().Println("could not ask the node which keys are registered; assuming the identity is known")
 		return false, false, false
@@ -1389,8 +1445,8 @@ func registeredSlots() (hasPrimary, hasSecondary, ok bool) {
 // registration transaction (wallet.RegistrationSigningPrimary rule): the
 // enclosed key itself when nothing is registered (bootstrap), a registered
 // key otherwise. Falls back to defaultPrimary when the node cannot answer.
-func registrationSignPrimary(registerPrimary, defaultPrimary bool) bool {
-	hasP, hasS, ok := registeredSlots()
+func registrationSignPrimary(wl *wallet.Wallet, registerPrimary, defaultPrimary bool) bool {
+	hasP, hasS, ok := registeredSlots(wl)
 	if !ok {
 		return defaultPrimary
 	}
@@ -1409,12 +1465,12 @@ func registrationSignPrimary(registerPrimary, defaultPrimary bool) bool {
 // spare's public key stays unpublished until it is needed.
 // ok=false when the identity already has commitments - or when the node
 // cannot say, in which case it stays a plain self-registration.
-func openingCommitments(registerPrimary bool) (spare common.Address, recovery []byte, ok bool) {
-	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...))))
+func openingCommitments(wl *wallet.Wallet, registerPrimary bool) (spare common.Address, recovery []byte, ok bool) {
+	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...))))
 	if err != nil {
 		return common.Address{}, nil, false
 	}
-	return MainWallet.OpeningCommitments(keys, registerPrimary)
+	return wl.OpeningCommitments(keys, registerPrimary)
 }
 
 // planRegistration decides, for a key-carrying registration, which key travels
@@ -1431,18 +1487,18 @@ func openingCommitments(registerPrimary bool) (spare common.Address, recovery []
 // Bootstrap overrides the choice: an identity with NOTHING registered can only
 // open with the key its address comes from - the address is a hash of that
 // key, the only self-evident proof a first key can offer.
-func planRegistration(usePrimaryEncryption bool) (pk common.PubKey, registerPrimary, signPrimary bool, err error) {
+func planRegistration(wl *wallet.Wallet, usePrimaryEncryption bool) (pk common.PubKey, registerPrimary, signPrimary bool, err error) {
 	SetCurrentEncryptions()
 	signPrimary = !common.IsPaused()
 	registerPrimary = !signPrimary
 	if !usePrimaryEncryption {
 		registerPrimary = signPrimary
 	}
-	if !identityHasRegisteredKey() {
+	if !identityHasRegisteredKey(wl) {
 		switch {
-		case bytes.Equal(MainWallet.Account1.Address.GetBytes(), MainWallet.MainAddress.GetBytes()):
+		case bytes.Equal(wl.Account1.Address.GetBytes(), wl.MainAddress.GetBytes()):
 			registerPrimary = true
-		case bytes.Equal(MainWallet.Account2.Address.GetBytes(), MainWallet.MainAddress.GetBytes()):
+		case bytes.Equal(wl.Account2.Address.GetBytes(), wl.MainAddress.GetBytes()):
 			registerPrimary = false
 		default:
 			return pk, false, false, fmt.Errorf("nothing is registered on-chain for this wallet yet, and neither of its "+
@@ -1450,7 +1506,7 @@ func planRegistration(usePrimaryEncryption bool) (pk common.PubKey, registerPrim
 				"chain no longer verifies - typically a wallet generated with default schemes after the chain "+
 				"changed them. An identity's first key must be the one its address comes from, so this account "+
 				"cannot be opened under the current schemes; create a new wallet here (it uses the chain's current "+
-				"schemes) and use that address instead", MainWallet.MainAddress.GetHex())
+				"schemes) and use that address instead", wl.MainAddress.GetHex())
 		}
 		// The first key signs for itself, and while its scheme is paused it can
 		// still open the account (an unpublished key cannot be forged) - but then
@@ -1471,11 +1527,11 @@ func planRegistration(usePrimaryEncryption bool) (pk common.PubKey, registerPrim
 	// itself, signed by itself - the match with the committed address is the
 	// authority, so nothing paused has to vouch for it. Whatever the checkbox
 	// says, that is the one registration that can work.
-	if keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...)))); err == nil {
+	if keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))); err == nil {
 		for _, slot := range []bool{true, false} {
-			acc := MainWallet.Account2
+			acc := wl.Account2
 			if slot {
-				acc = MainWallet.Account1
+				acc = wl.Account1
 			}
 			committed := bytes.Equal(acc.Address.GetBytes(), keys.SpareCommit.GetBytes())
 			registered := (slot && keys.HasPrimary) || (!slot && keys.HasSecondary)
@@ -1488,14 +1544,14 @@ func planRegistration(usePrimaryEncryption bool) (pk common.PubKey, registerPrim
 		}
 	}
 	if registerPrimary {
-		pk = MainWallet.Account1.PublicKey
+		pk = wl.Account1.PublicKey
 	} else {
-		pk = MainWallet.Account2.PublicKey
+		pk = wl.Account2.PublicKey
 	}
 	// A registration must be signed by a key Verify can check: the enclosed
 	// key itself for a bootstrap, a REGISTERED key otherwise (incident
 	// 2026-09-08).
-	signPrimary = registrationSignPrimary(registerPrimary, signPrimary)
+	signPrimary = registrationSignPrimary(wl, registerPrimary, signPrimary)
 	return pk, registerPrimary, signPrimary, nil
 }
 
@@ -1506,20 +1562,21 @@ func planRegistration(usePrimaryEncryption bool) (pk common.PubKey, registerPrim
 // yet - one rule, applied at send time, so
 // the form never needs to know commitments exist. The note says which it is.
 func RegistrationRecipient(w http.ResponseWriter, r *http.Request) {
-	if !walletReady() {
+	wl := currentWallet()
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
-	own := MainWallet.MainAddress
+	own := wl.MainAddress
 	resp := map[string]interface{}{"recipient": own.GetHex(), "commitment": false}
-	pk, registerPrimary, signPrimary, err := planRegistration(r.URL.Query().Get("usePrimaryEncryption") != "false")
+	pk, registerPrimary, signPrimary, err := planRegistration(wl, r.URL.Query().Get("usePrimaryEncryption") != "false")
 	if err != nil {
 		resp["error"] = err.Error()
 		jsonResponse(w, resp)
 		return
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-	spare, rec, ok := openingCommitments(registerPrimary)
+	spare, rec, ok := openingCommitments(wl, registerPrimary)
 	switch {
 	case ok && !signingPaused:
 		resp["commitment"] = true
@@ -1530,7 +1587,7 @@ func RegistrationRecipient(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["note"] = note + ". Amount 0; your own address is replaced automatically."
 	case !bytes.Equal(pk.Address.GetBytes(), own.GetBytes()) && registerPrimary == signPrimary &&
-		pk.Address.ByteValue == keysSpareCommit().ByteValue:
+		pk.Address.ByteValue == keysSpareCommit(wl).ByteValue:
 		resp["note"] = "Your registered key belongs to a paused scheme, so this registers your committed spare key " +
 			"(" + pk.Address.GetHex() + "), signed by itself. Amount 0."
 	default:
@@ -1542,8 +1599,8 @@ func RegistrationRecipient(w http.ResponseWriter, r *http.Request) {
 
 // keysSpareCommit is the spare key address the identity committed to, zero if
 // none or the node cannot say.
-func keysSpareCommit() common.Address {
-	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...))))
+func keysSpareCommit(wl *wallet.Wallet) common.Address {
+	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...))))
 	if err != nil {
 		return common.Address{}
 	}
@@ -1553,8 +1610,8 @@ func keysSpareCommit() common.Address {
 // sendRefusal reports why consensus would refuse tx because of the sender's
 // keys (dual-key rule, paused-scheme rule; wallet.SendRefusal), or "" — also
 // when the node cannot say which keys are registered, leaving it to consensus.
-func sendRefusal(tx *transactionsDefinition.Transaction, signPrimary bool) string {
-	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...))))
+func sendRefusal(wl *wallet.Wallet, tx *transactionsDefinition.Transaction, signPrimary bool) string {
+	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...))))
 	if err != nil {
 		return ""
 	}
@@ -1562,8 +1619,8 @@ func sendRefusal(tx *transactionsDefinition.Transaction, signPrimary bool) strin
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused)
 }
 
-func identityHasRegisteredKey() bool {
-	hasP, hasS, ok := registeredSlots()
+func identityHasRegisteredKey(wl *wallet.Wallet) bool {
+	hasP, hasS, ok := registeredSlots(wl)
 	if !ok {
 		return true // could not ask; assume known (previous behaviour)
 	}
@@ -1571,12 +1628,13 @@ func identityHasRegisteredKey() bool {
 }
 
 func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {
-	if !walletReady() {
+	wl := currentWallet()
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
 
-	reply := clientrpc.Call(SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...)))
+	reply := clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
@@ -1611,12 +1669,13 @@ func GetEncryptionStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func Vote(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -1692,8 +1751,8 @@ func Vote(w http.ResponseWriter, r *http.Request) {
 	// Name the voting account. The node has one vote, belonging to the account
 	// it stakes with, and casts it only for that wallet — so a webui unlocked
 	// with a different wallet is told so instead of silently overwriting it.
-	vote := append([]byte("VOTE"), MainWallet.MainAddress.GetBytes()...)
-	reply := clientrpc.Call(SignMessage(append(vote, enb...)))
+	vote := append([]byte("VOTE"), wl.MainAddress.GetBytes()...)
+	reply := clientrpc.Call(SignMessage(wl, append(vote, enb...)))
 
 	jsonResponse(w, map[string]string{
 		"success": "true",
@@ -1702,12 +1761,13 @@ func Vote(w http.ResponseWriter, r *http.Request) {
 }
 
 func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -1780,7 +1840,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 
 	// Build transaction
 	txd := transactionsDefinition.TxData{
-		Recipient:               MainWallet.MainAddress,
+		Recipient:               wl.MainAddress,
 		Amount:                  0,
 		OptData:                 []byte{},
 		Pubkey:                  pk,
@@ -1791,7 +1851,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 
 	par := transactionsDefinition.TxParam{
 		ChainID:     int16(23),
-		Sender:      MainWallet.MainAddress,
+		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
 	}
@@ -1807,7 +1867,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get current height
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	sm := statistics.GetStatsManager()
 	st := sm.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
@@ -1823,7 +1883,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(MainWallet, signPrimary); err != nil {
+	if err := tx.Sign(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -1835,7 +1895,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmm := msg.GetBytes()
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), tmm...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
 		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -1848,6 +1908,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 }
 
 func CallSmartContract(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1883,7 +1944,7 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get current height
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	sm := statistics.GetStatsManager()
 	st := sm.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
@@ -1898,7 +1959,7 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b, _ := json.Marshal(pf)
-	reply = clientrpc.Call(SignMessage(append([]byte("VIEW"), b...)))
+	reply = clientrpc.Call(SignMessage(wl, append([]byte("VIEW"), b...)))
 
 	jsonResponse(w, map[string]string{
 		"success": "true",
@@ -2096,6 +2157,11 @@ func GetFunctionSelector(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {
+	// Open route (not under RequireAuth): the token-balance lookup below uses
+	// the session's wallet, so hold the read lock like RequireAuth does.
+	walletMu.RLock()
+	defer walletMu.RUnlock()
+	wl := currentWallet()
 	tokenAddr := r.URL.Query().Get("token")
 	if tokenAddr == "" {
 		jsonError(w, "Token address required", http.StatusBadRequest)
@@ -2113,13 +2179,20 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	// Get DEX account info
 	m := []byte("ADEX")
 	m = append(m, coinAddr.GetBytes()...)
-	reply := clientrpc.Call(SignMessage(m))
+	reply := clientrpc.Call(SignMessage(wl, m))
+
+	// Token amounts are shown in the token's own decimals; when they are
+	// unknown (unregistered token, no node answer) no token amount is shown
+	// rather than one at the wrong scale.
+	decimals, decErr := tokenDecimalsFunc(wl, coinAddr)
 
 	poolInfo := map[string]interface{}{}
 	if len(reply) > 8 {
 		dexAcc := account.DexAccount{}
 		if err := dexAcc.Unmarshal(reply); err == nil {
-			poolInfo["tokenPool"] = account.Int64toFloat64(dexAcc.TokenPool)
+			if decErr == nil {
+				poolInfo["tokenPool"] = account.Int64toFloat64ByDecimals(dexAcc.TokenPool, decimals)
+			}
 			poolInfo["coinPool"] = account.Int64toFloat64(dexAcc.CoinPool)
 		}
 	}
@@ -2129,30 +2202,37 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	// a referrer-less GET. The balance lookup runs a view on a contract the
 	// caller names; only an authenticated session (whose SameSite=Strict
 	// cookie a cross-site request never carries) may trigger it.
-	if walletReady() && isAuthed(r) {
+	if decErr == nil && walletReady(wl) && isAuthed(r) {
 		// Get token balance
 		m = []byte("GTBL")
-		m = append(m, MainWallet.MainAddress.GetBytes()...)
+		m = append(m, wl.MainAddress.GetBytes()...)
 		m = append(m, coinAddr.GetBytes()...)
-		reply = clientrpc.Call(SignMessage(m))
+		reply = clientrpc.Call(SignMessage(wl, m))
 		if len(reply) == 32 {
-			holdings["tokenBalance"] = account.Int64toFloat64(common.GetInt64FromSCByte(reply))
+			holdings["tokenBalance"] = account.Int64toFloat64ByDecimals(common.GetInt64FromSCByte(reply), decimals)
 		}
 	}
 
-	jsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"pool":     poolInfo,
 		"holdings": holdings,
-	})
+	}
+	if decErr == nil {
+		resp["tokenDecimals"] = decimals
+	} else {
+		resp["tokenError"] = decErr.Error()
+	}
+	jsonResponse(w, resp)
 }
 
 func ExecuteDex(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -2191,11 +2271,29 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokenAm := common.CoinToBaseUnits(req.TokenAmount)
-	qwdAm := common.CoinToBaseUnits(req.QwdAmount)
+	qwdAm, err := common.CoinToBaseUnitsChecked(req.QwdAmount)
+	if err != nil {
+		jsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
+		jsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
+		return
+	}
+	// The token amount is in the token's own decimals, not the coin's.
+	decimals, err := tokenDecimalsFunc(wl, coinAddr)
+	if err != nil {
+		jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	tokenAm, err := common.ToBaseUnitsChecked(req.TokenAmount, decimals)
+	if err != nil {
+		jsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	sender := common.Address{}
-	sender.Init(append([]byte{0}, MainWallet.MainAddress.GetBytes()...))
+	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
 
 	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
 	txd := transactionsDefinition.TxData{
@@ -2227,7 +2325,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get current height
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	sm := statistics.GetStatsManager()
 	st := sm.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
@@ -2239,7 +2337,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	tx.GasUsage = tx.GasUsageEstimate()
 	// An escrow or multisig sender pays for the pool slot (F-POOL-01).
 	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx,
-		clientrpc.Call(SignMessage(append([]byte("ACCT"), tx.TxParam.Sender.GetBytes()...)))); err != nil {
+		clientrpc.Call(SignMessage(wl, append([]byte("ACCT"), tx.TxParam.Sender.GetBytes()...)))); err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -2249,7 +2347,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(MainWallet, req.UsePrimaryEncryption); err != nil {
+	if err := tx.Sign(wl, req.UsePrimaryEncryption); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2261,7 +2359,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmm := msg.GetBytes()
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), tmm...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
 		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -2274,12 +2372,13 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 }
 
 func TradeDex(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !walletReady() {
+	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
@@ -2316,20 +2415,32 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	am := common.CoinToBaseUnits(req.Amount)
-	if req.Limit < 0 {
-		jsonError(w, "Limit must not be negative", http.StatusBadRequest)
+	// AUD-M6: amount and limit are converted with checks, before anything is
+	// signed; a limit that rounds to 0 would silently mean "no limit". The
+	// amount is in tokens, scaled by the token's own decimals.
+	if err := transactionsDefinition.DexOrderPrecheck(req.Amount, req.Limit); err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	decimals, err := tokenDecimalsFunc(wl, coinAddr)
+	if err != nil {
+		jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	am, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit, decimals)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	sender := common.Address{}
-	sender.Init(append([]byte{0}, MainWallet.MainAddress.GetBytes()...))
+	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
 
 	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
 	txd := transactionsDefinition.TxData{
 		Recipient:                  ar,
 		Amount:                     am,
-		OptData:                    transactionsDefinition.DexOrderOptData(am, common.CoinToBaseUnits(req.Limit)),
+		OptData:                    optData,
 		Pubkey:                     common.PubKey{},
 		LockedAmount:               0,
 		ReleasePerBlock:            0,
@@ -2355,7 +2466,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get current height
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
+	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	sm := statistics.GetStatsManager()
 	st := sm.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
@@ -2371,7 +2482,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(MainWallet, req.UsePrimaryEncryption); err != nil {
+	if err := tx.Sign(wl, req.UsePrimaryEncryption); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2383,7 +2494,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tmm := msg.GetBytes()
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), tmm...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
 		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -2397,7 +2508,8 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 
 // GetPeers returns information about connected and banned peers
 func GetPeers(w http.ResponseWriter, r *http.Request) {
-	reply := clientrpc.Call(SignMessage([]byte("PEER")))
+	wl := currentWallet()
+	reply := clientrpc.Call(SignMessage(wl, []byte("PEER")))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return

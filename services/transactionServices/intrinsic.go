@@ -1,0 +1,77 @@
+package transactionServices
+
+import (
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/pubkeys"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/wallet"
+)
+
+// The source of a gossiped transaction that fails Verify is charged only
+// when the failure is INTRINSIC - true whatever chain state the receiver is
+// in (task 5 fix round 1). Verify also fails for reasons a lagging receiver
+// sees and an up-to-date relay does not: a key registered in a block not
+// applied here, the spare rule, a paused scheme, a voided key. Charging those
+// let anyone who registers a key every block and gossips transactions signed
+// with it make slower nodes ban their honest relays (and BanIP severs sync).
+
+// penaltyKeySettleBlocks: a sender whose newest visible key registration is
+// younger than this may have registered another key in a block this node has
+// not applied, so a signature failure of its transaction is not charged.
+// About an hour of blocks: an attacker who wants charges must register a
+// fresh key on a different funded identity for each, and wait this long.
+const penaltyKeySettleBlocks int64 = 360
+
+// maxIntrinsicChecksPerFrame bounds the extra signature work the check adds
+// per gossip frame (it re-verifies against at most two keys).
+const maxIntrinsicChecksPerFrame = 8
+
+// intrinsicVerifyFailure reports, for a transaction that failed Verify,
+// whether the failure is intrinsic: its hash does not match its body, its
+// signature is empty, or its signature verifies against none of the keys it
+// could be signed with - the key it encloses and the sender's newest
+// registered key of the signature's slot and scheme - while the sender's key
+// set is settled. Pause flags are ignored: a pause is state.
+func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
+	if !t.HashMatchesBody() {
+		return true
+	}
+	sig := t.GetSignature().GetBytes()
+	if len(sig) < 2 {
+		return true
+	}
+	primary := sig[0] == 0
+	scheme := common.SigName()
+	if !primary {
+		scheme = common.SigName2()
+	}
+	expLen, err := oqs.PubKeyLength(scheme)
+	if err != nil {
+		return false
+	}
+	sender := t.GetSenderAddress()
+	var candidates [][]byte
+	if addrs, err := pubkeys.LoadAddressesAsOf(sender, pubkeys.NoHeightLimit); err == nil {
+		for _, a := range addrs {
+			if pubkeys.RegistrationHeight(a.GetBytes())+penaltyKeySettleBlocks > common.GetHeight() {
+				return false
+			}
+		}
+		if pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, pubkeys.NoHeightLimit); err == nil {
+			candidates = append(candidates, pk.GetBytes())
+		}
+	}
+	if enclosed := t.TxData.GetPubKey().GetBytes(); len(enclosed) == expLen {
+		candidates = append(candidates, enclosed)
+	}
+	if len(candidates) == 0 {
+		return false // a key this node does not know: state
+	}
+	for _, key := range candidates {
+		if wallet.Verify(t.Hash.GetBytes(), sig, key, common.SigName(), common.SigName2(), false, false) {
+			return false
+		}
+	}
+	return true
+}

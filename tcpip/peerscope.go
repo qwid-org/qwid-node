@@ -1,0 +1,95 @@
+package tcpip
+
+import (
+	"net/netip"
+	"sync"
+)
+
+// NP-H12: scope of the destinations the node dials on a peer's say-so.
+//
+// An address learned from a peer's 'hi' (PP tag) is attacker-chosen. Without a
+// scope a peer can aim the node at its own LAN, at loopback services or at
+// link-local/metadata endpoints. Only globally routable unicast addresses are
+// dialled, except for operator-configured ones (see below).
+
+var (
+	// AllowPrivatePeers (env ALLOW_PRIVATE_PEERS=true) lifts the scope for LAN
+	// and devnet setups. Set once at startup from the environment.
+	AllowPrivatePeers bool
+
+	operatorPeersMutex sync.RWMutex
+	operatorPeers      = map[[4]byte]bool{}
+)
+
+// AddOperatorPeer records an address the operator configured (the CLI peer
+// arguments): it stays dialable when a peer advertises it, whatever its range.
+func AddOperatorPeer(ip [4]byte) {
+	operatorPeersMutex.Lock()
+	operatorPeers[ip] = true
+	operatorPeersMutex.Unlock()
+}
+
+// ranges that are not global unicast although netip does not flag them.
+var nonGlobalPrefixes = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{
+		"0.0.0.0/8",       // "this network"
+		"100.64.0.0/10",   // shared address space (CGNAT)
+		"192.0.0.0/24",    // IETF protocol assignments
+		"192.0.2.0/24",    // documentation TEST-NET-1
+		"192.88.99.0/24",  // deprecated 6to4 relay
+		"198.18.0.0/15",   // benchmarking
+		"198.51.100.0/24", // documentation TEST-NET-2
+		"203.0.113.0/24",  // documentation TEST-NET-3
+		"240.0.0.0/4",     // reserved (includes broadcast)
+	} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// IsGlobalUnicastPeer reports whether ip is a routable public unicast address.
+func IsGlobalUnicastPeer(ip [4]byte) bool {
+	a := netip.AddrFrom4(ip)
+	if !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() ||
+		a.IsMulticast() || a.IsUnspecified() {
+		return false
+	}
+	for _, p := range nonGlobalPrefixes {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsGlobalUnicastAddr is the same test for an address of either family (IPv4
+// mapped IPv6 is unmapped first).
+func IsGlobalUnicastAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	if a.Is4() {
+		return IsGlobalUnicastPeer(a.As4())
+	}
+	if !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() ||
+		a.IsMulticast() || a.IsUnspecified() {
+		return false
+	}
+	// 2000::/3 is the only global unicast block assigned; documentation
+	// 2001:db8::/32 inside it is not routable.
+	if !netip.MustParsePrefix("2000::/3").Contains(a) || netip.MustParsePrefix("2001:db8::/32").Contains(a) {
+		return false
+	}
+	return true
+}
+
+// DiscoveredPeerDialable reports whether an address learned from a peer may be
+// dialled: global unicast, or whitelisted, or an operator-configured peer, or
+// everything when ALLOW_PRIVATE_PEERS is on.
+func DiscoveredPeerDialable(ip [4]byte) bool {
+	if AllowPrivatePeers || IsGlobalUnicastPeer(ip) || isWhitelisted(ip) {
+		return true
+	}
+	operatorPeersMutex.RLock()
+	defer operatorPeersMutex.RUnlock()
+	return operatorPeers[ip]
+}

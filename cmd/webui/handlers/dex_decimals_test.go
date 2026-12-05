@@ -1,0 +1,122 @@
+package handlers
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/wallet"
+)
+
+// DEX token amounts are shown in the token's own decimals: a pool of 12345
+// base units of a 2-decimal token is 123.45 tokens, not 0.00012345.
+func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
+	savedDec := tokenDecimalsFunc
+	tokenDecimalsFunc = func(*wallet.Wallet, common.Address) (uint8, error) { return 2, nil }
+	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+
+	dex := account.DexAccount{TokenPool: 12345, CoinPool: 300000000}
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-clientrpc.InRPC:
+				clientrpc.OutRPC <- dex.Marshal()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+
+	rec := httptest.NewRecorder()
+	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
+	var resp struct {
+		Pool          map[string]float64 `json:"pool"`
+		TokenDecimals uint8              `json:"tokenDecimals"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad response %s: %v", rec.Body.String(), err)
+	}
+	if resp.Pool["tokenPool"] != 123.45 || resp.Pool["coinPool"] != 3 || resp.TokenDecimals != 2 {
+		t.Fatalf("pool %v decimals %d, want tokenPool 123.45 coinPool 3 decimals 2", resp.Pool, resp.TokenDecimals)
+	}
+}
+
+// With the token's decimals unknown, no token amount is shown at a guessed
+// scale and no order is signed.
+func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
+	savedDec := tokenDecimalsFunc
+	tokenDecimalsFunc = func(*wallet.Wallet, common.Address) (uint8, error) {
+		return 0, errors.New("token is not registered for the DEX")
+	}
+	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+
+	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+	w.SetPassword("dexdec-test-password")
+	acc, err := wallet.GenerateNewAccount(w, common.SigName())
+	if err != nil {
+		t.Skipf("cannot build wallet: %v", err)
+	}
+	w.Account1 = acc
+	acc2, err := wallet.GenerateNewAccount(w, common.SigName2())
+	if err != nil {
+		t.Skipf("cannot build wallet: %v", err)
+	}
+	w.Account2 = acc2
+	saved := currentWallet()
+	mainWallet.Store(&w)
+	t.Cleanup(func() { mainWallet.Store(saved) })
+
+	rpcCalls := make(chan struct{}, 16)
+	dex := account.DexAccount{TokenPool: 12345, CoinPool: 300000000}
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-clientrpc.InRPC:
+				rpcCalls <- struct{}{}
+				clientrpc.OutRPC <- dex.Marshal()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+
+	rec := httptest.NewRecorder()
+	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
+	if strings.Contains(rec.Body.String(), "tokenPool") || !strings.Contains(rec.Body.String(), "tokenError") {
+		t.Fatalf("token pool shown at a guessed scale: %s", rec.Body.String())
+	}
+	for len(rpcCalls) > 0 {
+		<-rpcCalls
+	}
+
+	for _, c := range []struct{ path, body string }{
+		{"/api/dex/trade", `{"tokenAddress":"00000000000000000000000000000000000000aa","action":"buy","amount":1}`},
+		{"/api/dex/execute", `{"tokenAddress":"00000000000000000000000000000000000000aa","operation":"addLiquidity","tokenAmount":1,"qwdAmount":1}`},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", c.path, strings.NewReader(c.body))
+		if c.path == "/api/dex/trade" {
+			TradeDex(rec, req)
+		} else {
+			ExecuteDex(rec, req)
+		}
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not registered") {
+			t.Fatalf("%s: status %d %s, want 400 not registered", c.path, rec.Code, rec.Body.String())
+		}
+	}
+	select {
+	case <-rpcCalls:
+		t.Fatal("an order for a token of unknown decimals reached the node")
+	default:
+	}
+}

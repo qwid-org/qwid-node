@@ -168,11 +168,12 @@ func matchOracleData(subs map[uint8]oracleSubmission, priceData []byte) error {
 }
 
 // sigNamesAtProofHeight resolves the signature-scheme configuration recorded
-// in the chain at the given height, using the in-memory blocks first: during
-// batched sync the block at that height may belong to the same not-yet-stored
-// batch, in which case only newBlock and its parent are at hand. Falling back
-// to the parent's config in that gap is no worse than the pre-fix global
-// config, and the sync loop's stop-batch-and-apply-prefix recovery covers it.
+// in the chain at the given height, using the in-memory blocks first. The
+// final authentication runs in block application (VerifyStakeDependent, H1),
+// after every ancestor is stored, so it always finds the stored block. Only
+// the precheck of batched sync (CheckBaseBlock in the first pass) can meet a
+// block of the same not-yet-stored batch; it falls back to the parent's
+// config, and the apply pass decides.
 func sigNamesAtProofHeight(height int64, newBlock, lastBlock Block) (string, string, bool, bool, error) {
 	if height >= newBlock.GetHeader().Height {
 		return newBlock.GetSigNames()
@@ -277,7 +278,15 @@ func filterPausedProofs(proofs [][]byte, lastBlock Block) [][]byte {
 	return out
 }
 
-func AuthenticateOracleProofs(newBlock, lastBlock Block) error {
+// AuthenticateOracleProofs verifies every oracle proof embedded in newBlock
+// against the key registry as of block asOf and requires the block's price
+// data to be exactly the values of the proofs that count (proofCounts, as of
+// lastBlock). Block validation passes asOf = lastBlock's height. The binding
+// verdict is the one of block application (VerifyStakeDependent), where the
+// registry holds exactly the parent's keys and scheme breaks (audit
+// 2026-12-04 H1); CheckBaseBlock runs it too, as a precheck that, in batched
+// sync, sees the registry from before the batch.
+func AuthenticateOracleProofs(newBlock, lastBlock Block, asOf int64) error {
 	if err := oracleProofBudgetError(newBlock.BaseBlock.OracleProofs); err != nil {
 		return err
 	}
@@ -307,7 +316,7 @@ func AuthenticateOracleProofs(newBlock, lastBlock Block) error {
 			cache[decoded.Height] = names
 		}
 		isPaused, isPaused2 := proofPauseFlags(lastBlock)
-		if !decoded.VerifyNonce(names.sigName, names.sigName2, isPaused, isPaused2) {
+		if !decoded.VerifyNonceAsOf(names.sigName, names.sigName2, isPaused, isPaused2, asOf) {
 			return nil, fmt.Errorf("oracle proof signature verification failed")
 		}
 		return &decoded, nil
@@ -360,8 +369,36 @@ func AuthorizeOracleProofSigners(proofs [][]byte) error {
 // meanwhile, the block carrying it is rejected. Every candidate then carries
 // the same stale proof, no block is accepted, the height never moves on, and
 // the proof never ages out - the chain halts for good.
+//
+// A stored proof is also re-verified against the parent's key registry
+// (audit 2026-12-04 H1b): one signed before the parent superseded or voided
+// its signer's key still decodes and names an authorised signer, but every
+// validator rejects it (AuthenticateOracleProofs, asOf = the parent).
 func AuthorizedOracleProofs(proofs [][]byte, lastBlock Block) [][]byte {
-	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(proofs, lastBlock), decodeProof, account.IsTop128StakingNode))
+	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(proofs, lastBlock), lastBlock), decodeProof, account.IsTop128StakingNode))
+}
+
+// filterProofsVerifiedAtParent keeps the stored oracle proofs whose signature
+// verifies against the key registry as of lastBlock, under the scheme
+// configuration AuthenticateOracleProofs uses for a child of lastBlock (the
+// candidate carries its parent's configuration).
+func filterProofsVerifiedAtParent(proofs [][]byte, lastBlock Block) [][]byte {
+	asOf := lastBlock.GetHeader().Height
+	isPaused, isPaused2 := proofPauseFlags(lastBlock)
+	out := make([][]byte, 0, len(proofs))
+	for _, pb := range proofs {
+		tx, err := decodeProof(pb)
+		if err != nil {
+			continue
+		}
+		sigName, sigName2, _, _, err := sigNamesAtProofHeight(tx.Height, lastBlock, lastBlock)
+		if err != nil || !tx.VerifyNonceAsOf(sigName, sigName2, isPaused, isPaused2, asOf) {
+			logger.GetLogger().Println("leaving out an oracle proof whose signature does not verify against the parent's key registry")
+			continue
+		}
+		out = append(out, pb)
+	}
+	return out
 }
 
 // FitOracleProofs keeps proofs, in order, while their encoding fits

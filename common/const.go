@@ -296,7 +296,24 @@ var (
 	// snapshot so the snapshot stops growing with transaction history.
 	TxHistorySentDBPrefix     = [2]byte{'H', 'S'}
 	TxHistoryReceivedDBPrefix = [2]byte{'H', 'R'}
+	// KeptSuffixDBPrefix holds the blocks a fork rewind removed from our chain,
+	// so they can be re-applied if the adopted branch does not pass the old
+	// tip in time (services/forkSuffix.go, audit 2026-12-04 H2): prefix+"META"
+	// is the record, prefix+height(8) a kept block. Node-local, never in the
+	// state root.
+	KeptSuffixDBPrefix = [2]byte{'F', 'K'}
 )
+
+// MaxForkRewindDepth bounds how far below our tip the common ancestor of a
+// fork the sync service adopts may lie (audit 2026-12-04 H2): 128 blocks,
+// ~21 minutes, the same bound as the startup rewind (MaxStartupRewind).
+// Honest forks - two producers in one second, a short partition - are a few
+// blocks deep; the cap keeps the damage one eligible producer can do per fork
+// block to that, keeps our own staking snapshots (which stand in for the
+// branch's state when its headers are judged) close to the branch, and stays
+// far inside the dense snapshot window (SnapshotRetentionBlocks). A node left
+// on a minority branch for longer needs a manual resync.
+var MaxForkRewindDepth = MaxStartupRewind
 
 // SnapshotRetentionBlocks is how far back a dense run of account/staking/DEX
 // snapshots is kept. Every rewind the node performs on its own — the startup
@@ -319,8 +336,10 @@ var SnapshotCheckpointInterval int64 = 8640 // ~1 day
 // detail (stakes, unstakes, per-block rewards) a staking account keeps in the
 // state. Rewards append an entry EVERY block, so an unbounded map made the
 // staking snapshot marshal O(chain history) - entries older than this window
-// are folded into a single aggregate entry at key 0. Details are informational
-// (wallet display); consensus reads only the balances, so the fold changes no
+// are folded into a single aggregate entry at key 0. Consensus reads the
+// details only inside the maturity window (MinNumberOfBlocksInStake blocks,
+// ProducerStakeMatured, committed by the state root - audit 2026-12-04 M9),
+// which must stay far inside this retention, so the fold changes no
 // validation. ~1 day of blocks.
 var StakingDetailsRetentionBlocks int64 = 8640
 
@@ -517,3 +536,9 @@ func ApplyChainParams(b []byte) error {
 	MinStakingForAttester = GetInt64FromByte(v[24:32])
 	return nil
 }
+
+// ExpiryMarginBlocks is added to MaxTransactionAgeBlocks before an unincluded
+// transaction is declared expired (a block applied at the edge of the window,
+// a rewind or an equal-height replacement can still include it). Shared by the
+// sale bot and the website welcome payment.
+const ExpiryMarginBlocks int64 = 10

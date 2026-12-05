@@ -56,6 +56,15 @@ var (
 	syncProcessMutex     sync.Mutex
 )
 
+// maxPendingDials is the global budget of discovery dials in flight (NP-H12).
+func maxPendingDials() int { return 3 * common.MaxPeersConnected }
+
+// reserveDialSlot reports whether another discovery dial may start. The caller
+// holds connectingPeersMutex and adds the dial's key right after a true answer;
+// a dial over the budget is skipped (discovery repeats in every 'hi'), never
+// queued. The slot is freed when the dial's goroutine deletes its key.
+func reserveDialSlot() bool { return len(connectingPeers) < maxPendingDials() }
+
 // peerHeightClaim tracks a peer's claimed height with timestamp
 type peerHeightClaim struct {
 	height    int64
@@ -574,11 +583,18 @@ func OnMessage(addr [4]byte, m []byte) {
 				if tcpip.IsSelfIP(ip4) {
 					continue
 				}
+				// NP-H12: only globally routable addresses are dialled on a
+				// peer's say-so (LAN/loopback/reserved ranges would aim the node
+				// at its own network), unless whitelisted, operator-configured
+				// or ALLOW_PRIVATE_PEERS=true.
+				if !tcpip.DiscoveredPeerDialable(ip4) {
+					continue
+				}
 				// Connection maps are keyed by peer handle, so "is this address
 				// already connected" must translate through the handle table.
 				connectingPeersMutex.Lock()
 				copy(topicip[:2], tcpip.NonceTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] {
+				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
 					connectingPeers[topicip] = true
 					go func(pip [4]byte, key [6]byte) {
 						nonceServices.StartSubscribingNonceMsg(pip)
@@ -588,7 +604,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.SyncTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] {
+				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
 					connectingPeers[topicip] = true
 					go func(pip [4]byte, key [6]byte) {
 						StartSubscribingSyncMsg(pip)
@@ -598,7 +614,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.TransactionTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] {
+				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
 					connectingPeers[topicip] = true
 					go func(pip [4]byte, key [6]byte) {
 						transactionServices.StartSubscribingTransactionMsg(pip)
@@ -718,6 +734,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		hmax := common.GetHeightMax()
 		forkAnswer := false
+		// carried: what this peer showed of its branch before we asked it for
+		// the headers that locate the fork point (audit 2026-12-04 H2).
+		var carried *branchEvidence
 		if len(indices) > 0 && len(indices) == len(blcks) {
 			first, last := indices[0], indices[0]
 			for _, i := range indices {
@@ -725,7 +744,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			// S2-01: act only on the answer to a request we sent this peer.
 			var ok bool
-			ok, forkAnswer = takeHeaderRequest(addr, first, last)
+			ok, forkAnswer, carried = takeHeaderRequestWithEvidence(addr, first, last)
 			if !ok {
 				logger.GetLogger().Printf("ignoring unsolicited sh from %s (heights %d..%d)", tcpip.PeerLabel(addr), first, last)
 				return
@@ -752,11 +771,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		// it is how the fork point is located (audit F3-03). Such a request is
 		// sent only after this peer served blocks above our height, so letting
 		// it through does not trade our chain for a shorter one.
-		// Equal height: the better of two competing tips wins (F-CONS-01).
+		// Equal height: the better of two competing tips wins (F-CONS-01). Our
+		// block is kept until the peer's replaces it (services.RewindForFork).
 		if indices[len(indices)-1] == h && !forkAnswer && betterTipAtOurHeight(blcks[len(blcks)-1], h) {
 			logger.GetLogger().Printf("block %d from %s wins over ours at equal height - rewinding one block to take it",
 				h, tcpip.PeerLabel(addr))
-			services.ResetAccountsAndBlocksSync(h - 1)
+			services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes(), ForkHeight: h})
 			return
 		}
 		if indices[len(indices)-1] <= h && !forkAnswer {
@@ -826,22 +846,56 @@ func OnMessage(addr [4]byte, m []byte) {
 					continue
 				}
 				logger.GetLogger().Printf("Block hash mismatch at index %d - potential fork detected", index)
-				// S2-01: rewinding deletes blocks, so the competing block must
-				// prove itself first. Only a correctly hashed, producer-signed
-				// block that links to our own parent moves us back - and only to
-				// that common ancestor.
+				// S2-01, audit 2026-12-04 H2: rewinding deletes blocks, so the
+				// competing block must prove itself first - valid on our own
+				// parent, from an eligible producer (verifyCompetingBlock) - and
+				// its branch must beat ours: longer, or as long and better
+				// (strongerBranch). Only then do we move back, to that common
+				// ancestor, keeping our blocks until the branch passes our old
+				// height (services.RewindForFork).
+				if forkTooDeep(index, h) {
+					logger.GetLogger().Printf("competing block %d from %s lies more than %d blocks below our tip %d - not adopting a fork that deep",
+						index, tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
+					return
+				}
 				switch verifyCompetingBlock(block, index) {
 				case forkVerified:
-					services.ResetAccountsAndBlocksSync(index - 1)
+					peerTip := branchTipFrom(blcks, indices, i, carried)
+					adopt, stronger := strongerBranch(block, index, peerTip, h)
+					if !stronger {
+						logger.GetLogger().Printf("competing branch from %s at %d reaches only %d, not stronger than ours at %d - not rewinding",
+							tcpip.PeerLabel(addr), index, peerTip, h)
+						return
+					}
+					services.RewindForFork(index-1, adopt)
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
 				case forkDeeper:
-					from := max(index-1-common.NumberOfHashesInBucket, 0)
+					ev := evidenceFrom(blcks, indices, i, carried)
+					if ev.tip < h {
+						logger.GetLogger().Printf("competing branch from %s reaches only %d, below our %d - not looking for its fork point",
+							tcpip.PeerLabel(addr), ev.tip, h)
+						return
+					}
+					// The fork point lies below index-1: past the cap once
+					// index-1 is at it.
+					if forkTooDeep(index-1, h) {
+						logger.GetLogger().Printf("the fork with %s lies more than %d blocks below our tip %d - not looking for it",
+							tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
+						return
+					}
+					from := max(index-1-common.NumberOfHashesInBucket, h-common.MaxForkRewindDepth, 0)
 					logger.GetLogger().Printf("competing block %d from %s does not link to our block %d - asking for headers from %d",
 						index, tcpip.PeerLabel(addr), index-1, from)
-					sendForkHeaderRequest(addr, from, h)
+					sendForkHeaderRequest(addr, from, h, ev)
+				case forkRefused:
+					// Our state's verdict, not the block's (AUD-FINAL I1): no
+					// penalty, or a node that gave up on the network's branch
+					// would ban every honest peer serving it.
+					logger.GetLogger().Printf("competing block %d from %s refused on our own state - not rewinding", index, tcpip.PeerLabel(addr))
+					warnIfMajorityBranchRefused(blcks[i:], index)
 				default:
 					logger.GetLogger().Printf("competing block %d from %s fails verification - not rewinding", index, tcpip.PeerLabel(addr))
-					tcpip.ReduceAndCheckIfBanIP(addr)
+					penalizeForkSource(addr)
 				}
 				return
 			}
@@ -997,7 +1051,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if !parentFromPeer && !bytes.Equal(block.GetHeader().PreviousHash.GetBytes(), oldBlock.BlockHash.GetBytes()) {
 					from := max(h-common.NumberOfHashesInBucket, 0)
 					logger.GetLogger().Printf("block %d does not link to our tip %d - asking %s for headers from %d", index, index-1, tcpip.PeerLabel(addr), from)
-					sendForkHeaderRequest(addr, from, index)
+					sendForkHeaderRequest(addr, from, index, evidenceFrom(blcks, indices, i, carried))
 				} else {
 					tcpip.ReduceAndCheckIfBanIP(addr)
 				}
@@ -1038,6 +1092,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}()
 		common.BlockMutex.Lock()
 		defer common.BlockMutex.Unlock()
+		// One D0 sweep for the whole batch, at its end (under BlockMutex:
+		// deferred after the lock, so it runs before the unlock).
+		defer transactionsPool.BeginBlockBatch()()
 
 		// Persist the account/staking/EVM state once per BATCH, not once per
 		// block. Accounts carry their full per-account transaction history and
