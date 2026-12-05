@@ -7,12 +7,14 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 
 /// @notice Sale of native QWID (QWD) for ETH or USDC. The buyer's payment is held
 /// here until the Foundation delivers QWD on the QWID chain (settlement is added
 /// in later tasks). QWD amounts are int64 base units (8 decimals).
-contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
+contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     using SafeERC20 for IERC20;
 
     enum Asset { ETH, USDC }
@@ -47,6 +49,12 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
     error NotConfirmer();
     error NotBuyer();
     error TransferFailed();
+    error VoucherRequired();
+    error BadVoucher();
+    error VoucherExpired();
+    error VoucherUsed();
+    error VoucherAmount();
+    error CapExceeded(uint256 bought, uint256 cap);
 
     event Accepted(uint256 indexed id);
     event Confirmed(uint256 indexed id, bytes32 qwidTxHash);
@@ -75,6 +83,19 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
     /// @dev QWID delivery transactions already used to confirm a purchase.
     mapping(bytes32 => bool) public usedQwidTx;
 
+    bytes32 public constant VOUCHER_TYPEHASH =
+        keccak256("Voucher(address buyer,bytes20 qwid,uint256 maxUsd,uint64 expiry,uint256 nonce)");
+
+    /// @dev Gate is on while non-zero: a purchase needs a voucher signed by this address (EIP-712).
+    address public voucherSigner;
+    /// @dev Per-address cap on cumulative purchase USD (8 decimals); 0 = off.
+    uint256 public perAddressCapUsd;
+    mapping(uint256 => bool) public usedVoucherNonce;
+    /// @dev Cumulative USD (8 decimals) of an address's non-refunded purchases; tracked even while the cap is off.
+    mapping(address => uint256) public boughtUsd;
+    /// @dev USD value of each purchase, so a refund releases exactly what the purchase added.
+    mapping(uint256 => uint256) private _purchaseUsd;
+
     modifier onlyConfirmer() {
         if (msg.sender != confirmer) revert NotConfirmer();
         _;
@@ -87,7 +108,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
         IERC20 usdc_,
         AggregatorV3Interface ethUsdFeed_,
         uint256 priceUsd_
-    ) Ownable(owner_) {
+    ) Ownable(owner_) EIP712("QwidSale", "1") {
         if (confirmer_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         confirmer = confirmer_;
         treasury = treasury_;
@@ -112,7 +133,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
 
     // ---- purchases ----
 
-    /// @param voucher reserved for the optional voucher gate; ignored for now.
+    /// @param voucher `abi.encode(uint256 maxUsd, uint64 expiry, uint256 nonce, bytes signature)`; ignored while the gate is off.
     function buyWithETH(bytes20 qwid, uint64 minQwd, bytes calldata voucher)
         external
         payable
@@ -120,21 +141,21 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
         nonReentrant
         returns (uint256 id)
     {
-        voucher;
-        uint64 qwd = _checkAndReserve(qwid, _ethToUsd(msg.value), minQwd);
-        id = _record(qwid, Asset.ETH, msg.value, qwd);
+        uint256 usd = _ethToUsd(msg.value);
+        uint64 qwd = _checkAndReserve(qwid, usd, minQwd, voucher);
+        id = _record(qwid, Asset.ETH, msg.value, qwd, usd);
     }
 
-    /// @param voucher reserved for the optional voucher gate; ignored for now.
+    /// @param voucher see buyWithETH.
     function buyWithUSDC(bytes20 qwid, uint256 usdcAmount, uint64 minQwd, bytes calldata voucher)
         external
         whenNotPaused
         nonReentrant
         returns (uint256 id)
     {
-        voucher;
-        uint64 qwd = _checkAndReserve(qwid, _usdcToUsd(usdcAmount), minQwd);
-        id = _record(qwid, Asset.USDC, usdcAmount, qwd);
+        uint256 usd = _usdcToUsd(usdcAmount);
+        uint64 qwd = _checkAndReserve(qwid, usd, minQwd, voucher);
+        id = _record(qwid, Asset.USDC, usdcAmount, qwd, usd);
         usdc.safeTransferFrom(msg.sender, address(this), usdcAmount);
     }
 
@@ -205,6 +226,16 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
         remainingQwd = remaining;
     }
 
+    /// @notice address(0) switches the voucher gate off.
+    function setVoucherSigner(address signer) external onlyOwner {
+        voucherSigner = signer;
+    }
+
+    /// @notice 0 switches the per-address cap off.
+    function setPerAddressCapUsd(uint256 cap) external onlyOwner {
+        perAddressCapUsd = cap;
+    }
+
     function setMaxFeedAge(uint256 age) external onlyOwner {
         maxFeedAge = age;
     }
@@ -233,6 +264,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
     function _refund(uint256 id, Purchase storage p) private {
         p.status = Status.Refunded;
         remainingQwd += p.qwdAmount;
+        boughtUsd[p.buyer] -= _purchaseUsd[id];
         emit Refunded(id, msg.sender);
         _pay(p.asset, p.buyer, p.amountPaid);
     }
@@ -246,17 +278,44 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard {
         }
     }
 
-    function _checkAndReserve(bytes20 qwid, uint256 usd, uint64 minQwd) private returns (uint64 qwd) {
+    function _checkAndReserve(bytes20 qwid, uint256 usd, uint64 minQwd, bytes calldata voucher)
+        private
+        returns (uint64 qwd)
+    {
         if (qwid == bytes20(0)) revert ZeroQwidAddress();
         if (maxUsd == 0 || usd < minUsd || usd > maxUsd) revert OutsideLimits(usd);
         qwd = _qwdFor(usd);
         if (qwd < minQwd) revert Slippage(qwd, minQwd);
         if (qwd > remainingQwd) revert SoldOut(qwd, remainingQwd);
+        _checkVoucher(qwid, usd, voucher);
+        uint256 total = boughtUsd[msg.sender] + usd;
+        uint256 cap = perAddressCapUsd;
+        if (cap != 0 && total > cap) revert CapExceeded(total, cap);
+        boughtUsd[msg.sender] = total;
         remainingQwd -= qwd;
     }
 
-    function _record(bytes20 qwid, Asset asset, uint256 amountPaid, uint64 qwd) private returns (uint256 id) {
+    function _checkVoucher(bytes20 qwid, uint256 usd, bytes calldata voucher) private {
+        address signer = voucherSigner;
+        if (signer == address(0)) return;
+        if (voucher.length == 0) revert VoucherRequired();
+        (uint256 maxUsd_, uint64 expiry, uint256 nonce, bytes memory sig) =
+            abi.decode(voucher, (uint256, uint64, uint256, bytes));
+        if (block.timestamp > expiry) revert VoucherExpired();
+        bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(VOUCHER_TYPEHASH, msg.sender, qwid, maxUsd_, expiry, nonce)));
+        (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, sig);
+        if (err != ECDSA.RecoverError.NoError || recovered != signer) revert BadVoucher();
+        if (usedVoucherNonce[nonce]) revert VoucherUsed();
+        if (usd > maxUsd_) revert VoucherAmount();
+        usedVoucherNonce[nonce] = true;
+    }
+
+    function _record(bytes20 qwid, Asset asset, uint256 amountPaid, uint64 qwd, uint256 usd)
+        private
+        returns (uint256 id)
+    {
         id = nextId++;
+        _purchaseUsd[id] = usd;
         _purchases[id] = Purchase({
             buyer: msg.sender,
             qwid: qwid,
