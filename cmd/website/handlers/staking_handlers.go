@@ -180,7 +180,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, primary); err != nil {
+	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}

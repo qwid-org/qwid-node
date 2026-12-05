@@ -95,7 +95,7 @@ func secondarySignedNonce(t *testing.T, identity common.Address, signer stageBKe
 	tx.TxParam = transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: identity, SendingTime: 1}
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
-	signIn(t, &tx, asIdentity(signer, identity), false)
+	signInAs(t, &tx, asIdentity(signer, identity), false, common.KindNonce)
 	return tx
 }
 

@@ -357,7 +357,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, primary); err != nil {
+	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, "Failed to sign transaction", http.StatusInternalServerError)
 		return
 	}

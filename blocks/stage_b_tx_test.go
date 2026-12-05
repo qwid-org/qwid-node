@@ -63,20 +63,16 @@ func primaryOnlyStageBKey(t *testing.T) stageBKey {
 	return k
 }
 
+// sign signs tx as a transaction (KindTx), signNonce as a validator nonce
+// (KindNonce): the role comes from the signer, as in production.
 func (k stageBKey) sign(t *testing.T, tx *transactionsDefinition.Transaction) {
 	t.Helper()
-	if err := tx.CalcHashAndSet(); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := k.s.Sign(tx.Hash.GetBytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := common.GetSignatureFromBytes(append([]byte{0}, raw...), k.addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx.Signature = sig
+	k.signOver(t, tx, common.KindTx)
+}
+
+func (k stageBKey) signNonce(t *testing.T, tx *transactionsDefinition.Transaction) {
+	t.Helper()
+	k.signOver(t, tx, common.KindNonce)
 }
 
 func verifyNow(tx transactionsDefinition.Transaction) bool {
@@ -149,12 +145,12 @@ func TestHeightZeroGetsNoGenesisExemption(t *testing.T) {
 func TestGenesisTransactionsVerifyExplicitly(t *testing.T) {
 	k := registeredStageBKey(t)
 	tx := plainTransfer(k, 0, 0, 0)
-	k.sign(t, &tx)
+	k.signOver(t, &tx, "") // genesis transactions sign the bare hash (stage 2A)
 	if !tx.VerifyGenesis(common.SigName(), common.SigName2(), false, false) {
 		t.Fatal("a genesis transaction no longer verifies")
 	}
 	later := plainTransfer(k, 7, 0, 0)
-	k.sign(t, &later)
+	k.signOver(t, &later, "")
 	if later.VerifyGenesis(common.SigName(), common.SigName2(), false, false) {
 		t.Fatal("VerifyGenesis accepted a transaction from height 7")
 	}
@@ -170,17 +166,18 @@ func TestNonceShapedTransferIsNotFree(t *testing.T) {
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1},
 		TxData: transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(5),
 			OptData: append(make([]byte, 8+common.HashLength+16), 0, 0, 0, 0, 0, 0, 0, 0)},
-		Height:  common.GetHeight(),
+		Height: common.GetHeight(),
 	}
 	k.sign(t, &tx)
 	if verifyNow(tx) {
 		t.Fatal("a zero-fee nonce-shaped transaction verified as an ordinary transaction")
 	}
+	k.signNonce(t, &tx)
 	if !tx.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 		t.Fatal("a nonce no longer verifies as a nonce")
 	}
 	notNonce := plainTransfer(k, common.GetHeight(), 0, 0)
-	k.sign(t, &notNonce)
+	k.signNonce(t, &notNonce)
 	if notNonce.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 		t.Fatal("VerifyNonce accepted a transfer that is not nonce-shaped")
 	}

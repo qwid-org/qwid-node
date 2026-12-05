@@ -745,7 +745,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, signPrimary); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -839,7 +839,7 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	// scheme the node has since paused, and every such transaction is rejected.
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
-	if err := tx.Sign(wl, primary); err != nil {
+	if err := tx.SignTx(wl, primary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign cancellation: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -1071,7 +1071,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, signPrimary); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -1883,7 +1883,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, signPrimary); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2365,7 +2365,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, req.UsePrimaryEncryption); err != nil {
+	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2500,7 +2500,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, req.UsePrimaryEncryption); err != nil {
+	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}

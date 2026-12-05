@@ -198,7 +198,7 @@ func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, prima
 	if err := tx.CalcHashAndSet(); err != nil {
 		return err
 	}
-	if err := tx.Sign(w, primary); err != nil {
+	if err := tx.SignTx(w, primary); err != nil {
 		return err
 	}
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{*tx}, []byte("tx"), [2]byte{'T', 'T'})

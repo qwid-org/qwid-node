@@ -229,7 +229,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 	if !CanSignWith(keys, w, !primary) {
 		return hash, nil, errors.New("the sale account has no registered key of the signature scheme in force; the node would refuse the delivery (after a primary pause: register the committed spare, runbook)")
 	}
-	if err := tx.Sign(w, primary); err != nil {
+	if err := tx.SignTx(w, primary); err != nil {
 		return hash, nil, err
 	}
 	copy(hash[:], tx.Hash.GetBytes())

@@ -318,12 +318,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		Signature:        common.Signature{},
 		SignatureMessage: []byte{},
 	}
-	signatureBlockHeaderMessage := bh.GetBytesWithoutSignature()
-	bh.SignatureMessage = signatureBlockHeaderMessage
-	hashb, err := common.CalcHashToByte(signatureBlockHeaderMessage)
-	if err != nil {
-		logger.GetLogger().Fatalf("cannot calculate hash of genesis block header %v", err)
-	}
+	bh.SignatureMessage = bh.GetBytesWithoutSignature()
 
 	// The header signature comes from genesis.json. A node signs nothing from
 	// the config file (S9-06): only when that signature fails to verify AND
@@ -336,8 +331,12 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	if err != nil || !bh.Verify(common.SigName(), common.SigName2(), false, false) {
 		myWallet := wallet.GetActiveWallet()
 		if myWallet != nil && bytes.Equal(myWallet.MainAddress.GetBytes(), addressOp1.GetBytes()) {
-			if sign, serr := myWallet.Sign(hashb, true); serr == nil {
+			// The genesis header signs the tagged message like every header
+			// (stage 2A): BaseHeader.Sign, with the active (operator) wallet.
+			if sign, _, serr := bh.Sign(true); serr == nil {
 				logger.GetLogger().Println("Block Signature:", sign.GetHex())
+			} else {
+				logger.GetLogger().Println("cannot sign the genesis header:", serr)
 			}
 		}
 		logger.GetLogger().Fatal("Block Header signature in genesis block fails to verify " +
@@ -442,7 +441,9 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 		// signature genesis.json needs (S9-06).
 		myWallet := wallet.GetActiveWallet()
 		if myWallet != nil && bytes.Equal(myWallet.MainAddress.GetBytes(), sender.GetBytes()) {
-			if err := t.Sign(myWallet, true); err == nil {
+			// Legacy: a genesis transaction signs its bare hash, its
+			// signature being part of the digest the tag comes from.
+			if err := t.SignGenesisLegacy(myWallet, true); err == nil {
 				logger.GetLogger().Println("Genesis transaction signature:", t.Signature.GetHex())
 			}
 		}

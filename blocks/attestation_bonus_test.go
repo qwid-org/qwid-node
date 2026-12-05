@@ -100,7 +100,7 @@ func attestationFor(t *testing.T, k stageBKey, id uint8, height int64, parentHas
 	tx := nonceTxFor(id, height, 0, 0)
 	copy(tx.TxData.OptData[8:8+common.HashLength], parentHash.GetBytes())
 	tx.TxParam = transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1}
-	k.sign(t, tx)
+	k.signNonce(t, tx)
 	return tx.GetBytes()
 }
 

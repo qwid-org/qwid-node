@@ -151,7 +151,7 @@ func recoveryHeight(asOf int64) int64 {
 // The state checks (revealBind: commitment, matured bind with exactly this
 // payload) come before any signature is verified, so a reveal without a bind -
 // which costs its sender nothing - costs the node no signature work either.
-func (tx *Transaction) verifyRecoveryReveal(hash []byte, sigName, sigName2 string, asOf int64) error {
+func (tx *Transaction) verifyRecoveryReveal(msg []byte, sigName, sigName2 string, asOf int64) error {
 	if !noPolicyFields(tx) {
 		return fmt.Errorf("recovery reveal must not move coins or set account policy")
 	}
@@ -180,7 +180,7 @@ func (tx *Transaction) verifyRecoveryReveal(hash []byte, sigName, sigName2 strin
 	if len(sig) < 1 || (sig[0] == 0) != pk.Primary {
 		return fmt.Errorf("recovery reveal must be signed by the revealed key")
 	}
-	if !wallet.Verify(hash, sig, pkb, sigName, sigName2, false, false) {
+	if !wallet.Verify(msg, sig, pkb, sigName, sigName2, false, false) {
 		return fmt.Errorf("recovery reveal signature does not verify against the revealed key")
 	}
 	return nil

@@ -65,10 +65,20 @@ func pureRegistration(t *testing.T, identity common.Address, pk common.PubKey, s
 
 func signIn(t *testing.T, tx *transactionsDefinition.Transaction, signer stageBKey, primary bool) {
 	t.Helper()
+	signInAs(t, tx, signer, primary, common.KindTx)
+}
+
+// signInAs signs tx in the given slot over SigningMessage(kind, hash).
+func signInAs(t *testing.T, tx *transactionsDefinition.Transaction, signer stageBKey, primary bool, kind string) {
+	t.Helper()
 	if err := tx.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := signer.s.Sign(tx.Hash.GetBytes())
+	msg, err := common.SigningMessage(kind, tx.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := signer.s.Sign(msg)
 	if err != nil {
 		t.Fatal(err)
 	}

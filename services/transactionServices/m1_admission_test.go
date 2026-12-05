@@ -71,7 +71,11 @@ func (k m1Key) sign(t *testing.T, tx *transactionsDefinition.Transaction) {
 	if err := tx.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := k.s.Sign(tx.Hash.GetBytes())
+	msg, err := common.SigningMessage(common.KindTx, tx.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := k.s.Sign(msg)
 	if err != nil {
 		t.Fatal(err)
 	}

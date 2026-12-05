@@ -619,7 +619,7 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 	// scheme the node has since paused, and every such transaction is rejected.
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
-	if err := tx.Sign(NodeWallet, primary); err != nil {
+	if err := tx.SignTx(NodeWallet, primary); err != nil {
 		return tx, fmt.Errorf("failed to sign: %w", err)
 	}
 	return tx, nil

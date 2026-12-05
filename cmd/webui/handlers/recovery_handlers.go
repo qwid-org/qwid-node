@@ -125,7 +125,7 @@ func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk 
 	if err := tx.CalcHashAndSet(); err != nil {
 		return "", err
 	}
-	if err := tx.Sign(signer, primary); err != nil {
+	if err := tx.SignTx(signer, primary); err != nil {
 		return "", err
 	}
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})

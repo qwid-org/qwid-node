@@ -20,7 +20,7 @@ func pricedNonce(t *testing.T, k stageBKey, height, price int64) transactionsDef
 	tx.TxParam = transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1}
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
-	k.sign(t, &tx)
+	k.signNonce(t, &tx)
 	return tx
 }
 
@@ -64,7 +64,7 @@ func signSecond(t *testing.T, k stageBKey, spare stageBKey, tx *transactionsDefi
 	if err := transactionsDefinition.SetNonceSecondSignature(tx, append([]byte{1}, raw...)); err != nil {
 		t.Fatal(err)
 	}
-	k.sign(t, tx)
+	k.signNonce(t, tx)
 }
 
 func TestDualSignedPriceCounts(t *testing.T) {
@@ -133,7 +133,7 @@ func votedNonce(t *testing.T, k stageBKey, height int64, vote1 []byte, dual bool
 		tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
 		signSecond(t, k, *k.spare, &tx)
 	} else {
-		k.sign(t, &tx)
+		k.signNonce(t, &tx)
 	}
 	return tx
 }

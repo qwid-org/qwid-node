@@ -650,11 +650,26 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		logger.GetLogger().Println("check transaction hash fails")
 		return false
 	}
+	// What the signature signs: SigningMessage of the caller's role (stage
+	// 2A), so a signature made on another network or for the other role does
+	// not verify. A genesis transaction alone signs the bare hash, checked by
+	// verifyGenesisLegacySignature below.
+	var msg []byte
+	if kind != txKindGenesis {
+		role := common.KindTx
+		if kind == txKindNonce {
+			role = common.KindNonce
+		}
+		if msg, err = common.SigningMessage(role, b); err != nil {
+			logger.GetLogger().Println("Verify:", err)
+			return false
+		}
+	}
 	if tx.IsRecoveryReveal() {
 		if kind != txKindRegular {
 			return false
 		}
-		if err := tx.verifyRecoveryReveal(b, sigName, sigName2, asOf); err != nil {
+		if err := tx.verifyRecoveryReveal(msg, sigName, sigName2, asOf); err != nil {
 			if ok, skipped := shouldLogVerifyFailure(tx.GetSenderAddress()); ok {
 				logger.GetLogger().Printf("Verify: recovery reveal refused: %v%s", err, suppressedNote(skipped))
 			}
@@ -982,7 +997,17 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// storePubKeyImmediately(pk, senderAddr)
 	}
 	//logger.GetLogger().Println(sigName, sigName2, isPausedTmp, isPaused2Tmp)
-	return wallet.Verify(b, signature.GetBytes(), pkb, sigName, sigName2, effPaused, effPaused2)
+	if kind == txKindGenesis {
+		return verifyGenesisLegacySignature(b, signature.GetBytes(), pkb, sigName, sigName2, effPaused, effPaused2)
+	}
+	return wallet.Verify(msg, signature.GetBytes(), pkb, sigName, sigName2, effPaused, effPaused2)
+}
+
+// verifyGenesisLegacySignature is the legacy branch of VerifyGenesis: a
+// genesis transaction signs its bare hash (its signature is inside the config
+// digest the ChainTag comes from). Nothing else may verify a bare hash.
+func verifyGenesisLegacySignature(hash, sig, pubkey []byte, sigName, sigName2 string, isPaused, isPaused2 bool) bool {
+	return wallet.Verify(hash, sig, pubkey, sigName, sigName2, isPaused, isPaused2)
 }
 
 // nonceShapeError: a validator nonce has exactly one shape - OptData is the
@@ -1150,9 +1175,37 @@ func signingSchemeName(primary bool, sigName, sigName2 string) string {
 	return sigName2
 }
 
-func (tx *Transaction) Sign(w *wallet.Wallet, primary bool) error {
-	b := tx.GetHash()
-	sign, err := w.Sign(b.GetBytes(), primary)
+// SignTx signs an ordinary transaction: SigningMessage(KindTx, hash), bound
+// to this process's ChainTag (stage 2A). An error while the tag is unset.
+func (tx *Transaction) SignTx(w *wallet.Wallet, primary bool) error {
+	return tx.signTagged(w, primary, common.KindTx)
+}
+
+// SignNonce signs a validator nonce (an oracle proof or attestation once a
+// block embeds it): SigningMessage(KindNonce, hash).
+func (tx *Transaction) SignNonce(w *wallet.Wallet, primary bool) error {
+	return tx.signTagged(w, primary, common.KindNonce)
+}
+
+func (tx *Transaction) signTagged(w *wallet.Wallet, primary bool, kind string) error {
+	msg, err := common.SigningMessage(kind, tx.GetHash().GetBytes())
+	if err != nil {
+		return err
+	}
+	sign, err := w.Sign(msg, primary)
+	if err != nil {
+		return err
+	}
+	tx.Signature = *sign
+	return nil
+}
+
+// SignGenesisLegacy signs the bare transaction hash. Genesis preparation
+// only: a genesis transaction's signature is part of the config digest the
+// ChainTag is derived from, so it cannot sign over the tag. VerifyGenesis is
+// the only verifier that accepts it.
+func (tx *Transaction) SignGenesisLegacy(w *wallet.Wallet, primary bool) error {
+	sign, err := w.Sign(tx.GetHash().GetBytes(), primary)
 	if err != nil {
 		return err
 	}

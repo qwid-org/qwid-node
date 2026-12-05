@@ -51,7 +51,7 @@ func signedTestBlock(t *testing.T, k stageBKey, h int64, parent Block, stateRoot
 	} else {
 		bl.BaseBlock.BaseHeader.SignatureMessage = msg
 	}
-	digest, err := common.CalcHashToByte(msg)
+	digest, err := bl.BaseBlock.BaseHeader.HeaderSigningMessage()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,10 @@ func resealTestBlock(t *testing.T, k stageBKey, bl Block) Block {
 	}
 	bl.BaseBlock.BaseHeader.BodyHash = body
 	msg := bl.BaseBlock.BaseHeader.GetBytesWithoutSignature()
-	digest, _ := common.CalcHashToByte(msg)
+	digest, err := bl.BaseBlock.BaseHeader.HeaderSigningMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := k.s.Sign(digest)
 	if err != nil {
 		t.Fatal(err)

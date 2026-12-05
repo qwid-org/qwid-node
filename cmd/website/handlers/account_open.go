@@ -139,7 +139,7 @@ func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 	if err := tx.CalcHashAndSet(); err != nil {
 		return "", fmt.Errorf("failed to calculate hash")
 	}
-	if err := tx.Sign(wl, signPrimary); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		return "", fmt.Errorf("failed to sign the key registration")
 	}
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})

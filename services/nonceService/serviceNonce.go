@@ -192,7 +192,7 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 		return message.TransactionsMessage{}, err
 	}
 
-	err = (&nonceTransaction).Sign(w, primary)
+	err = (&nonceTransaction).SignNonce(w, primary)
 	if err != nil {
 		return message.TransactionsMessage{}, err
 	}

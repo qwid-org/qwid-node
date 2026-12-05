@@ -385,7 +385,11 @@ func (l *Listener) Send(lineBeg []byte, reply *[]byte) error {
 		}
 		guard := signatureBytes[:common.RPCGuardLength]
 		signatureBytes = signatureBytes[common.RPCGuardLength:]
-		signedMessage := append(common.BytesToLenAndBytes(line), guard...)
+		signedMessage, err := wallet.RPCSigningMessage(append(common.BytesToLenAndBytes(line), guard...))
+		if err != nil {
+			*reply = []byte("Invalid signature: " + err.Error())
+			return nil
+		}
 		primary := signatureBytes[0] == 0
 		signed := false
 		for _, pubKey := range candidateVerificationKeys(operation, byt, primary) {

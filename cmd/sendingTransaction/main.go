@@ -129,7 +129,7 @@ func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
 	// "true" produced transactions signed with a paused algorithm the moment the
 	// chain paused its primary scheme — every one of them rejected, with nothing
 	// in this tool's output to say why.
-	err = t.Sign(w, !common.IsPaused())
+	err = t.SignTx(w, !common.IsPaused())
 	if err != nil {
 		logger.GetLogger().Println("Signing error", err)
 	}

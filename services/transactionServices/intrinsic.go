@@ -68,8 +68,15 @@ func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
 	if len(candidates) == 0 {
 		return false // a key this node does not know: state
 	}
+	// The message Verify checks (stage 2A): on the bare hash every honest
+	// transaction would look intrinsically broken. Without a tag nothing can
+	// be judged, and our own state is no fault of the source.
+	msg, err := common.SigningMessage(common.KindTx, t.Hash.GetBytes())
+	if err != nil {
+		return false
+	}
 	for _, key := range candidates {
-		if wallet.Verify(t.Hash.GetBytes(), sig, key, common.SigName(), common.SigName2(), false, false) {
+		if wallet.Verify(msg, sig, key, common.SigName(), common.SigName2(), false, false) {
 			return false
 		}
 	}

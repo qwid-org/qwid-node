@@ -223,7 +223,11 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	if want := tx.MinGasUsage() + common.HoldFee(17280); fee < want {
 		t.Errorf("fee %d < min+hold %d", fee, want)
 	}
-	if !wallet.Verify(hash[:], tx.Signature.GetBytes(), w.Account1.PublicKey.GetBytes(),
+	signed, err := common.SigningMessage(common.KindTx, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wallet.Verify(signed, tx.Signature.GetBytes(), w.Account1.PublicKey.GetBytes(),
 		common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 		t.Error("not signed by the live (primary) key")
 	}

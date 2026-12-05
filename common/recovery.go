@@ -146,9 +146,15 @@ func RecoveryBindKey(identity Address, tag, payload [32]byte) [32]byte {
 // the identity, the new key that joins it, and both commitments it starts
 // with. The signature makes the reveal useless to anyone who merely knows the
 // old public key - for instance because it was published on another chain.
+// It is bound to the network by the ChainTag (stage 2A; it used to carry the
+// chain id, which every QWID network shares); an error while the tag is unset.
 func AddressOpenMessage(identity, newKey, next, spare Address) ([]byte, error) {
+	tag, err := ChainTag()
+	if err != nil {
+		return nil, err
+	}
 	return recoveryHash(32, "qwid-address-open", identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), spare.GetBytes(),
-		GetByteInt64(int64(GetChainID())))
+		tag[:])
 }
 
 // AddressOpenPayload is the bind payload of an address opening: like

@@ -204,7 +204,7 @@ func signedNonce(t *testing.T, k stageBKey, height int64) []byte {
 	t.Helper()
 	tx := nonceTxFor(1, height, 0, 0)
 	tx.TxParam = transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1}
-	k.sign(t, tx)
+	k.signNonce(t, tx)
 	return tx.GetBytes()
 }
 

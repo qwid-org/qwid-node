@@ -176,8 +176,7 @@ func signedForkBlockWithTxs(t *testing.T, h int64, parent blocks.Block, txs []co
 		bl.TransactionsHashes = txs
 		bl.BaseBlock.BaseHeader.RootMerkleTree = merkleRootOf(t, txs)
 	}
-	msg := bl.BaseBlock.BaseHeader.GetBytesWithoutSignature()
-	digest, err := common.CalcHashToByte(msg)
+	digest, err := bl.BaseBlock.BaseHeader.HeaderSigningMessage()
 	if err != nil {
 		t.Fatal(err)
 	}

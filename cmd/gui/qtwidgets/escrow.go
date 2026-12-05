@@ -161,7 +161,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
-		err = tx.Sign(MainWallet, primary)
+		err = tx.SignTx(MainWallet, primary)
 		if err != nil {
 			v = fmt.Sprint(err)
 			info = &v
@@ -313,7 +313,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	//		info = &v
 	//		return
 	//	}
-	//	err = tx.Sign(MainWallet, primary)
+	//	err = tx.SignTx(MainWallet, primary)
 	//	if err != nil {
 	//		v = fmt.Sprint(err)
 	//		info = &v

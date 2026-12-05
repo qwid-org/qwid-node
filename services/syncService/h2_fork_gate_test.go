@@ -189,7 +189,7 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 	}
 	bl.BaseBlock.BaseHeader.BodyHash = body
 	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, k.op, delegated, parent, h)
-	digest, err := common.CalcHashToByte(bl.BaseBlock.BaseHeader.GetBytesWithoutSignature())
+	digest, err := bl.BaseBlock.BaseHeader.HeaderSigningMessage()
 	if err != nil {
 		t.Fatal(err)
 	}
