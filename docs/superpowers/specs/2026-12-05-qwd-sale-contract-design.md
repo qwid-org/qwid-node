@@ -162,21 +162,31 @@ Foundation's own Safe) or refund - griefing, not theft.
 - **Idempotency:** the signed QWID transaction and its hash are written to the
   store *before* broadcasting. On restart a purchase in `qwidSigned` is resolved
   by looking up that hash on QWID (RPC `DETS`) and re-broadcasting the same
-  bytes. **A QWID transaction never expires** (`SendingTime` is signed but no
-  validation path checks it; verified 2026-12-05), so a broadcast delivery can
-  be included at any later time. Therefore *(design call)*: once a delivery is
-  signed, the bot never signs a second one for that purchase and never calls
-  `reject`; the only automatic exit is `confirm`, and the bot re-broadcasts the
-  same bytes until they are included.
+  bytes. **An unincluded QWID transaction expires after 8,640 blocks (~1 day)**
+  (S4-01 `blocks.TransactionHeightInWindow`, `common.MaxTransactionAgeBlocks`:
+  a block may include a transaction only if its stamped `Height` is at most
+  8,640 below the block; corrected 2026-12-05 - an earlier version of this
+  spec said transactions never expire). Until then a broadcast delivery can be
+  included at any time. Therefore *(design call)*: once a delivery is signed,
+  the bot never signs a second one for that purchase and never calls `reject`;
+  it re-broadcasts the same bytes until they are included. If the QWID height
+  passes stamp + 8,640 (+ a small margin) and the delivery is still not on
+  chain, it can never be included: the bot marks the record Halted and alerts
+  ("delivery expired unincluded - safe to ownerRefund"); it does not re-sign
+  automatically.
 - **Owner refund of an Accepted purchase is a manual procedure** *(design
-  call)*, written as a runbook next to the bot:
+  call)*, written as a runbook next to the bot. **First stop the bot and
+  `pause()` the sale**, so the bot cannot accept or sign while the Safe
+  collects signatures; restart only after the refund is mined.
   - delivery included in a block and still within its 2-day escrow window:
-    cancel it (escrow cancellation, signed by the hot account; the delivery's
-    hash is then on chain and voided, so it can never be included again), then
-    `ownerRefund`;
-  - delivery never included: it could still be included later, so first move
-    the hot account's balance out (itself a 2-day escrow transfer) so the
-    delivery can no longer be paid, then `ownerRefund`;
+    cancel it (escrow cancellation transaction, signed by the hot account; the
+    delivery's hash is then on chain and voided, so it can never be included
+    again), then `ownerRefund`;
+  - delivery signed but never included: wait until the QWID height exceeds its
+    stamped height + 8,640, confirm via DETS that the hash is not on chain,
+    then `ownerRefund` (no balance sweep needed);
+  - no delivery signed yet (record Accepted without a hash): with the bot
+    stopped, `ownerRefund` directly;
   - delivery settled: QWD was delivered; no refund.
 - **One QWID transfer per purchase** *(design call)*: no batching. The contract
   records each `qwidTxHash` and refuses a reused one in `confirm`. The delivery
