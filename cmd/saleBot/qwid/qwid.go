@@ -371,6 +371,10 @@ func (c *RPCClient) Balance(a common.Address) (int64, error) {
 	return acc.Balance, nil
 }
 
+// sentHistoryListed is how many of an account's last sent hashes the node's
+// DETS reply lists (rpc/server handleDETS).
+const sentHistoryListed = 50
+
 // SentHistory implements Client (RPC DETS: the account with its SentCount and
 // its last 50 sent-transaction hashes).
 func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
@@ -382,8 +386,16 @@ func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
 	if err := acc.Unmarshal(reply[2:]); err != nil {
 		return 0, nil, fmt.Errorf("DETS account: %w", err)
 	}
-	if int64(len(acc.TransactionsSender)) > acc.SentCount {
-		return 0, nil, fmt.Errorf("DETS account: %d sent hashes but SentCount %d", len(acc.TransactionsSender), acc.SentCount)
+	// The node lists the last 50 entries ending at SentCount. Fewer means a
+	// hole in its history index (it skips unreadable entries), which would
+	// misalign list entry i with history entry SentCount-len+i: the guard
+	// would check the wrong transactions. Never trusted.
+	want := acc.SentCount
+	if want > sentHistoryListed {
+		want = sentHistoryListed
+	}
+	if int64(len(acc.TransactionsSender)) != want {
+		return 0, nil, fmt.Errorf("DETS account: %d sent hashes for SentCount %d, want %d (history index incomplete on the node)", len(acc.TransactionsSender), acc.SentCount, want)
 	}
 	recent := make([][32]byte, len(acc.TransactionsSender))
 	for i, h := range acc.TransactionsSender {

@@ -816,9 +816,10 @@ func handleDETS(line []byte, reply *[]byte) {
 		account.AccountsRWMutex.RUnlock()
 		// Same as handleACCT: the state no longer carries the history lists,
 		// so fill the transport slices from the DB index - the address-details
-		// views (webui explorer, tx history) are built from this reply.
-		acc.TransactionsSender = account.GetTxHistorySent(byt, 50)
-		acc.TransactionsRecipient = account.GetTxHistoryReceived(byt, 50)
+		// views (webui explorer, tx history) are built from this reply. The
+		// lists end at THIS snapshot's counters (WithTxHistory), so a block
+		// applied meanwhile cannot shift them against SentCount.
+		acc = account.WithTxHistory(acc, byt, 50)
 		am := acc.Marshal()
 		*reply = append([]byte("AC"), am...)
 		break

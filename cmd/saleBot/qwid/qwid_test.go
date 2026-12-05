@@ -640,18 +640,41 @@ func TestRPCClientSentHistory(t *testing.T) {
 	h1, h2 := common.Hash{}, common.Hash{}
 	h1.Set(bytes.Repeat([]byte{0xa1}, 32))
 	h2.Set(bytes.Repeat([]byte{0xa2}, 32))
-	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000, SentCount: 7, TransactionsSender: []common.Hash{h1, h2}}
+	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000, SentCount: 2, TransactionsSender: []common.Hash{h1, h2}}
 	f := &fakeCall{replies: map[string][]byte{"DETS": append([]byte("AC"), acc.Marshal()...)}}
 	c := &RPCClient{W: newTestWallet(t), call: f.call}
 	n, recent, err := c.SentHistory(addr(t, acc.Address[:]))
-	if err != nil || n != 7 || len(recent) != 2 || recent[0][0] != 0xa1 || recent[1][0] != 0xa2 {
+	if err != nil || n != 2 || len(recent) != 2 || recent[0][0] != 0xa1 || recent[1][0] != 0xa2 {
 		t.Fatalf("SentHistory = %d %x %v", n, recent, err)
 	}
+	// A long history: the node lists the last 50, ending at SentCount.
+	long := make([]common.Hash, 50)
+	for i := range long {
+		long[i].Set(bytes.Repeat([]byte{byte(i + 1)}, 32))
+	}
+	big := account.Account{Address: acc.Address, SentCount: 120, TransactionsSender: long}
+	f.replies["DETS"] = append([]byte("AC"), big.Marshal()...)
+	if n, recent, err := c.SentHistory(addr(t, acc.Address[:])); err != nil || n != 120 || len(recent) != 50 || recent[49][0] != 50 {
+		t.Fatalf("long SentHistory = %d, %d hashes, %v", n, len(recent), err)
+	}
+	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
 	// More hashes than the count: a malformed answer, never trusted.
 	acc.SentCount = 1
 	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
 		t.Fatal("inconsistent history accepted")
+	}
+	// Fewer hashes than min(count, 50): a hole in the node's index, which
+	// would misalign the list with the counter.
+	acc.SentCount = 3
+	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
+		t.Fatal("short history list accepted")
+	}
+	acc.SentCount = 2
+	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err != nil {
+		t.Fatalf("complete history refused: %v", err)
 	}
 	f.replies["DETS"] = []byte("Timeout")
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
