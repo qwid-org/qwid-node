@@ -426,6 +426,12 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		n      int
 	}
 	ownStakeOps := map[stakeOp]bool{}
+	// Rewards drawn so far by each staker's withdrawals (STATE-02), and the
+	// escrow transfers cancelled so far (STATE-03): the second of either is
+	// judged against the parent alone below, and fails when applied after the
+	// first (audit 2026-12-05).
+	withdrawn := rewardWithdrawals{}
+	cancelled := map[common.Hash]bool{}
 	// Keys each sender adds in this block, against the per-identity limit:
 	// each registration is verified against the parent alone (F-TX-04).
 	newKeys := map[[common.AddressLength]byte]map[[common.AddressLength]byte]bool{}
@@ -622,10 +628,14 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			continue
 		}
 		recipientAddress := poolTx.TxData.Recipient
-		if _, isCancellation := poolTx.CancellationTarget(); isCancellation {
+		if target, isCancellation := poolTx.CancellationTarget(); isCancellation {
 			if _, err := validateEscrowCancellation(poolTx, block.GetHeader().Height); err != nil {
 				return 0, 0, fmt.Errorf("invalid escrow cancellation: %w", err)
 			}
+			if cancelled[target] {
+				return 0, 0, fmt.Errorf("invalid escrow cancellation: escrow transaction %x already cancelled in this block", target.GetBytes()[:8])
+			}
+			cancelled[target] = true
 		}
 		// EvaluateSCForBlock cannot execute a deployment from an escrow or
 		// multisig account, so accepting one would charge the fee for a
@@ -686,6 +696,13 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("staking transactions checking fails: CheckBlockTransfers")
+				}
+				continue
+			}
+			if wn, isWithdrawal := isRewardWithdrawal(poolTx); isWithdrawal && !withdrawn.draw(address.ByteValue, wn, amount) {
+				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				if badTxErr == nil {
+					badTxErr = fmt.Errorf("reward withdrawals of %s from delegated account %d exceed its rewards in one block: CheckBlockTransfers", address.GetHex(), wn)
 				}
 				continue
 			}

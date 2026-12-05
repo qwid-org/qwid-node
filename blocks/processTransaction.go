@@ -195,6 +195,12 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
 	kept := txs[:0]
 	reveals := map[[common.AddressLength]byte]bool{}
+	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
+	// staker's rewards or that cancels one escrow transfer twice (audit
+	// 2026-12-05 STATE-02/03). The later one is held back, not evicted: a
+	// withdrawal may fit once rewards accrue.
+	withdrawn := rewardWithdrawals{}
+	cancelled := map[common.Hash]bool{}
 	for _, tx := range txs {
 		if tx.IsRecoveryReveal() {
 			s := tx.GetSenderAddress().ByteValue
@@ -235,12 +241,21 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
-		if _, isCancellation := tx.CancellationTarget(); !isCancellation {
+		if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
+			!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
+			continue
+		}
+		target, isCancellation := tx.CancellationTarget()
+		if !isCancellation {
 			kept = append(kept, tx)
 			continue
 		}
 		_, err := validateEscrowCancellation(tx, height)
 		if err == nil {
+			if cancelled[target] {
+				continue
+			}
+			cancelled[target] = true
 			kept = append(kept, tx)
 			continue
 		}
@@ -441,6 +456,54 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 		return fmt.Errorf("%w (sender %s)", ErrLockFromRestrictedAccount, sender.GetHex())
 	}
 	return nil
+}
+
+// senderAndDelegated identifies one staker's reward account within a block.
+type senderAndDelegated struct {
+	sender [common.AddressLength]byte
+	n      int
+}
+
+// rewardWithdrawals is what a block's reward withdrawals have drawn so far,
+// per staker and delegated account (audit 2026-12-05 STATE-02).
+// CheckStakingTransaction judges each withdrawal against the parent's rewards
+// alone, but WithdrawReward applies them one after another: two withdrawals
+// whose sum exceeds the rewards passed the check and the second failed the
+// block on apply. Nothing else changes the rewards before the block's
+// transfers are applied (they are paid after them), so this refuses exactly
+// the withdrawals apply refuses.
+type rewardWithdrawals map[senderAndDelegated]int64
+
+// isRewardWithdrawal reports the delegated account (256..511) a reward
+// withdrawal draws from.
+func isRewardWithdrawal(tx transactionsDefinition.Transaction) (int, bool) {
+	if tx.GetLockedAmount() > 0 || tx.TxData.Amount >= 0 {
+		return 0, false
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+	if err != nil || n < 256 || n >= 512 {
+		return 0, false
+	}
+	return n, true
+}
+
+// draw records a withdrawal of amount (negative) from sender's rewards in
+// delegated account n (256..511) and reports whether the rewards, less what
+// the block already drew, still cover it. A refused withdrawal is not
+// recorded.
+func (w rewardWithdrawals) draw(sender [common.AddressLength]byte, n int, amount int64) bool {
+	key := senderAndDelegated{sender: sender, n: n}
+	drawn, ok := common.AddInt64Checked(w[key], amount)
+	if !ok {
+		return false
+	}
+	rewards := account.GetStakingAccountByAddressBytes(sender[:], n%256).StakingRewards
+	left, ok := common.AddInt64Checked(rewards, drawn)
+	if !ok || left < 0 {
+		return false
+	}
+	w[key] = drawn
+	return true
 }
 
 func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount int64, sumFee int64, block Block) bool {
