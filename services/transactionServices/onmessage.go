@@ -109,9 +109,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		// get in is verified. Decoding the frame is all a full pool spends on
 		// the rest.
 		//
-		// This affects gossip only. The sync answers "bx"/"bt"/"st" carry no
-		// such check and must not gain one: a node catching up has to accept the
+		// This affects gossip only. The sync answers ("bx") carry no such
+		// check and must not gain one: a node catching up has to accept the
 		// transactions of every block it is importing, whatever its pool holds.
+		// The answers to a live block's "st" request arrive here as "tx"; a
+		// hash we asked for goes through admitSolicited, past the guard
+		// (AUD-FINAL I2).
 
 		// Transaction gossip travels under the transaction topic (TT) only;
 		// every honest sender files it there. A frame with any other field is
@@ -129,8 +132,21 @@ func OnMessage(addr [4]byte, m []byte) {
 		poolFull := 0
 		intrinsic := false
 		intrinsicChecks := 0
+		solicited := 0
 		for _, t := range decoded.Transactions {
-			switch admitToPool(t) {
+			res := admission(0)
+			if liveExpected(t.Hash.GetBytes()) {
+				// An answer to our st (AUD-FINAL I2): a live block we are
+				// applying lacks it, so it is stored even when the pool
+				// cannot take it.
+				res = admitSolicited(t)
+				if res == storedSolicited {
+					solicited++
+				}
+			} else {
+				res = admitToPool(t)
+			}
+			switch res {
 			case refusedHeight, refusedUnpayable:
 				unpayable++ // counted together, as before the refactor
 			case refusedBelowMinStaking:
@@ -162,6 +178,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			if dropped := notePoolFullDrop(); dropped > 0 {
 				logger.GetLogger().Printf("transaction pool full: %d gossip message(s) carried transactions that do not outbid the cheapest pooled one since the last report", dropped)
 			}
+		}
+		if solicited > 0 {
+			logger.GetLogger().Printf("tx: stored %d requested body(ies) of a live block's missing transaction(s) outside the pool", solicited)
 		}
 		if total := noteUnverifiableDropped(unverifiable); total > 0 {
 			logger.GetLogger().Printf("rejected %d gossiped transaction(s) over the last ~%s: signature does not verify or the sender may not send it (Verify)", total, unpayableLogPeriod)
@@ -385,8 +404,13 @@ func OnMessage(addr [4]byte, m []byte) {
 		logger.GetLogger().Printf("bz: inflated to %d bytes", len(raw))
 		OnMessage(addr, raw)
 	case "st":
+		// The answer goes under the transaction topic whatever field the
+		// request used (AUD-FINAL I2): requests are sent under TT, and the
+		// requester's tx handler takes TT only - an answer under another
+		// field would be refused and its sender charged.
 		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
-		for topic, v := range txn {
+		for _, v := range txn {
+			topic := tcpip.TransactionTopic
 			txs := []transactionsDefinition.Transaction{}
 			for _, hs := range v {
 				// First try to load from Pool
@@ -474,6 +498,7 @@ const (
 	refusedLock
 	refusedSignature
 	refusedPoolFull
+	storedSolicited
 )
 
 // poolAdmitsPriority is the full-pool guard (NP-H9); a variable so a test can
@@ -504,6 +529,8 @@ func (a admission) String() string {
 		return "transaction would be held in the escrow or multisig pool and does not pay its hold fee, or is an approval no signer of a pending transaction may send"
 	case refusedStore:
 		return "the node could not store the transaction"
+	case storedSolicited:
+		return "stored for a block being applied, outside the pool"
 	}
 	return "admitted"
 }
@@ -538,6 +565,12 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 		return refusedSignature
 	}
+	return admitVerified(t)
+}
+
+// admitVerified is admitToPool after the full-pool guard and the signature
+// check: the pool rules and the insertion.
+func admitVerified(t transactionsDefinition.Transaction) admission {
 	if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
 		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
 		return alreadyKnown
@@ -606,6 +639,48 @@ func admitToPool(t transactionsDefinition.Transaction) admission {
 	// second, batched; forwarding each one immediately flooded the send
 	// channel with duplicates of the next delta batch.
 	return admitted
+}
+
+// admitSolicited takes the answer to one of our st requests (AUD-FINAL I2):
+// the body of a transaction a live block we are applying lacks. It is
+// verified as admitToPool verifies, and the expectation is consumed only by a
+// body that verifies, so a forged answer does not shut out the honest one. A
+// pool with room (or one it outbids) admits it as gossip would; otherwise -
+// a full pool of better-paying transactions, a sender whose pooled spend
+// already covers its balance - its body is stored in D0 anyway, as a bx body
+// is, since the block needs it whatever the pool holds. The D0 sweep keeps it
+// for the expectation window (KeepSolicitedBody).
+func admitSolicited(t transactionsDefinition.Transaction) admission {
+	h := t.Hash.GetBytes()
+	if !t.HashMatchesBody() {
+		return refusedSignature
+	}
+	if transactionsPool.PoolsTx.TransactionExists(h) ||
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h) ||
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h) {
+		takeLiveExpected(h)
+		return alreadyKnown
+	}
+	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
+		return refusedSignature
+	}
+	if !takeLiveExpected(h) {
+		return alreadyKnown // a concurrent answer took it
+	}
+	keepUntil := expectedBodiesNow().Add(expectedBodyForget)
+	if admissibleTxHeight(t.GetHeight()) && poolAdmitsPriority(t.GetGasPrice()) {
+		if res := admitVerified(t); res == admitted || res == alreadyKnown {
+			// Pooled: a later eviction must not sweep it before the block.
+			transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)
+			return res
+		}
+	}
+	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		logger.GetLogger().Println("storing a requested body:", err)
+		return refusedStore
+	}
+	transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)
+	return storedSolicited
 }
 
 // AdmitLocalTransactions admits transactions submitted by the local wallet

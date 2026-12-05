@@ -2,6 +2,7 @@ package transactionsPool
 
 import (
 	"sync/atomic"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
@@ -83,8 +84,22 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 	tp.released = make(map[[common.HashLength]byte]struct{})
 	tp.rwmutex.Unlock()
 	deleted := 0
+	now := SweepNow()
+	var keep [][common.HashLength]byte
 	for h := range released {
 		hb := h[:]
+		// A solicited body inside its window stays released for a later
+		// sweep (AUD-FINAL I2): its block may still be applied.
+		tp.rwmutex.Lock()
+		if until, ok := tp.solicited[h]; ok {
+			if now.Before(until) {
+				keep = append(keep, h)
+				tp.rwmutex.Unlock()
+				continue
+			}
+			delete(tp.solicited, h)
+		}
+		tp.rwmutex.Unlock()
 		if _, included := IncludedTxHeight(hb); included ||
 			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hb) ||
 			PoolTxEscrow.HasTransaction(hb) || PoolTxMultiSign.HasTransaction(hb) {
@@ -98,6 +113,13 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 			} else {
 				deleted++
 			}
+		}
+		tp.rwmutex.Unlock()
+	}
+	if len(keep) > 0 {
+		tp.rwmutex.Lock()
+		for _, h := range keep {
+			tp.released[h] = struct{}{}
 		}
 		tp.rwmutex.Unlock()
 	}
@@ -172,4 +194,34 @@ func sweepAndLog() int {
 		logger.GetLogger().Printf("deleted %d stored body(ies) of transaction(s) that left the pool unincluded", n)
 	}
 	return n
+}
+
+// SweepNow is the sweep's clock; a variable so tests can move it.
+var SweepNow = time.Now
+
+// KeepSolicitedBody records a body this node stored because a block it is
+// applying lacked it (AUD-FINAL I2, the answer to an st request): until
+// keepUntil the sweep leaves it alone even when the pool releases its hash -
+// gossip may admit the same transaction and evict it before the block
+// applies. The hash is also released, so a body whose block never applies is
+// swept once the window has passed (an included one carries IX and is kept).
+func (tp *TransactionPool) KeepSolicitedBody(hash []byte, keepUntil time.Time) {
+	if tp.typePool != 0 {
+		return
+	}
+	h := [common.HashLength]byte{}
+	copy(h[:], hash)
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	tp.solicited[h] = keepUntil
+	tp.released[h] = struct{}{} // past the cap too: bounded by the requests
+}
+
+// ReleaseForTest releases hash as a pool exit would.
+func (tp *TransactionPool) ReleaseForTest(hash []byte) {
+	h := [common.HashLength]byte{}
+	copy(h[:], hash)
+	tp.rwmutex.Lock()
+	tp.releaseLocked(h)
+	tp.rwmutex.Unlock()
 }

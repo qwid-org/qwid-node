@@ -8,6 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"sort"
 	"sync"
+	"time"
 )
 
 var (
@@ -73,7 +74,10 @@ type TransactionPool struct {
 	// without being included (evicted, dropped, flushed). Their D0 bodies are
 	// deleted by SweepReleasedBodies (audit 2026-12-04, D0 leak).
 	released map[[common.HashLength]byte]struct{}
-	rwmutex  sync.RWMutex
+	// solicited holds, per body stored for a block being applied (an st
+	// answer), the time until which the sweep keeps it (KeepSolicitedBody).
+	solicited map[[common.HashLength]byte]time.Time
+	rwmutex   sync.RWMutex
 }
 
 // txSpend is the balance a pooled transaction commits from its sender:
@@ -122,6 +126,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		items:              map[[common.HashLength]byte]*Item{},
 		pendingBySender:    make(map[[common.AddressLength]byte]int64),
 		released:           make(map[[common.HashLength]byte]struct{}),
+		solicited:          make(map[[common.HashLength]byte]time.Time),
 		typePool:           typePool,
 		maxTransactions:    maxTransactions,
 	}
