@@ -155,7 +155,8 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 
 	// 2. The owner assembles the config; the first operator signs it.
 	// An ordinary address nobody has a key for yet (mostly-zero addresses
-	// are the delegated and DEX accounts).
+	// - a number in the first two bytes, zeros after - are the delegated,
+	// reward and DEX accounts).
 	bare := common.IdentityAddress(common.Address{ByteValue: [common.AddressLength]byte{1}}, common.Address{ByteValue: [common.AddressLength]byte{2}})
 	cfgDir := filepath.Join(home, ".qwid", "genesis", "config")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {

@@ -148,12 +148,16 @@ Copy the genesis config of the live public testnet:
 
     cp genesis/config/genesis_internal_tests.json ~/.qwid/genesis/config/genesis.json
 
-If you edit a genesis config (you are creating a new network), its top-level
-`signature` must be made again: start the node on an empty database with that
-config as `~/.qwid/genesis/config/genesis.json` and the operator's wallet; it
-prints `Block Signature: <hex>` and stops. Put the hex into the file's
-`"signature"`. Changing any other field changes the network (its ChainTag), but
-not the signature field.
+Since stage 2B the shipped configs no longer load: their addresses predate
+identity addresses (an address derived from a wallet's two keys), and the
+chain owner regenerates them with the operators' wallets. To build, sign and
+check a new genesis config (a new network or a restart), follow
+`docs/genesis-procedure.md`: each operator prints its identity address and
+both public keys with `go run ./cmd/genesisTool keys -wallet N`, the owner
+assembles the config with a new `date`, the genesis operator signs it with
+`go run ./cmd/genesisTool sign -genesis genesis.json -wallet N`, and every
+operator checks `go run ./cmd/genesisTool tag -genesis genesis.json` gives the
+same ChainTag.
 
 Copy env file and change accordingly.
 

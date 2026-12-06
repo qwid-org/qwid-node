@@ -26,8 +26,10 @@ type GenesisStaking struct {
 	ReleasedPerBlock   int64  `json:"released_per_block"`
 	DelegatedAccount   int16  `json:"delegated_account"`
 	OperationalAccount bool   `json:"operational_account"`
-	PubKey             string `json:"pub_key"`
-	PubKey2            string `json:"pub_key_2,omitempty"`
+	// pub_key and pub_key_2 make the entry's identity, which Account must
+	// equal; both or neither (a bare address).
+	PubKey  string `json:"pub_key"`
+	PubKey2 string `json:"pub_key_2,omitempty"`
 }
 
 type GenesisTransactions struct {
@@ -36,7 +38,7 @@ type GenesisTransactions struct {
 	LockedAmount            int64  `json:"locked_amount"`
 	ReleasedPerBlock        int64  `json:"released_per_block"`
 	DelegatedAccount        int16  `json:"delegated_account"`
-	PubKey                  string `json:"pub_key"`
+	PubKey                  string `json:"pub_key"` // ignored (stage 2B): genesis transactions register no key
 	Signature               string `json:"signature"`
 	EscrowTransactionsDelay int64  `json:"escrow_transactions_delay"`
 	MultiSignNumber         uint8  `json:"multi_sign_number"`
@@ -69,12 +71,10 @@ type Genesis struct {
 	Transactions            []GenesisTransactions `json:"transactions"`
 	Signature               string                `json:"signature"`
 	OperatorPubKey          string                `json:"operator_pub_key"`
-	// The operator's secondary key, registered under the operator identity.
-	// Optional (omitempty keeps the digest of configs without it unchanged),
-	// but the dual-key rule lets an identity send nothing but key
-	// registrations until it holds both keys, so without it - or a pub_key_2
-	// on the operator's own staking entry - the operator's first act must be
-	// registering its spare.
+	// The operator's second key. Required (stage 2B): the operator's
+	// identity is IdentityAddress of the ids of operator_pub_key and this key.
+	// omitempty only keeps the digest of configs without it (the pinned test
+	// config) as it was; such a config is refused at load.
 	OperatorPubKey2              string `json:"operator_pub_key_2,omitempty"`
 	MaxTransactionDelay          int64  `json:"max_transaction_delay"`
 	MaxTransactionInMultiSigPool int64  `json:"max_transaction_in_multi_sig_pool"`
