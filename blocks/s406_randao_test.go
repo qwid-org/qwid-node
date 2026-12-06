@@ -30,8 +30,8 @@ func randaoParent(height int64) Block {
 	return p
 }
 
-// withOperatorCommit gives operator a staking entry in delegated account 1
-// holding a RANDAO commitment to seed made at commitHeight (0: none).
+// withOperatorCommit gives operator a staking entry in delegated account 1,
+// and the account a RANDAO commitment to seed made at commitHeight (0: none).
 func withOperatorCommit(t *testing.T, operator common.Address, seed []byte, commitHeight int64) {
 	t.Helper()
 	saved := account.StakingAccounts
@@ -41,11 +41,11 @@ func withOperatorCommit(t *testing.T, operator common.Address, seed []byte, comm
 		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
 	}
 	sa := account.StakingAccount{Address: operator.ByteValue, StakedBalance: 1, OperationalAccount: true}
-	if commitHeight > 0 {
-		copy(sa.RandCommit[:], RandaoCommitment(seed).GetBytes())
-		sa.RandCommitHeight = commitHeight
-	}
 	account.StakingAccounts[1].AllStakingAccounts[operator.ByteValue] = sa
+	if commitHeight > 0 {
+		copy(account.StakingAccounts[1].RandCommit[:], RandaoCommitment(seed).GetBytes())
+		account.StakingAccounts[1].RandCommitHeight = commitHeight
+	}
 }
 
 func TestRandaoStatelessRules(t *testing.T) {
@@ -150,7 +150,7 @@ func TestRandaoApplyRecordsTheNewCommitment(t *testing.T) {
 	if err := applyRandaoCommit(b10); err != nil {
 		t.Fatal(err)
 	}
-	commit, h := account.GetRandCommit(1, op.ByteValue)
+	commit, h := account.GetRandCommit(1)
 	if h != 10 || !bytes.Equal(commit[:], RandaoCommitment(seedOf(6)).GetBytes()) {
 		t.Fatalf("commitment not recorded: height %d", h)
 	}

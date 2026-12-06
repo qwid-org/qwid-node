@@ -190,7 +190,7 @@ func signedForkBlockWithTxs(t *testing.T, h int64, parent blocks.Block, txs []co
 	}
 	bl.BaseBlock.BaseHeader.Signature = sig
 	// The block nonce (F-CONS-01); difficulty 7 wins every second.
-	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(bl.GetBlockTimeStamp(), op,
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(bl.GetBlockTimeStamp(),
 		bl.GetHeader().DelegatedAccount, parent, h)
 	hash, err := bl.CalcBlockHash()
 	if err != nil {

@@ -51,7 +51,9 @@ makes an honest account wait without a way to see why.
   schedules when the owner regenerates them.
 - An account with no operator gets its first one at once - amended in Task 3 fix
   round 1 (controller's ruling): only when it holds no stake besides the candidate's
-  own; with other stakers' stake in it the first operator waits the day too. While
+  own; with other stakers' stake in it the first operator waits the day too. Amended
+  in Task 4: "holds" is judged as of the parent block, so a stake someone else places
+  in the same block (a front-run) does not delay it. While
   the current operator holds no operational stake (or there is none), a change of
   candidate does not restart the clock.
 
@@ -85,8 +87,12 @@ State, per delegated account (`StakingAccountsType`), in the state root and snap
   address (today's order). One function; the duplicate in `GetStakedInDelegatedAccount`
   goes.
 - **Recording.** candidate == `Operator`: pending is cleared. `Operator` is "none"
-  (zero address) AND the account holds no stake other than the candidate's own entry
-  (a new or fully abandoned account), or the block is the genesis: the candidate
+  (zero address) AND the account held no stake other than the candidate's own entry
+  before this block - judged on the parent's state, so stake another address places
+  in the same block (a front-run of the candidate's first stake) does not count,
+  while stake others held before it does even if they leave in it (Task 4, from the
+  Task 3 re-review); a third-party lock into the candidate's entry counts as that
+  entry (a new or fully abandoned account), or the block is the genesis: the candidate
   becomes `Operator` at once, nothing pending - there is nobody to protect. With any
   other staker's stake in the account (delegators, locked or not) the first operator
   is a normal pending change: `ProducerStakeMatured` judges the account's stake, not

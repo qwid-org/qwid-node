@@ -34,7 +34,8 @@ import (
 // MinNumberOfBlocksInStake, parentHeight] - exactly what ProducerStakeMatured
 // subtracts for the block after parentHeight (account.MaturityWindowDeposits).
 // Stage 2C: each non-empty delegated account's stored Operator,
-// PendingOperator and PendingSince (account.OperatorAt reads them).
+// PendingOperator and PendingSince (account.OperatorAt reads them), and its
+// RANDAO commitment (RandCommit, RandCommitHeight - the account's, GOV-03).
 // The rest of the staking detail log (rewards, withdrawals, older deposits,
 // the folded aggregate at key 0) stays out. parentHeight is the height of the
 // block whose resulting state is hashed: the producer passes its lastBlock's
@@ -108,6 +109,9 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 		w.bytes(account.StakingAccounts[id].Operator[:])
 		w.bytes(account.StakingAccounts[id].PendingOperator[:])
 		w.i64(account.StakingAccounts[id].PendingSince)
+		// Stage 2C (GOV-03): the account's RANDAO commitment.
+		w.bytes(account.StakingAccounts[id].RandCommit[:])
+		w.i64(account.StakingAccounts[id].RandCommitHeight)
 		w.i64(int64(len(all)))
 		for _, k := range sortedAddrKeys(all) {
 			sa := all[k]
@@ -128,8 +132,6 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 			w.bool(sa.OperationalAccount)
 			w.i64(sa.OperationalSince)
 			w.i64(sa.LastStakeHeight)
-			w.bytes(sa.RandCommit[:])
-			w.i64(sa.RandCommitHeight)
 			// M9: the deposits ProducerStakeMatured (and attester
 			// eligibility) subtract for the block after parentHeight.
 			deposits := account.MaturityWindowDeposits(sa, parentHeight, common.MinNumberOfBlocksInStake)

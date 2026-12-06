@@ -34,11 +34,6 @@ type StakingAccount struct {
 	OperationalSince int64                     `json:"operational_since,omitempty"`
 	LastStakeHeight  int64                     `json:"last_stake_height,omitempty"`
 	StakingDetails   map[int64][]StakingDetail `json:"staking_details,omitempty"` // block number as key of map
-	// RandCommit is the RANDAO commitment this operator made in the last block
-	// it produced, at height RandCommitHeight (0: none). Its next block must
-	// reveal the seed behind it (S4-06, blocks/randao.go).
-	RandCommit       [common.HashLength]byte `json:"rand_commit,omitempty"`
-	RandCommitHeight int64                   `json:"rand_commit_height,omitempty"`
 }
 
 type StakingDetail struct {
@@ -303,9 +298,10 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	da := common.GetDelegatedAccountAddress(int16(delegatedAccount))
 	copy(acc.DelegatedAccount[:], da.GetBytes())
 	copy(acc.Address[:], accb[:])
+	// Marked before the write: the first mark reads the parent's stakers.
+	markOperatorTouched(delegatedAccount)
 	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	StakingAccounts[delegatedAccount].StakeChangedAt = stakingTime
-	markOperatorTouched(delegatedAccount)
 	return nil
 }
 
@@ -516,9 +512,10 @@ func Unstake(accb []byte, amount int64, height int64, stakingTime int64, delegat
 	acc.StakingDetails[height] = append(acc.StakingDetails[height], sd)
 	pruneStakingDetails(&acc, height)
 
+	// Marked before the write: the first mark reads the parent's stakers.
+	markOperatorTouched(delegatedAccount)
 	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	StakingAccounts[delegatedAccount].StakeChangedAt = stakingTime
-	markOperatorTouched(delegatedAccount)
 	return nil
 }
 
@@ -642,9 +639,6 @@ func (sa StakingAccount) Marshal() []byte {
 	// Unstake, so it is consensus data and has to round-trip. Appended last,
 	// for the same backward-compatible reason as OperationalSince.
 	buffer.Write(common.GetByteInt64(sa.LastStakeHeight))
-	// RANDAO commitment (S4-06), consensus data, appended last.
-	buffer.Write(sa.RandCommit[:])
-	buffer.Write(common.GetByteInt64(sa.RandCommitHeight))
 	// Lock records (stage 2C), one per lock in LockedAmount's order: sender
 	// (20 bytes) and slot mask (1 byte), after their count. Appended last.
 	buffer.Write(common.GetByteInt64(int64(numLocked)))
@@ -742,10 +736,6 @@ func (sa *StakingAccount) Unmarshal(data []byte) error {
 	if buffer.Len() >= 8 {
 		sa.LastStakeHeight = common.GetInt64FromByte(buffer.Next(8))
 	}
-	if buffer.Len() >= common.HashLength+8 {
-		copy(sa.RandCommit[:], buffer.Next(common.HashLength))
-		sa.RandCommitHeight = common.GetInt64FromByte(buffer.Next(8))
-	}
 	return sa.unmarshalLockRecords(buffer)
 }
 
@@ -776,31 +766,40 @@ func (sa *StakingAccount) unmarshalLockRecords(buffer *bytes.Buffer) error {
 	return nil
 }
 
-// GetRandCommit returns the RANDAO commitment (and its height, 0 for none) of
-// address's staking entry in delegated account n.
-func GetRandCommit(n int, address [common.AddressLength]byte) ([common.HashLength]byte, int64) {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	sa, ok := StakingAccounts[n].AllStakingAccounts[address]
-	if !ok {
+// GetRandCommit returns the RANDAO commitment of delegated account n and the
+// height of the block that made it (0: none).
+func GetRandCommit(n int) ([common.HashLength]byte, int64) {
+	if n <= 0 || n >= len(StakingAccounts) {
 		return [common.HashLength]byte{}, 0
 	}
-	return sa.RandCommit, sa.RandCommitHeight
+	StakingRWMutex.RLock()
+	defer StakingRWMutex.RUnlock()
+	return StakingAccounts[n].RandCommit, StakingAccounts[n].RandCommitHeight
 }
 
-// SetRandCommit records the RANDAO commitment address made in the block at
-// height, replacing the one that block revealed.
-func SetRandCommit(n int, address [common.AddressLength]byte, commit [common.HashLength]byte, height int64) error {
+// SetRandCommit records the RANDAO commitment the block at height made for
+// delegated account n, replacing the one that block revealed.
+func SetRandCommit(n int, commit [common.HashLength]byte, height int64) error {
+	if n <= 0 || n >= len(StakingAccounts) {
+		return fmt.Errorf("no delegated account %d for a RANDAO commitment", n)
+	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
-	sa, ok := StakingAccounts[n].AllStakingAccounts[address]
-	if !ok {
-		return fmt.Errorf("no staking entry for the block operator in delegated account %d", n)
-	}
-	sa.RandCommit = commit
-	sa.RandCommitHeight = height
-	StakingAccounts[n].AllStakingAccounts[address] = sa
+	StakingAccounts[n].RandCommit = commit
+	StakingAccounts[n].RandCommitHeight = height
 	return nil
+}
+
+// ClearRandCommit removes delegated account n's RANDAO commitment: its next
+// block reveals nothing. Called when a new operator is promoted.
+func ClearRandCommit(n int) {
+	if n <= 0 || n >= len(StakingAccounts) {
+		return
+	}
+	StakingRWMutex.Lock()
+	defer StakingRWMutex.Unlock()
+	StakingAccounts[n].RandCommit = [common.HashLength]byte{}
+	StakingAccounts[n].RandCommitHeight = 0
 }
 
 // GetStakedInDelegatedAccount returns the staking accounts of n, the total

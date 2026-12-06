@@ -47,7 +47,7 @@ func signedTestBlock(t *testing.T, k stageBKey, h int64, parent Block, stateRoot
 	bl.BaseBlock.BaseHeader.BodyHash = body
 	msg := bl.BaseBlock.BaseHeader.GetBytesWithoutSignature()
 	if h > 0 {
-		bl.BaseBlock.BaseHeader.SignatureMessage = NonceMessage(bl.BaseBlock.BlockTimeStamp, k.addr, bl.GetHeader().DelegatedAccount, parent, h)
+		bl.BaseBlock.BaseHeader.SignatureMessage = NonceMessage(bl.BaseBlock.BlockTimeStamp, bl.GetHeader().DelegatedAccount, parent, h)
 	} else {
 		bl.BaseBlock.BaseHeader.SignatureMessage = msg
 	}
@@ -218,7 +218,7 @@ func resealTestBlock(t *testing.T, k stageBKey, bl Block) Block {
 	if bl.GetHeader().Height == 0 {
 		bl.BaseBlock.BaseHeader.SignatureMessage = msg
 	} else if parent, ok := resealParents[bl.GetHeader().PreviousHash]; ok {
-		bl.BaseBlock.BaseHeader.SignatureMessage = NonceMessage(bl.BaseBlock.BlockTimeStamp, k.addr, bl.GetHeader().DelegatedAccount, parent, bl.GetHeader().Height)
+		bl.BaseBlock.BaseHeader.SignatureMessage = NonceMessage(bl.BaseBlock.BlockTimeStamp, bl.GetHeader().DelegatedAccount, parent, bl.GetHeader().Height)
 	}
 	bl.BaseBlock.BlockHeaderHash, _ = bl.BaseBlock.BaseHeader.CalcHash()
 	bl.BlockHash, _ = bl.CalcBlockHash()

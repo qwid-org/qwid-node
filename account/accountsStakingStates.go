@@ -22,6 +22,14 @@ type StakingAccountsType struct {
 	Operator        [common.AddressLength]byte `json:"operator"`
 	PendingOperator [common.AddressLength]byte `json:"pending_operator"`
 	PendingSince    int64                      `json:"pending_since,omitempty"`
+	// RandCommit is the RANDAO commitment made in the last block produced
+	// for this delegated account, at height RandCommitHeight (0: none). The
+	// account's next block must reveal the seed behind it (S4-06,
+	// blocks/randao.go). It is the account's, not its operator's (stage 2C,
+	// GOV-03), and a promotion of a new operator clears it: the new operator
+	// cannot open the old one's commitment.
+	RandCommit       [common.HashLength]byte `json:"rand_commit"`
+	RandCommitHeight int64                   `json:"rand_commit_height,omitempty"`
 }
 
 var StakingAccounts [256]StakingAccountsType
@@ -44,6 +52,8 @@ func (at StakingAccountsType) Marshal() []byte {
 	buffer.Write(at.Operator[:])
 	buffer.Write(at.PendingOperator[:])
 	buffer.Write(common.GetByteInt64(at.PendingSince))
+	buffer.Write(at.RandCommit[:])
+	buffer.Write(common.GetByteInt64(at.RandCommitHeight))
 
 	return buffer.Bytes()
 }
@@ -100,6 +110,11 @@ func (at *StakingAccountsType) Unmarshal(data []byte) error {
 		copy(at.Operator[:], buffer.Next(common.AddressLength))
 		copy(at.PendingOperator[:], buffer.Next(common.AddressLength))
 		at.PendingSince = common.GetInt64FromByte(buffer.Next(8))
+	}
+	// Stage 2C (GOV-03): the account's RANDAO commitment; none without it.
+	if buffer.Len() >= common.HashLength+8 {
+		copy(at.RandCommit[:], buffer.Next(common.HashLength))
+		at.RandCommitHeight = common.GetInt64FromByte(buffer.Next(8))
 	}
 
 	return nil

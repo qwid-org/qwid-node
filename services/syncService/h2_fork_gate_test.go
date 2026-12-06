@@ -185,7 +185,7 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 	seed := make([]byte, 32)
 	seed[0], seed[1] = byte(h), byte(h>>8)
 	bl.BaseBlock.RandCommit, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = blocks.RandaoFields(parent, h, nil, seed)
-	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, k.op, delegated, parent, h)
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, delegated, parent, h)
 	sealH2Block(t, k, &bl)
 	return bl
 }

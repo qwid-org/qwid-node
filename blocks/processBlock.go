@@ -960,7 +960,8 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 var recoveryMaintenance = applyRecoveryMaintenance
 
 // endOfBlockMaintenance runs after a block's transfers: the recovery
-// maintenance (expired binds, scheme breaks), then the operator step
+// maintenance (expired binds, scheme breaks - which restart the clock of
+// every pending operator change), then the operator step
 // (applyOperatorChanges), so a stake change the maintenance makes is recorded
 // in the same block and a clock it restarts is seen before promotion. It
 // returns the delegated accounts promoted.
@@ -982,13 +983,18 @@ func ApplyGenesisOperatorChanges() {
 // unstaked or locked into, then promote the changes due - those whose block
 // PendingSince + OperatorChangeDelayBlocks is the next one - so the state the
 // next block is judged against already names its operator. A change recorded
-// here cannot be due here. It runs last in block application
-// (endOfBlockMaintenance) and for genesis, before any staking snapshot of the
-// block is stored.
+// here cannot be due here. A promoted account's RANDAO commitment is cleared
+// (GOV-03): the new operator cannot open its predecessor's, so its first
+// block reveals nothing and commits afresh. It runs last in block
+// application (endOfBlockMaintenance) and for genesis, before any staking
+// snapshot of the block is stored.
 func applyOperatorChanges(height int64) []int {
 	account.RecordTouchedOperatorCandidates(height)
-	// Stage 2C hook (Task 4): the promoted accounts' RANDAO commitments.
-	return account.PromoteDueOperators(height)
+	promoted := account.PromoteDueOperators(height)
+	for _, n := range promoted {
+		account.ClearRandCommit(n)
+	}
+	return promoted
 }
 
 func RemoveAllTransactionsRelatedToBlock(newBlock Block) {

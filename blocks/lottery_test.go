@@ -12,7 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 )
 
-// The block nonce (whitepaper 3.3.3): timestamp, operator, delegated account,
+// The block nonce (whitepaper 3.3.3): timestamp, delegated account,
 // the parent's RANDAO mix and the height - and nothing the producer picks.
 func TestLotteryIgnoresWhatTheProducerChooses(t *testing.T) {
 	k, parent := headerTestSetup(t)
@@ -32,7 +32,7 @@ func TestLotteryIgnoresWhatTheProducerChooses(t *testing.T) {
 	if LotteryTicket(later, parent) == want {
 		t.Fatal("the lottery ticket does not change with the second")
 	}
-	if !bytes.Equal(bl.BaseBlock.BaseHeader.SignatureMessage, NonceMessage(bl.GetBlockTimeStamp(), k.addr, common.GetDelegatedAccountAddress(1), parent, 10)) {
+	if !bytes.Equal(bl.BaseBlock.BaseHeader.SignatureMessage, NonceMessage(bl.GetBlockTimeStamp(), common.GetDelegatedAccountAddress(1), parent, 10)) {
 		t.Fatal("the header does not carry the block nonce")
 	}
 }
@@ -83,24 +83,24 @@ func TestIntegerLotteryMatchesTheFormerRule(t *testing.T) {
 }
 
 func TestWinningSecondIsTheEarliestThatWins(t *testing.T) {
-	k, parent := headerTestSetup(t)
+	_, parent := headerTestSetup(t)
 	parent.BaseBlock.BaseHeader.Difficulty = 600 // a few winners per hundred seconds
 	del := common.GetDelegatedAccountAddress(1)
 	from, to := parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+400
-	ts, diff, ok := WinningSecond(parent, k.addr, del, 10, from, to, 0)
+	ts, diff, ok := WinningSecond(parent, del, 10, from, to, 0)
 	if !ok {
 		t.Skip("no winning second in the range for this key; cannot tell")
 	}
 	for s := from; s < ts; s++ {
 		d := AdjustDifficulty(600, s-parent.GetBlockTimeStamp())
-		if validProof(lotteryHash(NonceMessage(s, k.addr, del, parent, 10)), d) {
+		if validProof(lotteryHash(NonceMessage(s, del, parent, 10)), d) {
 			t.Fatalf("second %d wins but %d was chosen", s, ts)
 		}
 	}
 	if diff != AdjustDifficulty(600, ts-parent.GetBlockTimeStamp()) {
 		t.Fatalf("difficulty %d is not the one the chosen second implies", diff)
 	}
-	if _, _, ok := WinningSecond(parent, k.addr, del, 10, parent.GetBlockTimeStamp(), parent.GetBlockTimeStamp(), 0); ok {
+	if _, _, ok := WinningSecond(parent, del, 10, parent.GetBlockTimeStamp(), parent.GetBlockTimeStamp(), 0); ok {
 		t.Fatal("the parent's own second was offered")
 	}
 }
@@ -139,5 +139,44 @@ func TestEqualHeightPrefersTheEarlierWinner(t *testing.T) {
 	c := resealTestBlock(t, k, a) // same second, same ticket
 	if BetterAtEqualHeight(a, c, parent) == BetterAtEqualHeight(c, a, parent) && a.BlockHash != c.BlockHash {
 		t.Fatal("no strict order between two different blocks")
+	}
+}
+
+// Stage 2C (GOV-03): the ticket is the delegated account's. Two operators of
+// one account hold the same ticket in a second - moving operatorship buys no
+// other draw - and the nonce a header carries in SignatureMessage is laid
+// out as LB(domain) || second || delegated account || parent mix || height,
+// with no operator in it.
+func TestLotteryTicketIsTheDelegatedAccounts(t *testing.T) {
+	k, parent := headerTestSetup(t)
+	bl := signedTestBlock(t, k, 10, parent, common.Hash{})
+	other := bl
+	other.BaseBlock.BaseHeader.OperatorAccount = testAddress(0xE7)
+	if LotteryTicket(other, parent) != LotteryTicket(bl, parent) {
+		t.Fatal("two operators of one delegated account hold different tickets")
+	}
+	if !bytes.Equal(blockNonce(other, parent), bl.BaseBlock.BaseHeader.SignatureMessage) {
+		t.Fatal("the nonce of another operator differs from the one the header carries")
+	}
+	del := common.GetDelegatedAccountAddress(1)
+	want := common.BytesToLenAndBytes([]byte(nonceDomain))
+	want = append(want, common.GetByteInt64(bl.GetBlockTimeStamp())...)
+	want = append(want, del.GetBytes()...)
+	want = append(want, parentMix(parent).GetBytes()...)
+	want = append(want, common.GetByteInt64(10)...)
+	if !bytes.Equal(NonceMessage(bl.GetBlockTimeStamp(), del, parent, 10), want) {
+		t.Fatal("the block nonce layout is not (second, delegated account, parent mix, height)")
+	}
+	if !bytes.Equal(bl.BaseBlock.BaseHeader.SignatureMessage, want) {
+		t.Fatal("the header does not carry the block nonce")
+	}
+	parent.BaseBlock.BaseHeader.Difficulty = 600
+	from, to := parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+400
+	ts, _, ok := WinningSecond(parent, del, 10, from, to, 0)
+	if ok {
+		other.BaseBlock.BlockTimeStamp = ts
+		if !validProof(LotteryTicket(other, parent), AdjustDifficulty(600, ts-parent.GetBlockTimeStamp())) {
+			t.Fatal("the winning second of the account does not win for another operator of it")
+		}
 	}
 }

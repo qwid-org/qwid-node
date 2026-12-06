@@ -277,9 +277,25 @@ func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
 	}
 }
 
+// wantStoredOperators fails t unless delegated account 1 stores operator
+// op, pending operator pending and pending since since.
+func wantStoredOperators(t *testing.T, when string, op, pending common.Address, since int64) {
+	t.Helper()
+	gotOp, gotPending, gotSince := storedOperators(1)
+	if gotOp != op.ByteValue || gotPending != pending.ByteValue || gotSince != since {
+		t.Fatalf("%s: operator %02x pending %02x since %d, want %02x pending %02x since %d",
+			when, gotOp[19], gotPending[19], gotSince, op.ByteValue[19], pending.ByteValue[19], since)
+	}
+}
+
 // Item 4: the producer checks of block application (VerifyStakeDependent
 // and the operator check that follows it) across a promotion: block r+D-1
-// is the old operator's, block r+D the new one's.
+// is the old operator's, block r+D the new one's. Blocks r+D-2 and r+D-1
+// are applied, with the stored operator fields asserted after each, so a
+// promotion a block early or late fails. Stage 2C (GOV-03): the RANDAO
+// commitment is the account's; the promotion at the end of r+D-1 clears the
+// one the old operator made there, so the new operator's first block
+// reveals nothing - and may not.
 func TestBlockProducerAcrossAPromotion(t *testing.T) {
 	logger.InitLogger()
 	initTestStaking()
@@ -296,18 +312,134 @@ func TestBlockProducerAcrossAPromotion(t *testing.T) {
 	}
 	applyOperatorChanges(r)
 	d := common.OperatorChangeDelayBlocks
-	if err := checkBlockProducer(operatorBlock(r+d-1, a), Block{}); err != nil {
+	wantStoredOperators(t, "after block r", a, b, r)
+
+	// Block r+D-2, the old operator's, commits to seed 1.
+	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-3), r+d-2, a, nil, seedOf(1)), Block{}); err != nil {
+		t.Fatalf("block r+D-2 by the old operator refused: %v", err)
+	}
+	applyBlock(t, randaoBlock(randaoParent(r+d-3), r+d-2, a, nil, seedOf(1)))
+	wantStoredOperators(t, "after block r+D-2", a, b, r)
+	if _, h := account.GetRandCommit(1); h != r+d-2 {
+		t.Fatalf("the account's commitment is from %d, want %d", h, r+d-2)
+	}
+
+	oldLast := randaoBlock(randaoParent(r+d-2), r+d-1, a, seedOf(1), seedOf(2))
+	if err := checkBlockProducer(oldLast, Block{}); err != nil {
 		t.Fatalf("block r+D-1 by the old operator refused: %v", err)
 	}
-	if err := checkBlockProducer(operatorBlock(r+d-1, b), Block{}); err == nil {
+	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-2), r+d-1, b, seedOf(1), seedOf(3)), Block{}); err == nil {
 		t.Fatal("block r+D-1 by the new operator accepted")
 	}
 	// Apply block r+D-1 (the old operator's) to the end of the block.
-	applyBlock(t, operatorBlock(r+d-1, a))
-	if err := checkBlockProducer(operatorBlock(r+d, a), Block{}); err == nil {
+	applyBlock(t, oldLast)
+	wantStoredOperators(t, "after block r+D-1", b, common.Address{}, 0)
+	if c, h := account.GetRandCommit(1); h != 0 || c != ([common.HashLength]byte{}) {
+		t.Fatalf("the promotion left the old operator's commitment from %d", h)
+	}
+
+	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-1), r+d, a, seedOf(2), seedOf(4)), Block{}); err == nil {
 		t.Fatal("block r+D by the old operator accepted")
 	}
-	if err := checkBlockProducer(operatorBlock(r+d, b), Block{}); err != nil {
+	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-1), r+d, b, nil, seedOf(5)), Block{}); err != nil {
 		t.Fatalf("block r+D by the new operator refused: %v", err)
+	}
+	if checkBlockProducer(randaoBlock(randaoParent(r+d-1), r+d, b, seedOf(2), seedOf(5)), Block{}) == nil {
+		t.Fatal("the new operator's first block revealed the old operator's seed")
+	}
+	newFirst := randaoBlock(randaoParent(r+d-1), r+d, b, nil, seedOf(5))
+	applyBlock(t, newFirst)
+	wantStoredOperators(t, "after block r+D", b, common.Address{}, 0)
+	// From then on the new operator reveals its own commitments.
+	if err := checkBlockProducer(randaoBlock(randaoParent(r+d), r+d+1, b, seedOf(5), seedOf(6)), Block{}); err != nil {
+		t.Fatalf("block r+D+1 opening the new operator's commitment refused: %v", err)
+	}
+}
+
+// Stage 2C, spec section 1 "Scheme break": a block that marks a scheme as
+// broken restarts the clock of every pending operator change in its
+// recovery maintenance, before its own operator step - a change due at the
+// end of that block is not promoted. A rewind below it restores the old
+// clock; the same block without the break promotes.
+func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	initTestStaking()
+	min := common.MinStakingForNode
+	a, b := testAddress(0xC1), testAddress(0xC2)
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	const r = int64(100)
+	account.ResetOperatorTriggers()
+	if err := account.Stake(b.GetBytes(), 2*min, r, 2, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(r)
+	brk := r + common.OperatorChangeDelayBlocks - 1
+	if err := account.StoreStakingAccounts(brk - 1); err != nil {
+		t.Fatal(err)
+	}
+	primary, spare := liveCfg(t)
+	parent := blockWithEnc(brk-1, primary, spare)
+	pause := blockWithEnc(brk, encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true), spare)
+	if !schemeBroken(pause, parent) {
+		t.Fatal("setup: the block does not mark a scheme as broken")
+	}
+	if got := endOfBlockMaintenance(pause, parent); len(got) != 0 {
+		t.Fatalf("the breaking block promoted %v", got)
+	}
+	wantStoredOperators(t, "after the break", a, b, brk)
+	if !account.IsTop128StakingNode(1, a, brk+1) {
+		t.Fatal("the old operator does not operate the block after the break")
+	}
+
+	if err := account.LoadStakingAccounts(brk - 1); err != nil {
+		t.Fatal(err)
+	}
+	wantStoredOperators(t, "after the rewind", a, b, r)
+	if got := endOfBlockMaintenance(blockWithEnc(brk, primary, spare), parent); len(got) != 1 {
+		t.Fatalf("without the break block r+D-1 promoted %v", got)
+	}
+	wantStoredOperators(t, "without the break", b, common.Address{}, 0)
+}
+
+// The state root commits to the delegated account's RANDAO commitment.
+func TestStateRootCoversTheAccountsRandaoCommitment(t *testing.T) {
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	initTestAccounts()
+	initTestStaking()
+	staker := testAddress(0xC1)
+	if err := account.Stake(staker.GetBytes(), common.MinStakingForNode, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	root := func() common.Hash {
+		t.Helper()
+		h, err := ComputeStateRoot(50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := root()
+	var c [common.HashLength]byte
+	c[3] = 7
+	if err := account.SetRandCommit(1, c, 0); err != nil {
+		t.Fatal(err)
+	}
+	if root() == base {
+		t.Error("the state root does not cover the commitment")
+	}
+	if err := account.SetRandCommit(1, [common.HashLength]byte{}, 45); err != nil {
+		t.Fatal(err)
+	}
+	if root() == base {
+		t.Error("the state root does not cover the commitment's height")
+	}
+	account.ClearRandCommit(1)
+	if root() != base {
+		t.Fatal("the state root is not a function of the staking state")
 	}
 }

@@ -180,6 +180,13 @@ func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 		if n := voidHeldCommitmentRegistrations(h); n > 0 {
 			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d commitment change(s) held in escrow or awaiting approvals", h, n)
 		}
+		// Stage 2C: a stake a forger placed gets no head start over the
+		// owners' reaction - every pending operator change counts its day
+		// from the break. Before this block's operator step, so a change
+		// due at its end is not promoted.
+		if n := account.RestartPendingOperatorChanges(h); n > 0 {
+			logger.GetLogger().Printf("signature scheme marked broken at block %d: restarted %d pending operator change(s)", h, n)
+		}
 	}
 }
 

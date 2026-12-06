@@ -54,7 +54,7 @@ func ProducerMayTry(lastBlock blocks.Block, height int64) bool {
 	// exactly (CreateBlockFromNonceMessage).
 	a := blocks.CandidateAttestationCount(lastBlock, height, common.GetDelegatedAccount(),
 		oracles.GenerateOracleProofs(height), oracles.GenerateAttestations(height))
-	_, _, ok := blocks.WinningSecond(lastBlock, w.MainAddress, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, a)
+	_, _, ok := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, a)
 	return ok
 }
 
@@ -112,14 +112,14 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	attestations := blocks.AuthorizedAttestations(oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID)
 	attested := blocks.CandidateAttestationCount(lastBlock, heightTransaction, common.GetDelegatedAccount(), oracleProofs, attestations)
 	now := common.GetCurrentTimeStampInSecond()
-	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, myWallet.MainAddress, common.GetDelegatedAccount(),
+	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(),
 		heightTransaction, now-producerLookbackSeconds, now, attested)
 	if !won {
 		return blocks.Block{}, blocks.ErrNoWinningSecond
 	}
 	// The producer share plus one slot per embedded attestation.
 	supply := lastBlock.GetBlockSupply() + blocks.MintedReward(account.GetReward(lastBlock.GetBlockSupply()), len(attestations))
-	nonceMessage := blocks.NonceMessage(blockTimeStamp, myWallet.MainAddress, common.GetDelegatedAccount(), lastBlock, heightTransaction)
+	nonceMessage := blocks.NonceMessage(blockTimeStamp, common.GetDelegatedAccount(), lastBlock, heightTransaction)
 	rootMerkleTrie := common.Hash{}
 	rootMerkleTrie.Set(merkleTrie.GetRootHash())
 	// The body is fixed BEFORE the header is signed: the signature now covers
@@ -293,7 +293,7 @@ var ErrRandaoSeedUnavailable = errors.New("cannot derive this node's RANDAO seed
 
 // randaoForBlockOf is randaoForBlock for delegated account n.
 func randaoForBlockOf(w *wallet.Wallet, n int, lastBlock blocks.Block, height int64) (reveal []byte, commit, mix common.Hash, rand int64, err error) {
-	held, heldAt := account.GetRandCommit(n, w.MainAddress.ByteValue)
+	held, heldAt := account.GetRandCommit(n)
 	if blocks.RevealDue(heldAt, height) {
 		seed, serr := w.RandaoSeed(heldAt)
 		if serr != nil {

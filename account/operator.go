@@ -19,11 +19,33 @@ import (
 // stand, so every node and every snapshot agree. Guarded by StakingRWMutex.
 var operatorTouched [256]bool
 
-// markOperatorTouched: the caller holds StakingRWMutex for writing.
+// stakersBefore[n] is, for an account marked in the block being applied, the
+// set of addresses that held stake in it before the block's first change to
+// it - the parent's stakers. "The account holds no stake but the candidate's
+// own" is judged on it (recordOperatorCandidate), so stake someone else puts
+// in during the same block - a front-run of the candidate's first stake -
+// cannot turn a fresh account's first operator into a day's wait. Guarded by
+// StakingRWMutex.
+var stakersBefore [256]map[[common.AddressLength]byte]bool
+
+// markOperatorTouched marks n. The caller holds StakingRWMutex for writing
+// and calls it BEFORE writing its change to n's entries, and only once the
+// change can no longer fail: the first mark of n in a block takes the
+// parent's stakers from the entries as they still are.
 func markOperatorTouched(n int) {
-	if n > 0 && n < len(operatorTouched) {
-		operatorTouched[n] = true
+	if n <= 0 || n >= len(operatorTouched) {
+		return
 	}
+	if !operatorTouched[n] {
+		before := map[[common.AddressLength]byte]bool{}
+		for address, staking := range StakingAccounts[n].AllStakingAccounts {
+			if staking.StakedBalance != 0 {
+				before[address] = true
+			}
+		}
+		stakersBefore[n] = before
+	}
+	operatorTouched[n] = true
 }
 
 // ResetOperatorTriggers forgets the accounts marked so far. Block application
@@ -33,6 +55,7 @@ func ResetOperatorTriggers() {
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
 	operatorTouched = [256]bool{}
+	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
 }
 
 // RecordTouchedOperatorCandidates records the candidate of every delegated
@@ -43,19 +66,22 @@ func RecordTouchedOperatorCandidates(height int64) {
 	defer StakingRWMutex.Unlock()
 	for n := 1; n < len(operatorTouched); n++ {
 		if operatorTouched[n] {
-			recordOperatorCandidate(&StakingAccounts[n], height)
+			recordOperatorCandidate(&StakingAccounts[n], height, stakersBefore[n])
 		}
 	}
 	operatorTouched = [256]bool{}
+	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
 }
 
 // RecordOperatorCandidate records, at the end of the block at height, the
 // candidate of delegated account n against its stored operator (spec section
 // 1, "Recording"):
 //   - candidate == Operator: a pending change is cleared;
-//   - height 0 (genesis), or Operator is none and the account holds no stake
-//     but the candidate's own (a new or abandoned account: nobody to
-//     protect): the candidate becomes the operator at once, nothing pending;
+//   - height 0 (genesis), or Operator is none and the account held no stake
+//     but the candidate's own entry before the block (a new or abandoned
+//     account: nobody to protect; a third-party lock into the candidate's
+//     entry is that entry's stake): the candidate becomes the operator at
+//     once, nothing pending;
 //   - otherwise, a candidate other than the pending one (or no change
 //     pending) becomes PendingOperator, with PendingSince = height - unless
 //     a change is already pending and the current operator is none or holds
@@ -73,16 +99,19 @@ func RecordOperatorCandidate(n int, height int64) {
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
-	recordOperatorCandidate(&StakingAccounts[n], height)
+	recordOperatorCandidate(&StakingAccounts[n], height, nil)
 }
 
-func recordOperatorCandidate(t *StakingAccountsType, height int64) {
+// recordOperatorCandidate: before is the account's stakers before the block
+// (stakersBefore); nil when the block did not change its stake, so the
+// current entries are the parent's.
+func recordOperatorCandidate(t *StakingAccountsType, height int64, before map[[common.AddressLength]byte]bool) {
 	candidate, _ := operatorCandidateOf(t, height)
 	var none [common.AddressLength]byte
 	switch {
 	case candidate == t.Operator:
 		t.PendingOperator, t.PendingSince = none, 0
-	case height == 0 || (t.Operator == none && onlyStakeIsOwn(t, candidate)):
+	case height == 0 || (t.Operator == none && onlyStakeIsOwn(t, before, candidate)):
 		t.Operator = candidate
 		t.PendingOperator, t.PendingSince = none, 0
 	case !t.hasPendingOperator():
@@ -95,8 +124,17 @@ func recordOperatorCandidate(t *StakingAccountsType, height int64) {
 	}
 }
 
-// onlyStakeIsOwn: no entry of t but candidate's holds stake.
-func onlyStakeIsOwn(t *StakingAccountsType, candidate [common.AddressLength]byte) bool {
+// onlyStakeIsOwn: no address but candidate held stake in t before the block
+// (before, the parent's stakers; nil: t's entries are the parent's).
+func onlyStakeIsOwn(t *StakingAccountsType, before map[[common.AddressLength]byte]bool, candidate [common.AddressLength]byte) bool {
+	if before != nil {
+		for address := range before {
+			if address != candidate {
+				return false
+			}
+		}
+		return true
+	}
 	for address, staking := range t.AllStakingAccounts {
 		if address != candidate && staking.StakedBalance != 0 {
 			return false
@@ -132,6 +170,27 @@ func PromoteDueOperators(height int64) []int {
 		promoted = append(promoted, n)
 	}
 	return promoted
+}
+
+// RestartPendingOperatorChanges sets the clock of every pending operator
+// change to height (PendingSince = height) and returns how many it restarted.
+// A block that marks a signature scheme as broken calls it in its recovery
+// maintenance, before the block's own operator step: a stake a forger placed
+// gets no head start over the owners' reaction, and a change that would have
+// been promoted at the end of this block is not (spec section 1, "Scheme
+// break").
+func RestartPendingOperatorChanges(height int64) int {
+	StakingRWMutex.Lock()
+	defer StakingRWMutex.Unlock()
+	restarted := 0
+	for n := 1; n < len(StakingAccounts); n++ {
+		t := &StakingAccounts[n]
+		if t.hasPendingOperator() {
+			t.PendingSince = height
+			restarted++
+		}
+	}
+	return restarted
 }
 
 // OperatorAt is the operator of delegated account n for the block at height,

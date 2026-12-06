@@ -128,14 +128,24 @@ candidate - the operational staker with the largest `OwnStake`, then the
 earlier `OperationalSince`, then the smaller address
 (`RecordTouchedOperatorCandidates`; rewards and time are no trigger): equal to
 `Operator` clears a pending change; at genesis, or with no operator in an
-account holding no stake but the candidate's own, it becomes the operator at
-once; otherwise (a first operator among delegators' stake included) it becomes
+account that held no stake but the candidate's own entry before this block
+(as of the parent: stake others put in during the same block - a front-run -
+does not count, stake they held before does even if they leave in it; a
+third-party lock into the candidate's entry is that entry's;
+`account.stakersBefore`, taken at an account's first mark in the block), it
+becomes the operator at once; otherwise (a first operator among delegators'
+stake included) it becomes
 `PendingOperator` with `PendingSince` = this height, except that the clock
 keeps running while the current operator is none or holds no operational
 stake and a change is already pending;
 no candidate is a pending change to none (zero address). Then
 `PromoteDueOperators` makes current every change with `PendingSince +
-common.OperatorChangeDelayBlocks` (8640, ~1 day) `- 1 <=` this height. Every
+common.OperatorChangeDelayBlocks` (8640, ~1 day) `- 1 <=` this height, and the
+promoted account's RANDAO commitment is cleared (`account.ClearRandCommit`).
+A block that marks a scheme as broken restarts the clock of every pending
+change (`PendingSince` = its height, `account.RestartPendingOperatorChanges`
+in `applyRecoveryMaintenance`, before the block's operator step: a change due
+at its end is not promoted). Every
 reader takes the height of the block it judges and reads `account.OperatorAt(n,
 h)` (pending from `PendingSince + D`, else `Operator`; also on a
 `StakingSnapshot`): producer eligibility (`IsTop128StakingNode`, the two
@@ -149,11 +159,12 @@ effect; `ProducerStakeMatured` judges the account's stake, not the operator's.
 Validators recompute `BlockHeaderHash`,
 `BodyHash` and `StateRoot` before applying a block. Proof-of-synergy (whitepaper 3.3.3, audit 2026-11-12 F-CONS-01): the lottery
 is the hash of the BLOCK NONCE, carried in `SignatureMessage` -
-`blocks.NonceMessage(block second, operator, delegated account, parent's RandMix,
+`blocks.NonceMessage(block second, delegated account, parent's RandMix,
 height)` - checked by `blocks.CheckLottery` against the difficulty in integers
 (`validProof`). Nothing the producer chooses (signature, RandCommit, reward
-share, transactions, embedded proofs) enters it: one ticket per account per
-second. `BlockHeaderHash` and `BlockHash` exclude the header signature. A
+share, transactions, embedded proofs) enters it, nor the operator (stage 2C,
+GOV-03: another operator address was another draw): one ticket per delegated
+account per second. `BlockHeaderHash` and `BlockHash` exclude the header signature. A
 producer stamps the earliest winning second of the last 5 s, never a future one
 (`blocks.WinningSecond`); its delegated account needs the node minimum staked
 for `MinNumberOfBlocksInStake` blocks (`ProducerStakeMatured`). A block's time
@@ -255,11 +266,16 @@ longer counts once, which let a few minimum-stake accounts set the price.
 
 RAND is a RANDAO accumulator (`blocks/randao.go`, S4-06), not the validators'
 proposals: each block carries its producer's `RandReveal` (the seed behind the
-commitment it made in its previous block, required while that is younger than
+commitment its delegated account's previous block made, required while that is younger than
 `RandaoCommitExpiry`), a new `RandCommit`, and `RandMix` = hash of the parent's
 mix, the height and the reveal; `RandOracle` derives from `RandMix`. The live
-commitment is staking state (`StakingAccount.RandCommit/RandCommitHeight`,
-in the state root). Seeds are derived, never stored: `wallet.RandaoSeed(height)`
+commitment is the DELEGATED ACCOUNT's staking state
+(`StakingAccountsType.RandCommit/RandCommitHeight`, `account.GetRandCommit(n)`
+/ `SetRandCommit` / `ClearRandCommit`, in the state root; stage 2C, GOV-03 -
+it used to be the operator's staking entry's), so a block reveals what the
+account's previous block committed; the promotion of a new operator clears
+it (the new operator cannot open it), so the new operator's first block
+reveals nothing. Seeds are derived, never stored: `wallet.RandaoSeed(height)`
 = H(LB(domain) ‖ ChainTag ‖ LB(secret) ‖ height), the secret the BIP39 seed (or
 the primary secret key) - per network and refused while the ChainTag is unset;
 a producer that cannot derive one produces no block (logged once a minute,
