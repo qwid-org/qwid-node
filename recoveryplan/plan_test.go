@@ -152,3 +152,22 @@ func TestAddressOpeningPlanRefusesAWalletWithoutIdentityKeys(t *testing.T) {
 		t.Fatalf("a wallet without identity keys was planned an address opening: %v", err)
 	}
 }
+
+// Stage 2B, KEYS-01: a reveal publishes its secret, and consensus refuses a
+// reveal whose new key is bound to another identity - so the plan refuses
+// first, from the node's PUBA answer, in both modes.
+func TestPlanRefusesANewKeyBoundElsewhere(t *testing.T) {
+	w := identityWallet(t)
+	c0, _ := w.RecoveryCommitmentAddress(0)
+	recovery := wallet.RegisteredKeys{HasSecondary: true, AnySecondary: true, RecoveryCommit: c0}
+	for name, keys := range map[string]wallet.RegisteredKeys{"address opening": {}, "recovery": recovery} {
+		p, err := Make(w, keys, false, nil)
+		if err != nil {
+			t.Fatalf("%s: setup: %v", name, err)
+		}
+		keys.BoundElsewhere = [][common.AddressLength]byte{p.NewKey.Address.ByteValue}
+		if _, err := Make(w, keys, false, nil); err == nil || !strings.Contains(err.Error(), "bound to another identity") {
+			t.Fatalf("%s: a recovery into a key bound elsewhere was planned: %v", name, err)
+		}
+	}
+}

@@ -164,8 +164,10 @@ func readPassword() ([]byte, error) {
 	return bytes.TrimRight(line, "\r\n"), nil
 }
 
+// keysOf asks the node about w's identity and whether either of w's keys is
+// bound to another identity (a reveal into one could never apply).
 func keysOf(w *wallet.Wallet) (wallet.RegisteredKeys, error) {
-	return wallet.ParsePUBA(noWallet("PUBA", w.MainAddress.GetBytes()))
+	return wallet.ParsePUBA(noWallet("PUBA", wallet.PUBAPayload(w.MainAddress, w.Account1.PublicKey.Address, w.Account2.PublicKey.Address)))
 }
 
 func prepare(w *wallet.Wallet) error {

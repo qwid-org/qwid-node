@@ -136,3 +136,33 @@ func TestNewestKeyIsLastOfSlot(t *testing.T) {
 		t.Fatal("newest key of an empty list")
 	}
 }
+
+// Stage 2B, KEYS-01: PUBA names which of the queried key ids are bound to
+// another identity, so a wallet can refuse to reveal into one.
+func TestParsePUBAReadsKeysBoundElsewhere(t *testing.T) {
+	k, err := ParsePUBA([]byte(`{"hasPrimary":false,"hasSecondary":false,
+		"boundElsewhere":["0101010101010101010101010101010101010101"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bound, free [common.AddressLength]byte
+	for i := range bound {
+		bound[i] = 1
+	}
+	free[0] = 2
+	if !k.KeyBoundElsewhere(bound) || k.KeyBoundElsewhere(free) {
+		t.Fatalf("boundElsewhere read wrong: %+v", k.BoundElsewhere)
+	}
+	if _, err := ParsePUBA([]byte(`{"boundElsewhere":["zz"]}`)); err == nil {
+		t.Fatal("a malformed boundElsewhere entry was accepted")
+	}
+}
+
+func TestPUBAPayloadNamesIdentityThenKeys(t *testing.T) {
+	var id, k1, k2 common.Address
+	id.ByteValue[0], k1.ByteValue[0], k2.ByteValue[0] = 1, 2, 3
+	p := PUBAPayload(id, k1, k2)
+	if len(p) != 3*common.AddressLength || p[0] != 1 || p[common.AddressLength] != 2 || p[2*common.AddressLength] != 3 {
+		t.Fatalf("PUBA payload %x", p)
+	}
+}

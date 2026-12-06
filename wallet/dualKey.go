@@ -3,6 +3,7 @@ package wallet
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -28,6 +29,32 @@ type RegisteredKeys struct {
 	// Falcon-512 and Falcon-padded-512 keys share one). In PUBA's order,
 	// which is registration order (see NewestKey).
 	Keys []RegisteredKey
+	// BoundElsewhere lists the key ids, of those the PUBA request named after
+	// the identity (PUBAPayload), whose key record names ANOTHER identity -
+	// in force or voided (stage 2B, KEYS-01): consensus registers such a key
+	// for nobody else. Empty from a node that predates the field.
+	BoundElsewhere [][common.AddressLength]byte
+}
+
+// PUBAPayload is the body of a PUBA request: the identity, then the key ids
+// the node should say are bound to another identity (BoundElsewhere).
+func PUBAPayload(identity common.Address, keyIDs ...common.Address) []byte {
+	b := append([]byte{}, identity.GetBytes()...)
+	for _, k := range keyIDs {
+		b = append(b, k.GetBytes()...)
+	}
+	return b
+}
+
+// KeyBoundElsewhere reports whether the node named the key id as bound to
+// another identity.
+func (k RegisteredKeys) KeyBoundElsewhere(id [common.AddressLength]byte) bool {
+	for _, b := range k.BoundElsewhere {
+		if b == id {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisteredKey is one key in force: its address and slot.
@@ -71,10 +98,11 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 			Address string `json:"address"`
 			Primary bool   `json:"primary"`
 		} `json:"addresses"`
-		RecoveryCommit  string `json:"recoveryCommit"`
-		RecoveryPending string `json:"recoveryPending"`
-		SpareCommit     string `json:"spareCommit"`
-		SparePending    string `json:"sparePending"`
+		RecoveryCommit  string   `json:"recoveryCommit"`
+		RecoveryPending string   `json:"recoveryPending"`
+		SpareCommit     string   `json:"spareCommit"`
+		SparePending    string   `json:"sparePending"`
+		BoundElsewhere  []string `json:"boundElsewhere"`
 	}
 	if err := json.Unmarshal(reply, &resp); err != nil {
 		return RegisteredKeys{}, err
@@ -111,6 +139,15 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 		if err := f.dst.Init(b); err != nil {
 			return RegisteredKeys{}, err
 		}
+	}
+	for _, h := range resp.BoundElsewhere {
+		b, err := hex.DecodeString(h)
+		if err != nil || len(b) != common.AddressLength {
+			return RegisteredKeys{}, fmt.Errorf("PUBA boundElsewhere entry %q is no key id", h)
+		}
+		var id [common.AddressLength]byte
+		copy(id[:], b)
+		k.BoundElsewhere = append(k.BoundElsewhere, id)
 	}
 	return k, nil
 }

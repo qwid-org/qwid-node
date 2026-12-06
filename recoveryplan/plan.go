@@ -53,7 +53,7 @@ type Plan struct {
 func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defaultSchemes []string) (Plan, error) {
 	var r Plan
 	if !keys.AnyPrimary && !keys.AnySecondary && !keys.HasCommitments() {
-		return planAddressOpening(w, primaryPaused, defaultSchemes)
+		return planAddressOpening(w, keys, primaryPaused, defaultSchemes)
 	}
 	// A registered key of the live scheme still signs: nothing to recover. A
 	// missing spare is no reason - it stays unpublished on purpose, behind its
@@ -72,6 +72,9 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 	}
 	if len(r.NewKey.GetBytes()) == 0 {
 		return r, fmt.Errorf("the wallet has no key for the slot to recover; load it with the current schemes")
+	}
+	if err := refuseKeyBoundElsewhere(keys, r.NewKey.Address, w.MainAddress); err != nil {
+		return r, err
 	}
 	var zero common.Address
 	if keys.RecoveryCommit == zero {
@@ -107,7 +110,7 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 // behind the address signs all of it, naming the other as its partner (stage
 // 2B design section 6). A wallet without identity keys - its address the hash
 // of one key, from before stage 2B - cannot make an opening consensus accepts.
-func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []string) (Plan, error) {
+func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defaultSchemes []string) (Plan, error) {
 	r := Plan{AddressMode: true, SlotPrimary: !primaryPaused}
 	var zero common.Address
 	if w.IdentityKeys[0].ByteValue == zero.ByteValue || w.IdentityKeys[1].ByteValue == zero.ByteValue {
@@ -121,6 +124,9 @@ func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []s
 	}
 	if len(r.NewKey.GetBytes()) == 0 {
 		return r, fmt.Errorf("the wallet has no key of the live scheme; load it with the current schemes")
+	}
+	if err := refuseKeyBoundElsewhere(keys, r.NewKey.Address, w.MainAddress); err != nil {
+		return r, err
 	}
 	r.NewKey.MainAddress = w.MainAddress
 	// Only a wallet without a phrase opens without C_0; any other failure
@@ -164,6 +170,20 @@ func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []s
 	r.BindData = transactionsDefinition.BuildRecoveryBindOptData(w.MainAddress, tag, payload)
 	r.BindKey = common.RecoveryBindKey(w.MainAddress, tag, payload)
 	return r, nil
+}
+
+// refuseKeyBoundElsewhere stops a plan whose new key the node says is bound
+// to another identity (stage 2B, KEYS-01): consensus never registers it for
+// this one, so the reveal could never apply - and it would publish the
+// recovery secret (or the old address key) for nothing. Ask PUBA with the
+// wallet's key ids (wallet.PUBAPayload) so the node can say.
+func refuseKeyBoundElsewhere(keys wallet.RegisteredKeys, newKey, identity common.Address) error {
+	if keys.KeyBoundElsewhere(newKey.ByteValue) {
+		return fmt.Errorf("the wallet's key %s for the slot to recover is bound to another identity on chain: "+
+			"no reveal can register it for %s, and one would publish your recovery secret for nothing; nothing was planned",
+			newKey.GetHex(), identity.GetHex())
+	}
+	return nil
 }
 
 // RevealOptData is the OptData of the reveal transaction for this plan.

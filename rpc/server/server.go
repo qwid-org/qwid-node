@@ -1395,6 +1395,9 @@ func handlePEER(byt []byte, reply *[]byte) {
 	*reply = result
 }
 
+// maxPUBAKeyIDs bounds the key ids one PUBA request asks about.
+const maxPUBAKeyIDs = 4
+
 func handlePUBA(line []byte, reply *[]byte) {
 	if len(line) < common.AddressLength {
 		*reply = []byte("{\"error\":\"invalid address length\"}")
@@ -1420,9 +1423,22 @@ func handlePUBA(line []byte, reply *[]byte) {
 		RecoveryPending string           `json:"recoveryPending,omitempty"`
 		SpareCommit     string           `json:"spareCommit,omitempty"`
 		SparePending    string           `json:"sparePending,omitempty"`
+		BoundElsewhere  []string         `json:"boundElsewhere,omitempty"`
 	}
 
 	resp := PubKeyResponse{}
+	// Key ids after the identity (wallet.PUBAPayload): those bound to ANOTHER
+	// identity, in force or voided (stage 2B, KEYS-01). Consensus never
+	// registers them for this one, so a wallet refuses to publish a reveal
+	// into one (recoveryplan). At most a wallet's two keys are asked about.
+	ids := line[common.AddressLength:]
+	for i := 0; i+common.AddressLength <= len(ids) && i < maxPUBAKeyIDs*common.AddressLength; i += common.AddressLength {
+		var id common.Address
+		if id.Init(ids[i:i+common.AddressLength]) == nil &&
+			pubkeys.BoundElsewhereAsOf(id, addr, pubkeys.NoHeightLimit) {
+			resp.BoundElsewhere = append(resp.BoundElsewhere, id.GetHex())
+		}
+	}
 	// Keys in force only: one a scheme break voided is of no use to the wallet.
 	addresses, err := pubkeys.LoadAddressesAsOf(addr, pubkeys.NoHeightLimit)
 	if err == nil {

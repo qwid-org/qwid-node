@@ -27,15 +27,19 @@ import (
 // account's address may come from a key of one of them.
 var defaultRecoverySchemes = []string{common.SigName(), common.SigName2()}
 
-func pubaKeys(wl *wallet.Wallet, addr common.Address) (wallet.RegisteredKeys, error) {
-	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), addr.GetBytes()...))))
+// pubaKeys asks the node about identity addr and which of keyIDs are bound
+// to another identity (wallet.PUBAPayload).
+func pubaKeys(wl *wallet.Wallet, addr common.Address, keyIDs ...common.Address) (wallet.RegisteredKeys, error) {
+	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wallet.PUBAPayload(addr, keyIDs...)...))))
 }
 
 // planForMainWallet plans the loaded wallet's recovery under the chain's
 // current schemes.
 func planForMainWallet(wl *wallet.Wallet) (recoveryplan.Plan, error) {
 	SetCurrentEncryptions()
-	keys, err := pubaKeys(wl, wl.MainAddress)
+	// The wallet's key ids too: a reveal into one bound elsewhere could
+	// never apply, and recoveryplan refuses it before the secret is public.
+	keys, err := pubaKeys(wl, wl.MainAddress, wl.Account1.PublicKey.Address, wl.Account2.PublicKey.Address)
 	if err != nil {
 		return recoveryplan.Plan{}, fmt.Errorf("cannot ask the node about this identity: %v", err)
 	}
