@@ -322,15 +322,10 @@ QF:
 // into the network.
 const bootstrapRetryInterval = 15 * time.Second
 
-// printGenesisKeys writes this wallet's two public keys and their addresses as
-// hex, in the exact encoding genesis/config/*.json expects.
-//
-// The wallet file cannot be used as the source directly: it stores a PubKey
-// whose ByteValue is a []byte, which encoding/json writes as base64, while
-// genesis.storeGenesisPubKey reads its pub_key field with hex.DecodeString.
-// Copying the key out of the wallet file therefore produces a config that
-// aborts the node at startup. Printing it here in the target encoding removes
-// the conversion step, and the guesswork, entirely.
+// printGenesisKeys writes this wallet's genesis entry - its identity address
+// and its two public keys as hex, in the encoding genesis/config/*.json
+// expects (the wallet file stores keys as base64). go run ./cmd/genesisTool
+// keys prints the same without a node (docs/genesis-procedure.md).
 //
 // This runs before genesis.InitGenesis on purpose: the operator needs these
 // values precisely when the genesis config is still wrong, which is exactly
@@ -344,14 +339,12 @@ func printGenesisKeys() {
 
 	log := logger.GetLogger()
 	log.Println("=========== GENESIS KEYS (hex — paste straight into genesis config) ===========")
-	log.Printf("  \"account\":   \"%s\"", w.Account1.Address.GetHex())
+	// The account is the identity of the two keys (stage 2B): genesis refuses
+	// a staking entry whose account is anything else.
+	log.Printf("  \"account\":   \"%s\"", w.MainAddress.GetHex())
 	log.Printf("  \"pub_key\":   \"%s\"   (%s)", hex.EncodeToString(w.Account1.PublicKey.ByteValue), w.SigName)
 	log.Printf("  \"pub_key_2\": \"%s\"   (%s)", hex.EncodeToString(w.Account2.PublicKey.ByteValue), w.SigName2)
-	// The secondary key has an address of its own, derived with the non-primary
-	// flag. It is printed for reference only — genesis has no field for it, and
-	// its "account" must be the address of the PRIMARY key above, because
-	// storeGenesisPubKey derives the account from pub_key with primary=true.
-	log.Printf("  (secondary key address, not a genesis field: %s)", w.Account2.Address.GetHex())
+	log.Println("  (the genesis operator uses pub_key / pub_key_2 as operator_pub_key / operator_pub_key_2)")
 	log.Println("==============================================================================")
 }
 
