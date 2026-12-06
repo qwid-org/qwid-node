@@ -7,6 +7,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -546,25 +547,26 @@ func TestCommittedSpareRegistersItselfUnderPause(t *testing.T) {
 	}
 }
 
-// Opening an account that never registered a key, by revealing the key its
-// address is the hash of - even when the chain no longer uses that key's
-// scheme. Bind first, then reveal with a new key of a current scheme; the old
-// key also signs, so knowing its public key (published elsewhere) is not
-// enough.
+// Opening an account that never registered a key, by revealing one of the two
+// keys its address commits to (common.IdentityAddress of the key ids) and the
+// other key's id - even when the chain no longer uses that key's scheme. Bind
+// first, then reveal with a new key of a current scheme; the old key also
+// signs, so knowing its public key (published elsewhere) is not enough.
 
 type addressOpening struct {
-	id     common.Address
-	old    stageBKey
-	newKey stageBKey
-	next   common.Address
-	spare  common.Address
+	id      common.Address
+	old     stageBKey
+	partner stageBKey // the address's other key; only its id is revealed
+	newKey  stageBKey
+	next    common.Address
+	spare   common.Address
 }
 
 func newAddressOpening(t *testing.T) addressOpening {
 	t.Helper()
 	registeredStageBKey(t) // fresh registry; its own key plays no part
-	o := addressOpening{old: freshPrimaryKey(t), newKey: secondaryKey(t), spare: secondaryKey(t).addr}
-	o.id = o.old.addr
+	o := addressOpening{old: freshPrimaryKey(t), partner: secondaryKey(t), newKey: secondaryKey(t), spare: secondaryKey(t).addr}
+	o.id = common.IdentityAddress(o.old.addr, o.partner.addr)
 	o.next, _ = common.RecoveryCommitment(recoverySecret(4))
 	fund(o.id)
 	return o
@@ -594,12 +596,18 @@ func (o addressOpening) bind(t *testing.T, oldPub []byte, newKey common.Address,
 
 func (o addressOpening) reveal(t *testing.T, old stageBKey, oldSig []byte, newKey stageBKey) transactionsDefinition.Transaction {
 	t.Helper()
+	return o.revealWith(t, old, o.partner.addr, oldSig, newKey)
+}
+
+// revealWith is reveal naming partner as the old key's partner id.
+func (o addressOpening) revealWith(t *testing.T, old stageBKey, partner common.Address, oldSig []byte, newKey stageBKey) transactionsDefinition.Transaction {
+	t.Helper()
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: o.id, SendingTime: 1, Nonce: 41},
 		TxData: transactionsDefinition.TxData{
 			Recipient: common.RecoveryRevealAddress,
 			OptData: transactionsDefinition.BuildAddressRevealOptData(transactionsDefinition.AddressReveal{
-				Next: o.next, Spare: o.spare, OldScheme: common.SigName(), OldPub: old.pub, OldSig: oldSig,
+				Next: o.next, Spare: o.spare, Partner: partner, OldScheme: common.SigName(), OldPub: old.pub, OldSig: oldSig,
 			}),
 			Pubkey: enclosed(t, newKey, o.id, false),
 		},
@@ -637,6 +645,56 @@ func TestAddressRevealNeedsTheOldKeysSignature(t *testing.T) {
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	if verifyNow(o.reveal(t, o.old, o.oldSignature(t, freshPrimaryKey(t)), o.newKey)) {
 		t.Fatal("an opening without the old key's signature was accepted")
+	}
+}
+
+// Stage 2B (design section 6): the address is the identity of two key ids, so
+// the reveal names the old key's partner and the pair must make the address -
+// in either order, the second key opening as well as the first.
+func TestAddressRevealNeedsThePartner(t *testing.T) {
+	o := newAddressOpening(t)
+	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
+	sig := o.oldSignature(t, o.old)
+	for name, partner := range map[string]common.Address{
+		"another key's id": secondaryKey(t).addr,
+		"zero":             {},
+		"the old key's id": o.old.addr,
+	} {
+		tx := o.revealWith(t, o.old, partner, sig, o.newKey)
+		if verifyNow(tx) {
+			t.Fatalf("an address reveal naming %s as the partner was accepted", name)
+		}
+		// The reveal lane and the pool's protection read reveals through
+		// RevealBindHeight: such a reveal can never apply.
+		if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); !transactionsDefinition.RevealCanNeverApply(err) {
+			t.Fatalf("the reveal lane did not refuse for good an address reveal naming %s as the partner: %v", name, err)
+		}
+	}
+	if !verifyNow(o.reveal(t, o.old, sig, o.newKey)) {
+		t.Fatal("the first key with its partner did not open the address")
+	}
+	// The address's second key opens it, naming the first as its partner.
+	second := newAddressOpening(t)
+	second.id = common.IdentityAddress(second.partner.addr, second.old.addr)
+	fund(second.id)
+	second.bind(t, second.old.pub, second.newKey.addr, common.RecoveryBindDelayBlocks)
+	if !verifyNow(second.reveal(t, second.old, second.oldSignature(t, second.old), second.newKey)) {
+		t.Fatal("the second key with its partner did not open the address")
+	}
+}
+
+// An address reveal installs its spare commitment at once; a zero spare would
+// open the account with no way out of a broken scheme.
+func TestAddressRevealWithZeroSpareIsRefused(t *testing.T) {
+	o := newAddressOpening(t)
+	o.spare = common.Address{}
+	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
+	tx := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
+	if verifyNow(tx) {
+		t.Fatal("an address reveal with a zero spare was accepted")
+	}
+	if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); err == nil {
+		t.Fatal("the reveal lane took an address reveal with a zero spare")
 	}
 }
 
@@ -886,7 +944,7 @@ func openingWithScheme(t *testing.T, scheme string) transactionsDefinition.Trans
 	if old.addr, err = common.PubKeyToAddress(old.pub, true); err != nil {
 		t.Fatal(err)
 	}
-	o.old, o.id = old, old.addr
+	o.old, o.id = old, common.IdentityAddress(old.addr, o.partner.addr)
 	fund(o.id)
 	o.bind(t, old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := o.reveal(t, old, o.oldSignature(t, old), o.newKey)

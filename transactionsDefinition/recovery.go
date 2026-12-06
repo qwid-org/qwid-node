@@ -336,6 +336,9 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 		if err := AddressOpeningRefusal(sender, acc, asOf); err != nil {
 			return account.RecoveryBind{}, err
 		}
+		if err := r.provesSender(sender); err != nil {
+			return account.RecoveryBind{}, err
+		}
 		secret = r.OldPub
 		if payload, err = common.AddressOpenPayload(sender, pkAddr, r.Next, r.Spare, r.OldPub); err != nil {
 			return account.RecoveryBind{}, err
@@ -406,12 +409,28 @@ func RevealBindHeight(tx Transaction, asOf int64) (int64, error) {
 	return bind.Height, nil
 }
 
+// provesSender: the revealed old key with the partner id the reveal names
+// makes the sender's address (common.ProvesIdentity; stage 2B design section
+// 6). It used to be the hash of the old key alone.
+func (r AddressReveal) provesSender(sender common.Address) error {
+	oldID, err := common.PubKeyToAddress(r.OldPub, true)
+	if err != nil {
+		return err
+	}
+	if !common.ProvesIdentity(sender, oldID, r.Partner) {
+		return fmt.Errorf("the revealed old key %s with partner %s does not make the address %s",
+			oldID.GetHex(), r.Partner.GetHex(), sender.GetHex())
+	}
+	return nil
+}
+
 // verifyAddressOpening checks the authority of an address opening: the account
-// never registered a key nor set a commitment, its address is the hash of the
-// revealed old key, and that key signed the opening. The old key's scheme is
-// verified by name through liboqs, whether the chain still uses it or retired
-// it (pubkeys.SchemeRetiredAsOf) - the chain never signs with a retired
-// scheme again, it only checks this one signature.
+// never registered a key nor set a commitment, the revealed old key with the
+// partner id the reveal names makes its address (provesSender, also checked
+// by revealBind, so by RevealBindHeight), and that key signed the opening.
+// The old key's scheme is verified by name through liboqs, whether the chain
+// still uses it or retired it (pubkeys.SchemeRetiredAsOf) - the chain never
+// signs with a retired scheme again, it only checks this one signature.
 func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc account.Account, asOf int64, sigName, sigName2 string) error {
 	// Only a scheme this chain uses or used (P-08). The revealer used to name
 	// any scheme liboqs knows, so the account's safety rested on the weakest
@@ -422,12 +441,8 @@ func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc ac
 	if err := AddressOpeningRefusal(sender, acc, asOf); err != nil {
 		return err
 	}
-	derived, err := common.PubKeyToAddress(r.OldPub, true)
-	if err != nil {
+	if err := r.provesSender(sender); err != nil {
 		return err
-	}
-	if derived.ByteValue != sender.ByteValue {
-		return fmt.Errorf("the revealed old key does not hash to %s", sender.GetHex())
 	}
 	msg, err := common.AddressOpenMessage(sender, newKey, r.Next, r.Spare)
 	if err != nil {
@@ -491,12 +506,15 @@ func isCommittedSpare(identity, keyAddr common.Address, asOf int64) bool {
 }
 
 // AddressReveal is the data of a reveal that opens an account which never
-// registered a key: the address is the hash of OldPub, a key of a scheme the
-// chain may no longer use, and OldSig is that key's signature over
-// common.AddressOpenMessage.
+// registered a key: the address is common.IdentityAddress of OldPub's key id
+// and Partner (in either order, common.ProvesIdentity), OldPub a key of a
+// scheme the chain may no longer use, and OldSig that key's signature over
+// common.AddressOpenMessage. Partner is not signed: OldPub with any other
+// partner makes another address.
 type AddressReveal struct {
 	Next      common.Address // recovery commitment the account starts with
 	Spare     common.Address // spare key address the account starts with
+	Partner   common.Address // id of the address's other key
 	OldScheme string
 	OldPub    []byte
 	OldSig    []byte
@@ -508,16 +526,27 @@ func (tx *Transaction) IsAddressReveal() bool {
 	return tx.IsRecoveryReveal() && len(tx.TxData.OptData) != common.RecoveryRevealOptDataLength
 }
 
+// addressRevealFixedLength is next ‖ spare ‖ partner, before the
+// length-prefixed old scheme, key and signature.
+const addressRevealFixedLength = 3 * common.AddressLength
+
+// BuildAddressRevealOptData is next(20) ‖ spare(20) ‖ partner(20) ‖
+// LB(oldScheme) ‖ LB(oldPub) ‖ LB(oldSig) (stage 2B, design section 6).
 func BuildAddressRevealOptData(r AddressReveal) []byte {
 	b := append(append([]byte{}, r.Next.GetBytes()...), r.Spare.GetBytes()...)
+	b = append(b, r.Partner.GetBytes()...)
 	b = append(b, common.BytesToLenAndBytes([]byte(r.OldScheme))...)
 	b = append(b, common.BytesToLenAndBytes(r.OldPub)...)
 	return append(b, common.BytesToLenAndBytes(r.OldSig)...)
 }
 
+// ParseAddressReveal reads BuildAddressRevealOptData's format. A zero spare
+// is refused here, so on every path that reads a reveal: the reveal installs
+// its spare commitment at once, and none would leave the account without a
+// way out of a broken scheme.
 func ParseAddressReveal(opt []byte) (AddressReveal, error) {
 	var r AddressReveal
-	if len(opt) <= 2*common.AddressLength {
+	if len(opt) <= addressRevealFixedLength {
 		return r, fmt.Errorf("address reveal data too short")
 	}
 	if err := r.Next.Init(opt[:common.AddressLength]); err != nil {
@@ -526,7 +555,13 @@ func ParseAddressReveal(opt []byte) (AddressReveal, error) {
 	if err := r.Spare.Init(opt[common.AddressLength : 2*common.AddressLength]); err != nil {
 		return r, err
 	}
-	rest := opt[2*common.AddressLength:]
+	if r.Spare.ByteValue == ([common.AddressLength]byte{}) {
+		return r, fmt.Errorf("an address reveal names no spare key address")
+	}
+	if err := r.Partner.Init(opt[2*common.AddressLength : addressRevealFixedLength]); err != nil {
+		return r, err
+	}
+	rest := opt[addressRevealFixedLength:]
 	scheme, rest, err := common.BytesWithLenToBytes(rest)
 	if err != nil {
 		return r, err

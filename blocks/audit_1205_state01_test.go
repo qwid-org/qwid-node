@@ -17,8 +17,9 @@ import (
 // filter leaves such reveals out; the block check is unchanged (a block
 // ordered reveal first, registration second applies today).
 
-// openingPair is an unopened account with a matured bind, its address reveal
-// and its opening commitment registration.
+// openingPair is an unopened identity-address account with a matured bind,
+// its address reveal and its opening registration: the same key the reveal
+// reveals, naming the address's partner, signed by itself.
 func openingPair(t *testing.T) (addressOpening, transactionsDefinition.Transaction, transactionsDefinition.Transaction) {
 	t.Helper()
 	o := newAddressOpening(t)
@@ -27,7 +28,8 @@ func openingPair(t *testing.T) (addressOpening, transactionsDefinition.Transacti
 	}
 	reveal := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
 	c, _ := common.RecoveryCommitment(recoverySecret(6))
-	reg := commitmentRegistration(t, o.old, o.spare, &c, 31)
+	id := openingIdentity{k1: o.old, k2: o.partner, id: o.id}
+	reg := id.opening(t, o.old, true, o.partner.addr, &c, 31)
 	return o, reveal, reg
 }
 
@@ -91,8 +93,6 @@ func TestFilterDropsStaleAddressReveal(t *testing.T) {
 // The order a validator applies today: the reveal opens the account, the
 // registration then sets the commitments again. Such a block stays valid.
 func TestRevealFirstBlockStillValid(t *testing.T) {
-	t.Skip("Task 2: an address reveal still opens H160(oldPub) and an opening IdentityAddress(key, partner); " +
-		"no account is both until the address reveal carries the partner")
 	_, reveal, reg := openingPair(t)
 	freshMainPool(t)
 	last := parentAt(t, common.GetHeight())

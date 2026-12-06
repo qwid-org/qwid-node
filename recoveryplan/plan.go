@@ -31,10 +31,12 @@ type Plan struct {
 	BindData    []byte   // OptData of the bind transaction
 	BindKey     [32]byte // where the bind is stored on chain
 
-	// Address opening: the account never registered a key, so the key its
-	// address is the hash of - of whatever scheme - opens it.
+	// Address opening: the account never registered a key, so one of the two
+	// keys its address is the identity of - of whatever scheme - opens it,
+	// naming the other key's id as its partner.
 	AddressMode bool
 	Spare       common.Address
+	Partner     common.Address
 	OldScheme   string
 	OldPub      []byte
 	OldSig      []byte
@@ -101,10 +103,17 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 
 // planAddressOpening opens an account that never registered a key: the new
 // key is the wallet's key of the LIVE scheme, the spare commitment points at
-// its other key, the recovery commitment is C_0, and the old key behind the
-// address signs all of it.
+// its other key, the recovery commitment is C_0, and one of the identity keys
+// behind the address signs all of it, naming the other as its partner (stage
+// 2B design section 6). A wallet without identity keys - its address the hash
+// of one key, from before stage 2B - cannot make an opening consensus accepts.
 func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []string) (Plan, error) {
 	r := Plan{AddressMode: true, SlotPrimary: !primaryPaused}
+	var zero common.Address
+	if w.IdentityKeys[0].ByteValue == zero.ByteValue || w.IdentityKeys[1].ByteValue == zero.ByteValue {
+		return r, fmt.Errorf("this wallet has no identity keys, so its address %s cannot be opened by an address reveal; "+
+			"reload it with this version so its address is derived from its two keys", w.MainAddress.GetHex())
+	}
 	if r.SlotPrimary {
 		r.NewKey, r.Spare = w.Account1.PublicKey, w.Account2.Address
 	} else {
@@ -129,6 +138,21 @@ func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []s
 	if r.OldScheme, r.OldPub, r.OldSig, err = w.SignWithAddressKey(msg, schemes, primaryPaused); err != nil {
 		return r, err
 	}
+	oldID, err := common.PubKeyToAddress(r.OldPub, true)
+	if err != nil {
+		return r, err
+	}
+	switch oldID.ByteValue {
+	case w.IdentityKeys[0].ByteValue:
+		r.Partner = w.IdentityKeys[1]
+	case w.IdentityKeys[1].ByteValue:
+		r.Partner = w.IdentityKeys[0]
+	default:
+		return r, fmt.Errorf("the key that signed the opening is neither of the wallet's identity keys")
+	}
+	if !common.ProvesIdentity(w.MainAddress, oldID, r.Partner) {
+		return r, fmt.Errorf("the wallet's identity keys do not make its address %s", w.MainAddress.GetHex())
+	}
 	tag, err := common.RecoveryTag(r.OldPub)
 	if err != nil {
 		return r, err
@@ -146,7 +170,7 @@ func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []s
 func (p Plan) RevealOptData() []byte {
 	if p.AddressMode {
 		return transactionsDefinition.BuildAddressRevealOptData(transactionsDefinition.AddressReveal{
-			Next: p.Next, Spare: p.Spare, OldScheme: p.OldScheme, OldPub: p.OldPub, OldSig: p.OldSig,
+			Next: p.Next, Spare: p.Spare, Partner: p.Partner, OldScheme: p.OldScheme, OldPub: p.OldPub, OldSig: p.OldSig,
 		})
 	}
 	return transactionsDefinition.BuildRecoveryRevealOptData(p.Secret, p.Next)

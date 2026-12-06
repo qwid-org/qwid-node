@@ -3,6 +3,7 @@ package recoveryplan
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -80,7 +81,74 @@ func TestPlanRefusedWithoutTag(t *testing.T) {
 	if _, err := Make(w, wallet.RegisteredKeys{HasSecondary: true, RecoveryCommit: c0}, false, nil); !errors.Is(err, common.ErrChainTagUnset) {
 		t.Fatalf("commitment recovery without the tag: %v", err)
 	}
+	// Any two key ids: the plan stops at C_0 before it uses them.
+	w.IdentityKeys = [2]common.Address{{ByteValue: [common.AddressLength]byte{1}}, {ByteValue: [common.AddressLength]byte{2}}}
 	if _, err := Make(w, wallet.RegisteredKeys{}, false, nil); !errors.Is(err, common.ErrChainTagUnset) {
 		t.Fatalf("address opening without the tag: %v", err)
+	}
+}
+
+// identityWallet is a wallet restored from a fresh phrase: two keys, its
+// address the identity of their ids (stage 2B design section 1).
+func identityWallet(t *testing.T) *wallet.Wallet {
+	t.Helper()
+	w := wallet.EmptyWallet(1, common.SigName(), common.SigName2())
+	w.HomePath = t.TempDir()
+	w.SetPassword("plan-test-password")
+	w.Iv = wallet.GenerateNewIv()
+	phrase, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RestoreSecretKeyFromMnemonic(string(phrase), true); err != nil {
+		t.Skipf("liboqs unavailable: %v", err)
+	}
+	return &w
+}
+
+// Stage 2B (design section 6): an address opening reveals one of the two keys
+// the address commits to and names the other key's id, so that the pair makes
+// the address - whichever slot's key the live scheme lets the wallet use.
+func TestAddressOpeningPlanNamesThePartner(t *testing.T) {
+	w := identityWallet(t)
+	for _, primaryPaused := range []bool{false, true} {
+		p, err := Make(w, wallet.RegisteredKeys{}, primaryPaused, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := transactionsDefinition.ParseAddressReveal(p.RevealOptData())
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldID, err := common.PubKeyToAddress(r.OldPub, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !common.ProvesIdentity(w.MainAddress, oldID, r.Partner) {
+			t.Fatalf("primary paused %v: the revealed key %s with partner %s does not make the address %s",
+				primaryPaused, oldID.GetHex(), r.Partner.GetHex(), w.MainAddress.GetHex())
+		}
+		wantOld := w.IdentityKeys[0]
+		if primaryPaused {
+			wantOld = w.IdentityKeys[1]
+		}
+		if oldID.ByteValue != wantOld.ByteValue {
+			t.Fatalf("primary paused %v: revealed key %s, want the live slot's identity key %s", primaryPaused, oldID.GetHex(), wantOld.GetHex())
+		}
+		if r.Spare.ByteValue != p.Spare.ByteValue || r.Next.ByteValue != p.Next.ByteValue || r.OldScheme != p.OldScheme {
+			t.Fatal("the reveal data does not carry the plan")
+		}
+	}
+}
+
+// A wallet from before identity keys (migrated in a later step) has an
+// address that is one key's hash, which no reveal can open any more: the plan
+// says so instead of building a reveal consensus refuses.
+func TestAddressOpeningPlanRefusesAWalletWithoutIdentityKeys(t *testing.T) {
+	w := identityWallet(t)
+	w.IdentityKeys = [2]common.Address{}
+	w.MainAddress = w.Account1.Address
+	if _, err := Make(w, wallet.RegisteredKeys{}, false, nil); err == nil || !strings.Contains(err.Error(), "identity keys") {
+		t.Fatalf("a wallet without identity keys was planned an address opening: %v", err)
 	}
 }

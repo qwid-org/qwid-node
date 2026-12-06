@@ -142,8 +142,9 @@ func RecoveryBindKey(identity Address, tag, payload [32]byte) [32]byte {
 }
 
 // AddressOpenMessage is what the old key signs when an account that never
-// registered a key is opened by revealing that key (the address is its hash):
-// the identity, the new key that joins it, and both commitments it starts
+// registered a key is opened by revealing that key (the address is the
+// identity of its id and a partner id the reveal names, which this message
+// need not cover: another partner makes another address): the identity, the new key that joins it, and both commitments it starts
 // with. The signature makes the reveal useless to anyone who merely knows the
 // old public key - for instance because it was published on another chain.
 // It is bound to the network by the ChainTag (stage 2A; it used to carry the
