@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -260,4 +261,30 @@ func TestH2SecondForkRewindRetargetsTheKeptSuffix(t *testing.T) {
 	require.Equal(t, int64(11), m.Required, "the height to pass is still our old tip's")
 	require.Equal(t, int64(4), m.ForkHeight)
 	require.True(t, bytes.Equal(fixedHash(second), m.ForkBlock))
+}
+
+// Task 5 fix round 1, I4: a local storage fault while re-applying the kept
+// blocks is not theirs - the record (the only local copy of them) survives
+// and the next settle attempt re-applies the suffix.
+func TestH2LocalFaultKeepsTheKeptSuffix(t *testing.T) {
+	ours := withKeptSuffixChain(t)
+	RewindForFork(5, ForkAdoption{Required: 11, ForkBlock: adoptedFork, ForkHeight: 6})
+
+	store := applyKeptBlock
+	faults := 0
+	applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
+		if bl.GetHeader().Height == 8 && faults == 0 {
+			faults++
+			return fmt.Errorf("%w: injected", blocks.ErrLocalStorage)
+		}
+		return store(bl, parent)
+	}
+	t0 := time.Now()
+	RestoreKeptSuffixIfDue(t0.Add(ForkAdoptionWindow + time.Second))
+	require.Equal(t, 1, faults, "the fault was not injected")
+	require.True(t, HasKeptSuffix(), "a local fault dropped the kept blocks")
+
+	require.True(t, RestoreKeptSuffixIfDue(t0.Add(ForkAdoptionWindow+2*time.Second)), "the retry did not re-apply")
+	assertOurChain(t, ours)
+	require.False(t, HasKeptSuffix())
 }

@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -371,10 +372,20 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 	}
 	// One D0 sweep for the whole re-application, at its end (audit
 	// 2026-12-04, D0 leak): a later kept block may need a released body.
+	var localFault bool
 	applied := func() int {
 		defer transactionsPool.BeginBlockBatch()()
-		return reapplyKept(base, m.OldTip)
+		n, lf := reapplyKept(base, m.OldTip)
+		localFault = lf
+		return n
 	}()
+	if localFault {
+		// This node's storage failed, not the blocks: the record is the only
+		// local copy of them, so it stays and the next settle retries.
+		logger.GetLogger().Printf("re-applied %d kept block(s) before a local storage fault - keeping the record to retry; height %d",
+			applied, common.GetHeight())
+		return applied > 0
+	}
 	clearKeptSuffix()
 	logger.GetLogger().Printf("re-applied %d kept block(s); height %d", applied, common.GetHeight())
 	return applied > 0
@@ -398,13 +409,12 @@ var applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
 // reapplyKept applies the kept blocks (base, top] in order, storing the state
 // snapshots every NumberOfHashesInBucket blocks and at the end, like sync. A block that fails stops it: the
 // state goes back to the last stored one and sync takes over from there.
-func reapplyKept(base, top int64) int {
+func reapplyKept(base, top int64) (applied int, localFault bool) {
 	parent, err := blocks.LoadBlock(base)
 	if err != nil {
 		logger.GetLogger().Println("cannot load block", base, "to re-apply the kept blocks:", err)
-		return 0
+		return 0, false
 	}
-	applied := 0
 	stored := int64(-1) // a height is a persist point at most once
 	for h := base + 1; h <= top; h++ {
 		raw, err := database.MainDB.Get(keptBlockKey(h))
@@ -420,10 +430,15 @@ func reapplyKept(base, top int64) int {
 		if err := applyKeptBlock(&bl, parent); err != nil {
 			logger.GetLogger().Println("cannot re-apply kept block", h, ":", err)
 			// The failed application may have changed the state: back to
-			// the last stored one.
+			// the last stored one. A local storage fault is not the
+			// block's: the record stays (the caller keeps it).
+			if errors.Is(err, blocks.ErrLocalStorage) {
+				resetAccountsAndBlocksSyncLocked(parent.GetHeader().Height, nil)
+				return applied, true
+			}
 			clearKeptSuffix()
 			resetAccountsAndBlocksSyncLocked(parent.GetHeader().Height, nil)
-			return applied
+			return applied, false
 		}
 		common.SetHeight(h)
 		parent = bl
@@ -438,7 +453,7 @@ func reapplyKept(base, top int64) int {
 	if applied > 0 && common.GetHeight() != stored {
 		storeStateSnapshots(common.GetHeight())
 	}
-	return applied
+	return applied, false
 }
 
 // storeStateSnapshots makes h a persist point in the order a sync batch
