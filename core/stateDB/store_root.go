@@ -67,6 +67,9 @@ func (s *Store) contractNodeStore() overlayNodes {
 // leaves the store usable: the failed tree's node buffer is dropped and its
 // state returns to the backend's, to be recomputed on the next call.
 func (s *Store) EVMRoot() (common.Hash, error) {
+	if s.broken != nil {
+		return common.Hash{}, s.broken
+	}
 	if len(s.stale) == 0 {
 		return s.contract.RootHash(), nil
 	}

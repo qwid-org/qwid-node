@@ -2,6 +2,8 @@ package stateDB
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -189,72 +191,227 @@ func TestJournalHoldsValuesOnly(t *testing.T) {
 	})
 }
 
-// TestPersistFaults (library half of T5): a persist failing before its
-// write leaves the database byte-identical and the store usable; one
-// failing after it leaves the database fully at the new point.
-func TestPersistFaults(t *testing.T) {
-	forEachBackend(t, func(t *testing.T, env *storeEnv) {
-		s := mustOpen(t, env.b)
-		must(t, s.SetSlot(tAddr(1), tKey(1), tVal(1)))
-		mustPersist(t, s, 0)
-		r0 := mustRoot(t, s)
+// requireBroken: every state call of s is refused with ErrStoreBroken.
+func requireBroken(t *testing.T, s *Store, ctx string) {
+	t.Helper()
+	a, k := tAddr(1), tKey(1)
+	calls := map[string]error{}
+	_, calls["Slot"] = s.Slot(a, k)
+	calls["SetSlot"] = s.SetSlot(a, k, tVal(1))
+	_, calls["RecordOf"] = s.RecordOf(a)
+	calls["SetNonce"] = s.SetNonce(a, 1)
+	calls["SetCode"] = s.SetCode(a, []byte{1})
+	_, calls["Code"] = s.Code(a)
+	calls["SetToken"] = s.SetToken(a, nil)
+	_, calls["Tokens"] = s.Tokens()
+	_, calls["HasState"] = s.HasState(a)
+	_, calls["EVMRoot"] = s.EVMRoot()
+	calls["Persist"] = s.Persist(s.Height()+1, nil)
+	calls["Discard"] = s.Discard()
+	calls["DropCleanReads"] = s.DropCleanReads()
+	_, calls["RootAt"] = s.RootAt(s.Height())
+	calls["CanRewind"] = s.CanRewind(s.Height())
+	_, _, calls["PrepareRewind"] = s.PrepareRewind(s.Height())
+	calls["CommitRewind"] = s.CommitRewind(s.Height(), nil)
+	for name, err := range calls {
+		if !errors.Is(err, ErrStoreBroken) {
+			t.Fatalf("%s: %s on a broken store returned %v, want ErrStoreBroken", ctx, name, err)
+		}
+	}
+}
 
-		// Before the write, then a retry.
-		must(t, s.SetSlot(tAddr(1), tKey(2), tVal(2)))
-		must(t, s.SetNonce(tAddr(2), 5))
-		r1 := mustRoot(t, s)
+// TestPersistFaults (library half of T5): a failed persist write - before
+// or after reaching the database - breaks the store for good; a store
+// reopened from the backend finds the old point (before) or the new point
+// (after), with its root.
+func TestPersistFaults(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, outer *storeEnv) {
+		setup := func() (*storeEnv, *Store, common.Hash, common.Hash) {
+			env := freshEnv(t, outer)
+			s := mustOpen(t, env.b)
+			must(t, s.SetSlot(tAddr(1), tKey(1), tVal(1)))
+			mustPersist(t, s, 0)
+			r0 := mustRoot(t, s)
+			must(t, s.SetSlot(tAddr(1), tKey(2), tVal(2)))
+			must(t, s.SetNonce(tAddr(2), 5))
+			must(t, s.SetCode(tAddr(2), []byte{0x60, 0x05}))
+			return env, s, r0, mustRoot(t, s)
+		}
+
+		// Before the write.
+		env, s, r0, _ := setup()
 		before := dumpBackend(t, env.b, allStorePrefixes...)
 		ran := env.failNext(t, database.BatchFaultBeforeWrite)
-		if err := s.Persist(1, []KV{{Key: []byte("SCx1"), Value: []byte{1}}}); err == nil {
-			t.Fatal("a failed write reported success")
-		}
-		if !ran() {
-			t.Fatal("the fault was not injected")
+		err := s.Persist(1, []KV{{Key: []byte("SCx1"), Value: []byte{1}}})
+		if !errors.Is(err, ErrStoreBroken) || !ran() {
+			t.Fatalf("before-write fault: %v, injected %v", err, ran())
 		}
 		requireSameDump(t, before, dumpBackend(t, env.b, allStorePrefixes...), "before-write fault")
 		if _, found, _ := env.b.GetOptional([]byte("SCx1")); found {
 			t.Fatal("the extra key was written by a failed persist")
 		}
-		re := mustOpen(t, env.b)
-		if re.Height() != 0 || mustRoot(t, re) != r0 {
+		requireBroken(t, s, "after a before-write fault")
+		requireSameDump(t, before, dumpBackend(t, env.b, allStorePrefixes...), "calls on the broken store")
+		if re := mustOpen(t, env.b); re.Height() != 0 || mustRoot(t, re) != r0 {
 			t.Fatalf("reopened after a before-write fault: E %d", re.Height())
 		}
-		if mustRoot(t, s) != r1 || s.Height() != 0 {
-			t.Fatal("the overlay was not kept after a before-write fault")
-		}
-		mustPersist(t, s, 1) // retry
-		if re := mustOpen(t, env.b); re.Height() != 1 || mustRoot(t, re) != r1 {
-			t.Fatal("the retried persist did not land")
-		}
 
-		// Before the write, then a discard.
-		must(t, s.SetSlot(tAddr(1), tKey(1), tVal(50)))
-		ran = env.failNext(t, database.BatchFaultBeforeWrite)
-		if err := s.Persist(2, nil); err == nil || !ran() {
-			t.Fatal("the second injected fault did not fail the persist")
-		}
-		s.Discard()
-		if v, err := s.Slot(tAddr(1), tKey(1)); err != nil || v != tVal(1) || mustRoot(t, s) != r1 {
-			t.Fatal("Discard after a failed persist did not return to E's state")
-		}
-		mustPersist(t, s, 2)
-
-		// After the write: the database is at the new point.
-		must(t, s.SetSlot(tAddr(3), tKey(3), tVal(3)))
-		r3 := mustRoot(t, s)
+		// After the write.
+		env, s, _, r1 := setup()
 		ran = env.failNext(t, database.BatchFaultAfterWrite)
-		if err := s.Persist(3, []KV{{Key: []byte("SCx3"), Value: []byte{3}}}); err == nil || !ran() {
-			t.Fatal("the after-write fault did not fail the persist")
+		err = s.Persist(1, []KV{{Key: []byte("SCx1"), Value: []byte{1}}})
+		if !errors.Is(err, ErrStoreBroken) || !ran() {
+			t.Fatalf("after-write fault: %v, injected %v", err, ran())
 		}
-		re = mustOpen(t, env.b)
-		if re.Height() != 3 || mustRoot(t, re) != r3 {
-			t.Fatalf("reopened after an after-write fault: E %d, want 3 and the new root", re.Height())
+		after := dumpBackend(t, env.b, allStorePrefixes...)
+		requireBroken(t, s, "after an after-write fault")
+		requireSameDump(t, after, dumpBackend(t, env.b, allStorePrefixes...), "calls on the broken store")
+		re := mustOpen(t, env.b)
+		if re.Height() != 1 || mustRoot(t, re) != r1 {
+			t.Fatalf("reopened after an after-write fault: E %d, want 1 and the new root", re.Height())
 		}
-		if v, err := re.Slot(tAddr(3), tKey(3)); err != nil || v != tVal(3) {
+		if v, err := re.Slot(tAddr(1), tKey(2)); err != nil || v != tVal(2) {
 			t.Fatal("the slot of the after-write persist is missing")
 		}
-		if _, found, _ := env.b.GetOptional([]byte("SCx3")); !found {
+		if _, found, _ := env.b.GetOptional([]byte("SCx1")); !found {
 			t.Fatal("the extra key of the after-write persist is missing")
+		}
+	})
+}
+
+// TestAfterWriteFaultNoRetry (review guard): after an after-write fault the
+// same store may not persist the point again - a retry rewrote its journal
+// without the created code hashes, so a later rewind left an EC key behind
+// forever. Through a reopened store the rewind is byte-exact.
+func TestAfterWriteFaultNoRetry(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, env *storeEnv) {
+		s := mustOpen(t, env.b)
+		mustPersist(t, s, 0)
+		base := dumpBackend(t, env.b, allStorePrefixes...)
+		must(t, s.SetCode(tAddr(1), []byte{9, 9}))
+		must(t, s.SetNonce(tAddr(1), 1))
+		ran := env.failNext(t, database.BatchFaultAfterWrite)
+		if err := s.Persist(1, nil); err == nil || !ran() {
+			t.Fatal("the after-write fault did not fail the persist")
+		}
+		if err := s.Persist(1, nil); !errors.Is(err, ErrStoreBroken) {
+			t.Fatalf("a retry on the broken store: %v, want ErrStoreBroken", err)
+		}
+		re := mustOpen(t, env.b)
+		j, _, err := re.readJournal(1)
+		must(t, err)
+		if len(j.created) != 1 {
+			t.Fatalf("journal of 1 lists %d created codes, want 1", len(j.created))
+		}
+		rewindTo(t, re, 0)
+		requireSameDump(t, base, dumpBackend(t, env.b, allStorePrefixes...), "rewind after an after-write fault")
+	})
+}
+
+// TestAfterWriteFaultThenDiscard (review guard): Discard cannot bring a store
+// whose database moved on back into use - it is refused, as is every read;
+// a reopened store computes from the new point.
+func TestAfterWriteFaultThenDiscard(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, env *storeEnv) {
+		s := mustOpen(t, env.b)
+		must(t, s.SetSlot(tAddr(1), tKey(1), tVal(1)))
+		mustPersist(t, s, 0)
+		must(t, s.SetSlot(tAddr(1), tKey(1), tVal(2)))
+		must(t, s.SetSlot(tAddr(1), tKey(2), tVal(3)))
+		ran := env.failNext(t, database.BatchFaultAfterWrite)
+		if err := s.Persist(1, nil); err == nil || !ran() {
+			t.Fatal("the after-write fault did not fail the persist")
+		}
+		if err := s.Discard(); !errors.Is(err, ErrStoreBroken) {
+			t.Fatalf("Discard on a broken store: %v", err)
+		}
+		if _, err := s.Slot(tAddr(1), tKey(1)); !errors.Is(err, ErrStoreBroken) {
+			t.Fatalf("Slot on a broken store: %v", err)
+		}
+		re := mustOpen(t, env.b)
+		must(t, re.SetSlot(tAddr(1), tKey(3), tVal(4)))
+		m := newRefModel()
+		m.setSlot(tAddr(1), tKey(1), tVal(2))
+		m.setSlot(tAddr(1), tKey(2), tVal(3))
+		m.setSlot(tAddr(1), tKey(3), tVal(4))
+		if mustRoot(t, re) != m.root() {
+			t.Fatal("the reopened store does not compute from the new point")
+		}
+	})
+}
+
+// TestJournalCanonicalOnRead (review Minor 2): a record is read only in the
+// form the store writes - every chunk but the last full, entries strictly
+// ascending, no repeated created hash - and the ET value byte is the
+// constant; anything else is an error naming the key.
+func TestJournalCanonicalOnRead(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, outer *storeEnv) {
+		build := func() (*storeEnv, *Store) {
+			env := freshEnv(t, outer)
+			s := mustOpen(t, env.b)
+			mustPersist(t, s, 0)
+			must(t, s.SetSlot(tAddr(1), tKey(1), tVal(1)))
+			must(t, s.SetSlot(tAddr(2), tKey(1), tVal(1)))
+			must(t, s.SetNonce(tAddr(1), 1))
+			must(t, s.SetNonce(tAddr(2), 1))
+			mustPersist(t, s, 1)
+			return env, s
+		}
+		writeRecord := func(b Backend, chunks [][]byte) {
+			var puts []KV
+			for i, c := range chunks {
+				puts = append(puts, KV{Key: journalKey(1, uint32(i)), Value: c})
+			}
+			tamper(t, b, puts, [][]byte{journalKey(1, 0)})
+		}
+		refuse := func(name string, env *storeEnv, s *Store) {
+			t.Helper()
+			_, _, err := s.readJournal(1)
+			if !errors.Is(err, ErrRewindRefused) || !bytes.Contains([]byte(err.Error()), []byte(fmt.Sprintf("%x", journalKey(1, 0)[:10]))) {
+				t.Fatalf("%s: readJournal %v, want a refusal naming the key", name, err)
+			}
+			if err := s.CanRewind(0); err == nil {
+				t.Fatalf("%s: CanRewind accepted", name)
+			}
+		}
+
+		env, s := build()
+		v, _, err := env.b.GetOptional(journalKey(1, 0))
+		must(t, err)
+		writeRecord(env.b, [][]byte{v[:10], v[10:]}) // re-split
+		tamper(t, env.b, []KV{{Key: journalKey(1, 0), Value: v[:10]}, {Key: journalKey(1, 1), Value: v[10:]}}, nil)
+		refuse("re-split chunks", env, s)
+
+		env, s = build()
+		j, _, err := s.readJournal(1)
+		must(t, err)
+		bad := j
+		bad.slots = []journalSlot{j.slots[1], j.slots[0]}
+		writeRecord(env.b, splitJournal(encodeJournal(bad)))
+		refuse("descending slot entries", env, s)
+		bad.slots = []journalSlot{j.slots[0], j.slots[0]}
+		writeRecord(env.b, splitJournal(encodeJournal(bad)))
+		refuse("repeated slot entry", env, s)
+		bad = j
+		bad.records = []journalRec{j.records[1], j.records[0]}
+		writeRecord(env.b, splitJournal(encodeJournal(bad)))
+		refuse("descending record entries", env, s)
+		bad = j
+		bad.created = []common.Hash{{1}, {1}}
+		writeRecord(env.b, splitJournal(encodeJournal(bad)))
+		refuse("repeated created hash", env, s)
+		writeRecord(env.b, splitJournal(encodeJournal(j)))
+		if _, _, err := s.readJournal(1); err != nil {
+			t.Fatalf("the canonical record re-written: %v", err)
+		}
+
+		// ET value byte.
+		must(t, s.SetToken(tAddr(1), &TokenRecord{Name: []byte("n"), Symbol: []byte("s")}))
+		mustPersist(t, s, 2)
+		k1 := tAddr(1)
+		tamper(t, env.b, []KV{{Key: append(append([]byte{}, common.EVMTokenIndexDBPrefix[:]...), k1[:]...), Value: []byte{2}}}, nil)
+		if _, err := mustOpen(t, env.b).Tokens(); err == nil || !bytes.Contains([]byte(err.Error()), []byte(fmt.Sprintf("%x", tokenKey(k1)))) {
+			t.Fatalf("an ET value of 2: %v, want an error naming the key", err)
 		}
 	})
 }

@@ -344,35 +344,32 @@ func TestRewindRootMismatch(t *testing.T) {
 	})
 }
 
-// TestRewindFaults (library half of T5 for the rewind batch).
+// TestRewindFaults (library half of T5 for the rewind batch): a failed
+// rewind write breaks the store; a reopened store is at the old tip
+// (before) or at the target (after).
 func TestRewindFaults(t *testing.T) {
-	forEachBackend(t, func(t *testing.T, env *storeEnv) {
-		s := mustOpen(t, env.b)
-		roots := buildChain(t, s, []int64{0, 1, 2, 3})
-		before := dumpBackend(t, env.b, allStorePrefixes...)
-		_, _, err := s.PrepareRewind(1)
-		must(t, err)
-		ran := env.failNext(t, database.BatchFaultBeforeWrite)
-		if err := s.CommitRewind(1, [][]byte{[]byte("SCextra")}); err == nil || !ran() {
-			t.Fatal("the before-write fault did not fail the rewind")
-		}
-		requireSameDump(t, before, dumpBackend(t, env.b, allStorePrefixes...), "rewind before-write fault")
-		if re := mustOpen(t, env.b); re.Height() != 3 || mustRoot(t, re) != roots[3] {
-			t.Fatal("reopened after a failed rewind: not at the old tip")
-		}
-		s.Discard()
-		if s.Height() != 3 || mustRoot(t, s) != roots[3] {
-			t.Fatal("discarded store not at the old tip")
-		}
-
-		_, _, err = s.PrepareRewind(1)
-		must(t, err)
-		ran = env.failNext(t, database.BatchFaultAfterWrite)
-		if err := s.CommitRewind(1, nil); err == nil || !ran() {
-			t.Fatal("the after-write fault did not fail the rewind")
-		}
-		if re := mustOpen(t, env.b); re.Height() != 1 || mustRoot(t, re) != roots[1] {
-			t.Fatal("reopened after an after-write rewind fault: not at the target")
+	forEachBackend(t, func(t *testing.T, outer *storeEnv) {
+		for _, f := range []database.BatchFault{database.BatchFaultBeforeWrite, database.BatchFaultAfterWrite} {
+			env := freshEnv(t, outer)
+			s := mustOpen(t, env.b)
+			roots := buildChain(t, s, []int64{0, 1, 2, 3})
+			before := dumpBackend(t, env.b, allStorePrefixes...)
+			_, _, err := s.PrepareRewind(1)
+			must(t, err)
+			ran := env.failNext(t, f)
+			if err := s.CommitRewind(1, nil); !errors.Is(err, ErrStoreBroken) || !ran() {
+				t.Fatalf("fault %d: %v, injected %v", f, err, ran())
+			}
+			requireBroken(t, s, fmt.Sprintf("after rewind fault %d", f))
+			re := mustOpen(t, env.b)
+			if f == database.BatchFaultBeforeWrite {
+				requireSameDump(t, before, dumpBackend(t, env.b, allStorePrefixes...), "rewind before-write fault")
+				if re.Height() != 3 || mustRoot(t, re) != roots[3] {
+					t.Fatal("reopened after a failed rewind: not at the old tip")
+				}
+			} else if re.Height() != 1 || mustRoot(t, re) != roots[1] {
+				t.Fatal("reopened after an after-write rewind fault: not at the target")
+			}
 		}
 	})
 }

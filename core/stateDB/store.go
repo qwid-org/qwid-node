@@ -149,6 +149,21 @@ type Store struct {
 	codes         map[common.Hash][]byte // code by hash: set in the overlay or read
 	stale         map[[20]byte]struct{}  // addresses whose trees may be behind the overlay
 	rewind        *rewindPlan            // set by PrepareRewind until CommitRewind or Discard
+	broken        error                  // set by a failed backend Write; wraps ErrStoreBroken
+}
+
+// ErrStoreBroken is wrapped by every call on a store whose backend Write
+// failed (in Persist or CommitRewind), together with that write's error. The
+// database may be at the old point (failure before the write) or at the new
+// one (failure after it) while memory is at neither for sure, and a real
+// database error does not tell which: the store is never used again. Only a
+// new OpenStore over the backend reads the point the database is at.
+var ErrStoreBroken = errors.New("evm store: broken by a failed write, reopen it")
+
+// breakWith marks the store broken by err and returns the sticky error.
+func (s *Store) breakWith(err error) error {
+	s.broken = fmt.Errorf("%w: %w", ErrStoreBroken, err)
+	return s.broken
 }
 
 // OpenStore opens the store over b, reading EM only. No EM is the empty
@@ -180,8 +195,69 @@ func (s *Store) Height() int64 { return s.meta.height }
 func (s *Store) JournalFloor() int64 { return s.meta.floor }
 
 // Discard drops the overlay and the read cache (and a prepared rewind): the
-// state is E's.
-func (s *Store) Discard() { s.clearOverlay() }
+// state is E's. On a broken store it returns the ErrStoreBroken error and
+// changes nothing.
+func (s *Store) Discard() error {
+	if s.broken != nil {
+		return s.broken
+	}
+	s.clearOverlay()
+	return nil
+}
+
+// StoreStats counts what the overlay holds (tests, and a log line).
+type StoreStats struct {
+	Addresses     int // address entries (changed or cached)
+	Slots         int // slot entries over all addresses
+	StorageNodes  int // buffered storage-tree node writes
+	ContractNodes int // buffered contract-tree node writes
+	Codes         int // code bodies held (set in the overlay or read)
+	Stale         int // addresses whose trees are behind the overlay
+}
+
+// Stats reports the overlay's size.
+func (s *Store) Stats() StoreStats {
+	st := StoreStats{Addresses: len(s.addrs), ContractNodes: len(s.contractNodes), Codes: len(s.codes), Stale: len(s.stale)}
+	for _, e := range s.addrs {
+		st.Slots += len(e.slots)
+		st.StorageNodes += len(e.nodes)
+	}
+	return st
+}
+
+// DropCleanReads drops what the overlay holds only as a read cache: address
+// entries without a pending change, slot entries equal to the backend and to
+// their tree, code bodies no pending record change needs. It changes no read
+// result, not EVMRoot and not what the next Persist writes. Callers use it
+// to bound memory outside block application (RPC views).
+func (s *Store) DropCleanReads() error {
+	if s.broken != nil {
+		return s.broken
+	}
+	needCode := map[common.Hash]bool{}
+	for a, e := range s.addrs {
+		_, stale := s.stale[a]
+		for k, se := range e.slots {
+			if se.cur == se.base && se.tree == se.base {
+				delete(e.slots, k)
+			}
+		}
+		if e.cur.codeHash != e.base.codeHash {
+			needCode[e.cur.codeHash] = true
+		}
+		if !stale && len(e.slots) == 0 && len(e.nodes) == 0 &&
+			e.cur.equal(e.base) && e.storage == e.baseStorage &&
+			e.treeFields.equal(e.base) && e.treeStorage == e.baseStorage {
+			delete(s.addrs, a)
+		}
+	}
+	for h := range s.codes {
+		if !needCode[h] {
+			delete(s.codes, h)
+		}
+	}
+	return nil
+}
 
 func (s *Store) clearOverlay() {
 	s.contract = s.meta.contract
@@ -212,6 +288,9 @@ func recordKey(a [20]byte) []byte              { return prefixed(common.EVMRecor
 func codeKey(h common.Hash) []byte             { return prefixed(common.EVMCodeDBPrefix, h[:]) }
 func tokenKey(a [20]byte) []byte               { return prefixed(common.EVMTokenIndexDBPrefix, a[:]) }
 func metaKey() []byte                          { return prefixed(common.EVMMetaDBPrefix) }
+
+// tokenIndexValue is the value of every ET key.
+var tokenIndexValue = []byte{1}
 
 func storageNodeKey(a [20]byte, suffix string) []byte {
 	return prefixed(common.EVMStorageNodeDBPrefix, a[:], []byte(suffix))
@@ -463,6 +542,9 @@ func (s *Store) slotEntry(a [20]byte, e *addrEntry, k common.Hash) (*slotEntry, 
 
 // Slot is the value of slot key of addr (zero: absent).
 func (s *Store) Slot(addr [20]byte, key common.Hash) (common.Hash, error) {
+	if s.broken != nil {
+		return common.Hash{}, s.broken
+	}
 	e, err := s.entry(addr)
 	if err != nil {
 		return common.Hash{}, err
@@ -477,6 +559,9 @@ func (s *Store) Slot(addr [20]byte, key common.Hash) (common.Hash, error) {
 // RecordOf returns the record of addr (the default for an address without
 // state). The token is a copy.
 func (s *Store) RecordOf(addr [20]byte) (Record, error) {
+	if s.broken != nil {
+		return Record{}, s.broken
+	}
 	e, err := s.entry(addr)
 	if err != nil {
 		return Record{}, err
@@ -487,6 +572,9 @@ func (s *Store) RecordOf(addr [20]byte) (Record, error) {
 // Code is the code of addr (nil when its code hash is zero). A code hash
 // named by a record whose EC key is missing is an error naming the key.
 func (s *Store) Code(addr [20]byte) ([]byte, error) {
+	if s.broken != nil {
+		return nil, s.broken
+	}
 	e, err := s.entry(addr)
 	if err != nil {
 		return nil, err
@@ -513,6 +601,9 @@ func (s *Store) Code(addr [20]byte) ([]byte, error) {
 // HasState reports whether the record of addr is non-default (the
 // existence rule): a nonce, code, a token or a non-zero slot.
 func (s *Store) HasState(addr [20]byte) (bool, error) {
+	if s.broken != nil {
+		return false, s.broken
+	}
 	e, err := s.entry(addr)
 	if err != nil {
 		return false, err
@@ -558,6 +649,9 @@ func (s *Store) HasState(addr [20]byte) (bool, error) {
 // Tokens returns every registered token: the ET index merged with the
 // overlay. The records are copies.
 func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
+	if s.broken != nil {
+		return nil, s.broken
+	}
 	addrs := map[[20]byte]struct{}{}
 	prefix := common.EVMTokenIndexDBPrefix[:]
 	var after []byte
@@ -570,6 +664,13 @@ func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
 			if len(k) != 22 {
 				return nil, fmt.Errorf("evm store: malformed token index key %x", k)
 			}
+			v, found, err := s.b.GetOptional(k)
+			if err != nil {
+				return nil, fmt.Errorf("evm store: reading %x: %w", k, err)
+			}
+			if !found || !bytes.Equal(v, tokenIndexValue) {
+				return nil, fmt.Errorf("evm store: token index key %x holds %x, want %x", k, v, tokenIndexValue)
+			}
 			addrs[[20]byte(k[2:])] = struct{}{}
 		}
 		if len(keys) < 256 {
@@ -577,18 +678,29 @@ func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
 		}
 		after = keys[len(keys)-1]
 	}
-	for a, e := range s.addrs {
-		if e.cur.token != nil {
-			addrs[a] = struct{}{}
+	out := map[[20]byte]TokenRecord{}
+	for a := range addrs { // read through: clean records are not cached
+		if _, ok := s.addrs[a]; ok {
+			continue // the overlay entry decides below
 		}
-	}
-	out := make(map[[20]byte]TokenRecord, len(addrs))
-	for a := range addrs {
-		e, err := s.entry(a)
+		key := recordKey(a)
+		v, found, err := s.b.GetOptional(key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("evm store: reading %x: %w", key, err)
 		}
-		if e.base.token == nil && e.cur.token == nil {
+		var f recFields
+		if found {
+			if f, _, err = decodeRecord(v); err != nil {
+				return nil, fmt.Errorf("evm store: key %x: %w", key, err)
+			}
+		}
+		if f.token == nil {
+			return nil, fmt.Errorf("evm store: token index key %x names an address without a token", tokenKey(a))
+		}
+		out[a] = *copyToken(f.token)
+	}
+	for a, e := range s.addrs {
+		if _, indexed := addrs[a]; indexed && e.base.token == nil {
 			return nil, fmt.Errorf("evm store: token index key %x names an address without a token", tokenKey(a))
 		}
 		if e.cur.token != nil {
@@ -604,6 +716,9 @@ var errRewindPending = errors.New("evm store: a prepared rewind is pending (Comm
 
 // mutable returns the entry of a for a write, marking it stale.
 func (s *Store) mutable(a [20]byte) (*addrEntry, error) {
+	if s.broken != nil {
+		return nil, s.broken
+	}
 	if s.rewind != nil {
 		return nil, errRewindPending
 	}
@@ -639,12 +754,21 @@ func (s *Store) SetNonce(addr [20]byte, n uint64) error {
 	return nil
 }
 
-// SetCode sets the code of addr; empty code is the zero code hash. Code is
-// set once: an address whose persisted code hash is non-zero refuses any
-// other code (EIP-6780 removes only what its own transaction created, and
-// that was never persisted), which keeps "an EC key exists iff a record
-// names it" without reference counts.
+// SetCode sets the code of addr; empty code is the zero code hash.
+//
+// An address whose PERSISTED code hash is non-zero refuses any other code,
+// empty included; this keeps "an EC key exists iff a record names it"
+// without reference counts. The refusal is keyed on what is persisted, so
+// its answer differs between a node persisting per block and one persisting
+// per sync batch (a contract created earlier in the same batch is not yet
+// persisted): it is a guard against a caller bug, NEVER a block verdict.
+// The caller must itself allow code removal only for an address created in
+// the same transaction (EIP-6780), checked against the current state, and
+// must treat this error as a local fault.
 func (s *Store) SetCode(addr [20]byte, code []byte) error {
+	if s.broken != nil {
+		return s.broken
+	}
 	if s.rewind != nil {
 		return errRewindPending
 	}

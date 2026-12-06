@@ -32,18 +32,20 @@ func (e *RewindRootMismatchError) Error() string {
 	return fmt.Sprintf("evm store: rewind from %d to %d: recomputed root %x, the journal names %x", e.Height, e.Target, e.Got[:], e.Want[:])
 }
 
-// chainLink is one undone persist point.
-type chainLink struct {
+// undoneRecord is one persist point a rewind undoes: its height and the
+// number of its journal chunks (to delete).
+type undoneRecord struct {
 	height int64
 	chunks int
-	j      journalRecord
 }
 
-// rewindPlan is a prepared rewind.
+// rewindPlan is a prepared rewind: what CommitRewind needs and nothing more
+// (the old values are already in the overlay).
 type rewindPlan struct {
-	target int64
-	root   common.Hash
-	links  []chainLink
+	target  int64
+	root    common.Hash
+	undone  []undoneRecord
+	created []common.Hash // EC keys the undone records created, distinct
 }
 
 // checkTarget refuses a target outside [max(F, 0), E].
@@ -59,35 +61,48 @@ func (s *Store) checkTarget(target int64) error {
 	return nil
 }
 
-// rewindChain reads and decodes the journal records from E down to the one
-// whose previous height is target (newest first). Reads only.
-func (s *Store) rewindChain(target int64) ([]chainLink, error) {
+// walkChain reads and decodes the journal records from E down to the one
+// whose previous height is target, newest first, handing each to visit and
+// keeping none. Reads only. It returns the root the last record names for
+// target (EM's root when target == E).
+func (s *Store) walkChain(target int64, visit func(h int64, chunks int, j *journalRecord) error) (common.Hash, error) {
 	if err := s.checkTarget(target); err != nil {
-		return nil, err
+		return common.Hash{}, err
 	}
-	var links []chainLink
+	root := s.meta.root
 	for h := s.meta.height; h != target; {
 		j, chunks, err := s.readJournal(h)
 		if err != nil {
-			return nil, err
+			return common.Hash{}, err
 		}
 		if j.prevHeight >= h {
-			return nil, fmt.Errorf("%w: the journal record of %d names a later height %d", ErrRewindRefused, h, j.prevHeight)
+			return common.Hash{}, fmt.Errorf("%w: the journal record of %d names a later height %d", ErrRewindRefused, h, j.prevHeight)
 		}
 		if j.prevHeight < target {
-			return nil, fmt.Errorf("%w: %d is not a persist point (the record of %d names %d)", ErrRewindRefused, target, h, j.prevHeight)
+			return common.Hash{}, fmt.Errorf("%w: %d is not a persist point (the record of %d names %d)", ErrRewindRefused, target, h, j.prevHeight)
 		}
-		links = append(links, chainLink{height: h, chunks: chunks, j: j})
+		if visit != nil {
+			if err := visit(h, chunks, &j); err != nil {
+				return common.Hash{}, err
+			}
+		}
+		root = j.prevRoot
 		h = j.prevHeight
 	}
-	return links, nil
+	return root, nil
 }
 
 // CanRewind reports whether the stored state can be rewound to target:
 // refusals wrap ErrRewindRefused; a backend failure is returned as it is.
-// It reads only and does not touch the overlay.
+// It reads only and does not touch the overlay. It decodes every record
+// of the chain in full (one at a time, none kept): a record that does not
+// decode must be refused before anything is touched, and its header alone
+// cannot tell.
 func (s *Store) CanRewind(target int64) error {
-	_, err := s.rewindChain(target)
+	if s.broken != nil {
+		return s.broken
+	}
+	_, err := s.walkChain(target, nil)
 	return err
 }
 
@@ -96,6 +111,9 @@ func (s *Store) CanRewind(target int64) error {
 // records from E does not reach height exactly, or height lies outside
 // [max(F, 0), E]. It reads record headers only.
 func (s *Store) RootAt(height int64) (common.Hash, error) {
+	if s.broken != nil {
+		return common.Hash{}, s.broken
+	}
 	if height == s.meta.height {
 		return s.meta.root, nil
 	}
@@ -120,62 +138,57 @@ func (s *Store) RootAt(height int64) (common.Hash, error) {
 // PrepareRewind discards the overlay, writes the old values of every record
 // above target into it and checks the recomputed root against the root the
 // journal names for target. Memory only. It returns that root and the
-// heights of the undone records, descending. On any error the overlay is
-// discarded again; a root mismatch is a *RewindRootMismatchError.
+// heights of the undone records, descending. The chain is streamed: each
+// record's old values go into the overlay as it is read (newest first, so
+// the OLDEST record's value is written last and wins) and the record is
+// dropped. On any error the overlay is discarded again; a root mismatch is
+// a *RewindRootMismatchError.
 func (s *Store) PrepareRewind(target int64) (evmRoot common.Hash, undone []int64, err error) {
-	s.Discard()
-	links, err := s.rewindChain(target)
-	if err != nil {
-		return common.Hash{}, nil, err
+	if s.broken != nil {
+		return common.Hash{}, nil, s.broken
 	}
-	if len(links) == 0 { // target == E
-		s.rewind = &rewindPlan{target: target, root: s.meta.root}
-		return s.meta.root, nil, nil
-	}
-	// Newest first, so the oldest record's value is written last and wins.
-	slots := map[[20]byte]map[common.Hash]common.Hash{}
-	recs := map[[20]byte]recFields{}
-	for _, l := range links {
-		for _, e := range l.j.slots {
-			m := slots[e.addr]
-			if m == nil {
-				m = map[common.Hash]common.Hash{}
-				slots[e.addr] = m
+	s.clearOverlay()
+	plan := &rewindPlan{target: target}
+	seen := map[common.Hash]bool{}
+	want, err := s.walkChain(target, func(h int64, chunks int, j *journalRecord) error {
+		for _, e := range j.slots {
+			if err := s.SetSlot(e.addr, e.key, e.old); err != nil {
+				return err
 			}
-			m[e.key] = e.old
 		}
-		for _, e := range l.j.records {
-			recs[e.addr] = e.old
+		for _, e := range j.records {
+			en, err := s.mutable(e.addr)
+			if err != nil {
+				return err
+			}
+			en.cur = e.old
 		}
-		undone = append(undone, l.height)
-	}
+		for _, c := range j.created {
+			if !seen[c] {
+				seen[c] = true
+				plan.created = append(plan.created, c)
+			}
+		}
+		plan.undone = append(plan.undone, undoneRecord{height: h, chunks: chunks})
+		undone = append(undone, h)
+		return nil
+	})
 	fail := func(err error) (common.Hash, []int64, error) {
-		s.Discard()
+		s.clearOverlay()
 		return common.Hash{}, nil, err
 	}
-	for _, a := range sortedAddrs(slots) {
-		for k, v := range slots[a] {
-			if err := s.SetSlot(a, k, v); err != nil {
-				return fail(err)
-			}
-		}
-	}
-	for _, a := range sortedAddrs(recs) {
-		e, err := s.mutable(a)
-		if err != nil {
-			return fail(err)
-		}
-		e.cur = recs[a]
+	if err != nil {
+		return fail(err)
 	}
 	root, err := s.EVMRoot()
 	if err != nil {
 		return fail(err)
 	}
-	want := links[len(links)-1].j.prevRoot
 	if root != want {
 		return fail(&RewindRootMismatchError{Target: target, Height: s.meta.height, Want: want, Got: root})
 	}
-	s.rewind = &rewindPlan{target: target, root: root, links: links}
+	plan.root = root
+	s.rewind = plan
 	return root, undone, nil
 }
 
@@ -183,24 +196,26 @@ func (s *Store) PrepareRewind(target int64) (evmRoot common.Hash, undone []int64
 // Write(RewindBatchTag): the changed ES/ER/ET/EN/EA keys, the deletion of
 // the EC keys the undone records created and of the undone EU records, EM
 // with E = target, and extraDeletes (the caller's SC markers). No journal
-// record is written. On success the overlay is cleared; on error it is kept
-// (Discard returns to E's state).
+// record is written. On success the overlay is cleared. An error before the
+// Write changes nothing (the prepared rewind stays); an error from the Write
+// breaks the store (ErrStoreBroken until a new OpenStore).
 func (s *Store) CommitRewind(target int64, extraDeletes [][]byte) error {
+	if s.broken != nil {
+		return s.broken
+	}
 	p := s.rewind
 	if p == nil || p.target != target {
 		return fmt.Errorf("evm store: no rewind to %d prepared", target)
 	}
 	d := s.collectChanges()
 	removed := map[common.Hash]bool{}
-	for _, l := range p.links {
-		for _, h := range l.j.created {
-			if !removed[h] {
-				removed[h] = true
-				d.deletes = append(d.deletes, codeKey(h))
-			}
-		}
-		for i := 0; i < l.chunks; i++ {
-			d.deletes = append(d.deletes, journalKey(l.height, uint32(i)))
+	for _, h := range p.created {
+		removed[h] = true
+		d.deletes = append(d.deletes, codeKey(h))
+	}
+	for _, u := range p.undone {
+		for i := 0; i < u.chunks; i++ {
+			d.deletes = append(d.deletes, journalKey(u.height, uint32(i)))
 		}
 	}
 	// The codes the rewound records name must stay: they were stored at
@@ -219,7 +234,7 @@ func (s *Store) CommitRewind(target int64, extraDeletes [][]byte) error {
 	d.puts = append(d.puts, KV{Key: metaKey(), Value: encodeMeta(meta)})
 	d.deletes = append(d.deletes, extraDeletes...)
 	if err := s.b.Write(RewindBatchTag, d.puts, d.deletes); err != nil {
-		return fmt.Errorf("evm store: rewind to %d: %w", target, err)
+		return s.breakWith(fmt.Errorf("rewind to %d: %w", target, err))
 	}
 	s.meta = meta
 	s.clearOverlay()

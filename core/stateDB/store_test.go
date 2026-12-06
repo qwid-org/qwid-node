@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -914,6 +915,145 @@ func TestCorruptionIsAnError(t *testing.T) {
 			}
 			if err := c.check(mustOpen(t, env2.b)); err == nil {
 				t.Fatalf("%s: no error", c.name)
+			}
+		}
+	})
+}
+
+// TestSetCodeRefusalDependsOnPersistCadence documents (review Important 2)
+// that SetCode's refusal is keyed on PERSISTED code: clearing code set
+// earlier is refused after a persist point between, and accepted when both
+// happen within one persist interval (a sync batch). It is therefore a
+// caller-bug guard, never a block verdict; the caller decides EIP-6780
+// removal from the current state.
+func TestSetCodeRefusalDependsOnPersistCadence(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, env *storeEnv) {
+		perBlock := mustOpen(t, env.b)
+		perBatch := mustOpen(t, freshEnv(t, env).b)
+		for _, s := range []*Store{perBlock, perBatch} {
+			must(t, s.SetCode(tAddr(1), []byte{1}))
+			must(t, s.SetNonce(tAddr(1), 1))
+		}
+		mustPersist(t, perBlock, 0)
+		if err := perBlock.SetCode(tAddr(1), nil); err == nil {
+			t.Fatal("clearing persisted code was accepted")
+		}
+		if err := perBatch.SetCode(tAddr(1), nil); err != nil {
+			t.Fatalf("clearing code set in the same persist interval: %v", err)
+		}
+	})
+}
+
+// TestDropCleanReads (review Important 3): reads grow the overlay;
+// DropCleanReads returns it to what the pending changes need, without
+// changing any read, the root or the next persist's batch. Tokens() does
+// not grow it at all.
+func TestDropCleanReads(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, outer *storeEnv) {
+		code := []byte{0x60, 0x0c}
+		baseState := func(s *Store) {
+			for i := 0; i < 40; i++ {
+				must(t, s.SetSlot(tAddr(1), tKey(i), tVal(i+1)))
+			}
+			for i := 2; i < 20; i++ {
+				must(t, s.SetNonce(tAddr(i), 1))
+				must(t, s.SetCode(tAddr(i), code))
+			}
+			must(t, s.SetToken(tAddr(3), &TokenRecord{RegHeight: 1, Decimals: 2, Name: []byte("N"), Symbol: []byte("S")}))
+			mustPersist(t, s, 0)
+		}
+		pending := func(s *Store, rootBetween bool) {
+			must(t, s.SetSlot(tAddr(1), tKey(1), tVal(500)))
+			must(t, s.SetSlot(tAddr(1), tKey(2), common.Hash{}))
+			must(t, s.SetSlot(tAddr(1), tKey(3), tVal(7)))
+			if rootBetween { // the tree now holds 7: the entry is not clean
+				mustRoot(t, s)
+			}
+			must(t, s.SetSlot(tAddr(1), tKey(3), tVal(4))) // written back
+			must(t, s.SetNonce(tAddr(5), 9))
+			must(t, s.SetNonce(tAddr(30), 1))
+			must(t, s.SetCode(tAddr(30), []byte{0x60, 0x30}))
+			must(t, s.SetToken(tAddr(4), &TokenRecord{RegHeight: 2, Decimals: 3, Name: []byte("M"), Symbol: []byte("T")}))
+		}
+		reads := func(s *Store) {
+			for i := 0; i < 300; i++ {
+				_, err := s.Slot(tAddr(1), tKey(i))
+				must(t, err)
+				_, err = s.RecordOf(tAddr(i))
+				must(t, err)
+				_, err = s.Code(tAddr(i % 20))
+				must(t, err)
+				_, err = s.HasState(tAddr(i))
+				must(t, err)
+			}
+		}
+		type run struct {
+			env   *storeEnv
+			s     *Store
+			batch recordedWrite
+			root  common.Hash
+			stats StoreStats
+		}
+		do := func(withReads, drop, rootBetween bool) run {
+			env := freshEnv(t, outer)
+			s := mustOpen(t, env.b)
+			baseState(s)
+			rb := &recordingBackend{Backend: env.b}
+			s = mustOpen(t, rb)
+			pending(s, rootBetween)
+			if withReads {
+				reads(s)
+			}
+			if drop {
+				must(t, s.DropCleanReads())
+			}
+			st := s.Stats()
+			// Tokens() leaves the overlay as it is.
+			toks, err := s.Tokens()
+			must(t, err)
+			if len(toks) != 2 || s.Stats() != st {
+				t.Fatalf("Tokens: %d tokens, stats %+v -> %+v", len(toks), st, s.Stats())
+			}
+			for i := 0; i < 40; i++ { // reads unchanged
+				v, err := s.Slot(tAddr(1), tKey(i))
+				must(t, err)
+				want := tVal(i + 1)
+				switch i {
+				case 1:
+					want = tVal(500)
+				case 2:
+					want = common.Hash{}
+				}
+				if v != want {
+					t.Fatalf("slot %d = %x after DropCleanReads", i, v)
+				}
+			}
+			if drop {
+				must(t, s.DropCleanReads())
+				st = s.Stats()
+			}
+			r := mustRoot(t, s)
+			mustPersist(t, s, 1)
+			return run{env: env, s: s, batch: rb.writes[0], root: r, stats: st}
+		}
+		for _, rootBetween := range []bool{false, true} {
+			ref := do(false, false, rootBetween)
+			noDrop := do(true, false, rootBetween)
+			dropped := do(true, true, rootBetween)
+			onlyPending := do(false, true, rootBetween)
+			for name, r := range map[string]run{"reads": noDrop, "reads+drop": dropped, "drop": onlyPending} {
+				if r.root != ref.root {
+					t.Fatalf("%s: root differs", name)
+				}
+				if !reflect.DeepEqual(r.batch, ref.batch) {
+					t.Fatalf("%s (root between %v): the persist batch differs", name, rootBetween)
+				}
+			}
+			if dropped.stats != onlyPending.stats {
+				t.Fatalf("after reads and DropCleanReads %+v, pending changes alone need %+v", dropped.stats, onlyPending.stats)
+			}
+			if noDrop.stats.Slots <= dropped.stats.Slots || noDrop.stats.Addresses <= dropped.stats.Addresses || noDrop.stats.Codes <= dropped.stats.Codes {
+				t.Fatalf("reads did not grow the overlay: %+v vs %+v", noDrop.stats, dropped.stats)
 			}
 		}
 	})

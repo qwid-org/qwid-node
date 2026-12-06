@@ -117,7 +117,14 @@ func decodeJournal(rec []byte) (journalRecord, error) {
 	}
 	ns := count(84)
 	for i := 0; i < ns && d.err == nil; i++ {
-		j.slots = append(j.slots, journalSlot{addr: d.addr(), key: d.hash(), old: d.hash()})
+		e := journalSlot{addr: d.addr(), key: d.hash(), old: d.hash()}
+		if i > 0 && d.err == nil {
+			p := j.slots[i-1]
+			if c := bytes.Compare(p.addr[:], e.addr[:]); c > 0 || c == 0 && bytes.Compare(p.key[:], e.key[:]) >= 0 {
+				d.err = errors.New("journal: slot entries not strictly ascending")
+			}
+		}
+		j.slots = append(j.slots, e)
 	}
 	nr := count(21)
 	for i := 0; i < nr && d.err == nil; i++ {
@@ -134,11 +141,20 @@ func decodeJournal(rec []byte) (journalRecord, error) {
 				d.err = errors.New("journal: bad record kind")
 			}
 		}
+		if i > 0 && d.err == nil && bytes.Compare(j.records[i-1].addr[:], e.addr[:]) >= 0 {
+			d.err = errors.New("journal: record entries not strictly ascending")
+		}
 		j.records = append(j.records, e)
 	}
 	nc := count(common.HashLength)
+	seen := map[common.Hash]bool{}
 	for i := 0; i < nc && d.err == nil; i++ {
-		j.created = append(j.created, d.hash())
+		h := d.hash()
+		if d.err == nil && (seen[h] || h == (common.Hash{})) {
+			d.err = errors.New("journal: created code hash repeated or zero")
+		}
+		seen[h] = true
+		j.created = append(j.created, h)
 	}
 	if err := d.done(); err != nil {
 		return journalRecord{}, fmt.Errorf("journal: %w", err)
@@ -183,7 +199,7 @@ func (s *Store) readJournal(h int64) (journalRecord, int, error) {
 		return journalRecord{}, 0, err
 	}
 	var rec []byte
-	for _, k := range keys {
+	for i, k := range keys {
 		v, found, err := s.b.GetOptional(k)
 		if err != nil {
 			return journalRecord{}, 0, fmt.Errorf("evm store: reading %x: %w", k, err)
@@ -191,11 +207,16 @@ func (s *Store) readJournal(h int64) (journalRecord, int, error) {
 		if !found {
 			return journalRecord{}, 0, fmt.Errorf("%w: journal chunk %x vanished", ErrRewindRefused, k)
 		}
+		// Canonical split: every chunk but the last is full, the last is
+		// not empty.
+		if last := i == len(keys)-1; (!last && len(v) != journalChunkBytes) || (last && (len(v) == 0 || len(v) > journalChunkBytes)) {
+			return journalRecord{}, 0, fmt.Errorf("%w: journal chunk %x holds %d bytes, not a canonical split", ErrRewindRefused, k, len(v))
+		}
 		rec = append(rec, v...)
 	}
 	j, err := decodeJournal(rec)
 	if err != nil {
-		return journalRecord{}, 0, fmt.Errorf("%w: height %d: %v", ErrRewindRefused, h, err)
+		return journalRecord{}, 0, fmt.Errorf("%w: key %x (height %d): %v", ErrRewindRefused, keys[0], h, err)
 	}
 	return j, len(keys), nil
 }
@@ -275,7 +296,7 @@ func (s *Store) collectChanges() stateDelta {
 		}
 		switch {
 		case e.cur.token != nil && e.base.token == nil:
-			d.puts = append(d.puts, KV{Key: tokenKey(a), Value: []byte{1}})
+			d.puts = append(d.puts, KV{Key: tokenKey(a), Value: append([]byte{}, tokenIndexValue...)})
 		case e.cur.token == nil && e.base.token != nil:
 			d.deletes = append(d.deletes, tokenKey(a))
 		}
@@ -307,11 +328,14 @@ func sortedNodeKeys(m map[string]nodeEntry) []string {
 // Persist makes height a persist point: ONE Write(PersistBatchTag) with the
 // changed ES/ER/ET/EN/EA keys, the new EC keys, the journal record EU+height,
 // EM and extra (the caller's SC marker); then it clears the overlay. A
-// record is written even when nothing changed. On error nothing is changed
-// in memory: if the write failed before reaching the database the overlay
-// can be persisted again or discarded; an error after the write leaves the
-// database at height (the caller treats the node as dead).
+// record is written even when nothing changed. An error before the Write
+// (root, reads) changes nothing. An error from the Write breaks the store
+// (ErrStoreBroken on every later call): the database is at E or at height,
+// and only a new OpenStore finds out which; the caller treats it as fatal.
 func (s *Store) Persist(height int64, extra []KV) error {
+	if s.broken != nil {
+		return s.broken
+	}
 	if s.rewind != nil {
 		return errRewindPending
 	}
@@ -347,7 +371,7 @@ func (s *Store) Persist(height int64, extra []KV) error {
 	}
 	d.puts = append(d.puts, extra...)
 	if err := s.b.Write(PersistBatchTag, d.puts, d.deletes); err != nil {
-		return fmt.Errorf("evm store: persist at %d: %w", height, err)
+		return s.breakWith(fmt.Errorf("persist at %d: %w", height, err))
 	}
 	s.meta = meta
 	s.clearOverlay()
