@@ -190,34 +190,57 @@ func sweepAndLog() int {
 var SweepNow = time.Now
 
 // solicitedBody is the sweep's window for a solicited body: kept until
-// until, which renewals move forward but never past deadline - its first
-// solicitation plus common.MaxSolicitedBodyLifetime.
+// until, which renewals move forward but never past deadline - when the body
+// was first STORED plus common.MaxSolicitedBodyLifetime. fromSlot records
+// that it was stored as the answer to a fallback slot's header (slot is
+// that slot's source IP) and nothing else has claimed it since: only such a
+// body has its window ended when that slot is replaced (EndSolicitedWindows).
 type solicitedBody struct {
 	until, deadline time.Time
+	slot            [4]byte
+	fromSlot        bool
 }
 
 // Bound of the solicited (and so of the released) bookkeeping, stage 2C
 // task 9: an entry exists only for a body stored against an expectation -
-// a bx answer (expected through the verified-run set, capped at
-// common.MaxBatchBodies(), or one connected peer's fallback slot, at most
-// one header = MaxTransactionsPerBlock hashes) or an st answer (the live set,
-// capped alike). It leaves when its block is applied (ForgetSolicitedBodies),
-// or at the first sweep after its window - at most
-// common.MaxSolicitedBodyLifetime after it was stored, at once when its
-// fallback slot is replaced (EndSolicitedWindows); the sync loop sweeps at
-// least every PeriodicSweepInterval. So it holds the bodies delivered within
-// one lifetime against at most MaxBatchBodies run + live expectations and
-// one header per connected peer at a time.
+// the verified run's (capped at common.MaxBatchBodies()), a live block's st
+// request (capped alike), or one source IP's fallback slot (one header, at
+// most MaxTransactionsPerBlock hashes, at a time). It leaves when its block
+// is applied (ForgetSolicitedBodies) or at the first sweep after its window:
+// at most common.MaxSolicitedBodyLifetime after it was stored, and for a
+// body only a replaced slot held, at the first sweep after the replacement.
+// Sweeps run after every applied block outside a batch and, in the sync
+// loop, at least every PeriodicSweepInterval. Per source IP the slot holds
+// one live header (5000 bodies) plus the headers it replaced since the last
+// sweep: an IP holds at most maxInboundPerSource (4) sync connections, each
+// answered at most once per header request - one a second
+// (headerRequestMinInterval) plus maxOutstandingHeaderRequests (4) banked -
+// so at most 4 x (60 + 4) = 256 replacements per 60 s interval, i.e. at
+// most 5000 + 256 x 5000 = 1,285,000 bodies per IP, the replaced ones gone
+// within a minute. In bytes that is the IP's delivery bandwidth over the
+// interval; there is no per-body size cap at decode.
 
 // KeepSolicitedBody records a body this node stored because a block it is
-// applying or fetching lacked it (AUD-FINAL I2, the answer to an st request;
-// stage 2C task 9, every stored bx body), at now: the sweep leaves it alone
-// for common.SolicitedBodyWindow even when the pool releases its hash -
-// gossip may admit the same transaction and evict it before the block
-// applies. The hash is also released, so a body whose block never applies is
-// swept once the window has passed (an included one carries IX and is kept).
-// A body still recorded keeps its first lifetime.
+// applying or fetching lacked it - the verified run's bx answer or a live
+// block's st answer (AUD-FINAL I2) - at now: the sweep leaves it alone for
+// common.SolicitedBodyWindow even when the pool releases its hash - gossip
+// may admit the same transaction and evict it before the block applies. The
+// hash is also released, so a body whose block never applies is swept once
+// the window has passed (an included one carries IX and is kept). A body
+// still recorded keeps its first lifetime, and is no longer a slot's: a
+// replaced slot does not end its window.
 func (tp *TransactionPool) KeepSolicitedBody(hash []byte, now time.Time) {
+	tp.keepSolicited(hash, now, [4]byte{}, false)
+}
+
+// KeepSlotSolicitedBody is KeepSolicitedBody for a bx answer to the fallback
+// header of the slot of source IP slot. A body already recorded keeps its
+// owner.
+func (tp *TransactionPool) KeepSlotSolicitedBody(hash []byte, now time.Time, slot [4]byte) {
+	tp.keepSolicited(hash, now, slot, true)
+}
+
+func (tp *TransactionPool) keepSolicited(hash []byte, now time.Time, slot [4]byte, fromSlot bool) {
 	if tp.typePool != 0 {
 		return
 	}
@@ -228,6 +251,9 @@ func (tp *TransactionPool) KeepSolicitedBody(hash []byte, now time.Time) {
 	sb, ok := tp.solicited[h]
 	if !ok {
 		sb.deadline = now.Add(common.MaxSolicitedBodyLifetime)
+		sb.slot, sb.fromSlot = slot, fromSlot
+	} else if !fromSlot {
+		sb.fromSlot = false
 	}
 	sb.until = minTime(now.Add(common.SolicitedBodyWindow), sb.deadline)
 	tp.solicited[h] = sb
@@ -244,9 +270,11 @@ func minTime(a, b time.Time) time.Time {
 // RenewSolicitedBodies gives every listed hash that is a solicited body a new
 // window from now, never past its lifetime (stage 2C task 9): its header is
 // being acted on again as a header this node expects bodies for, so the
-// block may still apply. Hashes that are not solicited bodies are left
-// alone - renewal never adds an entry.
-func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.Time) {
+// block may still apply. byRun: that header belongs to the verified run,
+// which takes the body over - a replaced slot no longer ends its window.
+// Hashes that are not solicited bodies are left alone - renewal never adds
+// an entry.
+func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.Time, byRun bool) {
 	if tp.typePool != 0 || len(hashes) == 0 {
 		return
 	}
@@ -258,20 +286,26 @@ func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.T
 	until := now.Add(common.SolicitedBodyWindow)
 	for _, hs := range hashes {
 		h := [common.HashLength]byte(hs)
-		if sb, ok := tp.solicited[h]; ok {
-			if u := minTime(until, sb.deadline); sb.until.Before(u) {
-				sb.until = u
-				tp.solicited[h] = sb
-			}
+		sb, ok := tp.solicited[h]
+		if !ok {
+			continue
 		}
+		if u := minTime(until, sb.deadline); sb.until.Before(u) {
+			sb.until = u
+		}
+		if byRun {
+			sb.fromSlot = false
+		}
+		tp.solicited[h] = sb
 	}
 }
 
-// EndSolicitedWindows ends, at now, the window of every listed hash that is a
-// solicited body: no expectation holds it any more (its peer's fallback
-// header was replaced), so the next sweep deletes it unless it is included
-// or pooled. Hashes that are not solicited bodies are left alone.
-func (tp *TransactionPool) EndSolicitedWindows(hashes []common.Hash, now time.Time) {
+// EndSolicitedWindows ends, at now, the window of every listed hash whose
+// body was stored for the slot of source IP slot and claimed by nothing
+// since (no run header, no live request): that slot's header was replaced,
+// so the next sweep deletes it unless it is included or pooled. Every other
+// hash is left alone.
+func (tp *TransactionPool) EndSolicitedWindows(hashes []common.Hash, now time.Time, slot [4]byte) {
 	if tp.typePool != 0 || len(hashes) == 0 {
 		return
 	}
@@ -279,7 +313,7 @@ func (tp *TransactionPool) EndSolicitedWindows(hashes []common.Hash, now time.Ti
 	defer tp.rwmutex.Unlock()
 	for _, hs := range hashes {
 		h := [common.HashLength]byte(hs)
-		if sb, ok := tp.solicited[h]; ok && sb.until.After(now) {
+		if sb, ok := tp.solicited[h]; ok && sb.fromSlot && sb.slot == slot && sb.until.After(now) {
 			sb.until = now
 			tp.solicited[h] = sb
 		}

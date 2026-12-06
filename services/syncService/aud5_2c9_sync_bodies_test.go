@@ -353,3 +353,80 @@ func TestBodyListedOnlyByUnexpectedHeaderIsNotRenewed(t *testing.T) {
 		t.Fatal("a body no expected header lists outlived its replaced fallback slot")
 	}
 }
+
+// Fix round 2, item 1 (N1): the run's bookkeeping is judged on the run set
+// alone. A full batch whose bodies came in, its hashes then listed by
+// signed-only h+1 headers in many slots, still makes room for the next
+// batch's hashes.
+func TestRunPruneIgnoresFallbackSlots(t *testing.T) {
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	limit := common.MaxBatchBodies()
+	per := int(common.MaxTransactionsPerBlock)
+	first := make([][]byte, 0, limit)
+	for i := 0; i < limit; i++ {
+		b := make([]byte, common.HashLength)
+		b[0], b[1], b[2], b[3] = 0xCE, byte(i>>16), byte(i>>8), byte(i)
+		first = append(first, b)
+	}
+	now := time.Now()
+	if due, _, _ := dueMissingTxRequests(first, now); len(due) != limit {
+		t.Fatalf("fixture: %d of %d due", len(due), limit)
+	}
+	for _, h := range first {
+		transactionServices.TakeExpectedForTest(h) // its body came in
+	}
+	for p := 0; p*per < limit; p++ {
+		slot := make([]common.Hash, 0, per)
+		for _, h := range first[p*per : (p+1)*per] {
+			slot = append(slot, common.GetHashFromBytes(h))
+		}
+		transactionServices.ExpectFallbackBodies([4]byte{198, 18, 1, byte(p)}, slot)
+	}
+	next := txHash(0x78)
+	if due, _, _ := dueMissingTxRequests([][]byte{next}, now); len(due) != 1 {
+		t.Fatal("fallback slots listing a delivered batch kept the run's bookkeeping full")
+	}
+}
+
+// Fix round 2, item 1: an applied block's entries leave the bookkeeping at
+// once, even while later blocks of its batch still wait for bodies.
+func TestAppliedBlockDropsItsMissingEntries(t *testing.T) {
+	chain, k, _ := withBodyFetch(t)
+	withAppliedFunds(t)
+	a, b := n01Body(t, 0xE5), n01Body(t, 0xE6)
+	b61 := h2BlockWithTxs(t, k, chain[60], 0, []common.Hash{a.Hash})
+	b62 := h2BlockWithTxs(t, k, b61, 0, []common.Hash{b.Hash})
+	batch := []blocks.Block{chain[60], b61, b62}
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
+	pendingMissing(t, 2, "first round")
+	transactionServices.OnMessage(bodyServer, n01Bx(a))
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
+	if h := common.GetHeight(); h != 61 {
+		t.Fatalf("height %d, want 61", h)
+	}
+	pendingMissing(t, 1, "after block 61 applied")
+}
+
+// Fix round 2, item 4: a fallback header whose bodies are all present is
+// not cut for want of a slot for its sender.
+func TestCompleteFallbackHeaderAppliesWithoutASlot(t *testing.T) {
+	chain, k, _ := withBodyFetch(t)
+	withAppliedFunds(t)
+	withIneligibleSnapshotAt60(t)
+	restore := transactionServices.SetSyncPeerConnectedForTest(func([4]byte) bool { return false })
+	t.Cleanup(func() { restore() })
+	a := n01Body(t, 0xE7)
+	if err := a.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		t.Fatal(err)
+	}
+	b61 := h2BlockWithTxs(t, k, chain[60], 0, []common.Hash{a.Hash})
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], b61}))
+	if h := common.GetHeight(); h != 61 {
+		t.Fatalf("height %d: a complete fallback header was cut for want of a slot", h)
+	}
+}

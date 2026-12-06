@@ -96,7 +96,7 @@ func TestRenewSolicitedBodiesExtendsOnlyKnownEntries(t *testing.T) {
 	}
 	PoolsTx.KeepSolicitedBody(kept, now)
 	PoolsTx.KeepSolicitedBody(lapsed, now)
-	PoolsTx.RenewSolicitedBodies([]common.Hash{common.GetHashFromBytes(kept), common.GetHashFromBytes(stranger)}, now.Add(8*time.Minute))
+	PoolsTx.RenewSolicitedBodies([]common.Hash{common.GetHashFromBytes(kept), common.GetHashFromBytes(stranger)}, now.Add(8*time.Minute), false)
 	now = now.Add(11 * time.Minute)
 	PoolsTx.SweepReleasedBodies()
 	if hasD0(lapsed) {
@@ -147,14 +147,14 @@ func TestSolicitedBodyHardLifetime(t *testing.T) {
 	PoolsTx.KeepSolicitedBody(h, now)
 	for _, m := range []time.Duration{9, 18, 27} {
 		now = t0.Add(m * time.Minute)
-		PoolsTx.RenewSolicitedBodies(hs, now)
+		PoolsTx.RenewSolicitedBodies(hs, now, false)
 		PoolsTx.SweepReleasedBodies()
 		if !hasD0(h) {
 			t.Fatalf("swept at %v, inside its renewed window", m*time.Minute)
 		}
 	}
 	now = t0.Add(common.MaxSolicitedBodyLifetime + time.Second)
-	PoolsTx.RenewSolicitedBodies(hs, now)
+	PoolsTx.RenewSolicitedBodies(hs, now, false)
 	PoolsTx.SweepReleasedBodies()
 	if hasD0(h) {
 		t.Fatal("renewal kept a solicited body past its hard lifetime")
@@ -181,8 +181,9 @@ func TestEndSolicitedWindows(t *testing.T) {
 	h, stranger := pricedTx(0x32, 1).Hash.GetBytes(), pricedTx(0x33, 1).Hash.GetBytes()
 	putD0(t, h)
 	putD0(t, stranger)
-	PoolsTx.KeepSolicitedBody(h, now)
-	PoolsTx.EndSolicitedWindows([]common.Hash{common.GetHashFromBytes(h), common.GetHashFromBytes(stranger)}, now)
+	slot := [4]byte{10, 9, 9, 9}
+	PoolsTx.KeepSlotSolicitedBody(h, now, slot)
+	PoolsTx.EndSolicitedWindows([]common.Hash{common.GetHashFromBytes(h), common.GetHashFromBytes(stranger)}, now, slot)
 	now = now.Add(time.Second)
 	PoolsTx.SweepReleasedBodies()
 	if hasD0(h) {

@@ -979,21 +979,31 @@ func OnMessage(addr [4]byte, m []byte) {
 			// fallback slot (a connected sync peer's), never to the capped
 			// run set, which fallback headers could otherwise fill.
 			fallback := index == h+1 && index > aheadTop
-			if fallback && !transactionServices.ExpectFallbackBodies(addr, block.TransactionsHashes) {
-				logger.GetLogger().Printf("header %d from %s: no fallback slot (not a connected sync peer) - not acting on its transaction list", index, tcpip.PeerLabel(addr))
-				break
-			}
-			mayFetch := fallback || index <= aheadTop
+			// No slot (the sender's source holds no sync connection right
+			// now) only matters when something is missing: a complete
+			// header needs no expectation (fix round 2).
+			slotted := fallback && transactionServices.ExpectFallbackBodies(addr, block.TransactionsHashes)
+			mayFetch := slotted || index <= aheadTop
 			if mayFetch {
 				// Its batch is still being fetched: keep the bodies already
-				// stored for it (the D0 sweep's window, within its lifetime).
-				transactionServices.RenewSolicitedBodies(block.TransactionsHashes)
+				// stored for it (the D0 sweep's window, within its
+				// lifetime); a run header takes them over from any slot.
+				if fallback {
+					transactionServices.RenewSolicitedBodies(block.TransactionsHashes)
+				} else {
+					transactionServices.RenewRunBodies(block.TransactionsHashes)
+				}
 				for _, th := range block.TransactionsHashes {
 					listedAll = append(listedAll, th.GetBytes())
 				}
 			}
 			hashesMissing := blocks.IsAllTransactions(block)
 			if len(hashesMissing) > 0 {
+				if fallback && !slotted {
+					logger.GetLogger().Printf("header %d from %s: no fallback slot (its source holds no sync connection) - not fetching its %d missing transaction(s)",
+						index, tcpip.PeerLabel(addr), len(hashesMissing))
+					break
+				}
 				if !mayFetch {
 					logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its %d missing transaction(s)",
 						index, tcpip.PeerLabel(addr), h, len(hashesMissing))
@@ -1307,6 +1317,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 
 			logger.GetLogger().Println("Sync New Block success -------------------------------------", block.GetHeader().Height)
+			// Its transactions are included: their request bookkeeping goes
+			// now, not after missingTxForget (fix round 2).
+			dropMissingTxFor(block.TransactionsHashes)
 			// Accounts/staking/EVM snapshots are stored once per batch in the
 			// deferred store above - marshaling the full account history for
 			// every single block was where nearly all sync time went.

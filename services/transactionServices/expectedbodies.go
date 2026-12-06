@@ -114,10 +114,20 @@ func ExpectTxBodies(hashes [][]byte) [][]byte { return expectedBodies.expect(has
 func ForgetExpectedTxBodies(hashes [][]byte) { expectedBodies.forget(hashes) }
 
 // BodyExpected reports whether a bt request for h still awaits its answer:
-// in the verified-run set or in a connected peer's fallback slot.
+// in the verified-run set or in a connected source's fallback slot.
 func BodyExpected(h []byte) bool {
-	return expectedBodies.lookup(h, false) || fallbackBodies.contains(h)
+	if expectedBodies.lookup(h, false) {
+		return true
+	}
+	_, ok := fallbackBodies.contains(h)
+	return ok
 }
+
+// RunBodyExpected reports whether h is in the verified-run set alone.
+// Decisions about the run's bookkeeping use this, never BodyExpected:
+// fallback slots - which any registered key fills - must not keep run
+// entries alive (stage 2C task 9, fix round 2).
+func RunBodyExpected(h []byte) bool { return expectedBodies.lookup(h, false) }
 
 // RenewSolicitedBodies gives the solicited bodies among hashes a new
 // window, within their lifetime (stage 2C task 9): the sync handler calls it
@@ -126,7 +136,14 @@ func BodyExpected(h []byte) bool {
 // so a body stays while its batch is still being fetched. Hashes that are
 // not solicited bodies are left alone.
 func RenewSolicitedBodies(hashes []common.Hash) {
-	transactionsPool.PoolsTx.RenewSolicitedBodies(hashes, expectedBodiesNow())
+	transactionsPool.PoolsTx.RenewSolicitedBodies(hashes, expectedBodiesNow(), false)
+}
+
+// RenewRunBodies is RenewSolicitedBodies for the headers of the verified
+// run, which take the bodies over: a replaced fallback slot no longer ends
+// their windows.
+func RenewRunBodies(hashes []common.Hash) {
+	transactionsPool.PoolsTx.RenewSolicitedBodies(hashes, expectedBodiesNow(), true)
 }
 
 // SetBodyClockForTest replaces the expectation clock (which also dates the
@@ -139,9 +156,15 @@ func SetBodyClockForTest(now func() time.Time) func() {
 
 // takeExpected reports whether the hash was requested with bt (and not yet
 // forgotten), and consumes a run expectation. A fallback slot's hashes stay
-// expected while the slot stands: the slot is the peer's one header.
-func takeExpected(h []byte) bool {
-	return expectedBodies.lookup(h, true) || fallbackBodies.contains(h)
+// expected while the slot stands: the slot is its source's one header.
+// fromSlot and slot say that only a fallback slot - that of source IP slot -
+// expected it.
+func takeExpectedFrom(h []byte) (ok bool, slot [4]byte, fromSlot bool) {
+	if expectedBodies.lookup(h, true) {
+		return true, slot, false
+	}
+	slot, ok = fallbackBodies.contains(h)
+	return ok, slot, ok
 }
 
 // ClearExpectedTxBodies forgets every bt expectation, run and fallback. Live
@@ -158,15 +181,25 @@ func clearLiveExpected()                        { liveBodies.clear() }
 // TakeExpectedForTest exposes takeExpected to other packages' tests.
 func TakeExpectedForTest(h []byte) bool { return takeExpected(h) }
 
-// Fallback slots (stage 2C task 9, fix round 1). The header right above our
-// tip is requested on its signature and link alone (the stall fallback), so
-// any registered key can make one. Its expectations are kept apart from the
-// capped verified-run set, per connected sync peer: one header at a time,
+// takeExpected is takeExpectedFrom without the source.
+func takeExpected(h []byte) bool {
+	ok, _, _ := takeExpectedFrom(h)
+	return ok
+}
+
+// Fallback slots (stage 2C task 9, fix rounds 1-2). The header right above
+// our tip is requested on its signature and link alone (the stall fallback),
+// so any registered key can make one. Its expectations are kept apart from
+// the capped verified-run set, per SOURCE IP address (all node ids and
+// connections behind one IP share it - node ids are free to mint, and one IP
+// may hold several connections; WHITELIST_IP sources too, since a slot is a
+// limit, not a penalty), of a connected sync peer: one header at a time,
 // at most MaxTransactionsPerBlock hashes (the list rule). A new fallback
-// header from the same peer replaces the slot, and the stored bodies of the
-// old header that no slot or run expectation holds any more have their
-// sweep window ended; a slot of a peer that is no longer connected is
-// dropped alike. So fallback headers can never refuse or evict the run's
+// header from the same source replaces the slot, and the stored bodies of
+// the old header that were stored for this slot and claimed by nothing
+// since (no run header, no live request, no other slot) have their sweep
+// window ended; a slot of a source that is no longer connected is dropped
+// alike. So fallback headers can never refuse or evict the run's
 // hashes, and what they make a node store is one header per peer.
 type fallbackSlot struct {
 	hashes map[[common.HashLength]byte]struct{}
@@ -181,18 +214,33 @@ type fallbackSet struct {
 
 var (
 	fallbackBodies = &fallbackSet{slots: map[[4]byte]*fallbackSlot{}}
-	// syncPeerConnected reports whether addr is a connected sync peer.
-	syncPeerConnected = func(addr [4]byte) bool { return tcpip.HasConnection(tcpip.SyncTopic, addr) }
+	// syncPeerConnected reports whether source IP ip holds a sync connection.
+	syncPeerConnected = func(ip [4]byte) bool { return tcpip.IsTransportConnected(tcpip.SyncTopic, ip) }
 )
 
-// liveLocked reports whether the slot of peer still stands, dropping it
-// (and returning its hashes to end) when it lapsed or its peer left.
-func (f *fallbackSet) liveLocked(peer [4]byte, sl *fallbackSlot, now time.Time) (bool, []common.Hash) {
-	if now.Sub(sl.at) <= expectedBodyForget && syncPeerConnected(peer) {
+// sourceIP is the transport IP behind a peer key (a node's handle or an IP).
+func sourceIP(peer [4]byte) [4]byte {
+	if ip, ok := tcpip.RealIPForHandle(peer); ok {
+		return ip
+	}
+	return peer
+}
+
+// endedSlot is a slot dropped or replaced: its source and the hashes whose
+// windows may end.
+type endedSlot struct {
+	ip     [4]byte
+	hashes []common.Hash
+}
+
+// liveLocked reports whether the slot of ip still stands, dropping it (and
+// returning its hashes to end) when it lapsed or its source left.
+func (f *fallbackSet) liveLocked(ip [4]byte, sl *fallbackSlot, now time.Time) (bool, []endedSlot) {
+	if now.Sub(sl.at) <= expectedBodyForget && syncPeerConnected(ip) {
 		return true, nil
 	}
-	delete(f.slots, peer)
-	return false, sl.list
+	delete(f.slots, ip)
+	return false, []endedSlot{{ip: ip, hashes: sl.list}}
 }
 
 // heldLocked reports whether h is in a standing slot other than skip's.
@@ -208,43 +256,47 @@ func (f *fallbackSet) heldLocked(h [common.HashLength]byte, skip [4]byte) bool {
 	return false
 }
 
-// endUnheld ends the sweep windows of the hashes no slot or run expectation
-// holds any more. The caller holds no lock.
-func (f *fallbackSet) endUnheld(dropped []common.Hash, now time.Time) {
-	if len(dropped) == 0 {
-		return
-	}
-	ended := make([]common.Hash, 0, len(dropped))
-	f.mu.Lock()
-	for _, h := range dropped {
-		if !f.heldLocked(h, [4]byte{}) && !expectedBodies.lookup(h.GetBytes(), false) {
-			ended = append(ended, h)
+// endUnheld ends the sweep windows of the dropped slots' bodies that no
+// slot, run or live expectation holds any more; the pool ends only those
+// stored for that very slot and unclaimed since. The caller holds no lock.
+func (f *fallbackSet) endUnheld(dropped []endedSlot, now time.Time) {
+	for _, d := range dropped {
+		if len(d.hashes) == 0 {
+			continue
 		}
+		ended := make([]common.Hash, 0, len(d.hashes))
+		f.mu.Lock()
+		for _, h := range d.hashes {
+			if !f.heldLocked(h, [4]byte{}) && !expectedBodies.lookup(h.GetBytes(), false) && !liveExpected(h.GetBytes()) {
+				ended = append(ended, h)
+			}
+		}
+		f.mu.Unlock()
+		transactionsPool.PoolsTx.EndSolicitedWindows(ended, now, d.ip)
 	}
-	f.mu.Unlock()
-	transactionsPool.PoolsTx.EndSolicitedWindows(ended, now)
 }
 
-// register gives peer's slot to the header listing hashes, replacing the
-// slot it held. It refuses a peer that is not a connected sync peer.
+// register gives the slot of peer's source IP to the header listing hashes,
+// replacing the header it held. It refuses a source with no sync
+// connection.
 func (f *fallbackSet) register(peer [4]byte, hashes []common.Hash) bool {
+	ip := sourceIP(peer)
 	now := expectedBodiesNow()
 	if len(hashes) > int(common.MaxTransactionsPerBlock) {
 		hashes = hashes[:common.MaxTransactionsPerBlock]
 	}
-	var dropped []common.Hash
+	var dropped []endedSlot
 	f.mu.Lock()
 	for p, sl := range f.slots {
-		if p != peer {
-			if _, gone := f.liveLocked(p, sl, now); gone != nil {
-				dropped = append(dropped, gone...)
-			}
+		if p != ip {
+			_, gone := f.liveLocked(p, sl, now)
+			dropped = append(dropped, gone...)
 		}
 	}
-	if !syncPeerConnected(peer) {
-		if sl, ok := f.slots[peer]; ok {
-			delete(f.slots, peer)
-			dropped = append(dropped, sl.list...)
+	if !syncPeerConnected(ip) {
+		if sl, ok := f.slots[ip]; ok {
+			delete(f.slots, ip)
+			dropped = append(dropped, endedSlot{ip: ip, hashes: sl.list})
 		}
 		f.mu.Unlock()
 		f.endUnheld(dropped, now)
@@ -255,28 +307,30 @@ func (f *fallbackSet) register(peer [4]byte, hashes []common.Hash) bool {
 	for _, h := range hashes {
 		nsl.hashes[[common.HashLength]byte(h)] = struct{}{}
 	}
-	if old, ok := f.slots[peer]; ok {
+	if old, ok := f.slots[ip]; ok {
+		gone := endedSlot{ip: ip}
 		for _, h := range old.list {
 			if _, still := nsl.hashes[[common.HashLength]byte(h)]; !still {
-				dropped = append(dropped, h)
+				gone.hashes = append(gone.hashes, h)
 			}
 		}
+		dropped = append(dropped, gone)
 	}
-	f.slots[peer] = nsl
+	f.slots[ip] = nsl
 	f.mu.Unlock()
 	f.endUnheld(dropped, now)
 	return true
 }
 
-// contains reports whether a standing slot expects h.
-func (f *fallbackSet) contains(h []byte) bool {
+// contains reports whether a standing slot expects h, and whose (its
+// source IP).
+func (f *fallbackSet) contains(h []byte) (slot [4]byte, found bool) {
 	if len(h) != common.HashLength {
-		return false
+		return slot, false
 	}
 	k := [common.HashLength]byte(h)
 	now := expectedBodiesNow()
-	var dropped []common.Hash
-	found := false
+	var dropped []endedSlot
 	f.mu.Lock()
 	for p, sl := range f.slots {
 		if _, ok := sl.hashes[k]; !ok {
@@ -285,18 +339,18 @@ func (f *fallbackSet) contains(h []byte) bool {
 		live, gone := f.liveLocked(p, sl, now)
 		dropped = append(dropped, gone...)
 		if live {
-			found = true
+			slot, found = p, true
 			break
 		}
 	}
 	f.mu.Unlock()
 	f.endUnheld(dropped, now)
-	return found
+	return slot, found
 }
 
 func (f *fallbackSet) count() int {
 	now := expectedBodiesNow()
-	var dropped []common.Hash
+	var dropped []endedSlot
 	f.mu.Lock()
 	for p, sl := range f.slots {
 		_, gone := f.liveLocked(p, sl, now)
@@ -314,10 +368,10 @@ func (f *fallbackSet) clear() {
 	f.mu.Unlock()
 }
 
-// ExpectFallbackBodies gives peer's fallback slot to the h+1 header listing
-// hashes - one that passed only the signature-and-link check - replacing
-// the header it held. It returns false, and expects nothing, when peer is
-// not a connected sync peer.
+// ExpectFallbackBodies gives the fallback slot of peer's source IP to the
+// h+1 header listing hashes - one that passed only the signature-and-link
+// check - replacing the header it held. It returns false, and expects
+// nothing, when that source holds no sync connection.
 func ExpectFallbackBodies(peer [4]byte, hashes []common.Hash) bool {
 	return fallbackBodies.register(peer, hashes)
 }
@@ -325,8 +379,8 @@ func ExpectFallbackBodies(peer [4]byte, hashes []common.Hash) bool {
 // fallbackSlotCount is how many fallback slots stand.
 func fallbackSlotCount() int { return fallbackBodies.count() }
 
-// SetSyncPeerConnectedForTest replaces the connected-sync-peer check of the
-// fallback slots and returns the restore.
+// SetSyncPeerConnectedForTest replaces the connected-source check of the
+// fallback slots (it receives a source IP) and returns the restore.
 func SetSyncPeerConnectedForTest(connected func([4]byte) bool) func() {
 	saved := syncPeerConnected
 	syncPeerConnected = connected

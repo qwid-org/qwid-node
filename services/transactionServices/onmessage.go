@@ -280,7 +280,8 @@ func OnMessage(addr [4]byte, m []byte) {
 							return
 						}
 						// H5: only a body this node asked for is stored.
-						if !takeExpected(t.Hash.GetBytes()) {
+						expected, slot, fromSlot := takeExpectedFrom(t.Hash.GetBytes())
+						if !expected {
 							resMutex.Lock()
 							unsolicited++
 							resMutex.Unlock()
@@ -350,7 +351,13 @@ func OnMessage(addr [4]byte, m []byte) {
 						// the window has passed - renewed while its header
 						// is acted on again (RenewSolicitedBodies). An
 						// included one carries IX and TT (stage 2C task 9).
-						transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow())
+						// A body only a fallback slot expected is that
+						// slot's: replacing the slot ends its window.
+						if fromSlot {
+							transactionsPool.PoolsTx.KeepSlotSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow(), slot)
+						} else {
+							transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow())
+						}
 						resMutex.Lock()
 						storedCount++
 						storedHashes = append(storedHashes, t.Hash)
@@ -706,10 +713,15 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	if !t.HashMatchesBody() {
 		return refusedSignature
 	}
-	if transactionsPool.PoolsTx.TransactionExists(h) ||
-		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h) ||
-		transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h) {
-		takeLiveExpected(h)
+	pooled := transactionsPool.PoolsTx.TransactionExists(h)
+	confirmed := transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h)
+	if pooled || confirmed || transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h) {
+		// A stored body a live block asked for is that request's now: a
+		// replaced fallback slot that stored it no longer ends its window
+		// (stage 2C task 9, fix round 2).
+		if takeLiveExpected(h) && !pooled && !confirmed {
+			transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
+		}
 		return alreadyKnown
 	}
 	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {

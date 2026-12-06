@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -266,5 +267,70 @@ func TestReplacedFallbackSlotBodiesAreSwept(t *testing.T) {
 	transactionsPool.PoolsTx.SweepReleasedBodies()
 	if inD0(body.Hash.GetBytes()) {
 		t.Fatal("the body of a replaced fallback header outlived the replacement")
+	}
+}
+
+// Fix round 2, item 3: a fallback slot belongs to a source IP address - all
+// node ids and connections behind one IP share it.
+func TestFallbackSlotIsPerSourceIP(t *testing.T) {
+	ip := [4]byte{198, 18, 7, 7}
+	restore := SetSyncPeerConnectedForTest(func(a [4]byte) bool { return a == ip })
+	ClearExpectedTxBodies()
+	t.Cleanup(func() { restore(); ClearExpectedTxBodies() })
+	var idA, idB common.Address
+	idA.ByteValue[0], idA.ByteValue[1] = 0x5A, 0x01
+	idB.ByteValue[0], idB.ByteValue[1] = 0x5A, 0x02
+	hA, hB := tcpip.HandleForPeer(idA, ip), tcpip.HandleForPeer(idB, ip)
+	if hA == hB {
+		t.Fatal("fixture: two node ids share a handle")
+	}
+	first, second := fallbackHashes(0x31, 2), fallbackHashes(0x32, 2)
+	if !ExpectFallbackBodies(hA, first) || !ExpectFallbackBodies(hB, second) {
+		t.Fatal("a connected source's fallback header was refused")
+	}
+	if BodyExpected(first[0].GetBytes()) {
+		t.Error("a second node id behind the same IP got a slot of its own")
+	}
+	if n := fallbackSlotCount(); n != 1 {
+		t.Fatalf("%d fallback slots for one source IP, want 1", n)
+	}
+}
+
+// Fix round 2, item 2: replacing a slot ends only the windows of bodies
+// first stored through that slot - never a body the verified run stored or
+// took over, nor one a live block asked for.
+func TestReplacedSlotSparesRunAndLiveBodies(t *testing.T) {
+	withBxTestDB(t)
+	a := [4]byte{10, 0, 0, 6}
+	withConnectedPeers(t, map[[4]byte]bool{a: true})
+	withSendChan(t)
+	now := withBodyClocks(t)
+	common.IsSyncing.Store(false)
+	runBody, takenOver, live, slotOnly := keylessTx(t, 0x94), keylessTx(t, 0x95), keylessTx(t, 0x96), keylessTx(t, 0x97)
+	all := []common.Hash{runBody.Hash, takenOver.Hash, live.Hash, slotOnly.Hash}
+	ExpectTxBodies([][]byte{runBody.Hash.GetBytes()})
+	ExpectFallbackBodies(a, all)
+	OnMessage([4]byte{198, 51, 100, 23}, bxMessage(runBody, takenOver, live, slotOnly))
+	for _, tx := range []transactionsDefinition.Transaction{runBody, takenOver, live, slotOnly} {
+		if !inD0(tx.Hash.GetBytes()) {
+			t.Fatal("fixture: a body was not stored")
+		}
+	}
+	RenewRunBodies([]common.Hash{takenOver.Hash}) // a verified run lists it now
+	expectLiveBodies([][]byte{live.Hash.GetBytes()})
+	if got := admitSolicited(live); got != alreadyKnown {
+		t.Fatalf("a live request for a stored body was answered %v", got)
+	}
+
+	ExpectFallbackBodies(a, fallbackHashes(0x33, 1))
+	*now = now.Add(time.Second)
+	transactionsPool.PoolsTx.SweepReleasedBodies()
+	if inD0(slotOnly.Hash.GetBytes()) {
+		t.Error("a body only the replaced slot held outlived the replacement")
+	}
+	for name, tx := range map[string]transactionsDefinition.Transaction{"run-stored": runBody, "run-taken-over": takenOver, "live-requested": live} {
+		if !inD0(tx.Hash.GetBytes()) {
+			t.Errorf("replacing a slot ended the window of a %s body", name)
+		}
 	}
 }

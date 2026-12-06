@@ -262,6 +262,15 @@ refused (fix round 1).
   the 5000 / no-duplicate rule charges its peer once. A batch with nothing missing clears
   only its own bookkeeping. Accepted: the main pool is not persisted, so the start-up
   sweep deletes the bodies of pre-restart pending transactions.
+- Fix round 2: the slot is per source IP (all node ids and connections of one IP share
+  it). The run's bookkeeping is judged on the run set alone (fallback slots never keep
+  run entries alive) and an applied block's entries are dropped at once. Ending a
+  replaced slot's windows touches only bodies first stored for that slot and claimed by
+  nothing since (no run header, no live request). The hard lifetime counts from the
+  first store. A complete fallback header is not cut for want of a slot. Bound per
+  source IP: one live header (5000 bodies) plus the headers replaced since the last
+  sweep - at most 4 connections x (60 answers a minute + 4 banked) = 256, so at most
+  1,285,000 bodies, the replaced ones gone within the 1-minute sweep interval.
 
 ### 7. Task 0: carried from the 2B final re-review
 

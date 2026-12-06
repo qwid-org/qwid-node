@@ -146,7 +146,10 @@ func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalat
 			if !pruned {
 				pruned = true
 				for pk := range missingTx {
-					if !transactionServices.BodyExpected(pk[:]) {
+					// The run set alone: fallback slots, which any
+					// registered key fills, never keep run entries
+					// alive (stage 2C task 9, fix round 2).
+					if !transactionServices.RunBodyExpected(pk[:]) {
 						delete(missingTx, pk)
 					}
 				}
@@ -207,6 +210,23 @@ func clearMissingTx() {
 		delete(fallbackMissing, p)
 	}
 	transactionServices.ClearExpectedTxBodies()
+}
+
+// dropMissingTxFor drops the run bookkeeping and run expectations of the
+// transactions of a block just applied: they are included, nothing waits
+// for them (stage 2C task 9, fix round 2).
+func dropMissingTxFor(hashes []common.Hash) {
+	if len(hashes) == 0 {
+		return
+	}
+	bs := make([][]byte, 0, len(hashes))
+	missingTxMutex.Lock()
+	for _, h := range hashes {
+		delete(missingTx, [common.HashLength]byte(h))
+		bs = append(bs, h.GetBytes())
+	}
+	missingTxMutex.Unlock()
+	transactionServices.ForgetExpectedTxBodies(bs)
 }
 
 // clearMissingTxFor drops the bookkeeping of the hashes one sync batch from
