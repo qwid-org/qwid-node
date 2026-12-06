@@ -279,12 +279,43 @@ func TestH2LocalFaultKeepsTheKeptSuffix(t *testing.T) {
 		}
 		return store(bl, parent)
 	}
+	attempts := 0
+	wrapped := applyKeptBlock
+	applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
+		if bl.GetHeader().Height == 6 {
+			attempts++
+		}
+		return wrapped(bl, parent)
+	}
+	t.Cleanup(func() { applyKeptBlock = store })
+	abandoned := func() bool { return IsAbandonedFork(adoptedFork) }
 	t0 := time.Now()
 	RestoreKeptSuffixIfDue(t0.Add(ForkAdoptionWindow + time.Second))
 	require.Equal(t, 1, faults, "the fault was not injected")
 	require.True(t, HasKeptSuffix(), "a local fault dropped the kept blocks")
+	require.Equal(t, 1, attempts)
+	require.True(t, abandoned(), "the first attempt judges a branch that never advanced")
 
-	require.True(t, RestoreKeptSuffixIfDue(t0.Add(ForkAdoptionWindow+2*time.Second)), "the retry did not re-apply")
+	// Fix round 2, A: the retry waits one window from the fault.
+	tFault := t0.Add(ForkAdoptionWindow + time.Second)
+	require.False(t, RestoreKeptSuffixIfDue(tFault.Add(time.Second)))
+	require.False(t, RestoreKeptSuffixIfDue(tFault.Add(ForkAdoptionWindow-time.Second)))
+	require.Equal(t, 1, attempts, "the retry did not wait a window after the local fault")
+
+	// The retry does not judge the branch again: forget the first
+	// judgement, and the retry leaves it forgotten.
+	forgetAbandonedFork(adoptedFork)
+	require.True(t, RestoreKeptSuffixIfDue(tFault.Add(ForkAdoptionWindow+time.Second)), "the retry did not re-apply")
+	require.Equal(t, 2, attempts)
+	require.False(t, abandoned(), "the local-fault retry refreshed the abandoned-fork mark")
 	assertOurChain(t, ours)
 	require.False(t, HasKeptSuffix())
+}
+
+func forgetAbandonedFork(hash []byte) {
+	var k [common.HashLength]byte
+	copy(k[:], hash)
+	abandonedForksMutex.Lock()
+	delete(abandonedForks, k)
+	abandonedForksMutex.Unlock()
 }

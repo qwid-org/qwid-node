@@ -74,6 +74,10 @@ type keptSuffixMeta struct {
 	// applied: a branch that was being delivered is not refused after a
 	// restore.
 	Advanced bool
+	// LocalFault records that a re-application stopped on this node's own
+	// storage fault: the retry waits a window and does not judge the branch
+	// again (fix round 2, A).
+	LocalFault bool
 }
 
 const keptMetaLen = 8 + common.HashLength + 8 + 8 + common.HashLength + 8 + 8 + 8 + 1
@@ -96,11 +100,14 @@ func (m keptSuffixMeta) marshal() []byte {
 	b = append(b, common.GetByteInt64(m.ForkHeight)...)
 	b = append(b, common.GetByteInt64(m.Progress)...)
 	b = append(b, common.GetByteInt64(m.ProgressAt)...)
-	adv := byte(0)
+	flags := byte(0) // bit 0 Advanced, bit 1 LocalFault
 	if m.Advanced {
-		adv = 1
+		flags |= 1
 	}
-	return append(b, adv)
+	if m.LocalFault {
+		flags |= 2
+	}
+	return append(b, flags)
 }
 
 func fixedHash(h []byte) []byte {
@@ -123,7 +130,7 @@ func unmarshalKeptMeta(b []byte) (keptSuffixMeta, error) {
 	m.ForkBlock = append([]byte{}, b[o:o+common.HashLength]...)
 	o += common.HashLength
 	m.ForkHeight, m.Progress, m.ProgressAt = i64(o), i64(o+8), i64(o+16)
-	m.Advanced = b[o+24] == 1
+	m.Advanced, m.LocalFault = b[o+24]&1 != 0, b[o+24]&2 != 0
 	return m, nil
 }
 
@@ -197,7 +204,7 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 		if adopt != nil {
 			m.Required = max(m.Required, adopt.Required)
 			m.ForkBlock, m.ForkHeight = adopt.ForkBlock, adopt.ForkHeight
-			m.Progress, m.ProgressAt, m.Advanced = target, now, false
+			m.Progress, m.ProgressAt, m.Advanced, m.LocalFault = target, now, false, false
 		} else if target >= from {
 			return
 		}
@@ -324,7 +331,7 @@ func RestoreKeptSuffixIfDue(now time.Time) bool {
 	if now.Unix()-m.ProgressAt < int64(ForkAdoptionWindow/time.Second) {
 		return false
 	}
-	return restoreKeptSuffixLocked(m)
+	return restoreKeptSuffixLocked(m, now)
 }
 
 // keptArmed: this process has started the record's progress window (a fork
@@ -343,7 +350,7 @@ func saveKeptMeta(m keptSuffixMeta) {
 	}
 }
 
-func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
+func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
 	ourParent, err := blocks.LoadHashOfBlock(m.ForkParent)
 	if err != nil || !bytes.Equal(ourParent, m.ParentHash) {
 		logger.GetLogger().Println("our chain no longer holds the kept blocks' parent", m.ForkParent, "- dropping them")
@@ -355,7 +362,9 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 	// A branch that never delivered a block is refused for a while; one
 	// that was being delivered may be the network's, merely slow, and stays
 	// adoptable.
-	if !m.Advanced {
+	// A retry after a local fault says nothing new about the branch: it was
+	// judged by the first attempt.
+	if !m.Advanced && !m.LocalFault {
 		markAbandonedFork(m.ForkBlock)
 	}
 	// Back to the fork point; a rewind that lands lower extends the record.
@@ -381,9 +390,15 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 	}()
 	if localFault {
 		// This node's storage failed, not the blocks: the record is the only
-		// local copy of them, so it stays and the next settle retries.
-		logger.GetLogger().Printf("re-applied %d kept block(s) before a local storage fault - keeping the record to retry; height %d",
-			applied, common.GetHeight())
+		// local copy of them, so it stays, and the retry waits one
+		// ForkAdoptionWindow instead of rewinding and re-applying on every
+		// sync loop (fix round 2, A).
+		if r, ok := loadKeptMeta(); ok {
+			r.ProgressAt, r.LocalFault = now.Unix(), true
+			saveKeptMeta(r)
+		}
+		logger.GetLogger().Printf("WARNING: re-applying the kept blocks stopped on a local storage fault after %d block(s), height %d - keeping them, retrying in %v; check this node's disk and database",
+			applied, common.GetHeight(), ForkAdoptionWindow)
 		return applied > 0
 	}
 	clearKeptSuffix()
