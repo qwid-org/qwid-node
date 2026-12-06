@@ -103,6 +103,7 @@ func TestRecipientRefusal(t *testing.T) {
 		"recovery commit":  common.RecoveryCommitAddress,
 		"recovery bind":    common.RecoveryBindAddress,
 		"recovery reveal":  common.RecoveryRevealAddress,
+		"key register":     common.KeyRegisterAddress,
 		"token":            token,
 		"hot":              hot,
 	}

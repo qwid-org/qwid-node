@@ -49,6 +49,11 @@ var (
 	// RecoveryCommitAddress marks a commitment registration (P-05): the spare
 	// key's address and the recovery commitment travel in OptData.
 	RecoveryCommitAddress = recoveryAddress('C')
+	// KeyRegisterAddress marks a vouched key registration (stage 2B, KEYS-09):
+	// a key joins an identity on the signature of a registered live key of
+	// the identity together with the new key's proof of possession, which
+	// travels in OptData.
+	KeyRegisterAddress = recoveryAddress('K')
 )
 
 func recoveryAddress(kind byte) Address {
@@ -65,8 +70,28 @@ func recoveryAddress(kind byte) Address {
 func IsRecoveryAddress(a Address) bool {
 	return bytes.Equal(a.GetBytes(), RecoveryBindAddress.GetBytes()) ||
 		bytes.Equal(a.GetBytes(), RecoveryRevealAddress.GetBytes()) ||
-		bytes.Equal(a.GetBytes(), RecoveryCommitAddress.GetBytes())
+		bytes.Equal(a.GetBytes(), RecoveryCommitAddress.GetBytes()) ||
+		bytes.Equal(a.GetBytes(), KeyRegisterAddress.GetBytes())
 }
+
+// KeyPossessionMessage is what a key signs to prove it is held by whoever
+// registers it into identity (stage 2B, KEYS-09): H( LB("QWID-key-pop-v1") ||
+// ChainTag || identity(20) || keyID(20) ). Without it any registered key of an
+// identity could vouch somebody else's published key into it. An error while
+// the tag is unset.
+func KeyPossessionMessage(identity, keyID Address) ([]byte, error) {
+	tag, err := ChainTag()
+	if err != nil {
+		return nil, err
+	}
+	b := BytesToLenAndBytes([]byte(keyPossessionDomain))
+	b = append(b, tag[:]...)
+	b = append(b, identity.ByteValue[:]...)
+	b = append(b, keyID.ByteValue[:]...)
+	return CalcHashToByte(b)
+}
+
+const keyPossessionDomain = "QWID-key-pop-v1"
 
 func recoveryHash(size int, domain string, parts ...[]byte) ([]byte, error) {
 	var h hash.Hash
