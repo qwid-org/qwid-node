@@ -27,8 +27,6 @@ func fillAccountsFromSeed(t *testing.T, w *Wallet) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.MainAddress = acc.Address
-	acc.PublicKey.MainAddress = w.MainAddress
 	w.Account1 = acc
 
 	acc2, err := GenerateNewAccountFromSeed(*w, w.SigName2, false)
@@ -36,6 +34,9 @@ func fillAccountsFromSeed(t *testing.T, w *Wallet) {
 		t.Fatal(err)
 	}
 	w.Account2 = acc2
+	// A wallet as every creation path makes it (stage 2B): its address is
+	// the identity of the two keys.
+	w.SetIdentityFromAccounts()
 }
 
 func TestSetMnemonicRejectsInvalidPhrase(t *testing.T) {
@@ -514,6 +515,7 @@ func TestLegacyWalletSchemeChangeFailsSafely(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Account2 = acc2
+	w.SetIdentityFromAccounts()
 	if err := w.StoreJSON(); err != nil {
 		t.Fatal(err)
 	}

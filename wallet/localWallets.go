@@ -48,7 +48,11 @@ type walletFileDoc struct {
 	// UnmarshalJSON is strict about length and prefix, and a wallet file it
 	// rejects must still yield its public keys.
 	MainAddress string `json:"main_address"`
-	Account1    struct {
+	// IdentityKeys as hex strings, for the same tolerance; parsed with
+	// parseWalletAddress. Absent in a file from before identity addresses.
+	IdentityKeysHex []string          `json:"identity_keys"`
+	IdentityKeys    [2]common.Address `json:"-"`
+	Account1        struct {
 		PublicKey struct {
 			ByteValue []byte `json:"byte_value"`
 		} `json:"public_key"`
@@ -58,6 +62,21 @@ type walletFileDoc struct {
 			ByteValue []byte `json:"byte_value"`
 		} `json:"public_key"`
 	} `json:"account_2"`
+}
+
+// parse decodes a wallet file into doc, its identity keys included.
+func (doc *walletFileDoc) parse(raw []byte) error {
+	if err := json.Unmarshal(raw, doc); err != nil {
+		return err
+	}
+	if len(doc.IdentityKeysHex) == 2 {
+		k := [2]common.Address{parseWalletAddress(doc.IdentityKeysHex[0]), parseWalletAddress(doc.IdentityKeysHex[1])}
+		var zero [common.AddressLength]byte
+		if k[0].ByteValue != zero && k[1].ByteValue != zero {
+			doc.IdentityKeys = k
+		}
+	}
+	return nil
 }
 
 // parseWalletAddress decodes the hex address a wallet file stores, returning
@@ -106,7 +125,7 @@ func LocalWalletPublicKeysFromDir(walletDir string) ([]WalletPublicKeys, error) 
 			continue
 		}
 		var doc walletFileDoc
-		if jsonErr := json.Unmarshal(raw, &doc); jsonErr != nil {
+		if jsonErr := doc.parse(raw); jsonErr != nil {
 			logger.GetLogger().Println("skipping unreadable wallet file", path, ":", jsonErr)
 			continue
 		}
@@ -115,9 +134,16 @@ func LocalWalletPublicKeysFromDir(walletDir string) ([]WalletPublicKeys, error) 
 		if len(primary) == 0 && len(secondary) == 0 {
 			continue
 		}
+		// The identity address: a file from before identity addresses reports
+		// the address its first load moves it to, which is the one the wallet
+		// signs requests as once a front end has opened it (stage 2B).
+		mainAddress := parseWalletAddress(doc.MainAddress)
+		if id, idErr := doc.identityAddress(); idErr == nil {
+			mainAddress = id
+		}
 		keys = append(keys, WalletPublicKeys{
 			Number:      uint8(number),
-			MainAddress: parseWalletAddress(doc.MainAddress),
+			MainAddress: mainAddress,
 			Primary:     primary,
 			Secondary:   secondary,
 		})

@@ -2,7 +2,6 @@ package wallet
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -28,6 +27,11 @@ func writeWalletFile(t *testing.T, dir string, number int, primaryKey, secondary
 
 func writeWalletFileWithAddress(t *testing.T, dir string, number int, primaryKey, secondaryKey, mainAddress string) {
 	t.Helper()
+	writeWalletFileWithIdentity(t, dir, number, primaryKey, secondaryKey, mainAddress, nil)
+}
+
+func writeWalletFileWithIdentity(t *testing.T, dir string, number int, primaryKey, secondaryKey, mainAddress string, identityKeys []string) {
+	t.Helper()
 	sub := filepath.Join(dir, itoa(number))
 	if err := os.MkdirAll(sub, 0700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -41,6 +45,9 @@ func writeWalletFileWithAddress(t *testing.T, dir string, number int, primaryKey
 		"account_2": map[string]any{
 			"public_key": map[string]any{"byte_value": secondaryKey},
 		},
+	}
+	if identityKeys != nil {
+		doc["identity_keys"] = identityKeys
 	}
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -98,8 +105,9 @@ func TestLocalWalletKeysFindsEveryWallet(t *testing.T) {
 // by any wallet on the machine, so one wallet could act as another.
 func TestLocalWalletKeysCarryTheMainAddress(t *testing.T) {
 	dir := t.TempDir()
-	const addr = "0xf6cb7a122dcd5a865a41a5140cdbc3a22799efc7"
-	writeWalletFileWithAddress(t, dir, 3, "AAAA", "BBBB", addr)
+	k1, k2 := common.Address{ByteValue: [20]byte{1}}, common.Address{ByteValue: [20]byte{2}}
+	id := common.IdentityAddress(k1, k2)
+	writeWalletFileWithIdentity(t, dir, 3, "AAAA", "BBBB", "0x"+id.GetHex(), []string{"0x" + k1.GetHex(), "0x" + k2.GetHex()})
 
 	keys, err := LocalWalletPublicKeysFromDir(dir)
 	if err != nil {
@@ -108,13 +116,8 @@ func TestLocalWalletKeysCarryTheMainAddress(t *testing.T) {
 	if len(keys) != 1 {
 		t.Fatalf("found %d wallets, want 1", len(keys))
 	}
-
-	want, err := hex.DecodeString(addr[2:])
-	if err != nil {
-		t.Fatalf("bad test address: %v", err)
-	}
-	if !bytes.Equal(keys[0].MainAddress.GetBytes(), want) {
-		t.Fatalf("main address = %x, want %x", keys[0].MainAddress.GetBytes(), want)
+	if !bytes.Equal(keys[0].MainAddress.GetBytes(), id.GetBytes()) {
+		t.Fatalf("main address = %x, want %x", keys[0].MainAddress.GetBytes(), id.GetBytes())
 	}
 }
 
@@ -132,9 +135,16 @@ func TestLocalWalletKeysSurviveAnUnusableAddress(t *testing.T) {
 	if len(keys) != 1 || len(keys[0].Primary) == 0 {
 		t.Fatalf("a malformed address dropped the wallet: %+v", keys)
 	}
-	empty := common.EmptyAddress()
-	if !bytes.Equal(keys[0].MainAddress.GetBytes(), empty.GetBytes()) {
-		t.Errorf("a malformed address was accepted as %x", keys[0].MainAddress.GetBytes())
+	// Stage 2B: the address of a file without identity keys is the identity
+	// of its two stored keys (what its first load gives it), not the string
+	// the file states.
+	ids, err := identityKeysOfPublicKeys([]byte{0, 0, 0}, []byte{4, 16, 65}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := common.IdentityAddress(ids[0], ids[1])
+	if !bytes.Equal(keys[0].MainAddress.GetBytes(), want.GetBytes()) {
+		t.Errorf("address %x, want the identity of the stored keys %x", keys[0].MainAddress.GetBytes(), want.GetBytes())
 	}
 }
 
