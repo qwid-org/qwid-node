@@ -102,6 +102,8 @@ type Wallet struct {
 	// migration is the move of a legacy file to its identity address this
 	// load performed (AddressMigration), nil otherwise. Never marshalled.
 	migration *AddressMigration
+	// replacedBackup is the copy the last write kept of the file it replaced.
+	replacedBackup string
 
 	// mu guards the live key material (Account{1,2}.signer / .secretKey and the
 	// scheme names) against concurrent Sign / Wipe / scheme-change rewrites
@@ -818,7 +820,34 @@ func (w *Wallet) normalizeAccountRoles() {
 	w.Account2.secretKey.Primary = false
 }
 
+// StoreJSON writes the wallet file. When the file on disk holds a key, or a
+// recovery phrase, that the new content lacks (a restore, a recreate, a new
+// wallet over an occupied number), a copy of it is kept first
+// (wallet<n>.json.pre-replace-<time>, ReplacedFileBackup); if the copy cannot
+// be made nothing is written. A re-save of the same keys copies nothing.
 func (w *Wallet) StoreJSON() error {
+	return w.storeJSON("pre-replace", false)
+}
+
+// StoreJSONReplacing writes the wallet file after keeping a copy of the file
+// it replaces, if one exists, labelled label, whatever it holds. It returns
+// the copy's path ("" when there was no file). For tools that knowingly
+// replace a wallet (cmd/generateNewWallet's confirmed overwrite,
+// cmd/resetWallet).
+func (w *Wallet) StoreJSONReplacing(label string) (string, error) {
+	if err := w.storeJSON(label, true); err != nil {
+		return "", err
+	}
+	return w.replacedBackup, nil
+}
+
+// ReplacedFileBackup is the copy the last write of this wallet kept of the
+// file it replaced, "" when it kept none.
+func (w *Wallet) ReplacedFileBackup() string {
+	return w.replacedBackup
+}
+
+func (w *Wallet) storeJSON(backupLabel string, alwaysBackup bool) error {
 	// Exclusive lock: StoreJSON re-encrypts and rewrites Account{1,2}.
 	// EncryptedSecretKey and the archive map, which must not race a concurrent
 	// scheme-change rewrite or Wipe (QWID-2026-18). It is never called while this
@@ -946,6 +975,17 @@ func (w *Wallet) StoreJSON() error {
 		logger.GetLogger().Println(err)
 		return err
 	}
+	// The test write guard runs before anything is created on disk.
+	if err := checkWrite(walletFile + ".json"); err != nil {
+		return err
+	}
+	// Never replace a file holding keys this content lacks without a copy.
+	w.replacedBackup = ""
+	backup, err := backupBeforeReplacing(walletFile+".json", w, backupLabel, alwaysBackup)
+	if err != nil {
+		return err
+	}
+	w.replacedBackup = backup
 	// Create wallet directory if it doesn't exist (0700: owner-only, CW-H3)
 	if err := os.MkdirAll(w.HomePath, 0700); err != nil {
 		return err
@@ -1063,6 +1103,9 @@ func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*W
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, err
 	}
+	// The file read is the file written back, whatever wallet_number it states.
+	w.HomePath = homePath
+	w.WalletNumber = walletNumber
 	return loadWalletFromStruct(&w, walletFile, homePath, password, sigName, sigName2, nil)
 }
 
@@ -1268,6 +1311,13 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 	w.Account2.secretKey.Primary = false
 
 	w.HomePath = homePath
+	// A file from before the Argon2id salt: archived keys that are not live
+	// in memory keep their AES-CTR ciphertext through StoreJSON, and once this
+	// load sets legacyKeys false nothing could decrypt them again. Re-encrypt
+	// them now, in memory; the copy below is still taken from disk.
+	if w.legacyKeys {
+		w.reencryptLegacyArchive()
+	}
 	// A legacy file is copied before it is rewritten under its identity: if
 	// the copy cannot be made, nothing is written and the load fails.
 	var migrationBackup string

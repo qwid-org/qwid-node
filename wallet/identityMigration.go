@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -292,7 +293,21 @@ func CompleteIdentityKeys(walletDir string, walletNumber uint8, password, sigNam
 			name = sigName2
 		}
 		var acc Account
+		archived, inArchive := w.Accounts[name]
+		inArchive = inArchive && len(archived.PublicKey.GetBytes()) > 0
 		switch {
+		case inArchive && bytes.Equal(archived.PublicKey.GetBytes(), present.PublicKey.GetBytes()):
+			return fmt.Errorf("wallet %d: the key archive's %s entry is the key the wallet already holds, so the missing key "+
+				"cannot be told apart from it; nothing was changed - complete it by hand from a backup", walletNumber, name)
+		case inArchive:
+			// The archive already holds a key of the missing slot's scheme:
+			// that key is the wallet's, never overwritten by a new one.
+			acc, err = w.ArchivedAccount(name, primary)
+			if err != nil {
+				return fmt.Errorf("wallet %d: the key archive already holds a %s key, which is kept and not replaced, "+
+					"but it does not open: %w; nothing was changed", walletNumber, name, err)
+			}
+			logger.GetLogger().Printf("wallet %d: took its missing %s key from the key archive", walletNumber, name)
 		case w.HasSeed():
 			acc, err = GenerateNewAccountFromSeed(*w, name, primary)
 			if err == nil {

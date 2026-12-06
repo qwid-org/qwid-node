@@ -104,6 +104,9 @@ func CreateIfNotExists(dir string, perm os.FileMode) error {
 	if Exists(dir) {
 		return nil
 	}
+	if err := checkWrite(dir); err != nil {
+		return err
+	}
 
 	if err := os.MkdirAll(dir, perm); err != nil {
 		return fmt.Errorf("failed to create directory: '%s', error: '%s'", dir, err.Error())
@@ -115,6 +118,9 @@ func CreateIfNotExists(dir string, perm os.FileMode) error {
 func CopySymLink(source, dest string) error {
 	link, err := os.Readlink(source)
 	if err != nil {
+		return err
+	}
+	if err := checkWrite(dest); err != nil {
 		return err
 	}
 	return os.Symlink(link, dest)
