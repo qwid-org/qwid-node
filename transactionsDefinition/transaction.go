@@ -683,10 +683,11 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	pk := tx.TxData.GetPubKey()
 	pkb := pk.GetBytes()
 	// Effective pause flags for the final signature verification. The pubkey-
-	// carrying branch below may clear one of them for a PURE REGISTRATION
-	// transaction (Amount==0) — the narrow escape hatch that lets an identity
-	// stranded by a scheme pause register its keys (see the comments at the
-	// exemption sites). Ordinary transactions always verify under the real flags.
+	// carrying branch below clears them for exactly two registrations whose
+	// authority is not a signature of the identity: an opening (the address
+	// commits to the key) and the committed spare (the commitment named the
+	// key) - see the comments at those sites. Everything else verifies under
+	// the real flags.
 	effPaused, effPaused2 := isPausedTmp, isPaused2Tmp
 	if len(pkb) == 0 {
 		senderAddr := tx.GetSenderAddress()
