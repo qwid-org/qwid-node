@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/internal/testhome"
 )
 
 // TestMain binds the package's tests to one network (stage 2A): recovery
@@ -16,5 +17,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "cannot set the test chain tag:", err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	// Wallets are created under HOME: never the real one.
+	os.Exit(testhome.Run(m))
 }
