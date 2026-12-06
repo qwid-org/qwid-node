@@ -224,3 +224,34 @@ func TestBarePendingStillReturnsEverything(t *testing.T) {
 		t.Fatalf("a bare PEND returned %v, want both transactions", senders)
 	}
 }
+
+// Stage 2C task 1, M-7: a PEND naming an account filters the WHOLE pool
+// before it caps the answer at 50; it used to filter the first 50 entries
+// only, so the account's pending transaction behind 50 better-paying ones
+// was missed (and with it the wallets' in-flight guard).
+func TestPendingFiltersTheWholePoolBeforeTheCap(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withEmptyPools(t)
+
+	mine, theirs := addressEndingIn(41), addressEndingIn(42)
+	for i := 0; i < 60; i++ {
+		tx := txFrom(theirs, byte(100+i))
+		tx.GasPrice = 10
+		transactionsPool.PoolsTx.AddTransaction(tx, tx.Hash)
+	}
+	mineTx := txFrom(mine, 7)
+	mineTx.GasPrice = 1
+	transactionsPool.PoolsTx.AddTransaction(mineTx, mineTx.Hash)
+
+	reply := []byte{}
+	handlePEND(mine.GetBytes(), &reply)
+	if senders := pendingSenders(t, reply); len(senders) != 1 || senders[0] != mine.GetHex() {
+		t.Fatalf("PEND returned %v, want the account's transaction behind 60 others", senders)
+	}
+	reply = []byte{}
+	handlePEND(theirs.GetBytes(), &reply)
+	if senders := pendingSenders(t, reply); len(senders) != 50 {
+		t.Fatalf("PEND returned %d of the account's transactions, want the cap of 50", len(senders))
+	}
+}

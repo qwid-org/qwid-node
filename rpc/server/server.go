@@ -1224,8 +1224,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	// could not attribute. A bare PEND still returns everything: wallets built
 	// before this change send one, and an empty list would read as "nothing
 	// pending".
+	//
+	// Each pool answers at most pendPerPool entries. A named account's are
+	// found in the WHOLE pool before that cap (stage 2C task 1, M-7): the
+	// first 50 entries filtered missed the account's pending transaction
+	// behind better-paying ones, and with it the wallets' in-flight guard.
+	const pendPerPool = 50
+	scan := pendPerPool
 	concerns := func(transactionsDefinition.Transaction) bool { return true }
 	if addr, named := requestAccountAddress("PEND", byt); named {
+		scan = common.MaxTransactionInPool
 		want := addr.GetBytes()
 		concerns = func(tx transactionsDefinition.Transaction) bool {
 			return bytes.Equal(tx.TxParam.Sender.GetBytes(), want) ||
@@ -1236,11 +1244,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	pendingTxs := []PendingTx{}
 
 	// Get from main pool
-	txs := transactionsPool.PoolsTx.PeekTransactions(50, 0)
+	txs := transactionsPool.PoolsTx.PeekTransactions(scan, 0)
+	found := 0
 	for _, tx := range txs {
+		if found >= pendPerPool {
+			break
+		}
 		if !concerns(tx) {
 			continue
 		}
+		found++
 		pendingTxs = append(pendingTxs, PendingTx{
 			Hash:      tx.Hash.GetHex(),
 			Sender:    tx.TxParam.Sender.GetHex(),
@@ -1257,11 +1270,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	// tx.Height + tx.TxData.EscrowTransactionsDelay, and that field is set only
 	// on a ModifyEscrow configuration transaction, so for an ordinary transfer
 	// it is zero and the key equals the transaction's own height.
-	for _, e := range transactionsPool.PoolTxEscrow.PeekEntries(50) {
+	found = 0
+	for _, e := range transactionsPool.PoolTxEscrow.PeekEntries(scan) {
 		tx := e.Transaction
+		if found >= pendPerPool {
+			break
+		}
 		if !concerns(tx) {
 			continue
 		}
+		found++
 		pendingTxs = append(pendingTxs, PendingTx{
 			Hash:      tx.Hash.GetHex(),
 			Sender:    tx.TxParam.Sender.GetHex(),
@@ -1278,11 +1296,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	// the multi-signature hash, so that query could never match and the wallet
 	// showed no pending multi-signature transactions at all. No MaturesAt
 	// here: a multisig transaction waits for co-signers, not for a height.
-	for _, e := range transactionsPool.PoolTxMultiSign.PeekEntries(50) {
+	found = 0
+	for _, e := range transactionsPool.PoolTxMultiSign.PeekEntries(scan) {
 		tx := e.Transaction
+		if found >= pendPerPool {
+			break
+		}
 		if !concerns(tx) {
 			continue
 		}
+		found++
 		entry := PendingTx{
 			Hash:      tx.Hash.GetHex(),
 			Sender:    tx.TxParam.Sender.GetHex(),

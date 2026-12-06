@@ -13,7 +13,9 @@ import (
 // transaction, not an approval). From a policy account a second "Set
 // recovery commitment" while one is held would lock a second hold fee, and
 // from any account a second one in the main pool pays a second fee for
-// nothing. An unreadable reply finds nothing: consensus decides then.
+// nothing. The node finds the identity's entries in each whole pool before
+// it caps its answer at 50 (stage 2C task 1, M-7). An unreadable reply finds
+// nothing: consensus decides then.
 func PendingCommitmentChange(pendReply []byte, identity common.Address) (string, bool) {
 	var entries []struct {
 		Hash      string `json:"hash"`

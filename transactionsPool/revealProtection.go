@@ -318,8 +318,8 @@ func (tp *TransactionPool) PruneDeadReveals(asOf int64, limit int) int {
 
 // PruneDeadKeyRegistrations drops, after block asOf has been applied, pooled
 // key-carrying transactions that can never verify again
-// (transactionsDefinition.KeyRegistrationDead: key bound to another identity,
-// or already in force for the sender) - at most limit are judged. Every node
+// (transactionsDefinition.KeyRegistrationDead, under the pause flags in
+// force) - at most limit are judged. Every node
 // runs it per block (blocks.afterBlockPoolCleanup), so such a registration
 // does not wait for this node to produce to leave (stage 2B final review I1).
 // Returns how many it dropped.
