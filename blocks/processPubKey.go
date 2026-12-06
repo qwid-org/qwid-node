@@ -181,7 +181,7 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey) error {
 //}
 
 // ProcessBlockPubKey : store pubkey on each transaction
-func ProcessBlockPubKey(block Block) error {
+func ProcessBlockPubKey(block, lastBlock Block) error {
 	for _, txh := range block.TransactionsHashes {
 		t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], txh.GetBytes())
 		if err != nil {
@@ -234,7 +234,7 @@ func ProcessBlockPubKey(block Block) error {
 		}
 
 		height := block.GetHeader().Height
-		if err := registerPubKey(pk, height, keyRegistrationVoucherSlot(t, pk, height)); err != nil {
+		if err := registerPubKey(pk, height, keyRegistrationSlots(t, pk, height, lastBlock)); err != nil {
 			logger.GetLogger().Printf("ERROR: registering the key %s of identity %s from tx %s failed: %v",
 				pk.Address.GetHex(), pk.MainAddress.GetHex(), txh.GetHex(), err)
 			return err
@@ -246,11 +246,10 @@ func ProcessBlockPubKey(block Block) error {
 	return nil
 }
 
-// keyRegistrationVoucherSlot is the voucher slot recorded for the key a
-// transaction of the block at `height` registers (P-01, KEYS-13): the slot
-// of the signature the key stands on, or pubkeys.NotVoidable for the
-// registrations that need no such signature. Decided by the transaction's
-// shape:
+// keyRegistrationSlots is the slot mask recorded for the key a transaction
+// of the block at `height` registers (P-01, KEYS-13): the slots whose break
+// voids it, or pubkeys.NotVoidable for the registrations that need no
+// signature of the identity. Decided by the transaction's shape:
 //   - an opening (stage 2B): the address commits to the key and its partner,
 //     and the key was unpublished until now;
 //   - a recovery or address reveal: its authority is the revealed secret;
@@ -260,13 +259,19 @@ func ProcessBlockPubKey(block Block) error {
 //
 // Every other key - a vouched registration, even of the committed spare - is
 // vouched for by a key the identity already had, by a signature, which is
-// what a forger of that key's scheme produces. Such a key is voided if the
-// scheme of its voucher's slot is marked broken within
-// RecoveryCommitMaturityBlocks (pubkeys.VoidedAsOf). A key whose id equals
-// the identity's address is no exception: an address reveal publishes the
-// key an old address hashed to, after which a forger of the identity's
-// scheme could vouch it in.
-func keyRegistrationVoucherSlot(tx transactionsDefinition.Transaction, pk common.PubKey, height int64) byte {
+// what a forger of that key's scheme produces. Its mask is the slot of that
+// signature, together with the mask of the vouching key itself while that
+// key is voidable and younger than RecoveryCommitMaturityBlocks
+// (pubkeys.InheritedSlots): a key a forger of one slot vouched in can vouch
+// for a key of the other slot, and a break of the forged slot must void
+// both. The vouching key is the one Verify authenticated the transaction
+// with, as of the parent under the parent's schemes
+// (Transaction.VoucherKeyAsOf). Such a key is voided if a slot of its mask is
+// marked broken within RecoveryCommitMaturityBlocks (pubkeys.VoidedAsOf). A
+// key whose id equals the identity's address is no exception: an address
+// reveal publishes the key an old address hashed to, after which a forger of
+// the identity's scheme could vouch it in.
+func keyRegistrationSlots(tx transactionsDefinition.Transaction, pk common.PubKey, height int64, lastBlock Block) byte {
 	sender := tx.GetSenderAddress()
 	if tx.IsCommitmentRegistration() && opensAccount(sender, height) {
 		return pubkeys.NotVoidable
@@ -277,11 +282,26 @@ func keyRegistrationVoucherSlot(tx transactionsDefinition.Transaction, pk common
 	if tx.IsPureRegistration() && transactionsDefinition.IsCommittedSpare(sender, pk.Address, height-1) {
 		return pubkeys.NotVoidable
 	}
-	if slot := tx.SignatureSlot(); slot != 0 {
-		return slot
+	slot := tx.SignatureSlot()
+	if slot == 0 {
+		// No signature: never in a verified block. Err to voiding.
+		return pubkeys.BothSlots
 	}
-	// No signature: never in a verified block. Count it as vouched.
-	return pubkeys.Slot1
+	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
+	if err != nil {
+		logger.GetLogger().Printf("WARNING: cannot read the schemes of block %d to find the voucher of key %s: %v; voidable by any break",
+			lastBlock.GetHeader().Height, pk.Address.GetHex(), err)
+		return pubkeys.BothSlots
+	}
+	voucher, err := tx.VoucherKeyAsOf(sigName, sigName2, height-1)
+	if err != nil {
+		// Verify authenticated the transaction with this very key, so this
+		// does not happen in a verified block. Err to voiding.
+		logger.GetLogger().Printf("WARNING: no voucher key of %s as of block %d for key %s: %v; voidable by any break",
+			sender.GetHex(), height-1, pk.Address.GetHex(), err)
+		return pubkeys.BothSlots
+	}
+	return slot | pubkeys.InheritedSlots(voucher.Address.GetBytes(), height)
 }
 
 // registerPubKeyAtHeight registers pk on its own authority (genesis keys,

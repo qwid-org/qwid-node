@@ -26,7 +26,8 @@ func applyRegistration(t *testing.T, tx transactionsDefinition.Transaction, heig
 		t.Fatal(err)
 	}
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: height}}, TransactionsHashes: []common.Hash{tx.Hash}}
-	if err := ProcessBlockPubKey(bl); err != nil {
+	primary, spare := liveCfg(t)
+	if err := ProcessBlockPubKey(bl, blockWithEnc(height-1, primary, spare)); err != nil {
 		t.Fatal(err)
 	}
 }

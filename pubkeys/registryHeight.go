@@ -37,11 +37,12 @@ func StoreRegistrationHeight(derived common.Address, height int64) error {
 	return StoreRegistration(derived, height, 0)
 }
 
-// Voucher slots of a registration record (stage 2B, KEYS-13): 0 = never
-// voidable, 1 = vouched for by a signature of slot 1 (the primary), 2 = by a
-// signature of slot 2 (the spare). The same numbers are the bits of a scheme
-// break's slot mask: a break voids a vouched key only when its voucher's slot
-// is among the broken ones.
+// Slot masks (stage 2B, KEYS-13). A registration record carries the mask of
+// the slots whose break voids the key: 0 = never voidable; otherwise the slot
+// of the signature that vouched for it (1 the primary, 2 the spare), together
+// with the mask the vouching key inherits while that key is itself young and
+// voidable (InheritedSlots). A scheme break carries the mask of the slots it
+// broke. A break voids a key when the two masks meet.
 const (
 	NotVoidable byte = 0
 	Slot1       byte = 1
@@ -50,18 +51,19 @@ const (
 )
 
 // StoreRegistration records the block that registered the key deriving
-// `derived` and the slot of the signature that vouched for it: a key that
+// `derived` and the mask of the slots whose break voids it: a key that
 // joined its identity on the strength of ANOTHER key's signature is worth
-// exactly as much as that signature (see VoidedAsOf). The record is the
-// height (8 bytes) followed, for a vouched key, by one byte: voucherSlot
-// (Slot1 or Slot2). NotVoidable writes the height alone.
-func StoreRegistration(derived common.Address, height int64, voucherSlot byte) error {
-	if voucherSlot > Slot2 {
-		return fmt.Errorf("voucher slot %d is neither 1 nor 2", voucherSlot)
+// exactly as much as that signature - and as the key that made it (see
+// VoidedAsOf). The record is the height (8 bytes) followed, for a voidable
+// key, by one byte: the mask (1, 2 or 3). NotVoidable writes the height
+// alone.
+func StoreRegistration(derived common.Address, height int64, slots byte) error {
+	if slots&^BothSlots != 0 {
+		return fmt.Errorf("slot mask %d is not one of 0..3", slots)
 	}
 	rec := common.GetByteInt64(height)
-	if voucherSlot != NotVoidable {
-		rec = append(rec, voucherSlot)
+	if slots != NotVoidable {
+		rec = append(rec, slots)
 	}
 	return database.MainDB.Put(registrationHeightKey(derived.GetBytes()), rec)
 }
@@ -85,26 +87,42 @@ func DeleteRegistrationHeight(derived common.Address) error {
 	return database.MainDB.Delete(registrationHeightKey(derived.GetBytes()))
 }
 
-// registration reads a key's record: its height and the slot of the
-// signature that vouched for it (NotVoidable for a key on its own authority
-// or without a record). Every voidability test goes through here: a slot of
-// 1 or 2 is voidable.
-func registration(derived []byte) (height int64, voucherSlot byte) {
+// registration reads a key's record: its height and the mask of the slots
+// whose break voids it (NotVoidable for a key on its own authority or
+// without a record). Every voidability test goes through here: any non-zero
+// mask is voidable.
+func registration(derived []byte) (height int64, slots byte) {
 	b, err := database.MainDB.Get(registrationHeightKey(derived))
 	if err != nil || (len(b) != 8 && len(b) != 9) {
 		return 0, NotVoidable
 	}
-	if len(b) == 9 && (b[8] == Slot1 || b[8] == Slot2) {
-		voucherSlot = b[8]
+	if len(b) == 9 && b[8]&^BothSlots == 0 {
+		slots = b[8]
 	}
-	return common.GetInt64FromByte(b[:8]), voucherSlot
+	return common.GetInt64FromByte(b[:8]), slots
 }
 
-// VoucherSlot is the slot of the signature that vouched for the key deriving
+// VoucherSlots is the mask of the slots whose break voids the key deriving
 // `derived`, NotVoidable for a key that stands on its own authority.
-func VoucherSlot(derived []byte) byte {
-	_, slot := registration(derived)
-	return slot
+func VoucherSlots(derived []byte) byte {
+	_, slots := registration(derived)
+	return slots
+}
+
+// InheritedSlots is the mask a key vouched for at `height` by the key
+// deriving `voucher` inherits from it (KEYS-13): the voucher's own mask when
+// the voucher is voidable and was registered less than
+// RecoveryCommitMaturityBlocks before `height`, otherwise nothing. Without
+// it, a forger of one slot vouches a key in through that slot and uses the
+// new key, of the other slot, to vouch a third one, which a break of the
+// forged slot would not void. A matured or non-voidable voucher passes on
+// nothing: its own signature is all the new key stands on.
+func InheritedSlots(voucher []byte, height int64) byte {
+	h, slots := registration(voucher)
+	if slots == NotVoidable || height-h >= common.RecoveryCommitMaturityBlocks {
+		return NotVoidable
+	}
+	return slots
 }
 
 // RegistrationHeight returns the height of the block that registered the key
@@ -257,21 +275,20 @@ func SchemeRetiredAsOf(name string, asOf int64) bool {
 	return false
 }
 
-// voidedBy reports whether a key registered at regHeight, vouched for by a
-// signature of voucherSlot, is void as of block asOf: some block in
-// [regHeight, regHeight+maturity), no later than asOf, marked the voucher's
-// slot as broken. The rule is the one unmatured commitments get
+// voidedBy reports whether a key registered at regHeight with the slot mask
+// `slots` is void as of block asOf: some block in [regHeight,
+// regHeight+maturity), no later than asOf, broke a slot of the mask. The rule is the one unmatured commitments get
 // (account.VoidPendingRecoveryCommits): the signature that authorised the key
 // may have been forged with the scheme that then turned out to be broken. A
 // break of the OTHER slot says nothing about that signature (KEYS-13): a
 // replacement of the spare must not void the primary keys the live primary
 // vouched for. A key on its own authority (NotVoidable) is never void.
-func voidedBy(breaks []schemeBreak, regHeight int64, voucherSlot byte, asOf int64) bool {
-	if voucherSlot == NotVoidable {
+func voidedBy(breaks []schemeBreak, regHeight int64, slots byte, asOf int64) bool {
+	if slots == NotVoidable {
 		return false
 	}
 	for _, b := range breaks {
-		if b.slots&voucherSlot != 0 && b.height >= regHeight &&
+		if b.slots&slots != 0 && b.height >= regHeight &&
 			b.height < regHeight+common.RecoveryCommitMaturityBlocks && b.height <= asOf {
 			return true
 		}

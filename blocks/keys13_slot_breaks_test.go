@@ -72,7 +72,7 @@ func TestPrimaryVouchedKeySurvivesASpareReplacement(t *testing.T) {
 	v := registeredStageBKey(t)
 	fund(v.addr)
 	key := rekeyed(t, v, true)
-	if got := pubkeys.VoucherSlot(key.addr.GetBytes()); got != pubkeys.Slot1 {
+	if got := pubkeys.VoucherSlots(key.addr.GetBytes()); got != pubkeys.Slot1 {
 		t.Fatalf("voucher slot %d recorded for a primary-signed registration, want 1", got)
 	}
 	replaceSpareAt(t, 101)
@@ -86,7 +86,7 @@ func TestSpareVouchedKeyIsVoidedByASpareReplacement(t *testing.T) {
 	v := registeredStageBKey(t)
 	fund(v.addr)
 	key := rekeyed(t, v, false)
-	if got := pubkeys.VoucherSlot(key.addr.GetBytes()); got != pubkeys.Slot2 {
+	if got := pubkeys.VoucherSlots(key.addr.GetBytes()); got != pubkeys.Slot2 {
 		t.Fatalf("voucher slot %d recorded for a spare-signed registration, want 2", got)
 	}
 	replaceSpareAt(t, 101)
@@ -171,12 +171,14 @@ func TestVouchedCommittedSpareIsVoidable(t *testing.T) {
 	acc.SpareCommit = spare.addr.ByteValue
 	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
 
+	primary, spareCfg := liveCfg(t)
+	parent := blockWithEnc(99, primary, spareCfg)
 	vouched := vouchedBy(t, owner.addr, spare, false, owner, true)
-	if got := keyRegistrationVoucherSlot(vouched, enclosed(t, spare, owner.addr, false), 100); got != pubkeys.Slot1 {
+	if got := keyRegistrationSlots(vouched, enclosed(t, spare, owner.addr, false), 100, parent); got != pubkeys.Slot1 {
 		t.Fatalf("a vouched registration of the committed spare recorded voucher slot %d, want 1", got)
 	}
 	pure := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false)
-	if got := keyRegistrationVoucherSlot(pure, enclosed(t, spare, owner.addr, false), 100); got != pubkeys.NotVoidable {
+	if got := keyRegistrationSlots(pure, enclosed(t, spare, owner.addr, false), 100, parent); got != pubkeys.NotVoidable {
 		t.Fatalf("the committed spare's own registration recorded voucher slot %d, want 0", got)
 	}
 }

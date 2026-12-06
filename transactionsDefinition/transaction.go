@@ -914,19 +914,13 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			// a scheme replacement arrives paused, so the incoming primary
 			// cannot sign anything — the spare, live exactly while the primary
 			// is paused, is what authorises it.
-			signingScheme := sigName
-			if !primary {
-				signingScheme = sigName2
-			}
 			authorised := false
-			if expLen, lerr := oqs.PubKeyLength(signingScheme); lerr == nil {
-				if existing, aerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(senderAddr, primary, expLen, asOf); aerr == nil {
-					// Verify the signature against the REGISTERED key, not the
-					// enclosed one.
-					pkb = existing.GetBytes()
-					addressMatch = bytes.Equal(pk.MainAddress.GetBytes(), senderAddr.GetBytes())
-					authorised = true
-				}
+			if existing, aerr := voucherKeyAsOf(senderAddr, primary, sigName, sigName2, asOf); aerr == nil {
+				// Verify the signature against the REGISTERED key, not the
+				// enclosed one.
+				pkb = existing.GetBytes()
+				addressMatch = bytes.Equal(pk.MainAddress.GetBytes(), senderAddr.GetBytes())
+				authorised = true
 			}
 			// No pause exemption on this path. The stranded-identity escape
 			// hatch (incident 2026-09-08) admitted a registration signed with
@@ -1095,6 +1089,35 @@ func (tx *Transaction) isPureRegistration() bool {
 // vouched one by its shape (KEYS-13).
 func (tx *Transaction) IsPureRegistration() bool {
 	return tx.isPureRegistration()
+}
+
+// voucherKeyAsOf is the registered key a vouched registration's signature is
+// verified under: the sender's newest key in force as of asOf in the
+// signature's slot, of the length of that slot's scheme (sigName, sigName2:
+// the parent's config).
+func voucherKeyAsOf(sender common.Address, primary bool, sigName, sigName2 string, asOf int64) (common.PubKey, error) {
+	scheme := sigName
+	if !primary {
+		scheme = sigName2
+	}
+	expLen, err := oqs.PubKeyLength(scheme)
+	if err != nil {
+		return common.PubKey{}, err
+	}
+	return pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, asOf)
+}
+
+// VoucherKeyAsOf is the key a vouched registration was authenticated with
+// when verified as of asOf under sigName, sigName2 - exactly the key Verify
+// checks its signature against. Block application reads it to give the new
+// key the slots of a young voidable voucher (KEYS-13,
+// pubkeys.InheritedSlots).
+func (tx *Transaction) VoucherKeyAsOf(sigName, sigName2 string, asOf int64) (common.PubKey, error) {
+	slot := tx.SignatureSlot()
+	if slot == 0 {
+		return common.PubKey{}, fmt.Errorf("transaction is not signed")
+	}
+	return voucherKeyAsOf(tx.GetSenderAddress(), slot == 1, sigName, sigName2, asOf)
 }
 
 // SignatureSlot is the slot of the transaction's signature: 1 for the

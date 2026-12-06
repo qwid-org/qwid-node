@@ -1235,7 +1235,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 			newBlock.GetHeader().Height, len(newBlock.BaseBlock.Attestations), attestationCount(*newBlock, lastBlock))
 	}
 	phase = time.Now()
-	err = ProcessBlockPubKey(*newBlock)
+	err = ProcessBlockPubKey(*newBlock, lastBlock)
 	if err != nil {
 		return err
 	}
