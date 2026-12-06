@@ -191,9 +191,7 @@ func TestRevealMustBeSignedByTheRevealedKey(t *testing.T) {
 func TestCommitmentRegistrationNeedsALiveScheme(t *testing.T) {
 	owner := registeredStageBKey(t)
 	c, _ := common.RecoveryCommitment(recoverySecret(5))
-	reg := pureRegistration(t, owner.addr, enclosed(t, owner, owner.addr, true), owner, true)
-	reg.TxData.Recipient = c
-	signIn(t, &reg, owner, true)
+	reg := commitmentRegistration(t, owner, testAddress(0x77), &c, 1)
 	if !reg.Verify(common.SigName(), common.SigName2(), false, true) {
 		t.Fatal("live primary could not set a commitment")
 	}

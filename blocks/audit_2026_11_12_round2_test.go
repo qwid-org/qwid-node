@@ -42,13 +42,13 @@ func TestExecutionKeepsNoKeccakPreimages(t *testing.T) {
 	}
 }
 
-func registrationAt(t *testing.T, identity common.Address, pk common.PubKey, signer stageBKey, nonce int64) transactionsDefinition.Transaction {
+// registrationAt is a vouched registration of a fresh secondary key into
+// identity at height 99, signed by signer's primary.
+func registrationAt(t *testing.T, identity common.Address, signer stageBKey, nonce int64) transactionsDefinition.Transaction {
 	t.Helper()
-	tx := transactionsDefinition.Transaction{
-		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: identity, SendingTime: 1, Nonce: nonce},
-		TxData:  transactionsDefinition.TxData{Recipient: identity, Pubkey: pk},
-		Height:  99, GasPrice: 1, GasUsage: 1_000_000,
-	}
+	key := secondaryKey(t)
+	tx := vouchedBy(t, identity, key, false, signer, true)
+	tx.TxParam.Nonce, tx.Height = nonce, 99
 	signIn(t, &tx, signer, true)
 	return tx
 }
@@ -62,8 +62,8 @@ func TestKeyLimitIsEnforcedBeforeApply(t *testing.T) {
 		registerKey(t, enclosed(t, secondaryKey(t), k.addr, false))
 	}
 	// one slot left: two registrations in one block do not fit
-	a := registrationAt(t, k.addr, enclosed(t, secondaryKey(t), k.addr, false), k, 1)
-	b := registrationAt(t, k.addr, enclosed(t, secondaryKey(t), k.addr, false), k, 2)
+	a := registrationAt(t, k.addr, k, 1)
+	b := registrationAt(t, k.addr, k, 2)
 	if !verifyNow(a) {
 		t.Fatal("the registration filling the last slot does not verify")
 	}
@@ -138,9 +138,11 @@ func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	}
 }
 
-// A registration made WITHOUT a signature of the key it registers cannot take
-// a key that is already bound to another identity - not even inside the block
-// that bound it.
+// A vouched registration cannot take a key that is already bound to another
+// identity - not even with the key's proof of possession, and not even inside
+// the block that bound it, where the block check refuses the second
+// registration of the key (KEYS-09) and block application, should it ever be
+// reached, fails instead of dropping the registration.
 func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
@@ -148,13 +150,13 @@ func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 	if err := registerPubKey(enclosed(t, victim, victim.addr, true), 60, false); err != nil {
 		t.Fatal(err)
 	}
-	squat := pureRegistration(t, attacker.addr, enclosed(t, victim, attacker.addr, true), attacker, true)
+	squat := vouchedBy(t, attacker.addr, victim, true, attacker, true)
 	if verifyNow(squat) {
 		t.Fatal("rebinding a registered key to another identity verifies")
 	}
 	// same block: verified against the parent, applied after the owner's
-	if err := registerPubKey(squat.TxData.Pubkey, 60, true); err != nil {
-		t.Fatalf("the late rebinding must be ignored, not fail the block: %v", err)
+	if err := registerPubKey(squat.TxData.Pubkey, 60, true); err == nil {
+		t.Fatal("applying a vouched registration of a key bound elsewhere did not fail")
 	}
 	stored, _ := pubkeys.LoadPubKey(victim.addr.GetBytes())
 	if !bytes.Equal(stored.MainAddress.GetBytes(), victim.addr.GetBytes()) {

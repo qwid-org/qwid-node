@@ -222,6 +222,9 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// withdrawal may fit once rewards accrue.
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
+	// A block registers a key id at most once (KEYS-09): a later registration
+	// of a key an earlier candidate registers waits, pooled.
+	registering := map[[common.AddressLength]byte]bool{}
 	for _, tx := range txs {
 		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
 			continue
@@ -275,6 +278,12 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 		if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
 			!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
 			continue
+		}
+		if keyID, ok := tx.RegisteredKeyID(height - 1); ok {
+			if registering[keyID.ByteValue] {
+				continue
+			}
+			registering[keyID.ByteValue] = true
 		}
 		target, isCancellation := tx.CancellationTarget()
 		if !isCancellation {

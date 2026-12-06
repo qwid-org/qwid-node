@@ -69,3 +69,42 @@ func TestApplyHoldFeeFromAccountReply(t *testing.T) {
 		t.Fatal("an ordinary account's transaction was charged a hold fee")
 	}
 }
+
+// Stage 2B: a wallet charges no hold fee for an opening (a commitment
+// registration from an account without commitments) or a vouched
+// registration, from an escrow or multisig account - the node holds neither.
+// A commitment change from such an account still pays.
+func TestWalletHoldFeeForOpeningsAndVouchedRegistrations(t *testing.T) {
+	var sender common.Address
+	sender.ByteValue[0] = 0x22
+	var pk common.PubKey
+	pk.ByteValue = make([]byte, 40)
+	opening := Transaction{TxParam: TxParam{Sender: sender}, TxData: TxData{Pubkey: pk}, GasPrice: 1}
+	opening.TxData.Recipient, opening.TxData.OptData = CommitmentRegistration(common.RecoveryBindAddress, nil)
+	vouched := Transaction{TxParam: TxParam{Sender: sender}, TxData: TxData{Pubkey: pk}, GasPrice: 1}
+	vouched.TxData.Recipient, vouched.TxData.OptData = VouchedRegistration(pk, []byte{1, 2, 3})
+	for _, acc := range []account.Account{
+		{Address: sender.ByteValue, TransactionDelay: common.MaxTransactionDelay},
+		{Address: sender.ByteValue, MultiSignNumber: 1, MultiSignAddresses: make([][common.AddressLength]byte, 2)},
+	} {
+		for name, tx := range map[string]Transaction{"opening": opening, "vouched registration": vouched} {
+			tx.GasUsage = tx.GasUsageEstimate()
+			if err := ApplyHoldFeeFromAccount(&tx, acc.Marshal()); err != nil {
+				t.Fatal(err)
+			}
+			if tx.GasPrice != 1 {
+				t.Fatalf("a wallet charged a hold fee for a %s (gas price %d)", name, tx.GasPrice)
+			}
+		}
+		withCommitments := acc
+		withCommitments.SpareCommit[0] = 1
+		change := opening
+		change.GasUsage = change.GasUsageEstimate()
+		if err := ApplyHoldFeeFromAccount(&change, withCommitments.Marshal()); err != nil {
+			t.Fatal(err)
+		}
+		if change.GasPrice == 1 {
+			t.Fatal("a commitment change from a policy account paid no hold fee")
+		}
+	}
+}

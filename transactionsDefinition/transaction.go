@@ -640,6 +640,14 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			return false
 		}
 	}
+	// The key-register address takes vouched registrations only (KEYS-09).
+	// They are never held, so no approval names one.
+	if tx.sentToKeyRegister() {
+		if err := tx.verifyVouchedShape(); err != nil {
+			logger.GetLogger().Println("Verify:", err)
+			return false
+		}
+	}
 	b := tx.GetHash().GetBytes()
 	err = tx.CalcHashAndSet()
 	if err != nil {
@@ -855,6 +863,30 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// case it exists for) and needs no other key to vouch for it.
 		spareReveal := !resolvedFromRegistry && tx.isPureRegistration() && primary == pkPrimary &&
 			isCommittedSpare(senderAddr, pkAddr, asOf)
+		// A key travels only in a registration (stage 2B, KEYS-09, design
+		// section 3): an opening, a commitment change, the committed spare,
+		// a reveal (handled above) or a vouched registration. Any other
+		// transaction carrying a key - a transfer, a stake, a DEX order, a
+		// contract call, a pure registration of anything but the committed
+		// spare - is refused: a key riding on it was registered as a side
+		// effect, vouched for by the sender's signature alone.
+		vouched := tx.IsVouchedRegistration()
+		if !opening && !tx.IsCommitmentRegistration() && !spareReveal && !vouched {
+			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+				logger.GetLogger().Printf("Verify: sender %s enclosed key %s in a transaction that is no key registration%s",
+					senderAddr.GetHex(), pkAddr.GetHex(), suppressedNote(skipped))
+			}
+			return false
+		}
+		if vouched {
+			if err := tx.vouchedRefusal(senderAddr, pkAddr, resolvedFromRegistry, sigName, sigName2, asOf); err != nil {
+				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+					logger.GetLogger().Printf("Verify: vouched registration of key %s by %s refused: %v%s",
+						pkAddr.GetHex(), senderAddr.GetHex(), err, suppressedNote(skipped))
+				}
+				return false
+			}
+		}
 		if spareReveal {
 			addressMatch = true
 			// The pause exemption rests on the key being unpublished; a key
@@ -868,8 +900,10 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			}
 		}
 		if !resolvedFromRegistry && !spareReveal && !opening {
-			// The key is new: there is no recorded binding, so the transaction
-			// has to demonstrate authority over the identity it names.
+			// A vouched registration (the only shape left here): the key is
+			// new, so the transaction has to demonstrate authority over the
+			// identity it names; the key's proof of possession, checked
+			// above, shows only that its holder agrees.
 			//
 			// It does that by being SIGNED WITH A KEY ALREADY REGISTERED under
 			// that identity, while the new key rides along as data. Signing with
@@ -1063,12 +1097,14 @@ func (tx *Transaction) isPureRegistration() bool {
 	return tx.pureShape() && bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes())
 }
 
-// IsKeyRegistration reports whether the transaction is a pure registration
-// that actually carries a key - with or without a recovery commitment - the
-// only kind an identity without both keys may send. Exported so wallets
-// apply the same definition before sending.
+// IsKeyRegistration reports whether the transaction is a registration that
+// actually carries a key - a pure registration, a commitment registration or
+// a vouched registration (KEYS-09) - the only kind an identity without spare
+// cover may send. Exported so wallets apply the same definition before
+// sending.
 func (tx *Transaction) IsKeyRegistration() bool {
-	return len(tx.TxData.Pubkey.GetBytes()) > 0 && (tx.isPureRegistration() || tx.IsCommitmentRegistration())
+	return len(tx.TxData.Pubkey.GetBytes()) > 0 &&
+		(tx.isPureRegistration() || tx.IsCommitmentRegistration() || tx.IsVouchedRegistration())
 }
 
 // keyNamesSender reports whether an enclosed key claims the sender as its

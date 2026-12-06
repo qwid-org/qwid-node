@@ -108,7 +108,7 @@ func TestPausedPrimaryCannotAttachAForeignSpare(t *testing.T) {
 	victim := primaryOnlyStageBKey(t)
 	attacker := secondaryKey(t)
 
-	hijack := pureRegistration(t, victim.addr, enclosed(t, attacker, victim.addr, false), victim, true)
+	hijack := vouchedBy(t, victim.addr, attacker, false, victim, true)
 	if hijack.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
 		t.Fatal("a signature under the PAUSED primary attached a foreign spare key to the victim's identity")
 	}
@@ -120,7 +120,7 @@ func TestLivePrimaryAuthorisesTheSpare(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	spare := secondaryKey(t)
 
-	reg := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), owner, true)
+	reg := vouchedBy(t, owner.addr, spare, false, owner, true)
 	if !reg.Verify(common.SigName(), common.SigName2(), false, true) {
 		t.Fatal("the live primary could not register the identity's spare")
 	}
@@ -214,7 +214,7 @@ func TestSpareAuthorisesReplacementPrimary(t *testing.T) {
 	if _, err := oqs.PubKeyLength(common.SigName2()); err != nil {
 		t.Skip(err)
 	}
-	reg := pureRegistration(t, owner.addr, enclosed(t, next, owner.addr, true), *owner.spare, false)
+	reg := vouchedBy(t, owner.addr, next, true, *owner.spare, false)
 	if !reg.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
 		t.Fatal("the live spare could not authorise a new primary key while the primary is paused")
 	}

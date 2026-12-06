@@ -308,19 +308,21 @@ func registerPubKey(pk common.PubKey, height int64, voidable bool) error {
 		replaced = pubkeys.RegistrationRecord(pk.Address)
 	}
 	// The key is bound to ANOTHER identity (audit 2026-11-12 F-KEY-01). A
-	// voidable registration is one made on another key's signature, without a
-	// signature of this key: it cannot take a key from where it is, and is
-	// dropped - the transaction stays in the block. (Verify refuses it against
-	// the parent state; this is the case of both registrations in one block.)
-	// Any other registration is signed with the key itself and takes it over.
+	// voidable registration - a vouched one - never reaches this with such a
+	// key (KEYS-09): Verify refuses it when the parent's record names another
+	// identity (pubkeys.BoundElsewhereAsOf, voided or not), and the block
+	// check refuses a block in which an earlier transaction registers the
+	// same key id. It used to be dropped here, the transaction staying in the
+	// block; reaching this is now a broken check and fails the block. Any
+	// other registration is signed with the key itself and takes it over
+	// (until takeover goes, stage 2B task 4).
 	var takenFrom *common.Address
 	if !held {
 		if prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes()); err == nil &&
 			!bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
 			if voidable {
-				logger.GetLogger().Printf("key %s stays with identity %s: the registration by %s carries no signature of the key",
-					pk.Address.GetHex(), prev.MainAddress.GetHex(), pk.MainAddress.GetHex())
-				return nil
+				return fmt.Errorf("a vouched registration of key %s into %s found it bound to %s: the block check must refuse it",
+					pk.Address.GetHex(), pk.MainAddress.GetHex(), prev.MainAddress.GetHex())
 			}
 			from := prev.MainAddress
 			takenFrom = &from

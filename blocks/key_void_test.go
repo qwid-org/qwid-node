@@ -51,7 +51,7 @@ func secondaryAsOf(t *testing.T, id common.Address, asOf int64) []byte {
 func plantedSpare(t *testing.T, victim stageBKey) stageBKey {
 	t.Helper()
 	attacker := secondaryKey(t)
-	plant := pureRegistration(t, victim.addr, enclosed(t, attacker, victim.addr, false), victim, true)
+	plant := vouchedBy(t, victim.addr, attacker, false, victim, true)
 	if !verifyNow(plant) {
 		t.Fatal("setup: the live primary did not authorise a new spare")
 	}

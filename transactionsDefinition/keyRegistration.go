@@ -1,0 +1,184 @@
+package transactionsDefinition
+
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/pubkeys"
+	"github.com/qwid-org/qwid-node/wallet"
+)
+
+// A public key travels only in a registration (stage 2B, KEYS-09, design
+// section 3). A transaction carrying a key is valid only as one of five
+// shapes: an opening, a commitment change (enclosing a key already registered
+// to the sender), the committed spare's pure registration, a recovery or
+// address reveal, and the vouched registration below. Anything else carrying
+// a key is refused by Verify.
+
+// VouchedRegistration returns the Recipient and OptData of a vouched
+// registration of key: it joins the sender's identity on the signature of a
+// registered key of a live scheme of the identity (the transaction's own
+// signature) together with proof, key's signature over
+// common.KeyPossessionMessage(sender, key id) - wallet.Sign output, its
+// first byte the key's slot. The transaction carries key as its Pubkey, no
+// amount and no account policy.
+func VouchedRegistration(key common.PubKey, proof []byte) (common.Address, []byte) {
+	return common.KeyRegisterAddress, append([]byte{}, proof...)
+}
+
+// IsVouchedRegistration reports whether tx is a vouched key registration:
+// sent to common.KeyRegisterAddress, carrying a key, its proof of possession
+// in OptData, and nothing else.
+func (tx *Transaction) IsVouchedRegistration() bool {
+	return tx.sentToKeyRegister() && tx.verifyVouchedShape() == nil
+}
+
+func (tx *Transaction) sentToKeyRegister() bool {
+	return bytes.Equal(tx.TxData.Recipient.GetBytes(), common.KeyRegisterAddress.GetBytes())
+}
+
+// verifyVouchedShape: a transaction to the key-register address registers
+// the key it carries and does nothing else (fee only).
+func (tx *Transaction) verifyVouchedShape() error {
+	if len(tx.TxData.Pubkey.GetBytes()) == 0 || !noPolicyFields(tx) {
+		return fmt.Errorf("a vouched registration must carry a key and nothing but its proof of possession")
+	}
+	if len(tx.TxData.OptData) < 2 {
+		return fmt.Errorf("a vouched registration carries no proof of possession")
+	}
+	return nil
+}
+
+// keyPossessionRefusal says why the proof of possession of a vouched
+// registration does not hold (nil when it does): it must be a signature by
+// the enclosed key, in the key's own slot, over
+// common.KeyPossessionMessage(identity, key id), under the scheme in force
+// for that slot (sigName, sigName2: the parent's config). It proves
+// possession, not authority, so the pause flags are off: a key of a paused
+// scheme may be added (the voucher's signature, of a live scheme, is the
+// authority).
+func keyPossessionRefusal(identity, keyID common.Address, key []byte, keyPrimary bool, proof []byte, sigName, sigName2 string) error {
+	if len(proof) < 2 {
+		return fmt.Errorf("no proof of possession")
+	}
+	if (proof[0] == 0) != keyPrimary {
+		return fmt.Errorf("the proof of possession is not in the key's slot")
+	}
+	msg, err := common.KeyPossessionMessage(identity, keyID)
+	if err != nil {
+		return err
+	}
+	if !wallet.Verify(msg, proof, key, sigName, sigName2, false, false) {
+		return fmt.Errorf("the proof of possession does not verify against key %s for identity %s", keyID.GetHex(), identity.GetHex())
+	}
+	return nil
+}
+
+// KeyPossessionRefusal is keyPossessionRefusal for a vouched registration as
+// a whole (nil when its proof holds), for the gossip penalty: a bad proof
+// depends on the transaction's bytes only, like a bad signature.
+func (tx *Transaction) KeyPossessionRefusal(sigName, sigName2 string) error {
+	if err := tx.verifyVouchedShape(); err != nil {
+		return err
+	}
+	pk := tx.TxData.Pubkey
+	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	if err != nil {
+		return err
+	}
+	return keyPossessionRefusal(tx.GetSenderAddress(), keyID, pk.GetBytes(), pk.Primary, tx.TxData.OptData, sigName, sigName2)
+}
+
+// RegisteredKeyID reports the key id tx registers as a NEW key of its sender
+// as of asOf (ok=false when it registers none): every key-carrying
+// transaction except one enclosing a key already in force for the sender - a
+// commitment change. A block registers a given key id at most once (design
+// section 3): two such transactions are a block error.
+func (tx *Transaction) RegisteredKeyID(asOf int64) (common.Address, bool) {
+	pk := tx.TxData.Pubkey
+	if len(pk.GetBytes()) == 0 {
+		return common.Address{}, false
+	}
+	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	if err != nil {
+		return common.Address{}, false
+	}
+	if keyInForceFor(keyID, tx.GetSenderAddress(), asOf) {
+		return common.Address{}, false
+	}
+	return keyID, true
+}
+
+// keyInForceFor reports whether the key with id keyID is in force for
+// identity as of asOf (its record names identity and no break voided it).
+func keyInForceFor(keyID, identity common.Address, asOf int64) bool {
+	stored, err := pubkeys.LoadPubKeyAsOf(keyID.GetBytes(), asOf)
+	return err == nil && bytes.Equal(stored.MainAddress.GetBytes(), identity.GetBytes())
+}
+
+// vouchedRefusal says why a vouched registration of the key with id keyID
+// may not join sender (nil when it may), as of asOf: the key is new to the
+// identity, bound to no other identity (its record naming another, voided or
+// not - a key belongs to the first identity that registers it), and its
+// proof of possession holds. The voucher's signature is checked by Verify,
+// against a registered key of a live scheme.
+func (tx *Transaction) vouchedRefusal(sender, keyID common.Address, alreadyInForce bool, sigName, sigName2 string, asOf int64) error {
+	if alreadyInForce {
+		return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
+	}
+	if keyBoundElsewhere(keyID, sender, asOf) {
+		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
+	}
+	pk := tx.TxData.Pubkey
+	return keyPossessionRefusal(sender, keyID, pk.GetBytes(), pk.Primary, tx.TxData.OptData, sigName, sigName2)
+}
+
+// ErrKeyOutsideRegistration is what a wallet answers when a key would ride
+// on a transaction that is no key registration (KEYS-09): the node refuses
+// every such transaction.
+var ErrKeyOutsideRegistration = fmt.Errorf("a public key travels only in a key registration: " +
+	"send it alone (amount 0, no data, to your own address), then send the transaction without the key")
+
+// PrepareKeyRegistration readies a wallet-built transaction that carries
+// one of w's own keys, before it is hashed and signed in slot signPrimary
+// (KEYS-09). A transaction carrying no key, an opening or a commitment
+// change is left as it is. A pure registration (amount 0, no data, to the
+// sender) signed by the key it carries - the committed spare - too. A pure
+// registration signed in the other slot is the vouched kind: it becomes one,
+// sent to common.KeyRegisterAddress with the key's proof of possession,
+// signed here with w's key of the key's slot. Any other transaction carrying
+// a key is refused with ErrKeyOutsideRegistration.
+func PrepareKeyRegistration(tx *Transaction, w *wallet.Wallet, signPrimary bool) error {
+	pk := tx.TxData.Pubkey
+	if len(pk.GetBytes()) == 0 || tx.IsCommitmentRegistration() || tx.IsVouchedRegistration() {
+		return nil
+	}
+	if !tx.isPureRegistration() {
+		return ErrKeyOutsideRegistration
+	}
+	if pk.Primary == signPrimary {
+		return nil
+	}
+	own := w.Account2.PublicKey
+	if pk.Primary {
+		own = w.Account1.PublicKey
+	}
+	if !bytes.Equal(own.GetBytes(), pk.GetBytes()) {
+		return fmt.Errorf("the key to register is not this wallet's key of its slot")
+	}
+	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	if err != nil {
+		return err
+	}
+	msg, err := common.KeyPossessionMessage(tx.GetSenderAddress(), keyID)
+	if err != nil {
+		return err
+	}
+	proof, err := w.Sign(msg, pk.Primary)
+	if err != nil {
+		return fmt.Errorf("cannot sign the key's proof of possession: %w", err)
+	}
+	tx.TxData.Recipient, tx.TxData.OptData = VouchedRegistration(pk, proof.GetBytes())
+	return nil
+}

@@ -449,6 +449,12 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// Keys each sender adds in this block, against the per-identity limit:
 	// each registration is verified against the parent alone (F-TX-04).
 	newKeys := map[[common.AddressLength]byte]map[[common.AddressLength]byte]bool{}
+	// Key ids registered so far in this block (KEYS-09): each registration is
+	// verified against the parent alone, so two of one key - two vouched
+	// registrations into two identities, two openings of two addresses built
+	// from one key - both pass it, and the second would be dropped or take the
+	// key over when applied.
+	registering := map[[common.AddressLength]byte]bool{}
 	// Room left in the pending pools for what this block will hold
 	// (F-POOL-01). Settlements in the block are not counted: refusing near
 	// the limit is safe, holding beyond it lost the transfer.
@@ -581,6 +587,13 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 			held.note(poolTx)
 			heldRoom[pool]--
+		}
+		if keyID, ok := poolTx.RegisteredKeyID(lastBlock.GetHeader().Height); ok {
+			if registering[keyID.ByteValue] {
+				return 0, 0, fmt.Errorf("transaction %x registers key %s, which an earlier transaction of block %d registers",
+					hash[:8], keyID.GetHex(), block.GetHeader().Height)
+			}
+			registering[keyID.ByteValue] = true
 		}
 		if pk := poolTx.TxData.Pubkey; len(pk.GetBytes()) > 0 {
 			sender := poolTx.GetSenderAddress()

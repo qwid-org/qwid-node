@@ -13,10 +13,10 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
-// processRecoveryTransaction applies the three recovery transaction kinds
-// (CLAUDE.md "Recovery commitment"). None moves coins beyond its fee, none
-// touches its Recipient's account: for a commitment the Recipient is a hash,
-// for a bind or reveal a reserved address.
+// processRecoveryTransaction applies the transactions sent to the reserved
+// addresses (CLAUDE.md "Recovery commitment"): binds, reveals, commitment
+// registrations and vouched key registrations. None moves coins beyond its
+// fee, none touches its Recipient's account, a reserved address.
 func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, fee int64) (bool, error) {
 	sender := tx.GetSenderAddress()
 	switch {
@@ -85,6 +85,14 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 			return true, err
 		}
 		account.DeleteRecoveryBind(common.RecoveryBindKey(sender, tag, payload))
+		return true, AddBalance(sender.ByteValue, -fee)
+
+	case tx.IsVouchedRegistration():
+		// KEYS-09: the key registers in ProcessBlockPubKey; the transaction
+		// pays its fee and does nothing else. Never held - the key it adds is
+		// voidable by a break of its voucher's scheme, as a held commitment
+		// change is - and never a transfer to the reserved address.
+		account.AddTransactionsSender(sender.ByteValue, tx.GetHash())
 		return true, AddBalance(sender.ByteValue, -fee)
 
 	case tx.IsCommitmentRegistration():

@@ -23,9 +23,12 @@ func (tx Transaction) IsApproval() bool {
 // HeldPoolOf mirrors where block application puts tx, given its sender's
 // account (exists=false: no account): the escrow pool (an escrow account's
 // transfer or commitment change), the multisig pool (a multisig account's, or
-// an approval), or neither.
+// an approval), or neither. A bind, a reveal and a vouched registration
+// (KEYS-09) are never held. Neither is an opening, which this function cannot
+// tell from a commitment change without the key registry: the node asks
+// blocks.heldPoolOf, a wallet ApplyHoldFeeFromAccount.
 func HeldPoolOf(tx Transaction, acc account.Account, exists bool) int {
-	if tx.IsRecoveryBind() || tx.IsRecoveryReveal() {
+	if tx.IsRecoveryBind() || tx.IsRecoveryReveal() || tx.IsVouchedRegistration() {
 		return HeldNone
 	}
 	if tx.IsCommitmentRegistration() {
@@ -130,11 +133,21 @@ func ApplyHoldFee(tx *Transaction, hold int64) error {
 // node's answer to the RPC ACCT for tx's sender. A reply that is no account
 // leaves tx unchanged - the node refuses a held transaction that pays too
 // little, with a reason, either way.
+//
+// A commitment registration from an account without commitments is taken
+// for its opening, which is never held and pays no hold fee (design section
+// 2): wallets send an opening exactly then (wallet.OpeningFromPUBA). The
+// one account the reply cannot tell apart - keys registered but no
+// commitments, a genesis operator's - is refused by the node with a reason
+// if it sends a commitment change from an escrow or multisig account this way.
 func ApplyHoldFeeFromAccount(tx *Transaction, acctReply []byte) error {
 	var acc account.Account
 	if err := acc.Unmarshal(acctReply); err != nil {
 		return nil
 	}
 	exists := acc.Address == tx.TxParam.Sender.ByteValue
+	if tx.IsCommitmentRegistration() && (!exists || !acc.HasCommitments()) {
+		return nil
+	}
 	return ApplyHoldFee(tx, RequiredHoldFee(*tx, acc, exists))
 }
