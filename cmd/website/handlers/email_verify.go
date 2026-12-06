@@ -354,6 +354,13 @@ func tryPayWelcome(username string) string {
 	if b, err := hex.DecodeString(e.Address); err != nil || addr.Init(b) != nil {
 		return "The account address is invalid."
 	}
+	// Final review I4: a paying wallet that cannot pay (not opened, no key
+	// of the live scheme, no funds at its address) defers the payment with
+	// that reason, before the hourly cap or the budget is touched.
+	if len(payerMissingFunc()) > 0 {
+		logger.GetLogger().Println("welcome payment deferred for", username, "- the paying wallet is not ready")
+		return welcomeDeferredMessage
+	}
 	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
 		logger.GetLogger().Println("welcome tx hourly cap reached; deferring", username)
 		return "Too many welcome payments this hour. Log in later and use \"Claim welcome QWD\"."

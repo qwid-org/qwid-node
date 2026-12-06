@@ -393,7 +393,9 @@ consensus change.
 With the stage 2 genesis; every node, wallet and tool from this version. Every
 address changes. Owner: regenerate each genesis config (this replaces 2A's
 "re-sign six header signatures"); website accounts keep their wallets and get
-new addresses. Every node starts from a fresh chain database: `PB` (9-byte
+new addresses. The website's paying wallet moves too: fund and open it at its
+new address (the site defers welcome payments and logs a WARNING naming what it
+lacks until then). Every node starts from a fresh chain database: `PB` (9-byte
 entries) and `PR` (slot mask) changed format without a version guard, and a
 database written before 2B is read as garbage (final review M2).
 

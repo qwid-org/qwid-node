@@ -142,6 +142,9 @@ func main() {
 		fmt.Println("Failed to initialize email verifications:", err)
 		os.Exit(1)
 	}
+	// The paying wallet must be funded and opened at its (identity) address:
+	// a WARNING names what it lacks (final review I4).
+	handlers.CheckPayingWallet()
 	if os.Getenv("WEBSITE_PUBLIC_URL") == "" {
 		fmt.Println("WARNING: WEBSITE_PUBLIC_URL is not set - confirmation mails cannot be sent, so no welcome QWD is paid")
 	}
