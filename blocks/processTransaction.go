@@ -284,6 +284,14 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
+		// A lock of an account whose policy took force since it was pooled
+		// never applies again (stage 2C final, M-1): the block check refuses
+		// it (LockRefusal), and a policy in force cannot be lifted.
+		if err := LockRefusal(tx); err != nil {
+			logger.GetLogger().Printf("dropping lock %s from pool: %v", tx.Hash.GetHex(), err)
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
 		// A deployment from an escrow or multisig account can never execute and
 		// the account cannot be converted back, so this is permanent: drop it
 		// rather than let it fail validation on every block attempt.
