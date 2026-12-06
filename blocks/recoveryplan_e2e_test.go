@@ -176,3 +176,38 @@ func TestPlannedRecoveryAppliesInABlock(t *testing.T) {
 	tx := planReveal(t, w, p)
 	requireRevealApplied(t, w, p, tx, true)
 }
+
+// Stage 2C task 1, I-2: an address committing to a key of a retired primary
+// scheme and a key of the secondary scheme still in force opens by the
+// address reveal recoveryplan builds - signed with the retired key - and
+// consensus accepts and applies it.
+func TestPlannedAddressOpeningOfAMixedSchemeAddressApplies(t *testing.T) {
+	logger.InitLogger()
+	freshKeyRegistry(t)
+	w := wallet.EmptyWallet(1, retiredE2ESchemes[0], common.SigName2())
+	w.HomePath = t.TempDir()
+	w.SetPassword("e2e-test-password")
+	w.Iv = wallet.GenerateNewIv()
+	phrase, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RestoreSecretKeyFromMnemonic(string(phrase), true); err != nil {
+		t.Skipf("liboqs unavailable: %v", err)
+	}
+	a1, err := wallet.GenerateNewAccountFromSeed(w, common.SigName(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Account1, w.SigName = a1, common.SigName()
+	if err := pubkeys.RecordRetiredScheme(0, retiredE2ESchemes[0]); err != nil {
+		t.Fatal(err)
+	}
+	fund(w.MainAddress)
+	p, err := recoveryplan.Make(&w, wallet.RegisteredKeys{}, false, retiredE2ESchemes)
+	if err != nil || !p.AddressMode || p.OldScheme != retiredE2ESchemes[0] {
+		t.Fatalf("no address opening with the retired key planned: %+v %v", p, err)
+	}
+	tx := planReveal(t, &w, p)
+	requireRevealApplied(t, &w, p, tx, false)
+}

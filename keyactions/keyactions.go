@@ -156,7 +156,9 @@ func recoveryCommitment(w *wallet.Wallet) ([]byte, error) {
 // when the signing key's scheme is live, the wallet has a phrase and the
 // account has no escrow or multisig policy (policy, from PolicyAccount): the
 // node refuses an opening of a policy account carrying C - set it afterwards
-// with SetRecoveryCommitment.
+// with SetRecoveryCommitment. An opening by a paused slot's key whose partner
+// is no current key (of a retired scheme) is refused: it would leave the
+// account frozen; the address reveal opens it.
 func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPaused, secondaryPaused bool) (Action, error) {
 	if keys.HasCommitments() {
 		return Action{}, fmt.Errorf("this account already has a commitment; it needs no opening")
@@ -173,6 +175,19 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primar
 		}
 		if keys.KeyBoundElsewhere(key.Address.ByteValue) {
 			lastErr = fmt.Errorf("the wallet's %s key %s is bound to another identity on chain", slotName(key.Primary), key.Address.GetHex())
+			continue
+		}
+		// Opened with a paused slot's key whose partner is no key of a
+		// current scheme, the account would hold only that key, and a spare
+		// that can never register: frozen while the slot stays paused. The
+		// partner is of a retired scheme, so the address reveal signed with
+		// it opens the account (stage 2C task 1, I-2).
+		if slotPaused(key.Primary, primaryPaused, secondaryPaused) &&
+			partner.ByteValue != w.Account1.Address.ByteValue && partner.ByteValue != w.Account2.Address.ByteValue {
+			lastErr = fmt.Errorf("your only key of a scheme in force behind %s, %s, is of the paused %s slot, and its partner %s "+
+				"is of a retired scheme: an opening would leave the account holding only a paused key, unable to send anything. "+
+				"Open it by an address reveal instead (cmd/recoverKey prepare|bind|reveal, or the web UI's Recovery tab)",
+				w.MainAddress.GetHex(), key.Address.GetHex(), slotName(key.Primary), partner.GetHex())
 			continue
 		}
 		var rec []byte

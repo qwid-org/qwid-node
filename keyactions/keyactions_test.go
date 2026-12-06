@@ -414,3 +414,25 @@ func TestOpeningOfAPhraseWalletNeedsTheChainTag(t *testing.T) {
 		t.Fatalf("opening built without the tag: %v", err)
 	}
 }
+
+// Stage 2C task 1, I-2: after a primary replacement, an unopened wallet's
+// only in-force identity key is its secondary. Opened with it while the
+// secondary slot is paused, the account would hold only a paused-slot key
+// and a spare of a retired scheme that can never register - frozen. The
+// opening is refused, naming the address reveal; with the primary paused
+// the secondary is live and opens as usual.
+func TestOpeningRefusedWhenItWouldLeaveOnlyAPausedSlotKey(t *testing.T) {
+	w := identityWallet(t, false)
+	w.Account1 = identityWallet(t, false).Account1 // a new primary key: the old scheme was replaced
+	if _, err := AccountOpening(w, wallet.RegisteredKeys{}, false, false, true); err == nil ||
+		!strings.Contains(err.Error(), "address reveal") {
+		t.Fatalf("an opening leaving only a paused-slot key was not refused with a pointer to the address reveal: %v", err)
+	}
+	a, err := AccountOpening(w, wallet.RegisteredKeys{}, false, true, false)
+	if err != nil {
+		t.Fatalf("with the secondary live the opening was refused: %v", err)
+	}
+	if a.Key.Primary || !bytes.Equal(a.Key.GetBytes(), w.Account2.PublicKey.GetBytes()) {
+		t.Fatal("the opening did not take the live secondary identity key")
+	}
+}

@@ -289,7 +289,10 @@ new key must be unbound (section 4). It remains the way to open an account
 whose two original schemes are both unusable.
 
 Amended after the final review (C1). The old scheme must be one the chain
-RETIRED and not one in force as of the parent (live or paused, either slot):
+RETIRED and not one in force as of the parent (live or paused, either slot;
+the rule is about the key that SIGNS the reveal - an address with one retired
+and one in-force key opens by a reveal signed with the retired one, stage 2C
+task 1, I-2):
 an address with a key of a scheme in force opens with an opening registration
 (section 2), which is pause-exempt and fixed by the address. And the old key
 id must not be bound to another identity as of the parent

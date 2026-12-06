@@ -109,9 +109,13 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 // the wallet's key of the LIVE scheme, the spare commitment points at its
 // other key, the recovery commitment is C_0, and one of the identity keys
 // behind the address signs all of it, naming the other as its partner (stage
-// 2B design section 6). An address with a key of a scheme in force opens with
-// an opening registration instead (final review C1). A wallet without identity keys - its address the hash
-// of one key, from before stage 2B - cannot make an opening consensus accepts.
+// 2B design section 6). Consensus refuses the reveal only when the key that
+// SIGNS it is of a scheme in force (final review C1): an address with one key
+// of a retired scheme and one in force opens by a reveal signed with the
+// retired one (stage 2C task 1, I-2); one whose keys are both in force opens
+// with an opening registration instead. A wallet without identity keys - its
+// address the hash of one key, from before stage 2B - cannot make an opening
+// consensus accepts.
 func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defaultSchemes []string) (Plan, error) {
 	r := Plan{AddressMode: true, SlotPrimary: !primaryPaused}
 	var zero common.Address
@@ -194,10 +198,12 @@ const openWithRegistration = "such an account is opened by an opening registrati
 	"never by an address reveal - nothing was planned"
 
 // refuseInForceAddressKey stops an address opening for an account whose
-// address commits to one of the wallet's current keys - keys of the schemes
-// in force: consensus refuses that reveal (final review C1), and the opening
-// registration, which is pause-exempt, opens the account. If that key is
-// bound to another identity, the account opens with its other key.
+// address commits to two of the wallet's current keys - keys of the schemes
+// in force: every reveal it could sign is one consensus refuses (final review
+// C1), and the opening registration, which is pause-exempt, opens the
+// account. If one of them is bound to another identity, the account opens
+// with its other key. An address with a key of a retired scheme is not
+// refused here: that key signs the reveal (SignWithAddressKey prefers it).
 func refuseInForceAddressKey(w *wallet.Wallet, keys wallet.RegisteredKeys) error {
 	var inForce []common.Address
 	for _, a := range []common.Address{w.Account1.Address, w.Account2.Address} {
@@ -205,7 +211,7 @@ func refuseInForceAddressKey(w *wallet.Wallet, keys wallet.RegisteredKeys) error
 			inForce = append(inForce, a)
 		}
 	}
-	if len(inForce) == 0 {
+	if len(inForce) < 2 {
 		return nil
 	}
 	var free, bound []common.Address

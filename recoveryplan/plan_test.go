@@ -238,3 +238,50 @@ func TestAddressOpeningPlanRefusesAnOldKeyBoundElsewhere(t *testing.T) {
 		t.Fatalf("an address reveal with an old key bound elsewhere was planned: %v", err)
 	}
 }
+
+// mixedIdentityWallet is a wallet whose address commits to a primary key of
+// a retired scheme and a secondary key of the scheme still in force: the
+// chain replaced its primary scheme before the account opened (stage 2B
+// final re-review I-2).
+func mixedIdentityWallet(t *testing.T) *wallet.Wallet {
+	t.Helper()
+	w := wallet.EmptyWallet(1, retiredSchemes[0], common.SigName2())
+	w.HomePath = t.TempDir()
+	w.SetPassword("plan-test-password")
+	w.Iv = wallet.GenerateNewIv()
+	phrase, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RestoreSecretKeyFromMnemonic(string(phrase), true); err != nil {
+		t.Skipf("liboqs unavailable: %v", err)
+	}
+	a1, err := wallet.GenerateNewAccountFromSeed(w, common.SigName(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Account1, w.SigName = a1, common.SigName()
+	if w.Account2.Address.ByteValue != w.IdentityKeys[1].ByteValue || w.Account1.Address.ByteValue == w.IdentityKeys[0].ByteValue {
+		t.Fatal("setup: want one retired and one in-force identity key")
+	}
+	return &w
+}
+
+// Stage 2C task 1, I-2: consensus opens a mixed-scheme address by an address
+// reveal signed with its RETIRED key; the client must not be stricter. The
+// plan signs with the retired key in both pause states.
+func TestAddressOpeningPlanOfAMixedSchemeAddressSignsWithTheRetiredKey(t *testing.T) {
+	w := mixedIdentityWallet(t)
+	for _, primaryPaused := range []bool{false, true} {
+		p, err := Make(w, wallet.RegisteredKeys{}, primaryPaused, retiredSchemes)
+		if err != nil {
+			t.Fatalf("primary paused %v: a mixed-scheme address was refused an address reveal: %v", primaryPaused, err)
+		}
+		if !p.AddressMode || p.OldScheme != retiredSchemes[0] {
+			t.Fatalf("primary paused %v: planned with old scheme %q, want the retired %q", primaryPaused, p.OldScheme, retiredSchemes[0])
+		}
+		if p.Partner.ByteValue != w.IdentityKeys[1].ByteValue {
+			t.Fatalf("primary paused %v: the partner is not the in-force identity key", primaryPaused)
+		}
+	}
+}

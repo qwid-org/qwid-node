@@ -200,8 +200,10 @@ func NewTestRecoveryWallet(seed, primaryPub []byte) *Wallet {
 }
 
 // SignWithAddressKey signs msg with a key the wallet's address comes from -
-// one of its identity keys, the live slot's first (the primary's unless
-// primaryPaused); for a wallet from before identity keys, the key whose id is
+// one of its identity keys: one that is none of the wallet's current keys
+// (so of a scheme the chain retired, the only kind consensus lets sign an
+// address reveal; stage 2C task 1, I-2) first, then the live slot's first
+// (the primary's unless primaryPaused); for a wallet from before identity keys, the key whose id is
 // the address - whichever scheme it belongs to, possibly one the chain no
 // longer uses, so not Account1/Account2 any more. It is rederived from the
 // phrase for each candidate scheme, or taken from the per-scheme key archive.
@@ -215,13 +217,19 @@ func (w *Wallet) SignWithAddressKey(msg []byte, schemes []string, primaryPaused 
 		slots = []bool{false, true}
 	}
 	if w.IdentityKeys[0].ByteValue != zero && w.IdentityKeys[1].ByteValue != zero {
+		var current [][common.AddressLength]byte
 		for _, primary := range slots {
+			id := w.IdentityKeys[1].ByteValue
 			if primary {
-				wanted = append(wanted, w.IdentityKeys[0].ByteValue)
+				id = w.IdentityKeys[0].ByteValue
+			}
+			if id == w.Account1.Address.ByteValue || id == w.Account2.Address.ByteValue {
+				current = append(current, id)
 			} else {
-				wanted = append(wanted, w.IdentityKeys[1].ByteValue)
+				wanted = append(wanted, id)
 			}
 		}
+		wanted = append(wanted, current...)
 	} else {
 		wanted = [][common.AddressLength]byte{w.MainAddress.ByteValue}
 	}

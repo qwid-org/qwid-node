@@ -525,11 +525,16 @@ chain no longer uses the schemes of the keys your address was made from (both
 were replaced). The same tool opens the account by revealing one of those old
 keys - your address is the identity of that key and its partner's id - together
 with its signature; the old scheme is checked once, by name, and never used
-again. While either key of your address is of a scheme in force (live or
+again. The key revealed must be of a retired scheme: when only ONE of your
+address keys was replaced, `prepare` reveals that one (the other, of a scheme
+in force, becomes the spare). When both keys are of schemes in force (live or
 paused), the account opens with an opening registration instead ("Register
-key", Case 1), and `prepare` says so: an address reveal with a key of a scheme
-in force, or with an old key bound to another identity, is refused by every
-node. Run the same three steps:
+key", Case 1), and `prepare` says so: an address reveal signed with a key of a
+scheme in force, or with an old key bound to another identity, is refused by
+every node. "Register key" in turn refuses to open such an account with a key
+of the paused slot when the other address key is of a retired scheme - the
+account would hold only a key that cannot sign - and points here. Run the
+same three steps:
 
     go run cmd/recoverKey/main.go prepare -wallet <N>
     go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare>
@@ -537,8 +542,8 @@ node. Run the same three steps:
     go run cmd/recoverKey/main.go reveal -wallet <N>
 
 The web UI's **Recovery** tab does the same, and `prepare` too recognises
-the case by itself (nothing registered, no commitments, both address keys of
-retired schemes). The wallet must still hold the old key: from its recovery
+the case by itself (nothing registered, no commitments, an address key of a
+retired scheme). The wallet must still hold the old key: from its recovery
 phrase, or in its key archive. The reveal opens the account with a key of a
 working scheme and sets both commitments, so it can send at once.
 
