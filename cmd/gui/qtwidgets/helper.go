@@ -137,31 +137,7 @@ func openingCommitmentsGUI(registerPrimary bool) (spare common.Address, recovery
 // keys are registered, and a plain self-registration would open the account
 // without its commitments.
 func openingCommitmentsFromPUBA(w *wallet.Wallet, reply []byte, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
-	keys, perr := wallet.ParsePUBA(reply)
-	if perr != nil {
-		if len(reply) > 80 {
-			reply = reply[:80]
-		}
-		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
-	}
-	if keys.HasCommitments() {
-		return common.Address{}, nil, false, nil
-	}
-	// The opening names the other identity key as its partner (stage 2B,
-	// wallet.OpeningData); the key it encloses is the one in registerPrimary's
-	// slot, which must be one the address commits to.
-	key, partner, rec, err := w.OpeningData(!registerPrimary)
-	if err != nil {
-		return common.Address{}, nil, false, err
-	}
-	if key.Primary != registerPrimary {
-		return common.Address{}, nil, false, fmt.Errorf("the wallet's %s key is not one its address commits to; "+
-			"register the other key", map[bool]string{true: "primary", false: "secondary"}[registerPrimary])
-	}
-	if rec != nil {
-		recovery = rec.GetBytes()
-	}
-	return partner, recovery, true, nil
+	return wallet.OpeningFromPUBA(w, reply, registerPrimary, common.IsPaused(), common.IsPaused2())
 }
 
 // sendRefusalGUI reports why consensus would refuse tx because of the sender's
@@ -174,5 +150,6 @@ func sendRefusalGUI(tx *transactionsDefinition.Transaction, signPrimary bool) st
 		return ""
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused)
+	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
+		tx.CommitmentOptData())
 }

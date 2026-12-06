@@ -228,7 +228,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 	}
 	// A plain transfer carries no key, so the paused-scheme rule of
 	// SendRefusal does not apply; the spare rule does.
-	if r := wallet.SendRefusal(keys, false, false, false); r != "" {
+	if r := wallet.SendRefusal(keys, false, false, false, nil); r != "" {
 		return hash, nil, errors.New(r)
 	}
 	if !CanSignWith(keys, w, !primary) {

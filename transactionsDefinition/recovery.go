@@ -121,6 +121,18 @@ func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, 
 	return nil
 }
 
+// CommitmentOptData is the OptData of a commitment registration, nil for any
+// other transaction (wallet.SendRefusal tells an opening by it).
+func (tx *Transaction) CommitmentOptData() []byte {
+	if !tx.IsCommitmentRegistration() {
+		return nil
+	}
+	if tx.TxData.OptData == nil {
+		return []byte{}
+	}
+	return tx.TxData.OptData
+}
+
 // CommitmentValues are what a commitment registration commits to: the spare
 // key's address, and the recovery commitment (zero when absent, meaning
 // "leave it as it is").

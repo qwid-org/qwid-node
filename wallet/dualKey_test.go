@@ -47,7 +47,33 @@ func TestSendRefusal(t *testing.T) {
 		{"new key via paused scheme with both keys", both, true, true, true, true},
 	}
 	for _, c := range cases {
-		got := SendRefusal(c.keys, c.carriesKey, c.pure, c.paused) != ""
+		got := SendRefusal(c.keys, c.carriesKey, c.pure, c.paused, nil) != ""
+		if got != c.refused {
+			t.Errorf("%s: refused=%v, want %v", c.name, got, c.refused)
+		}
+	}
+
+	// Fix round 1, M3: consensus accepts an opening signed by a paused
+	// scheme's key, carrying P only; so does the wallet. With C it is refused
+	// (a paused scheme sets no recovery commitment), and a commitment CHANGE
+	// signed by a paused scheme stays refused.
+	p := make([]byte, common.AddressLength)
+	pc := make([]byte, 2*common.AddressLength)
+	openings := []struct {
+		name    string
+		keys    RegisteredKeys
+		opt     []byte
+		paused  bool
+		refused bool
+	}{
+		{"opening by a paused key, P only", none, p, true, false},
+		{"opening by a paused key with C", none, pc, true, true},
+		{"opening by a live key with C", none, pc, false, false},
+		{"commitment change by a paused key", primaryOnly, p, true, true},
+		{"commitment change after commitments, paused", RegisteredKeys{SparePending: spareAddr}, p, true, true},
+	}
+	for _, c := range openings {
+		got := SendRefusal(c.keys, true, true, c.paused, c.opt) != ""
 		if got != c.refused {
 			t.Errorf("%s: refused=%v, want %v", c.name, got, c.refused)
 		}

@@ -186,7 +186,7 @@ func main() {
 	copy(w.Account2.EncryptedSecretKey, acc2.EncryptedSecretKey)
 
 	if mode == "2" {
-		restoreIdentity(&w, online, primaryPaused, defaultSig, defaultSig2)
+		restoreIdentity(&w, online, defaultSig, defaultSig2)
 	} else {
 		// A new identity's address is the identity of its two keys (stage 2B,
 		// common.IdentityAddress); either key opens it, whatever is paused.
@@ -241,8 +241,7 @@ func main() {
 // derives a key per scheme and slot, and which of them an identity's address
 // came from depends on the schemes when it was created - so look for the one
 // the chain knows instead of assuming the primary key.
-func restoreIdentity(w *wallet.Wallet, online, primaryPaused bool, defaultSig, defaultSig2 string) {
-	_ = primaryPaused
+func restoreIdentity(w *wallet.Wallet, online bool, defaultSig, defaultSig2 string) {
 	// The identity of the two keys the phrase derives under the current
 	// schemes (stage 2B). An identity from before identity addresses was the
 	// hash of one key; such an identity found on chain is kept.

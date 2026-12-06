@@ -48,7 +48,7 @@ func openingRegistrationData(wl *wallet.Wallet, keys wallet.RegisteredKeys, prim
 	// A failed derivation of the recovery commitment (other than "no
 	// phrase") stops the opening: sent without C_0, the account would stay
 	// without recovery for good (stage 2A, GENESIS-02).
-	pk, partner, rec, err := wl.OpeningData(primaryPaused)
+	pk, partner, rec, err := wl.OpeningData(primaryPaused, secondaryPaused)
 	if err != nil {
 		return transactionsDefinition.TxData{}, false, err
 	}

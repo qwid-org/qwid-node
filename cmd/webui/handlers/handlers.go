@@ -1484,31 +1484,7 @@ func openingCommitments(wl *wallet.Wallet, registerPrimary bool) (spare common.A
 
 // openingCommitmentsFromPUBA is openingCommitments on the node's PUBA reply.
 func openingCommitmentsFromPUBA(wl *wallet.Wallet, reply []byte, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
-	keys, perr := wallet.ParsePUBA(reply)
-	if perr != nil {
-		if len(reply) > 80 {
-			reply = reply[:80]
-		}
-		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
-	}
-	if keys.HasCommitments() {
-		return common.Address{}, nil, false, nil
-	}
-	// The opening names the other identity key as its partner (stage 2B,
-	// wallet.OpeningData); the key it encloses is the one in registerPrimary's
-	// slot, which must be one the address commits to.
-	key, partner, rec, err := wl.OpeningData(!registerPrimary)
-	if err != nil {
-		return common.Address{}, nil, false, err
-	}
-	if key.Primary != registerPrimary {
-		return common.Address{}, nil, false, fmt.Errorf("the wallet's %s key is not one its address commits to; "+
-			"register the other key", map[bool]string{true: "primary", false: "secondary"}[registerPrimary])
-	}
-	if rec != nil {
-		recovery = rec.GetBytes()
-	}
-	return partner, recovery, true, nil
+	return wallet.OpeningFromPUBA(wl, reply, registerPrimary, common.IsPaused(), common.IsPaused2())
 }
 
 // planRegistration decides, for a key-carrying registration, which key travels
@@ -1641,7 +1617,8 @@ func sendRefusal(wl *wallet.Wallet, tx *transactionsDefinition.Transaction, sign
 		return ""
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused)
+	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
+		tx.CommitmentOptData())
 }
 
 func identityHasRegisteredKey(wl *wallet.Wallet) bool {

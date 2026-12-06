@@ -97,9 +97,21 @@ func (w *Wallet) FindRecoveryIndex(c common.Address, limit uint32) (uint32, erro
 // fetched yet, above all - is an error and nothing is to be sent: an opening
 // without C_0 would leave a phrase wallet without recovery until a commitment
 // change matures.
-func (w *Wallet) OpeningData(primaryPaused bool) (key common.PubKey, partner common.Address, recovery *common.Address, err error) {
-	if key, partner, err = w.OpeningKey(primaryPaused); err != nil {
+//
+// A key of a paused slot opens with P only (recovery nil): a paused scheme
+// sets no recovery commitment, and consensus refuses one.
+func (w *Wallet) OpeningData(primaryPaused, secondaryPaused bool) (key common.PubKey, partner common.Address, recovery *common.Address, err error) {
+	return w.openingData(primaryPaused, primaryPaused, secondaryPaused)
+}
+
+// openingData is OpeningData with the slot tried first chosen apart from the
+// pause flags: the live slot first is preferSecondary = primaryPaused.
+func (w *Wallet) openingData(preferSecondary, primaryPaused, secondaryPaused bool) (key common.PubKey, partner common.Address, recovery *common.Address, err error) {
+	if key, partner, err = w.OpeningKey(preferSecondary); err != nil {
 		return common.PubKey{}, common.Address{}, nil, err
+	}
+	if (key.Primary && primaryPaused) || (!key.Primary && secondaryPaused) {
+		return key, partner, nil, nil
 	}
 	c, err := w.RecoveryCommitmentAddress(0)
 	switch {
@@ -109,6 +121,39 @@ func (w *Wallet) OpeningData(primaryPaused bool) (key common.PubKey, partner com
 		return common.PubKey{}, common.Address{}, nil, fmt.Errorf("cannot derive the recovery commitment for the opening registration: %w", err)
 	}
 	return key, partner, recovery, nil
+}
+
+// OpeningFromPUBA is the spare and recovery commitment an opening of w's
+// account carries, given the node's PUBA reply for it: ok false when the
+// identity already has a commitment (in force or pending, spare or recovery)
+// - then it needs no opening -, an error when the reply does not parse (the
+// node did not say what is registered, and an opening sent blind could be a
+// commitment change) or when the wallet's key in registerPrimary's slot is
+// not one its address commits to. The web UI and Qt wallet build their
+// opening with it.
+func OpeningFromPUBA(w *Wallet, reply []byte, registerPrimary, primaryPaused, secondaryPaused bool) (spare common.Address, recovery []byte, ok bool, err error) {
+	keys, perr := ParsePUBA(reply)
+	if perr != nil {
+		if len(reply) > 80 {
+			reply = reply[:80]
+		}
+		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
+	}
+	if keys.HasCommitments() {
+		return common.Address{}, nil, false, nil
+	}
+	key, partner, rec, err := w.openingData(!registerPrimary, primaryPaused, secondaryPaused)
+	if err != nil {
+		return common.Address{}, nil, false, err
+	}
+	if key.Primary != registerPrimary {
+		return common.Address{}, nil, false, fmt.Errorf("the wallet's %s key is not one its address commits to; "+
+			"register the other key", map[bool]string{true: "primary", false: "secondary"}[registerPrimary])
+	}
+	if rec != nil {
+		recovery = rec.GetBytes()
+	}
+	return partner, recovery, true, nil
 }
 
 // OpeningKey is the key an opening of this wallet's account encloses and the

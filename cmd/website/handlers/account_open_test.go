@@ -157,3 +157,43 @@ func TestOpeningNotBuiltWhenRecoveryDerivationFails(t *testing.T) {
 		t.Fatalf("phrase-less opening: err %v, OptData %d bytes", err, len(txd.OptData))
 	}
 }
+
+// Restored (fix round 1): an identity with any commitment - in force or
+// pending, spare or recovery - gets no opening from the website.
+func TestOpeningRegistrationRefusedWithAnyCommitment(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	var c common.Address
+	c.ByteValue[0] = 5
+	for name, keys := range map[string]wallet.RegisteredKeys{
+		"recovery in force": {RecoveryCommit: c},
+		"recovery pending":  {RecoveryPending: c},
+		"spare in force":    {SpareCommit: c},
+		"spare pending":     {SparePending: c},
+	} {
+		if txd, _, err := openingRegistrationData(wl, keys, false, true); err == nil {
+			t.Errorf("%s: an opening was built (OptData %x)", name, txd.OptData)
+		}
+	}
+}
+
+// Fix round 1: an opening by a paused slot's key carries P only.
+func TestOpeningRegistrationByPausedKeyCarriesOnlyTheSpare(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	phrase, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wl.SetMnemonic(phrase); err != nil {
+		t.Fatal(err)
+	}
+	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
+	txd, _, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, false, true)
+	if err != nil || len(txd.OptData) != 2*common.AddressLength {
+		t.Fatalf("live primary: OptData %d bytes err %v", len(txd.OptData), err)
+	}
+	// both paused: the secondary key (tried first when the primary is paused) carries P only
+	txd, signPrimary, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, true, true)
+	if err != nil || signPrimary || len(txd.OptData) != common.AddressLength {
+		t.Fatalf("paused key: primary %v OptData %d bytes err %v", signPrimary, len(txd.OptData), err)
+	}
+}

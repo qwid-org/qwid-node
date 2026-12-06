@@ -95,5 +95,6 @@ func sendRefusalFor(mainAddress common.Address, tx *transactionsDefinition.Trans
 		return ""
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused)
+	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
+		tx.CommitmentOptData())
 }

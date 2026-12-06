@@ -80,7 +80,7 @@ func TestOpeningData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, partner, rec, err := w.OpeningData(false)
+	key, partner, rec, err := w.OpeningData(false, true)
 	if err != nil || key.Address != w.Account1.Address || !key.Primary || partner.ByteValue != w.Account2.Address.ByteValue {
 		t.Fatalf("primary live: key %s partner %s err %v", key.Address.GetHex(), partner.GetHex(), err)
 	}
@@ -90,7 +90,7 @@ func TestOpeningData(t *testing.T) {
 	if !common.ProvesIdentity(w.MainAddress, key.Address, partner) {
 		t.Fatal("the opening key and partner do not make the wallet's address")
 	}
-	key, partner, _, err = w.OpeningData(true)
+	key, partner, _, err = w.OpeningData(true, false)
 	if err != nil || key.Address != w.Account2.Address || key.Primary || partner.ByteValue != w.Account1.Address.ByteValue {
 		t.Fatalf("primary paused: key %s partner %s err %v", key.Address.GetHex(), partner.GetHex(), err)
 	}
@@ -100,7 +100,7 @@ func TestOpeningData(t *testing.T) {
 
 	// Without the ChainTag a phrase wallet sends nothing (stage 2A).
 	common.ClearChainTagForTest(t)
-	if _, _, _, err := w.OpeningData(false); !errors.Is(err, common.ErrChainTagUnset) {
+	if _, _, _, err := w.OpeningData(false, true); !errors.Is(err, common.ErrChainTagUnset) {
 		t.Fatalf("opening without a tag: %v", err)
 	}
 
@@ -109,13 +109,31 @@ func TestOpeningData(t *testing.T) {
 	common.SetChainTagForTest(t, deriveTagA)
 	w.Account1.Address.ByteValue[0] ^= 0xFF
 	w.Account1.PublicKey.Address = w.Account1.Address
-	if key, _, _, err := w.OpeningData(false); err != nil || key.Address != w.Account2.Address {
+	if key, _, _, err := w.OpeningData(false, true); err != nil || key.Address != w.Account2.Address {
 		t.Fatalf("with the live key not an identity key: key %s err %v", key.Address.GetHex(), err)
 	}
 	w.Account2.Address.ByteValue[0] ^= 0xFF
 	w.Account2.PublicKey.Address = w.Account2.Address
-	if _, _, _, err := w.OpeningData(false); err == nil {
+	if _, _, _, err := w.OpeningData(false, true); err == nil {
 		t.Fatal("an opening was built from keys the address does not commit to")
+	}
+}
+
+// Fix round 1: a key of a paused slot opens with P only - a paused scheme
+// sets no recovery commitment.
+func TestOpeningDataOmitsCForAPausedSlotsKey(t *testing.T) {
+	common.SetChainTagForTest(t, deriveTagA)
+	w := identityTestWallet(t, 224)
+	// The live slot's key is not an identity key; the other slot's is paused.
+	w.Account1.Address.ByteValue[0] ^= 0xFF
+	w.Account1.PublicKey.Address = w.Account1.Address
+	key, _, rec, err := w.OpeningData(false, true)
+	if err != nil || key.Primary || rec != nil {
+		t.Fatalf("an opening by the paused secondary's key: primary %v rec %v err %v", key.Primary, rec, err)
+	}
+	key, _, rec, err = w.OpeningData(true, false)
+	if err != nil || key.Primary || rec == nil {
+		t.Fatalf("an opening by the live secondary's key: primary %v rec %v err %v", key.Primary, rec, err)
 	}
 }
 
@@ -133,8 +151,55 @@ func TestOpeningDataWithoutPhrase(t *testing.T) {
 	}
 	w.Account2 = acc2
 	w.SetIdentityFromAccounts()
-	key, partner, rec, err := w.OpeningData(false)
+	key, partner, rec, err := w.OpeningData(false, true)
 	if err != nil || rec != nil || key.Address != w.Account1.Address || partner.ByteValue != w.Account2.Address.ByteValue {
 		t.Fatalf("phrase-less opening: key %s partner %s rec %v err %v", key.Address.GetHex(), partner.GetHex(), rec, err)
+	}
+}
+
+// Restored (fix round 1, from the removed TestOpeningCommitmentsOmits...):
+// with the ChainTag SET a phrase-less wallet still opens, without C.
+func TestOpeningDataWithoutPhraseTagSet(t *testing.T) {
+	common.SetChainTagForTest(t, deriveTagA)
+	w := newSeedTestWallet(t, 225)
+	acc, err := GenerateNewAccount(*w, w.SigName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Account1 = acc
+	acc2, err := GenerateNewAccount(*w, w.SigName2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Account2 = acc2
+	w.SetIdentityFromAccounts()
+	if _, _, rec, err := w.OpeningData(false, true); err != nil || rec != nil {
+		t.Fatalf("phrase-less opening with the tag set: rec %v err %v", rec, err)
+	}
+}
+
+// Restored (fix round 1, from the removed TestOpeningCommitments): an identity
+// that already has any commitment gets no opening; one without gets P and C.
+func TestOpeningFromPUBA(t *testing.T) {
+	common.SetChainTagForTest(t, deriveTagA)
+	w := identityTestWallet(t, 226)
+	c := "0505050505050505050505050505050505050505"
+	for _, field := range []string{"recoveryCommit", "recoveryPending", "spareCommit", "sparePending"} {
+		spare, rec, ok, err := OpeningFromPUBA(w, []byte(`{"`+field+`":"`+c+`"}`), true, false, true)
+		if err != nil || ok || rec != nil || spare != (common.Address{}) {
+			t.Errorf("%s set: an opening was built (ok %v rec %x err %v)", field, ok, rec, err)
+		}
+	}
+	spare, rec, ok, err := OpeningFromPUBA(w, []byte(`{}`), true, false, true)
+	if err != nil || !ok || spare.ByteValue != w.IdentityKeys[1].ByteValue || len(rec) != common.AddressLength {
+		t.Fatalf("fresh identity: spare %s rec %x ok %v err %v", spare.GetHex(), rec, ok, err)
+	}
+	if _, _, ok, err := OpeningFromPUBA(w, []byte("Timeout"), true, false, true); err == nil || ok {
+		t.Fatal("an unparsable PUBA reply built an opening")
+	}
+	// The secondary's key while the secondary is paused: P only.
+	if spare, rec, ok, err := OpeningFromPUBA(w, []byte(`{}`), false, true, true); err != nil || !ok || rec != nil ||
+		spare.ByteValue != w.IdentityKeys[0].ByteValue {
+		t.Fatalf("the paused secondary's opening: spare %s rec %x ok %v err %v", spare.GetHex(), rec, ok, err)
 	}
 }

@@ -136,15 +136,27 @@ func (k RegisteredKeys) HasCommitments() bool {
 //   - Spare rule: until an identity has a way out of a broken scheme - a
 //     commitment to its spare key's address, or both keys registered - it may
 //     send only key registrations (amount 0).
-//   - Paused schemes authorise no new key. Consensus checks an opening with
-//     the pause flags off, but a wallet opens with the live slot's key
-//     (Wallet.OpeningData), so a key signed by a paused scheme is refused
-//     here too, first key or not (stage 2B, KEYS-02).
-func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool) string {
+//   - Paused schemes authorise no new key, except through an opening
+//     (stage 2B): consensus checks an opening with the pause flags off, but
+//     one signed by a paused scheme's key carries the partner only - a
+//     paused scheme sets no recovery commitment (KEYS-02).
+//
+// commitmentOpt is the OptData of a commitment registration, nil for any
+// other transaction; with no key and no commitment registered the
+// registration is the account's opening.
+func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool, commitmentOpt []byte) string {
+	opening := carriesKey && commitmentOpt != nil && !keys.AnyPrimary && !keys.AnySecondary &&
+		len(keys.Keys) == 0 && !keys.HasCommitments()
 	if carriesKey && signingPaused {
-		return "The key that would sign this registration belongs to a PAUSED signature scheme. A paused scheme " +
-			"is presumed broken, so it can no longer vouch for a new key; only the identity's other, live key can. " +
-			"Without one, wait until the scheme is un-paused."
+		if !opening {
+			return "The key that would sign this registration belongs to a PAUSED signature scheme. A paused scheme " +
+				"is presumed broken, so it can no longer vouch for a new key; only the identity's other, live key can. " +
+				"Without one, wait until the scheme is un-paused."
+		}
+		if len(commitmentOpt) != common.AddressLength {
+			return "This opening is signed by a key of a PAUSED signature scheme, which may not set a recovery " +
+				"commitment: send it with the spare key's address only, and set the recovery commitment later with the live key."
+		}
 	}
 	if !keys.HasSpareCover() && !(carriesKey && pureRegistration) {
 		return "This identity has no spare yet, so it can send nothing but a key registration. Register your key " +
