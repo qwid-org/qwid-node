@@ -263,3 +263,67 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 		})
 	}
 }
+
+// Final fix wave N4: the sequence of headers the guard exists for. Block 100
+// has the primary paused; the validators' new primary keys arrived vouched
+// for by the spare at 100. Block 101 un-pauses the primary (one slot, the
+// un-pause quorum counts those keys); block 102 replaces the spare (one slot)
+// and would void them all: refused, as is doing both in one block (by the
+// shape rule, the spare being live in the parent). The same
+// replacement a maturity period after the keys passes.
+func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
+	logger.InitLogger()
+	primaryOnlyStageBKey(t)
+	saved := account.StakingAccounts
+	t.Cleanup(func() { account.StakingAccounts = saved })
+	for i := range account.StakingAccounts {
+		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
+	}
+	min := common.MinStakingForNode
+	ops := []common.Address{keyedValidator(t, 1, pubkeys.Slot2), keyedValidator(t, 2, pubkeys.Slot2)}
+	for i, op := range ops {
+		var a [20]byte
+		copy(a[:], op.GetBytes())
+		account.StakingAccounts[i+1].AllStakingAccounts[a] = account.StakingAccount{
+			StakedBalance: 2 * min, Address: a, OperationalAccount: true, OperationalSince: int64(i + 1)}
+	}
+	primary, spare := liveCfg(t)
+	paused := encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true)
+	want := replacementSpare(t)
+
+	h100 := blockWithEnc(100, paused, spare)
+	h101 := blockWithEnc(101, primary, spare)
+	if ch, err := checkEncryptionSlotChanges(h101, h100); err != nil || !ch[0] || ch[1] {
+		t.Fatalf("the un-pause at 101: changed %v, %v", ch, err)
+	}
+	if err := checkSchemeChangeKeyQuorums(primary, h100, true, 101); err != nil {
+		t.Fatalf("the un-pause quorum refused keys in force: %v", err)
+	}
+	h102 := blockWithEnc(102, primary, want)
+	h102.BaseBlock.BaseHeader.OperatorAccount = ops[0]
+	if ch, err := checkEncryptionSlotChanges(h102, h101); err != nil || ch[0] || !ch[1] {
+		t.Fatalf("the spare replacement at 102 as a shape: changed %v, %v", ch, err)
+	}
+	if err := checkSchemeChangeKeyQuorums(want, h101, false, 102); err == nil {
+		t.Fatal("a spare replacement right after the un-pause, voiding every validator's primary key, passed the quorum")
+	}
+	if err := checkPauseLeavesRegisteredKey(h102, h101, want, false); err == nil {
+		t.Fatal("a producer whose only primary key the replacement voids was accepted")
+	}
+	// Both in one block: refused (the shape rule or the one-slot rule).
+	both := blockWithEnc(101, primary, want)
+	if _, err := checkEncryptionSlotChanges(both, h100); err == nil {
+		t.Fatal("un-pause and spare replacement in one block passed")
+	}
+
+	later := 100 + common.RecoveryCommitMaturityBlocks
+	parent := blockWithEnc(later-1, primary, spare)
+	if err := checkSchemeChangeKeyQuorums(want, parent, false, later); err != nil {
+		t.Fatalf("the replacement a maturity period after the keys was refused: %v", err)
+	}
+	hl := blockWithEnc(later, primary, want)
+	hl.BaseBlock.BaseHeader.OperatorAccount = ops[0]
+	if err := checkPauseLeavesRegisteredKey(hl, parent, want, false); err != nil {
+		t.Fatalf("the producer a maturity period later was refused: %v", err)
+	}
+}

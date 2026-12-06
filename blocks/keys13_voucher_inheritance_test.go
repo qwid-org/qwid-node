@@ -59,6 +59,27 @@ func TestVouchingThroughAVoidableKeyInheritsItsSlots(t *testing.T) {
 			t.Fatal("a key vouched for by a matured voucher was voided by a spare replacement")
 		}
 	})
+	// Final fix wave N4: the boundary. One block short of the voucher's
+	// maturity the mask is still inherited, and the spare replacement in the
+	// next block voids the chained key (the voucher itself has matured by
+	// then and stands).
+	t.Run("voucher one block short of maturity", func(t *testing.T) {
+		v := registeredStageBKey(t)
+		fund(v.addr)
+		kx := rekeyed(t, v, false)
+		at := 100 + common.RecoveryCommitMaturityBlocks - 1
+		ky := chainedPrimary(t, v.addr, kx, at)
+		if got := pubkeys.VoucherSlots(ky.addr.GetBytes()); got != pubkeys.BothSlots {
+			t.Fatalf("a key vouched for by a voucher at maturity-1 carries slots %d, want 3", got)
+		}
+		replaceSpareAt(t, at+1)
+		if got := primaryAsOf(t, v.addr, at+1); bytes.Equal(got, ky.pub) {
+			t.Fatal("a spare replacement left standing a key vouched for by a voucher one block short of maturity")
+		}
+		if !pubkeys.VoidedAsOf(ky.addr.GetBytes(), at+1) || pubkeys.VoidedAsOf(kx.addr.GetBytes(), at+1) {
+			t.Fatal("want the chained key void and its matured voucher standing")
+		}
+	})
 	t.Run("non-voidable voucher", func(t *testing.T) {
 		v := registeredStageBKey(t)
 		fund(v.addr)

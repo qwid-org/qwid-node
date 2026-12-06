@@ -6,6 +6,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -290,5 +291,42 @@ func TestCommitmentChangeIsNoRegistration(t *testing.T) {
 	last := parentAt(t, common.GetHeight())
 	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, change(1), change(2))...), last, nil, true); err != nil {
 		t.Fatalf("two commitment changes were refused as registrations of one key: %v", err)
+	}
+}
+
+// Final fix wave N4: the committed spare's own registration and a vouched
+// registration of the same key in one block register one key id twice - a
+// block error - and the producer keeps the first. With the pure registration
+// first, the vouched one is dropped (it can never verify once the key is in
+// force), so the key registers never voidable.
+func TestCommittedSpareAndVouchedOfOneKeyInABlock(t *testing.T) {
+	owner := primaryOnlyStageBKey(t)
+	fund(owner.addr)
+	spare := secondaryKey(t)
+	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc.SpareCommit = spare.addr.ByteValue
+	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	pure := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false)
+	vouched := vouch(t, owner, spare, false)
+	if !verifyNow(pure) || !verifyNow(vouched) {
+		t.Fatal("setup: each registration alone must verify against the parent")
+	}
+	last := parentAt(t, common.GetHeight())
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, pure, vouched)...), last, nil, true); err == nil ||
+		!strings.Contains(err.Error(), "an earlier transaction") {
+		t.Fatalf("a block registering the committed spare twice was not refused for it: %v", err)
+	}
+	poolIt(t, pure, vouched)
+	kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{pure, vouched}, common.GetHeight()+1)
+	if len(kept) != 1 || kept[0].Hash != pure.Hash {
+		t.Fatalf("the producer filter kept %d registrations of the committed spare, want the pure one only", len(kept))
+	}
+	if pooledNow(vouched) {
+		t.Fatal("the vouched duplicate stayed pooled")
+	}
+	h := common.GetHeight() + 1
+	applyAt(t, pure, h)
+	if got := pubkeys.VoucherSlots(spare.addr.GetBytes()); got != pubkeys.NotVoidable {
+		t.Fatalf("the committed spare registered with slots %d, want never voidable", got)
 	}
 }
