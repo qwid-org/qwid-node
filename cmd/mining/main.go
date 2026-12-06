@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -215,6 +216,10 @@ func main() {
 		genesis.InitGenesis(true)
 	}
 
+	// Final review I2: nothing else checks that wallet 0 runs the delegated
+	// account this node is configured for. Warning only.
+	warnIfNotOperator()
+
 	// Restore pending escrow/multisig transactions AFTER the chain's encryption
 	// config is installed (SetBlockHeightAfterCheck / InitGenesis above). These
 	// reloads verify each entry's signature under the CURRENT scheme; running
@@ -351,6 +356,44 @@ func printGenesisKeys() {
 	log.Printf("  \"pub_key_2\": \"%s\"   (%s)", k.PubKey2, w.SigName2)
 	log.Println("  (the genesis operator uses pub_key / pub_key_2 as operator_pub_key / operator_pub_key_2)")
 	log.Println("==============================================================================")
+}
+
+// warnIfNotOperator logs a WARNING when wallet 0's identity is not the
+// operator consensus selects for this node's DELEGATED_ACCOUNT in the loaded
+// staking state (genesis or later): such a node follows the chain but
+// produces no block for that account. Never fatal - the stake may arrive later.
+func warnIfNotOperator() {
+	w := wallet.GetActiveWallet()
+	if w == nil {
+		return
+	}
+	n, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
+	if err != nil {
+		logger.GetLogger().Println("WARNING: DELEGATED_ACCOUNT is not a delegated account:", err)
+		return
+	}
+	account.StakingRWMutex.RLock()
+	op, ok := account.OperatorOfLocked(n)
+	account.StakingRWMutex.RUnlock()
+	if msg := operatorMismatch(n, w.MainAddress.ByteValue, op, ok, common.GetHeight()); msg != "" {
+		logger.GetLogger().Println(msg)
+	}
+}
+
+// operatorMismatch is warnIfNotOperator's message, empty when self is the
+// operator of delegated account n.
+func operatorMismatch(n int, self, operator [common.AddressLength]byte, ok bool, height int64) string {
+	if ok && self == operator {
+		return ""
+	}
+	selfHex := hex.EncodeToString(self[:])
+	if !ok {
+		return fmt.Sprintf("WARNING: delegated account %d (DELEGATED_ACCOUNT) has no operator in the staking state at height %d; "+
+			"wallet 0 (%s) is not its operator and this node will not produce blocks for it", n, height, selfHex)
+	}
+	return fmt.Sprintf("WARNING: wallet 0 (%s) is not the operator of delegated account %d (DELEGATED_ACCOUNT) at height %d - "+
+		"the operator is %s; this node will not produce blocks for it. Check that wallet 0 holds the keys of the "+
+		"account's staking entry (genesis: pub_key / pub_key_2) and that DELEGATED_ACCOUNT is right", selfHex, n, height, hex.EncodeToString(operator[:]))
 }
 
 // parsePeerIPs extracts bootstrap peer addresses from the command line. Flags

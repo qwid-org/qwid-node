@@ -427,7 +427,9 @@ registered on chain, before you can use your account under it.
 
        go run cmd/generateNewWallet/main.go [node_ip]
 
-   It asks the node which schemes are in force (default `127.0.0.1`). It signs
+   It asks the node which schemes are in force (default `127.0.0.1`); for an
+   operator of a NEW genesis use `-genesis` instead, which asks no node and
+   takes the default schemes (docs/genesis-procedure.md). It signs
    nothing and needs no ChainTag, but the recovery commitment of your account is
    derived later, per network, by a tool that has fetched the tag from its node.
    Write the 24 words down and keep them offline: the phrase is the only backup

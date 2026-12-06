@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,34 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 	"golang.org/x/crypto/ssh/terminal"
 )
+
+var errGenesisMode = errors.New("genesis mode: no node asked")
+
+const usage = "usage: go run cmd/generateNewWallet/main.go [-genesis | <node_ip>]"
+
+// parseArgs reads the command line: -genesis (a wallet for a new genesis:
+// ask no node, use the default schemes) or the node to ask (default
+// 127.0.0.1), not both.
+func parseArgs(args []string) (nodeIP string, genesis bool, err error) {
+	nodeIP = "127.0.0.1"
+	ipGiven := false
+	for _, a := range args {
+		switch {
+		case a == "-genesis" || a == "--genesis":
+			genesis = true
+		case strings.HasPrefix(a, "-"):
+			return "", false, fmt.Errorf("unknown flag %q; %s", a, usage)
+		case ipGiven:
+			return "", false, fmt.Errorf("more than one node address; %s", usage)
+		default:
+			nodeIP, ipGiven = a, true
+		}
+	}
+	if genesis && ipGiven {
+		return "", false, fmt.Errorf("-genesis asks no node: give no node address with it; %s", usage)
+	}
+	return nodeIP, genesis, nil
+}
 
 func main() {
 	// Get the current user
@@ -56,15 +85,27 @@ func main() {
 	// Keys and the address must be those of the schemes the chain runs NOW.
 	// Ask the node (argument 1, default 127.0.0.1); without one, fall back to
 	// the built-in defaults - right only for a chain that never changed its
-	// schemes, e.g. when preparing a genesis.
-	nodeIP := "127.0.0.1"
-	if len(os.Args) > 1 {
-		nodeIP = os.Args[1]
+	// schemes. -genesis (preparing a new genesis) asks no node at all: a
+	// still-running node of the previous chain would answer with that chain's
+	// schemes (final review I3).
+	nodeIP, genesisMode, err := parseArgs(os.Args[1:])
+	if err != nil {
+		logger.GetLogger().Fatal(err)
 	}
 	defaultSig, defaultSig2 := common.SigName(), common.SigName2()
-	sigName, sigName2, primaryPaused, schemeErr := chainSchemes(nodeIP)
+	var sigName, sigName2 string
+	var primaryPaused bool
+	var schemeErr error
+	if genesisMode {
+		sigName, sigName2 = defaultSig, defaultSig2
+		schemeErr = errGenesisMode
+	} else {
+		sigName, sigName2, primaryPaused, schemeErr = chainSchemes(nodeIP)
+	}
 	online := schemeErr == nil
-	if online {
+	if genesisMode {
+		fmt.Printf("Genesis mode: no node asked; the default schemes %s / %s.\n", sigName, sigName2)
+	} else if online {
 		fmt.Printf("Chain signature schemes: %s (primary%s) / %s\n", sigName, map[bool]string{true: ", PAUSED", false: ""}[primaryPaused], sigName2)
 	} else {
 		sigName, sigName2 = defaultSig, defaultSig2

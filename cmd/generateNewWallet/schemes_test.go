@@ -227,3 +227,27 @@ func TestConfirmedOverwriteAbortsWithoutACopy(t *testing.T) {
 		t.Fatal("the old wallet file changed")
 	}
 }
+
+// Final review I3: -genesis asks no node (a node of the previous chain would
+// answer with its schemes) and cannot be combined with a node address.
+func TestParseArgsGenesisFlag(t *testing.T) {
+	for _, c := range []struct {
+		args    []string
+		ip      string
+		genesis bool
+		bad     bool
+	}{
+		{nil, "127.0.0.1", false, false},
+		{[]string{"10.0.0.5"}, "10.0.0.5", false, false},
+		{[]string{"-genesis"}, "127.0.0.1", true, false},
+		{[]string{"--genesis"}, "127.0.0.1", true, false},
+		{[]string{"-genesis", "10.0.0.5"}, "", false, true},
+		{[]string{"-x"}, "", false, true},
+		{[]string{"1.1.1.1", "2.2.2.2"}, "", false, true},
+	} {
+		ip, g, err := parseArgs(c.args)
+		if (err != nil) != c.bad || (!c.bad && (ip != c.ip || g != c.genesis)) {
+			t.Fatalf("parseArgs(%v) = %q %v %v", c.args, ip, g, err)
+		}
+	}
+}

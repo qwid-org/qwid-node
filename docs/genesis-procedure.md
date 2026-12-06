@@ -30,9 +30,9 @@ signed, loaded and started), so the procedure and the code cannot drift apart.
   0 under that identity: key record, list entry, never voidable.
 - A genesis transaction pays its `account`. It registers no key: its `pub_key`
   field is ignored (leave it `""`). The recipient owns a bare address and opens
-  it on chain later with an opening registration (the web UI's "Include public
-  key", or the website automatically). The recipient can be the identity address
-  of a wallet that is not in the staking list.
+  it on chain later with an opening registration (the web UI's "Register Key" on the Send tab, or the website
+  automatically). The recipient can be the identity address of a wallet that
+  is not in the staking list.
 
 The node refuses to load a config (it stops at start-up and names the entry)
 when:
@@ -51,7 +51,10 @@ address: genesis registers no key for it.
 
 ## Step 1: every operator makes a wallet and sends its keys
 
-On its node machine, with this version of the code.
+On its node machine, with this version of the code. **Stop the previous
+chain's node first** (if one runs on this machine): the wallet tools ask a
+running node for its signature schemes, and the old chain's node would answer
+with the old chain's.
 
 **The genesis wallet is wallet 0.** The mining node always signs with wallet 0
 (`~/.qwid/wallet/0/wallet0.json`), whatever other wallets the machine holds.
@@ -67,14 +70,16 @@ cp -a ~/.qwid/wallet/0 ~/.qwid/wallet-0-backup-$(date +%s)
 Create the wallet:
 
 ```
-go run cmd/generateNewWallet/main.go
+go run cmd/generateNewWallet/main.go -genesis
 ```
 
 Enter wallet number `0` (the generator asks you to type a confirmation before
-it overwrites an existing wallet 0) and choose `[1] create a new wallet`. The
-generator asks the node at 127.0.0.1 which signature schemes are in force;
-with no node running it says so and uses the default schemes, which is right
-for a new genesis. Write the 24-word recovery phrase down.
+it overwrites an existing wallet 0, and keeps a copy of the old file) and
+choose `[1] create a new wallet`. `-genesis` makes the generator ask no node
+and use the default signature schemes, the schemes a new genesis starts with.
+(Without it the generator asks the node at 127.0.0.1, which is right for a
+wallet on a running chain, not for a new one.) Write the 24-word recovery
+phrase down.
 
 Then print the wallet's genesis keys:
 
@@ -168,6 +173,31 @@ an earlier run is another network.
 
 ## Step 4: check before launch
 
+0. Every operator prepares its node:
+   - `~/.qwid/.env` holds at least
+
+     ```
+     HEIGHT_OF_NETWORK=0
+     DELEGATED_ACCOUNT=<the number sent to the owner in step 1>
+     NODE_IP=<the node's external IP>
+     ```
+
+     (`HEIGHT_OF_NETWORK` left at the previous chain's height would make the
+     node wait for blocks that do not exist; see CLAUDE.md "Configuration" for
+     the other keys.)
+   - The previous chain's database is set aside, the node stopped. This moves
+     only `~/.qwid/db` (blocks and state); the wallets in `~/.qwid/wallet`,
+     the `.env` and the genesis config stay where they are:
+
+     ```
+     mv ~/.qwid/db ~/.qwid/db-before-$(date +%s)
+     ```
+
+     (Delete the moved directory once the new chain runs.)
+   - The node is started with `-log`, e.g. `go run cmd/mining/main.go -log
+     <peer_ip>`: without it the `GENESIS KEYS` printout, the `chain tag` line,
+     the operator warning below and the reason of a refused start are not
+     written anywhere.
 1. Send the signed file to every operator. Each one installs it as
    `~/.qwid/genesis/config/genesis.json` and runs:
 
@@ -187,7 +217,14 @@ an earlier run is another network.
    - verifies every genesis transaction and the header signature, and stops if
      one fails (sign the file again with step 3);
    - logs `chain tag: <hex>`, which must be the tag `sign` printed, and
-     `genesis block hash: <hex>`.
+     `genesis block hash: <hex>`;
+   - logs a `WARNING:` when wallet 0's identity is not the operator of its
+     `DELEGATED_ACCOUNT` in the staking state (genesis included). Only the
+     genesis operator's wallet is checked against the config (above); for
+     every other operator this warning is the only sign that wallet 0 is not
+     the wallet of its staking entry or that `DELEGATED_ACCOUNT` is wrong. Such
+     a node follows the chain but produces nothing. The warning never stops
+     the node.
 3. The other operators start their nodes on empty databases with the genesis
    operator's IP as peer. Each logs the same `chain tag` and `genesis block
    hash`. A node with another config is refused in the sync handshake (`GB`).
