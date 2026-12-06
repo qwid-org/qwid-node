@@ -318,59 +318,9 @@ func OnMessage(addr [4]byte, m []byte) {
 					return
 				}
 
-				err = blocks.CheckBlockAndTransferFunds(&newBlock, lastBlock, merkleTrie, true)
-				if err != nil {
-					// Locked variant: common.BlockMutex is held for this whole case.
-					// A local storage fault (blocks.ErrLocalStorage) is not the
-					// block's: nothing here marks it or penalises the peer.
-					services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
-					logger.GetLogger().Println("check transfer transactions in block fails", err)
+				if !applyLiveBlock(&newBlock, lastBlock, merkleTrie, h) {
 					return
 				}
-				err = newBlock.StoreBlock()
-				if err != nil {
-					logger.GetLogger().Println(err)
-					logger.GetLogger().Println("cannot store block")
-					services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
-					return
-				}
-
-				logger.GetLogger().Println("New Block success -------------------------------------", h+1)
-				err = account.StoreAccounts(newBlock.GetHeader().Height)
-				if err != nil {
-					logger.GetLogger().Println(err)
-				}
-				err = account.StoreStakingAccounts(newBlock.GetHeader().Height)
-				if err != nil {
-					logger.GetLogger().Println(err)
-				}
-				// DEX pools and per-provider balances are consensus state read
-				// by later swaps, yet they were the ONE component never stored
-				// with an accepted block — every restart silently reverted them
-				// to genesis while other nodes kept the live values, splitting
-				// execution results with no error anywhere (QWID-2026-12).
-				if err := account.StoreDexAccounts(newBlock.GetHeader().Height); err != nil {
-					logger.GetLogger().Println(err)
-				}
-				// Stage 2D: the EVM persist batch, carrying the state commit
-				// marker SC (S9-03), is written LAST; its failure stops the node
-				// (R1/R5), so no later height is written ahead of it.
-				blocks.PersistEVMStateOrDie(newBlock.GetHeader().Height)
-				// Each of the two stores above writes a full copy of its state
-				// under this height, every block, and nothing used to remove the
-				// old ones — database size was state-size x block-count with no
-				// ceiling (a node running since early August reached 1.2 TB where
-				// a freshly synced one held 4 GB). Retention keeps a dense recent
-				// window plus sparse checkpoints; see account/snapshotRetention.go.
-				//
-				// Throttled: pruning scans the snapshot keyspace, which is not
-				// worth doing every 10 seconds to delete a handful of keys.
-				if bh := newBlock.GetHeader().Height; bh%common.SnapshotPruneInterval == 0 {
-					// The EVM undo journal keeps its own retention, at every
-					// persist point (stage 2D).
-					account.PruneStateSnapshots(bh)
-				}
-				common.SetHeight(h + 1)
 				// Attest the new tip at once (docs/SPEC_attestation_difficulty.md):
 				// a nonce counts only in the block of its height, and the
 				// producers of that block look for their winning second within
@@ -566,4 +516,70 @@ func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinitio
 		}
 	}
 	return txs
+}
+
+// liveBlockFunds applies a live block's transactions; a variable only so a
+// test can inject a failure of this node's own storage.
+var liveBlockFunds = blocks.CheckBlockAndTransferFunds
+
+// applyLiveBlock applies a live block that passed CheckBaseBlock on
+// lastBlock (the tip at h) and makes it a persist point. On a failure it
+// resets to the parent and reports false; nothing here judges the block or
+// penalises its peer, so a local storage fault (blocks.ErrLocalStorage)
+// leaves the block free to apply later. The caller holds common.BlockMutex.
+func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *transactionsPool.MerkleTree, h int64) bool {
+	err := liveBlockFunds(newBlock, lastBlock, merkleTrie, true)
+	if err != nil {
+		// Locked variant: common.BlockMutex is held for this whole case.
+		// A local storage fault (blocks.ErrLocalStorage) is not the
+		// block's: nothing here marks it or penalises the peer.
+		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		logger.GetLogger().Println("check transfer transactions in block fails", err)
+		return false
+	}
+	err = newBlock.StoreBlock()
+	if err != nil {
+		logger.GetLogger().Println(err)
+		logger.GetLogger().Println("cannot store block")
+		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		return false
+	}
+
+	logger.GetLogger().Println("New Block success -------------------------------------", h+1)
+	err = account.StoreAccounts(newBlock.GetHeader().Height)
+	if err != nil {
+		logger.GetLogger().Println(err)
+	}
+	err = account.StoreStakingAccounts(newBlock.GetHeader().Height)
+	if err != nil {
+		logger.GetLogger().Println(err)
+	}
+	// DEX pools and per-provider balances are consensus state read
+	// by later swaps, yet they were the ONE component never stored
+	// with an accepted block — every restart silently reverted them
+	// to genesis while other nodes kept the live values, splitting
+	// execution results with no error anywhere (QWID-2026-12).
+	if err := account.StoreDexAccounts(newBlock.GetHeader().Height); err != nil {
+		logger.GetLogger().Println(err)
+	}
+	// Stage 2D: the EVM persist batch, carrying the state commit
+	// marker SC (S9-03), is written LAST; its failure stops the node
+	// (R1/R5), so no later height is written ahead of it.
+	blocks.PersistEVMStateOrDie(newBlock.GetHeader().Height)
+	// Each of the two stores above writes a full copy of its state
+	// under this height, every block, and nothing used to remove the
+	// old ones — database size was state-size x block-count with no
+	// ceiling (a node running since early August reached 1.2 TB where
+	// a freshly synced one held 4 GB). Retention keeps a dense recent
+	// window plus sparse checkpoints; see account/snapshotRetention.go.
+	//
+	// Throttled: pruning scans the snapshot keyspace, which is not
+	// worth doing every 10 seconds to delete a handful of keys.
+	if bh := newBlock.GetHeader().Height; bh%common.SnapshotPruneInterval == 0 {
+		// The EVM undo journal keeps its own retention, at every
+		// persist point (stage 2D).
+		account.PruneStateSnapshots(bh)
+	}
+	common.SetHeight(h + 1)
+	return true
 }
