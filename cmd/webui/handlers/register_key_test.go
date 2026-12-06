@@ -1,0 +1,215 @@
+package handlers
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/message"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/wallet"
+)
+
+func identityTestWallet(t *testing.T) *wallet.Wallet {
+	t.Helper()
+	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+	w.SetPassword("register-key-test-password")
+	if err := w.GenerateIdentityAccounts(); err != nil {
+		t.Skipf("cannot build wallet: %v", err)
+	}
+	return &w
+}
+
+// keyNodeStub answers PUBA with puba, STAT with a height, decodes and
+// records TRAN, and answers everything else "Timeout".
+type keyNodeStub struct {
+	mu   sync.Mutex
+	tran []transactionsDefinition.Transaction
+}
+
+func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
+	t.Helper()
+	if statistics.GetStatsManager() == nil {
+		statistics.InitStatsManager()
+	}
+	st := *statistics.GetStatsManager().Stats
+	st.Height = 10
+	statBytes, err := common.Marshal(st, common.StatDBPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &keyNodeStub{}
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case msg := <-clientrpc.InRPC:
+				line, _, _ := common.BytesWithLenToBytes(msg)
+				op := ""
+				if len(line) >= 4 {
+					op = string(line[:4])
+				}
+				reply := []byte("Timeout")
+				switch op {
+				case "PUBA":
+					reply = []byte(puba)
+				case "STAT":
+					reply = statBytes
+				case "TRAN":
+					reply = []byte("transaction rejected: undecodable")
+					if ok, amsg := message.CheckValidMessage(line[4:]); ok {
+						if tm, ok := amsg.(message.TransactionsMessage); ok {
+							n.mu.Lock()
+							n.tran = append(n.tran, tm.DecodeTransactionTopic().Transactions...)
+							n.mu.Unlock()
+							reply = []byte("transaction sent")
+						}
+					}
+				}
+				select {
+				case clientrpc.OutRPC <- reply:
+				case <-stop:
+					return
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+	return n
+}
+
+func (n *keyNodeStub) sent() []transactionsDefinition.Transaction {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]transactionsDefinition.Transaction(nil), n.tran...)
+}
+
+func useWallet(t *testing.T, wl *wallet.Wallet) {
+	t.Helper()
+	saved := mainWallet.Load()
+	mainWallet.Store(wl)
+	t.Cleanup(func() { mainWallet.Store(saved) })
+}
+
+func pubaWith(primary, secondary []byte, spare []byte) string {
+	resp := map[string]interface{}{}
+	var addrs []map[string]interface{}
+	if primary != nil {
+		addrs = append(addrs, map[string]interface{}{"address": hex.EncodeToString(primary), "primary": true})
+		resp["hasPrimary"] = true
+	}
+	if secondary != nil {
+		addrs = append(addrs, map[string]interface{}{"address": hex.EncodeToString(secondary), "primary": false})
+		resp["hasSecondary"] = true
+	}
+	resp["addresses"] = addrs
+	if spare != nil {
+		resp["spareCommit"] = hex.EncodeToString(spare)
+	}
+	b, _ := json.Marshal(resp)
+	return string(b)
+}
+
+func call(h http.HandlerFunc, method, path, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	return rec
+}
+
+// The web UI adds a key through a vouched registration: the preview names
+// the key-register address, and the transaction sent carries the second key
+// with its proof of possession, signed by the registered primary.
+func TestWebUIRegisterKeySendsAVouchedRegistration(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), nil, wl.Account2.Address.GetBytes()))
+
+	prev := call(RegistrationRecipient, "GET", "/api/registration-recipient", "")
+	var p map[string]string
+	_ = json.Unmarshal(prev.Body.Bytes(), &p)
+	if p["recipient"] != common.KeyRegisterAddress.GetHex() || p["kind"] != "vouched registration" {
+		t.Fatalf("preview %v: the note must show the real recipient", p)
+	}
+
+	rec := call(RegisterKey, "POST", "/api/register-key", "{}")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs := node.sent()
+	if len(txs) != 1 || !txs[0].IsVouchedRegistration() ||
+		!bytes.Equal(txs[0].TxData.Pubkey.GetBytes(), wl.Account2.PublicKey.GetBytes()) || txs[0].SignatureSlot() != 1 {
+		t.Fatalf("sent %d transactions; want one vouched registration of the secondary key signed by the primary", len(txs))
+	}
+	if err := txs[0].KeyPossessionRefusal(common.SigName(), common.SigName2()); err != nil {
+		t.Fatalf("proof of possession: %v", err)
+	}
+}
+
+// While the primary is paused a fresh account opens with its second key,
+// naming the first as its partner (Task 1 review: the web UI never built
+// that opening).
+func TestWebUIOpensAnAccountWhileThePrimaryIsPaused(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	p1, p2 := common.IsPaused(), common.IsPaused2()
+	common.SetIsPaused(true, true)
+	common.SetIsPaused(false, false)
+	t.Cleanup(func() { common.SetIsPaused(p1, true); common.SetIsPaused(p2, false) })
+	node := startKeyNodeStub(t, `{}`)
+
+	rec := call(RegisterKey, "POST", "/api/register-key", "{}")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs := node.sent()
+	if len(txs) != 1 || !txs[0].IsCommitmentRegistration() || txs[0].SignatureSlot() != 2 ||
+		!bytes.Equal(txs[0].TxData.Pubkey.GetBytes(), wl.Account2.PublicKey.GetBytes()) {
+		t.Fatal("want one opening carrying and signed by the secondary key")
+	}
+	var partner common.Address
+	_ = partner.Init(txs[0].TxData.OptData[:common.AddressLength])
+	if partner.ByteValue != wl.Account1.Address.ByteValue {
+		t.Fatal("the opening must name the primary key as its partner")
+	}
+}
+
+// A PUBA reply that does not parse says nothing about the identity's keys:
+// nothing is sent.
+func TestWebUIRegisterKeyRefusedWhenTheNodeDoesNotAnswer(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	node := startKeyNodeStub(t, "Timeout")
+	rec := call(RegisterKey, "POST", "/api/register-key", "{}")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "did not say which keys are registered") {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(node.sent()) != 0 {
+		t.Fatal("a registration was sent blind")
+	}
+}
+
+// A send carries no key, whatever an old form posts.
+func TestWebUISendCarriesNoKey(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
+	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true,"usePrimaryEncryption":true}`
+	rec := call(SendTransaction, "POST", "/api/send", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs := node.sent()
+	if len(txs) != 1 || len(txs[0].TxData.Pubkey.GetBytes()) != 0 {
+		t.Fatal("a transfer carried a public key")
+	}
+}

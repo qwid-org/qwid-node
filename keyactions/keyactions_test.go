@@ -2,6 +2,7 @@ package keyactions
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -276,5 +277,15 @@ func TestPUBARequestNamesBothKeys(t *testing.T) {
 		w.Account2.Address.GetBytes()...)
 	if !bytes.Equal(PUBARequest(w), want) {
 		t.Fatal("PUBA request must name the identity and both of the wallet's keys")
+	}
+}
+
+// Stage 2A (GENESIS-02), carried from the web UI: a phrase wallet whose
+// recovery commitment cannot be derived (no ChainTag) gets no opening at all.
+func TestOpeningOfAPhraseWalletNeedsTheChainTag(t *testing.T) {
+	w := identityWallet(t, true)
+	common.ClearChainTagForTest(t)
+	if _, err := AccountOpening(w, wallet.RegisteredKeys{}, false, true); !errors.Is(err, common.ErrChainTagUnset) {
+		t.Fatalf("opening built without the tag: %v", err)
 	}
 }

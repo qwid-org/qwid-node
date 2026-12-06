@@ -94,6 +94,7 @@ func main() {
 	mux.HandleFunc("/api/account", corsMiddleware(auth(handlers.GetAccount)))
 	mux.HandleFunc("/api/send", corsMiddleware(auth(handlers.SendTransaction)))
 	mux.HandleFunc("/api/registration-recipient", corsMiddleware(auth(handlers.RegistrationRecipient)))
+	mux.HandleFunc("/api/register-key", corsMiddleware(auth(handlers.RegisterKey)))
 	mux.HandleFunc("/api/recovery/status", corsMiddleware(auth(handlers.RecoveryStatus)))
 	mux.HandleFunc("/api/recovery/bind", corsMiddleware(auth(handlers.RecoveryBind)))
 	mux.HandleFunc("/api/recovery/reveal", corsMiddleware(auth(handlers.RecoveryReveal)))

@@ -461,18 +461,18 @@
                     <label>Smart Contract Data (hex, optional)</label>
                     <textarea id="smartContractData" rows="3" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;" placeholder="Enter hex data for smart contract"></textarea>
                 </div>
-                <div class="form-group" style="display:flex;gap:20px;">
-                    <label style="display:flex;align-items:center;cursor:pointer;">
-                        <input type="checkbox" id="includePubKey" style="width:auto;margin-right:8px;" onchange="onIncludePubKeyChange()">
-                        Include Public Key
-                    </label>
-                    <label style="display:flex;align-items:center;cursor:pointer;">
-                        <input type="checkbox" id="usePrimaryEncryption" checked style="width:auto;margin-right:8px;" title="Registers the paused scheme's public key. The signing key is chosen automatically: whichever scheme is currently live.">
-                        Register Paused public key
-                    </label>
-                </div>
-                <p id="registrationHint" style="display:none;color:#00d4ff;font-size:0.85em;margin:0 0 12px;"></p>
                 <button class="btn-primary" onclick="sendTransaction()">Send Transaction</button>
+            </div>
+
+            <div class="card">
+                <h3>Register Key</h3>
+                <p style="color:#aaa;font-size:0.85em;margin:0 0 10px">
+                    A public key travels only in a key registration. This opens an account that has none yet, or registers
+                    the wallet's key the chain does not hold (after a voted scheme change, or your second key so it can sign).
+                </p>
+                <p id="registrationHint" style="color:#00d4ff;font-size:0.85em;margin:0 0 12px;"></p>
+                <button class="btn-secondary" onclick="previewRegisterKey()">Check what will be sent</button>
+                <button class="btn-primary" onclick="registerKey()">Register Key</button>
             </div>
 
             <div class="card">
@@ -1146,6 +1146,9 @@ contract Coin {
                     if (res.warnings && res.warnings.length > 0) {
                         res.warnings.forEach(w => showMessage(w, 'warning'));
                     }
+                    if (res.migrationNotice) {
+                        alert(res.migrationNotice);
+                    }
                     updateAccount();
                     checkWallet(); // Update encryption status
                 }
@@ -1498,31 +1501,36 @@ contract Coin {
             }
         }
 
-        // A key registration goes to the wallet's own address with amount 0;
-        // the node attaches the first recovery commitment itself when the
-        // identity has none, and the hint says so.
-        async function onIncludePubKeyChange() {
+        // "Register key": the preview names the real recipient (commitment
+        // address for an opening, key-register address for a vouched
+        // registration, your own address for the committed spare).
+        async function previewRegisterKey() {
             const hint = document.getElementById('registrationHint');
-            if (!document.getElementById('includePubKey').checked) {
-                hint.style.display = 'none';
-                return;
-            }
             try {
-                const usePrimary = document.getElementById('usePrimaryEncryption').checked;
-                const res = await api('/api/registration-recipient?usePrimaryEncryption=' + usePrimary);
+                const res = await api('/api/registration-recipient');
                 if (res.error) {
                     hint.textContent = res.error;
                     hint.style.color = '#ff6b6b';
                 } else {
                     hint.style.color = '#00d4ff';
-                    document.getElementById('recipientAddress').value = res.recipient;
-                    document.getElementById('sendAmount').value = '0';
-                    hint.textContent = res.note;
+                    hint.textContent = res.note + ' Recipient: ' + res.recipient;
                 }
             } catch (e) {
                 hint.textContent = 'Could not prepare the registration: ' + e.message;
             }
-            hint.style.display = 'block';
+        }
+
+        async function registerKey() {
+            try {
+                const res = await api('/api/register-key', 'POST', {});
+                if (res.error) {
+                    showMessage(res.error, 'error');
+                } else {
+                    showMessage(res.message + ' Hash: ' + res.txHash);
+                }
+            } catch (e) {
+                showMessage('Key registration failed: ' + e.message, 'error');
+            }
         }
 
         // Send transaction
@@ -1534,8 +1542,6 @@ contract Coin {
             const delegatedAccountForLocking = document.getElementById('delegatedAccountForLocking').value || '1';
             const multiSigTxHash = document.getElementById('multiSigTxHash').value || '';
             const smartContractData = document.getElementById('smartContractData').value || '';
-            const includePubKey = document.getElementById('includePubKey').checked;
-            const usePrimaryEncryption = document.getElementById('usePrimaryEncryption').checked;
 
             if (!recipient) {
                 showMessage('Please enter recipient address', 'error');
@@ -1554,9 +1560,7 @@ contract Coin {
                     releasePerBlock,
                     delegatedAccountForLocking,
                     multiSigTxHash,
-                    smartContractData,
-                    includePubKey,
-                    usePrimaryEncryption
+                    smartContractData
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');
@@ -1612,8 +1616,7 @@ contract Coin {
                     action,
                     delegatedAccount,
                     amount,
-                    intendOperator,
-                    includePubKey: false
+                    intendOperator
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');

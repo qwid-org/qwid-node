@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -21,6 +22,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -194,6 +196,15 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 
 	loadedWallet, err := wallet.LoadJSON(uint8(req.WalletNumber), req.Password, sigName, sigName2)
 	if err != nil {
+		if errors.Is(err, wallet.ErrWalletMissingKey) {
+			// Stage 2B: an address is the identity of two keys, and this
+			// file holds one. Completing it changes the address, so it is
+			// the operator's explicit step, with the node stopped.
+			jsonError(w, fmt.Sprintf("Failed to load wallet: %v. Run `go run ./cmd/resetWallet complete %d` "+
+				"(it derives the missing key from the recovery phrase, or generates one after a typed confirmation), then load it again.",
+				err, req.WalletNumber), http.StatusConflict)
+			return
+		}
 		jsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -215,11 +226,17 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 		warnings = append(warnings, "Secondary encryption has changed. You may need to update wallet.")
 	}
 
-	jsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"success":  true,
 		"address":  wl.MainAddress.GetHex(),
 		"warnings": warnings,
-	})
+	}
+	// Once: the load that moved a file from before identity addresses says
+	// so, with the path of the copy kept of the file.
+	if m := wl.AddressMigration(); m != nil {
+		resp["migrationNotice"] = m.Notice()
+	}
+	jsonResponse(w, resp)
 }
 
 func CreateWallet(w http.ResponseWriter, r *http.Request) {
@@ -280,26 +297,14 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 	wl.Iv = wallet.GenerateNewIv()
 
 	// Both keys, whatever is paused: the address is the identity of the two
-	// (stage 2B, common.IdentityAddress), and either opens the account.
-	acc, err := wallet.GenerateNewAccount(wl, wl.SigName)
-	if err != nil {
-		jsonError(w, fmt.Sprintf("Failed to generate primary account: %v", err), http.StatusInternalServerError)
+	// (stage 2B, common.IdentityAddress), and either opens the account. The
+	// spare key is required even though its scheme is paused: paused means
+	// "held in reserve", and a wallet without it cannot sign once the primary
+	// is paused.
+	if err := wl.GenerateIdentityAccounts(); err != nil {
+		jsonError(w, fmt.Sprintf("Failed to generate the wallet's keys: %v", err), http.StatusInternalServerError)
 		return
 	}
-	wl.Account1 = acc
-
-	acc, err = wallet.GenerateNewAccount(wl, wl.SigName2)
-	if err != nil {
-		// Always an error, even though the spare scheme is paused. Paused here
-		// means "held in reserve", not "not needed": a wallet created without a
-		// working spare key looks fine until the primary scheme is paused, and
-		// at that point it cannot sign anything and the key can no longer be
-		// registered on-chain either.
-		jsonError(w, fmt.Sprintf("Failed to generate secondary (spare) account: %v", err), http.StatusInternalServerError)
-		return
-	}
-	wl.Account2 = acc
-	wl.SetIdentityFromAccounts()
 
 	err = os.MkdirAll(wl.HomePath, 0700) // CW-H3: owner-only; matches StoreJSON's 0700 (MkdirAll won't chmod an existing dir)
 	if err != nil {
@@ -501,8 +506,6 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		DelegatedAccountForLocking string  `json:"delegatedAccountForLocking"`
 		MultiSigTxHash             string  `json:"multiSigTxHash"`
 		SmartContractData          string  `json:"smartContractData"`
-		IncludePubKey              bool    `json:"includePubKey"`
-		UsePrimaryEncryption       bool    `json:"usePrimaryEncryption"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -627,58 +630,12 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Public key inclusion
-	// Two separate decisions, previously conflated into one flag.
-	//
-	// WHICH KEY TO REGISTER is the operator's choice: usePrimaryEncryption picks
-	// the public key that travels in the transaction.
-	//
-	// WHICH KEY SIGNS is not a choice at all — it must be the scheme that is
-	// live right now. The case that matters is registering the primary key
-	// straight after a scheme replacement: that key arrives PAUSED and cannot
-	// sign anything, so the spare (live precisely while the primary is paused)
-	// has to sign for it. Leaving this to a checkbox meant the operator sent a
-	// transaction signed with a paused scheme and got back nothing more useful
-	// than "transaction fail to verify".
+	// The key that signs is the live scheme's. A key travels only in a
+	// registration (KEYS-09), sent with "Register key" (RegisterKey): a
+	// transfer carries none.
 	SetCurrentEncryptions()
 	signPrimary := !common.IsPaused()
-
 	pk := common.PubKey{}
-	if req.IncludePubKey {
-		var perr error
-		var registerPrimary bool
-		pk, registerPrimary, signPrimary, perr = planRegistration(wl, req.UsePrimaryEncryption)
-		if perr != nil {
-			jsonError(w, perr.Error(), http.StatusBadRequest)
-			return
-		}
-		logger.GetLogger().Printf("including pubkey for registration: %s slot (%s), %d bytes",
-			map[bool]string{true: "primary", false: "secondary"}[registerPrimary],
-			map[bool]string{true: common.SigName(), false: common.SigName2()}[registerPrimary],
-			len(pk.GetBytes()))
-		// When the signing slot's scheme is PAUSED, consensus admits the
-		// registration only as a PURE one (Amount==0) — the pause exemptions
-		// in Transaction.Verify are scoped to that. Reject loudly here instead
-		// of letting the node drop the transaction silently.
-		if am != 0 && ((signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())) {
-			jsonError(w, "Registering a key while its signing scheme is paused must be a pure registration: set the amount to 0 and send again (funds can be moved after the key is registered).", http.StatusBadRequest)
-			return
-		}
-		// A paused scheme may not set commitments (a forger of it could plant
-		// its own), so only a live-signed registration carries them.
-		signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-		if am == 0 && len(scData) == 0 && lam == 0 && !signingPaused &&
-			bytes.Equal(ar.GetBytes(), wl.MainAddress.GetBytes()) {
-			spare, rec, ok, err := openingCommitments(wl, registerPrimary)
-			if err != nil {
-				jsonError(w, "Not sent: "+err.Error(), http.StatusServiceUnavailable)
-				return
-			}
-			if ok {
-				ar, scData = transactionsDefinition.CommitmentRegistration(spare, rec)
-			}
-		}
-	}
 
 	// Build transaction
 	txd := transactionsDefinition.TxData{
@@ -709,14 +666,6 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		Height:    0,
 		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
 		GasUsage:  0,
-	}
-
-	// A key travels only in a registration (KEYS-09): a registration vouched
-	// for by the other slot's key goes to the key-register address with the
-	// key's proof of possession; a key on anything else is refused here.
-	if err := transactionsDefinition.PrepareKeyRegistration(&tx, wl, signPrimary); err != nil {
-		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
-		return
 	}
 
 	if refusal := sendRefusal(wl, &tx, signPrimary); refusal != "" {
@@ -893,13 +842,11 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Action               string  `json:"action"` // stake, unstake, withdraw
-		DelegatedAccount     string  `json:"delegatedAccount"`
-		Amount               float64 `json:"amount"`
-		IntendOperator       bool    `json:"intendOperator"`
-		IncludePubKey        bool    `json:"includePubKey"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
-		TargetOperator       string  `json:"targetOperator"` // Address to stake FOR (optional)
+		Action           string  `json:"action"` // stake, unstake, withdraw
+		DelegatedAccount string  `json:"delegatedAccount"`
+		Amount           float64 `json:"amount"`
+		IntendOperator   bool    `json:"intendOperator"`
+		TargetOperator   string  `json:"targetOperator"` // Address to stake FOR (optional)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -971,12 +918,8 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	SetCurrentEncryptions()
 	signPrimary := !common.IsPaused()
 
-	// A key travels only in a registration (KEYS-09): a stake carrying one
-	// is refused by the node. Keys are registered from the Send form.
-	if req.IncludePubKey {
-		jsonError(w, "Not sent: "+transactionsDefinition.ErrKeyOutsideRegistration.Error(), http.StatusBadRequest)
-		return
-	}
+	// A key travels only in a registration (KEYS-09), sent with "Register
+	// key": a stake carries none.
 	pk := common.PubKey{}
 
 	// Build transaction
@@ -1401,211 +1344,113 @@ func Trade(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{"status": "not implemented"})
 }
 
-// identityHasRegisteredKey reports whether the active wallet's identity already
-// has any key recorded on-chain. It decides between the two registration
-// regimes: bootstrap, where only the address-deriving key is admissible, and
-// every later registration, which an existing key authorises.
-//
-// A node that cannot be asked is treated as "already registered", so a failed
-// query cannot silently rewrite which key the operator is sending; the
-// transaction is then judged by consensus, as it would have been anyway.
-// registeredSlots asks the node (PUBA) which slots hold a registered key of the
-// CURRENT scheme for this wallet's identity. ok=false means the node could not
-// answer; callers should then fall back to their defaults.
-func registeredSlots(wl *wallet.Wallet) (hasPrimary, hasSecondary, ok bool) {
-	reply := clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))
-	if bytes.Equal(reply, []byte("Timeout")) {
-		logger.GetLogger().Println("could not ask the node which keys are registered; assuming the identity is known")
-		return false, false, false
-	}
-	var resp struct {
-		HasPrimary   bool `json:"hasPrimary"`
-		HasSecondary bool `json:"hasSecondary"`
-	}
-	if err := json.Unmarshal(reply, &resp); err != nil {
-		logger.GetLogger().Println("could not read the registered-key reply; assuming the identity is known:", err)
-		return false, false, false
-	}
-	return resp.HasPrimary, resp.HasSecondary, true
+// nodeKeys asks the node (PUBA) which keys and commitments wl's identity
+// has, and which of wl's two keys are bound to another identity.
+func nodeKeys(wl *wallet.Wallet) (wallet.RegisteredKeys, error) {
+	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, keyactions.PUBARequest(wl))))
 }
 
-// registrationSignPrimary picks the slot that must SIGN a key-carrying
-// registration transaction (wallet.RegistrationSigningPrimary rule): the
-// enclosed key itself when nothing is registered (bootstrap), a registered
-// key otherwise. Falls back to defaultPrimary when the node cannot answer.
-func registrationSignPrimary(wl *wallet.Wallet, registerPrimary, defaultPrimary bool) bool {
-	hasP, hasS, ok := registeredSlots(wl)
-	if !ok {
-		return defaultPrimary
+// planKeyRegistration is what "Register key" sends now
+// (keyactions.RegisterKey): the opening of an unopened account, else a
+// vouched registration of the wallet's key the chain does not hold, or the
+// committed spare's own registration.
+func planKeyRegistration(wl *wallet.Wallet) (keyactions.Action, wallet.RegisteredKeys, error) {
+	keys, err := nodeKeys(wl)
+	if err != nil {
+		return keyactions.Action{}, keys, fmt.Errorf("the node did not say which keys are registered - try again")
 	}
-	chosen := wallet.RegistrationSigningPrimary(hasP, hasS, registerPrimary, defaultPrimary)
-	if chosen != defaultPrimary {
-		logger.GetLogger().Printf("registration transaction will be signed with the %s key (registered: primary=%v secondary=%v) instead of the default %s",
-			map[bool]string{true: "primary", false: "secondary"}[chosen], hasP, hasS,
-			map[bool]string{true: "primary", false: "secondary"}[defaultPrimary])
-	}
-	return chosen
-}
-
-// openingCommitments: the registration that opens an account goes to the
-// commitment address and carries the spare key's ADDRESS and the recovery
-// commitment C_0 (transactionsDefinition.CommitmentRegistration), so the
-// spare's public key stays unpublished until it is needed.
-// ok=false when the identity already has commitments. An error when the node
-// does not say which keys are registered (its PUBA reply does not parse), or
-// when the recovery commitment of a phrase wallet cannot be derived: the
-// caller sends nothing (stage 2A, GENESIS-02) - a plain self-registration
-// would open the account without its commitments.
-func openingCommitments(wl *wallet.Wallet, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
-	reply := clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))
-	return openingCommitmentsFromPUBA(wl, reply, registerPrimary)
-}
-
-// openingCommitmentsFromPUBA is openingCommitments on the node's PUBA reply.
-func openingCommitmentsFromPUBA(wl *wallet.Wallet, reply []byte, registerPrimary bool) (spare common.Address, recovery []byte, ok bool, err error) {
-	return wallet.OpeningFromPUBA(wl, reply, registerPrimary, common.IsPaused(), common.IsPaused2())
-}
-
-// planRegistration decides, for a key-carrying registration, which key travels
-// (pk, in slot registerPrimary) and which slot signs (signPrimary) - or why no
-// registration can work now. Shared by SendTransaction and the form's preview
-// (RegistrationRecipient), so the preview shows exactly what sending does.
-//
-// WHICH KEY TO REGISTER is the operator's choice: usePrimaryEncryption ("Register
-// Paused public key") means the key of whichever scheme is currently PAUSED -
-// the one that needs registering, because a scheme arrives paused and cannot
-// sign for itself; unchecked, the live scheme's key. WHICH KEY SIGNS is not a
-// choice: a key Verify can check (wallet.RegistrationSigningPrimary).
-//
-// Opening overrides the choice: an identity with NOTHING registered opens with
-// one of the two keys its address commits to, the live slot's.
-func planRegistration(wl *wallet.Wallet, usePrimaryEncryption bool) (pk common.PubKey, registerPrimary, signPrimary bool, err error) {
 	SetCurrentEncryptions()
-	signPrimary = !common.IsPaused()
-	registerPrimary = !signPrimary
-	if !usePrimaryEncryption {
-		registerPrimary = signPrimary
-	}
-	if !identityHasRegisteredKey(wl) {
-		// Nothing registered: the account opens with the wallet's key of the
-		// live slot, signed by itself, naming the other identity key as its
-		// partner (stage 2B, wallet.OpeningKey) - either key opens the
-		// address, whatever is paused.
-		key, _, kerr := wl.OpeningKey(common.IsPaused())
-		if kerr != nil {
-			return pk, false, false, kerr
-		}
-		return key, key.Primary, key.Primary, nil
-	}
-	// The committed spare: when the identity's registered key belongs to a
-	// paused scheme, the spare key whose address it committed to registers
-	// itself, signed by itself - the match with the committed address is the
-	// authority, so nothing paused has to vouch for it. Whatever the checkbox
-	// says, that is the one registration that can work.
-	if keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...)))); err == nil {
-		for _, slot := range []bool{true, false} {
-			acc := wl.Account2
-			if slot {
-				acc = wl.Account1
-			}
-			committed := bytes.Equal(acc.Address.GetBytes(), keys.SpareCommit.GetBytes())
-			registered := (slot && keys.HasPrimary) || (!slot && keys.HasSecondary)
-			if committed && !registered && keys.SpareCommit != (common.Address{}) {
-				otherPaused := (!slot && common.IsPaused()) || (slot && common.IsPaused2())
-				if otherPaused {
-					return acc.PublicKey, slot, slot, nil
-				}
-			}
-		}
-	}
-	if registerPrimary {
-		pk = wl.Account1.PublicKey
-	} else {
-		pk = wl.Account2.PublicKey
-	}
-	// A registration must be signed by a key Verify can check: the enclosed
-	// key itself for a bootstrap, a REGISTERED key otherwise (incident
-	// 2026-09-08).
-	signPrimary = registrationSignPrimary(wl, registerPrimary, signPrimary)
-	return pk, registerPrimary, signPrimary, nil
+	act, err := keyactions.RegisterKey(wl, keys, common.IsPaused(), common.IsPaused2())
+	return act, keys, err
 }
 
-// RegistrationRecipient tells the send form what to put in Recipient when
-// the operator ticks "Include Public Key": the wallet's own address, which
-// SendTransaction swaps for the commitment address (with the spare's address
-// and the recovery commitment as data) when the identity has no commitments
-// yet - one rule, applied at send time, so
-// the form never needs to know commitments exist. The note says which it is.
+// RegistrationRecipient previews "Register key" (GET): what it would send
+// and to which recipient - the commitment address for an opening, the
+// key-register address for a vouched registration, the wallet's own address
+// for the committed spare - or why nothing can be registered now.
 func RegistrationRecipient(w http.ResponseWriter, r *http.Request) {
 	wl := currentWallet()
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
-	own := wl.MainAddress
-	resp := map[string]interface{}{"recipient": own.GetHex(), "commitment": false}
-	pk, registerPrimary, signPrimary, err := planRegistration(wl, r.URL.Query().Get("usePrimaryEncryption") != "false")
+	act, _, err := planKeyRegistration(wl)
 	if err != nil {
-		resp["error"] = err.Error()
-		jsonResponse(w, resp)
+		jsonResponse(w, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-	spare, rec, ok, err := openingCommitments(wl, registerPrimary)
-	if err != nil {
-		resp["error"] = err.Error()
-		jsonResponse(w, resp)
-		return
-	}
-	switch {
-	case ok && !signingPaused:
-		resp["commitment"] = true
-		note := "This registration opens your account: it points at your spare key's address (" + spare.GetHex() +
-			") without publishing the spare key"
-		if rec != nil {
-			note += ", and attaches your recovery commitment"
-		}
-		resp["note"] = note + ". Amount 0; your own address is replaced automatically."
-	case !bytes.Equal(pk.Address.GetBytes(), own.GetBytes()) && registerPrimary == signPrimary &&
-		pk.Address.ByteValue == keysSpareCommit(wl).ByteValue:
-		resp["note"] = "Your registered key belongs to a paused scheme, so this registers your committed spare key " +
-			"(" + pk.Address.GetHex() + "), signed by itself. Amount 0."
-	default:
-		resp["note"] = "Registration to your own address, amount 0. No commitment is attached: the identity already " +
-			"has them, or this registration is signed by a paused scheme (which may not set them)."
-	}
-	jsonResponse(w, resp)
+	jsonResponse(w, map[string]interface{}{
+		"kind":      string(act.Kind),
+		"recipient": act.Recipient.GetHex(),
+		"key":       act.Key.Address.GetHex(),
+		"note":      act.Note,
+	})
 }
 
-// keysSpareCommit is the spare key address the identity committed to, zero if
-// none or the node cannot say.
-func keysSpareCommit(wl *wallet.Wallet) common.Address {
-	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...))))
-	if err != nil {
-		return common.Address{}
+// RegisterKey is the one way the web UI adds a key (POST /api/register-key,
+// KEYS-09): it sends what RegistrationRecipient previews.
+func RegisterKey(w http.ResponseWriter, r *http.Request) {
+	wl := currentWallet()
+	if r.Method != http.MethodPost {
+		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
-	return keys.SpareCommit
+	if !walletReady(wl) {
+		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
+		return
+	}
+	act, keys, err := planKeyRegistration(wl)
+	if err != nil {
+		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
+	st := statistics.GetStatsManager().Stats
+	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
+		jsonError(w, "Failed to get network stats", http.StatusInternalServerError)
+		return
+	}
+	acct := clientrpc.Call(SignMessage(wl, append([]byte("ACCT"), wl.MainAddress.GetBytes()...)))
+	tx, err := keyactions.Build(wl, act, keys, st.Height, acct)
+	if err != nil {
+		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := tx.SignTx(wl, act.SignPrimary); err != nil {
+		jsonError(w, fmt.Sprintf("Failed to sign the key registration: %v", err), http.StatusInternalServerError)
+		return
+	}
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		jsonError(w, fmt.Sprintf("Failed to generate message: %v", err), http.StatusInternalServerError)
+		return
+	}
+	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+		jsonError(w, "Key registration rejected by node: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	jsonResponse(w, map[string]string{
+		"success": "true",
+		"txHash":  tx.Hash.GetHex(),
+		"kind":    string(act.Kind),
+		"message": act.Note,
+	})
 }
 
 // sendRefusal reports why consensus would refuse tx because of the sender's
 // keys (dual-key rule, paused-scheme rule; wallet.SendRefusal), or "" — also
 // when the node cannot say which keys are registered, leaving it to consensus.
 func sendRefusal(wl *wallet.Wallet, tx *transactionsDefinition.Transaction, signPrimary bool) string {
-	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wl.MainAddress.GetBytes()...))))
+	keys, err := nodeKeys(wl)
 	if err != nil {
 		return ""
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
 		tx.CommitmentOptData())
-}
-
-func identityHasRegisteredKey(wl *wallet.Wallet) bool {
-	hasP, hasS, ok := registeredSlots(wl)
-	if !ok {
-		return true // could not ask; assume known (previous behaviour)
-	}
-	return hasP || hasS
 }
 
 func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {

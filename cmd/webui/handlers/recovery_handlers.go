@@ -180,6 +180,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payer := wl
+	payerNotice := ""
 	if uint8(req.PayerWallet) != wl.WalletNumber {
 		sigName, sigName2, err := SetCurrentEncryptions()
 		if err != nil {
@@ -192,6 +193,11 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer payer.Wipe()
+		// The paying wallet's file may predate identity addresses: this load
+		// moved it, and the bind is paid from its new address.
+		if m := payer.AddressMigration(); m != nil {
+			payerNotice = m.Notice()
+		}
 	}
 	if bytes.Equal(payer.MainAddress.GetBytes(), wl.MainAddress.GetBytes()) && payer != wl {
 		jsonError(w, "The paying wallet is this same identity; choose a wallet that can still send", http.StatusBadRequest)
@@ -199,13 +205,21 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	}
 	txHash, err := recoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, !common.IsPaused())
 	if err != nil {
-		jsonError(w, "The bind was refused: "+err.Error(), http.StatusBadGateway)
+		msg := "The bind was refused: " + err.Error()
+		if payerNotice != "" {
+			msg += "\n" + payerNotice
+		}
+		jsonError(w, msg, http.StatusBadGateway)
 		return
 	}
-	jsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"success": true, "txHash": txHash, "payer": payer.MainAddress.GetHex(),
 		"message": fmt.Sprintf("Bind sent. The reveal becomes possible %d blocks after it is included.", common.RecoveryBindDelayBlocks),
-	})
+	}
+	if payerNotice != "" {
+		resp["migrationNotice"] = payerNotice
+	}
+	jsonResponse(w, resp)
 }
 
 // RecoveryReveal sends phase 2 - the reveal - from the account itself,
