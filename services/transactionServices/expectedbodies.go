@@ -205,6 +205,12 @@ type fallbackSlot struct {
 	hashes map[[common.HashLength]byte]struct{}
 	list   []common.Hash
 	at     time.Time
+	// header is the block hash the slot serves, tip our height when it took
+	// it and since when it serves it: a DIFFERENT header replaces it on the
+	// same tip only fallbackReplaceInterval after that (fix round 3).
+	header common.Hash
+	tip    int64
+	since  time.Time
 }
 
 type fallbackSet struct {
@@ -279,7 +285,7 @@ func (f *fallbackSet) endUnheld(dropped []endedSlot, now time.Time) {
 // register gives the slot of peer's source IP to the header listing hashes,
 // replacing the header it held. It refuses a source with no sync
 // connection.
-func (f *fallbackSet) register(peer [4]byte, hashes []common.Hash) bool {
+func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip int64, hashes []common.Hash) bool {
 	ip := sourceIP(peer)
 	now := expectedBodiesNow()
 	if len(hashes) > int(common.MaxTransactionsPerBlock) {
@@ -302,8 +308,24 @@ func (f *fallbackSet) register(peer [4]byte, hashes []common.Hash) bool {
 		f.endUnheld(dropped, now)
 		return false
 	}
+	since := now
+	if old, ok := f.slots[ip]; ok {
+		// A lapsed slot counts as empty and takes any header (its bodies
+		// are ended below, as a replaced slot's are).
+		switch {
+		case now.Sub(old.at) > expectedBodyForget:
+		case old.header == header:
+			since = old.since // a renewal: the replacement clock runs on
+		case old.tip == tip && now.Sub(old.since) < fallbackReplaceInterval:
+			// A different header on our unchanged tip, too early: ignored,
+			// the slot's expectations stay (no penalty).
+			f.mu.Unlock()
+			f.endUnheld(dropped, now)
+			return false
+		}
+	}
 	nsl := &fallbackSlot{hashes: make(map[[common.HashLength]byte]struct{}, len(hashes)),
-		list: append([]common.Hash(nil), hashes...), at: now}
+		list: append([]common.Hash(nil), hashes...), at: now, header: header, tip: tip, since: since}
 	for _, h := range hashes {
 		nsl.hashes[[common.HashLength]byte(h)] = struct{}{}
 	}
@@ -372,9 +394,18 @@ func (f *fallbackSet) clear() {
 // h+1 header listing hashes - one that passed only the signature-and-link
 // check - replacing the header it held. It returns false, and expects
 // nothing, when that source holds no sync connection.
-func ExpectFallbackBodies(peer [4]byte, hashes []common.Hash) bool {
-	return fallbackBodies.register(peer, hashes)
+func ExpectFallbackBodies(peer [4]byte, header common.Hash, tip int64, hashes []common.Hash) bool {
+	return fallbackBodies.register(peer, header, tip, hashes)
 }
+
+// fallbackReplaceInterval is how long a source's slot keeps its header
+// against a DIFFERENT one while our tip stands still (the header-request
+// throttle's 15 s, headerRequestFetchingInterval in syncService). A new tip
+// of ours lets the next h+1 in at once, the same header re-sent is a renewal,
+// and an empty slot always takes its first header. So a source gets at most
+// 1 + PeriodicSweepInterval/15 s = 5 fallback headers stored in a sweep
+// interval while our tip stands still (fix round 3).
+const fallbackReplaceInterval = 15 * time.Second
 
 // fallbackSlotCount is how many fallback slots stand.
 func fallbackSlotCount() int { return fallbackBodies.count() }

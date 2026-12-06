@@ -267,10 +267,16 @@ refused (fix round 1).
   run entries alive) and an applied block's entries are dropped at once. Ending a
   replaced slot's windows touches only bodies first stored for that slot and claimed by
   nothing since (no run header, no live request). The hard lifetime counts from the
-  first store. A complete fallback header is not cut for want of a slot. Bound per
-  source IP: one live header (5000 bodies) plus the headers replaced since the last
-  sweep - at most 4 connections x (60 answers a minute + 4 banked) = 256, so at most
-  1,285,000 bodies, the replaced ones gone within the 1-minute sweep interval.
+  first store. A complete fallback header is not cut for want of a slot. (Its bound of
+  1,285,000 bodies per source IP is replaced by fix round 3's.)
+- Fix round 3: a source IP's slot takes a DIFFERENT header at most once per 15 s while
+  our tip is unchanged (`fallbackReplaceInterval`); a tip change lets the next header in
+  at once, the same header re-sent is a renewal, an empty or lapsed slot takes its first
+  header, and an early different header is ignored without penalty (not registered, not
+  requested). Every tip move comes with a sweep, so between two sweeps (at most a minute
+  apart) a slot takes at most 1 + 60/15 = 5 headers. Bound per source IP: the live
+  header and the 5 taken, 6 x 5000 = 30,000 bodies, the replaced ones gone at the next
+  sweep.
 
 ### 7. Task 0: carried from the 2B final re-review
 

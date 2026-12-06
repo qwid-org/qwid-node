@@ -248,8 +248,11 @@ func TestFallbackFloodDoesNotStallHonestRequests(t *testing.T) {
 		recordHeaderRequest(attacker, 60, 70)
 		OnMessage(attacker, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], fake}))
 	}
-	if transactionServices.BodyExpected(bogusHashes(1, 0x10)[0].GetBytes()) {
-		t.Error("the attacker's first fallback header is still expected after its later ones")
+	// Fix round 3: on our unchanged tip the slot kept the first header; the
+	// later ones, within fallbackReplaceInterval, were ignored.
+	if !transactionServices.BodyExpected(bogusHashes(1, 0x10)[0].GetBytes()) ||
+		transactionServices.BodyExpected(bogusHashes(1, 0x11)[0].GetBytes()) {
+		t.Error("an early different header replaced the attacker's slot")
 	}
 
 	signedOnly := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(2, 0xE1))
@@ -382,7 +385,7 @@ func TestRunPruneIgnoresFallbackSlots(t *testing.T) {
 		for _, h := range first[p*per : (p+1)*per] {
 			slot = append(slot, common.GetHashFromBytes(h))
 		}
-		transactionServices.ExpectFallbackBodies([4]byte{198, 18, 1, byte(p)}, slot)
+		transactionServices.ExpectFallbackBodies([4]byte{198, 18, 1, byte(p)}, slot[0], 60, slot)
 	}
 	next := txHash(0x78)
 	if due, _, _ := dueMissingTxRequests([][]byte{next}, now); len(due) != 1 {
@@ -428,5 +431,42 @@ func TestCompleteFallbackHeaderAppliesWithoutASlot(t *testing.T) {
 	OnMessage(requestedPeer, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], b61}))
 	if h := common.GetHeight(); h != 61 {
 		t.Fatalf("height %d: a complete fallback header was cut for want of a slot", h)
+	}
+}
+
+// Fix round 3 (a), sync level: catch-up one block at a time under a stale
+// snapshot - each next h+1 is a different header from the same source, and
+// our tip has just advanced, so it takes the slot at once.
+func TestFallbackCatchUpIsNeverDelayed(t *testing.T) {
+	chain, k, _ := withBodyFetch(t)
+	withAppliedFunds(t)
+	withIneligibleSnapshotAt60(t)
+	account.StakingRWMutex.Lock()
+	saved := account.StakingAccounts
+	for i := 0; i < 256; i++ {
+		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
+	}
+	account.StakingRWMutex.Unlock()
+	t.Cleanup(func() {
+		account.StakingRWMutex.Lock()
+		account.StakingAccounts = saved
+		account.StakingRWMutex.Unlock()
+	})
+	a, b := n01Body(t, 0xE8), n01Body(t, 0xE9)
+	b61 := h2BlockWithTxs(t, k, chain[60], 0, []common.Hash{a.Hash})
+	b62 := h2BlockWithTxs(t, k, b61, 0, []common.Hash{b.Hash})
+	batch := []blocks.Block{chain[60], b61, b62}
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
+	transactionServices.OnMessage(bodyServer, n01Bx(a))
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch)) // applies 61
+	if h := common.GetHeight(); h != 61 {
+		t.Fatalf("height %d, want 61", h)
+	}
+	recordHeaderRequest(requestedPeer, 61, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 2), batch[1:]))
+	if !transactionServices.BodyExpected(b.Hash.GetBytes()) {
+		t.Fatal("the next h+1 after our tip advanced was not requested at once")
 	}
 }

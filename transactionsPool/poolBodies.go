@@ -212,13 +212,15 @@ type solicitedBody struct {
 // Sweeps run after every applied block outside a batch and, in the sync
 // loop, at least every PeriodicSweepInterval. Per source IP the slot holds
 // one live header (5000 bodies) plus the headers it replaced since the last
-// sweep: an IP holds at most maxInboundPerSource (4) sync connections, each
-// answered at most once per header request - one a second
-// (headerRequestMinInterval) plus maxOutstandingHeaderRequests (4) banked -
-// so at most 4 x (60 + 4) = 256 replacements per 60 s interval, i.e. at
-// most 5000 + 256 x 5000 = 1,285,000 bodies per IP, the replaced ones gone
-// within a minute. In bytes that is the IP's delivery bandwidth over the
-// interval; there is no per-body size cap at decode.
+// sweep. A slot takes a DIFFERENT header at once only after our tip moved,
+// otherwise at most once per 15 s (transactionServices'
+// fallbackReplaceInterval, fix round 3); every tip move comes with a sweep
+// (after the block, or at the end of its batch), so between two sweeps the
+// tip stands still and the slot takes at most 1 + 60 s / 15 s = 5 headers.
+// That is at most 6 x 5000 = 30,000 bodies per IP (the live header and the
+// 5 taken), the replaced ones gone at the next sweep. In bytes that is
+// bounded by the IP's delivery bandwidth over the interval; there is no
+// per-body size cap at decode.
 
 // KeepSolicitedBody records a body this node stored because a block it is
 // applying or fetching lacked it - the verified run's bx answer or a live

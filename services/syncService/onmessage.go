@@ -980,9 +980,11 @@ func OnMessage(addr [4]byte, m []byte) {
 			// run set, which fallback headers could otherwise fill.
 			fallback := index == h+1 && index > aheadTop
 			// No slot (the sender's source holds no sync connection right
-			// now) only matters when something is missing: a complete
-			// header needs no expectation (fix round 2).
-			slotted := fallback && transactionServices.ExpectFallbackBodies(addr, block.TransactionsHashes)
+			// now, or its slot took a different header less than 15 s ago
+			// on our unchanged tip - fix round 3) only matters when
+			// something is missing: a complete header needs no expectation
+			// (fix round 2).
+			slotted := fallback && transactionServices.ExpectFallbackBodies(addr, block.BlockHash, h, block.TransactionsHashes)
 			mayFetch := slotted || index <= aheadTop
 			if mayFetch {
 				// Its batch is still being fetched: keep the bodies already
@@ -1000,7 +1002,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			hashesMissing := blocks.IsAllTransactions(block)
 			if len(hashesMissing) > 0 {
 				if fallback && !slotted {
-					logger.GetLogger().Printf("header %d from %s: no fallback slot (its source holds no sync connection) - not fetching its %d missing transaction(s)",
+					logger.GetLogger().Printf("header %d from %s: no fallback slot (no sync connection from its source, or its slot holds another header on our unchanged tip for 15 s) - not fetching its %d missing transaction(s)",
 						index, tcpip.PeerLabel(addr), len(hashesMissing))
 					break
 				}

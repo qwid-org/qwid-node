@@ -192,10 +192,10 @@ func TestFallbackSlotIsReplacedByThePeersNextHeader(t *testing.T) {
 	withConnectedPeers(t, map[[4]byte]bool{a: true, b: true})
 	first, second := fallbackHashes(1, 3), fallbackHashes(2, 3)
 	shared := first[0]
-	if !ExpectFallbackBodies(a, first) || !ExpectFallbackBodies(b, []common.Hash{shared}) {
+	if !expectSlot(a, first) || !expectSlot(b, []common.Hash{shared}) {
 		t.Fatal("a connected peer's fallback header was refused")
 	}
-	if !ExpectFallbackBodies(a, second) {
+	if !expectSlot(a, second) {
 		t.Fatal("the peer's next fallback header was refused")
 	}
 	if BodyExpected(first[1].GetBytes()) {
@@ -214,7 +214,7 @@ func TestDisconnectedPeerFallbackSlotIsFreed(t *testing.T) {
 	connected := map[[4]byte]bool{a: true}
 	withConnectedPeers(t, connected)
 	hs := fallbackHashes(3, 2)
-	ExpectFallbackBodies(a, hs)
+	expectSlot(a, hs)
 	connected[a] = false
 	if BodyExpected(hs[0].GetBytes()) {
 		t.Fatal("a disconnected peer's fallback hash is still expected")
@@ -222,7 +222,7 @@ func TestDisconnectedPeerFallbackSlotIsFreed(t *testing.T) {
 	if n := fallbackSlotCount(); n != 0 {
 		t.Fatalf("%d fallback slot(s) left after the peer disconnected", n)
 	}
-	if ExpectFallbackBodies([4]byte{10, 0, 0, 4}, hs) {
+	if expectSlot([4]byte{10, 0, 0, 4}, hs) {
 		t.Fatal("a slot was opened for a peer that is not connected")
 	}
 }
@@ -235,7 +235,7 @@ func TestFallbackSlotsDoNotFillTheRunSet(t *testing.T) {
 	}
 	withConnectedPeers(t, connected)
 	for p := range connected {
-		ExpectFallbackBodies(p, fallbackHashes(p[3], int(common.MaxTransactionsPerBlock)))
+		expectSlot(p, fallbackHashes(p[3], int(common.MaxTransactionsPerBlock)))
 	}
 	limit := common.MaxBatchBodies()
 	hashes := make([][]byte, 0, limit)
@@ -257,12 +257,12 @@ func TestReplacedFallbackSlotBodiesAreSwept(t *testing.T) {
 	now := withBodyClocks(t)
 	common.IsSyncing.Store(false)
 	body := keylessTx(t, 0x93)
-	ExpectFallbackBodies(a, []common.Hash{body.Hash})
+	expectSlot(a, []common.Hash{body.Hash})
 	OnMessage([4]byte{198, 51, 100, 22}, bxMessage(body))
 	if !inD0(body.Hash.GetBytes()) {
 		t.Fatal("a body of a fallback header was not stored")
 	}
-	ExpectFallbackBodies(a, fallbackHashes(5, 1))
+	expectSlot(a, fallbackHashes(5, 1))
 	*now = now.Add(time.Second)
 	transactionsPool.PoolsTx.SweepReleasedBodies()
 	if inD0(body.Hash.GetBytes()) {
@@ -285,7 +285,7 @@ func TestFallbackSlotIsPerSourceIP(t *testing.T) {
 		t.Fatal("fixture: two node ids share a handle")
 	}
 	first, second := fallbackHashes(0x31, 2), fallbackHashes(0x32, 2)
-	if !ExpectFallbackBodies(hA, first) || !ExpectFallbackBodies(hB, second) {
+	if !expectSlot(hA, first) || !expectSlot(hB, second) {
 		t.Fatal("a connected source's fallback header was refused")
 	}
 	if BodyExpected(first[0].GetBytes()) {
@@ -309,7 +309,7 @@ func TestReplacedSlotSparesRunAndLiveBodies(t *testing.T) {
 	runBody, takenOver, live, slotOnly := keylessTx(t, 0x94), keylessTx(t, 0x95), keylessTx(t, 0x96), keylessTx(t, 0x97)
 	all := []common.Hash{runBody.Hash, takenOver.Hash, live.Hash, slotOnly.Hash}
 	ExpectTxBodies([][]byte{runBody.Hash.GetBytes()})
-	ExpectFallbackBodies(a, all)
+	expectSlot(a, all)
 	OnMessage([4]byte{198, 51, 100, 23}, bxMessage(runBody, takenOver, live, slotOnly))
 	for _, tx := range []transactionsDefinition.Transaction{runBody, takenOver, live, slotOnly} {
 		if !inD0(tx.Hash.GetBytes()) {
@@ -322,7 +322,7 @@ func TestReplacedSlotSparesRunAndLiveBodies(t *testing.T) {
 		t.Fatalf("a live request for a stored body was answered %v", got)
 	}
 
-	ExpectFallbackBodies(a, fallbackHashes(0x33, 1))
+	expectSlot(a, fallbackHashes(0x33, 1))
 	*now = now.Add(time.Second)
 	transactionsPool.PoolsTx.SweepReleasedBodies()
 	if inD0(slotOnly.Hash.GetBytes()) {
@@ -332,5 +332,133 @@ func TestReplacedSlotSparesRunAndLiveBodies(t *testing.T) {
 		if !inD0(tx.Hash.GetBytes()) {
 			t.Errorf("replacing a slot ended the window of a %s body", name)
 		}
+	}
+}
+
+// expectSlot registers a fallback header listing hashes, each call on a new
+// tip of ours, so a replacement is never held back by the 15 s rule.
+var slotTestTip int64 = 1000
+
+func slotHeader(hashes []common.Hash) common.Hash {
+	var h common.Hash
+	if len(hashes) > 0 {
+		h = hashes[0]
+	}
+	h[31] ^= 0xA5
+	h[30] = byte(len(hashes))
+	return h
+}
+
+func expectSlot(peer [4]byte, hashes []common.Hash) bool {
+	slotTestTip++
+	return ExpectFallbackBodies(peer, slotHeader(hashes), slotTestTip, hashes)
+}
+
+// Fix round 3: on an unchanged tip, a source's slot takes a DIFFERENT header
+// at most once per fallbackReplaceInterval; the current expectations stay.
+func TestEarlyDifferentFallbackHeaderIsIgnored(t *testing.T) {
+	a := [4]byte{10, 0, 0, 7}
+	withConnectedPeers(t, map[[4]byte]bool{a: true})
+	now := withBodyClocks(t)
+	first, second := fallbackHashes(0x41, 2), fallbackHashes(0x42, 2)
+	if !ExpectFallbackBodies(a, slotHeader(first), 60, first) {
+		t.Fatal("an empty slot refused its first header")
+	}
+	*now = now.Add(5 * time.Second)
+	if !ExpectFallbackBodies(a, slotHeader(first), 60, first) {
+		t.Fatal("the same header re-sent was refused")
+	}
+	if ExpectFallbackBodies(a, slotHeader(second), 60, second) {
+		t.Fatal("a different header replaced the slot within the interval on an unchanged tip")
+	}
+	if !BodyExpected(first[0].GetBytes()) || BodyExpected(second[0].GetBytes()) {
+		t.Fatal("an ignored header changed the slot's expectations")
+	}
+	*now = now.Add(fallbackReplaceInterval)
+	if !ExpectFallbackBodies(a, slotHeader(second), 60, second) {
+		t.Fatal("a different header was refused after the interval")
+	}
+	if BodyExpected(first[0].GetBytes()) || !BodyExpected(second[0].GetBytes()) {
+		t.Fatal("the replacement after the interval did not take the slot")
+	}
+}
+
+// Fix round 3 (a): a new tip of ours lets the next h+1 replace the slot at
+// once - honest one-block-at-a-time catch-up is never delayed.
+func TestTipChangeReplacesFallbackSlotAtOnce(t *testing.T) {
+	a := [4]byte{10, 0, 0, 8}
+	withConnectedPeers(t, map[[4]byte]bool{a: true})
+	withBodyClocks(t) // time stands still
+	h61, h62 := fallbackHashes(0x43, 1), fallbackHashes(0x44, 1)
+	ExpectFallbackBodies(a, slotHeader(h61), 60, h61)
+	if !ExpectFallbackBodies(a, slotHeader(h62), 61, h62) {
+		t.Fatal("the next h+1 after our tip advanced was held back")
+	}
+}
+
+func keylessTxN(t *testing.T, n int) transactionsDefinition.Transaction {
+	t.Helper()
+	var sender, recipient common.Address
+	sender.ByteValue[0], recipient.ByteValue[0], recipient.ByteValue[1] = 0xAD, byte(n>>8), byte(n)
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := transactionsDefinition.Transaction{
+		TxParam:   transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sender, SendingTime: 1, Nonce: int64(n)},
+		TxData:    transactionsDefinition.TxData{Recipient: recipient, Amount: 7},
+		Signature: sig,
+		Height:    5, GasPrice: 1, GasUsage: 1000,
+	}
+	if err := tx.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+// Fix round 3 (c): one source flooding a distinct header every second on an
+// unchanged tip, delivering every body, gets at most one header per
+// fallbackReplaceInterval stored - (1 + 60s/15s) headers in a sweep
+// interval - and after the sweep only the live header's bodies remain.
+func TestFallbackFloodStaysWithinTheBound(t *testing.T) {
+	withBxTestDB(t)
+	a := [4]byte{10, 0, 0, 9}
+	withConnectedPeers(t, map[[4]byte]bool{a: true})
+	now := withBodyClocks(t)
+	common.IsSyncing.Store(false)
+	const perHeader = 10
+	var all []transactionsDefinition.Transaction
+	n := 0
+	for sec := 0; sec <= 60; sec++ {
+		bodies := make([]transactionsDefinition.Transaction, 0, perHeader)
+		hs := make([]common.Hash, 0, perHeader)
+		for i := 0; i < perHeader; i++ {
+			tx := keylessTxN(t, n)
+			n++
+			bodies, hs = append(bodies, tx), append(hs, tx.Hash)
+		}
+		ExpectFallbackBodies(a, slotHeader(hs), 60, hs)
+		OnMessage([4]byte{198, 51, 100, 24}, bxMessage(bodies...))
+		all = append(all, bodies...)
+		*now = now.Add(time.Second)
+	}
+	stored := 0
+	for _, tx := range all {
+		if inD0(tx.Hash.GetBytes()) {
+			stored++
+		}
+	}
+	if limit := perHeader * (1 + int(time.Minute/fallbackReplaceInterval)); stored > limit {
+		t.Fatalf("%d bodies stored from one source in a minute, bound %d", stored, limit)
+	}
+	transactionsPool.PoolsTx.SweepReleasedBodies()
+	stored = 0
+	for _, tx := range all {
+		if inD0(tx.Hash.GetBytes()) {
+			stored++
+		}
+	}
+	if stored > perHeader {
+		t.Fatalf("%d bodies left after the sweep, want at most the live header's %d", stored, perHeader)
 	}
 }
