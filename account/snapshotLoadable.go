@@ -8,8 +8,7 @@ import (
 )
 
 // CheckSnapshotsLoadable reads and decodes the accounts and staking snapshots
-// of height and the DEX snapshot LoadDexAccounts would load for it (at height,
-// or the closest at or below within common.MaxStartupRewind) into throwaway
+// and the DEX snapshot of height (at exactly that height) into throwaway
 // values; it changes no live state. A rewind runs it before the native loads
 // (stage 2D): a snapshot that cannot be loaded refuses the rewind before
 // anything is touched, so a load failing after it is a local fault.
@@ -20,7 +19,7 @@ func CheckSnapshotsLoadable(height int64) error {
 	if _, err := readStakingShards(height); err != nil {
 		return err
 	}
-	b, err := dexSnapshotAtOrBelow(height)
+	b, err := dexSnapshotAt(height)
 	if err != nil {
 		return err
 	}
@@ -74,18 +73,16 @@ func readAccountsSnapshot(height int64) (*AccountsType, error) {
 	return &accs, nil
 }
 
-// dexSnapshotAtOrBelow returns the bytes of the DEX snapshot LoadDexAccounts
-// reads for height.
-func dexSnapshotAtOrBelow(height int64) ([]byte, error) {
-	floor := max(height-common.MaxStartupRewind, 0)
-	for h := height; h >= floor; h-- {
-		b, found, err := database.MainDB.GetOptional(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(h)...))
-		if err != nil {
-			return nil, fmt.Errorf("reading the DEX snapshot of %d: %w", h, err)
-		}
-		if found {
-			return b, nil
-		}
+// dexSnapshotAt returns the bytes of the DEX snapshot stored at exactly
+// height: every persist point writes one (stage 2D), so a rewind target
+// without its own is refused, never loaded from a lower one.
+func dexSnapshotAt(height int64) ([]byte, error) {
+	b, found, err := database.MainDB.GetOptional(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(height)...))
+	if err != nil {
+		return nil, fmt.Errorf("reading the DEX snapshot of %d: %w", height, err)
 	}
-	return nil, fmt.Errorf("no DEX snapshot at or below height %d", height)
+	if !found {
+		return nil, fmt.Errorf("no DEX snapshot at height %d", height)
+	}
+	return b, nil
 }

@@ -135,7 +135,16 @@ func checkMainChain() (int64, error) {
 	}
 	logger.GetLogger().Println("blocks.LastHeightStoredInBlocks() height: ", height)
 	if height <= 0 {
-		// Only the genesis block is stored - a fresh node. Nothing to check.
+		// Only the genesis block is stored - a fresh node. Its state must
+		// have been committed (stage 2D, fix round 1 M1): a crash between
+		// storing block 0 and the genesis persist leaves no SC+0, and
+		// genesis cannot be redone over the half-written state - the
+		// operator is asked to delete the database and start again.
+		if height == 0 {
+			if err := blocks.CanRewindEVMState(0); err != nil {
+				return 0, fmt.Errorf("the genesis block is stored but its state was never committed (a stop during genesis) - delete the blockchain database and start the node again: %w", err)
+			}
+		}
 		return height, nil
 	}
 

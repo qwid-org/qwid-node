@@ -86,6 +86,13 @@ func consistentRewindTarget(height int64) int64 {
 		if !account.AccountsStoredAtHeight(h) || !account.StakingAccountsStoredAtHeight(h) {
 			continue
 		}
+		// A candidate whose native snapshots do not load (missing DEX
+		// snapshot at h, a corrupt shard) is skipped: the next persist
+		// point below is tried instead of refusing the whole rewind.
+		if err := account.CheckSnapshotsLoadable(h); err != nil {
+			logger.GetLogger().Println("the state snapshots of height", h, "do not load:", err, "- trying lower")
+			continue
+		}
 		// Stage 2D: a rewind target is a persist point the EVM store can
 		// reach - SC+h exists, h lies in [journal floor, E] and its undo
 		// chain is whole.

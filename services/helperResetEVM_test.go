@@ -7,6 +7,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/wallet"
@@ -180,8 +181,12 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			}
 		}},
 		{"the staking snapshot corrupted", func(t *testing.T) {
-			key := append(append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(4)...), 7)
-			require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
+			// At every candidate from 0 to 4 (fix round 1, M3: a single
+			// unloadable candidate is skipped for the next one below).
+			for h := int64(0); h <= 4; h++ {
+				key := append(append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(h)...), 7)
+				require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
+			}
 		}},
 	} {
 		t.Run(corrupt.name, func(t *testing.T) {
@@ -190,8 +195,8 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			common.SetHeight(10)
 			common.IsSyncing.Store(false)
 			corrupt.do(t)
-			// Only height 4 is a candidate: the rewind is asked for 4 and
-			// the walk below it finds nothing else loadable either way.
+			// The rewind is asked for 4 and no candidate at or below it
+			// loads.
 			accs, dex := account.Accounts.Marshal(), account.DexAccounts.AllDexAccounts
 			staking := account.StakingAccounts[1].AllStakingAccounts
 			keys := snapshotKeys()
@@ -215,4 +220,77 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			require.Equal(t, keys, snapshotKeys(), "an E*/SC key or a stored block changed")
 		})
 	}
+}
+
+// Fix round 1, M2/M3: a candidate whose DEX snapshot is not at exactly its
+// height, or whose staking snapshot is corrupt, is skipped: the rewind lands
+// on the next persist point below, never loads a lower DEX snapshot.
+func TestRewindSkipsACandidateWhoseSnapshotsDoNotLoad(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	savedHeight := common.GetHeight()
+	defer common.SetHeight(savedHeight)
+	for _, c := range []struct {
+		name    string
+		corrupt func(t *testing.T)
+	}{
+		{"no DEX snapshot at the target", func(t *testing.T) {
+			require.NoError(t, database.MainDB.Delete(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(5)...)))
+		}},
+		{"a corrupt staking shard at the target", func(t *testing.T) {
+			key := append(append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(5)...), 7)
+			require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withTempDB(t)
+			storeEVMChain(t, 10, func(int64) bool { return true }, 3, 7)
+			common.SetHeight(10)
+			c.corrupt(t)
+			require.Error(t, account.CheckSnapshotsLoadable(5))
+			ResetAccountsAndBlocksSync(5)
+			require.Equal(t, int64(4), common.GetHeight())
+			require.NoError(t, blocks.VerifyStateCommit(4))
+		})
+	}
+}
+
+// Fix round 1, M1: a stop between storing block 0 and the genesis persist
+// (here the persist batch fails) leaves no SC+0; start-up refuses to run on
+// it instead of starting at 0 without a committed state.
+func TestStartUpRefusesAnUncommittedGenesis(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withTempDB(t)
+	savedFatal := blocks.EVMStateFatal
+	fatal := 0
+	blocks.EVMStateFatal = func(string) { fatal++ }
+	t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+
+	hookRan := false
+	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
+		if tag == stateDB.PersistBatchTag {
+			hookRan = true
+			return database.BatchFaultBeforeWrite
+		}
+		return database.BatchFaultNone
+	})
+	t.Cleanup(restore)
+	storeEVMChain(t, 0, func(int64) bool { return false })
+	blocks.PersistEVMStateOrDie(0)
+	restore()
+	require.True(t, hookRan, "the genesis persist wrote no tagged batch")
+	require.Equal(t, 1, fatal)
+
+	blocks.InitStateDB() // the restart
+	h, err := checkMainChain()
+	require.Error(t, err, "start-up accepted a genesis without SC+0")
+	require.Equal(t, int64(0), h, "the error is reported with the stored chain, so the operator is asked")
+
+	// With the persist done, start-up accepts it.
+	withTempDB(t)
+	storeEVMChain(t, 0, func(int64) bool { return true })
+	h, err = checkMainChain()
+	require.NoError(t, err)
+	require.Equal(t, int64(0), h)
 }
