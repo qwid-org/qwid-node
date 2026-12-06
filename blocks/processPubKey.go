@@ -283,52 +283,54 @@ func registerPubKeyAtHeight(pk common.PubKey, height int64) error {
 // registration record (height and voidability; historical registry, S3-06,
 // P-01) and the rewind journal.
 //
-// A key the identity already holds keeps its original record and gets no
-// journal entry, so a duplicate registration in a later block neither makes
-// the key look younger nor lets a rewind of that later block delete a key a
-// still-canonical earlier block registered (QWID-2026-07 annex). Membership is
-// read from the address list: FindAddressForMainAddress, used here before,
-// compares the raw address with hashed trie leaves, never matched, and so
-// journalled every duplicate.
+// One key, one identity (stage 2B, KEYS-01, design section 4): a key is bound
+// to the first identity that registers it - its record names that identity,
+// voided or not - and never moves. Every shape that registers a key refuses,
+// in Verify as of the parent, a key bound to another identity
+// (pubkeys.BoundElsewhereAsOf), and the block check refuses a block that
+// registers one key id twice, so a block the check accepted never brings such
+// a key here. Reaching this with one is a broken check: it fails the block.
+// Takeover - a registration signed with the key itself taking it from the
+// identity it was bound to (F-KEY-01) - is gone: squatting now needs a forged
+// proof of possession.
+//
+// A key the identity already holds - in its list AND its record naming it -
+// keeps its original record and gets no journal entry, so a duplicate
+// registration in a later block (a commitment change enclosing it) neither
+// makes the key look younger nor lets a rewind of that later block delete a
+// key a still-canonical earlier block registered (QWID-2026-07 annex).
 //
 // The one exception is a key a scheme break voided: it is still in the list
 // but in force nowhere, so registering it again is a new registration from
 // this height. The journal keeps the record it replaces, and a rewind puts
 // that back - the key is then voided again, as it was.
 func registerPubKey(pk common.PubKey, height int64, voidable bool) error {
-	held := pubkeys.IsRegisteredUnder(pk.MainAddress, pk.Address)
-	var replaced []byte
-	if held {
+	prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes())
+	if err == nil && !bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
+		return fmt.Errorf("key %s is bound to %s and cannot be registered for %s: the block check must refuse it",
+			pk.Address.GetHex(), prev.MainAddress.GetHex(), pk.MainAddress.GetHex())
+	}
+	// Held: the record names the identity and the key is in its list. A
+	// record naming it without a list entry is what a genesis transaction
+	// leaves (it stores the recipient's key record only): that registers as
+	// new, as it always did.
+	if err == nil && pubkeys.IsRegisteredUnder(pk.MainAddress, pk.Address) {
 		if !pubkeys.VoidedAsOf(pk.Address.GetBytes(), height-1) {
 			if err := StorePubKey(pk); err != nil {
 				return err
 			}
 			return StorePubKeyInPatriciaTrie(pk)
 		}
-		replaced = pubkeys.RegistrationRecord(pk.Address)
+		return registerNew(pk, height, voidable, pubkeys.RegistrationRecord(pk.Address))
 	}
-	// The key is bound to ANOTHER identity (audit 2026-11-12 F-KEY-01). A
-	// voidable registration - a vouched one - never reaches this with such a
-	// key (KEYS-09): Verify refuses it when the parent's record names another
-	// identity (pubkeys.BoundElsewhereAsOf, voided or not), and the block
-	// check refuses a block in which an earlier transaction registers the
-	// same key id. It used to be dropped here, the transaction staying in the
-	// block; reaching this is now a broken check and fails the block. Any
-	// other registration is signed with the key itself and takes it over
-	// (until takeover goes, stage 2B task 4).
-	var takenFrom *common.Address
-	if !held {
-		if prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes()); err == nil &&
-			!bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
-			if voidable {
-				return fmt.Errorf("a vouched registration of key %s into %s found it bound to %s: the block check must refuse it",
-					pk.Address.GetHex(), pk.MainAddress.GetHex(), prev.MainAddress.GetHex())
-			}
-			from := prev.MainAddress
-			takenFrom = &from
-			replaced = pubkeys.RegistrationRecord(pk.Address)
-		}
-	}
+	return registerNew(pk, height, voidable, nil)
+}
+
+// registerNew writes a registration from this height: the key record, the
+// list entry (kept when the key is a voided one of the identity's), the
+// registration record and the journal entry, which carries `replaced` - the
+// registration record of a voided key this revives, nil for a new key.
+func registerNew(pk common.PubKey, height int64, voidable bool, replaced []byte) error {
 	if err := StorePubKey(pk); err != nil {
 		return err
 	}
@@ -338,44 +340,8 @@ func registerPubKey(pk common.PubKey, height int64, voidable bool) error {
 	if err := pubkeys.StoreRegistration(pk.Address, height, voidable); err != nil {
 		return err
 	}
-	if takenFrom != nil {
-		journalPubKeyTakeover(height, pk.Address, pk.MainAddress, *takenFrom, replaced)
-		return nil
-	}
 	journalPubKeyRegistration(height, pk.Address, pk.MainAddress, replaced)
 	return nil
-}
-
-// takeoverMark separates a takeover journal entry (main, mark, previous
-// identity, previous registration record) from the two older shapes, which are
-// 20, 28 or 29 bytes long.
-const takeoverMark = 0xFF
-
-func journalPubKeyTakeover(height int64, derived, mainAddr, prevMain common.Address, prevRec []byte) {
-	v := append(append([]byte{}, mainAddr.GetBytes()...), takeoverMark)
-	v = append(append(v, prevMain.GetBytes()...), prevRec...)
-	if err := database.MainDB.Put(pubKeyJournalKey(height, derived), v); err != nil {
-		logger.GetLogger().Printf("WARNING: could not journal the takeover of key %s at height %d: %v",
-			derived.GetHex(), height, err)
-	}
-}
-
-// undoPubKeyTakeover gives a key back to the identity it was taken from.
-func undoPubKeyTakeover(derived, mainAddr, prevMain common.Address, prevRec []byte) {
-	removeFromKeyList(derived, mainAddr)
-	if pk, err := pubkeys.LoadPubKey(derived.GetBytes()); err == nil {
-		pk.MainAddress = prevMain
-		if serr := StorePubKey(pk); serr != nil {
-			logger.GetLogger().Println("cannot restore the binding of", derived.GetHex(), ":", serr)
-		}
-	}
-	if len(prevRec) > 0 {
-		if err := pubkeys.RestoreRegistrationRecord(derived, prevRec); err != nil {
-			logger.GetLogger().Println("cannot restore the registration record of", derived.GetHex(), ":", err)
-		}
-	} else {
-		_ = pubkeys.DeleteRegistrationHeight(derived)
-	}
 }
 
 // pubKeyJournalKey builds the registration-journal key for one derived address
@@ -432,13 +398,6 @@ func UnregisterPubKeysAtHeight(height int64) {
 // undoPubKeyRegistration reverses one journalled registration: a new key is
 // unregistered, a revived one gets back the record it had while voided.
 func undoPubKeyRegistration(derived common.Address, journalled []byte) {
-	if len(journalled) >= 2*common.AddressLength+1 && journalled[common.AddressLength] == takeoverMark {
-		var mainAddr, prevMain common.Address
-		copy(mainAddr.ByteValue[:], journalled[:common.AddressLength])
-		copy(prevMain.ByteValue[:], journalled[common.AddressLength+1:2*common.AddressLength+1])
-		undoPubKeyTakeover(derived, mainAddr, prevMain, journalled[2*common.AddressLength+1:])
-		return
-	}
 	if replaced := journalled[common.AddressLength:]; len(replaced) > 0 {
 		if err := pubkeys.RestoreRegistrationRecord(derived, replaced); err != nil {
 			logger.GetLogger().Println("cannot restore the registration record of", derived.GetHex(), ":", err)

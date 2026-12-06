@@ -691,8 +691,8 @@ func TestAddressRevealWithZeroSpareIsRefused(t *testing.T) {
 	if verifyNow(tx) {
 		t.Fatal("an address reveal with a zero spare was accepted")
 	}
-	if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); err == nil {
-		t.Fatal("the reveal lane took an address reveal with a zero spare")
+	if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); !transactionsDefinition.RevealCanNeverApply(err) {
+		t.Fatalf("the reveal lane did not refuse for good an address reveal with a zero spare: %v", err)
 	}
 }
 

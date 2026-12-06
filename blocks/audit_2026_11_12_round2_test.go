@@ -136,13 +136,15 @@ func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), attacker.addr.GetBytes()) {
 		t.Fatalf("after the rewind the earlier binding is not there: %v", err)
 	}
+	requireKeyListsNameTheirOwner(t)
 }
 
 // A vouched registration cannot take a key that is already bound to another
 // identity - not even with the key's proof of possession, and not even inside
 // the block that bound it, where the block check refuses the second
 // registration of the key (KEYS-09) and block application, should it ever be
-// reached, fails instead of dropping the registration.
+// reached, fails instead of dropping the registration. Nor does any other
+// registration, voidable or not: takeover is gone (KEYS-01).
 func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
@@ -158,6 +160,9 @@ func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 	if err := registerPubKey(squat.TxData.Pubkey, 60, true); err == nil {
 		t.Fatal("applying a vouched registration of a key bound elsewhere did not fail")
 	}
+	if err := registerPubKey(squat.TxData.Pubkey, 61, false); err == nil {
+		t.Fatal("applying a non-voidable registration of a key bound elsewhere took the key over")
+	}
 	stored, _ := pubkeys.LoadPubKey(victim.addr.GetBytes())
 	if !bytes.Equal(stored.MainAddress.GetBytes(), victim.addr.GetBytes()) {
 		t.Fatal("the key was rebound to the attacker")
@@ -168,6 +173,7 @@ func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 	if pubkeys.IsRegisteredUnder(attacker.addr, victim.addr) {
 		t.Fatal("the key entered the attacker's key list")
 	}
+	requireKeyListsNameTheirOwner(t)
 }
 
 func unregisteredPrimary(t *testing.T) stageBKey {

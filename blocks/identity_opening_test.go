@@ -374,6 +374,7 @@ func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
 	if verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 3), false, false) {
 		t.Fatal("an opening took a key whose voided record names another identity")
 	}
+	requireKeyListsNameTheirOwner(t)
 }
 
 // Fix round 1, controller ruling: an opening signed by a key of a scheme

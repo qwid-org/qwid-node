@@ -279,12 +279,17 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 	if !bytes.Equal(pk.Address.GetBytes(), pkAddr.GetBytes()) {
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key's address does not derive from it")
 	}
-	// Registered to the sender already: nothing to recover with it. Registered
-	// to ANOTHER identity does not block the reveal - it is signed with the
-	// revealed key, which whoever bound it elsewhere could not do (F-KEY-01).
+	// Registered to the sender already: nothing to recover with it.
 	if stored, err := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); err == nil &&
 		bytes.Equal(stored.MainAddress.GetBytes(), sender.GetBytes()) {
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key is already registered")
+	}
+	// Bound to ANOTHER identity, in force or voided (stage 2B, KEYS-01,
+	// design section 4): a key never moves, so this reveal can never apply
+	// (RevealCanNeverApply). Wallets check before they publish the secret
+	// (recoveryplan asks the node through PUBA).
+	if keyBoundElsewhere(pkAddr, sender, asOf) {
+		return common.Address{}, account.Account{}, fmt.Errorf("revealed key %s is bound to another identity", pkAddr.GetHex())
 	}
 	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
 	if !ok {
@@ -311,8 +316,9 @@ var ErrRevealNoAccount = errors.New("no account for")
 
 // RevealCanNeverApply reports whether err, from RevealBindHeight, says the
 // reveal can never apply on this chain - its commitment consumed or changed,
-// its bind gone or expired, its account opened, its key registered - rather
-// than not yet (bind immature, no account).
+// its bind gone or expired, its account opened, its key registered to it or
+// bound to another identity - rather than not yet (bind immature, no
+// account).
 func RevealCanNeverApply(err error) bool {
 	return err != nil && !errors.Is(err, ErrRevealBindImmature) && !errors.Is(err, ErrRevealNoAccount)
 }

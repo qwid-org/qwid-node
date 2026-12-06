@@ -797,23 +797,24 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// from the identity it serves, exactly as a secondary key always has.
 		addressMatch := false
 		resolvedFromRegistry := false
-		// foreign: the key is registered, but under ANOTHER identity. Binding a
-		// key needs no proof of holding it when another key of the identity
-		// vouches for it, so anyone could bind somebody else's key to itself -
-		// and, the registry holding one identity per key, keep its owner from
-		// ever registering it: a first registration, a committed spare or a
-		// recovery key seen in the mempool (audit 2026-11-12 F-KEY-01). Such a
-		// binding therefore yields to a registration SIGNED WITH THE KEY ITSELF
-		// (the self-registration and committed-spare paths below), and is
-		// refused where no such proof exists (the vouched path).
-		foreign := false
-		if stored, lerr := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); lerr == nil {
-			if bytes.Equal(stored.MainAddress.GetBytes(), senderAddr.GetBytes()) {
-				addressMatch = true
-				resolvedFromRegistry = true
-			} else {
-				foreign = true
+		if stored, lerr := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); lerr == nil &&
+			bytes.Equal(stored.MainAddress.GetBytes(), senderAddr.GetBytes()) {
+			addressMatch = true
+			resolvedFromRegistry = true
+		}
+		// One key, one identity (stage 2B, KEYS-01, design section 4): a key
+		// whose record names another identity as of asOf - in force or voided
+		// by a break - is bound to it for good, and no shape registers it for
+		// anybody else: not an opening, a committed spare, a vouched
+		// registration, nor a reveal (revealedKey). Takeover by a
+		// registration signed with the key itself is gone; a squatter needs
+		// a forged proof of possession.
+		if keyBoundElsewhere(pkAddr, senderAddr, asOf) {
+			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+				logger.GetLogger().Printf("Verify: key %s enclosed by %s is bound to another identity%s",
+					pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
 			}
+			return false
 		}
 		// The per-identity key limit, here and not only when the block is
 		// applied (F-TX-04): a registration over the limit used to verify and
@@ -889,14 +890,13 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		}
 		if spareReveal {
 			addressMatch = true
-			// The pause exemption rests on the key being unpublished; a key
-			// somebody else already put on the chain is public.
-			if !foreign {
-				if primary {
-					effPaused = false
-				} else {
-					effPaused2 = false
-				}
+			// The pause exemption rests on the key being unpublished, which
+			// the commitment to its address and the refusal above of a key
+			// bound elsewhere stand for.
+			if primary {
+				effPaused = false
+			} else {
+				effPaused2 = false
 			}
 		}
 		if !resolvedFromRegistry && !spareReveal && !opening {
@@ -927,13 +927,6 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 					addressMatch = bytes.Equal(pk.MainAddress.GetBytes(), senderAddr.GetBytes())
 					authorised = true
 				}
-			}
-			if authorised && foreign {
-				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-					logger.GetLogger().Printf("Verify: key %s is registered to another identity; sender %s can take it only by signing with it%s",
-						pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
-				}
-				return false
 			}
 			// No pause exemption on this path. The stranded-identity escape
 			// hatch (incident 2026-09-08) admitted a registration signed with

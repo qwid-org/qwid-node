@@ -397,18 +397,22 @@ func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, 
 	return out
 }
 
-// BoundElsewhereAsOf reports whether the key deriving `derived` has a record,
-// registered by block asOf, naming an identity other than `identity` - voided
-// or not (stage 2B, design section 2: an opening never takes such a key). A
-// voided key's record still names its identity, so a forged binding that a
-// break voided keeps the key from openings too.
+// BoundElsewhereAsOf reports whether the key deriving `derived` is bound, as
+// of block asOf, to an identity other than `identity`: it has a key record
+// naming that identity, voided by a break or not (stage 2B, KEYS-01, design
+// section 4). A record never moves (takeover is gone): it is written when the
+// key is first registered and deleted only by a rewind of that registration.
+// So "as of asOf" is "first registered by asOf", read from the registration
+// record's height; with no registration record (genesis) the height is 0.
+// The one record whose height moves is a voided key registered again by its
+// own identity, which takes the new height: between the two registrations
+// this answers false although the key was bound throughout. Only a reader
+// verifying below the registry's height sees that (the fork gate), and the
+// rewind it leads to restores the first height before full validation.
 func BoundElsewhereAsOf(derived, identity common.Address, asOf int64) bool {
-	if h, _ := registration(derived.GetBytes()); asOf != NoHeightLimit && h > asOf {
-		return false
-	}
 	pk, err := LoadPubKey(derived.GetBytes())
-	if err != nil {
+	if err != nil || bytes.Equal(pk.MainAddress.GetBytes(), identity.GetBytes()) {
 		return false
 	}
-	return !bytes.Equal(pk.MainAddress.GetBytes(), identity.GetBytes())
+	return asOf == NoHeightLimit || RegistrationHeight(derived.GetBytes()) <= asOf
 }
