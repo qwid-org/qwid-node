@@ -196,9 +196,8 @@ func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPause
 		}
 	}
 	if !keys.HasSpareCover() && !(carriesKey && pureRegistration) {
-		return "This identity has no spare yet, so it can send nothing but a key registration. Register your key " +
-			"with \"Include Public Key\" (amount 0, to your own address): the registration commits to your spare " +
-			"key's address automatically."
+		return "This identity has no spare yet, so it can send nothing but a key registration. Open the account " +
+			"with \"Register key\" (the opening registration, which commits to your spare key's address)."
 	}
 	return ""
 }

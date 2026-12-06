@@ -71,10 +71,6 @@ func ShowStakingPage() *widgets.QTabWidget {
 	operator.SetChecked(false)
 	widget.Layout().AddWidget(operator)
 
-	pubkeyInclude := widgets.NewQCheckBox(nil)
-	pubkeyInclude.SetText("Public key include in transaction")
-	widget.Layout().AddWidget(pubkeyInclude)
-
 	// connect the clicked signal
 	// and add it to the central widgets layout
 	button = widgets.NewQPushButton2("STAKE", nil)
@@ -161,25 +157,10 @@ func ShowStakingPage() *widgets.QTabWidget {
 		if operator.IsChecked() {
 			isoperator = []byte{1}
 		}
-		// A key travels only in a registration (KEYS-09): the node refuses
-		// this transaction carrying one. Keys are registered from the Send tab.
-		if pubkeyInclude.IsChecked() {
-			v = "Not sent: " + transactionsDefinition.ErrKeyOutsideRegistration.Error()
-			info = &v
-			return
-		}
-		pk := common.PubKey{}
+		// A key travels only in a registration (KEYS-09), sent with "Register
+		// key" on the Send tab: a stake carries none.
 		primary = primaryChb.IsChecked()
-
-		txd := transactionsDefinition.TxData{
-			Recipient:                  ar,
-			Amount:                     am,
-			OptData:                    isoperator,
-			Pubkey:                     pk,
-			LockedAmount:               0,
-			ReleasePerBlock:            0,
-			DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
-		}
+		txd := stakingTxData(ar, am, isoperator)
 		par := transactionsDefinition.TxParam{
 			ChainID:     ChainID,
 			Sender:      MainWallet.MainAddress,

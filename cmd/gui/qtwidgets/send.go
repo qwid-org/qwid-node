@@ -1,7 +1,6 @@
 package qtwidgets
 
 import (
-	"bytes"
 	"encoding/hex"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
@@ -67,9 +66,6 @@ func ShowSendPage() *widgets.QTabWidget {
 	SmartContractData.SetPlaceholderText("Smart Contract Data")
 	widget.Layout().AddWidget(SmartContractData)
 
-	pubkeyInclude := widgets.NewQCheckBox(nil)
-	pubkeyInclude.SetText("Public key include in transaction")
-	widget.Layout().AddWidget(pubkeyInclude)
 	primaryChb := widgets.NewQCheckBox(nil)
 	primaryChb.SetText("Use primary encryption")
 	primaryChb.SetChecked(true)
@@ -228,45 +224,10 @@ func ShowSendPage() *widgets.QTabWidget {
 			}
 		}
 
+		// A key travels only in a registration (KEYS-09), sent with the
+		// "Register key" button below: a transfer carries none.
 		pk := common.PubKey{}
-		if pubkeyInclude.IsChecked() {
-			registerPrimary := primaryChb.IsChecked()
-			if registerPrimary {
-				pk = MainWallet.Account1.PublicKey
-			} else {
-				pk = MainWallet.Account2.PublicKey
-			}
-			// A registration must be signed by a key Verify can check: the
-			// enclosed key itself for a bootstrap, a REGISTERED key otherwise
-			// (incident 2026-09-08; wallet.RegistrationSigningPrimary).
-			primary = registrationSignPrimaryGUI(registerPrimary, registerPrimary)
-			// A paused signing slot admits only a PURE registration (Amount==0);
-			// fail loudly instead of letting the node drop the tx silently.
-			if am != 0 && ((primary && common.IsPaused()) || (!primary && common.IsPaused2())) {
-				v = "Registering a key while its signing scheme is paused must be a pure registration: set the amount to 0 and send again (funds can be moved after the key is registered)."
-				info = &v
-				return
-			}
-			signingPaused := (primary && common.IsPaused()) || (!primary && common.IsPaused2())
-			if am == 0 && len(scData) == 0 && lam == 0 && !signingPaused &&
-				bytes.Equal(ar.GetBytes(), MainWallet.MainAddress.GetBytes()) {
-				spare, rec, ok, err := openingCommitmentsGUI(registerPrimary)
-				if err != nil {
-					v = "Not sent: " + err.Error()
-					info = &v
-					return
-				}
-				if ok {
-					ar, scData = transactionsDefinition.CommitmentRegistration(spare, rec)
-				}
-			}
-		} else {
-			if primaryChb.IsChecked() {
-				primary = true
-			} else {
-				primary = false
-			}
-		}
+		primary = primaryChb.IsChecked()
 
 		txd := transactionsDefinition.TxData{
 			Recipient:                  ar,
@@ -294,15 +255,6 @@ func ShowSendPage() *widgets.QTabWidget {
 			Height:    0,
 			GasPrice:  int64(rand.Intn(0x0000000f)),
 			GasUsage:  0,
-		}
-		// A key travels only in a registration (KEYS-09): a registration
-		// vouched for by the other slot's key goes to the key-register
-		// address with the key's proof of possession; a key on anything else
-		// is refused here.
-		if err := transactionsDefinition.PrepareKeyRegistration(&tx, MainWallet, primary); err != nil {
-			v = "Not sent: " + err.Error()
-			info = &v
-			return
 		}
 		clientrpc.InRPC <- SignMessage([]byte("STAT"))
 		var reply []byte
@@ -354,6 +306,46 @@ func ShowSendPage() *widgets.QTabWidget {
 		info = &v
 	})
 	widget.Layout().AddWidget(button)
+
+	// "Register key": the one way to add a key (KEYS-09) - the account's
+	// opening while it has none, otherwise a vouched registration of the
+	// wallet's key the chain does not hold, or the committed spare's own
+	// registration (keyactions, registerKeyTransaction).
+	buttonRegister := widgets.NewQPushButton2("Register key", nil)
+	buttonRegister.ConnectClicked(func(bool) {
+		v := "Not sent"
+		defer func() {
+			widgets.QMessageBox_Information(nil, "Info", v, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		}()
+		if !MainWallet.Check() && !MainWallet.Check2() {
+			v = "Load wallet first"
+			return
+		}
+		if _, _, err := SetCurrentEncryptions(); err != nil {
+			v = fmt.Sprint("Cannot read the chain's signature schemes: ", err)
+			return
+		}
+		act, tx, err := registerKeyTransaction(MainWallet, nodeCall, common.IsPaused(), common.IsPaused2())
+		if err != nil {
+			v = "Not sent: " + err.Error()
+			return
+		}
+		if err := signTxForNode(&tx, act.SignPrimary); err != nil {
+			v = fmt.Sprint(err)
+			return
+		}
+		msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+		if err != nil {
+			v = fmt.Sprint(err)
+			return
+		}
+		if err := clientrpc.TransactionAccepted(nodeCall(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+			v = "Key registration rejected by node: " + err.Error()
+			return
+		}
+		v = act.Note + "\nRecipient: " + act.Recipient.GetHex() + "\nTx Hash: " + tx.Hash.GetHex()
+	})
+	widget.Layout().AddWidget(buttonRegister)
 
 	hashTx = widgets.NewQLineEdit(nil)
 	hashTx.SetPlaceholderText("Hash transaction to cancel")

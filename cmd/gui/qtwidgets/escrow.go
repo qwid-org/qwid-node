@@ -21,9 +21,6 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	widget := widgets.NewQTabWidget(nil)
 	widget.SetLayout(widgets.NewQVBoxLayout())
 
-	pubkeyInclude := widgets.NewQCheckBox(nil)
-	pubkeyInclude.SetText("Public key include in transaction")
-	widget.Layout().AddWidget(pubkeyInclude)
 	primaryChb := widgets.NewQCheckBox(nil)
 	primaryChb.SetText("Use primary encryption")
 	primaryChb.SetChecked(true)
@@ -53,14 +50,8 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			return
 		}
 
-		// A key travels only in a registration (KEYS-09): the node refuses
-		// this transaction carrying one. Keys are registered from the Send tab.
-		if pubkeyInclude.IsChecked() {
-			v = "Not sent: " + transactionsDefinition.ErrKeyOutsideRegistration.Error()
-			info = &v
-			return
-		}
-		pk := common.PubKey{}
+		// A key travels only in a registration (KEYS-09), sent with "Register
+		// key" on the Send tab: a policy change carries none.
 		primary = primaryChb.IsChecked()
 
 		escrowDelay, err := strconv.ParseInt(delayEscrow1.Text(), 10, 64)
@@ -111,15 +102,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			return
 		}
 
-		txd := transactionsDefinition.TxData{
-			Recipient:               MainWallet.MainAddress,
-			Amount:                  int64(0),
-			OptData:                 []byte{},
-			Pubkey:                  pk,
-			EscrowTransactionsDelay: escrowDelay,
-			MultiSignNumber:         uint8(numMulti),
-			MultiSignAddresses:      multiAddresses_mod,
-		}
+		txd := policyTxData(MainWallet.MainAddress, escrowDelay, uint8(numMulti), multiAddresses_mod)
 		par := transactionsDefinition.TxParam{
 			ChainID:     ChainID,
 			Sender:      MainWallet.MainAddress,
