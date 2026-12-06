@@ -25,7 +25,7 @@ import (
 
 func pendingMissing(t *testing.T, want int, why string) {
 	t.Helper()
-	if got := outstandingMissingTxCount(); got != want {
+	if got := pendingBodyRequestCount(); got != want {
 		t.Fatalf("%s: %d hashes requested, want %d", why, got, want)
 	}
 }
@@ -385,7 +385,7 @@ func TestRunPruneIgnoresFallbackSlots(t *testing.T) {
 		for _, h := range first[p*per : (p+1)*per] {
 			slot = append(slot, common.GetHashFromBytes(h))
 		}
-		transactionServices.ExpectFallbackBodies([4]byte{198, 18, 1, byte(p)}, slot[0], 60, slot)
+		transactionServices.ExpectFallbackBodies([4]byte{198, 18, 1, byte(p)}, slot[0], transactionServices.FallbackTip{Height: 60}, slot)
 	}
 	next := txHash(0x78)
 	if due, _, _ := dueMissingTxRequests([][]byte{next}, now); len(due) != 1 {
@@ -468,5 +468,66 @@ func TestFallbackCatchUpIsNeverDelayed(t *testing.T) {
 	OnMessage(requestedPeer, shMessage(heightsFrom(61, 2), batch[1:]))
 	if !transactionServices.BodyExpected(b.Hash.GetBytes()) {
 		t.Fatal("the next h+1 after our tip advanced was not requested at once")
+	}
+}
+
+// Fix round 4 (M1): a peer's never-answered fallback request throttles
+// header requests to THAT peer only, and leaves with its slot's header.
+func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	x, y := [4]byte{198, 18, 9, 1}, [4]byte{198, 18, 9, 2}
+	hs := bogusHashes(2, 0xC1)
+	header := hs[0]
+	tip := transactionServices.FallbackTip{Height: 60}
+	if !transactionServices.ExpectFallbackBodies(x, header, tip, hs) {
+		t.Fatal("slot refused")
+	}
+	missing := [][]byte{hs[0].GetBytes(), hs[1].GetBytes()}
+	if due, _, _ := dueFallbackRequests(x, header, missing, time.Now()); len(due) != 2 {
+		t.Fatalf("%d due, want 2", len(due))
+	}
+	if n := outstandingMissingTxCount(); n != 0 {
+		t.Fatalf("the run count includes fallback requests: %d", n)
+	}
+	lastHeaderRequestMutex.Lock()
+	lastHeaderRequest[x] = time.Now().Add(-2 * headerRequestMinInterval)
+	lastHeaderRequest[y] = time.Now().Add(-2 * headerRequestMinInterval)
+	lastHeaderRequestMutex.Unlock()
+	t.Cleanup(func() {
+		lastHeaderRequestMutex.Lock()
+		delete(lastHeaderRequest, x)
+		delete(lastHeaderRequest, y)
+		lastHeaderRequestMutex.Unlock()
+	})
+	if !allowHeaderRequest(y) {
+		t.Fatal("another peer's fallback request throttled our header request to y")
+	}
+	if allowHeaderRequest(x) {
+		t.Fatal("x's own outstanding fallback request did not throttle requests to x")
+	}
+	// The slot takes the next header (our tip moved): x's request is gone.
+	next := bogusHashes(1, 0xC2)
+	if !transactionServices.ExpectFallbackBodies(x, next[0], transactionServices.FallbackTip{Height: 61}, next) {
+		t.Fatal("next header refused")
+	}
+	if fallbackRequestPending(x) {
+		t.Fatal("x's fallback request outlived its slot's header")
+	}
+}
+
+// Fix round 4 (M1): applying the fallback header's block clears its request.
+func TestAppliedFallbackBlockClearsItsRequest(t *testing.T) {
+	withFreshMissingTx(t)
+	missingTxMutex.Lock()
+	fallbackMissing[[4]byte{198, 18, 9, 3}] = fallbackRequest{header: bogusHashes(1, 0xC3)[0], missing: 1, lastRequest: time.Now()}
+	missingTxMutex.Unlock()
+	dropFallbackRequestsFor(bogusHashes(1, 0xC3)[0])
+	missingTxMutex.Lock()
+	n := len(fallbackMissing)
+	missingTxMutex.Unlock()
+	if n != 0 {
+		t.Fatal("the applied block's fallback request stayed")
 	}
 }

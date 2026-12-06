@@ -58,8 +58,11 @@ var (
 	// one per peer, apart from missingTx (stage 2C task 9, fix round 1): a
 	// peer's next fallback header replaces it, so fallback headers never take
 	// places of the verified run's hashes. Entries exist only for peers whose
-	// fallback slot was accepted (connected sync peers) and are forgotten
-	// after missingTxForget.
+	// fallback slot was accepted (connected sync peers) and live only while
+	// that slot stands and serves their header (fix round 4): replaced,
+	// refused, dropped or applied, the entry goes (pruneFallbackLocked,
+	// dropFallbackRequestsFor). An entry throttles header requests to its
+	// own peer only (allowHeaderRequest), never the verified run's.
 	fallbackMissing = map[[4]byte]fallbackRequest{}
 )
 
@@ -78,11 +81,7 @@ type fallbackRequest struct {
 func dueFallbackRequests(addr [4]byte, header common.Hash, missing [][]byte, now time.Time) (due, escalate [][]byte, recycle bool) {
 	missingTxMutex.Lock()
 	defer missingTxMutex.Unlock()
-	for p, r := range fallbackMissing {
-		if now.Sub(r.lastRequest) > missingTxForget {
-			delete(fallbackMissing, p)
-		}
-	}
+	pruneFallbackLocked()
 	r := fallbackMissing[addr]
 	if r.header != header {
 		r = fallbackRequest{header: header}
@@ -183,14 +182,63 @@ func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalat
 	return due, escalate, recycle
 }
 
-// outstandingMissingTxCount reports how many transaction hashes are currently
-// being chased. Non-zero means a batch is waiting on its transactions - the
-// moment when redundant header re-requests hurt the most, because every one of
-// them makes the peer resend a multi-MB sh batch over the same link the bx
-// answers need.
+// outstandingMissingTxCount reports how many transaction hashes of the
+// verified run are currently being chased. Non-zero means a batch is waiting
+// on its transactions - the moment when redundant header re-requests hurt
+// the most, because every one of them makes the peer resend a multi-MB sh
+// batch over the same link the bx answers need. Fallback requests are not
+// counted: any registered key can make one, and it throttles only its own
+// peer (fallbackRequestPending; fix round 4).
 func outstandingMissingTxCount() int {
 	missingTxMutex.Lock()
 	defer missingTxMutex.Unlock()
+	return len(missingTx)
+}
+
+// pruneFallbackLocked drops the fallback requests whose slot no longer
+// stands or serves their header. The caller holds missingTxMutex.
+func pruneFallbackLocked() {
+	for p, r := range fallbackMissing {
+		if !transactionServices.FallbackSlotHolds(p, r.header) {
+			delete(fallbackMissing, p)
+		}
+	}
+}
+
+// fallbackRequestPending reports whether addr's fallback header still waits
+// for bodies - a reason to throttle header requests to addr alone.
+func fallbackRequestPending(addr [4]byte) bool {
+	missingTxMutex.Lock()
+	defer missingTxMutex.Unlock()
+	r, ok := fallbackMissing[addr]
+	if !ok {
+		return false
+	}
+	if !transactionServices.FallbackSlotHolds(addr, r.header) {
+		delete(fallbackMissing, addr)
+		return false
+	}
+	return r.missing > 0
+}
+
+// dropFallbackRequestsFor drops the fallback requests of a header whose
+// block was just applied.
+func dropFallbackRequestsFor(header common.Hash) {
+	missingTxMutex.Lock()
+	defer missingTxMutex.Unlock()
+	for p, r := range fallbackMissing {
+		if r.header == header {
+			delete(fallbackMissing, p)
+		}
+	}
+}
+
+// pendingBodyRequestCount is every hash being chased - the run's and the
+// fallback headers' (tests and logs).
+func pendingBodyRequestCount() int {
+	missingTxMutex.Lock()
+	defer missingTxMutex.Unlock()
+	pruneFallbackLocked()
 	n := len(missingTx)
 	for _, r := range fallbackMissing {
 		n += r.missing

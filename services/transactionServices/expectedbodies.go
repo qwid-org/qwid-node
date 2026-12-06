@@ -199,27 +199,48 @@ func takeExpected(h []byte) bool {
 // the old header that were stored for this slot and claimed by nothing
 // since (no run header, no live request, no other slot) have their sweep
 // window ended; a slot of a source that is no longer connected is dropped
-// alike. So fallback headers can never refuse or evict the run's
-// hashes, and what they make a node store is one header per peer.
+// alike. So fallback headers can never refuse or evict the run's hashes,
+// and what they make a node store is one standing header per source IP
+// (plus the replaced ones until the next sweep; see fallbackReplaceInterval).
 type fallbackSlot struct {
 	hashes map[[common.HashLength]byte]struct{}
 	list   []common.Hash
 	at     time.Time
-	// header is the block hash the slot serves, tip our height when it took
-	// it and since when it serves it: a DIFFERENT header replaces it on the
-	// same tip only fallbackReplaceInterval after that (fix round 3).
+}
+
+// FallbackTip is our tip a fallback header extends: its height and hash
+// (fix round 4 - a different block of ours at the same height is a new tip).
+type FallbackTip struct {
+	Height int64
+	Hash   common.Hash
+}
+
+// replaceClock is a source IP's replacement record: the header it was last
+// given, on which tip of ours, and since when. It is the IP's, not the
+// slot's - it outlives a dropped slot, so a reconnect does not reset it
+// (fix round 4).
+type replaceClock struct {
 	header common.Hash
-	tip    int64
+	tip    FallbackTip
 	since  time.Time
 }
 
+// maxFallbackClocks caps the replacement records: one per source IP that
+// holds a slot or was given a header within fallbackReplaceInterval. Slots
+// are at most one per source IP with a sync connection -
+// MaxInboundConnectionsPerTopic (64) inbound IPs plus our outbound peers -
+// so 4 x 70 leaves room for reconnect churn; a source IP beyond it is given
+// no slot until records expire (no penalty, sync retries).
+var maxFallbackClocks = 4 * (common.MaxInboundConnectionsPerTopic + 6)
+
 type fallbackSet struct {
-	mu    sync.Mutex
-	slots map[[4]byte]*fallbackSlot
+	mu     sync.Mutex
+	slots  map[[4]byte]*fallbackSlot
+	clocks map[[4]byte]replaceClock
 }
 
 var (
-	fallbackBodies = &fallbackSet{slots: map[[4]byte]*fallbackSlot{}}
+	fallbackBodies = &fallbackSet{slots: map[[4]byte]*fallbackSlot{}, clocks: map[[4]byte]replaceClock{}}
 	// syncPeerConnected reports whether source IP ip holds a sync connection.
 	syncPeerConnected = func(ip [4]byte) bool { return tcpip.IsTransportConnected(tcpip.SyncTopic, ip) }
 )
@@ -284,8 +305,9 @@ func (f *fallbackSet) endUnheld(dropped []endedSlot, now time.Time) {
 
 // register gives the slot of peer's source IP to the header listing hashes,
 // replacing the header it held. It refuses a source with no sync
-// connection.
-func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip int64, hashes []common.Hash) bool {
+// connection, a different header within fallbackReplaceInterval on our
+// unchanged tip, and a new source IP while maxFallbackClocks records stand.
+func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) bool {
 	ip := sourceIP(peer)
 	now := expectedBodiesNow()
 	if len(hashes) > int(common.MaxTransactionsPerBlock) {
@@ -308,24 +330,35 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip int64, hash
 		f.endUnheld(dropped, now)
 		return false
 	}
+	// The replacement rule (fix rounds 3-4), on the IP's record, which
+	// outlives the slot: the same header is a renewal; a different one on
+	// our unchanged tip waits fallbackReplaceInterval; a new tip of ours,
+	// or no record (empty slot, or expired), lets it in at once.
+	for p, c := range f.clocks {
+		if _, standing := f.slots[p]; !standing && now.Sub(c.since) >= fallbackReplaceInterval {
+			delete(f.clocks, p)
+		}
+	}
 	since := now
-	if old, ok := f.slots[ip]; ok {
-		// A lapsed slot counts as empty and takes any header (its bodies
-		// are ended below, as a replaced slot's are).
+	if c, ok := f.clocks[ip]; ok {
 		switch {
-		case now.Sub(old.at) > expectedBodyForget:
-		case old.header == header:
-			since = old.since // a renewal: the replacement clock runs on
-		case old.tip == tip && now.Sub(old.since) < fallbackReplaceInterval:
+		case c.header == header:
+			since = c.since // a renewal: the replacement clock runs on
+		case c.tip == tip && now.Sub(c.since) < fallbackReplaceInterval:
 			// A different header on our unchanged tip, too early: ignored,
 			// the slot's expectations stay (no penalty).
 			f.mu.Unlock()
 			f.endUnheld(dropped, now)
 			return false
 		}
+	} else if len(f.clocks) >= maxFallbackClocks {
+		f.mu.Unlock()
+		f.endUnheld(dropped, now)
+		return false
 	}
+	f.clocks[ip] = replaceClock{header: header, tip: tip, since: since}
 	nsl := &fallbackSlot{hashes: make(map[[common.HashLength]byte]struct{}, len(hashes)),
-		list: append([]common.Hash(nil), hashes...), at: now, header: header, tip: tip, since: since}
+		list: append([]common.Hash(nil), hashes...), at: now}
 	for _, h := range hashes {
 		nsl.hashes[[common.HashLength]byte(h)] = struct{}{}
 	}
@@ -387,14 +420,50 @@ func (f *fallbackSet) count() int {
 func (f *fallbackSet) clear() {
 	f.mu.Lock()
 	f.slots = map[[4]byte]*fallbackSlot{}
+	f.clocks = map[[4]byte]replaceClock{}
 	f.mu.Unlock()
+}
+
+// holds reports whether the standing slot of peer's source IP serves header.
+func (f *fallbackSet) holds(peer [4]byte, header common.Hash) bool {
+	ip := sourceIP(peer)
+	now := expectedBodiesNow()
+	var dropped []endedSlot
+	f.mu.Lock()
+	sl, ok := f.slots[ip]
+	held := false
+	if ok {
+		var live bool
+		live, dropped = f.liveLocked(ip, sl, now)
+		held = live && f.clocks[ip].header == header
+	}
+	f.mu.Unlock()
+	f.endUnheld(dropped, now)
+	return held
+}
+
+// FallbackSlotHolds reports whether the fallback slot of peer's source IP
+// stands and serves header - the sync bookkeeping of a fallback request
+// lives only as long as that (fix round 4).
+func FallbackSlotHolds(peer [4]byte, header common.Hash) bool {
+	return fallbackBodies.holds(peer, header)
+}
+
+func fallbackClockCount() int {
+	fallbackBodies.mu.Lock()
+	defer fallbackBodies.mu.Unlock()
+	return len(fallbackBodies.clocks)
 }
 
 // ExpectFallbackBodies gives the fallback slot of peer's source IP to the
 // h+1 header listing hashes - one that passed only the signature-and-link
 // check - replacing the header it held. It returns false, and expects
-// nothing, when that source holds no sync connection.
-func ExpectFallbackBodies(peer [4]byte, header common.Hash, tip int64, hashes []common.Hash) bool {
+// nothing (the slot keeps what it held), when that source holds no sync
+// connection, when the header differs from the slot's and our tip (height
+// and hash) is the one it was given its header on less than
+// fallbackReplaceInterval ago, or when maxFallbackClocks other source IPs
+// hold replacement records.
+func ExpectFallbackBodies(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) bool {
 	return fallbackBodies.register(peer, header, tip, hashes)
 }
 
@@ -402,7 +471,9 @@ func ExpectFallbackBodies(peer [4]byte, header common.Hash, tip int64, hashes []
 // against a DIFFERENT one while our tip stands still (the header-request
 // throttle's 15 s, headerRequestFetchingInterval in syncService). A new tip
 // of ours lets the next h+1 in at once, the same header re-sent is a renewal,
-// and an empty slot always takes its first header. So a source gets at most
+// and a source with no record (never given one, or expired) takes its first
+// header. The record is the source IP's and outlives its slot, so a
+// reconnect does not reset it (fix round 4). So a source gets at most
 // 1 + PeriodicSweepInterval/15 s = 5 fallback headers stored in a sweep
 // interval while our tip stands still (fix round 3).
 const fallbackReplaceInterval = 15 * time.Second

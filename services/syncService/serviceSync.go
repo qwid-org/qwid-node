@@ -222,7 +222,9 @@ var (
 // and if so records it. Bounded by the peer set, so the map cannot grow.
 func allowHeaderRequest(addr [4]byte) bool {
 	interval := headerRequestMinInterval
-	if outstandingMissingTxCount() > 0 {
+	// The run's missing bodies throttle every peer; a fallback header's
+	// only its own peer's (fix round 4).
+	if outstandingMissingTxCount() > 0 || fallbackRequestPending(addr) {
 		interval = headerRequestFetchingInterval
 	}
 	lastHeaderRequestMutex.Lock()

@@ -218,7 +218,12 @@ type solicitedBody struct {
 // (after the block, or at the end of its batch), so between two sweeps the
 // tip stands still and the slot takes at most 1 + 60 s / 15 s = 5 headers.
 // That is at most 6 x 5000 = 30,000 bodies per IP (the live header and the
-// 5 taken), the replaced ones gone at the next sweep. In bytes that is
+// 5 taken), the replaced ones gone at the next sweep. The 15 s record is
+// the source IP's and outlives its slot, so a reconnect does not reset it
+// (fix round 4). Globally there is at most one slot per source IP holding a
+// sync connection: MaxInboundConnectionsPerTopic (64) inbound IPs plus our
+// outbound peers (MaxPeersConnected, 6), so at most 70 x 30,000 =
+// 2,100,000 fallback bodies between two sweeps. In bytes that is
 // bounded by the IP's delivery bandwidth over the interval; there is no
 // per-body size cap at decode.
 

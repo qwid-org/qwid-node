@@ -366,7 +366,7 @@ func TestUnverifiedHeaderDoesNotFeedMissingTx(t *testing.T) {
 
 	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
 
-	if n := outstandingMissingTxCount(); n != 0 {
+	if n := pendingBodyRequestCount(); n != 0 {
 		t.Fatalf("an unsigned header put %d hashes into the missing-tx bookkeeping", n)
 	}
 }
@@ -383,7 +383,7 @@ func TestSignedHeaderWithSwappedTxListDoesNotFeedMissingTx(t *testing.T) {
 
 	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
 
-	if n := outstandingMissingTxCount(); n != 0 {
+	if n := pendingBodyRequestCount(); n != 0 {
 		t.Fatalf("a header with a swapped transaction list put %d hashes into the bookkeeping", n)
 	}
 }
@@ -398,7 +398,7 @@ func TestAuthenticHeaderFeedsMissingTx(t *testing.T) {
 
 	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
 
-	if n := outstandingMissingTxCount(); n != 3 {
+	if n := pendingBodyRequestCount(); n != 3 {
 		t.Fatalf("missing-tx bookkeeping holds %d hashes, want the block's 3", n)
 	}
 }

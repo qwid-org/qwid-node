@@ -277,6 +277,15 @@ refused (fix round 1).
   apart) a slot takes at most 1 + 60/15 = 5 headers. Bound per source IP: the live
   header and the 5 taken, 6 x 5000 = 30,000 bodies, the replaced ones gone at the next
   sweep.
+- Fix round 4: the 15 s record (header, tip as height and hash, since) is the source
+  IP's and outlives its slot - a reconnect does not reset it; records expire 15 s after
+  their header was taken unless the IP holds a slot, at most 4 x (64 + 6) = 280 stand.
+  A fallback request record throttles header requests to its own peer only (the run's
+  count no longer includes it) and goes when its slot is replaced, refused, dropped or
+  its block applies. Global bound: one slot per source IP with a sync connection, at
+  most 64 inbound IPs (`MaxInboundConnectionsPerTopic`) + 6 outbound peers
+  (`MaxPeersConnected`) = 70 slots, so 70 x 30,000 = 2,100,000 fallback bodies between
+  two sweeps.
 
 ### 7. Task 0: carried from the 2B final re-review
 

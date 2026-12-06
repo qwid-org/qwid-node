@@ -984,7 +984,12 @@ func OnMessage(addr [4]byte, m []byte) {
 			// on our unchanged tip - fix round 3) only matters when
 			// something is missing: a complete header needs no expectation
 			// (fix round 2).
-			slotted := fallback && transactionServices.ExpectFallbackBodies(addr, block.BlockHash, h, block.TransactionsHashes)
+			slotted := fallback && transactionServices.ExpectFallbackBodies(addr, block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: parent.BlockHash}, block.TransactionsHashes)
+			if fallback && !slotted {
+				// Refused: addr's request record goes unless it is for the
+				// header its slot still serves (fix round 4).
+				fallbackRequestPending(addr)
+			}
 			mayFetch := slotted || index <= aheadTop
 			if mayFetch {
 				// Its batch is still being fetched: keep the bodies already
@@ -1322,6 +1327,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			// Its transactions are included: their request bookkeeping goes
 			// now, not after missingTxForget (fix round 2).
 			dropMissingTxFor(block.TransactionsHashes)
+			dropFallbackRequestsFor(block.BlockHash)
 			// Accounts/staking/EVM snapshots are stored once per batch in the
 			// deferred store above - marshaling the full account history for
 			// every single block was where nearly all sync time went.

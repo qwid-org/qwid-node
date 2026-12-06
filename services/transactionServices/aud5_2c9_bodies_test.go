@@ -351,7 +351,7 @@ func slotHeader(hashes []common.Hash) common.Hash {
 
 func expectSlot(peer [4]byte, hashes []common.Hash) bool {
 	slotTestTip++
-	return ExpectFallbackBodies(peer, slotHeader(hashes), slotTestTip, hashes)
+	return ExpectFallbackBodies(peer, slotHeader(hashes), tipAt(slotTestTip), hashes)
 }
 
 // Fix round 3: on an unchanged tip, a source's slot takes a DIFFERENT header
@@ -361,21 +361,21 @@ func TestEarlyDifferentFallbackHeaderIsIgnored(t *testing.T) {
 	withConnectedPeers(t, map[[4]byte]bool{a: true})
 	now := withBodyClocks(t)
 	first, second := fallbackHashes(0x41, 2), fallbackHashes(0x42, 2)
-	if !ExpectFallbackBodies(a, slotHeader(first), 60, first) {
+	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first) {
 		t.Fatal("an empty slot refused its first header")
 	}
 	*now = now.Add(5 * time.Second)
-	if !ExpectFallbackBodies(a, slotHeader(first), 60, first) {
+	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first) {
 		t.Fatal("the same header re-sent was refused")
 	}
-	if ExpectFallbackBodies(a, slotHeader(second), 60, second) {
+	if ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
 		t.Fatal("a different header replaced the slot within the interval on an unchanged tip")
 	}
 	if !BodyExpected(first[0].GetBytes()) || BodyExpected(second[0].GetBytes()) {
 		t.Fatal("an ignored header changed the slot's expectations")
 	}
 	*now = now.Add(fallbackReplaceInterval)
-	if !ExpectFallbackBodies(a, slotHeader(second), 60, second) {
+	if !ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
 		t.Fatal("a different header was refused after the interval")
 	}
 	if BodyExpected(first[0].GetBytes()) || !BodyExpected(second[0].GetBytes()) {
@@ -390,8 +390,8 @@ func TestTipChangeReplacesFallbackSlotAtOnce(t *testing.T) {
 	withConnectedPeers(t, map[[4]byte]bool{a: true})
 	withBodyClocks(t) // time stands still
 	h61, h62 := fallbackHashes(0x43, 1), fallbackHashes(0x44, 1)
-	ExpectFallbackBodies(a, slotHeader(h61), 60, h61)
-	if !ExpectFallbackBodies(a, slotHeader(h62), 61, h62) {
+	ExpectFallbackBodies(a, slotHeader(h61), tipAt(60), h61)
+	if !ExpectFallbackBodies(a, slotHeader(h62), tipAt(61), h62) {
 		t.Fatal("the next h+1 after our tip advanced was held back")
 	}
 }
@@ -437,7 +437,7 @@ func TestFallbackFloodStaysWithinTheBound(t *testing.T) {
 			n++
 			bodies, hs = append(bodies, tx), append(hs, tx.Hash)
 		}
-		ExpectFallbackBodies(a, slotHeader(hs), 60, hs)
+		ExpectFallbackBodies(a, slotHeader(hs), tipAt(60), hs)
 		OnMessage([4]byte{198, 51, 100, 24}, bxMessage(bodies...))
 		all = append(all, bodies...)
 		*now = now.Add(time.Second)
@@ -460,5 +460,91 @@ func TestFallbackFloodStaysWithinTheBound(t *testing.T) {
 	}
 	if stored > perHeader {
 		t.Fatalf("%d bodies left after the sweep, want at most the live header's %d", stored, perHeader)
+	}
+}
+
+// tipAt is a tip of ours at height h, its hash derived from h.
+func tipAt(h int64) FallbackTip {
+	var b common.Hash
+	b[0], b[1], b[2] = 0x7E, byte(h>>8), byte(h)
+	return FallbackTip{Height: h, Hash: b}
+}
+
+// Fix round 4 (M2): the replacement clock is the source IP's and outlives a
+// dropped slot - a reconnect does not let a different header in early.
+func TestReconnectDoesNotResetTheReplaceClock(t *testing.T) {
+	a := [4]byte{10, 0, 0, 11}
+	connected := map[[4]byte]bool{a: true}
+	withConnectedPeers(t, connected)
+	now := withBodyClocks(t)
+	first, second := fallbackHashes(0x51, 2), fallbackHashes(0x52, 2)
+	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first) {
+		t.Fatal("an empty slot refused its first header")
+	}
+	connected[a] = false
+	if n := fallbackSlotCount(); n != 0 {
+		t.Fatalf("%d slots after the source left, want 0", n)
+	}
+	connected[a] = true
+	*now = now.Add(5 * time.Second)
+	if ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
+		t.Fatal("a reconnect let a different header in within the interval on an unchanged tip")
+	}
+	*now = now.Add(fallbackReplaceInterval)
+	if !ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
+		t.Fatal("a different header was refused after the interval")
+	}
+}
+
+// Fix round 4: the tip is compared by height AND hash - a different block of
+// ours at the same height (a fork adopted) is a new tip.
+func TestEqualHeightDifferentTipHashReplacesAtOnce(t *testing.T) {
+	a := [4]byte{10, 0, 0, 12}
+	withConnectedPeers(t, map[[4]byte]bool{a: true})
+	withBodyClocks(t)
+	first, second := fallbackHashes(0x53, 1), fallbackHashes(0x54, 1)
+	ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first)
+	other := tipAt(60)
+	other.Hash[31] = 0x01
+	if !ExpectFallbackBodies(a, slotHeader(second), other, second) {
+		t.Fatal("a new tip of ours at the same height did not let the next header in")
+	}
+	if ExpectFallbackBodies(a, slotHeader(first), other, first) {
+		t.Fatal("a different header was taken early on the unchanged (same-hash) tip")
+	}
+}
+
+// Fix round 4: the per-IP replacement records are bounded - at most
+// maxFallbackClocks, and a record leaves fallbackReplaceInterval after its
+// header was taken unless the IP still holds a slot.
+func TestFallbackReplaceClocksAreBounded(t *testing.T) {
+	connected := map[[4]byte]bool{}
+	withConnectedPeers(t, connected)
+	now := withBodyClocks(t)
+	for i := 0; i < maxFallbackClocks; i++ {
+		p := [4]byte{10, 1, byte(i >> 8), byte(i)}
+		connected[p] = true
+		hs := fallbackHashes(0x55, 1)
+		hs[0][5], hs[0][6] = byte(i>>8), byte(i)
+		if !ExpectFallbackBodies(p, slotHeader(hs), tipAt(60), hs) {
+			t.Fatalf("source %d refused below the cap", i)
+		}
+		connected[p] = false // leaves: its slot goes, its record stays
+	}
+	extra := [4]byte{10, 2, 0, 1}
+	connected[extra] = true
+	hs := fallbackHashes(0x56, 1)
+	if ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), hs) {
+		t.Fatal("a source beyond the record cap took a slot")
+	}
+	if n := fallbackClockCount(); n > maxFallbackClocks {
+		t.Fatalf("%d replacement records, cap %d", n, maxFallbackClocks)
+	}
+	*now = now.Add(fallbackReplaceInterval)
+	if !ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), hs) {
+		t.Fatal("expired records were not pruned")
+	}
+	if n := fallbackClockCount(); n != 1 {
+		t.Fatalf("%d replacement records after the interval, want 1 (the standing slot's)", n)
 	}
 }
