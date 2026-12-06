@@ -24,12 +24,18 @@ func (tx Transaction) IsApproval() bool {
 // HeldPoolOf mirrors where block application puts tx, given its sender's
 // account (exists=false: no account): the escrow pool (an escrow account's
 // transfer or commitment change), the multisig pool (a multisig account's, or
-// an approval), or neither. A bind, a reveal and a vouched registration
-// (KEYS-09) are never held. Neither is an opening, which this function cannot
-// tell from a commitment change without the key registry: the node asks
+// an approval), or neither. A bind, a reveal, a vouched registration
+// (KEYS-09) and a pure registration - which Verify accepts only as the
+// committed spare registering itself - are never held: like a reveal, the
+// committed spare's authority is the commitment match and it moves nothing,
+// so it registers when its block applies and pays no hold fee (stage 2B
+// final fix wave N3; held, an escrow hot account waited out its delay after
+// a pause). Neither is an opening, which this function cannot tell from a
+// commitment change without the key registry: the node asks
 // blocks.heldPoolOf, a wallet ApplyHoldFeeFromAccount.
 func HeldPoolOf(tx Transaction, acc account.Account, exists bool) int {
-	if tx.IsRecoveryBind() || tx.IsRecoveryReveal() || tx.IsVouchedRegistration() {
+	if tx.IsRecoveryBind() || tx.IsRecoveryReveal() || tx.IsVouchedRegistration() ||
+		(tx.isPureRegistration() && len(tx.TxData.Pubkey.GetBytes()) > 0) {
 		return HeldNone
 	}
 	if tx.IsCommitmentRegistration() {

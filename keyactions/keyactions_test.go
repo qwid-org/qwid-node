@@ -334,8 +334,9 @@ func TestRegisterKeyRefusals(t *testing.T) {
 	}
 }
 
-// From an escrow account: an opening is never held (no hold fee); a
-// commitment change of a key holder pays its hold.
+// From an escrow account: an opening is never held (no hold fee), nor is the
+// committed spare's own registration; a commitment change of a key holder
+// pays its hold.
 func TestBuildChargesTheHoldOnlyWhereTheNodeHolds(t *testing.T) {
 	w := identityWallet(t, false)
 	acc := account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}
@@ -361,6 +362,25 @@ func TestBuildChargesTheHoldOnlyWhereTheNodeHolds(t *testing.T) {
 	}
 	if !transactionsDefinition.PaysHoldFee(tx, common.HeldTxFeePerWeek) {
 		t.Fatal("a commitment change from an escrow account did not pay its hold")
+	}
+	// The committed spare's own registration is never held (final fix wave
+	// N3): from an escrow account, as from a multisig one, no hold fee.
+	spareKeys := registered(key(w.Account1, true))
+	spareKeys.SpareCommit = w.Account2.Address
+	multisig := account.Account{Address: w.MainAddress.ByteValue, MultiSignNumber: 1,
+		MultiSignAddresses: [][common.AddressLength]byte{{9}}}
+	for name, policy := range map[string]account.Account{"escrow": acc, "multisig": multisig} {
+		spare, err := RegisterKey(w, spareKeys, true, true, false)
+		if err != nil || spare.Kind != CommittedSpare {
+			t.Fatalf("%s: kind %s err %v", name, spare.Kind, err)
+		}
+		tx, err = Build(w, spare, spareKeys, 1, policy.Marshal())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if transactionsDefinition.PaysHoldFee(tx, common.HeldTxFeePerWeek) {
+			t.Fatalf("%s: the committed spare's registration paid a hold fee", name)
+		}
 	}
 }
 

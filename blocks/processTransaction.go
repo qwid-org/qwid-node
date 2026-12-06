@@ -930,7 +930,13 @@ func ProcessTransaction(tx transactionsDefinition.Transaction, height int64, blo
 		// back-date the transfer and skip the cancellation window.
 		// A transfer that cannot be held must not be charged and lost (audit
 		// 2026-11-12 F-POOL-01): it fails, and the block check keeps it out.
-		if senderAcc.TransactionDelay > 0 && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
+		// The committed spare's own pure registration is never held (N3,
+		// transactionsDefinition.HeldPoolOf): its key registered with the
+		// block (ProcessBlockPubKey) and it moves nothing.
+		pureRegistration := tx.IsPureRegistration() && len(tx.TxData.Pubkey.GetBytes()) > 0
+		if pureRegistration {
+			// Amount 0 to itself: nothing to move or hold; the fee below.
+		} else if senderAcc.TransactionDelay > 0 && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
 			tx.Height = height
 			if !transactionsPool.AddEscrowTransaction(tx) {
 				return fmt.Errorf("%w: escrow transfer %x", errPendingPoolFull, tx.Hash.GetBytes()[:8])
