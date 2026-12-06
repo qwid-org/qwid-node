@@ -663,9 +663,7 @@ func handleGTBL(byt []byte, reply *[]byte) {
 		addr.Init(byt[:common.AddressLength])
 		coin := common.Address{}
 		coin.Init(byt[common.AddressLength : 2*common.AddressLength])
-		inputs := stateDB.BalanceOfFunc
-		ba := common.LeftPadBytes(addr.GetBytes(), 32)
-		inputs = append(inputs, ba...)
+		inputs := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(addr.GetBytes(), 32)...)
 
 		h := common.GetHeight()
 

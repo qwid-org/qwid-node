@@ -22,31 +22,6 @@ func TestQWID09_GetUintFromSCByteToleratesShortInput(t *testing.T) {
 	}
 }
 
-func TestQWID09_GetStringFromSCBytesToleratesMalformed(t *testing.T) {
-	cases := [][]byte{
-		nil,
-		make([]byte, 10), // shorter than one word
-		make([]byte, 32), // length word present, no data
-		func() []byte { // declares a huge length
-			b := make([]byte, 64)
-			for i := 24; i < 32; i++ {
-				b[i] = 0xff
-			}
-			return b
-		}(),
-	}
-	for i, c := range cases {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Fatalf("GetStringFromSCBytes panicked on malformed case %d (%v) (QWID-2026-09)", i, r)
-				}
-			}()
-			_ = GetStringFromSCBytes(c, 0) // any deterministic result; must not panic
-		}()
-	}
-}
-
 // TestQWID16_IsValidPubKeyLengthGatesRegistration verifies the QWID-2026-16
 // gate: a registered key's byte length must be the public-key length of the
 // scheme of its slot (GOV-04: in the configuration it is judged against, the

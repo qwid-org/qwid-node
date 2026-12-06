@@ -9,7 +9,6 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	vm "github.com/qwid-org/qwid-node/core/evm"
-	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
 )
 
@@ -33,13 +32,19 @@ func TestRPCViewGasCapped(t *testing.T) {
 	addr := evm05Deploy(t, sender, countdownRuntime(80_000), 1)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 
-	// Block application's view is unchanged: it has MaxGasUsage.
-	_, _, _, _, left, err := GetViewFunctionReturns(addr, nil, bl)
+	// As a transaction with MaxGasUsage the loop completes, above the RPC limit.
+	call := evmDeployTx(sender, []byte{0}, common.MaxGasUsage, 3)
+	call.TxData.Recipient = addr
+	_, _, _, left, err := EvaluateSC(call, bl)
 	if err != nil {
-		t.Fatalf("the consensus view of a 2.1M-gas loop failed: %v", err)
+		t.Fatalf("a 2.1M-gas loop failed with MaxGasUsage: %v", err)
 	}
 	if used := uint64(common.MaxGasUsage) - left; used <= uint64(common.RPCViewGasLimit) {
 		t.Fatalf("the loop used %d gas, the test needs more than RPCViewGasLimit", used)
+	}
+	// Block application's implicit view stops at ImplicitViewGas (stage 2D).
+	if _, used, err := implicitView(addr, nil, bl); !errors.Is(err, vm.ErrOutOfGas) || used != uint64(common.ImplicitViewGas) {
+		t.Fatalf("an implicit view of a 2.1M-gas loop: used %d, %v; want out of gas at ImplicitViewGas", used, err)
 	}
 
 	_, _, _, _, left, err = GetViewFunctionReturnsRPC(addr, nil, bl)
@@ -100,14 +105,24 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 		t.Fatalf("an RPC view left transient state: logs %d refund %d warm %v journal %d", logs, refund, warm, journal)
 	}
 
-	// The same view on the consensus path does touch the state (unchanged
-	// there on purpose: every node runs it alike), so the check above is not
-	// vacuous.
-	if _, _, _, _, _, err := GetViewFunctionReturns(addr, nil, bl); err != nil {
+	// The implicit view of block execution is reverted the same way (stage
+	// 2D, C7).
+	if _, _, err := implicitView(addr, nil, bl); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := ComputeStateRoot(10); again != before {
+		t.Fatal("an implicit view changed the state root")
+	}
+
+	// The same code run as a transaction does touch the state, so the
+	// checks above are not vacuous.
+	call := evmDeployTx(sender, []byte{0}, 100_000, 2)
+	call.TxData.Recipient = addr
+	if _, _, _, _, err := EvaluateSC(call, bl); err != nil {
 		t.Fatal(err)
 	}
 	if touched, _ := ComputeStateRoot(10); touched == before {
-		t.Fatal("the test view does not touch the state; the RPC check proves nothing")
+		t.Fatal("the test contract does not touch the state; the view checks prove nothing")
 	}
 }
 
@@ -197,11 +212,11 @@ func TestTokenTemplateViewsFitRPCGasLimit(t *testing.T) {
 
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	views := map[string][]byte{
-		"balanceOf": append(append([]byte{}, stateDB.BalanceOfFunc...), addressArg(minter)...),
+		"balanceOf": append(append([]byte{}, common.SelectorBalanceOf...), addressArg(minter)...),
 		"balances":  append(common.Hex2Bytes("27e235e3"), addressArg(minter)...),
-		"name":      stateDB.NameFunc,
-		"symbol":    stateDB.SymbolFunc,
-		"decimals":  stateDB.DecimalsFunc,
+		"name":      common.SelectorName,
+		"symbol":    common.SelectorSymbol,
+		"decimals":  common.SelectorDecimals,
 		"minter":    common.Hex2Bytes("07546172"),
 	}
 	for name, input := range views {

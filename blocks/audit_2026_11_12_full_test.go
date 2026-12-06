@@ -10,7 +10,6 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	vm "github.com/qwid-org/qwid-node/core/evm"
-	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -264,7 +263,7 @@ func negativeTransferReverts(t *testing.T, code []byte) {
 	if _, _, err := machine.Call(vm.AccountRef(minter), contract, mint, uint64(common.MaxGasUsage), big.NewInt(0)); err != nil {
 		t.Fatal(err)
 	}
-	in := append(append(append([]byte{}, stateDB.TransferFunc...), addressArg(victim)...), neg...)
+	in := append(append(append([]byte{}, common.SelectorTransfer...), addressArg(victim)...), neg...)
 	if _, _, err := machine.Call(vm.AccountRef(attacker), contract, in, uint64(common.MaxGasUsage), big.NewInt(0)); err == nil {
 		t.Fatal("transfer(victim, -1000) from an empty account succeeded: it takes the victim's tokens")
 	}
@@ -294,7 +293,7 @@ func TestTokenSourceRefusesNegativeAmounts(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	code := common.Hex2Bytes(strings.TrimSpace(lines[len(lines)-1]))
-	if !IsTokenToRegister(code) {
+	if !transactionsDefinition.TokenShaped(code) {
 		t.Fatal("the compiled source no longer qualifies as a token")
 	}
 	negativeTransferReverts(t, code)

@@ -91,7 +91,9 @@ func (mt *Transaction) GetParam() TxParam {
 }
 
 // MinGasUsage is the least gas a transaction may declare: size-based, plus
-// the token call a DEX operation executes (S6-03).
+// the token call a DEX operation executes (S6-03), plus the gas of the
+// implicit views block execution makes for it (ImplicitViewReserve, stage
+// 2D EVM-02).
 func (mt *Transaction) MinGasUsage() int64 {
 	gas := int64(len(mt.TxData.OptData)) * 100
 	gas += int64(len(mt.TxData.Pubkey.GetBytes())) * 100
@@ -99,19 +101,23 @@ func (mt *Transaction) MinGasUsage() int64 {
 	if isDexOperation(mt.TxData.Recipient) {
 		gas += common.DexTokenCallGas
 	}
-	return gas
+	return gas + mt.ImplicitViewReserve()
 }
 
 // GasUsageEstimate is what wallets declare. A contract call or deployment
-// gets EVMGasEstimateHeadroom times the minimum, capped at MaxGasUsage: the
-// EVM runs on exactly the declared gas, so the sender pays for the headroom.
+// gets EVMGasEstimateHeadroom times its minimum without the view reserve,
+// plus the reserve (the headroom multiplies the EVM part only), capped at
+// MaxGasUsage: the EVM runs on exactly the declared gas less the reserve, so
+// the sender pays for the headroom.
 func (mt *Transaction) GasUsageEstimate() int64 {
 	gas := mt.MinGasUsage()
 	if mt.runsEVM() {
-		if gas > common.MaxGasUsage/common.EVMGasEstimateHeadroom {
+		reserve := mt.ImplicitViewReserve()
+		evmPart := gas - reserve
+		if evmPart > (common.MaxGasUsage-reserve)/common.EVMGasEstimateHeadroom {
 			return common.MaxGasUsage
 		}
-		gas *= common.EVMGasEstimateHeadroom
+		gas = reserve + evmPart*common.EVMGasEstimateHeadroom
 	}
 	return gas
 }

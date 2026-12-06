@@ -88,6 +88,20 @@ var (
 	// operation; it is part of a DEX transaction's minimum gas (S6-03), so the
 	// execution is paid for.
 	DexTokenCallGas int64 = 210000
+	// ImplicitViewGas is the gas of each contract view block execution makes
+	// on its own (stage 2D, EVM-02): a token-shaped deployment's name(),
+	// symbol() and decimals(), a DEX order's two balanceOf(). It is reserved
+	// in the declared floor (Transaction.ImplicitViewReserve), so the views are
+	// paid for; a view that needs more fails (deployed, not registered; order
+	// skipped). Never raised to make a test pass.
+	ImplicitViewGas int64 = 50_000
+	// TokenViewsPerDeploy and DexViewsPerOrder count the implicit views of a
+	// token-shaped deployment and of a DEX order.
+	TokenViewsPerDeploy int64 = 3
+	DexViewsPerOrder    int64 = 2
+	// MaxTokenTextBytes bounds a registered token's name and symbol
+	// (TokenTextFromABI): a longer one is not registered.
+	MaxTokenTextBytes = 64
 	// RPCViewGasLimit is the gas of a contract view run for a wallet over RPC
 	// (GTBL, VIEW; audit 2026-12-05 WEB-05). Not a consensus value: views
 	// inside block application keep MaxGasUsage.

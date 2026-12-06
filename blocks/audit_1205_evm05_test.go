@@ -81,7 +81,7 @@ func TestViewOnSstoreFirstContractDoesNotPanic(t *testing.T) {
 
 	var viewErr error
 	if p := panicOf(func() {
-		_, _, _, _, _, viewErr = GetViewFunctionReturns(addr, []byte{1, 2, 3, 4}, bl)
+		_, _, viewErr = implicitView(addr, []byte{1, 2, 3, 4}, bl)
 	}); p != nil {
 		t.Fatalf("a view of a contract whose first storage access is an SSTORE panicked: %v", p)
 	}
@@ -140,7 +140,7 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	// Execution: the order is refused before any token call - the error is
 	// the registration one, not a balance view's (or its panic).
 	var genErr error
-	if p := panicOf(func() { _, _, _, _, _, genErr = GenerateOptDataDEX(tx, 3, 0) }); p != nil {
+	if p := panicOf(func() { _, _, _, _, _, genErr = GenerateOptDataDEX(tx, 3, 0, Block{}) }); p != nil {
 		t.Fatalf("the DEX order panicked: %v", p)
 	}
 	if genErr == nil || !strings.Contains(genErr.Error(), "no token") {
@@ -210,14 +210,14 @@ func TestViewAndDexCallWarmTheirCallee(t *testing.T) {
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	const warmUse = 2 + 100
 
-	_, _, _, _, left, err := GetViewFunctionReturns(addr, nil, bl)
+	_, used, err := implicitView(addr, nil, bl)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if used := uint64(common.MaxGasUsage) - left; used != warmUse {
+	if used != warmUse {
 		t.Fatalf("a view used %d gas, want %d with its contract warm", used, warmUse)
 	}
-	_, _, _, left, err = EvaluateSCDex(addr, sender, nil, evmDeployTx(sender, nil, 100000, 2), bl)
+	_, _, _, left, err := EvaluateSCDex(addr, sender, nil, evmDeployTx(sender, nil, 100000, 2), bl)
 	if err != nil {
 		t.Fatal(err)
 	}

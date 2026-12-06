@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
-	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -226,65 +226,65 @@ func TestIsTokenToRegister(t *testing.T) {
 	t.Run("code with all required selectors is a token", func(t *testing.T) {
 		// Combine all required ERC20-like function selectors
 		code := make([]byte, 0)
-		code = append(code, stateDB.NameFunc...)
-		code = append(code, stateDB.BalanceOfFunc...)
-		code = append(code, stateDB.TransferFunc...)
-		code = append(code, stateDB.SymbolFunc...)
-		code = append(code, stateDB.DecimalsFunc...)
-		assert.True(t, IsTokenToRegister(code))
+		code = append(code, common.SelectorName...)
+		code = append(code, common.SelectorBalanceOf...)
+		code = append(code, common.SelectorTransfer...)
+		code = append(code, common.SelectorSymbol...)
+		code = append(code, common.SelectorDecimals...)
+		assert.True(t, transactionsDefinition.TokenShaped(code))
 	})
 
 	t.Run("empty code is not a token", func(t *testing.T) {
-		assert.False(t, IsTokenToRegister([]byte{}))
+		assert.False(t, transactionsDefinition.TokenShaped([]byte{}))
 	})
 
 	t.Run("code missing NameFunc is not a token", func(t *testing.T) {
 		code := make([]byte, 0)
-		code = append(code, stateDB.BalanceOfFunc...)
-		code = append(code, stateDB.TransferFunc...)
-		code = append(code, stateDB.SymbolFunc...)
-		code = append(code, stateDB.DecimalsFunc...)
-		assert.False(t, IsTokenToRegister(code))
+		code = append(code, common.SelectorBalanceOf...)
+		code = append(code, common.SelectorTransfer...)
+		code = append(code, common.SelectorSymbol...)
+		code = append(code, common.SelectorDecimals...)
+		assert.False(t, transactionsDefinition.TokenShaped(code))
 	})
 
 	t.Run("code missing BalanceOfFunc is not a token", func(t *testing.T) {
 		code := make([]byte, 0)
-		code = append(code, stateDB.NameFunc...)
-		code = append(code, stateDB.TransferFunc...)
-		code = append(code, stateDB.SymbolFunc...)
-		code = append(code, stateDB.DecimalsFunc...)
-		assert.False(t, IsTokenToRegister(code))
+		code = append(code, common.SelectorName...)
+		code = append(code, common.SelectorTransfer...)
+		code = append(code, common.SelectorSymbol...)
+		code = append(code, common.SelectorDecimals...)
+		assert.False(t, transactionsDefinition.TokenShaped(code))
 	})
 
 	t.Run("code missing TransferFunc is not a token", func(t *testing.T) {
 		code := make([]byte, 0)
-		code = append(code, stateDB.NameFunc...)
-		code = append(code, stateDB.BalanceOfFunc...)
-		code = append(code, stateDB.SymbolFunc...)
-		code = append(code, stateDB.DecimalsFunc...)
-		assert.False(t, IsTokenToRegister(code))
+		code = append(code, common.SelectorName...)
+		code = append(code, common.SelectorBalanceOf...)
+		code = append(code, common.SelectorSymbol...)
+		code = append(code, common.SelectorDecimals...)
+		assert.False(t, transactionsDefinition.TokenShaped(code))
 	})
 
 	t.Run("code missing SymbolFunc is not a token", func(t *testing.T) {
 		code := make([]byte, 0)
-		code = append(code, stateDB.NameFunc...)
-		code = append(code, stateDB.BalanceOfFunc...)
-		code = append(code, stateDB.TransferFunc...)
-		code = append(code, stateDB.DecimalsFunc...)
-		assert.False(t, IsTokenToRegister(code))
+		code = append(code, common.SelectorName...)
+		code = append(code, common.SelectorBalanceOf...)
+		code = append(code, common.SelectorTransfer...)
+		code = append(code, common.SelectorDecimals...)
+		assert.False(t, transactionsDefinition.TokenShaped(code))
 	})
 
 	t.Run("code missing DecimalsFunc is not a token", func(t *testing.T) {
 		code := make([]byte, 0)
-		code = append(code, stateDB.NameFunc...)
-		code = append(code, stateDB.BalanceOfFunc...)
-		code = append(code, stateDB.TransferFunc...)
-		code = append(code, stateDB.SymbolFunc...)
-		assert.False(t, IsTokenToRegister(code))
+		code = append(code, common.SelectorName...)
+		code = append(code, common.SelectorBalanceOf...)
+		code = append(code, common.SelectorTransfer...)
+		code = append(code, common.SelectorSymbol...)
+		assert.False(t, transactionsDefinition.TokenShaped(code))
 	})
 
 	t.Run("random bytes are not a token", func(t *testing.T) {
 		code := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
-		assert.False(t, IsTokenToRegister(code))
+		assert.False(t, transactionsDefinition.TokenShaped(code))
 	})
 }
