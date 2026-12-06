@@ -188,10 +188,9 @@ func main() {
 	if mode == "2" {
 		restoreIdentity(&w, online, primaryPaused, defaultSig, defaultSig2)
 	} else {
-		// A new identity takes its address from the LIVE scheme's key: while the
-		// primary is paused, an address from the primary key could open the
-		// account but never add its spare (wallet.SetMainAddressFromLiveScheme).
-		w.SetMainAddressFromLiveScheme(online && primaryPaused)
+		// A new identity's address is the identity of its two keys (stage 2B,
+		// common.IdentityAddress); either key opens it, whatever is paused.
+		w.SetIdentityFromAccounts()
 	}
 	fmt.Println("Wallet address (identity):", w.MainAddress.GetHex())
 
@@ -243,6 +242,11 @@ func main() {
 // came from depends on the schemes when it was created - so look for the one
 // the chain knows instead of assuming the primary key.
 func restoreIdentity(w *wallet.Wallet, online, primaryPaused bool, defaultSig, defaultSig2 string) {
+	_ = primaryPaused
+	// The identity of the two keys the phrase derives under the current
+	// schemes (stage 2B). An identity from before identity addresses was the
+	// hash of one key; such an identity found on chain is kept.
+	w.SetIdentityFromAccounts()
 	cands := []identityCandidate{
 		{w.Account1.Address, w.SigName + " primary key"},
 		{w.Account2.Address, w.SigName2 + " spare key"},
@@ -257,7 +261,12 @@ func restoreIdentity(w *wallet.Wallet, online, primaryPaused bool, defaultSig, d
 	}
 	cands = identityCandidates(cands)
 	if online {
+		if knownOnChain(w.MainAddress) {
+			fmt.Println("Restored the on-chain identity of the two keys")
+			return
+		}
 		if c, ok := chooseRestoredIdentity(cands, knownOnChain); ok {
+			w.IdentityKeys = [2]common.Address{}
 			w.MainAddress = c.addr
 			w.Account1.PublicKey.MainAddress = c.addr
 			w.Account2.PublicKey.MainAddress = c.addr
@@ -265,12 +274,10 @@ func restoreIdentity(w *wallet.Wallet, online, primaryPaused bool, defaultSig, d
 			return
 		}
 		fmt.Println("WARNING: no identity of this phrase is registered on chain; treating it as a new one.")
-		w.SetMainAddressFromLiveScheme(primaryPaused)
 		return
 	}
-	fmt.Println("WARNING: no node to look the identity up; using the address of the primary key. If this wallet " +
-		"was created under other schemes, run the generator again with a reachable node.")
-	w.SetMainAddressFromLiveScheme(false)
+	fmt.Println("WARNING: no node to look the identity up; using the identity of the two keys of the current schemes. " +
+		"If this wallet was created under other schemes, run the generator again with a reachable node.")
 }
 
 func walletFilePath(homePath string, walletNumber int) string {

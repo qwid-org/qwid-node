@@ -273,19 +273,14 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	wl.SetPassword(req.Password)
 	wl.Iv = wallet.GenerateNewIv()
 
+	// Both keys, whatever is paused: the address is the identity of the two
+	// (stage 2B, common.IdentityAddress), and either opens the account.
 	acc, err := wallet.GenerateNewAccount(wl, wl.SigName)
 	if err != nil {
-		if !common.IsPaused() {
-			JsonError(w, fmt.Sprintf("Failed to generate primary account: %v", err), http.StatusInternalServerError)
-			return
-		}
-		logger.GetLogger().Println("Warning: primary account generation failed (paused):", err)
-	} else {
-		wl.MainAddress = acc.Address
-		acc.PublicKey.MainAddress = wl.MainAddress
-		wl.Account1 = acc
-		copy(wl.Account1.EncryptedSecretKey, acc.EncryptedSecretKey)
+		JsonError(w, fmt.Sprintf("Failed to generate primary account: %v", err), http.StatusInternalServerError)
+		return
 	}
+	wl.Account1 = acc
 
 	acc, err = wallet.GenerateNewAccount(wl, wl.SigName2)
 	if err != nil {
@@ -297,21 +292,8 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, fmt.Sprintf("Failed to generate secondary (spare) account: %v", err), http.StatusInternalServerError)
 		return
 	}
-	{
-		// If primary failed (paused), use secondary address as main
-		emptyAddr := common.EmptyAddress()
-		if bytes.Equal(wl.MainAddress.GetBytes(), emptyAddr.GetBytes()) {
-			wl.MainAddress = acc.Address
-		}
-		acc.PublicKey.MainAddress = wl.MainAddress
-		wl.Account2 = acc
-		copy(wl.Account2.EncryptedSecretKey, acc.EncryptedSecretKey)
-	}
-
-	// The identity is the address of the LIVE scheme's key: while the primary
-	// is paused, an address from the primary key could never add its spare
-	// (SetMainAddressFromLiveScheme).
-	wl.SetMainAddressFromLiveScheme(common.IsPaused())
+	wl.Account2 = acc
+	wl.SetIdentityFromAccounts()
 
 	if err := wl.StoreJSON(); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to store wallet: %v", err), http.StatusInternalServerError)

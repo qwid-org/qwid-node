@@ -144,7 +144,24 @@ func openingCommitmentsFromPUBA(w *wallet.Wallet, reply []byte, registerPrimary 
 		}
 		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
 	}
-	return w.OpeningCommitments(keys, registerPrimary)
+	if keys.HasCommitments() {
+		return common.Address{}, nil, false, nil
+	}
+	// The opening names the other identity key as its partner (stage 2B,
+	// wallet.OpeningData); the key it encloses is the one in registerPrimary's
+	// slot, which must be one the address commits to.
+	key, partner, rec, err := w.OpeningData(!registerPrimary)
+	if err != nil {
+		return common.Address{}, nil, false, err
+	}
+	if key.Primary != registerPrimary {
+		return common.Address{}, nil, false, fmt.Errorf("the wallet's %s key is not one its address commits to; "+
+			"register the other key", map[bool]string{true: "primary", false: "secondary"}[registerPrimary])
+	}
+	if rec != nil {
+		recovery = rec.GetBytes()
+	}
+	return partner, recovery, true, nil
 }
 
 // sendRefusalGUI reports why consensus would refuse tx because of the sender's

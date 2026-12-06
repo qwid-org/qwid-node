@@ -77,7 +77,7 @@ func withOwnNonceChain(t *testing.T) *ownNonceChain {
 		t.Skipf("cannot build wallet: %v", err)
 	}
 	w.Account2 = acc2
-	w.SetMainAddressFromLiveScheme(false)
+	w.SetIdentityFromAccounts()
 	wallet.SetActiveWallet(&w)
 	pk := w.Account1.PublicKey
 	pk.MainAddress = w.MainAddress

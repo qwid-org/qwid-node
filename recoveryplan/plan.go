@@ -126,7 +126,7 @@ func planAddressOpening(w *wallet.Wallet, primaryPaused bool, defaultSchemes []s
 		return r, err
 	}
 	schemes := append(append([]string{}, defaultSchemes...), w.SigName, w.SigName2)
-	if r.OldScheme, r.OldPub, r.OldSig, err = w.SignWithAddressKey(msg, schemes); err != nil {
+	if r.OldScheme, r.OldPub, r.OldSig, err = w.SignWithAddressKey(msg, schemes, primaryPaused); err != nil {
 		return r, err
 	}
 	tag, err := common.RecoveryTag(r.OldPub)

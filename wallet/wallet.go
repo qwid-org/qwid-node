@@ -76,17 +76,23 @@ type Wallet struct {
 	// Argon2id key as the secret keys. The phrase is stored rather than the seed
 	// because PBKDF2 is one-way: from a seed the words cannot be shown again.
 	// omitempty keeps pre-existing wallet files byte-identical.
-	EncryptedMnemonic []byte             `json:"encrypted_mnemonic,omitempty"`
-	Iv                []byte             `json:"iv"`
-	KdfSalt           []byte             `json:"kdf_salt"`
-	HomePath          string             `json:"home_path"`
-	WalletNumber      uint8              `json:"wallet_number"`
-	MainAddress       common.Address     `json:"main_address"`
-	SigName           string             `json:"sig_name"`
-	SigName2          string             `json:"sig_name_2"`
-	Account1          Account            `json:"account_1"`
-	Account2          Account            `json:"account_2"`
-	Accounts          map[string]Account `json:"accounts"`
+	EncryptedMnemonic []byte         `json:"encrypted_mnemonic,omitempty"`
+	Iv                []byte         `json:"iv"`
+	KdfSalt           []byte         `json:"kdf_salt"`
+	HomePath          string         `json:"home_path"`
+	WalletNumber      uint8          `json:"wallet_number"`
+	MainAddress       common.Address `json:"main_address"`
+	// IdentityKeys are the key ids of the slot-1 and slot-2 keys the wallet
+	// was created (or restored) with; MainAddress is their
+	// common.IdentityAddress (stage 2B). Kept in the file and never
+	// recomputed after a scheme change: the address commits to these two
+	// keys, whatever keys the wallet signs with later.
+	IdentityKeys [2]common.Address  `json:"identity_keys"`
+	SigName      string             `json:"sig_name"`
+	SigName2     string             `json:"sig_name_2"`
+	Account1     Account            `json:"account_1"`
+	Account2     Account            `json:"account_2"`
+	Accounts     map[string]Account `json:"accounts"`
 
 	// legacyKeys: loaded from a file without kdf_salt, so legacy AES-CTR
 	// ciphertexts may still be present until the load path re-stores it
@@ -729,7 +735,6 @@ func (w *Wallet) RestoreSecretKeyFromMnemonic(mnemonic string, primary bool) err
 	w.EncryptedMnemonic = enc
 	w.Account1 = acc1
 	w.Account2 = acc2
-	w.MainAddress = w.Account1.Address
 	// Rebuild the per-scheme key archive from scratch. Whatever was in it before
 	// belongs to the identity this restore just replaced (or to another wallet
 	// entirely) and the new phrase does not derive it; leaving it would put two
@@ -742,11 +747,31 @@ func (w *Wallet) RestoreSecretKeyFromMnemonic(mnemonic string, primary bool) err
 	// the wallet's identity.)
 	w.Accounts = map[string]Account{w.SigName2: acc2}
 	w.Accounts[w.SigName] = acc1
-	// Realigns role metadata (Primary flags, PublicKey.MainAddress) across both
-	// accounts with the new MainAddress — the same fix-up loadKeys applies after
-	// reading a wallet off disk, so a restored wallet matches its reloaded form.
-	w.normalizeAccountRoles()
+	// The identity is the pair of keys the phrase derives under the wallet's
+	// schemes; SetIdentityFromAccounts also realigns role metadata (Primary
+	// flags, PublicKey.MainAddress) across both accounts - the same fix-up
+	// loadKeys applies after reading a wallet off disk, so a restored wallet
+	// matches its reloaded form.
+	w.SetIdentityFromAccounts()
 	return nil
+}
+
+// SetIdentityFromAccounts makes the wallet's two current keys its identity
+// keys and MainAddress their common.IdentityAddress, and has both keys name
+// it (stage 2B, design section 1). Called when a wallet is created or
+// restored - never after a scheme change, which leaves the identity as it
+// was. The address does not depend on which scheme is paused: an account
+// opens with either key.
+func (w *Wallet) SetIdentityFromAccounts() {
+	w.normalizeAccountRoles()
+	// Key ids are 20-byte values: the slot flag is not part of them (and a
+	// JSON round trip of an Address does not keep it).
+	w.IdentityKeys = [2]common.Address{
+		{ByteValue: w.Account1.Address.ByteValue, Primary: true},
+		{ByteValue: w.Account2.Address.ByteValue, Primary: true},
+	}
+	w.MainAddress = common.IdentityAddress(w.Account1.Address, w.Account2.Address)
+	w.normalizeAccountRoles()
 }
 
 // setArchivedAccount records acc as the per-scheme archive entry for sigName,
@@ -1283,6 +1308,7 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 		HomePath:     w.HomePath,
 		WalletNumber: w.WalletNumber,
 		MainAddress:  w.MainAddress,
+		IdentityKeys: w.IdentityKeys,
 		SigName:      w.SigName,
 		SigName2:     w.SigName2,
 		Account1:     w.Account1,

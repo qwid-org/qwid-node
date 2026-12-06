@@ -23,7 +23,7 @@ func phraseTestWallet(t *testing.T) *wallet.Wallet {
 		t.Skipf("cannot build wallet: %v", err)
 	}
 	w.Account2 = acc2
-	w.SetMainAddressFromLiveScheme(false)
+	w.SetIdentityFromAccounts()
 	phrase, err := wallet.NewMnemonic24()
 	if err != nil {
 		t.Fatal(err)

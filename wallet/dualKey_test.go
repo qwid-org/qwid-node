@@ -33,8 +33,10 @@ func TestSendRefusal(t *testing.T) {
 		carriesKey, pure, paused bool
 		refused                  bool
 	}{
-		{"first key bootstraps", none, true, true, false, false},
-		{"first key bootstraps under a pause", none, true, true, true, false},
+		{"first key opens the account", none, true, true, false, false},
+		// Stage 2B: an account opens with the live slot's key; the
+		// self-registration exemption of a paused scheme is gone (KEYS-02).
+		{"first key signed by a PAUSED scheme", none, true, true, true, true},
 		{"transfer before any key", none, false, false, false, true},
 		{"spare registered by live primary", primaryOnly, true, true, false, false},
 		{"spare registered by PAUSED primary", primaryOnly, true, true, true, true},

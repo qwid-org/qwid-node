@@ -136,11 +136,12 @@ func (k RegisteredKeys) HasCommitments() bool {
 //   - Spare rule: until an identity has a way out of a broken scheme - a
 //     commitment to its spare key's address, or both keys registered - it may
 //     send only key registrations (amount 0).
-//   - Paused schemes authorise no new key, except an identity's very first
-//     one registering itself (its public key is unpublished until then).
+//   - Paused schemes authorise no new key. Consensus checks an opening with
+//     the pause flags off, but a wallet opens with the live slot's key
+//     (Wallet.OpeningData), so a key signed by a paused scheme is refused
+//     here too, first key or not (stage 2B, KEYS-02).
 func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool) string {
-	firstKey := !keys.AnyPrimary && !keys.AnySecondary
-	if carriesKey && signingPaused && !firstKey {
+	if carriesKey && signingPaused {
 		return "The key that would sign this registration belongs to a PAUSED signature scheme. A paused scheme " +
 			"is presumed broken, so it can no longer vouch for a new key; only the identity's other, live key can. " +
 			"Without one, wait until the scheme is un-paused."

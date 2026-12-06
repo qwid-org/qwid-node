@@ -279,19 +279,14 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 	wl.SetPassword(req.Password)
 	wl.Iv = wallet.GenerateNewIv()
 
+	// Both keys, whatever is paused: the address is the identity of the two
+	// (stage 2B, common.IdentityAddress), and either opens the account.
 	acc, err := wallet.GenerateNewAccount(wl, wl.SigName)
 	if err != nil {
-		if !common.IsPaused() {
-			jsonError(w, fmt.Sprintf("Failed to generate primary account: %v", err), http.StatusInternalServerError)
-			return
-		}
-		logger.GetLogger().Println("Warning: primary account generation failed (paused):", err)
-	} else {
-		wl.MainAddress = acc.Address
-		acc.PublicKey.MainAddress = wl.MainAddress
-		wl.Account1 = acc
-		copy(wl.Account1.EncryptedSecretKey, acc.EncryptedSecretKey)
+		jsonError(w, fmt.Sprintf("Failed to generate primary account: %v", err), http.StatusInternalServerError)
+		return
 	}
+	wl.Account1 = acc
 
 	acc, err = wallet.GenerateNewAccount(wl, wl.SigName2)
 	if err != nil {
@@ -303,20 +298,8 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, fmt.Sprintf("Failed to generate secondary (spare) account: %v", err), http.StatusInternalServerError)
 		return
 	}
-	{
-		emptyAddr := common.EmptyAddress()
-		if bytes.Equal(wl.MainAddress.GetBytes(), emptyAddr.GetBytes()) {
-			wl.MainAddress = acc.Address
-		}
-		acc.PublicKey.MainAddress = wl.MainAddress
-		wl.Account2 = acc
-		copy(wl.Account2.EncryptedSecretKey, acc.EncryptedSecretKey)
-	}
-
-	// The identity is the address of the LIVE scheme's key: while the primary
-	// is paused, an address from the primary key could never add its spare
-	// (SetMainAddressFromLiveScheme).
-	wl.SetMainAddressFromLiveScheme(common.IsPaused())
+	wl.Account2 = acc
+	wl.SetIdentityFromAccounts()
 
 	err = os.MkdirAll(wl.HomePath, 0700) // CW-H3: owner-only; matches StoreJSON's 0700 (MkdirAll won't chmod an existing dir)
 	if err != nil {
@@ -1508,7 +1491,24 @@ func openingCommitmentsFromPUBA(wl *wallet.Wallet, reply []byte, registerPrimary
 		}
 		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
 	}
-	return wl.OpeningCommitments(keys, registerPrimary)
+	if keys.HasCommitments() {
+		return common.Address{}, nil, false, nil
+	}
+	// The opening names the other identity key as its partner (stage 2B,
+	// wallet.OpeningData); the key it encloses is the one in registerPrimary's
+	// slot, which must be one the address commits to.
+	key, partner, rec, err := wl.OpeningData(!registerPrimary)
+	if err != nil {
+		return common.Address{}, nil, false, err
+	}
+	if key.Primary != registerPrimary {
+		return common.Address{}, nil, false, fmt.Errorf("the wallet's %s key is not one its address commits to; "+
+			"register the other key", map[bool]string{true: "primary", false: "secondary"}[registerPrimary])
+	}
+	if rec != nil {
+		recovery = rec.GetBytes()
+	}
+	return partner, recovery, true, nil
 }
 
 // planRegistration decides, for a key-carrying registration, which key travels
@@ -1522,9 +1522,8 @@ func openingCommitmentsFromPUBA(wl *wallet.Wallet, reply []byte, registerPrimary
 // sign for itself; unchecked, the live scheme's key. WHICH KEY SIGNS is not a
 // choice: a key Verify can check (wallet.RegistrationSigningPrimary).
 //
-// Bootstrap overrides the choice: an identity with NOTHING registered can only
-// open with the key its address comes from - the address is a hash of that
-// key, the only self-evident proof a first key can offer.
+// Opening overrides the choice: an identity with NOTHING registered opens with
+// one of the two keys its address commits to, the live slot's.
 func planRegistration(wl *wallet.Wallet, usePrimaryEncryption bool) (pk common.PubKey, registerPrimary, signPrimary bool, err error) {
 	SetCurrentEncryptions()
 	signPrimary = !common.IsPaused()
@@ -1533,32 +1532,15 @@ func planRegistration(wl *wallet.Wallet, usePrimaryEncryption bool) (pk common.P
 		registerPrimary = signPrimary
 	}
 	if !identityHasRegisteredKey(wl) {
-		switch {
-		case bytes.Equal(wl.Account1.Address.GetBytes(), wl.MainAddress.GetBytes()):
-			registerPrimary = true
-		case bytes.Equal(wl.Account2.Address.GetBytes(), wl.MainAddress.GetBytes()):
-			registerPrimary = false
-		default:
-			return pk, false, false, fmt.Errorf("nothing is registered on-chain for this wallet yet, and neither of its "+
-				"keys derives its own address (%s). The address was made from a key of a signature scheme this "+
-				"chain no longer verifies - typically a wallet generated with default schemes after the chain "+
-				"changed them. An identity's first key must be the one its address comes from, so this account "+
-				"cannot be opened under the current schemes; create a new wallet here (it uses the chain's current "+
-				"schemes) and use that address instead", wl.MainAddress.GetHex())
+		// Nothing registered: the account opens with the wallet's key of the
+		// live slot, signed by itself, naming the other identity key as its
+		// partner (stage 2B, wallet.OpeningKey) - either key opens the
+		// address, whatever is paused.
+		key, _, kerr := wl.OpeningKey(common.IsPaused())
+		if kerr != nil {
+			return pk, false, false, kerr
 		}
-		// The first key signs for itself, and while its scheme is paused it can
-		// still open the account (an unpublished key cannot be forged) - but then
-		// nothing can ever add the second key: a paused scheme vouches for
-		// nothing, and the live one has no registered key yet. The dual-key rule
-		// would leave the account frozen until the scheme is un-paused, so do not
-		// let it walk into that.
-		if (registerPrimary && common.IsPaused()) || (!registerPrimary && common.IsPaused2()) {
-			scheme := map[bool]string{true: common.SigName(), false: common.SigName2()}[registerPrimary]
-			return pk, false, false, fmt.Errorf("this wallet's address comes from its %s key, and %s is paused. "+
-				"Registering it now would leave the account unable to add its second key until %s is un-paused "+
-				"(a paused scheme cannot vouch for a new key). Wait for the un-pause, or create a new wallet: "+
-				"wallets created now take their address from the live scheme's key", scheme, scheme, scheme)
-		}
+		return key, key.Primary, key.Primary, nil
 	}
 	// The committed spare: when the identity's registered key belongs to a
 	// paused scheme, the spare key whose address it committed to registers

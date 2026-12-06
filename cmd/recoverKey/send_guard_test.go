@@ -79,7 +79,7 @@ func newSendTestWallet(t *testing.T) *wallet.Wallet {
 		t.Skipf("cannot build wallet: %v", err)
 	}
 	w.Account2 = acc2
-	w.SetMainAddressFromLiveScheme(false)
+	w.SetIdentityFromAccounts()
 	return &w
 }
 

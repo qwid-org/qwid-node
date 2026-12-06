@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // TestGetMnemonicWordsReturnsThePhraseThatCreatedTheWallet replaces the old
@@ -164,9 +166,10 @@ func TestRestoreFromMnemonicUpdatesMainAddress(t *testing.T) {
 	if w.MainAddress.GetHex() == oldMainAddress {
 		t.Fatal("MainAddress was not updated after the restore (stale-MainAddress bug)")
 	}
-	if w.MainAddress.GetHex() != w.Account1.Address.GetHex() {
-		t.Fatalf("MainAddress (%s) differs from Account1.Address (%s) after the restore",
-			w.MainAddress.GetHex(), w.Account1.Address.GetHex())
+	// Stage 2B: the address is the identity of the two restored keys.
+	if want := common.IdentityAddress(w.Account1.Address, w.Account2.Address); w.MainAddress.GetHex() != want.GetHex() {
+		t.Fatalf("MainAddress (%s) is not the identity of the restored keys (%s) after the restore",
+			w.MainAddress.GetHex(), want.GetHex())
 	}
 }
 

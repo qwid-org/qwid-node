@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -23,9 +22,10 @@ import (
 // registration. Website wallets used to send nothing of the kind, so every
 // transfer, stake, DEX order and token deployment of a new user was dropped by
 // the node ("failed to decode or verify"). The website now opens the account
-// itself, with the registration the CLI and the web UI send: the key the
-// address comes from (or the registered one), to common.RecoveryCommitAddress,
-// carrying the spare key's ADDRESS - the spare's public key stays unpublished.
+// itself, with the registration the CLI and the web UI send: one of the two
+// keys its address commits to (or the registered one), to
+// common.RecoveryCommitAddress, carrying the other key's ADDRESS as the spare -
+// the spare's public key stays unpublished.
 
 // accountNeedsOpening reports whether the spare rule still refuses everything
 // but a key registration from this identity.
@@ -35,50 +35,41 @@ func accountNeedsOpening(keys wallet.RegisteredKeys) bool {
 
 // openingRegistrationData builds the opening registration for wl and says
 // which slot signs it. primaryPaused/secondaryPaused are the chain's scheme
-// states; a paused scheme may not set commitments, so no opening is possible
-// while the key that would sign belongs to one.
+// states. An account with nothing registered opens with the wallet's key of
+// the live slot and names the other identity key as its partner (stage 2B,
+// wallet.OpeningData); an identity with a registered key but no commitments
+// sends the same shape as a commitment change, signed by its registered key of
+// a live scheme.
 func openingRegistrationData(wl *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (transactionsDefinition.TxData, bool, error) {
-	var registerPrimary bool
-	switch {
-	case !keys.AnyPrimary && !keys.AnySecondary:
-		// The first key must be the one the address is the hash of.
-		switch {
-		case bytes.Equal(wl.Account1.Address.GetBytes(), wl.MainAddress.GetBytes()):
-			registerPrimary = true
-		case bytes.Equal(wl.Account2.Address.GetBytes(), wl.MainAddress.GetBytes()):
-			registerPrimary = false
-		default:
-			return transactionsDefinition.TxData{}, false, fmt.Errorf("neither key of this wallet derives its address " +
-				"under the chain's current signature schemes, so the account cannot be opened; create a new account")
-		}
-	case keys.HasPrimary && !primaryPaused:
-		registerPrimary = true
-	case keys.HasSecondary && !secondaryPaused:
-		registerPrimary = false
-	default:
-		return transactionsDefinition.TxData{}, false, fmt.Errorf("the registered key of this account belongs to a " +
-			"paused signature scheme, which may not set a spare commitment; wait until it is un-paused")
-	}
-	if (registerPrimary && primaryPaused) || (!registerPrimary && secondaryPaused) {
-		return transactionsDefinition.TxData{}, false, fmt.Errorf("the key that must open this account belongs to a " +
-			"paused signature scheme; wait until it is un-paused")
+	if keys.HasCommitments() {
+		return transactionsDefinition.TxData{}, false, fmt.Errorf("this account already has a recovery commitment " +
+			"but no spare key; it cannot be opened from the website")
 	}
 	// A failed derivation of the recovery commitment (other than "no
 	// phrase") stops the opening: sent without C_0, the account would stay
 	// without recovery for good (stage 2A, GENESIS-02).
-	spare, rec, ok, err := wl.OpeningCommitments(keys, registerPrimary)
+	pk, partner, rec, err := wl.OpeningData(primaryPaused)
 	if err != nil {
 		return transactionsDefinition.TxData{}, false, err
 	}
-	if !ok {
-		return transactionsDefinition.TxData{}, false, fmt.Errorf("this account already has a recovery commitment " +
-			"but no spare key; it cannot be opened from the website")
+	registerPrimary := pk.Primary
+	if keys.AnyPrimary || keys.AnySecondary {
+		// A commitment change: its key must be registered, and of a live
+		// scheme (a paused scheme may not set commitments).
+		if !keys.HasKey(pk.Address.ByteValue, registerPrimary) {
+			return transactionsDefinition.TxData{}, false, fmt.Errorf("the registered key of this account is not the " +
+				"wallet's key of the live signature scheme, which may set a spare commitment; wait until its scheme is un-paused")
+		}
+		if (registerPrimary && primaryPaused) || (!registerPrimary && secondaryPaused) {
+			return transactionsDefinition.TxData{}, false, fmt.Errorf("the registered key of this account belongs to a " +
+				"paused signature scheme, which may not set a spare commitment; wait until it is un-paused")
+		}
 	}
-	pk := wl.Account2.PublicKey
-	if registerPrimary {
-		pk = wl.Account1.PublicKey
+	var recBytes []byte
+	if rec != nil {
+		recBytes = rec.GetBytes()
 	}
-	recipient, opt := transactionsDefinition.CommitmentRegistration(spare, rec)
+	recipient, opt := transactionsDefinition.CommitmentRegistration(partner, recBytes)
 	return transactionsDefinition.TxData{
 		Recipient:                  recipient,
 		Amount:                     0,
