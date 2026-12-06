@@ -211,7 +211,7 @@ func TestVectors(t *testing.T) {
 	}
 	for _, want := range []string{"empty", "one-leaf", "two-leaves-split-at-bit-0", "two-leaves-sharing-1-bits",
 		"two-leaves-sharing-7-bits", "two-leaves-sharing-8-bits", "two-leaves-sharing-9-bits", "three-leaves",
-		"random-100", "random-sequence-300", "contract-tree-3-records"} {
+		"two-leaves-sharing-255-bits", "random-100", "random-sequence-300", "contract-tree-3-records"} {
 		if !names[want] {
 			t.Errorf("vector %q missing from %s", want, smtVectorsPath)
 		}
@@ -697,6 +697,58 @@ func TestUpdateTreeMissingNodeIsAnError(t *testing.T) {
 	_, root := buildFresh(t, StorageTreeTags, randomPairs("missing", 10))
 	if _, err := UpdateTree(StorageTreeTags, newMemNodeStore(), root, []Change{set(PathOf([]byte("m")), vectorHash("m", 0))}); err == nil {
 		t.Fatalf("an inner reference without its node was accepted")
+	}
+}
+
+// TestCorruptedLeafChildIsAnError: a stored node whose leaf child is on
+// the wrong side (or off the node's prefix) makes UpdateTree fail and leave
+// the caller's root unchanged.
+func TestCorruptedLeafChildIsAnError(t *testing.T) {
+	x, y := pathSharing(5)
+	z := x
+	z[0] ^= 1 << 5 // leaves x and y at bit 2
+	newTree := func() (*memNodeStore, Ref) {
+		ns := newMemNodeStore()
+		return ns, mustUpdate(t, StorageTreeTags, ns, Ref{}, set(x, vectorHash("cor", 0)), set(y, vectorHash("cor", 1)), set(z, vectorHash("cor", 2)))
+	}
+	corrupt := []struct {
+		name string
+		edit func(n [2]Ref) [2]Ref
+	}{
+		{"swapped", func(n [2]Ref) [2]Ref { return [2]Ref{n[1], n[0]} }},
+		{"off prefix", func(n [2]Ref) [2]Ref {
+			for i := range n {
+				if n[i].Kind == RefLeaf {
+					n[i].Path[0] ^= 0x80 // bit 0: no longer under the node at depth 2
+				}
+			}
+			return n
+		}},
+	}
+	for _, c := range corrupt {
+		ns, root := newTree()
+		k := string(NodeKeySuffix(2, z))
+		n, ok := ns.nodes[k]
+		if !ok || (n[0].Kind != RefLeaf && n[1].Kind != RefLeaf) {
+			t.Fatalf("no node with a leaf child at depth 2")
+		}
+		ns.nodes[k] = c.edit(n)
+		got, err := UpdateTree(StorageTreeTags, ns, root, []Change{set(PathOf([]byte("cor/new")), vectorHash("cor", 3)), set(z, vectorHash("cor", 4)), set(x, vectorHash("cor", 5))})
+		if err == nil || !strings.Contains(err.Error(), "corrupted store") {
+			t.Fatalf("%s: UpdateTree over a corrupted node: err %v", c.name, err)
+		}
+		if got != root {
+			t.Fatalf("%s: the root changed on error", c.name)
+		}
+	}
+	// A child of unknown kind is refused too.
+	ns, root := newTree()
+	k := string(NodeKeySuffix(2, z))
+	n := ns.nodes[k]
+	n[0].Kind = 7
+	ns.nodes[k] = n
+	if _, err := UpdateTree(StorageTreeTags, ns, root, []Change{set(z, vectorHash("cor", 6))}); err == nil {
+		t.Fatalf("a child of unknown kind was accepted")
 	}
 }
 

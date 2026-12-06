@@ -125,3 +125,47 @@ func TestTreeUpdateHashCountIsLogarithmic(t *testing.T) {
 			n, worst, float64(total)/rounds, bound, ns.reads, ns.writes)
 	}
 }
+
+// TestTreeInsertDeleteHashCountIsLogarithmic: at fixed size n, inserting 10
+// new leaves (the push-down path) and deleting them again (the collapse
+// path) each cost at most 10 * (log2(n) + 4) + 16 hashes, and the delete
+// restores the root.
+func TestTreeInsertDeleteHashCountIsLogarithmic(t *testing.T) {
+	for _, n := range []int{1_000, 100_000, 1_000_000} {
+		if n == 1_000_000 && testing.Short() {
+			t.Logf("10^6 leaves skipped under -short")
+			continue
+		}
+		bt := newBenchTree(t, n)
+		ns, root := bt.ns, bt.root
+		bound := uint64(10*(math.Log2(float64(n))+4) + 16)
+		var worstIns, worstDel uint64
+		const rounds = 20
+		for round := 0; round < rounds; round++ {
+			ins := make([]Change, 10)
+			dels := make([]Change, 10)
+			for j := range ins {
+				p := PathOf(binary.BigEndian.AppendUint64(nil, uint64(n+round*10+j)))
+				ins[j], dels[j] = set(p, benchValue(uint64(j))), del(p)
+			}
+			ResetTreeHashCount()
+			grown := mustUpdate(t, StorageTreeTags, ns, root, ins...)
+			if c := TreeHashCount(); c > bound {
+				t.Fatalf("n=%d round %d: 10 inserts cost %d hashes, bound %d", n, round, c, bound)
+			} else if c > worstIns {
+				worstIns = c
+			}
+			ResetTreeHashCount()
+			back := mustUpdate(t, StorageTreeTags, ns, grown, dels...)
+			if c := TreeHashCount(); c > bound {
+				t.Fatalf("n=%d round %d: 10 deletes cost %d hashes, bound %d", n, round, c, bound)
+			} else if c > worstDel {
+				worstDel = c
+			}
+			if back != root {
+				t.Fatalf("n=%d round %d: deleting the inserted leaves did not restore the root", n, round)
+			}
+		}
+		t.Logf("n=%d: 10 inserts cost at most %d hashes, 10 deletes at most %d, bound %d", n, worstIns, worstDel, bound)
+	}
+}

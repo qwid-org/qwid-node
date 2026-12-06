@@ -2,9 +2,9 @@ package stateDB
 
 // Frozen test vectors of the sparse Merkle tree (design sec. 1). The file
 // testdata/smt_vectors.json is generated here, by ReferenceRoot alone, and
-// only under -update:
+// only under -update-smt-vectors:
 //
-//	go test ./core/stateDB -run TestGenerateSMTVectors -update
+//	go test ./core/stateDB -run TestGenerateSMTVectors -update-smt-vectors
 //
 // TestVectors (smt_test.go) fails whenever the reference or UpdateTree
 // computes a root different from the file - the guard against any later
@@ -23,7 +23,8 @@ import (
 	"github.com/qwid-org/qwid-node/crypto/blake2b"
 )
 
-var updateSMTVectors = flag.Bool("update", false, "regenerate testdata/smt_vectors.json from ReferenceRoot")
+var updateSMTVectors = flag.Bool("update-smt-vectors", false,
+	"regenerate testdata/smt_vectors.json from ReferenceRoot; the file is frozen consensus data: regenerating it changes consensus")
 
 const smtVectorsPath = "testdata/smt_vectors.json"
 
@@ -290,17 +291,43 @@ func generateSMTVectors() smtVectorFile {
 
 func TestGenerateSMTVectors(t *testing.T) {
 	if !*updateSMTVectors {
-		t.Skip("run with -update to regenerate " + smtVectorsPath)
+		t.Skip("run with -update-smt-vectors to regenerate " + smtVectorsPath)
 	}
-	b, err := json.MarshalIndent(generateSMTVectors(), "", " ")
+	b, err := marshalSMTVectors()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(smtVectorsPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(smtVectorsPath, append(b, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(smtVectorsPath, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("wrote %s (%d bytes)", smtVectorsPath, len(b)+1)
+	t.Logf("wrote %s (%d bytes)", smtVectorsPath, len(b))
+}
+
+// marshalSMTVectors is the exact content of testdata/smt_vectors.json.
+func marshalSMTVectors() ([]byte, error) {
+	b, err := json.MarshalIndent(generateSMTVectors(), "", " ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// TestVectorFileIsGeneratorOutput: the committed file is byte-equal to what
+// the generator produces, so a hand edit of inputs and roots together (or a
+// change of the generator) fails here.
+func TestVectorFileIsGeneratorOutput(t *testing.T) {
+	want, err := marshalSMTVectors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(smtVectorsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("%s differs from the generator's output (%d vs %d bytes); regenerating changes consensus", smtVectorsPath, len(got), len(want))
+	}
 }

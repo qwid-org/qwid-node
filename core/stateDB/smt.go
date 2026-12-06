@@ -72,7 +72,9 @@ func PathOf(key []byte) common.Hash {
 	return common.Hash(blake2b.Sum256(key))
 }
 
-// PathBit is bit i (0..255) of path, most significant bit of byte 0 first.
+// PathBit is bit i of path, most significant bit of byte 0 first. Valid
+// for i in 0..255 only; any other i panics (index out of range) or reads
+// the wrong bit.
 func PathBit(path common.Hash, i int) byte {
 	return (path[i/8] >> (7 - uint(i%8))) & 1
 }
@@ -212,6 +214,16 @@ func DecodeRef(b []byte) (Ref, int, error) {
 // depth and the first depth bits of path (the remaining bits are ignored).
 // PutNode and DeleteNode cannot fail here: a store that buffers writes
 // reports failure when it commits them.
+//
+// Contract for a store that buffers writes over a database:
+//   - read-your-writes: GetNode sees every PutNode and DeleteNode made
+//     through the store since its last commit, across successive UpdateTree
+//     calls, before anything is committed;
+//   - a buffered DeleteNode shadows the database: GetNode answers found =
+//     false for that node until a later PutNode, whatever the database holds;
+//   - when UpdateTree returns an error, the caller drops the WHOLE node
+//     buffer of that tree since its last commit (the failed call may have
+//     written part of its nodes), not only the returned root.
 type NodeStore interface {
 	GetNode(depth uint16, path common.Hash) (left, right Ref, found bool, err error)
 	PutNode(depth uint16, path common.Hash, left, right Ref)
@@ -220,7 +232,8 @@ type NodeStore interface {
 
 // NodeKeySuffix is the store key of the node at (depth, path): depth as 2
 // bytes big-endian, then the first ceil(depth/8) bytes of path with the bits
-// past depth cleared.
+// past depth cleared. Valid for depth 0..256 (inner nodes use 0..255); a
+// larger depth is clamped to the 32 path bytes and names no node.
 func NodeKeySuffix(depth uint16, path common.Hash) []byte {
 	n := (int(depth) + 7) / 8
 	if n > common.HashLength {
@@ -251,8 +264,14 @@ func (c Change) removes() bool { return c.Delete || c.Value == EmptyRoot }
 // Nodes are read only where an existing inner node meets a change; a subtree
 // left with one leaf collapses to that leaf's reference and every node below
 // it is deleted, so the store holds exactly the nodes reachable from the
-// returned root. On error the store may hold partial writes; the caller
-// discards them.
+// returned root. On error the root is returned unchanged and the store may
+// hold partial writes: the caller drops the whole node buffer (NodeStore).
+//
+// Node content read from the store is trusted except for one structural
+// check: a leaf child whose path does not lie under the position walked is
+// an error (a corrupted store). Nodes are not re-hashed against their
+// parent's reference (that would cost a hash per read); cmd/checkEVMState is
+// the detector of corrupted node content.
 func UpdateTree(t TreeTags, ns NodeStore, root Ref, changes []Change) (Ref, error) {
 	if len(changes) == 0 {
 		return root, nil
@@ -266,7 +285,11 @@ func UpdateTree(t TreeTags, ns NodeStore, root Ref, changes []Change) (Ref, erro
 		}
 	}
 	u := treeUpdater{t: t, ns: ns}
-	return u.update(0, root, sorted)
+	out, err := u.update(0, root, sorted)
+	if err != nil {
+		return root, err
+	}
+	return out, nil
 }
 
 func pathLess(a, b common.Hash) bool {
@@ -321,6 +344,12 @@ func (u *treeUpdater) update(d int, ref Ref, changes []Change) (Ref, error) {
 		if !found {
 			return ref, fmt.Errorf("smt: node at depth %d, path %x missing for inner reference %x", d, at, ref.Hash)
 		}
+		if err := checkChild(left, at, d, 0); err != nil {
+			return ref, err
+		}
+		if err := checkChild(right, at, d, 1); err != nil {
+			return ref, err
+		}
 		k := splitChanges(changes, d)
 		newLeft, err := u.update(d+1, left, changes[:k])
 		if err != nil {
@@ -337,6 +366,32 @@ func (u *treeUpdater) update(d int, ref Ref, changes []Change) (Ref, error) {
 	default:
 		return ref, fmt.Errorf("smt: unknown reference kind %d", ref.Kind)
 	}
+}
+
+// checkChild is the structural check of a child read from the node at
+// (d, at) on side (bit d): its kind is known and, for a leaf, its path shares
+// the node's first d bits and has bit d = side.
+func checkChild(c Ref, at common.Hash, d int, side byte) error {
+	switch c.Kind {
+	case RefEmpty, RefInner:
+		return nil
+	case RefLeaf:
+	default:
+		return fmt.Errorf("smt: corrupted store: child of kind %d in the node at depth %d", c.Kind, d)
+	}
+	full := d / 8
+	off := PathBit(c.Path, d) != side
+	if !off && full > 0 && string(c.Path[:full]) != string(at[:full]) {
+		off = true
+	}
+	if rem := d % 8; !off && rem != 0 {
+		mask := byte(0xFF) << (8 - uint(rem))
+		off = c.Path[full]&mask != at[full]&mask
+	}
+	if off {
+		return fmt.Errorf("smt: corrupted store: leaf %x is not under the node at depth %d, path %x, side %d", c.Path, d, at, side)
+	}
+	return nil
 }
 
 // leavesOf returns the leaves of a subtree that held at most the leaf
