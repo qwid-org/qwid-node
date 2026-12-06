@@ -6,6 +6,7 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	gorocksdb "github.com/linxGnu/grocksdb"
 	commoneth "github.com/qwid-org/qwid-node/common"
@@ -184,7 +185,42 @@ func (d *BlockchainDB) Close() {
 // block's, or flush a half-built block batch. A per-caller Batch keeps each
 // producer's writes isolated until it commits.
 type Batch struct {
-	wb *gorocksdb.WriteBatch
+	wb  *gorocksdb.WriteBatch
+	tag string
+}
+
+// SetTag labels the batch so a test fault hook can single it out (see
+// SetBatchFaultForTest). The tag has no other effect.
+func (b *Batch) SetTag(tag string) {
+	b.tag = tag
+}
+
+// BatchFault says how a commit should fail under test.
+type BatchFault int
+
+const (
+	// BatchFaultNone: commit normally.
+	BatchFaultNone BatchFault = iota
+	// BatchFaultBeforeWrite: nothing of the batch is written; an error is returned.
+	BatchFaultBeforeWrite
+	// BatchFaultAfterWrite: the batch is written; an error is still returned.
+	BatchFaultAfterWrite
+)
+
+// batchFaultHook is nil outside tests. Atomic, because background goroutines
+// commit batches while a test installs or removes the hook.
+var batchFaultHook atomic.Pointer[func(tag string) BatchFault]
+
+// SetBatchFaultForTest installs a hook that CommitBatch consults once per
+// non-empty batch, with the batch's tag ("" if untagged). It returns a function
+// that reinstates the previous hook. For tests only.
+func SetBatchFaultForTest(hook func(tag string) BatchFault) (restore func()) {
+	var next *func(tag string) BatchFault
+	if hook != nil {
+		next = &hook
+	}
+	prev := batchFaultHook.Swap(next)
+	return func() { batchFaultHook.Store(prev) }
 }
 
 // NewBatch returns an empty in-memory write batch.
@@ -238,10 +274,24 @@ func (db *BlockchainDB) CommitBatch(b *Batch) error {
 		return fmt.Errorf("database is closed")
 	}
 
+	fault := BatchFaultNone
+	if h := batchFaultHook.Load(); h != nil {
+		fault = (*h)(b.tag)
+	}
+	if fault == BatchFaultBeforeWrite {
+		return fmt.Errorf("injected batch fault before write (tag %q)", b.tag)
+	}
+
 	wo := gorocksdb.NewDefaultWriteOptions()
 	defer wo.Destroy()
 
-	return db.db.Write(wo, b.wb)
+	if err := db.db.Write(wo, b.wb); err != nil {
+		return err
+	}
+	if fault == BatchFaultAfterWrite {
+		return fmt.Errorf("injected batch fault after write (tag %q)", b.tag)
+	}
+	return nil
 }
 
 func (db *BlockchainDB) Put(k []byte, v []byte) error {
@@ -414,6 +464,37 @@ func (d *BlockchainDB) Get(key []byte) ([]byte, error) {
 	data := make([]byte, len(value.Data()))
 	copy(data, value.Data())
 	return data, nil
+}
+
+// GetOptional reads key and tells an absent key (found false, nil error) from a
+// failed read (error). A stored empty value is present: (empty, true, nil).
+func (d *BlockchainDB) GetOptional(key []byte) (value []byte, found bool, err error) {
+	if d == nil {
+		return nil, false, fmt.Errorf("database is nil")
+	}
+
+	d.mutex.RLock()
+	defer d.mutex.RUnlock()
+
+	if d.db == nil {
+		return nil, false, fmt.Errorf("database is closed")
+	}
+
+	ro := gorocksdb.NewDefaultReadOptions()
+	defer ro.Destroy()
+
+	v, err := d.db.Get(ro, key)
+	if err != nil {
+		return nil, false, err
+	}
+	defer v.Free()
+
+	if !v.Exists() {
+		return nil, false, nil
+	}
+	data := make([]byte, len(v.Data()))
+	copy(data, v.Data())
+	return data, true, nil
 }
 
 func (db *BlockchainDB) IsKey(key []byte) (bool, error) {
