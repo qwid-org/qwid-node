@@ -219,7 +219,7 @@ func TestBlockCalcBlockHash(t *testing.T) {
 	})
 }
 
-func TestIsTokenToRegister(t *testing.T) {
+func TestTokenShapedSelectorSearch(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 

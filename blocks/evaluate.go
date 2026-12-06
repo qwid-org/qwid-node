@@ -875,7 +875,9 @@ func EvaluateSCDex(tokenAddress common.Address, sender common.Address, optData [
 // view (implicitView, capped at common.ImplicitViewGas, reverted) in the block
 // being applied - its number and time, the parent's price - with no block
 // read from the database (stage 2D, EVM-02; it used to load the tip). A
-// failed view or a balance beyond int64 is an error: the order is skipped.
+// failed view is an error and the order is skipped: a revert, out of gas, and
+// a return that is not a 32-byte word holding an int64 (common.Int64FromSCWord;
+// an EMPTY return included - it used to read as a balance of 0).
 func GetBalance(coin common.Address, owner common.Address, bl Block) (int64, error) {
 	input := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(owner.GetBytes(), 32)...)
 	ret, _, err := implicitView(coin, input, bl)
@@ -883,14 +885,12 @@ func GetBalance(coin common.Address, owner common.Address, bl Block) (int64, err
 		loggerMain.GetLogger().Println("Some error in SC query Get Balance", err)
 		return 0, err
 	}
-	if len(ret) == 0 {
-		return 0, nil
-	}
 	// The whole 256-bit word: a balance beyond int64 is refused, not
 	// wrapped into a negative or truncated number.
 	bal, ok := common.Int64FromSCWord(ret)
 	if !ok {
-		return 0, fmt.Errorf("token %s: balance of %s does not fit in int64", coin.GetHex(), owner.GetHex())
+		return 0, fmt.Errorf("token %s: balance of %s is not a 32-byte word holding an int64 (%d bytes returned)",
+			coin.GetHex(), owner.GetHex(), len(ret))
 	}
 	return bal, nil
 }

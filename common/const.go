@@ -104,7 +104,7 @@ var (
 	MaxTokenTextBytes = 64
 	// RPCViewGasLimit is the gas of a contract view run for a wallet over RPC
 	// (GTBL, VIEW; audit 2026-12-05 WEB-05). Not a consensus value: views
-	// inside block application keep MaxGasUsage.
+	// inside block application run on ImplicitViewGas (stage 2D, EVM-02).
 	RPCViewGasLimit int64 = 1_000_000
 	// RPCViewConcurrency is how many RPC views may run or wait for the state
 	// at once; a further one is refused (RPCViewBusyReply), never queued.

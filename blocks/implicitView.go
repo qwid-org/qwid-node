@@ -69,8 +69,16 @@ func implicitView(contract common.Address, input []byte, bl Block) (ret []byte, 
 
 	gas := uint64(common.ImplicitViewGas)
 	ret, left, err := machine.StaticCall(vm.AccountRef(origin), contract, input, gas)
+	if implicitViewAfterRunHook != nil {
+		implicitViewAfterRunHook()
+	}
 	return ret, gas - left, err
 }
+
+// implicitViewAfterRunHook is nil outside tests. A test sets it to inject a
+// panic after the view ran and before its deferred revert, to check that
+// the revert and the unlock still happen.
+var implicitViewAfterRunHook func()
 
 // tokenRegistrationViews runs a freshly deployed token-shaped contract's
 // three registration views in bl. ok only when name() and symbol() pass the
