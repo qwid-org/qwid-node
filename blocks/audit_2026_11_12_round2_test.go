@@ -80,51 +80,61 @@ func TestKeyLimitIsEnforcedBeforeApply(t *testing.T) {
 	}
 }
 
-// F-KEY-01: binding somebody else's key to one's own identity must not keep
-// its owner from registering it.
+// F-KEY-01, stage 2B (fix round 1): an opening never takes a key bound to
+// another identity - its pause flags are off, so a forger of a paused scheme
+// could otherwise take keys of that scheme with it. The squatted key stays
+// where it is; the owner opens with its other identity key, which nobody can
+// have bound (it was unpublished), and transacts with that.
 func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
 	victim := pairIdentity(t)
-	own := victim.opening(t, victim.k1, true, victim.k2.addr, nil, 1)
+	viaSquatted := victim.opening(t, victim.k1, true, victim.k2.addr, nil, 1)
 
 	squat := enclosed(t, victim.k1, attacker.addr, true)
 	if err := registerPubKey(squat, 50, true); err != nil { // as applied from the attacker's registration
 		t.Fatal(err)
 	}
+	if verifyNow(viaSquatted) {
+		t.Fatal("an opening took the key bound to another identity")
+	}
+	own := victim.opening(t, victim.k2, false, victim.k1.addr, nil, 2)
 	if !verifyNow(own) {
-		t.Fatal("the owner's opening, signed with the key itself, no longer verifies")
+		t.Fatal("the owner's opening with its other key does not verify")
 	}
 	if err := registerPubKey(own.TxData.Pubkey, 60, false); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := pubkeys.LoadPubKey(victim.k1.addr.GetBytes())
-	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), victim.id.GetBytes()) {
-		t.Fatalf("the key is not bound to its owner after the owner registered it: %v", err)
+	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), attacker.addr.GetBytes()) {
+		t.Fatalf("the squatted key moved: %v", err)
 	}
-	if !pubkeys.IsRegisteredUnder(victim.id, victim.k1.addr) {
-		t.Fatal("the key is missing from its owner's key list")
+	if !pubkeys.IsRegisteredUnder(victim.id, victim.k2.addr) {
+		t.Fatal("the owner's opening key is missing from its key list")
 	}
-	// the owner's key can now sign for the owner
+	// the owner's opening key now signs for the owner (the opening's spare in force)
 	fund(attacker.addr, victim.id)
-	registerKey(t, enclosed(t, secondaryKey(t), victim.id, false))
+	if err := account.OpenAccountCommitments(victim.id.ByteValue, victim.k1.addr.ByteValue, [common.AddressLength]byte{}, 60); err != nil {
+		t.Fatal(err)
+	}
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: victim.id, SendingTime: 1, Nonce: 1},
 		TxData:  transactionsDefinition.TxData{Recipient: testAddress(0x55), Amount: 5},
 		Height:  99, GasPrice: 1, GasUsage: 100000,
 	}
-	signIn(t, &tx, victim.k1, true)
-	if !verifyNow(tx) {
-		t.Fatal("the owner cannot transact after registering")
+	signIn(t, &tx, victim.k2, false)
+	// k2 is a key of the spare scheme, which signs while the primary is paused.
+	if !verifyWith(tx, true, false) {
+		t.Fatal("the owner cannot transact with its opening key")
 	}
-	// rewinding the owner's registration restores what was there before
+	// rewinding the owner's opening leaves the squat as it was
 	UnregisterPubKeysAtHeight(60)
+	if pubkeys.IsRegisteredUnder(victim.id, victim.k2.addr) {
+		t.Fatal("after the rewind the key is still in the owner's list")
+	}
 	stored, err = pubkeys.LoadPubKey(victim.k1.addr.GetBytes())
 	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), attacker.addr.GetBytes()) {
-		t.Fatalf("after the rewind the earlier binding is not restored: %v", err)
-	}
-	if pubkeys.IsRegisteredUnder(victim.id, victim.k1.addr) {
-		t.Fatal("after the rewind the key is still in the owner's list")
+		t.Fatalf("after the rewind the earlier binding is not there: %v", err)
 	}
 }
 

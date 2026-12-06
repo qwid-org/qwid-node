@@ -76,24 +76,42 @@ func OpensAccount(tx Transaction, asOf int64) bool {
 	return tx.IsCommitmentRegistration() && IdentityUnopened(tx.GetSenderAddress(), asOf)
 }
 
+// keyBoundElsewhere is pubkeys.BoundElsewhereAsOf; a variable so the pure
+// checks of openingRefusal can be tested without a key registry.
+var keyBoundElsewhere = pubkeys.BoundElsewhereAsOf
+
 // openingRefusal says why an opening registration does not open sender (nil
 // when it does): the enclosed key, with the partner id its OptData names, must
 // make the sender's address (common.ProvesIdentity) and sign the opening
 // itself; from an account with an escrow or multisig policy the opening
 // carries the partner only - its recovery commitment would otherwise apply
 // outside the policy, so it is set afterwards by a commitment change, held as
-// usual.
-func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, keyPrimary bool) error {
+// usual. A key of a paused scheme opens with the partner only; a key bound to
+// another identity never opens.
+func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, keyPrimary, signerPaused bool, asOf int64) error {
 	if sigPrimary != keyPrimary {
 		return fmt.Errorf("an opening must be signed by the key it registers")
 	}
 	opt := tx.TxData.OptData
+	// A paused scheme sets no recovery commitment (stage 2B, design section
+	// 2): a forger of it copying a published opening would otherwise leave
+	// its own C pending, with no further break to void it.
+	if signerPaused && len(opt) != common.AddressLength {
+		return fmt.Errorf("an opening signed by a key of a paused scheme carries its partner only (%d bytes, got %d)",
+			common.AddressLength, len(opt))
+	}
 	var partner common.Address
 	if err := partner.Init(opt[:common.AddressLength]); err != nil {
 		return err
 	}
 	if !common.ProvesIdentity(sender, keyID, partner) {
 		return fmt.Errorf("key %s with partner %s does not make the address %s", keyID.GetHex(), partner.GetHex(), sender.GetHex())
+	}
+	// An opening never takes a key bound to another identity (design
+	// sections 2 and 4): its pause flags are off, so a forger of a paused
+	// scheme could take keys of that scheme with it.
+	if keyBoundElsewhere(keyID, sender, asOf) {
+		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
 	if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok &&
 		(acc.TransactionDelay > 0 || acc.MultiSignNumber > 0) && len(opt) != common.AddressLength {

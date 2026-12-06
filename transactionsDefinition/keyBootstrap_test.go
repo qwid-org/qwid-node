@@ -1,6 +1,7 @@
 package transactionsDefinition
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -27,6 +28,9 @@ func addr(t *testing.T, first byte) common.Address {
 func TestOpeningRequiresTheKeyAndItsPartnerToMakeTheIdentity(t *testing.T) {
 	key, partner := addr(t, 0x10), addr(t, 0x40)
 	victim := common.IdentityAddress(key, partner)
+	saved := keyBoundElsewhere
+	keyBoundElsewhere = func(_, _ common.Address, _ int64) bool { return false }
+	t.Cleanup(func() { keyBoundElsewhere = saved })
 	opening := func(p common.Address) *Transaction {
 		tx := &Transaction{}
 		tx.TxData.Recipient, tx.TxData.OptData = CommitmentRegistration(p, nil)
@@ -34,21 +38,38 @@ func TestOpeningRequiresTheKeyAndItsPartnerToMakeTheIdentity(t *testing.T) {
 	}
 
 	// A forger's own spare named as the partner opens another address.
-	if opening(addr(t, 0x90)).openingRefusal(victim, key, true, true) == nil {
+	if opening(addr(t, 0x90)).openingRefusal(victim, key, true, true, false, 0) == nil {
 		t.Fatal("a key with a partner the address does not commit to opened it")
 	}
 	// The key the address once was the hash of no longer opens it.
-	if opening(partner).openingRefusal(key, key, true, true) == nil {
+	if opening(partner).openingRefusal(key, key, true, true, false, 0) == nil {
 		t.Fatal("an address equal to the key's id was opened")
 	}
-	if err := opening(partner).openingRefusal(victim, key, true, true); err != nil {
+	if err := opening(partner).openingRefusal(victim, key, true, true, false, 0); err != nil {
 		t.Fatalf("the key with its address partner was refused: %v", err)
 	}
-	if err := opening(key).openingRefusal(victim, partner, false, false); err != nil {
+	if err := opening(key).openingRefusal(victim, partner, false, false, false, 0); err != nil {
 		t.Fatalf("the partner key with the first key as its partner was refused: %v", err)
 	}
-	if opening(partner).openingRefusal(victim, key, false, true) == nil {
+	if opening(partner).openingRefusal(victim, key, false, true, false, 0) == nil {
 		t.Fatal("an opening signed in another slot than its key was accepted")
+	}
+	// A paused scheme's key carries the partner only (fix round 1).
+	withC := &Transaction{}
+	withC.TxData.Recipient, withC.TxData.OptData = CommitmentRegistration(partner, bytes.Repeat([]byte{0x70}, common.AddressLength))
+	if withC.openingRefusal(victim, key, true, true, true, 0) == nil {
+		t.Fatal("an opening by a paused scheme's key carried a recovery commitment")
+	}
+	if err := withC.openingRefusal(victim, key, true, true, false, 0); err != nil {
+		t.Fatalf("an opening by a live key with C was refused: %v", err)
+	}
+	if err := opening(partner).openingRefusal(victim, key, true, true, true, 0); err != nil {
+		t.Fatalf("an opening by a paused scheme's key with the partner only was refused: %v", err)
+	}
+	// A key bound to another identity never opens.
+	keyBoundElsewhere = func(_, _ common.Address, _ int64) bool { return true }
+	if opening(partner).openingRefusal(victim, key, true, true, false, 0) == nil {
+		t.Fatal("an opening took a key bound to another identity")
 	}
 }
 

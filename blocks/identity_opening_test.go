@@ -97,10 +97,18 @@ func TestOpeningNeedsTheAddressPartner(t *testing.T) {
 		t.Fatal("an opening naming its own key as the partner was accepted")
 	}
 	for _, flags := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
-		if !verifyWith(o.opening(t, o.k1, true, o.k2.addr, &c, 3), flags[0], flags[1]) {
+		// A paused scheme's key opens carrying P only (fix round 1).
+		r1, r2 := &c, &c
+		if flags[0] {
+			r1 = nil
+		}
+		if flags[1] {
+			r2 = nil
+		}
+		if !verifyWith(o.opening(t, o.k1, true, o.k2.addr, r1, 3), flags[0], flags[1]) {
 			t.Fatalf("the first key with its partner was refused (pause flags %v)", flags)
 		}
-		if !verifyWith(o.opening(t, o.k2, false, o.k1.addr, &c, 4), flags[0], flags[1]) {
+		if !verifyWith(o.opening(t, o.k2, false, o.k1.addr, r2, 4), flags[0], flags[1]) {
 			t.Fatalf("the second key with its partner was refused (pause flags %v)", flags)
 		}
 	}
@@ -333,5 +341,61 @@ func TestOpeningFromPolicyAccountIsNeverHeld(t *testing.T) {
 				t.Fatal("the opening key of a policy account was voided")
 			}
 		})
+	}
+}
+
+// Fix round 1, Important 1 (design sections 2 and 4): an opening never takes
+// a key whose record names another identity as of the parent - voided or not.
+// Its pause flags are off, so otherwise a forger of a paused scheme who had
+// bound a victim's key to itself could keep it, or take a validator's key of
+// that scheme by opening an address it made with it.
+func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
+	o := newOpeningIdentity(t)
+	attacker := registeredStageBKey(t)
+	fund(attacker.addr)
+	if err := registerPubKey(enclosed(t, o.k1, attacker.addr, true), 50, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range [][2]bool{{false, false}, {true, false}} {
+		if verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 1), flags[0], flags[1]) {
+			t.Fatalf("an opening took a key bound to another identity (pause flags %v)", flags)
+		}
+		if !verifyWith(o.opening(t, o.k2, false, o.k1.addr, nil, 2), flags[0], flags[1]) {
+			t.Fatalf("the other key, bound to nothing, could not open (pause flags %v)", flags)
+		}
+	}
+	// Voided by a break, the record still names the other identity.
+	if err := pubkeys.RecordSchemeBreak(55); err != nil {
+		t.Fatal(err)
+	}
+	if !pubkeys.VoidedAsOf(o.k1.addr.GetBytes(), 60) {
+		t.Fatal("setup: the squatting registration was not voided")
+	}
+	if verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 3), false, false) {
+		t.Fatal("an opening took a key whose voided record names another identity")
+	}
+}
+
+// Fix round 1, controller ruling: an opening signed by a key of a scheme
+// paused as of the parent carries exactly P - a paused scheme sets no
+// recovery commitment, or a forger copying a published opening would leave
+// its own C pending with no break left to void it.
+func TestOpeningByPausedSchemeCarriesOnlyTheSpare(t *testing.T) {
+	o := newOpeningIdentity(t)
+	c := commitmentOf(7)
+	if verifyWith(o.opening(t, o.k1, true, o.k2.addr, &c, 1), true, false) {
+		t.Fatal("an opening by a paused primary key set a recovery commitment")
+	}
+	if !verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 2), true, false) {
+		t.Fatal("an opening by a paused primary key carrying only P was refused")
+	}
+	if !verifyWith(o.opening(t, o.k2, false, o.k1.addr, &c, 3), true, false) {
+		t.Fatal("an opening by the live secondary key with C was refused")
+	}
+	if verifyWith(o.opening(t, o.k2, false, o.k1.addr, &c, 4), false, true) {
+		t.Fatal("an opening by a paused secondary key set a recovery commitment")
+	}
+	if !verifyWith(o.opening(t, o.k1, true, o.k2.addr, &c, 5), false, true) {
+		t.Fatal("an opening by the live primary key with C was refused")
 	}
 }

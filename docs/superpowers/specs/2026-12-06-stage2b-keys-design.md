@@ -147,7 +147,10 @@ The signature is checked with the pause flags off, as for the committed spare:
 the authority is the address, which names K, and a forged opening can only open
 the owner's address with the owner's keys. So either key opens the account at
 any time, and an owner whose first key was squatted (see residuals) opens with
-the second at once.
+the second at once. An opening signed by a key whose scheme is paused as of the
+parent carries exactly P (20 bytes): a paused scheme sets no recovery
+commitment, or a forger copying a just-published opening would leave its own C
+pending with no further break to void it.
 
 An opening is never held in the escrow or multisig pool and pays no hold fee
 (genesis can create unopened accounts with a policy). From such an account its

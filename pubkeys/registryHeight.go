@@ -396,3 +396,19 @@ func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, 
 	}
 	return out
 }
+
+// BoundElsewhereAsOf reports whether the key deriving `derived` has a record,
+// registered by block asOf, naming an identity other than `identity` - voided
+// or not (stage 2B, design section 2: an opening never takes such a key). A
+// voided key's record still names its identity, so a forged binding that a
+// break voided keeps the key from openings too.
+func BoundElsewhereAsOf(derived, identity common.Address, asOf int64) bool {
+	if h, _ := registration(derived.GetBytes()); asOf != NoHeightLimit && h > asOf {
+		return false
+	}
+	pk, err := LoadPubKey(derived.GetBytes())
+	if err != nil {
+		return false
+	}
+	return !bytes.Equal(pk.MainAddress.GetBytes(), identity.GetBytes())
+}

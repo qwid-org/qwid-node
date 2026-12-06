@@ -829,7 +829,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// off - either key may open, whichever scheme is paused.
 		opening := tx.IsCommitmentRegistration() && IdentityUnopened(senderAddr, asOf)
 		if opening {
-			if err := tx.openingRefusal(senderAddr, pkAddr, primary, pkPrimary); err != nil {
+			if err := tx.openingRefusal(senderAddr, pkAddr, primary, pkPrimary,
+				(primary && isPausedTmp) || (!primary && isPaused2Tmp), asOf); err != nil {
 				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
 					logger.GetLogger().Printf("Verify: opening of %s refused: %v%s", senderAddr.GetHex(), err, suppressedNote(skipped))
 				}
