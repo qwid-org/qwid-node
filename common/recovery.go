@@ -36,6 +36,13 @@ const (
 	MaxProtectedReveals = 1000
 )
 
+// PolicyCancelMarker is the whole OptData of the transaction that cancels an
+// account's pending policy (stage 2C, spec section 4): sent to the sender
+// itself, amount 0, no key, no lock or policy fields
+// (transactionsDefinition.IsPolicyCancel). It differs from the escrow
+// cancellation prefix ("QWID_CANCEL_V1" followed by a hash).
+var PolicyCancelMarker = []byte("QWID_POLICY_CANCEL_V1")
+
 // RevealLaneGasShare is the declared gas the producer's reveal lane may take
 // of a block (one tenth of MaxGasUsagePerBlock); reveals past it compete by
 // price (KEYS-12).

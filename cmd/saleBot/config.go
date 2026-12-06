@@ -182,7 +182,9 @@ func confirmerRefusal(ours, onChain ethcommon.Address) string {
 
 // hotAccountRefusal is non-empty unless the hot sale account (its DETS
 // account bytes and PUBA keys) exists, is an escrow account with exactly
-// hotEscrowDelay, and is open: a plain transfer from it passes the spare rule.
+// hotEscrowDelay IN FORCE, and is open: a plain transfer from it passes the
+// spare rule. A policy still pending (stage 2C) is refused with the block it
+// takes force at.
 func hotAccountRefusal(hot common.Address, accBytes []byte, keys wallet.RegisteredKeys) string {
 	var acc account.Account
 	if err := acc.Unmarshal(accBytes); err != nil {
@@ -190,6 +192,12 @@ func hotAccountRefusal(hot common.Address, accBytes []byte, keys wallet.Register
 	}
 	if !bytes.Equal(acc.Address[:], hot.GetBytes()) {
 		return fmt.Sprintf("hot account %s does not exist on the node (fund it first)", hot.GetHex())
+	}
+	if acc.TransactionDelay == 0 && acc.HasPendingPolicy() {
+		// Stage 2C: a policy takes force a week after its transaction; the
+		// bot needs the delay in force (every delivery is held for it).
+		return fmt.Sprintf("hot account %s has its policy (escrow delay %d blocks) still pending: it takes force at block %d; start the bot from then",
+			hot.GetHex(), acc.PendingTransactionDelay, account.PolicyTakesForceAt(acc))
 	}
 	if acc.TransactionDelay == 0 {
 		return fmt.Sprintf("hot account %s is not an escrow account; set its escrow delay to %d blocks", hot.GetHex(), hotEscrowDelay)

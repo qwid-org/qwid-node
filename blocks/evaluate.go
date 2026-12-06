@@ -49,6 +49,9 @@ func isContractCallTx(tx transactionsDefinition.Transaction, senderAcc account.A
 	if _, ok := tx.CancellationTarget(); ok {
 		return false
 	}
+	if transactionsDefinition.IsPolicyCancel(tx) {
+		return false // a protocol marker, not EVM input (stage 2C)
+	}
 	if len(tx.TxData.OptData) == 0 {
 		return false
 	}
@@ -543,6 +546,9 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 			continue
 		}
 		if _, ok := t.CancellationTarget(); ok {
+			continue
+		}
+		if transactionsDefinition.IsPolicyCancel(t) {
 			continue
 		}
 

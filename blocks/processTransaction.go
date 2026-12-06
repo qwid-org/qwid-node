@@ -275,6 +275,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
+		// A policy transaction of an account whose policy took force since
+		// it was pooled never applies again (stage 2C): Verify refuses it.
+		if err := PolicyChangeRefusal(tx); err != nil {
+			logger.GetLogger().Printf("dropping policy transaction %s from pool: %v", tx.Hash.GetHex(), err)
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
 		// A deployment from an escrow or multisig account can never execute and
 		// the account cannot be converted back, so this is permanent: drop it
 		// rather than let it fail validation on every block attempt.
@@ -590,6 +597,21 @@ func isThirdPartyLock(tx transactionsDefinition.Transaction) bool {
 	return tx.GetLockedAmount() > 0 && !bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes())
 }
 
+// PolicyChangeRefusal: a policy transaction from an account with a policy in
+// force can never apply (stage 2C; Verify refuses it through
+// account.CanBeModifiedAccount). A pending policy does not count: a newer
+// one replaces it.
+func PolicyChangeRefusal(tx transactionsDefinition.Transaction) error {
+	if !tx.HasPolicyFields() {
+		return nil
+	}
+	sender := tx.GetSenderAddress()
+	if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok && acc.PolicyInForce() {
+		return fmt.Errorf("account %s has a policy in force and cannot be modified", sender.GetHex())
+	}
+	return nil
+}
+
 // LockRefusal: an escrow or multisig account creates no lock at all (audit
 // 2026-11-12 F-TX-01 and its rest, 2026-11-13). A lock paid into another
 // account moved the coins at once - past the escrow delay and its
@@ -797,48 +819,44 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount in
 	return true
 }
 
-func ProcessMultiSignAndEscrow(tx transactionsDefinition.Transaction) error {
-
-	if tx.TxData.EscrowTransactionsDelay > 0 && tx.TxData.MultiSignNumber > 0 {
-		return fmt.Errorf("account cannot be both escrow and multisign")
+// ProcessMultiSignAndEscrow applies the escrow/multisig settings tx carries
+// in the block at height (stage 2C, spec section 4): recorded PENDING on the
+// sender's own account, replacing any pending policy and restarting its
+// week (account.SetPendingPolicy); they take force at the end of block
+// height + RecoveryCommitMaturityBlocks - 1 (account.PromoteDuePolicies). A
+// genesis transaction's settings (height 0) apply to its RECIPIENT, in force
+// at once. Verify refuses what cannot apply; this refuses it again.
+func ProcessMultiSignAndEscrow(tx transactionsDefinition.Transaction, height int64) error {
+	if !tx.HasPolicyFields() {
+		return nil
 	}
-
+	d := tx.TxData
+	if err := account.PolicyShapeRefusal(d.EscrowTransactionsDelay, d.MultiSignNumber, d.MultiSignAddresses); err != nil {
+		return err
+	}
+	if d.LockedAmount != 0 || len(d.Pubkey.GetBytes()) != 0 || tx.IsApproval() {
+		return fmt.Errorf("a policy rides only on its own transaction")
+	}
+	if height == 0 {
+		acc := account.SetAccountByAddressBytes(d.Recipient.ByteValue[:])
+		if d.EscrowTransactionsDelay > 0 {
+			return acc.ModifyAccountToEscrow(d.EscrowTransactionsDelay)
+		}
+		signers := make([]common.Address, len(d.MultiSignAddresses))
+		for i, s := range d.MultiSignAddresses {
+			signers[i] = common.Address{ByteValue: s}
+		}
+		return acc.ModifyAccountToMultiSign(d.MultiSignNumber, signers)
+	}
 	// Defence in depth for QWID-2026-05: escrow/multisig policy only ever
 	// modifies the signer's own account. Verify enforces this at admission, but
 	// the executor must not trust that a transaction reached it through the
 	// current admission rules (old pools, sync replay, future rule drift).
-	if (tx.TxData.EscrowTransactionsDelay > 0 || tx.TxData.MultiSignNumber > 0) &&
-		!bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
+	if !bytes.Equal(d.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
 		return fmt.Errorf("escrow/multisig policy may only modify the sender's own account")
 	}
-
-	acc := account.SetAccountByAddressBytes(tx.TxData.Recipient.ByteValue[:])
-
-	// modify escrow parameters
-	if tx.TxData.EscrowTransactionsDelay > 0 {
-		err := acc.ModifyAccountToEscrow(tx.TxData.EscrowTransactionsDelay)
-		if err != nil {
-			return err
-		}
-	}
-
-	// modify multi sign account
-	if tx.TxData.MultiSignNumber > 0 {
-		accAddreses := make([]common.Address, len(tx.TxData.MultiSignAddresses))
-		for i, addr := range tx.TxData.MultiSignAddresses {
-			a := &common.Address{}
-			err := a.Init(addr[:])
-			if err != nil {
-				return err
-			}
-			accAddreses[i] = *a
-		}
-		err := acc.ModifyAccountToMultiSign(tx.TxData.MultiSignNumber, accAddreses)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	account.SetAccountByAddressBytes(d.Recipient.ByteValue[:])
+	return account.SetPendingPolicy(d.Recipient.ByteValue, d.EscrowTransactionsDelay, d.MultiSignNumber, d.MultiSignAddresses, height)
 }
 
 // ProcessTransaction applies tx in the block at height without that block's
@@ -956,7 +974,8 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 					return err
 				}
 			}
-			applyAccountPolicy(tx)
+			// No policy rides on a staking transaction (stage 2C): Verify
+			// refuses one, and nothing applies it here.
 		}
 		if n >= 256 && n < 512 { // this is reward withdrawal transaction
 
@@ -1044,19 +1063,33 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 			return err
 		}
 
-		applyAccountPolicy(tx)
+		applyAccountPolicy(tx, height)
 	}
 	return nil
 }
 
-// applyAccountPolicy applies a transaction's escrow/multisig settings. A
-// change that cannot apply - the account already is escrow or multisig, as
-// after an earlier change in the same block - is dropped: the transaction
-// stays in the block, its fee paid and everything else it does done. Failing
-// here used to invalidate the whole block, which every node had already
-// received (audit 2026-11-12 F-TX-04).
-func applyAccountPolicy(tx transactionsDefinition.Transaction) {
-	if err := ProcessMultiSignAndEscrow(tx); err != nil {
+// applyAccountPolicy applies a transaction's escrow/multisig settings, or a
+// policy cancel (stage 2C). A change that cannot apply - the account has a
+// policy in force - is dropped: the transaction stays in the block, its fee
+// paid and everything else it does done. Failing here used to invalidate the
+// whole block, which every node had already received (audit 2026-11-12
+// F-TX-04). Two policy transactions, or a policy and a cancel, of one sender
+// in one block apply in block order: the last one wins.
+//
+// A cancel clears the pending policy of a plain account; with nothing
+// pending it does nothing, its fee paid. From an account with a policy in
+// force it is a self transfer of nothing, held like any other, and clears
+// nothing - such an account never has a policy pending.
+func applyAccountPolicy(tx transactionsDefinition.Transaction, height int64) {
+	if transactionsDefinition.IsPolicyCancel(tx) {
+		sender := tx.GetSenderAddress()
+		if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok && !acc.PolicyInForce() &&
+			account.CancelPendingPolicy(sender.ByteValue) {
+			logger.GetLogger().Printf("transaction %x: pending account policy of %s cancelled", tx.Hash.GetBytes()[:8], sender.GetHex())
+		}
+		return
+	}
+	if err := ProcessMultiSignAndEscrow(tx, height); err != nil {
 		logger.GetLogger().Printf("transaction %x: account policy not changed: %v", tx.Hash.GetBytes()[:8], err)
 	}
 }

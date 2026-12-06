@@ -961,13 +961,16 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 // stand in for a maintenance step that changes stake.
 var recoveryMaintenance = applyRecoveryMaintenance
 
-// endOfBlockMaintenance runs after a block's transfers: the recovery
-// maintenance (expired binds, scheme breaks - which restart the clock of
-// every pending operator change), then the operator step
-// (applyOperatorChanges), so a stake change the maintenance makes is recorded
-// in the same block and a clock it restarts is seen before promotion. It
-// returns the delegated accounts promoted.
+// endOfBlockMaintenance runs after a block's transfers: the account policies
+// (applyPolicyMaintenance: those due take force, then, in a block that marks
+// a scheme as broken, every other pending one is voided), the recovery
+// maintenance (expired binds, scheme breaks - which void commitments and
+// young locks and restart the clock of every pending operator change), then
+// the operator step (applyOperatorChanges), so a stake change the
+// maintenance makes is recorded in the same block and a clock it restarts is
+// seen before promotion. It returns the delegated accounts promoted.
 func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
+	applyPolicyMaintenance(newBlock, lastBlock)
 	recoveryMaintenance(newBlock, lastBlock)
 	return applyOperatorChanges(newBlock.GetHeader().Height)
 }

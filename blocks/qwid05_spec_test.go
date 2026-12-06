@@ -48,21 +48,21 @@ func TestQWID05_PolicyOnlyModifiesSendersOwnAccount(t *testing.T) {
 	attacker, victim := testAddress(5), testAddress(6)
 
 	// Attacker names the victim as recipient of an escrow-policy transaction.
-	if err := ProcessMultiSignAndEscrow(policyTx(attacker, victim, 60480, 0)); err == nil {
+	if err := ProcessMultiSignAndEscrow(policyTx(attacker, victim, 60480, 0), 100); err == nil {
 		t.Fatal("a third party imposed an escrow delay on another account (QWID-2026-05)")
 	}
-	if acc, ok := account.GetAccountByAddressBytes(victim.GetBytes()); ok && (acc.TransactionDelay != 0 || acc.MultiSignNumber != 0) {
+	if acc, ok := account.GetAccountByAddressBytes(victim.GetBytes()); ok && (acc.PolicyInForce() || acc.HasPendingPolicy()) {
 		t.Fatalf("the victim account was given a policy despite the rejection: delay=%d multisig=%d (QWID-2026-05)",
 			acc.TransactionDelay, acc.MultiSignNumber)
 	}
 
 	// Attacker names the victim for an attacker-controlled multisig policy.
-	if err := ProcessMultiSignAndEscrow(policyTx(attacker, victim, 0, 1)); err == nil {
+	if err := ProcessMultiSignAndEscrow(policyTx(attacker, victim, 0, 1), 100); err == nil {
 		t.Fatal("a third party imposed a multisig policy on another account (QWID-2026-05)")
 	}
 
 	// A sender modifying its OWN account is allowed.
-	if err := ProcessMultiSignAndEscrow(policyTx(attacker, attacker, 60480, 0)); err != nil {
+	if err := ProcessMultiSignAndEscrow(policyTx(attacker, attacker, 60480, 0), 100); err != nil {
 		t.Fatalf("a sender could not set escrow policy on its own account: %v", err)
 	}
 }

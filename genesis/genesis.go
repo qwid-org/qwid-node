@@ -541,21 +541,9 @@ func genesisBaseBlock(genesis Genesis, operator common.Address, root common.Hash
 // hash set. The transaction's pub_key plays no part: genesis registers keys
 // only for the identities of the operator and the staking entries.
 func buildGenesisTransaction(sender common.Address, recipient common.Address, genTx GenesisTransactions, walletNonce int64, timestamp int64) (transactionsDefinition.Transaction, error) {
-	msa := [][common.AddressLength]byte{}
-	for _, as := range strings.Split(genTx.MultiSignAddresses, ",") {
-		if as == "" {
-			continue
-		}
-		a, err := hex.DecodeString(as)
-		if err != nil {
-			return transactionsDefinition.Transaction{}, fmt.Errorf("multi_sign_addresses %q: %w", as, err)
-		}
-		if len(a) < common.AddressLength {
-			return transactionsDefinition.Transaction{}, fmt.Errorf("multi_sign_addresses %q is shorter than an address", as)
-		}
-		ab := [common.AddressLength]byte{}
-		copy(ab[:], a[:common.AddressLength])
-		msa = append(msa, ab)
+	msa, err := genesisSigners(genTx.MultiSignAddresses)
+	if err != nil {
+		return transactionsDefinition.Transaction{}, err
 	}
 
 	txdata := transactionsDefinition.TxData{
@@ -588,6 +576,82 @@ func buildGenesisTransaction(sender common.Address, recipient common.Address, ge
 		return transactionsDefinition.Transaction{}, fmt.Errorf("cannot hash genesis transaction: %w", err)
 	}
 	return t, nil
+}
+
+// genesisSigners parses a genesis transaction's multi_sign_addresses
+// (comma-separated hex addresses).
+func genesisSigners(list string) ([][common.AddressLength]byte, error) {
+	msa := [][common.AddressLength]byte{}
+	for _, as := range strings.Split(list, ",") {
+		if as == "" {
+			continue
+		}
+		a, err := hex.DecodeString(as)
+		if err != nil {
+			return nil, fmt.Errorf("multi_sign_addresses %q: %w", as, err)
+		}
+		if len(a) < common.AddressLength {
+			return nil, fmt.Errorf("multi_sign_addresses %q is shorter than an address", as)
+		}
+		ab := [common.AddressLength]byte{}
+		copy(ab[:], a[:common.AddressLength])
+		msa = append(msa, ab)
+	}
+	return msa, nil
+}
+
+// validateGenesisPolicies checks the account policies genesis sets (stage 2C,
+// spec section 4): a genesis transaction's escrow_transactions_delay or
+// multi_sign_* fields make its RECIPIENT an escrow or multisig account, in
+// force from height 0 (how a sale hot account is escrow on the first day).
+// Each is validated like any policy (account.PolicyShapeRefusal: escrow or
+// multisig, a delay within max_transaction_delay, a threshold its distinct
+// signers reach), rides on no lock, names an ordinary recipient - not the
+// operator, whose later genesis transfers it would hold, and not a delegated,
+// reward, DEX, recovery or empty address - and is the only policy of that
+// recipient. It runs after the consensus parameters are set.
+func validateGenesisPolicies(g Genesis) error {
+	seen := map[[common.AddressLength]byte]int{}
+	var operator *common.Address
+	for i, tx := range g.Transactions {
+		signers, err := genesisSigners(tx.MultiSignAddresses)
+		if err != nil {
+			return fmt.Errorf("transactions[%d]: %w", i, err)
+		}
+		if tx.EscrowTransactionsDelay == 0 && tx.MultiSignNumber == 0 && len(signers) == 0 {
+			continue
+		}
+		entry := fmt.Sprintf("transactions[%d] (account %s)", i, tx.Account)
+		if err := account.PolicyShapeRefusal(tx.EscrowTransactionsDelay, tx.MultiSignNumber, signers); err != nil {
+			return fmt.Errorf("%s: policy refused: %w", entry, err)
+		}
+		if tx.LockedAmount != 0 || tx.ReleasedPerBlock != 0 {
+			return fmt.Errorf("%s: a policy rides on no lock; give the lock its own transaction", entry)
+		}
+		recipient, err := genesisRecipient(tx)
+		if err != nil {
+			return fmt.Errorf("%s: %w", entry, err)
+		}
+		if _, derr := account.IntDelegatedAccountFromAddress(recipient); derr == nil ||
+			common.IsRecoveryAddress(recipient) || recipient.ByteValue == ([common.AddressLength]byte{}) {
+			return fmt.Errorf("%s: a policy needs an ordinary account, not a reserved address", entry)
+		}
+		if operator == nil {
+			op, _, err := deriveGenesisIdentities(g)
+			if err != nil {
+				return err
+			}
+			operator = &op.address
+		}
+		if recipient.ByteValue == operator.ByteValue {
+			return fmt.Errorf("%s: the genesis operator's account cannot get a policy", entry)
+		}
+		if j, dup := seen[recipient.ByteValue]; dup {
+			return fmt.Errorf("%s: transactions[%d] already sets this account's policy", entry, j)
+		}
+		seen[recipient.ByteValue] = i
+	}
+	return nil
 }
 
 // GenesisTransaction rebuilds a genesis transaction from the config and
@@ -911,7 +975,8 @@ func applyGenesisParams(genesisConfig Genesis) error {
 			genesisConfig.MessageInitialization[3]}
 		common.MaxMessageSizeBytes = genesisConfig.MaxMessageSizeBytes
 	}
-	return nil
+	// Against the max_transaction_delay just set.
+	return validateGenesisPolicies(genesisConfig)
 }
 
 // Load opens and consumes the genesis file.

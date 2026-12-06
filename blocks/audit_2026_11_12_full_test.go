@@ -169,29 +169,10 @@ func TestMultiSignSettlementWithoutFundsVoidsInsteadOfFailingTheBlock(t *testing
 	}
 }
 
-func TestPolicyChangeThatCannotApplyDoesNotFailTheBlock(t *testing.T) {
-	logger.InitLogger()
-	withBalanceTestDB(t)
-	initTestAccounts()
-	a := testAddress(70)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
-	first := transferTx(t, a, a, 0, common.EmptyHash(), 1)
-	first.TxData.EscrowTransactionsDelay = 10
-	_ = first.CalcHashAndSet()
-	second := transferTx(t, a, a, 0, common.EmptyHash(), 2)
-	second.TxData.EscrowTransactionsDelay = 20
-	_ = second.CalcHashAndSet()
-	if err := ProcessTransaction(first, 100, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := ProcessTransaction(second, 100, 1); err != nil {
-		t.Fatalf("a second policy change in the block failed it: %v", err)
-	}
-	acc, _ := account.GetAccountByAddressBytes(a.GetBytes())
-	if acc.TransactionDelay != 10 {
-		t.Fatalf("delay = %d, want the first change (10)", acc.TransactionDelay)
-	}
-}
+// TestPolicyChangeThatCannotApplyDoesNotFailTheBlock moved to
+// policy_mature_test.go (stage 2C): two policy changes of one block no longer
+// collide - the later one replaces the pending earlier one
+// (TestLastPolicyTransactionOfABlockWins).
 
 func TestEscrowAndMultisigPolicyTogetherDoNotVerify(t *testing.T) {
 	k := registeredStageBKey(t)

@@ -228,6 +228,10 @@ func TestHotAccountRefusal(t *testing.T) {
 		"long delay":    {escrow(60480), open, "17280"},
 		"not open":      {escrow(hotEscrowDelay), wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}, "spare"},
 		"garbage":       {[]byte{1, 2, 3}, open, "unreadable"},
+		// Stage 2C: an escrow policy still pending names the block it
+		// takes force at (500 + RecoveryCommitMaturityBlocks).
+		"pending escrow": {account.Account{Address: hot.ByteValue, Balance: 5, PendingTransactionDelay: hotEscrowDelay,
+			PolicyPendingHeight: 500}.Marshal(), open, "takes force at block 60980"},
 	}
 	for name, c := range cases {
 		r := hotAccountRefusal(hot, c.acc, c.keys)

@@ -37,6 +37,26 @@ func (tx Transaction) CancellationTarget() (common.Hash, bool) {
 	return common.GetHashFromBytes(data[len(cancelTransactionPrefix):]), true
 }
 
+// HasPolicyFields reports whether tx carries escrow or multisig settings.
+func (tx Transaction) HasPolicyFields() bool {
+	d := tx.TxData
+	return d.EscrowTransactionsDelay != 0 || d.MultiSignNumber != 0 || len(d.MultiSignAddresses) != 0
+}
+
+// IsPolicyCancel reports whether tx cancels its sender's pending account
+// policy (stage 2C, spec section 4): sent to the sender itself, amount 0, no
+// key, no lock or policy fields, not an approval, OptData exactly
+// common.PolicyCancelMarker. It is an ordinary transaction otherwise - the
+// spare rule applies, it runs no EVM, and from an account with a policy in
+// force it is a self transfer of nothing, held like any other, clearing
+// nothing (an account with a policy in force has none pending).
+func IsPolicyCancel(tx Transaction) bool {
+	d := tx.TxData
+	return bytes.Equal(d.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) && d.Amount == 0 &&
+		len(d.Pubkey.GetBytes()) == 0 && d.LockedAmount == 0 && d.ReleasePerBlock == 0 &&
+		!tx.HasPolicyFields() && !tx.IsApproval() && bytes.Equal(d.OptData, common.PolicyCancelMarker)
+}
+
 type Transaction struct {
 	TxData          TxData           `json:"tx_data"`
 	TxParam         TxParam          `json:"tx_param"`
@@ -88,7 +108,7 @@ func (mt *Transaction) GasUsageEstimate() int64 {
 // (binds, reveals and commitments carry recovery data, not EVM input, and
 // used to declare 10x their floor for nothing - KEYS-12).
 func (mt *Transaction) runsEVM() bool {
-	if len(mt.TxData.OptData) == 0 || common.IsRecoveryAddress(mt.TxData.Recipient) {
+	if len(mt.TxData.OptData) == 0 || common.IsRecoveryAddress(mt.TxData.Recipient) || IsPolicyCancel(*mt) {
 		return false
 	}
 	_, err := account.IntDelegatedAccountFromAddress(mt.TxData.Recipient)
@@ -518,12 +538,6 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		logger.GetLogger().Println("transaction amount is beyond the total supply")
 		return false
 	}
-	// An account is escrow or multisig, never both: such a transaction can
-	// never apply (F-TX-04).
-	if tx.TxData.EscrowTransactionsDelay > 0 && tx.TxData.MultiSignNumber > 0 {
-		logger.GetLogger().Println("an account cannot be made both escrow and multisig")
-		return false
-	}
 	// If operator staking transaction, verify both pubkeys are registered
 	if n > 0 && n < 256 && len(tx.TxData.OptData) > 0 && tx.GetData().Amount > 0 {
 		if !pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf) {
@@ -567,42 +581,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		}
 	}
 
-	// Escrow/multisig policy is a SELF-modification: it may only target the
-	// signer's own account. Without this a third party could send a zero-amount
-	// transfer that names a victim as recipient and carries policy fields,
-	// permanently imposing a one-week escrow delay or an attacker-controlled
-	// multisig policy on an account it does not own (QWID-2026-05). Every
-	// legitimate setup flow already sets Recipient == Sender.
-	if (tx.TxData.EscrowTransactionsDelay > 0 || tx.TxData.MultiSignNumber > 0) &&
-		!bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
-		logger.GetLogger().Println("escrow/multisig policy may only be set on the sender's own account")
+	if err := tx.policyRefusal(kind); err != nil {
+		logger.GetLogger().Println("transaction policy:", err)
 		return false
-	}
-
-	canAccountBeModified := account.CanBeModifiedAccount(tx.TxData.Recipient.GetBytes())
-
-	if canAccountBeModified == false && (tx.TxData.EscrowTransactionsDelay > 0 || tx.TxData.MultiSignNumber > 0) {
-		logger.GetLogger().Println("Account cannot be modified")
-		return false
-	}
-
-	//escrow check
-	if tx.TxData.EscrowTransactionsDelay > 0 {
-		if tx.TxData.EscrowTransactionsDelay > common.MaxTransactionDelay {
-			logger.GetLogger().Println("transaction delay has to be less than ", common.MaxTransactionDelay)
-			return false
-		}
-	} else if tx.TxData.EscrowTransactionsDelay < 0 {
-		logger.GetLogger().Println("transaction delay must be larger than 0")
-		return false
-	}
-
-	// multisign check
-	if tx.TxData.MultiSignNumber > 0 {
-		if int(tx.TxData.MultiSignNumber) > len(tx.TxData.MultiSignAddresses) {
-			logger.GetLogger().Println("number of signatures cannot overflow number of defined addresses in multi sign account")
-			return false
-		}
 	}
 
 	// DEX shape check at admission, not only at execution. A recipient that is
@@ -1003,6 +984,62 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 // digest the ChainTag comes from). Nothing else may verify a bare hash.
 func verifyGenesisLegacySignature(hash, sig, pubkey []byte, sigName, sigName2 string, isPaused, isPaused2 bool) bool {
 	return wallet.Verify(hash, sig, pubkey, sigName, sigName2, isPaused, isPaused2)
+}
+
+// policyRefusal judges the escrow/multisig settings a transaction carries
+// (stage 2C, spec section 4). A policy rides only on its own transaction: a
+// transfer to the sender itself, with no lock, no key and no approval -
+// never on a staking, reward, DEX, recovery or key-registration
+// transaction, where it used to be applied with the stake or ignored. Its
+// values are a policy (account.PolicyShapeRefusal: escrow or multisig, never
+// both, an escrow delay within MaxTransactionDelay - F-TX-04 - a multisig
+// threshold its distinct signers can reach). The account may not have a
+// policy in force; a pending one is replaced (CanBeModifiedAccount).
+//
+// A genesis transaction's policy applies to its RECIPIENT, in force from
+// height 0 (the sender is the genesis operator); the config is checked as a
+// whole when it is loaded (genesis.validateGenesisPolicies).
+//
+// Self only (QWID-2026-05): without it a third party could send a
+// zero-amount transfer naming a victim as recipient and impose an escrow
+// delay or an attacker-controlled multisig policy on an account it does not
+// own.
+func (tx *Transaction) policyRefusal(kind txKind) error {
+	if !tx.HasPolicyFields() {
+		return nil
+	}
+	d := tx.TxData
+	if err := account.PolicyShapeRefusal(d.EscrowTransactionsDelay, d.MultiSignNumber, d.MultiSignAddresses); err != nil {
+		return err
+	}
+	if d.LockedAmount != 0 || d.ReleasePerBlock != 0 {
+		return fmt.Errorf("a policy rides on no lock")
+	}
+	if len(d.Pubkey.GetBytes()) != 0 {
+		return fmt.Errorf("a policy rides on no key registration")
+	}
+	if tx.IsApproval() {
+		return fmt.Errorf("a policy rides on no multisig approval")
+	}
+	if _, err := account.IntDelegatedAccountFromAddress(d.Recipient); err == nil {
+		return fmt.Errorf("a policy rides on no staking, reward or DEX transaction")
+	}
+	if common.IsRecoveryAddress(d.Recipient) || d.Recipient.ByteValue == ([common.AddressLength]byte{}) {
+		return fmt.Errorf("a policy rides on no recovery transaction or contract deployment")
+	}
+	if kind == txKindGenesis {
+		if acc, ok := account.GetAccountByAddressBytes(d.Recipient.GetBytes()); ok && acc.PolicyInForce() {
+			return fmt.Errorf("genesis account %s already has a policy", d.Recipient.GetHex())
+		}
+		return nil
+	}
+	if !bytes.Equal(d.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
+		return fmt.Errorf("escrow/multisig policy may only be set on the sender's own account")
+	}
+	if !account.CanBeModifiedAccount(d.Recipient.GetBytes()) {
+		return fmt.Errorf("account %s has a policy in force and cannot be modified", d.Recipient.GetHex())
+	}
+	return nil
 }
 
 // nonceShapeError: a validator nonce has exactly one shape - OptData is the

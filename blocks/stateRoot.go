@@ -33,7 +33,9 @@ import (
 // deposits per height inside the maturity window (parentHeight -
 // MinNumberOfBlocksInStake, parentHeight] - exactly what ProducerStakeMatured
 // subtracts for the block after parentHeight (account.MaturityWindowDeposits).
-// Stage 2C: each non-empty delegated account's stored Operator,
+// Stage 2C: every account's pending policy (PendingTransactionDelay,
+// PendingMultiSignNumber, PendingMultiSignAddresses, PolicyPendingHeight);
+// each non-empty delegated account's stored Operator,
 // PendingOperator and PendingSince (account.OperatorAt reads them), and its
 // RANDAO commitment (RandCommit, RandCommitHeight - the account's, GOV-03).
 // The rest of the staking detail log (rewards, withdrawals, older deposits,
@@ -74,6 +76,15 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 		w.i64(a.RecoveryPendingHeight)
 		w.bytes(a.SpareCommit[:])
 		w.bytes(a.SparePendingCommit[:])
+		// Stage 2C: the pending policy, every field, the signers
+		// length-prefixed (all zero when nothing is pending).
+		w.i64(a.PendingTransactionDelay)
+		w.i64(int64(a.PendingMultiSignNumber))
+		w.i64(int64(len(a.PendingMultiSignAddresses)))
+		for _, m := range a.PendingMultiSignAddresses {
+			w.bytes(m[:])
+		}
+		w.i64(a.PolicyPendingHeight)
 	}
 	w.section("recovery-binds")
 	binds := account.Accounts.RecoveryBinds
