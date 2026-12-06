@@ -75,8 +75,8 @@ func TestPendingAndCheckPayloadsNameTheCallersAccount(t *testing.T) {
 	}{
 		{"PEND", addressBytesEndingIn(8), true},
 		{"PEND", nil, false},
-		{"CHCK", append(addressBytesEndingIn(9), addressBytesEndingIn(10)...), true},
-		{"CHCK", nil, false},
+		// CHCK is retired (stage 2B): it names no account any more.
+		{"CHCK", append(addressBytesEndingIn(9), addressBytesEndingIn(10)...), false},
 	}
 	for _, c := range cases {
 		addr, named := requestAccountAddress(c.operation, c.payload)

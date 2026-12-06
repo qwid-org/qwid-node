@@ -10,7 +10,6 @@ import (
 	"net/rpc"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -145,10 +144,6 @@ func requestAccountAddress(operation string, payload []byte) (common.Address, bo
 	case "PEND":
 		// Optional: an address narrows the pools to that account's traffic.
 		carries = len(payload) == common.AddressLength
-	case "CHCK":
-		// The wallet's two account addresses, primary first. The first is the
-		// main address, which is the identity to authenticate against.
-		carries = len(payload) == 2*common.AddressLength
 	case "VOTE":
 		// The voter, followed by the two encryption blobs. Unlike the others
 		// this is not optional — see handleVOTE.
@@ -445,8 +440,6 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleACCT(byt, reply)
 	case "MINE":
 		handleMINE(byt, reply)
-	case "CHCK":
-		handleCHECK(byt, reply)
 	case "ENCR":
 		handleENCR(byt, reply)
 	case "CHTG":
@@ -495,61 +488,14 @@ func handleWALL(line []byte, reply *[]byte) {
 	*reply = r
 }
 
-// handleCHECK reports whether an account's two scheme keys are registered
-// on-chain. The addresses come from the request — primary first, then secondary
-// — so a wallet other than the mining one learns about ITS OWN registration
-// rather than the node's. An empty payload still means the node's own wallet.
-func handleCHECK(line []byte, reply *[]byte) {
-	logger.GetLogger().Println(string(line))
-	*reply = nil
-
-	// The wire format still carries both addresses so existing callers keep
-	// working, but only the primary one is used: it IS the main address that
-	// both schemes' keys are registered under, and the secondary key is looked
-	// up by scheme length rather than by its own address (see below).
-	var primaryAddr []byte
-	if len(line) == 2*common.AddressLength {
-		primaryAddr = line[:common.AddressLength]
-	} else {
-		w := wallet.GetActiveWallet()
-		if w == nil {
-			*reply = []byte("no wallet loaded on this node; send the addresses to check")
-			return
-		}
-		primaryAddr = w.MainAddress.GetBytes()
-	}
-
-	// Ask the question the consensus paths ask: is there a key of the CURRENT
-	// scheme's length? LoadPubKey answers only "is anything stored at this
-	// address", which stays true after a signature-scheme change — the previous
-	// scheme's key is still there. CHECK then reported the secondary key as
-	// registered while blockCreation (which uses the length-aware lookup) kept
-	// falling back to the primary key, leaving the operator unable to pause the
-	// primary scheme and with no indication why.
-	//
-	// mainAddress is the primary account address: wallet.MainAddress is set to
-	// Account1.Address, and keys of both schemes are registered under it.
-	mainAddress := common.Address{}
-	if err := mainAddress.Init(primaryAddr); err != nil {
-		*reply = []byte("invalid primary address")
-		return
-	}
-
-	var missing []string
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, true, common.PubKeyLength(false)); err != nil {
-		missing = append(missing, fmt.Sprintf("Primary pubkey (%s, %d bytes) is not registered in blockchain. Please send transaction including primary PubKey to blockchain",
-			common.SigName(), common.PubKeyLength(false)))
-	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, false, common.PubKeyLength2(false)); err != nil {
-		missing = append(missing, fmt.Sprintf("Secondary pubkey (%s, %d bytes) is not registered in blockchain. Please send transaction including secondary PubKey to blockchain",
-			common.SigName2(), common.PubKeyLength2(false)))
-	}
-	// Report every missing key. The previous form assigned to *reply twice, so
-	// when both were missing the operator was told only about the secondary.
-	if len(missing) > 0 {
-		*reply = []byte(strings.Join(missing, "\n"))
-	}
-}
+// CHCK used to sit here. It answered whether an account's two scheme keys
+// were registered, looking them up under the first address of the request -
+// the primary key's id, which stage 2B made no longer an account's address
+// (an address is the identity of its two keys) - and told users to send a
+// transaction "including" the key, which consensus refuses (KEYS-09: a key
+// travels only in a key registration). No front end calls it any more: they
+// ask PUBA about the identity, and register keys with "Register key"
+// (keyactions). The operation is unknown now.
 
 // ESCR and MULT used to sit here. Both only logged their payload and returned
 // nothing — handleESCR's intended body was commented out — and nothing in the
@@ -651,7 +597,7 @@ func handleMINE(line []byte, reply *[]byte) {
 // The node has exactly ONE vote: it is cast by its delegated account, weighted
 // by that account's stake (voting.SaveVotesEncryption1), and it travels inside
 // the nonce transaction the mining wallet signs. There is no per-account vote
-// to keep, so unlike CNCL, PEND and CHCK the address in the request is not a
+// to keep, so unlike CNCL and PEND the address in the request is not a
 // question to answer — it is the claim of who is voting, and the node casts the
 // vote only for the wallet it actually mines with.
 //
@@ -1455,7 +1401,7 @@ func handlePUBA(line []byte, reply *[]byte) {
 	// superseded key is still registered and still flagged primary, so the slot
 	// looks occupied while nothing can actually verify a signature made under
 	// the new scheme — the UI reported "Registered" for a key the node could not
-	// use. Same mistake as handleCHECK once made.
+	// use. Same mistake as the retired CHCK once made.
 	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength(false)); err == nil {
 		resp.HasPrimary = true
 	}
