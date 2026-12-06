@@ -1005,5 +1005,12 @@ func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl B
 	State.PrepareAccessList(origin, &contractAddr, vm.ActivePrecompiles(machine.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
 
 	ret, leftOverGas, err = machine.StaticCall(vm.AccountRef(origin), contractAddr, OptData, uint64(common.RPCViewGasLimit))
+	if rpcViewAfterRunHook != nil {
+		rpcViewAfterRunHook()
+	}
 	return hex.EncodeToString(ret), string(ret), ret, address, leftOverGas, err
 }
+
+// rpcViewAfterRunHook is nil outside tests. A test sets it to look at the
+// state the view left before its deferred revert (StateMutex held).
+var rpcViewAfterRunHook func()

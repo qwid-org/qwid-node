@@ -73,66 +73,74 @@ var precompileCallRuntime = []byte{
 
 func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 	sender := evmTestSender(t)
-	// A child that writes a slot, and the viewed contract: it CALLs the
-	// identity precompile (EVM-01) and then the child, so the view attempts
-	// an SSTORE - refused under the static call - which run as a
-	// transaction changes the state root (fix round 1, M-test).
-	child := evm05Deploy(t, sender, []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x00}, 1)       // PUSH1 1 PUSH1 0 SSTORE STOP
-	runtime := append([]byte{}, precompileCallRuntime[:len(precompileCallRuntime)-1]...) // without the final STOP
-	runtime = append(runtime, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73)
-	runtime = append(runtime, child.GetBytes()...)
-	runtime = append(runtime, 0x5a, 0xf1, 0x50, 0x00) // GAS CALL POP STOP
-	addr := evm05Deploy(t, sender, runtime, 2)
+	// The viewed contract CALLs the identity precompile (EVM-01). Under
+	// StaticCall the EVM refuses every write that reaches the overlay
+	// (SSTORE, CREATE, value, LOG, SELFDESTRUCT, TSTORE); what it can still
+	// journal is transient - here the precompile's account creation
+	// (CreateAccount: the EIP-6780 created-in-transaction mark). The hooks
+	// show that journal inside the run, so the checks after the view are not
+	// vacuous for the transient state (fix round 2, C); the root and
+	// existence assertions guard against a view path that ever ran writable.
+	addr := evm05Deploy(t, sender, precompileCallRuntime, 1)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	var precompile common.Address
 	precompile.ByteValue[common.AddressLength-1] = 0x04
+	StateMutex.Lock()
+	if State.Exist(precompile) {
+		StateMutex.Unlock()
+		t.Fatal("setup: the precompile's account exists before the view")
+	}
+	StateMutex.Unlock()
 
 	before, err := ComputeStateRoot(10)
 	if err != nil {
 		t.Fatal(err)
 	}
+	seen := 0
+	rpcViewAfterRunHook = func() {
+		if State.Snapshot() > 0 {
+			seen++
+		}
+	}
+	implicitViewAfterRunHook = rpcViewAfterRunHook
+	t.Cleanup(func() { rpcViewAfterRunHook, implicitViewAfterRunHook = nil, nil })
+
+	check := func(what string) {
+		t.Helper()
+		if seen != 1 {
+			t.Fatalf("%s: the run journalled nothing (seen %d): the checks prove nothing", what, seen)
+		}
+		seen = 0
+		after, err := ComputeStateRoot(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after != before {
+			t.Fatalf("%s changed the state root: %x -> %x", what, before, after)
+		}
+		StateMutex.Lock()
+		created := State.Exist(precompile)
+		logs, refund := len(State.GetLogs()), State.GetRefund()
+		warm := State.AddressInAccessList(addr) || State.AddressInAccessList(precompile)
+		journal := State.Snapshot()
+		StateMutex.Unlock()
+		if created {
+			t.Fatalf("%s left the precompile's account in the EVM state", what)
+		}
+		if logs != 0 || refund != 0 || warm || journal != 0 {
+			t.Fatalf("%s left transient state: logs %d refund %d warm %v journal %d", what, logs, refund, warm, journal)
+		}
+	}
 	if _, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, nil, bl); err != nil {
 		t.Fatalf("the RPC view failed: %v", err)
 	}
-	after, err := ComputeStateRoot(10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after != before {
-		t.Fatalf("an RPC view changed the state root: %x -> %x", before, after)
-	}
-	StateMutex.Lock()
-	created := State.Exist(precompile)
-	logs, refund := len(State.GetLogs()), State.GetRefund()
-	warm := State.AddressInAccessList(addr) || State.AddressInAccessList(precompile)
-	journal := State.Snapshot()
-	StateMutex.Unlock()
-	if created {
-		t.Fatal("an RPC view left the precompile's account in the EVM state")
-	}
-	if logs != 0 || refund != 0 || warm || journal != 0 {
-		t.Fatalf("an RPC view left transient state: logs %d refund %d warm %v journal %d", logs, refund, warm, journal)
-	}
-
+	check("an RPC view")
 	// The implicit view of block execution is reverted the same way (stage
 	// 2D, C7).
 	if _, _, err := implicitView(addr, nil, bl); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := ComputeStateRoot(10); again != before {
-		t.Fatal("an implicit view changed the state root")
-	}
-
-	// The same code run as a transaction writes the child's slot and
-	// changes the state root, so the root checks above are not vacuous.
-	call := evmDeployTx(sender, []byte{0}, 200_000, 3)
-	call.TxData.Recipient = addr
-	if _, _, _, _, err := EvaluateSC(call, bl); err != nil {
-		t.Fatal(err)
-	}
-	if touched, _ := ComputeStateRoot(10); touched == before {
-		t.Fatal("the test contract does not touch the state; the view checks prove nothing")
-	}
+	check("an implicit view")
 }
 
 func TestRPCViewRefusesWhenBusy(t *testing.T) {
