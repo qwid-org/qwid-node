@@ -186,9 +186,11 @@ func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 		// keys use (pubkeys.voidedBy, account.lockYoungAt). Marks the
 		// accounts it changes for this block's operator step; never fails
 		// the block.
-		if touched, err := account.VoidLocks(slots, h, newBlock.GetBlockTimeStamp()); err != nil {
+		touched, err := account.VoidLocks(slots, h, newBlock.GetBlockTimeStamp())
+		if err != nil {
 			logger.GetLogger().Printf("ERROR: voiding locks at block %d: %v", h, err)
-		} else if len(touched) > 0 {
+		}
+		if len(touched) > 0 {
 			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided young locks in delegated account(s) %v", h, touched)
 		}
 		// Stage 2C: a stake a forger placed gets no head start over the

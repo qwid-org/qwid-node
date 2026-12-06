@@ -392,9 +392,14 @@ func lockYoungAt(initBlock, height int64) bool {
 // removed, all parallel slices together. A genesis lock (mask 0) is never
 // voided.
 //
-// Moved stake is recorded as an unstake records it - a negative staking
-// detail at height, StakeChangedAt = blockTime, an emptied entry no longer
-// operational - but the staker's LastStakeHeight (its own pacing) is not
+// Moved stake is taken back from the lock's own deposit (returnDeposit), not
+// recorded as a withdrawal: the account's matured stake is then exactly what
+// it would be had the returned part never been deposited (fix round 1 - a
+// negative entry left the deposit in the maturity window, so an outsider's
+// lock made just before a break pushed the account under the matured
+// minimum for MinNumberOfBlocksInStake blocks after it, at no cost).
+// Otherwise as an unstake: StakeChangedAt = blockTime, an emptied entry no
+// longer operational; the staker's LastStakeHeight (its own pacing) is not
 // touched: the void is not the owner's operation (as StakeLockedFor). Every
 // changed account is marked for the operator recording of this block
 // (markOperatorTouched, before its first change) and returned in ascending
@@ -422,6 +427,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			sa := all[address]
 			remove := map[int]bool{}
 			moved := int64(0)
+			var returned [][2]int64 // (lock height, amount) for returnDeposit
 			for i := range sa.LockedAmount {
 				if sa.LockSlotsOf(i)&brokenSlots == 0 || !lockYoungAt(sa.LockedInitBlock[i], height) {
 					continue
@@ -440,6 +446,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				if r > 0 {
 					moved += r
 					credits = append(credits, credit{to: sender, amount: r})
+					returned = append(returned, [2]int64{sa.LockedInitBlock[i], r})
 				}
 			}
 			if len(remove) == 0 {
@@ -451,6 +458,9 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				markOperatorTouched(n)
 				changed = true
 			}
+			for _, ret := range returned {
+				returnDeposit(&sa, ret[0], ret[1])
+			}
 			sa.removeLocks(remove)
 			if moved > 0 {
 				sa.StakedBalance -= moved
@@ -458,11 +468,6 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 					sa.OperationalAccount = false
 					sa.OperationalSince = 0
 				}
-				if sa.StakingDetails == nil {
-					sa.StakingDetails = map[int64][]StakingDetail{}
-				}
-				sa.StakingDetails[height] = append(sa.StakingDetails[height], StakingDetail{Amount: -moved, LastUpdated: blockTime})
-				pruneStakingDetails(&sa, height)
 				StakingAccounts[n].StakeChangedAt = blockTime
 			}
 			all[address] = sa
@@ -495,6 +500,47 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 		Accounts.AllAccounts[c.to] = acc
 	}
 	return touched, err
+}
+
+// returnDeposit takes r, the part of the lock made at initBlock that a void
+// returns, back out of the lock's deposit in sa's staking details: from the
+// positive deposits at initBlock (never below zero) - the record
+// maturedStakeOf and MaturityWindowDeposits read - and what they do not
+// cover (the deposit was folded by pruneStakingDetails) from the key-0
+// aggregate, which no maturity window includes. The details keep summing to
+// the staked balance. No negative entry is written.
+func returnDeposit(sa *StakingAccount, initBlock, r int64) {
+	if sa.StakingDetails == nil {
+		return
+	}
+	if initBlock != 0 {
+		if ds, ok := sa.StakingDetails[initBlock]; ok {
+			ds = append([]StakingDetail(nil), ds...)
+			for j := range ds {
+				if r == 0 {
+					break
+				}
+				if ds[j].Amount <= 0 {
+					continue
+				}
+				take := ds[j].Amount
+				if take > r {
+					take = r
+				}
+				ds[j].Amount -= take
+				r -= take
+			}
+			sa.StakingDetails[initBlock] = ds
+		}
+	}
+	if r == 0 {
+		return
+	}
+	if agg, ok := sa.StakingDetails[0]; ok && len(agg) > 0 {
+		agg = append([]StakingDetail(nil), agg...)
+		agg[0].Amount -= r
+		sa.StakingDetails[0] = agg
+	}
 }
 
 // sortedStakerAddresses is the keys of all in ascending byte order.

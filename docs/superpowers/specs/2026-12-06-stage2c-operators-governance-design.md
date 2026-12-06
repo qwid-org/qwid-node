@@ -210,8 +210,15 @@ and an address reveal's old key has its own scheme check).
   third-party lock leaves the recipient's stake and returns to the sender's balance; a
   lock in the sender's own stake is simply unlocked (the coins stay staked and can be
   unstaked). What a lock already released is not taken back. The staking totals,
-  `StakeChangedAt`, the maturity-window deposits and the operator candidate are updated
-  as for an unstake.
+  `StakeChangedAt` and the operator candidate are updated as for an unstake; the
+  returned part is taken out of the lock's own deposit in the staking details (its
+  height's positive deposit, or the folded aggregate), not recorded as a withdrawal,
+  so the account's matured stake is exactly what it would be had that part never been
+  deposited (fix round 1: otherwise an outsider's lock made just before a break pushes
+  the account under the matured minimum for `MinNumberOfBlocksInStake` blocks after
+  it, at no cost). A genuine third-party lock - a vesting grant, say - made within a
+  week before a break returns its unreleased part to the grantor too (Task 10 shows
+  this in wallets).
 - The escrow/multisig rule (`LockRefusal`) is unchanged.
 
 ### 6. Sync: bodies only for verified headers; D0 does not grow (node-local)

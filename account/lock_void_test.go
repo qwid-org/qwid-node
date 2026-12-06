@@ -74,8 +74,12 @@ func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
 	if !marked {
 		t.Fatal("the void does not trigger the operator recording")
 	}
-	if d := sa.StakingDetails[h]; len(d) != 1 || d[0].Amount != -700_000 {
-		t.Fatalf("staking details at the break %+v, want one withdrawal of 700000", d)
+	if d := sa.StakingDetails[h]; len(d) != 0 {
+		t.Fatalf("the void wrote staking details at the break: %+v", d)
+	}
+	// (c) the lock's deposit D = 1e6 at L becomes D - r = 300000.
+	if d := sa.StakingDetails[L]; len(d) != 1 || d[0].Amount != 300_000 {
+		t.Fatalf("the lock's deposit %+v, want 300000 (D - r)", d)
 	}
 	if sa.LastStakeHeight != 40 {
 		t.Fatalf("the void moved the owner's pacing to %d", sa.LastStakeHeight)
@@ -312,9 +316,11 @@ func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
 	x, cand, payer := opAddr(1), opAddr(2), opAddr(3)
 	brk := int64(60)
 	// White-box: the lock is dated at the break (age 0, nothing released),
-	// so the void empties x's entry. On a chain only a lock of the breaking
-	// block itself is emptied that way, and its staker is no staker before
-	// the block; the order still has to be right for the rule to hold.
+	// so the void alone empties x's entry and its mark is the block's first.
+	// On a chain an entry of a staker from before the block is emptied when
+	// the staker unstakes the released part in the breaking block
+	// (TestVoidLocksAfterUnstakingTheReleasedPart); there the unstake marks
+	// first.
 	c.block(40, func(int64) error {
 		return StakeLockedFor(x.GetBytes(), 5*big, brk, 1040, c.n, 5*big, MinLockRelease(5*big), payer, 1)
 	})
@@ -341,5 +347,105 @@ func TestVoidLocksNothingBroken(t *testing.T) {
 	}
 	if len(stakingOf(o, 9).LockedAmount) != 1 {
 		t.Fatal("a block breaking nothing voided a lock")
+	}
+}
+
+// M1: the staker unstakes the released part in the breaking block, then the
+// void empties its entry (moved = StakedBalance exactly). It held stake
+// before the block, so the account without operator keeps waiting.
+func TestVoidLocksAfterUnstakingTheReleasedPart(t *testing.T) {
+	c := newOpChain(t)
+	x, cand, payer := opAddr(1), opAddr(2), opAddr(3)
+	c.block(40, func(h int64) error {
+		return StakeLockedFor(x.GetBytes(), 5*big, h, 1000+h, c.n, 5*big, big/100, payer, 1)
+	})
+	c.block(45, c.stake(cand, big, true))
+	c.wantStored(noOp, cand, 45)
+	brk := int64(50)
+	RestartPendingOperatorChanges(brk)
+	c.block(brk, c.unstake(x, big/10), func(h int64) error {
+		_, err := VoidLocks(1, h, 1000+h)
+		return err
+	})
+	sa := stakingOf(x, c.n)
+	if sa.StakedBalance != 0 || len(sa.LockedAmount) != 0 {
+		t.Fatalf("x keeps %d staked, %d locks", sa.StakedBalance, len(sa.LockedAmount))
+	}
+	if got := GetBalance(payer.ByteValue); got != 5*big-big/10 {
+		t.Fatalf("payer got %d back, want %d", got, 5*big-big/10)
+	}
+	c.wantStored(noOp, cand, brk)
+}
+
+// Fix round 1 (a): a lock voided 10 blocks after it was made leaves the
+// account's matured stake as it was before the lock - as if the returned
+// part had never been deposited.
+func TestVoidLocksLeaveMaturedStakeAsBeforeTheLock(t *testing.T) {
+	o, p := lockVoidFixture(t)
+	const L = int64(1000)
+	h := L + 10
+	window := common.MinNumberOfBlocksInStake
+	before := MaturedStakeInDelegatedAccount(9, h, window)
+	if err := StakeLockedFor(o.GetBytes(), 1_000_000, L, 2000, 9, 1_000_000, 1_000, p, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VoidLocks(1, h, 5555); err != nil {
+		t.Fatal(err)
+	}
+	if got := MaturedStakeInDelegatedAccount(9, h, window); got != before {
+		t.Fatalf("matured stake %d after the void, %d before the lock", got, before)
+	}
+	if got := MaturedStakeInDelegatedAccount(9, L+window, window); got != before+10_000 {
+		t.Fatalf("matured once the deposit leaves the window: %d, want %d (the released part)", got, before+10_000)
+	}
+}
+
+// Fix round 1 (d): a lock older than the maturity window but younger than a
+// week: its deposit no longer counts against maturity; the account is left
+// matured by exactly what the staker keeps.
+func TestVoidLocksOfALockOutsideTheMaturityWindow(t *testing.T) {
+	o, p := lockVoidFixture(t)
+	const L = int64(1000)
+	h := L + 100
+	window := common.MinNumberOfBlocksInStake
+	before := MaturedStakeInDelegatedAccount(9, L-1, window)
+	if err := StakeLockedFor(o.GetBytes(), 1_000_000, L, 2000, 9, 1_000_000, 1_000, p, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VoidLocks(1, h, 5555); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := MaturedStakeInDelegatedAccount(9, h, window), before+100_000; got != want {
+		t.Fatalf("matured stake %d, want %d (before the lock plus the released part)", got, want)
+	}
+}
+
+// The deposit of a lock folded into the key-0 aggregate (older than the
+// detail retention) is reduced there: the details keep summing to the stake.
+func TestVoidLocksReducesAFoldedDeposit(t *testing.T) {
+	o, p := lockVoidFixture(t)
+	const L = int64(1000)
+	if err := StakeLockedFor(o.GetBytes(), 100_000_000, L, 2000, 9, 100_000_000, 1_000, p, 1); err != nil {
+		t.Fatal(err)
+	}
+	h := L + common.StakingDetailsRetentionBlocks + 10
+	if err := Reward(o.GetBytes(), 1, h, 9); err != nil { // folds the deposit at L
+		t.Fatal(err)
+	}
+	if _, ok := stakingOf(o, 9).StakingDetails[L]; ok {
+		t.Fatal("setup: the deposit was not folded")
+	}
+	if _, err := VoidLocks(1, h, 5555); err != nil {
+		t.Fatal(err)
+	}
+	sa := stakingOf(o, 9)
+	sum := int64(0)
+	for _, ds := range sa.StakingDetails {
+		for _, d := range ds {
+			sum += d.Amount
+		}
+	}
+	if sum != sa.StakedBalance {
+		t.Fatalf("details sum to %d, staked %d", sum, sa.StakedBalance)
 	}
 }

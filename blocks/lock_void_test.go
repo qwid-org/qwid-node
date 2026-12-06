@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -160,8 +161,8 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 	hashes := pooled(t, spend)
 
 	last := parentAt(t, brk-1)
-	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true); err == nil {
-		t.Fatal("the breaking block's check accepted coins the break only returns at its end")
+	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true); err == nil || !strings.Contains(err.Error(), "not enough funds") {
+		t.Fatalf("the breaking block's check must refuse, for want of funds, coins the break only returns at its end: %v", err)
 	}
 	pause, parent := pauseOf(t, brk)
 	endOfBlockMaintenance(pause, parent)
@@ -170,7 +171,9 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 	}
 	// The next block's check, against the state after the break. Its parent
 	// leaves the schemes in force, so k's primary signature verifies; the
-	// check reads balances from the state, not the header.
+	// check reads balances from the state, not the header. After a real
+	// pause of the primary, the holder spends through a key of the live
+	// scheme (its spare) - the coins are the same.
 	next := parentAt(t, brk)
 	if _, _, err := CheckBlockTransfers(childOf(next, hashes...), next, nil, true); err != nil {
 		t.Fatalf("the block after the break refused coins the void returned: %v", err)
@@ -234,5 +237,39 @@ func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
 	wantStoredOperators(t, "after the next candidate", b, common.Address{}, 0)
 	if !account.IsTop128StakingNode(1, b, h+1) {
 		t.Fatal("the new operator does not operate the next block")
+	}
+}
+
+// Fix round 1 (b): an outsider locking into an account in the blocks before
+// an expected break cannot push it under the matured node minimum after the
+// break - the void leaves its matured stake as if the returned part had
+// never been deposited.
+func TestLockVoidCannotUnmatureAnAccount(t *testing.T) {
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	initTestAccounts()
+	initTestStaking()
+	const brk = int64(1000)
+	o, attacker := testAddress(0xD1), testAddress(0xD5)
+	if err := account.Stake(o.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	const locked = int64(50_000_000_000)
+	if err := account.StakeLockedFor(o.GetBytes(), locked, brk-5, 2, 1, locked, locked/100, attacker, 1); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	if !ProducerStakeMatured(1, brk+1) {
+		t.Fatal("setup: the account is not eligible before the break")
+	}
+	pause, parent := pauseOf(t, brk)
+	endOfBlockMaintenance(pause, parent)
+	for h := brk + 1; h <= brk+common.MinNumberOfBlocksInStake+1; h++ {
+		if !ProducerStakeMatured(1, h) {
+			t.Fatalf("block %d: the void pushed the account under the matured minimum", h)
+		}
+	}
+	if got := balanceOf(t, attacker); got != locked-5*(locked/100) {
+		t.Fatalf("attacker got %d back", got)
 	}
 }
