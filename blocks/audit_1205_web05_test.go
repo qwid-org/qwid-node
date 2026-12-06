@@ -77,7 +77,7 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 	// identity precompile (EVM-01) and then the child, so the view attempts
 	// an SSTORE - refused under the static call - which run as a
 	// transaction changes the state root (fix round 1, M-test).
-	child := evm05Deploy(t, sender, []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x00}, 1) // PUSH1 1 PUSH1 0 SSTORE STOP
+	child := evm05Deploy(t, sender, []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x00}, 1)       // PUSH1 1 PUSH1 0 SSTORE STOP
 	runtime := append([]byte{}, precompileCallRuntime[:len(precompileCallRuntime)-1]...) // without the final STOP
 	runtime = append(runtime, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73)
 	runtime = append(runtime, child.GetBytes()...)
