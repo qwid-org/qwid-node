@@ -263,12 +263,13 @@ func sendNonceMsgInLoopSelf() {
 // and would otherwise reject/ban us.
 // isEligibleProducer is the testable core of canProduce: given the operator
 // address, its delegated-account id, and whether its pubkey is registered
-// on-chain, report whether it may produce blocks.
-func isEligibleProducer(operator common.Address, delID int, pubkeyRegistered bool) bool {
+// on-chain, report whether it may produce the block at height (the next one:
+// the account's operator for it, account.OperatorAt).
+func isEligibleProducer(operator common.Address, delID int, pubkeyRegistered bool, height int64) bool {
 	if !pubkeyRegistered {
 		return false
 	}
-	return account.IsTop128StakingNode(delID, operator)
+	return account.IsTop128StakingNode(delID, operator, height)
 }
 
 func canProduce() bool {
@@ -282,7 +283,7 @@ func canProduce() bool {
 	if err != nil {
 		return false
 	}
-	return isEligibleProducer(operator, delID, pkErr == nil)
+	return isEligibleProducer(operator, delID, pkErr == nil, common.GetHeight()+1)
 }
 
 // mayEmitNonce: a node that is behind, syncing, or neither a registered,
@@ -336,7 +337,7 @@ const (
 // is to a node about to receive the block at height, in the current
 // (parent) staking state.
 func nonceSenderRole(n int, sender common.Address, height int64) nonceRole {
-	if account.IsTop128StakingNode(n, sender) {
+	if account.IsTop128StakingNode(n, sender, height) {
 		return roleValidator
 	}
 	if common.AttestationsEnabled() && account.IsAttester(n, sender, height) {

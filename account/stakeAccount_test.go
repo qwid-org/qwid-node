@@ -358,7 +358,7 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 	initTestStakingAccounts()
 
 	t.Run("empty delegated account", func(t *testing.T) {
-		accs, sum, opAcc := GetStakedInDelegatedAccount(50)
+		accs, sum, opAcc := GetStakedInDelegatedAccount(50, 101)
 		assert.Empty(t, accs)
 		assert.Equal(t, int64(0), sum)
 		assert.Equal(t, int64(0), opAcc.Balance)
@@ -371,7 +371,8 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 		_ = Stake(addr1, 1000000, 100, 100, 51, true, 0, 0)
 		_ = Stake(addr2, 2000000, 100, 100, 51, false, 0, 0)
 
-		accs, sum, opAcc := GetStakedInDelegatedAccount(51)
+		RecordTouchedOperatorCandidates(100)
+		accs, sum, opAcc := GetStakedInDelegatedAccount(51, 101)
 		assert.Equal(t, 2, len(accs))
 		assert.Equal(t, int64(3000000), sum)
 		assert.Equal(t, int64(1000000), opAcc.Balance) // Operational account has 1000000
@@ -395,14 +396,15 @@ func TestIsTop128StakingNode(t *testing.T) {
 		address := operator(byte(id))
 		assert.NoError(t, Stake(address.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true, 0, 0))
 	}
-	assert.True(t, IsTop128StakingNode(128, operator(128)))
-	assert.False(t, IsTop128StakingNode(129, operator(129)))
+	RecordTouchedOperatorCandidates(100)
+	assert.True(t, IsTop128StakingNode(128, operator(128), 101))
+	assert.False(t, IsTop128StakingNode(129, operator(129), 101))
 
 	// Moving account 129's current stake timestamp earlier puts it ahead of
 	// account 128. This directly exercises the "first wins" tie rule.
 	StakingAccounts[129].StakeChangedAt = 1000
-	assert.True(t, IsTop128StakingNode(129, operator(129)))
-	assert.False(t, IsTop128StakingNode(128, operator(128)))
+	assert.True(t, IsTop128StakingNode(129, operator(129), 101))
+	assert.False(t, IsTop128StakingNode(128, operator(128), 101))
 }
 
 func TestOperatorTieUsesFirstSignal(t *testing.T) {
@@ -415,9 +417,10 @@ func TestOperatorTieUsesFirstSignal(t *testing.T) {
 	late.ByteValue[0] = 2
 	assert.NoError(t, Stake(late.GetBytes(), common.MinStakingForNode, 100, 2000, 1, true, 0, 0))
 	assert.NoError(t, Stake(early.GetBytes(), common.MinStakingForNode, 100, 1000, 1, true, 0, 0))
+	RecordTouchedOperatorCandidates(100)
 
-	assert.True(t, IsTop128StakingNode(1, early))
-	assert.False(t, IsTop128StakingNode(1, late))
+	assert.True(t, IsTop128StakingNode(1, early, 101))
+	assert.False(t, IsTop128StakingNode(1, late, 101))
 }
 
 // Only delegated accounts that can sign nonces count towards the stake every
@@ -442,19 +445,20 @@ func TestEligibleStakeExcludesAccountsThatCannotVote(t *testing.T) {
 	assert.NoError(t, Stake(addrb(3), min-1, 100, 1003, 3, true, 0, 0))
 	// Plenty of stake but no operator.
 	assert.NoError(t, Stake(addrb(4), 4*min, 100, 1004, 4, false, 0, 0))
+	RecordTouchedOperatorCandidates(100)
 
 	assert.Equal(t, int64(11*min-1), GetStakedInAllDelegatedAccounts())
-	assert.Equal(t, int64(6*min), GetStakedInEligibleDelegatedAccounts())
-	assert.True(t, IsEligibleDelegatedAccount(1))
-	assert.False(t, IsEligibleDelegatedAccount(3))
-	assert.False(t, IsEligibleDelegatedAccount(4))
-	assert.False(t, IsEligibleDelegatedAccount(0))
-	assert.False(t, IsEligibleDelegatedAccount(256))
+	assert.Equal(t, int64(6*min), GetStakedInEligibleDelegatedAccounts(101))
+	assert.True(t, IsEligibleDelegatedAccount(1, 101))
+	assert.False(t, IsEligibleDelegatedAccount(3, 101))
+	assert.False(t, IsEligibleDelegatedAccount(4, 101))
+	assert.False(t, IsEligibleDelegatedAccount(0, 101))
+	assert.False(t, IsEligibleDelegatedAccount(256, 101))
 
 	// Both validators voting is now two thirds and more; against all staked
 	// coins it was 6/11 - never enough.
 	votes := int64(6 * min)
-	assert.True(t, votes*3 >= GetStakedInEligibleDelegatedAccounts()*2)
+	assert.True(t, votes*3 >= GetStakedInEligibleDelegatedAccounts(101)*2)
 	assert.False(t, votes*3 >= GetStakedInAllDelegatedAccounts()*2)
 }
 
@@ -468,6 +472,7 @@ func TestEligibleStakeExcludesRankBeyond128(t *testing.T) {
 		a[0] = byte(id)
 		assert.NoError(t, Stake(a[:], common.MinStakingForNode, 100, int64(1000+id), id, true, 0, 0))
 	}
-	assert.Equal(t, 128*common.MinStakingForNode, GetStakedInEligibleDelegatedAccounts())
-	assert.False(t, IsEligibleDelegatedAccount(129))
+	RecordTouchedOperatorCandidates(100)
+	assert.Equal(t, 128*common.MinStakingForNode, GetStakedInEligibleDelegatedAccounts(101))
+	assert.False(t, IsEligibleDelegatedAccount(129, 101))
 }

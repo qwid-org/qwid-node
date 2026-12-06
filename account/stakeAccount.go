@@ -305,6 +305,7 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	copy(acc.Address[:], accb[:])
 	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	StakingAccounts[delegatedAccount].StakeChangedAt = stakingTime
+	markOperatorTouched(delegatedAccount)
 	return nil
 }
 
@@ -517,6 +518,7 @@ func Unstake(accb []byte, amount int64, height int64, stakingTime int64, delegat
 
 	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	StakingAccounts[delegatedAccount].StakeChangedAt = stakingTime
+	markOperatorTouched(delegatedAccount)
 	return nil
 }
 
@@ -801,45 +803,48 @@ func SetRandCommit(n int, address [common.AddressLength]byte, commit [common.Has
 	return nil
 }
 
-// GetStakedInDelegatedAccount returns the staking accounts, the total staked
-// balance (exact int64, previously float64 which lost precision above 2^53 in
-// reward math — AC-H5/AC-M9), and the operational account.
-func GetStakedInDelegatedAccount(n int) ([]Account, int64, Account) {
+// GetStakedInDelegatedAccount returns the staking accounts of n, the total
+// staked balance (exact int64, previously float64 which lost precision above
+// 2^53 in reward math - AC-H5/AC-M9), and the operator of n for the block at
+// height (OperatorAt; zero address: none) with its own staked balance, which
+// may be 0 - an operator that left keeps operating until its change takes
+// effect (stage 2C).
+func GetStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account) {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
-	sum := int64(0)
-	intAcc := Account{
-		Balance:               0,
-		Address:               [20]byte{},
-		TransactionDelay:      0,
-		MultiSignNumber:       0,
-		MultiSignAddresses:    make([][20]byte, 0),
-		TransactionsSender:    make([]common.Hash, 0),
-		TransactionsRecipient: make([]common.Hash, 0),
-	}
-	accs := []Account{}
-	operatorSince := int64(0)
-	for _, sa := range StakingAccounts[n].AllStakingAccounts {
-		acc := Account{
-			Balance:               sa.StakedBalance,
-			Address:               [20]byte{},
-			TransactionDelay:      0,
-			MultiSignNumber:       0,
+	newAccount := func(address [common.AddressLength]byte, balance int64) Account {
+		return Account{
+			Balance:               balance,
+			Address:               address,
 			MultiSignAddresses:    make([][20]byte, 0),
 			TransactionsSender:    make([]common.Hash, 0),
 			TransactionsRecipient: make([]common.Hash, 0),
 		}
-		copy(acc.Address[:], sa.Address[:])
-		if sa.OperationalAccount && (intAcc.Balance < sa.StakedBalance ||
-			(intAcc.Balance == sa.StakedBalance &&
-				(sa.OperationalSince < operatorSince ||
-					(sa.OperationalSince == operatorSince && bytes.Compare(sa.Address[:], intAcc.Address[:]) < 0)))) {
-			intAcc.Balance = sa.StakedBalance
-			operatorSince = sa.OperationalSince
-			copy(intAcc.Address[:], sa.Address[:])
-		}
-		sum += sa.StakedBalance
-		accs = append(accs, acc)
 	}
-	return accs, sum, intAcc
+	if n < 0 || n >= len(StakingAccounts) {
+		return []Account{}, 0, newAccount([common.AddressLength]byte{}, 0)
+	}
+	op := operatorAt(&StakingAccounts[n], height)
+	sum := int64(0)
+	accs := []Account{}
+	for _, sa := range StakingAccounts[n].AllStakingAccounts {
+		sum += sa.StakedBalance
+		accs = append(accs, newAccount(sa.Address, sa.StakedBalance))
+	}
+	return accs, sum, newAccount(op, StakingAccounts[n].AllStakingAccounts[op].StakedBalance)
+}
+
+// StakedInDelegatedAccount is the total staked in delegated account n, for
+// readers that weigh by stake and need no operator (price weight).
+func StakedInDelegatedAccount(n int) int64 {
+	StakingRWMutex.RLock()
+	defer StakingRWMutex.RUnlock()
+	if n < 0 || n >= len(StakingAccounts) {
+		return 0
+	}
+	sum := int64(0)
+	for _, sa := range StakingAccounts[n].AllStakingAccounts {
+		sum += sa.StakedBalance
+	}
+	return sum
 }

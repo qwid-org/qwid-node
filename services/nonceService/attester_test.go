@@ -23,6 +23,7 @@ func attesterSetup(t *testing.T) (validator, attester common.Address) {
 	if err := account.Stake(attester.GetBytes(), common.MinStakingForAttester, 100, 1, 200, true, 0, 0); err != nil {
 		t.Fatal(err)
 	}
+	account.RecordTouchedOperatorCandidates(100)
 	saved := common.AttestationSlots
 	common.AttestationSlots = 127
 	t.Cleanup(func() { common.AttestationSlots = saved })
@@ -59,7 +60,7 @@ func TestAttesterMayEmitButNotProduce(t *testing.T) {
 	if isEligibleEmitter(attester, 200, false, h) {
 		t.Fatal("an attester without a registered key may emit nonces")
 	}
-	if isEligibleProducer(attester, 200, true) {
+	if isEligibleProducer(attester, 200, true, h) {
 		t.Fatal("an attester may produce")
 	}
 	common.AttestationSlots = 0

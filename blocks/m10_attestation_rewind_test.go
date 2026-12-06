@@ -19,6 +19,7 @@ func TestM10ProducerUsesTheReplacementAttestationAfterARewind(t *testing.T) {
 	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true, 0, 0); err != nil {
 		t.Fatal(err)
 	}
+	account.RecordTouchedOperatorCandidates(40)
 	oracles.DropAttestationsAbove(0)
 	t.Cleanup(func() { oracles.DropAttestationsAbove(0) })
 	a5 := common.GetDelegatedAccountAddress(5)

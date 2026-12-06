@@ -133,6 +133,7 @@ func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 		copy(a[:], op.GetBytes())
 		account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
 			StakedBalance: amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+		account.RecordOperatorCandidate(id, 0)
 	}
 	stake(1, testAddress(1), min)   // eligible, no key of the scheme
 	stake(2, testAddress(2), min-1) // below the node minimum, holds a key
@@ -142,11 +143,11 @@ func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 		want := testAddress(2)
 		return bytes.Equal(op.GetBytes(), want.GetBytes())
 	}
-	total := account.GetStakedInEligibleDelegatedAccounts()
+	total := account.GetStakedInEligibleDelegatedAccounts(100)
 	if total != min {
 		t.Fatalf("eligible stake %d, want %d", total, min)
 	}
-	if err := checkUnpauseKeyQuorum(falcon1024(t, false), parent, true, total, stakeAndOperatorOfDelegated, hasKey); err == nil {
+	if err := checkUnpauseKeyQuorum(falcon1024(t, false), parent, true, total, stakeAndOperatorOfDelegated(100), hasKey); err == nil {
 		t.Fatal("stake of an account that cannot vote carried the un-pause key quorum")
 	}
 }

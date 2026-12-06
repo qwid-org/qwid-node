@@ -28,15 +28,16 @@ func TestIsEligibleProducer(t *testing.T) {
 		op := operator(byte(id))
 		assert.NoError(t, account.Stake(op.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true, 0, 0))
 	}
+	account.RecordTouchedOperatorCandidates(100)
 
 	t.Run("registered top-128 operator may produce", func(t *testing.T) {
-		assert.True(t, isEligibleProducer(operator(128), 128, true))
+		assert.True(t, isEligibleProducer(operator(128), 128, true, 101))
 	})
 	t.Run("unregistered pubkey blocks production", func(t *testing.T) {
-		assert.False(t, isEligibleProducer(operator(128), 128, false))
+		assert.False(t, isEligibleProducer(operator(128), 128, false, 101))
 	})
 	t.Run("non-top-128 operator may not produce", func(t *testing.T) {
-		assert.False(t, isEligibleProducer(operator(129), 129, true))
+		assert.False(t, isEligibleProducer(operator(129), 129, true, 101))
 	})
 }
 

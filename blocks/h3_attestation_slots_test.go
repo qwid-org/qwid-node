@@ -57,6 +57,7 @@ func TestH3ProducerSelectsOnlyTheSlots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	account.RecordTouchedOperatorCandidates(40)
 	parent := parentAt(t, 99)
 	parent.BlockHash = common.Hash{0x11}
 	atts := [][]byte{attestationFor(t, k, 5, 100, parent.BlockHash), attestationFor(t, k, 6, 100, parent.BlockHash)}

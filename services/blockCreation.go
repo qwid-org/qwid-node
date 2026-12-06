@@ -131,7 +131,7 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	if err != nil {
 		return blocks.Block{}, err
 	}
-	totalStaked := account.GetStakedInEligibleDelegatedAccounts()
+	totalStaked := account.GetStakedInEligibleDelegatedAccounts(heightTransaction)
 	priceOracle, err := oracles.PriceFromData(priceOracleData, totalStaked)
 	if err != nil {
 		// S4-06: an unestablished price carries the parent's forward.

@@ -345,10 +345,18 @@ func authorizeOracleProofSigners(proofs [][]byte, decode verifiedDecoder, author
 	return nil
 }
 
+// operatorOfBlockAt authorises the operator of an account for the block at
+// height (account.OperatorAt, stage 2C) in the live staking state.
+func operatorOfBlockAt(height int64) oracleProofAuthorizer {
+	return func(id int, sender common.Address) bool {
+		return account.IsTop128StakingNode(id, sender, height)
+	}
+}
+
 // AuthorizeOracleProofSigners validates proof authority against the current
-// staking snapshot. It must be called while that snapshot represents the
-// proof-carrying block's parent.
-func AuthorizeOracleProofSigners(proofs [][]byte) error {
+// staking snapshot, for the proof-carrying block at height. It must be called
+// while that snapshot represents the block's parent.
+func AuthorizeOracleProofSigners(proofs [][]byte, height int64) error {
 	return authorizeOracleProofSigners(proofs, func(pb []byte) (*transactionsDefinition.Transaction, error) {
 		var tx transactionsDefinition.Transaction
 		decoded, rest, err := tx.GetFromBytes(pb)
@@ -359,7 +367,7 @@ func AuthorizeOracleProofSigners(proofs [][]byte) error {
 			return nil, fmt.Errorf("oracle proof has %d trailing bytes", len(rest))
 		}
 		return &decoded, nil
-	}, account.IsTop128StakingNode)
+	}, operatorOfBlockAt(height))
 }
 
 // AuthorizedOracleProofs keeps the proofs whose signer is, in the current
@@ -380,7 +388,7 @@ func AuthorizeOracleProofSigners(proofs [][]byte) error {
 // ProofAncestryRefusal): one built on a block our chain has since replaced
 // would get the candidate refused.
 func AuthorizedOracleProofs(proofs [][]byte, lastBlock Block) [][]byte {
-	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(filterProofsOnAncestry(proofs, lastBlock), lastBlock), lastBlock), decodeProof, account.IsTop128StakingNode))
+	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(filterProofsOnAncestry(proofs, lastBlock), lastBlock), lastBlock), decodeProof, operatorOfBlockAt(lastBlock.GetHeader().Height+1)))
 }
 
 // ErrProofAncestorUnknown: the block an oracle proof names as its parent

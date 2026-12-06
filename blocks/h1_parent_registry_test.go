@@ -50,6 +50,7 @@ func h1Validator(t *testing.T, k stageBKey) {
 	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true, 0, 0); err != nil {
 		t.Fatal(err)
 	}
+	account.RecordTouchedOperatorCandidates(40)
 }
 
 // h1Block is a child of parent produced by k for delegated account 1,

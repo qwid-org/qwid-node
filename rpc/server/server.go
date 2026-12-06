@@ -993,11 +993,13 @@ func rejectUnacceptableTransactions(txs []transactionsDefinition.Transaction) er
 
 // checkOperatorIntent refuses a stake that intends to become the operator of
 // a delegated account other than the one this node runs (DELEGATED_ACCOUNT
-// in .env). The largest operational stake in a delegated account makes its
-// operator, so such a stake - easily sent by mistake, from a wallet whose
-// node runs another account - silently takes the account away from the node
-// that was producing for it, and nothing here would produce for it instead.
-// Becoming an operator on purpose means setting DELEGATED_ACCOUNT first.
+// in .env). The largest own operational stake in a delegated account is
+// recorded as its next operator and takes the account over
+// common.OperatorChangeDelayBlocks later (at once if it has none), so such a
+// stake - easily sent by mistake, from a wallet whose node runs another
+// account - takes the account away from the node that was producing for it,
+// and nothing here would produce for it instead. Becoming an operator on
+// purpose means setting DELEGATED_ACCOUNT first.
 //
 // This is a local guard against mistakes, not a consensus rule: the chain
 // cannot know any node's .env, and a stake sent through another node is not
@@ -1018,8 +1020,8 @@ func checkOperatorIntent(tx transactionsDefinition.Transaction, mine common.Addr
 	if err == nil {
 		ownText = fmt.Sprintf("%d", own)
 	}
-	return fmt.Errorf("staking with 'Intend to be an Operator' into delegated account %d, but this node runs delegated account %s (DELEGATED_ACCOUNT in .env): the largest operational stake becomes the account's operator, so this would take account %d away from the node producing for it. Stake without the operator flag, or set DELEGATED_ACCOUNT=%d first if this node is to operate it",
-		target, ownText, target, target)
+	return fmt.Errorf("staking with 'Intend to be an Operator' into delegated account %d, but this node runs delegated account %s (DELEGATED_ACCOUNT in .env): the largest own operational stake is recorded as the account's next operator and takes over %d blocks (~1 day) later - at once if the account has none - so this would take account %d away from the node producing for it. Stake without the operator flag, or set DELEGATED_ACCOUNT=%d first if this node is to operate it",
+		target, ownText, common.OperatorChangeDelayBlocks, target, target)
 }
 
 // handleTRAN accepts a transaction batch from the local wallet.
@@ -1492,6 +1494,11 @@ func handleVALS(line []byte, reply *[]byte) {
 		TotalStaked      float64 `json:"totalStaked"`
 		StakerCount      int     `json:"stakerCount"`
 		IsOperational    bool    `json:"isOperational"`
+		// Stage 2C: a recorded operator change - the operator to be (all
+		// zeros: none) and the height of the first block it operates. Both
+		// absent when nothing is pending.
+		PendingOperatorAddress string `json:"pendingOperatorAddress,omitempty"`
+		PendingOperatorFrom    int64  `json:"pendingOperatorFrom,omitempty"`
 	}
 	type VALSResponse struct {
 		TotalStaked float64         `json:"totalStaked"`
@@ -1501,6 +1508,8 @@ func handleVALS(line []byte, reply *[]byte) {
 	totalStaked := account.GetStakedInAllDelegatedAccounts()
 
 	validators := []ValidatorInfo{}
+	// The operator of the next block: what this node would accept now.
+	nextHeight := common.GetHeight() + 1
 	account.StakingRWMutex.RLock()
 	for i := 1; i < 256; i++ {
 		stakers := account.StakingAccounts[i].AllStakingAccounts
@@ -1515,23 +1524,27 @@ func handleVALS(line []byte, reply *[]byte) {
 				activeStakers++
 			}
 		}
-		// The operator consensus selects (largest operational stake): the
-		// explorer matches block producers to validators by this address. Any
-		// operational staker - whichever the map handed out last - used to be
-		// named instead.
-		operatorAddr, hasOperator := account.OperatorOfLocked(i)
+		// The operator consensus stores for the next block (stage 2C,
+		// account.OperatorAt): the explorer matches block producers to
+		// validators by this address.
+		operatorAddr, hasOperator := account.OperatorOfLocked(i, nextHeight)
 		if sum == 0 {
 			continue
 		}
 		da := common.GetDelegatedAccountAddress(int16(i))
-		validators = append(validators, ValidatorInfo{
+		info := ValidatorInfo{
 			ID:               i,
 			DelegatedAddress: da.GetHex(),
 			OperatorAddress:  hex.EncodeToString(operatorAddr[:]),
 			TotalStaked:      account.Int64toFloat64(sum),
 			StakerCount:      activeStakers,
 			IsOperational:    hasOperator,
-		})
+		}
+		if pending, from, ok := account.PendingOperatorOfLocked(i); ok && from > nextHeight {
+			info.PendingOperatorAddress = hex.EncodeToString(pending[:])
+			info.PendingOperatorFrom = from
+		}
+		validators = append(validators, info)
 	}
 	account.StakingRWMutex.RUnlock()
 	// Marshal outside the lock — JSON encoding can be slow for large data sets.

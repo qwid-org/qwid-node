@@ -359,9 +359,11 @@ func printGenesisKeys() {
 }
 
 // warnIfNotOperator logs a WARNING when wallet 0's identity is not the
-// operator consensus selects for this node's DELEGATED_ACCOUNT in the loaded
-// staking state (genesis or later): such a node follows the chain but
-// produces no block for that account. Never fatal - the stake may arrive later.
+// operator of this node's DELEGATED_ACCOUNT for the next block in the loaded
+// staking state (genesis or later, stage 2C account.OperatorAt): such a node
+// follows the chain but produces no block for that account. Never fatal -
+// the stake may arrive later, or a recorded change may hand it the account
+// (announced by pendingOperatorNote).
 func warnIfNotOperator() {
 	w := wallet.GetActiveWallet()
 	if w == nil {
@@ -372,12 +374,42 @@ func warnIfNotOperator() {
 		logger.GetLogger().Println("WARNING: DELEGATED_ACCOUNT is not a delegated account:", err)
 		return
 	}
+	next := common.GetHeight() + 1
 	account.StakingRWMutex.RLock()
-	op, ok := account.OperatorOfLocked(n)
+	op, ok := account.OperatorOfLocked(n, next)
+	pending, from, hasPending := account.PendingOperatorOfLocked(n)
 	account.StakingRWMutex.RUnlock()
+	hasPending = hasPending && from > next
 	if msg := operatorMismatch(n, w.MainAddress.ByteValue, op, ok, common.GetHeight()); msg != "" {
 		logger.GetLogger().Println(msg)
 	}
+	if msg := pendingOperatorNote(n, w.MainAddress.ByteValue, op, hasPending, pending, from); msg != "" {
+		logger.GetLogger().Println(msg)
+	}
+}
+
+// pendingOperatorNote announces a recorded operator change of delegated
+// account n that concerns self - it becomes the operator from height from, or
+// stops being it - and is empty otherwise. An operator change takes effect
+// common.OperatorChangeDelayBlocks after the block that recorded it (stage 2C).
+func pendingOperatorNote(n int, self, operator [common.AddressLength]byte, hasPending bool, pending [common.AddressLength]byte, from int64) string {
+	if !hasPending {
+		return ""
+	}
+	if pending == self {
+		return fmt.Sprintf("delegated account %d (DELEGATED_ACCOUNT): wallet 0 (%s) is recorded as its next operator and operates it from height %d",
+			n, hex.EncodeToString(self[:]), from)
+	}
+	if operator == self {
+		next := "nobody (no operational stake is left)"
+		var none [common.AddressLength]byte
+		if pending != none {
+			next = hex.EncodeToString(pending[:])
+		}
+		return fmt.Sprintf("WARNING: wallet 0 (%s) stops operating delegated account %d (DELEGATED_ACCOUNT) at height %d: the recorded next operator is %s",
+			hex.EncodeToString(self[:]), n, from, next)
+	}
+	return ""
 }
 
 // operatorMismatch is warnIfNotOperator's message, empty when self is the

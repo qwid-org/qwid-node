@@ -322,14 +322,14 @@ func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Addr
 // un-pause (checkUnpauseKeyQuorum) and a spare replacement
 // (checkSpareReplacementKeyQuorum), against the parent's staking state.
 func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, height int64) error {
-	total := account.GetStakedInEligibleDelegatedAccounts()
+	total := account.GetStakedInEligibleDelegatedAccounts(height)
 	parentHeight := parent.GetHeader().Height
 	if err := checkUnpauseKeyQuorum(want, parent, primary, total,
-		stakeAndOperatorOfDelegated, operatorHasKeyAsOf(parentHeight)); err != nil {
+		stakeAndOperatorOfDelegated(height), operatorHasKeyAsOf(parentHeight)); err != nil {
 		return err
 	}
 	return checkSpareReplacementKeyQuorum(want, parent, primary, total,
-		stakeAndOperatorOfDelegated, operatorHasKeySurvivingSpareBreak(parentHeight, height))
+		stakeAndOperatorOfDelegated(height), operatorHasKeySurvivingSpareBreak(parentHeight, height))
 }
 
 // checkUnpauseKeyQuorum: un-pausing a scheme makes it the one every following
@@ -370,16 +370,22 @@ func checkUnpauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	return nil
 }
 
-// stakeAndOperatorOfDelegated counts only delegated accounts that can vote,
-// like the total it is weighed against (GetStakedInEligibleDelegatedAccounts).
-func stakeAndOperatorOfDelegated(id int) (int64, common.Address) {
-	var a common.Address
-	if !account.IsEligibleDelegatedAccount(id) {
-		return 0, a
+// stakeAndOperatorOfDelegated counts only delegated accounts that can vote in
+// the block at height, like the total it is weighed against
+// (GetStakedInEligibleDelegatedAccounts), each with its operator for that
+// block (account.OperatorAt, stage 2C): the whole account's stake, even when
+// the operator itself holds none. An account without an operator cannot vote
+// and counts 0.
+func stakeAndOperatorOfDelegated(height int64) func(id int) (int64, common.Address) {
+	return func(id int) (int64, common.Address) {
+		var a common.Address
+		if !account.IsEligibleDelegatedAccount(id, height) {
+			return 0, a
+		}
+		_, staked, op := account.GetStakedInDelegatedAccount(id, height)
+		_ = a.Init(op.Address[:])
+		return staked, a
 	}
-	_, staked, op := account.GetStakedInDelegatedAccount(id)
-	_ = a.Init(op.Address[:])
-	return staked, a
 }
 
 // operatorHasKeyAsOf answers from the key registry as of the parent block, so
@@ -392,8 +398,7 @@ func operatorHasKeyAsOf(asOf int64) func(common.Address, bool, int) bool {
 }
 
 func stakeOfDelegated(id int) int64 {
-	_, staked, _ := account.GetStakedInDelegatedAccount(id)
-	return staked
+	return account.StakedInDelegatedAccount(id)
 }
 
 // VerifyEncryptionVotes rejects a block whose header changes a signature
@@ -421,7 +426,7 @@ func VerifyEncryptionVotes(newBlock, lastBlock Block) error {
 			return err
 		}
 		if err := encryptionChangeAuthorised(newBlock.BaseBlock.OracleProofs, lastBlock, want, primary,
-			newBlock.GetHeader().Height, account.GetStakedInEligibleDelegatedAccounts(), decodeProof, stakeOfDelegated,
+			newBlock.GetHeader().Height, account.GetStakedInEligibleDelegatedAccounts(newBlock.GetHeader().Height), decodeProof, stakeOfDelegated,
 			func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {
 			return err
 		}
@@ -465,7 +470,7 @@ func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, prim
 	if err := checkPauseLeavesRegisteredKey(asBuilt, lastBlock, want, primary); err != nil {
 		return err
 	}
-	total := account.GetStakedInEligibleDelegatedAccounts()
+	total := account.GetStakedInEligibleDelegatedAccounts(height)
 	if err := encryptionChangeAuthorised(proofs, lastBlock, want, primary, height,
 		total, decodeProof, stakeOfDelegated,
 		func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {

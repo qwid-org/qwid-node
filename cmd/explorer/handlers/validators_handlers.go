@@ -20,6 +20,11 @@ type ValidatorInfo struct {
 	TotalStaked      float64 `json:"totalStaked"`
 	StakerCount      int     `json:"stakerCount"`
 	IsOperational    bool    `json:"isOperational"`
+	// Stage 2C: a recorded operator change (RPC VALS) - the operator to be
+	// (all zeros: none) and the first height it operates; absent when
+	// nothing is pending.
+	PendingOperatorAddress string `json:"pendingOperatorAddress,omitempty"`
+	PendingOperatorFrom    int64  `json:"pendingOperatorFrom,omitempty"`
 }
 
 type ValidatorsResponse struct {

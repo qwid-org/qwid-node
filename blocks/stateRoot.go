@@ -33,6 +33,8 @@ import (
 // deposits per height inside the maturity window (parentHeight -
 // MinNumberOfBlocksInStake, parentHeight] - exactly what ProducerStakeMatured
 // subtracts for the block after parentHeight (account.MaturityWindowDeposits).
+// Stage 2C: each non-empty delegated account's stored Operator,
+// PendingOperator and PendingSince (account.OperatorAt reads them).
 // The rest of the staking detail log (rewards, withdrawals, older deposits,
 // the folded aggregate at key 0) stays out. parentHeight is the height of the
 // block whose resulting state is hashed: the producer passes its lastBlock's
@@ -101,6 +103,11 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 		w.i64(int64(id))
 		// M9: the tie-break of equal delegated totals (IsTop128StakingNode).
 		w.i64(account.StakingAccounts[id].StakeChangedAt)
+		// Stage 2C (GOV-02): the stored operator and its recorded change,
+		// fixed-size fields.
+		w.bytes(account.StakingAccounts[id].Operator[:])
+		w.bytes(account.StakingAccounts[id].PendingOperator[:])
+		w.i64(account.StakingAccounts[id].PendingSince)
 		w.i64(int64(len(all)))
 		for _, k := range sortedAddrKeys(all) {
 			sa := all[k]

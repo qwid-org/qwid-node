@@ -560,6 +560,14 @@ const ExpiryMarginBlocks int64 = 10
 // genesis, genesis allocations included.
 const MaxLockBlocks int64 = 15768000
 
+// OperatorChangeDelayBlocks is how long a recorded change of a delegated
+// account's operator waits before it takes effect (stage 2C, GOV-02, owner's
+// decision): 8640 blocks, ~1 day at 10 s - longer than any unlocked
+// delegator needs to leave (MinNumberOfBlocksInStake). A change recorded at
+// height P is in force for the blocks from P + OperatorChangeDelayBlocks on
+// (account.OperatorAt). A validity rule from genesis.
+const OperatorChangeDelayBlocks int64 = 8640
+
 // MaxOraclesHeightDistance bounds genesis oracles_height_distance (stage 2A
 // network binding): genesis refuses a distance outside 1..64, so an oracle
 // proof's ancestor is a few parents back by rule, not by the habit of configs.

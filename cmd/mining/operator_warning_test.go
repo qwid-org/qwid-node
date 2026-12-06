@@ -24,3 +24,22 @@ func TestOperatorMismatchWarning(t *testing.T) {
 		}
 	}
 }
+
+// Stage 2C: a recorded operator change is announced - to the node it hands
+// the account to and, as a WARNING, to the node it takes the account from.
+func TestPendingOperatorNote(t *testing.T) {
+	var self, other [common.AddressLength]byte
+	self[0], other[0] = 1, 2
+	if msg := pendingOperatorNote(1, self, other, false, other, 0); msg != "" {
+		t.Fatalf("nothing pending, yet: %q", msg)
+	}
+	if msg := pendingOperatorNote(1, self, other, true, self, 9000); !strings.Contains(msg, "9000") || strings.HasPrefix(msg, "WARNING") {
+		t.Fatalf("the next operator: %q", msg)
+	}
+	if msg := pendingOperatorNote(1, self, self, true, other, 9000); !strings.HasPrefix(msg, "WARNING: ") || !strings.Contains(msg, "9000") {
+		t.Fatalf("the departing operator: %q", msg)
+	}
+	if msg := pendingOperatorNote(1, self, other, true, [common.AddressLength]byte{}, 9000); msg != "" {
+		t.Fatalf("a change between other nodes: %q", msg)
+	}
+}

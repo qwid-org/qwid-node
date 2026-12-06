@@ -158,6 +158,7 @@ func TestSpareReplacementQuorumUsesEligibleStake(t *testing.T) {
 		copy(a[:], op.GetBytes())
 		account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
 			StakedBalance: amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+		account.RecordOperatorCandidate(id, 0)
 	}
 	min := common.MinStakingForNode
 	stake(1, keyedValidator(t, 1, pubkeys.Slot1), min)
@@ -240,6 +241,7 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 				copy(a[:], s.op.GetBytes())
 				account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
 					StakedBalance: s.amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+				account.RecordOperatorCandidate(id, 0)
 			}
 			primary, spare := liveCfg(t)
 			want := replacementSpare(t)
@@ -286,6 +288,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 		copy(a[:], op.GetBytes())
 		account.StakingAccounts[i+1].AllStakingAccounts[a] = account.StakingAccount{
 			StakedBalance: 2 * min, Address: a, OperationalAccount: true, OperationalSince: int64(i + 1)}
+		account.RecordOperatorCandidate(i+1, 0)
 	}
 	primary, spare := liveCfg(t)
 	paused := encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true)

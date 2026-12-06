@@ -1,0 +1,241 @@
+package blocks
+
+import (
+	"testing"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+)
+
+// Stage 2C, GOV-02: block application records the operator candidates of the
+// accounts its transactions staked into and promotes the changes due, at the
+// end of the block (applyOperatorChanges).
+
+func operatorStakeTx(t *testing.T, k stageBKey, amount, nonce int64) transactionsDefinition.Transaction {
+	t.Helper()
+	tx := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: nonce},
+		TxData:  transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(1), Amount: amount, OptData: []byte{1}},
+		Height:  common.GetHeight(), GasPrice: 1, GasUsage: 100000,
+	}
+	signIn(t, &tx, k, true)
+	return tx
+}
+
+func storedOperators(n int) (op, pending [common.AddressLength]byte, since int64) {
+	account.StakingRWMutex.RLock()
+	defer account.StakingRWMutex.RUnlock()
+	s := account.StakingAccounts[n]
+	return s.Operator, s.PendingOperator, s.PendingSince
+}
+
+func operatorBlock(height int64, operator common.Address, hashes ...common.Hash) Block {
+	return Block{
+		BaseBlock: BaseBlock{
+			BaseHeader: BaseHeader{Height: height, DelegatedAccount: common.GetDelegatedAccountAddress(1), OperatorAccount: operator},
+		},
+		TransactionsHashes: hashes,
+	}
+}
+
+// A stake applied in a block records the new candidate at the block's end;
+// the empty block at P+D-1 promotes it, so the parent state of block P+D
+// names it.
+func TestBlockApplicationRecordsAndPromotesTheOperator(t *testing.T) {
+	logger.InitLogger()
+	k := registeredStageBKey(t)
+	min := common.MinStakingForNode
+	fundWith(k.addr, 3*min)
+	initTestStaking()
+	a := testAddress(0xC1)
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	freshMainPool(t)
+
+	const p = int64(100)
+	stake := operatorStakeTx(t, k, 2*min, 1)
+	if err := processBlockTransfers(operatorBlock(p, a, pooled(t, stake)...), Block{}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if op, pending, since := storedOperators(1); op != a.ByteValue || pending != k.addr.ByteValue || since != p {
+		t.Fatalf("after the stake: operator %02x pending %02x since %d", op[19], pending[19], since)
+	}
+	if !account.IsTop128StakingNode(1, a, p+1) || account.IsTop128StakingNode(1, k.addr, p+1) {
+		t.Fatal("the out-staking delegator operates the next block")
+	}
+	d := common.OperatorChangeDelayBlocks
+	if err := processBlockTransfers(operatorBlock(p+d-2, a), Block{}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if op, _, _ := storedOperators(1); op != a.ByteValue {
+		t.Fatal("promoted a block early")
+	}
+	if err := processBlockTransfers(operatorBlock(p+d-1, a), Block{}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if op, _, since := storedOperators(1); op != k.addr.ByteValue || since != 0 {
+		t.Fatalf("after block P+D-1: operator %x, pending since %d", op[19], since)
+	}
+	if !account.IsTop128StakingNode(1, k.addr, p+d) || account.IsTop128StakingNode(1, a, p+d) {
+		t.Fatal("the recorded operator does not operate block P+D")
+	}
+}
+
+// Recording precedes promotion: a change due at the end of a block in which
+// the current operator regains the lead is cleared, not promoted.
+func TestOperatorRecordingPrecedesPromotion(t *testing.T) {
+	logger.InitLogger()
+	initTestStaking()
+	min := common.MinStakingForNode
+	a, b := testAddress(0xC1), testAddress(0xC2)
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	account.ResetOperatorTriggers()
+	if err := account.Stake(b.GetBytes(), 2*min, 100, 2, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(100)
+	due := 100 + common.OperatorChangeDelayBlocks - 1
+	account.ResetOperatorTriggers()
+	if err := account.Stake(a.GetBytes(), 2*min, due, 3, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if promoted := applyOperatorChanges(due); len(promoted) != 0 {
+		t.Fatalf("promoted %v although the operator regained the lead in the block", promoted)
+	}
+	if op, _, since := storedOperators(1); op != a.ByteValue || since != 0 {
+		t.Fatalf("operator %x pending since %d, want the operator kept and nothing pending", op[19], since)
+	}
+}
+
+// (g) An operator that withdrew all its stake keeps operating while its
+// change is pending: it takes its reward share, and the key quorums count
+// the account's stake under its keys.
+func TestZeroStakeOperatorIsRewardedAndCounted(t *testing.T) {
+	logger.InitLogger()
+	initTestStaking()
+	min := common.MinStakingForNode
+	a, d := testAddress(0xC1), testAddress(0xC3)
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := account.Stake(d.GetBytes(), 2*min, 40, 1, 1, false, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	account.ResetOperatorTriggers()
+	if err := account.Unstake(a.GetBytes(), -min, 100, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(100)
+	const h = 101
+	left, err := distributeReward(1, 1000, a.ByteValue, 200, h, true)
+	if err != nil || left != 0 {
+		t.Fatalf("distributeReward left %d, err %v", left, err)
+	}
+	if got := stakedBalanceRewards(1, a); got != 200 {
+		t.Fatalf("the zero-stake operator got %d, want its share 200", got)
+	}
+	if got := stakedBalanceRewards(1, d); got != 800 {
+		t.Fatalf("the delegator got %d, want 800", got)
+	}
+	staked, op := stakeAndOperatorOfDelegated(h)(1)
+	if staked != 2*min || op.ByteValue != a.ByteValue {
+		t.Fatalf("key quorum reads stake %d operator %x, want %d under the departed operator", staked, op.ByteValue[19], 2*min)
+	}
+	if !ProducerStakeMatured(1, h) {
+		t.Fatal("the account's matured stake no longer counts without the operator's own")
+	}
+	if got := account.GetStakedInEligibleDelegatedAccounts(h); got != 2*min {
+		t.Fatalf("eligible stake %d, want %d", got, 2*min)
+	}
+}
+
+// (e) The fork gate reads a staking snapshot below a promotion through
+// OperatorAt: it admits the producer the block's own height has.
+func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	initTestStaking()
+	min := common.MinStakingForNode
+	a, b := testAddress(0xC1), testAddress(0xC2)
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	account.ResetOperatorTriggers()
+	if err := account.Stake(b.GetBytes(), 2*min, 100, 2, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(100)
+	d := common.OperatorChangeDelayBlocks
+	snapAt := 100 + d - 20
+	if err := account.StoreStakingAccounts(snapAt); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := account.ReadStakingSnapshotAt(snapAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		height int64
+		op     common.Address
+		ok     bool
+	}{
+		{100 + d - 1, a, true}, {100 + d - 1, b, false},
+		{100 + d, b, true}, {100 + d, a, false},
+		{100 + d + 1, b, true},
+	} {
+		blk := operatorBlock(c.height, c.op)
+		if got := ProducerEligibleIn(snap, blk) == nil; got != c.ok {
+			t.Errorf("snapshot %d, block %d by %x: eligible %v, want %v", snapAt, c.height, c.op.ByteValue[19], got, c.ok)
+		}
+	}
+}
+
+// The state root commits to each non-empty delegated account's stored
+// operator, pending operator and the height it was recorded.
+func TestStateRootCoversTheStoredOperator(t *testing.T) {
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	initTestAccounts()
+	initTestStaking()
+	a := testAddress(0xC1)
+	if err := account.Stake(a.GetBytes(), common.MinStakingForNode, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	root := func() common.Hash {
+		t.Helper()
+		h, err := ComputeStateRoot(50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := root()
+	for name, set := range map[string]func(s *account.StakingAccountsType){
+		"operator":         func(s *account.StakingAccountsType) { s.Operator = a.ByteValue },
+		"pending operator": func(s *account.StakingAccountsType) { s.PendingOperator = a.ByteValue },
+		"pending since":    func(s *account.StakingAccountsType) { s.PendingSince = 45 },
+	} {
+		account.StakingRWMutex.Lock()
+		saved := account.StakingAccounts[1]
+		set(&account.StakingAccounts[1])
+		account.StakingRWMutex.Unlock()
+		if root() == base {
+			t.Errorf("the state root does not cover the %s", name)
+		}
+		account.StakingRWMutex.Lock()
+		account.StakingAccounts[1] = saved
+		account.StakingRWMutex.Unlock()
+	}
+	if root() != base {
+		t.Fatal("the state root is not a function of the staking state")
+	}
+}

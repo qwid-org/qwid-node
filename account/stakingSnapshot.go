@@ -50,14 +50,23 @@ func ReadStakingSnapshotAt(height int64) (*StakingSnapshot, error) {
 	return &StakingSnapshot{Height: height, accounts: s}, nil
 }
 
-// IsTop128StakingNode is account.IsTop128StakingNode over the snapshot.
-func (s *StakingSnapshot) IsTop128StakingNode(delegatedAccount int, operator common.Address) bool {
+// IsTop128StakingNode is account.IsTop128StakingNode over the snapshot, for
+// the block at height (any height above the snapshot's; see OperatorAt).
+func (s *StakingSnapshot) IsTop128StakingNode(delegatedAccount int, operator common.Address, height int64) bool {
 	if s == nil || delegatedAccount <= 0 || delegatedAccount >= len(s.accounts) {
 		return false
 	}
 	totals := delegatedTotalsOf(s.accounts)
-	selected, ok := eligibleOperatorOf(s.accounts, &totals, delegatedAccount)
+	selected, ok := eligibleOperatorOf(s.accounts, &totals, delegatedAccount, height)
 	return ok && bytes.Equal(selected[:], operator.GetBytes())
+}
+
+// OperatorAt is account.OperatorAt over the snapshot.
+func (s *StakingSnapshot) OperatorAt(delegatedAccount int, height int64) common.Address {
+	if s == nil || delegatedAccount <= 0 || delegatedAccount >= len(s.accounts) {
+		return common.Address{}
+	}
+	return common.Address{ByteValue: operatorAt(&s.accounts[delegatedAccount], height)}
 }
 
 // MaturedStakeInDelegatedAccount is account.MaturedStakeInDelegatedAccount over

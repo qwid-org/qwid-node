@@ -79,6 +79,8 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 			LastStakeHeight:    1,
 			StakingDetails:     map[int64][]account.StakingDetail{1: {{Amount: staked, LastUpdated: 1}}},
 		}
+		// Stage 2C: the stake of height 1 recorded it as the operator.
+		account.RecordOperatorCandidate(1, 1)
 	}
 	holder := [common.AddressLength]byte{1, 2, 3}
 	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{

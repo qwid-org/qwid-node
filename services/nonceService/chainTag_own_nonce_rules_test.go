@@ -109,7 +109,8 @@ func withOwnNonceChain(t *testing.T) *ownNonceChain {
 		OperationalAccount: true,
 		StakingDetails:     map[int64][]account.StakingDetail{0: {{Amount: common.MinStakingForNode}}},
 	}
-	if !account.IsTop128StakingNode(id, w.MainAddress) {
+	account.RecordOperatorCandidate(id, 0)
+	if !account.IsTop128StakingNode(id, w.MainAddress, common.GetHeight()+1) {
 		t.Fatal("fixture: the node's wallet does not operate its delegated account")
 	}
 

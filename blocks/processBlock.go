@@ -94,9 +94,12 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	if err := AuthenticateAttestations(newBlock, lastBlock, asOf); err != nil {
 		return fmt.Errorf("attestation authentication fails: %w", err)
 	}
+	// Stage 2C: the header's operator must be the account's operator for
+	// this block (account.OperatorAt), read from the parent's state.
 	if blockHeight > 0 && !account.IsTop128StakingNode(
 		mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount),
 		newBlock.GetHeader().OperatorAccount,
+		blockHeight,
 	) {
 		return fmt.Errorf("block producer is not an eligible top-128 staking node")
 	}
@@ -104,7 +107,7 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
 			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
 	}
-	if err := AuthorizeOracleProofSigners(newBlock.BaseBlock.OracleProofs); err != nil {
+	if err := AuthorizeOracleProofSigners(newBlock.BaseBlock.OracleProofs, blockHeight); err != nil {
 		return fmt.Errorf("oracle proof authorization fails: %w", err)
 	}
 	if err := AuthorizeAttestationSigners(newBlock.BaseBlock.Attestations, blockHeight); err != nil {
@@ -113,7 +116,7 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	if err := VerifyEncryptionVotes(newBlock, lastBlock); err != nil {
 		return fmt.Errorf("scheme vote fails: %w", err)
 	}
-	totalStaked := account.GetStakedInEligibleDelegatedAccounts()
+	totalStaked := account.GetStakedInEligibleDelegatedAccounts(blockHeight)
 	// S4-06: a price that cannot be established carries the parent's forward,
 	// so a producer embedding too few proofs can at most freeze it, never
 	// publish 0.
@@ -881,6 +884,9 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 	// block's height, so a rewind can revert it (F3-07).
 	transactionsPool.BeginPendingPoolJournal(block.GetHeader().Height)
 	defer transactionsPool.EndPendingPoolJournal()
+	// The accounts this block stakes into are marked as its transactions
+	// apply (stage 2C): none from an earlier, failed application.
+	account.ResetOperatorTriggers()
 
 	txs := block.TransactionsHashes
 	for _, tx := range txs {
@@ -924,8 +930,23 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 	if err := ProcessTransactionsEscrow(block.GetHeader().Height, tree); err != nil {
 		logger.GetLogger().Println("ProcessTransactionsEscrow: ", err)
 	}
+	applyOperatorChanges(block.GetHeader().Height)
 
 	return nil
+}
+
+// applyOperatorChanges is the end-of-block operator step (stage 2C, GOV-02):
+// first record the candidate of every delegated account this block staked,
+// unstaked or locked into, then promote the changes due - those whose block
+// PendingSince + OperatorChangeDelayBlocks is the next one - so the state the
+// next block is judged against already names its operator. A change recorded
+// here cannot be due here. Every path that applies a block (live, sync batch,
+// kept-suffix re-application, genesis) runs it, before the block's staking
+// snapshot is stored.
+func applyOperatorChanges(height int64) []int {
+	account.RecordTouchedOperatorCandidates(height)
+	// Stage 2C hook (Task 4): the promoted accounts' RANDAO commitments.
+	return account.PromoteDueOperators(height)
 }
 
 func RemoveAllTransactionsRelatedToBlock(newBlock Block) {
@@ -1038,7 +1059,7 @@ func CheckBlockAndTransactions(newBlock *Block, lastBlock Block, merkleTrie *tra
 		return fmt.Errorf("wrong delegated account: CheckBlockAndTransactions")
 	}
 	opAccBlockAddr := newBlock.GetHeader().OperatorAccount
-	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n); int64(sumStaked) < common.MinStakingForNode || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
+	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n, newBlock.GetHeader().Height); int64(sumStaked) < common.MinStakingForNode || opAcc.Address == ([common.AddressLength]byte{}) || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
 		return fmt.Errorf("not enough staked coins to be a node or not valid operetional account: CheckBlockAndTransactions")
 	}
 
@@ -1198,7 +1219,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 		return fmt.Errorf("wrong delegated account: CheckBlockAndTransferFunds")
 	}
 	opAccBlockAddr := newBlock.GetHeader().OperatorAccount
-	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n); int64(sumStaked) < common.MinStakingForNode || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
+	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n, newBlock.GetHeader().Height); int64(sumStaked) < common.MinStakingForNode || opAcc.Address == ([common.AddressLength]byte{}) || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
 		return fmt.Errorf("not enough staked coins to be a node or not valid operetional account: CheckBlockAndTransferFunds %v %v %v %v", int64(sumStaked), common.MinStakingForNode, opAcc.Address[:5], opAccBlockAddr.GetBytes()[:5])
 	}
 
@@ -1396,7 +1417,7 @@ func distributeReward(n int, amount int64, operator [common.AddressLength]byte, 
 	if amount <= 0 && !recordZero {
 		return 0, nil
 	}
-	staked, sum, _ := account.GetStakedInDelegatedAccount(n)
+	staked, sum, _ := account.GetStakedInDelegatedAccount(n, height)
 	if sum <= 0 {
 		return amount, nil
 	}

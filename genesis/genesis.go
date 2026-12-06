@@ -298,6 +298,16 @@ func genesisStakingAccount(stkTx GenesisStaking, addr, delAddr [common.AddressLe
 	}
 }
 
+// initGenesisOperators sets each delegated account's operator to the
+// candidate of the genesis staking allocation (stage 2C), from height 0,
+// nothing pending; none when no operational staker holds stake in it. A
+// genesis lock is the staker's own, so it counts in full.
+func initGenesisOperators() {
+	for n := 1; n < 256; n++ {
+		account.RecordOperatorCandidate(n, 0)
+	}
+}
+
 // validateGenesisLocks refuses a genesis allocation or transaction whose
 // lock breaks the schedule rule (stage 2C: every lock releases in full
 // within common.MaxLockBlocks), naming the entry and the minimum release
@@ -398,6 +408,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		account.StakingAccounts[stkTx.DelegatedAccount].AllStakingAccounts[addrb] = as
 		account.StakingAccounts[stkTx.DelegatedAccount].StakeChangedAt = genesis.Timestamp
 	}
+	initGenesisOperators()
 	err = account.StoreStakingAccounts(0)
 	if err != nil {
 		logger.GetLogger().Fatalln("cannot store staking accounts")

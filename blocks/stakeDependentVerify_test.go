@@ -39,6 +39,7 @@ func TestVerifyStakeDependent(t *testing.T) {
 		op := stakeOperator(byte(id))
 		assert.NoError(t, account.Stake(op.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true, 0, 0))
 	}
+	account.RecordTouchedOperatorCandidates(100)
 
 	t.Run("top-128 producer with empty oracle data passes", func(t *testing.T) {
 		assert.NoError(t, VerifyStakeDependent(stakeDependentBlock(128, 0), Block{}))

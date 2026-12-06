@@ -146,7 +146,7 @@ func ProducerStakeMatured(n int, height int64) bool {
 func ProducerEligibleIn(s *account.StakingSnapshot, newBlock Block) error {
 	h := newBlock.GetHeader()
 	id := mustDelegatedAccountID(h.DelegatedAccount)
-	if !s.IsTop128StakingNode(id, h.OperatorAccount) {
+	if !s.IsTop128StakingNode(id, h.OperatorAccount, h.Height) {
 		return fmt.Errorf("block producer is not an eligible top-128 staking node")
 	}
 	if s.MaturedStakeInDelegatedAccount(id, h.Height-1, common.MinNumberOfBlocksInStake) < common.MinStakingForNode {
