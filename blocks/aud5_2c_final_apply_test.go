@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -197,6 +198,8 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	initTestAccounts()
 	initTestStaking()
 	setBalance(x.addr, 1_000_000_000_000)
+	trader := anotherRegisteredKey(t) // trades on the DEX after P+1 (fix round 1, I2)
+	setBalance(trader.addr, 1_000_000_000_000)
 	if err := account.Stake(opA.addr.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +312,8 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	if got := stateRootNow(t, p); got != rootP {
 		t.Fatal("block P re-applied gives another state root")
 	}
-	if _, err := applyRealBlock(t, sealedNext, bP); err != nil {
+	bNext, err := applyRealBlock(t, sealedNext, bP)
+	if err != nil {
 		t.Fatalf("block P+1 re-applied after the rewind refused: %v", err)
 	}
 	if got := stateRootNow(t, p+1); got != rootNext {
@@ -317,5 +321,16 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	}
 	if balanceOf(t, recipient) != 5_000 || !transactionsPool.PoolTxEscrow.HasTransaction(held.Hash.GetBytes()) {
 		t.Fatal("after the re-application P+1's transfer is not held")
+	}
+
+	// Fix round 1, I2: B's next blocks carry a real DEX trade - a token
+	// deploy, a mint call, liquidity, a buy and a sell, each executed - and a
+	// rewind to P+1 and their re-application give the same state root, EVM
+	// root, pool and balances.
+	trade := applyDexTrade(t, opB, trader, bNext, seedOf(4), 5)
+	want := trade.outcome(t, trader.addr)
+	trade.reapply(t)
+	if got := trade.outcome(t, trader.addr); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the re-applied DEX trade differs:\n got %+v\nwant %+v", got, want)
 	}
 }

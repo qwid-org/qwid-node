@@ -10,6 +10,7 @@ package blocks
 
 import (
 	"bytes"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -197,5 +198,21 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 	// Sanity: the sequence actually moved state.
 	if bytes.Equal(first, stateA) {
 		t.Fatalf("test is void: the sequence did not change any state")
+	}
+
+	// Fix round 1, I2: a real DEX trade through block application on the
+	// EVM store - a token deploy, a mint call, liquidity, a buy and a sell,
+	// each executed - replayed after a rewind gives the same canonical
+	// state, state root, EVM root, pool and balances.
+	c := newSwitchChain(t)
+	c.sealParent(t)
+	trade := applyDexTrade(t, c.opA, c.x, c.parent, nil, 1)
+	wantOutcome, wantState := trade.outcome(t, c.x.addr), canonicalState()
+	trade.reapply(t)
+	if got := trade.outcome(t, c.x.addr); !reflect.DeepEqual(got, wantOutcome) {
+		t.Fatalf("the replayed DEX trade differs:\n got %+v\nwant %+v", got, wantOutcome)
+	}
+	if got := canonicalState(); !bytes.Equal(got, wantState) {
+		t.Fatal("the replayed DEX trade gives another canonical state")
 	}
 }
