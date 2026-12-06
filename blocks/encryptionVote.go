@@ -252,6 +252,9 @@ func checkEncryptionSlotChanges(newBlock, lastBlock Block) ([2]bool, error) {
 		if err != nil {
 			return changed, err
 		}
+		// Unreachable behind checkEncryptionChangeShape, which already
+		// refuses replacing a live spare (the spare is live exactly while the
+		// primary is paused); kept so the rule stands on its own here.
 		if isSpareReplacement(cur, next, false) && primary.IsPaused {
 			return changed, fmt.Errorf("the spare %q can be replaced only while the primary %q is live", cur.SigName, primary.SigName)
 		}
@@ -408,6 +411,14 @@ func VerifyEncryptionVotes(newBlock, lastBlock Block) error {
 		want := newBlock.GetHeader().Encryption1
 		if !primary {
 			want = newBlock.GetHeader().Encryption2
+		}
+		// The producer's own key (pause, un-pause, spare replacement), here
+		// against the registry after the parent's registrations and breaks.
+		// CheckBaseBlock runs it too, but only as a precheck: in batched sync
+		// it sees the registry from before the batch, without the breaks of
+		// the batch's earlier blocks (CLAUDE.md, H1).
+		if err := checkPauseLeavesRegisteredKey(newBlock, lastBlock, want, primary); err != nil {
+			return err
 		}
 		if err := encryptionChangeAuthorised(newBlock.BaseBlock.OracleProofs, lastBlock, want, primary,
 			newBlock.GetHeader().Height, account.GetStakedInEligibleDelegatedAccounts(), decodeProof, stakeOfDelegated,

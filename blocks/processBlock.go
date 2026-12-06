@@ -287,6 +287,8 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 		if !primary {
 			slot = newBlock.BaseBlock.BaseHeader.Encryption2
 		}
+		// A precheck: VerifyEncryptionVotes repeats it against the registry
+		// after the parent's registrations and breaks (batched sync).
 		if err := checkPauseLeavesRegisteredKey(newBlock, lastBlock, slot, primary); err != nil {
 			return nil, err
 		}
