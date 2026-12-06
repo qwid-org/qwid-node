@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/logger"
@@ -135,7 +136,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
 			}
 		}
-		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, countsOnTip(&transaction, h))
+		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, countsOnTip(&transaction, h, tipHash))
 		if claim == slotRefused {
 			return
 		}
@@ -479,17 +480,46 @@ func saveAttestation(transaction transactionsDefinition.Transaction, txDelAcc co
 	}
 }
 
-// countsOnTip is blocks.ProofCounts for a nonce on our tip at height h - the
-// verdict a block built on that tip gives the nonce as an oracle proof. A tip
-// that cannot be loaded counts nothing: such a nonce can still be replaced.
-func countsOnTip(tx *transactionsDefinition.Transaction, h int64) func() bool {
+// countsOnTip is blocks.ProofCounts for a nonce on our tip at height h (whose
+// hash is tipHash) - the verdict a block built on that tip gives the nonce as
+// an oracle proof. A tip that cannot be loaded counts nothing: such a nonce
+// can still be replaced. The tip is loaded once per height and hash
+// (tipBlock, final fix wave N5), not once per judged nonce.
+func countsOnTip(tx *transactionsDefinition.Transaction, h int64, tipHash []byte) func() bool {
 	return func() bool {
-		lastBlock, err := blocks.LoadBlock(h)
+		lastBlock, err := tipBlock(h, tipHash)
 		if err != nil {
 			return false
 		}
 		return blocks.ProofCounts(tx, lastBlock)
 	}
+}
+
+var (
+	tipBlockMu    sync.Mutex
+	tipBlockHash  []byte
+	tipBlockValue blocks.Block
+)
+
+// tipBlock is the block at height h whose hash is hash, from a one-entry
+// cache: every nonce judged for a height reads the same tip. Only a block
+// whose hash matches is cached or served, so a rewind (another block at h)
+// is never answered from the cache; without a hash nothing is cached.
+func tipBlock(h int64, hash []byte) (blocks.Block, error) {
+	tipBlockMu.Lock()
+	defer tipBlockMu.Unlock()
+	if len(hash) > 0 && bytes.Equal(hash, tipBlockHash) && tipBlockValue.GetHeader().Height == h {
+		return tipBlockValue, nil
+	}
+	b, err := blocks.LoadBlock(h)
+	if err != nil {
+		return blocks.Block{}, err
+	}
+	if len(hash) > 0 && bytes.Equal(b.GetBlockHash().GetBytes(), hash) {
+		tipBlockHash = append([]byte{}, hash...)
+		tipBlockValue = b
+	}
+	return b, nil
 }
 
 // firstNonce picks the nonce a message carries, with its unsigned fields

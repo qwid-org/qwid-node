@@ -24,6 +24,13 @@ import (
 func counting() bool    { return true }
 func notCounting() bool { return false }
 
+// mayCount gives a stub nonce the shape of one that can count (signed in the
+// spare slot), so the slot logic, not the N5 shape gate, decides.
+func mayCount(tx *transactionsDefinition.Transaction) *transactionsDefinition.Transaction {
+	tx.Signature = common.Signature{ByteValue: []byte{1, 0}}
+	return tx
+}
+
 func TestKEYS04CountingNonceTakesTheSlotOfANonCountingOne(t *testing.T) {
 	resetSeenNonces()
 	defer resetSeenNonces()
@@ -81,16 +88,16 @@ func TestKEYS04ReplacementKeepsTheExistingGates(t *testing.T) {
 	if got := admitNonce(roleValidator, m10Nonce(0x11), tip, [32]byte{1}, v, self, now, now, 60, 59, notCounting); got != slotActs {
 		t.Fatalf("control: %v", got)
 	}
-	if got := admitNonce(roleValidator, m10Nonce(0x11), tip, [32]byte{2}, v, self, now+common.MaxBlockForwardInTime+1, now, 60, 59, counting); got != slotRefused {
+	if got := admitNonce(roleValidator, mayCount(m10Nonce(0x11)), tip, [32]byte{2}, v, self, now+common.MaxBlockForwardInTime+1, now, 60, 59, counting); got != slotRefused {
 		t.Fatalf("a counting nonce from a far clock: %v", got)
 	}
-	if got := admitNonce(roleValidator, m10Nonce(0x22), tip, [32]byte{3}, v, self, now, now, 60, 59, counting); got != slotRefused {
+	if got := admitNonce(roleValidator, mayCount(m10Nonce(0x22)), tip, [32]byte{3}, v, self, now, now, 60, 59, counting); got != slotRefused {
 		t.Fatalf("a counting nonce on another parent: %v", got)
 	}
 	if got := admitNonce(roleValidator, m10Nonce(0x11), tip, [32]byte{1}, v, self, now, now, 60, 59, counting); got != slotRefused {
 		t.Fatalf("the same nonce hash again: %v", got)
 	}
-	if got := admitNonce(roleValidator, m10Nonce(0x11), tip, [32]byte{4}, v, self, now, now, 60, 59, counting); got != slotReplaces {
+	if got := admitNonce(roleValidator, mayCount(m10Nonce(0x11)), tip, [32]byte{4}, v, self, now, now, 60, 59, counting); got != slotReplaces {
 		t.Fatalf("the counting nonce on our tip: %v", got)
 	}
 }
@@ -141,7 +148,7 @@ func TestKEYS04CountingNonceReplacesTheStoredProofPriceAndVote(t *testing.T) {
 		return v
 	}
 	forged := pricedVotedNonce(del, 1, []byte("forged-vote"))
-	real := pricedVotedNonce(del, 2, []byte("real-vote"))
+	real := mayCount(pricedVotedNonce(del, 2, []byte("real-vote")))
 	if act(forged, 1, notCounting) != slotActs {
 		t.Fatal("control: the non-counting copy was not acted on")
 	}
@@ -205,7 +212,7 @@ func TestKEYS04CountingAttestationReplacesANonCountingOne(t *testing.T) {
 		return v
 	}
 	forged := pricedVotedNonce(del, 1, nil)
-	real := pricedVotedNonce(del, 2, nil)
+	real := mayCount(pricedVotedNonce(del, 2, nil))
 	if act(forged, 1, notCounting) != slotActs || act(real, 2, counting) != slotReplaces {
 		t.Fatal("the counting attestation did not replace the non-counting one")
 	}

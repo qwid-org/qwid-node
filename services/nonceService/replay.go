@@ -91,6 +91,28 @@ const (
 // the slot: a copy of our nonce that does not count never stays over one
 // that does.
 func acceptNonceFrom(sender, self common.Address, sendingTime, now, height, tip int64, counts func() bool) slotClaim {
+	return acceptNonceShaped(sender, self, sendingTime, now, height, tip, true, counts)
+}
+
+// nonceMayCount is the cheap shape test in front of the KEYS-04 predicate
+// (final fix wave N5): a nonce can count where the slot's earlier nonce did
+// not only if it is signed in the spare slot (it counts while the primary is
+// paused) or carries a well-formed second-signature field. A primary-signed
+// nonce without one cannot, whatever the registry says - so it is refused
+// before blocks.ProofCounts loads a block or verifies a signature.
+func nonceMayCount(tx *transactionsDefinition.Transaction) bool {
+	sig := tx.GetSignature().GetBytes()
+	if len(sig) > 0 && sig[0] != 0 {
+		return true
+	}
+	sig2, _, ok := transactionsDefinition.NonceSecondSignature(*tx)
+	return ok && len(sig2) >= 2 && sig2[0] == 1
+}
+
+// acceptNonceShaped is acceptNonceFrom with the nonce's shape verdict
+// (nonceMayCount): a nonce that cannot count is refused for a slot holding a
+// non-counting nonce without running counts.
+func acceptNonceShaped(sender, self common.Address, sendingTime, now, height, tip int64, mayCount bool, counts func() bool) slotClaim {
 	own := sender.ByteValue == self.ByteValue
 	if !own {
 		if d := sendingTime - now; d > common.MaxBlockForwardInTime || -d > common.MaxBlockForwardInTime {
@@ -110,7 +132,7 @@ func acceptNonceFrom(sender, self common.Address, sendingTime, now, height, tip 
 	}
 	counted, seen := seenSenders[k]
 	seenNoncesMu.Unlock()
-	if seen && counted {
+	if seen && (counted || !mayCount) {
 		return refused
 	}
 	// Judged outside the lock: it reads the key registry and may verify a
@@ -180,7 +202,7 @@ func admitNonce(role nonceRole, tx *transactionsDefinition.Transaction, tipHash 
 	if !claimNonce(nonceHash, height, tip) { // S2-08: concurrent duplicate
 		return slotRefused
 	}
-	return acceptNonceFrom(sender, self, sendingTime, now, height, tip, counts)
+	return acceptNonceShaped(sender, self, sendingTime, now, height, tip, nonceMayCount(tx), counts)
 }
 
 var (
