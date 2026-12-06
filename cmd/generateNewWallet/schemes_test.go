@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -156,5 +157,73 @@ func TestRestoreUnderReplacedSchemes(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "are not the defaults") || !strings.Contains(out.String(), "ANOTHER address") {
 		t.Fatalf("the restore under changed schemes did not warn: %q", out.String())
+	}
+}
+
+// Fix round 1, Important 2: a confirmed overwrite keeps the old file.
+func TestConfirmedOverwriteKeepsTheOldFile(t *testing.T) {
+	old, m := generatorWallet(t, common.SigName(), common.SigName2())
+	if err := buildWallet(&bytes.Buffer{}, old, m, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
+	file := walletFilePath(old.HomePath, 9)
+	original, _ := os.ReadFile(file)
+
+	nw, m2 := generatorWallet(t, common.SigName(), common.SigName2())
+	nw.HomePath = old.HomePath
+	if err := buildWallet(&bytes.Buffer{}, nw, m2, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Not confirmed: the old file stays.
+	if err := saveNewWallet(&bytes.Buffer{}, nw, file, false); err == nil {
+		t.Fatal("an unconfirmed overwrite went through")
+	}
+	var out bytes.Buffer
+	if err := saveNewWallet(&out, nw, file, true); err != nil {
+		t.Fatal(err)
+	}
+	copies, _ := filepath.Glob(file + ".pre-generate-*")
+	if len(copies) != 1 {
+		t.Fatalf("copies %v", copies)
+	}
+	if kept, _ := os.ReadFile(copies[0]); !bytes.Equal(kept, original) {
+		t.Fatal("the copy is not the old wallet file")
+	}
+	if !strings.Contains(out.String(), copies[0]) {
+		t.Fatalf("the copy's path was not printed: %q", out.String())
+	}
+}
+
+// A copy that cannot be made aborts and leaves the old file.
+func TestConfirmedOverwriteAbortsWithoutACopy(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	old, m := generatorWallet(t, common.SigName(), common.SigName2())
+	if err := buildWallet(&bytes.Buffer{}, old, m, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
+	file := walletFilePath(old.HomePath, 9)
+	original, _ := os.ReadFile(file)
+	nw, m2 := generatorWallet(t, common.SigName(), common.SigName2())
+	nw.HomePath = old.HomePath
+	if err := buildWallet(&bytes.Buffer{}, nw, m2, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(old.HomePath, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(old.HomePath, 0700) })
+	if err := saveNewWallet(&bytes.Buffer{}, nw, file, true); err == nil {
+		t.Fatal("the overwrite went through without a copy")
+	}
+	if now, _ := os.ReadFile(file); !bytes.Equal(now, original) {
+		t.Fatal("the old wallet file changed")
 	}
 }

@@ -204,7 +204,9 @@ func complete(out io.Writer, in *bufio.Reader, password func() ([]byte, error), 
 	if len(f.EncryptedMnemonic) == 0 {
 		want := fmt.Sprintf("complete wallet %d with a random key", walletNumber)
 		fmt.Fprintf(out, "Wallet %d has no recovery phrase: its missing key will be a NEW random key, kept only in this file.\n", walletNumber)
-		fmt.Fprintln(out, "Its address becomes the identity of the key it holds and this new one. Back the file up afterwards.")
+		fmt.Fprintln(out, "Its address becomes the identity of the key it holds and this new key, and from then on the identity")
+		fmt.Fprintln(out, "depends on that key FOREVER: lose the wallet file and the identity is lost, with no phrase to restore it from.")
+		fmt.Fprintln(out, "Back the file up right afterwards, and keep the backup safe.")
 		fmt.Fprintf(out, "To continue, type exactly: %s\n> ", want)
 		answer, _ := in.ReadString('\n')
 		if strings.Join(strings.Fields(strings.ToLower(answer)), " ") != want {
@@ -341,8 +343,14 @@ func originalAccount(w *wallet.Wallet, sigName string, primary bool) (wallet.Acc
 		}
 		return acc, nil
 	}
-	if a, ok := w.Accounts[sigName]; ok {
-		return a, nil
+	if _, ok := w.Accounts[sigName]; ok {
+		// Unlocked, so the write can re-encrypt it; an archived entry read off
+		// disk carries no secret key in memory.
+		acc, err := w.ArchivedAccount(sigName, primary)
+		if err != nil {
+			return wallet.Account{}, fmt.Errorf("the wallet has no recovery phrase and its archived %q key cannot be used (%v); nothing was written", sigName, err)
+		}
+		return acc, nil
 	}
 	return wallet.Account{}, fmt.Errorf("this wallet has no recovery phrase and no archived %q key, so its original key cannot be reproduced. "+
 		"Restore it from its 24-word phrase or a wallet-file backup, or use \"recreate\" if this is a throwaway "+
@@ -388,6 +396,7 @@ func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, err
 		fmt.Fprintln(out, m.Notice())
 	}
 	identity := w.MainAddress
+	var done string // said only once the write succeeded
 
 	switch mode {
 	case "reset":
@@ -405,7 +414,7 @@ func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, err
 			return err2
 		}
 		w.Account1, w.Account2 = acc1, acc2
-		fmt.Fprintln(out, "restored both keys to their original values; the address (identity) is kept")
+		done = "restored both keys to their original values; the address (identity) is kept"
 	case "realign":
 		if !w.HasSeed() {
 			return fmt.Errorf("this wallet has no recovery phrase, so its keys cannot be re-derived. " +
@@ -421,7 +430,7 @@ func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, err
 			return fmt.Errorf("deriving the %s key: %v", sigName2, err)
 		}
 		w.Account1, w.Account2 = acc1, acc2
-		fmt.Fprintln(out, "re-derived both keys from the recovery phrase; identity kept")
+		done = "re-derived both keys from the recovery phrase; identity kept"
 	case "recreate":
 		// A phrase wallet is never recreated: random keys beside a phrase that
 		// no longer derives them would make the phrase a false backup, and
@@ -448,7 +457,7 @@ func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, err
 		// The archive holds the new keys only; the old ones stay in the copy.
 		w.Accounts = map[string]wallet.Account{sigName2: w.Account2, sigName: w.Account1}
 		identity = w.MainAddress
-		fmt.Fprintln(out, "generated new keys; this wallet now has a NEW identity")
+		done = "generated new keys; this wallet now has a NEW identity"
 	default:
 		return fmt.Errorf("unknown mode %q", mode)
 	}
@@ -459,19 +468,18 @@ func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, err
 	if w.MainAddress.ByteValue != identity.ByteValue {
 		return fmt.Errorf("internal error: the identity moved from %s to %s; nothing was written", identity.GetHex(), w.MainAddress.GetHex())
 	}
+	// The copy of the file as it was is made by the write itself; if it
+	// cannot be made nothing is written.
+	backup, err := w.StoreJSONReplacing("pre-" + mode)
+	if err != nil {
+		return fmt.Errorf("writing the wallet (nothing was changed): %v", err)
+	}
+	fmt.Fprintln(out, done)
 	for i, acc := range []wallet.Account{w.Account1, w.Account2} {
 		if acc.Address.ByteValue != w.IdentityKeys[i].ByteValue {
 			fmt.Fprintf(out, "note: slot %d now signs with key %s, not the identity key %s the wallet was created with\n",
 				i+1, acc.Address.GetHex(), w.IdentityKeys[i].GetHex())
 		}
-	}
-
-	backup, err := wallet.BackupWalletFile(path, "pre-"+mode)
-	if err != nil {
-		return fmt.Errorf("could not keep a copy of the wallet file, nothing was written: %v", err)
-	}
-	if err := w.StoreJSON(); err != nil {
-		return fmt.Errorf("writing the wallet: %v", err)
 	}
 	fmt.Fprintf(out, "wrote %s (the file as it was: %s)\n", path, backup)
 	fmt.Fprintf(out, "  primary   %s  key %s\n", w.SigName, w.Account1.Address.GetHex())

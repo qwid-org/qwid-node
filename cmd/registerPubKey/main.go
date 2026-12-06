@@ -22,7 +22,7 @@
 // Usage (the node MUST be stopped - RocksDB allows one writer; operates on
 // $HOME/.qwid/db/blockchain of the CURRENT user):
 //
-//	go run cmd/registerPubKey/main.go <mainAddressHex> <pubKeyHex> <primary|secondary>
+//	go run cmd/registerPubKey/main.go [-dev] <mainAddressHex> <pubKeyHex> <primary|secondary>
 //	go run cmd/registerPubKey/main.go list <mainAddressHex>
 //
 // The owning node prints both values at startup (cmd/mining logs "MainAddress"
@@ -50,6 +50,13 @@ func main() {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
+	// -dev (first argument): the operator states this is a development
+	// database that is not a node of a running network.
+	dev := len(os.Args) > 1 && os.Args[1] == "-dev"
+	if dev {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	}
+
 	if len(os.Args) == 3 && os.Args[1] == "list" {
 		listKeys(os.Args[2])
 		return
@@ -59,7 +66,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 4 || (os.Args[3] != "primary" && os.Args[3] != "secondary") {
-		fmt.Println("usage: registerPubKey <mainAddressHex> <pubKeyHex> <primary|secondary>")
+		fmt.Println("usage: registerPubKey [-dev] <mainAddressHex> <pubKeyHex> <primary|secondary>")
 		fmt.Println("       registerPubKey list <mainAddressHex>")
 		fmt.Println("run only while the node is stopped")
 		os.Exit(2)
@@ -104,6 +111,10 @@ func main() {
 	database.InitDB()
 	defer database.CloseDB()
 	if reason := runningChainRefusal(blocks.LoadHashOfBlock); reason != "" {
+		fmt.Println(reason)
+		os.Exit(1)
+	}
+	if reason := networkNodeRefusal(os.Getenv("HEIGHT_OF_NETWORK"), dev); reason != "" {
 		fmt.Println(reason)
 		os.Exit(1)
 	}
@@ -262,6 +273,22 @@ func runningChainRefusal(hashAt func(height int64) ([]byte, error)) string {
 		return "refusing: this database holds a chain above genesis. registerPubKey is a development tool for a fresh " +
 			"database; on a running chain a key is registered only by a registration transaction (the key written here " +
 			"would count as registered at height 0, survive every scheme break, and exist on this node alone). Nothing was written"
+	}
+	return ""
+}
+
+// networkNodeRefusal refuses a local key write on a node configured for a
+// running network (HEIGHT_OF_NETWORK above 0 in its .env), even while its
+// database is still empty - it is about to sync that network - unless the
+// operator passed -dev.
+func networkNodeRefusal(heightOfNetwork string, dev bool) string {
+	if dev {
+		return ""
+	}
+	if h, err := strconv.ParseInt(strings.TrimSpace(heightOfNetwork), 10, 64); err == nil && h > 0 {
+		return "refusing: HEIGHT_OF_NETWORK is " + strconv.FormatInt(h, 10) + ", so this node belongs to a running network " +
+			"and its database will hold that chain. Keys are registered there by registration transactions. Pass -dev as the " +
+			"first argument only for a development database. Nothing was written"
 	}
 	return ""
 }

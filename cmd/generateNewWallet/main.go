@@ -196,23 +196,33 @@ func main() {
 	fmt.Printf("Write permission: %v\n", hasWritePermission)
 	fmt.Printf("Execute permission: %v\n", hasExecutePermission)
 
-	// Re-check right before the write. The guard above ran several prompts ago;
-	// this closes the window in which the file appeared in the meantime (another
-	// generator run, a restored backup) and would be destroyed by a confirmation
-	// that was never given for it.
-	if !overwriteConfirmed {
-		if _, statErr := os.Stat(walletFile); statErr == nil {
-			logger.GetLogger().Fatalf("file %s appeared while the wallet was being created and no overwrite was confirmed — nothing was written", walletFile)
-		}
-	}
-
-	err = w.StoreJSON()
-	if err != nil {
-		logger.GetLogger().Println(err)
-		return
+	if err := saveNewWallet(os.Stdout, &w, walletFile, overwriteConfirmed); err != nil {
+		logger.GetLogger().Fatalf("%v", err)
 	}
 
 	fmt.Printf("\nWallet address: %s\n", w.MainAddress.GetHex())
+}
+
+// saveNewWallet writes the new wallet to walletFile. Without a confirmed
+// overwrite an existing file is never touched (it may have appeared since the
+// first check, several prompts ago). With one, a copy of the old file is kept
+// next to it first (wallet<n>.json.pre-generate-<time>) and nothing is written
+// if the copy cannot be made: the old file may be the only copy of its keys.
+func saveNewWallet(out io.Writer, w *wallet.Wallet, walletFile string, overwriteConfirmed bool) error {
+	if !overwriteConfirmed {
+		if _, statErr := os.Stat(walletFile); statErr == nil {
+			return fmt.Errorf("file %s appeared while the wallet was being created and no overwrite was confirmed — nothing was written", walletFile)
+		}
+		return w.StoreJSON()
+	}
+	backup, err := w.StoreJSONReplacing("pre-generate")
+	if err != nil {
+		return fmt.Errorf("the old wallet file was not replaced: %w", err)
+	}
+	if backup != "" {
+		fmt.Fprintf(out, "The wallet file it replaced is kept at %s\n", backup)
+	}
+	return nil
 }
 
 // schemeContext is what the generator knows about the schemes: the build's
@@ -338,10 +348,10 @@ func confirmOverwriteIfExists(in *bufio.Reader, walletFile string, walletNumber 
 
 	fmt.Printf("\n!!! WARNING: wallet number %d ALREADY EXISTS !!!\n", walletNumber)
 	fmt.Printf("File: %s\n", walletFile)
-	fmt.Println("Continuing will OVERWRITE this file. The keys stored in it will be")
-	fmt.Println("destroyed irreversibly — if this wallet was created before recovery")
-	fmt.Println("phrases existed, this file is the only copy of its keys and nothing")
-	fmt.Println("will rebuild them afterwards. The funds on it will be lost.")
+	fmt.Println("Continuing will REPLACE this file. A copy of it is kept next to it")
+	fmt.Println("(wallet<n>.json.pre-generate-<time>), but the node will no longer use")
+	fmt.Println("its keys - if this wallet was created before recovery phrases existed,")
+	fmt.Println("that copy is the only one of its keys. Keep it safe.")
 	fmt.Println("If you only meant to restore a wallet from a phrase, use a FREE number.")
 	fmt.Printf("\nTo overwrite, type exactly: %s\nOtherwise press Enter to abort.\n> ", overwriteConfirmationPhrase(walletNumber))
 

@@ -225,3 +225,57 @@ func TestCompleteArgs(t *testing.T) {
 		t.Fatal("one scheme accepted")
 	}
 }
+
+// Fix round 1, Minor 3: reset of a phrase-less wallet uses its archived keys,
+// unlocked, and writes; success is said only after the write.
+func TestResetOfAPhraseLessWalletWrites(t *testing.T) {
+	w, dir := storedWallet(t, 8, false)
+	var out bytes.Buffer
+	if err := rewriteWallet(&out, noInput(), pw, "reset", dir, 8, common.SigName(), common.SigName2()); err != nil {
+		t.Fatalf("reset of a phrase-less wallet: %v (%s)", err, out.String())
+	}
+	got := load(t, dir, 8, common.SigName(), common.SigName2())
+	if got.Account1.Address != w.Account1.Address || got.MainAddress.ByteValue != w.MainAddress.ByteValue || !got.Check() {
+		t.Fatal("reset changed the keys or the identity")
+	}
+	if len(backups(t, dir, 8, "pre-reset")) != 1 {
+		t.Fatal("reset kept no copy")
+	}
+	if !strings.Contains(out.String(), "restored both keys") || !strings.Contains(out.String(), "wrote ") {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+}
+
+// A failed write says no success and changes nothing.
+func TestResetSaysNothingBeforeTheWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	_, dir := storedWallet(t, 10, true)
+	// A read-only directory: no write can land (the load's own re-store
+	// fails first), and no success may be printed.
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0700) })
+	var out bytes.Buffer
+	if err := rewriteWallet(&out, noInput(), pw, "reset", dir, 10, common.SigName(), common.SigName2()); err == nil {
+		t.Fatal("a write into a read-only directory succeeded")
+	}
+	if strings.Contains(out.String(), "restored both keys") {
+		t.Fatalf("success printed before a failed write: %q", out.String())
+	}
+}
+
+// Minor 8: the random-key confirmation says what the key means.
+func TestCompleteRandomKeyWarning(t *testing.T) {
+	w, dir := storedWallet(t, 11, false)
+	writeOneKeyFile(t, w)
+	var out bytes.Buffer
+	_ = complete(&out, bufio.NewReader(strings.NewReader("no\n")), pw, dir, 11, common.SigName(), common.SigName2())
+	for _, want := range []string{"FOREVER", "lose the wallet file", "no phrase to restore"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("the warning lacks %q: %q", want, out.String())
+		}
+	}
+}
