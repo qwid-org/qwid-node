@@ -128,6 +128,7 @@ type escrowRun struct {
 	states  [][]byte
 	pools   []map[[common.HashLength]byte][]byte
 	payouts []int64
+	results []string // ProcessTransactionsEscrow's error per settlement, "" for none
 }
 
 // Escrow transfers of two senders at several heights, two of them sharing a
@@ -171,7 +172,11 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		}
 		r := escrowRun{held: poolContents(transactionsPool.PoolTxEscrow, nil)}
 		for _, height := range []int64{121, 123, 125} {
-			_ = ProcessTransactionsEscrow(height, nil)
+			res := ""
+			if err := ProcessTransactionsEscrow(height, nil); err != nil {
+				res = err.Error()
+			}
+			r.results = append(r.results, res)
 			r.states = append(r.states, canonicalState())
 			r.pools = append(r.pools, poolContents(transactionsPool.PoolTxEscrow, nil))
 		}
@@ -193,6 +198,10 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 			len(restarted.held), len(continuous.held))
 	}
 	for i, height := range []int64{121, 123, 125} {
+		if continuous.results[i] != restarted.results[i] {
+			t.Errorf("the escrow settlement at %d returned %q on the continuous node, %q on the restarted one",
+				height, continuous.results[i], restarted.results[i])
+		}
 		if !bytes.Equal(continuous.states[i], restarted.states[i]) {
 			t.Errorf("state after the escrow settlement at %d differs: continuous paid %v, restarted %v",
 				height, continuous.payouts, restarted.payouts)

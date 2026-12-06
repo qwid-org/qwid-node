@@ -145,8 +145,9 @@ State, per delegated account (`StakingAccountsType`), in the state root and snap
 - The in-block staking copy is keyed by (address, delegated account); the minima are
   computed from the copy once (today the parent's staked balance is counted twice);
   the fee is judged against the running in-block balance.
-- Pool: a negative amount (unstake, reward withdrawal) counts as 0 in a sender's
-  pending spend.
+- Pool: a sender's pending spend counts `TxSpend` = max(fee+amount, 0) per
+  transaction: a release (unstake, reward withdrawal; negative amount) pays its
+  fee out of what it releases and is never a credit against other spends.
 - Tests: second cancellation of one escrow transfer at block application; the escrow
   pool reloaded after a restart equals the continuous node's. If it does not, the
   reload is fixed in this stage, as a consensus change if the settlement set is

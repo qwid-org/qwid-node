@@ -314,7 +314,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 		}
 		// One own staking operation per sender and delegated account (the
 		// block check refuses a second; pacing fails it when applied): a
-		// later one waits pooled.
+		// later one waits pooled. Held, it will still be refused by pacing
+		// in the next blocks, until the first one's pacing period ends.
 		op, isOwnOp := ownStakeOp(tx)
 		if isOwnOp && ownStakeOps[op] {
 			continue

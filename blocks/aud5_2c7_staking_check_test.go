@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"math"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -242,5 +243,68 @@ func TestCheckStakingTransactionJudgesTheRunningBalance(t *testing.T) {
 	}
 	if !CheckStakingTransaction(tx, 0, 2*common.MinStakingUser, blk) {
 		t.Error("a payable stake was refused by CheckStakingTransaction")
+	}
+}
+
+// thirdPartyLock is x's lock of amount into y's stake in delegated account 1.
+func thirdPartyLock(t *testing.T, x stageBKey, y common.Address, amount, nonce int64) transactionsDefinition.Transaction {
+	t.Helper()
+	lock := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: x.addr, SendingTime: 1, Nonce: nonce},
+		TxData: transactionsDefinition.TxData{Recipient: y, Amount: amount, LockedAmount: amount,
+			ReleasePerBlock: account.MinLockRelease(amount), DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1)},
+		Height: 99, GasPrice: 1, GasUsage: 100000,
+	}
+	x.sign(t, &lock)
+	return lock
+}
+
+// The order matters: an unstake placed BEFORE the lock that would make its
+// remainder valid is judged on the entry as the block leaves it at that
+// point - without the lock - and refused (the remainder rule is check-only).
+func TestUnstakeBeforeTheThirdPartyLockIsRefused(t *testing.T) {
+	y, last := stakingFixture(t)
+	x := anotherRegisteredKey(t)
+	setBalance(x.addr, 5*common.MinStakingUser)
+	if err := account.Stake(y.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	lock := thirdPartyLock(t, x, y.addr, common.MinStakingUser, 1)
+	unstake := stakeTx(t, y, 1, -common.MinStakingUser/2, 2)
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, unstake, lock)...), last, nil, true); err == nil {
+		t.Fatal("an unstake leaving half the minimum passed the check on the strength of a lock placed after it")
+	}
+}
+
+// A third party's lock creates the owner's staking entry; the owner's own
+// stake after it in the same block is not a second own operation: the check
+// passes the pair and both apply.
+func TestLockCreatingTheEntryThenTheOwnersStake(t *testing.T) {
+	y, last := stakingFixture(t)
+	x := anotherRegisteredKey(t)
+	setBalance(x.addr, 5*common.MinStakingUser)
+	lock := thirdPartyLock(t, x, y.addr, common.MinStakingUser, 1)
+	stake := stakeTx(t, y, 1, common.MinStakingUser, 2)
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, lock, stake)...), last, nil, true); err != nil {
+		t.Fatalf("a lock creating the entry followed by the owner's own stake was refused: %v", err)
+	}
+	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{lock, stake}, 100); len(kept) != 2 {
+		t.Fatalf("the producer filter kept %d of the lock and the owner's stake", len(kept))
+	}
+	applyAll(t, lock, stake)
+	if got := account.GetStakingAccountByAddressBytes(y.addr.GetBytes(), 1).StakedBalance; got != 2*common.MinStakingUser {
+		t.Errorf("Y holds %d, want %d", got, 2*common.MinStakingUser)
+	}
+}
+
+// TxSpend reports an overflow of fee+amount instead of wrapping.
+func TestTxSpendReportsOverflow(t *testing.T) {
+	k, _ := stakingFixture(t)
+	tx := signedTx(t, k, testAddress(9), math.MaxInt64, 99, 1)
+	if fee, err := tx.CalcFee(); err != nil || fee <= 0 {
+		t.Fatalf("setup: fee %d, %v", fee, err)
+	}
+	if got, ok := transactionsPool.TxSpend(tx); ok {
+		t.Fatalf("TxSpend of fee + MaxInt64 = %d, reported no overflow", got)
 	}
 }
