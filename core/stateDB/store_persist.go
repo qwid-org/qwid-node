@@ -1,0 +1,355 @@
+package stateDB
+
+// Persist points (design sec. 5): one atomic write carrying every changed
+// key of the state, the undo journal record of the point, EM and the
+// caller's extra keys (the SC marker).
+//
+// The journal record holds VALUES ONLY (owner's decision O6): the previous
+// persist height and the evmRoot there; per changed slot the address, the
+// slot key and the OLD value (zero: was absent); per address whose
+// consensus fields changed the OLD fields (nonce, code hash, token; all
+// zero = "default"); the code hashes whose EC key this point created. No
+// tree node, no ET, no EM byte: all follow from the values. Encoding
+// (node-local), u64/u32 little-endian:
+//
+//	record  = u64(len(body)) || body, cut into chunks of journalChunkBytes
+//	          stored at EU+height(8, BE)+chunk(4, BE), chunks 0..n-1
+//	body    = u64(prevHeight) || prevRoot(32)
+//	          || u32(nSlots)   || nSlots   x (address(20) || key(32) || old(32))
+//	          || u32(nRecords) || nRecords x (address(20) || 0            (default fields)
+//	                                                     | 1 || fields)   (fields as in ER)
+//	          || u32(nCreated) || nCreated x codeHash(32)
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/qwid-org/qwid-node/common"
+)
+
+// journalChunkBytes bounds one EU value.
+const journalChunkBytes = 1 << 20
+
+// journalHeaderBytes is the length prefix plus prevHeight and prevRoot.
+const journalHeaderBytes = 8 + 8 + common.HashLength
+
+type journalSlot struct {
+	addr     [20]byte
+	key, old common.Hash
+}
+
+type journalRec struct {
+	addr [20]byte
+	old  recFields
+}
+
+// journalRecord is the undo record of one persist point.
+type journalRecord struct {
+	prevHeight int64
+	prevRoot   common.Hash
+	slots      []journalSlot
+	records    []journalRec
+	created    []common.Hash
+}
+
+// encodeJournal returns the whole record: u64(len(body)) || body.
+func encodeJournal(j journalRecord) []byte {
+	body := make([]byte, 0, 8+common.HashLength+12+len(j.slots)*84+len(j.records)*64+len(j.created)*32)
+	body = appendU64(body, uint64(j.prevHeight))
+	body = append(body, j.prevRoot[:]...)
+	body = appendU32(body, uint32(len(j.slots)))
+	for _, e := range j.slots {
+		body = append(body, e.addr[:]...)
+		body = append(body, e.key[:]...)
+		body = append(body, e.old[:]...)
+	}
+	body = appendU32(body, uint32(len(j.records)))
+	for _, e := range j.records {
+		body = append(body, e.addr[:]...)
+		if e.old.isZero() {
+			body = append(body, 0)
+			continue
+		}
+		body = append(body, 1)
+		body = appendFields(body, e.old)
+	}
+	body = appendU32(body, uint32(len(j.created)))
+	for _, h := range j.created {
+		body = append(body, h[:]...)
+	}
+	return append(appendU64(make([]byte, 0, 8+len(body)), uint64(len(body))), body...)
+}
+
+func appendU32(b []byte, v uint32) []byte {
+	return append(b, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
+}
+
+// splitJournal cuts an encoded record into chunks of at most
+// journalChunkBytes.
+func splitJournal(rec []byte) [][]byte {
+	var out [][]byte
+	for len(rec) > journalChunkBytes {
+		out = append(out, rec[:journalChunkBytes])
+		rec = rec[journalChunkBytes:]
+	}
+	return append(out, rec)
+}
+
+// decodeJournal decodes a whole record (the chunks joined).
+func decodeJournal(rec []byte) (journalRecord, error) {
+	d := decoder{b: rec}
+	n := d.u64()
+	if d.err == nil && n != uint64(len(d.b)) {
+		return journalRecord{}, fmt.Errorf("journal: body of %d bytes declared, %d present", n, len(d.b))
+	}
+	var j journalRecord
+	j.prevHeight = int64(d.u64())
+	j.prevRoot = d.hash()
+	count := func(entryBytes int) int {
+		c := d.u32()
+		if d.err == nil && uint64(c)*uint64(entryBytes) > uint64(len(d.b)) {
+			d.err = fmt.Errorf("journal: %d entries cannot fit in %d bytes", c, len(d.b))
+			return 0
+		}
+		return int(c)
+	}
+	ns := count(84)
+	for i := 0; i < ns && d.err == nil; i++ {
+		j.slots = append(j.slots, journalSlot{addr: d.addr(), key: d.hash(), old: d.hash()})
+	}
+	nr := count(21)
+	for i := 0; i < nr && d.err == nil; i++ {
+		e := journalRec{addr: d.addr()}
+		switch d.byte1() {
+		case 0:
+		case 1:
+			e.old = d.fields()
+			if d.err == nil && e.old.isZero() {
+				d.err = errors.New("journal: default fields encoded in full")
+			}
+		default:
+			if d.err == nil {
+				d.err = errors.New("journal: bad record kind")
+			}
+		}
+		j.records = append(j.records, e)
+	}
+	nc := count(common.HashLength)
+	for i := 0; i < nc && d.err == nil; i++ {
+		j.created = append(j.created, d.hash())
+	}
+	if err := d.done(); err != nil {
+		return journalRecord{}, fmt.Errorf("journal: %w", err)
+	}
+	return j, nil
+}
+
+// journalChunkKeys lists the chunk keys of the record at h, checking that
+// they are exactly chunks 0..n-1, n >= 1.
+func (s *Store) journalChunkKeys(h int64) ([][]byte, error) {
+	prefix := journalKey(h, 0)[:2+8]
+	var keys [][]byte
+	var after []byte
+	for {
+		page, err := s.b.KeysAfter(prefix, after, 64)
+		if err != nil {
+			return nil, fmt.Errorf("evm store: listing %x: %w", prefix, err)
+		}
+		keys = append(keys, page...)
+		if len(page) < 64 {
+			break
+		}
+		after = page[len(page)-1]
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("%w: the journal record of height %d is missing", ErrRewindRefused, h)
+	}
+	for i, k := range keys {
+		if !bytes.Equal(k, journalKey(h, uint32(i))) {
+			return nil, fmt.Errorf("%w: the journal record of height %d has a stray or missing chunk at %x", ErrRewindRefused, h, k)
+		}
+	}
+	return keys, nil
+}
+
+// readJournal reads and decodes the record at h; it also returns its
+// number of chunks. A missing or undecodable record wraps ErrRewindRefused;
+// a backend failure is returned as it is.
+func (s *Store) readJournal(h int64) (journalRecord, int, error) {
+	keys, err := s.journalChunkKeys(h)
+	if err != nil {
+		return journalRecord{}, 0, err
+	}
+	var rec []byte
+	for _, k := range keys {
+		v, found, err := s.b.GetOptional(k)
+		if err != nil {
+			return journalRecord{}, 0, fmt.Errorf("evm store: reading %x: %w", k, err)
+		}
+		if !found {
+			return journalRecord{}, 0, fmt.Errorf("%w: journal chunk %x vanished", ErrRewindRefused, k)
+		}
+		rec = append(rec, v...)
+	}
+	j, err := decodeJournal(rec)
+	if err != nil {
+		return journalRecord{}, 0, fmt.Errorf("%w: height %d: %v", ErrRewindRefused, h, err)
+	}
+	return j, len(keys), nil
+}
+
+// readJournalHeader reads the previous height and root named by the record
+// at h from its first chunk only.
+func (s *Store) readJournalHeader(h int64) (int64, common.Hash, error) {
+	key := journalKey(h, 0)
+	v, found, err := s.b.GetOptional(key)
+	if err != nil {
+		return 0, common.Hash{}, fmt.Errorf("evm store: reading %x: %w", key, err)
+	}
+	if !found {
+		return 0, common.Hash{}, fmt.Errorf("%w: the journal record of height %d is missing", ErrRewindRefused, h)
+	}
+	if len(v) < journalHeaderBytes {
+		return 0, common.Hash{}, fmt.Errorf("%w: the journal record of height %d has no header", ErrRewindRefused, h)
+	}
+	d := decoder{b: v}
+	d.u64()
+	prev := int64(d.u64())
+	return prev, d.hash(), nil
+}
+
+// stateDelta is every backend change of the overlay against E, with the
+// values a journal record needs.
+type stateDelta struct {
+	puts     []KV
+	deletes  [][]byte
+	slots    []journalSlot
+	records  []journalRec
+	newCodes []common.Hash // code hashes changed records name now (non-zero, distinct)
+}
+
+// collectChanges lists the overlay's changes in a fixed order (addresses,
+// slot keys and node keys sorted), so the journal bytes are a function of
+// the state before and after. EVMRoot must have run: the trees are current.
+func (s *Store) collectChanges() stateDelta {
+	var d stateDelta
+	seenCode := map[common.Hash]bool{}
+	for _, a := range sortedAddrs(s.addrs) {
+		e := s.addrs[a]
+		keys := make([]common.Hash, 0, len(e.slots))
+		for k, se := range e.slots {
+			if se.cur != se.base {
+				keys = append(keys, k)
+			}
+		}
+		sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
+		for _, k := range keys {
+			se := e.slots[k]
+			d.slots = append(d.slots, journalSlot{addr: a, key: k, old: se.base})
+			if se.cur == (common.Hash{}) {
+				d.deletes = append(d.deletes, slotKey(a, k))
+			} else {
+				d.puts = append(d.puts, KV{Key: slotKey(a, k), Value: append([]byte{}, se.cur[:]...)})
+			}
+		}
+		for _, suffix := range sortedNodeKeys(e.nodes) {
+			n := e.nodes[suffix]
+			if n.deleted {
+				d.deletes = append(d.deletes, storageNodeKey(a, suffix))
+			} else {
+				d.puts = append(d.puts, KV{Key: storageNodeKey(a, suffix), Value: encodeNode(n.left, n.right)})
+			}
+		}
+		fieldsChanged := !e.cur.equal(e.base)
+		if fieldsChanged || e.storage != e.baseStorage {
+			if e.cur.isZero() && e.storage.Kind == RefEmpty {
+				d.deletes = append(d.deletes, recordKey(a))
+			} else {
+				d.puts = append(d.puts, KV{Key: recordKey(a), Value: encodeRecord(e.cur, e.storage)})
+			}
+		}
+		if fieldsChanged {
+			d.records = append(d.records, journalRec{addr: a, old: e.base})
+		}
+		switch {
+		case e.cur.token != nil && e.base.token == nil:
+			d.puts = append(d.puts, KV{Key: tokenKey(a), Value: []byte{1}})
+		case e.cur.token == nil && e.base.token != nil:
+			d.deletes = append(d.deletes, tokenKey(a))
+		}
+		if h := e.cur.codeHash; h != e.base.codeHash && h != (common.Hash{}) && !seenCode[h] {
+			seenCode[h] = true
+			d.newCodes = append(d.newCodes, h)
+		}
+	}
+	for _, suffix := range sortedNodeKeys(s.contractNodes) {
+		n := s.contractNodes[suffix]
+		if n.deleted {
+			d.deletes = append(d.deletes, contractNodeKey(suffix))
+		} else {
+			d.puts = append(d.puts, KV{Key: contractNodeKey(suffix), Value: encodeNode(n.left, n.right)})
+		}
+	}
+	return d
+}
+
+func sortedNodeKeys(m map[string]nodeEntry) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Persist makes height a persist point: ONE Write(PersistBatchTag) with the
+// changed ES/ER/ET/EN/EA keys, the new EC keys, the journal record EU+height,
+// EM and extra (the caller's SC marker); then it clears the overlay. A
+// record is written even when nothing changed. On error nothing is changed
+// in memory: if the write failed before reaching the database the overlay
+// can be persisted again or discarded; an error after the write leaves the
+// database at height (the caller treats the node as dead).
+func (s *Store) Persist(height int64, extra []KV) error {
+	if s.rewind != nil {
+		return errRewindPending
+	}
+	if height <= s.meta.height || height < 0 {
+		return fmt.Errorf("evm store: persist at %d, stored state is at %d", height, s.meta.height)
+	}
+	root, err := s.EVMRoot()
+	if err != nil {
+		return fmt.Errorf("evm store: persist at %d: %w", height, err)
+	}
+	d := s.collectChanges()
+	j := journalRecord{prevHeight: s.meta.height, prevRoot: s.meta.root, slots: d.slots, records: d.records}
+	for _, h := range d.newCodes {
+		key := codeKey(h)
+		_, found, err := s.b.GetOptional(key)
+		if err != nil {
+			return fmt.Errorf("evm store: persist at %d: reading %x: %w", height, key, err)
+		}
+		if found {
+			continue
+		}
+		code, ok := s.codes[h]
+		if !ok || len(code) == 0 {
+			return fmt.Errorf("evm store: persist at %d: no code for hash %x", height, h)
+		}
+		d.puts = append(d.puts, KV{Key: key, Value: code})
+		j.created = append(j.created, h)
+	}
+	meta := storeMeta{height: height, floor: s.meta.floor, root: root, contract: s.contract}
+	d.puts = append(d.puts, KV{Key: metaKey(), Value: encodeMeta(meta)})
+	for i, c := range splitJournal(encodeJournal(j)) {
+		d.puts = append(d.puts, KV{Key: journalKey(height, uint32(i)), Value: c})
+	}
+	d.puts = append(d.puts, extra...)
+	if err := s.b.Write(PersistBatchTag, d.puts, d.deletes); err != nil {
+		return fmt.Errorf("evm store: persist at %d: %w", height, err)
+	}
+	s.meta = meta
+	s.clearOverlay()
+	return nil
+}

@@ -297,8 +297,26 @@ var (
 	OutputLogDBPrefix                = [2]byte{'Z', '0'}
 	OutputAddressesHashesDBPrefix    = [2]byte{'C', '0'}
 	EVMStateDBPrefix                 = [2]byte{'E', 'V'}
-	TokenDetailsDBPrefix             = [2]byte{'T', 'D'}
-	DexAccountsDBPrefix              = [2]byte{'D', 'A'}
+	// Stage 2D EVM store (core/stateDB/store*.go; design sec. 3). Not wired
+	// into the node yet: EVMStateDBPrefix stays until the switch.
+	//   ES address(20)+slot key(32) -> 32-byte value, never zero
+	//   ER address(20) -> record (nonce, codeHash, storage-tree root, token)
+	//   EC codeHash(32) -> code, non-empty; exists iff a record names it
+	//   EN address(20)+depth(2)+path prefix -> storage-tree node
+	//   EA depth(2)+path prefix -> contract-tree node
+	//   ET address(20) -> one byte: index of registered tokens
+	//   EU height(8, big-endian)+chunk(4, big-endian) -> undo journal
+	//   EM (single key) -> E, evmRoot at E, journal floor F, contract-tree root
+	EVMSlotDBPrefix         = [2]byte{'E', 'S'}
+	EVMRecordDBPrefix       = [2]byte{'E', 'R'}
+	EVMCodeDBPrefix         = [2]byte{'E', 'C'}
+	EVMStorageNodeDBPrefix  = [2]byte{'E', 'N'}
+	EVMContractNodeDBPrefix = [2]byte{'E', 'A'}
+	EVMTokenIndexDBPrefix   = [2]byte{'E', 'T'}
+	EVMUndoDBPrefix         = [2]byte{'E', 'U'}
+	EVMMetaDBPrefix         = [2]byte{'E', 'M'}
+	TokenDetailsDBPrefix    = [2]byte{'T', 'D'}
+	DexAccountsDBPrefix     = [2]byte{'D', 'A'}
 	// StateCommitDBPrefix + height holds the state root after that block,
 	// written LAST after all of its snapshots (S9-03): its presence commits
 	// the height, its value lets startup verify the stored state.
