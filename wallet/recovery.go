@@ -182,7 +182,10 @@ func (w *Wallet) OpeningKey(primaryPaused bool) (key common.PubKey, partner comm
 		return key, w.IdentityKeys[1-idx], nil
 	}
 	return common.PubKey{}, common.Address{}, fmt.Errorf("neither of this wallet's current keys is one its address %s "+
-		"commits to (a signature scheme was replaced since it was created); restore it under the schemes it was created with",
+		"commits to (its schemes were replaced since it was created), so no opening registration can open it: if the chain "+
+		"retired those schemes, open it by an address reveal (cmd/recoverKey prepare|bind|reveal, or the web UI's Recovery tab); "+
+		"on a chain that never used them, restore the wallet from its recovery phrase under the chain's schemes "+
+		"(cmd/generateNewWallet, choice 2)",
 		w.MainAddress.GetHex())
 }
 

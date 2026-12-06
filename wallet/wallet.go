@@ -1142,11 +1142,17 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 			return nil, err
 		}
 	}
-	// The identity: checked for a file that names it; taken from the two keys
-	// the file stores for one that does not (before a scheme-change branch
-	// below replaces a key). Never recomputed afterwards.
-	if err := w.migrateToIdentity(); err != nil {
-		return nil, err
+	// The identity: checked here for a file that names it. A legacy file
+	// (no identity keys) takes it from the two keys the load ENDS with -
+	// after the scheme-change branches below - which are the keys it signs
+	// with on this chain (final review client I1: the identity of stored
+	// keys of schemes the chain does not use could never be opened). Never
+	// recomputed afterwards.
+	legacy := zeroIdentityKeys(w.IdentityKeys)
+	if !legacy {
+		if err := w.migrateToIdentity(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Follow a change of the PRIMARY scheme regardless of its pause state, for
@@ -1158,6 +1164,9 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 	// sign anything once the pause lifted. The wallet kept the superseded key and
 	// looked healthy while being unable to act.
 	if w.SigName != sigName {
+		if legacy {
+			w.keepStoredKeyInArchive(w.SigName, w.Account1)
+		}
 		w.SigName = sigName
 		// The seed outranks the per-scheme key archive, and is consulted FIRST.
 		// For a seeded wallet the phrase defines the identity: derivation is
@@ -1187,6 +1196,9 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 			// key archive can itself go stale across reloads, a separate,
 			// pre-existing issue), so lead with that and mention a file backup
 			// only as a secondary option.
+			if legacy {
+				return nil, w.legacyWithoutChainKeyError("primary", sigName, sigName2)
+			}
 			return nil, fmt.Errorf("the network switched primary signature scheme to %q, but this wallet has neither a stored key for %q nor a recovery phrase to derive one from; restore this wallet from its 24-word recovery phrase (preferred), or from a wallet-file backup taken after a %q key was already present", sigName, sigName, sigName)
 		}
 	}
@@ -1196,6 +1208,9 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 	// spare — and the spare's key must already be registered on-chain before the
 	// primary can be paused, which is the one moment the spare is needed.
 	if w.SigName2 != sigName2 {
+		if legacy {
+			w.keepStoredKeyInArchive(w.SigName2, w.Account2)
+		}
 		w.SigName2 = sigName2
 		// Seed first — see the matching comment in the primary branch above.
 		if w.HasSeed() {
@@ -1211,7 +1226,17 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 			copy(w.Account2.EncryptedSecretKey[:], a.EncryptedSecretKey[:])
 		} else {
 			// See the matching comment in the primary branch above.
+			if legacy {
+				return nil, w.legacyWithoutChainKeyError("secondary", sigName, sigName2)
+			}
 			return nil, fmt.Errorf("the network switched secondary signature scheme to %q, but this wallet has neither a stored key for %q nor a recovery phrase to derive one from; restore this wallet from its 24-word recovery phrase (preferred), or from a wallet-file backup taken after a %q key was already present", sigName2, sigName2, sigName2)
+		}
+	}
+
+	// A legacy file: the identity of the keys the load ended with.
+	if legacy {
+		if err := w.migrateToIdentity(); err != nil {
+			return nil, err
 		}
 	}
 

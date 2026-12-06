@@ -330,19 +330,86 @@ func TestIdentityKeptAcrossSchemeChangeLoadPath(t *testing.T) {
 	}
 }
 
-// A legacy file loaded after a scheme change takes its identity from the
-// keys it STORES, not from the key the load derives for the new scheme.
-func TestLegacyMigrationUsesStoredKeysAcrossSchemeChange(t *testing.T) {
+// A legacy file loaded under schemes other than the ones it stores takes its
+// identity from the keys the load ENDS with - the keys it signs with on this
+// chain - not from the stored ones, whose identity it could never open
+// (final review client I1). The file as it was is copied first and no key is
+// lost: the stored keys stay in the file's key archive.
+func TestLegacyMigrationTakesTheIdentityOfTheKeysItEndsWith(t *testing.T) {
 	w, _ := legacyPhraseWallet(t, 239)
-	id1, id2 := w.Account1.Address, w.Account2.Address
-	writeLegacyFile(t, w)
+	oldScheme := w.SigName
+	storedPrimary := w.Account1.PublicKey.GetBytes()
+	id2 := w.Account2.Address
+	original := writeLegacyFile(t, w)
 	withSchemeChangeTarget(t)
 	loaded, err := LoadJSONFromDir(w.HomePath, 239, migrationPassword, schemeChangeTarget, w.SigName2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.MainAddress.ByteValue != common.IdentityAddress(id1, id2).ByteValue {
-		t.Fatal("the migration took the identity from the new scheme's key")
+	if bytes.Equal(loaded.Account1.PublicKey.GetBytes(), storedPrimary) {
+		t.Fatal("the load did not follow the scheme change (test is vacuous)")
+	}
+	want := common.IdentityAddress(loaded.Account1.Address, id2)
+	if loaded.MainAddress.ByteValue != want.ByteValue ||
+		loaded.IdentityKeys[0].ByteValue != loaded.Account1.Address.ByteValue || loaded.IdentityKeys[1].ByteValue != id2.ByteValue {
+		t.Fatal("the migration did not take the identity of the keys the load ends with")
+	}
+	m := loaded.AddressMigration()
+	if m == nil || m.New.ByteValue != want.ByteValue {
+		t.Fatalf("migration report %+v, want the new identity %s", m, want.GetHex())
+	}
+	// The copy exists and is the file as it was.
+	kept, err := os.ReadFile(m.Backup)
+	if err != nil || !bytes.Equal(kept, original) {
+		t.Fatalf("no byte-identical pre-identity copy (err %v)", err)
+	}
+	// No key lost: the stored primary key stays in the archive, in memory and
+	// in the file written, and still opens.
+	if a, ok := loaded.Accounts[oldScheme]; !ok || !bytes.Equal(a.PublicKey.GetBytes(), storedPrimary) {
+		t.Fatal("the stored primary key left the key archive")
+	}
+	if _, err := loaded.ArchivedAccount(oldScheme, true); err != nil {
+		t.Fatalf("the archived stored key does not open: %v", err)
+	}
+	var onDisk Wallet
+	raw, _ := os.ReadFile(walletFileOf(w))
+	if err := json.Unmarshal(raw, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := onDisk.Accounts[oldScheme]; !ok || !bytes.Equal(a.PublicKey.GetBytes(), storedPrimary) {
+		t.Fatal("the written file no longer holds the stored primary key")
+	}
+}
+
+// A phrase-less legacy file under schemes it holds no key of cannot produce
+// both keys of the chain's schemes: it is neither migrated nor rewritten, and
+// the error names the two ways forward.
+func TestLegacyPhraselessWalletOfOtherSchemesIsLeftUntouched(t *testing.T) {
+	w := newSeedTestWallet(t, 242)
+	fillAccountsFromSeed(t, w) // no phrase: random keys
+	if w.HasSeed() {
+		t.Fatal("setup: the wallet has a phrase")
+	}
+	w.MainAddress = w.Account1.Address
+	original := writeLegacyFile(t, w)
+	withSchemeChangeTarget(t)
+	_, err := LoadJSONFromDir(w.HomePath, 242, migrationPassword, schemeChangeTarget, w.SigName2)
+	if err == nil {
+		t.Fatal("a phrase-less legacy wallet loaded without a key of the chain's primary scheme")
+	}
+	for _, want := range []string{"generateNewWallet", "resetWallet recreate"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the error does not name %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "created with") {
+		t.Fatalf("the error gives advice that cannot be followed on a new chain: %v", err)
+	}
+	if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, original) {
+		t.Fatal("the refused wallet file was changed")
+	}
+	if b := backupsOf(t, w); len(b) != 0 {
+		t.Fatalf("a refused load left copies: %v", b)
 	}
 }
 

@@ -328,7 +328,10 @@ own genesis fixtures.
   `MainAddress = IdentityAddress(IdentityKeys)`, set at creation and restore and
   never recomputed after a scheme change. A wallet file without `IdentityKeys`
   takes them from its current keys on first load and tells the operator once
-  that the address changed (old → new). Every creation path generates both
+  that the address changed (old → new). Amended after the final review
+  (client I1): "current" is the keys the load ENDS with, after it followed the
+  chain's schemes (phrase or archive); a legacy file that cannot get both keys
+  of the chain's schemes is neither migrated nor rewritten. Every creation path generates both
   keys, whatever is paused (website and web UI creation can leave the first
   empty today). Restoring a phrase after a scheme replacement derives the keys
   of the schemes now in force, as today, and so another address: unchanged

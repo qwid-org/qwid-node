@@ -264,7 +264,7 @@ func inspect(walletNumber uint8) error {
 		fmt.Println("identity keys:            (absent: a file from before identity addresses; its first load moves it)")
 	}
 	if id, err := wallet.IdentityAddressOfWalletFile(path); err == nil {
-		fmt.Printf("address after loading:    %s\n", id.GetHex())
+		fmt.Printf("address after loading:    %s (under the schemes the file stores)\n", id.GetHex())
 	} else {
 		fmt.Println("address after loading:   ", err)
 	}

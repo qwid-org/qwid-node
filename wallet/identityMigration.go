@@ -19,10 +19,13 @@ import (
 // A wallet's address is common.IdentityAddress of the key ids it was created
 // with (IdentityKeys). A file written before identity addresses has no
 // IdentityKeys: its first successful load with the password takes them from
-// the two keys the file stores, keeps a copy of the file next to it, and
-// rewrites it through StoreJSON's atomic write. Nothing else changes - no
-// secret key, phrase or archived key is dropped or re-derived - and the
-// change of address is reported once (AddressMigration).
+// the two keys the load ends with - the file's keys, or, where the chain's
+// schemes differ from the file's, the keys of the chain's schemes from its
+// phrase or key archive - keeps a copy of the file next to it, and rewrites it
+// through StoreJSON's atomic write. No secret key, phrase or archived key is
+// dropped (a replaced stored key stays in the archive), and the change of
+// address is reported once (AddressMigration). A file that cannot get both
+// keys of the chain's schemes is not migrated and not written.
 
 // ErrWalletMissingKey: a wallet file without IdentityKeys that holds only one
 // of its two keys (created while a scheme was paused, or older). It cannot
@@ -138,10 +141,13 @@ func (w *Wallet) GenerateIdentityAccounts() error {
 	return nil
 }
 
-// migrateToIdentity gives a wallet loaded without identity keys the identity
-// of the two keys it stores. Called by the load path after the password is
-// set and before any scheme-change branch replaces a key, so the identity is
-// that of the keys in the file.
+// migrateToIdentity checks the identity of a wallet that names one, and gives
+// a wallet loaded without identity keys the identity of its two current keys.
+// The load path calls it for a legacy file AFTER the scheme-change branches,
+// so the identity is that of the keys of the chain's schemes the wallet signs
+// with (final review client I1); the keys the file stored stay in its key
+// archive (keepStoredKeyInArchive) and the file as it was is copied before the
+// rewrite.
 func (w *Wallet) migrateToIdentity() error {
 	var zero [common.AddressLength]byte
 	if !zeroIdentityKeys(w.IdentityKeys) {
@@ -163,6 +169,36 @@ func (w *Wallet) migrateToIdentity() error {
 	w.SetIdentity(keys)
 	w.migration = &AddressMigration{Old: old, New: w.MainAddress}
 	return nil
+}
+
+// keepStoredKeyInArchive puts a legacy file's stored key of scheme name into
+// the key archive before a scheme-change branch of the load replaces it, when
+// the archive has no entry for that scheme: the migration keeps every key.
+func (w *Wallet) keepStoredKeyInArchive(name string, acc Account) {
+	if name == "" || len(acc.PublicKey.GetBytes()) == 0 || len(acc.EncryptedSecretKey) == 0 {
+		return
+	}
+	if _, ok := w.Accounts[name]; ok {
+		return
+	}
+	w.setArchivedAccount(name, acc)
+}
+
+// legacyWithoutChainKeyError: a legacy file (no identity keys) holds no key of
+// the chain's scheme for a slot and no phrase to derive one. Its identity must
+// be that of keys of the chain's schemes, so it is not migrated and the file
+// is not written. The two ways forward on a chain that never used the file's
+// schemes.
+func (w *Wallet) legacyWithoutChainKeyError(slot, sigName, sigName2 string) error {
+	name := sigName
+	if slot == "secondary" {
+		name = sigName2
+	}
+	return fmt.Errorf("wallet %d predates identity addresses and holds no key of the chain's %s scheme %q, nor a recovery phrase "+
+		"to derive one: its address must be the identity of keys of the chain's schemes, so it was not migrated and the file was "+
+		"not changed. Ways forward: restore it from its 24-word recovery phrase (go run cmd/generateNewWallet/main.go, "+
+		"choice 2; with -genesis when preparing a new genesis), or, for a wallet with nothing to keep, go run ./cmd/resetWallet recreate %d %s %s (new random keys, new "+
+		"identity, no stake)", w.WalletNumber, slot, name, w.WalletNumber, sigName, sigName2)
 }
 
 // backupWalletFile copies the file at path to path.<label>-<UTC time>, adding
@@ -215,8 +251,9 @@ func BackupWalletFile(path, label string) (string, error) {
 // IdentityAddressOfWalletFile is the address of the wallet file at path,
 // read without its password: the identity of its identity keys, or, for a
 // file from before identity addresses, the identity its first load will give
-// it (that of its two stored public keys). ErrWalletMissingKey for a legacy
-// file with one key.
+// it when loaded under the schemes it stores (that of its two stored public
+// keys; a load under other schemes takes the keys of those). ErrWalletMissingKey
+// for a legacy file with one key.
 func IdentityAddressOfWalletFile(path string) (common.Address, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
