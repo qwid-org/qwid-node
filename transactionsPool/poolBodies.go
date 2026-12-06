@@ -207,7 +207,8 @@ type solicitedBody struct {
 // request (capped alike), or one source IP's fallback slot (one header, at
 // most MaxTransactionsPerBlock hashes, at a time). It leaves when its block
 // is applied (ForgetSolicitedBodies) or at the first sweep after its window:
-// at most common.MaxSolicitedBodyLifetime after it was stored, and for a
+// at most common.MaxSolicitedBodyLifetime after it was first stored (the
+// lifetime counts from the first store; renewals do not extend it), and for a
 // body only a replaced slot held, at the first sweep after the replacement.
 // Sweeps run after every applied block outside a batch and, in the sync
 // loop, at least every PeriodicSweepInterval. Per source IP the slot holds
@@ -220,12 +221,19 @@ type solicitedBody struct {
 // That is at most 6 x 5000 = 30,000 bodies per IP (the live header and the
 // 5 taken), the replaced ones gone at the next sweep. The 15 s record is
 // the source IP's and outlives its slot, so a reconnect does not reset it
-// (fix round 4). Globally there is at most one slot per source IP holding a
-// sync connection: MaxInboundConnectionsPerTopic (64) inbound IPs plus our
-// outbound peers (MaxPeersConnected, 6), so at most 70 x 30,000 =
-// 2,100,000 fallback bodies between two sweeps. In bytes that is
-// bounded by the IP's delivery bandwidth over the interval; there is no
-// per-body size cap at decode.
+// (fix round 4). Globally, whatever the churn of source IPs (final fix
+// wave, task 9): every header a slot takes needs the source's record, a
+// record takes a different header at most once per 15 s, and at most
+// maxFallbackClocks() = 4 x (MaxInboundConnectionsPerTopic +
+// MaxPeersConnected) records stand, plus E for the sources the operator
+// chose (outbound sync peers, WHITELIST_IP, CLI peers; exempt from the cap).
+// So between two sweeps at most
+//
+//	(2 + PeriodicSweepInterval/15 s) x MaxTransactionsPerBlock x (maxFallbackClocks() + E)
+//
+// fallback bodies are stored: 6 x 5000 x 280 = 8,400,000 with E = 0. In
+// bytes that is bounded by those sources' delivery bandwidth over the
+// interval; there is no per-body size cap at decode.
 
 // KeepSolicitedBody records a body this node stored because a block it is
 // applying or fetching lacked it - the verified run's bx answer or a live

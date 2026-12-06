@@ -285,10 +285,21 @@ refused (fix round 1).
   their header was taken unless the IP holds a slot, at most 4 x (64 + 6) = 280 stand.
   A fallback request record throttles header requests to its own peer only (the run's
   count no longer includes it) and goes when its slot is replaced, refused, dropped or
-  its block applies. Global bound: one slot per source IP with a sync connection, at
-  most 64 inbound IPs (`MaxInboundConnectionsPerTopic`) + 6 outbound peers
-  (`MaxPeersConnected`) = 70 slots, so 70 x 30,000 = 2,100,000 fallback bodies between
-  two sweeps.
+  its block applies. (Its global bound of 70 x 30,000 = 2,100,000 assumed stable source
+  IPs; the final fix wave replaces it.)
+- Final fix wave (task 9 a-e): the record cap is computed when used,
+  `maxFallbackClocks()` = 4 x (`MaxInboundConnectionsPerTopic` + `MaxPeersConnected`),
+  since genesis sets `MaxPeersConnected` after package initialisation. Sources the
+  operator chose (`tcpip.IsOperatorChosenSource`: `WHITELIST_IP`, the CLI peer
+  arguments, peers with an outbound sync connection) are exempt, so records number at
+  most `maxFallbackClocks()` + E, E = outbound sync peers + `WHITELIST_IP` addresses +
+  CLI peers. A refusal for the cap is logged as such. Global bound, whatever the churn
+  of source IPs: every header a slot takes needs a record and a record takes a
+  different header at most once per 15 s while our tip stands still, so between two
+  sweeps at most (2 + `PeriodicSweepInterval` / 15 s) x `MaxTransactionsPerBlock` x
+  (`maxFallbackClocks()` + E) fallback bodies are stored (per record its standing header
+  and the 1 + 60/15 = 5 taken): 6 x 5000 x 280 = 8,400,000 with E = 0. The hard
+  lifetime of a solicited body counts from its first store.
 
 ### 7. Task 0: carried from the 2B final re-review
 
