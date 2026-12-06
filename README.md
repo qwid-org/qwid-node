@@ -451,6 +451,11 @@ registered on chain, before you can use your account under it.
    effect after 60,480 blocks (about one week); if a scheme is paused as
    broken before then, the change is voided.
 
+An **escrow** or **multi-signature** account opens with the spare's address
+only (the node refuses a recovery commitment in such an opening); set the
+recovery commitment afterwards with **Set Recovery Commitment** in the web
+UI (or the Qt wallet's Send tab), a commitment change.
+
 On an **escrow** account a commitment change waits for the escrow delay (and
 can be cancelled during it); on a **multi-signature** account it needs the
 required approvals. Only then does its one-week maturity start.
@@ -458,10 +463,9 @@ required approvals. Only then does its one-week maturity start.
 ### Case 1: your key's scheme is paused or replaced, your spare's still works
 
 This is the usual case and needs no recovery tool. In the web UI press
-**Register Key**. If your registered key belongs to a paused scheme, the web
-UI registers your **committed spare** instead, signed by the spare itself:
-matching the committed address is what authorises it, so no paused key has
-to vouch for it. Then register the key of the new scheme the same way; it is
+**Register Key**: it registers your **committed spare**, signed by the spare
+itself - matching the committed address is what authorises it, so no paused
+key has to vouch for it, and no later scheme break can void it. Then register the key of the new scheme the same way; it is
 a vouched registration (to the key-register address, with the new key's
 proof of possession), signed by your now-registered spare.
 
