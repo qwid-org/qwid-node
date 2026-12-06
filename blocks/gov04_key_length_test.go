@@ -184,8 +184,8 @@ func TestGOV04NodesWithDifferentHistoriesJudgeAlike(t *testing.T) {
 // parent, still takes the replaced scheme's key. (Each block's application
 // installs its config in the process, in a sync batch too; the test leaves
 // the process on the pre-replacement config on purpose, to show that nothing
-// here depends on it.) Spare (MAYO-2 -> MAYO-5) and primary
-// (Falcon-padded-512 -> Falcon-1024) replacements.
+// here depends on it.) The spare's replacement (MAYO-2 -> MAYO-5); the
+// primary's (-> Falcon-1024) is TestGOV04ReplacedPrimarysKeyRefusedFromTheNextBlock.
 func TestGOV04ReplacedSchemesKeyRefusedFromTheNextBlock(t *testing.T) {
 	logger.InitLogger()
 	const next = "MAYO-5"

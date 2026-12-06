@@ -183,6 +183,45 @@ Optional node settings (leave unset for the secure defaults):
 
 In the case you are the first who run blockchain and generate genesis block you need to set in .env: DELEGATED_ACCOUNT=1. In other case if you join to other node which is running you can choose unique DELEGATED_ACCOUNT > 1 and < 255.
 
+Operators, locks and account policies (consensus rules from the genesis of
+this version; details and function names in CLAUDE.md):
+
+- **Becoming the operator takes a day.** A delegated account's operator is
+  stored on chain. The candidate is the staker flagged "Intend to be an
+  Operator" with the largest OWN stake (stake another address locked into it
+  does not count). A new candidate takes over 8,640 blocks (about one day,
+  `common.OperatorChangeDelayBlocks`) after it is recorded, so delegators can
+  leave first; an operator that withdraws its stake stays the operator for
+  that day. Only an account with no operator and no other staker's stake gets
+  its first operator at once. A block that marks a signature scheme as broken
+  (a pause of the primary, a replacement of the spare) restarts every pending
+  change's day. VALS, the explorer and
+  the wallets show a pending operator and the height it takes over.
+- **Single-validator devnet:** after an operator change the old operator's
+  wallet must keep producing until the change takes effect (about a day);
+  if it stops, no block reaches the height of the change and the chain stands.
+- **Lottery and RANDAO:** the lottery ticket is drawn per delegated account and
+  second, without the operator's address (`blocks.NonceMessage`), and the
+  RANDAO commitment belongs to the delegated account; a new operator's first
+  block reveals nothing.
+- **Locks:** every lock needs a release rate and releases in full within
+  15,768,000 blocks (about five years, `common.MaxLockBlocks`); there are no
+  permanent locks. A lock records who paid it. A lock made less than a week
+  before a break of the signature scheme that signed it is undone: a lock paid
+  by someone else returns its unreleased part to the payer (a genuine vesting
+  grant too), an own lock is simply unlocked.
+- **One own staking operation per delegated account per block:** a second
+  stake, unstake or own lock of the same sender on the same delegated account
+  waits for the next block (a lock paid into someone else's stake is not
+  counted).
+- **Escrow and multi-signature policies take force a week later.** A policy
+  transaction is pending for 60,480 blocks (about one week); the wallets show
+  the height it takes force at and offer "Cancel pending policy". Until then
+  the account is a plain account. A newer policy replaces the pending one and
+  restarts the week; a break of a signature scheme voids every pending policy.
+  A policy in force never changes. Only a policy set in the genesis config is
+  in force at once.
+
 Ports TCP needed to be opened:
 
     TransactionTopic: 19023,
@@ -225,7 +264,7 @@ Web UI Features:
 - **Staking**: Stake, unstake, withdraw rewards
 - **History**: View sent and received transactions
 - **Details**: Search by transaction hash, address, or block height
-- **Escrow**: Configure transaction delay and multi-signature settings
+- **Escrow**: Configure transaction delay and multi-signature settings (they take force a week after they are sent; a pending policy can be cancelled)
 - **Smart Contract**: Call smart contract view functions
 - **Vote**: Vote on encryption algorithm changes
 - **DEX**: Trade tokens, add/remove liquidity
@@ -635,8 +674,10 @@ consent.
   forger of a live scheme can bind that key to an address of its own; nobody is
   locked: open with your other key or commit to a new spare (a week).
 - Before a pause a forger can turn an account into a multisig of its own
-  addresses or lock its coins into slowly released stake; no scheme break
-  undoes a policy (planned for a later stage).
+  addresses or lock its coins into stake; a policy is pending for a week and
+  a lock signed by the broken scheme in the week before the pause is undone,
+  so the pause voids both. A forger can still stake your coins without a
+  lock: unstake them once the staking pacing allows.
 - A wallet without a recovery phrase cannot be recovered this way: back up
   its wallet file.
 - Without an effective recovery commitment, the recovery tool cannot help:

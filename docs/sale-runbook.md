@@ -252,6 +252,37 @@ Do this once per hot account. **An escrow delay cannot be changed once set**
 6. Start the bot with this wallet number. Its startup check confirms all of
    the above.
 
+## Hot account on a new chain
+
+Since stage 2C an escrow policy sent on a running chain is **pending for
+60,480 blocks (about one week)** before it takes force
+(`account.PromoteDuePolicies`); until then the account is a plain account. The
+bot refuses to start while the hot account's escrow is pending and names the
+block it takes force at ("hot account ... has its escrow delay of N blocks
+still pending: it takes force at block H; start the bot from then"). A pending
+delay other than the hot account's escrow delay (`qwid.EscrowDelayBlocks`) is
+refused with the same height: send the right one, which replaces the pending
+policy and restarts the week. A signature-scheme break before the policy takes
+force voids it; send it again. On a running chain, plan step 4 of "Hot account
+setup" a week ahead.
+
+On a **new chain**, make the hot account an escrow account in genesis instead,
+so it works from the first block:
+
+1. Create the hot wallet before the config is assembled (step 1 of "Hot
+   account setup", with `-genesis` instead of the node IP while the new
+   chain's node is not running) and give its address to the chain owner.
+2. The owner adds a genesis transaction paying the hot address (a few QWD for
+   the setup fees) with `escrow_transactions_delay` set to the hot account's
+   escrow delay (`qwid.EscrowDelayBlocks`); it is in force from height 0
+   (docs/genesis-procedure.md, "Stage 2C"). The hot account must be an address
+   of its own: genesis refuses a policy for the genesis operator's identity.
+3. Open the account (step 3 of "Hot account setup"). From an escrow account
+   the opening carries the spare key's address only; set the recovery
+   commitment afterwards with "Set Recovery Commitment" (held for the escrow
+   delay like a transfer). Skip step 4.
+4. Fund it and start the bot as in steps 5-6.
+
 ## Top-up
 
 The hot account holds only a bounded balance (a few days of expected sales);

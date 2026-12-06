@@ -744,6 +744,9 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 		logger.GetLogger().Println("fee+amount overflows: CheckStakingTransaction")
 		return false
 	}
+	// CheckBlockTransfers repeats this check for every transaction on the
+	// same running balance; it stays here so this function judges a staking
+	// transaction completely on its own.
 	if left, ok := common.AddInt64Checked(balance, -total); !ok || left < 0 {
 		logger.GetLogger().Println("not enough funds on account to cover fee and amount: CheckStakingTransaction")
 		return false

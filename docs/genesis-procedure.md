@@ -119,11 +119,13 @@ Start from the parameters of an existing config in `genesis/config/`. Then:
    and `pub_key_2`.
 3. `staked_balances`: one entry per operator, with `account`, `pub_key` and
    `pub_key_2` copied from its keys file, and `amount`, `delegated_account`,
-   `operational_account`, `locked_amount`, `released_per_block` as decided. The
+   `operational_account`, `locked_amount`, `released_per_block` as decided
+   (a lock needs a release rate, see "Stage 2C" below). The
    genesis operator has an entry for delegated account 1. The amounts are taken
    from `init_supply`; the genesis operator's identity receives the rest.
 4. `transactions` (optional): per payment, `account` (the recipient), `amount`
-   and the lock or policy fields. Leave `pub_key` and `signature` as `""`. Pay
+   and the lock or policy fields (a policy applies to the recipient, see
+   "Stage 2C" below). Leave `pub_key` and `signature` as `""`. Pay
    ordinary addresses only: a reserved address (a number in the first two
    bytes, zeros after: delegated accounts, reward and DEX accounts) makes the
    transaction fail to verify.
@@ -239,6 +241,81 @@ Operators do not need to open their accounts: genesis registered both keys of
 every staking identity. Every other address opens itself on chain with an
 opening registration.
 
+## Stage 2C: locks, policies and operators
+
+These rules hold from height 0 of a genesis made with this version; the node
+refuses to load a config that breaks them and names the entry.
+
+**Locks need a schedule that ends within about five years.** For every
+staking entry and genesis transaction (`genesis.validateGenesisLocks`, the
+same rule as on chain, `account.LockScheduleRefusal`):
+
+- `locked_amount` 0 with `released_per_block` 0 is no lock; a release without
+  a lock is refused;
+- `locked_amount` L > 0 needs `released_per_block` between
+  ceil(L / `common.MaxLockBlocks`) and L. `MaxLockBlocks` is 15,768,000 blocks
+  (about 5 years at 10 s a block); there are no permanent locks. The refusal
+  names the minimum rate (`account.MinLockRelease`).
+
+The shipped `genesis_1node.json`, `genesis_2node.json`, `genesis_3nodes.json`,
+`genesis_qemu.json` and `genesis_test_fusion.json` lock 10,000,000,000,000,000
+base units (100,000,000 QWD) at 100,000,000 (1 QWD) per block - fully released
+after 100,000,000 blocks, about 31.7 years - and are refused. For that amount
+the minimum is ceil(10^16 / 15,768,000) = **634,195,840 base units (6.3419584
+QWD) per block**, which releases it in exactly 15,768,000 blocks; any larger
+rate up to the locked amount is valid. Their smaller locks (10^15 and 5 * 10^14
+at 10^8 per block, 10,000,000 and 5,000,000 blocks) are valid as they are.
+The owner regenerates these configs with steps 1-3 (they need regenerating for
+stage 2B anyway); they are not edited by hand.
+
+**Genesis locks belong to the staker.** A lock in a genesis staking entry or
+genesis transaction is recorded as paid by the staker itself with slot mask 0
+(`genesis.go`, `LockSender` = the staker): it counts as the staker's own stake
+when the operator is chosen, and no scheme break ever voids it. A lock made on
+chain records its payer and the slots of its signature; a break voids those
+made less than a week before it.
+
+**Policies: set them through a genesis transaction.** A genesis transaction's
+`escrow_transactions_delay`, or `multi_sign_number` with `multi_sign_addresses`
+(comma-separated hex addresses), makes its RECIPIENT (`account`) an escrow or
+multisig account, in force from height 0 (`genesis.validateGenesisPolicies`).
+On a running chain the same policy is pending for 60,480 blocks (about one
+week, `RecoveryCommitMaturityBlocks`) before it takes force, so an account that
+must be an escrow account on the first day - the sale's hot account - gets its
+policy here. The load refuses:
+
+- a policy outside `account.PolicyShapeRefusalWithin` (escrow or multisig,
+  never both; a delay within 1..the config's `max_transaction_delay`; a
+  multisig threshold of at least 1 and at most its signers, none named
+  twice);
+- a policy on a transaction that also locks (give the lock its own
+  transaction);
+- a policy for a reserved address (delegated, reward, DEX, recovery or zero);
+- two transactions setting the same account's policy;
+- a policy for the **genesis operator's own account**: that account would
+  hold the operator's later genesis transactions. So the sale hot account is
+  an address of its own, never the genesis operator's identity.
+
+The recipient opens its account on chain as any genesis recipient does; from
+an escrow or multisig account the opening carries the spare key's address only
+(no recovery commitment; set that later with a commitment change, which the
+policy holds like a transfer).
+
+**Operators.** Each delegated account's first operator is the candidate of the
+genesis allocation - the entry flagged `operational_account` with the largest
+own stake, then the earlier `OperationalSince`, then the smaller address - in
+force from height 0, nothing pending
+(`blocks.ApplyGenesisOperatorChanges`). Every later change takes effect
+8,640 blocks (about one day, `common.OperatorChangeDelayBlocks`) after it is
+recorded.
+
+**Single-validator devnet.** With one producing node, an operator change
+(for example moving delegated account 1 to a new wallet) is applied by blocks
+alone: the promotion happens at the end of the block 8,639 blocks after the
+change was recorded. Until then only the OLD operator may produce. Keep the
+old wallet producing for that day; if it stops, no block reaches the
+promotion height and the chain stands still.
+
 ## The shipped configs
 
 All seven configs in `genesis/config/` predate stage 2B and are refused at
@@ -263,6 +340,10 @@ genesis transactions is ignored now. In `genesis_2node.json` and
 `genesis_3nodes.json` it was the operator's key and in
 `genesis_test_fusion.json` another account's, which genesis used to write as
 the recipient's key record.
+
+Five of them also carry a genesis lock that stage 2C refuses (see "Stage 2C"
+above: 10^16 at 10^8 per block); give those entries a release rate of at
+least 634,195,840 per block when regenerating.
 
 The tests do not load these files for their addresses. They build their own
 configs, and only the shipped files' parameters (attestation slots, a ChainTag
