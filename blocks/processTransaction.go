@@ -269,6 +269,12 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				continue
 			}
 		}
+		// A lock outside the schedule never verifies again (stage 2C).
+		if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
+			logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
 		// A deployment from an escrow or multisig account can never execute and
 		// the account cannot be converted back, so this is permanent: drop it
 		// rather than let it fail validation on every block attempt.
@@ -723,20 +729,13 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount in
 				logger.GetLogger().Println("staking amount has to be larger than ", common.MinStakingUser, ": CheckStakingTransaction")
 				return false
 			}
-			if tx.GetLockedAmount() < 0 {
-				logger.GetLogger().Println("locked amount has to be larger or equal than ", 0, ": CheckStakingTransaction")
-				return false
-			}
 			if tx.GetLockedAmount() > amount {
 				logger.GetLogger().Println("locked amount has to be less or equal than ", amount, ": CheckStakingTransaction")
 				return false
 			}
-			if tx.GetReleasePerBlock() < 0 {
-				logger.GetLogger().Println("release per block has to be larger or equal than ", 0, ": CheckStakingTransaction")
-				return false
-			}
-			if tx.GetReleasePerBlock() > tx.GetLockedAmount() {
-				logger.GetLogger().Println("release per block has to be less or equal than ", tx.GetLockedAmount(), ": CheckStakingTransaction")
+			// The schedule rule the apply pass applies (stage 2C).
+			if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
+				logger.GetLogger().Println(err, ": CheckStakingTransaction")
 				return false
 			}
 
@@ -842,7 +841,31 @@ func ProcessMultiSignAndEscrow(tx transactionsDefinition.Transaction) error {
 	return nil
 }
 
+// ProcessTransaction applies tx in the block at height without that block's
+// parent in reach (tests and tools): a lock it makes counts as signed by
+// both slots (lockSlots). Block application uses processTransactionAfter.
 func ProcessTransaction(tx transactionsDefinition.Transaction, height int64, blockTime int64) error {
+	return processTransactionAfter(tx, height, blockTime, nil)
+}
+
+// lockSlots is the slot mask recorded with a lock tx makes in the block at
+// height on lastBlock (stage 2C, spec section 5): what the signature
+// authorises (signerSlots, the mask key registrations record). A genesis
+// lock (height 0) carries 0 - never voided; without the parent the mask errs
+// to voiding.
+func lockSlots(tx transactionsDefinition.Transaction, height int64, lastBlock *Block) byte {
+	if height == 0 {
+		return pubkeys.NotVoidable
+	}
+	if lastBlock == nil {
+		return pubkeys.BothSlots
+	}
+	return signerSlots(tx, height, *lastBlock, "the lock of "+tx.Hash.GetHex())
+}
+
+// processTransactionAfter is ProcessTransaction in the block at height whose
+// parent is lastBlock (nil: unknown).
+func processTransactionAfter(tx transactionsDefinition.Transaction, height int64, blockTime int64, lastBlock *Block) error {
 	fee, err := tx.CalcFee()
 	if err != nil {
 		return err
@@ -890,11 +913,16 @@ func ProcessTransaction(tx transactionsDefinition.Transaction, height int64, blo
 			if tx.GetLockedAmount() > 0 {
 				if amount >= common.MinStakingUser {
 					var err error
-					if bytes.Equal(addressRecipient.GetBytes(), address.GetBytes()) {
-						err = account.Stake(addressRecipient.GetBytes(), amount, height, blockTime, n, operational, tx.GetLockedAmount(), tx.GetReleasePerBlock())
+					slots := lockSlots(tx, height, lastBlock)
+					if height == 0 {
+						// A genesis lock belongs to the staker itself
+						// (stage 2C): it counts as its own stake.
+						err = account.StakeLockedFor(addressRecipient.GetBytes(), amount, height, blockTime, n, tx.GetLockedAmount(), tx.GetReleasePerBlock(), addressRecipient, slots)
+					} else if bytes.Equal(addressRecipient.GetBytes(), address.GetBytes()) {
+						err = account.StakeLocked(addressRecipient.GetBytes(), amount, height, blockTime, n, operational, tx.GetLockedAmount(), tx.GetReleasePerBlock(), slots)
 					} else {
 						// S4-07: a lock paid into someone else's account
-						err = account.StakeLockedFor(addressRecipient.GetBytes(), amount, height, blockTime, n, tx.GetLockedAmount(), tx.GetReleasePerBlock())
+						err = account.StakeLockedFor(addressRecipient.GetBytes(), amount, height, blockTime, n, tx.GetLockedAmount(), tx.GetReleasePerBlock(), address, slots)
 					}
 					if err != nil {
 						return err

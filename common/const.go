@@ -553,6 +553,13 @@ func ApplyChainParams(b []byte) error {
 // sale bot and the website welcome payment.
 const ExpiryMarginBlocks int64 = 10
 
+// MaxLockBlocks is the longest a stake lock may take to release in full
+// (stage 2C, owner's decision): 15 768 000 blocks, ~5 years at 10 s. A lock
+// of L must release at least ceil(L / MaxLockBlocks) per block; there are no
+// permanent locks (account.LockScheduleRefusal). A validity rule from
+// genesis, genesis allocations included.
+const MaxLockBlocks int64 = 15768000
+
 // MaxOraclesHeightDistance bounds genesis oracles_height_distance (stage 2A
 // network binding): genesis refuses a distance outside 1..64, so an oracle
 // proof's ancestor is a few parents back by rule, not by the habit of configs.

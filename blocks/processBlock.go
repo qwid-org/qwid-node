@@ -831,10 +831,11 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 // ProcessBlockTransfers applies the block's transfers and rewards. It returns
 // the unused hold fees paid back to settled multisig transactions (F-POOL-01):
 // they leave the fees the chain holds, so the caller lowers the block's
-// BlockFee by them.
-func ProcessBlockTransfers(block Block, reward int64, tree *transactionsPool.MerkleTree) (int64, error) {
+// BlockFee by them. lastBlock is block's parent: a lock records the slots of
+// its signing key as of it (stage 2C).
+func ProcessBlockTransfers(block Block, lastBlock Block, reward int64, tree *transactionsPool.MerkleTree) (int64, error) {
 	takeHoldRefunds()
-	err := processBlockTransfers(block, reward, tree)
+	err := processBlockTransfers(block, lastBlock, reward, tree)
 	return takeHoldRefunds(), err
 }
 
@@ -865,7 +866,7 @@ func ownBlock(block Block) bool {
 		h.OperatorAccount.ByteValue == w.MainAddress.ByteValue
 }
 
-func processBlockTransfers(block Block, reward int64, tree *transactionsPool.MerkleTree) error {
+func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *transactionsPool.MerkleTree) error {
 	// Escrow settlement runs at the END of this function, not the start
 	// (QWID-2026-37). It moves balances and then removes the escrow entry from
 	// the pool and its DB mirror; running it first meant that when a LATER
@@ -898,7 +899,7 @@ func processBlockTransfers(block Block, reward int64, tree *transactionsPool.Mer
 		// 	return fmt.Errorf("transaction height is wrong: ProcessBlockTransfers")
 		// }
 
-		err = ProcessTransaction(poolTx, block.GetHeader().Height, block.GetBlockTimeStamp())
+		err = processTransactionAfter(poolTx, block.GetHeader().Height, block.GetBlockTimeStamp(), &lastBlock)
 		if err != nil {
 			removeFailedTransaction(block, poolTx.Hash.GetBytes(), tree)
 			return err
@@ -1261,7 +1262,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err != nil {
 		return err
 	}
-	refunds, err := ProcessBlockTransfers(*newBlock, reward, merkleTrie)
+	refunds, err := ProcessBlockTransfers(*newBlock, lastBlock, reward, merkleTrie)
 	if err != nil {
 		return err
 	}

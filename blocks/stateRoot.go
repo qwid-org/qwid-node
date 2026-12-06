@@ -110,6 +110,13 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 			w.i64s(sa.LockedAmount)
 			w.i64s(sa.ReleasePerBlock)
 			w.i64s(sa.LockedInitBlock)
+			// Stage 2C: each lock's sender and slot mask, in lock order.
+			w.i64(int64(len(sa.LockedAmount)))
+			for i := range sa.LockedAmount {
+				sender := sa.LockSenderOf(i)
+				w.bytes(sender[:])
+				w.i64(int64(sa.LockSlotsOf(i)))
+			}
 			w.bytes(sa.DelegatedAccount[:])
 			w.bool(sa.OperationalAccount)
 			w.i64(sa.OperationalSince)

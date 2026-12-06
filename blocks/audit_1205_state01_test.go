@@ -125,7 +125,7 @@ func TestFailingCandidateTransactionDroppedAtOnce(t *testing.T) {
 		if own {
 			bl.BaseBlock.BaseHeader.OperatorAccount = op
 		}
-		if err := processBlockTransfers(bl, 0, nil); err == nil {
+		if err := processBlockTransfers(bl, last, 0, nil); err == nil {
 			t.Fatal("setup: the registration-first block applied")
 		}
 		readmitted := transactionsPool.PoolsTx.AddTransaction(reveal, reveal.Hash)

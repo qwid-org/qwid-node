@@ -282,6 +282,19 @@ func keyRegistrationSlots(tx transactionsDefinition.Transaction, pk common.PubKe
 	if tx.IsPureRegistration() && transactionsDefinition.IsCommittedSpare(sender, pk.Address, height-1) {
 		return pubkeys.NotVoidable
 	}
+	return signerSlots(tx, height, lastBlock, "key "+pk.Address.GetHex())
+}
+
+// signerSlots is the slot mask of what tx's signature authorises in the
+// block at height on lastBlock: the slot of the signature together with the
+// mask its signing key inherits while voidable and younger than
+// RecoveryCommitMaturityBlocks (pubkeys.InheritedSlots), the key read as of
+// the parent under the parent's schemes (Transaction.VoucherKeyAsOf), as
+// Verify authenticated it. Key registrations (keyRegistrationSlots) and
+// locks (stage 2C) record it; what names what is being recorded, for the
+// log. Errs to voiding (BothSlots) where the key cannot be read.
+func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock Block, what string) byte {
+	sender := tx.GetSenderAddress()
 	slot := tx.SignatureSlot()
 	if slot == 0 {
 		// No signature: never in a verified block. Err to voiding.
@@ -289,16 +302,16 @@ func keyRegistrationSlots(tx transactionsDefinition.Transaction, pk common.PubKe
 	}
 	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
 	if err != nil {
-		logger.GetLogger().Printf("WARNING: cannot read the schemes of block %d to find the voucher of key %s: %v; voidable by any break",
-			lastBlock.GetHeader().Height, pk.Address.GetHex(), err)
+		logger.GetLogger().Printf("WARNING: cannot read the schemes of block %d to find the signing key of %s: %v; voidable by any break",
+			lastBlock.GetHeader().Height, what, err)
 		return pubkeys.BothSlots
 	}
 	voucher, err := tx.VoucherKeyAsOf(sigName, sigName2, height-1)
 	if err != nil {
 		// Verify authenticated the transaction with this very key, so this
 		// does not happen in a verified block. Err to voiding.
-		logger.GetLogger().Printf("WARNING: no voucher key of %s as of block %d for key %s: %v; voidable by any break",
-			sender.GetHex(), height-1, pk.Address.GetHex(), err)
+		logger.GetLogger().Printf("WARNING: no signing key of %s as of block %d for %s: %v; voidable by any break",
+			sender.GetHex(), height-1, what, err)
 		return pubkeys.BothSlots
 	}
 	return slot | pubkeys.InheritedSlots(voucher.Address.GetBytes(), height)

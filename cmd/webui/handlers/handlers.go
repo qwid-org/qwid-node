@@ -581,6 +581,11 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "ReleasePerBlock: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Stage 2C: a lock releases in full within MaxLockBlocks.
+	if err := transactionsDefinition.LockScheduleRefusal(lam, rlam); err != nil {
+		jsonError(w, "Lock: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// Parse delegated account for locking
 	lar := common.Address{}

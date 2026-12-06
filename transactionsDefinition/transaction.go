@@ -548,6 +548,12 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		}
 		return false
 	}
+	// Every lock releases in full within MaxLockBlocks, and a release needs
+	// a lock (stage 2C, from genesis).
+	if err := LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
+		logger.GetLogger().Println("transaction lock:", err)
+		return false
+	}
 	if tx.GetLockedAmount() > 0 {
 		n, err := account.IntDelegatedAccountFromAddress(tx.GetDelegatedAccountForLocking())
 
@@ -555,20 +561,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			logger.GetLogger().Println("transaction locking must have delegated account properly set")
 			return false
 		}
-		if tx.GetLockedAmount() < 0 {
-			logger.GetLogger().Println("transaction locked amount has to be larger or equal 0")
-			return false
-		}
 		if tx.GetLockedAmount() > tx.GetData().Amount {
 			logger.GetLogger().Println("transaction locked amount has to be less or equal amount")
-			return false
-		}
-		if tx.GetReleasePerBlock() < 0 {
-			logger.GetLogger().Println("transaction release amount per block has to be larger or equal 0")
-			return false
-		}
-		if tx.GetReleasePerBlock() > tx.GetLockedAmount() {
-			logger.GetLogger().Println("transaction release amount per block has to be less or equal locked amount")
 			return false
 		}
 	}

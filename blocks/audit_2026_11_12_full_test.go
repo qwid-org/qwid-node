@@ -12,6 +12,7 @@ import (
 	vm "github.com/qwid-org/qwid-node/core/evm"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -84,7 +85,9 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, early)...), last, nil, true); err == nil {
 		t.Fatalf("an unstake %d blocks after the stake passed the check", 100-90)
 	}
-	if err := account.StakeLockedFor(k.addr.GetBytes(), amount, 91, 1, 1, amount, 0); err != nil {
+	// A slow lock (stage 2C: every lock releases within MaxLockBlocks), still
+	// almost all locked at the heights below.
+	if err := account.StakeLockedFor(k.addr.GetBytes(), amount, 91, 1, 1, amount, account.MinLockRelease(amount), testAddress(0x9C), pubkeys.Slot1); err != nil {
 		t.Fatal(err)
 	}
 	late := parentAt(t, 90+common.MinNumberOfBlocksInStake+10)
@@ -253,7 +256,7 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 	payer, friend := testAddress(44), testAddress(45)
 	account.Accounts.AllAccounts[payer.ByteValue] = account.Account{Address: payer.ByteValue, Balance: 2 * amount}
 	tx := transferTx(t, payer, friend, amount, common.EmptyHash(), 3)
-	tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = amount, 1
+	tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = amount, account.MinLockRelease(amount)
 	tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)
 	_ = tx.CalcHashAndSet()
 	if err := ProcessTransaction(tx, 100, 1000); err != nil {

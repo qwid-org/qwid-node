@@ -175,6 +175,12 @@ func ShowSendPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
+		// Stage 2C: a lock releases in full within MaxLockBlocks.
+		if err := transactionsDefinition.LockScheduleRefusal(lam, rlam); err != nil {
+			v = fmt.Sprint(err)
+			info = &v
+			return
+		}
 
 		lar := common.Address{}
 		if len(DelegatedAccountForLocking.Text()) < 20 {

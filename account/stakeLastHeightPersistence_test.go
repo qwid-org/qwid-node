@@ -69,9 +69,10 @@ func TestUnmarshalAcceptsSnapshotWithoutLastStakeHeight(t *testing.T) {
 	}
 
 	// An old snapshot is byte-identical minus the trailing 8 bytes - and the
-	// RANDAO commitment appended after them (S4-06).
+	// RANDAO commitment appended after them (S4-06), and the lock-record
+	// count after that (stage 2C, no locks: 8 bytes).
 	old := acc.Marshal()
-	old = old[:len(old)-common.HashLength-8-8]
+	old = old[:len(old)-8-common.HashLength-8-8]
 
 	var restored StakingAccount
 	err := restored.Unmarshal(old)
@@ -143,7 +144,7 @@ func TestRandCommitRoundTripsThroughSnapshot(t *testing.T) {
 	assert.Equal(t, int64(99), restored.LastStakeHeight)
 
 	old := acc.Marshal()
-	old = old[:len(old)-common.HashLength-8]
+	old = old[:len(old)-8-common.HashLength-8] // lock-record count (stage 2C), then the commitment
 	var legacy StakingAccount
 	assert.NoError(t, legacy.Unmarshal(old))
 	assert.Equal(t, int64(99), legacy.LastStakeHeight)

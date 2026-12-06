@@ -278,6 +278,52 @@ func deriveGenesisIdentities(g Genesis) (genesisIdentity, map[int]genesisIdentit
 	return op, stakers, nil
 }
 
+// genesisStakingAccount is the staking entry genesis writes for allocation
+// stkTx of addr in delegated account delAddr: its lock slot (0/0 without a
+// lock) belongs to the staker itself, mask 0 - never voided (stage 2C).
+func genesisStakingAccount(stkTx GenesisStaking, addr, delAddr [common.AddressLength]byte, timestamp int64, details map[int64][]account.StakingDetail) account.StakingAccount {
+	return account.StakingAccount{
+		StakedBalance:      stkTx.Amount,
+		StakingRewards:     0,
+		DelegatedAccount:   delAddr,
+		Address:            addr,
+		OperationalAccount: stkTx.OperationalAccount,
+		OperationalSince:   timestamp,
+		LockedInitBlock:    []int64{0},
+		LockedAmount:       []int64{stkTx.LockedAmount},
+		ReleasePerBlock:    []int64{stkTx.ReleasedPerBlock},
+		LockSender:         []common.Address{{ByteValue: addr}},
+		LockSlots:          []byte{0},
+		StakingDetails:     details,
+	}
+}
+
+// validateGenesisLocks refuses a genesis allocation or transaction whose
+// lock breaks the schedule rule (stage 2C: every lock releases in full
+// within common.MaxLockBlocks), naming the entry and the minimum release
+// rate. 0/0 - no lock - is valid.
+func validateGenesisLocks(g Genesis) error {
+	check := func(entry, acc string, locked, release int64) error {
+		if err := transactionsDefinition.LockScheduleRefusal(locked, release); err != nil {
+			return fmt.Errorf("%s (account %s): locked_amount %d at released_per_block %d is refused "+
+				"(minimum release rate %d per block, ~5 years at most): %w", entry, acc, locked, release,
+				account.MinLockRelease(locked), err)
+		}
+		return nil
+	}
+	for i, s := range g.StakedBalances {
+		if err := check(fmt.Sprintf("staked_balances[%d]", i), s.Account, s.LockedAmount, s.ReleasedPerBlock); err != nil {
+			return err
+		}
+	}
+	for i, tx := range g.Transactions {
+		if err := check(fmt.Sprintf("transactions[%d]", i), tx.Account, tx.LockedAmount, tx.ReleasedPerBlock); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // registerGenesisIdentity registers both keys of a genesis identity under it
 // at height 0, never voidable, through the routine block application uses
 // (list entry and record for each, so the key lists name their owner).
@@ -343,18 +389,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		}
 		sds := map[int64][]account.StakingDetail{}
 		sds[0] = []account.StakingDetail{sd}
-		as := account.StakingAccount{
-			StakedBalance:      stkTx.Amount,
-			StakingRewards:     0,
-			DelegatedAccount:   delAddrb,
-			Address:            addrb,
-			OperationalAccount: stkTx.OperationalAccount,
-			OperationalSince:   genesis.Timestamp,
-			LockedInitBlock:    []int64{0},
-			LockedAmount:       []int64{stkTx.LockedAmount},
-			ReleasePerBlock:    []int64{stkTx.ReleasedPerBlock},
-			StakingDetails:     sds,
-		}
+		as := genesisStakingAccount(stkTx, addrb, delAddrb, genesis.Timestamp, sds)
 		if id, ok := stakers[i]; ok {
 			if err := registerGenesisIdentity(id); err != nil {
 				logger.GetLogger().Fatalf("genesis: %v", err)
@@ -776,7 +811,7 @@ func InitGenesis(processTransactions bool) {
 
 		}
 		reward := account.GetReward(common.InitSupply)
-		_, err = blocks.ProcessBlockTransfers(genesisBlock, reward, merkleTrie)
+		_, err = blocks.ProcessBlockTransfers(genesisBlock, genesisBlock, reward, merkleTrie)
 		if err != nil {
 			logger.GetLogger().Fatalf("cannot process transactions in genesis block %v", err)
 		}
@@ -818,6 +853,9 @@ func setInitParams(genesisConfig Genesis) {
 // applyGenesisParams checks the consensus parameters of a genesis config and
 // sets them - everything setInitParams does but the ChainTag.
 func applyGenesisParams(genesisConfig Genesis) error {
+	if err := validateGenesisLocks(genesisConfig); err != nil {
+		return err
+	}
 	ratioE10, err := rewardRatioToE10(genesisConfig.RewardRatio)
 	if err != nil {
 		return err
