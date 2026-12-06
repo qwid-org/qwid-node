@@ -1,14 +1,15 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -36,10 +37,18 @@ type AccountResponse struct {
 	ReceivedCount  int             `json:"receivedCount"`
 }
 
+// StakingDetail is one staking position: per delegated account, never per
+// deposit height (the node's per-height deposit records are not shown).
 type StakingDetail struct {
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
+	// Stage 2C: what is still locked, whose each lock is, and the
+	// account's operator with a recorded change (RPC VALS).
+	Locked              float64               `json:"locked"`
+	Locks               []keyactions.LockInfo `json:"locks,omitempty"`
+	PendingOperatorFrom int64                 `json:"pendingOperatorFrom,omitempty"`
+	OperatorNote        string                `json:"operatorNote,omitempty"`
 }
 
 func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
@@ -83,48 +92,37 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conf := acc.GetBalanceConfirmedFloat()
-	stake := 0.0
-	rewards := 0.0
-	locks := 0.0
+	stake, rewards, locks := 0.0, 0.0, 0.0
 	stakingDetails := []StakingDetail{}
 
-	// One ACCS call returns the stake across all delegated accounts at once.
-	inb := append([]byte("ACCS"), me.GetBytes()...)
-	re := clientrpc.Call(SignMessage(inb))
-	if !bytes.Equal(re, []byte("Timeout")) && len(re) >= 4 {
-		count := int(common.GetInt32FromByte(re[:4]))
-		b := re[4:]
-		for j := 0; j < count; j++ {
-			blob, rest, err := common.BytesWithLenToBytes(b)
-			if err != nil {
-				break
-			}
-			b = rest
-			if len(blob) < 8 {
-				continue
-			}
-			var stakeAcc account.StakingAccount
-			if err := stakeAcc.Unmarshal(blob[:len(blob)-8]); err != nil {
-				continue
-			}
-			stakedAmount := account.Int64toFloat64(stakeAcc.StakedBalance)
-			rewardsAmount := account.Int64toFloat64(stakeAcc.StakingRewards)
-			lockedAmount := account.Int64toFloat64(common.GetInt64FromByte(blob[len(blob)-8:]))
-
-			stake += stakedAmount
-			rewards += rewardsAmount
-			locks += lockedAmount
-
-			if stakeAcc.StakedBalance > 0 || stakeAcc.StakingRewards > 0 {
-				a := common.Address{}
-				a.Init(stakeAcc.DelegatedAccount[:])
-				stakingDetails = append(stakingDetails, StakingDetail{
-					DelegatedAddress: a.GetHex(),
-					Staked:           stakedAmount,
-					Rewards:          rewardsAmount,
-				})
-			}
+	// One ACCS call returns the stake across all delegated accounts at once;
+	// the locks are read as of the node's height (STAT), the operators from
+	// VALS. A reply the node does not give leaves its part out.
+	height := int64(0)
+	if sm := statistics.GetStatsManager(); sm != nil {
+		st := *sm.Stats
+		if err := common.Unmarshal(clientrpc.Call(SignMessage([]byte("STAT"))), common.StatDBPrefix, &st); err == nil {
+			height = st.Height
 		}
+	}
+	ops, err := keyactions.ParseVALS(clientrpc.Call(SignMessage([]byte("VALS"))))
+	if err != nil {
+		ops = nil
+	}
+	accs := clientrpc.Call(SignMessage(append([]byte("ACCS"), me.GetBytes()...)))
+	for _, p := range keyactions.StakePositions(accs, height, ops) {
+		stake += account.Int64toFloat64(p.Staked)
+		rewards += account.Int64toFloat64(p.Rewards)
+		locks += account.Int64toFloat64(p.Locked)
+		stakingDetails = append(stakingDetails, StakingDetail{
+			DelegatedAddress:    p.DelegatedAddress,
+			Staked:              account.Int64toFloat64(p.Staked),
+			Rewards:             account.Int64toFloat64(p.Rewards),
+			Locked:              account.Int64toFloat64(p.Locked),
+			Locks:               p.Locks,
+			PendingOperatorFrom: p.PendingOperatorFrom,
+			OperatorNote:        p.OperatorNote,
+		})
 	}
 
 	resp := AccountResponse{

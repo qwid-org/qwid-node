@@ -105,5 +105,5 @@ func sendRefusalGUI(tx *transactionsDefinition.Transaction, signPrimary bool) st
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
-		tx.CommitmentOptData(), wallet.CommittedSpareRegistration(keys, tx.TxData.Pubkey, tx.IsPureRegistration()))
+		tx.CommitmentOptData(), wallet.CommittedSpareRegistration(keys, tx.TxData.Pubkey, tx.IsPureRegistration()), tx.WalletShape())
 }

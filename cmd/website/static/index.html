@@ -794,6 +794,13 @@ async function loadAccount() {
         if (data.stakingDetails && data.stakingDetails.length > 0) {
             data.stakingDetails.forEach(d => {
                 details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>Rewards: ${d.rewards.toFixed(8)}</span></div>`;
+                // Stage 2C: the operator with a recorded change, and whose each lock is.
+                if (d.operatorNote) {
+                    details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
+                }
+                (d.locks || []).forEach(l => {
+                    details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">Locked ${l.remaining.toFixed(8)} QWD, fully released at block ${escapeHtml(l.releasedAt)} - ${l.own ? 'your own lock' : escapeHtml(l.note)}</div>`;
+                });
             });
         }
     } catch(e) {

@@ -3,6 +3,7 @@ package wallet
 import (
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 )
 
@@ -47,7 +48,7 @@ func TestSendRefusal(t *testing.T) {
 		{"new key via paused scheme with both keys", both, true, true, true, true},
 	}
 	for _, c := range cases {
-		got := SendRefusal(c.keys, c.carriesKey, c.pure, c.paused, nil, false) != ""
+		got := SendRefusal(c.keys, c.carriesKey, c.pure, c.paused, nil, false, TxShape{}) != ""
 		if got != c.refused {
 			t.Errorf("%s: refused=%v, want %v", c.name, got, c.refused)
 		}
@@ -73,7 +74,7 @@ func TestSendRefusal(t *testing.T) {
 		{"commitment change after commitments, paused", RegisteredKeys{SparePending: spareAddr}, p, true, true},
 	}
 	for _, c := range openings {
-		got := SendRefusal(c.keys, true, true, c.paused, c.opt, false) != ""
+		got := SendRefusal(c.keys, true, true, c.paused, c.opt, false, TxShape{}) != ""
 		if got != c.refused {
 			t.Errorf("%s: refused=%v, want %v", c.name, got, c.refused)
 		}
@@ -182,12 +183,46 @@ func TestSendRefusalCommittedSpareInAPausedSlot(t *testing.T) {
 	if !CommittedSpareRegistration(keys, pk, true) || CommittedSpareRegistration(keys, pk, false) {
 		t.Fatal("the committed spare's pure registration is not recognised (or a non-pure one is)")
 	}
-	if r := SendRefusal(keys, true, true, true, nil, CommittedSpareRegistration(keys, pk, true)); r != "" {
+	if r := SendRefusal(keys, true, true, true, nil, CommittedSpareRegistration(keys, pk, true), TxShape{}); r != "" {
 		t.Fatalf("the committed spare registering itself in a paused slot was refused: %s", r)
 	}
 	other := keys
 	other.SpareCommit.ByteValue[0] ^= 0xFF
-	if r := SendRefusal(other, true, true, true, nil, CommittedSpareRegistration(other, pk, true)); r == "" {
+	if r := SendRefusal(other, true, true, true, nil, CommittedSpareRegistration(other, pk, true), TxShape{}); r == "" {
 		t.Fatal("a key that is not the committed spare was accepted in a paused slot")
+	}
+}
+
+// Stage 2C: SendRefusal mirrors the lock schedule and the policy shape
+// rules with the node's own words, whatever the keys.
+func TestSendRefusalMirrorsLockScheduleAndPolicyShape(t *testing.T) {
+	both := RegisteredKeys{HasPrimary: true, HasSecondary: true, AnyPrimary: true, AnySecondary: true}
+	var a, b [common.AddressLength]byte
+	a[0], b[0] = 1, 2
+	cases := []struct {
+		name  string
+		shape TxShape
+		want  string // "" = accepted
+	}{
+		{"no lock, no policy", TxShape{}, ""},
+		{"lock without release", TxShape{LockedAmount: 100}, "Lock: " + account.LockScheduleRefusal(100, 0).Error()},
+		{"lock too slow", TxShape{LockedAmount: 2 * common.MaxLockBlocks, ReleasePerBlock: 1},
+			"Lock: " + account.LockScheduleRefusal(2*common.MaxLockBlocks, 1).Error()},
+		{"release without lock", TxShape{ReleasePerBlock: 1}, "Lock: " + account.LockScheduleRefusal(0, 1).Error()},
+		{"lock within five years", TxShape{LockedAmount: 2 * common.MaxLockBlocks, ReleasePerBlock: 2}, ""},
+		{"duplicate signer", TxShape{MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{a, a}},
+			"Policy: " + account.PolicyShapeRefusal(0, 1, [][common.AddressLength]byte{a, a}).Error()},
+		{"signers without approvals", TxShape{MultiSignAddresses: [][common.AddressLength]byte{a, b}},
+			"Policy: " + account.PolicyShapeRefusal(0, 0, [][common.AddressLength]byte{a, b}).Error()},
+		{"escrow and multisig", TxShape{EscrowDelay: 10, MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{a}},
+			"Policy: " + account.PolicyShapeRefusal(10, 1, [][common.AddressLength]byte{a}).Error()},
+		{"policy with a lock", TxShape{EscrowDelay: 10, LockedAmount: 10, ReleasePerBlock: 10}, "Policy: a policy rides on no lock"},
+		{"valid multisig", TxShape{MultiSignNumber: 2, MultiSignAddresses: [][common.AddressLength]byte{a, b}}, ""},
+		{"valid escrow", TxShape{EscrowDelay: 10}, ""},
+	}
+	for _, c := range cases {
+		if got := SendRefusal(both, false, false, false, nil, false, c.shape); got != c.want {
+			t.Errorf("%s: SendRefusal = %q, want %q", c.name, got, c.want)
+		}
 	}
 }

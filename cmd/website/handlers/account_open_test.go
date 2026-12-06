@@ -57,6 +57,8 @@ type keyNode struct {
 	mu   sync.Mutex
 	puba string
 	acct []byte // DETS answer for an account ("AC" + record), none when nil
+	accs []byte // ACCS answer, "Timeout" when nil
+	vals []byte // VALS answer, "Timeout" when nil
 	tran []transactionsDefinition.Transaction
 	ops  []string
 }
@@ -94,6 +96,12 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes
+				case "ACCS", "VALS":
+					n.mu.Lock()
+					if r := map[string][]byte{"ACCS": n.accs, "VALS": n.vals}[op]; r != nil {
+						reply = r
+					}
+					n.mu.Unlock()
 				case "DETS":
 					n.mu.Lock()
 					if n.acct != nil {

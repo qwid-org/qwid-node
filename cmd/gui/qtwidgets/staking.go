@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -67,9 +68,14 @@ func ShowStakingPage() *widgets.QTabWidget {
 	amount.SetPlaceholderText("TransactionsStaking amount")
 	widget.Layout().AddWidget(amount)
 
-	operator = widgets.NewQCheckBox2("Intend to be an Operator", nil)
+	operator = widgets.NewQCheckBox2("Intend to be an Operator (takes effect "+
+		keyactions.BlocksText(common.OperatorChangeDelayBlocks)+" after it is recorded)", nil)
 	operator.SetChecked(false)
+	operator.SetToolTip(keyactions.OperatorFlagNote)
 	widget.Layout().AddWidget(operator)
+	operatorNote := widgets.NewQLabel2(keyactions.OperatorFlagNote, nil, 0)
+	operatorNote.SetWordWrap(true)
+	widget.Layout().AddWidget(operatorNote)
 
 	// connect the clicked signal
 	// and add it to the central widgets layout
@@ -208,8 +214,13 @@ func ShowStakingPage() *widgets.QTabWidget {
 		}
 		tmm := msg.GetBytes()
 		clientrpc.InRPC <- SignMessage(append([]byte("TRAN"), tmm...))
-		<-clientrpc.OutRPC
-		v = string(reply)
+		// The node's answer as is: its refusal names the rule (stage 2C).
+		if err := clientrpc.TransactionAccepted(<-clientrpc.OutRPC); err != nil {
+			v = "Transaction rejected by node: " + err.Error()
+			info = &v
+			return
+		}
+		v = "Tx Hash: " + tx.Hash.GetHex()
 		info = &v
 
 	})

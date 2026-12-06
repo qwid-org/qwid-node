@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 )
 
@@ -165,14 +166,56 @@ func (k RegisteredKeys) HasCommitments() bool {
 	return k.RecoveryCommit != zero || k.RecoveryPending != zero || k.SpareCommit != zero || k.SparePending != zero
 }
 
-// SendRefusal mirrors, for a wallet about to send, the two consensus rules a
-// transaction can break through its keys alone, so the operator is told why
-// instead of the node dropping the transaction. It returns "" when neither
-// applies.
+// TxShape is what SendRefusal judges of a transaction beyond its keys: its
+// lock fields and the account policy it carries (stage 2C). The zero value
+// is a transaction with neither.
+type TxShape struct {
+	LockedAmount       int64
+	ReleasePerBlock    int64
+	EscrowDelay        int64
+	MultiSignNumber    uint8
+	MultiSignAddresses [][common.AddressLength]byte
+}
+
+func (s TxShape) hasPolicy() bool {
+	return s.EscrowDelay != 0 || s.MultiSignNumber != 0 || len(s.MultiSignAddresses) != 0
+}
+
+// shapeRefusal mirrors the stage 2C validity rules on a transaction's own
+// fields, with the node's words: a lock releases in full within
+// common.MaxLockBlocks (account.LockScheduleRefusal), and a policy is
+// escrow or multisig with distinct signers its threshold can reach
+// (account.PolicyShapeRefusal), riding on no lock.
+func (s TxShape) shapeRefusal() string {
+	if err := account.LockScheduleRefusal(s.LockedAmount, s.ReleasePerBlock); err != nil {
+		return "Lock: " + err.Error()
+	}
+	if !s.hasPolicy() {
+		return ""
+	}
+	if err := account.PolicyShapeRefusal(s.EscrowDelay, s.MultiSignNumber, s.MultiSignAddresses); err != nil {
+		return "Policy: " + err.Error()
+	}
+	if s.LockedAmount != 0 || s.ReleasePerBlock != 0 {
+		return "Policy: a policy rides on no lock"
+	}
+	return ""
+}
+
+// SendRefusal mirrors, for a wallet about to send, the consensus rules a
+// transaction can break through its keys and its own fields alone, so the
+// operator is told why instead of the node dropping the transaction. It
+// returns "" when none applies.
+//
+//   - Shape (stage 2C, shape: the transaction's lock and policy fields): a
+//     lock needs a release per block and releases in full within
+//     common.MaxLockBlocks; a policy must be a valid escrow or multisig
+//     policy (account.PolicyShapeRefusal).
 //
 //   - Spare rule: until an identity has a way out of a broken scheme - a
 //     commitment to its spare key's address, or both keys registered - it may
 //     send only key registrations (amount 0).
+//
 //   - Paused schemes authorise no new key, except through an opening
 //     (stage 2B): consensus checks an opening with the pause flags off, but
 //     one signed by a paused scheme's key carries the partner only - a
@@ -183,7 +226,10 @@ func (k RegisteredKeys) HasCommitments() bool {
 // registration is the account's opening. committedSpare marks the committed
 // spare's own pure registration (CommittedSpareRegistration): consensus
 // authorises it by the address match, whatever is paused (final fix wave C5).
-func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool, commitmentOpt []byte, committedSpare bool) string {
+func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool, commitmentOpt []byte, committedSpare bool, shape TxShape) string {
+	if r := shape.shapeRefusal(); r != "" {
+		return r
+	}
 	opening := carriesKey && commitmentOpt != nil && !keys.AnyPrimary && !keys.AnySecondary &&
 		len(keys.Keys) == 0 && !keys.HasCommitments()
 	if carriesKey && signingPaused && !(committedSpare && pureRegistration) {

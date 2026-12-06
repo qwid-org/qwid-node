@@ -116,6 +116,7 @@ func main() {
 	mux.HandleFunc("/api/encryption-status", corsMiddleware(handlers.GetEncryptionStatus))
 	mux.HandleFunc("/api/pubkey-info", corsMiddleware(auth(handlers.GetPubKeyInfo)))
 	mux.HandleFunc("/api/escrow/modify", corsMiddleware(auth(handlers.ModifyEscrow)))
+	mux.HandleFunc("/api/escrow/cancel-pending", corsMiddleware(auth(handlers.CancelPendingPolicy)))
 	mux.HandleFunc("/api/smartcontract/call", corsMiddleware(auth(handlers.CallSmartContract)))
 	mux.HandleFunc("/api/smartcontract/compile", corsMiddleware(auth(handlers.CompileSmartContract)))
 	mux.HandleFunc("/api/smartcontract/selector", corsMiddleware(handlers.GetFunctionSelector))

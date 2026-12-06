@@ -48,6 +48,8 @@ func newIdentityTestWallet(t *testing.T, phrase bool) *wallet.Wallet {
 type keyNodeStub struct {
 	mu   sync.Mutex
 	acct []byte // ACCT answer, "Timeout" when nil
+	accs []byte // ACCS answer, "Timeout" when nil
+	vals []byte // VALS answer, "Timeout" when nil
 	puba string
 	tran []transactionsDefinition.Transaction
 }
@@ -82,10 +84,10 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes
-				case "ACCT":
+				case "ACCT", "ACCS", "VALS":
 					n.mu.Lock()
-					if n.acct != nil {
-						reply = n.acct
+					if r := map[string][]byte{"ACCT": n.acct, "ACCS": n.accs, "VALS": n.vals}[op]; r != nil {
+						reply = r
 					}
 					n.mu.Unlock()
 				case "TRAN":

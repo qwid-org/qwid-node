@@ -37,6 +37,19 @@ func (tx Transaction) CancellationTarget() (common.Hash, bool) {
 	return common.GetHashFromBytes(data[len(cancelTransactionPrefix):]), true
 }
 
+// WalletShape is what wallet.SendRefusal judges of tx beyond its keys: its
+// lock fields and the account policy it carries.
+func (tx Transaction) WalletShape() wallet.TxShape {
+	d := tx.TxData
+	return wallet.TxShape{
+		LockedAmount:       d.LockedAmount,
+		ReleasePerBlock:    d.ReleasePerBlock,
+		EscrowDelay:        d.EscrowTransactionsDelay,
+		MultiSignNumber:    d.MultiSignNumber,
+		MultiSignAddresses: d.MultiSignAddresses,
+	}
+}
+
 // HasPolicyFields reports whether tx carries escrow or multisig settings.
 func (tx Transaction) HasPolicyFields() bool {
 	d := tx.TxData

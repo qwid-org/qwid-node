@@ -51,9 +51,14 @@ func ShowSendPage() *widgets.QTabWidget {
 	widget.Layout().AddWidget(LockedAmount)
 
 	ReleasePerBlock = widgets.NewQLineEdit(nil)
-	ReleasePerBlock.SetPlaceholderText("Released amount per Block")
+	ReleasePerBlock.SetPlaceholderText("Released amount per Block (required with a lock)")
 	ReleasePerBlock.SetText("0")
 	widget.Layout().AddWidget(ReleasePerBlock)
+	// Stage 2C: no permanent locks; a lock into another address's stake
+	// records its sender.
+	lockNote := widgets.NewQLabel2(keyactions.LockBoundNote+"\n"+keyactions.ThirdPartyLockNote, nil, 0)
+	lockNote.SetWordWrap(true)
+	widget.Layout().AddWidget(lockNote)
 
 	DelegatedAccountForLocking = widgets.NewQLineEdit(nil)
 	DelegatedAccountForLocking.SetPlaceholderText("Delegated Account For Locking")
@@ -309,7 +314,12 @@ func ShowSendPage() *widgets.QTabWidget {
 		}
 		tmm := msg.GetBytes()
 		clientrpc.InRPC <- SignMessage(append([]byte("TRAN"), tmm...))
-		<-clientrpc.OutRPC
+		// The node's answer as is: its refusal names the rule (stage 2C).
+		if err := clientrpc.TransactionAccepted(<-clientrpc.OutRPC); err != nil {
+			v = "Transaction rejected by node: " + err.Error()
+			info = &v
+			return
+		}
 		v = "Tx Hash: " + tx.Hash.GetHex()
 		info = &v
 	})

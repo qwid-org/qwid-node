@@ -216,7 +216,7 @@ func hotAccountRefusal(hot common.Address, accBytes []byte, keys wallet.Register
 	if acc.TransactionDelay != hotEscrowDelay {
 		return fmt.Sprintf("hot account %s has escrow delay %d blocks; it must be exactly %d", hot.GetHex(), acc.TransactionDelay, hotEscrowDelay)
 	}
-	if r := wallet.SendRefusal(keys, false, false, false, nil, false); r != "" {
+	if r := wallet.SendRefusal(keys, false, false, false, nil, false, wallet.TxShape{}); r != "" {
 		return fmt.Sprintf("hot account %s is not open (no spare cover): %s", hot.GetHex(), r)
 	}
 	return ""

@@ -70,14 +70,64 @@ type AccountResponse struct {
 	// unactionable: an owner whose transfer sits unapproved cannot tell
 	// whether the address that signed is authorised at all.
 	MultiSignAddresses []string `json:"multiSignAddresses,omitempty"`
-	SentCount          int      `json:"sentCount"`
-	ReceivedCount      int      `json:"receivedCount"`
+	// PendingPolicy: an escrow or multisig policy waiting to take force
+	// (stage 2C), with its maturity height.
+	PendingPolicy *keyactions.PendingPolicy `json:"pendingPolicy,omitempty"`
+	SentCount     int                       `json:"sentCount"`
+	ReceivedCount int                       `json:"receivedCount"`
 }
 
+// StakingDetail is one staking position: per delegated account, never per
+// deposit height (the node's per-height deposit records are not shown).
 type StakingDetail struct {
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
+	// Stage 2C: what is still locked, whose each lock is, and the
+	// account's operator with a recorded change (RPC VALS).
+	Locked              float64               `json:"locked"`
+	Locks               []keyactions.LockInfo `json:"locks,omitempty"`
+	Operator            string                `json:"operator,omitempty"`
+	PendingOperator     string                `json:"pendingOperator,omitempty"`
+	PendingOperatorFrom int64                 `json:"pendingOperatorFrom,omitempty"`
+	OperatorNote        string                `json:"operatorNote,omitempty"`
+}
+
+// stakingDetailsOf reads the staker's positions (ACCS) with their locks as of
+// the node's height (STAT) and the operators (VALS); a reply the node does
+// not give leaves its part out.
+func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, rewards, locks float64) {
+	height := int64(0)
+	sm := statistics.GetStatsManager()
+	if sm != nil {
+		st := *sm.Stats
+		if err := common.Unmarshal(clientrpc.Call(SignMessage(wl, []byte("STAT"))), common.StatDBPrefix, &st); err == nil {
+			height = st.Height
+		}
+	}
+	ops, err := keyactions.ParseVALS(clientrpc.Call(SignMessage(wl, []byte("VALS"))))
+	if err != nil {
+		ops = nil
+	}
+	accs := clientrpc.Call(SignMessage(wl, append([]byte("ACCS"), wl.MainAddress.GetBytes()...)))
+	details = []StakingDetail{}
+	for _, p := range keyactions.StakePositions(accs, height, ops) {
+		stake += account.Int64toFloat64(p.Staked)
+		rewards += account.Int64toFloat64(p.Rewards)
+		locks += account.Int64toFloat64(p.Locked)
+		details = append(details, StakingDetail{
+			DelegatedAddress:    p.DelegatedAddress,
+			Staked:              account.Int64toFloat64(p.Staked),
+			Rewards:             account.Int64toFloat64(p.Rewards),
+			Locked:              account.Int64toFloat64(p.Locked),
+			Locks:               p.Locks,
+			Operator:            p.Operator,
+			PendingOperator:     p.PendingOperator,
+			PendingOperatorFrom: p.PendingOperatorFrom,
+			OperatorNote:        p.OperatorNote,
+		})
+	}
+	return details, stake, rewards, locks
 }
 
 type WalletInfoResponse struct {
@@ -415,49 +465,8 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conf := acc.GetBalanceConfirmedFloat()
-	stake := 0.0
-	rewards := 0.0
-	locks := 0.0
-	stakingDetails := []StakingDetail{}
-
 	// One ACCS call returns the stake across all delegated accounts at once.
-	inb = append([]byte("ACCS"), wl.MainAddress.GetBytes()...)
-	re = clientrpc.Call(SignMessage(wl, inb))
-	if !bytes.Equal(re, []byte("Timeout")) && len(re) >= 4 {
-		count := int(common.GetInt32FromByte(re[:4]))
-		b := re[4:]
-		for j := 0; j < count; j++ {
-			blob, rest, err := common.BytesWithLenToBytes(b)
-			if err != nil {
-				break
-			}
-			b = rest
-			if len(blob) < 8 {
-				continue
-			}
-			var stakeAcc account.StakingAccount
-			if err := stakeAcc.Unmarshal(blob[:len(blob)-8]); err != nil {
-				continue
-			}
-			stakedAmount := account.Int64toFloat64(stakeAcc.StakedBalance)
-			rewardsAmount := account.Int64toFloat64(stakeAcc.StakingRewards)
-			lockedAmount := account.Int64toFloat64(common.GetInt64FromByte(blob[len(blob)-8:]))
-
-			stake += stakedAmount
-			rewards += rewardsAmount
-			locks += lockedAmount
-
-			if stakeAcc.StakedBalance > 0 || stakeAcc.StakingRewards > 0 {
-				a := common.Address{}
-				a.Init(stakeAcc.DelegatedAccount[:])
-				stakingDetails = append(stakingDetails, StakingDetail{
-					DelegatedAddress: a.GetHex(),
-					Staked:           stakedAmount,
-					Rewards:          rewardsAmount,
-				})
-			}
-		}
-	}
+	stakingDetails, stake, rewards, locks := stakingDetailsOf(wl)
 
 	signers := make([]string, 0, len(acc.MultiSignAddresses))
 	for _, a := range acc.MultiSignAddresses {
@@ -478,6 +487,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		EscrowDelay:        acc.TransactionDelay,
 		MultiSignNumber:    acc.MultiSignNumber,
 		MultiSignAddresses: signers,
+		PendingPolicy:      keyactions.PendingPolicyOf(acc),
 		SentCount:          int(acc.SentCount),
 		ReceivedCount:      int(acc.ReceivedCount),
 	}
@@ -1522,7 +1532,7 @@ func sendRefusal(wl *wallet.Wallet, tx *transactionsDefinition.Transaction, sign
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
-		tx.CommitmentOptData(), wallet.CommittedSpareRegistration(keys, tx.TxData.Pubkey, tx.IsPureRegistration()))
+		tx.CommitmentOptData(), wallet.CommittedSpareRegistration(keys, tx.TxData.Pubkey, tx.IsPureRegistration()), tx.WalletShape())
 }
 
 func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {
@@ -1686,11 +1696,6 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.MultiSigNumber > 255 || req.MultiSigNumber < 0 {
-		jsonError(w, "Multi-sig number must be between 0 and 255", http.StatusBadRequest)
-		return
-	}
-
 	// Parse multi-sig addresses
 	multiAddresses := [][common.AddressLength]byte{}
 	if req.MultiSigAddresses != "" {
@@ -1715,8 +1720,10 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(multiAddresses) < req.MultiSigNumber {
-		jsonError(w, fmt.Sprintf("Need at least %d addresses for multi-sig", req.MultiSigNumber), http.StatusBadRequest)
+	// Stage 2C: the policy's shape, with the node's words, before anything
+	// is signed (account.PolicyShapeRefusal).
+	if err := keyactions.PolicyRefusal(req.EscrowDelay, req.MultiSigNumber, multiAddresses); err != nil {
+		jsonError(w, "Policy: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -1766,6 +1773,10 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 
 	tx.GasUsage = tx.GasUsageEstimate()
 	tx.Height = st.Height
+	if refusal := sendRefusal(wl, &tx, signPrimary); refusal != "" {
+		jsonError(w, refusal, http.StatusBadRequest)
+		return
+	}
 
 	if err := tx.CalcHashAndSet(); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to calculate hash: %v", err), http.StatusInternalServerError)
@@ -1792,7 +1803,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{
 		"success": "true",
 		"txHash":  tx.Hash.GetHex(),
-		"message": "Account modified successfully",
+		"message": "Policy sent. " + keyactions.PolicyMaturityNote + " " + keyactions.PolicyPooledTransferWarning,
 	})
 }
 

@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
@@ -149,4 +151,76 @@ func keyStatusMessage(w *wallet.Wallet, keys wallet.RegisteredKeys, err error) s
 		msg += "This account has no recovery commitment. Press \"Set recovery commitment\" on the Send tab to set it from your recovery phrase."
 	}
 	return msg
+}
+
+// policyCancelTransaction is the "Cancel pending policy" button: it reads
+// w's account from the node (call) and, while a policy is pending, builds the
+// cancel (keyactions.PolicyCancel) - hashed, not signed - with the pending
+// policy it cancels.
+func policyCancelTransaction(w *wallet.Wallet, call func([]byte) []byte) (transactionsDefinition.Transaction, *keyactions.PendingPolicy, error) {
+	var acc account.Account
+	if err := acc.Unmarshal(call(append([]byte("ACCT"), w.MainAddress.GetBytes()...))); err != nil {
+		return transactionsDefinition.Transaction{}, nil, fmt.Errorf("the node did not answer with the account - try again")
+	}
+	p := keyactions.PendingPolicyOf(acc)
+	if p == nil {
+		return transactionsDefinition.Transaction{}, nil, fmt.Errorf("this account has no pending policy to cancel")
+	}
+	var st statistics.Stats
+	if err := common.Unmarshal(call([]byte("STAT")), common.StatDBPrefix, &st); err != nil {
+		return transactionsDefinition.Transaction{}, nil, fmt.Errorf("can not unmarshal statistics: %w", err)
+	}
+	tx, err := keyactions.PolicyCancel(w.MainAddress, st.Height)
+	if err != nil {
+		return transactionsDefinition.Transaction{}, nil, err
+	}
+	return tx, p, nil
+}
+
+// pendingPolicyText is the account page's line about a pending policy, ""
+// when none waits.
+func pendingPolicyText(acc account.Account) string {
+	if p := keyactions.PendingPolicyOf(acc); p != nil {
+		return p.Note
+	}
+	return ""
+}
+
+// stakingDetailsText lists the staking positions for the account page: per
+// delegated account the stake, the operator with a recorded change, and
+// whose each lock is.
+func stakingDetailsText(positions []keyactions.StakePosition) string {
+	txt := ""
+	for _, p := range positions {
+		txt += fmt.Sprintf("Delegated Address: %v\n", p.DelegatedAddress)
+		txt += fmt.Sprintf("Staked: %v = %v\n", p.DelegatedAccount, account.Int64toFloat64(p.Staked))
+		txt += fmt.Sprintf("Rewards: %v = %v\n", p.DelegatedAccount, account.Int64toFloat64(p.Rewards))
+		if p.OperatorNote != "" {
+			txt += p.OperatorNote + "\n"
+		}
+		for _, l := range p.Locks {
+			who := "your own lock"
+			if !l.Own {
+				who = l.Note
+			}
+			txt += fmt.Sprintf("Locked %.8f QWD, fully released at block %d - %s\n", l.RemainingQWD, l.ReleasedAt, who)
+		}
+	}
+	return txt
+}
+
+// submitSignedGUI signs tx in the given slot, submits it and returns what to
+// show: ok and the hash, or the node's refusal as is.
+func submitSignedGUI(tx *transactionsDefinition.Transaction, primary bool, ok string) string {
+	if err := signTxForNode(tx, primary); err != nil {
+		return fmt.Sprint(err)
+	}
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{*tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		return fmt.Sprint(err)
+	}
+	if err := clientrpc.TransactionAccepted(nodeCall(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+		return "Transaction rejected by node: " + err.Error()
+	}
+	return ok + "\nTx Hash: " + tx.Hash.GetHex()
 }

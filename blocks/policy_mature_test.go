@@ -366,7 +366,7 @@ func TestPolicyCancelVerifiesAsAnOrdinaryTransaction(t *testing.T) {
 	if verifyNow(tx) {
 		t.Fatal("an identity without spare cover sent a cancel")
 	}
-	if wallet.SendRefusal(wallet.RegisteredKeys{AnyPrimary: true}, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsPureRegistration(), false, nil, false) == "" {
+	if wallet.SendRefusal(wallet.RegisteredKeys{AnyPrimary: true}, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsPureRegistration(), false, nil, false, tx.WalletShape()) == "" {
 		t.Fatal("a wallet without spare cover would send the cancel")
 	}
 }

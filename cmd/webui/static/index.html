@@ -423,6 +423,7 @@
                 <div id="accountDetails" style="font-family:monospace;">
                     <p>Escrow Delay: <span id="accountEscrowDelay" style="color:#aaa;">-</span> blocks</p>
                     <p>Multi-Sig Required: <span id="accountMultiSig" style="color:#aaa;">-</span></p>
+                    <p>Pending Policy: <span id="accountPendingPolicy" style="color:#aaa;">none</span></p>
                     <p>Sent Transactions: <span id="accountSentCount" style="color:#aaa;">-</span></p>
                     <p>Received Transactions: <span id="accountRecvCount" style="color:#aaa;">-</span></p>
                 </div>
@@ -446,8 +447,10 @@
                     <input type="number" id="sendLockedAmount" placeholder="0" step="0.00000001" min="0" value="0">
                 </div>
                 <div class="form-group">
-                    <label>Release Per Block - Optional</label>
+                    <label>Release Per Block (QWD) - required with a lock</label>
                     <input type="number" id="releasePerBlock" placeholder="0" step="0.00000001" min="0" value="0">
+                    <p id="lockReleaseHint" style="color:#666;font-size:11px;margin-top:5px;">A lock needs a release per block: it must release in full within 15768000 blocks (~5 years), so the release per block is at least the locked amount / 15768000. There are no permanent locks.</p>
+                    <p style="color:#666;font-size:11px;margin-top:5px;">A lock into another address's stake records you as its sender. While locked it does not count toward that address's operatorship. If the signature scheme that signs it is marked as broken within 60480 blocks (~1 week) of the lock, the part still locked returns to you.</p>
                 </div>
                 <div class="form-group">
                     <label>Delegated Account For Locking (1-255)</label>
@@ -534,8 +537,9 @@
                 <div class="form-group">
                     <label style="display:flex;align-items:center;cursor:pointer;">
                         <input type="checkbox" id="intendOperator" style="width:auto;margin-right:8px;">
-                        Intend to be an Operator
+                        Intend to be an Operator (takes effect 8640 blocks (~1 day) after it is recorded)
                     </label>
+                    <p style="color:#666;font-size:11px;margin-top:5px;">The operational staker with the largest own stake becomes the delegated account's operator 8640 blocks (~1 day) after the change is recorded (at once only for an account with no operator and no other stake); an operator who leaves stays the operator until then. Stake another address locked for you does not count while it is locked.</p>
                 </div>
 
                 <div class="form-group" style="display:flex;gap:20px;">
@@ -584,7 +588,13 @@
         <div class="panel" id="panel-escrow">
             <div class="card">
                 <h3>Account Security Settings</h3>
-                <p style="color:#888;margin-bottom:20px;">Configure escrow delay and multi-signature requirements for your account.</p>
+                <p style="color:#888;margin-bottom:10px;">Configure escrow delay and multi-signature requirements for your account.</p>
+                <p style="color:#888;font-size:12px;margin-bottom:10px;">A new escrow or multisig policy takes force 60480 blocks (~1 week) after the block that records it; until then the account stays a plain account. A newer policy transaction replaces the pending one and restarts the wait, and a block that marks a signature scheme as broken voids it. A policy in force cannot be changed.</p>
+                <p style="color:#ffc800;font-size:12px;margin-bottom:10px;">A transfer sent from this account while the policy is pending and still waiting in the pool when it takes force is dropped (it carries no hold fee): send it again afterwards. Fees follow the policy in force until the pending one matures.</p>
+                <div id="pendingPolicyBox" style="display:none;margin-bottom:20px;padding:10px;border:1px solid rgba(255,200,0,0.4);border-radius:6px;">
+                    <p id="pendingPolicyText" style="color:#ffc800;font-size:12px;margin-bottom:10px;"></p>
+                    <button class="btn-secondary" onclick="cancelPendingPolicy()">Cancel Pending Policy</button>
+                </div>
 
                 <div class="form-group">
                     <label>Escrow Transaction Delay (blocks)</label>
@@ -1370,6 +1380,15 @@ contract Coin {
                             html += '<span>Delegated: ' + s.delegatedAddress.substring(0, 16) + '...</span>';
                             html += '<span>Staked: ' + s.staked.toFixed(4) + ' | Rewards: ' + s.rewards.toFixed(4) + '</span>';
                             html += '</div>';
+                            // Stage 2C: the operator and a recorded change, and whose each lock is.
+                            if (s.operatorNote) {
+                                html += '<div style="font-size:11px;color:#888;margin:0 0 4px 10px;word-break:break-all;">' + escapeHtml(s.operatorNote) + '</div>';
+                            }
+                            (s.locks || []).forEach(l => {
+                                html += '<div style="font-size:11px;color:#888;margin:0 0 4px 10px;word-break:break-all;">Locked ' +
+                                    l.remaining.toFixed(8) + ' QWD, fully released at block ' + escapeHtml(l.releasedAt) + ' - ' +
+                                    (l.own ? 'your own lock' : escapeHtml(l.note)) + '</div>';
+                            });
                         });
                         document.getElementById('stakingDetails').innerHTML = html;
                     }
@@ -1386,6 +1405,10 @@ contract Coin {
                     } else {
                         msEl.textContent = res.multiSignNumber || '0';
                     }
+                    const pp = res.pendingPolicy;
+                    document.getElementById('accountPendingPolicy').textContent = pp ? ('takes force at block ' + pp.takesForceAt) : 'none';
+                    document.getElementById('pendingPolicyBox').style.display = pp ? 'block' : 'none';
+                    document.getElementById('pendingPolicyText').textContent = pp ? pp.note : '';
                     document.getElementById('accountSentCount').textContent = res.sentCount || '0';
                     document.getElementById('accountRecvCount').textContent = res.receivedCount || '0';
                 }
@@ -1571,6 +1594,10 @@ contract Coin {
             }
             if (amount < 0) {
                 showMessage('Amount cannot be negative', 'error');
+                return;
+            }
+            if (lockedAmount > 0 && releasePerBlock <= 0) {
+                showMessage('A lock needs a release per block: it must release in full within 15768000 blocks (~5 years)', 'error');
                 return;
             }
 
@@ -1948,10 +1975,23 @@ contract Coin {
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
-                    showMessage(res.message || 'Account modified successfully! Hash: ' + res.txHash);
+                    showMessage((res.message || 'Policy sent.') + ' Hash: ' + res.txHash);
                 }
             } catch (e) {
                 showMessage('Modify account failed: ' + e.message, 'error');
+            }
+        }
+
+        async function cancelPendingPolicy() {
+            try {
+                const res = await api('/api/escrow/cancel-pending', 'POST', {});
+                if (res.error) {
+                    showMessage(res.error, 'error');
+                } else {
+                    showMessage(res.message + ' Hash: ' + res.txHash);
+                }
+            } catch (e) {
+                showMessage('Cancel pending policy failed: ' + e.message, 'error');
             }
         }
 
