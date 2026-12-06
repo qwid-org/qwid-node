@@ -1,6 +1,7 @@
 package tcpip
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 )
@@ -53,5 +54,55 @@ func TestDiscoveredPeerDialableOverrides(t *testing.T) {
 	defer func() { AllowPrivatePeers = false }()
 	if !DiscoveredPeerDialable([4]byte{127, 0, 0, 1}) || !DiscoveredPeerDialable([4]byte{240, 0, 0, 1}) {
 		t.Fatal("ALLOW_PRIVATE_PEERS did not lift the scope")
+	}
+}
+
+// Stage 2C final fix wave (task 9 a): the sources the operator chose - a
+// WHITELIST_IP address, a CLI peer argument, a peer this node dialled out to
+// on the topic - and no other.
+func TestOperatorChosenSource(t *testing.T) {
+	topic := SyncTopic
+	wl, cli, out, other := [4]byte{10, 77, 0, 1}, [4]byte{10, 77, 0, 2}, [4]byte{10, 77, 0, 3}, [4]byte{10, 77, 0, 4}
+	for _, ip := range [][4]byte{wl, cli, out, other} {
+		if IsOperatorChosenSource(topic, ip) {
+			t.Fatalf("%v chosen before anything was configured", ip)
+		}
+	}
+	AddWhiteListIPs(wl)
+	defer func() {
+		bannedIPMutex.Lock()
+		delete(whiteListIPs, wl)
+		bannedIPMutex.Unlock()
+	}()
+	AddOperatorPeer(cli)
+	defer func() {
+		operatorPeersMutex.Lock()
+		delete(operatorPeers, cli)
+		operatorPeersMutex.Unlock()
+	}()
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	PeersMutex.Lock()
+	if _, ok := outboundConns[topic]; !ok {
+		outboundConns[topic] = make(map[[4]byte]net.Conn)
+	}
+	outboundConns[topic][out] = conn
+	PeersMutex.Unlock()
+	defer func() {
+		PeersMutex.Lock()
+		delete(outboundConns[topic], out)
+		PeersMutex.Unlock()
+	}()
+	for _, ip := range [][4]byte{wl, cli, out} {
+		if !IsOperatorChosenSource(topic, ip) {
+			t.Errorf("%v not reported as operator-chosen", ip)
+		}
+	}
+	if IsOperatorChosenSource(TransactionTopic, out) {
+		t.Error("an outbound peer of another topic counted")
+	}
+	if IsOperatorChosenSource(topic, other) {
+		t.Error("an inbound-only source counted as operator-chosen")
 	}
 }

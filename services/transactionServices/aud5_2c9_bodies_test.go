@@ -521,7 +521,7 @@ func TestFallbackReplaceClocksAreBounded(t *testing.T) {
 	connected := map[[4]byte]bool{}
 	withConnectedPeers(t, connected)
 	now := withBodyClocks(t)
-	for i := 0; i < maxFallbackClocks; i++ {
+	for i := 0; i < maxFallbackClocks(); i++ {
 		p := [4]byte{10, 1, byte(i >> 8), byte(i)}
 		connected[p] = true
 		hs := fallbackHashes(0x55, 1)
@@ -537,8 +537,8 @@ func TestFallbackReplaceClocksAreBounded(t *testing.T) {
 	if ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), hs) {
 		t.Fatal("a source beyond the record cap took a slot")
 	}
-	if n := fallbackClockCount(); n > maxFallbackClocks {
-		t.Fatalf("%d replacement records, cap %d", n, maxFallbackClocks)
+	if n := fallbackClockCount(); n > maxFallbackClocks() {
+		t.Fatalf("%d replacement records, cap %d", n, maxFallbackClocks())
 	}
 	*now = now.Add(fallbackReplaceInterval)
 	if !ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), hs) {
@@ -546,5 +546,48 @@ func TestFallbackReplaceClocksAreBounded(t *testing.T) {
 	}
 	if n := fallbackClockCount(); n != 1 {
 		t.Fatalf("%d replacement records after the interval, want 1 (the standing slot's)", n)
+	}
+}
+
+// Stage 2C final fix wave (task 9 a): with the record cap full, a source the
+// operator chose (a whitelisted address, a CLI peer, an outbound peer) still
+// takes its slot; any other new source is refused.
+func TestOperatorChosenSourceBypassesTheRecordCap(t *testing.T) {
+	connected := map[[4]byte]bool{}
+	withConnectedPeers(t, connected)
+	withBodyClocks(t)
+	chosen := map[[4]byte]bool{}
+	restore := SetOperatorChosenSourceForTest(func(ip [4]byte) bool { return chosen[ip] })
+	defer restore()
+	for i := 0; i < maxFallbackClocks(); i++ {
+		p := [4]byte{10, 3, byte(i >> 8), byte(i)}
+		connected[p] = true
+		hs := fallbackHashes(0x57, 1)
+		hs[0][5], hs[0][6] = byte(i>>8), byte(i)
+		if !ExpectFallbackBodies(p, slotHeader(hs), tipAt(60), hs) {
+			t.Fatalf("source %d refused below the cap", i)
+		}
+		connected[p] = false
+	}
+	stranger, operatorPeer := [4]byte{10, 4, 0, 1}, [4]byte{10, 4, 0, 2}
+	connected[stranger], connected[operatorPeer] = true, true
+	chosen[operatorPeer] = true
+	hs := fallbackHashes(0x58, 1)
+	if got := RegisterFallbackBodies(stranger, slotHeader(hs), tipAt(60), hs); got != FallbackRecordsFull {
+		t.Fatalf("a new source with the cap full: %v, want FallbackRecordsFull", got)
+	}
+	if !ExpectFallbackBodies(operatorPeer, slotHeader(hs), tipAt(60), hs) {
+		t.Fatal("an operator-chosen source was refused by the record cap")
+	}
+}
+
+// Task 9 c: the record cap follows common.MaxPeersConnected as genesis sets
+// it, read when used.
+func TestFallbackRecordCapFollowsMaxPeersConnected(t *testing.T) {
+	saved := common.MaxPeersConnected
+	defer func() { common.MaxPeersConnected = saved }()
+	common.MaxPeersConnected = 11
+	if got, want := maxFallbackClocks(), 4*(common.MaxInboundConnectionsPerTopic+11); got != want {
+		t.Fatalf("cap %d, want %d", got, want)
 	}
 }

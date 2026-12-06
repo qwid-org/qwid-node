@@ -1,6 +1,7 @@
 package transactionServices
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -225,13 +226,20 @@ type replaceClock struct {
 	since  time.Time
 }
 
-// maxFallbackClocks caps the replacement records: one per source IP that
-// holds a slot or was given a header within fallbackReplaceInterval. Slots
-// are at most one per source IP with a sync connection -
-// MaxInboundConnectionsPerTopic (64) inbound IPs plus our outbound peers -
-// so 4 x 70 leaves room for reconnect churn; a source IP beyond it is given
-// no slot until records expire (no penalty, sync retries).
-var maxFallbackClocks = 4 * (common.MaxInboundConnectionsPerTopic + 6)
+// maxFallbackClocks caps the replacement records of sources that reached us:
+// one per source IP that holds a slot or was given a header within
+// fallbackReplaceInterval. Slots are at most one per source IP with a sync
+// connection - MaxInboundConnectionsPerTopic (64) inbound IPs plus our
+// outbound peers (common.MaxPeersConnected) - so four times that leaves room
+// for reconnect churn; a new source IP beyond it is given no slot until
+// records expire (no penalty, sync retries). Read when used: genesis sets
+// MaxPeersConnected after package initialisation (task 9 c). Sources the
+// operator chose (operatorChosenSource) are exempt (task 9 a), so the cap
+// cannot lock out the peers the node relies on; their records stand beside
+// it, bounded by our outbound peers plus WHITELIST_IP plus the CLI peers.
+func maxFallbackClocks() int {
+	return 4 * (common.MaxInboundConnectionsPerTopic + common.MaxPeersConnected)
+}
 
 type fallbackSet struct {
 	mu     sync.Mutex
@@ -243,6 +251,10 @@ var (
 	fallbackBodies = &fallbackSet{slots: map[[4]byte]*fallbackSlot{}, clocks: map[[4]byte]replaceClock{}}
 	// syncPeerConnected reports whether source IP ip holds a sync connection.
 	syncPeerConnected = func(ip [4]byte) bool { return tcpip.IsTransportConnected(tcpip.SyncTopic, ip) }
+	// operatorChosenSource reports whether source IP ip is one the operator
+	// chose (whitelisted, a CLI peer, an outbound sync peer): exempt from the
+	// record cap.
+	operatorChosenSource = func(ip [4]byte) bool { return tcpip.IsOperatorChosenSource(tcpip.SyncTopic, ip) }
 )
 
 // sourceIP is the transport IP behind a peer key (a node's handle or an IP).
@@ -303,11 +315,36 @@ func (f *fallbackSet) endUnheld(dropped []endedSlot, now time.Time) {
 	}
 }
 
+// FallbackRefusal is the outcome of a fallback header's registration.
+type FallbackRefusal int
+
+const (
+	FallbackTaken        FallbackRefusal = iota // the slot serves the header
+	FallbackNotConnected                        // its source holds no sync connection
+	FallbackTooEarly                            // a different header on our unchanged tip within fallbackReplaceInterval
+	FallbackRecordsFull                         // a new source while maxFallbackClocks records stand
+)
+
+func (r FallbackRefusal) String() string {
+	switch r {
+	case FallbackTaken:
+		return "taken"
+	case FallbackNotConnected:
+		return "no sync connection from its source"
+	case FallbackTooEarly:
+		return "its slot holds another header on our unchanged tip for 15 s"
+	case FallbackRecordsFull:
+		return fmt.Sprintf("the fallback record cap (%d source IPs) is full", maxFallbackClocks())
+	}
+	return "unknown"
+}
+
 // register gives the slot of peer's source IP to the header listing hashes,
 // replacing the header it held. It refuses a source with no sync
 // connection, a different header within fallbackReplaceInterval on our
-// unchanged tip, and a new source IP while maxFallbackClocks records stand.
-func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) bool {
+// unchanged tip, and a new source IP the operator did not choose while
+// maxFallbackClocks records stand.
+func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) FallbackRefusal {
 	ip := sourceIP(peer)
 	now := expectedBodiesNow()
 	if len(hashes) > int(common.MaxTransactionsPerBlock) {
@@ -328,7 +365,7 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip
 		}
 		f.mu.Unlock()
 		f.endUnheld(dropped, now)
-		return false
+		return FallbackNotConnected
 	}
 	// The replacement rule (fix rounds 3-4), on the IP's record, which
 	// outlives the slot: the same header is a renewal; a different one on
@@ -349,12 +386,12 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip
 			// the slot's expectations stay (no penalty).
 			f.mu.Unlock()
 			f.endUnheld(dropped, now)
-			return false
+			return FallbackTooEarly
 		}
-	} else if len(f.clocks) >= maxFallbackClocks {
+	} else if len(f.clocks) >= maxFallbackClocks() && !operatorChosenSource(ip) {
 		f.mu.Unlock()
 		f.endUnheld(dropped, now)
-		return false
+		return FallbackRecordsFull
 	}
 	f.clocks[ip] = replaceClock{header: header, tip: tip, since: since}
 	nsl := &fallbackSlot{hashes: make(map[[common.HashLength]byte]struct{}, len(hashes)),
@@ -374,7 +411,7 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip
 	f.slots[ip] = nsl
 	f.mu.Unlock()
 	f.endUnheld(dropped, now)
-	return true
+	return FallbackTaken
 }
 
 // contains reports whether a standing slot expects h, and whose (its
@@ -462,8 +499,14 @@ func fallbackClockCount() int {
 // connection, when the header differs from the slot's and our tip (height
 // and hash) is the one it was given its header on less than
 // fallbackReplaceInterval ago, or when maxFallbackClocks other source IPs
-// hold replacement records.
+// hold replacement records and the operator did not choose this one.
 func ExpectFallbackBodies(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) bool {
+	return RegisterFallbackBodies(peer, header, tip, hashes) == FallbackTaken
+}
+
+// RegisterFallbackBodies is ExpectFallbackBodies reporting why a header was
+// refused (for the sync log).
+func RegisterFallbackBodies(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) FallbackRefusal {
 	return fallbackBodies.register(peer, header, tip, hashes)
 }
 
@@ -487,4 +530,12 @@ func SetSyncPeerConnectedForTest(connected func([4]byte) bool) func() {
 	saved := syncPeerConnected
 	syncPeerConnected = connected
 	return func() { syncPeerConnected = saved }
+}
+
+// SetOperatorChosenSourceForTest replaces the operator-chosen source test of
+// the fallback record cap and returns the restore.
+func SetOperatorChosenSourceForTest(chosen func([4]byte) bool) func() {
+	saved := operatorChosenSource
+	operatorChosenSource = chosen
+	return func() { operatorChosenSource = saved }
 }
