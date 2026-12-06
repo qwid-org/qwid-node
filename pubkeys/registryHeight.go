@@ -34,18 +34,34 @@ func registrationHeightKey(derived []byte) []byte {
 // StoreRegistrationHeight records that the key deriving `derived` was
 // registered by the block at `height`, on its own authority (never voided).
 func StoreRegistrationHeight(derived common.Address, height int64) error {
-	return StoreRegistration(derived, height, false)
+	return StoreRegistration(derived, height, 0)
 }
 
+// Voucher slots of a registration record (stage 2B, KEYS-13): 0 = never
+// voidable, 1 = vouched for by a signature of slot 1 (the primary), 2 = by a
+// signature of slot 2 (the spare). The same numbers are the bits of a scheme
+// break's slot mask: a break voids a vouched key only when its voucher's slot
+// is among the broken ones.
+const (
+	NotVoidable byte = 0
+	Slot1       byte = 1
+	Slot2       byte = 2
+	BothSlots   byte = Slot1 | Slot2
+)
+
 // StoreRegistration records the block that registered the key deriving
-// `derived` and whether the registration is voidable: the key joined its
-// identity on the strength of ANOTHER key's signature, so it is worth exactly
-// as much as that signature (see VoidedAsOf). The record is the height (8
-// bytes) followed, for a voidable key, by one byte 1.
-func StoreRegistration(derived common.Address, height int64, voidable bool) error {
+// `derived` and the slot of the signature that vouched for it: a key that
+// joined its identity on the strength of ANOTHER key's signature is worth
+// exactly as much as that signature (see VoidedAsOf). The record is the
+// height (8 bytes) followed, for a vouched key, by one byte: voucherSlot
+// (Slot1 or Slot2). NotVoidable writes the height alone.
+func StoreRegistration(derived common.Address, height int64, voucherSlot byte) error {
+	if voucherSlot > Slot2 {
+		return fmt.Errorf("voucher slot %d is neither 1 nor 2", voucherSlot)
+	}
 	rec := common.GetByteInt64(height)
-	if voidable {
-		rec = append(rec, 1)
+	if voucherSlot != NotVoidable {
+		rec = append(rec, voucherSlot)
 	}
 	return database.MainDB.Put(registrationHeightKey(derived.GetBytes()), rec)
 }
@@ -69,12 +85,26 @@ func DeleteRegistrationHeight(derived common.Address) error {
 	return database.MainDB.Delete(registrationHeightKey(derived.GetBytes()))
 }
 
-func registration(derived []byte) (height int64, voidable bool) {
+// registration reads a key's record: its height and the slot of the
+// signature that vouched for it (NotVoidable for a key on its own authority
+// or without a record). Every voidability test goes through here: a slot of
+// 1 or 2 is voidable.
+func registration(derived []byte) (height int64, voucherSlot byte) {
 	b, err := database.MainDB.Get(registrationHeightKey(derived))
 	if err != nil || (len(b) != 8 && len(b) != 9) {
-		return 0, false
+		return 0, NotVoidable
 	}
-	return common.GetInt64FromByte(b[:8]), len(b) == 9 && b[8] == 1
+	if len(b) == 9 && (b[8] == Slot1 || b[8] == Slot2) {
+		voucherSlot = b[8]
+	}
+	return common.GetInt64FromByte(b[:8]), voucherSlot
+}
+
+// VoucherSlot is the slot of the signature that vouched for the key deriving
+// `derived`, NotVoidable for a key that stands on its own authority.
+func VoucherSlot(derived []byte) byte {
+	_, slot := registration(derived)
+	return slot
 }
 
 // RegistrationHeight returns the height of the block that registered the key
@@ -85,51 +115,70 @@ func RegistrationHeight(derived []byte) int64 {
 	return h
 }
 
-// Scheme breaks (P-01). The heights of the blocks that marked a signature
-// scheme as broken, ascending, in one record.
+// Scheme breaks (P-01, KEYS-13). The blocks that marked a signature scheme
+// as broken, ascending by height, in one record of 9-byte entries: height (8)
+// followed by the mask of the slots the block broke (Slot1: a pause of the
+// live primary, Slot2: a replacement of the spare, BothSlots: an unreadable
+// configuration).
 
-func schemeBreaks() []int64 {
-	b, err := database.MainDB.Get(common.SchemeBreaksDBPrefix[:])
-	if err != nil || len(b)%8 != 0 {
-		return nil
-	}
-	hs := make([]int64, 0, len(b)/8)
-	for i := 0; i < len(b); i += 8 {
-		hs = append(hs, common.GetInt64FromByte(b[i:i+8]))
-	}
-	return hs
+type schemeBreak struct {
+	height int64
+	slots  byte
 }
 
-func storeSchemeBreaks(hs []int64) error {
-	b := make([]byte, 0, 8*len(hs))
-	for _, h := range hs {
-		b = append(b, common.GetByteInt64(h)...)
+const schemeBreakEntryLen = 9
+
+func schemeBreaks() []schemeBreak {
+	b, err := database.MainDB.Get(common.SchemeBreaksDBPrefix[:])
+	if err != nil || len(b)%schemeBreakEntryLen != 0 {
+		return nil
+	}
+	bs := make([]schemeBreak, 0, len(b)/schemeBreakEntryLen)
+	for i := 0; i < len(b); i += schemeBreakEntryLen {
+		bs = append(bs, schemeBreak{common.GetInt64FromByte(b[i : i+8]), b[i+8]})
+	}
+	return bs
+}
+
+func storeSchemeBreaks(bs []schemeBreak) error {
+	b := make([]byte, 0, schemeBreakEntryLen*len(bs))
+	for _, e := range bs {
+		b = append(b, common.GetByteInt64(e.height)...)
+		b = append(b, e.slots)
 	}
 	return database.MainDB.Put(common.SchemeBreaksDBPrefix[:], b)
 }
 
-// RecordSchemeBreak notes that the block at `height` marked a scheme as
-// broken. Applying the same block again changes nothing.
-func RecordSchemeBreak(height int64) error {
-	hs := schemeBreaks()
-	i := sort.Search(len(hs), func(i int) bool { return hs[i] >= height })
-	if i < len(hs) && hs[i] == height {
-		return nil
+// RecordSchemeBreak notes that the block at `height` marked the schemes of
+// `slots` (a mask of Slot1 and Slot2) as broken. Applying the same block
+// again changes nothing.
+func RecordSchemeBreak(height int64, slots byte) error {
+	if slots == 0 || slots&^BothSlots != 0 {
+		return fmt.Errorf("scheme break at %d with slot mask %d", height, slots)
 	}
-	hs = append(hs, 0)
-	copy(hs[i+1:], hs[i:])
-	hs[i] = height
-	return storeSchemeBreaks(hs)
+	bs := schemeBreaks()
+	i := sort.Search(len(bs), func(i int) bool { return bs[i].height >= height })
+	if i < len(bs) && bs[i].height == height {
+		if bs[i].slots|slots == bs[i].slots {
+			return nil
+		}
+		bs[i].slots |= slots
+		return storeSchemeBreaks(bs)
+	}
+	bs = append(bs, schemeBreak{})
+	copy(bs[i+1:], bs[i:])
+	bs[i] = schemeBreak{height, slots}
+	return storeSchemeBreaks(bs)
 }
 
 // DropSchemeBreaksAbove forgets the breaks of rewound blocks.
 func DropSchemeBreaksAbove(target int64) error {
-	hs := schemeBreaks()
-	i := sort.Search(len(hs), func(i int) bool { return hs[i] > target })
-	if i == len(hs) {
+	bs := schemeBreaks()
+	i := sort.Search(len(bs), func(i int) bool { return bs[i].height > target })
+	if i == len(bs) {
 		return nil
 	}
-	return storeSchemeBreaks(hs[:i])
+	return storeSchemeBreaks(bs[:i])
 }
 
 // Retired schemes (P-08): the signature schemes this chain replaced, with the
@@ -208,15 +257,22 @@ func SchemeRetiredAsOf(name string, asOf int64) bool {
 	return false
 }
 
-// voidedBy reports whether a voidable key registered at regHeight is void as
-// of block asOf: some block in [regHeight, regHeight+maturity) and no later
-// than asOf marked a scheme as broken. The rule is the one unmatured
-// commitments get (account.VoidPendingRecoveryCommits): the signature that
-// authorised the key may have been forged with the scheme that then turned
-// out to be broken.
-func voidedBy(breaks []int64, regHeight, asOf int64) bool {
+// voidedBy reports whether a key registered at regHeight, vouched for by a
+// signature of voucherSlot, is void as of block asOf: some block in
+// [regHeight, regHeight+maturity), no later than asOf, marked the voucher's
+// slot as broken. The rule is the one unmatured commitments get
+// (account.VoidPendingRecoveryCommits): the signature that authorised the key
+// may have been forged with the scheme that then turned out to be broken. A
+// break of the OTHER slot says nothing about that signature (KEYS-13): a
+// replacement of the spare must not void the primary keys the live primary
+// vouched for. A key on its own authority (NotVoidable) is never void.
+func voidedBy(breaks []schemeBreak, regHeight int64, voucherSlot byte, asOf int64) bool {
+	if voucherSlot == NotVoidable {
+		return false
+	}
 	for _, b := range breaks {
-		if b >= regHeight && b < regHeight+common.RecoveryCommitMaturityBlocks && b <= asOf {
+		if b.slots&voucherSlot != 0 && b.height >= regHeight &&
+			b.height < regHeight+common.RecoveryCommitMaturityBlocks && b.height <= asOf {
 			return true
 		}
 	}
@@ -228,25 +284,25 @@ func voidedBy(breaks []int64, regHeight, asOf int64) bool {
 // address list - so the registry as of earlier blocks is unchanged and a
 // rewind needs nothing put back - but no *AsOf reader returns it.
 func VoidedAsOf(derived []byte, asOf int64) bool {
-	h, voidable := registration(derived)
-	return voidable && voidedBy(schemeBreaks(), h, asOf)
+	h, slot := registration(derived)
+	return voidedBy(schemeBreaks(), h, slot, asOf)
 }
 
 // SurvivesBreakAt reports whether the key would still stand if the block at
-// breakHeight marked a scheme as broken.
-func SurvivesBreakAt(derived []byte, breakHeight int64) bool {
-	h, voidable := registration(derived)
-	return !voidable || !voidedBy([]int64{breakHeight}, h, breakHeight)
+// breakHeight marked the schemes of brokenSlots as broken.
+func SurvivesBreakAt(derived []byte, breakHeight int64, brokenSlots byte) bool {
+	h, slot := registration(derived)
+	return !voidedBy([]schemeBreak{{breakHeight, brokenSlots}}, h, slot, breakHeight)
 }
 
 // RegisteredAsOf reports whether the key deriving `derived` was registered by
 // block asOf or earlier and not voided by then. NoHeightLimit asks about now.
 func RegisteredAsOf(derived []byte, asOf int64) bool {
-	h, voidable := registration(derived)
+	h, slot := registration(derived)
 	if asOf != NoHeightLimit && h > asOf {
 		return false
 	}
-	return !voidable || !voidedBy(schemeBreaks(), h, asOf)
+	return !voidedBy(schemeBreaks(), h, slot, asOf)
 }
 
 // IsRegisteredUnder reports whether `derived` is in mainAddress's address
@@ -334,15 +390,16 @@ func LoadPubKeyWithPrimaryOfLengthAsOf(mainAddress common.Address, primary bool,
 }
 
 // HasKeySurvivingBreakAt reports whether mainAddress held, as of block asOf, a
-// key of the given slot and length that a scheme break at breakHeight would
-// not void - a key it can still sign with after that block.
-func HasKeySurvivingBreakAt(mainAddress common.Address, primary bool, length int, asOf, breakHeight int64) bool {
+// key of the given slot and length that a break of the schemes of brokenSlots
+// at breakHeight would not void - a key it can still sign with after that
+// block.
+func HasKeySurvivingBreakAt(mainAddress common.Address, primary bool, length int, asOf, breakHeight int64, brokenSlots byte) bool {
 	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
 	if err != nil {
 		return false
 	}
 	for _, addr := range addresses {
-		if addr.Primary != primary || !SurvivesBreakAt(addr.GetBytes(), breakHeight) {
+		if addr.Primary != primary || !SurvivesBreakAt(addr.GetBytes(), breakHeight, brokenSlots) {
 			continue
 		}
 		if pkm, err := LoadPubKey(addr.GetBytes()); err == nil && len(pkm.GetBytes()) == length {
@@ -386,8 +443,8 @@ func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, 
 		if a.Primary != primary {
 			continue
 		}
-		h, voidable := registration(a.GetBytes())
-		if voidable && h > asOf-common.SecondFactorKeyAgeBlocks {
+		h, slot := registration(a.GetBytes())
+		if slot != NotVoidable && h > asOf-common.SecondFactorKeyAgeBlocks {
 			continue
 		}
 		if pk, err := LoadPubKey(a.GetBytes()); err == nil && len(pk.GetBytes()) == length {
@@ -405,10 +462,13 @@ func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, 
 // So "as of asOf" is "first registered by asOf", read from the registration
 // record's height; with no registration record (genesis) the height is 0.
 // The one record whose height moves is a voided key registered again by its
-// own identity, which takes the new height: between the two registrations
-// this answers false although the key was bound throughout. Only a reader
-// verifying below the registry's height sees that (the fork gate), and the
-// rewind it leads to restores the first height before full validation.
+// own identity, which takes the new height: asked about a height between the
+// two registrations, this answers false although the key was bound
+// throughout. Precondition, which makes that harmless: asOf is NoHeightLimit
+// or the height the registry stands at. No consensus path reads below the
+// registry's height - only block application calls it with a height, the
+// parent's, which is the registry's own - so the answer is always about the
+// current record.
 func BoundElsewhereAsOf(derived, identity common.Address, asOf int64) bool {
 	pk, err := LoadPubKey(derived.GetBytes())
 	if err != nil || bytes.Equal(pk.MainAddress.GetBytes(), identity.GetBytes()) {

@@ -353,7 +353,7 @@ func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
 	o := newOpeningIdentity(t)
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
-	if err := registerPubKey(enclosed(t, o.k1, attacker.addr, true), 50, true); err != nil {
+	if err := registerPubKey(enclosed(t, o.k1, attacker.addr, true), 50, 1); err != nil {
 		t.Fatal(err)
 	}
 	for _, flags := range [][2]bool{{false, false}, {true, false}} {
@@ -365,7 +365,7 @@ func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
 		}
 	}
 	// Voided by a break, the record still names the other identity.
-	if err := pubkeys.RecordSchemeBreak(55); err != nil {
+	if err := pubkeys.RecordSchemeBreak(55, pubkeys.BothSlots); err != nil {
 		t.Fatal(err)
 	}
 	if !pubkeys.VoidedAsOf(o.k1.addr.GetBytes(), 60) {

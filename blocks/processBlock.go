@@ -329,10 +329,10 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 		return err
 	}
 	// Read as of the parent, like every consensus rule (P-07), and count only
-	// a key this very pause does not void (P-01): a spare vouched for by the
-	// scheme being paused less than a maturity period ago is gone after this
-	// block.
-	if !pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, lastBlock.GetHeader().Height, newBlock.GetHeader().Height) {
+	// a key this very pause does not void (P-01, KEYS-13): a spare vouched for
+	// by the scheme being paused less than a maturity period ago is gone after
+	// this block.
+	if !pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, lastBlock.GetHeader().Height, newBlock.GetHeader().Height, slotChangeBreaks(cur, next, primary)) {
 		return fmt.Errorf("refusing to pause %q: operator %s has no key of %q, the scheme that becomes active, that outlives the pause - "+
 			"a spare registered with a signature of the paused scheme within the last %d blocks is voided by it; commit to the spare when opening the account, or register it earlier",
 			cur.SigName, op.GetHex(), becomesActive.SigName, common.RecoveryCommitMaturityBlocks)

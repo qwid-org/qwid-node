@@ -96,7 +96,7 @@ func TestNonCountingProofLeavesTheBlockValid(t *testing.T) {
 func TestValidatorWithoutAnEligibleSpareCountsSingleSigned(t *testing.T) {
 	k := primaryOnlyStageBKey(t)
 	spare := secondaryKey(t)
-	if err := registerPubKey(enclosed(t, spare, k.addr, false), 95, true); err != nil {
+	if err := registerPubKey(enclosed(t, spare, k.addr, false), 95, 1); err != nil {
 		t.Fatal(err)
 	}
 	fund(k.addr)
@@ -112,7 +112,7 @@ func TestSubstitutedSpareKeyDoesNotCount(t *testing.T) {
 	k := registeredStageBKey(t) // the honest spare is eligible
 	fund(k.addr)
 	planted := secondaryKey(t)
-	if err := registerPubKey(enclosed(t, planted, k.addr, false), 98, true); err != nil {
+	if err := registerPubKey(enclosed(t, planted, k.addr, false), 98, 1); err != nil {
 		t.Fatal(err)
 	}
 	parent := parentAt(t, 99)
@@ -179,7 +179,7 @@ func TestSpareRegisteredOnAnotherKeysWordQualifiesAfterItsAge(t *testing.T) {
 	k := primaryOnlyStageBKey(t)
 	spare := secondaryKey(t)
 	pk := enclosed(t, spare, k.addr, false)
-	if err := registerPubKey(pk, 1000, true); err != nil {
+	if err := registerPubKey(pk, 1000, 1); err != nil {
 		t.Fatal(err)
 	}
 	n := len(pk.GetBytes())

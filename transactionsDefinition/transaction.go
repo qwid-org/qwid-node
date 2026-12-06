@@ -1090,6 +1090,26 @@ func (tx *Transaction) isPureRegistration() bool {
 	return tx.pureShape() && bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes())
 }
 
+// IsPureRegistration is isPureRegistration for block application, which
+// tells the committed spare's own registration (never voidable) from a
+// vouched one by its shape (KEYS-13).
+func (tx *Transaction) IsPureRegistration() bool {
+	return tx.isPureRegistration()
+}
+
+// SignatureSlot is the slot of the transaction's signature: 1 for the
+// primary, 2 for the secondary (the signature's first byte), 0 without one.
+func (tx *Transaction) SignatureSlot() byte {
+	sig := tx.GetSignature().GetBytes()
+	if len(sig) == 0 {
+		return 0
+	}
+	if sig[0] == 0 {
+		return 1
+	}
+	return 2
+}
+
 // IsKeyRegistration reports whether the transaction is a registration that
 // actually carries a key - a pure registration, a commitment registration or
 // a vouched registration (KEYS-09) - the only kind an identity without spare

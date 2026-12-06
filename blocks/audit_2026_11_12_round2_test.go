@@ -92,7 +92,7 @@ func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	viaSquatted := victim.opening(t, victim.k1, true, victim.k2.addr, nil, 1)
 
 	squat := enclosed(t, victim.k1, attacker.addr, true)
-	if err := registerPubKey(squat, 50, true); err != nil { // as applied from the attacker's registration
+	if err := registerPubKey(squat, 50, 1); err != nil { // as applied from the attacker's registration
 		t.Fatal(err)
 	}
 	if verifyNow(viaSquatted) {
@@ -102,7 +102,7 @@ func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	if !verifyNow(own) {
 		t.Fatal("the owner's opening with its other key does not verify")
 	}
-	if err := registerPubKey(own.TxData.Pubkey, 60, false); err != nil {
+	if err := registerPubKey(own.TxData.Pubkey, 60, 0); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := pubkeys.LoadPubKey(victim.k1.addr.GetBytes())
@@ -149,7 +149,7 @@ func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
 	victim := unregisteredPrimary(t)
-	if err := registerPubKey(enclosed(t, victim, victim.addr, true), 60, false); err != nil {
+	if err := registerPubKey(enclosed(t, victim, victim.addr, true), 60, 0); err != nil {
 		t.Fatal(err)
 	}
 	squat := vouchedBy(t, attacker.addr, victim, true, attacker, true)
@@ -157,10 +157,10 @@ func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 		t.Fatal("rebinding a registered key to another identity verifies")
 	}
 	// same block: verified against the parent, applied after the owner's
-	if err := registerPubKey(squat.TxData.Pubkey, 60, true); err == nil {
+	if err := registerPubKey(squat.TxData.Pubkey, 60, 1); err == nil {
 		t.Fatal("applying a vouched registration of a key bound elsewhere did not fail")
 	}
-	if err := registerPubKey(squat.TxData.Pubkey, 61, false); err == nil {
+	if err := registerPubKey(squat.TxData.Pubkey, 61, 0); err == nil {
 		t.Fatal("applying a non-voidable registration of a key bound elsewhere took the key over")
 	}
 	stored, _ := pubkeys.LoadPubKey(victim.addr.GetBytes())

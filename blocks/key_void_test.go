@@ -138,7 +138,7 @@ func TestVoidedKeyCanBeRegisteredAgain(t *testing.T) {
 	key := plantedSpare(t, victim)
 	pausePrimaryAt(t, 101)
 
-	if err := registerPubKey(enclosed(t, key, victim.addr, false), 200, false); err != nil {
+	if err := registerPubKey(enclosed(t, key, victim.addr, false), 200, 0); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Equal(secondaryAsOf(t, victim.addr, 199), key.pub) {
@@ -163,12 +163,12 @@ func TestVoidedKeysDoNotCountAgainstTheKeyLimit(t *testing.T) {
 	victim := registeredStageBKey(t)
 	fund(victim.addr)
 	for i := 2; i < common.MaxKeysPerIdentity; i++ {
-		if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 100, true); err != nil {
+		if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 100, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
 	pausePrimaryAt(t, 101)
-	if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 102, false); err != nil {
+	if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 102, 0); err != nil {
 		t.Fatalf("the owner cannot register a key after the planted ones were voided: %v", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestPauseProducerNeedsAKeyThePauseDoesNotVoid(t *testing.T) {
 	}
 
 	recent := primaryOnlyStageBKey(t)
-	if err := registerPubKey(enclosed(t, secondaryKey(t), recent.addr, false), 100, true); err != nil {
+	if err := registerPubKey(enclosed(t, secondaryKey(t), recent.addr, false), 100, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := pausing(recent.addr); err == nil {
@@ -203,7 +203,7 @@ func TestPauseProducerNeedsAKeyThePauseDoesNotVoid(t *testing.T) {
 	}
 
 	late := primaryOnlyStageBKey(t)
-	if err := registerPubKey(enclosed(t, secondaryKey(t), late.addr, false), 101, false); err != nil {
+	if err := registerPubKey(enclosed(t, secondaryKey(t), late.addr, false), 101, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := pausing(late.addr); err == nil {

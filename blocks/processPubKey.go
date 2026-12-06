@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
+	"sort"
 )
 
 func StoreAddress(mainAddress common.Address, pk common.PubKey) error {
@@ -233,7 +234,7 @@ func ProcessBlockPubKey(block Block) error {
 		}
 
 		height := block.GetHeader().Height
-		if err := registerPubKey(pk, height, keyRegistrationVoidable(t, pk, height)); err != nil {
+		if err := registerPubKey(pk, height, keyRegistrationVoucherSlot(t, pk, height)); err != nil {
 			logger.GetLogger().Printf("ERROR: registering the key %s of identity %s from tx %s failed: %v",
 				pk.Address.GetHex(), pk.MainAddress.GetHex(), txh.GetHex(), err)
 			return err
@@ -245,37 +246,48 @@ func ProcessBlockPubKey(block Block) error {
 	return nil
 }
 
-// keyRegistrationVoidable reports whether the key a transaction of the block
-// at `height` registers stands on another key's signature (P-01). Three kinds
-// of registration need no such signature and are never voided:
+// keyRegistrationVoucherSlot is the voucher slot recorded for the key a
+// transaction of the block at `height` registers (P-01, KEYS-13): the slot
+// of the signature the key stands on, or pubkeys.NotVoidable for the
+// registrations that need no such signature. Decided by the transaction's
+// shape:
 //   - an opening (stage 2B): the address commits to the key and its partner,
 //     and the key was unpublished until now;
 //   - a recovery or address reveal: its authority is the revealed secret;
-//   - the spare the identity committed to (in force as of the parent, so set
-//     when the account was opened or matured): the commitment chose the key,
-//     whoever signed its registration.
+//   - the committed spare's own pure registration (the spare in force as of
+//     the parent, so set when the account was opened or matured): the
+//     commitment chose the key, whoever signed its registration.
 //
-// Every other key is vouched for by a key the identity already had - by a
-// signature, which is what a forger of that key's scheme produces. Such a key
-// is voided if a scheme is marked broken within RecoveryCommitMaturityBlocks.
-// A key whose id equals the identity's address is no exception any more: an
-// address reveal publishes the key an old address hashed to, after which a
-// forger of the identity's scheme could vouch it in.
-func keyRegistrationVoidable(tx transactionsDefinition.Transaction, pk common.PubKey, height int64) bool {
+// Every other key - a vouched registration, even of the committed spare - is
+// vouched for by a key the identity already had, by a signature, which is
+// what a forger of that key's scheme produces. Such a key is voided if the
+// scheme of its voucher's slot is marked broken within
+// RecoveryCommitMaturityBlocks (pubkeys.VoidedAsOf). A key whose id equals
+// the identity's address is no exception: an address reveal publishes the
+// key an old address hashed to, after which a forger of the identity's
+// scheme could vouch it in.
+func keyRegistrationVoucherSlot(tx transactionsDefinition.Transaction, pk common.PubKey, height int64) byte {
 	sender := tx.GetSenderAddress()
 	if tx.IsCommitmentRegistration() && opensAccount(sender, height) {
-		return false
+		return pubkeys.NotVoidable
 	}
 	if tx.IsRecoveryReveal() || tx.IsAddressReveal() {
-		return false
+		return pubkeys.NotVoidable
 	}
-	return !transactionsDefinition.IsCommittedSpare(sender, pk.Address, height-1)
+	if tx.IsPureRegistration() && transactionsDefinition.IsCommittedSpare(sender, pk.Address, height-1) {
+		return pubkeys.NotVoidable
+	}
+	if slot := tx.SignatureSlot(); slot != 0 {
+		return slot
+	}
+	// No signature: never in a verified block. Count it as vouched.
+	return pubkeys.Slot1
 }
 
 // registerPubKeyAtHeight registers pk on its own authority (genesis keys,
 // tests): never voided.
 func registerPubKeyAtHeight(pk common.PubKey, height int64) error {
-	return registerPubKey(pk, height, false)
+	return registerPubKey(pk, height, pubkeys.NotVoidable)
 }
 
 // registerPubKey registers pk as of block `height`: the key record, the
@@ -304,7 +316,7 @@ func registerPubKeyAtHeight(pk common.PubKey, height int64) error {
 // but in force nowhere, so registering it again is a new registration from
 // this height. The journal keeps the record it replaces, and a rewind puts
 // that back - the key is then voided again, as it was.
-func registerPubKey(pk common.PubKey, height int64, voidable bool) error {
+func registerPubKey(pk common.PubKey, height int64, voucherSlot byte) error {
 	prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes())
 	if err == nil && !bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
 		return fmt.Errorf("key %s is bound to %s and cannot be registered for %s: the block check must refuse it",
@@ -321,23 +333,23 @@ func registerPubKey(pk common.PubKey, height int64, voidable bool) error {
 			}
 			return StorePubKeyInPatriciaTrie(pk)
 		}
-		return registerNew(pk, height, voidable, pubkeys.RegistrationRecord(pk.Address))
+		return registerNew(pk, height, voucherSlot, pubkeys.RegistrationRecord(pk.Address))
 	}
-	return registerNew(pk, height, voidable, nil)
+	return registerNew(pk, height, voucherSlot, nil)
 }
 
 // registerNew writes a registration from this height: the key record, the
 // list entry (kept when the key is a voided one of the identity's), the
 // registration record and the journal entry, which carries `replaced` - the
 // registration record of a voided key this revives, nil for a new key.
-func registerNew(pk common.PubKey, height int64, voidable bool, replaced []byte) error {
+func registerNew(pk common.PubKey, height int64, voucherSlot byte, replaced []byte) error {
 	if err := StorePubKey(pk); err != nil {
 		return err
 	}
 	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
 		return err
 	}
-	if err := pubkeys.StoreRegistration(pk.Address, height, voidable); err != nil {
+	if err := pubkeys.StoreRegistration(pk.Address, height, voucherSlot); err != nil {
 		return err
 	}
 	journalPubKeyRegistration(height, pk.Address, pk.MainAddress, replaced)
@@ -430,8 +442,13 @@ func UnregisterPubKeysAboveHeight(target, top int64) {
 	if err := pubkeys.DropRetiredSchemesAbove(target); err != nil {
 		logger.GetLogger().Println("cannot drop retired schemes above", target, ":", err)
 	}
+	// Registrations are undone from the top height down, the reverse of the
+	// order they were made in: a key registered, voided and registered again
+	// above target is first given back its earlier record (by the later
+	// registration's undo) and only then unregistered (by the earlier one's).
+	// Bottom up, the later undo restored a record for a key already gone.
 	if top > target && top-target <= journalPerHeightScanLimit {
-		for h := target + 1; h <= top; h++ {
+		for h := top; h > target; h-- {
 			UnregisterPubKeysAtHeight(h)
 		}
 		return
@@ -442,13 +459,18 @@ func UnregisterPubKeysAboveHeight(target, top int64) {
 		return
 	}
 	const keyLen = 2 + 8 + common.AddressLength
+	// Journal keys carry little-endian heights, so the scan is in no height
+	// order: sort it, highest first.
+	above := keys[:0]
 	for _, k := range keys {
-		if len(k) != keyLen {
-			continue
+		if len(k) == keyLen && common.GetInt64FromByte(k[2:10]) > target {
+			above = append(above, k) // at or below the target stays canonical
 		}
-		if common.GetInt64FromByte(k[2:10]) <= target {
-			continue // registration at or below the rewind target stays canonical
-		}
+	}
+	sort.SliceStable(above, func(i, j int) bool {
+		return common.GetInt64FromByte(above[i][2:10]) > common.GetInt64FromByte(above[j][2:10])
+	})
+	for _, k := range above {
 		var derived common.Address
 		copy(derived.ByteValue[:], k[10:keyLen])
 		mainB, gerr := database.MainDB.Get(k)

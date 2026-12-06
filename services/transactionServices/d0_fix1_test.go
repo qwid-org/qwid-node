@@ -83,7 +83,7 @@ func TestCorruptedSignatureOfRecentlyRegisteringSenderIsNotCharged(t *testing.T)
 	sender := m1NewKey(t)
 	m1Fund(t, []common.Address{sender.addr})
 	sender.register(t)
-	if err := pubkeys.StoreRegistration(sender.addr, common.GetHeight()-1, false); err != nil {
+	if err := pubkeys.StoreRegistration(sender.addr, common.GetHeight()-1, 0); err != nil {
 		t.Fatal(err)
 	}
 	calls := countPenalties(t)

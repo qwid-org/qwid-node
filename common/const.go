@@ -256,14 +256,17 @@ var (
 	// so neither the order of work inside one block nor a registration left
 	// over from an abandoned apply can change a verdict. No record means
 	// height 0: genesis keys and keys stored before the index existed.
-	// A ninth byte 1 marks a voidable registration: the key was authorised
-	// by another key's signature (P-01, pubkeys.StoreRegistration).
+	// A ninth byte 1 or 2 marks a voidable registration: the key was
+	// authorised by another key's signature, of slot 1 or slot 2 (P-01,
+	// KEYS-13, pubkeys.StoreRegistration).
 	PubKeyRegistrationHeightDBPrefix = [2]byte{'P', 'R'}
-	// SchemeBreaksDBPrefix (one record) lists the heights of the blocks that
-	// marked a signature scheme as broken (blocks.schemeBroken). A key that
-	// joined an identity on another key's signature less than
+	// SchemeBreaksDBPrefix (one record) lists the blocks that marked a
+	// signature scheme as broken (blocks.brokenSlots), 9-byte entries:
+	// height(8) ‖ mask of the slots broken (1, 2 or 3). A key that joined an
+	// identity on a signature of a broken slot less than
 	// RecoveryCommitMaturityBlocks before such a block is void from it on
-	// (pubkeys.VoidedAsOf, P-01). Derived from the chain; trimmed on rewind.
+	// (pubkeys.VoidedAsOf, P-01, KEYS-13). Derived from the chain; trimmed on
+	// rewind.
 	SchemeBreaksDBPrefix = [2]byte{'P', 'B'}
 	// RetiredSchemesDBPrefix (one record) lists the signature schemes the
 	// chain replaced, each with the height of the block that replaced it

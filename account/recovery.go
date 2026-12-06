@@ -141,7 +141,7 @@ func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte) error {
 }
 
 // VoidPendingRecoveryCommits runs when a block marks a signature scheme as
-// broken (blocks.schemeBroken). Pending commitments may have been written with
+// broken (blocks.brokenSlots). Pending commitments may have been written with
 // a key of that scheme, so only those that matured before the break survive
 // (promoted); the rest are dropped. Returns how many accounts lost some.
 func VoidPendingRecoveryCommits(height int64) int {

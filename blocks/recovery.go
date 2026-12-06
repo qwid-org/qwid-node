@@ -159,18 +159,21 @@ func settleCommitment(tx transactionsDefinition.Transaction, height int64) error
 
 // applyRecoveryMaintenance runs after a block's transfers: expired binds go,
 // and a block that marks a scheme as broken voids every commitment that had
-// not matured, and every key that was vouched for by another key's signature
-// as recently - either may have been written with a key of that scheme.
+// not matured, and every key that was vouched for as recently by a signature
+// of a broken slot - either may have been written with a key of that scheme.
 func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 	h := newBlock.GetHeader().Height
 	account.PruneRecoveryBinds(h)
 	recordRetiredSchemes(newBlock, lastBlock)
-	if schemeBroken(newBlock, lastBlock) {
-		// Keys that joined an identity on another key's signature within the
-		// same period are void from this block on (P-01).
-		if err := pubkeys.RecordSchemeBreak(h); err != nil {
+	if slots := brokenSlots(newBlock, lastBlock); slots != 0 {
+		// Keys that joined an identity on a signature of a broken slot within
+		// the same period are void from this block on (P-01, KEYS-13).
+		if err := pubkeys.RecordSchemeBreak(h, slots); err != nil {
 			logger.GetLogger().Printf("ERROR: cannot record the scheme break at block %d: %v", h, err)
 		}
+		// Commitments do not record the slot that signed them: any break
+		// voids the unmatured ones (conservative; nobody halts on a voided
+		// commitment).
 		if n := account.VoidPendingRecoveryCommits(h); n > 0 {
 			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d unmatured recovery commitment(s)", h, n)
 		}
@@ -234,33 +237,53 @@ func recordRetiredSchemes(newBlock, lastBlock Block) {
 	}
 }
 
-// schemeBroken reports whether newBlock marks a scheme as broken: it pauses
-// the live primary, or replaces the spare. Those are the only changes after
-// which a recent signature may be a forgery. Replacing an already-paused
-// primary, or un-pausing one, breaks nothing new - voiding there would
-// destroy the commitments users set with the live spare right after the
-// break, since those changes can follow it within blocks.
+// schemeBroken reports whether newBlock marks a scheme as broken
+// (brokenSlots is not empty).
 func schemeBroken(newBlock, lastBlock Block) bool {
+	return brokenSlots(newBlock, lastBlock) != 0
+}
+
+// brokenSlots is the mask of the slots whose scheme newBlock marks as broken
+// (KEYS-13): pubkeys.Slot1 when it pauses the live primary,
+// pubkeys.Slot2 when it replaces the spare, pubkeys.BothSlots when a slot's
+// config cannot be read. Those are the only changes after which a recent
+// signature may be a forgery. Replacing an already-paused primary, or
+// un-pausing one, breaks nothing new - voiding there would destroy the
+// commitments users set with the live spare right after the break, since
+// those changes can follow it within blocks.
+func brokenSlots(newBlock, lastBlock Block) byte {
 	nh, lh := newBlock.GetHeader(), lastBlock.GetHeader()
-	if !bytes.Equal(nh.Encryption1, lh.Encryption1) {
-		cur, cerr := oqs.FromBytesToEncryptionConfig(lh.Encryption1)
-		next, nerr := oqs.FromBytesToEncryptionConfig(nh.Encryption1)
-		if cerr != nil || nerr != nil {
-			return true // unreadable: assume the worst
+	slots := byte(0)
+	for _, primary := range []bool{true, false} {
+		curB, nextB := lh.Encryption1, nh.Encryption1
+		if !primary {
+			curB, nextB = lh.Encryption2, nh.Encryption2
 		}
+		if bytes.Equal(curB, nextB) {
+			continue
+		}
+		cur, cerr := oqs.FromBytesToEncryptionConfig(curB)
+		next, nerr := oqs.FromBytesToEncryptionConfig(nextB)
+		if cerr != nil || nerr != nil {
+			return pubkeys.BothSlots // unreadable: assume the worst
+		}
+		slots |= slotChangeBreaks(cur, next, primary)
+	}
+	return slots
+}
+
+// slotChangeBreaks is the break mask of one slot's change from cur to next:
+// a pause of the live primary breaks slot 1, a replacement of the spare slot
+// 2, anything else nothing.
+func slotChangeBreaks(cur, next oqs.ConfigEnc, primary bool) byte {
+	if primary {
 		if next.SigName == cur.SigName && next.IsPaused && !cur.IsPaused {
-			return true
+			return pubkeys.Slot1
 		}
+		return 0
 	}
-	if !bytes.Equal(nh.Encryption2, lh.Encryption2) {
-		cur, cerr := oqs.FromBytesToEncryptionConfig(lh.Encryption2)
-		next, nerr := oqs.FromBytesToEncryptionConfig(nh.Encryption2)
-		if cerr != nil || nerr != nil {
-			return true
-		}
-		if next.SigName != cur.SigName {
-			return true
-		}
+	if next.SigName != cur.SigName {
+		return pubkeys.Slot2
 	}
-	return false
+	return 0
 }
