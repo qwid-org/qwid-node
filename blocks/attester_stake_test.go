@@ -27,7 +27,7 @@ func TestOperatorStakeNeedsOnlyTheAttesterMinimum(t *testing.T) {
 			tx.TxData.OptData = []byte{1}
 		}
 		_ = tx.CalcHashAndSet()
-		return CheckStakingTransaction(tx, amount, 1, blk), ProcessTransaction(tx, 100, 1000)
+		return CheckStakingTransaction(tx, 0, account.GetBalance(tx.TxParam.Sender.ByteValue), blk), ProcessTransaction(tx, 100, 1000)
 	}
 	common.AttestationSlots = 127
 	t.Cleanup(func() { common.AttestationSlots = 0 })

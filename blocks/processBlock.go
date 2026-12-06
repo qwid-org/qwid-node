@@ -461,7 +461,13 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	txs := block.TransactionsHashes
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
-	stakingAccounts := map[[common.AddressLength]byte]account.StakingAccount{}
+	// The staked balance of each staking entry the block's transactions
+	// change, after the transactions before (stage 2C, spec section 2): keyed
+	// by (staker, delegated account), the staker being the owner for its own
+	// stake and the recipient for a lock paid into someone else's stake.
+	// Application changes the entries in block order, so the minima are
+	// judged on what it will see.
+	stakedInBlock := map[senderAndDelegated]int64{}
 	totalFee := int64(0)
 	// Cumulative EVM gas across the block. MaxGasUsage was documented as the
 	// block limit but never summed anywhere, so a block full of maximal
@@ -480,13 +486,11 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// a clean block from the surviving good transactions.
 	var badTxErr error
 	// An account's own stake/unstake operations are paced
-	// (MinNumberOfBlocksInStake): a second one in the same block always fails
-	// when applied, so it is refused here (audit 2026-11-12 F-TX-04).
-	type stakeOp struct {
-		sender [common.AddressLength]byte
-		n      int
-	}
-	ownStakeOps := map[stakeOp]bool{}
+	// (MinNumberOfBlocksInStake) per delegated account: a second one on the
+	// same account in the same block always fails when applied, so it is
+	// refused here (audit 2026-11-12 F-TX-04). One on each of two delegated
+	// accounts is two entries and applies.
+	ownStakeOps := map[senderAndDelegated]bool{}
 	// Rewards drawn so far by each staker's withdrawals (STATE-02), and the
 	// escrow transfers cancelled so far (STATE-03): the second of either is
 	// judged against the parent alone below, and fails when applied after the
@@ -738,8 +742,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		} else {
 			n, err = account.IntDelegatedAccountFromAddress(recipientAddress)
 		}
-		if err == nil && n > 0 && n < 256 && !isThirdPartyLock(poolTx) {
-			op := stakeOp{sender: address.ByteValue, n: n}
+		if op, isOwn := ownStakeOp(poolTx); isOwn {
 			if ownStakeOps[op] {
 				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
 				if badTxErr == nil {
@@ -750,31 +753,27 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			ownStakeOps[op] = true
 		}
 		if err == nil && n < 512 { // delegated account
-			stakingAcc := account.GetStakingAccountByAddressBytes(address.GetBytes(), n%256)
-			if !bytes.Equal(stakingAcc.Address[:], address.GetBytes()) {
-
-				logger.GetLogger().Println("no account found in check block transfer: CheckBlockTransfers")
-				copy(stakingAcc.Address[:], address.GetBytes())
-				copy(stakingAcc.DelegatedAccount[:], recipientAddress.GetBytes())
-
+			// The sender's balance after the block's earlier transactions.
+			running := int64(0)
+			if a, ok := accounts[address.ByteValue]; ok {
+				running = a.Balance
+			} else if a, ok := account.GetAccountByAddressBytes(address.GetBytes()); ok {
+				running = a.Balance
 			}
-			if _, ok := stakingAccounts[stakingAcc.Address]; ok {
-				stakingAcc = stakingAccounts[stakingAcc.Address]
-			}
-			staked, stakedOK := common.AddInt64Checked(stakingAcc.StakedBalance, amount)
-			fees, feesOK := common.AddInt64Checked(stakingAcc.StakingRewards, fee) // just using for fee in the local copy
-			if !stakedOK || !feesOK {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
-				if badTxErr == nil {
-					badTxErr = fmt.Errorf("transaction %x: staking sum overflows: CheckBlockTransfers", hash[:8])
+			var entry senderAndDelegated
+			staked := int64(0)
+			isStaking := n > 0 && n < 256
+			if isStaking {
+				entry = senderAndDelegated{sender: address.ByteValue, n: n}
+				if isThirdPartyLock(poolTx) {
+					entry.sender = recipientAddress.ByteValue
 				}
-				continue
+				var seen bool
+				if staked, seen = stakedInBlock[entry]; !seen {
+					staked = account.GetStakingAccountByAddressBytes(entry.sender[:], n).StakedBalance
+				}
 			}
-			stakingAcc.StakedBalance = staked
-			stakingAcc.StakingRewards = fees
-			stakingAccounts[stakingAcc.Address] = stakingAcc
-			ret := CheckStakingTransaction(poolTx, stakingAccounts[stakingAcc.Address].StakedBalance, stakingAccounts[stakingAcc.Address].StakingRewards, block)
-			if ret == false {
+			if !CheckStakingTransaction(poolTx, staked, running, block) {
 				// Drop+ban and keep scanning, like the unpayable case below
 				// (S4-04): returning here purged one invalid staking transaction
 				// per production attempt, so a flood of them stalled production.
@@ -784,6 +783,17 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 					badTxErr = fmt.Errorf("staking transactions checking fails: CheckBlockTransfers")
 				}
 				continue
+			}
+			if isStaking {
+				after, ok := common.AddInt64Checked(staked, amount)
+				if !ok {
+					transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+					if badTxErr == nil {
+						badTxErr = fmt.Errorf("transaction %x: staking sum overflows: CheckBlockTransfers", hash[:8])
+					}
+					continue
+				}
+				stakedInBlock[entry] = after
 			}
 			if wn, isWithdrawal := isRewardWithdrawal(poolTx); isWithdrawal && !withdrawn.draw(address.ByteValue, wn, amount) {
 				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)

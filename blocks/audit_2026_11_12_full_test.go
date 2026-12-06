@@ -223,7 +223,7 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 		tx.TxData.ReleasePerBlock = 1
 		tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)
 		_ = tx.CalcHashAndSet()
-		if CheckStakingTransaction(tx, amount, 1, Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}) {
+		if CheckStakingTransaction(tx, 0, account.GetBalance(victim.ByteValue), Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}) {
 			t.Errorf("%s: the block check accepts a locked stake into another account", name)
 		}
 		if err := ProcessTransaction(tx, 100, 1000); err == nil {

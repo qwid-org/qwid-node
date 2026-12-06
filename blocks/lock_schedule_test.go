@@ -72,7 +72,7 @@ func TestBlockCheckRefusesALockWithoutSchedule(t *testing.T) {
 		tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = amount, release
 		tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)
 		_ = tx.CalcHashAndSet()
-		if CheckStakingTransaction(tx, amount, 1, blk) {
+		if CheckStakingTransaction(tx, 0, account.GetBalance(payer.ByteValue), blk) {
 			t.Errorf("release %d: the block check accepted a lock outside the schedule", release)
 		}
 		if err := ProcessTransaction(tx, 100, 1000); err == nil {

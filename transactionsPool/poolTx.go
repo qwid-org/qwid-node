@@ -97,14 +97,30 @@ type TransactionPool struct {
 	rwmutex   sync.RWMutex
 }
 
-// txSpend is the balance a pooled transaction commits from its sender:
-// fee + amount, matching CheckBlockTransfers' per-transaction debit.
+// txSpend is TxSpend for the pending-spend accounting (0 when it fails).
 func txSpend(tx transactionsDefinition.Transaction) int64 {
+	s, _ := TxSpend(tx)
+	return s
+}
+
+// TxSpend is the balance a pooled transaction commits from its sender:
+// fee + amount, CheckBlockTransfers' per-transaction debit, but never below
+// 0 (stage 2C, spec section 2). A release - an unstake or a reward
+// withdrawal, negative amount - may never apply (pacing, rewards spent
+// meanwhile), so it is no credit for the sender's other pooled transactions;
+// when it applies it pays its fee out of what it releases, in one step, so
+// it commits only the part of its fee it does not cover. ok is false when
+// the fee cannot be computed or the sum overflows.
+func TxSpend(tx transactionsDefinition.Transaction) (int64, bool) {
 	fee, err := tx.CalcFee()
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return fee + tx.TxData.Amount
+	s, ok := common.AddInt64Checked(fee, tx.TxData.Amount)
+	if !ok {
+		return 0, false
+	}
+	return max(s, 0), true
 }
 
 // addPendingLocked / subPendingLocked keep pendingBySender in step with the

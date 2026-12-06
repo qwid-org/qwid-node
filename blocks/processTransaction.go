@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -222,6 +223,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// withdrawal may fit once rewards accrue.
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
+	ownStakeOps := map[senderAndDelegated]bool{}
 	// A block registers a key id at most once (KEYS-09), and an identity
 	// opens once per block (N4). A later registration of a key an earlier
 	// candidate registers, and a second opening of one identity with its
@@ -310,8 +312,18 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
+		// One own staking operation per sender and delegated account (the
+		// block check refuses a second; pacing fails it when applied): a
+		// later one waits pooled.
+		op, isOwnOp := ownStakeOp(tx)
+		if isOwnOp && ownStakeOps[op] {
+			continue
+		}
 		if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
 			continue
+		}
+		if isOwnOp {
+			ownStakeOps[op] = true
 		}
 		target, isCancellation := tx.CancellationTarget()
 		if !isCancellation {
@@ -632,10 +644,29 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 	return nil
 }
 
-// senderAndDelegated identifies one staker's reward account within a block.
+// senderAndDelegated identifies one staker's entry in delegated account n
+// (1..255) or its reward account (256..511) within a block.
 type senderAndDelegated struct {
 	sender [common.AddressLength]byte
 	n      int
+}
+
+// ownStakeOp reports the sender and delegated account (1..255) of tx when it
+// is the sender's own stake, unstake or lock - the operations Stake/Unstake
+// pace per staking entry. A lock paid into someone else's stake is not one
+// (StakeLockedFor is not paced).
+func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool) {
+	var n int
+	var err error
+	if tx.GetLockedAmount() > 0 {
+		n, err = account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
+	} else {
+		n, err = account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+	}
+	if err != nil || n <= 0 || n >= 256 || isThirdPartyLock(tx) {
+		return senderAndDelegated{}, false
+	}
+	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
 }
 
 // rewardWithdrawals is what a block's reward withdrawals have drawn so far,
@@ -680,7 +711,15 @@ func (w rewardWithdrawals) draw(sender [common.AddressLength]byte, n int, amount
 	return true
 }
 
-func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount int64, sumFee int64, block Block) bool {
+// CheckStakingTransaction judges a transaction to a delegated account
+// (1..511) against the block's state before it (stage 2C, spec section 2):
+// staked is the staked balance of the entry it changes - the sender's in
+// delegated account n, or the recipient's for a lock paid into someone
+// else's stake - after the block's earlier transactions (0 for a reward
+// withdrawal), and balance is the sender's running balance after them.
+// fee+amount must fit balance: a release (negative amount) pays its fee out
+// of what it releases, as application does in one step.
+func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64, balance int64, block Block) bool {
 	fee, err := tx.CalcFee()
 	if err != nil {
 		logger.GetLogger().Println("invalid fee: CheckStakingTransaction:", err)
@@ -699,12 +738,13 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount in
 		logger.GetLogger().Println("no account found in check staking transaction: CheckStakingTransaction")
 		return false
 	}
-	if acc.Balance < fee {
-		logger.GetLogger().Println("not enough funds on account to cover fee: CheckStakingTransaction")
+	total, ok := common.AddInt64Checked(fee, amount)
+	if !ok || total == math.MinInt64 {
+		logger.GetLogger().Println("fee+amount overflows: CheckStakingTransaction")
 		return false
 	}
-	if acc.Balance < sumFee {
-		logger.GetLogger().Println("not enough funds on account to cover sumFee: CheckStakingTransaction")
+	if left, ok := common.AddInt64Checked(balance, -total); !ok || left < 0 {
+		logger.GetLogger().Println("not enough funds on account to cover fee and amount: CheckStakingTransaction")
 		return false
 	}
 	addressRecipient := tx.TxData.Recipient
@@ -773,25 +813,18 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, sumAmount in
 			}
 			// The amount's minimum depends on the transaction alone - the
 			// apply pass, possibly at an escrow settlement much later, uses
-			// the same (ProcessTransaction). The balance left may also rest on
-			// the account already being operational: a check-only rule.
+			// the same (ProcessTransaction). The balance left is judged once,
+			// on the entry as the block's earlier transactions leave it (a
+			// lock paid in before counts), and may rest on the account
+			// already being operational: a check-only rule.
 			minStake := MinOwnStake(operational)
 			minBalance := MinOwnStake(operational || accStaking.OperationalAccount)
 			if amount < minStake && amount > 0 {
 				logger.GetLogger().Println("staking amount has to be larger than ", minStake, ": CheckStakingTransaction")
 				return false
 			}
-			if accStaking.StakedBalance+amount < minBalance && accStaking.StakedBalance+amount != 0 {
-				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", minBalance, ": CheckStakingTransaction")
-				return false
-			}
-			// check for all transactions together
-
-			if sumAmount < minStake && sumAmount > 0 {
-				logger.GetLogger().Println("staking amount has to be larger than ", minStake, ": CheckStakingTransaction")
-				return false
-			}
-			if accStaking.StakedBalance+sumAmount < minBalance && accStaking.StakedBalance+sumAmount != 0 {
+			left, ok := common.AddInt64Checked(staked, amount)
+			if !ok || (left < minBalance && left != 0) {
 				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", minBalance, ": CheckStakingTransaction")
 				return false
 			}

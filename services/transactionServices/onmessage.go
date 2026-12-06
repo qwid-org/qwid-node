@@ -632,15 +632,13 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// confirmed balance - a sender with 11 QWD could otherwise pool thousands
 	// of individually-affordable txs that together need ~25k QWD, none of
 	// which the block can include, stalling production (incident 2026-09-08).
-	fee, ferr := t.CalcFee()
-	if ferr != nil {
-		return refusedUnpayable
-	}
 	senderAddr := t.GetSenderAddress()
 	sacc, sok := account.GetAccountByAddressBytes(senderAddr.GetBytes())
 	// Checked sums (audit 2026-12-05 COORD-06): a wrapped fee+amount read as
-	// affordable and pooled a transfer no block could apply.
-	cost, costOK := common.AddInt64Checked(fee, t.TxData.Amount)
+	// affordable and pooled a transfer no block could apply. A release is no
+	// credit (transactionsPool.TxSpend, stage 2C); a fee it cannot compute
+	// refuses it.
+	cost, costOK := transactionsPool.TxSpend(t)
 	if !costOK || !sok {
 		return refusedUnpayable
 	}
