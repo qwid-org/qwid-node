@@ -124,8 +124,10 @@ aggregate stay out. Operator of a delegated account (stage 2C, GOV-02,
 of every block (`blocks.applyOperatorChanges`, in `endOfBlockMaintenance`
 after `applyRecoveryMaintenance`, so on every apply path and before the staking
 snapshot; genesis: `ApplyGenesisOperatorChanges`) the accounts the block staked, unstaked or locked into record their
-candidate - the operational staker with the largest `OwnStake`, then the
-earlier `OperationalSince`, then the smaller address
+candidate - the operational staker with the largest `OwnStake` (staked
+balance less the still-LOCKED remainder of third-party locks: the released
+part of such a lock, and all of it once fully released, counts as the
+staker's own), then the earlier `OperationalSince`, then the smaller address
 (`RecordTouchedOperatorCandidates`; rewards and time are no trigger): equal to
 `Operator` clears a pending change; at genesis, or with no operator in an
 account that held no stake but the candidate's own entry before this block

@@ -84,8 +84,11 @@ State, per delegated account (`StakingAccountsType`), in the state root and snap
   and every snapshot agree). The candidate is the operational staker with the largest
   OWN stake - staked balance minus the still-locked remainder of locks whose recorded
   sender is another address - then the earlier `OperationalSince`, then the smaller
-  address (today's order). One function; the duplicate in `GetStakedInDelegatedAccount`
-  goes.
+  address (today's order). Only the still-locked remainder is foreign: the part of a
+  third-party lock already released, and all of it once the lock is fully released,
+  counts as the staker's own (the staker could withdraw and re-stake it anyway, and
+  must already be flagged operational). One function; the duplicate in
+  `GetStakedInDelegatedAccount` goes.
 - **Recording.** candidate == `Operator`: pending is cleared. `Operator` is "none"
   (zero address) AND the account held no stake other than the candidate's own entry
   before this block - judged on the parent's state, so stake another address places
