@@ -44,11 +44,15 @@ func approxDuration(seconds int64) string {
 
 // Texts the front ends show beside their forms.
 var (
-	// OperatorFlagNote explains the "Intend to be an Operator" flag.
-	OperatorFlagNote = "The operational staker with the largest own stake becomes the delegated account's operator " +
-		BlocksText(common.OperatorChangeDelayBlocks) + " after the change is recorded (at once only for an account " +
-		"with no operator and no other stake); an operator who leaves stays the operator until then. Stake another " +
-		"address locked for you does not count while it is locked."
+	// OperatorCheckboxText labels the "Intend to be an Operator" flag.
+	OperatorCheckboxText = "Intend to be an Operator (normally takes effect " + BlocksText(common.OperatorChangeDelayBlocks) +
+		" after it is recorded; at once on an account with no operator and no other stake)"
+	// OperatorFlagNote explains the flag (spec section 1): a change already
+	// pending while the operator holds no operational stake keeps its clock.
+	OperatorFlagNote = "The operational staker with the largest own stake becomes the delegated account's operator, " +
+		"normally " + BlocksText(common.OperatorChangeDelayBlocks) + " after the change is recorded; at once on an " +
+		"account with no operator and no other stake, and sooner when a change is already pending and the current " +
+		"operator holds no operational stake. Stake another address locked for you does not count while it is locked."
 	// LockBoundNote explains the lock schedule rule.
 	LockBoundNote = fmt.Sprintf("A lock needs a release per block: it must release in full within %s, so the "+
 		"release per block is at least the locked amount / %d. There are no permanent locks.",
@@ -56,8 +60,9 @@ var (
 	// ThirdPartyLockNote explains a lock into another address's stake
 	// (a vesting grant, say).
 	ThirdPartyLockNote = "A lock into another address's stake records you as its sender. While locked it does not " +
-		"count toward that address's operatorship. If the signature scheme that signs it is marked as broken within " +
-		BlocksText(common.RecoveryCommitMaturityBlocks) + " of the lock, the part still locked returns to you."
+		"count toward that address's operatorship. If the signature scheme that signs it, or one vouching for its signing " +
+		"key, is marked as broken within " + BlocksText(common.RecoveryCommitMaturityBlocks) + " of the lock, the part " +
+		"still locked returns to you."
 	// PolicyMaturityNote explains when an escrow or multisig policy takes
 	// force.
 	PolicyMaturityNote = "A new escrow or multisig policy takes force " +
@@ -72,6 +77,20 @@ var (
 	// PolicyHoldFeeNote: the hold fee follows the policy in force.
 	PolicyHoldFeeNote = "Fees follow the policy in force until the pending one matures."
 )
+
+// UITexts are the texts above by name, for a page that shows them (the web
+// UI serves them with the account, so they come from these constants).
+func UITexts() map[string]string {
+	return map[string]string{
+		"operatorCheckbox":     OperatorCheckboxText,
+		"operatorFlag":         OperatorFlagNote,
+		"lockBound":            LockBoundNote,
+		"thirdPartyLock":       ThirdPartyLockNote,
+		"policyMaturity":       PolicyMaturityNote,
+		"policyPooledTransfer": PolicyPooledTransferWarning,
+		"policyHoldFee":        PolicyHoldFeeNote,
+	}
+}
 
 // PendingPolicy is an account policy waiting to take force (ACCT's pending
 // fields).
@@ -154,7 +173,7 @@ type OperatorInfo struct {
 // ParseVALS reads the node's VALS reply, keyed by delegated account.
 func ParseVALS(reply []byte) (map[int]OperatorInfo, error) {
 	var resp struct {
-		Validators []struct {
+		Validators *[]struct {
 			ID                     int    `json:"id"`
 			OperatorAddress        string `json:"operatorAddress"`
 			IsOperational          bool   `json:"isOperational"`
@@ -165,8 +184,11 @@ func ParseVALS(reply []byte) (map[int]OperatorInfo, error) {
 	if err := json.Unmarshal(reply, &resp); err != nil {
 		return nil, fmt.Errorf("unreadable VALS reply: %w", err)
 	}
-	out := make(map[int]OperatorInfo, len(resp.Validators))
-	for _, v := range resp.Validators {
+	if resp.Validators == nil {
+		return nil, fmt.Errorf("VALS reply without validators: %.80q", reply)
+	}
+	out := make(map[int]OperatorInfo, len(*resp.Validators))
+	for _, v := range *resp.Validators {
 		info := OperatorInfo{PendingFrom: v.PendingOperatorFrom}
 		if !isZeroHex(v.OperatorAddress) {
 			info.Operator = v.OperatorAddress
@@ -252,7 +274,10 @@ func StakePositions(accsReply []byte, height int64, ops map[int]OperatorInfo) []
 		}
 		da := common.Address{}
 		_ = da.Init(sa.DelegatedAccount[:])
-		n, _ := account.IntDelegatedAccountFromAddress(da)
+		n, err := account.IntDelegatedAccountFromAddress(da)
+		if err != nil || n < 1 || n > 255 {
+			continue
+		}
 		p := StakePosition{
 			DelegatedAccount: n,
 			DelegatedAddress: da.GetHex(),
@@ -261,8 +286,8 @@ func StakePositions(accsReply []byte, height int64, ops map[int]OperatorInfo) []
 			Locked:           common.GetInt64FromByte(blob[len(blob)-8:]),
 			Locks:            lockInfos(&sa, height),
 		}
-		if ops != nil {
-			op := ops[n]
+		// Only what the node said: VALS omits an account without stake.
+		if op, ok := ops[n]; ok {
 			p.Operator, p.PendingOperator, p.PendingOperatorFrom = op.Operator, op.PendingOperator, op.PendingFrom
 			p.OperatorNote = operatorNote(op)
 		}
@@ -300,8 +325,8 @@ func lockInfos(sa *account.StakingAccount, height int64) []LockInfo {
 			li.Note = "Locked for you by " + li.Sender + ": it does not count toward your operatorship while locked."
 			if sa.LockSlotsOf(i) != 0 && (height <= 0 || height < init+common.RecoveryCommitMaturityBlocks) {
 				li.ReturnableUntil = init + common.RecoveryCommitMaturityBlocks
-				li.Note += fmt.Sprintf(" If the signature scheme that signed it is marked as broken before block %d, "+
-					"the part still locked returns to %s.", li.ReturnableUntil, li.Sender)
+				li.Note += fmt.Sprintf(" If a signature scheme that signed it, or one vouching for its signing key, is "+
+					"marked as broken before block %d, the part still locked returns to %s.", li.ReturnableUntil, li.Sender)
 			}
 		}
 		out = append(out, li)

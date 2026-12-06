@@ -16,6 +16,10 @@ import (
 )
 
 var StatsLabel *widgets.QLabel
+
+// qtValsCache keeps the node's VALS reply one block interval: the account
+// page refreshes more often and VALS walks every delegated account.
+var qtValsCache = keyactions.NewReplyCache(keyactions.BlockInterval, keyactions.ValidVALS)
 var MainWallet *wallet.Wallet
 
 func UpdateAccountStats() {
@@ -92,8 +96,7 @@ func UpdateAccountStats() {
 	if string(re) == "Timeout" {
 		return
 	}
-	clientrpc.InRPC <- SignMessage([]byte("VALS"))
-	ops, verr := keyactions.ParseVALS(<-clientrpc.OutRPC)
+	ops, verr := keyactions.ParseVALS(qtValsCache.Get(func() []byte { return nodeCall([]byte("VALS")) }))
 	if verr != nil {
 		ops = nil
 	}

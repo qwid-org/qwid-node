@@ -165,3 +165,52 @@ func TestStakePositionsShowLocksAndPendingOperator(t *testing.T) {
 		t.Fatalf("a timeout gave positions %+v", got)
 	}
 }
+
+// Fix round 1: no operator note the node did not give (VALS omits an
+// account without stake; an error reply carries no validators), and an
+// entry outside the delegated accounts 1..255 is skipped.
+func TestStakePositionsOperatorNoteOnlyFromVALSAndRangeChecked(t *testing.T) {
+	var me [common.AddressLength]byte
+	me[0] = 1
+	in := account.StakingAccount{StakedBalance: 10, Address: me, DelegatedAccount: common.GetDelegatedAccountAddress(4).ByteValue}
+	out := account.StakingAccount{StakedBalance: 10, Address: me} // delegated account 0: not one
+	reply := accsReply([]account.StakingAccount{in, out}, []int64{0, 0})
+
+	pos := StakePositions(reply, 1, map[int]OperatorInfo{9: {Operator: "aa"}})
+	if len(pos) != 1 || pos[0].DelegatedAccount != 4 {
+		t.Fatalf("positions %+v: want account 4 only", pos)
+	}
+	if pos[0].OperatorNote != "" {
+		t.Fatalf("an operator note for an account VALS did not list: %q", pos[0].OperatorNote)
+	}
+	if _, err := ParseVALS([]byte(`{"error":"failed to marshal validators"}`)); err == nil {
+		t.Fatal("an error reply parsed as VALS")
+	}
+	pos = StakePositions(reply, 1, map[int]OperatorInfo{4: {}})
+	if len(pos) != 1 || pos[0].OperatorNote != "Operator: none." {
+		t.Fatalf("listed account without operator: %+v", pos)
+	}
+}
+
+// Fix round 1: the texts name the vouching scheme and do not promise a
+// full day where the spec does not.
+func TestStage2CTextWording(t *testing.T) {
+	for _, want := range []string{"or one vouching for its signing key", "60480 blocks (~1 week)"} {
+		if !strings.Contains(ThirdPartyLockNote, want) {
+			t.Errorf("ThirdPartyLockNote lacks %q: %s", want, ThirdPartyLockNote)
+		}
+	}
+	if OperatorCheckboxText != "Intend to be an Operator (normally takes effect 8640 blocks (~1 day) after it is recorded; "+
+		"at once on an account with no operator and no other stake)" {
+		t.Errorf("checkbox text %q", OperatorCheckboxText)
+	}
+	if !strings.Contains(OperatorFlagNote, "sooner") || !strings.Contains(OperatorFlagNote, "normally") {
+		t.Errorf("OperatorFlagNote promises a full day: %s", OperatorFlagNote)
+	}
+	texts := UITexts()
+	for _, k := range []string{"operatorCheckbox", "operatorFlag", "lockBound", "thirdPartyLock", "policyMaturity", "policyPooledTransfer", "policyHoldFee"} {
+		if texts[k] == "" {
+			t.Errorf("UITexts lacks %q", k)
+		}
+	}
+}

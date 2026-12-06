@@ -165,7 +165,7 @@ func main() {
 	mux.HandleFunc("/api/wallet/info", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetWalletInfo)))
 	mux.HandleFunc("/api/wallet/mnemonic", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetMnemonic)))
 	mux.HandleFunc("/api/wallet/change-password", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.ChangePassword)))
-	mux.HandleFunc("/api/account", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetAccount)))
+	mux.HandleFunc("/api/account", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.AccountViewRateLimit(handlers.GetAccount))))
 	mux.HandleFunc("/api/send", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.SendTransaction))))
 	mux.HandleFunc("/api/register-key", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.RegisterKey))))
 	mux.HandleFunc("/api/history", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetHistory)))

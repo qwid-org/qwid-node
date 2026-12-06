@@ -78,6 +78,17 @@ func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// accountViewStat and accountViewVals cache the node's STAT and VALS replies
+// for /api/account, one block interval, shared by every user (task 10 fix
+// round 1).
+var (
+	accountViewStat = keyactions.NewReplyCache(keyactions.BlockInterval, func(r []byte) bool {
+		var st statistics.Stats
+		return common.Unmarshal(r, common.StatDBPrefix, &st) == nil
+	})
+	accountViewVals = keyactions.NewReplyCache(keyactions.BlockInterval, keyactions.ValidVALS)
+)
+
 func GetAccount(w http.ResponseWriter, r *http.Request) {
 	me, ok := sessionAddress(GetSession(r.Context()))
 	if !ok {
@@ -98,14 +109,15 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	// One ACCS call returns the stake across all delegated accounts at once;
 	// the locks are read as of the node's height (STAT), the operators from
 	// VALS. A reply the node does not give leaves its part out.
+	// STAT and VALS are shared by every user for one block (accountViewStat,
+	// accountViewVals): VALS walks every delegated account on the node.
 	height := int64(0)
-	if sm := statistics.GetStatsManager(); sm != nil {
-		st := *sm.Stats
-		if err := common.Unmarshal(clientrpc.Call(SignMessage([]byte("STAT"))), common.StatDBPrefix, &st); err == nil {
-			height = st.Height
-		}
+	var st statistics.Stats
+	if err := common.Unmarshal(accountViewStat.Get(func() []byte { return clientrpc.Call(SignMessage([]byte("STAT"))) }),
+		common.StatDBPrefix, &st); err == nil {
+		height = st.Height
 	}
-	ops, err := keyactions.ParseVALS(clientrpc.Call(SignMessage([]byte("VALS"))))
+	ops, err := keyactions.ParseVALS(accountViewVals.Get(func() []byte { return clientrpc.Call(SignMessage([]byte("VALS"))) }))
 	if err != nil {
 		ops = nil
 	}

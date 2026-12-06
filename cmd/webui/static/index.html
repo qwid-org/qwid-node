@@ -449,8 +449,8 @@
                 <div class="form-group">
                     <label>Release Per Block (QWD) - required with a lock</label>
                     <input type="number" id="releasePerBlock" placeholder="0" step="0.00000001" min="0" value="0">
-                    <p id="lockReleaseHint" style="color:#666;font-size:11px;margin-top:5px;">A lock needs a release per block: it must release in full within 15768000 blocks (~5 years), so the release per block is at least the locked amount / 15768000. There are no permanent locks.</p>
-                    <p style="color:#666;font-size:11px;margin-top:5px;">A lock into another address's stake records you as its sender. While locked it does not count toward that address's operatorship. If the signature scheme that signs it is marked as broken within 60480 blocks (~1 week) of the lock, the part still locked returns to you.</p>
+                    <p id="lockBoundNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
+                    <p id="thirdPartyLockNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
                 </div>
                 <div class="form-group">
                     <label>Delegated Account For Locking (1-255)</label>
@@ -537,9 +537,9 @@
                 <div class="form-group">
                     <label style="display:flex;align-items:center;cursor:pointer;">
                         <input type="checkbox" id="intendOperator" style="width:auto;margin-right:8px;">
-                        Intend to be an Operator (takes effect 8640 blocks (~1 day) after it is recorded)
+                        <span id="operatorCheckboxText">Intend to be an Operator</span>
                     </label>
-                    <p style="color:#666;font-size:11px;margin-top:5px;">The operational staker with the largest own stake becomes the delegated account's operator 8640 blocks (~1 day) after the change is recorded (at once only for an account with no operator and no other stake); an operator who leaves stays the operator until then. Stake another address locked for you does not count while it is locked.</p>
+                    <p id="operatorFlagNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
                 </div>
 
                 <div class="form-group" style="display:flex;gap:20px;">
@@ -589,8 +589,8 @@
             <div class="card">
                 <h3>Account Security Settings</h3>
                 <p style="color:#888;margin-bottom:10px;">Configure escrow delay and multi-signature requirements for your account.</p>
-                <p style="color:#888;font-size:12px;margin-bottom:10px;">A new escrow or multisig policy takes force 60480 blocks (~1 week) after the block that records it; until then the account stays a plain account. A newer policy transaction replaces the pending one and restarts the wait, and a block that marks a signature scheme as broken voids it. A policy in force cannot be changed.</p>
-                <p style="color:#ffc800;font-size:12px;margin-bottom:10px;">A transfer sent from this account while the policy is pending and still waiting in the pool when it takes force is dropped (it carries no hold fee): send it again afterwards. Fees follow the policy in force until the pending one matures.</p>
+                <p id="policyMaturityNote" style="color:#888;font-size:12px;margin-bottom:10px;"></p>
+                <p id="policyWarningNote" style="color:#ffc800;font-size:12px;margin-bottom:10px;"></p>
                 <div id="pendingPolicyBox" style="display:none;margin-bottom:20px;padding:10px;border:1px solid rgba(255,200,0,0.4);border-radius:6px;">
                     <p id="pendingPolicyText" style="color:#ffc800;font-size:12px;margin-bottom:10px;"></p>
                     <button class="btn-secondary" onclick="cancelPendingPolicy()">Cancel Pending Policy</button>
@@ -1032,6 +1032,9 @@ contract Coin {
 
         // Recovery tab: the server does prepare/bind/reveal with the loaded
         // wallet; the browser shows where the recovery stands.
+        // Stage 2C texts served with the account (GetAccount, keyactions.UITexts).
+        let uiTexts = {};
+
         function escapeHtml(t) {
             return String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
@@ -1405,6 +1408,17 @@ contract Coin {
                     } else {
                         msEl.textContent = res.multiSignNumber || '0';
                     }
+                    // Stage 2C texts, from the node-side constants (keyactions).
+                    if (res.texts) {
+                        uiTexts = res.texts;
+                        document.getElementById('lockBoundNote').textContent = res.texts.lockBound || '';
+                        document.getElementById('thirdPartyLockNote').textContent = res.texts.thirdPartyLock || '';
+                        document.getElementById('operatorCheckboxText').textContent = res.texts.operatorCheckbox || 'Intend to be an Operator';
+                        document.getElementById('operatorFlagNote').textContent = res.texts.operatorFlag || '';
+                        document.getElementById('policyMaturityNote').textContent = res.texts.policyMaturity || '';
+                        document.getElementById('policyWarningNote').textContent =
+                            (res.texts.policyPooledTransfer || '') + ' ' + (res.texts.policyHoldFee || '');
+                    }
                     const pp = res.pendingPolicy;
                     document.getElementById('accountPendingPolicy').textContent = pp ? ('takes force at block ' + pp.takesForceAt) : 'none';
                     document.getElementById('pendingPolicyBox').style.display = pp ? 'block' : 'none';
@@ -1597,7 +1611,7 @@ contract Coin {
                 return;
             }
             if (lockedAmount > 0 && releasePerBlock <= 0) {
-                showMessage('A lock needs a release per block: it must release in full within 15768000 blocks (~5 years)', 'error');
+                showMessage(uiTexts.lockBound || 'A lock needs a release per block', 'error');
                 return;
             }
 

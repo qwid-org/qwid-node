@@ -17,6 +17,7 @@ import (
 // and when a scheme break would return it - and the account's recorded
 // operator change with its height.
 func TestWebsiteStakingViewShowsLocksAndOperatorChange(t *testing.T) {
+	resetAccountViewCaches(t)
 	wl := newOpeningTestWallet(t)
 	useNodeWallet(t, wl)
 	node := startKeyNode(t, `{}`)
@@ -73,5 +74,68 @@ func TestWebsiteStakingViewShowsLocksAndOperatorChange(t *testing.T) {
 		!strings.Contains(d.Locks[0].Note, "does not count toward your operatorship") ||
 		!strings.Contains(d.Locks[0].Note, "returns to") {
 		t.Fatalf("locks %+v", d.Locks)
+	}
+}
+
+// Fix round 1: every user's /api/account shares one STAT and one VALS reply
+// per block interval.
+func TestWebsiteAccountViewCachesStatAndVals(t *testing.T) {
+	resetAccountViewCaches(t)
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	node := startKeyNode(t, `{}`)
+	vals, _ := json.Marshal(map[string]interface{}{"validators": []map[string]interface{}{}})
+	node.mu.Lock()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.Marshal()
+	node.vals = vals
+	node.mu.Unlock()
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest("GET", "/api/account", nil)
+		req = req.WithContext(contextWithSession(req.Context(), &Session{Username: "alice", Wallet: wl}))
+		rec := httptest.NewRecorder()
+		GetAccount(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("call %d: status %d", i, rec.Code)
+		}
+	}
+	count := map[string]int{}
+	node.mu.Lock()
+	for _, op := range node.ops {
+		count[op]++
+	}
+	node.mu.Unlock()
+	if count["STAT"] != 1 || count["VALS"] != 1 || count["ACCS"] != 10 {
+		t.Fatalf("node calls %v: want one STAT and one VALS for ten views", count)
+	}
+}
+
+// Fix round 1: /api/account is limited per account (60 a minute; the page
+// asks for it only on the dashboard and after a send or stake).
+func TestWebsiteAccountViewRateLimited(t *testing.T) {
+	ok := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }
+	h := AccountViewRateLimit(ok)
+	req := func(user string) *http.Request {
+		r := httptest.NewRequest("GET", "/api/account", nil)
+		return r.WithContext(contextWithSession(r.Context(), &Session{Username: user}))
+	}
+	for i := 1; i <= accountViewsPerMinute; i++ {
+		rec := httptest.NewRecorder()
+		h(rec, req("limit@example.com"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("call %d answered %d", i, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h(rec, req("limit@example.com"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("call %d answered %d, want 429", accountViewsPerMinute+1, rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h(rec, req("other@example.com"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("another account was limited: %d", rec.Code)
+	}
+	if accountViewsPerMinute != 60 {
+		t.Fatalf("limit %d, want 60", accountViewsPerMinute)
 	}
 }

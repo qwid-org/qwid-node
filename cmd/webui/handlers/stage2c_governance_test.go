@@ -9,6 +9,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -81,6 +82,7 @@ func TestWebUICancelPendingPolicy(t *testing.T) {
 // The account view carries the pending policy with its maturity height and,
 // per staking position, whose each lock is and the recorded operator change.
 func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
+	resetAccountViewCaches(t)
 	wl := identityTestWallet(t)
 	useWallet(t, wl)
 	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
@@ -143,5 +145,49 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 	if len(d.Locks) != 1 || d.Locks[0].Own || d.Locks[0].Sender != hex.EncodeToString(grantor[:]) ||
 		d.Locks[0].ReturnableUntil != 5+common.RecoveryCommitMaturityBlocks {
 		t.Fatalf("locks %+v", d.Locks)
+	}
+}
+
+// Fix round 1: the cancel route changes state, so it refuses GET.
+func TestWebUICancelPendingPolicyRefusesGET(t *testing.T) {
+	rec := call(CancelPendingPolicy, "GET", "/api/escrow/cancel-pending", "")
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET answered %d, want 405", rec.Code)
+	}
+}
+
+// Fix round 1: the page's stage 2C texts come with the account reply, from
+// the Go constants; STAT and VALS are read once per block interval.
+func TestWebUIAccountServesTextsAndCachesNodeViews(t *testing.T) {
+	resetAccountViewCaches(t)
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	node := startKeyNodeStub(t, `{}`)
+	node.mu.Lock()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.Marshal()
+	node.vals = []byte(`{"validators":[]}`)
+	node.mu.Unlock()
+	var resp struct {
+		Texts map[string]string `json:"texts"`
+	}
+	for i := 0; i < 5; i++ {
+		rec := call(GetAccount, "GET", "/api/account", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, v := range keyactions.UITexts() {
+		if resp.Texts[k] != v {
+			t.Errorf("text %q = %q, want %q", k, resp.Texts[k], v)
+		}
+	}
+	node.mu.Lock()
+	stat, vals := node.calls["STAT"], node.calls["VALS"]
+	node.mu.Unlock()
+	if stat != 1 || vals != 1 {
+		t.Fatalf("%d STAT and %d VALS for five views, want 1 each", stat, vals)
 	}
 }

@@ -138,7 +138,7 @@ func init() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
-			for _, rl := range []*rateLimiter{registerLimiter, loginLimiter, loginLockout, loginLockoutGlobal, financialLimiter, welcomeLimiter, publicReadLimiter, changePasswordLimiter, dexViewLimiter} {
+			for _, rl := range []*rateLimiter{registerLimiter, loginLimiter, loginLockout, loginLockoutGlobal, financialLimiter, welcomeLimiter, publicReadLimiter, changePasswordLimiter, dexViewLimiter, accountViewLimiter} {
 				rl.cleanup(time.Hour)
 			}
 		}

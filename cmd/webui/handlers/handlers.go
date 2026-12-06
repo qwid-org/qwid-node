@@ -73,8 +73,10 @@ type AccountResponse struct {
 	// PendingPolicy: an escrow or multisig policy waiting to take force
 	// (stage 2C), with its maturity height.
 	PendingPolicy *keyactions.PendingPolicy `json:"pendingPolicy,omitempty"`
-	SentCount     int                       `json:"sentCount"`
-	ReceivedCount int                       `json:"receivedCount"`
+	// Texts: the stage 2C notes the page shows, from keyactions' constants.
+	Texts         map[string]string `json:"texts"`
+	SentCount     int               `json:"sentCount"`
+	ReceivedCount int               `json:"receivedCount"`
 }
 
 // StakingDetail is one staking position: per delegated account, never per
@@ -93,19 +95,28 @@ type StakingDetail struct {
 	OperatorNote        string                `json:"operatorNote,omitempty"`
 }
 
+// accountViewStat and accountViewVals cache the node's STAT and VALS replies
+// for the account view one block interval (task 10 fix round 1; the page
+// refreshes the account every 3 s).
+var (
+	accountViewStat = keyactions.NewReplyCache(keyactions.BlockInterval, func(r []byte) bool {
+		var st statistics.Stats
+		return common.Unmarshal(r, common.StatDBPrefix, &st) == nil
+	})
+	accountViewVals = keyactions.NewReplyCache(keyactions.BlockInterval, keyactions.ValidVALS)
+)
+
 // stakingDetailsOf reads the staker's positions (ACCS) with their locks as of
 // the node's height (STAT) and the operators (VALS); a reply the node does
 // not give leaves its part out.
 func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, rewards, locks float64) {
 	height := int64(0)
-	sm := statistics.GetStatsManager()
-	if sm != nil {
-		st := *sm.Stats
-		if err := common.Unmarshal(clientrpc.Call(SignMessage(wl, []byte("STAT"))), common.StatDBPrefix, &st); err == nil {
-			height = st.Height
-		}
+	var st statistics.Stats
+	if err := common.Unmarshal(accountViewStat.Get(func() []byte { return clientrpc.Call(SignMessage(wl, []byte("STAT"))) }),
+		common.StatDBPrefix, &st); err == nil {
+		height = st.Height
 	}
-	ops, err := keyactions.ParseVALS(clientrpc.Call(SignMessage(wl, []byte("VALS"))))
+	ops, err := keyactions.ParseVALS(accountViewVals.Get(func() []byte { return clientrpc.Call(SignMessage(wl, []byte("VALS"))) }))
 	if err != nil {
 		ops = nil
 	}
@@ -488,6 +499,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		MultiSignNumber:    acc.MultiSignNumber,
 		MultiSignAddresses: signers,
 		PendingPolicy:      keyactions.PendingPolicyOf(acc),
+		Texts:              keyactions.UITexts(),
 		SentCount:          int(acc.SentCount),
 		ReceivedCount:      int(acc.ReceivedCount),
 	}

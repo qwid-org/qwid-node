@@ -310,7 +310,7 @@ one is answered `common.RPCViewBusyReply` at once, which clients show as "busy",
 never as a zero balance. A `VIEW` whose run fails (reverted, out of gas) is answered with a reply starting `common.RPCViewErrorPrefix`, which the web UI and Qt show as an error - never success with empty output (AUD5-FINAL). Block application keeps `GetViewFunctionReturns`
 (MaxGasUsage, live state; DEX balance reads and token registration) unchanged.
 The website limits `/api/dex/info` to 30 a minute per account
-(`DexViewRateLimit`). The RPC server sets a
+(`DexViewRateLimit`). `/api/account` is limited to 60 a minute per account (`AccountViewRateLimit`), and the STAT and VALS replies the account views read are shared for one block interval (`keyactions.ReplyCache`; website, web UI, Qt VALS). The RPC server sets a
 10-minute read deadline per Read, freeing idle slots; the client redials before
 a call after 5 minutes idle and answers "Timeout" if that redial fails - a
 `TRAN` is never resent (AUD-M8).

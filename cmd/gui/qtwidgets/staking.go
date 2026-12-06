@@ -68,8 +68,7 @@ func ShowStakingPage() *widgets.QTabWidget {
 	amount.SetPlaceholderText("TransactionsStaking amount")
 	widget.Layout().AddWidget(amount)
 
-	operator = widgets.NewQCheckBox2("Intend to be an Operator (takes effect "+
-		keyactions.BlocksText(common.OperatorChangeDelayBlocks)+" after it is recorded)", nil)
+	operator = widgets.NewQCheckBox2(keyactions.OperatorCheckboxText, nil)
 	operator.SetChecked(false)
 	operator.SetToolTip(keyactions.OperatorFlagNote)
 	widget.Layout().AddWidget(operator)
