@@ -4,10 +4,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/wallet"
 	"github.com/therecipe/qt/widgets"
 	"golang.org/x/exp/rand"
 	"math"
@@ -308,44 +310,18 @@ func ShowSendPage() *widgets.QTabWidget {
 	widget.Layout().AddWidget(button)
 
 	// "Register key": the one way to add a key (KEYS-09) - the account's
-	// opening while it has none, otherwise a vouched registration of the
-	// wallet's key the chain does not hold, or the committed spare's own
-	// registration (keyactions, registerKeyTransaction).
+	// opening while it has none, otherwise the committed spare's own
+	// registration or a vouched registration of the wallet's key the chain
+	// does not hold (keyactions, registerKeyTransaction).
 	buttonRegister := widgets.NewQPushButton2("Register key", nil)
-	buttonRegister.ConnectClicked(func(bool) {
-		v := "Not sent"
-		defer func() {
-			widgets.QMessageBox_Information(nil, "Info", v, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
-		}()
-		if !MainWallet.Check() && !MainWallet.Check2() {
-			v = "Load wallet first"
-			return
-		}
-		if _, _, err := SetCurrentEncryptions(); err != nil {
-			v = fmt.Sprint("Cannot read the chain's signature schemes: ", err)
-			return
-		}
-		act, tx, err := registerKeyTransaction(MainWallet, nodeCall, common.IsPaused(), common.IsPaused2())
-		if err != nil {
-			v = "Not sent: " + err.Error()
-			return
-		}
-		if err := signTxForNode(&tx, act.SignPrimary); err != nil {
-			v = fmt.Sprint(err)
-			return
-		}
-		msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
-		if err != nil {
-			v = fmt.Sprint(err)
-			return
-		}
-		if err := clientrpc.TransactionAccepted(nodeCall(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-			v = "Key registration rejected by node: " + err.Error()
-			return
-		}
-		v = act.Note + "\nRecipient: " + act.Recipient.GetHex() + "\nTx Hash: " + tx.Hash.GetHex()
-	})
+	buttonRegister.ConnectClicked(func(bool) { sendKeyActionGUI(registerKeyTransaction) })
 	widget.Layout().AddWidget(buttonRegister)
+	// "Set recovery commitment": an opened account of a phrase wallet whose
+	// opening carried no recovery commitment (escrow/multisig account, or
+	// opened by a paused scheme's key).
+	buttonRecovery := widgets.NewQPushButton2("Set recovery commitment", nil)
+	buttonRecovery.ConnectClicked(func(bool) { sendKeyActionGUI(recoveryCommitmentTransaction) })
+	widget.Layout().AddWidget(buttonRecovery)
 
 	hashTx = widgets.NewQLineEdit(nil)
 	hashTx.SetPlaceholderText("Hash transaction to cancel")
@@ -384,4 +360,40 @@ func ShowSendPage() *widgets.QTabWidget {
 	widget.Layout().AddWidget(buttonCancel)
 
 	return widget
+}
+
+// sendKeyActionGUI builds a key transaction with build, signs it in the slot
+// its plan names, submits it and reports the outcome in a dialog.
+func sendKeyActionGUI(build func(*wallet.Wallet, func([]byte) []byte, bool, bool) (keyactions.Action, transactionsDefinition.Transaction, error)) {
+	v := "Not sent"
+	defer func() {
+		widgets.QMessageBox_Information(nil, "Info", v, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+	}()
+	if MainWallet == nil || (!MainWallet.Check() && !MainWallet.Check2()) {
+		v = "Load wallet first"
+		return
+	}
+	if _, _, err := SetCurrentEncryptions(); err != nil {
+		v = fmt.Sprint("Cannot read the chain's signature schemes: ", err)
+		return
+	}
+	act, tx, err := build(MainWallet, nodeCall, common.IsPaused(), common.IsPaused2())
+	if err != nil {
+		v = "Not sent: " + err.Error()
+		return
+	}
+	if err := signTxForNode(&tx, act.SignPrimary); err != nil {
+		v = fmt.Sprint(err)
+		return
+	}
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		v = fmt.Sprint(err)
+		return
+	}
+	if err := clientrpc.TransactionAccepted(nodeCall(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+		v = "Key registration rejected by node: " + err.Error()
+		return
+	}
+	v = act.Note + "\nRecipient: " + act.Recipient.GetHex() + "\nTx Hash: " + tx.Hash.GetHex()
 }

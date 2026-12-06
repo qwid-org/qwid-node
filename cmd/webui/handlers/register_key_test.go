@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/message"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -20,10 +21,24 @@ import (
 
 func identityTestWallet(t *testing.T) *wallet.Wallet {
 	t.Helper()
+	return newIdentityTestWallet(t, false)
+}
+
+func newIdentityTestWallet(t *testing.T, phrase bool) *wallet.Wallet {
+	t.Helper()
 	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	w.SetPassword("register-key-test-password")
+	if phrase {
+		p, err := wallet.NewMnemonic24()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.SetMnemonic(p); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := w.GenerateIdentityAccounts(); err != nil {
-		t.Skipf("cannot build wallet: %v", err)
+		t.Fatalf("cannot build wallet: %v", err)
 	}
 	return &w
 }
@@ -32,6 +47,8 @@ func identityTestWallet(t *testing.T) *wallet.Wallet {
 // records TRAN, and answers everything else "Timeout".
 type keyNodeStub struct {
 	mu   sync.Mutex
+	acct []byte // ACCT answer, "Timeout" when nil
+	puba string
 	tran []transactionsDefinition.Transaction
 }
 
@@ -46,7 +63,7 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &keyNodeStub{}
+	n := &keyNodeStub{puba: puba}
 	stop := make(chan struct{})
 	go func() {
 		for {
@@ -60,9 +77,17 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 				reply := []byte("Timeout")
 				switch op {
 				case "PUBA":
-					reply = []byte(puba)
+					n.mu.Lock()
+					reply = []byte(n.puba)
+					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes
+				case "ACCT":
+					n.mu.Lock()
+					if n.acct != nil {
+						reply = n.acct
+					}
+					n.mu.Unlock()
 				case "TRAN":
 					reply = []byte("transaction rejected: undecodable")
 					if ok, amsg := message.CheckValidMessage(line[4:]); ok {
@@ -126,13 +151,14 @@ func call(h http.HandlerFunc, method, path, body string) *httptest.ResponseRecor
 	return rec
 }
 
-// The web UI adds a key through a vouched registration: the preview names
+// The web UI adds a key that is not the committed spare through a vouched
+// registration: the preview names
 // the key-register address, and the transaction sent carries the second key
 // with its proof of possession, signed by the registered primary.
 func TestWebUIRegisterKeySendsAVouchedRegistration(t *testing.T) {
 	wl := identityTestWallet(t)
 	useWallet(t, wl)
-	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), nil, wl.Account2.Address.GetBytes()))
+	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), nil, nil))
 
 	prev := call(RegistrationRecipient, "GET", "/api/registration-recipient", "")
 	var p map[string]string
@@ -211,5 +237,93 @@ func TestWebUISendCarriesNoKey(t *testing.T) {
 	txs := node.sent()
 	if len(txs) != 1 || len(txs[0].TxData.Pubkey.GetBytes()) != 0 {
 		t.Fatal("a transfer carried a public key")
+	}
+}
+
+// The committed spare in force registers itself (pure, never voidable), even
+// while the primary could vouch.
+func TestWebUIRegisterKeySendsTheCommittedSparesOwnRegistration(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), nil, wl.Account2.Address.GetBytes()))
+	rec := call(RegisterKey, "POST", "/api/register-key", "{}")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs := node.sent()
+	if len(txs) != 1 || !txs[0].IsPureRegistration() || txs[0].IsVouchedRegistration() || txs[0].SignatureSlot() != 2 {
+		t.Fatal("want the committed spare's pure registration, signed by itself")
+	}
+}
+
+// A second press while the opening is not in a block yet sends nothing new.
+func TestWebUIOpeningIsSentOnce(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	t.Cleanup(func() {
+		openingMu.Lock()
+		delete(openingInFlight, wl.MainAddress.ByteValue)
+		openingMu.Unlock()
+	})
+	node := startKeyNodeStub(t, `{}`)
+	first := call(RegisterKey, "POST", "/api/register-key", "{}")
+	second := call(RegisterKey, "POST", "/api/register-key", "{}")
+	if first.Code != http.StatusOK || second.Code != http.StatusOK {
+		t.Fatalf("status %d / %d", first.Code, second.Code)
+	}
+	if len(node.sent()) != 1 {
+		t.Fatalf("%d openings sent, want 1", len(node.sent()))
+	}
+	var a, b map[string]string
+	_ = json.Unmarshal(first.Body.Bytes(), &a)
+	_ = json.Unmarshal(second.Body.Bytes(), &b)
+	if a["txHash"] == "" || a["txHash"] != b["txHash"] {
+		t.Fatal("the second press must answer the first opening's hash")
+	}
+}
+
+// An escrow account of a phrase wallet opens with the partner only; "Set
+// recovery commitment" then sends the commitment change carrying C.
+func TestWebUIPolicyAccountOpensWithoutCAndSetsItAfterwards(t *testing.T) {
+	wl := newIdentityTestWallet(t, true)
+	useWallet(t, wl)
+	t.Cleanup(func() {
+		openingMu.Lock()
+		delete(openingInFlight, wl.MainAddress.ByteValue)
+		openingMu.Unlock()
+	})
+	node := startKeyNodeStub(t, `{}`)
+	node.mu.Lock()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.Marshal()
+	node.mu.Unlock()
+	if rec := call(RegisterKey, "POST", "/api/register-key", "{}"); rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs := node.sent()
+	if len(txs) != 1 || !txs[0].IsCommitmentRegistration() || len(txs[0].TxData.OptData) != common.AddressLength {
+		t.Fatal("an escrow account must open with the partner only")
+	}
+
+	// The opening applied: the primary is registered, the spare committed.
+	node.mu.Lock()
+	node.puba = pubaWith(wl.Account1.Address.GetBytes(), nil, wl.Account2.Address.GetBytes())
+	node.tran = nil
+	node.mu.Unlock()
+	prev := call(RegistrationRecipient, "GET", "/api/registration-recipient", "")
+	var p map[string]interface{}
+	_ = json.Unmarshal(prev.Body.Bytes(), &p)
+	if p["needsRecoveryCommitment"] != true {
+		t.Fatalf("preview %v: the recovery commitment must be offered", p)
+	}
+	if rec := call(SetRecoveryCommitment, "POST", "/api/set-recovery-commitment", "{}"); rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs = node.sent()
+	if len(txs) != 1 || !txs[0].IsCommitmentRegistration() || len(txs[0].TxData.OptData) != 2*common.AddressLength ||
+		!bytes.Equal(txs[0].TxData.OptData[:common.AddressLength], wl.Account2.Address.GetBytes()) {
+		t.Fatal("want the commitment change keeping the spare and carrying C")
+	}
+	if !transactionsDefinition.PaysHoldFee(txs[0], common.HeldTxFeePerWeek) {
+		t.Fatal("the commitment change from an escrow account must pay its hold")
 	}
 }

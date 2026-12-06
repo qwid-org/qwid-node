@@ -24,7 +24,7 @@ func newOpeningTestWallet(t *testing.T) *wallet.Wallet {
 	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	w.SetPassword("opening-test-password")
 	if err := w.GenerateIdentityAccounts(); err != nil {
-		t.Skipf("cannot build wallet: %v", err)
+		t.Fatalf("cannot build wallet: %v", err)
 	}
 	return &w
 }
@@ -167,14 +167,13 @@ func postAs(w *wallet.Wallet, path, body string, h http.HandlerFunc) *httptest.R
 	return rec
 }
 
-// "Register key" on an opened account: a vouched registration of the second
-// key, signed by the registered primary, with a proof of possession, to the
+// "Register key" on an opened account whose second key is not the committed
+// spare: a vouched registration of it, signed by the registered primary, with a proof of possession, to the
 // key-register address - never a key on another transaction.
 func TestRegisterKeyHandlerSendsAVouchedRegistration(t *testing.T) {
 	wl := newOpeningTestWallet(t)
 	useNodeWallet(t, wl)
-	node := startKeyNode(t, pubaJSON(map[string]bool{hex.EncodeToString(wl.Account1.Address.GetBytes()): true},
-		hex.EncodeToString(wl.Account2.Address.GetBytes())))
+	node := startKeyNode(t, pubaJSON(map[string]bool{hex.EncodeToString(wl.Account1.Address.GetBytes()): true}, ""))
 
 	rec := postAs(wl, "/api/register-key", `{}`, RegisterKey)
 	if rec.Code != http.StatusOK {
@@ -246,5 +245,23 @@ func TestSendCarriesNoKey(t *testing.T) {
 		if len(tx.TxData.Pubkey.GetBytes()) != 0 {
 			t.Fatal("a transfer carried a public key")
 		}
+	}
+}
+
+// "Register key" of the committed spare in force: its own pure registration,
+// signed by itself (never voidable), even while the primary could vouch.
+func TestRegisterKeyHandlerSendsTheCommittedSparesOwnRegistration(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	node := startKeyNode(t, pubaJSON(map[string]bool{hex.EncodeToString(wl.Account1.Address.GetBytes()): true},
+		hex.EncodeToString(wl.Account2.Address.GetBytes())))
+	rec := postAs(wl, "/api/register-key", `{}`, RegisterKey)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs := node.sent()
+	if len(txs) != 1 || !txs[0].IsPureRegistration() || txs[0].IsVouchedRegistration() || txs[0].SignatureSlot() != 2 ||
+		!bytes.Equal(txs[0].TxData.Pubkey.GetBytes(), wl.Account2.PublicKey.GetBytes()) {
+		t.Fatal("want the committed spare's pure registration, signed by itself")
 	}
 }

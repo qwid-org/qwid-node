@@ -56,14 +56,11 @@ func nodeKeys(wl *wallet.Wallet) (wallet.RegisteredKeys, error) {
 // submitKeyAction builds act for wl (keyactions.Build: proof of possession,
 // gas, hold fee from the sender's public account record and keys), signs it
 // in act's slot and hands it to the node. It returns the transaction hash.
-func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys) (string, error) {
+func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (string, error) {
 	height, err := nodeHeight()
 	if err != nil {
 		return "", fmt.Errorf("failed to get network stats")
 	}
-	// The sender's account, read publicly (fetchAccount); none yet means no
-	// policy and so no hold.
-	_, acctRaw, _ := fetchAccount(wl.MainAddress)
 	tx, err := keyactions.Build(wl, act, keys, height, acctRaw)
 	if err != nil {
 		return "", err
@@ -86,6 +83,14 @@ func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.Regis
 // id; no recovery commitment - website wallets have no phrase). It returns
 // the hash of the registration sent now or still pending ("" when the account
 // is open, or when the node cannot say - consensus decides then).
+// accountRecord is the node's record of the sender, read publicly
+// (fetchAccount): it tells an escrow/multisig account (no recovery commitment
+// in its opening, a hold on a commitment change). None yet means no policy.
+func accountRecord(wl *wallet.Wallet) []byte {
+	_, raw, _ := fetchAccount(wl.MainAddress)
+	return raw
+}
+
 func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 	keys, err := nodeKeys(wl)
 	if err != nil || !accountNeedsOpening(keys) {
@@ -99,11 +104,12 @@ func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 	}
 
 	SetCurrentEncryptions()
-	act, err := keyactions.AccountOpening(wl, keys, common.IsPaused(), common.IsPaused2())
+	raw := accountRecord(wl)
+	act, err := keyactions.AccountOpening(wl, keys, keyactions.PolicyAccount(raw, wl.MainAddress), common.IsPaused(), common.IsPaused2())
 	if err != nil {
 		return "", err
 	}
-	hash, err := submitKeyAction(wl, act, keys)
+	hash, err := submitKeyAction(wl, act, keys, raw)
 	if err != nil {
 		return "", err
 	}
@@ -136,10 +142,9 @@ func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet) bool {
 
 // RegisterKey is the "Register key" action (POST /api/register-key): the one
 // way the website adds a key (KEYS-09). An unopened account is opened; an
-// opened one registers the wallet's key the chain does not hold yet, vouched
-// for by its registered key of the other, live slot - or, the committed
-// spare, by itself while that voucher's scheme is paused
-// (keyactions.RegisterKey).
+// opened one registers the wallet's key the chain does not hold yet: the
+// committed spare by itself (never voidable), any other key vouched for by its
+// registered key of the other, live slot (keyactions.RegisterKey).
 func RegisterKey(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -160,7 +165,8 @@ func RegisterKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	SetCurrentEncryptions()
-	act, err := keyactions.RegisterKey(wl, keys, common.IsPaused(), common.IsPaused2())
+	raw := accountRecord(wl)
+	act, err := keyactions.RegisterKey(wl, keys, keyactions.PolicyAccount(raw, wl.MainAddress), common.IsPaused(), common.IsPaused2())
 	if err != nil {
 		JsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
 		return
@@ -180,7 +186,7 @@ func RegisterKey(w http.ResponseWriter, r *http.Request) {
 			"message": act.Note + " Wait about 20 seconds until it is in a block before sending QWD."})
 		return
 	}
-	hash, err := submitKeyAction(wl, act, keys)
+	hash, err := submitKeyAction(wl, act, keys, raw)
 	if err != nil {
 		JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)
 		return

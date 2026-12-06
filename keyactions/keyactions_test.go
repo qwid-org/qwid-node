@@ -30,7 +30,7 @@ func identityWallet(t *testing.T, phrase bool) *wallet.Wallet {
 		}
 	}
 	if err := w.GenerateIdentityAccounts(); err != nil {
-		t.Skipf("cannot build wallet: %v", err)
+		t.Fatalf("cannot build wallet: %v", err)
 	}
 	return &w
 }
@@ -61,23 +61,43 @@ func partnerOf(t *testing.T, opt []byte) common.Address {
 }
 
 // The opening is built with the live slot's identity key and the partner id,
-// whatever is paused; C only from a live scheme of a phrase wallet.
+// whatever is paused; C only when the SIGNING slot is live, the wallet has a
+// phrase and the account has no escrow/multisig policy. The table covers
+// signing slot paused/live x phrase/no phrase x policy.
 func TestOpeningUsesTheLiveSlotsKeyAndThePartner(t *testing.T) {
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
+	withRec, partnerOnly := 2*common.AddressLength, common.AddressLength
 	for _, c := range []struct {
 		name                           string
 		primaryPaused, secondaryPaused bool
-		phrase                         bool
+		bound                          int // wallet key (1 or 2) the node reports bound elsewhere, 0 none
+		phrase, policy                 bool
 		wantPrimary                    bool
 		wantOpt                        int
 	}{
-		{"primary live, phrase", false, true, true, true, 2 * common.AddressLength},
-		{"primary live, no phrase", false, true, false, true, common.AddressLength},
-		{"primary paused, phrase", true, false, true, false, 2 * common.AddressLength},
-		{"primary paused, no phrase", true, false, false, false, common.AddressLength},
+		{"primary live, phrase", false, true, 0, true, false, true, withRec},
+		{"primary live, no phrase", false, true, 0, false, false, true, partnerOnly},
+		{"primary paused, phrase", true, false, 0, true, false, false, withRec},
+		{"primary paused, no phrase", true, false, 0, false, false, false, partnerOnly},
+		{"both live, phrase", false, false, 0, true, false, true, withRec},
+		// Signed by a PAUSED slot (the live key is bound elsewhere): the
+		// partner only, even with a phrase.
+		{"paused secondary signs, phrase", false, true, 1, true, false, false, partnerOnly},
+		{"paused primary signs, phrase", true, false, 2, true, false, true, partnerOnly},
+		{"paused secondary signs, no phrase", false, true, 1, false, false, false, partnerOnly},
+		// A policy account opens with the partner only.
+		{"policy account, phrase", false, true, 0, true, true, true, partnerOnly},
+		{"policy account, primary paused, phrase", true, false, 0, true, true, false, partnerOnly},
 	} {
 		w := identityWallet(t, c.phrase)
-		a, err := AccountOpening(w, wallet.RegisteredKeys{}, c.primaryPaused, c.secondaryPaused)
+		keys := wallet.RegisteredKeys{}
+		switch c.bound {
+		case 1:
+			keys.BoundElsewhere = [][common.AddressLength]byte{w.Account1.Address.ByteValue}
+		case 2:
+			keys.BoundElsewhere = [][common.AddressLength]byte{w.Account2.Address.ByteValue}
+		}
+		a, err := AccountOpening(w, keys, c.policy, c.primaryPaused, c.secondaryPaused)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -85,12 +105,12 @@ func TestOpeningUsesTheLiveSlotsKeyAndThePartner(t *testing.T) {
 			t.Fatalf("%s: kind %s, signs primary %v, key primary %v", c.name, a.Kind, a.SignPrimary, a.Key.Primary)
 		}
 		if !bytes.Equal(a.Recipient.GetBytes(), common.RecoveryCommitAddress.GetBytes()) || len(a.OptData) != c.wantOpt {
-			t.Fatalf("%s: recipient %s, OptData %d bytes", c.name, a.Recipient.GetHex(), len(a.OptData))
+			t.Fatalf("%s: recipient %s, OptData %d bytes, want %d", c.name, a.Recipient.GetHex(), len(a.OptData), c.wantOpt)
 		}
 		if !common.ProvesIdentity(w.MainAddress, a.Key.Address, partnerOf(t, a.OptData)) {
 			t.Fatalf("%s: key and partner do not make the wallet's address", c.name)
 		}
-		tx, err := Build(w, a, wallet.RegisteredKeys{}, 7, nil)
+		tx, err := Build(w, a, keys, 7, nil)
 		if err != nil {
 			t.Fatalf("%s: build: %v", c.name, err)
 		}
@@ -100,12 +120,80 @@ func TestOpeningUsesTheLiveSlotsKeyAndThePartner(t *testing.T) {
 	}
 }
 
+func TestPolicyAccountReadsTheNodesRecord(t *testing.T) {
+	w := identityWallet(t, false)
+	for _, c := range []struct {
+		acc  account.Account
+		want bool
+	}{
+		{account.Account{Address: w.MainAddress.ByteValue}, false},
+		{account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: 10}, true},
+		{account.Account{Address: w.MainAddress.ByteValue, MultiSignNumber: 2}, true},
+		{account.Account{Address: [common.AddressLength]byte{1}, TransactionDelay: 10}, false},
+	} {
+		if got := PolicyAccount(c.acc.Marshal(), w.MainAddress); got != c.want {
+			t.Fatalf("account %+v: policy %v, want %v", c.acc, got, c.want)
+		}
+	}
+	if PolicyAccount([]byte("Timeout"), w.MainAddress) {
+		t.Fatal("no record read as a policy account")
+	}
+}
+
+// An identity opened with the partner only and a phrase wallet: "Set
+// recovery commitment" builds the commitment change with C, enclosing the
+// registered live key and keeping the spare in force; from a policy account
+// it pays the hold.
+func TestSetRecoveryCommitment(t *testing.T) {
+	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
+	w := identityWallet(t, true)
+	keys := registered(key(w.Account1, true))
+	keys.SpareCommit = w.Account2.Address
+	if !NeedsRecoveryCommitment(w, keys) {
+		t.Fatal("a P-only opened account of a phrase wallet needs its recovery commitment")
+	}
+	a, err := SetRecoveryCommitment(w, keys, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := w.RecoveryCommitmentAddress(0)
+	if a.Kind != RecoveryCommitment || !a.SignPrimary || len(a.OptData) != 2*common.AddressLength ||
+		partnerOf(t, a.OptData).ByteValue != w.Account2.Address.ByteValue ||
+		!bytes.Equal(a.OptData[common.AddressLength:], want.GetBytes()) {
+		t.Fatalf("kind %s, OptData %x", a.Kind, a.OptData)
+	}
+	acc := account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}
+	tx, err := Build(w, a, keys, 1, acc.Marshal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tx.IsCommitmentRegistration() || !transactionsDefinition.PaysHoldFee(tx, common.HeldTxFeePerWeek) {
+		t.Fatal("the commitment change from an escrow account must pay its hold")
+	}
+	// The registered key's scheme paused: no commitment can be set.
+	if _, err := SetRecoveryCommitment(w, keys, true, false); err == nil {
+		t.Fatal("a paused scheme's key set a commitment")
+	}
+	// Already has one, or no phrase, or unopened: nothing to set.
+	has := keys
+	has.RecoveryPending = want
+	if NeedsRecoveryCommitment(w, has) {
+		t.Fatal("a pending commitment still asks for one")
+	}
+	if _, err := SetRecoveryCommitment(identityWallet(t, false), keys, false, true); err == nil {
+		t.Fatal("a wallet without a phrase set a commitment")
+	}
+	if _, err := SetRecoveryCommitment(w, wallet.RegisteredKeys{}, false, true); err == nil {
+		t.Fatal("an unopened account set a commitment")
+	}
+}
+
 // A key reported bound to another identity (squatted) is skipped: the owner
 // opens with its other identity key.
 func TestOpeningSkipsAKeyBoundElsewhere(t *testing.T) {
 	w := identityWallet(t, false)
 	keys := wallet.RegisteredKeys{BoundElsewhere: [][common.AddressLength]byte{w.Account1.Address.ByteValue}}
-	a, err := AccountOpening(w, keys, false, true)
+	a, err := AccountOpening(w, keys, false, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +210,7 @@ func TestOpeningSkipsAKeyBoundElsewhere(t *testing.T) {
 func TestCommitmentChangeEnclosesTheRegisteredLiveKey(t *testing.T) {
 	w := identityWallet(t, false)
 	keys := registered(key(w.Account1, true))
-	a, err := AccountOpening(w, keys, false, true)
+	a, err := AccountOpening(w, keys, false, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,12 +220,12 @@ func TestCommitmentChangeEnclosesTheRegisteredLiveKey(t *testing.T) {
 	if partnerOf(t, a.OptData).ByteValue != w.Account2.Address.ByteValue {
 		t.Fatal("the spare must be the wallet's secondary key")
 	}
-	if _, err := AccountOpening(w, keys, true, false); err == nil {
+	if _, err := AccountOpening(w, keys, false, true, false); err == nil {
 		t.Fatal("a commitment change by a paused scheme's key was built")
 	}
 	var c common.Address
 	c.ByteValue[0] = 1
-	if _, err := AccountOpening(w, wallet.RegisteredKeys{SparePending: c}, false, true); err == nil {
+	if _, err := AccountOpening(w, wallet.RegisteredKeys{SparePending: c}, false, false, true); err == nil {
 		t.Fatal("an opening was built for an identity with a commitment")
 	}
 }
@@ -149,8 +237,10 @@ func TestRegisterKeySendsAVouchedRegistration(t *testing.T) {
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
 	w := identityWallet(t, false)
 	keys := registered(key(w.Account1, true))
-	keys.SpareCommit = w.Account2.Address
-	a, err := RegisterKey(w, keys, false, true)
+	// Not the committed spare (none in force, or another key committed):
+	// the registered live primary vouches.
+	keys.SparePending = w.Account2.Address
+	a, err := RegisterKey(w, keys, false, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,30 +266,33 @@ func TestRegisterKeySendsAVouchedRegistration(t *testing.T) {
 	}
 }
 
-// While the voucher's scheme is paused, the committed spare registers itself
-// (pure registration to the sender, signed by the key it carries).
-func TestRegisterKeyUsesTheCommittedSpareWhenTheVoucherIsPaused(t *testing.T) {
+// The committed spare in force always registers itself (pure registration to
+// the sender, signed by the key it carries: never voidable) - whether the
+// voucher's scheme is live or paused.
+func TestRegisterKeyAlwaysSendsTheCommittedSparesOwnRegistration(t *testing.T) {
 	w := identityWallet(t, false)
 	keys := registered(key(w.Account1, true))
 	keys.SpareCommit = w.Account2.Address
-	a, err := RegisterKey(w, keys, true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.Kind != CommittedSpare || a.SignPrimary || a.Key.Primary {
-		t.Fatalf("kind %s, signs primary %v", a.Kind, a.SignPrimary)
-	}
-	tx, err := Build(w, a, keys, 3, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !tx.IsPureRegistration() || len(tx.TxData.OptData) != 0 {
-		t.Fatal("the committed spare's registration must be a pure registration")
+	for _, pauses := range [][2]bool{{false, true}, {true, false}, {false, false}} {
+		a, err := RegisterKey(w, keys, false, pauses[0], pauses[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Kind != CommittedSpare || a.SignPrimary || a.Key.Primary || a.Recipient != w.MainAddress {
+			t.Fatalf("pauses %v: kind %s, signs primary %v", pauses, a.Kind, a.SignPrimary)
+		}
+		tx, err := Build(w, a, keys, 3, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tx.IsPureRegistration() || tx.IsVouchedRegistration() || len(tx.TxData.OptData) != 0 {
+			t.Fatalf("pauses %v: the committed spare's registration must be a pure registration", pauses)
+		}
 	}
 	// Not the committed spare: no way while the voucher is paused.
 	keys.SpareCommit = common.Address{}
 	keys.SparePending = w.Account2.Address
-	if _, err := RegisterKey(w, keys, true, false); err == nil || !strings.Contains(err.Error(), "paused") {
+	if _, err := RegisterKey(w, keys, false, true, false); err == nil || !strings.Contains(err.Error(), "paused") {
 		t.Fatalf("expected a paused-voucher refusal, got %v", err)
 	}
 }
@@ -211,7 +304,7 @@ func TestRegisterKeyAfterAPrimaryReplacement(t *testing.T) {
 	var oldPrimary [common.AddressLength]byte
 	oldPrimary[0] = 0x0F
 	keys := registered(wallet.RegisteredKey{Address: oldPrimary, Primary: true}, key(w.Account2, false))
-	a, err := RegisterKey(w, keys, true, false)
+	a, err := RegisterKey(w, keys, false, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,16 +319,16 @@ func TestRegisterKeyAfterAPrimaryReplacement(t *testing.T) {
 func TestRegisterKeyRefusals(t *testing.T) {
 	w := identityWallet(t, false)
 	both := registered(key(w.Account1, true), key(w.Account2, false))
-	if _, err := RegisterKey(w, both, false, true); err == nil || !strings.Contains(err.Error(), "both keys") {
+	if _, err := RegisterKey(w, both, false, false, true); err == nil || !strings.Contains(err.Error(), "both keys") {
 		t.Fatalf("both registered: %v", err)
 	}
 	bound := registered(key(w.Account1, true))
 	bound.BoundElsewhere = [][common.AddressLength]byte{w.Account2.Address.ByteValue}
-	if _, err := RegisterKey(w, bound, false, true); err == nil || !strings.Contains(err.Error(), "bound to another identity") {
+	if _, err := RegisterKey(w, bound, false, false, true); err == nil || !strings.Contains(err.Error(), "bound to another identity") {
 		t.Fatalf("bound elsewhere: %v", err)
 	}
 	// An unopened account: "Register key" opens it.
-	a, err := RegisterKey(w, wallet.RegisteredKeys{}, false, true)
+	a, err := RegisterKey(w, wallet.RegisteredKeys{}, false, false, true)
 	if err != nil || a.Kind != Opening {
 		t.Fatalf("unopened: kind %s err %v", a.Kind, err)
 	}
@@ -246,7 +339,7 @@ func TestRegisterKeyRefusals(t *testing.T) {
 func TestBuildChargesTheHoldOnlyWhereTheNodeHolds(t *testing.T) {
 	w := identityWallet(t, false)
 	acc := account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}
-	open, err := AccountOpening(w, wallet.RegisteredKeys{}, false, true)
+	open, err := AccountOpening(w, wallet.RegisteredKeys{}, true, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +351,7 @@ func TestBuildChargesTheHoldOnlyWhereTheNodeHolds(t *testing.T) {
 		t.Fatal("an opening paid a hold fee")
 	}
 	keys := registered(key(w.Account1, true))
-	change, err := AccountOpening(w, keys, false, true)
+	change, err := AccountOpening(w, keys, false, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +378,7 @@ func TestPUBARequestNamesBothKeys(t *testing.T) {
 func TestOpeningOfAPhraseWalletNeedsTheChainTag(t *testing.T) {
 	w := identityWallet(t, true)
 	common.ClearChainTagForTest(t)
-	if _, err := AccountOpening(w, wallet.RegisteredKeys{}, false, true); !errors.Is(err, common.ErrChainTagUnset) {
+	if _, err := AccountOpening(w, wallet.RegisteredKeys{}, false, false, true); !errors.Is(err, common.ErrChainTagUnset) {
 		t.Fatalf("opening built without the tag: %v", err)
 	}
 }

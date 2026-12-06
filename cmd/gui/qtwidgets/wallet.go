@@ -20,10 +20,10 @@ func isRegisteredPubKeyInBlockchain() {
 	if MainWallet == nil {
 		return
 	}
-	// PUBA, about this wallet's identity: CHCK looks the keys up under the
-	// first key's id, which is no longer the address (stage 2B).
+	// PUBA, about this wallet's identity (the retired CHCK looked keys up under the
+	// first key's id, which is no longer the address - stage 2B).
 	keys, err := wallet.ParsePUBA(nodeCall(keyactions.PUBARequest(MainWallet)))
-	if info := keyStatusMessage(keys, err); info != "" {
+	if info := keyStatusMessage(MainWallet, keys, err); info != "" {
 		widgets.QMessageBox_Information(nil, "Warning", info, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 	}
 }
@@ -52,16 +52,12 @@ func matchesOverwriteConfirmation(answer string, walletNumber uint8) bool {
 // confirmWalletFileOverwrite asks for the typed confirmation phrase before a
 // wallet file is replaced. Returns false on cancel, empty input, or anything
 // that is not the exact phrase.
-func confirmWalletFileOverwrite(walletNumber uint8, walletFile string) bool {
+func confirmWalletFileOverwrite(walletNumber uint8, walletFile, warning string) bool {
 	want := overwriteConfirmationPhrase(walletNumber)
 	ok := false
 	answer := widgets.QInputDialog_GetText(nil,
 		"Replace wallet file?",
-		fmt.Sprintf("This REPLACES wallet %d:\n%s\n\n"+
-			"The keys currently in that file will be destroyed permanently. If that wallet has no "+
-			"recovery phrase of its own, this file is the only copy of its keys and nothing can bring "+
-			"them back — any funds on it are lost.\n\n"+
-			"To continue, type exactly:  %s", walletNumber, walletFile, want),
+		overwritePrompt(walletNumber, walletFile, warning),
 		widgets.QLineEdit__Normal, "", &ok, core.Qt__Widget, core.Qt__ImhNone)
 	if !ok {
 		return false
@@ -73,6 +69,21 @@ func confirmWalletFileOverwrite(walletNumber uint8, walletFile string) bool {
 		return false
 	}
 	return true
+}
+
+// overwritePrompt is the text of the overwrite confirmation; warning (the
+// restore's changed-schemes warning, or "") comes first, so it is read before
+// the file is replaced.
+func overwritePrompt(walletNumber uint8, walletFile, warning string) string {
+	p := ""
+	if warning != "" {
+		p = warning + "\n\n"
+	}
+	return p + fmt.Sprintf("This REPLACES wallet %d:\n%s\n\n"+
+		"The keys currently in that file will be destroyed permanently. If that wallet has no "+
+		"recovery phrase of its own, this file is the only copy of its keys and nothing can bring "+
+		"them back — any funds on it are lost.\n\n"+
+		"To continue, type exactly:  %s", walletNumber, walletFile, overwriteConfirmationPhrase(walletNumber))
 }
 
 // askForPasswordAndVerify re-authenticates the operator against the loaded
@@ -370,7 +381,10 @@ func ShowWalletPage() *widgets.QTabWidget {
 		// (same rule as the CLI generator), and require the confirmation to be
 		// typed: a restore is run by someone who has just lost a wallet, and a
 		// one-click "Yes" is precisely what gets clicked in that state.
-		if !confirmWalletFileOverwrite(MainWallet.WalletNumber, walletFilePathOf(MainWallet)) {
+		// The changed-schemes warning is shown BEFORE the file is replaced: a
+		// phrase restored under other schemes gives another address.
+		if !confirmWalletFileOverwrite(MainWallet.WalletNumber, walletFilePathOf(MainWallet),
+			restoreSchemeWarning(common.SigName(), common.SigName2())) {
 			return
 		}
 
@@ -406,9 +420,6 @@ func ShowWalletPage() *widgets.QTabWidget {
 			walletFilePathOf(MainWallet), MainWallet.MainAddress.GetHex())
 		if backup != "" {
 			done += fmt.Sprintf("\n\nThe replaced wallet file is kept at:\n%v", backup)
-		}
-		if warn := restoreSchemeWarning(common.SigName(), common.SigName2()); warn != "" {
-			done += "\n\n" + warn
 		}
 		widgets.QMessageBox_Information(nil, "OK", done, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 	})

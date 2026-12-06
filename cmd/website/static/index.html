@@ -217,6 +217,13 @@
                 <span id="email-banner-text"></span>
                 <button class="btn-secondary" id="email-banner-btn" onclick="resendVerification()"></button>
             </div>
+            <div id="keys-banner" class="alert alert-error hidden" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <span id="keys-banner-text"></span>
+                <span style="display:flex;gap:8px;align-items:center">
+                    <input type="password" id="keys-complete-password" placeholder="Your password" autocomplete="current-password">
+                    <button class="btn-secondary" onclick="completeWallet()">Complete wallet</button>
+                </span>
+            </div>
             <!-- Dashboard -->
             <div id="panel-dashboard" class="panel active">
                 <div class="card">
@@ -602,10 +609,10 @@ async function login() {
             });
         }
         currentUser = {username: data.username, address: data.address,
-            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid};
+            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid,
+            keysIncomplete: !!data.keysIncomplete, completionNotice: data.completionNotice};
         if (data.migrationNotice) { alert(data.migrationNotice); }
         enterApp();
-        if (data.keysIncomplete) { showMessage('Your wallet holds one key: you can see your account but not send until you complete it at your next login.', true); }
     } catch(e) {
         setAlert('auth-alert', e.message, true);
     }
@@ -643,10 +650,44 @@ async function checkSession() {
     try {
         const data = await api('/api/session');
         currentUser = {username: data.username, address: data.address,
-            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid};
+            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid,
+            keysIncomplete: !!data.keysIncomplete, completionNotice: data.completionNotice};
         enterApp();
     } catch(e) {
         // Not logged in
+    }
+}
+
+// A wallet with one key (address rules changed): the same consent step as at
+// login, from the banner. The password is needed to complete the wallet; it
+// goes only to /api/login, as at login.
+function updateKeysBanner() {
+    const banner = document.getElementById('keys-banner');
+    if (!currentUser || !currentUser.keysIncomplete) { banner.classList.add('hidden'); return; }
+    document.getElementById('keys-banner-text').textContent =
+        'Your wallet holds one key: you can see your account but not send until you complete it.';
+    banner.classList.remove('hidden');
+}
+
+async function completeWallet() {
+    const pw = document.getElementById('keys-complete-password');
+    if (!pw.value) { showMessage('Enter your password to complete the wallet', true); return; }
+    if (!confirm(currentUser.completionNotice + '\n\nComplete the wallet now?')) { return; }
+    try {
+        const data = await api('/api/login', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({username: currentUser.username, password: pw.value, completeWallet: true})
+        });
+        pw.value = '';
+        Object.assign(currentUser, {address: data.address, keysIncomplete: !!data.keysIncomplete,
+            completionNotice: data.completionNotice});
+        if (data.migrationNotice) { alert(data.migrationNotice); }
+        updateKeysBanner();
+        loadDashboard();
+    } catch(e) {
+        pw.value = '';
+        showMessage(e.message, true);
     }
 }
 
@@ -655,6 +696,7 @@ function enterApp() {
     document.getElementById('app-screen').classList.remove('hidden');
     document.getElementById('user-btn').textContent = currentUser.username;
     updateEmailBanner();
+    updateKeysBanner();
     loadDashboard();
     statsInterval = setInterval(loadStats, 10000);
 }

@@ -7,19 +7,35 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
 func qtIdentityWallet(t *testing.T) *wallet.Wallet {
 	t.Helper()
+	return qtWallet(t, false)
+}
+
+func qtWallet(t *testing.T, phrase bool) *wallet.Wallet {
+	t.Helper()
 	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	w.SetPassword("qt-keytx-test-password")
+	if phrase {
+		p, err := wallet.NewMnemonic24()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.SetMnemonic(p); err != nil {
+			t.Fatal(err)
+		}
+	}
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
 	if err := w.GenerateIdentityAccounts(); err != nil {
-		t.Skipf("cannot build wallet: %v", err)
+		t.Fatalf("cannot build wallet: %v", err)
 	}
 	return &w
 }
@@ -27,6 +43,10 @@ func qtIdentityWallet(t *testing.T) *wallet.Wallet {
 // fakeNode answers the register-key calls: PUBA with puba, STAT a height,
 // ACCT nothing.
 func fakeNode(t *testing.T, puba string) func([]byte) []byte {
+	return fakeNodeWithAccount(t, puba, nil)
+}
+
+func fakeNodeWithAccount(t *testing.T, puba string, acct []byte) func([]byte) []byte {
 	t.Helper()
 	st := statistics.Stats{Height: 10}
 	statBytes, err := common.Marshal(st, common.StatDBPrefix)
@@ -39,6 +59,8 @@ func fakeNode(t *testing.T, puba string) func([]byte) []byte {
 			return []byte(puba)
 		case bytes.HasPrefix(line, []byte("STAT")):
 			return statBytes
+		case bytes.HasPrefix(line, []byte("ACCT")) && acct != nil:
+			return acct
 		}
 		return []byte("Timeout")
 	}
@@ -108,17 +130,74 @@ func TestQtRestoreWarnsOnNonDefaultSchemes(t *testing.T) {
 	}
 }
 
-// The load-time key check reads PUBA (the identity), and points at "Register
-// key".
+// The load-time key check reads PUBA (the identity) and points at "Register
+// key" - but says nothing about a committed spare, which stays unpublished on
+// purpose.
 func TestQtKeyStatusMessage(t *testing.T) {
-	if m := keyStatusMessage(wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true}, nil); m != "" {
+	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
+	w := qtIdentityWallet(t)
+	p1 := wallet.RegisteredKey{Address: w.Account1.Address.ByteValue, Primary: true}
+	p2 := wallet.RegisteredKey{Address: w.Account2.Address.ByteValue, Primary: false}
+	both := wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true, AnyPrimary: true, AnySecondary: true, Keys: []wallet.RegisteredKey{p1, p2}}
+	if m := keyStatusMessage(w, both, nil); m != "" {
 		t.Fatalf("both keys registered: %q", m)
 	}
-	if m := keyStatusMessage(wallet.RegisteredKeys{}, nil); !strings.Contains(m, "not open yet") {
+	if m := keyStatusMessage(w, wallet.RegisteredKeys{}, nil); !strings.Contains(m, "not open yet") {
 		t.Fatalf("unopened: %q", m)
 	}
-	if m := keyStatusMessage(wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}, nil); !strings.Contains(m, "secondary") ||
-		strings.Contains(m, "primary key (") || !strings.Contains(m, "Register key") {
-		t.Fatalf("secondary missing: %q", m)
+	opened := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, Keys: []wallet.RegisteredKey{p1}, SpareCommit: w.Account2.Address}
+	if m := keyStatusMessage(w, opened, nil); m != "" {
+		t.Fatalf("a normally opened account (spare committed) was told to register: %q", m)
+	}
+	noSpare := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, Keys: []wallet.RegisteredKey{p1}}
+	if m := keyStatusMessage(w, noSpare, nil); !strings.Contains(m, "secondary") || strings.Contains(m, "primary key (") ||
+		!strings.Contains(m, "Register key") {
+		t.Fatalf("secondary missing, not committed: %q", m)
+	}
+	pw := qtWallet(t, true)
+	pOpened := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true,
+		Keys: []wallet.RegisteredKey{{Address: pw.Account1.Address.ByteValue, Primary: true}}, SpareCommit: pw.Account2.Address}
+	if m := keyStatusMessage(pw, pOpened, nil); !strings.Contains(m, "Set recovery commitment") || strings.Contains(m, "Register key") {
+		t.Fatalf("a phrase wallet opened without C: %q", m)
+	}
+}
+
+// An escrow account opens without C; "Set recovery commitment" then builds
+// the commitment change with C, paying the hold.
+func TestQtPolicyOpeningAndRecoveryCommitment(t *testing.T) {
+	w := qtWallet(t, true)
+	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
+	acct := account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.Marshal()
+	_, tx, err := registerKeyTransaction(w, fakeNodeWithAccount(t, `{}`, acct), false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tx.IsCommitmentRegistration() || len(tx.TxData.OptData) != common.AddressLength {
+		t.Fatal("an escrow account must open with the partner only")
+	}
+	puba, _ := json.Marshal(map[string]interface{}{
+		"hasPrimary":  true,
+		"addresses":   []map[string]interface{}{{"address": hex.EncodeToString(w.Account1.Address.GetBytes()), "primary": true}},
+		"spareCommit": hex.EncodeToString(w.Account2.Address.GetBytes()),
+	})
+	act, tx, err := recoveryCommitmentTransaction(w, fakeNodeWithAccount(t, string(puba), acct), false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !act.SignPrimary || len(tx.TxData.OptData) != 2*common.AddressLength ||
+		!transactionsDefinition.PaysHoldFee(tx, common.HeldTxFeePerWeek) {
+		t.Fatal("want the commitment change carrying C, signed by the primary, paying the hold")
+	}
+}
+
+// The changed-schemes warning is part of the overwrite confirmation, before
+// its text about the file.
+func TestQtRestoreWarningPrecedesTheConfirmation(t *testing.T) {
+	p := overwritePrompt(3, "/x/wallet3.json", "WARNING: schemes")
+	if !strings.HasPrefix(p, "WARNING: schemes") || !strings.Contains(p, "overwrite wallet 3") {
+		t.Fatalf("prompt %q", p)
+	}
+	if strings.HasPrefix(overwritePrompt(3, "/x/wallet3.json", ""), "\n") {
+		t.Fatal("an empty warning leaves a gap")
 	}
 }

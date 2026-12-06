@@ -51,17 +51,35 @@ func policyTxData(self common.Address, escrowDelay int64, multiSignNumber uint8,
 }
 
 // registerKeyTransaction is the "Register key" button: it asks the node
-// (call) which keys and commitments w's identity has, plans the one key
-// registration that can work now (keyactions.RegisterKey: the opening of an
-// unopened account - with the second key while the primary is paused -, a
-// vouched registration, or the committed spare's own registration) and builds
-// it. The transaction is hashed, not signed: sign it in act.SignPrimary.
+// (call) which keys and commitments w's identity has and the account's record,
+// plans the one key registration that can work now (keyactions.RegisterKey:
+// the opening of an unopened account - with the second key while the primary
+// is paused, without the recovery commitment from an escrow/multisig account
+// -, the committed spare's own registration, or a vouched one) and builds it.
+// The transaction is hashed, not signed: sign it in act.SignPrimary.
 func registerKeyTransaction(w *wallet.Wallet, call func([]byte) []byte, primaryPaused, secondaryPaused bool) (keyactions.Action, transactionsDefinition.Transaction, error) {
+	return keyTransaction(w, call, func(keys wallet.RegisteredKeys, acct []byte) (keyactions.Action, error) {
+		return keyactions.RegisterKey(w, keys, keyactions.PolicyAccount(acct, w.MainAddress), primaryPaused, secondaryPaused)
+	})
+}
+
+// recoveryCommitmentTransaction is the "Set recovery commitment" button: the
+// commitment change that gives an opened account of a phrase wallet the
+// recovery commitment its opening could not carry
+// (keyactions.SetRecoveryCommitment; from a policy account it pays the hold).
+func recoveryCommitmentTransaction(w *wallet.Wallet, call func([]byte) []byte, primaryPaused, secondaryPaused bool) (keyactions.Action, transactionsDefinition.Transaction, error) {
+	return keyTransaction(w, call, func(keys wallet.RegisteredKeys, _ []byte) (keyactions.Action, error) {
+		return keyactions.SetRecoveryCommitment(w, keys, primaryPaused, secondaryPaused)
+	})
+}
+
+func keyTransaction(w *wallet.Wallet, call func([]byte) []byte, plan func(wallet.RegisteredKeys, []byte) (keyactions.Action, error)) (keyactions.Action, transactionsDefinition.Transaction, error) {
 	keys, err := wallet.ParsePUBA(call(keyactions.PUBARequest(w)))
 	if err != nil {
 		return keyactions.Action{}, transactionsDefinition.Transaction{}, fmt.Errorf("the node did not say which keys are registered - try again")
 	}
-	act, err := keyactions.RegisterKey(w, keys, primaryPaused, secondaryPaused)
+	acct := call(append([]byte("ACCT"), w.MainAddress.GetBytes()...))
+	act, err := plan(keys, acct)
 	if err != nil {
 		return keyactions.Action{}, transactionsDefinition.Transaction{}, err
 	}
@@ -69,7 +87,6 @@ func registerKeyTransaction(w *wallet.Wallet, call func([]byte) []byte, primaryP
 	if err := common.Unmarshal(call([]byte("STAT")), common.StatDBPrefix, &st); err != nil {
 		return keyactions.Action{}, transactionsDefinition.Transaction{}, fmt.Errorf("can not unmarshal statistics: %w", err)
 	}
-	acct := call(append([]byte("ACCT"), w.MainAddress.GetBytes()...))
 	tx, err := keyactions.Build(w, act, keys, st.Height, acct)
 	if err != nil {
 		return keyactions.Action{}, transactionsDefinition.Transaction{}, err
@@ -94,26 +111,38 @@ func restoreSchemeWarning(sigName, sigName2 string) string {
 }
 
 // keyStatusMessage is the warning shown after a wallet load about the
-// identity's keys on chain (PUBA reply keys, parse error err): empty when both
-// keys are registered, otherwise what is missing and that "Register key" on
-// the Send tab adds it.
-func keyStatusMessage(keys wallet.RegisteredKeys, err error) string {
+// identity's keys on chain (PUBA reply keys, parse error err of wallet w):
+// empty when nothing needs doing. A key the chain lacks is mentioned only when
+// it is not covered: the committed spare in force (or pending) stays
+// unpublished on purpose until it is needed, so a normally opened account
+// hears nothing about it.
+func keyStatusMessage(w *wallet.Wallet, keys wallet.RegisteredKeys, err error) string {
 	if err != nil {
 		return "The node did not say which keys of this wallet are registered: " + err.Error()
 	}
-	if keys.HasPrimary && keys.HasSecondary {
-		return ""
+	if keyactions.Unopened(keys) {
+		return "This account is not open yet: fund its address, then press \"Register key\" on the Send tab to open it."
+	}
+	var zero [common.AddressLength]byte
+	committed := func(a common.Address) bool {
+		return a.ByteValue != zero && (keys.SpareCommit.ByteValue == a.ByteValue || keys.SparePending.ByteValue == a.ByteValue)
 	}
 	var missing []string
-	if !keys.HasPrimary {
+	if !keys.HasKey(w.Account1.Address.ByteValue, true) && !committed(w.Account1.Address) {
 		missing = append(missing, fmt.Sprintf("the primary key (%s)", common.SigName()))
 	}
-	if !keys.HasSecondary {
+	if !keys.HasKey(w.Account2.Address.ByteValue, false) && !committed(w.Account2.Address) {
 		missing = append(missing, fmt.Sprintf("the secondary key (%s)", common.SigName2()))
 	}
-	msg := "Not registered on chain: " + strings.Join(missing, " and ") + "."
-	if len(keys.Keys) == 0 && !keys.AnyPrimary && !keys.AnySecondary && !keys.HasCommitments() {
-		return msg + " The account is not open yet: fund its address, then press \"Register key\" on the Send tab to open it."
+	msg := ""
+	if len(missing) > 0 {
+		msg = "Not registered on chain: " + strings.Join(missing, " and ") + ". Press \"Register key\" on the Send tab to register it."
 	}
-	return msg + " Press \"Register key\" on the Send tab to register it."
+	if keyactions.NeedsRecoveryCommitment(w, keys) {
+		if msg != "" {
+			msg += "\n\n"
+		}
+		msg += "This account has no recovery commitment. Press \"Set recovery commitment\" on the Send tab to set it from your recovery phrase."
+	}
+	return msg
 }

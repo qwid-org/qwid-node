@@ -34,7 +34,7 @@ func legacyUserWallet(t *testing.T, name string, oneKey bool) (dir string, old, 
 	w.SetPassword(idPassword)
 	w.Iv = wallet.GenerateNewIv()
 	if err := w.GenerateIdentityAccounts(); err != nil {
-		t.Skipf("cannot build wallet: %v", err)
+		t.Fatalf("cannot build wallet: %v", err)
 	}
 	identity = w.MainAddress
 	old = w.Account1.Address
@@ -207,6 +207,15 @@ func TestOneKeyWalletIsCompletedOnlyWithConsent(t *testing.T) {
 	if me, ok := sessionAddress(sess); !ok || me.ByteValue != old.ByteValue {
 		t.Fatal("the session cannot read its account")
 	}
+	// After a page reload the session answer carries the same consent step.
+	info := httptest.NewRecorder()
+	infoReq := httptest.NewRequest(http.MethodGet, "/api/session", nil)
+	GetSessionInfo(info, infoReq.WithContext(contextWithSession(infoReq.Context(), sess)))
+	var si map[string]interface{}
+	_ = json.Unmarshal(info.Body.Bytes(), &si)
+	if si["keysIncomplete"] != true || si["completionNotice"] != keyCompletionConsent {
+		t.Fatalf("session info after reload: %v", si)
+	}
 	if send := postAs(nil, "/api/send", `{}`, SendTransaction); send.Code == http.StatusOK {
 		t.Fatal("a wallet-less session sent")
 	}
@@ -264,5 +273,26 @@ func TestLegacyWalletLoginShowsTheMoveOnce(t *testing.T) {
 	}
 	if strings.Contains(notice, dir) {
 		t.Fatal("the notice names the server path")
+	}
+}
+
+// A wallet that cannot be opened or completed answers a generic error: the
+// wallet function's text (paths, wallet numbers) stays in the server log.
+func TestLoginWalletErrorNamesNoServerDetail(t *testing.T) {
+	newRotationEnv(t)
+	dir, old, _ := legacyUserWallet(t, "e@example.com", false)
+	writeUsers(t, map[string]*UserEntry{"e@example.com": verifiedEntry(t, dir, old, "e@example.com")})
+	if err := InitUserRegistry(WebsiteBasePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userWalletFile(dir), []byte("{not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, complete := range []bool{false, true} {
+		rr := loginBody(t, "e@example.com", complete)
+		if rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), dir) ||
+			strings.Contains(rr.Body.String(), "wallet0") || !strings.Contains(rr.Body.String(), "could not be opened") {
+			t.Fatalf("complete=%v: %d %s", complete, rr.Code, rr.Body.String())
+		}
 	}
 }

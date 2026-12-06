@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -1350,46 +1351,94 @@ func nodeKeys(wl *wallet.Wallet) (wallet.RegisteredKeys, error) {
 	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, keyactions.PUBARequest(wl))))
 }
 
-// planKeyRegistration is what "Register key" sends now
-// (keyactions.RegisterKey): the opening of an unopened account, else a
-// vouched registration of the wallet's key the chain does not hold, or the
-// committed spare's own registration.
-func planKeyRegistration(wl *wallet.Wallet) (keyactions.Action, wallet.RegisteredKeys, error) {
+// keyPlan is a planned key registration with what the node said about the
+// identity's keys and the sender's account (ACCT reply).
+type keyPlan struct {
+	act  keyactions.Action
+	keys wallet.RegisteredKeys
+	acct []byte
+}
+
+// planKeyAction asks the node about wl's keys and account and plans with
+// plan: "Register key" (keyactions.RegisterKey - the opening of an unopened
+// account, the committed spare's own registration, or a vouched one) or "Set
+// recovery commitment" (keyactions.SetRecoveryCommitment). The account record
+// tells an escrow/multisig account, whose opening carries no recovery
+// commitment and whose commitment change pays the hold.
+func planKeyAction(wl *wallet.Wallet, recovery bool) (keyPlan, error) {
 	keys, err := nodeKeys(wl)
 	if err != nil {
-		return keyactions.Action{}, keys, fmt.Errorf("the node did not say which keys are registered - try again")
+		return keyPlan{}, fmt.Errorf("the node did not say which keys are registered - try again")
 	}
+	acct := clientrpc.Call(SignMessage(wl, append([]byte("ACCT"), wl.MainAddress.GetBytes()...)))
 	SetCurrentEncryptions()
-	act, err := keyactions.RegisterKey(wl, keys, common.IsPaused(), common.IsPaused2())
-	return act, keys, err
+	var act keyactions.Action
+	if recovery {
+		act, err = keyactions.SetRecoveryCommitment(wl, keys, common.IsPaused(), common.IsPaused2())
+	} else {
+		act, err = keyactions.RegisterKey(wl, keys, keyactions.PolicyAccount(acct, wl.MainAddress), common.IsPaused(), common.IsPaused2())
+	}
+	return keyPlan{act: act, keys: keys, acct: acct}, err
 }
 
 // RegistrationRecipient previews "Register key" (GET): what it would send
 // and to which recipient - the commitment address for an opening, the
 // key-register address for a vouched registration, the wallet's own address
-// for the committed spare - or why nothing can be registered now.
+// for the committed spare - or why nothing can be registered now. It also
+// says whether "Set recovery commitment" applies.
 func RegistrationRecipient(w http.ResponseWriter, r *http.Request) {
 	wl := currentWallet()
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
-	act, _, err := planKeyRegistration(wl)
+	p, err := planKeyAction(wl, false)
+	resp := map[string]interface{}{
+		"needsRecoveryCommitment": keyactions.NeedsRecoveryCommitment(wl, p.keys),
+	}
 	if err != nil {
-		jsonResponse(w, map[string]interface{}{"error": err.Error()})
+		resp["error"] = err.Error()
+		jsonResponse(w, resp)
 		return
 	}
-	jsonResponse(w, map[string]interface{}{
-		"kind":      string(act.Kind),
-		"recipient": act.Recipient.GetHex(),
-		"key":       act.Key.Address.GetHex(),
-		"note":      act.Note,
-	})
+	resp["kind"] = string(p.act.Kind)
+	resp["recipient"] = p.act.Recipient.GetHex()
+	resp["key"] = p.act.Key.Address.GetHex()
+	resp["note"] = p.act.Note
+	jsonResponse(w, resp)
 }
+
+// openingInFlight remembers the opening sent per identity for
+// openingRetryAfter: a second press of "Register key" (or a double click)
+// while the first opening is not in a block yet answers its hash instead of
+// sending another opening.
+var (
+	openingMu       sync.Mutex
+	openingInFlight = map[[common.AddressLength]byte]openingRecord{}
+)
+
+type openingRecord struct {
+	hash string
+	at   time.Time
+}
+
+const openingRetryAfter = 60 * time.Second
 
 // RegisterKey is the one way the web UI adds a key (POST /api/register-key,
 // KEYS-09): it sends what RegistrationRecipient previews.
 func RegisterKey(w http.ResponseWriter, r *http.Request) {
+	sendKeyAction(w, r, false)
+}
+
+// SetRecoveryCommitment (POST /api/set-recovery-commitment) gives an opened
+// account of a phrase wallet the recovery commitment its opening could not
+// carry (an escrow/multisig account, or an opening by a paused scheme's key):
+// a commitment change, held like a transfer from a policy account.
+func SetRecoveryCommitment(w http.ResponseWriter, r *http.Request) {
+	sendKeyAction(w, r, true)
+}
+
+func sendKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	wl := currentWallet()
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1402,10 +1451,20 @@ func RegisterKey(w http.ResponseWriter, r *http.Request) {
 	if !chainTagReady(w) {
 		return
 	}
-	act, keys, err := planKeyRegistration(wl)
+	p, err := planKeyAction(wl, recovery)
 	if err != nil {
 		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	act := p.act
+	if act.Kind == keyactions.Opening {
+		openingMu.Lock()
+		defer openingMu.Unlock()
+		if rec, ok := openingInFlight[wl.MainAddress.ByteValue]; ok && time.Since(rec.at) < openingRetryAfter {
+			jsonResponse(w, map[string]string{"success": "true", "txHash": rec.hash, "kind": string(act.Kind),
+				"message": "The opening of this account was already sent; wait until it is in a block."})
+			return
+		}
 	}
 	reply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	st := statistics.GetStatsManager().Stats
@@ -1413,8 +1472,7 @@ func RegisterKey(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Failed to get network stats", http.StatusInternalServerError)
 		return
 	}
-	acct := clientrpc.Call(SignMessage(wl, append([]byte("ACCT"), wl.MainAddress.GetBytes()...)))
-	tx, err := keyactions.Build(wl, act, keys, st.Height, acct)
+	tx, err := keyactions.Build(wl, act, p.keys, st.Height, p.acct)
 	if err != nil {
 		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
 		return
@@ -1431,6 +1489,9 @@ func RegisterKey(w http.ResponseWriter, r *http.Request) {
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
 		jsonError(w, "Key registration rejected by node: "+err.Error(), http.StatusBadGateway)
 		return
+	}
+	if act.Kind == keyactions.Opening {
+		openingInFlight[wl.MainAddress.ByteValue] = openingRecord{hash: tx.Hash.GetHex(), at: time.Now()}
 	}
 	jsonResponse(w, map[string]string{
 		"success": "true",
@@ -1648,26 +1709,11 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Public key
-	// Two separate decisions, previously conflated into one flag.
-	//
-	// WHICH KEY TO REGISTER is the operator's choice: usePrimaryEncryption picks
-	// the public key that travels in the transaction.
-	//
-	// WHICH KEY SIGNS is not a choice at all — it must be the scheme that is
-	// live right now. The case that matters is registering the primary key
-	// straight after a scheme replacement: that key arrives PAUSED and cannot
-	// sign anything, so the spare (live precisely while the primary is paused)
-	// has to sign for it. Leaving this to a checkbox meant the operator sent a
-	// transaction signed with a paused scheme and got back nothing more useful
-	// than "transaction fail to verify".
+	// The key that signs is the live scheme's. No public key travels with an
+	// escrow change: a key travels only in a key registration (KEYS-09), sent
+	// with "Register key".
 	SetCurrentEncryptions()
 	signPrimary := !common.IsPaused()
-
-	// No public key travels with an escrow change. Key registration belongs to
-	// one place — the Send form — so that the operator has a single, obvious
-	// route for it instead of the same option repeated on forms that have
-	// nothing to do with keys.
 	pk := common.PubKey{}
 
 	// Build transaction

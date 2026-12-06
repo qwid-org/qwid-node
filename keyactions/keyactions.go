@@ -10,12 +10,16 @@
 //     the recovery commitment C_0 (wallet.OpeningData). An identity that
 //     already has a key but no commitments sends the same shape as a
 //     commitment change, enclosing a key registered to it.
-//   - "Register key": the wallet's key the chain does not hold yet, either
-//     VOUCHED for by the identity's registered key of the other, live, slot
-//     (to common.KeyRegisterAddress with the key's proof of possession,
-//     transactionsDefinition.PrepareKeyRegistration), or - when the key is
-//     the committed spare and no live voucher exists - the committed spare's
-//     own pure registration, signed by itself.
+//   - "Register key": the wallet's key the chain does not hold yet - the
+//     committed spare's own pure registration, signed by itself, when the key
+//     is the committed spare in force (never voidable, valid at any time);
+//     any other key VOUCHED for by the identity's registered key of the
+//     other, live, slot (to common.KeyRegisterAddress with the key's proof of
+//     possession, transactionsDefinition.PrepareKeyRegistration).
+//   - "Set recovery commitment": for an opened identity with no recovery
+//     commitment (opened from an escrow/multisig account, or by a paused
+//     scheme's key, both of which carry the partner only) and a wallet with a
+//     phrase, the commitment change that sets C, keeping the spare in force.
 //
 // Nothing here sends: Build returns the hashed, unsigned transaction; the
 // front end signs it with Action.SignPrimary and submits it.
@@ -27,6 +31,7 @@ import (
 	"fmt"
 	"math/rand"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
@@ -46,7 +51,23 @@ const (
 	Vouched Kind = "vouched registration"
 	// CommittedSpare is the committed spare's own pure registration.
 	CommittedSpare Kind = "committed spare registration"
+	// RecoveryCommitment sets the recovery commitment of an opened identity
+	// that has none: a commitment change keeping its spare.
+	RecoveryCommitment Kind = "recovery commitment"
 )
+
+// PolicyAccount reports whether the node's account record of sender
+// (acctReply: an ACCT reply, or a DETS reply without its "AC" tag) has an
+// escrow or multisig policy. An opening from such an account carries the
+// partner only (transactionsDefinition openingRefusal). No record, or one of
+// another address, has no policy.
+func PolicyAccount(acctReply []byte, sender common.Address) bool {
+	var acc account.Account
+	if err := acc.Unmarshal(acctReply); err != nil || acc.Address != sender.ByteValue {
+		return false
+	}
+	return acc.TransactionDelay > 0 || acc.MultiSignNumber > 0
+}
 
 // Action is one key registration, ready to be built.
 type Action struct {
@@ -132,8 +153,11 @@ func recoveryCommitment(w *wallet.Wallet) ([]byte, error) {
 // primary is paused), or the other identity key when the node reports that
 // one bound to another identity (a squatted key: the owner opens with its
 // other key). Its partner id is the other identity key. C_0 is attached only
-// when the signing key's scheme is live and the wallet has a phrase.
-func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (Action, error) {
+// when the signing key's scheme is live, the wallet has a phrase and the
+// account has no escrow or multisig policy (policy, from PolicyAccount): the
+// node refuses an opening of a policy account carrying C - set it afterwards
+// with SetRecoveryCommitment.
+func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPaused, secondaryPaused bool) (Action, error) {
 	if keys.HasCommitments() {
 		return Action{}, fmt.Errorf("this account already has a commitment; it needs no opening")
 	}
@@ -152,7 +176,7 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused,
 			continue
 		}
 		var rec []byte
-		if !slotPaused(key.Primary, primaryPaused, secondaryPaused) {
+		if !policy && !slotPaused(key.Primary, primaryPaused, secondaryPaused) {
 			if rec, err = recoveryCommitment(w); err != nil {
 				return Action{}, err
 			}
@@ -163,6 +187,8 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused,
 			") as the spare without publishing that key"
 		if rec != nil {
 			note += ", and attaches your recovery commitment"
+		} else if policy && w.HasSeed() {
+			note += "; an escrow or multisig account opens without its recovery commitment - set it afterwards with \"Set recovery commitment\""
 		}
 		return Action{Kind: Opening, Key: key, SignPrimary: key.Primary, Recipient: recipient, OptData: opt,
 			Note: note + ". Fee only."}, nil
@@ -206,14 +232,16 @@ func commitmentChange(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPause
 // key the chain does not hold for the identity yet - after a voted scheme
 // change, or the second identity key so it can sign:
 //
-//   - vouched for by the identity's newest registered key of the other slot,
-//     when that is the wallet's key and its scheme is live;
-//   - otherwise, when the key is the committed spare (SpareCommit in force),
-//     its own pure registration signed by itself (pause-exempt);
+//   - when the key is the committed spare (SpareCommit in force), always its
+//     own pure registration signed by itself: never voidable and valid
+//     whatever is paused, where a vouched registration of it would be
+//     voidable by a break of the voucher's scheme;
+//   - otherwise vouched for by the identity's newest registered key of the
+//     other slot, when that is the wallet's key and its scheme is live;
 //   - otherwise an error saying why no registration can work now.
-func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (Action, error) {
+func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPaused, secondaryPaused bool) (Action, error) {
 	if Unopened(keys) {
-		return AccountOpening(w, keys, primaryPaused, secondaryPaused)
+		return AccountOpening(w, keys, policy, primaryPaused, secondaryPaused)
 	}
 	var reasons []string
 	candidates := 0
@@ -235,15 +263,16 @@ func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, se
 		committed := keys.SpareCommit.ByteValue != zero && keys.SpareCommit.ByteValue == acc.Address.ByteValue
 		key := ownKey(w, primary)
 		switch {
+		case committed:
+			return Action{Kind: CommittedSpare, Key: key, SignPrimary: primary, Recipient: w.MainAddress,
+				Note: "Registers your committed spare key (" + acc.Address.GetHex() + "), signed by itself: your account " +
+					"committed to its address, so no other key has to vouch for it and no scheme break can void it. " +
+					"Sent to your own address, amount 0. Fee only."}, nil
 		case voucherLive:
 			return Action{Kind: Vouched, Key: key, SignPrimary: !primary, Recipient: common.KeyRegisterAddress,
 				Note: "Registers your " + slotName(primary) + " key (" + acc.Address.GetHex() + "), vouched for by your registered " +
 					slotName(!primary) + " key, with the new key's proof of possession; sent to the key-register address " +
 					common.KeyRegisterAddress.GetHex() + ". Fee only."}, nil
-		case committed:
-			return Action{Kind: CommittedSpare, Key: key, SignPrimary: primary, Recipient: w.MainAddress,
-				Note: "Registers your committed spare key (" + acc.Address.GetHex() + "), signed by itself: your account " +
-					"committed to its address, so no other key has to vouch for it. Sent to your own address, amount 0. Fee only."}, nil
 		case !ok || newest != voucher.Address.ByteValue:
 			reasons = append(reasons, fmt.Sprintf("your %s key needs your registered %s key to vouch for it, and this wallet's %s key is not the one registered on chain",
 				slotName(primary), slotName(!primary), slotName(!primary)))
@@ -256,6 +285,65 @@ func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, se
 		return Action{}, fmt.Errorf("both keys of this wallet are registered on chain; there is no key to register")
 	}
 	return Action{}, fmt.Errorf("no key registration can work now: %s", joinReasons(reasons))
+}
+
+// NeedsRecoveryCommitment reports whether "Set recovery commitment" applies:
+// the identity is open, has neither a recovery commitment in force nor one
+// pending, and the wallet has a phrase to derive one from.
+func NeedsRecoveryCommitment(w *wallet.Wallet, keys wallet.RegisteredKeys) bool {
+	var zero [common.AddressLength]byte
+	return !Unopened(keys) && w.HasSeed() &&
+		keys.RecoveryCommit.ByteValue == zero && keys.RecoveryPending.ByteValue == zero
+}
+
+// SetRecoveryCommitment is the commitment change that gives an opened
+// identity its recovery commitment C_0 (an opening from an escrow or multisig
+// account, or by a paused scheme's key, carried the partner only). It keeps
+// the spare: the one pending, else the one in force, else the wallet's key of
+// the other slot. It encloses a key registered to the identity, of a live
+// scheme (a paused scheme sets no commitment), which signs it. From a policy
+// account it is held like a transfer, and Build charges the hold.
+func SetRecoveryCommitment(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (Action, error) {
+	if Unopened(keys) {
+		return Action{}, fmt.Errorf("the account is not open yet: open it with \"Register key\" first")
+	}
+	if !w.HasSeed() {
+		return Action{}, fmt.Errorf("this wallet has no recovery phrase, so it has no recovery commitment to set")
+	}
+	if !NeedsRecoveryCommitment(w, keys) {
+		return Action{}, fmt.Errorf("this account already has a recovery commitment (in force or maturing)")
+	}
+	rec, err := recoveryCommitment(w)
+	if err != nil {
+		return Action{}, err
+	}
+	var zero [common.AddressLength]byte
+	for _, primary := range []bool{true, false} {
+		if slotPaused(primary, primaryPaused, secondaryPaused) {
+			continue
+		}
+		acc := walletAccount(w, primary)
+		if len(acc.PublicKey.GetBytes()) == 0 || !keys.HasKey(acc.Address.ByteValue, primary) {
+			continue
+		}
+		spare := keys.SparePending
+		if spare.ByteValue == zero {
+			spare = keys.SpareCommit
+		}
+		if spare.ByteValue == zero {
+			spare = walletAccount(w, !primary).Address
+		}
+		if spare.ByteValue == zero {
+			return Action{}, fmt.Errorf("the wallet has no %s key to name as its spare", slotName(!primary))
+		}
+		recipient, opt := transactionsDefinition.CommitmentRegistration(spare, rec)
+		return Action{Kind: RecoveryCommitment, Key: ownKey(w, primary), SignPrimary: primary, Recipient: recipient,
+			OptData: opt, Note: "Sets your recovery commitment (derived from your recovery phrase), keeping " + spare.GetHex() +
+				" as your spare. It matures like any commitment change; from an escrow or multisig account it waits for " +
+				"the delay or the approvals first, and pays the hold."}, nil
+	}
+	return Action{}, fmt.Errorf("none of this wallet's keys registered on chain belongs to a live signature scheme, " +
+		"which alone may set a commitment; wait until its scheme is un-paused")
 }
 
 func joinReasons(r []string) string {

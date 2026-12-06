@@ -279,12 +279,14 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// "held in reserve", and a wallet without it cannot sign once the primary
 	// is paused.
 	if err := wl.GenerateIdentityAccounts(); err != nil {
-		JsonError(w, fmt.Sprintf("Failed to generate the wallet's keys: %v", err), http.StatusInternalServerError)
+		logger.GetLogger().Println("registration: cannot generate the wallet's keys:", err)
+		JsonError(w, "Failed to generate the wallet's keys", http.StatusInternalServerError)
 		return
 	}
 
 	if err := wl.StoreJSON(); err != nil {
-		JsonError(w, fmt.Sprintf("Failed to store wallet: %v", err), http.StatusInternalServerError)
+		logger.GetLogger().Println("registration: cannot store the wallet:", err)
+		JsonError(w, "Failed to store wallet", http.StatusInternalServerError)
 		return
 	}
 
@@ -455,7 +457,10 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 			return
 		}
-		JsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusInternalServerError)
+		// The detail (a wallet error may name paths or wallet numbers) stays
+		// in the server log.
+		logger.GetLogger().Printf("login of %s: cannot load or complete the wallet: %v", req.Username, err)
+		JsonError(w, "Your wallet could not be opened. Please try again later or contact support.", http.StatusInternalServerError)
 		return
 	}
 	// A released account's login says nothing about the address's current
@@ -546,14 +551,20 @@ func GetSessionInfo(w http.ResponseWriter, r *http.Request) {
 	if entry != nil {
 		email, verified, paid = entry.Email, entry.EmailVerified, entry.WelcomePaid
 	}
-	JsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"username":       sess.Username,
 		"address":        address,
 		"email":          email,
 		"emailVerified":  verified,
 		"welcomePaid":    paid,
 		"keysIncomplete": sess.Wallet == nil,
-	})
+	}
+	if sess.Wallet == nil {
+		// After a page reload the browser offers the same consent step as
+		// at login.
+		resp["completionNotice"] = keyCompletionConsent
+	}
+	JsonResponse(w, resp)
 }
 
 func loadUserWallet(walletDir, password string) (*wallet.Wallet, error) {
