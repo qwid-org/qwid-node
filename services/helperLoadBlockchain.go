@@ -3,6 +3,7 @@ package services
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 
@@ -100,6 +101,12 @@ func activateWalletFromBlock(height int64) {
 	wallet.SetActiveWallet(cw)
 }
 
+// errTipSchemesUnreadable: start-up could not install the signature schemes
+// of the block it starts from (stage 2C final, M-3). Going on would verify
+// under stale schemes and penalise honest relays; SetBlockHeightAfterCheck
+// stops the node instead.
+var errTipSchemesUnreadable = errors.New("cannot install the signature schemes of the tip block")
+
 // checkMainChain returns the height the node should start from. When the local
 // tip is inconsistent it rewinds up to common.MaxStartupRewind blocks to the
 // deepest consistent height; anything beyond that is left to the sync service.
@@ -142,8 +149,8 @@ func checkMainChain() (int64, error) {
 			// this itself.
 			transactionsPool.UndoPendingPoolsAbove(good)
 		}
-		if err := blocks.SetEncryptionFromBlock(good); err != nil {
-			logger.GetLogger().Println("cannot set encryption from block", good, ":", err)
+		if err := installTipSchemes(good); err != nil {
+			return good, err
 		}
 		activateWalletFromBlock(good)
 		return good, nil
@@ -157,15 +164,29 @@ func checkMainChain() (int64, error) {
 		"blocks below", height, "- rewinding to", target, "and leaving the rest to sync")
 	ResetAccountsAndBlocksSync(target)
 	h := common.GetHeight()
-	if err := blocks.SetEncryptionFromBlock(h); err != nil {
-		logger.GetLogger().Println("cannot set encryption from block", h, ":", err)
+	if err := installTipSchemes(h); err != nil {
+		return h, err
 	}
 	activateWalletFromBlock(h)
 	return h, nil
 }
 
+// installTipSchemes installs the signature schemes of the stored block at
+// height, the one start-up continues from.
+func installTipSchemes(height int64) error {
+	if err := blocks.SetEncryptionFromBlock(height); err != nil {
+		return fmt.Errorf("%w %d: %v", errTipSchemesUnreadable, height, err)
+	}
+	return nil
+}
+
 func SetBlockHeightAfterCheck() {
 	height, err := checkMainChain()
+	if errors.Is(err, errTipSchemesUnreadable) {
+		// Not the wipe prompt below: the database may be sound and the
+		// block only unreadable to this build.
+		logger.GetLogger().Fatal(err, " - the tip block is unreadable; the node will not run under stale signature schemes. Restore the database or resync.")
+	}
 	// height < 0 means there is no chain in the database at all - a brand-new
 	// node, which cmd/mining initialises from genesis. Only a database that has
 	// content but cannot be used reaches the destructive prompt below.
