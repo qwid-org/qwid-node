@@ -938,7 +938,7 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 				// The minimum CheckStakingTransaction applied, from the
 				// transaction alone.
 				if amount >= MinOwnStake(operational) {
-					err := account.Stake(address.GetBytes(), amount, height, blockTime, n, operational, 0, 0)
+					err := account.Stake(address.GetBytes(), amount, height, blockTime, n, operational)
 					if err != nil {
 						return err
 					}

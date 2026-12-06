@@ -207,16 +207,13 @@ func lastStakeBlock(accb StakingAccount) (hmax int64) {
 	return accb.LastStakeHeight
 }
 
-// Stake applies the owner's own stake into accb. A lock made through it
-// counts as signed by both slots; block application records the signature's
-// mask through StakeLocked.
-func Stake(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int, operational bool, lockedAmount int64, releasePerBlock int64) error {
-	return StakeLocked(accb, amount, height, stakingTime, delegatedAccount, operational, lockedAmount, releasePerBlock, allLockSlots)
+// Stake applies the owner's own unlocked stake into accb. A lock goes
+// through StakeLocked or StakeLockedFor, which record the slot mask of its
+// signature: no path records a mask by default (stage 2C, Task 5 - a lock's
+// mask decides which scheme break voids it).
+func Stake(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int, operational bool) error {
+	return StakeLocked(accb, amount, height, stakingTime, delegatedAccount, operational, 0, 0, 0)
 }
-
-// allLockSlots is pubkeys.BothSlots: a lock whose signature is not known is
-// voided by a break of either slot.
-const allLockSlots byte = 3
 
 // StakeLocked applies the owner's own stake into accb, recording a lock (if
 // any) as the owner's, with the slot mask slots.
@@ -329,9 +326,11 @@ func unstakeRefusal(acc StakingAccount, amount, height int64) ([]int, error) {
 			released = append(released, ind)
 		}
 	}
-	// Both non-negative, so the difference cannot overflow; amount is within
-	// the supply (Verify).
-	if acc.StakedBalance-acc.lockedTotal(height)+amount < 0 {
+	// free = StakedBalance - lockedTotal lies in [-MaxInt64, MaxInt64]: both
+	// are non-negative and lockedTotal saturates at MaxInt64. So -free does
+	// not overflow and "amount < -free" is "free + amount < 0" without
+	// forming a sum that could wrap (amount is negative, within the supply).
+	if free := acc.StakedBalance - acc.lockedTotal(height); amount < -free {
 		return nil, fmt.Errorf("insufficient staked balance after locking")
 	}
 	return released, nil
@@ -370,6 +369,142 @@ func (sa *StakingAccount) removeLocks(remove map[int]bool) {
 	}
 	sa.LockedAmount, sa.ReleasePerBlock, sa.LockedInitBlock = amounts, releases, inits
 	sa.LockSender, sa.LockSlots = senders, slots
+}
+
+// lockYoungAt reports whether a lock made in the block at initBlock is
+// voided by a scheme break at height: the comparison pubkeys.voidedBy makes
+// for keys (break >= registration && break < registration +
+// RecoveryCommitMaturityBlocks), so a lock and a key signed in the same block
+// share their fate.
+func lockYoungAt(initBlock, height int64) bool {
+	return height >= initBlock && height < initBlock+common.RecoveryCommitMaturityBlocks
+}
+
+// VoidLocks applies, at the end of the block at height (timestamp blockTime)
+// that marks the slots brokenSlots as broken, the void of every lock made
+// by a signature of a broken slot (LockSlots & brokenSlots != 0) less than
+// RecoveryCommitMaturityBlocks before it (stage 2C, spec section 5). A
+// third-party lock's still-locked remainder at height leaves the staker's
+// StakedBalance - and so its delegated account's total - and is added to the
+// sender's balance (the account is created if absent); what the lock
+// already released stays with the staker. An own lock (sender == staker) is
+// unlocked in place: the stake stays. Either way the lock's record is
+// removed, all parallel slices together. A genesis lock (mask 0) is never
+// voided.
+//
+// Moved stake is recorded as an unstake records it - a negative staking
+// detail at height, StakeChangedAt = blockTime, an emptied entry no longer
+// operational - but the staker's LastStakeHeight (its own pacing) is not
+// touched: the void is not the owner's operation (as StakeLockedFor). Every
+// changed account is marked for the operator recording of this block
+// (markOperatorTouched, before its first change) and returned in ascending
+// order. Supply is conserved: what leaves a stake is credited, nothing else.
+//
+// Delegated accounts are walked in ascending order and stakers by sorted
+// address, so the credits happen in one order on every node. The void never
+// fails a block: the only error is a credit beyond int64, which cannot occur
+// while every amount lies within MaxTotalSupply; it saturates and is
+// reported for the log.
+func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err error) {
+	if brokenSlots == 0 {
+		return nil, nil
+	}
+	type credit struct {
+		to     [common.AddressLength]byte
+		amount int64
+	}
+	var credits []credit
+	StakingRWMutex.Lock()
+	for n := 1; n < len(StakingAccounts); n++ {
+		all := StakingAccounts[n].AllStakingAccounts
+		changed := false
+		for _, address := range sortedStakerAddresses(all) {
+			sa := all[address]
+			remove := map[int]bool{}
+			moved := int64(0)
+			for i := range sa.LockedAmount {
+				if sa.LockSlotsOf(i)&brokenSlots == 0 || !lockYoungAt(sa.LockedInitBlock[i], height) {
+					continue
+				}
+				remove[i] = true
+				sender := sa.LockSenderOf(i)
+				if sender == sa.Address {
+					continue
+				}
+				// Never more than the entry still holds (unstakeRefusal keeps
+				// StakedBalance >= the locked total, so this is the remainder).
+				r := sa.LockedRemainder(i, height)
+				if left := sa.StakedBalance - moved; r > left {
+					r = left
+				}
+				if r > 0 {
+					moved += r
+					credits = append(credits, credit{to: sender, amount: r})
+				}
+			}
+			if len(remove) == 0 {
+				continue
+			}
+			if !changed {
+				// Before the first change to n: the mark reads the
+				// stakers before the block (Task 4's parent-judged rule).
+				markOperatorTouched(n)
+				changed = true
+			}
+			sa.removeLocks(remove)
+			if moved > 0 {
+				sa.StakedBalance -= moved
+				if sa.StakedBalance == 0 {
+					sa.OperationalAccount = false
+					sa.OperationalSince = 0
+				}
+				if sa.StakingDetails == nil {
+					sa.StakingDetails = map[int64][]StakingDetail{}
+				}
+				sa.StakingDetails[height] = append(sa.StakingDetails[height], StakingDetail{Amount: -moved, LastUpdated: blockTime})
+				pruneStakingDetails(&sa, height)
+				StakingAccounts[n].StakeChangedAt = blockTime
+			}
+			all[address] = sa
+		}
+		if changed {
+			touched = append(touched, n)
+		}
+	}
+	StakingRWMutex.Unlock()
+
+	AccountsRWMutex.Lock()
+	defer AccountsRWMutex.Unlock()
+	for _, c := range credits {
+		acc, ok := Accounts.AllAccounts[c.to]
+		if !ok {
+			acc = Account{
+				Address:               c.to,
+				MultiSignAddresses:    make([][common.AddressLength]byte, 0),
+				TransactionsSender:    make([]common.Hash, 0),
+				TransactionsRecipient: make([]common.Hash, 0),
+			}
+		}
+		balance, ok := common.AddInt64Checked(acc.Balance, c.amount)
+		if !ok {
+			// Unreachable within MaxTotalSupply; saturate, never fail.
+			balance = math.MaxInt64
+			err = fmt.Errorf("the balance of %x saturated returning a voided lock of %d", c.to, c.amount)
+		}
+		acc.Balance = balance
+		Accounts.AllAccounts[c.to] = acc
+	}
+	return touched, err
+}
+
+// sortedStakerAddresses is the keys of all in ascending byte order.
+func sortedStakerAddresses(all map[[common.AddressLength]byte]StakingAccount) [][common.AddressLength]byte {
+	keys := make([][common.AddressLength]byte, 0, len(all))
+	for k := range all {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
+	return keys
 }
 
 // StakeChangeRefusal says why the owner's own stake (amount > 0) or unstake

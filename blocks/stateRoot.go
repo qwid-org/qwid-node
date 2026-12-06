@@ -98,6 +98,11 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 	w.i64(int64(nonEmpty))
 	for id := range account.StakingAccounts {
 		all := account.StakingAccounts[id].AllStakingAccounts
+		// An account without entries is skipped with its account-level
+		// fields: entries are never deleted (an unstake to zero keeps its
+		// entry), so it is an account nobody ever staked in, whose
+		// operator, pending change and RANDAO commitment are zero by
+		// construction.
 		if len(all) == 0 {
 			continue
 		}

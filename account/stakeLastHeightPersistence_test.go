@@ -93,12 +93,12 @@ func TestStakingDelayStillEnforcedAfterStateReload(t *testing.T) {
 	addr := []byte{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50}
 	stakeHeight := int64(1000)
 
-	err := Stake(addr, common.MinStakingUser, stakeHeight, stakeHeight, delegated, false, 0, 0)
+	err := Stake(addr, common.MinStakingUser, stakeHeight, stakeHeight, delegated, false)
 	assert.NoError(t, err)
 
 	// Sanity: while the process keeps the account in memory, the delay holds.
 	tooSoon := stakeHeight + common.MinNumberOfBlocksInStake - 1
-	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false, 0, 0)
+	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false)
 	assert.Error(t, err, "a second stake inside the delay window must be rejected")
 
 	// Simulate a restart: the account is rebuilt from its snapshot bytes.
@@ -112,14 +112,14 @@ func TestStakingDelayStillEnforcedAfterStateReload(t *testing.T) {
 	assert.Equal(t, stakeHeight, reloaded.LastStakeHeight,
 		"the reloaded account must remember when it last staked")
 
-	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false, 0, 0)
+	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false)
 	assert.Error(t, err,
 		"the delay must survive a reload - otherwise a restarted node accepts "+
 			"a transaction a running node rejects, and the two fork")
 
 	// The rule must still let a legitimate stake through afterwards.
 	late := stakeHeight + common.MinNumberOfBlocksInStake
-	err = Stake(addr, common.MinStakingUser, late, late, delegated, false, 0, 0)
+	err = Stake(addr, common.MinStakingUser, late, late, delegated, false)
 	assert.NoError(t, err, "staking after the delay window must still succeed")
 }
 

@@ -93,7 +93,7 @@ func TestAuthorizeAttestationSigners(t *testing.T) {
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
 	initTestStaking()
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 50, 1, 5, true, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 50, 1, 5, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(50)

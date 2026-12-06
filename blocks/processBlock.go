@@ -940,7 +940,9 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 	if err := payBlockRewards(block, reward); err != nil {
 		return err
 	}
-	// The block's RANDAO commitment becomes its operator's live one (S4-06).
+	// The block's RANDAO commitment becomes its delegated account's live one
+	// (S4-06; stage 2C GOV-03: the commitment is the account's, not the
+	// operator's).
 	if err := applyRandaoCommit(block); err != nil {
 		return err
 	}

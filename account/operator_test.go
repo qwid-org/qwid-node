@@ -52,7 +52,7 @@ func (c *opChain) block(height int64, ops ...func(h int64) error) []int {
 
 func (c *opChain) stake(a common.Address, amount int64, operational bool) func(int64) error {
 	return func(h int64) error {
-		return Stake(a.GetBytes(), amount, h, 1000+h, c.n, operational, 0, 0)
+		return Stake(a.GetBytes(), amount, h, 1000+h, c.n, operational)
 	}
 }
 

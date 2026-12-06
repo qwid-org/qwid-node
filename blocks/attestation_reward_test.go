@@ -38,13 +38,13 @@ func TestPayBlockRewardsPaysEveryAttestingAccountItsSlot(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	producer, delegator := testAddress(0x51), testAddress(0x52)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(k.addr.GetBytes(), 3_000_000_000, 100, 1, 5, true, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), 3_000_000_000, 100, 1, 5, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(delegator.GetBytes(), 1_000_000_000, 100, 1, 5, false, 0, 0); err != nil {
+	if err := account.Stake(delegator.GetBytes(), 1_000_000_000, 100, 1, 5, false); err != nil {
 		t.Fatal(err)
 	}
 	const lastSupply = int64(1_000_000_000_000)
@@ -81,10 +81,10 @@ func TestPayBlockRewardsRefusesAWrongMintedAmount(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	producer := testAddress(0x51)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(k.addr.GetBytes(), 3_000_000_000, 100, 1, 5, true, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), 3_000_000_000, 100, 1, 5, true); err != nil {
 		t.Fatal(err)
 	}
 	const lastSupply = int64(1_000_000_000_000)
@@ -108,7 +108,7 @@ func TestPayBlockRewardsWithoutAttestationsPaysTheProducerAll(t *testing.T) {
 	withBalanceTestDB(t)
 	initTestStaking()
 	producer := testAddress(0x51)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10,
@@ -155,7 +155,7 @@ func TestAnUnpayableAttestationSlotGoesToTheProducer(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	producer := testAddress(0x51)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	const lastSupply = int64(1_000_000_000_000)

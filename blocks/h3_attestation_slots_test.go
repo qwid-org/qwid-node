@@ -53,7 +53,7 @@ func TestH3ProducerSelectsOnlyTheSlots(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	for _, id := range []int{5, 6} {
-		if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, id, true, 0, 0); err != nil {
+		if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, id, true); err != nil {
 			t.Fatal(err)
 		}
 	}

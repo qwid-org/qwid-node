@@ -60,7 +60,7 @@ func TestBlockApplicationRecordsAndPromotesTheOperator(t *testing.T) {
 	fundWith(k.addr, 3*min)
 	initTestStaking()
 	a := testAddress(0xC1)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
@@ -96,18 +96,18 @@ func TestOperatorRecordingPrecedesPromotion(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), 2*min, 100, 2, 1, true, 0, 0); err != nil {
+	if err := account.Stake(b.GetBytes(), 2*min, 100, 2, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(100)
 	due := 100 + common.OperatorChangeDelayBlocks - 1
 	account.ResetOperatorTriggers()
-	if err := account.Stake(a.GetBytes(), 2*min, due, 3, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), 2*min, due, 3, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	if promoted := applyOperatorChanges(due); len(promoted) != 0 {
@@ -126,12 +126,12 @@ func TestZeroStakeOperatorIsRewardedAndCounted(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, d := testAddress(0xC1), testAddress(0xC3)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(d.GetBytes(), 2*min, 50, 1, 1, false, 0, 0); err != nil {
+	if err := account.Stake(d.GetBytes(), 2*min, 50, 1, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(50)
@@ -171,12 +171,12 @@ func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), 2*min, 100, 2, 1, true, 0, 0); err != nil {
+	if err := account.Stake(b.GetBytes(), 2*min, 100, 2, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(100)
@@ -213,7 +213,7 @@ func TestStateRootCoversTheStoredOperator(t *testing.T) {
 	initTestAccounts()
 	initTestStaking()
 	a := testAddress(0xC1)
-	if err := account.Stake(a.GetBytes(), common.MinStakingForNode, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	root := func() common.Hash {
@@ -254,7 +254,7 @@ func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
@@ -263,7 +263,7 @@ func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
 	const h = int64(100)
 	recoveryMaintenance = func(newBlock, lastBlock Block) {
 		// Stand-in for a maintenance step that changes stake in account 1.
-		if err := account.Stake(b.GetBytes(), 2*min, newBlock.GetHeader().Height, 2, 1, true, 0, 0); err != nil {
+		if err := account.Stake(b.GetBytes(), 2*min, newBlock.GetHeader().Height, 2, 1, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -301,13 +301,13 @@ func TestBlockProducerAcrossAPromotion(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	const r = int64(100)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), 2*min, r, 2, 1, true, 0, 0); err != nil {
+	if err := account.Stake(b.GetBytes(), 2*min, r, 2, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(r)
@@ -367,13 +367,13 @@ func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	const r = int64(100)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), 2*min, r, 2, 1, true, 0, 0); err != nil {
+	if err := account.Stake(b.GetBytes(), 2*min, r, 2, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(r)
@@ -412,7 +412,7 @@ func TestStateRootCoversTheAccountsRandaoCommitment(t *testing.T) {
 	initTestAccounts()
 	initTestStaking()
 	staker := testAddress(0xC1)
-	if err := account.Stake(staker.GetBytes(), common.MinStakingForNode, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(staker.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	root := func() common.Hash {

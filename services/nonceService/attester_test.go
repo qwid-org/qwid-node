@@ -17,10 +17,10 @@ func attesterSetup(t *testing.T) (validator, attester common.Address) {
 		}
 	}
 	validator.ByteValue[0], attester.ByteValue[0] = 0x71, 0x72
-	if err := account.Stake(validator.GetBytes(), common.MinStakingForNode, 100, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(validator.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(attester.GetBytes(), common.MinStakingForAttester, 100, 1, 200, true, 0, 0); err != nil {
+	if err := account.Stake(attester.GetBytes(), common.MinStakingForAttester, 100, 1, 200, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(100)

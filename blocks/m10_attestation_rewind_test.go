@@ -16,7 +16,7 @@ func TestM10ProducerUsesTheReplacementAttestationAfterARewind(t *testing.T) {
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
 	initTestStaking()
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)

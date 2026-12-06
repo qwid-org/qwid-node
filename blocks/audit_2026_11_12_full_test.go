@@ -77,7 +77,7 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	del := common.GetDelegatedAccountAddress(1)
 	amount := common.MinStakingUser
 	// staked at 90 with everything locked for a long time
-	if err := account.Stake(k.addr.GetBytes(), 2*amount, 90, 1, 1, false, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), 2*amount, 90, 1, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	early := signedTx(t, k, del, -amount, 99, 1)
@@ -106,7 +106,7 @@ func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	last := parentAt(t, 99)

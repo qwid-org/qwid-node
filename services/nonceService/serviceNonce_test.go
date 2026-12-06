@@ -26,7 +26,7 @@ func TestIsEligibleProducer(t *testing.T) {
 	// 129 equally-staked operators: id 129 falls outside the top 128.
 	for id := 1; id <= 129; id++ {
 		op := operator(byte(id))
-		assert.NoError(t, account.Stake(op.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true, 0, 0))
+		assert.NoError(t, account.Stake(op.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true))
 	}
 	account.RecordTouchedOperatorCandidates(100)
 

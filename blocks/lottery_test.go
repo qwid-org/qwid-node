@@ -113,7 +113,7 @@ func TestFreshlyFundedAccountCannotProduce(t *testing.T) {
 	initTestStaking()
 	var staker [common.AddressLength]byte
 	staker[0] = 0x31
-	if err := account.Stake(staker[:], common.MinStakingForNode, 100, 1, 3, false, 0, 0); err != nil {
+	if err := account.Stake(staker[:], common.MinStakingForNode, 100, 1, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	if ProducerStakeMatured(3, 101) {
@@ -170,13 +170,17 @@ func TestLotteryTicketIsTheDelegatedAccounts(t *testing.T) {
 	if !bytes.Equal(bl.BaseBlock.BaseHeader.SignatureMessage, want) {
 		t.Fatal("the header does not carry the block nonce")
 	}
-	parent.BaseBlock.BaseHeader.Difficulty = 600
-	from, to := parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+400
-	ts, _, ok := WinningSecond(parent, del, 10, from, to, 0)
-	if ok {
-		other.BaseBlock.BlockTimeStamp = ts
-		if !validProof(LotteryTicket(other, parent), AdjustDifficulty(600, ts-parent.GetBlockTimeStamp())) {
-			t.Fatal("the winning second of the account does not win for another operator of it")
+	// Every second, winning or not, is the account's: another operator of
+	// it holds the account's ticket in every second of the range, so it
+	// wins exactly the seconds the account wins. Checked over the whole
+	// range, so nothing depends on whether this run's key happens to hold
+	// a winning second.
+	pts := parent.GetBlockTimeStamp()
+	for s := pts + 1; s <= pts+400; s++ {
+		other.BaseBlock.BlockTimeStamp = s
+		ticket := LotteryTicket(other, parent)
+		if ticket != lotteryHash(NonceMessage(s, del, parent, 10)) {
+			t.Fatalf("second %d: another operator's ticket is not the account's", s)
 		}
 	}
 }

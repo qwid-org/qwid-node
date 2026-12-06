@@ -91,7 +91,8 @@ State, per delegated account (`StakingAccountsType`), in the state root and snap
   before this block - judged on the parent's state, so stake another address places
   in the same block (a front-run of the candidate's first stake) does not count,
   while stake others held before it does even if they leave in it (Task 4, from the
-  Task 3 re-review); a third-party lock into the candidate's entry counts as that
+  Task 3 re-review) - so the largest of the same-block stakers takes a fresh account
+  at once; a third-party lock into the candidate's entry counts as that
   entry (a new or fully abandoned account), or the block is the genesis: the candidate
   becomes `Operator` at once, nothing pending - there is nobody to protect. With any
   other staker's stake in the account (delegators, locked or not) the first operator
