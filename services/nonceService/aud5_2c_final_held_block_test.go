@@ -84,3 +84,34 @@ func TestHeldLiveBlockKeepsItsBodiesAcrossThePeriodicSweep(t *testing.T) {
 		t.Fatal("the held block's body outlived the hold")
 	}
 }
+
+// Carry-over item 1 a: a hold is recorded only for a block whose hash list
+// passes blocks.ValidateBlockTxHashes - no more than MaxTransactionsPerBlock
+// hashes, none twice. The block is still processed at its second, where
+// CheckBaseBlock refuses it.
+func TestHeldLiveBlockWithInvalidHashListHoldsNothing(t *testing.T) {
+	logger.InitLogger()
+	savedPool := transactionsPool.PoolsTx
+	t.Cleanup(func() { transactionsPool.PoolsTx = savedPool })
+	oversized := make([]common.Hash, int(common.MaxTransactionsPerBlock)+1)
+	for i := range oversized {
+		oversized[i][0], oversized[i][1], oversized[i][2] = 0xC1, byte(i>>8), byte(i)
+	}
+	dup := common.Hash{0xC2}
+	for name, hashes := range map[string][]common.Hash{
+		"oversized": oversized,
+		"duplicate": {dup, {0xC3}, dup},
+	} {
+		transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 0)
+		retried := make(chan struct{})
+		holdLiveBlock(blocks.Block{TransactionsHashes: hashes}, 1, func() { close(retried) })
+		if n := transactionsPool.PoolsTx.HeldCount(); n != 0 {
+			t.Fatalf("%s: the block's invalid hash list created %d hold(s)", name, n)
+		}
+		select {
+		case <-retried:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the held block was never processed again", name)
+		}
+	}
+}

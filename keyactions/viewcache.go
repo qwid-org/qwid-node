@@ -1,10 +1,12 @@
 package keyactions
 
 import (
+	"runtime/debug"
 	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
 )
 
 // BlockInterval is how long a cached node view (STAT, VALS) is served: one
@@ -83,7 +85,8 @@ var RefreshFailedReply = []byte("node view refresh failed")
 
 func (c *ReplyCache) fetchRecovered(fetch func() []byte) (r []byte) {
 	defer func() {
-		if recover() != nil {
+		if p := recover(); p != nil {
+			logger.GetLogger().Printf("PANIC in node view refresh: %v\n%s", p, debug.Stack())
 			r = RefreshFailedReply
 		}
 	}()

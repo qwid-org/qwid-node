@@ -127,49 +127,71 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 		}
 		tp.rwmutex.Unlock()
 	}
-	if len(keep) > 0 {
-		tp.rwmutex.Lock()
-		for _, h := range keep {
-			tp.released[h] = struct{}{}
-		}
-		tp.rwmutex.Unlock()
+	tp.rwmutex.Lock()
+	for _, h := range keep {
+		tp.released[h] = struct{}{}
 	}
+	// Expired holds whose bodies are not released (still pooled, included,
+	// or never stored) are forgotten here; a released one stays recorded
+	// until the sweep that deals with its body, so a re-sent block cannot
+	// take it again in between.
+	for h, until := range tp.held {
+		if _, released := tp.released[h]; !released && !now.Before(until) {
+			delete(tp.held, h)
+		}
+	}
+	tp.rwmutex.Unlock()
 	return deleted
 }
 
 // maxHeldBodies bounds the held-block bookkeeping: a few blocks' hashes. A
-// hold is recorded before the block's signature is checked, so anyone can
-// ask for one; beyond the bound a hold is not recorded, which leaves a body
-// to the sweep as before (the block then recovers its bodies through st).
+// hold is recorded before the block's signature is checked (only its hash
+// list is validated), so anyone can ask for one; beyond the bound a new hold
+// is not recorded, which leaves its bodies to the sweep as before (the block
+// then recovers them through st).
 func maxHeldBodies() int { return 4 * int(common.MaxTransactionsPerBlock) }
 
 // HoldBodies keeps the D0 bodies of hashes - those of a live block held
 // until its second (nonceService's liveAdoption) - from the sweep until
 // until, even if the pool releases them meanwhile (stage 2C final, item 9:
 // an eviction and a periodic sweep during the hold left the block unable to
-// apply at its second). A hold never outlives until, so a body no block
-// takes is swept at the first sweep after it. Expired holds are forgotten
-// here and by the sweep.
-func (tp *TransactionPool) HoldBodies(hashes []common.Hash, now, until time.Time) {
-	if tp.typePool != 0 {
-		return
+// apply at its second). The caller validates the block's hash list first
+// (blocks.ValidateBlockTxHashes); a list longer than MaxTransactionsPerBlock
+// is refused here too. A hold is never renewed (carry-over item 1): a hash
+// already held keeps its FIRST until and does not count against the bound,
+// and an expired hold stays recorded - so it cannot be taken again - until a
+// sweep has dealt with its body. It reports whether every listed hash is
+// held when it returns.
+func (tp *TransactionPool) HoldBodies(hashes []common.Hash, until time.Time) bool {
+	if tp.typePool != 0 || len(hashes) > int(common.MaxTransactionsPerBlock) {
+		return false
 	}
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
-	for h, u := range tp.held {
-		if !now.Before(u) {
-			delete(tp.held, h)
-		}
-	}
-	if len(tp.held)+len(hashes) > maxHeldBodies() {
-		return
-	}
+	fresh := make(map[[common.HashLength]byte]struct{}, len(hashes))
 	for _, h := range hashes {
 		k := [common.HashLength]byte(h)
-		if u, ok := tp.held[k]; !ok || u.Before(until) {
-			tp.held[k] = until
+		if _, held := tp.held[k]; !held {
+			fresh[k] = struct{}{}
 		}
 	}
+	if len(fresh) == 0 {
+		return true
+	}
+	if len(tp.held)+len(fresh) > maxHeldBodies() {
+		return false
+	}
+	for k := range fresh {
+		tp.held[k] = until
+	}
+	return true
+}
+
+// HeldCount is how many held bodies are recorded.
+func (tp *TransactionPool) HeldCount() int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return len(tp.held)
 }
 
 // IsFull reports whether the pool holds as many entries as it may: one more

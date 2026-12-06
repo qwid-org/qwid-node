@@ -300,6 +300,13 @@ refused (fix round 1).
   (`maxFallbackClocks()` + E) fallback bodies are stored (per record its standing header
   and the 1 + 60/15 = 5 taken): 6 x 5000 x 280 = 8,400,000 with E = 0. The hard
   lifetime of a solicited body counts from its first store.
+- Carry-over item 1: a live block held until its second (`liveAdoption`) keeps its
+  bodies from the sweep (`HoldBodies`) until 30 s past that second - only if its hash
+  list passes `ValidateBlockTxHashes` (at most 5000, none twice), at most 4 x 5000
+  hashes held in all (beyond that a new block's bodies are left to the sweep, as
+  before). A hold is never renewed: a hash already held keeps its first deadline and
+  does not count against the bound, and an expired hold stays recorded until the sweep
+  that deals with its body.
 
 ### 7. Task 0: carried from the 2B final re-review
 

@@ -404,11 +404,17 @@ func OnMessage(addr [4]byte, m []byte) {
 // clock again at its second (retry). Until shortly after it, the sweep keeps
 // the bodies the block lists even if the pool releases them meanwhile
 // (stage 2C final, item 9): evicted and swept during the hold, a body was
-// gone when the block came to apply.
+// gone when the block came to apply. Only a block whose hash list passes
+// blocks.ValidateBlockTxHashes - the first check of CheckBaseBlock, which
+// needs nothing but the list - is given a hold (carry-over item 1); any
+// other is still retried at its second, where CheckBaseBlock refuses it.
 func holdLiveBlock(block blocks.Block, wait int64, retry func()) {
-	now := time.Now()
 	d := time.Duration(wait) * time.Second
-	transactionsPool.PoolsTx.HoldBodies(block.TransactionsHashes, now, now.Add(d+heldBodyGrace))
+	if err := blocks.ValidateBlockTxHashes(block.TransactionsHashes); err == nil {
+		if !transactionsPool.PoolsTx.HoldBodies(block.TransactionsHashes, time.Now().Add(d+heldBodyGrace)) {
+			logger.GetLogger().Printf("held block %d: the held-body bound is full, its bodies are left to the sweep", block.GetHeader().Height)
+		}
+	}
 	time.AfterFunc(d, retry)
 }
 
