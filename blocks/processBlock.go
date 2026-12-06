@@ -1097,7 +1097,7 @@ func CheckBlockAndTransactions(newBlock *Block, lastBlock Block, merkleTrie *tra
 	}
 	// S3-05: the block must be built on the state we hold.
 	if err := VerifyStateRoot(*newBlock); err != nil {
-		return fmt.Errorf("%v: CheckBlockAndTransactions", err)
+		return fmt.Errorf("%w: CheckBlockAndTransactions", err)
 	}
 
 	// NOTE: deliberately NO deferred RemoveAllTransactionsRelatedToBlock here.
@@ -1266,7 +1266,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	// anything is applied, so a divergence is caught here, one block after it
 	// happened, instead of never.
 	if err := VerifyStateRoot(*newBlock); err != nil {
-		return fmt.Errorf("%v: CheckBlockAndTransferFunds", err)
+		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
 	tHeader = time.Since(phase)
 

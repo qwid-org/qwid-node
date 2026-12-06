@@ -181,9 +181,13 @@ evmRoot   = Root({ (H(address), recHash) : record of address is non-default })  
 ```
 
 - `nonce`: the EVM nonce (today `State.Nonces`).
-- `codeHash`: 32 zero bytes if code was never set, else Keccak-256 of the code - the
-  value `GetCodeHash` returns today (`methods.go:259-273`), so EXTCODEHASH is unchanged
-  and one hash serves the opcode and the commitment. Code bytes leave the root stream.
+- `codeHash`: 32 zero bytes if the account has no code (never set, or empty deployed
+  code), else Keccak-256 of the code. Code bytes leave the root stream. EXTCODEHASH
+  follows the Merge rule (Task 5 fix round 1, ruling I3): `StateAccount.GetCodeHash`
+  answers 0 for an address that does not exist in the EIP-161 sense (`Empty`),
+  keccak256("") for an existing account without code (a funded EOA, an account with a
+  nonce, a contract that deployed empty code) and the stored hash otherwise; the record
+  keeps the zero hash, so the record bytes and the root are unaffected.
 - `storageRoot`: section 1; `EMPTY` for no storage.
 - `name`, `symbol`: byte-exact as registered (AUD5-EVM-04), 1..64 bytes each (section
   8); `regHeight`: height of the block whose execution registered the token (C4).

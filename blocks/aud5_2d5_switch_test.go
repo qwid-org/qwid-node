@@ -119,15 +119,18 @@ func (r *recordingHash) Sum(b []byte) []byte { return append(b, r.Bytes()...) }
 func (r *recordingHash) Size() int           { return 0 }
 func (r *recordingHash) BlockSize() int      { return 1 }
 
-// faultyBackend fails GetOptional for one key.
+// faultyBackend fails GetOptional for one key, and, while armed, for every
+// key under prefix.
 type faultyBackend struct {
 	stateDB.Backend
-	key   []byte
-	reads int
+	key    []byte
+	prefix []byte
+	armed  bool
+	reads  int
 }
 
 func (f *faultyBackend) GetOptional(key []byte) ([]byte, bool, error) {
-	if f.key != nil && bytes.Equal(key, f.key) {
+	if (f.key != nil && bytes.Equal(key, f.key)) || (f.armed && f.prefix != nil && bytes.HasPrefix(key, f.prefix)) {
 		f.reads++
 		return nil, false, fmt.Errorf("injected read fault on %x", key)
 	}
@@ -560,5 +563,52 @@ func TestInitStateDBNeedsADatabase(t *testing.T) {
 	InitStateDB()
 	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "no database") {
 		t.Fatalf("InitStateDB without a database: %q, want EVMStateFatal", *msgs)
+	}
+}
+
+// Fix round 1, I5: a failed read while computing the state root of a valid
+// block is a local fault (ErrLocalStorage), not a bad block.
+func TestRootCheckReadFaultIsLocal(t *testing.T) {
+	c := newSwitchChain(t)
+	contract := c.deployDirect(t, []byte{0x00}, 1)
+	// Two slots: the storage tree's root is an inner node stored under EN.
+	StateMutex.Lock()
+	State.SetState(contract, common.Hash{1}, common.Hash{31: 1})
+	State.SetState(contract, common.Hash{2}, common.Hash{31: 2})
+	State.ResetTransient()
+	StateMutex.Unlock()
+	c.sealParent(t)
+	change := func() {
+		StateMutex.Lock()
+		State.SetState(contract, common.Hash{1}, common.Hash{31: 5})
+		State.ResetTransient()
+		StateMutex.Unlock()
+	}
+	// The parent's state carries an unpersisted change (as inside a sync
+	// batch); the block commits to the state with it.
+	change()
+	sealed := realBlock(t, c.opA, c.p-1, c.parent, nil, seedOf(1))
+	// The same state again, over a backend that fails the storage-tree
+	// nodes the root needs.
+	fb := useFaultyBackend(t, nil)
+	fb.prefix = common.EVMStorageNodeDBPrefix[:]
+	change()
+	fb.armed = true
+	_, err := applyRealBlock(t, sealed, c.parent)
+	fb.armed = false
+	if !errors.Is(err, ErrLocalStorage) {
+		t.Fatalf("a root check whose node read failed: %v, want ErrLocalStorage", err)
+	}
+	if fb.reads == 0 {
+		t.Fatal("no storage-tree node was read")
+	}
+	if !StateMutex.TryLock() {
+		t.Fatal("StateMutex is held")
+	}
+	StateMutex.Unlock()
+	// Without the fault the block applies.
+	_, err = applyRealBlock(t, sealed, c.parent)
+	if err != nil {
+		t.Fatalf("the block does not apply once the fault is gone: %v", err)
 	}
 }

@@ -404,3 +404,65 @@ func TestTokenCallAndDexOrderAcrossRewindAndReapply(t *testing.T) {
 		t.Fatal("the re-applied blocks give another EVM root")
 	}
 }
+
+// Ruling I3: EXTCODEHASH follows the Merge rule; the store keeps a zero code
+// hash for "no code".
+func TestExtCodeHashMergeRule(t *testing.T) {
+	logger.InitLogger()
+	sender := evmTestSender(t)
+	initTestStaking()
+	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
+	// runtime: PUSH1 0 CALLDATALOAD EXTCODEHASH PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN
+	probe := c5Deploy(t, sender, deployRuntime([]byte{0x60, 0x00, 0x35, 0x3f, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}), 1, bl)
+	emptyCode := c5Deploy(t, sender, []byte{0x00}, 2, bl) // init STOP: deployed, no code
+	withCode := c5Deploy(t, sender, deployRuntime([]byte{0x00}), 3, bl)
+	funded := testAddress(0x77)
+	setBalance(funded, 100)
+	never := testAddress(0x78)
+	storeNative(t, 10)
+	if err := PersistEVMState(10); err != nil {
+		t.Fatal(err)
+	}
+	keccakEmpty := crypto.Keccak256Hash(nil)
+	for _, c := range []struct {
+		name string
+		addr common.Address
+		want common.Hash
+	}{
+		{"a never-touched address", never, common.Hash{}},
+		{"a funded EOA", funded, keccakEmpty},
+		{"a contract with empty deployed code", emptyCode, keccakEmpty},
+		{"a contract with code", withCode, crypto.Keccak256Hash([]byte{0x00})},
+	} {
+		arg := make([]byte, 32)
+		copy(arg[12:], c.addr.GetBytes())
+		_, _, ret, _, _, err := GetViewFunctionReturnsRPC(probe, arg, bl)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if common.BytesToHash(ret) != c.want {
+			t.Fatalf("EXTCODEHASH of %s = %x, want %x", c.name, ret, c.want)
+		}
+	}
+	// The record of the empty-code contract stores a zero code hash.
+	st, err := stateDB.OpenStore(stateDB.NewDBBackend(database.MainDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.RecordOf(emptyCode.ByteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Nonce != 1 || rec.CodeHash != (common.Hash{}) {
+		t.Fatalf("the empty-code contract's record: nonce %d code hash %x, want 1 and zero", rec.Nonce, rec.CodeHash)
+	}
+}
+
+func c5Deploy(t *testing.T, sender common.Address, initCode []byte, nonce int64, bl Block) common.Address {
+	t.Helper()
+	_, _, addr, _, err := EvaluateSC(evmDeployTx(sender, initCode, 300_000, nonce), bl)
+	if err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	return addr
+}

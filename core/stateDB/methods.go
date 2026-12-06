@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/types"
+	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/logger"
 )
 
@@ -391,9 +392,22 @@ func (sa *StateAccount) SetNonce(a common.Address, n uint64) {
 
 // GetCodeHash is zero for an address without code, else Keccak-256 of the
 // code: the value the record commits to.
+// GetCodeHash follows the Merge rule (stage 2D ruling I3, consensus through
+// EXTCODEHASH): an address that does not exist in the EIP-161 sense (Empty)
+// answers zero; an existing one without code (a funded EOA, an account with a
+// nonce, a contract that deployed empty code) answers keccak256(""); one with
+// code its Keccak. The store keeps the zero hash for "no code" - the record
+// bytes and the root do not change.
 func (sa *StateAccount) GetCodeHash(a common.Address) common.Hash {
-	return sa.record(a).CodeHash
+	h := sa.record(a).CodeHash
+	if h == (common.Hash{}) && !sa.Empty(a) {
+		return emptyCodeHash
+	}
+	return h
 }
+
+// emptyCodeHash is keccak256 of no bytes.
+var emptyCodeHash = crypto.Keccak256Hash(nil)
 
 func (sa *StateAccount) GetCode(a common.Address) []byte {
 	c, err := sa.runStore().Code(a.ByteValue)
