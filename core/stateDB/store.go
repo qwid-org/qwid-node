@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync/atomic"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
@@ -267,7 +268,20 @@ func (s *Store) DropCleanReads() error {
 	return nil
 }
 
+// tokenListGeneration changes whenever the token list a Store answers may
+// have changed: a token set, the overlay dropped or cleared (persist,
+// rewind, discard, open). Process-wide: a change of any Store counts.
+var tokenListGeneration atomic.Uint64
+
+// TokenListGeneration is a number that changes whenever the token list of
+// a Store (Tokens) may have changed. Readers cache what they built from
+// Tokens under the number they read together with it (both under the
+// caller's lock): an equal number later means an equal list. It may change
+// without the list changing (every persist point changes it).
+func TokenListGeneration() uint64 { return tokenListGeneration.Load() }
+
 func (s *Store) clearOverlay() {
+	tokenListGeneration.Add(1)
 	s.contract = s.meta.contract
 	s.contractNodes = map[string]nodeEntry{}
 	s.addrs = map[[20]byte]*addrEntry{}
@@ -806,6 +820,7 @@ func (s *Store) SetToken(addr [20]byte, t *TokenRecord) error {
 		return err
 	}
 	e.cur.token = copyToken(t)
+	tokenListGeneration.Add(1)
 	return nil
 }
 

@@ -28,10 +28,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -103,24 +105,15 @@ func applyGenesis() (int64, error) {
 	return g.MaxTotalSupply, nil
 }
 
-// tokensBefore answers which contracts were registered tokens in the state a
-// block at `height` was applied on. Stage 2D: the EVM store holds the tip's
-// state only; a token's record carries the height of the block that
-// registered it (RegHeight), and a registration is never undone except by a
-// rewind, so "registered before height" is RegHeight <= height-1.
-type tokensBefore struct {
-	state stateDB.StateAccount
-}
-
-func (t *tokensBefore) registered(contract common.Address, height int64) (bool, error) {
-	ti, ok, err := t.state.TokenOf(contract)
-	if derr := t.state.DropCleanReads(); err == nil {
-		err = derr
-	}
-	if err != nil {
-		return false, err
-	}
-	return ok && ti.RegHeight <= height-1, nil
+// registeredBefore answers whether contract was a registered token in the
+// state a block at height was applied on. Stage 2D: the EVM store holds the
+// tip's state only, and a token's record carries the height of the block
+// whose execution registered it (RegHeight); a registration is never undone
+// except by a rewind, so "registered before height" is RegHeight <=
+// height-1 - exact, from one read of the tip registry.
+func registeredBefore(tokens map[[20]byte]stateDB.TokenInfo, contract common.Address, height int64) bool {
+	ti, ok := tokens[contract.ByteValue]
+	return ok && ti.RegHeight <= height-1
 }
 
 func short(b []byte) string { return fmt.Sprintf("%x", b) }
@@ -169,12 +162,17 @@ func main() {
 		fmt.Println("WARNING: no account snapshot could be loaded - check B (escrow settlements) is skipped")
 	}
 
+	// The token registry of the tip, read once (checks C and D).
 	evmState, err := stateDB.OpenStateDB(stateDB.NewDBBackend(database.MainDB))
 	if err != nil {
 		fmt.Println("UNREADABLE EVM state:", err)
-		os.Exit(2)
+		os.Exit(1)
 	}
-	tb := &tokensBefore{state: evmState}
+	tokens, err := evmState.GetAllRegisteredTokens()
+	if err != nil {
+		fmt.Println("UNREADABLE token registry at the tip:", err)
+		os.Exit(1)
+	}
 	var findings, unread, txCount, dexOrders int
 	var settlements []settlement
 
@@ -203,11 +201,7 @@ func main() {
 
 			if isDexOrder(tx) {
 				dexOrders++
-				ok, err := tb.registered(tx.ContractAddress, h)
-				if err != nil {
-					fmt.Printf("UNREADABLE EVM state before block %d: %v\n", h, err)
-					unread++
-				} else if !ok {
+				if !registeredBefore(tokens, tx.ContractAddress, h) {
 					findings++
 					fmt.Printf("C block %d tx %s sender %s: DEX order names contract %s, not a registered token before this block\n",
 						h, short(hash.GetBytes()), sender.GetHex(), tx.ContractAddress.GetHex())
@@ -242,20 +236,19 @@ func main() {
 		}
 	}
 
-	// Check D: the token registry at the tip.
-	tokenCount := 0
-	if tokens, err := evmState.GetAllRegisteredTokens(); err != nil {
-		fmt.Println("UNREADABLE token registry at the tip:", err)
-		unread++
-	} else {
-		for addr, ti := range tokens {
-			tokenCount++
-			if badTokenText(ti.Name) || badTokenText(ti.Symbols) {
-				findings++
-				fmt.Printf("D token %x: name %q symbol %q is not clean UTF-8\n", addr, ti.Name, ti.Symbols)
-			}
+	// Check D: the token registry at the tip, in address order.
+	addrs := make([][20]byte, 0, len(tokens))
+	for a := range tokens {
+		addrs = append(addrs, a)
+	}
+	sort.Slice(addrs, func(i, j int) bool { return bytes.Compare(addrs[i][:], addrs[j][:]) < 0 })
+	for _, a := range addrs {
+		if ti := tokens[a]; badTokenText(ti.Name) || badTokenText(ti.Symbols) {
+			findings++
+			fmt.Printf("D token %x: name %q symbol %q is not clean UTF-8\n", a, ti.Name, ti.Symbols)
 		}
 	}
+	tokenCount := len(tokens)
 
 	fmt.Printf("\nscanned %d blocks, %d transactions, %d DEX orders, %d escrow transfers, %d registered tokens\n",
 		to-from+1, txCount, dexOrders, len(settlements), tokenCount)

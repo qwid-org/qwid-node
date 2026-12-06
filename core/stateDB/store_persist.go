@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -375,5 +376,46 @@ func (s *Store) Persist(height int64, extra []KV) error {
 	}
 	s.meta = meta
 	s.clearOverlay()
+	return nil
+}
+
+// WriteChanges writes the overlay's changes against E, one line each, in
+// a fixed order (addresses, then slot keys, sorted) for the state dump: a
+// slot line per slot whose value differs from the stored one, a record line
+// per address whose fields or storage root changed, with the stored key,
+// old and new values. It brings the trees up to date first (EVMRoot) and
+// writes nothing to the backend.
+func (s *Store) WriteChanges(w io.Writer) error {
+	if _, err := s.EVMRoot(); err != nil {
+		return err
+	}
+	fields := func(f recFields, st Ref) string {
+		tok := "none"
+		if f.token != nil {
+			tok = fmt.Sprintf("%d/%d/%x/%x", f.token.RegHeight, f.token.Decimals, f.token.Name, f.token.Symbol)
+		}
+		return fmt.Sprintf("nonce %d code %x storage %x token %s", f.nonce, f.codeHash[:], st.RootHash().Bytes(), tok)
+	}
+	for _, a := range sortedAddrs(s.addrs) {
+		e := s.addrs[a]
+		keys := make([]common.Hash, 0, len(e.slots))
+		for k, se := range e.slots {
+			if se.cur != se.base {
+				keys = append(keys, k)
+			}
+		}
+		sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
+		for _, k := range keys {
+			se := e.slots[k]
+			if _, err := fmt.Fprintf(w, "slot %x %x -> %x\n", slotKey(a, k), se.base[:], se.cur[:]); err != nil {
+				return err
+			}
+		}
+		if !e.cur.equal(e.base) || e.storage != e.baseStorage {
+			if _, err := fmt.Fprintf(w, "record %x %s -> %s\n", recordKey(a), fields(e.base, e.baseStorage), fields(e.cur, e.storage)); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }

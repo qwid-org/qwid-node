@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 
@@ -177,6 +178,16 @@ func (sa *StateAccount) DropCleanReads() error {
 		return err
 	}
 	return st.DropCleanReads()
+}
+
+// WriteChanges writes the overlay's changed slots and records (the state
+// dump; Store.WriteChanges).
+func (sa *StateAccount) WriteChanges(w io.Writer) error {
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.WriteChanges(w)
 }
 
 // Stats reports the overlay's size.

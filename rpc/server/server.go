@@ -689,33 +689,70 @@ func handleGTBL(byt []byte, reply *[]byte) {
 	}
 }
 
+// ltknCache is the LTKN reply built from the token records, with the
+// stateDB.TokenListGeneration it was built at (audit stage 2D, Task 5 review
+// M5): reading the registry takes one record read per token under the
+// EXCLUSIVE StateMutex, so a client polling LTKN would hold up block
+// application O(tokens) reads per call. The reply is rebuilt only when the
+// generation moved - a block persisted, a rewind, a discard, a token
+// registered (also in the open overlay of a sync batch) - and StateMutex is
+// held only while rebuilding. Concurrent callers wait on mu for one rebuild.
+var ltknCache struct {
+	mu    sync.Mutex
+	valid bool
+	gen   uint64
+	reply []byte // nil: no token registered (the reply is left as it is)
+}
+
+// ltknRebuilds counts the rebuilds of the LTKN reply (tests).
+var ltknRebuilds atomic.Int64
+
 func handleLTKN(line []byte, reply *[]byte) {
-	// Copied under the lock: the map is the live state's, and a token
-	// registered meanwhile used to be a concurrent map read and write (F-RPC-01).
-	newAccs := map[string]stateDB.TokenInfo{}
+	ltknCache.mu.Lock()
+	defer ltknCache.mu.Unlock()
+	if !ltknCache.valid || ltknCache.gen != stateDB.TokenListGeneration() {
+		r, gen, err := buildLTKN()
+		if err != nil {
+			*reply = []byte(fmt.Sprint(err))
+			return
+		}
+		ltknCache.valid, ltknCache.gen, ltknCache.reply = true, gen, r
+	}
+	if ltknCache.reply != nil {
+		*reply = append([]byte(nil), ltknCache.reply...)
+	}
+}
+
+// buildLTKN reads the token registry (records persisted and in the open
+// overlay) and encodes it: a JSON object keyed by the hex address, keys in
+// sorted order, so equal states give equal bytes. It returns the
+// generation read together with the registry, under the same lock.
+func buildLTKN() ([]byte, uint64, error) {
+	ltknRebuilds.Add(1)
 	// Exclusively: every store call needs it, reads included (stage 2D); the
 	// records read stay out of the overlay.
 	blocks.StateMutex.Lock()
+	gen := stateDB.TokenListGeneration()
 	tokens, err := blocks.State.GetAllRegisteredTokens()
 	if derr := blocks.State.DropCleanReads(); err == nil {
 		err = derr
 	}
 	blocks.StateMutex.Unlock()
 	if err != nil {
-		*reply = []byte(fmt.Sprint("cannot read the token registry: ", err))
-		return
+		return nil, 0, fmt.Errorf("cannot read the token registry: %w", err)
 	}
+	if len(tokens) == 0 {
+		return nil, gen, nil
+	}
+	newAccs := make(map[string]stateDB.TokenInfo, len(tokens))
 	for k, v := range tokens {
 		newAccs[hex.EncodeToString(k[:])] = v
 	}
-	if len(newAccs) > 0 {
-		am, err := json.Marshal(newAccs)
-		if err != nil {
-			*reply = []byte(fmt.Sprint(err))
-			return
-		}
-		*reply = am
+	am, err := json.Marshal(newAccs) // map keys are written sorted
+	if err != nil {
+		return nil, 0, err
 	}
+	return am, gen, nil
 }
 
 func handleADEX(byt []byte, reply *[]byte) {

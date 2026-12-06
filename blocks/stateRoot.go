@@ -228,6 +228,10 @@ func VerifyStateRoot(block Block) error {
 // state-<height>-mismatch.txt (once per height); with QWID_STATE_DUMP_DIR set,
 // the state before every verified block is written there as state-<height>.txt,
 // so a diverged node can be diffed against a healthy one at the same height.
+// The EVM part is the evmRoot and the slots and records changed since the
+// store's last persist point, in a fixed order (stage 2D): the whole EVM
+// state no longer lives in memory, and two nodes at one persist point
+// differ only there.
 var (
 	dumpedMismatch   = map[int64]bool{}
 	dumpedMismatchMu sync.Mutex
@@ -264,15 +268,20 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	}
 	defer f.Close()
 	bw := bufio.NewWriter(f)
+	// Stage 2D: the EVM section is the evmRoot and the overlay's changed
+	// slot and record keys (against the stored state of E), not every slot.
 	StateMutex.Lock()
 	evmRoot, err := State.EVMRoot()
+	if err == nil {
+		fmt.Fprintf(bw, "evmRoot %x\nevm changes since the stored height %d:\n", evmRoot.GetBytes(), State.Height())
+		err = State.WriteChanges(bw)
+	}
 	StateMutex.Unlock()
 	if err != nil {
-		fmt.Fprintf(bw, "evmRoot unreadable: %v\n", err)
+		fmt.Fprintf(bw, "evm state unreadable: %v\n", err)
 		_ = bw.Flush()
 		return
 	}
-	fmt.Fprintf(bw, "evmRoot %x\n", evmRoot.GetBytes())
 	root, _ := computeStateRootWithEVMRoot(height-1, evmRoot, bw)
 	fmt.Fprintf(bw, "root %x\n", root.GetBytes())
 	_ = bw.Flush()
