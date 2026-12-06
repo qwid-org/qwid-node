@@ -229,9 +229,12 @@ func VerifyStateRoot(block Block) error {
 // the state before every verified block is written there as state-<height>.txt,
 // so a diverged node can be diffed against a healthy one at the same height.
 // The EVM part is the evmRoot and the slots and records changed since the
-// store's last persist point, in a fixed order (stage 2D): the whole EVM
-// state no longer lives in memory, and two nodes at one persist point
-// differ only there.
+// store's last persist point E (printed), in a fixed order (stage 2D): the
+// whole EVM state no longer lives in memory. Compare the evmRoot lines first:
+// two nodes at one height may stand on different persist points (a live
+// node persists every block, a syncing one per batch), so their change
+// lists differ even when their states agree; the lists are comparable only
+// between dumps with the same E.
 var (
 	dumpedMismatch   = map[int64]bool{}
 	dumpedMismatchMu sync.Mutex

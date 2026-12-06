@@ -12,6 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // Stage 2D, Task 6 (T10): start-up reads O(1) keys of the EVM store, and the
@@ -157,5 +158,22 @@ func TestStateDumpListsChangedKeys(t *testing.T) {
 	out2, err := os.ReadFile(filepath.Join(again, "state-2.txt"))
 	if err != nil || !bytes.Equal(out, out2) {
 		t.Fatal(fmt.Sprint("two dumps of one state differ: ", err))
+	}
+}
+
+// TestStoredDeployCarriesItsContract (fix round 1, M-2): cmd/scanChain tells
+// a same-block deploy before a DEX order from the stored body of the deploy,
+// whose ContractAddress block application writes: it must be the token.
+func TestStoredDeployCarriesItsContract(t *testing.T) {
+	c := newSwitchChain(t)
+	c.sealParent(t)
+	r := applyDexTrade(t, c.opA, c.x, c.parent, nil, 1)
+	deploy := r.txs[0][0]
+	stored, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], deploy.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.TxData.Recipient != common.EmptyAddress() || stored.ContractAddress.ByteValue != r.token.ByteValue {
+		t.Fatalf("the stored deploy names contract %x, the token is %x", stored.ContractAddress.GetBytes(), r.token.GetBytes())
 	}
 }

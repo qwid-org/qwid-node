@@ -151,6 +151,50 @@ func TestCheckStoreClean(t *testing.T) {
 		if errs := CheckStore(env2.b); len(errs) != 0 {
 			t.Fatalf("after a rewind to genesis: %v", errs)
 		}
+
+		// Legitimate states the review probed (fix round 1, M-4).
+		env3 := freshEnv(t, env)
+		s = checkFixture(t, env3)
+		clean := func(what string) {
+			t.Helper()
+			if errs := CheckStore(env3.b); len(errs) != 0 {
+				t.Fatalf("%s: %v", what, errs)
+			}
+		}
+		// An address returning to the default in a forward persist: D's only
+		// slot zeroed.
+		must(t, s.SetSlot(tAddr(4), tKey(9), tVal(0)))
+		mustPersist(t, s, 6)
+		clean("an address back to the default")
+		// A storage tree emptied while the nonce stays: B's slots zeroed.
+		for i := 1; i <= 3; i++ {
+			must(t, s.SetSlot(tAddr(2), tKey(i), tVal(0)))
+		}
+		mustPersist(t, s, 7)
+		clean("a storage tree emptied, the nonce kept")
+		// Two contracts sharing code.
+		must(t, s.SetNonce(tAddr(7), 1))
+		must(t, s.SetCode(tAddr(7), checkCodeA))
+		mustPersist(t, s, 8)
+		clean("two contracts sharing code")
+		// A token registered and its contract destroyed within one overlay
+		// (EIP-6780: created in the same transaction; the revert path writes
+		// the previous values back through Set*).
+		must(t, s.SetNonce(tAddr(8), 1))
+		must(t, s.SetCode(tAddr(8), checkCodeB))
+		must(t, s.SetSlot(tAddr(8), tKey(1), tVal(1)))
+		must(t, s.SetToken(tAddr(8), &TokenRecord{RegHeight: 9, Decimals: 1, Name: []byte("X"), Symbol: []byte("X")}))
+		must(t, s.SetToken(tAddr(8), nil))
+		must(t, s.SetSlot(tAddr(8), tKey(1), tVal(0)))
+		must(t, s.SetCode(tAddr(8), nil))
+		must(t, s.SetNonce(tAddr(8), 0))
+		mustPersist(t, s, 9)
+		clean("a token registered and destroyed in one overlay")
+		if _, found, _ := env3.b.GetOptional(recordKey(tAddr(8))); found {
+			t.Fatal("the destroyed contract left a record")
+		}
+		rewindTo(t, s, 5)
+		clean("after rewinding the four")
 	})
 }
 
@@ -369,4 +413,100 @@ type noWriteBackend struct {
 func (n *noWriteBackend) Write(tag string, puts []KV, deletes [][]byte) error {
 	n.writes++
 	return fmt.Errorf("read-only")
+}
+
+// TestCheckStoreReadFailureIsNotAFinding (fix round 1, I-1): a backend read
+// that fails makes the check incomplete - a read error, no finding.
+func TestCheckStoreReadFailureIsNotAFinding(t *testing.T) {
+	for _, prefix := range [][2]byte{common.EVMRecordDBPrefix, common.EVMSlotDBPrefix, common.EVMStorageNodeDBPrefix,
+		common.EVMContractNodeDBPrefix, common.EVMCodeDBPrefix, common.EVMUndoDBPrefix, common.EVMMetaDBPrefix} {
+		env := newMemEnv(t)
+		checkFixture(t, env)
+		fb := &faultyBackend{Backend: env.b, prefix: prefix[:], n: 1}
+		r := CheckStoreWith(fb, CheckOptions{})
+		if fb.seen == 0 {
+			t.Fatalf("%s: no read under the prefix", prefix[:])
+		}
+		if len(r.Findings) != 0 || len(r.ReadErrors) != 1 || !strings.HasPrefix(r.ReadErrors[0].Error(), "could not read") {
+			t.Fatalf("%s: findings %v, read errors %v; want no finding and one read error", prefix[:], r.Findings, r.ReadErrors)
+		}
+	}
+	env := newMemEnv(t)
+	checkFixture(t, env)
+	r := CheckStoreWith(&faultyBackend{Backend: env.b, failKeys: true}, CheckOptions{})
+	if len(r.Findings) != 0 || len(r.ReadErrors) != 1 {
+		t.Fatalf("a failed listing: findings %v, read errors %v", r.Findings, r.ReadErrors)
+	}
+	// A corrupted key stays a finding.
+	k := slotKey(tAddr(1), tKey(10))
+	tamper(t, env.b, []KV{{Key: k, Value: flipped(getKey(t, env.b, k), 31)}}, nil)
+	r = CheckStoreWith(env.b, CheckOptions{})
+	if len(r.Findings) != 1 || len(r.ReadErrors) != 0 {
+		t.Fatalf("a corrupted key: findings %v, read errors %v", r.Findings, r.ReadErrors)
+	}
+}
+
+// TestCheckStoreJournalOptions (fix round 1, I-2): the replay can be skipped
+// or limited to the newest records; the chain's structure is checked always.
+func TestCheckStoreJournalOptions(t *testing.T) {
+	headerTampered := func() *storeEnv {
+		env := newMemEnv(t)
+		checkFixture(t, env) // chain 5 -> 3 -> 2 -> 1 -> 0
+		s := mustOpen(t, env.b)
+		j, _, err := s.readJournal(2)
+		must(t, err)
+		j.prevRoot[0] ^= 0x01
+		tamper(t, env.b, []KV{{Key: journalKey(2, 0), Value: encodeJournal(j)}}, nil)
+		return env
+	}
+	env := headerTampered()
+	for _, c := range []struct {
+		opts     CheckOptions
+		findings int
+		mode     string
+	}{
+		{CheckOptions{}, 1, "full"},
+		{CheckOptions{JournalDepth: 2}, 0, "newest 2 records"}, // undoes 5 and 3
+		{CheckOptions{JournalDepth: 3}, 1, "newest 3 records"}, // reaches 2
+		{CheckOptions{SkipJournalReplay: true}, 0, "skipped (structure only)"},
+	} {
+		r := CheckStoreWith(env.b, c.opts)
+		if len(r.Findings) != c.findings || len(r.ReadErrors) != 0 || !strings.HasPrefix(r.JournalReplay, c.mode) {
+			t.Fatalf("%+v: findings %v, read errors %v, mode %q; want %d findings, mode %q", c.opts, r.Findings, r.ReadErrors, r.JournalReplay, c.findings, c.mode)
+		}
+	}
+	// The structure is checked without the replay.
+	env = newMemEnv(t)
+	checkFixture(t, env)
+	tamper(t, env.b, nil, [][]byte{journalKey(2, 0)})
+	r := CheckStoreWith(env.b, CheckOptions{SkipJournalReplay: true})
+	requireOneError(t, r.Findings, "a removed record, replay skipped", journalKey(2, 0))
+	// A state with findings does not replay.
+	env = newMemEnv(t)
+	checkFixture(t, env)
+	tamper(t, env.b, nil, [][]byte{tokenKey(tAddr(1))})
+	if r := CheckStoreWith(env.b, CheckOptions{}); !strings.HasPrefix(r.JournalReplay, "not run") {
+		t.Fatalf("mode %q with a finding in the state", r.JournalReplay)
+	}
+}
+
+// TestCheckStoreReplayWithoutCache: past the replay cache's cap the slots
+// are re-listed per record, with the same verdicts.
+func TestCheckStoreReplayWithoutCache(t *testing.T) {
+	saved := replayCacheSlots
+	replayCacheSlots = 0
+	t.Cleanup(func() { replayCacheSlots = saved })
+	env := newMemEnv(t)
+	s := checkFixture(t, env)
+	rewindTo(t, s, 2)
+	must(t, s.SetSlot(tAddr(1), tKey(5), tVal(0)))
+	mustPersist(t, s, 3)
+	if errs := CheckStore(env.b); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	j, _, err := s.readJournal(2)
+	must(t, err)
+	j.slots[0].old[0] ^= 0x01
+	tamper(t, env.b, []KV{{Key: journalKey(2, 0), Value: encodeJournal(j)}}, nil)
+	requireOneError(t, CheckStore(env.b), "a tampered old value, no cache", journalKey(2, 0))
 }

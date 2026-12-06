@@ -28,3 +28,26 @@ func TestRegisteredBefore(t *testing.T) {
 		}
 	}
 }
+
+// TestRegisteredFor (fix round 1, M-2): an order after its token's deploy in
+// the same block executed against a registered token; one before it, or
+// in the block of a token registered by another block's deploy, did not.
+func TestRegisteredFor(t *testing.T) {
+	token := addr(1)
+	tokens := map[[20]byte]stateDB.TokenInfo{token.ByteValue: {RegHeight: 7}}
+	if registeredFor(tokens, token, 7, map[[20]byte]bool{}) {
+		t.Fatal("an order before the deploy in the registering block counted")
+	}
+	if !registeredFor(tokens, token, 7, map[[20]byte]bool{token.ByteValue: true}) {
+		t.Fatal("an order after the deploy in the registering block did not count")
+	}
+	if !registeredFor(tokens, token, 8, map[[20]byte]bool{}) {
+		t.Fatal("an order in a later block did not count")
+	}
+	if registeredFor(tokens, token, 6, map[[20]byte]bool{token.ByteValue: true}) {
+		t.Fatal("an order before the registering block counted")
+	}
+	if registeredFor(tokens, addr(2), 7, map[[20]byte]bool{addr(2).ByteValue: true}) {
+		t.Fatal("a deployed contract that is no registered token counted")
+	}
+}

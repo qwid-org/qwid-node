@@ -34,20 +34,26 @@ package stateDB
 // One corruption gives one error: an error is attributed to one key (the
 // corrupted one, as far as a single fault can be located: a node whose own
 // reference to a child no longer matches is blamed, not every ancestor),
-// and a key is reported once.
+// and a key is reported once. A failed read or listing of the backend is
+// not a finding: the check stops and reports itself incomplete
+// (CheckResult.ReadErrors).
 //
 // Memory: per address, its slots (path, key, value: ~100 B each) and the set
 // of its reached node keys while it is checked; overall, the contract
 // leaves (path, record hash, address: ~100 B per address with EVM state),
 // the code hashes named by records (~60 B each), the heights of the
 // journal chain, and during the undo replay the undo values of the records
-// undone so far (bounded by the journal's size) plus one address's slots at
-// a time. Cost: the replay recomputes the whole contract tree once per
-// journal record that changed anything.
+// undone so far (bounded by the journal's size) plus the slot values of the
+// touched addresses, kept across records up to replayCacheSlots (~150 MB)
+// and re-listed per record past it. Cost: the replay recomputes the whole
+// contract tree once per journal record that changed anything - O(records x
+// contracts); CheckOptions skips the replay or limits it to the newest
+// records.
 
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -62,22 +68,61 @@ const checkMaxErrors = 1000
 // checkPageKeys is the page size of the key listings.
 const checkPageKeys = 256
 
-// CheckStore checks every key of the EVM store over b against the rules of
-// the layout and the committed roots (see the file comment). It only reads
-// b. No error: the store is sound.
+// CheckOptions bound the journal replay, the one part of the check whose
+// cost grows with the journal times the state. The zero value is the full
+// check.
+type CheckOptions struct {
+	// SkipJournalReplay: check the journal chain's structure only (every
+	// record from E to F present, canonical, linked, no stray key) without
+	// undoing the records.
+	SkipJournalReplay bool
+	// JournalDepth > 0: undo only the newest JournalDepth records.
+	JournalDepth int
+}
+
+// CheckResult is the outcome of CheckStoreWith.
+type CheckResult struct {
+	// Findings: corruption found, one error per corrupted key, naming it.
+	Findings []error
+	// ReadErrors: the backend failed a read or a listing (or a listed key
+	// vanished, as beside a running node). The check stopped there: it is
+	// INCOMPLETE, and these are not findings about the store.
+	ReadErrors []error
+	// JournalReplay says what the replay did: "full", "newest N records",
+	// "skipped", or why it did not run.
+	JournalReplay string
+}
+
+// CheckStore is the full check (CheckStoreWith with the zero options): the
+// findings, then the read errors (each starting "could not read"). No
+// error: the store is sound.
 func CheckStore(b Backend) []error {
-	c := &checker{b: b, blamed: map[string]bool{},
+	r := CheckStoreWith(b, CheckOptions{})
+	return append(r.Findings, r.ReadErrors...)
+}
+
+// CheckStoreWith checks every key of the EVM store over b against the rules
+// of the layout and the committed roots (see the file comment). It only
+// reads b.
+func CheckStoreWith(b Backend, opts CheckOptions) CheckResult {
+	c := &checker{b: b, opts: opts, blamed: map[string]bool{},
 		contractVals: map[common.Hash]common.Hash{}, contractAddr: map[common.Hash][20]byte{},
-		codeNamed: map[common.Hash][20]byte{}, badPaths: map[common.Hash]bool{}}
+		codeNamed: map[common.Hash][20]byte{}, badPaths: map[common.Hash]bool{},
+		replayMode: "not run: no journal (the store was never written or EM is unreadable)"}
 	c.run()
-	return c.errs
+	return CheckResult{Findings: c.errs, ReadErrors: c.io, JournalReplay: c.replayMode}
 }
 
 type checker struct {
-	b      Backend
-	errs   []error
-	blamed map[string]bool
-	full   bool
+	b    Backend
+	opts CheckOptions
+	errs []error
+	io   []error // read failures: the check stopped (aborted)
+	// aborted: a read failed; nothing more is checked.
+	aborted    bool
+	replayMode string
+	blamed     map[string]bool
+	full       bool
 	// faults counts every fault found, also those blamed on a key already
 	// reported: a check whose result follows from the ones before it runs
 	// only when they found nothing.
@@ -97,6 +142,9 @@ type checker struct {
 
 // report records one error, blamed on id (once per id), naming key.
 func (c *checker) report(id string, key []byte, format string, args ...any) {
+	if c.aborted {
+		return
+	}
 	c.faults++
 	if c.full || c.blamed[id] {
 		return
@@ -110,6 +158,19 @@ func (c *checker) report(id string, key []byte, format string, args ...any) {
 	c.errs = append(c.errs, fmt.Errorf("key %x: %s", key, fmt.Sprintf(format, args...)))
 }
 
+// ioFail records a failed read of key (or listing under it) and stops the
+// check: a backend failure is never a finding.
+func (c *checker) ioFail(key []byte, format string, args ...any) {
+	if c.aborted {
+		return
+	}
+	c.aborted = true
+	c.io = append(c.io, fmt.Errorf("could not read %x: %s", key, fmt.Sprintf(format, args...)))
+}
+
+// stopped: nothing more is checked (a read failed, or too many errors).
+func (c *checker) stopped() bool { return c.aborted || c.full }
+
 // blame reports an error attributed to key itself.
 func (c *checker) blame(key []byte, format string, args ...any) {
 	c.report(string(key), key, format, args...)
@@ -118,7 +179,7 @@ func (c *checker) blame(key []byte, format string, args ...any) {
 func (c *checker) run() {
 	v, found, err := c.b.GetOptional(metaKey())
 	if err != nil {
-		c.blame(metaKey(), "cannot be read: %v", err)
+		c.ioFail(metaKey(), "%v", err)
 		return
 	}
 	if !found {
@@ -132,16 +193,23 @@ func (c *checker) run() {
 	}
 	c.meta = m
 	if keys, err := c.b.KeysAfter(metaKey(), metaKey(), 1); err != nil {
-		c.blame(metaKey(), "cannot list: %v", err)
+		c.ioFail(metaKey(), "listing: %v", err)
+		return
 	} else if len(keys) > 0 {
 		c.blame(keys[0], "stray key under the EM prefix")
 	}
-	if !c.addressPass() {
+	if !c.addressPass() || c.stopped() {
 		return
 	}
 	c.codePass()
+	if c.stopped() {
+		return
+	}
 	c.contractPass()
-	c.journalPass(c.faults == 0)
+	if c.stopped() {
+		return
+	}
+	c.journalPass()
 }
 
 // storePrefixes are the prefixes of the store besides EM.
@@ -156,7 +224,7 @@ func (c *checker) checkNeverWritten() {
 	for _, p := range storePrefixes {
 		keys, err := c.b.KeysAfter(p[:], nil, 1)
 		if err != nil {
-			c.blame(p[:], "cannot list: %v", err)
+			c.ioFail(p[:], "listing: %v", err)
 			return
 		}
 		if len(keys) > 0 {
@@ -223,6 +291,18 @@ func validNodeSuffix(s []byte) bool {
 	return true
 }
 
+// readFailed records a failed read of a key a listing returned: an error,
+// or the key gone (a node writing beside the read-only open).
+func (c *checker) readFailed(key []byte, found bool, err error) {
+	if err != nil {
+		c.ioFail(key, "%v", err)
+		return
+	}
+	if !found {
+		c.ioFail(key, "listed, then not found (is a node writing to this database?)")
+	}
+}
+
 // ---- per address ----
 
 // addressPass checks every address with an ER, ES, EN or ET key, one
@@ -233,7 +313,7 @@ func (c *checker) addressPass() bool {
 	for _, p := range order {
 		cur[p] = newCursor(c.b, p)
 	}
-	for !c.full {
+	for !c.stopped() {
 		var next *[20]byte
 		for _, p := range order {
 			k := cur[p]
@@ -242,7 +322,7 @@ func (c *checker) addressPass() bool {
 				k.next()
 			}
 			if k.err != nil {
-				c.blame(k.prefix, "cannot list: %v", k.err)
+				c.ioFail(k.prefix, "listing: %v", k.err)
 				return false
 			}
 			if h := k.head(); h != nil {
@@ -283,7 +363,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 		} else {
 			v, found, err := c.b.GetOptional(h)
 			if err != nil || !found {
-				c.blame(h, "cannot be read (found %v): %v", found, err)
+				c.readFailed(h, found, err)
 				return false
 			}
 			rec = v
@@ -301,7 +381,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 		}
 		v, found, err := c.b.GetOptional(h)
 		if err != nil || !found {
-			c.blame(h, "cannot be read (found %v): %v", found, err)
+			c.readFailed(h, found, err)
 			return false
 		}
 		p := PathOf(h[22:])
@@ -334,7 +414,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 		}
 		v, found, err := c.b.GetOptional(h)
 		if err != nil || !found {
-			c.blame(h, "cannot be read (found %v): %v", found, err)
+			c.readFailed(h, found, err)
 			return false
 		}
 		if !bytes.Equal(v, tokenIndexValue) {
@@ -344,7 +424,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 	}
 	for _, p := range [][2]byte{common.EVMRecordDBPrefix, common.EVMSlotDBPrefix, common.EVMStorageNodeDBPrefix, common.EVMTokenIndexDBPrefix} {
 		if cur[p].err != nil {
-			c.blame(cur[p].prefix, "cannot list: %v", cur[p].err)
+			c.ioFail(cur[p].prefix, "listing: %v", cur[p].err)
 			return false
 		}
 	}
@@ -501,7 +581,7 @@ func (w *treeWalk) node(d int, at common.Hash, want common.Hash, holder []byte) 
 	}
 	v, found, err := w.c.b.GetOptional(key)
 	if err != nil {
-		w.c.blame(key, "cannot be read: %v", err)
+		w.c.ioFail(key, "%v", err)
 		return childResult{ok: true, blamed: true}
 	}
 	if !found {
@@ -613,7 +693,7 @@ func withBit(p common.Hash, i int, v byte) common.Hash {
 func (c *checker) codePass() {
 	seen := map[common.Hash]bool{}
 	k := newCursor(c.b, common.EVMCodeDBPrefix)
-	for h := k.head(); h != nil && !c.full; h = k.head() {
+	for h := k.head(); h != nil && !c.stopped(); h = k.head() {
 		k.next()
 		if len(h) != 2+common.HashLength {
 			c.blame(h, "malformed code key")
@@ -622,7 +702,7 @@ func (c *checker) codePass() {
 		hash := common.Hash(h[2:])
 		v, found, err := c.b.GetOptional(h)
 		if err != nil || !found {
-			c.blame(h, "cannot be read (found %v): %v", found, err)
+			c.readFailed(h, found, err)
 			return
 		}
 		seen[hash] = true
@@ -637,7 +717,7 @@ func (c *checker) codePass() {
 		}
 	}
 	if k.err != nil {
-		c.blame(k.prefix, "cannot list: %v", k.err)
+		c.ioFail(k.prefix, "listing: %v", k.err)
 		return
 	}
 	hashes := make([]common.Hash, 0, len(c.codeNamed))
@@ -658,7 +738,7 @@ func (c *checker) codePass() {
 func (c *checker) contractPass() {
 	nodes := map[string][]byte{}
 	k := newCursor(c.b, common.EVMContractNodeDBPrefix)
-	for h := k.head(); h != nil && !c.full; h = k.head() {
+	for h := k.head(); h != nil && !c.stopped(); h = k.head() {
 		k.next()
 		if !validNodeSuffix(h[2:]) {
 			c.blame(h, "malformed contract-tree node key")
@@ -667,7 +747,7 @@ func (c *checker) contractPass() {
 		nodes[string(h[2:])] = h
 	}
 	if k.err != nil {
-		c.blame(k.prefix, "cannot list: %v", k.err)
+		c.ioFail(k.prefix, "listing: %v", k.err)
 		return
 	}
 	before := c.faults
@@ -698,17 +778,34 @@ func (c *checker) contractPass() {
 
 // ---- the journal ----
 
-// journalPass walks the chain from E down to F; with replay set it also
-// undoes each record in memory and checks the root it names.
-func (c *checker) journalPass(replay bool) {
+// journalPass walks the chain from E down to F and, unless the options or
+// a fault found before say otherwise, undoes each record in memory and
+// checks the root it names.
+func (c *checker) journalPass() {
+	replay := true
+	switch {
+	case c.opts.SkipJournalReplay:
+		replay, c.replayMode = false, "skipped (structure only)"
+	case c.faults > 0:
+		replay, c.replayMode = false, "not run: the current state has findings"
+	case c.opts.JournalDepth > 0:
+		c.replayMode = fmt.Sprintf("newest %d records", c.opts.JournalDepth)
+	default:
+		c.replayMode = "full"
+	}
 	s := &Store{b: c.b, meta: c.meta} // readJournal reads the backend only
 	chain := map[int64]int{}          // height -> chunks
 	brokenAt := int64(-2)             // heights at or below are not known to the chain
 	rp := &replayState{c: c, addrs: map[[20]byte]*replayAddr{}, root: c.meta.root}
-	for h := c.meta.height; h > c.meta.floor && !c.full; {
+	replayed := 0
+	for h := c.meta.height; h > c.meta.floor && !c.stopped(); {
 		key := journalKey(h, 0)
 		j, chunks, err := s.readJournal(h)
 		if err != nil {
+			if !errors.Is(err, ErrRewindRefused) { // a backend failure
+				c.ioFail(key, "journal record of height %d: %v", h, err)
+				return
+			}
 			c.blame(key, "journal record of height %d (on the chain from E = %d): %v", h, c.meta.height, err)
 			brokenAt = h
 			break
@@ -724,21 +821,29 @@ func (c *checker) journalPass(replay bool) {
 				c.blame(key, "the record of %d says it created code %x, which no record names", h, ch)
 			}
 		}
+		if replay && c.opts.JournalDepth > 0 && replayed == c.opts.JournalDepth {
+			replay = false
+		}
 		if replay {
+			replayed++
 			got, err := rp.undo(&j)
 			switch {
 			case err != nil:
-				c.blame(key, "undoing the record of %d: %v", h, err)
-				replay = false
+				c.ioFail(key, "undoing the record of %d: %v", h, err)
+				return
 			case got != j.prevRoot:
 				c.blame(key, "the record of %d names evmRoot %x for height %d, undoing it gives %x", h, j.prevRoot, j.prevHeight, got)
 				replay = false
+				c.replayMode += fmt.Sprintf(" (stopped at the mismatch at %d)", h)
 			}
 		}
 		h = j.prevHeight
 	}
+	if c.stopped() {
+		return
+	}
 	k := newCursor(c.b, common.EVMUndoDBPrefix)
-	for key := k.head(); key != nil && !c.full; key = k.head() {
+	for key := k.head(); key != nil && !c.stopped(); key = k.head() {
 		k.next()
 		if len(key) != 2+12 {
 			c.blame(key, "malformed journal key")
@@ -755,7 +860,7 @@ func (c *checker) journalPass(replay bool) {
 		c.blame(key, "stray: not part of the journal chain from E = %d down to F = %d", c.meta.height, c.meta.floor)
 	}
 	if k.err != nil {
-		c.blame(k.prefix, "cannot list: %v", k.err)
+		c.ioFail(k.prefix, "listing: %v", k.err)
 	}
 }
 
@@ -766,13 +871,23 @@ type replayAddr struct {
 	fields      recFields
 	storageRoot common.Hash
 	overrides   map[common.Hash]common.Hash
+	// vals: the address's slot values (by path) at the height reached, kept
+	// across records while the replay's cache has room (nil: not loaded;
+	// uncached: over the cap, re-listed from ES at every change).
+	vals     map[common.Hash]common.Hash
+	uncached bool
 }
+
+// replayCacheSlots caps the slot values the replay keeps across records
+// (~150 B each); past it an address's slots are re-listed per record.
+var replayCacheSlots = 1 << 20
 
 // replayState undoes journal records in memory over the stored state.
 type replayState struct {
-	c     *checker
-	addrs map[[20]byte]*replayAddr
-	root  common.Hash // evmRoot at the height reached
+	c      *checker
+	addrs  map[[20]byte]*replayAddr
+	root   common.Hash // evmRoot at the height reached
+	cached int         // slot values held in replayAddr.vals
 }
 
 func (r *replayState) addr(a [20]byte) (*replayAddr, error) {
@@ -806,6 +921,9 @@ func (r *replayState) undo(j *journalRecord) (common.Hash, error) {
 			return common.Hash{}, err
 		}
 		ra.overrides[e.key] = e.old
+		if ra.vals != nil {
+			ra.vals[PathOf(e.key[:])] = e.old // zero: ReferenceRoot leaves it out
+		}
 		touched[e.addr], storage[e.addr] = true, true
 	}
 	for _, e := range j.records {
@@ -820,7 +938,7 @@ func (r *replayState) undo(j *journalRecord) (common.Hash, error) {
 		return r.root, nil
 	}
 	for a := range storage {
-		root, err := r.storageRoot(a, r.addrs[a].overrides)
+		root, err := r.storageRoot(a, r.addrs[a])
 		if err != nil {
 			return common.Hash{}, err
 		}
@@ -839,8 +957,12 @@ func (r *replayState) undo(j *journalRecord) (common.Hash, error) {
 }
 
 // storageRoot is the naive storage root of a: its stored slots with the
-// overrides (zero: absent).
-func (r *replayState) storageRoot(a [20]byte, overrides map[common.Hash]common.Hash) (common.Hash, error) {
+// overrides (zero: absent). The values are listed from ES once and kept
+// while the cache has room.
+func (r *replayState) storageRoot(a [20]byte, ra *replayAddr) (common.Hash, error) {
+	if ra.vals != nil {
+		return ReferenceRoot(StorageTreeTags, ra.vals), nil
+	}
 	vals := map[common.Hash]common.Hash{}
 	prefix := prefixed(common.EVMSlotDBPrefix, a[:])
 	var after []byte
@@ -861,8 +983,14 @@ func (r *replayState) storageRoot(a [20]byte, overrides map[common.Hash]common.H
 		}
 		after = keys[len(keys)-1]
 	}
-	for k, v := range overrides {
+	for k, v := range ra.overrides {
 		vals[PathOf(k[:])] = v // zero: ReferenceRoot leaves it out
+	}
+	if !ra.uncached && r.cached+len(vals) <= replayCacheSlots {
+		ra.vals = vals
+		r.cached += len(vals)
+	} else {
+		ra.uncached = true
 	}
 	return ReferenceRoot(StorageTreeTags, vals), nil
 }

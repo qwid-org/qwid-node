@@ -7,8 +7,9 @@
 //	B. a height at which more than one escrow transfer fell due (STATE-04: the
 //	   settlement order is now height-then-hash; it matters only where one
 //	   transfer depended on another - those groups are marked DEPENDENT);
-//	C. a DEX order naming a contract that was not a registered token (EVM-05:
-//	   its balanceOf is no longer called);
+//	C. a DEX order naming a contract that was not a registered token when it
+//	   executed - registered neither by an earlier block nor by a deployment
+//	   earlier in the same block (EVM-05: its balanceOf is no longer called);
 //	D. a registered token whose name or symbol is not clean UTF-8 (EVM-04).
 //
 // Usage:
@@ -116,6 +117,20 @@ func registeredBefore(tokens map[[20]byte]stateDB.TokenInfo, contract common.Add
 	return ok && ti.RegHeight <= height-1
 }
 
+// registeredFor answers whether a DEX order naming contract in the block at
+// height executed against a registered token: registered before the block,
+// or registered by the block itself through a deployment placed EARLIER in
+// it (deployedEarlier: the contracts the block's transactions before the
+// order created) - block application runs the transactions in order and
+// registers a token at its deploying transaction.
+func registeredFor(tokens map[[20]byte]stateDB.TokenInfo, contract common.Address, height int64, deployedEarlier map[[20]byte]bool) bool {
+	if registeredBefore(tokens, contract, height) {
+		return true
+	}
+	ti, ok := tokens[contract.ByteValue]
+	return ok && ti.RegHeight == height && deployedEarlier[contract.ByteValue]
+}
+
 func short(b []byte) string { return fmt.Sprintf("%x", b) }
 
 func main() {
@@ -183,6 +198,7 @@ func main() {
 			unread++
 			continue
 		}
+		deployedEarlier := map[[20]byte]bool{} // contracts created by this block so far
 		for _, hash := range block.GetBlockTransactionsHashes() {
 			tx, err := loadTx(hash.GetBytes())
 			if err != nil {
@@ -201,11 +217,17 @@ func main() {
 
 			if isDexOrder(tx) {
 				dexOrders++
-				if !registeredBefore(tokens, tx.ContractAddress, h) {
+				if !registeredFor(tokens, tx.ContractAddress, h, deployedEarlier) {
 					findings++
 					fmt.Printf("C block %d tx %s sender %s: DEX order names contract %s, not a registered token before this block\n",
 						h, short(hash.GetBytes()), sender.GetHex(), tx.ContractAddress.GetHex())
 				}
+			}
+
+			// A deployment's stored body carries the contract it created
+			// (an execution output, written by block application).
+			if tx.TxData.Recipient == common.EmptyAddress() && tx.ContractAddress.ByteValue != ([20]byte{}) {
+				deployedEarlier[tx.ContractAddress.ByteValue] = true
 			}
 
 			if accountsLoaded {
