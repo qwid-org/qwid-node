@@ -57,3 +57,26 @@ func TestBadProofIsIntrinsic(t *testing.T) {
 		}
 	}
 }
+
+// Without the ChainTag no proof of possession can be judged: the message it
+// signs cannot be formed. That is this node's state, not the source's fault,
+// so the relaying peer is not charged - as on the signature path.
+func TestProofWithoutTagIsNotIntrinsic(t *testing.T) {
+	settledHeight(t)
+	sender, x := m1NewKey(t), m1NewKey(t)
+	m1Fund(t, []common.Address{sender.addr})
+	sender.register(t)
+	pk := x.enclosed(t, sender.addr)
+	tx := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sender.addr, SendingTime: 1, Nonce: 3},
+		TxData:  transactionsDefinition.TxData{Pubkey: pk},
+		Height:  common.GetHeight(), GasPrice: 1,
+	}
+	tx.TxData.Recipient, tx.TxData.OptData = transactionsDefinition.VouchedRegistration(pk, []byte{0, 1, 2, 3})
+	tx.GasUsage = tx.MinGasUsage()
+	sender.sign(t, &tx)
+	common.ClearChainTagForTest(t)
+	if intrinsicVerifyFailure(tx) {
+		t.Fatal("a proof of possession was charged as an intrinsic failure while the ChainTag is unset")
+	}
+}

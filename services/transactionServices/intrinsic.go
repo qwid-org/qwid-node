@@ -108,5 +108,15 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 	if expLen, err := oqs.PubKeyLength(scheme); err != nil || expLen != len(pk.GetBytes()) {
 		return false
 	}
+	// The message the proof signs cannot be formed without the ChainTag:
+	// that is this node's state, no fault of the source - as on the
+	// signature path above.
+	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	if err != nil {
+		return false
+	}
+	if _, err := common.KeyPossessionMessage(t.GetSenderAddress(), keyID); err != nil {
+		return false
+	}
 	return t.KeyPossessionRefusal(common.SigName(), common.SigName2()) != nil
 }
