@@ -43,7 +43,38 @@ func storeSnapshotsUpTo(t *testing.T, height int64) {
 	for h := int64(0); h <= height; h++ {
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		// A node holds the block of every height it has state for; a rewind
+		// reads the target's signature schemes from it.
+		storeTestBlock(t, h, 0, 0)
 	}
+}
+
+// storeTestBlock stores a minimal block at height h declaring supply and the
+// fees collected so far.
+func storeTestBlock(t *testing.T, h, supply, fees int64) {
+	t.Helper()
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
+	require.NoError(t, err)
+	bl := blocks.Block{
+		BaseBlock: blocks.BaseBlock{
+			BaseHeader: blocks.BaseHeader{
+				DelegatedAccount: common.EmptyAddress(),
+				OperatorAccount:  common.EmptyAddress(),
+				Height:           h,
+				Encryption1:      []byte{},
+				Encryption2:      []byte{},
+				SignatureMessage: []byte{1, 2, 3},
+				Signature:        sig,
+			},
+			Supply:          supply,
+			PriceOracleData: []byte{},
+			RandOracleData:  []byte{},
+		},
+		TransactionsHashes: []common.Hash{},
+		BlockFee:           fees,
+	}
+	bl.BlockHash = common.GetHashFromBytes([]byte{byte(h), byte(h >> 8), 0xbe, 0xef})
+	require.NoError(t, bl.StoreBlock())
 }
 
 func TestRestorableHeight(t *testing.T) {
@@ -115,28 +146,7 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
 
-		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
-		require.NoError(t, err)
-		bl := blocks.Block{
-			BaseBlock: blocks.BaseBlock{
-				BaseHeader: blocks.BaseHeader{
-					DelegatedAccount: common.EmptyAddress(),
-					OperatorAccount:  common.EmptyAddress(),
-					Height:           h,
-					Encryption1:      []byte{},
-					Encryption2:      []byte{},
-					SignatureMessage: []byte{1, 2, 3},
-					Signature:        sig,
-				},
-				Supply:          supply,
-				PriceOracleData: []byte{},
-				RandOracleData:  []byte{},
-			},
-			TransactionsHashes: []common.Hash{},
-			BlockFee:           fees,
-		}
-		bl.BlockHash = common.GetHashFromBytes([]byte{byte(h), byte(h >> 8), 0xbe, 0xef})
-		require.NoError(t, bl.StoreBlock())
+		storeTestBlock(t, h, supply, fees)
 	}
 }
 
@@ -232,4 +242,33 @@ func TestResetDropsOracleSubmissionsAboveTheNewTip(t *testing.T) {
 	if err := voting.SaveVotesEncryption1([]byte{2}, 5, da, 1000); err != nil {
 		t.Fatalf("a fresh vote was refused after the rewind: %v", err)
 	}
+}
+
+// GOV-04 fix round 1: a rewind whose target block's scheme config cannot be
+// read fails like one whose state cannot be restored - the node stays where
+// it was (in sync mode), never on the target's state with the abandoned
+// branch's schemes.
+func TestResetFailsWhenTheTargetsSchemesCannotBeSet(t *testing.T) {
+	logger.InitLogger()
+	withTempDB(t)
+	blocks.InitStateDB()
+	storeChainWithBalances(t, 10, 0, 1_000_000, nil)
+	bl, err := blocks.LoadBlock(4)
+	require.NoError(t, err)
+	bl.BaseBlock.BaseHeader.Encryption1 = []byte{0xff}
+	require.NoError(t, bl.StoreBlock())
+
+	savedHeight, savedSyncing := common.GetHeight(), common.IsSyncing.Load()
+	t.Cleanup(func() {
+		common.SetHeight(savedHeight)
+		common.IsSyncing.Store(savedSyncing)
+	})
+	common.SetHeight(10)
+	common.IsSyncing.Store(false)
+	ResetAccountsAndBlocksSync(4)
+
+	assert.Equal(t, int64(10), common.GetHeight(), "the rewind went on without the target's schemes")
+	assert.True(t, common.IsSyncing.Load(), "a failed rewind leaves the node in sync mode")
+	_, err = blocks.LoadBlock(10)
+	assert.NoError(t, err, "a failed rewind removed blocks")
 }

@@ -125,14 +125,47 @@ type genesisIdentity struct {
 	address common.Address
 }
 
-// genesisSigNames are the signature schemes of genesis' two slots: the
-// compiled defaults (crypto/oqs NewConfigEnc1/2, from which common's init sets
-// the configuration a fresh node starts with); genesis.json names none. A
-// genesis key's length is judged against them (GOV-04), never against the
-// process-wide configuration, which on a node that has followed the chain
-// holds its later schemes.
+// genesisSchemes are the signature schemes of genesis' two slots: the
+// compiled defaults (crypto/oqs NewConfigEnc1/2, from which common's init
+// sets the configuration a fresh node starts with); genesis.json names none.
+// Everything genesis judges by scheme - its keys' lengths, its header's
+// scheme bytes, its header and transaction signatures - reads them here,
+// never the process-wide configuration (GOV-04), which on a node that has
+// followed the chain holds its later schemes.
+func genesisSchemes() (*oqs.ConfigEnc, *oqs.ConfigEnc) {
+	return oqs.NewConfigEnc1(), oqs.NewConfigEnc2()
+}
+
+// genesisSigNames are the names of genesisSchemes.
 func genesisSigNames() (string, string) {
-	return oqs.NewConfigEnc1().SigName, oqs.NewConfigEnc2().SigName
+	c1, c2 := genesisSchemes()
+	return c1.SigName, c2.SigName
+}
+
+// genesisSigName is genesisSigNames' name of one slot.
+func genesisSigName(primary bool) string {
+	n1, n2 := genesisSigNames()
+	return common.SchemeOfSlot(primary, n1, n2)
+}
+
+// genesisSchemesRefusal says why genesis cannot start on these two schemes
+// (nil when it can): a key's slot is told by its length
+// (common.PubKeyInSlots), so the two slots never run schemes of one
+// public-key length - slot 2 would be unregistrable. Scheme replacements keep
+// the rule (blocks.checkEncryptionChangeShape).
+func genesisSchemesRefusal(sigName, sigName2 string) error {
+	l1, err := oqs.PubKeyLength(sigName)
+	if err != nil {
+		return fmt.Errorf("genesis primary scheme %q: %w", sigName, err)
+	}
+	l2, err := oqs.PubKeyLength(sigName2)
+	if err != nil {
+		return fmt.Errorf("genesis secondary scheme %q: %w", sigName2, err)
+	}
+	if l1 == l2 {
+		return fmt.Errorf("genesis schemes %q and %q have one public-key length (%d): the slots must differ in it", sigName, sigName2, l1)
+	}
+	return nil
 }
 
 // genesisKey decodes one public key of a genesis entry for its slot.
@@ -241,6 +274,9 @@ func KeysOfWallet(w *wallet.Wallet) (WalletKeys, error) {
 // Staking entries without keys stay bare addresses, as do genesis
 // transaction recipients: their owners open them on chain.
 func deriveGenesisIdentities(g Genesis) (genesisIdentity, map[int]genesisIdentity, error) {
+	if err := genesisSchemesRefusal(genesisSigNames()); err != nil {
+		return genesisIdentity{}, nil, err
+	}
 	op, err := genesisIdentityOf("operator", g.OperatorPubKey, g.OperatorPubKey2)
 	if err != nil {
 		return genesisIdentity{}, nil, err
@@ -454,7 +490,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	if err == nil {
 		bh.Signature = signature
 	}
-	if err != nil || !bh.Verify(common.SigName(), common.SigName2(), false, false) {
+	if err != nil || !bh.Verify(genesisSigName(true), genesisSigName(false), false, false) {
 		myWallet := wallet.GetActiveWallet()
 		if myWallet != nil && bytes.Equal(myWallet.MainAddress.GetBytes(), addressOp1.GetBytes()) {
 			// The genesis header signs the tagged message like every header
@@ -508,11 +544,16 @@ func genesisRecipient(genTx GenesisTransactions) (common.Address, error) {
 // consensus parameters genesis sets (applyGenesisParams) and the database
 // not at all; root is the merkle root of the genesis transactions.
 func genesisBaseBlock(genesis Genesis, operator common.Address, root common.Hash) (blocks.BaseBlock, error) {
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
+	// The schemes of genesisSchemes: the primary live (pause byte 0) and the
+	// spare paused (pause byte 1, derived from the live primary) - the bytes
+	// every genesis had when a fresh node built it from its configuration,
+	// now independent of the process.
+	c1, c2 := genesisSchemes()
+	enc1, err := oqs.GenerateBytesFromParams(c1.SigName, c1.PubKeyLength, c1.PrivateKeyLength, c1.SignatureLength, false)
 	if err != nil {
 		return blocks.BaseBlock{}, fmt.Errorf("cannot generate encryption bytes: %w", err)
 	}
-	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
+	enc2, err := oqs.GenerateBytesFromParams(c2.SigName, c2.PubKeyLength, c2.PrivateKeyLength, c2.SignatureLength, true)
 	if err != nil {
 		return blocks.BaseBlock{}, fmt.Errorf("cannot generate encryption bytes: %w", err)
 	}
@@ -685,7 +726,7 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 	}
 	t.Signature = signature
 
-	if t.VerifyGenesis(common.SigName(), common.SigName2(), false, false) == false {
+	if t.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false) == false {
 		// As for the header: only the operator's own node prints the
 		// signature genesis.json needs (S9-06).
 		myWallet := wallet.GetActiveWallet()
@@ -762,7 +803,7 @@ func SignConfig(g *Genesis, w *wallet.Wallet) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, fmt.Errorf("cannot sign the genesis header: %w", err)
 	}
-	if !wallet.Verify(msg, sig.GetBytes(), op.first.GetBytes(), common.SigName(), common.SigName2(), false, false) {
+	if !wallet.Verify(msg, sig.GetBytes(), op.first.GetBytes(), genesisSigName(true), genesisSigName(false), false, false) {
 		return [32]byte{}, fmt.Errorf("the genesis header signature does not verify with operator_pub_key")
 	}
 	g.Signature = sig.GetHex()
@@ -815,7 +856,7 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 		if tx.Signature, err = common.GetSignatureFromString(genTx.Signature, op.address); err != nil {
 			return fmt.Errorf("transactions[%d]: signature: %w", i, err)
 		}
-		if !tx.VerifyGenesis(common.SigName(), common.SigName2(), false, false) {
+		if !tx.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false) {
 			return fmt.Errorf("transactions[%d] (account %s) does not verify as the node verifies it "+
 				"(is the recipient an ordinary address, not a delegated, reward or DEX account?)", i, genTx.Account)
 		}
@@ -836,7 +877,7 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 	if bh.Signature, err = common.GetSignatureFromString(g.Signature, op.address); err != nil {
 		return fmt.Errorf("header signature: %w", err)
 	}
-	if !bh.Verify(common.SigName(), common.SigName2(), false, false) {
+	if !bh.Verify(genesisSigName(true), genesisSigName(false), false, false) {
 		return fmt.Errorf("the genesis header signature does not verify as the node verifies it")
 	}
 	return nil

@@ -193,6 +193,17 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) {
 	// to the new target) before anything is deleted.
 	keepSuffixBeforeRewind(height, adopt)
 
+	// The target's signature schemes, read before any state changes (GOV-04
+	// fix round 1): a target whose config cannot be read fails the rewind,
+	// as a state that cannot be restored does, rather than leaving the node
+	// on the target's state with the abandoned branch's schemes.
+	enc1, enc2, err := blocks.EncryptionConfigsOfBlock(height)
+	if err != nil {
+		logger.GetLogger().Println("cannot read the signature schemes of block", height, ":", err,
+			"- cannot rewind, staying in sync mode")
+		common.IsSyncing.Store(true)
+		return
+	}
 	if err := account.LoadAccounts(height); err != nil {
 		logger.GetLogger().Println("cannot load accounts at height", height, ":", err,
 			"- cannot rewind, staying in sync mode")
@@ -227,11 +238,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) {
 	if err != nil {
 		logger.GetLogger().Println(err)
 	}
-	// A failure here leaves the encryption config as-is; that is recoverable and
-	// must not abort the rewind, otherwise the height stays on the forked chain.
-	if err := blocks.SetEncryptionFromBlock(height); err != nil {
-		logger.GetLogger().Println("cannot set encryption from block", height, ":", err, "- continuing rewind")
-	}
+	blocks.ApplyEncryptionConfigs(enc1, enc2)
 	hd, err := account.LastHeightStoredInDexAccounts()
 	if err != nil {
 		logger.GetLogger().Println(err)

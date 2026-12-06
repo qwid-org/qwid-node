@@ -160,6 +160,12 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool) (bo
 		return false, fmt.Errorf("both slots cannot hold %q", next.SigName)
 	}
 	if next.SigName != cur.SigName {
+		// A key's slot is told by its length (common.PubKeyInSlots, GOV-04):
+		// a scheme of the other slot's key length would leave one slot's keys
+		// unregistrable. A rule from genesis, which refuses such defaults.
+		if sameKeyLength(next.SigName, other.SigName) {
+			return false, fmt.Errorf("replacement scheme %q has the public-key length of %q in the other slot", next.SigName, other.SigName)
+		}
 		if !cur.IsPaused {
 			return false, fmt.Errorf("pause %q before replacing it with %q", cur.SigName, next.SigName)
 		}
@@ -481,3 +487,12 @@ func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, prim
 
 // IsNoChange reports whether a refusal only means the vote equals the parent.
 func IsNoChange(err error) bool { return err == errNoChange }
+
+// sameKeyLength reports whether schemes a and b have one public-key length,
+// or either is unknown to liboqs (refused all the same: its length cannot be
+// told apart).
+func sameKeyLength(a, b string) bool {
+	la, errA := oqs.PubKeyLength(a)
+	lb, errB := oqs.PubKeyLength(b)
+	return errA != nil || errB != nil || la == lb
+}

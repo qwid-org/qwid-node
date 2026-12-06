@@ -471,6 +471,26 @@ func (tx *Transaction) VerifyGenesis(sigName, sigName2 string, isPausedTmp, isPa
 }
 
 func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp, isPaused2Tmp bool, asOf int64) bool {
+	// An enclosed key's slot and id are the ones the schemes of the parent
+	// (sigName/sigName2) give it, never the slot PubKey.Init picked by this
+	// process's configuration (GOV-04): everything below - the opening, the
+	// vouched and committed-spare shapes, the reveals - reads the key from
+	// this copy. A key of neither slot's scheme is refused here (QWID-2026-16:
+	// PubKeyToAddress hashes any input, so junk of any length would otherwise
+	// derive a valid-looking id and bloat the pubkey trie and decode cache).
+	if len(tx.TxData.Pubkey.GetBytes()) > 0 {
+		pk, err := common.PubKeyInSlots(tx.TxData.Pubkey, sigName, sigName2)
+		if err != nil {
+			sender := tx.GetSenderAddress()
+			if ok, skipped := shouldLogVerifyFailure(sender); ok {
+				logger.GetLogger().Printf("Verify: sender %s enclosed a key: %v%s", sender.GetHex(), err, suppressedNote(skipped))
+			}
+			return false
+		}
+		cp := *tx
+		cp.TxData.Pubkey = pk
+		tx = &cp
+	}
 	recipientAddress := tx.TxData.Recipient
 	n, err := account.IntDelegatedAccountFromAddress(recipientAddress)
 	switch kind {
@@ -732,22 +752,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// carried are folded into the single line each failure below reports,
 		// so nothing is lost except the volume an attacker could conjure.
 
-		// Use the pubkey's own Primary flag for address derivation
+		// The key's slot, settled against the parent's schemes at the top
+		// (common.PubKeyInSlots, GOV-04), as is its length.
 		pkPrimary := pk.Primary
-		// QWID-2026-16: a newly enclosed key may only register if its byte
-		// length is the public-key length of the scheme of its slot as of the
-		// parent - sigName/sigName2, never this process's configuration, and
-		// no grace for a scheme the parent replaced (GOV-04). PubKeyToAddress hashes
-		// any input, so without this an attacker enclosing megabytes of junk
-		// would derive a valid-looking address and, once in a block, bloat the
-		// pubkey trie and decode cache with a key no scheme can ever verify.
-		if !common.IsValidPubKeyLength(len(pkb), pkPrimary, sigName, sigName2) {
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: sender %s enclosed a key of length %d, no key of its slot's scheme %s%s",
-					senderAddr.GetHex(), len(pkb), common.SchemeOfSlot(pkPrimary, sigName, sigName2), suppressedNote(skipped))
-			}
-			return false
-		}
 		pkAddr, err := common.PubKeyToAddress(pkb, pkPrimary)
 		if err != nil {
 			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {

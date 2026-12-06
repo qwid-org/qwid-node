@@ -160,7 +160,10 @@ A key's length is valid when it is the length of the scheme in its slot as of th
 parent block. The process-wide "old configuration" leaves every consensus path
 (`Verify`, recovery reveal, key storage at block application). No grace window for a
 superseded scheme's keys (builder's call: pools are flushed on a scheme change anyway,
-and an address reveal's old key has its own scheme check).
+and an address reveal's old key has its own scheme check). The key's slot is told by its length against the parent's
+schemes, so the two slots never run schemes of one public-key length: genesis
+refuses such defaults and a replacement with the other slot's key length is
+refused (fix round 1).
 
 ### 4. Account policies mature (policy lock)
 

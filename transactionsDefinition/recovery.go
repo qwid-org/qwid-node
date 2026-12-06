@@ -233,10 +233,8 @@ func (tx *Transaction) verifyRecoveryReveal(msg []byte, sigName, sigName2 string
 	}
 	pk := tx.TxData.Pubkey
 	pkb := pk.GetBytes()
-	// The revealed (new) key: of its slot's scheme as of the parent (GOV-04).
-	if !common.IsValidPubKeyLength(len(pkb), pk.Primary, sigName, sigName2) {
-		return fmt.Errorf("revealed key length %d is no key of its slot's scheme %s", len(pkb), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
-	}
+	// The revealed (new) key's slot and length: set from the parent's schemes
+	// by verify (common.PubKeyInSlots, GOV-04), the only caller.
 	pkAddr, acc, err := tx.revealedKey(asOf)
 	if err != nil {
 		return err

@@ -214,6 +214,43 @@ func IsValidPubKeyLength(n int, primary bool, sigName, sigName2 string) bool {
 	return err == nil && l == n
 }
 
+// KeySlotOf is the slot a public key of n bytes belongs to in the
+// configuration whose slots carry sigName (primary) and sigName2: slot 1
+// when n is the primary scheme's key length, otherwise slot 2 when it is the
+// secondary's; ok=false when it is neither. The two slots never run schemes
+// of one key length (refused at genesis and in a scheme replacement), so the
+// length tells the slot.
+func KeySlotOf(n int, sigName, sigName2 string) (primary bool, ok bool) {
+	if IsValidPubKeyLength(n, true, sigName, sigName2) {
+		return true, true
+	}
+	if IsValidPubKeyLength(n, false, sigName, sigName2) {
+		return false, true
+	}
+	return false, false
+}
+
+// PubKeyInSlots is pk with its slot (Primary) and id (Address) as the
+// configuration with sigName/sigName2 assigns them (KeySlotOf), an error when
+// its length is no key of either slot's scheme. Every consensus path that
+// uses an enclosed key's slot takes it from here with the PARENT's names
+// (GOV-04): PubKey.Init picks the slot by this process's configuration,
+// which differs between nodes and from the parent's.
+func PubKeyInSlots(pk PubKey, sigName, sigName2 string) (PubKey, error) {
+	primary, ok := KeySlotOf(len(pk.ByteValue), sigName, sigName2)
+	if !ok {
+		return PubKey{}, fmt.Errorf("a %d-byte key is no key of %s or %s", len(pk.ByteValue), sigName, sigName2)
+	}
+	addr, err := PubKeyToAddress(pk.ByteValue, primary)
+	if err != nil {
+		return PubKey{}, err
+	}
+	out := pk
+	out.Primary = primary
+	out.Address = addr
+	return out, nil
+}
+
 func PrivateKeyLength() int {
 	encryptionConfigInstance.mu.RLock()
 	defer encryptionConfigInstance.mu.RUnlock()

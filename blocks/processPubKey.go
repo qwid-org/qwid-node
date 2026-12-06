@@ -30,6 +30,11 @@ func StoreAddress(mainAddress common.Address, pk common.PubKey) error {
 
 func AddNewPubKeyToActiveWallet(sigName string, primary bool, height int64) error {
 	w := wallet.GetActiveWallet()
+	if w == nil {
+		// A process without a wallet (tools, tests) follows the chain's
+		// config all the same; there is just no key to derive.
+		return fmt.Errorf("no active wallet to adopt %q", sigName)
+	}
 	if w.GetSigName(primary) != sigName {
 		// The scheme name is switched by AddNewEncryptionToActiveWallet itself,
 		// under the wallet lock and only on success (S5-03): setting it here,
@@ -185,10 +190,13 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey, sigName, sigName2 string) error
 
 // ProcessBlockPubKey : store pubkey on each transaction
 func ProcessBlockPubKey(block, lastBlock Block) error {
-	// A key's length is judged against the scheme of its slot as of the
-	// parent (GOV-04): the parent's header, never the process-wide
-	// configuration, which in a sync batch is the pre-batch one and on a
-	// restarted node lacks the history a continuous node went through.
+	// A key's slot, id and length come from the schemes of the parent
+	// (GOV-04): the parent's header, never the process-wide configuration,
+	// which PubKey.Init decoded the key under. Block application installs
+	// each block's config in the process (ProcessBlockEncryption, in a sync
+	// batch too), but a node whose process config ever differs from the
+	// header - a failed restore, a skipped change - must not assign another
+	// slot and split.
 	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
 	if err != nil {
 		return fmt.Errorf("cannot read the schemes of block %d: %w", lastBlock.GetHeader().Height, err)
@@ -200,11 +208,16 @@ func ProcessBlockPubKey(block, lastBlock Block) error {
 			//transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], txh.GetBytes())
 			return err
 		}
-		pk := t.TxData.Pubkey
 		// Skip if pubkey bytes are empty (no pubkey included in transaction)
-		if len(pk.GetBytes()) == 0 {
+		if len(t.TxData.Pubkey.GetBytes()) == 0 {
 			continue
 		}
+		pk, err := common.PubKeyInSlots(t.TxData.Pubkey, sigName, sigName2)
+		if err != nil {
+			// Verify refused it as of the same parent: not in a checked block.
+			return fmt.Errorf("tx %s: %w", txh.GetHex(), err)
+		}
+		t.TxData.Pubkey = pk
 		// One line per registration, not the fifteen this used to emit. Every
 		// fact those lines carried is either in the summary below or in the
 		// error that reports the failure, and each error names the transaction
@@ -213,16 +226,6 @@ func ProcessBlockPubKey(block, lastBlock Block) error {
 		// back to back while syncing one, which is where the volume hurt.
 		senderAddr := t.GetSenderAddress()
 
-		zeroBytes := make([]byte, common.AddressLength)
-		// Derive address from pubkey bytes if not set
-		if bytes.Equal(pk.Address.GetBytes(), zeroBytes) {
-			derivedAddr, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
-			if err != nil {
-				logger.GetLogger().Printf("ERROR: tx %s carries a pubkey whose address cannot be derived: %v", txh.GetHex(), err)
-				continue
-			}
-			pk.Address = derivedAddr
-		}
 		// A key with no identity named is not registered: an identity is no
 		// longer the key's own address (stage 2B), and Verify requires every
 		// enclosed key to name its sender - the check below skips it.

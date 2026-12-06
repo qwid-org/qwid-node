@@ -92,3 +92,32 @@ func TestGOV04LengthOfTheSlotsScheme(t *testing.T) {
 		t.Fatal("a length was accepted for a scheme liboqs does not know")
 	}
 }
+
+// The slot of a key is told by its length in the given configuration, not
+// by the slot PubKey.Init picked from the process's.
+func TestGOV04PubKeyInSlots(t *testing.T) {
+	needSchemes(t, "Falcon-padded-512", "MAYO-2", "Falcon-1024")
+	l1024, _ := oqs.PubKeyLength("Falcon-1024")
+	key := make([]byte, l1024)
+	key[0] = 7
+	var pk PubKey
+	if err := pk.Init(key, Address{}); err != nil {
+		t.Fatal(err)
+	}
+	if pk.Primary {
+		t.Fatal("setup: the process runs Falcon-1024 as its primary")
+	}
+	got, err := PubKeyInSlots(pk, "Falcon-1024", "MAYO-2")
+	want, _ := PubKeyToAddress(key, true)
+	if err != nil || !got.Primary || got.Address != want {
+		t.Fatalf("PubKeyInSlots = slot1 %v, id %v (%v); want slot 1 and the slot-1 id", got.Primary, got.Address.GetHex(), err)
+	}
+	if got, err := PubKeyInSlots(pk, "Falcon-padded-512", "MAYO-2"); err == nil {
+		t.Fatalf("a key of no slot's scheme was placed in slot 1=%v", got.Primary)
+	}
+	l2, _ := oqs.PubKeyLength("MAYO-2")
+	pk.ByteValue = make([]byte, l2)
+	if got, err := PubKeyInSlots(pk, "Falcon-1024", "MAYO-2"); err != nil || got.Primary {
+		t.Fatalf("a MAYO-2 key was not placed in slot 2: %v", err)
+	}
+}

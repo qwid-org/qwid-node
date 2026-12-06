@@ -82,12 +82,12 @@ func (tx *Transaction) KeyPossessionRefusal(sigName, sigName2 string) error {
 	if err := tx.verifyVouchedShape(); err != nil {
 		return err
 	}
-	pk := tx.TxData.Pubkey
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	// The key's slot and id under the given schemes, as Verify takes them.
+	pk, err := common.PubKeyInSlots(tx.TxData.Pubkey, sigName, sigName2)
 	if err != nil {
 		return err
 	}
-	return keyPossessionRefusal(tx.GetSenderAddress(), keyID, pk.GetBytes(), pk.Primary, tx.TxData.OptData, sigName, sigName2)
+	return keyPossessionRefusal(tx.GetSenderAddress(), pk.Address, pk.GetBytes(), pk.Primary, tx.TxData.OptData, sigName, sigName2)
 }
 
 // RegisteredKeyID reports the key id tx registers as a NEW key of its sender

@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -261,18 +262,40 @@ func thirdPartyLock(t *testing.T, x stageBKey, y common.Address, amount, nonce i
 
 // The order matters: an unstake placed BEFORE the lock that would make its
 // remainder valid is judged on the entry as the block leaves it at that
-// point - without the lock - and refused (the remainder rule is check-only).
+// point - without the lock - and refused by the remainder rule (check-only).
+// The control: the same pair in the other order passes.
 func TestUnstakeBeforeTheThirdPartyLockIsRefused(t *testing.T) {
-	y, last := stakingFixture(t)
-	x := anotherRegisteredKey(t)
-	setBalance(x.addr, 5*common.MinStakingUser)
-	if err := account.Stake(y.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
-		t.Fatal(err)
+	setup := func(t *testing.T) (stageBKey, stageBKey, Block) {
+		y, last := stakingFixture(t)
+		x := anotherRegisteredKey(t)
+		setBalance(x.addr, 5*common.MinStakingUser)
+		if err := account.Stake(y.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+			t.Fatal(err)
+		}
+		return x, y, last
 	}
+	x, y, last := setup(t)
 	lock := thirdPartyLock(t, x, y.addr, common.MinStakingUser, 1)
 	unstake := stakeTx(t, y, 1, -common.MinStakingUser/2, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, unstake, lock)...), last, nil, true); err == nil {
-		t.Fatal("an unstake leaving half the minimum passed the check on the strength of a lock placed after it")
+	// The remainder rule is what decides: half the minimum left on the
+	// entry without the lock, 1.5 x min with it.
+	blk := childOf(last)
+	if CheckStakingTransaction(unstake, common.MinStakingUser, 5*common.MinStakingUser, blk) {
+		t.Fatal("setup: an unstake leaving half the minimum passed CheckStakingTransaction")
+	}
+	if !CheckStakingTransaction(unstake, 2*common.MinStakingUser, 5*common.MinStakingUser, blk) {
+		t.Fatal("setup: the unstake is refused for a reason other than its remainder")
+	}
+	_, _, err := CheckBlockTransfers(childOf(last, pooled(t, unstake, lock)...), last, nil, true)
+	if err == nil || !strings.Contains(err.Error(), "staking transactions checking fails") {
+		t.Fatalf("an unstake placed before the lock that makes its remainder valid: %v, want the staking check's refusal", err)
+	}
+
+	x2, y2, last2 := setup(t)
+	lock2 := thirdPartyLock(t, x2, y2.addr, common.MinStakingUser, 3)
+	unstake2 := stakeTx(t, y2, 1, -common.MinStakingUser/2, 4)
+	if _, _, err := CheckBlockTransfers(childOf(last2, pooled(t, lock2, unstake2)...), last2, nil, true); err != nil {
+		t.Fatalf("the same pair with the lock first was refused: %v", err)
 	}
 }
 
