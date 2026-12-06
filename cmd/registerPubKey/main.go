@@ -98,6 +98,14 @@ func main() {
 	defer database.CloseDB()
 	pubkeys.InitTrie()
 
+	// One key, one identity (stage 2B, KEYS-01): a key whose record names
+	// another identity stays with it; rewriting the record here would leave
+	// the key in that identity's list under a record naming this one.
+	if pubkeys.BoundElsewhereAsOf(address, mainAddress, pubkeys.NoHeightLimit) {
+		fmt.Printf("refusing: key %s is bound to another identity - nothing was written\n", address.GetHex())
+		os.Exit(1)
+	}
+
 	if err := blocks.StorePubKey(pk); err != nil {
 		fmt.Println("StorePubKey failed:", err)
 		os.Exit(1)
