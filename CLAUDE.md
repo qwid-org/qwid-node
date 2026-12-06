@@ -39,8 +39,8 @@ go run cmd/website/main.go 127.0.0.1 9090 0
 
 # New genesis config (docs/genesis-procedure.md): an operator's identity and keys,
 # signing a config with the operator's wallet, a config's ChainTag
-go run ./cmd/genesisTool keys -wallet N
-go run ./cmd/genesisTool sign -genesis genesis.json -wallet N
+go run ./cmd/genesisTool keys                          # wallet 0: the node always runs wallet 0
+go run ./cmd/genesisTool sign -genesis genesis.json    # once: every run gives a new ChainTag
 go run ./cmd/genesisTool tag -genesis genesis.json
 
 # QWD sale: delivery bot (docs/sale-runbook.md) and the Ethereum contract (ethereum/sale/README.md)
@@ -395,9 +395,11 @@ signatures are inside the digest and cannot cover it): `SignGenesisLegacy`
 scan above fails on any other caller). The genesis HEADER signs the tagged
 message like every header - no rule keyed on `Height == 0`. After changing a
 config its signatures must be made again: `go run ./cmd/genesisTool sign
--genesis <file> -wallet N` with the genesis operator's wallet signs every
-genesis transaction and then the header (`genesis.SignConfig`) and writes them
-into the file (docs/genesis-procedure.md; the digest blanks the header
+-genesis <file>` with the genesis operator's wallet 0 signs every
+genesis transaction and then the header (`genesis.SignConfig`, which then
+verifies the result as the node will, `verifyAsNode`) and writes them into the
+file; signatures are randomized and the transaction signatures are in the
+digest, so each run gives a new ChainTag - sign once (docs/genesis-procedure.md; the digest blanks the header
 `signature`, so it does not change the tag, while the transaction signatures
 are part of it).
 

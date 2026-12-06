@@ -51,22 +51,39 @@ address: genesis registers no key for it.
 
 ## Step 1: every operator makes a wallet and sends its keys
 
-On its node machine, with this version of the code:
+On its node machine, with this version of the code.
+
+**The genesis wallet is wallet 0.** The mining node always signs with wallet 0
+(`~/.qwid/wallet/0/wallet0.json`), whatever other wallets the machine holds.
+Keys of another wallet in the config are keys the node never uses: it would
+run an identity with no stake and produce nothing for the staked one. If the
+machine's wallet 0 already holds an older identity you want to keep, back it
+up first, then create the new one in its place:
+
+```
+cp -a ~/.qwid/wallet/0 ~/.qwid/wallet-0-backup-$(date +%s)
+```
+
+Create the wallet:
 
 ```
 go run cmd/generateNewWallet/main.go
 ```
 
-Choose `[1] create a new wallet`. The generator asks the node at 127.0.0.1 which
-signature schemes are in force; with no node running it says so and uses the
-default schemes, which is right for a new genesis. Write the 24-word recovery
-phrase down. The wallet number you chose (0 by default) is `N` below.
+Enter wallet number `0` (the generator asks you to type a confirmation before
+it overwrites an existing wallet 0) and choose `[1] create a new wallet`. The
+generator asks the node at 127.0.0.1 which signature schemes are in force;
+with no node running it says so and uses the default schemes, which is right
+for a new genesis. Write the 24-word recovery phrase down.
 
 Then print the wallet's genesis keys:
 
 ```
-go run ./cmd/genesisTool keys -wallet N -out keys-<operator>.json
+go run ./cmd/genesisTool keys -out keys-<operator>.json
 ```
+
+(`-wallet` defaults to 0. For any other number `keys` prints a warning that
+the node signs with wallet 0.)
 
 It asks for the wallet password and writes:
 
@@ -113,10 +130,11 @@ On the genesis operator's machine (no node needed, and none should be running
 on this config yet):
 
 ```
-go run ./cmd/genesisTool sign -genesis genesis.json -wallet N
+go run ./cmd/genesisTool sign -genesis genesis.json
 ```
 
-It asks for the wallet password and refuses a wallet that does not hold
+It uses wallet 0, the wallet the genesis operator's node runs. It asks for
+the wallet password and refuses a wallet that does not hold
 `operator_pub_key` and `operator_pub_key_2`. It signs every genesis transaction
 (their signatures are part of the config digest, so they sign the bare
 transaction hash: the stage 2A genesis exemption). It then signs the header
@@ -132,9 +150,21 @@ chain tag: <64 hex>
 `message_initialization` becomes a base64 string). The ChainTag hashes the
 decoded config, not the file's bytes, so the formatting does not matter.
 
+It then checks the signed config the way the node will check it at start
+(every genesis transaction and the header verified against the operator's keys)
+and refuses, writing nothing, if a transaction would not verify - for example
+one paying a reserved address.
+
 **Any edit after signing invalidates the signatures:** a changed field changes
 the ChainTag the header signs, and a changed transaction changes its own
 signature. Edit, then sign again.
+
+**Sign once, distribute the last signed file.** Signatures are randomized, and
+the genesis transactions' signatures are part of the config digest. Every
+`sign` run on a config with genesis transactions therefore gives a NEW ChainTag,
+even with nothing edited. Only the file of the last run is the network: send
+exactly that file, and compare its tag on every node (step 4). A copy signed by
+an earlier run is another network.
 
 ## Step 4: check before launch
 
@@ -145,8 +175,8 @@ signature. Edit, then sign again.
    go run ./cmd/genesisTool tag -genesis ~/.qwid/genesis/config/genesis.json
    ```
 
-   Every operator must see the `chain tag` that `sign` printed. A different tag
-   means a different file.
+   Every operator must see the `chain tag` that the LAST `sign` run printed. A
+   different tag means a different file (or one signed by an earlier run).
 2. The genesis operator starts its node on an **empty database** (a fresh
    `~/.qwid/db`; a node whose stored block 0 came from another config refuses
    to start and names both config digests). At start the node:
