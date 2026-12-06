@@ -62,7 +62,7 @@ func (c *ReplyCache) Get(fetch func() []byte) []byte {
 	c.refreshing = done
 	c.mu.Unlock()
 
-	r := fetch()
+	r := c.fetchRecovered(fetch)
 
 	c.mu.Lock()
 	if c.valid(r) {
@@ -73,6 +73,21 @@ func (c *ReplyCache) Get(fetch func() []byte) []byte {
 	close(done)
 	c.mu.Unlock()
 	return r
+}
+
+// RefreshFailedReply answers the caller whose fetch panicked and the callers
+// waiting for it (stage 2C final, M-4): an error reply, never cached. Left to
+// propagate, the panic skipped the release and every later caller with
+// nothing cached waited for the refresh forever.
+var RefreshFailedReply = []byte("node view refresh failed")
+
+func (c *ReplyCache) fetchRecovered(fetch func() []byte) (r []byte) {
+	defer func() {
+		if recover() != nil {
+			r = RefreshFailedReply
+		}
+	}()
+	return fetch()
 }
 
 // Reset forgets the cached reply (tests; a front end switching nodes).

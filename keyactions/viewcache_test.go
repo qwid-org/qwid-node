@@ -82,3 +82,48 @@ func TestReplyCacheWaitersShareTheFirstFetch(t *testing.T) {
 		t.Fatalf("%d fetches, want 1", fetches)
 	}
 }
+
+// Stage 2C final fix wave, M-4: a fetch that panics must not leave the
+// refresh marked in flight - every later caller with nothing cached would
+// wait for it forever. The panic is recovered into an error reply for the
+// fetching caller and its waiters, and the next call fetches again.
+func TestReplyCachePanickingFetchReleasesTheRefresh(t *testing.T) {
+	c := NewReplyCache(time.Hour, func(r []byte) bool { return string(r) == "v" })
+	started, release := make(chan struct{}), make(chan struct{})
+	panicking := func() []byte { close(started); <-release; panic("node call failed") }
+	fetcherGot, waiterGot := make(chan []byte, 1), make(chan []byte, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				fetcherGot <- []byte("<panicked>")
+			}
+		}()
+		fetcherGot <- c.Get(panicking)
+	}()
+	<-started
+	go func() { waiterGot <- c.Get(func() []byte { return []byte("v") }) }()
+	time.Sleep(20 * time.Millisecond) // the waiter is parked on the refresh
+	close(release)
+
+	within := func(ch chan []byte, who string) []byte {
+		t.Helper()
+		select {
+		case r := <-ch:
+			return r
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s never returned: the refresh stayed in flight", who)
+			return nil
+		}
+	}
+	if r := within(fetcherGot, "the fetching caller"); string(r) == "<panicked>" || c.valid(r) {
+		t.Fatalf("the fetching caller got %q, want an error reply", r)
+	}
+	if r := within(waiterGot, "the waiter"); c.valid(r) {
+		t.Fatalf("the waiter got %q, want the error reply", r)
+	}
+	next := make(chan []byte, 1)
+	go func() { next <- c.Get(func() []byte { return []byte("v") }) }()
+	if r := within(next, "the next caller"); string(r) != "v" {
+		t.Fatalf("the next caller got %q, want a fresh fetch", r)
+	}
+}
