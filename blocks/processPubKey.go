@@ -344,7 +344,7 @@ func RegisterGenesisKey(pk common.PubKey) error {
 // but in force nowhere, so registering it again is a new registration from
 // this height. The journal keeps the record it replaces, and a rewind puts
 // that back - the key is then voided again, as it was.
-func registerPubKey(pk common.PubKey, height int64, voucherSlot byte) error {
+func registerPubKey(pk common.PubKey, height int64, slots byte) error {
 	prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes())
 	if err == nil && !bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
 		return fmt.Errorf("key %s is bound to %s and cannot be registered for %s: the block check must refuse it",
@@ -361,23 +361,23 @@ func registerPubKey(pk common.PubKey, height int64, voucherSlot byte) error {
 			}
 			return StorePubKeyInPatriciaTrie(pk)
 		}
-		return registerNew(pk, height, voucherSlot, pubkeys.RegistrationRecord(pk.Address))
+		return registerNew(pk, height, slots, pubkeys.RegistrationRecord(pk.Address))
 	}
-	return registerNew(pk, height, voucherSlot, nil)
+	return registerNew(pk, height, slots, nil)
 }
 
 // registerNew writes a registration from this height: the key record, the
 // list entry (kept when the key is a voided one of the identity's), the
 // registration record and the journal entry, which carries `replaced` - the
 // registration record of a voided key this revives, nil for a new key.
-func registerNew(pk common.PubKey, height int64, voucherSlot byte, replaced []byte) error {
+func registerNew(pk common.PubKey, height int64, slots byte, replaced []byte) error {
 	if err := StorePubKey(pk); err != nil {
 		return err
 	}
 	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
 		return err
 	}
-	if err := pubkeys.StoreRegistration(pk.Address, height, voucherSlot); err != nil {
+	if err := pubkeys.StoreRegistration(pk.Address, height, slots); err != nil {
 		return err
 	}
 	journalPubKeyRegistration(height, pk.Address, pk.MainAddress, replaced)

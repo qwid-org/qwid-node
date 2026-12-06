@@ -78,11 +78,6 @@ func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.Regis
 	return tx.Hash.GetHex(), nil
 }
 
-// ensureAccountOpen sends the opening registration when the account needs one
-// (keyactions.AccountOpening: the identity key of a live scheme, its partner
-// id; no recovery commitment - website wallets have no phrase). It returns
-// the hash of the registration sent now or still pending ("" when the account
-// is open, or when the node cannot say - consensus decides then).
 // accountRecord is the node's record of the sender, read publicly
 // (fetchAccount): it tells an escrow/multisig account (no recovery commitment
 // in its opening, a hold on a commitment change). None yet means no policy.
@@ -91,6 +86,11 @@ func accountRecord(wl *wallet.Wallet) []byte {
 	return raw
 }
 
+// ensureAccountOpen sends the opening registration when the account needs one
+// (keyactions.AccountOpening: the identity key of a live scheme, its partner
+// id; no recovery commitment - website wallets have no phrase). It returns
+// the hash of the registration sent now or still pending ("" when the account
+// is open, or when the node cannot say - consensus decides then).
 func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 	keys, err := nodeKeys(wl)
 	if err != nil || !accountNeedsOpening(keys) {

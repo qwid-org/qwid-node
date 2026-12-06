@@ -156,7 +156,6 @@ func GenerateEncryption2Data(height int64) ([]byte, [][]byte, int64) {
 	return valueData, values, staked
 }
 
-// one has to think what happens when verification is not on current block than GetStakedInDelegatedAccount should depend on height
 // ReplaceVotes puts a validator's votes of height in place of whatever it
 // voted at that height or before: the nonce service's KEYS-04 replacement of
 // a nonce that does not count (blocks.ProofCounts) by one that does. An
@@ -186,6 +185,7 @@ func ReplaceVotes(vote1, vote2 []byte, height int64, delegatedAccount common.Add
 	return nil
 }
 
+// one has to think what happens when verification is not on current block than GetStakedInDelegatedAccount should depend on height
 // stakedForValue sums the stake of live votes whose value is exactly want.
 //
 // The threshold asks "does enough stake back THIS change", so a vote for

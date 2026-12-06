@@ -295,6 +295,11 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 	}
 	same("address_open_message", openMsg)
 
+	// 5d. Stage 2B: identity address, opening, address reveal, possession
+	// proof, registration record and break entry (docs section "Identities
+	// and key registration").
+	checkKeyVectors(t, tag, get, same)
+
 	// 6. Derived secrets, with an obviously fake seed.
 	seed := get("example_fake_seed", 64)
 	w := wallet.NewTestRecoveryWallet(seed, bytes.Repeat([]byte{1}, 32))

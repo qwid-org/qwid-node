@@ -121,6 +121,97 @@ example_address_open_inputs: 111111111111111111111111111111111111111122222222222
 address_open_preimage: 00000011717769642d616464726573732d6f70656e000000141111111111111111111111111111111111111111000000142222222222222222222222222222222222222222000000143333333333333333333333333333333333333333000000144444444444444444444444444444444444444444000000207070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6
 address_open_message: af39578b3297a8c95a537ba47d3cbba4010f0b4b2edab24ccf1374824f0a19ec
 
+## Identities and key registration (stage 2B)
+
+An address is not the hash of one key. It commits to both keys of the identity,
+the primary (slot 1) and the spare (slot 2); each key is named by its key id, the
+20-byte address derived from the public key (`PubKeyToAddress`).
+
+```
+IdentityAddress(first, second) = H160( LB("QWID-identity-v1") || first(20) || second(20) )
+```
+
+`H160` is BLAKE2b with a 20-byte output. The two key ids are NOT length-prefixed
+inside the hash (they are fixed width). The order matters: the primary's key id
+comes first. `ProvesIdentity(identity, key, partner)` holds when
+`IdentityAddress(key, partner)` or `IdentityAddress(partner, key)` equals the
+identity, the partner is non-zero and differs from the key. The first two vectors
+are also pinned by `common/identity_test.go`.
+
+identity_first_key_id: 0102030405060708090a0b0c0d0e0f1011121314
+identity_second_key_id: 65666768696a6b6c6d6e6f707172737475767778
+identity_preimage: 00000010515749442d6964656e746974792d76310102030405060708090a0b0c0d0e0f101112131465666768696a6b6c6d6e6f707172737475767778
+identity_address_first_second: 94347c31cf8adc247c0c4abe4460ba526fe68061
+identity_address_second_first: 87f5bcffe7e47372a797ac7cce60aae9c8a7429f
+
+### Opening registration
+
+The first transaction of an identity that has no key registered: signed by one of
+its two keys, sent from the identity address, enclosing that key's public key.
+`Recipient` is `RecoveryCommitAddress` (18 bytes of 0xff, then `R`, `C`) and
+`OptData` is `P` (the partner key id, 20 bytes), optionally followed by `C` (the
+recovery commitment, 20 bytes). A key of a paused scheme opens with `P` only.
+
+opening_recipient: ffffffffffffffffffffffffffffffffffff5243
+opening_partner_key_id: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+opening_recovery_commitment: c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+opening_optdata_partner_only: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+opening_optdata_with_commitment: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+
+### Address reveal
+
+An account of the old single-key address form is opened by revealing the key its
+address is the hash of. Its `OptData` (longer than the 52 bytes of a commitment
+reveal) is
+
+```
+next(20) || spare(20) || partner(20) || LB(oldScheme) || LB(oldPub) || LB(oldSig)
+```
+
+`partner` is the id of the address's other key and is not signed; `oldSig` signs
+`AddressOpenMessage` (above). A worked example with next = 0x11 x 20, spare =
+0x22 x 20, partner = 0x33 x 20, scheme `old` (6f6c64), a 3-byte "key" 010203 and a
+2-byte "signature" 0405 (not real key material):
+
+reveal_next: 1111111111111111111111111111111111111111
+reveal_spare: 2222222222222222222222222222222222222222
+reveal_partner: 3333333333333333333333333333333333333333
+reveal_old_scheme: 6f6c64
+reveal_old_pub: 010203
+reveal_old_sig: 0405
+address_reveal_optdata: 111111111111111111111111111111111111111122222222222222222222222222222222222222223333333333333333333333333333333333333333000000036f6c6400000003010203000000020405
+
+### Proof of possession and the vouched registration
+
+A key joins an identity on another key's signature (a vouched registration, sent
+to `KeyRegisterAddress`, 18 bytes of 0xff then `R`, `K`) only together with a
+proof that the new key is held by the one registering it: a signature BY THE NEW
+KEY over
+
+```
+KeyPossessionMessage(identity, keyID) = H( LB("QWID-key-pop-v1") || ChainTag || identity(20) || keyID(20) )
+```
+
+key_register_recipient: ffffffffffffffffffffffffffffffffffff524b
+possession_identity: d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+possession_key_id: e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
+possession_preimage: 0000000f515749442d6b65792d706f702d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
+possession_message: ba26414619a642d5d7223e5ee7d7416a0f5e98939c3a26090cec5ed164c88b92
+
+### Stored records (node database)
+
+For anyone reading a node's database. The registration record of a key (prefix
+`PR` + key id) is the registration height, 8 bytes little-endian, followed for a
+voidable key by one byte, the slot mask (1 = vouched by slot 1, 2 = slot 2, 3 =
+both); a key on its own authority has the 8 bytes alone. The scheme-break record
+(`PB`, one record) is a list of 9-byte entries: height (8 bytes little-endian),
+then the mask of the slots the block broke (1 = the primary, 2 = the spare, 3 =
+both). A break voids a key when the two masks meet. Height 1000 is `e803000000000000`.
+
+registration_record_slot2: e80300000000000002
+registration_record_not_voidable: e803000000000000
+scheme_break_entry: e80300000000000003
+
 ## Derived secrets (per network)
 
 Both take the ChainTag, so the same phrase gives different values on different

@@ -97,7 +97,9 @@ type fileKeys struct {
 }
 
 // dropsKeys reports whether writing w over a file holding old loses a key
-// or the phrase. An unreadable old file counts as losing something.
+// or the phrase. It compares PUBLIC keys only (live and archived): it does
+// not look at secret keys, kdf parameters or any other field. Content that is
+// not a wallet JSON counts as losing something, so it is copied first.
 func dropsKeys(old []byte, w *Wallet) bool {
 	var f fileKeys
 	if err := json.Unmarshal(old, &f); err != nil {
@@ -128,7 +130,9 @@ func dropsKeys(old []byte, w *Wallet) bool {
 
 // backupBeforeReplacing keeps a copy of the file at path before w replaces
 // it: always when always is set, otherwise when the file holds a key or a
-// phrase w lacks. It returns the copy's path, "" when none was needed.
+// phrase w lacks. It returns the copy's path, "" when none was needed. A file
+// that exists but cannot be READ blocks the write (error, nothing written):
+// without seeing it nobody can say it is safe to replace.
 func backupBeforeReplacing(path string, w *Wallet, label string, always bool) (string, error) {
 	old, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

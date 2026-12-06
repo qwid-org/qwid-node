@@ -519,9 +519,9 @@ recovery secret never leave the machine running the web UI.
 ### Case 3: your account never registered a key, and its scheme is gone
 
 Funds were sent to your address, but you never registered a key, and the
-chain no longer uses the scheme of the key your address was made from. The
-same tool opens the account by revealing that old key - its hash is your
-address - together with its signature; the old scheme is checked once, by
+chain no longer uses the scheme of one of the keys your address was made
+from. The same tool opens the account by revealing that old key - your address
+is the identity of that key and its partner's id - together with its signature; the old scheme is checked once, by
 name, and never used again. Run the same three steps:
 
     go run cmd/recoverKey/main.go prepare -wallet <N>
@@ -545,7 +545,10 @@ Run the generator with your node reachable and choose "restore":
     go run cmd/generateNewWallet/main.go [node_ip]
 
 It finds the account your phrase already owns on chain, whichever scheme its
-address came from, and creates keys for the schemes currently in force.
+address came from, and creates keys for the schemes currently in force. After
+a scheme replacement the keys, and so the address, differ from the wallet's
+earlier ones (the generator says so); the wallet file is the backup of the old
+identity.
 
 ### Who can attach a key to your account
 
@@ -557,11 +560,14 @@ sets your next commitment, made from the next secret.
 
 There are exactly five ways a key can be attached to an account:
 
-1. **A normal registration**, signed by a key already registered to the
-   account in a scheme that is **not paused**. A paused scheme approves
-   nothing.
-2. **The first key of an empty account**: only the key whose hash is the
-   account's address, and only while nothing is registered for it yet.
+1. **A vouched registration**, signed by a key already registered to the
+   account in a scheme that is **not paused**, together with the new key's own
+   proof of possession (a signature by the new key). A paused scheme approves
+   nothing. A key already bound to another account is refused.
+2. **The opening of an empty account**: one of the two keys the account's
+   address is the identity of, sent with the id of the other key, and only
+   while nothing is registered for the account yet. A forged opening naming
+   another partner opens another address.
 3. **Recovery** (`recoverKey`), which needs all four of these:
    - a secret `S` whose hash equals your matured commitment;
    - a bind for exactly that `S`, at least 360 blocks old (only the first bind
@@ -589,8 +595,35 @@ A broken, paused scheme gives an attacker nothing. No recovery mechanism can
 protect against theft of the phrase, or against a key stolen before anyone
 noticed.
 
+### Wallet files from before stage 2B
+
+A wallet file written before address identities (no `identity_keys`) moves to
+the identity address of its two keys the first time it is opened with its
+password: a copy is kept next to it as `wallet<N>.json.pre-identity-<time>`,
+the old and the new address are shown once, and nothing else changes. A file
+with only one key is refused until `go run ./cmd/resetWallet complete <N>`
+adds the missing one (derived from the phrase; a wallet without a phrase
+generates it after a typed confirmation). Every write that would drop a key or
+a phrase first keeps a `pre-replace`, `pre-generate` or `pre-<mode>` copy, and
+an existing wallet file that cannot be read blocks the write. Website users
+keep their wallets; their addresses are recomputed at start-up, and a
+one-key website wallet is completed only on a login that carries the user's
+consent.
+
 ### Limits
 
+- Every address changes with stage 2B, every genesis config must be
+  regenerated, and wallets, `recoverKey` and the front ends must be of this
+  version and run against an upgraded node.
+- While the primary scheme is paused the spare is the only live scheme; keys a
+  forger of the spare vouches in that era cannot be told from your own new
+  primary key, and the spare can be replaced only a week after both.
+- Between the publication of a key (in the mempool) and its registration a
+  forger of a live scheme can bind that key to an address of its own; nobody is
+  locked: open with your other key or commit to a new spare (a week).
+- Before a pause a forger can turn an account into a multisig of its own
+  addresses or lock its coins into slowly released stake; no scheme break
+  undoes a policy (planned for a later stage).
 - A wallet without a recovery phrase cannot be recovered this way: back up
   its wallet file.
 - Without an effective recovery commitment, the recovery tool cannot help:
