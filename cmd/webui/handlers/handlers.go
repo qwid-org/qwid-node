@@ -1374,6 +1374,12 @@ func planKeyAction(wl *wallet.Wallet, recovery bool) (keyPlan, error) {
 	SetCurrentEncryptions()
 	var act keyactions.Action
 	if recovery {
+		// One commitment change at a time (final fix wave C5): a second one
+		// while the first waits would pay a second fee (and hold).
+		pend := clientrpc.Call(SignMessage(wl, append([]byte("PEND"), wl.MainAddress.GetBytes()...)))
+		if h, ok := keyactions.PendingCommitmentChange(pend, wl.MainAddress); ok {
+			return keyPlan{keys: keys, acct: acct}, fmt.Errorf("%s", keyactions.PendingCommitmentRefusal(h))
+		}
 		act, err = keyactions.SetRecoveryCommitment(wl, keys, common.IsPaused(), common.IsPaused2())
 	} else {
 		act, err = keyactions.RegisterKey(wl, keys, keyactions.PolicyAccount(acct, wl.MainAddress), common.IsPaused(), common.IsPaused2())
@@ -1511,7 +1517,7 @@ func sendRefusal(wl *wallet.Wallet, tx *transactionsDefinition.Transaction, sign
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
-		tx.CommitmentOptData())
+		tx.CommitmentOptData(), wallet.CommittedSpareRegistration(keys, tx.TxData.Pubkey, tx.IsPureRegistration()))
 }
 
 func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {

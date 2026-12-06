@@ -216,7 +216,9 @@ an earlier run is another network.
      when it runs delegated account 1;
    - verifies every genesis transaction and the header signature, and stops if
      one fails (sign the file again with step 3);
-   - logs `chain tag: <hex>`, which must be the tag `sign` printed, and
+   - logs `chain tag: <hex>`, which must be the tag `sign` printed (a
+     running node also answers `go run ./cmd/genesisTool tag -node 127.0.0.1`
+     on its machine), and
      `genesis block hash: <hex>`;
    - logs a `WARNING:` when wallet 0's identity is not the operator of its
      `DELEGATED_ACCOUNT` in the staking state (genesis included). Only the

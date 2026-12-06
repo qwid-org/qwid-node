@@ -326,9 +326,12 @@ func SetRecoveryCommitment(w *wallet.Wallet, keys wallet.RegisteredKeys, primary
 		if len(acc.PublicKey.GetBytes()) == 0 || !keys.HasKey(acc.Address.ByteValue, primary) {
 			continue
 		}
-		spare := keys.SparePending
+		// The spare in force first: a pending one may have been set by a
+		// signature that is not the owner's, and naming it here would
+		// re-affirm it under the owner's own (final fix wave C5).
+		spare := keys.SpareCommit
 		if spare.ByteValue == zero {
-			spare = keys.SpareCommit
+			spare = keys.SparePending
 		}
 		if spare.ByteValue == zero {
 			spare = walletAccount(w, !primary).Address

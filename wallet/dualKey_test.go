@@ -47,7 +47,7 @@ func TestSendRefusal(t *testing.T) {
 		{"new key via paused scheme with both keys", both, true, true, true, true},
 	}
 	for _, c := range cases {
-		got := SendRefusal(c.keys, c.carriesKey, c.pure, c.paused, nil) != ""
+		got := SendRefusal(c.keys, c.carriesKey, c.pure, c.paused, nil, false) != ""
 		if got != c.refused {
 			t.Errorf("%s: refused=%v, want %v", c.name, got, c.refused)
 		}
@@ -73,7 +73,7 @@ func TestSendRefusal(t *testing.T) {
 		{"commitment change after commitments, paused", RegisteredKeys{SparePending: spareAddr}, p, true, true},
 	}
 	for _, c := range openings {
-		got := SendRefusal(c.keys, true, true, c.paused, c.opt) != ""
+		got := SendRefusal(c.keys, true, true, c.paused, c.opt, false) != ""
 		if got != c.refused {
 			t.Errorf("%s: refused=%v, want %v", c.name, got, c.refused)
 		}
@@ -164,5 +164,30 @@ func TestPUBAPayloadNamesIdentityThenKeys(t *testing.T) {
 	p := PUBAPayload(id, k1, k2)
 	if len(p) != 3*common.AddressLength || p[0] != 1 || p[common.AddressLength] != 2 || p[2*common.AddressLength] != 3 {
 		t.Fatalf("PUBA payload %x", p)
+	}
+}
+
+// Final fix wave C5: the committed spare's own pure registration is accepted
+// in a paused slot, as the node accepts it; any other key there is not.
+func TestSendRefusalCommittedSpareInAPausedSlot(t *testing.T) {
+	pub := make([]byte, 64)
+	pub[0] = 7
+	var pk common.PubKey
+	pk.ByteValue, pk.Primary = pub, false
+	spare, err := common.PubKeyToAddress(pub, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: spare}
+	if !CommittedSpareRegistration(keys, pk, true) || CommittedSpareRegistration(keys, pk, false) {
+		t.Fatal("the committed spare's pure registration is not recognised (or a non-pure one is)")
+	}
+	if r := SendRefusal(keys, true, true, true, nil, CommittedSpareRegistration(keys, pk, true)); r != "" {
+		t.Fatalf("the committed spare registering itself in a paused slot was refused: %s", r)
+	}
+	other := keys
+	other.SpareCommit.ByteValue[0] ^= 0xFF
+	if r := SendRefusal(other, true, true, true, nil, CommittedSpareRegistration(other, pk, true)); r == "" {
+		t.Fatal("a key that is not the committed spare was accepted in a paused slot")
 	}
 }

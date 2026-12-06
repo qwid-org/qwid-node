@@ -69,6 +69,10 @@ func registerKeyTransaction(w *wallet.Wallet, call func([]byte) []byte, primaryP
 // (keyactions.SetRecoveryCommitment; from a policy account it pays the hold).
 func recoveryCommitmentTransaction(w *wallet.Wallet, call func([]byte) []byte, primaryPaused, secondaryPaused bool) (keyactions.Action, transactionsDefinition.Transaction, error) {
 	return keyTransaction(w, call, func(keys wallet.RegisteredKeys, _ []byte) (keyactions.Action, error) {
+		// One commitment change at a time (final fix wave C5).
+		if h, ok := keyactions.PendingCommitmentChange(call(append([]byte("PEND"), w.MainAddress.GetBytes()...)), w.MainAddress); ok {
+			return keyactions.Action{}, fmt.Errorf("%s", keyactions.PendingCommitmentRefusal(h))
+		}
 		return keyactions.SetRecoveryCommitment(w, keys, primaryPaused, secondaryPaused)
 	})
 }

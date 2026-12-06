@@ -186,6 +186,18 @@ func TestSetRecoveryCommitment(t *testing.T) {
 	if _, err := SetRecoveryCommitment(w, wallet.RegisteredKeys{}, false, true); err == nil {
 		t.Fatal("an unopened account set a commitment")
 	}
+	// Final fix wave C5: a pending spare (which another's signature may have
+	// set) is not re-affirmed under the owner's signature: the spare in force
+	// is named first.
+	pending := keys
+	pending.SparePending.ByteValue[0] = 0x99
+	a, err = SetRecoveryCommitment(w, pending, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if partnerOf(t, a.OptData).ByteValue != w.Account2.Address.ByteValue {
+		t.Fatal("the commitment named the pending spare, not the spare in force")
+	}
 }
 
 // A key reported bound to another identity (squatted) is skipped: the owner

@@ -80,9 +80,9 @@ func overwritePrompt(walletNumber uint8, walletFile, warning string) string {
 		p = warning + "\n\n"
 	}
 	return p + fmt.Sprintf("This REPLACES wallet %d:\n%s\n\n"+
-		"The keys currently in that file will be destroyed permanently. If that wallet has no "+
-		"recovery phrase of its own, this file is the only copy of its keys and nothing can bring "+
-		"them back — any funds on it are lost.\n\n"+
+		"The file is rewritten with the restored keys. A copy of the current file is kept next to it "+
+		"(its path is shown when the restore is done); if that wallet has no recovery phrase of its "+
+		"own, that copy is the only copy of its keys - keep it.\n\n"+
 		"To continue, type exactly:  %s", walletNumber, walletFile, overwriteConfirmationPhrase(walletNumber))
 }
 

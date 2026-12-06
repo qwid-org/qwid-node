@@ -188,6 +188,19 @@ func TestQtPolicyOpeningAndRecoveryCommitment(t *testing.T) {
 		!transactionsDefinition.PaysHoldFee(tx, common.HeldTxFeePerWeek) {
 		t.Fatal("want the commitment change carrying C, signed by the primary, paying the hold")
 	}
+	// Final fix wave C5: while that change is held, a second press is refused.
+	pend, _ := json.Marshal([]map[string]string{{"hash": tx.Hash.GetHex(), "sender": w.MainAddress.GetHex(),
+		"recipient": common.RecoveryCommitAddress.GetHex(), "pool": "escrow"}})
+	base := fakeNodeWithAccount(t, string(puba), acct)
+	withPend := func(line []byte) []byte {
+		if bytes.HasPrefix(line, []byte("PEND")) {
+			return pend
+		}
+		return base(line)
+	}
+	if _, _, err := recoveryCommitmentTransaction(w, withPend, false, true); err == nil || !strings.Contains(err.Error(), "already pending") {
+		t.Fatalf("a second commitment change while one is held: %v, want refused", err)
+	}
 }
 
 // The changed-schemes warning is part of the overwrite confirmation, before
@@ -199,5 +212,9 @@ func TestQtRestoreWarningPrecedesTheConfirmation(t *testing.T) {
 	}
 	if strings.HasPrefix(overwritePrompt(3, "/x/wallet3.json", ""), "\n") {
 		t.Fatal("an empty warning leaves a gap")
+	}
+	// Final fix wave C5: a copy is kept (StoreJSONReplacing), the prompt says so.
+	if strings.Contains(p, "destroyed permanently") || !strings.Contains(p, "copy of the current file is kept") {
+		t.Fatalf("the prompt does not say a copy is kept: %q", p)
 	}
 }

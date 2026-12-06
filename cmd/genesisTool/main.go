@@ -32,6 +32,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/genesis"
 	"github.com/qwid-org/qwid-node/logger"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/wallet"
 	"golang.org/x/term"
 )
@@ -40,6 +41,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "usage: genesisTool keys [-wallet N] [-out file]")
 	fmt.Fprintln(os.Stderr, "       genesisTool sign -genesis file [-wallet N] [-out file]")
 	fmt.Fprintln(os.Stderr, "       genesisTool tag -genesis file")
+	fmt.Fprintln(os.Stderr, "       genesisTool tag -node ip   (the tag the running node serves, RPC CHTG; its RPC port must be reachable)")
 	os.Exit(2)
 }
 
@@ -53,6 +55,7 @@ func main() {
 	walletNum := fs.Uint("wallet", 0, "wallet number (0-255)")
 	out := fs.String("out", "", "output file")
 	genesisPath := fs.String("genesis", "", "genesis config file")
+	nodeIP := fs.String("node", "", "node to ask for its chain tag (tag)")
 	if err := fs.Parse(os.Args[2:]); err != nil || *walletNum > 255 {
 		usage()
 	}
@@ -70,12 +73,19 @@ func main() {
 		}
 		err = runSign(*genesisPath, dst, uint8(*walletNum))
 	case "tag":
-		if *genesisPath == "" {
+		switch {
+		case *genesisPath != "" && *nodeIP == "":
+			var tag [32]byte
+			if tag, err = genesis.ChainTagFromFile(*genesisPath); err == nil {
+				fmt.Printf("chain tag: %x\n", tag)
+			}
+		case *nodeIP != "" && *genesisPath == "":
+			var tag [32]byte
+			if tag, err = nodeChainTag(*nodeIP); err == nil {
+				fmt.Printf("chain tag: %x\n", tag)
+			}
+		default:
 			usage()
-		}
-		var tag [32]byte
-		if tag, err = genesis.ChainTagFromFile(*genesisPath); err == nil {
-			fmt.Printf("chain tag: %x\n", tag)
 		}
 	default:
 		usage()
@@ -237,4 +247,18 @@ func readPassword() ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimRight(line, "\r\n"), nil
+}
+
+// nodeChainTag asks the node at ip for the chain tag it serves (RPC CHTG,
+// through clientrpc as every wallet does): what an operator compares with the
+// tag sign printed, without a -log of the node (final fix wave C5).
+func nodeChainTag(ip string) ([32]byte, error) {
+	go clientrpc.ConnectRPC(ip)
+	var err error
+	for i := 0; i < 3; i++ { // the first try may come before the connection
+		if err = clientrpc.EnsureChainTag(); err == nil {
+			return common.ChainTag()
+		}
+	}
+	return [32]byte{}, err
 }

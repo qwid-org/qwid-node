@@ -180,11 +180,13 @@ func (k RegisteredKeys) HasCommitments() bool {
 //
 // commitmentOpt is the OptData of a commitment registration, nil for any
 // other transaction; with no key and no commitment registered the
-// registration is the account's opening.
-func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool, commitmentOpt []byte) string {
+// registration is the account's opening. committedSpare marks the committed
+// spare's own pure registration (CommittedSpareRegistration): consensus
+// authorises it by the address match, whatever is paused (final fix wave C5).
+func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool, commitmentOpt []byte, committedSpare bool) string {
 	opening := carriesKey && commitmentOpt != nil && !keys.AnyPrimary && !keys.AnySecondary &&
 		len(keys.Keys) == 0 && !keys.HasCommitments()
-	if carriesKey && signingPaused {
+	if carriesKey && signingPaused && !(committedSpare && pureRegistration) {
 		if !opening {
 			return "The key that would sign this registration belongs to a PAUSED signature scheme. A paused scheme " +
 				"is presumed broken, so it can no longer vouch for a new key; only the identity's other, live key can. " +
@@ -200,4 +202,17 @@ func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPause
 			"with \"Register key\" (the opening registration, which commits to your spare key's address)."
 	}
 	return ""
+}
+
+// CommittedSpareRegistration reports whether a pure registration (pure: the
+// transaction's IsPureRegistration) carrying pk registers exactly the spare
+// whose address the identity committed to (in force): the committed spare
+// registering itself, which consensus accepts in a paused slot too.
+func CommittedSpareRegistration(keys RegisteredKeys, pk common.PubKey, pure bool) bool {
+	var zero common.Address
+	if !pure || len(pk.GetBytes()) == 0 || keys.SpareCommit == zero {
+		return false
+	}
+	addr, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	return err == nil && addr == keys.SpareCommit
 }
