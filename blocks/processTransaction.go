@@ -229,6 +229,11 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// registration with the key waits, pooled: it applies later as a
 	// commitment change.
 	registering := map[[common.AddressLength]byte]common.Address{}
+	// One identity opens once per block (N4): a second opening with the
+	// identity's OTHER key can never verify once the first applies (its key
+	// unregistered, the account open) - dropped. One with the same key is
+	// left to the registering rule below (it waits).
+	openedWith := map[[common.AddressLength]byte][common.AddressLength]byte{}
 	for _, tx := range txs {
 		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
 			continue
@@ -289,6 +294,18 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			logger.GetLogger().Printf("dropping key registration %s from pool: %v", tx.Hash.GetHex(), err)
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
+		}
+		if transactionsDefinition.OpensAccount(tx, height-1) {
+			sender := tx.GetSenderAddress().ByteValue
+			keyID, _ := common.PubKeyToAddress(tx.TxData.Pubkey.GetBytes(), tx.TxData.Pubkey.Primary)
+			if first, dup := openedWith[sender]; dup && first != keyID.ByteValue {
+				logger.GetLogger().Printf("dropping opening %s from pool: an earlier transaction of the candidate opens %x",
+					tx.Hash.GetHex(), sender)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				continue
+			} else if !dup {
+				openedWith[sender] = keyID.ByteValue
+			}
 		}
 		if keyID, ok := tx.RegisteredKeyID(height - 1); ok {
 			if first, dup := registering[keyID.ByteValue]; dup {

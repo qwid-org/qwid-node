@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -213,6 +214,12 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 			}
 		}
 	})
+	// Final fix wave N4: two openings of one identity with its two keys in
+	// one block. Applied in turn, the second overwrote the spare with the id
+	// of the key the first had just registered. One identity opens once per
+	// block: the block check refuses the second, the producer filter drops it
+	// (once the first applies it can never verify: its key is unregistered
+	// and the account open).
 	t.Run("both keys, one block", func(t *testing.T) {
 		o := newOpeningIdentity(t)
 		freshPolicyPools(t)
@@ -223,16 +230,29 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 				t.Fatal("setup: an opening did not verify against the parent")
 			}
 		}
-		applyAt(t, a, 100)
-		applyAt(t, b, 100)
-		acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
-		if s := acc.EffectiveSpareCommit(1 << 40); s != o.k1.addr.ByteValue && s != o.k2.addr.ByteValue {
-			t.Fatalf("spare %x is neither of the address's keys", s)
+		last := parentAt(t, common.GetHeight())
+		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil ||
+			!strings.Contains(err.Error(), "opening") {
+			t.Fatalf("a block with two openings of one identity was not refused for it: %v", err)
 		}
-		for _, k := range []common.Address{o.k1.addr, o.k2.addr} {
-			if !pubkeys.RegisteredAsOf(k.GetBytes(), 100) {
-				t.Fatalf("opening key %s not registered", k.GetHex())
-			}
+		poolIt(t, a, b)
+		kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{a, b}, common.GetHeight()+1)
+		if len(kept) != 1 || kept[0].Hash != a.Hash {
+			t.Fatalf("the producer filter kept %d openings of one identity, want the first only", len(kept))
+		}
+		if pooledNow(b) {
+			t.Fatal("the second opening of the identity stayed pooled")
+		}
+		if _, _, err := CheckBlockTransfers(childOf(last, a.Hash), last, nil, true); err != nil {
+			t.Fatalf("a block with one opening was refused: %v", err)
+		}
+		applyAt(t, a, 100)
+		acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+		if s := acc.EffectiveSpareCommit(1 << 40); s != o.k2.addr.ByteValue {
+			t.Fatalf("spare %x, want the address's other key %x", s, o.k2.addr.ByteValue)
+		}
+		if verifyWith(b, false, false) {
+			t.Fatal("the second opening still verifies once the first applied")
 		}
 	})
 	t.Run("a later opening is a pending change", func(t *testing.T) {

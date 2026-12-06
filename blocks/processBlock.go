@@ -478,6 +478,10 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// from one key - both pass it, and the second would be dropped or take the
 	// key over when applied.
 	registering := map[[common.AddressLength]byte]bool{}
+	// One identity opens once per block (final fix wave N4): a second opening
+	// of it - with its other key - would overwrite the spare the first set
+	// with the id of the key the first just registered.
+	opening := map[[common.AddressLength]byte]bool{}
 	// Room left in the pending pools for what this block will hold
 	// (F-POOL-01). Settlements in the block are not counted: refusing near
 	// the limit is safe, holding beyond it lost the transfer.
@@ -610,6 +614,14 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 			held.note(poolTx)
 			heldRoom[pool]--
+		}
+		if transactionsDefinition.OpensAccount(poolTx, lastBlock.GetHeader().Height) {
+			sender := poolTx.GetSenderAddress()
+			if opening[sender.ByteValue] {
+				return 0, 0, fmt.Errorf("transaction %x is a second opening of %s in block %d",
+					hash[:8], sender.GetHex(), block.GetHeader().Height)
+			}
+			opening[sender.ByteValue] = true
 		}
 		if keyID, ok := poolTx.RegisteredKeyID(lastBlock.GetHeader().Height); ok {
 			if registering[keyID.ByteValue] {
