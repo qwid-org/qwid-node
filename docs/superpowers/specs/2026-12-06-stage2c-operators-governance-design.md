@@ -1,0 +1,258 @@
+# Stage 2C: operators, policies and locks - design
+
+Status: design, awaiting approval (builder check done; its findings are folded in and marked).
+Part of stage 2 of the 2026-12-05 audit remediation (2A network binding and 2B keys
+are on this branch; 2D EVM follows). Ships with the same new genesis as 2A/2B/2D.
+Facts about today's code, with file:line: `2026-12-06-stage2c-recon.md` (same folder).
+
+## Why
+
+The audit left three High findings in the way a delegated account gets its operator
+and in governance (GOV-02, GOV-03, GOV-04). Stage 2B found a fourth problem of the
+same family: what a forger of a signature scheme does to a victim's account BEFORE
+the chain pauses the scheme is undone for keys and commitments, but not for account
+policies and stake locks. Stage 1 and the 2B final review parked smaller items that
+need the same code. This stage closes them together, because they all change the
+staking and account state that the new genesis starts from.
+
+## Goals
+
+1. Nobody becomes the operator of a delegated account at once, or by someone else's
+   action: delegators get a day to leave before a new operator produces, votes, sets
+   prices and takes its reward share.
+2. A block producer cannot choose its lottery ticket or its RANDAO contribution by
+   moving operatorship.
+3. A scheme forger cannot leave lasting damage through an account policy or a stake
+   lock made shortly before the pause.
+4. Key-length validity depends only on chain data, never on a node's restart history.
+5. A registered key alone cannot make nodes fetch and keep transaction bodies for good.
+
+Non-goals: stake-weighted lottery (FORKCHOICE-03), finality or checkpoints
+(FORKCHOICE-02), the earlier-winning-second rule (FORKCHOICE-04), attester economics
+(DELTA-02/04/06), unauthenticated attestation bonus in header checks (DELTA-03),
+the per-peer send queue (NETWORK-03). They go to stage 3 or stay design decisions.
+
+Anti-goals: a rule that can leave a delegated account, or the chain, without anyone
+able to produce; a rule that judges a block differently on two nodes; anything that
+makes an honest account wait without a way to see why.
+
+## Decisions the owner made
+
+- Operator change takes effect 8640 blocks (~1 day) after it is recorded; the clock
+  restarts when the candidate changes; an operator who withdraws its stake stays the
+  operator until the period ends.
+- Stake locked by a third party does not count when choosing the operator.
+- A new account policy (escrow, multisig) matures like a recovery commitment: one week;
+  a block that marks a scheme as broken voids policies not yet matured. Matured
+  policies are never touched.
+- Locks: no permanent locks; every lock records its sender; a scheme break returns
+  locks younger than a week that the broken scheme signed. The longest lock is ~5 years
+  (15 768 000 blocks); shipped genesis configs locking for ~31 years get faster
+  schedules when the owner regenerates them.
+- An account with no operator gets its first one at once. While the current operator
+  holds no operational stake, a change of candidate does not restart the clock.
+
+## Approaches considered
+
+Operator: (a) stored operator with a delayed, recorded change - chosen; (b) keep the
+computed operator but require the candidate's stake to be older than D - simpler state,
+but an operator's own partial unstake would still hand the account over at once and the
+ticket would still depend on a recomputed value; (c) explicit "claim operatorship"
+transaction - clearest consent, but a new transaction type and UI for something the
+stake flag already expresses.
+
+Policies: (a) maturity before effect - chosen by the owner; (b) retroactive voiding -
+must decide the fate of every pending escrow transfer and multisig main and stops the
+saleBot; (c) leave.
+
+## Design
+
+### 1. Operator of a delegated account (GOV-02, GOV-03)
+
+State, per delegated account (`StakingAccountsType`), in the state root and snapshots:
+`Operator`, `PendingOperator`, `PendingSince` (height), `RandCommit`, `RandCommitHeight`
+(the last two move here from the operator's own staking entry).
+
+- **Candidate.** Recomputed for delegated account n at the end of every block that
+  applied a stake, unstake, lock or lock-void to n (these triggers only - not rewards,
+  not the passing of time; between triggers the recorded values stand, so every node
+  and every snapshot agree). The candidate is the operational staker with the largest
+  OWN stake - staked balance minus the still-locked remainder of locks whose recorded
+  sender is another address - then the earlier `OperationalSince`, then the smaller
+  address (today's order). One function; the duplicate in `GetStakedInDelegatedAccount`
+  goes.
+- **Recording.** candidate == `Operator`: pending is cleared. `Operator` is "none"
+  (zero address; a new or abandoned account): the candidate becomes `Operator` at once,
+  nothing pending - there is nobody to protect, and the 36-block stake maturity still
+  applies before it can produce. Otherwise, if the candidate differs from
+  `PendingOperator`: `PendingOperator` = candidate, and `PendingSince` = this height
+  UNLESS the current operator holds no operational stake and a change is already
+  pending (then the clock keeps running: whoever leads when the day ends takes over,
+  so leapfrogging candidates cannot keep a departed operator in place). No candidate at
+  all is recorded as a pending change to "none"; every reader treats the zero address
+  as "no operator".
+- **Effect.** `OperatorAt(n, h)`: `PendingOperator` if set and
+  `h >= PendingSince + common.OperatorChangeDelayBlocks` (8640), else `Operator`.
+  The promotion is written at the END of the block before (height
+  `PendingSince + D - 1`, with the other end-of-block maintenance): pending becomes
+  current and the account's RANDAO commitment is cleared, so the parent state every
+  check of the next block reads is already right (builder check: a promotion at the
+  start of the block would leave the pre-application checks on the old operator and
+  commitment). The new operator cannot open the old one's commitment; the height is
+  fixed a day ahead. Known and accepted: an operator handing over to its own second
+  address can choose, once a day, between revealing and not - one bit, like
+  withholding a block. The fork gate reads a snapshot up to 36 blocks below the parent
+  through `OperatorAt`; a cancellation or restart between snapshot and parent is
+  invisible to it - a refusal that is not charged, or an acceptance the full check
+  then rejects. Every reader
+  of "who operates n" takes the height it asks about: producer eligibility (all three
+  checks and the snapshot variant of the fork gate), oracle-proof and attestation
+  signers, reward share and attestation payee, key quorums,
+  `checkPauseLeavesRegisteredKey`, the nonce service and block creation (for the NEXT
+  height), RPC VALS, explorer.
+- **Attesters** use the same stored operator and delay (builder's call: one rule).
+- **Lottery.** The operator address leaves `NonceMessage`: one ticket per delegated
+  account and second.
+- **RANDAO.** Commitment and reveal are the delegated account's; rules otherwise as
+  today (`RevealDue`, expiry).
+- **Scheme break.** A block that marks a scheme as broken restarts the clock of every
+  pending operator change (`PendingSince` = that height): a stake a forger placed gets
+  no head start over the owners' reaction.
+- **Genesis.** `Operator` is the candidate of the genesis staking allocation, effective
+  from height 0; nothing pending.
+- **Local guard.** `checkOperatorIntent` stays (a node refuses to relay a local
+  operational stake into another account than its own); its text describes the delay.
+- Reward share of a new operator is not capped: the day's notice is the protection.
+
+### 2. Staking check items parked in stage 1
+
+- The in-block staking copy is keyed by (address, delegated account); the minima are
+  computed from the copy once (today the parent's staked balance is counted twice);
+  the fee is judged against the running in-block balance.
+- Pool: a negative amount (unstake, reward withdrawal) counts as 0 in a sender's
+  pending spend.
+- Tests: second cancellation of one escrow transfer at block application; the escrow
+  pool reloaded after a restart equals the continuous node's. If it does not, the
+  reload is fixed in this stage, as a consensus change if the settlement set is
+  affected (builder's call: the new genesis makes it free now and expensive later).
+- Existing tests that lock with release 0 are rewritten.
+
+### 3. Key length from chain data (GOV-04)
+
+A key's length is valid when it is the length of the scheme in its slot as of the
+parent block. The process-wide "old configuration" leaves every consensus path
+(`Verify`, recovery reveal, key storage at block application). No grace window for a
+superseded scheme's keys (builder's call: pools are flushed on a scheme change anyway,
+and an address reveal's old key has its own scheme check).
+
+### 4. Account policies mature (policy lock)
+
+- A policy transaction (self-addressed, escrow delay or multisig fields) records the
+  policy as PENDING on the account with its height, in separate pending fields. At the
+  end of the block `RecoveryCommitMaturityBlocks` (60480, one week) later it is moved
+  into the fields in force (builder check: a lazily read policy would change about
+  forty readers and every client; an eager move leaves them reading the fields they
+  read today). Until then the account is a plain account. A transfer of that account
+  still pooled when the policy matures has no hold fee and is dropped by the existing
+  rules; wallets warn about it.
+- A newer policy transaction replaces the pending one and restarts the week. A
+  self-addressed transaction with amount 0, no key, no lock or policy fields and
+  OptData exactly `common.PolicyCancelMarker` cancels it (with nothing pending: no
+  effect, fee paid). The marker differs from the escrow-cancellation prefix.
+- A block that marks a scheme as broken voids every pending policy (beside
+  `VoidPendingRecoveryCommits`; policies already due are moved into force first). A matured policy stays one-way and untouched, as today.
+- Policy fields on a staking transaction are refused (a policy rides only on its own
+  transaction).
+- Genesis may set a policy: the policy fields a genesis transaction already carries
+  (`escrow_transactions_delay`, `multi_sign_*`, ignored today) apply to its RECIPIENT,
+  in force from height 0. This is how a sale hot
+  account is an escrow account on the first day of a new chain.
+- saleBot: its start-up check reads the policy in force and, when the policy is still
+  pending, says at which height it matures.
+- Wallet UIs show a pending policy with its maturity height and offer the cancel.
+
+### 5. Locks
+
+- `LockedAmount > 0` requires `ReleasePerBlock > 0` and full release within
+  `common.MaxLockBlocks` (15 768 000 blocks, ~5 years; owner's decision):
+  `ReleasePerBlock >= ceil(LockedAmount / MaxLockBlocks)`. A validity rule from genesis,
+  genesis allocations included; the empty 0/0 slot genesis writes stays valid.
+- The remaining locked amount saturates: 0 once the lock's age reaches
+  `ceil(LockedAmount / ReleasePerBlock)` (builder check: today's
+  `LockedAmount - age * ReleasePerBlock` overflows int64 for a large fast lock after
+  about a day and can read as locked again).
+- Every lock records its sender and a slot MASK, beside the existing `LockedInitBlock`:
+  the slot of the signature that made it, plus the slots the signing key itself
+  inherits while it is young and voidable (the mask 2B computes for key registrations) -
+  otherwise a lock signed by a key the forger planted survives the break that voids the
+  key. In the state root.
+- Genesis locks (staking allocation and genesis transactions) belong to the staker
+  itself - they count as its own stake for the operator ranking - and carry mask 0:
+  never voided.
+- A block that marks slot s as broken voids every lock made by a signature of slot s
+  less than `RecoveryCommitMaturityBlocks` before it: the still-locked remainder of a
+  third-party lock leaves the recipient's stake and returns to the sender's balance; a
+  lock in the sender's own stake is simply unlocked (the coins stay staked and can be
+  unstaked). What a lock already released is not taken back. The staking totals,
+  `StakeChangedAt`, the maturity-window deposits and the operator candidate are updated
+  as for an unstake.
+- The escrow/multisig rule (`LockRefusal`) is unchanged.
+
+### 6. Sync: bodies only for verified headers; D0 does not grow (node-local)
+
+- Bodies are requested only for the headers of the run that passes `linkedHeader`
+  (signature, link, lottery, eligible producer) and the 5000-hash / no-duplicate rule.
+  When eligibility changes inside a batch the run stops there, the prefix applies and
+  the next round continues - at most one extra round. The FIRST header above our tip
+  is always requested on the signature-and-link check alone, as today (builder check:
+  with no staking snapshot near the tip, or one that ranks producers differently, that
+  header could fail the eligibility check for an honest reason, nothing would apply and
+  the node would wait for ever). So a registered key can still make a node fetch one
+  block's bodies per round - swept as below - instead of twenty-one.
+- Every solicited body - verified, failed, or unverifiable (sender's key unknown) - is
+  released to the sweep for the expectation window, renewed while its batch is being
+  fetched; inclusion in a block ends it. A body the pool evicts at admission no longer
+  cancels that release.
+- Start-up sweeps D0 of bodies that are neither stored as confirmed transactions (`TT`,
+  which the kept fork suffix relies on) nor in a pool, after the escrow and multisig
+  pools are reloaded.
+- The expected and missing-transaction sets are capped (one batch: 21 x 5000 hashes).
+- `st` no longer serves BadTransactionDB.
+
+### 7. Task 0: carried from the 2B final re-review
+
+- I-1: a commitment registration that can no longer verify (its sender is opened and
+  the key is not in force for it; or signed by a paused-slot key) is dead: dropped by
+  the producer filter and the after-block sweep. Guard tests for both variants.
+- I-2: the recovery planner refuses address mode only when the key that would SIGN the
+  reveal is of a scheme in force; it prefers an identity key of a retired scheme. An
+  opening that would leave the account with only a paused-slot key and an
+  unregistrable partner is refused with a pointer to the address reveal.
+- I-3: the website keeps a legacy wallet's stored address, marks it incomplete and
+  pays nothing until first login, when the file's scheme names differ from the chain's.
+- Minors M-1..M-7 and the per-identity key limit in the producer filter, as the recon
+  lists; M-9 documented.
+
+## What changes for people
+
+- Delegators: a new operator is announced a day ahead (VALS, explorer).
+- Operators: taking over an account takes a day; leaving keeps you operator for a day.
+- A new escrow or multisig account works after a week; the UI shows the height.
+- Lock forms require a release rate; "locked forever" is gone.
+- Chain owner: genesis configs may set policies for accounts; every lock in a genesis
+  allocation needs a release rate.
+
+## Left to the builder
+
+Field encodings and marshal order; where the per-block operator recording hooks in;
+how pending policies are stored (mirror pending commitments); the cancel marker's
+bytes; how clients display the new fields; test fixtures.
+
+## Risks and limits
+
+- A delegated account whose operator left and has no candidate for a day is produced
+  for by an operator without stake. Accepted (owner's decision 1).
+- A forger of a scheme can still stake a victim's coins UNLOCKED; the victim unstakes
+  after the pacing period.
+- Voiding locks at a break walks every staking entry once: a rare block does more work.
+- New escrow accounts on a running chain wait a week; only genesis is immediate.
