@@ -37,9 +37,11 @@ func pubaKeys(wl *wallet.Wallet, addr common.Address, keyIDs ...common.Address) 
 // current schemes.
 func planForMainWallet(wl *wallet.Wallet) (recoveryplan.Plan, error) {
 	SetCurrentEncryptions()
-	// The wallet's key ids too: a reveal into one bound elsewhere could
-	// never apply, and recoveryplan refuses it before the secret is public.
-	keys, err := pubaKeys(wl, wl.MainAddress, wl.Account1.PublicKey.Address, wl.Account2.PublicKey.Address)
+	// The wallet's key ids and identity keys too: a reveal into (or, for an
+	// address reveal, with) one bound elsewhere could never apply, and
+	// recoveryplan refuses it before the secret is public.
+	keys, err := pubaKeys(wl, wl.MainAddress, wl.Account1.PublicKey.Address, wl.Account2.PublicKey.Address,
+		wl.IdentityKeys[0], wl.IdentityKeys[1])
 	if err != nil {
 		return recoveryplan.Plan{}, fmt.Errorf("cannot ask the node about this identity: %v", err)
 	}

@@ -519,10 +519,15 @@ recovery secret never leave the machine running the web UI.
 ### Case 3: your account never registered a key, and its scheme is gone
 
 Funds were sent to your address, but you never registered a key, and the
-chain no longer uses the scheme of one of the keys your address was made
-from. The same tool opens the account by revealing that old key - your address
-is the identity of that key and its partner's id - together with its signature; the old scheme is checked once, by
-name, and never used again. Run the same three steps:
+chain no longer uses the schemes of the keys your address was made from (both
+were replaced). The same tool opens the account by revealing one of those old
+keys - your address is the identity of that key and its partner's id - together
+with its signature; the old scheme is checked once, by name, and never used
+again. While either key of your address is of a scheme in force (live or
+paused), the account opens with an opening registration instead ("Register
+key", Case 1), and `prepare` says so: an address reveal with a key of a scheme
+in force, or with an old key bound to another identity, is refused by every
+node. Run the same three steps:
 
     go run cmd/recoverKey/main.go prepare -wallet <N>
     go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare>
@@ -530,7 +535,8 @@ name, and never used again. Run the same three steps:
     go run cmd/recoverKey/main.go reveal -wallet <N>
 
 The web UI's **Recovery** tab does the same, and `prepare` too recognises
-the case by itself (nothing registered, no commitments). The wallet must still hold the old key: from its recovery
+the case by itself (nothing registered, no commitments, both address keys of
+retired schemes). The wallet must still hold the old key: from its recovery
 phrase, or in its key archive. The reveal opens the account with a key of a
 working scheme and sets both commitments, so it can send at once.
 

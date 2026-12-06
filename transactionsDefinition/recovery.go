@@ -345,6 +345,17 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 		if err := r.provesSender(sender); err != nil {
 			return account.RecoveryBind{}, err
 		}
+		// The old key bound to another identity (final review C1, rule b): a
+		// forger who squatted it - a vouched registration with a forged proof
+		// of possession - must not open the address with it as well. A record
+		// never moves, so the reveal can never apply.
+		oldID, err := common.PubKeyToAddress(r.OldPub, true)
+		if err != nil {
+			return account.RecoveryBind{}, err
+		}
+		if keyBoundElsewhere(oldID, sender, asOf) {
+			return account.RecoveryBind{}, fmt.Errorf("the revealed old key %s is bound to another identity", oldID.GetHex())
+		}
 		secret = r.OldPub
 		if payload, err = common.AddressOpenPayload(sender, pkAddr, r.Next, r.Spare, r.OldPub); err != nil {
 			return account.RecoveryBind{}, err
@@ -404,6 +415,17 @@ func RevealBindHeight(tx Transaction, asOf int64) (int64, error) {
 	if !noPolicyFields(&tx) {
 		return 0, fmt.Errorf("recovery reveal must not move coins or set account policy")
 	}
+	if tx.IsAddressReveal() {
+		r, err := ParseAddressReveal(tx.TxData.OptData)
+		if err != nil {
+			return 0, err
+		}
+		// The schemes in force here are the tip's: the pool, the reveal lane
+		// (asOf = the tip) and the post-block pruning all judge against it.
+		if err := addressRevealSchemeRefusal(r.OldScheme, common.SigName(), common.SigName2(), asOf); err != nil {
+			return 0, err
+		}
+	}
 	pkAddr, acc, err := tx.revealedKey(asOf)
 	if err != nil {
 		return 0, err
@@ -430,19 +452,34 @@ func (r AddressReveal) provesSender(sender common.Address) error {
 	return nil
 }
 
-// verifyAddressOpening checks the authority of an address opening: the account
-// never registered a key nor set a commitment, the revealed old key with the
-// partner id the reveal names makes its address (provesSender, also checked
-// by revealBind, so by RevealBindHeight), and that key signed the opening.
-// The old key's scheme is verified by name through liboqs, whether the chain
-// still uses it or retired it (pubkeys.SchemeRetiredAsOf) - the chain never
-// signs with a retired scheme again, it only checks this one signature.
+// addressRevealSchemeRefusal says why an address reveal naming oldScheme for
+// its old key cannot open an account: the scheme is one in force (sigName,
+// sigName2; live or paused) - such an address opens with an opening
+// registration, which is pause-exempt and fixed by the address (final review
+// C1: a forger of an in-force scheme who squatted the victim's published
+// opening key took the account for good through the reveal) - or the chain
+// never retired it (P-08: the revealer used to name any scheme liboqs knows,
+// so the account's safety rested on the weakest of them all).
+func addressRevealSchemeRefusal(oldScheme, sigName, sigName2 string, asOf int64) error {
+	if oldScheme == sigName || oldScheme == sigName2 {
+		return fmt.Errorf("old signature scheme %q is in force: the account opens with an opening registration, not an address reveal", oldScheme)
+	}
+	if !pubkeys.SchemeRetiredAsOf(oldScheme, asOf) {
+		return fmt.Errorf("old signature scheme %q was never retired by this chain", oldScheme)
+	}
+	return nil
+}
+
+// verifyAddressOpening checks the authority of an address opening: the old
+// key's scheme is one the chain retired (addressRevealSchemeRefusal), the
+// account never registered a key nor set a commitment, the revealed old key
+// with the partner id the reveal names makes its address (provesSender, also
+// checked by revealBind, so by RevealBindHeight), and that key signed the
+// opening. The retired scheme is verified by name through liboqs - the chain
+// never signs with it again, it only checks this one signature.
 func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc account.Account, asOf int64, sigName, sigName2 string) error {
-	// Only a scheme this chain uses or used (P-08). The revealer used to name
-	// any scheme liboqs knows, so the account's safety rested on the weakest
-	// of them all rather than on the scheme its address was made with.
-	if r.OldScheme != sigName && r.OldScheme != sigName2 && !pubkeys.SchemeRetiredAsOf(r.OldScheme, asOf) {
-		return fmt.Errorf("old signature scheme %q was never used by this chain", r.OldScheme)
+	if err := addressRevealSchemeRefusal(r.OldScheme, sigName, sigName2, asOf); err != nil {
+		return err
 	}
 	if err := AddressOpeningRefusal(sender, acc, asOf); err != nil {
 		return err

@@ -288,6 +288,22 @@ LB(oldSig)`. `verifyAddressOpening` requires oldPub to prove the sender with
 new key must be unbound (section 4). It remains the way to open an account
 whose two original schemes are both unusable.
 
+Amended after the final review (C1). The old scheme must be one the chain
+RETIRED and not one in force as of the parent (live or paused, either slot):
+an address with a key of a scheme in force opens with an opening registration
+(section 2), which is pause-exempt and fixed by the address. And the old key
+id must not be bound to another identity as of the parent
+(`BoundElsewhereAsOf`). Without these, a forger of an in-force scheme who saw
+a victim's opening key in the mempool squatted it (a vouched registration
+with a forged proof of possession), waited out the bind delay and opened the
+victim's address by an address reveal with its own key - never voidable - and
+its own commitments in force at once, also after the pause. Both rules hold in
+`Verify`, the block check, pool admission (state, not charged) and
+`RevealBindHeight` (reveal lane, pool protection, pruning). Wallets
+(`recoveryplan`) choose the address reveal only when both address keys are of
+retired schemes, and otherwise tell the user to open with an opening (with the
+other key if one is bound elsewhere).
+
 ### 7. Genesis
 
 Every identity genesis registers a key for is derived by section 1 from its two
@@ -354,7 +370,12 @@ consensus change.
 - Squat a key in the blocks between its publication and its registration:
   open its own address with a victim's just-published opening key, or bind a
   validator's just-published committed spare. The victim opens with its other
-  key, or commits to a new spare (a week); nobody is locked.
+  key, or commits to a new spare (a week); nobody is locked. The squat no
+  longer lets the forger open the victim's address by an address reveal
+  (section 6, amended after C1). Residual: if BOTH of an address's keys are
+  squatted (two forged proofs of possession, one per scheme) the account can
+  be opened neither by an opening nor by a reveal and stays unopened; before
+  the amendment the forger could take it instead.
 - **Not solved here:** while the primary is paused the spare is the only live
   scheme and cannot itself be paused. Keys a forger of the spare vouches into
   victims in that era are indistinguishable from the validators' own new

@@ -553,7 +553,8 @@ func TestCommittedSpareRegistersItselfUnderPause(t *testing.T) {
 
 type addressOpening struct {
 	id      common.Address
-	old     stageBKey
+	scheme  string    // the old key's scheme, one the chain retired
+	old     stageBKey // of scheme
 	partner stageBKey // the address's other key; only its id is revealed
 	newKey  stageBKey
 	next    common.Address
@@ -563,11 +564,40 @@ type addressOpening struct {
 func newAddressOpening(t *testing.T) addressOpening {
 	t.Helper()
 	registeredStageBKey(t) // fresh registry; its own key plays no part
-	o := addressOpening{old: freshPrimaryKey(t), partner: secondaryKey(t), newKey: secondaryKey(t), spare: secondaryKey(t).addr}
+	// The reveal is for addresses of keys of schemes the chain retired (final
+	// review C1): an in-force key opens with an opening registration.
+	if err := pubkeys.RecordRetiredScheme(0, retiredTestScheme); err != nil {
+		t.Fatal(err)
+	}
+	o := addressOpening{scheme: retiredTestScheme, old: retiredKey(t), partner: secondaryKey(t), newKey: secondaryKey(t), spare: secondaryKey(t).addr}
 	o.id = common.IdentityAddress(o.old.addr, o.partner.addr)
 	o.next, _ = common.RecoveryCommitment(recoverySecret(4))
 	fund(o.id)
 	return o
+}
+
+// retiredTestScheme stands for a scheme the chain used and replaced: plain
+// Falcon-512, which the defaults (Falcon-padded-512, MAYO-2) do not use.
+const retiredTestScheme = "Falcon-512"
+
+// retiredKey is a fresh key of retiredTestScheme.
+func retiredKey(t *testing.T) stageBKey {
+	t.Helper()
+	if retiredTestScheme == common.SigName() || retiredTestScheme == common.SigName2() {
+		t.Fatalf("setup: %s is in force here", retiredTestScheme)
+	}
+	var k stageBKey
+	if err := k.s.Init(retiredTestScheme, nil); err != nil {
+		t.Skipf("liboqs has no %s: %v", retiredTestScheme, err)
+	}
+	var err error
+	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
+		t.Fatal(err)
+	}
+	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+		t.Fatal(err)
+	}
+	return k
 }
 
 func (o addressOpening) oldSignature(t *testing.T, signer stageBKey) []byte {
@@ -605,7 +635,7 @@ func (o addressOpening) revealWith(t *testing.T, old stageBKey, partner common.A
 		TxData: transactionsDefinition.TxData{
 			Recipient: common.RecoveryRevealAddress,
 			OptData: transactionsDefinition.BuildAddressRevealOptData(transactionsDefinition.AddressReveal{
-				Next: o.next, Spare: o.spare, Partner: partner, OldScheme: common.SigName(), OldPub: old.pub, OldSig: oldSig,
+				Next: o.next, Spare: o.spare, Partner: partner, OldScheme: o.scheme, OldPub: old.pub, OldSig: oldSig,
 			}),
 			Pubkey: enclosed(t, newKey, o.id, false),
 		},
@@ -641,7 +671,7 @@ func TestAddressRevealOpensAnUnregisteredAccount(t *testing.T) {
 func TestAddressRevealNeedsTheOldKeysSignature(t *testing.T) {
 	o := newAddressOpening(t)
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
-	if verifyNow(o.reveal(t, o.old, o.oldSignature(t, freshPrimaryKey(t)), o.newKey)) {
+	if verifyNow(o.reveal(t, o.old, o.oldSignature(t, retiredKey(t)), o.newKey)) {
 		t.Fatal("an opening without the old key's signature was accepted")
 	}
 }
@@ -698,7 +728,7 @@ func TestAddressRevealWithZeroSpareIsRefused(t *testing.T) {
 
 func TestAddressRevealNeedsTheKeyBehindTheAddress(t *testing.T) {
 	o := newAddressOpening(t)
-	other := freshPrimaryKey(t)
+	other := retiredKey(t)
 	o.bind(t, other.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	if verifyNow(o.reveal(t, other, o.oldSignature(t, other), o.newKey)) {
 		t.Fatal("a key that does not hash to the address opened the account")

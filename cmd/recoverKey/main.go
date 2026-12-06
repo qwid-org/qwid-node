@@ -164,10 +164,14 @@ func readPassword() ([]byte, error) {
 	return bytes.TrimRight(line, "\r\n"), nil
 }
 
-// keysOf asks the node about w's identity and whether either of w's keys is
-// bound to another identity (a reveal into one could never apply).
+// keysOf asks the node about w's identity and whether any of w's keys or
+// identity keys is bound to another identity (a reveal into one, or with one,
+// could never apply).
 func keysOf(w *wallet.Wallet) (wallet.RegisteredKeys, error) {
-	return wallet.ParsePUBA(noWallet("PUBA", wallet.PUBAPayload(w.MainAddress, w.Account1.PublicKey.Address, w.Account2.PublicKey.Address)))
+	// The identity keys too: an address reveal with an old key bound
+	// elsewhere never applies (final review C1). PUBA answers for 4 ids.
+	return wallet.ParsePUBA(noWallet("PUBA", wallet.PUBAPayload(w.MainAddress, w.Account1.PublicKey.Address, w.Account2.PublicKey.Address,
+		w.IdentityKeys[0], w.IdentityKeys[1])))
 }
 
 func prepare(w *wallet.Wallet) error {

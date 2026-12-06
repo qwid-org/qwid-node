@@ -32,8 +32,8 @@ type Plan struct {
 	BindKey     [32]byte // where the bind is stored on chain
 
 	// Address opening: the account never registered a key, so one of the two
-	// keys its address is the identity of - of whatever scheme - opens it,
-	// naming the other key's id as its partner.
+	// keys its address is the identity of - of a scheme the chain retired -
+	// opens it, naming the other key's id as its partner.
 	AddressMode bool
 	Spare       common.Address
 	Partner     common.Address
@@ -104,11 +104,13 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 	return r, nil
 }
 
-// planAddressOpening opens an account that never registered a key: the new
-// key is the wallet's key of the LIVE scheme, the spare commitment points at
-// its other key, the recovery commitment is C_0, and one of the identity keys
+// planAddressOpening opens an account that never registered a key and whose
+// address commits to two keys of schemes the chain retired: the new key is
+// the wallet's key of the LIVE scheme, the spare commitment points at its
+// other key, the recovery commitment is C_0, and one of the identity keys
 // behind the address signs all of it, naming the other as its partner (stage
-// 2B design section 6). A wallet without identity keys - its address the hash
+// 2B design section 6). An address with a key of a scheme in force opens with
+// an opening registration instead (final review C1). A wallet without identity keys - its address the hash
 // of one key, from before stage 2B - cannot make an opening consensus accepts.
 func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defaultSchemes []string) (Plan, error) {
 	r := Plan{AddressMode: true, SlotPrimary: !primaryPaused}
@@ -116,6 +118,9 @@ func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPau
 	if w.IdentityKeys[0].ByteValue == zero.ByteValue || w.IdentityKeys[1].ByteValue == zero.ByteValue {
 		return r, fmt.Errorf("this wallet has no identity keys, so its address %s cannot be opened by an address reveal; "+
 			"reload it with this version so its address is derived from its two keys", w.MainAddress.GetHex())
+	}
+	if err := refuseInForceAddressKey(w, keys); err != nil {
+		return r, err
 	}
 	if r.SlotPrimary {
 		r.NewKey, r.Spare = w.Account1.PublicKey, w.Account2.Address
@@ -144,9 +149,19 @@ func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPau
 	if r.OldScheme, r.OldPub, r.OldSig, err = w.SignWithAddressKey(msg, schemes, primaryPaused); err != nil {
 		return r, err
 	}
+	// Consensus opens by address reveal only with a key of a scheme the chain
+	// retired (final review C1); the wallet's own schemes are the ones in force.
+	if r.OldScheme == w.SigName || r.OldScheme == w.SigName2 {
+		return r, fmt.Errorf("the key that would open %s is of the %s scheme, which is in force: %s",
+			w.MainAddress.GetHex(), r.OldScheme, openWithRegistration)
+	}
 	oldID, err := common.PubKeyToAddress(r.OldPub, true)
 	if err != nil {
 		return r, err
+	}
+	if keys.KeyBoundElsewhere(oldID.ByteValue) {
+		return r, fmt.Errorf("the old key %s behind your address is bound to another identity on chain: "+
+			"consensus refuses an address reveal with it, and nothing was planned", oldID.GetHex())
 	}
 	switch oldID.ByteValue {
 	case w.IdentityKeys[0].ByteValue:
@@ -170,6 +185,47 @@ func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPau
 	r.BindData = transactionsDefinition.BuildRecoveryBindOptData(w.MainAddress, tag, payload)
 	r.BindKey = common.RecoveryBindKey(w.MainAddress, tag, payload)
 	return r, nil
+}
+
+// openWithRegistration tells the user how an account with a key of a scheme
+// in force is opened instead of by an address reveal.
+const openWithRegistration = "such an account is opened by an opening registration " +
+	"(\"Register key\" in the web UI or the Qt wallet; a website account opens itself on its first send), " +
+	"never by an address reveal - nothing was planned"
+
+// refuseInForceAddressKey stops an address opening for an account whose
+// address commits to one of the wallet's current keys - keys of the schemes
+// in force: consensus refuses that reveal (final review C1), and the opening
+// registration, which is pause-exempt, opens the account. If that key is
+// bound to another identity, the account opens with its other key.
+func refuseInForceAddressKey(w *wallet.Wallet, keys wallet.RegisteredKeys) error {
+	var inForce []common.Address
+	for _, a := range []common.Address{w.Account1.Address, w.Account2.Address} {
+		if a.ByteValue == w.IdentityKeys[0].ByteValue || a.ByteValue == w.IdentityKeys[1].ByteValue {
+			inForce = append(inForce, a)
+		}
+	}
+	if len(inForce) == 0 {
+		return nil
+	}
+	var free, bound []common.Address
+	for _, a := range inForce {
+		if keys.KeyBoundElsewhere(a.ByteValue) {
+			bound = append(bound, a)
+		} else {
+			free = append(free, a)
+		}
+	}
+	switch {
+	case len(free) == 0:
+		return fmt.Errorf("the key(s) of a scheme in force behind %s are bound to another identity on chain, so it can be "+
+			"opened neither by an opening registration with them nor by an address reveal; nothing was planned", w.MainAddress.GetHex())
+	case len(bound) > 0:
+		return fmt.Errorf("your key %s is bound to another identity on chain: open %s with an opening registration "+
+			"by your other key %s (\"Register key\" in the web UI or the Qt wallet) - an address reveal would be refused; "+
+			"nothing was planned", bound[0].GetHex(), w.MainAddress.GetHex(), free[0].GetHex())
+	}
+	return fmt.Errorf("%s commits to your key %s of a scheme in force: %s", w.MainAddress.GetHex(), free[0].GetHex(), openWithRegistration)
 }
 
 // refuseKeyBoundElsewhere stops a plan whose new key the node says is bound

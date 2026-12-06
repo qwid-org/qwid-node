@@ -95,12 +95,49 @@ func requireRevealApplied(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan, t
 	requireKeyListsNameTheirOwner(t)
 }
 
+// retiredE2ESchemes stand for two schemes the chain used and replaced.
+var retiredE2ESchemes = []string{"Falcon-512", "MAYO-1"}
+
+// retiredIdentityWallet is a wallet whose address commits to two keys of
+// retiredE2ESchemes and whose current keys, from the same phrase, are of the
+// schemes in force: the account an address reveal opens (final review C1).
+func retiredIdentityWallet(t *testing.T) *wallet.Wallet {
+	t.Helper()
+	w := wallet.EmptyWallet(1, retiredE2ESchemes[0], retiredE2ESchemes[1])
+	w.HomePath = t.TempDir()
+	w.SetPassword("e2e-test-password")
+	w.Iv = wallet.GenerateNewIv()
+	phrase, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RestoreSecretKeyFromMnemonic(string(phrase), true); err != nil {
+		t.Skipf("liboqs unavailable: %v", err)
+	}
+	a1, err := wallet.GenerateNewAccountFromSeed(w, common.SigName(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, err := wallet.GenerateNewAccountFromSeed(w, common.SigName2(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Account1, w.Account2 = a1, a2
+	w.SigName, w.SigName2 = common.SigName(), common.SigName2()
+	for _, name := range retiredE2ESchemes {
+		if err := pubkeys.RecordRetiredScheme(0, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &w
+}
+
 func TestPlannedAddressOpeningAppliesInABlock(t *testing.T) {
 	logger.InitLogger()
 	freshKeyRegistry(t)
-	w := identityAddressWallet(t)
+	w := retiredIdentityWallet(t)
 	fund(w.MainAddress)
-	p, err := recoveryplan.Make(w, wallet.RegisteredKeys{}, false, nil)
+	p, err := recoveryplan.Make(w, wallet.RegisteredKeys{}, false, retiredE2ESchemes)
 	if err != nil || !p.AddressMode {
 		t.Fatalf("no address opening planned: %v", err)
 	}

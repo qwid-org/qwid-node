@@ -106,13 +106,47 @@ func identityWallet(t *testing.T) *wallet.Wallet {
 	return &w
 }
 
+// retiredSchemes stand for the two schemes a chain used and replaced, the
+// ones a retiredIdentityWallet's address was made under.
+var retiredSchemes = []string{"Falcon-512", "MAYO-1"}
+
+// retiredIdentityWallet is a wallet whose address commits to two keys of
+// retiredSchemes and whose current keys, from the same phrase, are of the
+// schemes in force - a wallet that never opened its account before both its
+// schemes were replaced, the case the address reveal exists for.
+func retiredIdentityWallet(t *testing.T) *wallet.Wallet {
+	t.Helper()
+	w := wallet.EmptyWallet(1, retiredSchemes[0], retiredSchemes[1])
+	w.HomePath = t.TempDir()
+	w.SetPassword("plan-test-password")
+	w.Iv = wallet.GenerateNewIv()
+	phrase, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RestoreSecretKeyFromMnemonic(string(phrase), true); err != nil {
+		t.Skipf("liboqs unavailable: %v", err)
+	}
+	a1, err := wallet.GenerateNewAccountFromSeed(w, common.SigName(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, err := wallet.GenerateNewAccountFromSeed(w, common.SigName2(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Account1, w.Account2 = a1, a2
+	w.SigName, w.SigName2 = common.SigName(), common.SigName2()
+	return &w
+}
+
 // Stage 2B (design section 6): an address opening reveals one of the two keys
 // the address commits to and names the other key's id, so that the pair makes
 // the address - whichever slot's key the live scheme lets the wallet use.
 func TestAddressOpeningPlanNamesThePartner(t *testing.T) {
-	w := identityWallet(t)
+	w := retiredIdentityWallet(t)
 	for _, primaryPaused := range []bool{false, true} {
-		p, err := Make(w, wallet.RegisteredKeys{}, primaryPaused, nil)
+		p, err := Make(w, wallet.RegisteredKeys{}, primaryPaused, retiredSchemes)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,17 +191,50 @@ func TestAddressOpeningPlanRefusesAWalletWithoutIdentityKeys(t *testing.T) {
 // reveal whose new key is bound to another identity - so the plan refuses
 // first, from the node's PUBA answer, in both modes.
 func TestPlanRefusesANewKeyBoundElsewhere(t *testing.T) {
-	w := identityWallet(t)
+	w := retiredIdentityWallet(t)
 	c0, _ := w.RecoveryCommitmentAddress(0)
 	recovery := wallet.RegisteredKeys{HasSecondary: true, AnySecondary: true, RecoveryCommit: c0}
 	for name, keys := range map[string]wallet.RegisteredKeys{"address opening": {}, "recovery": recovery} {
-		p, err := Make(w, keys, false, nil)
+		p, err := Make(w, keys, false, retiredSchemes)
 		if err != nil {
 			t.Fatalf("%s: setup: %v", name, err)
 		}
 		keys.BoundElsewhere = [][common.AddressLength]byte{p.NewKey.Address.ByteValue}
-		if _, err := Make(w, keys, false, nil); err == nil || !strings.Contains(err.Error(), "bound to another identity") {
+		if _, err := Make(w, keys, false, retiredSchemes); err == nil || !strings.Contains(err.Error(), "bound to another identity") {
 			t.Fatalf("%s: a recovery into a key bound elsewhere was planned: %v", name, err)
 		}
+	}
+}
+
+// Final review C1: consensus refuses an address reveal with a key of a scheme
+// in force - such an account opens with an opening registration. The plan
+// says so instead of publishing the address key for a reveal that never
+// applies, and names the other key when the first is bound elsewhere.
+func TestAddressOpeningPlanRefusesAnAddressOfASchemeInForce(t *testing.T) {
+	w := identityWallet(t)
+	for _, primaryPaused := range []bool{false, true} {
+		_, err := Make(w, wallet.RegisteredKeys{}, primaryPaused, nil)
+		if err == nil || !strings.Contains(err.Error(), "opening registration") {
+			t.Fatalf("primary paused %v: an address reveal was planned for an address of keys in force: %v", primaryPaused, err)
+		}
+	}
+	keys := wallet.RegisteredKeys{BoundElsewhere: [][common.AddressLength]byte{w.Account1.Address.ByteValue}}
+	_, err := Make(w, keys, false, nil)
+	if err == nil || !strings.Contains(err.Error(), w.Account2.Address.GetHex()) {
+		t.Fatalf("the plan did not name the other key to open with: %v", err)
+	}
+	keys.BoundElsewhere = append(keys.BoundElsewhere, w.Account2.Address.ByteValue)
+	if _, err := Make(w, keys, false, nil); err == nil || !strings.Contains(err.Error(), "bound to another identity") {
+		t.Fatalf("both keys bound elsewhere: %v", err)
+	}
+}
+
+// Rule (b) of C1: an old address key bound to another identity cannot open
+// the address by reveal either.
+func TestAddressOpeningPlanRefusesAnOldKeyBoundElsewhere(t *testing.T) {
+	w := retiredIdentityWallet(t)
+	keys := wallet.RegisteredKeys{BoundElsewhere: [][common.AddressLength]byte{w.IdentityKeys[0].ByteValue, w.IdentityKeys[1].ByteValue}}
+	if _, err := Make(w, keys, false, retiredSchemes); err == nil || !strings.Contains(err.Error(), "bound to another identity") {
+		t.Fatalf("an address reveal with an old key bound elsewhere was planned: %v", err)
 	}
 }
