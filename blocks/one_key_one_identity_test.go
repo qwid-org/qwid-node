@@ -23,30 +23,8 @@ import (
 // all lists of the test registry (prefix BK), voided entries included.
 func requireKeyListsNameTheirOwner(t *testing.T) {
 	t.Helper()
-	prefix := common.PubKeyBytesMerkleTrieDBPrefix[:]
-	keys, err := pubkeys.GlobalMerkleTree.DB.LoadAllKeys(prefix)
-	if err != nil {
-		t.Fatalf("cannot walk the key lists: %v", err)
-	}
-	for _, k := range keys {
-		if len(k) != len(prefix)+common.AddressLength {
-			continue
-		}
-		var owner common.Address
-		copy(owner.ByteValue[:], k[len(prefix):])
-		entries, err := pubkeys.LoadAddresses(owner)
-		if err != nil {
-			t.Fatalf("cannot read the key list of %s: %v", owner.GetHex(), err)
-		}
-		for _, e := range entries {
-			rec, err := pubkeys.LoadPubKey(e.GetBytes())
-			if err != nil {
-				t.Fatalf("key %s in the list of %s has no record: %v", e.GetHex(), owner.GetHex(), err)
-			}
-			if !bytes.Equal(rec.MainAddress.GetBytes(), owner.GetBytes()) {
-				t.Fatalf("key %s in the list of %s has a record naming %s", e.GetHex(), owner.GetHex(), rec.MainAddress.GetHex())
-			}
-		}
+	if err := pubkeys.KeyListsNameTheirOwner(); err != nil {
+		t.Fatal(err)
 	}
 }
 

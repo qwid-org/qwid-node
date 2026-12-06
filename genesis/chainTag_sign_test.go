@@ -9,7 +9,6 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
-	"github.com/qwid-org/qwid-node/wallet"
 )
 
 // Stage 2A genesis exemption: a genesis TRANSACTION's signature is part of
@@ -23,16 +22,8 @@ func TestGenesisTransactionSignatureIsTagIndependent(t *testing.T) {
 	savedAccounts := account.Accounts
 	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
 	t.Cleanup(func() { account.Accounts = savedAccounts })
-	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
-	w.SetPassword("genesis-tag-test")
-	w.Iv = wallet.GenerateNewIv()
-	acc, err := wallet.GenerateNewAccount(w, w.SigName)
-	if err != nil {
-		t.Skipf("liboqs unavailable: %v", err)
-	}
-	w.MainAddress = acc.Address
-	acc.PublicKey.MainAddress = w.MainAddress
-	w.Account1 = acc
+	w := genesisTestWallet(t)
+	acc := w.Account1
 
 	const ts, nonce = int64(1_700_000_000), int64(3)
 	genTx := GenesisTransactions{Amount: 1_000, DelegatedAccount: 1, PubKey: hex.EncodeToString(acc.PublicKey.GetBytes())}
@@ -48,11 +39,18 @@ func TestGenesisTransactionSignatureIsTagIndependent(t *testing.T) {
 	if err := tx.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.SignGenesisLegacy(&w, true); err != nil {
+	if err := tx.SignGenesisLegacy(w, true); err != nil {
 		t.Fatal(err)
 	}
 	genTx.Signature = hex.EncodeToString(tx.Signature.GetBytes())
-	storeGenesisPubKey(genTx.PubKey, true) // the operator, registered first as in CreateBlockFromGenesis
+	// The operator, registered first as in CreateBlockFromGenesis.
+	op, err := genesisIdentityOf("operator", genTx.PubKey, hex.EncodeToString(w.Account2.PublicKey.GetBytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registerGenesisIdentity(op); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tag := range [][32]byte{{0xA1, 0x6E}, {0xB1, 0x6E}} {
 		common.SetChainTagForTest(t, tag)

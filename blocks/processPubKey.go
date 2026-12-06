@@ -310,6 +310,14 @@ func registerPubKeyAtHeight(pk common.PubKey, height int64) error {
 	return registerPubKey(pk, height, pubkeys.NotVoidable)
 }
 
+// RegisterGenesisKey registers a key genesis names under its identity
+// (pk.MainAddress) at height 0, through the routine block application uses:
+// key record, list entry and registration record, never voidable (stage 2B,
+// design section 7). A key already bound to another identity is an error.
+func RegisterGenesisKey(pk common.PubKey) error {
+	return registerPubKeyAtHeight(pk, 0)
+}
+
 // registerPubKey registers pk as of block `height`: the key record, the
 // identity's address list, and - for a genuinely NEW registration - the
 // registration record (height and voidability; historical registry, S3-06,

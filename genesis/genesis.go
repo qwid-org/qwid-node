@@ -111,84 +111,162 @@ func GenesisConfigDigest(g Genesis) (common.Hash, error) {
 	return common.GetHashFromBytes(h), nil
 }
 
-func storeGenesisPubKey(pubkeystr string, primary bool) common.PubKey {
-	pubKeyOpBytes, err := hex.DecodeString(pubkeystr)
-	if err != nil {
-		// Naming the field and the expected encoding matters: the wallet file
-		// stores this key as base64 (PubKey.ByteValue is a []byte, which
-		// encoding/json base64-encodes), so pasting it straight from there
-		// lands here. The old message said "cannot decode address", which sent
-		// operators looking at the account field instead of the key.
-		logger.GetLogger().Fatalf("cannot decode pub_key in genesis config: expected hex, got %d characters that are not hex (%v). "+
-			"Start the mining node to print this wallet's keys in hex.", len(pubkeystr), err)
-	}
-	addressOp1, err := common.PubKeyToAddress(pubKeyOpBytes[:], primary)
-	if err != nil {
-		logger.GetLogger().Fatalf("cannot retrieve operator address from pub key in genesis block %v", err)
-	}
-	pubKeyOp1 := common.PubKey{}
-	err = pubKeyOp1.Init(pubKeyOpBytes, addressOp1)
-	if err != nil {
-		logger.GetLogger().Fatalf("cannot initialize operator pub key in genesis block %v", err)
-	}
-	err = blocks.StorePubKey(pubKeyOp1)
-	if err != nil {
-		logger.GetLogger().Fatal("cannot store genesis operator pubkey", err)
-	}
-	err = blocks.StorePubKeyInPatriciaTrie(pubKeyOp1)
-	if err != nil {
-		logger.GetLogger().Fatal("cannot store genesis pubkey in patricia trie", err)
-	}
-	return pubKeyOp1
+// genesisIdentity is an identity genesis registers keys for. Its address is
+// derived from its two public keys (stage 2B, design sections 1 and 7):
+// IdentityAddress(key id of the first, key id of the second). Nothing in the
+// config states it except a staking entry's "account", which must agree.
+type genesisIdentity struct {
+	entry   string        // the config entry it comes from, for messages
+	first   common.PubKey // slot 1: operator_pub_key / pub_key
+	second  common.PubKey // slot 2: operator_pub_key_2 / pub_key_2
+	address common.Address
 }
 
-// storeGenesisSecondaryKey registers a secondary key under owner's identity,
-// exactly as a block does for a registration authorised by owner's primary
-// key: the key record names owner, and its derived address joins owner's list.
-//
-// storeGenesisPubKey must not be used for this. It names the key's OWN derived
-// address as its identity, which for a spare opens a separate identity nobody
-// owns and leaves owner's list pointing at a record that names somebody else.
-func storeGenesisSecondaryKey(pubkeystr string, owner common.Address) (common.PubKey, error) {
-	b, err := hex.DecodeString(pubkeystr)
+// genesisKey decodes one public key of a genesis entry for its slot.
+func genesisKey(entry, field, keyHex string, primary bool) (common.PubKey, error) {
+	if keyHex == "" {
+		return common.PubKey{}, fmt.Errorf("%s: %s is required - an identity is derived from its two keys "+
+			"(go run ./cmd/genesisTool keys prints both)", entry, field)
+	}
+	b, err := hex.DecodeString(keyHex)
 	if err != nil {
-		return common.PubKey{}, fmt.Errorf("cannot decode secondary pub key in genesis config: expected hex: %w", err)
+		// The wallet file stores keys as base64 (PubKey.ByteValue is a
+		// []byte), so pasting one from there lands here.
+		return common.PubKey{}, fmt.Errorf("%s: %s is not hex (%d characters): %v - "+
+			"take the keys from go run ./cmd/genesisTool keys, not from the wallet file", entry, field, len(keyHex), err)
 	}
-	if !common.IsValidPubKeyLength(len(b), false) {
-		return common.PubKey{}, fmt.Errorf("secondary pub key in genesis config is %d bytes, which matches no secondary scheme", len(b))
+	if !common.IsValidPubKeyLength(len(b), primary) {
+		slot := "secondary"
+		if primary {
+			slot = "primary"
+		}
+		return common.PubKey{}, fmt.Errorf("%s: %s is %d bytes, which is no key of the %s scheme", entry, field, len(b), slot)
 	}
-	pk := common.PubKey{}
-	if err := pk.Init(b, owner); err != nil {
-		return common.PubKey{}, err
+	id, err := common.PubKeyToAddress(b, primary)
+	if err != nil {
+		return common.PubKey{}, fmt.Errorf("%s: %s: %w", entry, field, err)
 	}
-	pk.Primary = false
-	if pk.Address, err = common.PubKeyToAddress(b, false); err != nil {
-		return common.PubKey{}, err
+	return common.PubKey{ByteValue: b, Address: id, Primary: primary}, nil
+}
+
+// genesisIdentityOf derives the identity of a genesis entry from its two
+// keys; both are required.
+func genesisIdentityOf(entry, firstHex, secondHex string) (genesisIdentity, error) {
+	firstField, secondField := "pub_key", "pub_key_2"
+	if entry == "operator" {
+		firstField, secondField = "operator_pub_key", "operator_pub_key_2"
 	}
-	pk.MainAddress = owner
-	if err := blocks.StorePubKey(pk); err != nil {
-		return common.PubKey{}, err
+	first, err := genesisKey(entry, firstField, firstHex, true)
+	if err != nil {
+		return genesisIdentity{}, err
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
-		return common.PubKey{}, err
+	second, err := genesisKey(entry, secondField, secondHex, false)
+	if err != nil {
+		return genesisIdentity{}, err
 	}
-	return pk, nil
+	if first.Address.ByteValue == second.Address.ByteValue {
+		return genesisIdentity{}, fmt.Errorf("%s: %s and %s are one key", entry, firstField, secondField)
+	}
+	id := common.IdentityAddress(first.Address, second.Address)
+	first.MainAddress, second.MainAddress = id, id
+	return genesisIdentity{entry: entry, first: first, second: second, address: id}, nil
+}
+
+// IdentityFromKeys is the identity address a genesis entry with these two
+// public keys (hex: pub_key and pub_key_2, or operator_pub_key and
+// operator_pub_key_2) stands for.
+func IdentityFromKeys(firstHex, secondHex string) (common.Address, error) {
+	id, err := genesisIdentityOf("keys", firstHex, secondHex)
+	return id.address, err
+}
+
+// deriveGenesisIdentities derives the operator's identity and that of every
+// staking entry carrying keys (stakers, by entry index), and refuses a config
+// that cannot be right:
+//   - a missing second key (operator_pub_key_2, or pub_key_2 next to a
+//     pub_key): an identity is derived from both;
+//   - a staking entry whose "account" is not the identity of its keys;
+//   - two entries of different identities sharing a key (one key, one
+//     identity, KEYS-01). An entry repeating its own identity's keys - the
+//     operator and its staking entry - is fine.
+//
+// Staking entries without keys stay bare addresses, as do genesis
+// transaction recipients: their owners open them on chain.
+func deriveGenesisIdentities(g Genesis) (genesisIdentity, map[int]genesisIdentity, error) {
+	op, err := genesisIdentityOf("operator", g.OperatorPubKey, g.OperatorPubKey2)
+	if err != nil {
+		return genesisIdentity{}, nil, err
+	}
+	owners := map[[common.AddressLength]byte]genesisIdentity{}
+	claim := func(id genesisIdentity) error {
+		for _, k := range []common.PubKey{id.first, id.second} {
+			prev, seen := owners[k.Address.ByteValue]
+			if seen && prev.address != id.address {
+				return fmt.Errorf("key %s is a key of %s (identity %s) and of %s (identity %s): "+
+					"one key belongs to one identity", k.Address.GetHex(), prev.entry, prev.address.GetHex(),
+					id.entry, id.address.GetHex())
+			}
+			if !seen {
+				owners[k.Address.ByteValue] = id
+			}
+		}
+		return nil
+	}
+	if err := claim(op); err != nil {
+		return genesisIdentity{}, nil, err
+	}
+	stakers := map[int]genesisIdentity{}
+	for i, s := range g.StakedBalances {
+		entry := fmt.Sprintf("staked_balances[%d] (account %s)", i, s.Account)
+		if s.PubKey == "" && s.PubKey2 == "" {
+			continue
+		}
+		if s.PubKey == "" {
+			return genesisIdentity{}, nil, fmt.Errorf("%s: pub_key_2 without pub_key", entry)
+		}
+		id, err := genesisIdentityOf(entry, s.PubKey, s.PubKey2)
+		if err != nil {
+			return genesisIdentity{}, nil, err
+		}
+		stated, err := hex.DecodeString(s.Account)
+		if err != nil || !bytes.Equal(stated, id.address.GetBytes()) {
+			return genesisIdentity{}, nil, fmt.Errorf("staked_balances[%d]: account %s is not the identity %s its pub_key and pub_key_2 make "+
+				"(an identity address is derived from both keys: go run ./cmd/genesisTool keys prints it)",
+				i, s.Account, id.address.GetHex())
+		}
+		if err := claim(id); err != nil {
+			return genesisIdentity{}, nil, err
+		}
+		stakers[i] = id
+	}
+	return op, stakers, nil
+}
+
+// registerGenesisIdentity registers both keys of a genesis identity under it
+// at height 0, never voidable, through the routine block application uses
+// (list entry and record for each, so the key lists name their owner).
+func registerGenesisIdentity(id genesisIdentity) error {
+	for _, k := range []common.PubKey{id.first, id.second} {
+		if err := blocks.RegisterGenesisKey(k); err != nil {
+			return fmt.Errorf("%s: cannot register key %s: %w", id.entry, k.Address.GetHex(), err)
+		}
+	}
+	return nil
 }
 
 func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
-	//myWallet := wallet.GetActiveWallet()
-	//logger.GetLogger().Println(myWallet.PublicKey.GetHex())
 	initSupplyWithoutStaked := common.InitSupply
 	for _, balance := range genesis.StakedBalances {
 		initSupplyWithoutStaked -= balance.Amount
 	}
-	pkOp1 := storeGenesisPubKey(genesis.OperatorPubKey, true)
-	addressOp1 := pkOp1.Address
-	if genesis.OperatorPubKey2 != "" {
-		if _, err := storeGenesisSecondaryKey(genesis.OperatorPubKey2, addressOp1); err != nil {
-			logger.GetLogger().Fatalf("cannot register operator_pub_key_2: %v", err)
-		}
+	op, stakers, err := deriveGenesisIdentities(genesis)
+	if err != nil {
+		logger.GetLogger().Fatalf("genesis: %v", err)
 	}
+	if err := registerGenesisIdentity(op); err != nil {
+		logger.GetLogger().Fatalf("genesis: %v", err)
+	}
+	addressOp1 := op.address
 	accDel1 := account.Accounts.AllAccounts[addressOp1.ByteValue]
 	accDel1.Balance = initSupplyWithoutStaked
 	accDel1.Address = addressOp1.ByteValue
@@ -197,32 +275,21 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	walletNonce := int64(0)
 	blockTransactionsHashesBytes := [][]byte{}
 	blockTransactionsHashes := []common.Hash{}
-	genesisTxs := []transactionsDefinition.Transaction{}
 	for _, genTx := range genesis.Transactions {
-		ab, err := hex.DecodeString(genTx.Account)
+		a, err := genesisRecipient(genTx)
 		if err != nil {
-			logger.GetLogger().Fatal("cannot decode address from string in genesis block")
+			logger.GetLogger().Fatalf("genesis: %v", err)
 		}
-		a, err := common.BytesToAddress(ab)
-		if err != nil {
-			logger.GetLogger().Fatal("cannot decode address from bytes in genesis block")
-		}
-
 		tx := GenesisTransaction(addressOp1, a, genTx, walletNonce, genesis.Timestamp)
-		err = tx.CalcHashAndSet()
-		if err != nil {
-			logger.GetLogger().Fatalf("cannot calculate hash of transaction in genesis block %v", err)
-		}
 		err = tx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:])
 		if err != nil {
 			logger.GetLogger().Fatalf("cannot store transaction of genesis block %v", err)
 		}
-		genesisTxs = append(genesisTxs, tx)
 		blockTransactionsHashesBytes = append(blockTransactionsHashesBytes, tx.GetHash().GetBytes())
 		blockTransactionsHashes = append(blockTransactionsHashes, tx.GetHash())
 		walletNonce++
 	}
-	for _, stkTx := range genesis.StakedBalances {
+	for i, stkTx := range genesis.StakedBalances {
 
 		ab, err := hex.DecodeString(stkTx.Account)
 		if err != nil {
@@ -252,19 +319,15 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 			ReleasePerBlock:    []int64{stkTx.ReleasedPerBlock},
 			StakingDetails:     sds,
 		}
-		pk1 := storeGenesisPubKey(stkTx.PubKey, true)
-		if stkTx.PubKey2 != "" {
-			if _, err := storeGenesisSecondaryKey(stkTx.PubKey2, pk1.Address); err != nil {
-				logger.GetLogger().Fatalf("cannot register pub_key_2 of staking account %s: %v", stkTx.Account, err)
+		if id, ok := stakers[i]; ok {
+			if err := registerGenesisIdentity(id); err != nil {
+				logger.GetLogger().Fatalf("genesis: %v", err)
 			}
-		}
-		if err != nil {
-			logger.GetLogger().Fatal("cannot decode pubkey from string in genesis block")
 		}
 		account.StakingAccounts[stkTx.DelegatedAccount].AllStakingAccounts[addrb] = as
 		account.StakingAccounts[stkTx.DelegatedAccount].StakeChangedAt = genesis.Timestamp
 	}
-	err := account.StoreStakingAccounts(0)
+	err = account.StoreStakingAccounts(0)
 	if err != nil {
 		logger.GetLogger().Fatalln("cannot store staking accounts")
 	}
@@ -281,49 +344,17 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	rootHash := common.Hash{}
 	rootHash.Set(genesisMerkleTrie.GetRootHash())
 
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	bb, err := genesisBaseBlock(genesis, addressOp1, rootHash)
 	if err != nil {
-		logger.GetLogger().Fatalf("connot generate encryption bytes %v", err)
+		logger.GetLogger().Fatalf("genesis: %v", err)
 	}
-	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
-	if err != nil {
-		logger.GetLogger().Fatalf("connot generate encryption bytes %v", err)
-	}
-	// The header signature covers the body through BodyHash (S3-04), so the
-	// body is fixed first. StateRoot carries the config digest (S9-01).
-	bb := blocks.BaseBlock{
-		BlockTimeStamp:   genesis.Timestamp,
-		RewardPercentage: 0,
-		Supply:           common.InitSupply + account.GetReward(common.InitSupply),
-	}
-	bodyHash, err := bb.CalcBodyHash()
-	if err != nil {
-		logger.GetLogger().Fatalf("cannot calculate hash of genesis block body %v", err)
-	}
-	configDigest, err := GenesisConfigDigest(genesis)
-	if err != nil {
-		logger.GetLogger().Fatalf("cannot hash genesis config %v", err)
-	}
-	bh := blocks.BaseHeader{
-		PreviousHash:     common.EmptyHash(),
-		Difficulty:       genesis.Difficulty,
-		Height:           0,
-		DelegatedAccount: common.GetDelegatedAccountAddress(1),
-		OperatorAccount:  addressOp1,
-		RootMerkleTree:   rootHash,
-		BodyHash:         bodyHash,
-		StateRoot:        configDigest,
-		Encryption1:      enc1,
-		Encryption2:      enc2,
-		Signature:        common.Signature{},
-		SignatureMessage: []byte{},
-	}
-	bh.SignatureMessage = bh.GetBytesWithoutSignature()
+	bh := bb.BaseHeader
 
 	// The header signature comes from genesis.json. A node signs nothing from
 	// the config file (S9-06): only when that signature fails to verify AND
 	// this node runs the operator's wallet does it print the signature the
-	// file needs - the step of preparing a new genesis - and stop.
+	// file needs, and stop. go run ./cmd/genesisTool sign signs a new config
+	// in one step (docs/genesis-procedure.md).
 	signature, err := common.GetSignatureFromString(genesis.Signature, addressOp1)
 	if err == nil {
 		bh.Signature = signature
@@ -340,7 +371,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 			}
 		}
 		logger.GetLogger().Fatal("Block Header signature in genesis block fails to verify " +
-			"(run the node with the operator wallet to print the signature genesis.json needs)")
+			"(sign the config with go run ./cmd/genesisTool sign, docs/genesis-procedure.md)")
 	}
 
 	bhHash, err := bh.CalcHash()
@@ -364,33 +395,81 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	return bl
 }
 
-func GenesisTransaction(sender common.Address, recipient common.Address, genTx GenesisTransactions, walletNonce int64, timestamp int64) transactionsDefinition.Transaction {
-	pkb, err := hex.DecodeString(genTx.PubKey)
+// genesisRecipient is the account a genesis transaction pays.
+func genesisRecipient(genTx GenesisTransactions) (common.Address, error) {
+	ab, err := hex.DecodeString(genTx.Account)
 	if err != nil {
-		logger.GetLogger().Fatal(err)
+		return common.Address{}, fmt.Errorf("genesis transaction account %q is not hex: %w", genTx.Account, err)
 	}
-	pk := common.PubKey{}
-	err = pk.Init(pkb[:], recipient)
+	a, err := common.BytesToAddress(ab)
 	if err != nil {
-		logger.GetLogger().Fatal(err)
+		return common.Address{}, fmt.Errorf("genesis transaction account %q: %w", genTx.Account, err)
 	}
-	err = blocks.StorePubKey(pk)
-	if err != nil {
-		logger.GetLogger().Fatal(err)
-	}
+	return a, nil
+}
 
-	account.SetAccountByAddressBytes(recipient.GetBytes())
+// genesisBaseBlock is block 0's body and unsigned header: what
+// CreateBlockFromGenesis builds and what SignConfig signs. It reads the
+// consensus parameters genesis sets (applyGenesisParams) and the database
+// not at all; root is the merkle root of the genesis transactions.
+func genesisBaseBlock(genesis Genesis, operator common.Address, root common.Hash) (blocks.BaseBlock, error) {
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	if err != nil {
+		return blocks.BaseBlock{}, fmt.Errorf("cannot generate encryption bytes: %w", err)
+	}
+	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	if err != nil {
+		return blocks.BaseBlock{}, fmt.Errorf("cannot generate encryption bytes: %w", err)
+	}
+	// The header signature covers the body through BodyHash (S3-04), so the
+	// body is fixed first. StateRoot carries the config digest (S9-01).
+	bb := blocks.BaseBlock{
+		BlockTimeStamp:   genesis.Timestamp,
+		RewardPercentage: 0,
+		Supply:           common.InitSupply + account.GetReward(common.InitSupply),
+	}
+	bodyHash, err := bb.CalcBodyHash()
+	if err != nil {
+		return blocks.BaseBlock{}, fmt.Errorf("cannot calculate hash of genesis block body: %w", err)
+	}
+	configDigest, err := GenesisConfigDigest(genesis)
+	if err != nil {
+		return blocks.BaseBlock{}, fmt.Errorf("cannot hash genesis config: %w", err)
+	}
+	bh := blocks.BaseHeader{
+		PreviousHash:     common.EmptyHash(),
+		Difficulty:       genesis.Difficulty,
+		Height:           0,
+		DelegatedAccount: common.GetDelegatedAccountAddress(1),
+		OperatorAccount:  operator,
+		RootMerkleTree:   root,
+		BodyHash:         bodyHash,
+		StateRoot:        configDigest,
+		Encryption1:      enc1,
+		Encryption2:      enc2,
+		Signature:        common.Signature{},
+		SignatureMessage: []byte{},
+	}
+	bh.SignatureMessage = bh.GetBytesWithoutSignature()
+	bb.BaseHeader = bh
+	return bb, nil
+}
 
+// buildGenesisTransaction is a genesis transaction without its signature,
+// hash set. The transaction's pub_key plays no part: genesis registers keys
+// only for the identities of the operator and the staking entries.
+func buildGenesisTransaction(sender common.Address, recipient common.Address, genTx GenesisTransactions, walletNonce int64, timestamp int64) (transactionsDefinition.Transaction, error) {
 	msa := [][common.AddressLength]byte{}
-
-	addrStr := strings.Split(genTx.MultiSignAddresses, ",")
-	for _, as := range addrStr {
+	for _, as := range strings.Split(genTx.MultiSignAddresses, ",") {
 		if as == "" {
 			continue
 		}
 		a, err := hex.DecodeString(as)
 		if err != nil {
-			logger.GetLogger().Fatal(err)
+			return transactionsDefinition.Transaction{}, fmt.Errorf("multi_sign_addresses %q: %w", as, err)
+		}
+		if len(a) < common.AddressLength {
+			return transactionsDefinition.Transaction{}, fmt.Errorf("multi_sign_addresses %q is shorter than an address", as)
 		}
 		ab := [common.AddressLength]byte{}
 		copy(ab[:], a[:common.AddressLength])
@@ -423,10 +502,21 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 		GasPrice:  0,
 		GasUsage:  0,
 	}
+	if err := t.CalcHashAndSet(); err != nil {
+		return transactionsDefinition.Transaction{}, fmt.Errorf("cannot hash genesis transaction: %w", err)
+	}
+	return t, nil
+}
 
-	err = t.CalcHashAndSet()
+// GenesisTransaction rebuilds a genesis transaction from the config and
+// verifies its signature. It registers no key (stage 2B): the recipient of a
+// genesis transaction is a bare address its owner opens on chain.
+func GenesisTransaction(sender common.Address, recipient common.Address, genTx GenesisTransactions, walletNonce int64, timestamp int64) transactionsDefinition.Transaction {
+	account.SetAccountByAddressBytes(recipient.GetBytes())
+
+	t, err := buildGenesisTransaction(sender, recipient, genTx, walletNonce, timestamp)
 	if err != nil {
-		logger.GetLogger().Fatal("calc hash error", err)
+		logger.GetLogger().Fatal("genesis: ", err)
 	}
 
 	signature, err := common.GetSignatureFromString(genTx.Signature, sender)
@@ -448,10 +538,90 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 			}
 		}
 		logger.GetLogger().Fatal("genesis transaction cannot be verified " +
-			"(run the node with the operator wallet to print the signature genesis.json needs)")
+			"(sign the config with go run ./cmd/genesisTool sign, docs/genesis-procedure.md)")
 	}
 	logger.GetLogger().Println("transaction signature: ", t.Signature.GetHex())
 	return t
+}
+
+// SignConfig signs genesis config g with the operator's wallet w, as
+// cmd/genesisTool sign does: every genesis transaction (its bare hash, the
+// genesis exemption - those signatures are part of the config digest), then
+// the header, over the tagged message of the network the completed config
+// makes. It applies g's consensus parameters and sets the process ChainTag
+// to g's, as a node starting from g does, so it belongs in a process of its
+// own. It returns that ChainTag.
+func SignConfig(g *Genesis, w *wallet.Wallet) ([32]byte, error) {
+	op, _, err := deriveGenesisIdentities(*g)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if w == nil || !bytes.Equal(w.Account1.PublicKey.GetBytes(), op.first.GetBytes()) ||
+		!bytes.Equal(w.Account2.PublicKey.GetBytes(), op.second.GetBytes()) {
+		return [32]byte{}, fmt.Errorf("this wallet does not hold operator_pub_key and operator_pub_key_2 "+
+			"of the config (operator identity %s): sign with the operator's wallet", op.address.GetHex())
+	}
+	if err := applyGenesisParams(*g); err != nil {
+		return [32]byte{}, err
+	}
+	hashes := make([][]byte, 0, len(g.Transactions))
+	for i := range g.Transactions {
+		recipient, err := genesisRecipient(g.Transactions[i])
+		if err != nil {
+			return [32]byte{}, fmt.Errorf("transactions[%d]: %w", i, err)
+		}
+		tx, err := buildGenesisTransaction(op.address, recipient, g.Transactions[i], int64(i), g.Timestamp)
+		if err != nil {
+			return [32]byte{}, fmt.Errorf("transactions[%d]: %w", i, err)
+		}
+		if err := tx.SignGenesisLegacy(w, true); err != nil {
+			return [32]byte{}, fmt.Errorf("transactions[%d]: cannot sign: %w", i, err)
+		}
+		g.Transactions[i].Signature = tx.Signature.GetHex()
+		hashes = append(hashes, tx.Hash.GetBytes())
+	}
+	tag, err := ChainTagOf(*g)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if err := common.SetChainTag(tag); err != nil {
+		return [32]byte{}, err
+	}
+	root, err := genesisMerkleRoot(hashes)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	bb, err := genesisBaseBlock(*g, op.address, root)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	msg, err := bb.BaseHeader.HeaderSigningMessage()
+	if err != nil {
+		return [32]byte{}, err
+	}
+	sig, err := w.Sign(msg, true)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("cannot sign the genesis header: %w", err)
+	}
+	if !wallet.Verify(msg, sig.GetBytes(), op.first.GetBytes(), common.SigName(), common.SigName2(), false, false) {
+		return [32]byte{}, fmt.Errorf("the genesis header signature does not verify with operator_pub_key")
+	}
+	g.Signature = sig.GetHex()
+	return tag, nil
+}
+
+// genesisMerkleRoot is the root BuildMerkleTree gives the genesis
+// transaction hashes, without a database.
+func genesisMerkleRoot(hashes [][]byte) (common.Hash, error) {
+	nodes, err := transactionsPool.NewMerkleTree(hashes)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	root := common.EmptyHash()
+	if len(nodes) > 0 {
+		root.Set(nodes[0].Data)
+	}
+	return root, nil
 }
 
 // InitGenesis sets initial values written in genesis conf file
@@ -521,20 +691,7 @@ func InitGenesis(processTransactions bool) {
 }
 
 func setInitParams(genesisConfig Genesis) {
-	common.SetHeight(0)
-	common.SetChainID(genesisConfig.ChainID)
-
-	common.BlockTimeInterval = genesisConfig.BlockTimeInterval
-	common.RewardRatio = genesisConfig.RewardRatio
-	ratioE10, err := rewardRatioToE10(genesisConfig.RewardRatio)
-	if err != nil {
-		logger.GetLogger().Fatal("genesis: ", err)
-	}
-	common.RewardRatioPerE10 = ratioE10
-	if err := validateWireParams(genesisConfig); err != nil {
-		logger.GetLogger().Fatal("genesis: ", err)
-	}
-	if err := validateAttestationParams(genesisConfig); err != nil {
+	if err := applyGenesisParams(genesisConfig); err != nil {
 		logger.GetLogger().Fatal("genesis: ", err)
 	}
 	// The network every signature is bound to, set before anything signs or
@@ -547,6 +704,28 @@ func setInitParams(genesisConfig Genesis) {
 		logger.GetLogger().Fatal("genesis: ", err)
 	}
 	logger.GetLogger().Printf("chain tag: %x", tag)
+}
+
+// applyGenesisParams checks the consensus parameters of a genesis config and
+// sets them - everything setInitParams does but the ChainTag.
+func applyGenesisParams(genesisConfig Genesis) error {
+	ratioE10, err := rewardRatioToE10(genesisConfig.RewardRatio)
+	if err != nil {
+		return err
+	}
+	if err := validateWireParams(genesisConfig); err != nil {
+		return err
+	}
+	if err := validateAttestationParams(genesisConfig); err != nil {
+		return err
+	}
+	if err := validateOraclesHeightDistance(genesisConfig); err != nil {
+		return err
+	}
+	common.SetHeight(0)
+	common.SetChainID(genesisConfig.ChainID)
+	common.RewardRatio = genesisConfig.RewardRatio
+	common.RewardRatioPerE10 = ratioE10
 	applyAttestationParams(genesisConfig)
 	common.BlockTimeInterval = genesisConfig.BlockTimeInterval
 	common.MaxTotalSupply = genesisConfig.MaxTotalSupply
@@ -573,6 +752,7 @@ func setInitParams(genesisConfig Genesis) {
 			genesisConfig.MessageInitialization[3]}
 		common.MaxMessageSizeBytes = genesisConfig.MaxMessageSizeBytes
 	}
+	return nil
 }
 
 // Load opens and consumes the genesis file.
@@ -588,38 +768,40 @@ func Load(path string) (Genesis, error) {
 		return Genesis{}, err
 	}
 
+	op, _, err := deriveGenesisIdentities(genesis)
+	if err != nil {
+		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)
+	}
+
 	mainWallet := wallet.GetActiveWallet()
+	if mainWallet == nil {
+		return genesis, nil
+	}
 	// Labelled, and through the logger. A bare address printed on its own line
 	// immediately above a failure that mentions "address" is what suggested the
-	// check compares addresses; it compares public keys.
+	// check compares addresses.
 	logger.GetLogger().Println("Active wallet identity:", mainWallet.MainAddress.GetHex())
 
+	// The node producing for delegated account 1 is the genesis operator: its
+	// wallet must hold both operator keys, whose identity signs the genesis.
+	// Compare bounded prefixes: operator_pub_key is hand-edited text.
 	del1 := common.GetDelegatedAccountAddress(1)
 	delegatedAccount := common.GetDelegatedAccount()
-	// Compare bounded prefixes rather than slicing both to a fixed 100
-	// characters. operator_pub_key is hand-edited text: a truncated or empty
-	// one crashed the node at startup instead of reporting a bad genesis file.
-	// The wallet side had the same nil-versus-empty flaw as everywhere else.
-	if len(mainWallet.Account1.PublicKey.GetBytes()) > 0 &&
-		common.HexPrefix(genesis.OperatorPubKey, 100) != common.HexPrefix(mainWallet.Account1.PublicKey.GetHex(), 100) &&
-		delegatedAccount.GetHex() == del1.GetHex() {
-		// Name the field that actually disagrees, show both sides, and say which
-		// file was read. The previous wording ("Main Wallet address should be
-		// the same...") described a comparison that does not happen: this
-		// checks the OPERATOR PUBLIC KEY, not an address, and it printed only
-		// the wallet's value, so there was nothing to compare it against and no
-		// indication of which genesis file was in use — the node reads the copy
-		// under ~/.qwid, which is easily not the one just edited in the repo.
-		logger.GetLogger().Fatalf(
-			"genesis mismatch: operator_pub_key in %s does not match this wallet's primary public key.\n"+
-				"  genesis operator_pub_key: %s\n"+
-				"  wallet %s primary key:    %s\n"+
-				"Update operator_pub_key (and the staked pub_key / pub_key_2 entries) in that file to this "+
-				"wallet's keys, or start the node with the wallet the file was built for.",
+	if delegatedAccount.GetHex() == del1.GetHex() && len(mainWallet.Account1.PublicKey.GetBytes()) > 0 &&
+		(common.HexPrefix(genesis.OperatorPubKey, 100) != common.HexPrefix(mainWallet.Account1.PublicKey.GetHex(), 100) ||
+			common.HexPrefix(genesis.OperatorPubKey2, 100) != common.HexPrefix(mainWallet.Account2.PublicKey.GetHex(), 100)) {
+		// Name the fields that disagree, show both sides, and say which file
+		// was read: the node reads the copy under ~/.qwid, which is easily
+		// not the one just edited in the repo.
+		return Genesis{}, fmt.Errorf(
+			"genesis mismatch: operator_pub_key / operator_pub_key_2 in %s are not this wallet's keys.\n"+
+				"  genesis operator identity %s: %s / %s\n"+
+				"  wallet identity %s:           %s / %s\n"+
+				"Start the node with the operator's wallet, or rebuild the config (docs/genesis-procedure.md).",
 			path,
-			common.HexPrefix(genesis.OperatorPubKey, 40),
+			op.address.GetHex(), common.HexPrefix(genesis.OperatorPubKey, 40), common.HexPrefix(genesis.OperatorPubKey2, 40),
 			mainWallet.MainAddress.GetHex(),
-			common.HexPrefix(mainWallet.Account1.PublicKey.GetHex(), 40))
+			common.HexPrefix(mainWallet.Account1.PublicKey.GetHex(), 40), common.HexPrefix(mainWallet.Account2.PublicKey.GetHex(), 40))
 	}
 	return genesis, nil
 }
