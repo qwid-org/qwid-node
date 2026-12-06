@@ -314,6 +314,44 @@ func (db *BlockchainDB) LoadAllKeys(prefix []byte) ([][]byte, error) {
 	return keys, nil
 }
 
+// KeysAfter returns at most limit keys under prefix that sort strictly after
+// after (from the first key when after is empty), in order. Callers walk a
+// large prefix page by page, holding one page in memory, and may change the
+// database between pages.
+func (db *BlockchainDB) KeysAfter(prefix, after []byte, limit int) ([][]byte, error) {
+	if db == nil {
+		return nil, fmt.Errorf("database is nil")
+	}
+	if len(prefix) == 0 {
+		return nil, errors.New("prefix cannot be empty")
+	}
+	db.mutex.RLock()
+	defer db.mutex.RUnlock()
+	if db.db == nil {
+		return nil, fmt.Errorf("database is closed")
+	}
+	ro := gorocksdb.NewDefaultReadOptions()
+	defer ro.Destroy()
+	iter := db.db.NewIterator(ro)
+	defer iter.Close()
+	start := prefix
+	if len(after) > 0 {
+		start = after
+	}
+	keys := [][]byte{}
+	for iter.Seek(start); iter.ValidForPrefix(prefix) && len(keys) < limit; iter.Next() {
+		k := iter.Key().Data()
+		if len(after) > 0 && string(k) == string(after) {
+			continue
+		}
+		keys = append(keys, append([]byte(nil), k...))
+	}
+	if err := iter.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
 func (db *BlockchainDB) LoadAll(prefix []byte) ([][]byte, error) {
 	if db == nil {
 		return nil, fmt.Errorf("database is nil")

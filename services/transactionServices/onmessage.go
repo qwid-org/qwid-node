@@ -307,7 +307,6 @@ func OnMessage(addr [4]byte, m []byte) {
 								canVerify = true
 							}
 						}
-						storedDespiteVerify := false
 						if canVerify && !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 							// Do not drop: this verification runs under the
 							// node's CURRENT height's scheme config and key
@@ -332,7 +331,6 @@ func OnMessage(addr [4]byte, m []byte) {
 							// IsSyncing, a lapsed verified-ahead record cleared
 							// the flag mid-fetch and every retry of such a body
 							// was dropped, so the batch never completed.
-							storedDespiteVerify = true
 							resMutex.Lock()
 							storedUnverified++
 							resMutex.Unlock()
@@ -346,12 +344,13 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
-						if storedDespiteVerify {
-							// No pool owns it: if its block never applies,
-							// the D0 sweep deletes it once the expectation
-							// window has passed (an included one carries IX).
-							transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow().Add(expectedBodyForget))
-						}
+						// No pool owns it, whether it verified or not (a
+						// sync body is never admitted to the pool): if its
+						// block never applies, the D0 sweep deletes it once
+						// the window has passed - renewed while its header
+						// is acted on again (RenewSolicitedBodies). An
+						// included one carries IX and TT (stage 2C task 9).
+						transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), solicitedBodyWindow())
 						resMutex.Lock()
 						storedCount++
 						storedHashes = append(storedHashes, t.Hash)
@@ -719,7 +718,7 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	if !takeLiveExpected(h) {
 		return alreadyKnown // a concurrent answer took it
 	}
-	keepUntil := expectedBodiesNow().Add(expectedBodyForget)
+	keepUntil := solicitedBodyWindow()
 	if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
 		if res := admitVerified(t); res == admitted || res == alreadyKnown {
 			// Pooled: a later eviction must not sweep it before the block.
@@ -919,14 +918,16 @@ func (b *answerBudget) collect(hashes [][]byte, load func([]byte) (transactionsD
 	return out
 }
 
-// loadForSt finds a requested body: pool DB, then confirmed DB, then the
-// bad-transaction DB.
+// loadForSt finds a requested body: pool DB, then confirmed DB. A live block
+// lists pooled or confirmed transactions; the bad-transaction DB is not
+// served (stage 2C task 9) - its entries failed a block and are served
+// only to bt, and only when they verify (loadForBt).
 func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
-	for _, prefix := range [][2]byte{common.TransactionPoolHashesDBPrefix, common.TransactionDBPrefix, common.BadTransactionDBPrefix} {
+	for _, prefix := range [][2]byte{common.TransactionPoolHashesDBPrefix, common.TransactionDBPrefix} {
 		if t, err := transactionsDefinition.LoadFromDBPoolTx(prefix[:], hs); err == nil {
 			return t, true
 		}
 	}
-	logger.GetLogger().Printf("  tx %x not in the pool, confirmed or bad-transaction DB", hs[:min(8, len(hs))])
+	logger.GetLogger().Printf("  tx %x not in the pool or confirmed DB", hs[:min(8, len(hs))])
 	return transactionsDefinition.Transaction{}, false
 }

@@ -59,6 +59,14 @@ var (
 // advancing their counters. It also reports the hashes that just crossed the
 // escalation threshold, and whether any hash has gone unanswered long enough
 // that the link to the serving peer should be recycled.
+//
+// The bookkeeping holds at most common.MaxBatchBodies() hashes - one batch of
+// full blocks (stage 2C task 9). When it is full, entries whose body came in
+// (their expectation consumed) or was forgotten make room first; hashes for
+// which there is still no room are not requested this round - sync asks again
+// later - and nothing in flight is evicted. A hash is due only when the
+// expected-body set took it too (transactionServices.ExpectTxBodies, capped
+// alike): an answer to anything else would be dropped as unsolicited.
 func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalate [][]byte, recycle bool) {
 	missingTxMutex.Lock()
 	defer missingTxMutex.Unlock()
@@ -69,16 +77,48 @@ func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalat
 		}
 	}
 
+	limit := common.MaxBatchBodies()
+	pruned := false
+	added := 0 // candidates not yet in missingTx
+	seen := make(map[[common.HashLength]byte]struct{}, min(len(hashes), limit))
+	candidates := make([][]byte, 0, min(len(hashes), limit))
 	for _, h := range hashes {
 		if len(h) != common.HashLength {
 			continue
 		}
 		var k [common.HashLength]byte
 		copy(k[:], h)
-		st := missingTx[k]
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		st, known := missingTx[k]
 		if !st.lastRequest.IsZero() && now.Sub(st.lastRequest) < missingTxRetryInterval {
 			continue
 		}
+		if !known && len(missingTx)+added >= limit {
+			if !pruned {
+				pruned = true
+				for pk := range missingTx {
+					if !transactionServices.BodyExpected(pk[:]) {
+						delete(missingTx, pk)
+					}
+				}
+			}
+			if len(missingTx)+added >= limit {
+				continue
+			}
+		}
+		if !known {
+			added++
+		}
+		seen[k] = struct{}{}
+		candidates = append(candidates, h)
+	}
+	// H5: the bx handler stores only bodies of hashes this node asked for.
+	for _, h := range transactionServices.ExpectTxBodies(candidates) {
+		var k [common.HashLength]byte
+		copy(k[:], h)
+		st := missingTx[k]
 		st.lastRequest = now
 		st.tries++
 		missingTx[k] = st
@@ -90,8 +130,6 @@ func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalat
 			recycle = true
 		}
 	}
-	// H5: the bx handler stores only bodies of hashes this node asked for.
-	transactionServices.ExpectTxBodies(due)
 	return due, escalate, recycle
 }
 

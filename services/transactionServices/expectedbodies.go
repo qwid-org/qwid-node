@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // Expected transaction bodies (audit 2026-12-04, H5).
@@ -32,7 +33,12 @@ var (
 	unsolicitedBodies uint64
 )
 
-func (s *expectedSet) expect(hashes [][]byte) {
+// expect records the hashes and returns those it took: a hash already
+// expected is renewed, a new one is taken only while the set holds fewer
+// than common.MaxBatchBodies() (stage 2C task 9). A full set refuses new
+// hashes rather than forget ones in flight; the caller does not ask for what
+// was refused, and asks again on a later round.
+func (s *expectedSet) expect(hashes [][]byte) [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := expectedBodiesNow()
@@ -41,14 +47,21 @@ func (s *expectedSet) expect(hashes [][]byte) {
 			delete(s.m, k)
 		}
 	}
+	limit := common.MaxBatchBodies()
+	taken := make([][]byte, 0, len(hashes))
 	for _, h := range hashes {
 		if len(h) != common.HashLength {
 			continue
 		}
 		var k [common.HashLength]byte
 		copy(k[:], h)
+		if _, ok := s.m[k]; !ok && len(s.m) >= limit {
+			continue
+		}
 		s.m[k] = now
+		taken = append(taken, h)
 	}
+	return taken
 }
 
 // lookup reports whether h was requested and not yet forgotten; with consume
@@ -80,7 +93,34 @@ func (s *expectedSet) clear() {
 }
 
 // ExpectTxBodies records that the bodies of these hashes were requested (bt).
-func ExpectTxBodies(hashes [][]byte) { expectedBodies.expect(hashes) }
+// It returns the hashes it took: only those may be asked for (the set is
+// capped, see expect).
+func ExpectTxBodies(hashes [][]byte) [][]byte { return expectedBodies.expect(hashes) }
+
+// BodyExpected reports whether a bt request for h still awaits its answer.
+func BodyExpected(h []byte) bool { return expectedBodies.lookup(h, false) }
+
+// solicitedBodyWindow is how long the D0 sweep keeps a solicited body (a bx
+// or st answer) that no block has included: as long as its expectation
+// would have lasted.
+func solicitedBodyWindow() time.Time { return expectedBodiesNow().Add(expectedBodyForget) }
+
+// RenewSolicitedBodies gives the solicited bodies among hashes a new
+// window (stage 2C task 9): the sync handler calls it for the transaction
+// lists of the headers it requests bodies for, so a body stays while its
+// batch is still being fetched. Hashes that are not solicited bodies are
+// left alone.
+func RenewSolicitedBodies(hashes []common.Hash) {
+	transactionsPool.PoolsTx.RenewSolicitedBodies(hashes, solicitedBodyWindow())
+}
+
+// SetBodyClockForTest replaces the expectation clock (which also dates the
+// windows of solicited bodies) and returns the restore.
+func SetBodyClockForTest(now func() time.Time) func() {
+	saved := expectedBodiesNow
+	expectedBodiesNow = now
+	return func() { expectedBodiesNow = saved }
+}
 
 // takeExpected reports whether the hash was requested with bt (and not yet
 // forgotten), and consumes the expectation.
@@ -92,10 +132,10 @@ func ClearExpectedTxBodies() { expectedBodies.clear() }
 
 // expectLiveBodies records the hashes of an st request; liveExpected peeks
 // and takeLiveExpected consumes.
-func expectLiveBodies(hashes [][]byte) { liveBodies.expect(hashes) }
-func liveExpected(h []byte) bool       { return liveBodies.lookup(h, false) }
-func takeLiveExpected(h []byte) bool   { return liveBodies.lookup(h, true) }
-func clearLiveExpected()               { liveBodies.clear() }
+func expectLiveBodies(hashes [][]byte) [][]byte { return liveBodies.expect(hashes) }
+func liveExpected(h []byte) bool                { return liveBodies.lookup(h, false) }
+func takeLiveExpected(h []byte) bool            { return liveBodies.lookup(h, true) }
+func clearLiveExpected()                        { liveBodies.clear() }
 
 // TakeExpectedForTest exposes takeExpected to other packages' tests.
 func TakeExpectedForTest(h []byte) bool { return takeExpected(h) }

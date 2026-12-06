@@ -162,6 +162,11 @@ func checkBlockProducer(newBlock, lastBlock Block) error {
 // applied again, so a producer could include any victim's transfer N times and
 // every validator executed it N times (QWID-2026-35). The count cap likewise
 // bound only the producer's own selection, never a received block.
+// ValidateBlockTxHashes is the transaction-list rule of CheckBaseBlock - at
+// most MaxTransactionsPerBlock hashes, none twice - for callers that judge a
+// header before its block can be verified (the sync body requests).
+func ValidateBlockTxHashes(txs []common.Hash) error { return validateBlockTxHashes(txs) }
+
 func validateBlockTxHashes(txs []common.Hash) error {
 	if len(txs) > int(common.MaxTransactionsPerBlock) {
 		return fmt.Errorf("block has %d transactions, above the maximum %d", len(txs), common.MaxTransactionsPerBlock)

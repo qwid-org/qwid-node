@@ -832,6 +832,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		// at all. It stays at h when nothing new is complete.
 		completeUpTo := h
 		merkleTries := map[int64]*transactionsPool.MerkleTree{}
+		// aheadTop is the top of the linkedHeader run above our tip
+		// (verifiedAheadTop), worked out once per batch when first needed;
+		// aheadBodies are the hashes its headers list.
+		var (
+			aheadKnown  bool
+			aheadTop    int64
+			aheadBodies []common.Hash
+		)
 		// One deferred sweep instead of a defer per verified block (S2-11).
 		defer func() {
 			for _, mt := range merkleTries {
@@ -939,8 +947,29 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("header %d from %s is not authentic - not acting on its transaction list", index, tcpip.PeerLabel(addr))
 				break
 			}
+			// Stage 2C task 9: bodies are fetched for the header right above
+			// our tip on the check above alone - our staking snapshot may be
+			// unable to judge its producer, and without its bodies we could
+			// never advance - and above it only for the run of headers that
+			// pass linkedHeader (lottery, eligible producer). Anything else
+			// any registered key could sign.
+			if !aheadKnown {
+				aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
+				aheadKnown = true
+			}
+			mayFetch := index == h+1 || index <= aheadTop
+			if mayFetch {
+				// Its batch is still being fetched: keep the bodies already
+				// stored for it (the D0 sweep's window).
+				transactionServices.RenewSolicitedBodies(block.TransactionsHashes)
+			}
 			hashesMissing := blocks.IsAllTransactions(block)
 			if len(hashesMissing) > 0 {
+				if !mayFetch {
+					logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its %d missing transaction(s)",
+						index, tcpip.PeerLabel(addr), h, len(hashesMissing))
+					break
+				}
 				logger.GetLogger().Printf("Block %d is missing %d transaction(s), first: %x",
 					index, len(hashesMissing), hashesMissing[0][:8])
 				hashesMissingAll = append(hashesMissingAll, hashesMissing...)
@@ -958,7 +987,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// passes without progress on them or our height reaches them (then
 		// the catch-up grace below). Set before the missing
 		// transactions are requested: their bodies arrive while syncing.
-		if top, bodies := verifiedAheadTop(blcks, indices, h); top > h {
+		if !aheadKnown {
+			aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
+		}
+		if top, bodies := aheadTop, aheadBodies; top > h {
 			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 			if common.VerifiedAhead() > 0 {
 				common.IsSyncing.Store(true)

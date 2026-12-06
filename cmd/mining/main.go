@@ -235,6 +235,14 @@ func main() {
 	if err := transactionsPool.LoadMultiSignPoolFromDB(); err != nil {
 		logger.GetLogger().Println("could not load persisted multisig pool", err)
 	}
+	// Stage 2C task 9: D0 bodies nothing needs any more - released or
+	// solicited before the restart (those sets live in memory), or fetched
+	// for a sync batch that never applied - are deleted once, here: after
+	// the escrow and multisig pools are back, before any service can store
+	// or admit a body. Confirmed (TT) bodies, which the kept fork suffix
+	// re-applies from, are not touched.
+	logger.GetLogger().Printf("start-up D0 sweep: deleted %d stored body(ies) no block, pool or confirmed record needs",
+		transactionsPool.SweepOrphanBodies())
 
 	// Initialize services
 	logger.GetLogger().Println("Initializing transaction service...")

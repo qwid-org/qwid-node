@@ -1,0 +1,221 @@
+package syncServices
+
+import (
+	"testing"
+	"time"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/transactionsPool"
+)
+
+// Stage 2C task 9: which headers a syncing node fetches bodies for. A sync
+// header was acted on once it was signed by any registered key and linked
+// to its parent (authenticBatchHeader) - no lottery, no eligible producer -
+// so one registered key could make a node fetch and store the bodies of 21
+// arbitrary blocks a round. Bodies are now requested for the header right
+// above our tip on that check (the stall fallback: our staking snapshot may
+// not be able to judge its producer), and above it only for the run of
+// headers that pass linkedHeader. Every header's transaction list must hold
+// at most MaxTransactionsPerBlock distinct hashes, or the batch is cut there.
+
+func pendingMissing(t *testing.T, want int, why string) {
+	t.Helper()
+	if got := outstandingMissingTxCount(); got != want {
+		t.Fatalf("%s: %d hashes requested, want %d", why, got, want)
+	}
+}
+
+func TestIneligibleHeaderAboveTipPlusOneRequestsNoBodies(t *testing.T) {
+	chain := withChainAt30(t)
+	withPubKeyTrie(t)
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	first := signedForkBlockWithTxs(t, 31, chain[30], bogusHashes(3, 0xB1))
+	second := signedForkBlockWithTxs(t, 32, first, bogusHashes(3, 0xB2)) // signed, not eligible
+	recordHeaderRequest(requestedPeer, 30, 40)
+
+	OnMessage(requestedPeer, shMessage([]int64{31, 32}, []blocks.Block{first, second}))
+
+	pendingMissing(t, 3, "a signed, ineligible header above h+1")
+}
+
+func TestDuplicateHashHeaderRequestsNothing(t *testing.T) {
+	chain := withChainAt30(t)
+	withPubKeyTrie(t)
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	dup := bogusHashes(2, 0xB3)
+	dup[1] = dup[0]
+	b := signedForkBlockWithTxs(t, 31, chain[30], dup)
+	recordHeaderRequest(requestedPeer, 30, 40)
+
+	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
+
+	pendingMissing(t, 0, "a header listing one hash twice")
+}
+
+func TestOversizeHeaderRequestsNothing(t *testing.T) {
+	chain := withChainAt30(t)
+	withPubKeyTrie(t)
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	b := signedForkBlockWithTxs(t, 31, chain[30], bogusHashes(int(common.MaxTransactionsPerBlock)+1, 0xB4))
+	recordHeaderRequest(requestedPeer, 30, 40)
+
+	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
+
+	pendingMissing(t, 0, "a header listing 5001 hashes")
+}
+
+// A malformed list cuts the batch: an eligible run 61..63 whose 62 lists a
+// hash twice has only 61's bodies requested.
+func TestMalformedHeaderCutsTheBatch(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	b61 := h2BlockWithTxs(t, k, chain[60], 0, bogusHashes(1, 0xB5))
+	dup := bogusHashes(2, 0xB6)
+	dup[1] = dup[0]
+	b62 := h2BlockWithTxs(t, k, b61, 0, dup)
+	b63 := h2BlockWithTxs(t, k, b62, 0, bogusHashes(1, 0xB7))
+	recordHeaderRequest(requestedPeer, 60, 70)
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 3), []blocks.Block{b61, b62, b63}))
+
+	pendingMissing(t, 1, "a batch cut at a header with a duplicate hash")
+}
+
+// withIneligibleSnapshotAt60 makes our staking snapshot at 60 empty - as a
+// snapshot that ranks the producers differently would - while the live state
+// keeps the producer.
+func withIneligibleSnapshotAt60(t *testing.T) {
+	t.Helper()
+	account.StakingRWMutex.Lock()
+	saved := account.StakingAccounts
+	for i := 0; i < 256; i++ {
+		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
+	}
+	account.StakingRWMutex.Unlock()
+	if err := account.StoreStakingAccounts(60); err != nil {
+		t.Fatal(err)
+	}
+	account.StakingRWMutex.Lock()
+	account.StakingAccounts = saved
+	account.StakingRWMutex.Unlock()
+}
+
+// An honest batch whose next block's producer our snapshot cannot judge
+// still syncs: the header right above our tip gets its bodies on the
+// signature-and-link check, and applies; higher ones wait their turn.
+func TestHonestBatchSyncsWhenTipPlusOneIsIneligibleOnOurSnapshot(t *testing.T) {
+	chain, k, _ := withBodyFetch(t)
+	withAppliedFunds(t)
+	withIneligibleSnapshotAt60(t)
+	bodies := []transactionsDefinition.Transaction{n01Body(t, 0xC1), n01Body(t, 0xC2), n01Body(t, 0xC3)}
+	b61 := h2BlockWithTxs(t, k, chain[60], 0, []common.Hash{bodies[0].Hash})
+	b62 := h2BlockWithTxs(t, k, b61, 0, []common.Hash{bodies[1].Hash})
+	b63 := h2BlockWithTxs(t, k, b62, 0, []common.Hash{bodies[2].Hash})
+	// As served: a header request starts at our tip (headerRequestRange).
+	batch := []blocks.Block{chain[60], b61, b62, b63}
+
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 4), batch))
+	pendingMissing(t, 1, "first round, producer of 61 not eligible on our snapshot")
+	if !transactionServices.BodyExpected(bodies[0].Hash.GetBytes()) {
+		t.Fatal("the body of the header above our tip was not requested")
+	}
+	transactionServices.OnMessage(bodyServer, n01Bx(bodies[0]))
+
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 4), batch))
+	if h := common.GetHeight(); h != 61 {
+		t.Fatalf("height %d after the body of 61 arrived, want 61", h)
+	}
+}
+
+// The bodies of a batch that never applies leave D0 once the window passes.
+func TestBodiesOfBatchThatNeverAppliesAreGone(t *testing.T) {
+	chain, k, _ := withBodyFetch(t)
+	now := withSweepClocks(t)
+	batch, bodies := bodyBatch(t, k, chain[60], 2, 0xC5)
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+	transactionServices.OnMessage(bodyServer, n01Bx(bodies...))
+	for _, b := range bodies {
+		if !transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], b.Hash.GetBytes()) {
+			t.Fatal("a requested body was not stored")
+		}
+	}
+	*now = now.Add(11 * time.Minute)
+	transactionsPool.SweepAfterBlock()
+	for _, b := range bodies {
+		if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], b.Hash.GetBytes()) {
+			t.Fatal("the body of a batch that never applied outlived the window")
+		}
+	}
+}
+
+// A body whose header is acted on again keeps its place: the window is
+// renewed while the batch is still being fetched.
+func TestReRequestedBatchRenewsItsBodies(t *testing.T) {
+	chain, k, _ := withBodyFetch(t)
+	now := withSweepClocks(t)
+	batch, bodies := bodyBatch(t, k, chain[60], 2, 0xC8) // 61 lists two bodies
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+	transactionServices.OnMessage(bodyServer, n01Bx(bodies[0])) // the other is late
+
+	*now = now.Add(8 * time.Minute)
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+	*now = now.Add(3 * time.Minute)
+	transactionsPool.SweepAfterBlock()
+	if !transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], bodies[0].Hash.GetBytes()) {
+		t.Fatal("the body of a batch still being fetched was swept")
+	}
+}
+
+// withSweepClocks pins the solicited-body window and the sweep to one
+// movable time.
+func withSweepClocks(t *testing.T) *time.Time {
+	t.Helper()
+	now := time.Now()
+	restore := transactionServices.SetBodyClockForTest(func() time.Time { return now })
+	saved := transactionsPool.SweepNow
+	transactionsPool.SweepNow = func() time.Time { return now }
+	t.Cleanup(func() { restore(); transactionsPool.SweepNow = saved })
+	return &now
+}
+
+// The missing-transaction bookkeeping holds one batch of full blocks: the
+// next hash is not requested; a hash whose body came in makes room.
+func TestMissingTxBookkeepingIsCapped(t *testing.T) {
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	limit := common.MaxBatchBodies()
+	hashes := make([][]byte, 0, limit+1)
+	for i := 0; i <= limit; i++ {
+		b := make([]byte, common.HashLength)
+		b[0], b[1], b[2], b[3] = 0xCB, byte(i>>16), byte(i>>8), byte(i)
+		hashes = append(hashes, b)
+	}
+	now := time.Now()
+	due, _, _ := dueMissingTxRequests(hashes, now)
+	if len(due) != limit {
+		t.Fatalf("%d hashes due, want the cap %d", len(due), limit)
+	}
+	pendingMissing(t, limit, "after one hash past the cap")
+	if transactionServices.TakeExpectedForTest(hashes[limit]) {
+		t.Fatal("the hash past the cap is expected")
+	}
+	// The body of hashes[0] arrived (its expectation consumed): room again.
+	transactionServices.TakeExpectedForTest(hashes[0])
+	if due, _, _ = dueMissingTxRequests(hashes[limit:], now); len(due) != 1 {
+		t.Fatal("a hash whose body came in did not make room")
+	}
+}

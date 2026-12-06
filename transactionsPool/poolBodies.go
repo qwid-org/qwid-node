@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
@@ -136,13 +137,17 @@ func (tp *TransactionPool) IsFull() bool {
 }
 
 // KeepBody withdraws a release: the body under hash is not the pool's to
-// delete (D0 held it before this admission - a bx body for a block not
-// applied yet).
+// delete (D0 held it before this admission). A solicited body keeps its
+// release (stage 2C task 9): what makes it permanent is inclusion or a pool
+// that holds it, which the sweep checks - an admission the pool evicted at
+// once is neither, and withdrawing the release left the body for good.
 func (tp *TransactionPool) KeepBody(hash []byte) {
 	h := [common.HashLength]byte{}
 	copy(h[:], hash)
 	tp.rwmutex.Lock()
-	delete(tp.released, h)
+	if _, solicited := tp.solicited[h]; !solicited {
+		delete(tp.released, h)
+	}
 	tp.rwmutex.Unlock()
 }
 
@@ -184,7 +189,8 @@ func sweepAndLog() int {
 var SweepNow = time.Now
 
 // KeepSolicitedBody records a body this node stored because a block it is
-// applying lacked it (AUD-FINAL I2, the answer to an st request): until
+// applying or fetching lacked it (AUD-FINAL I2, the answer to an st request;
+// stage 2C task 9, every stored bx body): until
 // keepUntil the sweep leaves it alone even when the pool releases its hash -
 // gossip may admit the same transaction and evict it before the block
 // applies. The hash is also released, so a body whose block never applies is
@@ -199,6 +205,81 @@ func (tp *TransactionPool) KeepSolicitedBody(hash []byte, keepUntil time.Time) {
 	defer tp.rwmutex.Unlock()
 	tp.solicited[h] = keepUntil
 	tp.released[h] = struct{}{} // past the cap too: bounded by the requests
+}
+
+// RenewSolicitedBodies moves the window of every listed hash that is a
+// solicited body to until, when that is later (stage 2C task 9): its block's
+// header is being acted on again, so the block may still apply. Hashes that
+// are not solicited bodies are left alone - renewal never adds an entry.
+func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, until time.Time) {
+	if tp.typePool != 0 || len(hashes) == 0 {
+		return
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if len(tp.solicited) == 0 {
+		return
+	}
+	for _, hs := range hashes {
+		h := [common.HashLength]byte(hs)
+		if at, ok := tp.solicited[h]; ok && at.Before(until) {
+			tp.solicited[h] = until
+		}
+	}
+}
+
+// orphanSweepPage is how many D0 keys SweepOrphanBodies holds at a time.
+const orphanSweepPage = 1000
+
+// SweepOrphanBodies deletes, once at start-up, every D0 body nothing needs
+// (stage 2C task 9): not confirmed (TT - the kept fork suffix's blocks were
+// applied, so their bodies are there, and a rewind does not delete TT), not
+// marked included (IX), and in none of the three pools. The release and
+// solicited sets are in memory, so the bodies they would have swept - and
+// those of a sync batch that never applied - are otherwise kept for good.
+// Run it after the escrow and multisig pools are reloaded and before any
+// service starts; never on a database opened read-only. It walks D0 in
+// pages, holding one page in memory, and only deletes, so an interrupted run
+// is completed by the next. Returns how many bodies it deleted.
+func SweepOrphanBodies() int {
+	if database.MainDB == nil {
+		return 0
+	}
+	prefix := common.TransactionPoolHashesDBPrefix[:]
+	deleted := 0
+	var after []byte
+	for {
+		keys, err := database.MainDB.KeysAfter(prefix, after, orphanSweepPage)
+		if err != nil {
+			logger.GetLogger().Println("start-up D0 sweep:", err)
+			return deleted
+		}
+		for _, k := range keys {
+			hb := k[len(prefix):]
+			if len(hb) != common.HashLength || bodyNeeded(hb) {
+				continue
+			}
+			if err := database.MainDB.Delete(k); err != nil {
+				logger.GetLogger().Println("start-up D0 sweep:", err)
+				continue
+			}
+			deleted++
+		}
+		if len(keys) < orphanSweepPage {
+			return deleted
+		}
+		after = keys[len(keys)-1]
+	}
+}
+
+// bodyNeeded reports whether a D0 body under hb must stay: confirmed,
+// included, or pooled.
+func bodyNeeded(hb []byte) bool {
+	if _, included := IncludedTxHeight(hb); included {
+		return true
+	}
+	return transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hb) ||
+		PoolsTx.HasTransaction(hb) || PoolTxEscrow.HasTransaction(hb) || PoolTxMultiSign.HasTransaction(hb)
 }
 
 // ReleaseForTest releases hash as a pool exit would.
