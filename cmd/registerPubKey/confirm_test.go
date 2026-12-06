@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -19,5 +20,23 @@ func TestLocalRegistrationNeedsTypedConfirmation(t *testing.T) {
 	}
 	if !confirmLocalRegistration(bufio.NewReader(strings.NewReader(want+"\n")), addr) {
 		t.Fatal("the exact confirmation was refused")
+	}
+}
+
+// Stage 2B: the tool writes keys outside the registration records, so it
+// refuses once the local chain has a block above genesis.
+func TestRegistrationRefusedOnARunningChain(t *testing.T) {
+	running := func(h int64) ([]byte, error) { return []byte{1}, nil }
+	if runningChainRefusal(running) == "" {
+		t.Fatal("a key write was allowed on a chain above genesis")
+	}
+	fresh := func(h int64) ([]byte, error) {
+		if h == 0 {
+			return []byte{1}, nil
+		}
+		return nil, errors.New("not found")
+	}
+	if r := runningChainRefusal(fresh); r != "" {
+		t.Fatalf("refused on a fresh database: %s", r)
 	}
 }

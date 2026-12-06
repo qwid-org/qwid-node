@@ -215,7 +215,16 @@ func promptWallet(n uint8) (*wallet.Wallet, error) {
 	if len(pass) == 0 {
 		return nil, errors.New("empty password")
 	}
-	return wallet.LoadJSON(n, string(pass), common.SigName(), common.SigName2())
+	w, err := wallet.LoadJSON(n, string(pass), common.SigName(), common.SigName2())
+	if err != nil {
+		return nil, err
+	}
+	// A wallet file from before identity addresses moves to its identity on
+	// this load: say so (stderr - stdout carries the tool's output).
+	if m := w.AddressMigration(); m != nil {
+		fmt.Fprintln(os.Stderr, m.Notice())
+	}
+	return w, nil
 }
 
 // readPassword reads without echo from a terminal, or one line from a pipe.

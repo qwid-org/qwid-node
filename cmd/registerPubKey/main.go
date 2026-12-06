@@ -1,7 +1,14 @@
-// registerPubKey is an operator recovery tool: it registers a validator's
-// public key directly in the LOCAL node database, exactly as if a block-carried
-// announcement had been processed (blocks.StorePubKey + patricia trie).
+// registerPubKey is a DEVELOPMENT tool: it writes a public key directly into
+// the LOCAL node database (blocks.StorePubKey + patricia trie), outside
+// consensus. It refuses once the local chain holds any block above genesis
+// (stage 2B): a key written here has none of the records a registration
+// leaves (registration height and voucher slot, journal entry), so every rule
+// that reads them would see a height-0, non-voidable key that survives every
+// scheme break - and no other node has it. On a running chain the only way to
+// register a key is a registration transaction. "list" and "header" only
+// read, and work on any chain.
 //
+// Former use (before stage 2B, kept for a fresh development database only):
 // Use case: a node cannot verify another validator's blocks because that
 // validator's key for a newly voted-in signature scheme never propagated (the
 // pre-fix self-registration bug). Injecting the peer's public key unblocks
@@ -96,6 +103,10 @@ func main() {
 
 	database.InitDB()
 	defer database.CloseDB()
+	if reason := runningChainRefusal(blocks.LoadHashOfBlock); reason != "" {
+		fmt.Println(reason)
+		os.Exit(1)
+	}
 	pubkeys.InitTrie()
 
 	// One key, one identity (stage 2B, KEYS-01): a key whose record names
@@ -241,6 +252,18 @@ func listKeys(mainAddrHex string) {
 		}
 		fmt.Printf("%d: %s address %s - key length %d bytes\n", i, slot, a.GetHex(), len(pk.GetBytes()))
 	}
+}
+
+// runningChainRefusal refuses a local key write once the database holds a
+// block above genesis (see the package comment); hashAt reads the stored
+// block hash of a height.
+func runningChainRefusal(hashAt func(height int64) ([]byte, error)) string {
+	if h, err := hashAt(1); err == nil && len(h) > 0 {
+		return "refusing: this database holds a chain above genesis. registerPubKey is a development tool for a fresh " +
+			"database; on a running chain a key is registered only by a registration transaction (the key written here " +
+			"would count as registered at height 0, survive every scheme break, and exist on this node alone). Nothing was written"
+	}
+	return ""
 }
 
 // confirmLocalRegistration explains what a local registration does and
