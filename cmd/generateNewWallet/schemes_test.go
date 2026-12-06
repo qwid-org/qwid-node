@@ -1,30 +1,43 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
-func addrOf(b byte) common.Address {
-	var a common.Address
-	a.ByteValue[0] = b
-	return a
+// TestMain points HOME at a temporary directory: wallet.EmptyWallet derives
+// paths from it, and no test may touch the real ~/.qwid.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "qwid-generator-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
+func candidate(b byte) identityCandidate {
+	var k1, k2 common.Address
+	k1.ByteValue[0], k2.ByteValue[0] = b, b+100
+	return identityCandidate{keys: [2]common.Address{k1, k2}}
 }
 
 // Restoring from a phrase must land on the identity the phrase already owns on
-// chain - which key its address came from depends on the schemes at creation
-// (the defaults, a later primary, or the live spare during a pause) - not on
-// whatever key the generator happens to derive first.
+// chain - the identity of the keys of the schemes in force at its creation -
+// not on whatever pair the generator happens to derive first.
 func TestRestorePicksTheIdentityKnownOnChain(t *testing.T) {
-	cands := []identityCandidate{
-		{addrOf(1), "current primary"},
-		{addrOf(2), "current spare"},
-		{addrOf(3), "default primary"},
-	}
-	known := func(a common.Address) bool { return a == addrOf(3) }
+	cands := []identityCandidate{candidate(1), candidate(2), candidate(3)}
+	want := candidate(3).addr()
+	known := func(a common.Address) bool { return a.ByteValue == want.ByteValue }
 	got, ok := chooseRestoredIdentity(cands, known)
-	if !ok || got.addr != addrOf(3) {
+	if !ok || got.addr().ByteValue != want.ByteValue {
 		t.Fatalf("picked %+v (%v), want the on-chain identity 3", got, ok)
 	}
 	if _, ok := chooseRestoredIdentity(cands, func(common.Address) bool { return false }); ok {
@@ -33,8 +46,115 @@ func TestRestorePicksTheIdentityKnownOnChain(t *testing.T) {
 }
 
 func TestCandidatesAreDeduplicated(t *testing.T) {
-	c := identityCandidates([]identityCandidate{{addrOf(1), "a"}, {addrOf(1), "b"}, {addrOf(2), "c"}})
+	c := identityCandidates([]identityCandidate{candidate(1), candidate(1), candidate(2)})
 	if len(c) != 2 {
 		t.Fatalf("got %d candidates, want 2", len(c))
+	}
+}
+
+func generatorWallet(t *testing.T, sigName, sigName2 string) (*wallet.Wallet, []byte) {
+	t.Helper()
+	w := wallet.EmptyWallet(9, sigName, sigName2)
+	w.HomePath = t.TempDir()
+	w.SetPassword("generator-test-password")
+	w.Iv = wallet.GenerateNewIv()
+	m, err := wallet.NewMnemonic24()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &w, m
+}
+
+var defaults = schemeContext{common.SigName(), common.SigName2()}
+
+// The generator prints the wallet's address without a node: the identity of
+// its two keys.
+func TestNewWalletPrintsItsIdentityWithoutANode(t *testing.T) {
+	w, m := generatorWallet(t, common.SigName(), common.SigName2())
+	var out bytes.Buffer
+	if err := buildWallet(&out, w, m, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := common.IdentityAddress(w.Account1.Address, w.Account2.Address)
+	if w.MainAddress.ByteValue != want.ByteValue || w.IdentityKeys[0].ByteValue != w.Account1.Address.ByteValue {
+		t.Fatal("a new wallet is not on the identity of its two keys")
+	}
+	if !strings.Contains(out.String(), "Wallet address (identity): "+want.GetHex()) {
+		t.Fatalf("the address was not printed: %q", out.String())
+	}
+}
+
+// Both keys, whatever is paused.
+func TestNewWalletHasBothKeysWithPrimaryPaused(t *testing.T) {
+	sig, pub, priv, sl := common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false)
+	common.SetEncryption(sig, pub, priv, sl, true, true)
+	t.Cleanup(func() { common.SetEncryption(sig, pub, priv, sl, false, true) })
+	w, m := generatorWallet(t, common.SigName(), common.SigName2())
+	if err := buildWallet(&bytes.Buffer{}, w, m, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !w.Check() || !w.Check2() || len(w.Account1.PublicKey.GetBytes()) == 0 {
+		t.Fatal("a key is missing")
+	}
+	if w.MainAddress.ByteValue != common.IdentityAddress(w.Account1.Address, w.Account2.Address).ByteValue {
+		t.Fatal("not on the identity of its two keys")
+	}
+}
+
+// The same phrase restores the same address without a node, and says it
+// looked nothing up.
+func TestRestoreWithoutNodeGivesTheSameAddress(t *testing.T) {
+	w, m := generatorWallet(t, common.SigName(), common.SigName2())
+	if err := buildWallet(&bytes.Buffer{}, w, m, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := generatorWallet(t, common.SigName(), common.SigName2())
+	var out bytes.Buffer
+	if err := buildWallet(&out, r, m, true, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.MainAddress.ByteValue != w.MainAddress.ByteValue {
+		t.Fatal("a restore without a node gave another address")
+	}
+	if !strings.Contains(out.String(), "no node") {
+		t.Fatalf("the restore did not say it had no node: %q", out.String())
+	}
+}
+
+// After a scheme replacement the phrase derives other keys: the restore finds
+// the identity of the creation schemes on chain, or says plainly that the
+// address it prints is not the old one.
+func TestRestoreUnderReplacedSchemes(t *testing.T) {
+	const replaced = "Falcon-1024"
+	orig, m := generatorWallet(t, common.SigName(), common.SigName2())
+	if err := buildWallet(&bytes.Buffer{}, orig, m, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// The chain knows the identity created under the defaults.
+	r, _ := generatorWallet(t, replaced, common.SigName2())
+	known := func(a common.Address) bool { return a.ByteValue == orig.MainAddress.ByteValue }
+	var out bytes.Buffer
+	if err := buildWallet(&out, r, m, true, defaults, known); err != nil {
+		t.Fatal(err)
+	}
+	if r.MainAddress.ByteValue != orig.MainAddress.ByteValue || r.IdentityKeys != orig.IdentityKeys {
+		t.Fatalf("the restore did not find the on-chain identity: %s", out.String())
+	}
+	if r.Account1.Address.ByteValue == orig.Account1.Address.ByteValue {
+		t.Fatal("the restored wallet does not sign with the current scheme's key (test is vacuous)")
+	}
+
+	// Not on chain (never opened): another address, and the CLI says so.
+	r2, _ := generatorWallet(t, replaced, common.SigName2())
+	out.Reset()
+	if err := buildWallet(&out, r2, m, true, defaults, func(common.Address) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if r2.MainAddress.ByteValue == orig.MainAddress.ByteValue {
+		t.Fatal("vacuous: the replaced scheme gave the same address")
+	}
+	if !strings.Contains(out.String(), "are not the defaults") || !strings.Contains(out.String(), "ANOTHER address") {
+		t.Fatalf("the restore under changed schemes did not warn: %q", out.String())
 	}
 }
