@@ -1376,6 +1376,9 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := database.MainDB.CommitBatch(batch); err != nil {
 		return err
 	}
+	// Confirmed now: their solicited records have nothing left to keep
+	// (stage 2C task 9 - bounds that bookkeeping by what is still pending).
+	transactionsPool.PoolsTx.ForgetSolicitedBodies(hashes)
 	tTxStore = time.Since(phase)
 	// Success: sweep any in-memory pool remnants of this block (the loop above
 	// already moved every transaction pool->confirmed; this is idempotent).

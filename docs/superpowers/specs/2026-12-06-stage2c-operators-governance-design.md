@@ -250,6 +250,18 @@ refused (fix round 1).
   pools are reloaded.
 - The expected and missing-transaction sets are capped (one batch: 21 x 5000 hashes).
 - `st` no longer serves BadTransactionDB.
+- Fix round 1 (task 9 review): the first header's (fallback) expectations are held per
+  connected sync peer - one header (<= 5000 hashes) at a time, replaced by that peer's
+  next fallback header (ending the sweep window of the old header's bodies no other
+  expectation holds), dropped when the peer disconnects - apart from the run's capped
+  set, which fallback hashes never refuse or evict; the missing-transaction bookkeeping
+  is split alike. A solicited body is renewed only while an expected header (run or the
+  sender's fallback slot) lists it, and never past 3 expectation windows (30 min) after
+  it was first stored. The sync loop sweeps released bodies at most once a minute under
+  `common.BlockMutex`, not while a block batch is open. A header whose hash list breaks
+  the 5000 / no-duplicate rule charges its peer once. A batch with nothing missing clears
+  only its own bookkeeping. Accepted: the main pool is not persisted, so the start-up
+  sweep deletes the bodies of pre-restart pending transactions.
 
 ### 7. Task 0: carried from the 2B final re-review
 

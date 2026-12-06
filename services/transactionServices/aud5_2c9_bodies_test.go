@@ -164,3 +164,107 @@ func TestStDoesNotServeBadTransactions(t *testing.T) {
 		t.Fatal("st did not serve a confirmed body")
 	}
 }
+
+// Fix round 1, item 1: the bodies of a header that passed only the
+// signature-and-link check (the h+1 fallback) are expected per connected
+// peer, one header at a time, apart from the capped verified-run set.
+
+func fallbackHashes(tag byte, n int) []common.Hash {
+	out := make([]common.Hash, 0, n)
+	for i := 0; i < n; i++ {
+		var b [common.HashLength]byte
+		b[0], b[1], b[2], b[3] = 0xFB, tag, byte(i>>8), byte(i)
+		out = append(out, common.Hash(b))
+	}
+	return out
+}
+
+func withConnectedPeers(t *testing.T, connected map[[4]byte]bool) {
+	t.Helper()
+	restore := SetSyncPeerConnectedForTest(func(a [4]byte) bool { return connected[a] })
+	ClearExpectedTxBodies()
+	t.Cleanup(func() { restore(); ClearExpectedTxBodies() })
+}
+
+func TestFallbackSlotIsReplacedByThePeersNextHeader(t *testing.T) {
+	a, b := [4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}
+	withConnectedPeers(t, map[[4]byte]bool{a: true, b: true})
+	first, second := fallbackHashes(1, 3), fallbackHashes(2, 3)
+	shared := first[0]
+	if !ExpectFallbackBodies(a, first) || !ExpectFallbackBodies(b, []common.Hash{shared}) {
+		t.Fatal("a connected peer's fallback header was refused")
+	}
+	if !ExpectFallbackBodies(a, second) {
+		t.Fatal("the peer's next fallback header was refused")
+	}
+	if BodyExpected(first[1].GetBytes()) {
+		t.Error("a replaced fallback header's hash is still expected")
+	}
+	if !BodyExpected(shared.GetBytes()) {
+		t.Error("a hash another peer's slot expects was dropped with the replaced slot")
+	}
+	if !BodyExpected(second[2].GetBytes()) {
+		t.Error("the new fallback header's hash is not expected")
+	}
+}
+
+func TestDisconnectedPeerFallbackSlotIsFreed(t *testing.T) {
+	a := [4]byte{10, 0, 0, 3}
+	connected := map[[4]byte]bool{a: true}
+	withConnectedPeers(t, connected)
+	hs := fallbackHashes(3, 2)
+	ExpectFallbackBodies(a, hs)
+	connected[a] = false
+	if BodyExpected(hs[0].GetBytes()) {
+		t.Fatal("a disconnected peer's fallback hash is still expected")
+	}
+	if n := fallbackSlotCount(); n != 0 {
+		t.Fatalf("%d fallback slot(s) left after the peer disconnected", n)
+	}
+	if ExpectFallbackBodies([4]byte{10, 0, 0, 4}, hs) {
+		t.Fatal("a slot was opened for a peer that is not connected")
+	}
+}
+
+// Fallback slots never take places of the verified-run set.
+func TestFallbackSlotsDoNotFillTheRunSet(t *testing.T) {
+	connected := map[[4]byte]bool{}
+	for i := 0; i < 30; i++ {
+		connected[[4]byte{10, 1, 0, byte(i)}] = true
+	}
+	withConnectedPeers(t, connected)
+	for p := range connected {
+		ExpectFallbackBodies(p, fallbackHashes(p[3], int(common.MaxTransactionsPerBlock)))
+	}
+	limit := common.MaxBatchBodies()
+	hashes := make([][]byte, 0, limit)
+	for i := 0; i < limit; i++ {
+		b := make([]byte, common.HashLength)
+		b[0], b[1], b[2], b[3] = 0xCD, byte(i>>16), byte(i>>8), byte(i)
+		hashes = append(hashes, b)
+	}
+	if got := len(ExpectTxBodies(hashes)); got != limit {
+		t.Fatalf("the run set took %d of %d hashes beside full fallback slots", got, limit)
+	}
+}
+
+// A replaced slot's stored bodies leave at the next sweep.
+func TestReplacedFallbackSlotBodiesAreSwept(t *testing.T) {
+	withBxTestDB(t)
+	a := [4]byte{10, 0, 0, 5}
+	withConnectedPeers(t, map[[4]byte]bool{a: true})
+	now := withBodyClocks(t)
+	common.IsSyncing.Store(false)
+	body := keylessTx(t, 0x93)
+	ExpectFallbackBodies(a, []common.Hash{body.Hash})
+	OnMessage([4]byte{198, 51, 100, 22}, bxMessage(body))
+	if !inD0(body.Hash.GetBytes()) {
+		t.Fatal("a body of a fallback header was not stored")
+	}
+	ExpectFallbackBodies(a, fallbackHashes(5, 1))
+	*now = now.Add(time.Second)
+	transactionsPool.PoolsTx.SweepReleasedBodies()
+	if inD0(body.Hash.GetBytes()) {
+		t.Fatal("the body of a replaced fallback header outlived the replacement")
+	}
+}

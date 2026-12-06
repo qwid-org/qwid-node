@@ -53,7 +53,54 @@ type missingTxState struct {
 var (
 	missingTxMutex sync.Mutex
 	missingTx      = map[[common.HashLength]byte]missingTxState{}
+	// fallbackMissing is the request bookkeeping of the peers' fallback
+	// headers (the h+1 header requested on its signature and link alone),
+	// one per peer, apart from missingTx (stage 2C task 9, fix round 1): a
+	// peer's next fallback header replaces it, so fallback headers never take
+	// places of the verified run's hashes. Entries exist only for peers whose
+	// fallback slot was accepted (connected sync peers) and are forgotten
+	// after missingTxForget.
+	fallbackMissing = map[[4]byte]fallbackRequest{}
 )
+
+// fallbackRequest throttles the body requests of one peer's fallback header.
+type fallbackRequest struct {
+	header      common.Hash
+	missing     int
+	lastRequest time.Time
+	tries       int
+}
+
+// dueFallbackRequests returns the missing hashes of addr's fallback header
+// when their next request is due (missingTxRetryInterval since the last for
+// the same header), with the escalation and recycle signals of
+// dueMissingTxRequests. A different header from addr starts afresh.
+func dueFallbackRequests(addr [4]byte, header common.Hash, missing [][]byte, now time.Time) (due, escalate [][]byte, recycle bool) {
+	missingTxMutex.Lock()
+	defer missingTxMutex.Unlock()
+	for p, r := range fallbackMissing {
+		if now.Sub(r.lastRequest) > missingTxForget {
+			delete(fallbackMissing, p)
+		}
+	}
+	r := fallbackMissing[addr]
+	if r.header != header {
+		r = fallbackRequest{header: header}
+	}
+	r.missing = len(missing)
+	if !r.lastRequest.IsZero() && now.Sub(r.lastRequest) < missingTxRetryInterval {
+		fallbackMissing[addr] = r
+		return nil, nil, false
+	}
+	r.lastRequest = now
+	r.tries++
+	fallbackMissing[addr] = r
+	due = missing
+	if r.tries%missingTxEscalateAfter == 0 {
+		escalate = missing
+	}
+	return due, escalate, r.tries%missingTxRecycleAfter == 0
+}
 
 // dueMissingTxRequests returns the subset of hashes whose next request is due,
 // advancing their counters. It also reports the hashes that just crossed the
@@ -141,7 +188,11 @@ func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalat
 func outstandingMissingTxCount() int {
 	missingTxMutex.Lock()
 	defer missingTxMutex.Unlock()
-	return len(missingTx)
+	n := len(missingTx)
+	for _, r := range fallbackMissing {
+		n += r.missing
+	}
+	return n
 }
 
 // clearMissingTx drops all bookkeeping once a sync round finds nothing
@@ -152,7 +203,27 @@ func clearMissingTx() {
 	for k := range missingTx {
 		delete(missingTx, k)
 	}
+	for p := range fallbackMissing {
+		delete(fallbackMissing, p)
+	}
 	transactionServices.ClearExpectedTxBodies()
+}
+
+// clearMissingTxFor drops the bookkeeping of the hashes one sync batch from
+// addr lists, once that batch found nothing missing, and addr's fallback
+// request: only what that batch registered. Other batches' requests stay in
+// flight (stage 2C task 9, fix round 1 - a complete fallback header used to
+// wipe every honest expectation).
+func clearMissingTxFor(addr [4]byte, hashes [][]byte) {
+	missingTxMutex.Lock()
+	for _, h := range hashes {
+		if len(h) == common.HashLength {
+			delete(missingTx, [common.HashLength]byte(h))
+		}
+	}
+	delete(fallbackMissing, addr)
+	missingTxMutex.Unlock()
+	transactionServices.ForgetExpectedTxBodies(hashes)
 }
 
 // requestMissingTxs sends bt requests for the hashes that are due to addr,
@@ -162,6 +233,18 @@ func clearMissingTx() {
 // happened to the answer.
 func requestMissingTxs(addr [4]byte, hashes [][]byte, height int64) (requested int) {
 	due, escalate, recycle := dueMissingTxRequests(hashes, time.Now())
+	return sendBodyRequests(addr, due, escalate, recycle, height)
+}
+
+// requestFallbackTxs is requestMissingTxs for the missing bodies of addr's
+// fallback header, whose expectations its fallback slot holds.
+func requestFallbackTxs(addr [4]byte, header common.Hash, missing [][]byte, height int64) (requested int) {
+	due, escalate, recycle := dueFallbackRequests(addr, header, missing, time.Now())
+	return sendBodyRequests(addr, due, escalate, recycle, height)
+}
+
+// sendBodyRequests sends the due bt requests (see requestMissingTxs).
+func sendBodyRequests(addr [4]byte, due, escalate [][]byte, recycle bool, height int64) (requested int) {
 	if len(due) == 0 {
 		return 0
 	}

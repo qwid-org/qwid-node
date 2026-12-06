@@ -7,6 +7,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/internal/testhome"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
 )
 
 // TestMain binds the package's tests to one network (stage 2A): every
@@ -18,6 +19,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "cannot set the test chain tag:", err)
 		os.Exit(1)
 	}
+	// Sync messages in tests come from peers with no connection: count them
+	// as connected sync peers, so their fallback headers get a slot.
+	transactionServices.SetSyncPeerConnectedForTest(func([4]byte) bool { return true })
 	// Wallets are created under HOME: never the real one.
 	os.Exit(testhome.Run(m))
 }

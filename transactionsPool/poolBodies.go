@@ -1,6 +1,7 @@
 package transactionsPool
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -92,8 +93,8 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 		// A solicited body inside its window stays released for a later
 		// sweep (AUD-FINAL I2): its block may still be applied.
 		tp.rwmutex.Lock()
-		if until, ok := tp.solicited[h]; ok {
-			if now.Before(until) {
+		if sb, ok := tp.solicited[h]; ok {
+			if now.Before(sb.until) {
 				keep = append(keep, h)
 				tp.rwmutex.Unlock()
 				continue
@@ -188,14 +189,35 @@ func sweepAndLog() int {
 // SweepNow is the sweep's clock; a variable so tests can move it.
 var SweepNow = time.Now
 
+// solicitedBody is the sweep's window for a solicited body: kept until
+// until, which renewals move forward but never past deadline - its first
+// solicitation plus common.MaxSolicitedBodyLifetime.
+type solicitedBody struct {
+	until, deadline time.Time
+}
+
+// Bound of the solicited (and so of the released) bookkeeping, stage 2C
+// task 9: an entry exists only for a body stored against an expectation -
+// a bx answer (expected through the verified-run set, capped at
+// common.MaxBatchBodies(), or one connected peer's fallback slot, at most
+// one header = MaxTransactionsPerBlock hashes) or an st answer (the live set,
+// capped alike). It leaves when its block is applied (ForgetSolicitedBodies),
+// or at the first sweep after its window - at most
+// common.MaxSolicitedBodyLifetime after it was stored, at once when its
+// fallback slot is replaced (EndSolicitedWindows); the sync loop sweeps at
+// least every PeriodicSweepInterval. So it holds the bodies delivered within
+// one lifetime against at most MaxBatchBodies run + live expectations and
+// one header per connected peer at a time.
+
 // KeepSolicitedBody records a body this node stored because a block it is
 // applying or fetching lacked it (AUD-FINAL I2, the answer to an st request;
-// stage 2C task 9, every stored bx body): until
-// keepUntil the sweep leaves it alone even when the pool releases its hash -
+// stage 2C task 9, every stored bx body), at now: the sweep leaves it alone
+// for common.SolicitedBodyWindow even when the pool releases its hash -
 // gossip may admit the same transaction and evict it before the block
 // applies. The hash is also released, so a body whose block never applies is
 // swept once the window has passed (an included one carries IX and is kept).
-func (tp *TransactionPool) KeepSolicitedBody(hash []byte, keepUntil time.Time) {
+// A body still recorded keeps its first lifetime.
+func (tp *TransactionPool) KeepSolicitedBody(hash []byte, now time.Time) {
 	if tp.typePool != 0 {
 		return
 	}
@@ -203,15 +225,71 @@ func (tp *TransactionPool) KeepSolicitedBody(hash []byte, keepUntil time.Time) {
 	copy(h[:], hash)
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
-	tp.solicited[h] = keepUntil
-	tp.released[h] = struct{}{} // past the cap too: bounded by the requests
+	sb, ok := tp.solicited[h]
+	if !ok {
+		sb.deadline = now.Add(common.MaxSolicitedBodyLifetime)
+	}
+	sb.until = minTime(now.Add(common.SolicitedBodyWindow), sb.deadline)
+	tp.solicited[h] = sb
+	tp.released[h] = struct{}{} // past the cap too: bounded as said above
 }
 
-// RenewSolicitedBodies moves the window of every listed hash that is a
-// solicited body to until, when that is later (stage 2C task 9): its block's
-// header is being acted on again, so the block may still apply. Hashes that
-// are not solicited bodies are left alone - renewal never adds an entry.
-func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, until time.Time) {
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// RenewSolicitedBodies gives every listed hash that is a solicited body a new
+// window from now, never past its lifetime (stage 2C task 9): its header is
+// being acted on again as a header this node expects bodies for, so the
+// block may still apply. Hashes that are not solicited bodies are left
+// alone - renewal never adds an entry.
+func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.Time) {
+	if tp.typePool != 0 || len(hashes) == 0 {
+		return
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if len(tp.solicited) == 0 {
+		return
+	}
+	until := now.Add(common.SolicitedBodyWindow)
+	for _, hs := range hashes {
+		h := [common.HashLength]byte(hs)
+		if sb, ok := tp.solicited[h]; ok {
+			if u := minTime(until, sb.deadline); sb.until.Before(u) {
+				sb.until = u
+				tp.solicited[h] = sb
+			}
+		}
+	}
+}
+
+// EndSolicitedWindows ends, at now, the window of every listed hash that is a
+// solicited body: no expectation holds it any more (its peer's fallback
+// header was replaced), so the next sweep deletes it unless it is included
+// or pooled. Hashes that are not solicited bodies are left alone.
+func (tp *TransactionPool) EndSolicitedWindows(hashes []common.Hash, now time.Time) {
+	if tp.typePool != 0 || len(hashes) == 0 {
+		return
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	for _, hs := range hashes {
+		h := [common.HashLength]byte(hs)
+		if sb, ok := tp.solicited[h]; ok && sb.until.After(now) {
+			sb.until = now
+			tp.solicited[h] = sb
+		}
+	}
+}
+
+// ForgetSolicitedBodies drops the solicited records of transactions a block
+// just included: their bodies are confirmed (TT), so nothing is left to
+// sweep. Their releases, if any, are dropped by the next sweep.
+func (tp *TransactionPool) ForgetSolicitedBodies(hashes []common.Hash) {
 	if tp.typePool != 0 || len(hashes) == 0 {
 		return
 	}
@@ -221,12 +299,56 @@ func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, until time
 		return
 	}
 	for _, hs := range hashes {
-		h := [common.HashLength]byte(hs)
-		if at, ok := tp.solicited[h]; ok && at.Before(until) {
-			tp.solicited[h] = until
-		}
+		delete(tp.solicited, [common.HashLength]byte(hs))
 	}
 }
+
+// SolicitedCount is how many solicited bodies are recorded.
+func (tp *TransactionPool) SolicitedCount() int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return len(tp.solicited)
+}
+
+// PeriodicSweepInterval is how often the sync loop sweeps released bodies on
+// its own (PeriodicSweep), so they leave on a node where no block applies.
+const PeriodicSweepInterval = time.Minute
+
+var (
+	periodicSweepMu   sync.Mutex
+	lastPeriodicSweep time.Time
+)
+
+// PeriodicSweep sweeps the main pool's released bodies if the last periodic
+// sweep is at least PeriodicSweepInterval old, the sweep can take
+// common.BlockMutex at once (a block being applied sweeps after it anyway),
+// and no block batch is open (a later block of the batch may need a released
+// body). It reports how many bodies it deleted and whether it ran.
+func PeriodicSweep(now time.Time) (int, bool) {
+	periodicSweepMu.Lock()
+	defer periodicSweepMu.Unlock()
+	if !lastPeriodicSweep.IsZero() && now.Sub(lastPeriodicSweep) < PeriodicSweepInterval {
+		return 0, false
+	}
+	if !common.BlockMutex.TryLock() {
+		return 0, false
+	}
+	defer common.BlockMutex.Unlock()
+	if blockBatchDepth.Load() > 0 {
+		return 0, false
+	}
+	lastPeriodicSweep = now
+	return sweepAndLog(), true
+}
+
+// ResetPeriodicSweepForTest forgets when the periodic sweep last ran.
+func ResetPeriodicSweepForTest() {
+	periodicSweepMu.Lock()
+	lastPeriodicSweep = time.Time{}
+	periodicSweepMu.Unlock()
+}
+
+func resetPeriodicSweepForTest() { ResetPeriodicSweepForTest() }
 
 // orphanSweepPage is how many D0 keys SweepOrphanBodies holds at a time.
 const orphanSweepPage = 1000

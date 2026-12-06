@@ -7,6 +7,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -75,6 +76,8 @@ func TestOversizeHeaderRequestsNothing(t *testing.T) {
 // hash twice has only 61's bodies requested.
 func TestMalformedHeaderCutsTheBatch(t *testing.T) {
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withN01Node(t)
+	withN01Clock(t)
 	withFreshMissingTx(t)
 	transactionServices.ClearExpectedTxBodies()
 	b61 := h2BlockWithTxs(t, k, chain[60], 0, bogusHashes(1, 0xB5))
@@ -137,7 +140,8 @@ func TestHonestBatchSyncsWhenTipPlusOneIsIneligibleOnOurSnapshot(t *testing.T) {
 	}
 }
 
-// The bodies of a batch that never applies leave D0 once the window passes.
+// The bodies of a batch that never applies leave D0 once the window passes,
+// through the sync loop's periodic sweep: no block applies here.
 func TestBodiesOfBatchThatNeverAppliesAreGone(t *testing.T) {
 	chain, k, _ := withBodyFetch(t)
 	now := withSweepClocks(t)
@@ -151,7 +155,7 @@ func TestBodiesOfBatchThatNeverAppliesAreGone(t *testing.T) {
 		}
 	}
 	*now = now.Add(11 * time.Minute)
-	transactionsPool.SweepAfterBlock()
+	sweepBodiesPeriodically(*now)
 	for _, b := range bodies {
 		if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], b.Hash.GetBytes()) {
 			t.Fatal("the body of a batch that never applied outlived the window")
@@ -187,7 +191,8 @@ func withSweepClocks(t *testing.T) *time.Time {
 	restore := transactionServices.SetBodyClockForTest(func() time.Time { return now })
 	saved := transactionsPool.SweepNow
 	transactionsPool.SweepNow = func() time.Time { return now }
-	t.Cleanup(func() { restore(); transactionsPool.SweepNow = saved })
+	transactionsPool.ResetPeriodicSweepForTest()
+	t.Cleanup(func() { restore(); transactionsPool.SweepNow = saved; transactionsPool.ResetPeriodicSweepForTest() })
 	return &now
 }
 
@@ -217,5 +222,134 @@ func TestMissingTxBookkeepingIsCapped(t *testing.T) {
 	transactionServices.TakeExpectedForTest(hashes[0])
 	if due, _, _ = dueMissingTxRequests(hashes[limit:], now); len(due) != 1 {
 		t.Fatal("a hash whose body came in did not make room")
+	}
+}
+
+// Fix round 1, item 1: signed-only h+1 headers from one peer - 21 of them,
+// 5000 fresh hashes each, never answered - fill one fallback slot, not the
+// verified-run set: an honest peer's h+1 and an honest verified run are
+// still requested.
+func TestFallbackFloodDoesNotStallHonestRequests(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withN01Node(t)  // restores IsSyncing
+	withN01Clock(t) // clears the verified-ahead record the honest run sets
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	attacker, honest, server := [4]byte{203, 0, 113, 90}, [4]byte{203, 0, 113, 91}, [4]byte{203, 0, 113, 92}
+	for _, p := range [][4]byte{attacker, honest, server} {
+		forgetHeaderRequests(p)
+		p := p
+		t.Cleanup(func() { forgetHeaderRequests(p) })
+	}
+	n := int(common.MaxTransactionsPerBlock)
+	for round := 0; round <= int(common.NumberOfHashesInBucket); round++ {
+		fake := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(n, byte(0x10+round)))
+		recordHeaderRequest(attacker, 60, 70)
+		OnMessage(attacker, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], fake}))
+	}
+	if transactionServices.BodyExpected(bogusHashes(1, 0x10)[0].GetBytes()) {
+		t.Error("the attacker's first fallback header is still expected after its later ones")
+	}
+
+	signedOnly := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(2, 0xE1))
+	recordHeaderRequest(honest, 60, 70)
+	OnMessage(honest, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], signedOnly}))
+	if !transactionServices.BodyExpected(signedOnly.TransactionsHashes[0].GetBytes()) {
+		t.Fatal("an honest peer's h+1 was not requested after the flood")
+	}
+
+	run := h2BlockWithTxs(t, k, chain[60], 0, bogusHashes(2, 0xE2))
+	recordHeaderRequest(server, 60, 70)
+	OnMessage(server, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], run}))
+	if !transactionServices.BodyExpected(run.TransactionsHashes[1].GetBytes()) {
+		t.Fatal("an honest verified run was not requested after the flood")
+	}
+}
+
+// Fix round 1, item 4: a header breaking the list rule charges its peer.
+func TestMalformedHashListChargesThePeer(t *testing.T) {
+	chain := withChainAt30(t)
+	withPubKeyTrie(t)
+	withFreshMissingTx(t)
+	n := new(int)
+	saved := penalizeBatchSource
+	penalizeBatchSource = func([4]byte) { *n++ }
+	t.Cleanup(func() { penalizeBatchSource = saved })
+	dup := bogusHashes(2, 0xB8)
+	dup[1] = dup[0]
+	b := signedForkBlockWithTxs(t, 31, chain[30], dup)
+	recordHeaderRequest(requestedPeer, 30, 40)
+
+	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
+
+	if *n != 1 {
+		t.Fatalf("a header with a duplicate hash charged its peer %d time(s), want 1", *n)
+	}
+}
+
+// Fix round 1, item 5: a batch with nothing missing clears only the
+// bookkeeping of the hashes it lists, not the expectations of other batches.
+func TestCompleteBatchClearsOnlyItsOwnBookkeeping(t *testing.T) {
+	chain := withChainAt30(t)
+	withPubKeyTrie(t)
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	other := txHash(0x77)
+	dueMissingTxRequests([][]byte{other}, time.Now())
+	listed := bogusHashes(2, 0xB9)
+	for _, h := range listed {
+		key := append(append([]byte{}, common.TransactionPoolHashesDBPrefix[:]...), h.GetBytes()...)
+		if err := database.MainDB.Put(key, []byte{1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dueMissingTxRequests([][]byte{listed[0].GetBytes()}, time.Now())
+	b := signedForkBlockWithTxs(t, 31, chain[30], listed)
+	recordHeaderRequest(requestedPeer, 30, 40)
+
+	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
+
+	if !transactionServices.BodyExpected(other) {
+		t.Fatal("a complete batch wiped another batch's expectation")
+	}
+	pendingMissing(t, 1, "after a complete batch")
+}
+
+// Fix round 1, item 2: a stored body is renewed only while a header this
+// node expects bodies for lists it. Its peer's next fallback header ends
+// its window; a header above the fallback that lists it renews nothing.
+func TestBodyListedOnlyByUnexpectedHeaderIsNotRenewed(t *testing.T) {
+	chain, _, _ := withBodyFetch(t)
+	now := withSweepClocks(t)
+	a, b := [4]byte{203, 0, 113, 93}, [4]byte{203, 0, 113, 94}
+	for _, p := range [][4]byte{a, b} {
+		forgetHeaderRequests(p)
+		p := p
+		t.Cleanup(func() { forgetHeaderRequests(p) })
+	}
+	x := n01Body(t, 0xD1)
+	first := signedForkBlockWithTxs(t, 61, chain[60], []common.Hash{x.Hash})
+	recordHeaderRequest(a, 60, 70)
+	OnMessage(a, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], first}))
+	transactionServices.OnMessage(bodyServer, n01Bx(x))
+	if !transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], x.Hash.GetBytes()) {
+		t.Fatal("the fallback header's body was not stored")
+	}
+
+	*now = now.Add(time.Minute)
+	next := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(1, 0xD2))
+	recordHeaderRequest(a, 60, 70)
+	OnMessage(a, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], next}))
+	other := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(1, 0xD3))
+	above := signedForkBlockWithTxs(t, 62, other, []common.Hash{x.Hash})
+	recordHeaderRequest(b, 60, 70)
+	OnMessage(b, shMessage(heightsFrom(60, 3), []blocks.Block{chain[60], other, above}))
+
+	*now = now.Add(time.Second)
+	sweepBodiesPeriodically(*now)
+	if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], x.Hash.GetBytes()) {
+		t.Fatal("a body no expected header lists outlived its replaced fallback slot")
 	}
 }

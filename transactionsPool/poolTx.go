@@ -8,7 +8,6 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"sort"
 	"sync"
-	"time"
 )
 
 var (
@@ -93,7 +92,7 @@ type TransactionPool struct {
 	released map[[common.HashLength]byte]struct{}
 	// solicited holds, per body stored for a block being applied (an st
 	// answer), the time until which the sweep keeps it (KeepSolicitedBody).
-	solicited map[[common.HashLength]byte]time.Time
+	solicited map[[common.HashLength]byte]solicitedBody
 	rwmutex   sync.RWMutex
 }
 
@@ -160,7 +159,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		pendingBySender:    make(map[[common.AddressLength]byte]int64),
 		revealOf:           make(map[[common.AddressLength]byte]*Item),
 		released:           make(map[[common.HashLength]byte]struct{}),
-		solicited:          make(map[[common.HashLength]byte]time.Time),
+		solicited:          make(map[[common.HashLength]byte]solicitedBody),
 		typePool:           typePool,
 		maxTransactions:    maxTransactions,
 	}

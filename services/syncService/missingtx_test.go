@@ -11,12 +11,13 @@ import (
 func withFreshMissingTx(t *testing.T) {
 	t.Helper()
 	missingTxMutex.Lock()
-	saved := missingTx
+	saved, savedFallback := missingTx, fallbackMissing
 	missingTx = map[[common.HashLength]byte]missingTxState{}
+	fallbackMissing = map[[4]byte]fallbackRequest{}
 	missingTxMutex.Unlock()
 	t.Cleanup(func() {
 		missingTxMutex.Lock()
-		missingTx = saved
+		missingTx, fallbackMissing = saved, savedFallback
 		missingTxMutex.Unlock()
 	})
 }

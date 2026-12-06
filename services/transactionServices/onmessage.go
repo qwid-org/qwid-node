@@ -350,7 +350,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						// the window has passed - renewed while its header
 						// is acted on again (RenewSolicitedBodies). An
 						// included one carries IX and TT (stage 2C task 9).
-						transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), solicitedBodyWindow())
+						transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow())
 						resMutex.Lock()
 						storedCount++
 						storedHashes = append(storedHashes, t.Hash)
@@ -718,11 +718,11 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	if !takeLiveExpected(h) {
 		return alreadyKnown // a concurrent answer took it
 	}
-	keepUntil := solicitedBodyWindow()
+	storedAt := expectedBodiesNow()
 	if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
 		if res := admitVerified(t); res == admitted || res == alreadyKnown {
 			// Pooled: a later eviction must not sweep it before the block.
-			transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)
+			transactionsPool.PoolsTx.KeepSolicitedBody(h, storedAt)
 			return res
 		}
 	}
@@ -730,7 +730,7 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 		logger.GetLogger().Println("storing a requested body:", err)
 		return refusedStore
 	}
-	transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)
+	transactionsPool.PoolsTx.KeepSolicitedBody(h, storedAt)
 	return storedSolicited
 }
 

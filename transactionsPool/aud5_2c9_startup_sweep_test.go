@@ -94,9 +94,9 @@ func TestRenewSolicitedBodiesExtendsOnlyKnownEntries(t *testing.T) {
 	for _, h := range [][]byte{kept, lapsed, stranger} {
 		putD0(t, h)
 	}
-	PoolsTx.KeepSolicitedBody(kept, now.Add(10*time.Minute))
-	PoolsTx.KeepSolicitedBody(lapsed, now.Add(10*time.Minute))
-	PoolsTx.RenewSolicitedBodies([]common.Hash{common.GetHashFromBytes(kept), common.GetHashFromBytes(stranger)}, now.Add(18*time.Minute))
+	PoolsTx.KeepSolicitedBody(kept, now)
+	PoolsTx.KeepSolicitedBody(lapsed, now)
+	PoolsTx.RenewSolicitedBodies([]common.Hash{common.GetHashFromBytes(kept), common.GetHashFromBytes(stranger)}, now.Add(8*time.Minute))
 	now = now.Add(11 * time.Minute)
 	PoolsTx.SweepReleasedBodies()
 	if hasD0(lapsed) {
@@ -121,11 +121,129 @@ func TestKeepBodyDoesNotWithdrawSolicitedRelease(t *testing.T) {
 	t.Cleanup(func() { SweepNow = saved })
 	h := pricedTx(0x21, 1).Hash.GetBytes()
 	putD0(t, h)
-	PoolsTx.KeepSolicitedBody(h, now.Add(10*time.Minute))
+	PoolsTx.KeepSolicitedBody(h, now)
 	PoolsTx.KeepBody(h)
 	now = now.Add(11 * time.Minute)
 	PoolsTx.SweepReleasedBodies()
 	if hasD0(h) {
 		t.Fatal("KeepBody withdrew a solicited body's release: it was never swept")
+	}
+}
+
+// Fix round 1, item 2: renewal cannot keep a solicited body past
+// MaxSolicitedBodyLifetime from its first solicitation; after the sweep
+// forgot it, a new solicitation starts a new lifetime.
+func TestSolicitedBodyHardLifetime(t *testing.T) {
+	withBodiesDB(t)
+	withMainPool(t)
+	t0 := time.Now()
+	now := t0
+	saved := SweepNow
+	SweepNow = func() time.Time { return now }
+	t.Cleanup(func() { SweepNow = saved })
+	h := pricedTx(0x31, 1).Hash.GetBytes()
+	hs := []common.Hash{common.GetHashFromBytes(h)}
+	putD0(t, h)
+	PoolsTx.KeepSolicitedBody(h, now)
+	for _, m := range []time.Duration{9, 18, 27} {
+		now = t0.Add(m * time.Minute)
+		PoolsTx.RenewSolicitedBodies(hs, now)
+		PoolsTx.SweepReleasedBodies()
+		if !hasD0(h) {
+			t.Fatalf("swept at %v, inside its renewed window", m*time.Minute)
+		}
+	}
+	now = t0.Add(common.MaxSolicitedBodyLifetime + time.Second)
+	PoolsTx.RenewSolicitedBodies(hs, now)
+	PoolsTx.SweepReleasedBodies()
+	if hasD0(h) {
+		t.Fatal("renewal kept a solicited body past its hard lifetime")
+	}
+	// Fetched again: a new lifetime.
+	putD0(t, h)
+	PoolsTx.KeepSolicitedBody(h, now)
+	now = now.Add(common.SolicitedBodyWindow - time.Second)
+	PoolsTx.SweepReleasedBodies()
+	if !hasD0(h) {
+		t.Fatal("a re-solicited body inherited its old lifetime")
+	}
+}
+
+// EndSolicitedWindows (a peer's fallback slot replaced) makes the next
+// sweep delete the body; it adds no entry for a hash never solicited.
+func TestEndSolicitedWindows(t *testing.T) {
+	withBodiesDB(t)
+	withMainPool(t)
+	now := time.Now()
+	saved := SweepNow
+	SweepNow = func() time.Time { return now }
+	t.Cleanup(func() { SweepNow = saved })
+	h, stranger := pricedTx(0x32, 1).Hash.GetBytes(), pricedTx(0x33, 1).Hash.GetBytes()
+	putD0(t, h)
+	putD0(t, stranger)
+	PoolsTx.KeepSolicitedBody(h, now)
+	PoolsTx.EndSolicitedWindows([]common.Hash{common.GetHashFromBytes(h), common.GetHashFromBytes(stranger)}, now)
+	now = now.Add(time.Second)
+	PoolsTx.SweepReleasedBodies()
+	if hasD0(h) {
+		t.Error("a body whose window was ended survived the sweep")
+	}
+	if !hasD0(stranger) {
+		t.Error("ending windows released a body that was never solicited")
+	}
+}
+
+// An included body leaves the solicited bookkeeping at once.
+func TestForgetSolicitedBodiesOnInclusion(t *testing.T) {
+	withBodiesDB(t)
+	withMainPool(t)
+	h := pricedTx(0x34, 1).Hash.GetBytes()
+	PoolsTx.KeepSolicitedBody(h, time.Now())
+	PoolsTx.ForgetSolicitedBodies([]common.Hash{common.GetHashFromBytes(h)})
+	if n := PoolsTx.SolicitedCount(); n != 0 {
+		t.Fatalf("%d solicited entries after inclusion", n)
+	}
+}
+
+// Fix round 1, item 3: the periodic sweep runs at most once per interval,
+// under common.BlockMutex, and never while a block batch is open.
+func TestPeriodicSweep(t *testing.T) {
+	withBodiesDB(t)
+	withMainPool(t)
+	now := time.Now()
+	saved := SweepNow
+	SweepNow = func() time.Time { return now }
+	t.Cleanup(func() { SweepNow = saved; resetPeriodicSweepForTest() })
+	resetPeriodicSweepForTest()
+	h := pricedTx(0x35, 1).Hash.GetBytes()
+	putD0(t, h)
+	PoolsTx.KeepSolicitedBody(h, now)
+	now = now.Add(common.SolicitedBodyWindow + time.Second)
+
+	common.BlockMutex.Lock()
+	end := BeginBlockBatch()
+	common.BlockMutex.Unlock()
+	if _, ran := PeriodicSweep(now); ran {
+		t.Fatal("the periodic sweep ran inside an open block batch")
+	}
+	if !hasD0(h) {
+		t.Fatal("a body was swept inside an open block batch")
+	}
+	common.BlockMutex.Lock()
+	blockBatchDepth.Add(-1) // close without the end-of-batch sweep
+	common.BlockMutex.Unlock()
+	_ = end
+
+	if _, ran := PeriodicSweep(now); !ran || hasD0(h) {
+		t.Fatal("the periodic sweep did not delete a body past its window")
+	}
+	h2 := pricedTx(0x36, 1).Hash.GetBytes()
+	putD0(t, h2)
+	PoolsTx.KeepSolicitedBody(h2, now.Add(-time.Hour))
+	if _, ran := PeriodicSweep(now.Add(PeriodicSweepInterval - time.Second)); ran {
+		t.Fatal("the periodic sweep ran twice within its interval")
+	}
+	if _, ran := PeriodicSweep(now.Add(PeriodicSweepInterval)); !ran {
+		t.Fatal("the periodic sweep did not run after its interval")
 	}
 }

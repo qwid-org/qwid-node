@@ -87,6 +87,16 @@ func MaxBatchBodies() int {
 	return int(NumberOfHashesInBucket+1) * int(MaxTransactionsPerBlock)
 }
 
+// SolicitedBodyWindow is how long a requested transaction body is expected,
+// and how long the D0 sweep keeps a stored solicited body that no block has
+// included since it was stored or its window last renewed (stage 2C task 9).
+const SolicitedBodyWindow = 10 * time.Minute
+
+// MaxSolicitedBodyLifetime caps renewals: a solicited body is kept at most
+// this long after it was first stored, however often its header is acted on
+// again; a later need fetches it again (stage 2C task 9, fix round 1).
+const MaxSolicitedBodyLifetime = 3 * SolicitedBodyWindow
+
 // maxVerifiedAheadBodies bounds verifiedAheadBodies: one batch.
 func maxVerifiedAheadBodies() int { return MaxBatchBodies() }
 
