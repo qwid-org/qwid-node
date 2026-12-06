@@ -711,6 +711,14 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		GasUsage:  0,
 	}
 
+	// A key travels only in a registration (KEYS-09): a registration vouched
+	// for by the other slot's key goes to the key-register address with the
+	// key's proof of possession; a key on anything else is refused here.
+	if err := transactionsDefinition.PrepareKeyRegistration(&tx, wl, signPrimary); err != nil {
+		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	if refusal := sendRefusal(wl, &tx, signPrimary); refusal != "" {
 		jsonError(w, refusal, http.StatusBadRequest)
 		return
@@ -959,46 +967,17 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		optData = []byte{1}
 	}
 
-	// Public key
-	// Two separate decisions, previously conflated into one flag.
-	//
-	// WHICH KEY TO REGISTER is the operator's choice: usePrimaryEncryption picks
-	// the public key that travels in the transaction.
-	//
-	// WHICH KEY SIGNS is not a choice at all — it must be the scheme that is
-	// live right now. The case that matters is registering the primary key
-	// straight after a scheme replacement: that key arrives PAUSED and cannot
-	// sign anything, so the spare (live precisely while the primary is paused)
-	// has to sign for it. Leaving this to a checkbox meant the operator sent a
-	// transaction signed with a paused scheme and got back nothing more useful
-	// than "transaction fail to verify".
+	// The key that signs is the live scheme's.
 	SetCurrentEncryptions()
 	signPrimary := !common.IsPaused()
 
-	pk := common.PubKey{}
+	// A key travels only in a registration (KEYS-09): a stake carrying one
+	// is refused by the node. Keys are registered from the Send form.
 	if req.IncludePubKey {
-		// Only the Send form registers a key for a paused scheme; everywhere
-		// else the live scheme is the one in use, so attach its key.
-		registerPrimary := signPrimary
-		if registerPrimary {
-			pk = wl.Account1.PublicKey
-		} else {
-			pk = wl.Account2.PublicKey
-		}
-		logger.GetLogger().Printf("including pubkey for registration: %s slot (%s), %d bytes",
-			map[bool]string{true: "primary", false: "secondary"}[registerPrimary],
-			map[bool]string{true: common.SigName(), false: common.SigName2()}[registerPrimary],
-			len(pk.GetBytes()))
-		// Sign with a key Verify can check (see the Send handler; incident 2026-09-08).
-		signPrimary = registrationSignPrimary(wl, registerPrimary, signPrimary)
-		// A paused signing slot admits only a PURE registration (Amount==0),
-		// and a staking transaction always moves funds — so this combination
-		// can never verify. Point the operator at the working flow.
-		if (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2()) {
-			jsonError(w, "This wallet's key must be registered before staking while its signing scheme is paused: use the Send form with 'include public key' and amount 0 first, then stake.", http.StatusBadRequest)
-			return
-		}
+		jsonError(w, "Not sent: "+transactionsDefinition.ErrKeyOutsideRegistration.Error(), http.StatusBadRequest)
+		return
 	}
+	pk := common.PubKey{}
 
 	// Build transaction
 	var recipient common.Address

@@ -53,22 +53,15 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			return
 		}
 
-		pk := common.PubKey{}
+		// A key travels only in a registration (KEYS-09): the node refuses
+		// this transaction carrying one. Keys are registered from the Send tab.
 		if pubkeyInclude.IsChecked() {
-			if primaryChb.IsChecked() {
-				pk = MainWallet.Account1.PublicKey
-				primary = true
-			} else {
-				pk = MainWallet.Account2.PublicKey
-				primary = false
-			}
-		} else {
-			if primaryChb.IsChecked() {
-				primary = true
-			} else {
-				primary = false
-			}
+			v = "Not sent: " + transactionsDefinition.ErrKeyOutsideRegistration.Error()
+			info = &v
+			return
 		}
+		pk := common.PubKey{}
+		primary = primaryChb.IsChecked()
 
 		escrowDelay, err := strconv.ParseInt(delayEscrow1.Text(), 10, 64)
 		if err != nil {

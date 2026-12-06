@@ -295,6 +295,15 @@ func ShowSendPage() *widgets.QTabWidget {
 			GasPrice:  int64(rand.Intn(0x0000000f)),
 			GasUsage:  0,
 		}
+		// A key travels only in a registration (KEYS-09): a registration
+		// vouched for by the other slot's key goes to the key-register
+		// address with the key's proof of possession; a key on anything else
+		// is refused here.
+		if err := transactionsDefinition.PrepareKeyRegistration(&tx, MainWallet, primary); err != nil {
+			v = "Not sent: " + err.Error()
+			info = &v
+			return
+		}
 		clientrpc.InRPC <- SignMessage([]byte("STAT"))
 		var reply []byte
 		reply = <-clientrpc.OutRPC
