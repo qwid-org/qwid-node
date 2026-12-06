@@ -2,10 +2,19 @@ package handlers
 
 import (
 	"bytes"
-	"errors"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/message"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -14,57 +23,10 @@ func newOpeningTestWallet(t *testing.T) *wallet.Wallet {
 	t.Helper()
 	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	w.SetPassword("opening-test-password")
-	acc, err := wallet.GenerateNewAccount(w, common.SigName())
-	if err != nil {
+	if err := w.GenerateIdentityAccounts(); err != nil {
 		t.Skipf("cannot build wallet: %v", err)
 	}
-	w.Account1 = acc
-	acc2, err := wallet.GenerateNewAccount(w, common.SigName2())
-	if err != nil {
-		t.Skipf("cannot build wallet: %v", err)
-	}
-	w.Account2 = acc2
-	w.SetIdentityFromAccounts()
 	return &w
-}
-
-// A website wallet with nothing on the chain must open its account with ONE
-// key registration to the commitment address, carrying one of the two keys
-// its address commits to and the other key's address as the spare -
-// otherwise the spare rule refuses every other transaction it sends (token
-// deploy, transfer, stake, DEX).
-func TestOpeningRegistrationForFreshWallet(t *testing.T) {
-	wl := newOpeningTestWallet(t)
-	txd, signPrimary, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, false, false)
-	if err != nil {
-		t.Fatalf("openingRegistrationData: %v", err)
-	}
-	if !signPrimary {
-		t.Fatal("the first key signs for itself: expected the primary slot")
-	}
-	if !bytes.Equal(txd.Recipient.GetBytes(), common.RecoveryCommitAddress.GetBytes()) {
-		t.Fatalf("recipient = %s, want the commitment address", txd.Recipient.GetHex())
-	}
-	if txd.Amount != 0 || txd.LockedAmount != 0 {
-		t.Fatalf("opening registration moves no coins, got amount=%d locked=%d", txd.Amount, txd.LockedAmount)
-	}
-	if !bytes.Equal(txd.Pubkey.GetBytes(), wl.Account1.PublicKey.GetBytes()) {
-		t.Fatal("must carry the live slot's key (Account1)")
-	}
-	var partner common.Address
-	_ = partner.Init(txd.OptData[:common.AddressLength])
-	if !common.ProvesIdentity(wl.MainAddress, txd.Pubkey.Address, partner) {
-		t.Fatal("the key and the partner do not make the wallet's address")
-	}
-	if len(txd.OptData) < common.AddressLength ||
-		!bytes.Equal(txd.OptData[:common.AddressLength], wl.Account2.Address.GetBytes()) {
-		t.Fatal("OptData must start with the spare key's address (Account2)")
-	}
-	tx := transactionsDefinition.Transaction{TxData: txd,
-		TxParam: transactionsDefinition.TxParam{Sender: wl.MainAddress}}
-	if !tx.IsKeyRegistration() {
-		t.Fatal("the opening transaction must be a key registration")
-	}
 }
 
 // An identity that already has spare cover needs nothing.
@@ -89,111 +51,200 @@ func TestAccountNeedsOpening(t *testing.T) {
 	}
 }
 
-// An identity whose primary key is registered but which never committed to a
-// spare re-sends that registered key to the commitment address, signed by it.
-func TestOpeningRegistrationWithRegisteredPrimary(t *testing.T) {
-	wl := newOpeningTestWallet(t)
-	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true,
-		Keys: []wallet.RegisteredKey{{Address: wl.Account1.Address.ByteValue, Primary: true}}}
-	txd, signPrimary, err := openingRegistrationData(wl, keys, false, false)
-	if err != nil {
-		t.Fatalf("openingRegistrationData: %v", err)
-	}
-	if !signPrimary || !bytes.Equal(txd.Pubkey.GetBytes(), wl.Account1.PublicKey.GetBytes()) {
-		t.Fatal("must carry and be signed by the registered primary key")
-	}
-	if !bytes.Equal(txd.Recipient.GetBytes(), common.RecoveryCommitAddress.GetBytes()) {
-		t.Fatal("must go to the commitment address")
-	}
+// keyNode is a node for the key handlers: PUBA answers puba, STAT a height,
+// DETS nothing (no account record), TRAN is decoded and recorded.
+type keyNode struct {
+	mu   sync.Mutex
+	puba string
+	acct []byte // DETS answer for an account ("AC" + record), none when nil
+	tran []transactionsDefinition.Transaction
+	ops  []string
 }
 
-// While the primary is paused a fresh account opens with its second key
-// (stage 2B: the opening's authority is the address, either key opens). A
-// commitment change by a registered key of the paused scheme is refused: a
-// paused scheme may not set commitments.
-func TestOpeningRegistrationWhenPrimaryPaused(t *testing.T) {
-	wl := newOpeningTestWallet(t)
-	txd, signPrimary, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, true, false)
-	if err != nil {
-		t.Fatalf("a fresh account could not open while the primary is paused: %v", err)
+func startKeyNode(t *testing.T, puba string) *keyNode {
+	t.Helper()
+	if statistics.GetStatsManager() == nil {
+		statistics.InitStatsManager()
 	}
-	if signPrimary || !bytes.Equal(txd.Pubkey.GetBytes(), wl.Account2.PublicKey.GetBytes()) ||
-		!bytes.Equal(txd.OptData[:common.AddressLength], wl.Account1.Address.GetBytes()) {
-		t.Fatal("must carry and be signed by the second key, naming the first as its partner")
-	}
-	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true,
-		Keys: []wallet.RegisteredKey{{Address: wl.Account1.Address.ByteValue, Primary: true}}}
-	if _, _, err := openingRegistrationData(wl, keys, true, false); err == nil {
-		t.Fatal("expected an error when the registered key belongs to a paused scheme")
-	}
-}
-
-// Stage 2A (GENESIS-02): a wallet with a recovery phrase whose recovery
-// commitment cannot be derived - the ChainTag not known yet - must not open
-// its account at all. Opened without C_0, it would stay without recovery for
-// good. Only a phrase-less wallet opens without one.
-func TestOpeningNotBuiltWhenRecoveryDerivationFails(t *testing.T) {
-	wl := newOpeningTestWallet(t)
-	phrase, err := wallet.NewMnemonic24()
+	st := *statistics.GetStatsManager().Stats
+	st.Height = 10
+	statBytes, err := common.Marshal(st, common.StatDBPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := wl.SetMnemonic(phrase); err != nil {
-		t.Fatal(err)
-	}
-	common.ClearChainTagForTest(t)
-	txd, _, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, false, false)
-	if !errors.Is(err, common.ErrChainTagUnset) {
-		t.Fatalf("opening built without the tag: err %v, recipient %s", err, txd.Recipient.GetHex())
-	}
-	if len(txd.OptData) != 0 || txd.Pubkey.GetBytes() != nil {
-		t.Fatal("transaction data returned together with the error")
-	}
-
-	// The website's own (phrase-less) wallets still open, without C_0.
-	nophrase := newOpeningTestWallet(t)
-	txd, _, err = openingRegistrationData(nophrase, wallet.RegisteredKeys{}, false, false)
-	if err != nil || len(txd.OptData) != common.AddressLength {
-		t.Fatalf("phrase-less opening: err %v, OptData %d bytes", err, len(txd.OptData))
-	}
+	n := &keyNode{puba: puba}
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case msg := <-clientrpc.InRPC:
+				line, _, _ := common.BytesWithLenToBytes(msg)
+				op := ""
+				if len(line) >= 4 {
+					op = string(line[:4])
+				}
+				n.mu.Lock()
+				n.ops = append(n.ops, op)
+				n.mu.Unlock()
+				reply := []byte("Timeout")
+				switch op {
+				case "PUBA":
+					n.mu.Lock()
+					reply = []byte(n.puba)
+					n.mu.Unlock()
+				case "STAT":
+					reply = statBytes
+				case "DETS":
+					n.mu.Lock()
+					if n.acct != nil {
+						reply = append([]byte("AC"), n.acct...)
+					}
+					n.mu.Unlock()
+				case "TRAN":
+					reply = []byte("transaction rejected: undecodable")
+					if ok, amsg := message.CheckValidMessage(line[4:]); ok {
+						if tm, ok := amsg.(message.TransactionsMessage); ok {
+							d := tm.DecodeTransactionTopic()
+							n.mu.Lock()
+							n.tran = append(n.tran, d.Transactions...)
+							n.mu.Unlock()
+							reply = []byte("transaction sent")
+						}
+					}
+				}
+				select {
+				case clientrpc.OutRPC <- reply:
+				case <-stop:
+					return
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+	return n
 }
 
-// Restored (fix round 1): an identity with any commitment - in force or
-// pending, spare or recovery - gets no opening from the website.
-func TestOpeningRegistrationRefusedWithAnyCommitment(t *testing.T) {
-	wl := newOpeningTestWallet(t)
-	var c common.Address
-	c.ByteValue[0] = 5
-	for name, keys := range map[string]wallet.RegisteredKeys{
-		"recovery in force": {RecoveryCommit: c},
-		"recovery pending":  {RecoveryPending: c},
-		"spare in force":    {SpareCommit: c},
-		"spare pending":     {SparePending: c},
-	} {
-		if txd, _, err := openingRegistrationData(wl, keys, false, true); err == nil {
-			t.Errorf("%s: an opening was built (OptData %x)", name, txd.OptData)
+func (n *keyNode) sent() []transactionsDefinition.Transaction {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]transactionsDefinition.Transaction(nil), n.tran...)
+}
+
+// useNodeWallet makes w the wallet that signs this process's RPC requests.
+func useNodeWallet(t *testing.T, w *wallet.Wallet) {
+	t.Helper()
+	old := NodeWallet
+	NodeWallet = w
+	t.Cleanup(func() { NodeWallet = old })
+}
+
+func pubaJSON(keys map[string]bool, spare string) string {
+	var addrs []map[string]interface{}
+	resp := map[string]interface{}{}
+	for a, primary := range keys {
+		addrs = append(addrs, map[string]interface{}{"address": a, "primary": primary})
+		if primary {
+			resp["hasPrimary"] = true
+		} else {
+			resp["hasSecondary"] = true
 		}
 	}
+	resp["addresses"] = addrs
+	if spare != "" {
+		resp["spareCommit"] = spare
+	}
+	b, _ := json.Marshal(resp)
+	return string(b)
 }
 
-// Fix round 1: an opening by a paused slot's key carries P only.
-func TestOpeningRegistrationByPausedKeyCarriesOnlyTheSpare(t *testing.T) {
+func postAs(w *wallet.Wallet, path, body string, h http.HandlerFunc) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	req = req.WithContext(contextWithSession(req.Context(), &Session{Username: "alice", Wallet: w}))
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	return rec
+}
+
+// "Register key" on an opened account: a vouched registration of the second
+// key, signed by the registered primary, with a proof of possession, to the
+// key-register address - never a key on another transaction.
+func TestRegisterKeyHandlerSendsAVouchedRegistration(t *testing.T) {
 	wl := newOpeningTestWallet(t)
-	phrase, err := wallet.NewMnemonic24()
-	if err != nil {
-		t.Fatal(err)
+	useNodeWallet(t, wl)
+	node := startKeyNode(t, pubaJSON(map[string]bool{hex.EncodeToString(wl.Account1.Address.GetBytes()): true},
+		hex.EncodeToString(wl.Account2.Address.GetBytes())))
+
+	rec := postAs(wl, "/api/register-key", `{}`, RegisterKey)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	if err := wl.SetMnemonic(phrase); err != nil {
-		t.Fatal(err)
+	txs := node.sent()
+	if len(txs) != 1 {
+		t.Fatalf("%d transactions sent, want 1", len(txs))
 	}
-	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
-	txd, _, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, false, true)
-	if err != nil || len(txd.OptData) != 2*common.AddressLength {
-		t.Fatalf("live primary: OptData %d bytes err %v", len(txd.OptData), err)
+	tx := txs[0]
+	if !tx.IsVouchedRegistration() || !bytes.Equal(tx.TxData.Pubkey.GetBytes(), wl.Account2.PublicKey.GetBytes()) {
+		t.Fatal("not a vouched registration of the secondary key")
 	}
-	// both paused: the secondary key (tried first when the primary is paused) carries P only
-	txd, signPrimary, err := openingRegistrationData(wl, wallet.RegisteredKeys{}, true, true)
-	if err != nil || signPrimary || len(txd.OptData) != common.AddressLength {
-		t.Fatalf("paused key: primary %v OptData %d bytes err %v", signPrimary, len(txd.OptData), err)
+	if err := tx.KeyPossessionRefusal(common.SigName(), common.SigName2()); err != nil {
+		t.Fatalf("proof of possession: %v", err)
+	}
+	if tx.SignatureSlot() != 1 || !bytes.Equal(tx.TxParam.Sender.GetBytes(), wl.MainAddress.GetBytes()) {
+		t.Fatal("must be sent by the identity, signed by its registered primary key")
+	}
+}
+
+// A fresh account's first transaction sends its opening first (and the user
+// repeats the action): the identity key of the live slot, the partner id.
+// The send request's old "includePubKey" field changes nothing.
+func TestFirstSendOpensTheAccount(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	node := startKeyNode(t, `{}`)
+	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true}`
+	rec := postAs(wl, "/api/send", body, SendTransaction)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	txs := node.sent()
+	if len(txs) != 1 {
+		t.Fatalf("%d transactions sent, want the opening only", len(txs))
+	}
+	tx := txs[0]
+	if !tx.IsCommitmentRegistration() || tx.TxData.Amount != 0 {
+		t.Fatal("the first transaction must be the opening")
+	}
+	var partner common.Address
+	_ = partner.Init(tx.TxData.OptData[:common.AddressLength])
+	if !common.ProvesIdentity(wl.MainAddress, tx.TxData.Pubkey.Address, partner) {
+		t.Fatal("the opening's key and partner do not make the account's address")
+	}
+}
+
+// An open account's send carries no key, whatever the request says.
+func TestSendCarriesNoKey(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	node := startKeyNode(t, pubaJSON(map[string]bool{
+		hex.EncodeToString(wl.Account1.Address.GetBytes()): true,
+		hex.EncodeToString(wl.Account2.Address.GetBytes()): false,
+	}, ""))
+	node.mu.Lock()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e12}.Marshal()
+	node.mu.Unlock()
+	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true,"usePrimaryEncryption":true}`
+	rec := postAs(wl, "/api/send", body, SendTransaction)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(node.sent()) != 1 {
+		t.Fatalf("%d transactions sent, want the transfer", len(node.sent()))
+	}
+	for _, tx := range node.sent() {
+		if len(tx.TxData.Pubkey.GetBytes()) != 0 {
+			t.Fatal("a transfer carried a public key")
+		}
 	}
 }

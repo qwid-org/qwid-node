@@ -345,6 +345,11 @@ func tryPayWelcome(username string) string {
 		}
 		return "Confirm your email address first."
 	}
+	if e.KeysIncomplete {
+		// Its stored address is the old one-key address, which no wallet
+		// can use once completed (stage 2B): pay the completed address.
+		return "Log in and complete your wallet first; then use \"Claim welcome QWD\"."
+	}
 	addr := common.Address{}
 	if b, err := hex.DecodeString(e.Address); err != nil || addr.Init(b) != nil {
 		return "The account address is invalid."

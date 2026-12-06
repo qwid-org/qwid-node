@@ -274,26 +274,14 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	wl.Iv = wallet.GenerateNewIv()
 
 	// Both keys, whatever is paused: the address is the identity of the two
-	// (stage 2B, common.IdentityAddress), and either opens the account.
-	acc, err := wallet.GenerateNewAccount(wl, wl.SigName)
-	if err != nil {
-		JsonError(w, fmt.Sprintf("Failed to generate primary account: %v", err), http.StatusInternalServerError)
+	// (stage 2B, common.IdentityAddress), and either opens the account. The
+	// spare key is required even though its scheme is paused: paused means
+	// "held in reserve", and a wallet without it cannot sign once the primary
+	// is paused.
+	if err := wl.GenerateIdentityAccounts(); err != nil {
+		JsonError(w, fmt.Sprintf("Failed to generate the wallet's keys: %v", err), http.StatusInternalServerError)
 		return
 	}
-	wl.Account1 = acc
-
-	acc, err = wallet.GenerateNewAccount(wl, wl.SigName2)
-	if err != nil {
-		// Always an error, even though the spare scheme is paused. Paused here
-		// means "held in reserve", not "not needed": a wallet created without a
-		// working spare key looks fine until the primary scheme is paused, and
-		// at that point it cannot sign anything and the key can no longer be
-		// registered on-chain either.
-		JsonError(w, fmt.Sprintf("Failed to generate secondary (spare) account: %v", err), http.StatusInternalServerError)
-		return
-	}
-	wl.Account2 = acc
-	wl.SetIdentityFromAccounts()
 
 	if err := wl.StoreJSON(); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to store wallet: %v", err), http.StatusInternalServerError)
@@ -354,6 +342,10 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		// CompleteWallet is the user's consent (keyCompletionConsent) to
+		// complete a wallet that holds one key: the site generates the
+		// missing key and the address changes (stage 2B).
+		CompleteWallet bool `json:"completeWallet"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -420,7 +412,40 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		loginBeforeLoadHook(req.Username)
 	}
 	userWallet, err := loadUserWallet(entry.WalletDir, req.Password)
+	// A wallet file with one key (stage 2B) is completed only with the
+	// user's consent: the missing key is random (website wallets have no
+	// phrase) and the address changes.
+	keysIncomplete := errors.Is(err, wallet.ErrWalletMissingKey)
+	if keysIncomplete && req.CompleteWallet {
+		userWallet, err = wallet.CompleteIdentityKeys(entry.WalletDir, 0, req.Password, SigName, SigName2, true)
+		keysIncomplete = false
+	}
 	releaseKDF()
+	if keysIncomplete {
+		// Logged in without a wallet: the account's state can be seen,
+		// nothing can be sent (every sending handler needs the wallet).
+		if matchedID == loginName {
+			clearLoginFailures(loginName, ip)
+		}
+		Sessions.DeleteByUsername(req.Username)
+		token, terr := Sessions.Create(req.Username, nil)
+		if terr != nil {
+			JsonError(w, "Failed to create session", http.StatusInternalServerError)
+			return
+		}
+		Sessions.SetCookie(w, token)
+		JsonResponse(w, map[string]interface{}{
+			"success":          true,
+			"username":         req.Username,
+			"address":          entry.Address,
+			"email":            entry.Email,
+			"emailVerified":    entry.EmailVerified,
+			"welcomePaid":      entry.WelcomePaid,
+			"keysIncomplete":   true,
+			"completionNotice": keyCompletionConsent,
+		})
+		return
+	}
 	if err != nil {
 		if entry.PendingPasswordHash != "" {
 			// An interrupted rotation (AUD-M3): both hashes are accepted, but
@@ -455,6 +480,14 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The stored address follows the wallet: a login that moved a legacy
+	// file to its identity address, or completed a one-key file, records it
+	// (start-up already recomputed it for files with two keys).
+	address := userWallet.MainAddress.GetHex()
+	if aerr := Users.SetIdentityAddress(req.Username, address); aerr != nil {
+		logger.GetLogger().Println("login: new address of", req.Username, "not saved:", aerr)
+	}
+
 	// WH-H8: invalidate any prior sessions for this user before issuing a new one.
 	Sessions.DeleteByUsername(req.Username)
 
@@ -466,14 +499,19 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	Sessions.SetCookie(w, token)
 
-	JsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"success":       true,
 		"username":      req.Username,
-		"address":       entry.Address,
+		"address":       address,
 		"email":         entry.Email,
 		"emailVerified": entry.EmailVerified,
 		"welcomePaid":   entry.WelcomePaid,
-	})
+	}
+	// Shown once: the load that moved the file reports it, later loads do not.
+	if notice := websiteMigrationNotice(userWallet.AddressMigration()); notice != "" {
+		resp["migrationNotice"] = notice
+	}
+	JsonResponse(w, resp)
 }
 
 func Logout(w http.ResponseWriter, r *http.Request) {
@@ -509,11 +547,12 @@ func GetSessionInfo(w http.ResponseWriter, r *http.Request) {
 		email, verified, paid = entry.Email, entry.EmailVerified, entry.WelcomePaid
 	}
 	JsonResponse(w, map[string]interface{}{
-		"username":      sess.Username,
-		"address":       address,
-		"email":         email,
-		"emailVerified": verified,
-		"welcomePaid":   paid,
+		"username":       sess.Username,
+		"address":        address,
+		"email":          email,
+		"emailVerified":  verified,
+		"welcomePaid":    paid,
+		"keysIncomplete": sess.Wallet == nil,
 	})
 }
 

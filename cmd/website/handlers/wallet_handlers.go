@@ -18,6 +18,9 @@ type WalletInfoResponse struct {
 	PubKeyHex string `json:"pubKeyHex"`
 	SigName   string `json:"sigName"`
 	SigName2  string `json:"sigName2"`
+	// KeysIncomplete: the session has no wallet - its file holds one key
+	// and the user has not agreed to complete it (stage 2B).
+	KeysIncomplete bool `json:"keysIncomplete,omitempty"`
 }
 
 type AccountResponse struct {
@@ -41,7 +44,17 @@ type StakingDetail struct {
 
 func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 	sess := GetSession(r.Context())
-	if sess == nil || sess.Wallet == nil {
+	if sess == nil {
+		JsonResponse(w, WalletInfoResponse{Loaded: false})
+		return
+	}
+	if sess.Wallet == nil {
+		// A wallet with one key, not completed yet (stage 2B): its address,
+		// nothing that needs the wallet.
+		if me, ok := sessionAddress(sess); ok {
+			JsonResponse(w, WalletInfoResponse{Loaded: true, Address: me.GetHex(), KeysIncomplete: true})
+			return
+		}
 		JsonResponse(w, WalletInfoResponse{Loaded: false})
 		return
 	}
@@ -57,14 +70,13 @@ func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetAccount(w http.ResponseWriter, r *http.Request) {
-	sess := GetSession(r.Context())
-	if sess == nil || sess.Wallet == nil {
+	me, ok := sessionAddress(GetSession(r.Context()))
+	if !ok {
 		JsonError(w, "Wallet not loaded", http.StatusBadRequest)
 		return
 	}
 
-	wl := sess.Wallet
-	acc, _, err := fetchAccount(wl.MainAddress)
+	acc, _, err := fetchAccount(me)
 	if err != nil {
 		JsonError(w, "Failed to read account: "+err.Error(), http.StatusBadGateway)
 		return
@@ -77,7 +89,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	stakingDetails := []StakingDetail{}
 
 	// One ACCS call returns the stake across all delegated accounts at once.
-	inb := append([]byte("ACCS"), wl.MainAddress.GetBytes()...)
+	inb := append([]byte("ACCS"), me.GetBytes()...)
 	re := clientrpc.Call(SignMessage(inb))
 	if !bytes.Equal(re, []byte("Timeout")) && len(re) >= 4 {
 		count := int(common.GetInt32FromByte(re[:4]))
@@ -116,7 +128,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := AccountResponse{
-		Address:        wl.MainAddress.GetHex(),
+		Address:        me.GetHex(),
 		Balance:        conf,
 		StakedAmount:   stake,
 		LockedAmount:   locks,

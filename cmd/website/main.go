@@ -107,6 +107,11 @@ func main() {
 		fmt.Println("Failed to load node wallet:", err)
 		os.Exit(1)
 	}
+	// A wallet file from before identity addresses moves on this load: say so
+	// once, with the address it had and the copy kept of the file.
+	if m := nodeWallet.AddressMigration(); m != nil {
+		fmt.Println(m.Notice())
+	}
 	handlers.NodeWallet = nodeWallet
 	handlers.NodeIP = ipStr.String()
 	handlers.DelegatedAccount = int(common.NumericalDelegatedAccountAddress(common.GetDelegatedAccount()))
@@ -159,6 +164,7 @@ func main() {
 	mux.HandleFunc("/api/wallet/change-password", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.ChangePassword)))
 	mux.HandleFunc("/api/account", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetAccount)))
 	mux.HandleFunc("/api/send", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.SendTransaction))))
+	mux.HandleFunc("/api/register-key", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.RegisterKey))))
 	mux.HandleFunc("/api/history", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetHistory)))
 	mux.HandleFunc("/api/pending", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetPending)))
 	mux.HandleFunc("/api/staking/execute", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.ExecuteStaking))))

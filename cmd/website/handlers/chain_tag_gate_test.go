@@ -56,15 +56,18 @@ func TestSigningRefusedBeforeTagFetched(t *testing.T) {
 	common.ClearChainTagForTest(t)
 	ops := unreachableNode(t)
 
-	for name, body := range map[string]string{
-		"send":           `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1}`,
-		"include pubkey": `{"includePubKey":true}`,
+	for name, c := range map[string]struct {
+		body string
+		h    http.HandlerFunc
+	}{
+		"send":         {`{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1}`, SendTransaction},
+		"register key": {`{}`, RegisterKey},
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest("POST", "/api/send", strings.NewReader(body))
+			req := httptest.NewRequest("POST", "/api/send", strings.NewReader(c.body))
 			req = req.WithContext(contextWithSession(req.Context(), &Session{Username: "alice", Wallet: &w}))
 			rec := httptest.NewRecorder()
-			SendTransaction(rec, req)
+			c.h(rec, req)
 
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())

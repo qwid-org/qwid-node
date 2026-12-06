@@ -223,7 +223,6 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Recipient            string  `json:"recipient"`
 		Amount               float64 `json:"amount"`
-		IncludePubKey        bool    `json:"includePubKey"`
 		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -231,26 +230,6 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// "Include public key" registers the account's key - the opening
-	// registration the spare rule requires (ensureAccountOpen); recipient and
-	// amount do not apply to it.
-	if req.IncludePubKey {
-		hash, err := ensureAccountOpen(wl)
-		if err != nil {
-			JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		if hash == "" {
-			JsonError(w, "Your key is already registered. Send without \"Include public key\".", http.StatusBadRequest)
-			return
-		}
-		JsonResponse(w, map[string]string{
-			"success": "true",
-			"txHash":  hash,
-			"message": "Key registration sent. Wait about 20 seconds until it is in a block before sending QWD.",
-		})
-		return
-	}
 	if !requireOpenAccount(w, wl) {
 		return
 	}
@@ -385,14 +364,13 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetHistory(w http.ResponseWriter, r *http.Request) {
-	sess := GetSession(r.Context())
-	if sess == nil || sess.Wallet == nil {
+	me, ok := sessionAddress(GetSession(r.Context()))
+	if !ok {
 		JsonError(w, "Wallet not loaded", http.StatusBadRequest)
 		return
 	}
 
-	wl := sess.Wallet
-	acc, _, err := fetchAccount(wl.MainAddress)
+	acc, _, err := fetchAccount(me)
 	if err != nil {
 		JsonError(w, "Failed to read account: "+err.Error(), http.StatusBadGateway)
 		return
@@ -454,7 +432,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 
 	JsonResponse(w, map[string]interface{}{
 		"transactions": transactions,
-		"address":      wl.MainAddress.GetHex(),
+		"address":      me.GetHex(),
 	})
 }
 

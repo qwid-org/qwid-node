@@ -285,14 +285,16 @@
                         <input type="number" id="send-amount" placeholder="0.00" step="0.00000001" min="0">
                     </div>
                     <div class="checkbox-group">
-                        <input type="checkbox" id="send-pubkey">
-                        <label for="send-pubkey">Register my public key (opens the account; done automatically on your first transaction - recipient and amount are ignored)</label>
-                    </div>
-                    <div class="checkbox-group">
                         <input type="checkbox" id="send-primary" checked>
                         <label for="send-primary">Use primary encryption</label>
                     </div>
                     <button class="btn-primary" onclick="sendTransaction()">Send Transaction</button>
+                </div>
+                <div class="card">
+                    <h3>Register key</h3>
+                    <div id="regkey-alert"></div>
+                    <p>A public key travels only in a key registration. Your account is opened automatically before your first transaction; use this to open it now, or to register your second key so it can sign. Fee only.</p>
+                    <button class="btn-primary" onclick="registerKey()">Register key</button>
                 </div>
             </div>
 
@@ -585,14 +587,25 @@ async function login() {
     const password = document.getElementById('auth-password').value;
     if (!username || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
     try {
-        const data = await api('/api/login', {
+        let data = await api('/api/login', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({username, password})
         });
+        // A wallet with one key (address rules changed): completed only
+        // after the user agrees, because its address changes.
+        if (data.keysIncomplete && confirm(data.completionNotice + '\n\nComplete the wallet now?')) {
+            data = await api('/api/login', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({username, password, completeWallet: true})
+            });
+        }
         currentUser = {username: data.username, address: data.address,
             email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid};
+        if (data.migrationNotice) { alert(data.migrationNotice); }
         enterApp();
+        if (data.keysIncomplete) { showMessage('Your wallet holds one key: you can see your account but not send until you complete it at your next login.', true); }
     } catch(e) {
         setAlert('auth-alert', e.message, true);
     }
@@ -758,22 +771,17 @@ function copyAddress() {
 async function sendTransaction() {
     const recipient = document.getElementById('send-recipient').value.trim();
     const amount = parseFloat(document.getElementById('send-amount').value);
-    const includePubKey = document.getElementById('send-pubkey').checked;
     const usePrimary = document.getElementById('send-primary').checked;
 
-    // "Include public key" sends only the key registration that opens the
-    // account; recipient and amount do not apply to it.
-    if (!includePubKey) {
-        if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
-        if (!amount || amount <= 0) { setAlert('send-alert', 'Enter valid amount', true); return; }
-    }
+    if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
+    if (!amount || amount <= 0) { setAlert('send-alert', 'Enter valid amount', true); return; }
     setAlert('send-alert', '');
 
     try {
         const data = await api('/api/send', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({recipient, amount, includePubKey, usePrimaryEncryption: usePrimary})
+            body: JSON.stringify({recipient, amount, usePrimaryEncryption: usePrimary})
         });
         setAlert('send-alert', (data.message || 'Transaction sent!') + ' Hash: ' + data.txHash, false);
         document.getElementById('send-amount').value = '';
@@ -783,12 +791,22 @@ async function sendTransaction() {
     }
 }
 
+// --- Register key ---
+async function registerKey() {
+    setAlert('regkey-alert', '');
+    try {
+        const data = await api('/api/register-key', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+        setAlert('regkey-alert', data.message + ' Hash: ' + data.txHash, false);
+    } catch(e) {
+        setAlert('regkey-alert', e.message, true);
+    }
+}
+
 // --- Staking ---
 async function executeStaking() {
     const action = document.getElementById('stk-action').value;
     const delegatedAccount = document.getElementById('stk-delegated').value.trim();
     const amount = parseFloat(document.getElementById('stk-amount').value);
-    const includePubKey = false; // the key is registered automatically (account opening)
     const usePrimary = document.getElementById('stk-primary').checked;
 
     if (!amount || amount <= 0) { setAlert('staking-alert', 'Enter valid amount', true); return; }
@@ -798,7 +816,7 @@ async function executeStaking() {
         const data = await api('/api/staking/execute', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({action, delegatedAccount, amount, includePubKey, usePrimaryEncryption: usePrimary})
+            body: JSON.stringify({action, delegatedAccount, amount, usePrimaryEncryption: usePrimary})
         });
         setAlert('staking-alert', 'Staking tx sent! Hash: ' + data.txHash, false);
         loadAccount();

@@ -57,6 +57,11 @@ type UserEntry struct {
 	// the welcome payment. Mailbox access alone never transfers it.
 	ReleasedEmail string `json:"released_email,omitempty"`
 	ReleasedName  string `json:"released_name,omitempty"`
+	// KeysIncomplete (stage 2B): the wallet file holds one of its two keys,
+	// so Address is still its old one-key address. The account logs in and
+	// sees its state but sends nothing, and no welcome QWD or sale goes to
+	// it, until the user consents at login to completing the wallet.
+	KeysIncomplete bool `json:"keys_incomplete,omitempty"`
 }
 
 type UserRegistry struct {
@@ -90,6 +95,11 @@ func (u *UserRegistry) load() error {
 		return err
 	}
 	u.warnMissingWalletDirs()
+	// Every stored address becomes its wallet's identity address before
+	// anything (the welcome payment above all) is sent to it.
+	if err := u.recomputeAddresses(); err != nil {
+		return err
+	}
 	if n := u.PaidWithoutHash(); len(n) > 0 {
 		logger.GetLogger().Println("WARNING: welcome payment marked paid without a transaction hash (may have been stranded by a stop before sending; check by hand):", n)
 	}
