@@ -135,7 +135,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
 			}
 		}
-		if !admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h) {
+		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, countsOnTip(&transaction, h))
+		if claim == slotRefused {
 			return
 		}
 		//delMy := common.GetDelegatedAccount()
@@ -154,11 +155,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			// An attestation (docs/SPEC_attestation_difficulty.md): kept for
 			// the block of this height, never counted in the price or the
 			// votes. It may still give this node a winning second - below.
-			if err := oracles.SaveAttestation(txDelAcc, nonceHeight, transaction.GetBytes()); err != nil {
-				logger.GetLogger().Println("could not save attestation", err)
-			}
+			saveAttestation(transaction, txDelAcc, nonceHeight, claim == slotReplaces)
 		} else {
-			saveValidatorNonce(transaction, txDelAcc, n, nonceHeight)
+			saveValidatorNonce(transaction, txDelAcc, n, nonceHeight, claim == slotReplaces)
 		}
 
 		lastBlock, err := blocks.LoadBlock(h)
@@ -420,38 +419,76 @@ func liveAdoption(ts, now int64) (wait int64, adopt bool) {
 }
 
 // saveValidatorNonce records a validator's nonce: its price submission, the
-// nonce itself as the oracle proof backing it, and its scheme votes.
-func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc common.Address, n int, nonceHeight int64) {
+// nonce itself as the oracle proof backing it, and its scheme votes. With
+// replace (KEYS-04, slotReplaces) the nonce takes the place of the one stored
+// for its height in all three.
+func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc common.Address, n int, nonceHeight int64, replace bool) {
 	optData := transaction.TxData.OptData[8+common.HashLength:]
 	_, stakedInDelAcc, _ := account.GetStakedInDelegatedAccount(n)
 	stakedInDelAccInt := int64(stakedInDelAcc)
+	price := common.GetInt64FromByte(optData[:8])
 
-	err := oracles.SavePriceOracle(common.GetInt64FromByte(optData[:8]), nonceHeight, txDelAcc, stakedInDelAccInt)
+	savePrice, saveProof := oracles.SavePriceOracle, oracles.SaveOracleProof
+	if replace {
+		savePrice, saveProof = oracles.ReplacePriceOracle, oracles.ReplaceOracleProof
+	}
+	err := savePrice(price, nonceHeight, txDelAcc, stakedInDelAccInt)
 	if err != nil {
 		logger.GetLogger().Println("could not save price oracle", err)
 	}
 	// Retain the signed nonce transaction so it can be embedded in the block
 	// as a provenance proof for the oracle values above.
-	err = oracles.SaveOracleProof(txDelAcc, nonceHeight, transaction.GetBytes())
+	err = saveProof(txDelAcc, nonceHeight, transaction.GetBytes())
 	if err != nil {
 		logger.GetLogger().Println("could not save oracle proof", err)
 	}
 
-	vb, b2, err := common.BytesWithLenToBytes(optData[16:])
+	vote1, b2, err := common.BytesWithLenToBytes(optData[16:])
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, parse bytes fails, 1", err)
 	}
-	err = voting.SaveVotesEncryption1(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
-	if err != nil {
-		logger.GetLogger().Println("could not save voting, 1", err)
-	}
-	vb, b2, err = common.BytesWithLenToBytes(b2[:])
+	vote2, _, err := common.BytesWithLenToBytes(b2[:])
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, parse bytes fails, 2", err)
 	}
-	err = voting.SaveVotesEncryption2(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
+	if replace {
+		if err := voting.ReplaceVotes(vote1, vote2, nonceHeight, txDelAcc, stakedInDelAccInt); err != nil {
+			logger.GetLogger().Println("could not replace voting", err)
+		}
+		return
+	}
+	err = voting.SaveVotesEncryption1(vote1[:], nonceHeight, txDelAcc, stakedInDelAccInt)
+	if err != nil {
+		logger.GetLogger().Println("could not save voting, 1", err)
+	}
+	err = voting.SaveVotesEncryption2(vote2[:], nonceHeight, txDelAcc, stakedInDelAccInt)
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, 2", err)
+	}
+}
+
+// saveAttestation records an attester's nonce; with replace (KEYS-04,
+// slotReplaces) in place of the one stored for its height.
+func saveAttestation(transaction transactionsDefinition.Transaction, txDelAcc common.Address, nonceHeight int64, replace bool) {
+	save := oracles.SaveAttestation
+	if replace {
+		save = oracles.ReplaceAttestation
+	}
+	if err := save(txDelAcc, nonceHeight, transaction.GetBytes()); err != nil {
+		logger.GetLogger().Println("could not save attestation", err)
+	}
+}
+
+// countsOnTip is blocks.ProofCounts for a nonce on our tip at height h - the
+// verdict a block built on that tip gives the nonce as an oracle proof. A tip
+// that cannot be loaded counts nothing: such a nonce can still be replaced.
+func countsOnTip(tx *transactionsDefinition.Transaction, h int64) func() bool {
+	return func() bool {
+		lastBlock, err := blocks.LoadBlock(h)
+		if err != nil {
+			return false
+		}
+		return blocks.ProofCounts(tx, lastBlock)
 	}
 }
 

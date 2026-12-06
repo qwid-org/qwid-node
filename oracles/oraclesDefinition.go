@@ -35,6 +35,18 @@ type oracleProof struct {
 // account's oracle submission, keeping only the most recent height (mirroring
 // SavePriceOracle).
 func SaveOracleProof(delegatedAccount common.Address, height int64, txBytes []byte) error {
+	return saveOracleProof(delegatedAccount, height, txBytes, false)
+}
+
+// ReplaceOracleProof is SaveOracleProof that also replaces the proof stored
+// for the same height: the nonce service's KEYS-04 replacement of a nonce
+// that does not count (blocks.ProofCounts) by one that does. It goes with
+// ReplacePriceOracle, so the two stores keep one submission.
+func ReplaceOracleProof(delegatedAccount common.Address, height int64, txBytes []byte) error {
+	return saveOracleProof(delegatedAccount, height, txBytes, true)
+}
+
+func saveOracleProof(delegatedAccount common.Address, height int64, txBytes []byte, replace bool) error {
 	id, err := common.GetIDFromDelegatedAccountAddress(delegatedAccount)
 	if err != nil {
 		return err
@@ -48,7 +60,7 @@ func SaveOracleProof(delegatedAccount common.Address, height int64, txBytes []by
 	// See SavePriceOracle: the proof must back the submission that was
 	// actually retained, so it follows the same strictly-newer rule.
 	p, exists := oracleProofs[uint8(id)]
-	if !exists || p.height < height {
+	if !exists || p.height < height || (replace && p.height == height) {
 		cp := make([]byte, len(txBytes))
 		copy(cp, txBytes)
 		oracleProofs[uint8(id)] = oracleProof{height: height, txBytes: cp}
@@ -80,6 +92,16 @@ func GenerateOracleProofs(height int64) [][]byte {
 }
 
 func SavePriceOracle(price int64, height int64, delegatedAccount common.Address, staked int64) error {
+	return savePriceOracle(price, height, delegatedAccount, staked, false)
+}
+
+// ReplacePriceOracle is SavePriceOracle that also replaces the submission of
+// the same height (KEYS-04, see ReplaceOracleProof).
+func ReplacePriceOracle(price int64, height int64, delegatedAccount common.Address, staked int64) error {
+	return savePriceOracle(price, height, delegatedAccount, staked, true)
+}
+
+func savePriceOracle(price int64, height int64, delegatedAccount common.Address, staked int64, replace bool) error {
 	id, err := common.GetIDFromDelegatedAccountAddress(delegatedAccount)
 	if err != nil {
 		return err
@@ -97,7 +119,7 @@ func SavePriceOracle(price int64, height int64, delegatedAccount common.Address,
 	// the (id, height, value) triple in a block to equal the one inside the
 	// signed proof, so the two stores must keep the same submission.
 	po, exists := PriceOracles[uint8(id)]
-	if !exists || po.Height < height {
+	if !exists || po.Height < height || (replace && po.Height == height) {
 		PriceOracles[uint8(id)] = PriceOracle{
 			Price:  price,
 			Height: height,

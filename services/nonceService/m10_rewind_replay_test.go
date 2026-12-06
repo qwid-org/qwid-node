@@ -22,13 +22,13 @@ func TestM10RewindClearsReplayRecordsAbove(t *testing.T) {
 	now := int64(1_000_000)
 	// Old tip 59: the validator's nonce for 60 is acted on.
 	stale := [32]byte{0xAA}
-	if !claimNonce(stale, 60, 59) || !acceptNonceFrom(other, self, now, now, 60, 59) {
+	if !claimNonce(stale, 60, 59) || !(acceptNonceFrom(other, self, now, now, 60, 59, notCounting) != slotRefused) {
 		t.Fatal("control: first nonce for 60 refused")
 	}
 	// A failed block re-applies the current tip (reset to 59): nothing is
 	// abandoned, so the one-nonce-per-validator-and-height rule still holds.
 	services.NotifyRewind(59)
-	if acceptNonceFrom(other, self, now+1, now+1, 60, 59) {
+	if acceptNonceFrom(other, self, now+1, now+1, 60, 59, notCounting) != slotRefused {
 		t.Fatal("a reset to the current tip let a second nonce of the same validator for the same height in")
 	}
 	if !nonceAlreadyProcessed(stale) {
@@ -44,11 +44,11 @@ func TestM10RewindClearsReplayRecordsAbove(t *testing.T) {
 	if !claimNonce(repl, 60, 59) {
 		t.Fatal("the replacement nonce was refused by claimNonce")
 	}
-	if !acceptNonceFrom(other, self, now+2, now+2, 60, 59) {
+	if !(acceptNonceFrom(other, self, now+2, now+2, 60, 59, notCounting) != slotRefused) {
 		t.Fatal("the replacement nonce of the same validator and height was refused after the rewind")
 	}
 	// ... and the rule holds again on the new tip.
-	if acceptNonceFrom(other, self, now+3, now+3, 60, 59) {
+	if acceptNonceFrom(other, self, now+3, now+3, 60, 59, notCounting) != slotRefused {
 		t.Fatal("a second nonce on the new tip was accepted")
 	}
 }
@@ -74,22 +74,22 @@ func TestM10OffTipAttesterNonceDoesNotBlockTheRightOne(t *testing.T) {
 	tip := make([]byte, common.HashLength)
 	tip[0] = 0x11
 
-	if admitNonce(roleAttester, m10Nonce(0x22), tip, [32]byte{1}, attester, self, now, now, 60, 59) {
+	if admitNonce(roleAttester, m10Nonce(0x22), tip, [32]byte{1}, attester, self, now, now, 60, 59, notCounting) != slotRefused {
 		t.Fatal("an attester nonce on a non-tip parent was acted on")
 	}
-	if !admitNonce(roleAttester, m10Nonce(0x11), tip, [32]byte{2}, attester, self, now, now, 60, 59) {
+	if !(admitNonce(roleAttester, m10Nonce(0x11), tip, [32]byte{2}, attester, self, now, now, 60, 59, notCounting) != slotRefused) {
 		t.Fatal("the attester's nonce on our tip was refused after an off-tip one")
 	}
-	if admitNonce(roleAttester, m10Nonce(0x11), tip, [32]byte{3}, attester, self, now+1, now+1, 60, 59) {
+	if admitNonce(roleAttester, m10Nonce(0x11), tip, [32]byte{3}, attester, self, now+1, now+1, 60, 59, notCounting) != slotRefused {
 		t.Fatal("a second attester nonce on our tip for the same height was accepted")
 	}
 	var other common.Address
 	other.ByteValue[0] = 5
-	if admitNonce(roleAttester, m10Nonce(0x11), nil, [32]byte{4}, other, self, now, now, 60, 59) {
+	if admitNonce(roleAttester, m10Nonce(0x11), nil, [32]byte{4}, other, self, now, now, 60, 59, notCounting) != slotRefused {
 		t.Fatal("another node's nonce was acted on without a known tip")
 	}
 	// Our own nonce is the production trigger: never parent-gated.
-	if !admitNonce(roleValidator, m10Nonce(0x22), tip, [32]byte{5}, self, self, now, now, 60, 59) {
+	if !(admitNonce(roleValidator, m10Nonce(0x22), tip, [32]byte{5}, self, self, now, now, 60, 59, notCounting) != slotRefused) {
 		t.Fatal("our own nonce took the parent check")
 	}
 }
@@ -114,10 +114,10 @@ func TestM10OffTipValidatorNonceDoesNotBlockTheRightOne(t *testing.T) {
 	del := common.GetDelegatedAccountAddress(int16(n))
 	act := func(tx *transactionsDefinition.Transaction, hash byte, ts int64) bool {
 		tx.TxData.Recipient = del
-		if !admitNonce(roleValidator, tx, tip, [32]byte{hash}, validator, self, ts, ts, 60, 59) {
+		if !(admitNonce(roleValidator, tx, tip, [32]byte{hash}, validator, self, ts, ts, 60, 59, notCounting) != slotRefused) {
 			return false
 		}
-		saveValidatorNonce(*tx, del, n, 60)
+		saveValidatorNonce(*tx, del, n, 60, false)
 		return true
 	}
 	if act(m10Nonce(0x22), 1, now) {

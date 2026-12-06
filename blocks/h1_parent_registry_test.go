@@ -188,7 +188,7 @@ func TestH1OracleProofWithKeyVoidedByParent(t *testing.T) {
 }
 
 // Block 101 registers V's spare (a committed spare: in force at once, never
-// voidable), so from 102 on V's price counts only dual-signed (proofCounts).
+// voidable), so from 102 on V's price counts only dual-signed (ProofCounts).
 // Block 102 embeds V's single-signed price and counts it in its price data.
 func TestH1SingleSignedPriceAfterParentRegisteredTheSpare(t *testing.T) {
 	logger.InitLogger()

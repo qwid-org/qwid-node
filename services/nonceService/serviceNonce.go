@@ -202,7 +202,7 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 
 	// With the primary live, the spare signs the nonce too: a validator holding
 	// an eligible spare key counts (vote and price) only with both signatures,
-	// so breaking one scheme no longer forges its vote (blocks.proofCounts).
+	// so breaking one scheme no longer forges its vote (blocks.ProofCounts).
 	if primary && !common.IsPaused() && ownKeyRegistered(sender, false, w.Account2.PublicKey.GetBytes()) {
 		if msg, merr := transactionsDefinition.NonceSecondSignatureMessage(nonceTransaction); merr == nil {
 			if sig2, serr := w.Sign(msg, false); serr == nil {

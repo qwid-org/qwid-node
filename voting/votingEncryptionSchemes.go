@@ -157,6 +157,35 @@ func GenerateEncryption2Data(height int64) ([]byte, [][]byte, int64) {
 }
 
 // one has to think what happens when verification is not on current block than GetStakedInDelegatedAccount should depend on height
+// ReplaceVotes puts a validator's votes of height in place of whatever it
+// voted at that height or before: the nonce service's KEYS-04 replacement of
+// a nonce that does not count (blocks.ProofCounts) by one that does. An
+// empty vote clears the slot, so no vote of the replaced nonce survives.
+func ReplaceVotes(vote1, vote2 []byte, height int64, delegatedAccount common.Address, staked int64) error {
+	id, err := common.GetIDFromDelegatedAccountAddress(delegatedAccount)
+	if err != nil {
+		return err
+	}
+	if id < 1 || id >= 256 {
+		return fmt.Errorf("delegated account is invalid: %d", id)
+	}
+	VotesEncryptionMutex.Lock()
+	defer VotesEncryptionMutex.Unlock()
+	for _, c := range []struct {
+		votes map[uint8]Votes
+		value []byte
+	}{{VotesEncryption1, vote1}, {VotesEncryption2, vote2}} {
+		if po, exists := c.votes[uint8(id)]; exists && po.Height > height {
+			continue
+		}
+		delete(c.votes, uint8(id))
+		if len(c.value) > 0 {
+			c.votes[uint8(id)] = Votes{Values: c.value, Height: height, Staked: staked}
+		}
+	}
+	return nil
+}
+
 // stakedForValue sums the stake of live votes whose value is exactly want.
 //
 // The threshold asks "does enough stake back THIS change", so a vote for

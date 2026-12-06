@@ -59,7 +59,7 @@ func extractOracleSubmission(tx *transactionsDefinition.Transaction) (uint8, ora
 // signatures) is injected. It builds the set of authenticated submissions from
 // the proofs and then confirms every embedded price triple is backed by one of
 // them.
-// counts says whether a proof's price counts (proofCounts); one that does not
+// counts says whether a proof's price counts (ProofCounts); one that does not
 // stays embedded but is left out of the price data. nil counts every proof.
 func authenticateOracleProofs(blockHeight int64, proofs [][]byte, priceData []byte, decode verifiedDecoder, counts func(*transactionsDefinition.Transaction) bool) error {
 	subs := make(map[uint8]oracleSubmission)
@@ -213,7 +213,7 @@ func proofPauseFlags(lastBlock Block) (bool, bool) {
 	return enc1.IsPaused, false
 }
 
-// proofCounts reports whether a decoded proof's vote and price count in a
+// ProofCounts reports whether a decoded proof's vote and price count in a
 // block built on lastBlock.
 //
 //   - Pause gate (F-CONS-06): with the primary paused, a primary-signed proof
@@ -228,7 +228,7 @@ func proofPauseFlags(lastBlock Block) (bool, bool) {
 //
 // A proof that does not count leaves its block valid; it is left out of the
 // price and the vote tally.
-func proofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
+func ProofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
 	primaryPaused, _ := proofPauseFlags(lastBlock)
 	sig := tx.GetSignature().GetBytes()
 	if len(sig) == 0 {
@@ -271,7 +271,7 @@ func filterPausedProofs(proofs [][]byte, lastBlock Block) [][]byte {
 	out := make([][]byte, 0, len(proofs))
 	for _, pb := range proofs {
 		tx, err := decodeProof(pb)
-		if err != nil || !proofCounts(tx, lastBlock) {
+		if err != nil || !ProofCounts(tx, lastBlock) {
 			continue
 		}
 		out = append(out, pb)
@@ -281,7 +281,7 @@ func filterPausedProofs(proofs [][]byte, lastBlock Block) [][]byte {
 
 // AuthenticateOracleProofs verifies every oracle proof embedded in newBlock
 // against the key registry as of block asOf and requires the block's price
-// data to be exactly the values of the proofs that count (proofCounts, as of
+// data to be exactly the values of the proofs that count (ProofCounts, as of
 // lastBlock). Block validation passes asOf = lastBlock's height. The binding
 // verdict is the one of block application (VerifyStakeDependent), where the
 // registry holds exactly the parent's keys and scheme breaks (audit
@@ -300,7 +300,7 @@ func AuthenticateOracleProofs(newBlock, lastBlock Block, asOf int64) error {
 		isPaused, isPaused2 bool
 	}
 	cache := map[int64]sigNames{}
-	counts := func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, lastBlock) }
+	counts := func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }
 	return authenticateOracleProofs(blockHeight, newBlock.BaseBlock.OracleProofs, newBlock.BaseBlock.PriceOracleData, func(pb []byte) (*transactionsDefinition.Transaction, error) {
 		var tx transactionsDefinition.Transaction
 		decoded, _, err := tx.GetFromBytes(pb)

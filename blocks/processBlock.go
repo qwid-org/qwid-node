@@ -77,7 +77,7 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	// H1: CheckBaseBlock's run of these, in the first pass of batched sync,
 	// saw the registry from before the batch - a key that an earlier block of
 	// the batch superseded or voided still verified, and a spare it registered
-	// did not yet require a second signature (proofCounts). Here the parent's
+	// did not yet require a second signature (ProofCounts). Here the parent's
 	// registrations (ProcessBlockPubKey) and scheme breaks
 	// (applyRecoveryMaintenance) are applied and every ancestor is stored
 	// (sigNamesAtProofHeight), as on a live node.

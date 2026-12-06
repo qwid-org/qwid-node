@@ -13,7 +13,7 @@ import (
 // price - two thirds of the stake for any scheme change, any price - until the
 // scheme is paused. A validator holding an eligible spare key therefore also
 // signs its nonce with the spare; its vote and price count only with both
-// signatures (blocks.proofCounts).
+// signatures (blocks.ProofCounts).
 //
 // OptData = height(8) || parent hash(32) || price(8) || rand slot(8)
 //         || LB(vote1) || LB(vote2) || LB(second signature)

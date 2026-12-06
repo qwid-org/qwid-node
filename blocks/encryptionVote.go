@@ -45,7 +45,7 @@ func proofVotes(tx *transactionsDefinition.Transaction) (vote1, vote2 []byte, er
 
 // tallyEncryptionVotes sums the stake of the proofs voting for exactly want
 // in the given slot. A proof without readable vote data simply does not vote.
-// counts says whether a proof's vote counts (proofCounts: pause gate, second
+// counts says whether a proof's vote counts (ProofCounts: pause gate, second
 // signature); nil counts every proof.
 func tallyEncryptionVotes(proofs [][]byte, primary bool, want []byte, decode verifiedDecoder, stakeOf func(id int) int64, counts func(*transactionsDefinition.Transaction) bool) (int64, error) {
 	staked := int64(0)
@@ -422,7 +422,7 @@ func VerifyEncryptionVotes(newBlock, lastBlock Block) error {
 		}
 		if err := encryptionChangeAuthorised(newBlock.BaseBlock.OracleProofs, lastBlock, want, primary,
 			newBlock.GetHeader().Height, account.GetStakedInEligibleDelegatedAccounts(), decodeProof, stakeOfDelegated,
-			func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, lastBlock) }); err != nil {
+			func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {
 			return err
 		}
 		if err := checkSchemeChangeKeyQuorums(want, lastBlock, primary, newBlock.GetHeader().Height); err != nil {
@@ -468,7 +468,7 @@ func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, prim
 	total := account.GetStakedInEligibleDelegatedAccounts()
 	if err := encryptionChangeAuthorised(proofs, lastBlock, want, primary, height,
 		total, decodeProof, stakeOfDelegated,
-		func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, lastBlock) }); err != nil {
+		func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {
 		return err
 	}
 	return checkSchemeChangeKeyQuorums(want, lastBlock, primary, height)

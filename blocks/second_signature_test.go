@@ -143,7 +143,7 @@ func TestVotesCountOnlyDualSigned(t *testing.T) {
 	fund(k.addr)
 	parent := parentAt(t, 99)
 	want := []byte("some-scheme-config")
-	counts := func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, parent) }
+	counts := func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, parent) }
 	stake := func(int) int64 { return 1000 }
 	for _, c := range []struct {
 		dual bool
