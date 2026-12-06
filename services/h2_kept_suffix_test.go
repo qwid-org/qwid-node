@@ -46,7 +46,7 @@ func storeKeptTestChain(t *testing.T, top int64, tag byte) [][]byte {
 
 func linkedBlock(t *testing.T, h int64, prev common.Hash, supply int64, tag byte) blocks.Block {
 	t.Helper()
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), common.EmptyAddress())
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 	require.NoError(t, err)
 	bl := blocks.Block{
 		BaseBlock: blocks.BaseBlock{

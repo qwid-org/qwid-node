@@ -50,7 +50,7 @@ func storeTestChain(t *testing.T, top int64) []blocks.Block {
 
 func unsignedTestBlock(t *testing.T, h int64, prev common.Hash, supply, fees int64) blocks.Block {
 	t.Helper()
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), common.EmptyAddress())
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func signedForkBlockWithTxs(t *testing.T, h int64, parent blocks.Block, txs []co
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	bl := unsignedTestBlock(t, h, parent.BlockHash, parent.GetBlockSupply(), 0)

@@ -14,8 +14,8 @@ import (
 // produced by k: body hash, state root, header signature, header hash.
 func signedTestBlock(t *testing.T, k stageBKey, h int64, parent Block, stateRoot common.Hash) Block {
 	t.Helper()
-	enc1, _ := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
-	enc2, _ := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	enc1, _ := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
+	enc2, _ := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
 	bl := Block{
 		BaseBlock: BaseBlock{
 			BaseHeader: BaseHeader{

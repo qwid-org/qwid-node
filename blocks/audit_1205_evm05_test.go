@@ -166,7 +166,7 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	// must now skip it without a token call.
 	// A stored transaction decodes only with a signature of the scheme's
 	// length; application does not verify it.
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), sender)
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), sender)
 	if err != nil {
 		t.Fatal(err)
 	}

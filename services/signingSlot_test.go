@@ -57,7 +57,7 @@ func TestSigningSlotNeedsThisNodesOwnKeyRegistered(t *testing.T) {
 	pubkeys.InitPermanentTrie()
 	t.Cleanup(func() { pubkeys.GlobalMerkleTree = saved })
 
-	n := common.PubKeyLength(false)
+	n := common.PubKeyLength()
 	oldKey := bytes.Repeat([]byte{1}, n) // registered: the superseded scheme's key
 	newKey := bytes.Repeat([]byte{2}, n) // this node's key of the current scheme
 	addr, err := common.PubKeyToAddress(oldKey, true)
@@ -72,7 +72,7 @@ func TestSigningSlotNeedsThisNodesOwnKeyRegistered(t *testing.T) {
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 

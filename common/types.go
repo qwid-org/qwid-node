@@ -41,14 +41,9 @@ type EncryptionConfig struct {
 // whole class of bug at once, and removes the data race the getter's
 // check-then-assign would otherwise have if two goroutines found it nil.
 var encryptionConfigInstance = newEncryptionConfig()
-var encryptionConfigInstanceOld = newEncryptionConfig()
 
 func GetEncryptionConfigInstance() *EncryptionConfig {
 	return encryptionConfigInstance
-}
-
-func GetEncryptionConfigInstanceOld() *EncryptionConfig {
-	return encryptionConfigInstanceOld
 }
 
 // newEncryptionConfig builds the starting configuration from the scheme
@@ -83,24 +78,13 @@ func boolToInt32(b bool) int32 {
 	return 0
 }
 
+// SetEncryption sets one slot of this process's configuration: what the node
+// signs and generates keys with, and the defaults its tools show. It keeps no
+// "previous" configuration: that was process history, different on every
+// node, and it let a key of the scheme this process last replaced pass the
+// length check. A key's length is judged against the parent block's schemes
+// (IsValidPubKeyLength, GOV-04).
 func SetEncryption(sigName string, pubKeyLength, privateKeyLength, signatureLength int, isPaused, primary bool) {
-	currEnc := GetEncryptionConfigInstance()
-	if primary {
-		if currEnc.sigName != sigName {
-
-		}
-	}
-	enc := GetEncryptionConfigInstance()
-	isP := false
-	if enc.isPaused == 1 {
-		isP = true
-	}
-	GetEncryptionConfigInstanceOld().SetEncryption(enc.sigName, int(enc.pubKeyLength), int(enc.privateKeyLength), int(enc.signatureLength), isP, true)
-	isP = false
-	if enc.isPaused2 == 1 {
-		isP = true
-	}
-	GetEncryptionConfigInstanceOld().SetEncryption(enc.sigName2, int(enc.pubKeyLength2), int(enc.privateKeyLength2), int(enc.signatureLength2), isP, false)
 	GetEncryptionConfigInstance().SetEncryption(sigName, pubKeyLength, privateKeyLength, signatureLength, isPaused, primary)
 }
 
@@ -185,44 +169,49 @@ func IsPaused2() bool {
 	return !IsPaused()
 }
 
-func PubKeyLength(withPrev bool) int {
+func PubKeyLength() int {
 	encryptionConfigInstance.mu.RLock()
 	defer encryptionConfigInstance.mu.RUnlock()
-	encryptionConfigInstanceOld.mu.RLock()
-	defer encryptionConfigInstanceOld.mu.RUnlock()
-	if !withPrev || encryptionConfigInstance.pubKeyLength < encryptionConfigInstanceOld.pubKeyLength {
-		return int(encryptionConfigInstance.pubKeyLength)
-	} else {
-		return int(encryptionConfigInstanceOld.pubKeyLength)
-	}
+	return int(encryptionConfigInstance.pubKeyLength)
 }
 
-func PubKeyLength2(withPrev bool) int {
+func PubKeyLength2() int {
 	encryptionConfigInstance.mu.RLock()
 	defer encryptionConfigInstance.mu.RUnlock()
-	encryptionConfigInstanceOld.mu.RLock()
-	defer encryptionConfigInstanceOld.mu.RUnlock()
-	if !withPrev || encryptionConfigInstance.pubKeyLength2 < encryptionConfigInstanceOld.pubKeyLength2 {
-		return int(encryptionConfigInstance.pubKeyLength2)
-	} else {
-		return int(encryptionConfigInstanceOld.pubKeyLength2)
-	}
+	return int(encryptionConfigInstance.pubKeyLength2)
 }
 
-// IsValidPubKeyLength reports whether n is the public-key byte length of an
-// active signature scheme for the given slot (primary or secondary). A newly
-// registered key must match either the current scheme or the one it superseded
-// (both are consulted so a registration made during a scheme migration still
-// validates). It returns false for a zero or unrecognised length, which is the
+// SchemeOfSlot is the scheme of the given slot of a configuration whose
+// primary slot carries sigName and secondary slot sigName2.
+func SchemeOfSlot(primary bool, sigName, sigName2 string) string {
+	if primary {
+		return sigName
+	}
+	return sigName2
+}
+
+// IsValidPubKeyLength reports whether n is the public-key byte length of the
+// scheme in the given slot (primary or secondary) of the configuration whose
+// slots carry sigName and sigName2 - for consensus, the parent block's
+// (GOV-04): the names Verify is given, the parent header's at block
+// application, genesis's own at genesis. Never the process-wide
+// configuration, which is whatever this process applied or loaded last and
+// differs between a node that synced through a scheme replacement, one
+// started after it and one in the middle of a sync batch.
+//
+// No grace window: a key of a scheme the parent no longer runs in the slot is
+// refused (an address reveal's old key is not judged here: it names its
+// retired scheme and is checked against that). Slot, not "any known length":
+// both slots may run schemes of one key length (Falcon-512 and
+// Falcon-padded-512), and a length valid in one slot says nothing of the
+// other. False for a zero length or a scheme liboqs does not know - the
 // QWID-2026-16 gate against registering arbitrary-length junk keys.
-func IsValidPubKeyLength(n int, primary bool) bool {
+func IsValidPubKeyLength(n int, primary bool, sigName, sigName2 string) bool {
 	if n <= 0 {
 		return false
 	}
-	if primary {
-		return n == PubKeyLength(false) || n == PubKeyLength(true)
-	}
-	return n == PubKeyLength2(false) || n == PubKeyLength2(true)
+	l, err := oqs.PubKeyLength(SchemeOfSlot(primary, sigName, sigName2))
+	return err == nil && l == n
 }
 
 func PrivateKeyLength() int {
@@ -237,32 +226,20 @@ func PrivateKeyLength2() int {
 	return int(encryptionConfigInstance.privateKeyLength2)
 }
 
-func SignatureLength(withPrev bool) int {
+func SignatureLength() int {
 	encryptionConfigInstance.mu.RLock()
 	defer encryptionConfigInstance.mu.RUnlock()
-	encryptionConfigInstanceOld.mu.RLock()
-	defer encryptionConfigInstanceOld.mu.RUnlock()
-	if !withPrev || encryptionConfigInstance.signatureLength < encryptionConfigInstanceOld.signatureLength {
-		return int(encryptionConfigInstance.signatureLength)
-	} else {
-		return int(encryptionConfigInstanceOld.signatureLength)
-	}
+	return int(encryptionConfigInstance.signatureLength)
 }
 
-func SignatureLength2(withPrev bool) int {
+func SignatureLength2() int {
 	encryptionConfigInstance.mu.RLock()
 	defer encryptionConfigInstance.mu.RUnlock()
-	encryptionConfigInstanceOld.mu.RLock()
-	defer encryptionConfigInstanceOld.mu.RUnlock()
-	if !withPrev || encryptionConfigInstance.signatureLength2 < encryptionConfigInstanceOld.signatureLength2 {
-		return int(encryptionConfigInstance.signatureLength2)
-	} else {
-		return int(encryptionConfigInstanceOld.signatureLength2)
-	}
+	return int(encryptionConfigInstance.signatureLength2)
 }
 
 func (a PubKey) GetLength() int {
-	if PubKeyLength(false) == PubKeyLength2(false) {
+	if PubKeyLength() == PubKeyLength2() {
 		logger.GetLogger().Fatal("pubkey length in bytes cannot be equal")
 	}
 	return len(a.ByteValue)
@@ -354,7 +331,7 @@ type PubKey struct {
 }
 
 func (pk *PubKey) Init(b []byte, mainAddress Address) error {
-	//logger.GetLogger().Println("PubKey.Init: len(b)=", len(b), "PubKeyLength=", PubKeyLength(false), "PubKeyLength2=", PubKeyLength2(false))
+	//logger.GetLogger().Println("PubKey.Init: len(b)=", len(b), "PubKeyLength=", PubKeyLength(), "PubKeyLength2=", PubKeyLength2())
 	// A lower bound, not an exact match. The previous condition was dead: it
 	// also required !IsPaused() && !IsPaused2(), and since IsPaused2 became
 	// derived from IsPaused exactly one scheme is always live, so that pair can
@@ -373,7 +350,7 @@ func (pk *PubKey) Init(b []byte, mainAddress Address) error {
 	if len(b) <= AddressLength {
 		return fmt.Errorf("public key is %v bytes, too short to be a key under any scheme", len(b))
 	}
-	if len(b) == PubKeyLength(false) {
+	if len(b) == PubKeyLength() {
 		pk.Primary = true
 	} else {
 		pk.Primary = false
@@ -458,9 +435,9 @@ type Signature struct {
 
 func (s *Signature) Init(b []byte, address Address) error {
 	var primary bool
-	MAX_VALUE:=65536
+	MAX_VALUE := 65536
 	if len(b) == 0 {
-		return fmt.Errorf("error Signature initialization with wrong length, should be %v %v", SignatureLength(false), len(b))
+		return fmt.Errorf("error Signature initialization with wrong length, should be %v %v", SignatureLength(), len(b))
 	}
 	if b[0] == 0 {
 		primary = true
@@ -575,7 +552,7 @@ func EmptyAddress() Address {
 
 func EmptySignature() Signature {
 	s := Signature{}
-	tmp := make([]byte, SignatureLength(false)+1)
+	tmp := make([]byte, SignatureLength()+1)
 	s.Init(tmp, EmptyAddress())
 	return s
 }

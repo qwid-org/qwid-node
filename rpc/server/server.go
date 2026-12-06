@@ -513,14 +513,14 @@ func handleENCR(line []byte, reply *[]byte) {
 	logger.GetLogger().Println(string(line))
 	*reply = nil
 
-	enb1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	enb1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	if err != nil {
 		*reply = []byte(err.Error())
 		return
 	}
 	enb := common.BytesToLenAndBytes(enb1)
 
-	enb2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	enb2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
 	if err != nil {
 		*reply = []byte(err.Error())
 		return
@@ -1427,10 +1427,10 @@ func handlePUBA(line []byte, reply *[]byte) {
 	// looks occupied while nothing can actually verify a signature made under
 	// the new scheme — the UI reported "Registered" for a key the node could not
 	// use. Same mistake as the retired CHCK once made.
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength(false)); err == nil {
+	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength()); err == nil {
 		resp.HasPrimary = true
 	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2(false)); err == nil {
+	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2()); err == nil {
 		resp.HasSecondary = true
 	}
 

@@ -51,7 +51,7 @@ func registerWiringKey(t *testing.T, k wiringKey, identity common.Address, prima
 		t.Fatal(err)
 	}
 	pk.Primary, pk.Address, pk.MainAddress = primary, k.addr, identity
-	if err := blocks.RegisterGenesisKey(pk); err != nil {
+	if err := blocks.RegisterGenesisKey(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -79,11 +79,11 @@ func wiringChain(t *testing.T) (primary, spare wiringKey, identity common.Addres
 	registerWiringKey(t, primary, identity, true)
 	registerWiringKey(t, spare, identity, false)
 
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), false)
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), true)
+	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

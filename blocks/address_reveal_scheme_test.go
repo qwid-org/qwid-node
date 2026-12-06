@@ -37,7 +37,7 @@ func squatThenAddressReveal(t *testing.T, squat bool) (transactionsDefinition.Tr
 		// Stands for a vouched registration with a forged proof of possession.
 		sq := v.Account1.PublicKey
 		sq.MainAddress = a.MainAddress
-		if err := registerPubKey(sq, 0, pubkeys.Slot1); err != nil {
+		if err := registerPubKey(sq, 0, pubkeys.Slot1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 		if !pubkeys.BoundElsewhereAsOf(v.Account1.Address, v.MainAddress, pubkeys.NoHeightLimit) {
@@ -111,7 +111,7 @@ func TestAddressRevealRefusedWhenTheOldKeyIsBoundElsewhere(t *testing.T) {
 	logger.InitLogger()
 	o := newAddressOpening(t)
 	sq := enclosed(t, o.old, testAddress(0x77), true)
-	if err := registerPubKey(sq, 0, pubkeys.Slot1); err != nil {
+	if err := registerPubKey(sq, 0, pubkeys.Slot1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)

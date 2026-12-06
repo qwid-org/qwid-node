@@ -46,7 +46,7 @@ func newH2Key(t *testing.T) *h2Key {
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -154,11 +154,11 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 	t.Helper()
 	h := parent.GetHeader().Height + 1
 	ts := h2Stamp(h)
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	if err != nil {
 		t.Fatal(err)
 	}
-	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
 	if err != nil {
 		t.Fatal(err)
 	}

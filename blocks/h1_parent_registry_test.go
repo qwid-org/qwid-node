@@ -154,7 +154,7 @@ func h1OracleProofWithKeySupersededByParent(t *testing.T) {
 
 	stale := h1Block(parent, v, []transactionsDefinition.Transaction{pricedNonce(t, v, 102, 0)}, nil)
 	h1Divergence(t, stale, parent, func() {
-		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1); err != nil {
+		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -171,11 +171,11 @@ func TestH1OracleProofWithKeyVoidedByParent(t *testing.T) {
 	v := registeredStageBKey(t)
 	h1Validator(t, v)
 	s2 := secondaryKey(t)
-	if err := registerPubKey(enclosed(t, s2, v.addr, false), 95, 1); err != nil {
+	if err := registerPubKey(enclosed(t, s2, v.addr, false), 95, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	parent := parentAt(t, 101)
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true)
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestH1SingleSignedPriceAfterParentRegisteredTheSpare(t *testing.T) {
 	stale := h1Block(parent, v, []transactionsDefinition.Transaction{pricedNonce(t, v, 102, price)}, nil)
 	stale.BaseBlock.PriceOracle = price
 	h1Divergence(t, stale, parent, func() {
-		if err := registerPubKey(enclosed(t, spare, v.addr, false), 101, 0); err != nil {
+		if err := registerPubKey(enclosed(t, spare, v.addr, false), 101, 0, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -228,7 +228,7 @@ func TestH1AttestationWithKeySupersededByParent(t *testing.T) {
 
 	stale := h1Block(parent, v, nil, [][]byte{attestationFor(t, v, 5, 102, parent.BlockHash)})
 	h1Divergence(t, stale, parent, func() {
-		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1); err != nil {
+		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	})

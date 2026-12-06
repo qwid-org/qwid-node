@@ -374,7 +374,7 @@ func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
 	o := newOpeningIdentity(t)
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
-	if err := registerPubKey(enclosed(t, o.k1, attacker.addr, true), 50, 1); err != nil {
+	if err := registerPubKey(enclosed(t, o.k1, attacker.addr, true), 50, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	for _, flags := range [][2]bool{{false, false}, {true, false}} {

@@ -60,7 +60,7 @@ func TestSpareReplacementWhilePrimaryPausedInTheBlockIsRefused(t *testing.T) {
 func keyedValidator(t *testing.T, marker byte, voucher byte) common.Address {
 	t.Helper()
 	id := testAddress(marker)
-	if err := registerPubKey(enclosed(t, freshPrimaryKey(t), id, true), 100, voucher); err != nil {
+	if err := registerPubKey(enclosed(t, freshPrimaryKey(t), id, true), 100, voucher, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -96,7 +96,7 @@ func TestSpareReplacementNeedsSurvivingProducerKeys(t *testing.T) {
 	}
 
 	// The un-pause at 101 counted those keys: they are in force.
-	paused := encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true)
+	paused := encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true)
 	if err := checkUnpauseKeyQuorum(primary, blockWithEnc(100, paused, spare), true, 100, stakeAndOperator, operatorHasKeyAsOf(100)); err != nil {
 		t.Fatalf("setup: the un-pause quorum refused keys in force: %v", err)
 	}
@@ -186,10 +186,10 @@ func TestProducerKeyCheckRunsInTheAuthoritativePass(t *testing.T) {
 	logger.InitLogger()
 	primaryOnlyStageBKey(t)
 	primary, spare := liveCfg(t)
-	pausedPrimary := encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true)
+	pausedPrimary := encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true)
 	// The producer's only spare was vouched for by a spare signature at 100.
 	op := testAddress(9)
-	if err := registerPubKey(enclosed(t, secondaryKey(t), op, false), 100, pubkeys.Slot2); err != nil {
+	if err := registerPubKey(enclosed(t, secondaryKey(t), op, false), 100, pubkeys.Slot2, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	parent := blockWithEnc(150, primary, spare)
@@ -291,7 +291,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 		account.RecordOperatorCandidate(i+1, 0)
 	}
 	primary, spare := liveCfg(t)
-	paused := encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true)
+	paused := encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true)
 	want := replacementSpare(t)
 
 	h100 := blockWithEnc(100, paused, spare)

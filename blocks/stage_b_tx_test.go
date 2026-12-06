@@ -57,7 +57,7 @@ func primaryOnlyStageBKey(t *testing.T) stageBKey {
 	if err := StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	return k

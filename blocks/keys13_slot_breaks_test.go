@@ -18,8 +18,8 @@ import (
 
 func liveCfg(t *testing.T) (primary, spare []byte) {
 	t.Helper()
-	primary = encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), false)
-	spare = encCfg(t, common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), false)
+	primary = encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), false)
+	spare = encCfg(t, common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), false)
 	return primary, spare
 }
 
@@ -43,7 +43,7 @@ func replaceSpareAt(t *testing.T, height int64) {
 
 func primaryAsOf(t *testing.T, id common.Address, asOf int64) []byte {
 	t.Helper()
-	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(id, true, common.PubKeyLength(false), asOf)
+	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(id, true, common.PubKeyLength(), asOf)
 	if err != nil {
 		return nil
 	}
@@ -222,7 +222,7 @@ func TestRewindBelowARegistrationAndItsRevivalLeavesNothing(t *testing.T) {
 			fund(v.addr)
 			key := plantedSpare(t, v) // registered at 100, vouched by the primary
 			pausePrimaryAt(t, 101)    // voided
-			if err := registerPubKey(enclosed(t, key, v.addr, false), 200, pubkeys.NotVoidable); err != nil {
+			if err := registerPubKey(enclosed(t, key, v.addr, false), 200, pubkeys.NotVoidable, common.SigName(), common.SigName2()); err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(secondaryAsOf(t, v.addr, 200), key.pub) {

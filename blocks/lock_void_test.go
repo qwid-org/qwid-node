@@ -19,7 +19,7 @@ func pauseOf(t *testing.T, height int64) (pause, parent Block) {
 	t.Helper()
 	primary, spare := liveCfg(t)
 	parent = blockWithEnc(height-1, primary, spare)
-	pause = blockWithEnc(height, encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true), spare)
+	pause = blockWithEnc(height, encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true), spare)
 	pause.BaseBlock.BlockTimeStamp = 77_000
 	if brokenSlots(pause, parent) != 1 {
 		t.Fatal("setup: the block does not break slot 1")

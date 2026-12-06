@@ -84,7 +84,7 @@ func withOwnNonceChain(t *testing.T) *ownNonceChain {
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,10 +115,10 @@ func withOwnNonceChain(t *testing.T) *ownNonceChain {
 	}
 
 	c := &ownNonceChain{t: t, operator: w.MainAddress}
-	if c.enc1, err = oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused()); err != nil {
+	if c.enc1, err = oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused()); err != nil {
 		t.Fatal(err)
 	}
-	if c.enc2, err = oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2()); err != nil {
+	if c.enc2, err = oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2()); err != nil {
 		t.Fatal(err)
 	}
 	c.store() // genesis
@@ -133,7 +133,7 @@ func (c *ownNonceChain) store() blocks.Block {
 	if h > 0 {
 		prev = c.stored[h-1].BlockHash
 	}
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), common.EmptyAddress())
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 	if err != nil {
 		c.t.Fatal(err)
 	}

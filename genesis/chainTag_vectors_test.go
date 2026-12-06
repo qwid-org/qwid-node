@@ -245,7 +245,7 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 		if err := blocks.StorePubKey(k); err != nil {
 			t.Fatal(err)
 		}
-		if err := blocks.StorePubKeyInPatriciaTrie(k); err != nil {
+		if err := blocks.StorePubKeyInPatriciaTrie(k, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	}

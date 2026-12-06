@@ -49,8 +49,8 @@ func TestSchemeChangeIsReproducibleFromPhrase(t *testing.T) {
 // TestSchemeChangeIsReproducibleFromPhrase above is not representative of
 // that — MAYO-5's public key length (5554) happens to equal the currently
 // configured secondary length, so common.PubKey.Init's length check
-// (common/types.go:326, `len(b) != PubKeyLength(false) && len(b) !=
-// PubKeyLength2(false)`) passes via the secondary-length branch even though
+// (common/types.go:326, `len(b) != PubKeyLength() && len(b) !=
+// PubKeyLength2()`) passes via the secondary-length branch even though
 // the key is written into the PRIMARY slot with primary=true — a
 // coincidence, not proof the primary/secondary handling is correct.
 //

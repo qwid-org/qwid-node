@@ -145,11 +145,11 @@ func TestSecondarySchemeIsAcceptedOnlyWhileThePrimaryIsPaused(t *testing.T) {
 	}
 
 	// Pause the primary: the spare takes over and must authenticate.
-	common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(false),
-		common.PrivateKeyLength(), common.SignatureLength(false), true, true)
+	common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(),
+		common.PrivateKeyLength(), common.SignatureLength(), true, true)
 	t.Cleanup(func() {
-		common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(false),
-			common.PrivateKeyLength(), common.SignatureLength(false), false, true)
+		common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(),
+			common.PrivateKeyLength(), common.SignatureLength(), false, true)
 	})
 
 	reply = localCall(t, user, append([]byte("PEND"), user.MainAddress.GetBytes()...), false)

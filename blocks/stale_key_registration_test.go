@@ -215,7 +215,7 @@ func TestRegistrationPastTheKeyLimitIsHeldThenDropped(t *testing.T) {
 	fund(a.addr)
 	h := common.GetHeight()
 	for i := 2; i < common.MaxKeysPerIdentity-1; i++ {
-		if err := registerPubKey(enclosed(t, secondaryKey(t), a.addr, false), h, 1); err != nil {
+		if err := registerPubKey(enclosed(t, secondaryKey(t), a.addr, false), h, 1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	}

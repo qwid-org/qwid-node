@@ -233,8 +233,9 @@ func (tx *Transaction) verifyRecoveryReveal(msg []byte, sigName, sigName2 string
 	}
 	pk := tx.TxData.Pubkey
 	pkb := pk.GetBytes()
-	if !common.IsValidPubKeyLength(len(pkb), pk.Primary) {
-		return fmt.Errorf("revealed key length %d matches no active scheme", len(pkb))
+	// The revealed (new) key: of its slot's scheme as of the parent (GOV-04).
+	if !common.IsValidPubKeyLength(len(pkb), pk.Primary, sigName, sigName2) {
+		return fmt.Errorf("revealed key length %d is no key of its slot's scheme %s", len(pkb), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
 	}
 	pkAddr, acc, err := tx.revealedKey(asOf)
 	if err != nil {
@@ -480,6 +481,12 @@ func addressRevealSchemeRefusal(oldScheme, sigName, sigName2 string, asOf int64)
 func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc account.Account, asOf int64, sigName, sigName2 string) error {
 	if err := addressRevealSchemeRefusal(r.OldScheme, sigName, sigName2, asOf); err != nil {
 		return err
+	}
+	// The old key is a key of the scheme it names - one the chain retired,
+	// whose length need not be any slot's as of the parent (GOV-04) - never
+	// judged against the slots.
+	if l, err := oqs.PubKeyLength(r.OldScheme); err != nil || l != len(r.OldPub) {
+		return fmt.Errorf("the old key is %d bytes, no key of %q", len(r.OldPub), r.OldScheme)
 	}
 	if err := AddressOpeningRefusal(sender, acc, asOf); err != nil {
 		return err

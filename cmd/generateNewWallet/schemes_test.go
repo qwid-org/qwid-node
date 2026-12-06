@@ -87,7 +87,7 @@ func TestNewWalletPrintsItsIdentityWithoutANode(t *testing.T) {
 
 // Both keys, whatever is paused.
 func TestNewWalletHasBothKeysWithPrimaryPaused(t *testing.T) {
-	sig, pub, priv, sl := common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false)
+	sig, pub, priv, sl := common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength()
 	common.SetEncryption(sig, pub, priv, sl, true, true)
 	t.Cleanup(func() { common.SetEncryption(sig, pub, priv, sl, false, true) })
 	w, m := generatorWallet(t, common.SigName(), common.SigName2())

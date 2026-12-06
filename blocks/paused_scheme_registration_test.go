@@ -95,7 +95,7 @@ func signInAs(t *testing.T, tx *transactionsDefinition.Transaction, signer stage
 
 func registerKey(t *testing.T, pk common.PubKey) {
 	t.Helper()
-	if err := registerPubKeyAtHeight(pk, 0); err != nil {
+	if err := registerPubKeyAtHeight(pk, 0, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 }

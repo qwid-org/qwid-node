@@ -135,9 +135,9 @@ func FromBytesToEncryptionConfig(bb []byte, primary bool) (oqs.ConfigEnc, error)
 	// checks — for a header that says nothing more than "no change".
 	if len(bb) == 0 {
 		if primary {
-			return oqs.CreateEncryptionScheme(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused()), nil
+			return oqs.CreateEncryptionScheme(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused()), nil
 		}
-		return oqs.CreateEncryptionScheme(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2()), nil
+		return oqs.CreateEncryptionScheme(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2()), nil
 	}
 	return oqs.FromBytesToEncryptionConfig(bb[:])
 }

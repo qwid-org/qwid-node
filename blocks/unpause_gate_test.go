@@ -102,7 +102,7 @@ func TestUnpauseWithoutStakeIsRefused(t *testing.T) {
 func TestUnpauseProducerMustHoldAKeyOfTheScheme(t *testing.T) {
 	k := registeredStageBKey(t) // registers a key of the current primary scheme
 	cfg := func(paused bool) []byte {
-		return encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), paused)
+		return encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), paused)
 	}
 	parent := blockWithEnc(99, cfg(true), mayo5(t))
 	newBlock := blockWithEnc(100, cfg(false), mayo5(t))

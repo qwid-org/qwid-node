@@ -12,7 +12,7 @@ import (
 )
 
 func TestPlanRecoversTheUnregisteredSlotWithTheCurrentSecret(t *testing.T) {
-	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength(false)))
+	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength()))
 	c2, _ := w.RecoveryCommitmentAddress(2)
 	c3, _ := w.RecoveryCommitmentAddress(3)
 	p, err := Make(w, wallet.RegisteredKeys{HasPrimary: false, HasSecondary: true, RecoveryCommit: c2}, false, nil)
@@ -44,7 +44,7 @@ func TestPlanRecoversTheUnregisteredSlotWithTheCurrentSecret(t *testing.T) {
 }
 
 func TestPlanRefusesWhenNothingToRecover(t *testing.T) {
-	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength(false)))
+	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength()))
 	c0, _ := w.RecoveryCommitmentAddress(0)
 	if _, err := Make(w, wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true, RecoveryCommit: c0}, false, nil); err == nil {
 		t.Fatal("planned a recovery with both current keys registered")
@@ -58,7 +58,7 @@ func TestPlanRefusesWhenNothingToRecover(t *testing.T) {
 // recovery, even though its spare is not registered: the spare stays
 // unpublished on purpose, behind its committed address.
 func TestNothingToRecoverWithALiveRegisteredKey(t *testing.T) {
-	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength(false)))
+	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength()))
 	c0, _ := w.RecoveryCommitmentAddress(0)
 	var spare common.Address
 	spare.ByteValue[0] = 9
@@ -75,7 +75,7 @@ func TestNothingToRecoverWithALiveRegisteredKey(t *testing.T) {
 // Stage 2A: without the ChainTag no recovery secret derives, and a plan says
 // so - an address opening in particular must not go ahead without C_0.
 func TestPlanRefusedWithoutTag(t *testing.T) {
-	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength(false)))
+	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength()))
 	c0, _ := w.RecoveryCommitmentAddress(0)
 	common.ClearChainTagForTest(t)
 	if _, err := Make(w, wallet.RegisteredKeys{HasSecondary: true, RecoveryCommit: c0}, false, nil); !errors.Is(err, common.ErrChainTagUnset) {

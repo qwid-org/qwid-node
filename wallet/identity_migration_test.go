@@ -543,7 +543,7 @@ func TestCompleteIdentityKeysRefusesACompleteWallet(t *testing.T) {
 
 // Every creation path generates both keys, whatever is paused.
 func TestGenerateIdentityAccountsWithPrimaryPaused(t *testing.T) {
-	sig, pub, priv, sl := common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false)
+	sig, pub, priv, sl := common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength()
 	common.SetEncryption(sig, pub, priv, sl, true, true)
 	t.Cleanup(func() { common.SetEncryption(sig, pub, priv, sl, false, true) })
 	if !common.IsPaused() {

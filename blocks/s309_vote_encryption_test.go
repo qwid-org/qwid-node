@@ -12,7 +12,7 @@ import (
 // used to hand the config to the nonce service over an unbuffered channel, so
 // without that service running the block application blocked forever.
 func TestSetVoteEncryptionNeedsNoHelperGoroutine(t *testing.T) {
-	enc, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	enc, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	if err != nil {
 		t.Skipf("liboqs unavailable: %v", err)
 	}

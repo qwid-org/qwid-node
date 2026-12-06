@@ -434,9 +434,9 @@ const (
 func withSchemeChangeTarget(t *testing.T) {
 	t.Helper()
 	origSigName := common.SigName()
-	origPub := common.PubKeyLength(false)
+	origPub := common.PubKeyLength()
 	origPriv := common.PrivateKeyLength()
-	origSig := common.SignatureLength(false)
+	origSig := common.SignatureLength()
 	common.SetEncryption(schemeChangeTarget, schemeChangeTargetPubKeyLen, schemeChangeTargetPrivKeyLen, schemeChangeTargetSigLen, false, true)
 	t.Cleanup(func() {
 		common.SetEncryption(origSigName, origPub, origPriv, origSig, false, true)

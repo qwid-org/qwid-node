@@ -383,7 +383,7 @@ func n01Body(t *testing.T, marker byte) transactionsDefinition.Transaction {
 	t.Helper()
 	var sender, recipient common.Address
 	sender.ByteValue[0], recipient.ByteValue[0] = 0xAB, marker
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), sender)
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), sender)
 	if err != nil {
 		t.Fatal(err)
 	}

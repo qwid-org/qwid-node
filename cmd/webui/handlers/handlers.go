@@ -1554,13 +1554,13 @@ func GetEncryptionStatus(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]interface{}{
 		"primaryName":            common.SigName(),
 		"primaryPaused":          common.IsPaused(),
-		"primaryPubKeyLength":    common.PubKeyLength(false),
-		"primarySignatureLength": common.SignatureLength(false),
+		"primaryPubKeyLength":    common.PubKeyLength(),
+		"primarySignatureLength": common.SignatureLength(),
 
 		"secondaryName":            common.SigName2(),
 		"secondaryPaused":          common.IsPaused2(),
-		"secondaryPubKeyLength":    common.PubKeyLength2(false),
-		"secondarySignatureLength": common.SignatureLength2(false),
+		"secondaryPubKeyLength":    common.PubKeyLength2(),
+		"secondarySignatureLength": common.SignatureLength2(),
 
 		"votingWindow": common.VotingHeightDistance,
 	})

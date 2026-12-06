@@ -383,7 +383,7 @@ func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 	}
 	primary, spare := liveCfg(t)
 	parent := blockWithEnc(brk-1, primary, spare)
-	pause := blockWithEnc(brk, encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true), spare)
+	pause := blockWithEnc(brk, encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true), spare)
 	if !schemeBroken(pause, parent) {
 		t.Fatal("setup: the block does not mark a scheme as broken")
 	}

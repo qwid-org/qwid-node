@@ -125,6 +125,16 @@ type genesisIdentity struct {
 	address common.Address
 }
 
+// genesisSigNames are the signature schemes of genesis' two slots: the
+// compiled defaults (crypto/oqs NewConfigEnc1/2, from which common's init sets
+// the configuration a fresh node starts with); genesis.json names none. A
+// genesis key's length is judged against them (GOV-04), never against the
+// process-wide configuration, which on a node that has followed the chain
+// holds its later schemes.
+func genesisSigNames() (string, string) {
+	return oqs.NewConfigEnc1().SigName, oqs.NewConfigEnc2().SigName
+}
+
 // genesisKey decodes one public key of a genesis entry for its slot.
 func genesisKey(entry, field, keyHex string, primary bool) (common.PubKey, error) {
 	if keyHex == "" {
@@ -138,12 +148,14 @@ func genesisKey(entry, field, keyHex string, primary bool) (common.PubKey, error
 		return common.PubKey{}, fmt.Errorf("%s: %s is not hex (%d characters): %v - "+
 			"take the keys from go run ./cmd/genesisTool keys, not from the wallet file", entry, field, len(keyHex), err)
 	}
-	if !common.IsValidPubKeyLength(len(b), primary) {
+	sigName, sigName2 := genesisSigNames()
+	if !common.IsValidPubKeyLength(len(b), primary, sigName, sigName2) {
 		slot := "secondary"
 		if primary {
 			slot = "primary"
 		}
-		return common.PubKey{}, fmt.Errorf("%s: %s is %d bytes, which is no key of the %s scheme", entry, field, len(b), slot)
+		return common.PubKey{}, fmt.Errorf("%s: %s is %d bytes, which is no key of the %s scheme %s",
+			entry, field, len(b), slot, common.SchemeOfSlot(primary, sigName, sigName2))
 	}
 	id, err := common.PubKeyToAddress(b, primary)
 	if err != nil {
@@ -338,8 +350,9 @@ func validateGenesisLocks(g Genesis) error {
 // at height 0, never voidable, through the routine block application uses
 // (list entry and record for each, so the key lists name their owner).
 func registerGenesisIdentity(id genesisIdentity) error {
+	sigName, sigName2 := genesisSigNames()
 	for _, k := range []common.PubKey{id.first, id.second} {
-		if err := blocks.RegisterGenesisKey(k); err != nil {
+		if err := blocks.RegisterGenesisKey(k, sigName, sigName2); err != nil {
 			return fmt.Errorf("%s: cannot register key %s: %w", id.entry, k.Address.GetHex(), err)
 		}
 	}
@@ -495,11 +508,11 @@ func genesisRecipient(genTx GenesisTransactions) (common.Address, error) {
 // consensus parameters genesis sets (applyGenesisParams) and the database
 // not at all; root is the merkle root of the genesis transactions.
 func genesisBaseBlock(genesis Genesis, operator common.Address, root common.Hash) (blocks.BaseBlock, error) {
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	if err != nil {
 		return blocks.BaseBlock{}, fmt.Errorf("cannot generate encryption bytes: %w", err)
 	}
-	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
 	if err != nil {
 		return blocks.BaseBlock{}, fmt.Errorf("cannot generate encryption bytes: %w", err)
 	}

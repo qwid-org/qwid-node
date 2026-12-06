@@ -31,7 +31,7 @@ func storeLinkedChain(t *testing.T, top int64, commit func(h int64) bool) {
 		require.NoError(t, account.StoreStakingAccounts(h))
 		require.NoError(t, account.StoreDexAccounts(h))
 		require.NoError(t, blocks.CommitEVMState(h))
-		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), common.EmptyAddress())
+		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 		require.NoError(t, err)
 		bl := blocks.Block{
 			BaseBlock: blocks.BaseBlock{

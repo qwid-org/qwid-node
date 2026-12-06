@@ -115,7 +115,7 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
 
-		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), common.EmptyAddress())
+		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 		require.NoError(t, err)
 		bl := blocks.Block{
 			BaseBlock: blocks.BaseBlock{

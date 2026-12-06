@@ -46,7 +46,7 @@ func TestFirstKeyNeedNotDeriveItsIdentity(t *testing.T) {
 	}
 
 	pk := common.PubKey{Primary: false, MainAddress: identity}
-	if err := pk.Init(make([]byte, common.PubKeyLength2(false)), identity); err != nil {
+	if err := pk.Init(make([]byte, common.PubKeyLength2()), identity); err != nil {
 		t.Skipf("cannot build a secondary pubkey for the active scheme: %v", err)
 	}
 
@@ -58,7 +58,7 @@ func TestFirstKeyNeedNotDeriveItsIdentity(t *testing.T) {
 		t.Fatalf("test is void: the key derives the identity it names")
 	}
 
-	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("first registration was refused: %v", err)
 	}
 
@@ -77,7 +77,7 @@ func TestFirstKeyNeedNotDeriveItsIdentity(t *testing.T) {
 	}
 
 	// Re-applying the same block must not fail: a rewind replays it.
-	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("re-applying the same registration failed: %v", err)
 	}
 }

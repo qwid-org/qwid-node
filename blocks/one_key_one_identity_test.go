@@ -104,7 +104,7 @@ func TestBoundKeyIsRefusedInEveryShape(t *testing.T) {
 					}
 				}
 				// The key is bound elsewhere first (a forged vouch, at height 50).
-				if err := registerPubKey(enclosed(t, s.key, other, s.keyPrimary), 50, 1); err != nil {
+				if err := registerPubKey(enclosed(t, s.key, other, s.keyPrimary), 50, 1, common.SigName(), common.SigName2()); err != nil {
 					t.Fatal(err)
 				}
 				if voided {
@@ -126,7 +126,7 @@ func TestBoundKeyIsRefusedInEveryShape(t *testing.T) {
 					}
 				}
 				for _, voucher := range []byte{pubkeys.NotVoidable, pubkeys.Slot1, pubkeys.Slot2} {
-					if err := registerPubKey(enclosed(t, s.key, s.owner, s.keyPrimary), 60, voucher); err == nil {
+					if err := registerPubKey(enclosed(t, s.key, s.owner, s.keyPrimary), 60, voucher, common.SigName(), common.SigName2()); err == nil {
 						t.Fatalf("%s (voided %v): applying a registration of a key bound elsewhere did not fail (voucher slot %d)", name, voided, voucher)
 					}
 				}
@@ -170,7 +170,7 @@ func TestForgedVouchThenOpeningCannotLaunder(t *testing.T) {
 			t.Fatalf("the forger opened its own address with the key it vouched into the victim (pause flags %v)", f)
 		}
 	}
-	if err := registerPubKey(launder.TxData.Pubkey, 101, 0); err == nil {
+	if err := registerPubKey(launder.TxData.Pubkey, 101, 0, common.SigName(), common.SigName2()); err == nil {
 		t.Fatal("applying the laundering opening did not fail")
 	}
 	rec, _ := pubkeys.LoadPubKey(forger.k1.addr.GetBytes())
@@ -244,7 +244,7 @@ func TestHeldKeyMustNameItsIdentity(t *testing.T) {
 	logger.InitLogger()
 	owner := registeredStageBKey(t)
 	key := secondaryKey(t)
-	if err := registerPubKey(enclosed(t, key, owner.addr, false), 50, 0); err != nil {
+	if err := registerPubKey(enclosed(t, key, owner.addr, false), 50, 0, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	// A record that names another identity while the key sits in owner's list
@@ -252,7 +252,7 @@ func TestHeldKeyMustNameItsIdentity(t *testing.T) {
 	if err := StorePubKey(enclosed(t, key, testAddress(0x67), false)); err != nil {
 		t.Fatal(err)
 	}
-	if err := registerPubKey(enclosed(t, key, owner.addr, false), 60, 0); err == nil {
+	if err := registerPubKey(enclosed(t, key, owner.addr, false), 60, 0, common.SigName(), common.SigName2()); err == nil {
 		t.Fatal("a list entry whose record names another identity was re-registered")
 	}
 	rec, _ := pubkeys.LoadPubKey(key.addr.GetBytes())
@@ -312,7 +312,7 @@ func TestKeyListsNameTheirOwner(t *testing.T) {
 	planted := plantedSpare(t, victim) // height 100
 	// The opened identity tries to take the planted key and the victim's own.
 	for _, k := range []stageBKey{planted, *victim.spare} {
-		if err := registerPubKey(enclosed(t, k, o.id, false), 100, 0); err == nil {
+		if err := registerPubKey(enclosed(t, k, o.id, false), 100, 0, common.SigName(), common.SigName2()); err == nil {
 			t.Fatal("a key bound to the victim moved")
 		}
 	}

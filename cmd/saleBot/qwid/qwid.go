@@ -258,9 +258,9 @@ func CanSignWith(keys wallet.RegisteredKeys, w *wallet.Wallet, primaryPaused boo
 		return false
 	}
 	primary := !primaryPaused
-	pk, n, has := w.Account1.PublicKey.GetBytes(), common.PubKeyLength(false), keys.HasPrimary
+	pk, n, has := w.Account1.PublicKey.GetBytes(), common.PubKeyLength(), keys.HasPrimary
 	if !primary {
-		pk, n, has = w.Account2.PublicKey.GetBytes(), common.PubKeyLength2(false), keys.HasSecondary
+		pk, n, has = w.Account2.PublicKey.GetBytes(), common.PubKeyLength2(), keys.HasSecondary
 	}
 	if !has || len(pk) == 0 || len(pk) != n {
 		return false

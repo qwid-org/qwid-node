@@ -106,7 +106,7 @@ func TestInheritedSlotBlocksSpareReplacementGuard(t *testing.T) {
 			primaryOnlyStageBKey(t) // fresh registry
 			id := testAddress(7)
 			kx := freshPrimaryKey(t)
-			if err := registerPubKey(enclosed(t, kx, id, true), 100, c.kxSlots); err != nil {
+			if err := registerPubKey(enclosed(t, kx, id, true), 100, c.kxSlots, common.SigName(), common.SigName2()); err != nil {
 				t.Fatal(err)
 			}
 			chainedPrimary(t, id, kx, 150)
@@ -119,7 +119,7 @@ func TestInheritedSlotBlocksSpareReplacementGuard(t *testing.T) {
 				t.Fatalf("producer check: %v, want surviving=%v", err, c.survives)
 			}
 			hasKey := operatorHasKeySurvivingSpareBreak(151, 152)
-			if hasKey(id, true, common.PubKeyLength(false)) != c.survives {
+			if hasKey(id, true, common.PubKeyLength()) != c.survives {
 				t.Fatalf("quorum predicate disagrees, want surviving=%v", c.survives)
 			}
 		})
@@ -138,7 +138,7 @@ func TestRewindRestoresTheRevivedKeysSlotsExactly(t *testing.T) {
 		t.Fatalf("setup: record %x, want height 150 with slots 3", before)
 	}
 	replaceSpareAt(t, 151)
-	if err := registerPubKey(enclosed(t, ky, v.addr, true), 200, pubkeys.NotVoidable); err != nil {
+	if err := registerPubKey(enclosed(t, ky, v.addr, true), 200, pubkeys.NotVoidable, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	UnregisterPubKeysAboveHeight(151, 200)

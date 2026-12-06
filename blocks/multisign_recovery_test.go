@@ -16,7 +16,7 @@ import (
 // otherwise a confirmation of mainHash.
 func msTestTx(t *testing.T, nonce int64, mainHash common.Hash) transactionsDefinition.Transaction {
 	t.Helper()
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{

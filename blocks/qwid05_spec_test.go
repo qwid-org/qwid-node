@@ -16,7 +16,7 @@ import (
 )
 
 func policyTx(sender, recipient common.Address, escrowDelay int64, multisig uint8) transactionsDefinition.Transaction {
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	var signers [][common.AddressLength]byte
 	for i := 0; i < int(multisig); i++ {

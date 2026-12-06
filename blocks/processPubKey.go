@@ -95,14 +95,17 @@ func StorePubKey(pk common.PubKey) error {
 	return err
 }
 
-func StorePubKeyInPatriciaTrie(pk common.PubKey) error {
-	// QWID-2026-16 (defense in depth): reject a key whose byte length matches no
-	// active scheme even if it reached application. Transaction.Verify already
-	// gates this, but application must not depend on that alone — a key admitted
-	// through any other path (a future caller, a verification bug) would
-	// otherwise bloat the trie with unverifiable bytes.
-	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary) {
-		return fmt.Errorf("refusing to register pubkey of length %d matching no active scheme", len(pk.GetBytes()))
+func StorePubKeyInPatriciaTrie(pk common.PubKey, sigName, sigName2 string) error {
+	// QWID-2026-16 (defense in depth): reject a key whose byte length is not
+	// that of its slot's scheme even if it reached application.
+	// Transaction.Verify already gates this, but application must not depend
+	// on that alone — a key admitted through any other path (a future caller,
+	// a verification bug) would otherwise bloat the trie with unverifiable
+	// bytes. sigName/sigName2 are the schemes as of the parent (GOV-04;
+	// genesis: its own), never this process's configuration.
+	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
+		return fmt.Errorf("refusing to register pubkey of length %d, no key of the %s scheme",
+			len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
 	}
 	addresses, err := pubkeys.LoadAddresses(pk.MainAddress)
 	if err != nil {
@@ -182,6 +185,14 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey) error {
 
 // ProcessBlockPubKey : store pubkey on each transaction
 func ProcessBlockPubKey(block, lastBlock Block) error {
+	// A key's length is judged against the scheme of its slot as of the
+	// parent (GOV-04): the parent's header, never the process-wide
+	// configuration, which in a sync batch is the pre-batch one and on a
+	// restarted node lacks the history a continuous node went through.
+	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
+	if err != nil {
+		return fmt.Errorf("cannot read the schemes of block %d: %w", lastBlock.GetHeader().Height, err)
+	}
 	for _, txh := range block.TransactionsHashes {
 		t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], txh.GetBytes())
 		if err != nil {
@@ -234,7 +245,7 @@ func ProcessBlockPubKey(block, lastBlock Block) error {
 		}
 
 		height := block.GetHeader().Height
-		if err := registerPubKey(pk, height, keyRegistrationSlots(t, pk, height, lastBlock)); err != nil {
+		if err := registerPubKey(pk, height, keyRegistrationSlots(t, pk, height, lastBlock), sigName, sigName2); err != nil {
 			logger.GetLogger().Printf("ERROR: registering the key %s of identity %s from tx %s failed: %v",
 				pk.Address.GetHex(), pk.MainAddress.GetHex(), txh.GetHex(), err)
 			return err
@@ -319,16 +330,16 @@ func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock 
 
 // registerPubKeyAtHeight registers pk on its own authority (genesis keys,
 // tests): never voided.
-func registerPubKeyAtHeight(pk common.PubKey, height int64) error {
-	return registerPubKey(pk, height, pubkeys.NotVoidable)
+func registerPubKeyAtHeight(pk common.PubKey, height int64, sigName, sigName2 string) error {
+	return registerPubKey(pk, height, pubkeys.NotVoidable, sigName, sigName2)
 }
 
 // RegisterGenesisKey registers a key genesis names under its identity
 // (pk.MainAddress) at height 0, through the routine block application uses:
 // key record, list entry and registration record, never voidable (stage 2B,
 // design section 7). A key already bound to another identity is an error.
-func RegisterGenesisKey(pk common.PubKey) error {
-	return registerPubKeyAtHeight(pk, 0)
+func RegisterGenesisKey(pk common.PubKey, sigName, sigName2 string) error {
+	return registerPubKeyAtHeight(pk, 0, sigName, sigName2)
 }
 
 // registerPubKey registers pk as of block `height`: the key record, the
@@ -357,7 +368,10 @@ func RegisterGenesisKey(pk common.PubKey) error {
 // but in force nowhere, so registering it again is a new registration from
 // this height. The journal keeps the record it replaces, and a rewind puts
 // that back - the key is then voided again, as it was.
-func registerPubKey(pk common.PubKey, height int64, slots byte) error {
+func registerPubKey(pk common.PubKey, height int64, slots byte, sigName, sigName2 string) error {
+	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
+		return fmt.Errorf("key %s is %d bytes, no key of the %s scheme", pk.Address.GetHex(), len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
+	}
 	prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes())
 	if err == nil && !bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
 		return fmt.Errorf("key %s is bound to %s and cannot be registered for %s: the block check must refuse it",
@@ -372,22 +386,22 @@ func registerPubKey(pk common.PubKey, height int64, slots byte) error {
 			if err := StorePubKey(pk); err != nil {
 				return err
 			}
-			return StorePubKeyInPatriciaTrie(pk)
+			return StorePubKeyInPatriciaTrie(pk, sigName, sigName2)
 		}
-		return registerNew(pk, height, slots, pubkeys.RegistrationRecord(pk.Address))
+		return registerNew(pk, height, slots, pubkeys.RegistrationRecord(pk.Address), sigName, sigName2)
 	}
-	return registerNew(pk, height, slots, nil)
+	return registerNew(pk, height, slots, nil, sigName, sigName2)
 }
 
 // registerNew writes a registration from this height: the key record, the
 // list entry (kept when the key is a voided one of the identity's), the
 // registration record and the journal entry, which carries `replaced` - the
 // registration record of a voided key this revives, nil for a new key.
-func registerNew(pk common.PubKey, height int64, slots byte, replaced []byte) error {
+func registerNew(pk common.PubKey, height int64, slots byte, replaced []byte, sigName, sigName2 string) error {
 	if err := StorePubKey(pk); err != nil {
 		return err
 	}
-	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := StorePubKeyInPatriciaTrie(pk, sigName, sigName2); err != nil {
 		return err
 	}
 	if err := pubkeys.StoreRegistration(pk.Address, height, slots); err != nil {

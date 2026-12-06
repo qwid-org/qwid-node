@@ -59,7 +59,7 @@ func registerWalletKey(t *testing.T, w *wallet.Wallet, primary bool, height int6
 		t.Fatal(err)
 	}
 	pk.Primary, pk.Address, pk.MainAddress = primary, acc.Address, w.MainAddress
-	if err := registerPubKey(pk, height, pubkeys.NotVoidable); err != nil {
+	if err := registerPubKey(pk, height, pubkeys.NotVoidable, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 }

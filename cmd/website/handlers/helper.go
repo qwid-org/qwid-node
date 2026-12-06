@@ -77,10 +77,10 @@ func TestAndSetEncryption() {
 	usePrimary := reply[2] == 0
 
 	if usePrimary {
-		common.SetEncryption(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), false, true)
+		common.SetEncryption(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), false, true)
 		logger.GetLogger().Println("Encryption test: primary verified")
 	} else {
-		common.SetEncryption(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true, true)
+		common.SetEncryption(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true, true)
 		logger.GetLogger().Println("Encryption test: secondary verified (primary paused)")
 	}
 
