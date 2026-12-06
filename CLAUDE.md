@@ -173,7 +173,9 @@ for `MinNumberOfBlocksInStake` blocks (`ProducerStakeMatured`). A block's time
 may be at most `MaxBlockForwardInTime` (15 s) ahead of the validator's clock on
 EVERY path, sync included; live nodes hold a block from the near future until
 its second and leave one stamped more than 15 s ago to sync
-(`nonceService.liveAdoption`). Two blocks at one height on the same parent:
+(`nonceService.liveAdoption`); the bodies a held block lists are kept from the D0 sweep until 30 s
+past its second even if the pool releases them (`nonceService.holdLiveBlock`,
+`transactionsPool.HoldBodies`, bounded to 4 x `MaxTransactionsPerBlock` hashes). Two blocks at one height on the same parent:
 earlier second, then smaller ticket, then smaller hash (`BetterAtEqualHeight`);
 sync rewinds one block to take a better competing tip. A fork rewind (sync's
 equal-height and deeper-fork paths) passes a pre-rewind gate first (audit

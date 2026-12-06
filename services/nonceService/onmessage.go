@@ -302,7 +302,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						common.GetCurrentTimeStampInSecond()-newBlock.GetBlockTimeStamp())
 					return
 				} else if wait > 0 {
-					time.AfterFunc(time.Duration(wait)*time.Second, func() { OnMessage(addr, m) })
+					holdLiveBlock(newBlock, wait, func() { OnMessage(addr, m) })
 					return
 				}
 				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
@@ -399,6 +399,22 @@ func OnMessage(addr [4]byte, m []byte) {
 	default:
 	}
 }
+
+// holdLiveBlock processes a live block stamped wait seconds ahead of our
+// clock again at its second (retry). Until shortly after it, the sweep keeps
+// the bodies the block lists even if the pool releases them meanwhile
+// (stage 2C final, item 9): evicted and swept during the hold, a body was
+// gone when the block came to apply.
+func holdLiveBlock(block blocks.Block, wait int64, retry func()) {
+	now := time.Now()
+	d := time.Duration(wait) * time.Second
+	transactionsPool.PoolsTx.HoldBodies(block.TransactionsHashes, now, now.Add(d+heldBodyGrace))
+	time.AfterFunc(d, retry)
+}
+
+// heldBodyGrace is how long past its second a held block's bodies stay
+// kept: the retry waits for common.BlockMutex behind whatever runs then.
+const heldBodyGrace = 30 * time.Second
 
 // liveAdoption decides when a block received live for the next height is
 // processed: now (wait 0), after wait seconds (stamped ahead of our clock but
