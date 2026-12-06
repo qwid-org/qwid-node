@@ -337,7 +337,7 @@ func (tp *TransactionPool) PruneDeadKeyRegistrations(asOf int64, limit int) int 
 	tp.rwmutex.RUnlock()
 	dropped := 0
 	for _, tx := range check {
-		if transactionsDefinition.KeyRegistrationDead(tx, asOf) != nil {
+		if transactionsDefinition.KeyRegistrationDead(tx, asOf, common.IsPaused(), common.IsPaused2()) != nil {
 			tp.DropTransactionByHash(tx.Hash.GetBytes())
 			dropped++
 		}

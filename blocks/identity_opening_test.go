@@ -217,9 +217,10 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 	// Final fix wave N4: two openings of one identity with its two keys in
 	// one block. Applied in turn, the second overwrote the spare with the id
 	// of the key the first had just registered. One identity opens once per
-	// block: the block check refuses the second, the producer filter drops it
-	// (once the first applies it can never verify: its key is unregistered
-	// and the account open).
+	// block: the block check refuses the second, the producer filter holds it
+	// back, pooled, until the first lands (stage 2C task 1, M-2); then it can
+	// never verify (its key unregistered, the account open) and leaves the
+	// pool (TestSecondOpeningWithTheOtherKeyLeavesThePool).
 	t.Run("both keys, one block", func(t *testing.T) {
 		o := newOpeningIdentity(t)
 		freshPolicyPools(t)
@@ -240,8 +241,8 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 		if len(kept) != 1 || kept[0].Hash != a.Hash {
 			t.Fatalf("the producer filter kept %d openings of one identity, want the first only", len(kept))
 		}
-		if pooledNow(b) {
-			t.Fatal("the second opening of the identity stayed pooled")
+		if !pooledNow(b) {
+			t.Fatal("the second opening of the identity was dropped before the first was known to land")
 		}
 		if _, _, err := CheckBlockTransfers(childOf(last, a.Hash), last, nil, true); err != nil {
 			t.Fatalf("a block with one opening was refused: %v", err)

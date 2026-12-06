@@ -111,15 +111,29 @@ func (tx *Transaction) RegisteredKeyID(asOf int64) (common.Address, bool) {
 }
 
 // KeyRegistrationDead says why a pooled key-carrying transaction can never
-// verify again after block asOf (nil when it may; stage 2B final review I1):
-// its key is bound to another identity, or - for anything but a commitment
-// registration, which with a key in force is a commitment change - the key is
-// already in force for the sender. Reveals are judged by RevealCanNeverApply.
-// The producer filter and the post-block pool cleanup DROP such a
-// transaction: held back, it stayed pooled after the block that made it
-// unverifiable and broke the next candidate, for one fee per wasted block.
-// asOf is the registry's height (see pubkeys.BoundElsewhereAsOf).
-func KeyRegistrationDead(tx Transaction, asOf int64) error {
+// verify again after block asOf (nil when it may; stage 2B final review I1,
+// stage 2C task 1). It reads the facts Verify reads as of asOf, without the
+// signature, and says "dead" only where Verify refuses and no later block
+// can change the verdict short of a scheme change or pause flip, which
+// flushes the pool (ProcessBlockEncryption):
+//   - its key is bound to another identity;
+//   - anything but a commitment registration enclosing a key already in
+//     force for the sender (with a key in force a commitment registration is
+//     a commitment change, which stays alive);
+//   - a commitment registration from an identity that is no longer unopened,
+//     enclosing a key not in force for it (the identity's second opening
+//     with its other key, once the first applied);
+//   - a commitment registration from an opened identity signed in a paused
+//     slot (a commitment change is not pause-exempt; only an opening is);
+//   - a new key for an identity that already holds MaxKeysPerIdentity keys.
+//
+// Reveals are judged by RevealCanNeverApply. The producer filter and the
+// post-block pool cleanup DROP such a transaction: held back, it stayed
+// pooled after the block that made it unverifiable and broke the next
+// candidate. Pool admission would refuse it at this tip anyway. asOf is the
+// registry's height (see pubkeys.BoundElsewhereAsOf); primaryPaused and
+// secondaryPaused are the pause flags in force after block asOf.
+func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPaused bool) error {
 	if tx.IsRecoveryReveal() {
 		return nil
 	}
@@ -135,8 +149,25 @@ func KeyRegistrationDead(tx Transaction, asOf int64) error {
 	if keyBoundElsewhere(keyID, sender, asOf) {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
-	if !tx.IsCommitmentRegistration() && keyInForceFor(keyID, sender, asOf) {
-		return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
+	inForce := keyInForceFor(keyID, sender, asOf)
+	if !tx.IsCommitmentRegistration() {
+		if inForce {
+			return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
+		}
+	} else if !IdentityUnopened(sender, asOf) {
+		if !inForce {
+			return fmt.Errorf("%s is opened and key %s is not registered to it: no opening, no commitment change",
+				sender.GetHex(), keyID.GetHex())
+		}
+		if sig := tx.GetSignature().GetBytes(); len(sig) > 0 &&
+			((sig[0] == 0 && primaryPaused) || (sig[0] != 0 && secondaryPaused)) {
+			return fmt.Errorf("a commitment change of %s is signed in a paused slot", sender.GetHex())
+		}
+	}
+	if !inForce {
+		if held, herr := pubkeys.LoadAddressesAsOf(sender, asOf); herr == nil && len(held) >= common.MaxKeysPerIdentity {
+			return fmt.Errorf("%s already holds the maximum %d keys", sender.GetHex(), common.MaxKeysPerIdentity)
+		}
 	}
 	return nil
 }

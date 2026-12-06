@@ -222,18 +222,20 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// withdrawal may fit once rewards accrue.
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
-	// A block registers a key id at most once (KEYS-09). A later registration
-	// of a key an earlier candidate registers can never verify once that one
-	// applies - the key is then bound elsewhere, or in force for its sender -
-	// so it is dropped (final review I1); only the sender's own commitment
-	// registration with the key waits, pooled: it applies later as a
+	// A block registers a key id at most once (KEYS-09), and an identity
+	// opens once per block (N4). A later registration of a key an earlier
+	// candidate registers, and a second opening of one identity with its
+	// other key, wait pooled (M-2): the earlier one may still not land (the
+	// budget is cut after this filter, the candidate may lose). Once it
+	// does, the later one is dead and leaves the pool (KeyRegistrationDead,
+	// here and in the post-block cleanup), except the sender's own
+	// commitment registration with the key, which applies later as a
 	// commitment change.
 	registering := map[[common.AddressLength]byte]common.Address{}
-	// One identity opens once per block (N4): a second opening with the
-	// identity's OTHER key can never verify once the first applies (its key
-	// unregistered, the account open) - dropped. One with the same key is
-	// left to the registering rule below (it waits).
 	openedWith := map[[common.AddressLength]byte][common.AddressLength]byte{}
+	// The per-identity key limit as the block check counts it: keys held as
+	// of the parent plus the candidate's new keys of the sender.
+	newKeys := map[[common.AddressLength]byte]int{}
 	for _, tx := range txs {
 		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
 			continue
@@ -290,33 +292,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 		}
 		// A key registration that can never verify again leaves the pool
 		// (final review I1): held back, it broke the next candidate.
-		if err := transactionsDefinition.KeyRegistrationDead(tx, height-1); err != nil {
+		if err := transactionsDefinition.KeyRegistrationDead(tx, height-1, common.IsPaused(), common.IsPaused2()); err != nil {
 			logger.GetLogger().Printf("dropping key registration %s from pool: %v", tx.Hash.GetHex(), err)
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
 		}
-		if transactionsDefinition.OpensAccount(tx, height-1) {
-			sender := tx.GetSenderAddress().ByteValue
-			keyID, _ := common.PubKeyToAddress(tx.TxData.Pubkey.GetBytes(), tx.TxData.Pubkey.Primary)
-			if first, dup := openedWith[sender]; dup && first != keyID.ByteValue {
-				logger.GetLogger().Printf("dropping opening %s from pool: an earlier transaction of the candidate opens %x",
-					tx.Hash.GetHex(), sender)
-				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-				continue
-			} else if !dup {
-				openedWith[sender] = keyID.ByteValue
-			}
-		}
-		if keyID, ok := tx.RegisteredKeyID(height - 1); ok {
-			if first, dup := registering[keyID.ByteValue]; dup {
-				if first.ByteValue != tx.GetSenderAddress().ByteValue || !tx.IsCommitmentRegistration() {
-					logger.GetLogger().Printf("dropping key registration %s from pool: key %s is registered by an earlier transaction of the candidate",
-						tx.Hash.GetHex(), keyID.GetHex())
-					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-				}
-				continue
-			}
-			registering[keyID.ByteValue] = tx.GetSenderAddress()
+		if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
+			continue
 		}
 		target, isCancellation := tx.CancellationTarget()
 		if !isCancellation {
@@ -346,6 +328,50 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			tx.Hash.GetHex(), err)
 	}
 	return withoutRevealsOfRegistrants(kept)
+}
+
+// admitKeyRegistration reports whether tx may join the candidate under the
+// once-per-block key rules (KEYS-09, N4) and the per-identity key limit, and
+// only then records what it registers and opens (M-1: a transaction held back
+// by one rule marks nothing for the next). A transaction held back stays
+// pooled. asOf is the parent's height.
+func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
+	registering map[[common.AddressLength]byte]common.Address,
+	openedWith map[[common.AddressLength]byte][common.AddressLength]byte,
+	newKeys map[[common.AddressLength]byte]int) bool {
+	keyID, registers := tx.RegisteredKeyID(asOf)
+	if !registers {
+		return true
+	}
+	sender := tx.GetSenderAddress().ByteValue
+	if _, dup := registering[keyID.ByteValue]; dup {
+		logger.GetLogger().Printf("holding back key registration %s: key %s is registered by an earlier transaction of the candidate",
+			tx.Hash.GetHex(), keyID.GetHex())
+		return false
+	}
+	opens := transactionsDefinition.OpensAccount(tx, asOf)
+	if first, dup := openedWith[sender]; opens && dup && first != keyID.ByteValue {
+		logger.GetLogger().Printf("holding back opening %s: an earlier transaction of the candidate opens %x",
+			tx.Hash.GetHex(), sender)
+		return false
+	}
+	if _, counted := newKeys[sender]; !counted {
+		newKeys[sender] = 0
+		if held, err := pubkeys.LoadAddressesAsOf(tx.GetSenderAddress(), asOf); err == nil {
+			newKeys[sender] = len(held)
+		}
+	}
+	if newKeys[sender] >= common.MaxKeysPerIdentity {
+		logger.GetLogger().Printf("holding back key registration %s: %x would hold more than %d keys",
+			tx.Hash.GetHex(), sender, common.MaxKeysPerIdentity)
+		return false
+	}
+	newKeys[sender]++
+	registering[keyID.ByteValue] = tx.GetSenderAddress()
+	if opens {
+		openedWith[sender] = keyID.ByteValue
+	}
+	return true
 }
 
 // addressRevealStale evicts, and reports, an address reveal whose account has

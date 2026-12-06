@@ -321,11 +321,18 @@ func TestCommittedSpareAndVouchedOfOneKeyInABlock(t *testing.T) {
 	if len(kept) != 1 || kept[0].Hash != pure.Hash {
 		t.Fatalf("the producer filter kept %d registrations of the committed spare, want the pure one only", len(kept))
 	}
-	if pooledNow(vouched) {
-		t.Fatal("the vouched duplicate stayed pooled")
+	// Held back, pooled, until the pure one lands (stage 2C task 1, M-2);
+	// then it is dead and leaves the pool.
+	if !pooledNow(vouched) {
+		t.Fatal("the vouched duplicate was dropped before the pure registration was known to land")
 	}
 	h := common.GetHeight() + 1
 	applyAt(t, pure, h)
+	transactionsPool.PoolsTx.RemoveTransactionByHash(pure.Hash.GetBytes())
+	afterBlockPoolCleanup(h)
+	if pooledNow(vouched) {
+		t.Fatal("the vouched duplicate stayed pooled after the pure registration applied")
+	}
 	if got := pubkeys.VoucherSlots(spare.addr.GetBytes()); got != pubkeys.NotVoidable {
 		t.Fatalf("the committed spare registered with slots %d, want never voidable", got)
 	}
