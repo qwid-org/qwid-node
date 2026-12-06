@@ -1,0 +1,316 @@
+// Package keyactions is what the front ends (website, web UI, Qt wallet)
+// send to open an account or to add a key (stage 2B, design sections 2, 3
+// and 8). A public key travels only in a key registration (KEYS-09); the
+// front ends offer exactly two such actions, built here so their logic is
+// one and tested outside any GUI:
+//
+//   - the account's OPENING: one registration to common.RecoveryCommitAddress
+//     carrying whichever identity key belongs to a live scheme, its partner
+//     id and - only from a live scheme of a wallet with a recovery phrase -
+//     the recovery commitment C_0 (wallet.OpeningData). An identity that
+//     already has a key but no commitments sends the same shape as a
+//     commitment change, enclosing a key registered to it.
+//   - "Register key": the wallet's key the chain does not hold yet, either
+//     VOUCHED for by the identity's registered key of the other, live, slot
+//     (to common.KeyRegisterAddress with the key's proof of possession,
+//     transactionsDefinition.PrepareKeyRegistration), or - when the key is
+//     the committed spare and no live voucher exists - the committed spare's
+//     own pure registration, signed by itself.
+//
+// Nothing here sends: Build returns the hashed, unsigned transaction; the
+// front end signs it with Action.SignPrimary and submits it.
+package keyactions
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"math/rand"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/wallet"
+)
+
+// Kind names a key registration shape.
+type Kind string
+
+const (
+	// Opening opens an unopened account (no key in force, no commitments).
+	Opening Kind = "opening"
+	// CommitmentChange sets the first commitments of an identity that has a
+	// key but none; it encloses that registered key.
+	CommitmentChange Kind = "commitment change"
+	// Vouched registers a new key on the signature of a registered live key
+	// of the other slot, with the new key's proof of possession.
+	Vouched Kind = "vouched registration"
+	// CommittedSpare is the committed spare's own pure registration.
+	CommittedSpare Kind = "committed spare registration"
+)
+
+// Action is one key registration, ready to be built.
+type Action struct {
+	Kind Kind
+	// Key is the public key the transaction carries; it names the wallet's
+	// identity.
+	Key common.PubKey
+	// SignPrimary is the slot whose key signs the transaction.
+	SignPrimary bool
+	// Recipient is the transaction's recipient as sent: the commitment
+	// address, the key-register address, or the sender itself.
+	Recipient common.Address
+	// OptData is the commitment data (partner/spare id [‖ C]); empty for a
+	// pure registration, and filled with the proof of possession by Build for
+	// a vouched one.
+	OptData []byte
+	// Note says, for the user, what the transaction does.
+	Note string
+}
+
+// PUBARequest is the PUBA request line for w's identity that also asks the
+// node which of w's two current keys are bound to another identity
+// (wallet.RegisteredKeys.BoundElsewhere).
+func PUBARequest(w *wallet.Wallet) []byte {
+	return append([]byte("PUBA"), wallet.PUBAPayload(w.MainAddress, w.Account1.Address, w.Account2.Address)...)
+}
+
+// Unopened reports whether the node says the identity has no key in force
+// and no commitments: its next key registration is its opening.
+func Unopened(keys wallet.RegisteredKeys) bool {
+	return len(keys.Keys) == 0 && !keys.AnyPrimary && !keys.AnySecondary && !keys.HasCommitments()
+}
+
+func slotName(primary bool) string {
+	if primary {
+		return "primary"
+	}
+	return "secondary"
+}
+
+func slotPaused(primary, primaryPaused, secondaryPaused bool) bool {
+	if primary {
+		return primaryPaused
+	}
+	return secondaryPaused
+}
+
+func walletAccount(w *wallet.Wallet, primary bool) wallet.Account {
+	if primary {
+		return w.Account1
+	}
+	return w.Account2
+}
+
+// ownKey is the wallet's current key of a slot, naming the wallet's identity.
+func ownKey(w *wallet.Wallet, primary bool) common.PubKey {
+	k := walletAccount(w, primary).PublicKey
+	k.Primary = primary
+	k.MainAddress = w.MainAddress
+	return k
+}
+
+// recoveryCommitment is C_0 of a wallet with a phrase, nil without one; any
+// other derivation failure (the ChainTag not known yet) is an error, so no
+// opening of a phrase wallet goes out without it (stage 2A, GENESIS-02).
+func recoveryCommitment(w *wallet.Wallet) ([]byte, error) {
+	c, err := w.RecoveryCommitmentAddress(0)
+	switch {
+	case err == nil:
+		return c.GetBytes(), nil
+	case errors.Is(err, wallet.ErrNoRecoveryPhrase):
+		return nil, nil
+	}
+	return nil, fmt.Errorf("cannot derive the recovery commitment: %w", err)
+}
+
+// AccountOpening is the registration that gives the identity its spare
+// cover: the opening of an unopened account, or the commitment change of an
+// identity with a key but no commitments. An identity with any commitment
+// needs neither (error).
+//
+// The opening carries the identity key of the live slot (the second while the
+// primary is paused), or the other identity key when the node reports that
+// one bound to another identity (a squatted key: the owner opens with its
+// other key). Its partner id is the other identity key. C_0 is attached only
+// when the signing key's scheme is live and the wallet has a phrase.
+func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (Action, error) {
+	if keys.HasCommitments() {
+		return Action{}, fmt.Errorf("this account already has a commitment; it needs no opening")
+	}
+	if !Unopened(keys) {
+		return commitmentChange(w, keys, primaryPaused, secondaryPaused)
+	}
+	var lastErr error
+	for _, preferSecondary := range []bool{primaryPaused, !primaryPaused} {
+		key, partner, err := w.OpeningKey(preferSecondary)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if keys.KeyBoundElsewhere(key.Address.ByteValue) {
+			lastErr = fmt.Errorf("the wallet's %s key %s is bound to another identity on chain", slotName(key.Primary), key.Address.GetHex())
+			continue
+		}
+		var rec []byte
+		if !slotPaused(key.Primary, primaryPaused, secondaryPaused) {
+			if rec, err = recoveryCommitment(w); err != nil {
+				return Action{}, err
+			}
+		}
+		recipient, opt := transactionsDefinition.CommitmentRegistration(partner, rec)
+		note := "This registration opens your account with your " + slotName(key.Primary) + " key (" +
+			key.Address.GetHex() + "); it names your other key's address (" + partner.GetHex() +
+			") as the spare without publishing that key"
+		if rec != nil {
+			note += ", and attaches your recovery commitment"
+		}
+		return Action{Kind: Opening, Key: key, SignPrimary: key.Primary, Recipient: recipient, OptData: opt,
+			Note: note + ". Fee only."}, nil
+	}
+	return Action{}, fmt.Errorf("no key of this wallet can open its account: %v", lastErr)
+}
+
+// commitmentChange: an identity with a key in force but no commitments sends
+// the opening's shape as a commitment change. Its enclosed key must be one
+// registered to it, of a live scheme (a paused scheme sets no commitment);
+// the spare is the wallet's key of the other slot.
+func commitmentChange(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (Action, error) {
+	for _, primary := range []bool{true, false} {
+		if slotPaused(primary, primaryPaused, secondaryPaused) {
+			continue
+		}
+		acc := walletAccount(w, primary)
+		if len(acc.PublicKey.GetBytes()) == 0 || !keys.HasKey(acc.Address.ByteValue, primary) {
+			continue
+		}
+		spare := walletAccount(w, !primary).Address
+		var zero [common.AddressLength]byte
+		if spare.ByteValue == zero {
+			return Action{}, fmt.Errorf("the wallet has no %s key to name as its spare", slotName(!primary))
+		}
+		rec, err := recoveryCommitment(w)
+		if err != nil {
+			return Action{}, err
+		}
+		recipient, opt := transactionsDefinition.CommitmentRegistration(spare, rec)
+		return Action{Kind: CommitmentChange, Key: ownKey(w, primary), SignPrimary: primary, Recipient: recipient,
+			OptData: opt, Note: "Your account has a registered key but no spare: this commits to your " +
+				slotName(!primary) + " key's address (" + spare.GetHex() + ") as the spare, without publishing it. Fee only."}, nil
+	}
+	return Action{}, fmt.Errorf("none of this wallet's keys registered on chain belongs to a live signature scheme, " +
+		"which alone may set a spare commitment; wait until its scheme is un-paused")
+}
+
+// RegisterKey is the one action that adds a key. An unopened account is
+// opened (the opening registers its key). Otherwise it registers the wallet's
+// key the chain does not hold for the identity yet - after a voted scheme
+// change, or the second identity key so it can sign:
+//
+//   - vouched for by the identity's newest registered key of the other slot,
+//     when that is the wallet's key and its scheme is live;
+//   - otherwise, when the key is the committed spare (SpareCommit in force),
+//     its own pure registration signed by itself (pause-exempt);
+//   - otherwise an error saying why no registration can work now.
+func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (Action, error) {
+	if Unopened(keys) {
+		return AccountOpening(w, keys, primaryPaused, secondaryPaused)
+	}
+	var reasons []string
+	candidates := 0
+	for _, primary := range []bool{true, false} {
+		acc := walletAccount(w, primary)
+		if len(acc.PublicKey.GetBytes()) == 0 || keys.HasKey(acc.Address.ByteValue, primary) {
+			continue
+		}
+		candidates++
+		if keys.KeyBoundElsewhere(acc.Address.ByteValue) {
+			reasons = append(reasons, fmt.Sprintf("your %s key %s is bound to another identity on chain; generate another key of that scheme",
+				slotName(primary), acc.Address.GetHex()))
+			continue
+		}
+		voucher := walletAccount(w, !primary)
+		newest, ok := keys.NewestKey(!primary)
+		voucherLive := ok && newest == voucher.Address.ByteValue && !slotPaused(!primary, primaryPaused, secondaryPaused)
+		var zero [common.AddressLength]byte
+		committed := keys.SpareCommit.ByteValue != zero && keys.SpareCommit.ByteValue == acc.Address.ByteValue
+		key := ownKey(w, primary)
+		switch {
+		case voucherLive:
+			return Action{Kind: Vouched, Key: key, SignPrimary: !primary, Recipient: common.KeyRegisterAddress,
+				Note: "Registers your " + slotName(primary) + " key (" + acc.Address.GetHex() + "), vouched for by your registered " +
+					slotName(!primary) + " key, with the new key's proof of possession; sent to the key-register address " +
+					common.KeyRegisterAddress.GetHex() + ". Fee only."}, nil
+		case committed:
+			return Action{Kind: CommittedSpare, Key: key, SignPrimary: primary, Recipient: w.MainAddress,
+				Note: "Registers your committed spare key (" + acc.Address.GetHex() + "), signed by itself: your account " +
+					"committed to its address, so no other key has to vouch for it. Sent to your own address, amount 0. Fee only."}, nil
+		case !ok || newest != voucher.Address.ByteValue:
+			reasons = append(reasons, fmt.Sprintf("your %s key needs your registered %s key to vouch for it, and this wallet's %s key is not the one registered on chain",
+				slotName(primary), slotName(!primary), slotName(!primary)))
+		default:
+			reasons = append(reasons, fmt.Sprintf("your %s key needs your %s key to vouch for it, and that scheme is paused - a paused scheme vouches for no key; wait until it is un-paused",
+				slotName(primary), slotName(!primary)))
+		}
+	}
+	if candidates == 0 {
+		return Action{}, fmt.Errorf("both keys of this wallet are registered on chain; there is no key to register")
+	}
+	return Action{}, fmt.Errorf("no key registration can work now: %s", joinReasons(reasons))
+}
+
+func joinReasons(r []string) string {
+	var b bytes.Buffer
+	for i, s := range r {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(s)
+	}
+	return b.String()
+}
+
+// Build assembles the action's transaction from w's identity at height:
+// a vouched registration gets its proof of possession (signed here with the
+// new key), the declared gas is the estimate and, from an escrow or multisig
+// account, the fee covers the hold (acctReply: the node's account record of
+// the sender; keys: its PUBA answer, which tells an opening - never held -
+// from a commitment change). The transaction is hashed, not signed: the
+// front end signs it in slot a.SignPrimary.
+func Build(w *wallet.Wallet, a Action, keys wallet.RegisteredKeys, height int64, acctReply []byte) (transactionsDefinition.Transaction, error) {
+	recipient, opt := a.Recipient, a.OptData
+	if a.Kind == Vouched {
+		// PrepareKeyRegistration turns a pure registration signed in the
+		// other slot into the vouched one, proof of possession included.
+		recipient, opt = w.MainAddress, nil
+	}
+	tx := transactionsDefinition.Transaction{
+		TxData: transactionsDefinition.TxData{
+			Recipient:                  recipient,
+			OptData:                    append([]byte{}, opt...),
+			Pubkey:                     a.Key,
+			DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
+		},
+		TxParam: transactionsDefinition.TxParam{
+			ChainID:     common.GetChainID(),
+			Sender:      w.MainAddress,
+			SendingTime: common.GetCurrentTimeStampInSecond(),
+			Nonce:       common.RandomNonce(),
+		},
+		GasPrice: int64(rand.Intn(0x0000000f)) + 1,
+	}
+	if err := transactionsDefinition.PrepareKeyRegistration(&tx, w, a.SignPrimary); err != nil {
+		return transactionsDefinition.Transaction{}, err
+	}
+	if !tx.IsKeyRegistration() {
+		return transactionsDefinition.Transaction{}, fmt.Errorf("internal error: the %s is not a key registration", a.Kind)
+	}
+	tx.GasUsage = tx.GasUsageEstimate()
+	tx.Height = height
+	if err := transactionsDefinition.ApplyHoldFeeFromAccountAndKeys(&tx, acctReply, keys); err != nil {
+		return transactionsDefinition.Transaction{}, err
+	}
+	if err := tx.CalcHashAndSet(); err != nil {
+		return transactionsDefinition.Transaction{}, fmt.Errorf("failed to calculate hash: %w", err)
+	}
+	return tx, nil
+}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
 // Pending pools a transaction enters when its block is applied.
@@ -147,6 +148,26 @@ func ApplyHoldFeeFromAccount(tx *Transaction, acctReply []byte) error {
 	}
 	exists := acc.Address == tx.TxParam.Sender.ByteValue
 	if tx.IsCommitmentRegistration() && (!exists || !acc.HasCommitments()) {
+		return nil
+	}
+	return ApplyHoldFee(tx, RequiredHoldFee(*tx, acc, exists))
+}
+
+// ApplyHoldFeeFromAccountAndKeys is ApplyHoldFeeFromAccount for a key
+// registration whose sender the node has also described with PUBA (keys): a
+// commitment registration is the account's opening - never held, no hold fee
+// - only when the identity has no key in force and no commitment (design
+// section 2). A commitment change from an escrow or multisig account that
+// has a key but no commitment (a genesis operator's) pays its hold, which
+// the account record alone cannot tell.
+func ApplyHoldFeeFromAccountAndKeys(tx *Transaction, acctReply []byte, keys wallet.RegisteredKeys) error {
+	var acc account.Account
+	if err := acc.Unmarshal(acctReply); err != nil {
+		return nil
+	}
+	exists := acc.Address == tx.TxParam.Sender.ByteValue
+	opening := len(keys.Keys) == 0 && !keys.AnyPrimary && !keys.AnySecondary && !keys.HasCommitments()
+	if tx.IsCommitmentRegistration() && opening {
 		return nil
 	}
 	return ApplyHoldFee(tx, RequiredHoldFee(*tx, acc, exists))
