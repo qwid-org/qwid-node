@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -293,4 +294,22 @@ func TestStartUpRefusesAnUncommittedGenesis(t *testing.T) {
 	h, err = checkMainChain()
 	require.NoError(t, err)
 	require.Equal(t, int64(0), h)
+}
+
+// Fix round 2, B: a failed read of the chain height is returned as such,
+// before the genesis check - never "the genesis state was not committed",
+// which offers to delete a healthy database.
+func TestStartUpReportsAnUnreadableChainHeight(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withTempDB(t)
+	storeEVMChain(t, 10, func(int64) bool { return true })
+	saved := lastStoredHeight
+	lastStoredHeight = func() (int64, error) { return 0, errors.New("injected read failure") }
+	t.Cleanup(func() { lastStoredHeight = saved })
+
+	_, err := checkMainChain()
+	require.Error(t, err)
+	require.True(t, errors.Is(err, errChainHeightUnreadable), "error %v", err)
+	require.NotContains(t, err.Error(), "delete")
 }

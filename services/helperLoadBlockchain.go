@@ -117,6 +117,15 @@ func activateWalletFromBlock(height int64) {
 // stops the node instead.
 var errTipSchemesUnreadable = errors.New("cannot install the signature schemes of the tip block")
 
+// errChainHeightUnreadable: start-up could not read the height of the stored
+// chain (fix round 2, B). It says nothing about the chain, so it is never
+// answered with the offer to delete the database.
+var errChainHeightUnreadable = errors.New("cannot read the chain height")
+
+// lastStoredHeight reads the stored chain's height; a variable only so a test
+// can fail the read.
+var lastStoredHeight = blocks.LastHeightStoredInBlocks
+
 // checkMainChain returns the height the node should start from. When the local
 // tip is inconsistent it rewinds up to common.MaxStartupRewind blocks to the
 // deepest consistent height; anything beyond that is left to the sync service.
@@ -129,9 +138,11 @@ func checkMainChain() (int64, error) {
 		return -1, fmt.Errorf("cannot load genesis block: %w", err)
 	}
 
-	height, err := blocks.LastHeightStoredInBlocks()
+	height, err := lastStoredHeight()
 	if err != nil {
-		logger.GetLogger().Println(err)
+		// Before the genesis check below: a failed read is not a chain of
+		// height 0 whose genesis state is missing.
+		return -1, fmt.Errorf("%w: %v", errChainHeightUnreadable, err)
 	}
 	logger.GetLogger().Println("blocks.LastHeightStoredInBlocks() height: ", height)
 	if height <= 0 {
@@ -210,6 +221,11 @@ func installTipSchemes(height int64) error {
 
 func SetBlockHeightAfterCheck() {
 	height, err := checkMainChain()
+	if errors.Is(err, errChainHeightUnreadable) {
+		// Neither the wipe prompt nor genesis initialisation: the database
+		// may be sound, only unreadable right now.
+		logger.GetLogger().Fatal(err, " - the node stops; check the database and start it again.")
+	}
 	if errors.Is(err, errTipSchemesUnreadable) {
 		// Not the wipe prompt below: the database may be sound and the
 		// block only unreadable to this build.
