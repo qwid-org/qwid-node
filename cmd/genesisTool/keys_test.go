@@ -31,3 +31,17 @@ func TestKeysOfPrintsTheIdentityOfTheTwoKeys(t *testing.T) {
 		t.Fatalf("a wallet whose address is one key's id was accepted: %v", err)
 	}
 }
+
+// The mining node signs with wallet 0: keys of any other wallet come with a
+// warning that names wallet 0 and the procedure.
+func TestKeysWarnsForAWalletOtherThanZero(t *testing.T) {
+	if w := nodeWalletWarning(0); w != "" {
+		t.Fatalf("wallet 0 got a warning: %s", w)
+	}
+	w := nodeWalletWarning(3)
+	for _, want := range []string{"wallet 3", "wallet 0", "docs/genesis-procedure.md"} {
+		if !strings.Contains(w, want) {
+			t.Fatalf("the warning for wallet 3 does not say %q: %s", want, w)
+		}
+	}
+}

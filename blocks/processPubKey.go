@@ -351,9 +351,9 @@ func registerPubKey(pk common.PubKey, height int64, voucherSlot byte) error {
 			pk.Address.GetHex(), prev.MainAddress.GetHex(), pk.MainAddress.GetHex())
 	}
 	// Held: the record names the identity and the key is in its list. A
-	// record naming it without a list entry is what a genesis transaction
-	// leaves (it stores the recipient's key record only): that registers as
-	// new, as it always did.
+	// record naming it without a list entry is not written by any path (a
+	// genesis transaction used to leave one, stage 2B removed that); should a
+	// local database still hold one, it registers as new.
 	if err == nil && pubkeys.IsRegisteredUnder(pk.MainAddress, pk.Address) {
 		if !pubkeys.VoidedAsOf(pk.Address.GetBytes(), height-1) {
 			if err := StorePubKey(pk); err != nil {

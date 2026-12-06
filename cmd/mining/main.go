@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -338,12 +337,18 @@ func printGenesisKeys() {
 	}
 
 	log := logger.GetLogger()
+	// The same check as go run ./cmd/genesisTool keys: the account printed is
+	// the identity of the two keys, and a wallet whose address is not that
+	// identity gets no entry to paste.
+	k, err := genesis.KeysOfWallet(w)
+	if err != nil {
+		log.Println("no genesis keys to print:", err)
+		return
+	}
 	log.Println("=========== GENESIS KEYS (hex — paste straight into genesis config) ===========")
-	// The account is the identity of the two keys (stage 2B): genesis refuses
-	// a staking entry whose account is anything else.
-	log.Printf("  \"account\":   \"%s\"", w.MainAddress.GetHex())
-	log.Printf("  \"pub_key\":   \"%s\"   (%s)", hex.EncodeToString(w.Account1.PublicKey.ByteValue), w.SigName)
-	log.Printf("  \"pub_key_2\": \"%s\"   (%s)", hex.EncodeToString(w.Account2.PublicKey.ByteValue), w.SigName2)
+	log.Printf("  \"account\":   \"%s\"", k.Account)
+	log.Printf("  \"pub_key\":   \"%s\"   (%s)", k.PubKey, w.SigName)
+	log.Printf("  \"pub_key_2\": \"%s\"   (%s)", k.PubKey2, w.SigName2)
 	log.Println("  (the genesis operator uses pub_key / pub_key_2 as operator_pub_key / operator_pub_key_2)")
 	log.Println("==============================================================================")
 }

@@ -55,7 +55,7 @@ func loadOperatorWallet(t *testing.T, n uint8, password string) *wallet.Wallet {
 // the genesis (operator keys, delegated account 1), the second stakes in
 // delegated account 2, and two genesis transactions pay the second operator
 // and a bare address.
-func procedureConfig(op, second genesisKeys, bare common.Address) genesis.Genesis {
+func procedureConfig(op, second genesis.WalletKeys, bare common.Address) genesis.Genesis {
 	return genesis.Genesis{
 		Timestamp:               1_765_000_000,
 		ChainID:                 23,
@@ -144,7 +144,7 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		k genesisKeys
+		k genesis.WalletKeys
 		w *wallet.Wallet
 	}{{k0, w0}, {k1, w1}} {
 		want := common.IdentityAddress(c.w.Account1.Address, c.w.Account2.Address)

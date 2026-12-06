@@ -10,12 +10,15 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 	"github.com/qwid-org/qwid-node/wallet"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -178,6 +181,39 @@ func genesisIdentityOf(entry, firstHex, secondHex string) (genesisIdentity, erro
 func IdentityFromKeys(firstHex, secondHex string) (common.Address, error) {
 	id, err := genesisIdentityOf("keys", firstHex, secondHex)
 	return id.address, err
+}
+
+// WalletKeys is a wallet's genesis entry, what an operator sends the chain
+// owner: the fields of its staking entry. The genesis operator's PubKey and
+// PubKey2 are also operator_pub_key and operator_pub_key_2.
+type WalletKeys struct {
+	Account string `json:"account"`
+	PubKey  string `json:"pub_key"`
+	PubKey2 string `json:"pub_key_2"`
+}
+
+// KeysOfWallet is w's genesis entry: its two public keys (hex) and the
+// identity they make, which must be the wallet's address - a wallet still on
+// another address would put an identity into the config that its node does
+// not sign as.
+func KeysOfWallet(w *wallet.Wallet) (WalletKeys, error) {
+	if w == nil {
+		return WalletKeys{}, fmt.Errorf("no wallet")
+	}
+	k := WalletKeys{
+		PubKey:  hex.EncodeToString(w.Account1.PublicKey.GetBytes()),
+		PubKey2: hex.EncodeToString(w.Account2.PublicKey.GetBytes()),
+	}
+	id, err := IdentityFromKeys(k.PubKey, k.PubKey2)
+	if err != nil {
+		return WalletKeys{}, fmt.Errorf("wallet %d: %w", w.WalletNumber, err)
+	}
+	if id.ByteValue != w.MainAddress.ByteValue {
+		return WalletKeys{}, fmt.Errorf("wallet %d: its address %s is not the identity %s of its two keys",
+			w.WalletNumber, w.MainAddress.GetHex(), id.GetHex())
+	}
+	k.Account = id.GetHex()
+	return k, nil
 }
 
 // deriveGenesisIdentities derives the operator's identity and that of every
@@ -607,7 +643,80 @@ func SignConfig(g *Genesis, w *wallet.Wallet) ([32]byte, error) {
 		return [32]byte{}, fmt.Errorf("the genesis header signature does not verify with operator_pub_key")
 	}
 	g.Signature = sig.GetHex()
+	// Refuse now what the node would refuse at start: verify the signed
+	// config the way CreateBlockFromGenesis does, on a registry of its own.
+	if err := verifyAsNode(*g, op); err != nil {
+		return [32]byte{}, err
+	}
 	return tag, nil
+}
+
+// verifyAsNode checks a signed config's genesis transactions and header the
+// way a node starting from it does (GenesisTransaction's VerifyGenesis, the
+// header's Verify), against a temporary key registry holding the operator's
+// keys as genesis registers them. It swaps the process's database and key
+// registry while it runs, so it is for a process that has neither open (the
+// signing tool) or a test. The header is checked only when signed; the
+// consensus parameters (applyGenesisParams) must be set, and for the header
+// the ChainTag too.
+func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
+	dir, err := os.MkdirTemp("", "qwid-genesis-check-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	pdb, err := (&database.BlockchainDB{}).InitPermanent(filepath.Join(dir, "blockchain"))
+	if err != nil {
+		return fmt.Errorf("cannot open a temporary registry to check the config: %w", err)
+	}
+	savedDB, savedTrie := database.MainDB, pubkeys.GlobalMerkleTree
+	defer func() {
+		pdb.Close()
+		database.MainDB, pubkeys.GlobalMerkleTree = savedDB, savedTrie
+	}()
+	database.MainDB = pdb
+	pubkeys.InitPermanentTrie()
+	if err := registerGenesisIdentity(op); err != nil {
+		return err
+	}
+	hashes := make([][]byte, 0, len(g.Transactions))
+	for i, genTx := range g.Transactions {
+		recipient, err := genesisRecipient(genTx)
+		if err != nil {
+			return fmt.Errorf("transactions[%d]: %w", i, err)
+		}
+		tx, err := buildGenesisTransaction(op.address, recipient, genTx, int64(i), g.Timestamp)
+		if err != nil {
+			return fmt.Errorf("transactions[%d]: %w", i, err)
+		}
+		if tx.Signature, err = common.GetSignatureFromString(genTx.Signature, op.address); err != nil {
+			return fmt.Errorf("transactions[%d]: signature: %w", i, err)
+		}
+		if !tx.VerifyGenesis(common.SigName(), common.SigName2(), false, false) {
+			return fmt.Errorf("transactions[%d] (account %s) does not verify as the node verifies it "+
+				"(is the recipient an ordinary address, not a delegated, reward or DEX account?)", i, genTx.Account)
+		}
+		hashes = append(hashes, tx.Hash.GetBytes())
+	}
+	if g.Signature == "" {
+		return nil
+	}
+	root, err := genesisMerkleRoot(hashes)
+	if err != nil {
+		return err
+	}
+	bb, err := genesisBaseBlock(g, op.address, root)
+	if err != nil {
+		return err
+	}
+	bh := bb.BaseHeader
+	if bh.Signature, err = common.GetSignatureFromString(g.Signature, op.address); err != nil {
+		return fmt.Errorf("header signature: %w", err)
+	}
+	if !bh.Verify(common.SigName(), common.SigName2(), false, false) {
+		return fmt.Errorf("the genesis header signature does not verify as the node verifies it")
+	}
+	return nil
 }
 
 // genesisMerkleRoot is the root BuildMerkleTree gives the genesis
@@ -770,7 +879,8 @@ func Load(path string) (Genesis, error) {
 
 	op, _, err := deriveGenesisIdentities(genesis)
 	if err != nil {
-		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)
+		return Genesis{}, fmt.Errorf("genesis config %s: %w (a config from before stage 2B identity "+
+			"addresses must be regenerated: docs/genesis-procedure.md)", path, err)
 	}
 
 	mainWallet := wallet.GetActiveWallet()

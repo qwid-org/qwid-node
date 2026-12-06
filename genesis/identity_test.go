@@ -129,6 +129,19 @@ func TestGenesisRefusesMissingSecondKey(t *testing.T) {
 		t.Fatalf("an operator without operator_pub_key_2 was not refused by name: %v", err)
 	}
 
+	// A pre-2B config fails like this; the refusal sends the reader to the
+	// procedure that regenerates it.
+	if _, err := loadConfig(t, g); err == nil || !strings.Contains(err.Error(), "docs/genesis-procedure.md") {
+		t.Fatalf("the refusal does not point to docs/genesis-procedure.md: %v", err)
+	}
+
+	// A primary-scheme key in the second key's place is not a pair either.
+	g = identityConfig(op, other)
+	g.OperatorPubKey2 = other.first
+	if _, err := loadConfig(t, g); err == nil || !strings.Contains(err.Error(), "operator_pub_key_2") {
+		t.Fatalf("a primary-scheme key as operator_pub_key_2 was not refused by name: %v", err)
+	}
+
 	g = identityConfig(op, other)
 	g.StakedBalances[1].PubKey2 = ""
 	if _, err := loadConfig(t, g); err == nil || !strings.Contains(err.Error(), "staked_balances[1]") ||

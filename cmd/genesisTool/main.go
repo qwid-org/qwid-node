@@ -22,7 +22,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -96,6 +95,9 @@ func runKeys(n uint8, out string) error {
 	if err != nil {
 		return err
 	}
+	if warn := nodeWalletWarning(n); warn != "" {
+		fmt.Fprintln(os.Stderr, warn)
+	}
 	b, err := json.MarshalIndent(k, "", "    ")
 	if err != nil {
 		return err
@@ -125,32 +127,20 @@ func runSign(in, out string, n uint8) error {
 	return nil
 }
 
-// genesisKeys is what an operator sends the chain owner: the fields of its
-// staking entry. The operator of the genesis puts PubKey and PubKey2 into
-// operator_pub_key and operator_pub_key_2 as well.
-type genesisKeys struct {
-	Account string `json:"account"`
-	PubKey  string `json:"pub_key"`
-	PubKey2 string `json:"pub_key_2"`
-}
+// keysOf is w's genesis entry (genesis.KeysOfWallet, which the mining
+// node's start-up printout uses too).
+func keysOf(w *wallet.Wallet) (genesis.WalletKeys, error) { return genesis.KeysOfWallet(w) }
 
-// keysOf is w's genesis entry: its two public keys and the identity they
-// make, which must be the wallet's address.
-func keysOf(w *wallet.Wallet) (genesisKeys, error) {
-	k := genesisKeys{
-		PubKey:  hex.EncodeToString(w.Account1.PublicKey.GetBytes()),
-		PubKey2: hex.EncodeToString(w.Account2.PublicKey.GetBytes()),
+// nodeWalletWarning is printed by keys for a wallet other than 0: the mining
+// node signs with wallet 0, so the keys of another wallet in a genesis config
+// are keys the operator's node never uses.
+func nodeWalletWarning(n uint8) string {
+	if n == 0 {
+		return ""
 	}
-	id, err := genesis.IdentityFromKeys(k.PubKey, k.PubKey2)
-	if err != nil {
-		return genesisKeys{}, fmt.Errorf("wallet %d: %w", w.WalletNumber, err)
-	}
-	if id.ByteValue != w.MainAddress.ByteValue {
-		return genesisKeys{}, fmt.Errorf("wallet %d: its address %s is not the identity %s of its two keys",
-			w.WalletNumber, w.MainAddress.GetHex(), id.GetHex())
-	}
-	k.Account = id.GetHex()
-	return k, nil
+	return fmt.Sprintf("WARNING: these are the keys of wallet %d, but the mining node always signs with wallet 0. "+
+		"Put them in a genesis config only if this wallet will be wallet 0 on the node machine "+
+		"(docs/genesis-procedure.md, step 1).", n)
 }
 
 // signFile signs the config at in with the operator's wallet w
@@ -174,13 +164,25 @@ func signFile(in, out string, w *wallet.Wallet) ([32]byte, error) {
 		return [32]byte{}, err
 	}
 	b = append(b, '\n')
+	// The bytes about to replace the file must give the tag just signed for,
+	// checked before the input is overwritten.
+	if bytesTag, err := chainTagOfBytes(b); err != nil || bytesTag != tag {
+		return [32]byte{}, fmt.Errorf("the signed config would give chain tag %x, signed for %x (%v); %s is unchanged", bytesTag, tag, err, out)
+	}
 	if err := writeFileAtomic(out, b); err != nil {
 		return [32]byte{}, err
 	}
-	if fileTag, err := genesis.ChainTagFromFile(out); err != nil || fileTag != tag {
-		return [32]byte{}, fmt.Errorf("the written config gives chain tag %x, signed for %x (%v)", fileTag, tag, err)
-	}
 	return tag, nil
+}
+
+// chainTagOfBytes is the ChainTag of a config file's contents, decoded as
+// the node decodes genesis.json.
+func chainTagOfBytes(b []byte) ([32]byte, error) {
+	var g genesis.Genesis
+	if err := json.Unmarshal(b, &g); err != nil {
+		return [32]byte{}, err
+	}
+	return genesis.ChainTagOf(g)
 }
 
 func writeFileAtomic(path string, b []byte) error {
