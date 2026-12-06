@@ -222,9 +222,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// withdrawal may fit once rewards accrue.
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
-	// A block registers a key id at most once (KEYS-09): a later registration
-	// of a key an earlier candidate registers waits, pooled.
-	registering := map[[common.AddressLength]byte]bool{}
+	// A block registers a key id at most once (KEYS-09). A later registration
+	// of a key an earlier candidate registers can never verify once that one
+	// applies - the key is then bound elsewhere, or in force for its sender -
+	// so it is dropped (final review I1); only the sender's own commitment
+	// registration with the key waits, pooled: it applies later as a
+	// commitment change.
+	registering := map[[common.AddressLength]byte]common.Address{}
 	for _, tx := range txs {
 		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
 			continue
@@ -279,11 +283,23 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
 			continue
 		}
+		// A key registration that can never verify again leaves the pool
+		// (final review I1): held back, it broke the next candidate.
+		if err := transactionsDefinition.KeyRegistrationDead(tx, height-1); err != nil {
+			logger.GetLogger().Printf("dropping key registration %s from pool: %v", tx.Hash.GetHex(), err)
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
 		if keyID, ok := tx.RegisteredKeyID(height - 1); ok {
-			if registering[keyID.ByteValue] {
+			if first, dup := registering[keyID.ByteValue]; dup {
+				if first.ByteValue != tx.GetSenderAddress().ByteValue || !tx.IsCommitmentRegistration() {
+					logger.GetLogger().Printf("dropping key registration %s from pool: key %s is registered by an earlier transaction of the candidate",
+						tx.Hash.GetHex(), keyID.GetHex())
+					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				}
 				continue
 			}
-			registering[keyID.ByteValue] = true
+			registering[keyID.ByteValue] = tx.GetSenderAddress()
 		}
 		target, isCancellation := tx.CancellationTarget()
 		if !isCancellation {

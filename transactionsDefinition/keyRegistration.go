@@ -110,6 +110,37 @@ func (tx *Transaction) RegisteredKeyID(asOf int64) (common.Address, bool) {
 	return keyID, true
 }
 
+// KeyRegistrationDead says why a pooled key-carrying transaction can never
+// verify again after block asOf (nil when it may; stage 2B final review I1):
+// its key is bound to another identity, or - for anything but a commitment
+// registration, which with a key in force is a commitment change - the key is
+// already in force for the sender. Reveals are judged by RevealCanNeverApply.
+// The producer filter and the post-block pool cleanup DROP such a
+// transaction: held back, it stayed pooled after the block that made it
+// unverifiable and broke the next candidate, for one fee per wasted block.
+// asOf is the registry's height (see pubkeys.BoundElsewhereAsOf).
+func KeyRegistrationDead(tx Transaction, asOf int64) error {
+	if tx.IsRecoveryReveal() {
+		return nil
+	}
+	pk := tx.TxData.Pubkey
+	if len(pk.GetBytes()) == 0 {
+		return nil
+	}
+	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	if err != nil {
+		return nil
+	}
+	sender := tx.GetSenderAddress()
+	if keyBoundElsewhere(keyID, sender, asOf) {
+		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
+	}
+	if !tx.IsCommitmentRegistration() && keyInForceFor(keyID, sender, asOf) {
+		return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
+	}
+	return nil
+}
+
 // keyInForceFor reports whether the key with id keyID is in force for
 // identity as of asOf (its record names identity and no break voided it).
 func keyInForceFor(keyID, identity common.Address, asOf int64) bool {
