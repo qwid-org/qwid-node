@@ -574,6 +574,10 @@ func loadUserWallet(walletDir, password string) (*wallet.Wallet, error) {
 // welcomeAmountQWD is paid once an account confirms its email address.
 const welcomeAmountQWD = 15
 
+// welcomeMaxGasPrice is the highest gas price a welcome payment draws; the
+// paying wallet check counts the fee at it (welcomeMaxFee).
+const welcomeMaxGasPrice = 0x0f
+
 // buildWelcomeTxFunc builds and signs the welcome transaction; tests replace
 // it. It sends nothing: the caller records the hash before the send (AUD-M2).
 var buildWelcomeTxFunc = buildWelcomeTransaction
@@ -637,7 +641,7 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  int64(rand.Intn(welcomeMaxGasPrice)) + 1,
 		GasUsage:  0,
 	}
 

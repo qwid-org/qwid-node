@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -16,10 +17,14 @@ import (
 // RPC with the faucet wallet - and a new user has no registered key yet - so
 // the node refused every user's ACCT. raw is the bare account encoding, as
 // ACCT answered.
+// errAccountTimeout: the node did not answer, so nothing is known about the
+// account (unlike a reply without an account record: nothing was paid to it).
+var errAccountTimeout = errors.New("timeout")
+
 func fetchAccount(addr common.Address) (acc account.Account, raw []byte, err error) {
 	reply := clientrpc.Call(common.BytesToLenAndBytes(append([]byte("DETS"), addr.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) {
-		return acc, nil, fmt.Errorf("timeout")
+		return acc, nil, errAccountTimeout
 	}
 	if len(reply) < 2 || string(reply[:2]) != "AC" {
 		return acc, nil, fmt.Errorf("unexpected account reply: %.40q", reply)

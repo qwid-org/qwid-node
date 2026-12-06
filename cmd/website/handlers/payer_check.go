@@ -1,13 +1,17 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
+
+	"github.com/qwid-org/qwid-node/account"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -22,7 +26,9 @@ import (
 // payerMissing lists what the paying wallet lacks to pay one welcome amount:
 // spare cover (the spare rule refuses everything but a key registration), its
 // own key of the live scheme registered (it signs in that slot), a balance of
-// one welcome amount. Empty when it can pay.
+// one welcome amount and its fee (stage 2C task 1, M-5: with the amount alone
+// the node refused the payment after the claim was recorded). Empty when it
+// can pay.
 func payerMissing(keys wallet.RegisteredKeys, own1, own2 [common.AddressLength]byte, primaryLive bool, balance int64) []string {
 	var missing []string
 	if !keys.HasSpareCover() {
@@ -35,8 +41,9 @@ func payerMissing(keys wallet.RegisteredKeys, own1, own2 [common.AddressLength]b
 	if !keys.HasKey(own, primaryLive) {
 		missing = append(missing, "its own key of the live ("+slot+") scheme registered")
 	}
-	if balance < int64(welcomeAmountQWD)*100_000_000 {
-		missing = append(missing, fmt.Sprintf("a balance of at least %d QWD (it holds %d base units)", welcomeAmountQWD, balance))
+	if need := int64(welcomeAmountQWD)*100_000_000 + welcomeMaxFee(); balance < need {
+		missing = append(missing, fmt.Sprintf("a balance of at least %d QWD and the fee, %d base units (it holds %d)",
+			welcomeAmountQWD, need, balance))
 	}
 	return missing
 }
@@ -50,20 +57,41 @@ var (
 	payerLogged    string
 )
 
+// payerBalance is the paying wallet's balance from fetchAccount's answer: 0
+// for an address without an account record (nothing was ever paid to it),
+// unknown when the node did not answer (M-6: read as 0, a transient timeout
+// deferred payments and logged the WARNING for a minute).
+func payerBalance(acc account.Account, err error) (balance int64, known bool) {
+	switch {
+	case err == nil:
+		return acc.Balance, true
+	case errors.Is(err, errAccountTimeout):
+		return 0, false
+	}
+	return 0, true
+}
+
+// checkPayerFunc is checkPayer; tests replace it.
+var checkPayerFunc = checkPayer
+
 // payerMissingFunc is what the welcome payment asks; tests replace it.
 var payerMissingFunc = cachedPayerMissing
 
 // cachedPayerMissing is checkPayer, at most once a minute. Without a node
 // wallet, or when the node cannot be read, nothing is reported missing: the
-// payment then proceeds and the node decides, as before.
+// payment then proceeds and the node decides, as before - and such an
+// unknown state is not cached, so the next payment asks again.
 func cachedPayerMissing() []string {
 	payerMu.Lock()
 	defer payerMu.Unlock()
 	if !payerCheckedAt.IsZero() && time.Since(payerCheckedAt) < payerCheckTTL {
 		return payerLast
 	}
-	payerLast = checkPayer()
-	payerCheckedAt = time.Now()
+	missing, known := checkPayerFunc()
+	if !known {
+		return nil
+	}
+	payerLast, payerCheckedAt = missing, time.Now()
 	return payerLast
 }
 
@@ -72,25 +100,33 @@ func CheckPayingWallet() {
 	cachedPayerMissing()
 }
 
-func checkPayer() []string {
+// checkPayer says what the paying wallet lacks; known is false when the
+// node did not answer (nothing is reported then).
+func checkPayer() (missing []string, known bool) {
 	wl := NodeWallet
 	if wl == nil {
-		return nil
+		return nil, true
 	}
 	keys, err := nodeKeys(wl)
 	if err != nil {
 		logger.GetLogger().Println("paying wallet check: the node did not answer PUBA:", err)
-		return nil
+		return nil, false
 	}
-	acc, _, err := fetchAccount(wl.MainAddress)
-	balance := acc.Balance
-	if err != nil {
-		balance = 0 // no account record yet: nothing was ever paid to it
+	balance, known := payerBalance(fetchAccountBalance(wl.MainAddress))
+	if !known {
+		logger.GetLogger().Println("paying wallet check: the node did not answer DETS")
+		return nil, false
 	}
 	SetCurrentEncryptions()
-	missing := payerMissing(keys, wl.Account1.Address.ByteValue, wl.Account2.Address.ByteValue, !common.IsPaused(), balance)
+	missing = payerMissing(keys, wl.Account1.Address.ByteValue, wl.Account2.Address.ByteValue, !common.IsPaused(), balance)
 	logPayerMissing(wl.MainAddress, missing)
-	return missing
+	return missing, true
+}
+
+// fetchAccountBalance is fetchAccount without the raw bytes.
+func fetchAccountBalance(addr common.Address) (account.Account, error) {
+	acc, _, err := fetchAccount(addr)
+	return acc, err
 }
 
 // logPayerMissing writes the WARNING once per distinct state (and a line when
@@ -115,3 +151,13 @@ func logPayerMissing(addr common.Address, missing []string) {
 // cannot pay.
 const welcomeDeferredMessage = "The welcome payment is deferred: the site's paying wallet is not ready yet. " +
 	"Log in later and use \"Claim welcome QWD\"."
+
+// welcomeMaxFee is the highest fee a welcome payment declares: its gas
+// estimate at the highest gas price buildWelcomeTransaction draws (M-5).
+func welcomeMaxFee() int64 {
+	var to common.Address
+	to.ByteValue[0] = 1 // an ordinary address: a plain transfer
+	tx := transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: to,
+		Amount: int64(welcomeAmountQWD) * 100_000_000}}
+	return welcomeMaxGasPrice * tx.GasUsageEstimate()
+}

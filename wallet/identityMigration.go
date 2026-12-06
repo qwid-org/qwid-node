@@ -188,8 +188,14 @@ func (w *Wallet) keepStoredKeyInArchive(name string, acc Account) {
 // the chain's scheme for a slot and no phrase to derive one. Its identity must
 // be that of keys of the chain's schemes, so it is not migrated and the file
 // is not written. The two ways forward on a chain that never used the file's
-// schemes.
+// schemes. A file that stores a phrase the load could not decrypt is a wrong
+// password, almost always (stage 2C task 1, M-3): said so, without the
+// destructive way forward.
 func (w *Wallet) legacyWithoutChainKeyError(slot, sigName, sigName2 string) error {
+	if len(w.EncryptedMnemonic) > 0 && !w.HasSeed() {
+		return fmt.Errorf("wallet %d: wrong password, or its stored recovery phrase cannot be decrypted; the wallet file was not changed",
+			w.WalletNumber)
+	}
 	name := sigName
 	if slot == "secondary" {
 		name = sigName2

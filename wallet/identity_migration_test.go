@@ -595,3 +595,26 @@ func TestLocalWalletAddressOfLegacyFileIsItsIdentity(t *testing.T) {
 		t.Fatal("AddressMayChangeUnder does not follow the scheme names")
 	}
 }
+
+// Stage 2C task 1, M-3: a wrong password on a legacy phrase wallet under
+// changed schemes cannot decrypt its phrase. The load must say so - not that
+// the wallet has no phrase, pointing at the destructive resetWallet - and
+// write nothing.
+func TestLegacyPhraseWalletWithAWrongPasswordSaysSo(t *testing.T) {
+	w, _ := legacyPhraseWallet(t, 243)
+	original := writeLegacyFile(t, w)
+	withSchemeChangeTarget(t)
+	_, err := LoadJSONFromDir(w.HomePath, 243, migrationPassword+"-wrong", schemeChangeTarget, w.SigName2)
+	if err == nil {
+		t.Fatal("a wrong password loaded the wallet")
+	}
+	if strings.Contains(err.Error(), "resetWallet") || !strings.Contains(err.Error(), "wrong password") {
+		t.Fatalf("the error does not name the wrong password, or points at resetWallet: %v", err)
+	}
+	if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, original) {
+		t.Fatal("the wallet file was changed")
+	}
+	if b := backupsOf(t, w); len(b) != 0 {
+		t.Fatalf("a refused load left copies: %v", b)
+	}
+}
