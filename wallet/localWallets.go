@@ -52,7 +52,10 @@ type walletFileDoc struct {
 	// parseWalletAddress. Absent in a file from before identity addresses.
 	IdentityKeysHex []string          `json:"identity_keys"`
 	IdentityKeys    [2]common.Address `json:"-"`
-	Account1        struct {
+	// The schemes the file's two stored keys are of.
+	SigName  string `json:"sig_name"`
+	SigName2 string `json:"sig_name_2"`
+	Account1 struct {
 		PublicKey struct {
 			ByteValue []byte `json:"byte_value"`
 		} `json:"public_key"`

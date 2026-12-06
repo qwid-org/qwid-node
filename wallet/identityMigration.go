@@ -248,22 +248,45 @@ func BackupWalletFile(path, label string) (string, error) {
 	return backupWalletFile(path, label)
 }
 
-// IdentityAddressOfWalletFile is the address of the wallet file at path,
-// read without its password: the identity of its identity keys, or, for a
-// file from before identity addresses, the identity its first load will give
-// it when loaded under the schemes it stores (that of its two stored public
-// keys; a load under other schemes takes the keys of those). ErrWalletMissingKey
-// for a legacy file with one key.
-func IdentityAddressOfWalletFile(path string) (common.Address, error) {
+// WalletFileIdentity is what IdentityAddressOfWalletFile reads from a wallet
+// file without its password.
+type WalletFileIdentity struct {
+	// Address: the identity of the file's identity keys, or, for a legacy
+	// file (from before identity addresses), the identity its first load
+	// gives it when loaded under the schemes it stores - that of its two
+	// stored public keys.
+	Address common.Address
+	// Legacy: the file has no identity keys; its first load fixes them.
+	Legacy bool
+	// SigName, SigName2: the schemes the file's stored keys are of.
+	SigName, SigName2 string
+}
+
+// AddressMayChangeUnder reports whether the file's first load under the
+// chain's schemes (sigName, sigName2) may give it another address than
+// Address: a legacy file stored under other schemes takes the identity of
+// the keys the load ends with - of the chain's schemes, from its phrase or
+// key archive, which only the password unlocks (stage 2C task 1, I-3). Empty
+// names (the node did not say) report false.
+func (id WalletFileIdentity) AddressMayChangeUnder(sigName, sigName2 string) bool {
+	return id.Legacy && sigName != "" && sigName2 != "" && (id.SigName != sigName || id.SigName2 != sigName2)
+}
+
+// IdentityAddressOfWalletFile reads the address of the wallet file at path
+// without its password, with the scheme names it stores (WalletFileIdentity).
+// ErrWalletMissingKey for a legacy file with one key.
+func IdentityAddressOfWalletFile(path string) (WalletFileIdentity, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return common.Address{}, err
+		return WalletFileIdentity{}, err
 	}
 	var doc walletFileDoc
 	if err := doc.parse(raw); err != nil {
-		return common.Address{}, err
+		return WalletFileIdentity{}, err
 	}
-	return doc.identityAddress()
+	id := WalletFileIdentity{Legacy: zeroIdentityKeys(doc.IdentityKeys), SigName: doc.SigName, SigName2: doc.SigName2}
+	id.Address, err = doc.identityAddress()
+	return id, err
 }
 
 func (doc walletFileDoc) identityAddress() (common.Address, error) {

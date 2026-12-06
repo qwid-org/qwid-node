@@ -296,3 +296,56 @@ func TestLoginWalletErrorNamesNoServerDetail(t *testing.T) {
 		}
 	}
 }
+
+// setWalletFileSchemes rewrites the scheme names a wallet file stores, as a
+// file written under other schemes than the chain's carries them.
+func setWalletFileSchemes(t *testing.T, dir, sigName, sigName2 string) {
+	t.Helper()
+	path := userWalletFile(dir)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["sig_name"], doc["sig_name_2"] = sigName, sigName2
+	if raw, err = json.MarshalIndent(doc, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stage 2C task 1, I-3: a legacy wallet file stored under other schemes than
+// the chain's gets, at its first load, the identity of the keys of the
+// chain's schemes - not of its stored keys. Start-up cannot know that address
+// without the password, so the account keeps its stored address, is marked
+// incomplete and is paid nothing before its first login; the file is not
+// touched.
+func TestStartupKeepsTheAddressOfALegacyWalletUnderOtherSchemes(t *testing.T) {
+	newEmailTestEnv(t)
+	dir, old, _ := legacyUserWallet(t, "s@example.com", false)
+	setWalletFileSchemes(t, dir, "Falcon-512", SigName2)
+	before, _ := os.ReadFile(userWalletFile(dir))
+	writeUsers(t, map[string]*UserEntry{"s@example.com": verifiedEntry(t, dir, old, "s@example.com")})
+	if err := InitUserRegistry(WebsiteBasePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := Users.GetEntry("s@example.com"); got.Address != old.GetHex() || !got.KeysIncomplete {
+		t.Fatalf("address %s incomplete %v, want the stored %s, incomplete", got.Address, got.KeysIncomplete, old.GetHex())
+	}
+	var paidTo []common.Address
+	buildWelcomeTxFunc = func(r common.Address) (transactionsDefinition.Transaction, error) {
+		paidTo = append(paidTo, r)
+		return transactionsDefinition.Transaction{Height: 1}, nil
+	}
+	if msg := tryPayWelcome("s@example.com"); len(paidTo) != 0 || !strings.Contains(msg, "Log in") {
+		t.Fatalf("an account whose address its first load will change was paid (%q)", msg)
+	}
+	if after, _ := os.ReadFile(userWalletFile(dir)); !bytes.Equal(after, before) {
+		t.Fatal("start-up rewrote the wallet file")
+	}
+}

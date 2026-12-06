@@ -586,8 +586,12 @@ func TestLocalWalletAddressOfLegacyFileIsItsIdentity(t *testing.T) {
 	if keys[0].MainAddress.ByteValue != common.IdentityAddress(w.Account1.Address, w.Account2.Address).ByteValue {
 		t.Fatal("a legacy file's address is not reported as its identity")
 	}
-	addr, err := IdentityAddressOfWalletFile(walletFileOf(w))
-	if err != nil || addr.ByteValue != keys[0].MainAddress.ByteValue {
-		t.Fatalf("IdentityAddressOfWalletFile: %s %v", addr.GetHex(), err)
+	id, err := IdentityAddressOfWalletFile(walletFileOf(w))
+	if err != nil || id.Address.ByteValue != keys[0].MainAddress.ByteValue || !id.Legacy ||
+		id.SigName != w.SigName || id.SigName2 != w.SigName2 {
+		t.Fatalf("IdentityAddressOfWalletFile: %+v %v", id, err)
+	}
+	if id.AddressMayChangeUnder(w.SigName, w.SigName2) || !id.AddressMayChangeUnder("Falcon-512", w.SigName2) {
+		t.Fatal("AddressMayChangeUnder does not follow the scheme names")
 	}
 }

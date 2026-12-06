@@ -347,8 +347,10 @@ func tryPayWelcome(username string) string {
 	}
 	if e.KeysIncomplete {
 		// Its stored address is the old one-key address, which no wallet
-		// can use once completed (stage 2B): pay the completed address.
-		return "Log in and complete your wallet first; then use \"Claim welcome QWD\"."
+		// can use once completed (stage 2B), or that of a file stored under
+		// other schemes, which its first load changes (stage 2C I-3): pay
+		// the address the login sets.
+		return "Log in first (and complete your wallet if the site asks); then use \"Claim welcome QWD\"."
 	}
 	addr := common.Address{}
 	if b, err := hex.DecodeString(e.Address); err != nil || addr.Init(b) != nil {

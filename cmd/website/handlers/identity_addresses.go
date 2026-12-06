@@ -22,7 +22,9 @@ import (
 // before the site serves anything; the wallet files themselves are not
 // touched. A wallet file with one key cannot form an identity: the account
 // keeps its old address, is marked KeysIncomplete, and completes its wallet
-// at a later login after the user consents (Login, completeWallet).
+// at a later login after the user consents (Login, completeWallet). A legacy
+// file stored under other schemes than the chain's is marked the same way and
+// keeps its address until a login loads it (stage 2C task 1, I-3).
 
 // userWalletFile is the wallet file of a website account.
 func userWalletFile(walletDir string) string {
@@ -39,7 +41,8 @@ func (u *UserRegistry) recomputeAddresses() error {
 		if e.WalletDir == "" {
 			continue
 		}
-		addr, err := wallet.IdentityAddressOfWalletFile(userWalletFile(e.WalletDir))
+		id, err := wallet.IdentityAddressOfWalletFile(userWalletFile(e.WalletDir))
+		addr := id.Address
 		switch {
 		case errors.Is(err, wallet.ErrWalletMissingKey):
 			if !e.KeysIncomplete {
@@ -47,6 +50,19 @@ func (u *UserRegistry) recomputeAddresses() error {
 				changed = true
 				logger.GetLogger().Printf("stage 2B: the wallet of %s holds one key; its address %s stays until the user completes "+
 					"the wallet at login (nothing is paid or sold to it until then)", name, e.Address)
+			}
+			continue
+		case err == nil && id.AddressMayChangeUnder(SigName, SigName2):
+			// Stored under other schemes than the chain's: its first load
+			// takes the identity of its keys of the chain's schemes, which
+			// only the password unlocks (stage 2C task 1, I-3). Login sets
+			// the address (SetIdentityAddress); nothing is paid before.
+			if !e.KeysIncomplete {
+				e.KeysIncomplete = true
+				changed = true
+				logger.GetLogger().Printf("stage 2C: the wallet of %s is stored under %s/%s, not the chain's %s/%s; its address %s "+
+					"stays until the user's next login sets it (nothing is paid or sold to it until then)",
+					name, id.SigName, id.SigName2, SigName, SigName2, e.Address)
 			}
 			continue
 		case err != nil:
