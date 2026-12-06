@@ -185,7 +185,9 @@ func ReplaceVotes(vote1, vote2 []byte, height int64, delegatedAccount common.Add
 	return nil
 }
 
-// one has to think what happens when verification is not on current block than GetStakedInDelegatedAccount should depend on height
+// TODO: one has to think what happens when verification is not on current block than GetStakedInDelegatedAccount should depend on height
+// (applies to the stake lookups of the vote checks below, not to stakedForValue alone)
+
 // stakedForValue sums the stake of live votes whose value is exactly want.
 //
 // The threshold asks "does enough stake back THIS change", so a vote for

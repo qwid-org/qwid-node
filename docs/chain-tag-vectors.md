@@ -105,8 +105,9 @@ second_signature_message: 10c697126cc5b7cc4d5040c266943302a747504c2581190b2ebe31
 
 ### Address opening, domain `qwid-address-open`
 
-An address opening (an account that never registered a key, opened with the old
-key its address is the hash of) signs, with that old key,
+An address opening (an account that never registered a key, opened by revealing
+one of the two keys its address is the identity of, which proves the address
+together with the partner's key id) signs, with that old key,
 
 ```
 AddressOpenMessage = H( LB("qwid-address-open") || LB(identity) || LB(newKey) || LB(next) || LB(spare) || LB(ChainTag) )
@@ -160,8 +161,8 @@ opening_optdata_with_commitment: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1c1c1c1c
 
 ### Address reveal
 
-An account of the old single-key address form is opened by revealing the key its
-address is the hash of. Its `OptData` (longer than the 52 bytes of a commitment
+An account that never registered a key is opened by revealing one of the two keys
+its address is the identity of (`ProvesIdentity(old key id, partner)`). Its `OptData` (longer than the 52 bytes of a commitment
 reveal) is
 
 ```

@@ -346,8 +346,8 @@ would block on it; acknowledge it:
 1. Stop the bot (`SIGTERM`, wait for it to exit).
 2. On the node host, in the web UI with the hot wallet loaded, press
    "Register Key": with the primary paused, the web UI registers the
-   committed spare key, signed by that key itself. A self-registration of
-   the committed spare is exempt from the pause. Note its hash.
+   committed spare key, signed by that key itself. The committed spare's own
+   (pure) registration is exempt from the pause. Note its hash.
 3. `go run ./cmd/saleBot ack-hot-tx -store <store> -hash <registration hash>
    -note "spare registration"`. If it refuses because of `accept-sent` or
    `accepted` records (normal while purchases are in flight) and this store

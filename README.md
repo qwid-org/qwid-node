@@ -576,8 +576,8 @@ There are exactly five ways a key can be attached to an account:
    - the reveal signed by the new key itself.
 4. **The committed spare**: exactly the key whose address the account
    committed to, signed by that key itself.
-5. **Opening an account that never registered a key** (Case 3): the old key
-   behind the address, its signature, and a matured bind, as in recovery.
+5. **Opening an account that never registered a key** (Case 3): one of the two keys
+   behind the address with its partner's key id, its signature, and a matured bind, as in recovery.
 
 What an attacker can and cannot do:
 
