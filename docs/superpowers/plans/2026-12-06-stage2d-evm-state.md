@@ -115,7 +115,7 @@ Project rules:
 ### Task 3: The tree library (design Task 4; sec. 1, 2)
 
 **Files:**
-- Create: `core/stateDB/smt.go` (hashing, references, `UpdateTree`), `core/stateDB/smt_reference.go` (the naive reference; non-test, `cmd/checkEVMState` uses it), `core/stateDB/smt_vectors_gen_test.go` (regenerates the file under `-update`), `core/stateDB/testdata/smt_vectors.json`.
+- Create: `core/stateDB/smt.go` (hashing, references, `UpdateTree`), `core/stateDB/smt_reference.go` (the naive reference; non-test, `cmd/checkEVMState` uses it), `core/stateDB/smt_vectors_gen_test.go` (regenerates the file under `-update-smt-vectors`), `core/stateDB/testdata/smt_vectors.json`.
 - Test: `core/stateDB/smt_test.go`, `core/stateDB/smt_fuzz_test.go`, `core/stateDB/smt_bench_test.go`.
 
 **Interfaces - Produces** (package `stateDB`; no database import in these files):

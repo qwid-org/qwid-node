@@ -73,7 +73,16 @@ var precompileCallRuntime = []byte{
 
 func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 	sender := evmTestSender(t)
-	addr := evm05Deploy(t, sender, precompileCallRuntime, 1)
+	// A child that writes a slot, and the viewed contract: it CALLs the
+	// identity precompile (EVM-01) and then the child, so the view attempts
+	// an SSTORE - refused under the static call - which run as a
+	// transaction changes the state root (fix round 1, M-test).
+	child := evm05Deploy(t, sender, []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x00}, 1) // PUSH1 1 PUSH1 0 SSTORE STOP
+	runtime := append([]byte{}, precompileCallRuntime[:len(precompileCallRuntime)-1]...) // without the final STOP
+	runtime = append(runtime, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73)
+	runtime = append(runtime, child.GetBytes()...)
+	runtime = append(runtime, 0x5a, 0xf1, 0x50, 0x00) // GAS CALL POP STOP
+	addr := evm05Deploy(t, sender, runtime, 2)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	var precompile common.Address
 	precompile.ByteValue[common.AddressLength-1] = 0x04
@@ -114,20 +123,15 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 		t.Fatal("an implicit view changed the state root")
 	}
 
-	// The same code run as a transaction journals the callee's account
-	// creation, so the transient checks above are not vacuous. (Stage 2D:
-	// under the existence rule that creation writes nothing the state root
-	// covers, in a transaction or a view.)
-	call := evmDeployTx(sender, []byte{0}, 100_000, 2)
+	// The same code run as a transaction writes the child's slot and
+	// changes the state root, so the root checks above are not vacuous.
+	call := evmDeployTx(sender, []byte{0}, 200_000, 3)
 	call.TxData.Recipient = addr
 	if _, _, _, _, err := EvaluateSC(call, bl); err != nil {
 		t.Fatal(err)
 	}
-	StateMutex.Lock()
-	journalled := State.Snapshot()
-	StateMutex.Unlock()
-	if journalled == 0 {
-		t.Fatal("the test contract journals nothing; the view checks prove nothing")
+	if touched, _ := ComputeStateRoot(10); touched == before {
+		t.Fatal("the test contract does not touch the state; the view checks prove nothing")
 	}
 }
 
