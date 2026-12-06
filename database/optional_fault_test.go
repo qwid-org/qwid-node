@@ -61,6 +61,7 @@ func TestCommitBatchFaults(t *testing.T) {
 		}
 		return BatchFaultNone
 	})
+	t.Cleanup(restore) // removes the hook even if an assertion below fails
 
 	require.Error(t, db.CommitBatch(mk("before")))
 	for _, k := range keys {

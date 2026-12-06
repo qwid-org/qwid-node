@@ -214,6 +214,11 @@ var batchFaultHook atomic.Pointer[func(tag string) BatchFault]
 // SetBatchFaultForTest installs a hook that CommitBatch consults once per
 // non-empty batch, with the batch's tag ("" if untagged). It returns a function
 // that reinstates the previous hook. For tests only.
+//
+// The hook is NOT consulted for an empty (or nil) batch, nor when the database
+// is nil or closed: those commits return before it. A fault test should
+// therefore record the tags it saw and assert that the hook ran. The hook runs
+// under the database's read lock and must not call into the database.
 func SetBatchFaultForTest(hook func(tag string) BatchFault) (restore func()) {
 	var next *func(tag string) BatchFault
 	if hook != nil {
