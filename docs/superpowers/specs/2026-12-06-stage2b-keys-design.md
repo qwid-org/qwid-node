@@ -393,7 +393,16 @@ consensus change.
 With the stage 2 genesis; every node, wallet and tool from this version. Every
 address changes. Owner: regenerate each genesis config (this replaces 2A's
 "re-sign six header signatures"); website accounts keep their wallets and get
-new addresses.
+new addresses. Every node starts from a fresh chain database: `PB` (9-byte
+entries) and `PR` (slot mask) changed format without a version guard, and a
+database written before 2B is read as garbage (final review M2).
+
+Known limit (final review M1): the spare-replacement guard and the un-pause key
+quorum recognise a key of the live scheme by slot and key length, not by scheme
+name. After a replacement by a scheme of the same key length (Falcon-512 /
+Falcon-padded-512, Dilithium2 / ML-DSA-44) an operator's old key of the replaced
+scheme satisfies them while its new spare-vouched key may be voided. Operating
+rule: no replacement by a scheme of the same key length.
 
 ## Testing
 
