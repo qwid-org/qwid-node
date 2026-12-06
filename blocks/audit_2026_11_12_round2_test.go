@@ -35,10 +35,21 @@ func TestExecutionKeepsNoKeccakPreimages(t *testing.T) {
 	lg := vm.CreateGVMLogger()
 	machine := vm.NewEVM(blockCtx, vm.TxContext{Origin: caller, GasPrice: big.NewInt(0)}, &State,
 		params.AllEthashProtocolChanges, evmExecutionConfig(&lg))
+	if evmExecutionConfig(&lg).EnablePreimageRecording {
+		t.Fatal("block execution records KECCAK256 preimages")
+	}
+	before, err := ComputeStateRoot(0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	State.ResetTransient()
 	_, _, _ = machine.Call(vm.AccountRef(caller), contract, nil, 2_000_000, big.NewInt(0))
-	if n := len(State.States); n != 0 {
-		t.Fatalf("execution left %d keccak preimages in the EVM state", n)
+	after, err := ComputeStateRoot(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("a run that only hashes changed the state: %x -> %x", before, after)
 	}
 }
 

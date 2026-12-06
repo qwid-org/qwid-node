@@ -124,8 +124,12 @@ func (t *tokensBefore) registered(contract common.Address, height int64) (bool, 
 		if err := t.state.Load(h); err != nil {
 			return false, err
 		}
+		tokens, err := t.state.GetAllRegisteredTokens()
+		if err != nil {
+			return false, err
+		}
 		t.loaded = h
-		t.tokens = t.state.GetAllRegisteredTokens()
+		t.tokens = tokens
 	}
 	_, ok := t.tokens[contract.ByteValue]
 	return ok, nil
@@ -255,8 +259,11 @@ func main() {
 		if err := tip.Load(lh); err != nil {
 			fmt.Println("UNREADABLE EVM state at the tip:", err)
 			unread++
+		} else if tokens, err := tip.GetAllRegisteredTokens(); err != nil {
+			fmt.Println("UNREADABLE token registry at the tip:", err)
+			unread++
 		} else {
-			for addr, ti := range tip.GetAllRegisteredTokens() {
+			for addr, ti := range tokens {
 				tokenCount++
 				if badTokenText(ti.Name) || badTokenText(ti.Symbols) {
 					findings++

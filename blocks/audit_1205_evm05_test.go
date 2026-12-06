@@ -127,15 +127,6 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	if err := DexOrderRefusal(tx); err == nil {
 		t.Fatal("a DEX order naming an unregistered contract is not refused")
 	}
-	StateMutex.Lock()
-	State.RegisterNewToken(addr, "T", "T", 8)
-	StateMutex.Unlock()
-	if err := DexOrderRefusal(tx); err != nil {
-		t.Fatalf("a DEX order naming a registered token is refused: %v", err)
-	}
-	StateMutex.Lock()
-	delete(State.Tokens, addr.ByteValue)
-	StateMutex.Unlock()
 
 	// Execution: the order is refused before any token call - the error is
 	// the registration one, not a balance view's (or its panic).
@@ -185,6 +176,14 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	}
 	if after := account.GetBalance(sender.ByteValue); after != before {
 		t.Fatalf("the skipped order moved coins: %d -> %d", before, after)
+	}
+
+	// Once the contract is a registered token, the order is not refused.
+	StateMutex.Lock()
+	State.RegisterNewToken(addr, "T", "T", 8)
+	StateMutex.Unlock()
+	if err := DexOrderRefusal(tx); err != nil {
+		t.Fatalf("a DEX order naming a registered token is refused: %v", err)
 	}
 }
 

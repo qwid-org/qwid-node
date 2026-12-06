@@ -66,27 +66,27 @@ func (t *TokenInfo) UnmarshalJSON(b []byte) error {
 }
 
 type StateAccount struct {
-	Accounts            map[[common.AddressLength]byte]account.Account                      `json:"accounts"`
-	Codes               map[[common.AddressLength]byte][]byte                               `json:"codes"`
-	CodeHashes          map[[common.AddressLength]byte]common.Hash                          `json:"codeHashes"`
-	StatesHashes        map[[common.AddressLength]byte]map[common.Hash]common.Hash          `json:"statesHashes"`
-	Nonces              map[[common.AddressLength]byte]uint64                               `json:"nonces"`
-	States              map[common.Hash][]byte                                              `json:"states"`
-	Balances            map[[common.AddressLength]byte]map[[common.AddressLength]byte]int64 `json:"balances"`
-	Tokens              map[[common.AddressLength]byte]TokenInfo                            `json:"tokens"`
-	SnapShotNum         int                                                                 `json:"snapShotNum"`
-	journal             []changeEntry
-	logs                []*types.Log                                        // transient
-	suicided            map[[common.AddressLength]byte]bool                 // transient
-	accessAddrs         map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
-	accessSlots         map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
-	refund              uint64                                              // transient
+	Accounts     map[[common.AddressLength]byte]account.Account                      `json:"accounts"`
+	Codes        map[[common.AddressLength]byte][]byte                               `json:"codes"`
+	CodeHashes   map[[common.AddressLength]byte]common.Hash                          `json:"codeHashes"`
+	StatesHashes map[[common.AddressLength]byte]map[common.Hash]common.Hash          `json:"statesHashes"`
+	Nonces       map[[common.AddressLength]byte]uint64                               `json:"nonces"`
+	States       map[common.Hash][]byte                                              `json:"states"`
+	Balances     map[[common.AddressLength]byte]map[[common.AddressLength]byte]int64 `json:"balances"`
+	Tokens       map[[common.AddressLength]byte]TokenInfo                            `json:"tokens"`
+	SnapShotNum  int                                                                 `json:"snapShotNum"`
+	journal      []changeEntry
+	logs         []*types.Log                                        // transient
+	suicided     map[[common.AddressLength]byte]bool                 // transient
+	accessAddrs  map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
+	accessSlots  map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
+	refund       uint64                                              // transient
 	// originStorage holds each slot's value at the start of the transaction,
 	// recorded on its first write: GetCommittedState must answer it for the
 	// SSTORE gas rules of EIP-2200/3529 (S6-06).
-	originStorage map[[common.AddressLength]byte]map[common.Hash]common.Hash // transient
-	HeightToSnapShotNum map[int64]int                                       `json:"HeightToSnapShotNum"` // suppose int should be replaced by int64
-	ContractsByHeight   map[int64][][common.AddressLength]byte              `json:"contractsByHeight"`
+	originStorage       map[[common.AddressLength]byte]map[common.Hash]common.Hash // transient
+	HeightToSnapShotNum map[int64]int                                              `json:"HeightToSnapShotNum"` // suppose int should be replaced by int64
+	ContractsByHeight   map[int64][][common.AddressLength]byte                     `json:"contractsByHeight"`
 	// changedSinceStore is true when the persistable EVM state may have changed
 	// since the last successful Store/Load. It drives the store-on-change
 	// persistence model: a full state snapshot is written only for blocks that
@@ -175,9 +175,32 @@ func (sa *StateAccount) CreateAccount(a common.Address) {
 	(*sa).Accounts[a.ByteValue] = acc
 }
 
-func (sa *StateAccount) GetAllRegisteredTokens() map[[common.AddressLength]byte]TokenInfo {
-	return sa.Tokens
+// GetAllRegisteredTokens returns a copy of every registered token. The error
+// is a local storage fault.
+func (sa *StateAccount) GetAllRegisteredTokens() (map[[common.AddressLength]byte]TokenInfo, error) {
+	out := make(map[[common.AddressLength]byte]TokenInfo, len(sa.Tokens))
+	for k, v := range sa.Tokens {
+		out[k] = v
+	}
+	return out, nil
 }
+
+// TokenOf is the token registration of a; ok is false for an address that is
+// not a registered token. The error is a local storage fault.
+func (sa *StateAccount) TokenOf(a common.Address) (TokenInfo, bool, error) {
+	ti, ok := sa.Tokens[a.ByteValue]
+	return ti, ok, nil
+}
+
+// StorageError is the panic value of a state read that failed inside an EVM
+// run, where vm.StateDB has no error return. Block application and the RPC
+// view recover it and turn it into a local fault (blocks.ErrLocalStorage):
+// never a verdict about the block, the transaction or the peer.
+type StorageError struct{ Err error }
+
+func (e StorageError) Error() string { return "evm state storage: " + e.Err.Error() }
+
+func (e StorageError) Unwrap() error { return e.Err }
 
 func (sa *StateAccount) RegisterNewToken(a common.Address, name string, symbol string, decimals uint8) {
 	ti := TokenInfo{

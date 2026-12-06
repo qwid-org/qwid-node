@@ -2,6 +2,8 @@ package blocks
 
 import (
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // deployRuntime wraps runtime in init code that returns it.
@@ -22,13 +24,13 @@ func TestFailedConstructorLeavesNoAccount(t *testing.T) {
 	}
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	if _, ok := State.Nonces[addr.ByteValue]; ok {
+	if State.GetNonce(addr) != 0 {
 		t.Fatal("the failed constructor's address kept a nonce")
 	}
-	if _, ok := State.Accounts[addr.ByteValue]; ok {
+	if State.Exist(addr) {
 		t.Fatal("the failed constructor's address kept an account")
 	}
-	if len(State.StatesHashes[addr.ByteValue]) != 0 {
+	if State.GetState(addr, common.Hash{}) != (common.Hash{}) {
 		t.Fatal("the failed constructor's storage write survived")
 	}
 }
@@ -50,7 +52,7 @@ func TestSelfDestructRemovesTheContract(t *testing.T) {
 	}
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	if len(State.Codes[addr.ByteValue]) != 0 {
+	if len(State.GetCode(addr)) != 0 {
 		t.Fatal("a self-destructed contract still has code")
 	}
 }

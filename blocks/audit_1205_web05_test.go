@@ -93,7 +93,7 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 		t.Fatalf("an RPC view changed the state root: %x -> %x", before, after)
 	}
 	StateMutex.Lock()
-	_, created := State.Accounts[precompile.ByteValue]
+	created := State.Exist(precompile)
 	logs, refund := len(State.GetLogs()), State.GetRefund()
 	warm := State.AddressInAccessList(addr) || State.AddressInAccessList(precompile)
 	journal := State.Snapshot()

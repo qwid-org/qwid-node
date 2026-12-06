@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	vm "github.com/qwid-org/qwid-node/core/evm"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -246,10 +247,20 @@ func ivDeploy(t *testing.T, sender common.Address, runtime []byte, nonce int64) 
 	return addr
 }
 
+// tokenOf is the registration of addr; a failed read fails the calling test
+// through a panic.
+func tokenOf(addr common.Address) (stateDB.TokenInfo, bool) {
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	ti, ok, err := State.TokenOf(addr)
+	if err != nil {
+		panic(err)
+	}
+	return ti, ok
+}
+
 func registered(addr common.Address) bool {
-	StateMutex.RLock()
-	defer StateMutex.RUnlock()
-	_, ok := State.Tokens[addr.ByteValue]
+	_, ok := tokenOf(addr)
 	return ok
 }
 
@@ -347,9 +358,7 @@ func TestTokenRegistrationABIClauses(t *testing.T) {
 		if !ok || !registered(addr) {
 			t.Fatalf("a well-formed token was not registered (block ok %v)", ok)
 		}
-		StateMutex.RLock()
-		ti := State.Tokens[addr.ByteValue]
-		StateMutex.RUnlock()
+		ti, _ := tokenOf(addr)
 		if !bytes.Equal([]byte(ti.Name), name) || ti.Symbols != "SYM" || ti.Decimals != 18 {
 			t.Fatalf("registered as %q %q %d", ti.Name, ti.Symbols, ti.Decimals)
 		}
@@ -574,9 +583,7 @@ func TestTemplateTokenRegisters(t *testing.T) {
 	if !ok || !registered(addr) {
 		t.Fatalf("the template token is not registered (block ok %v)", ok)
 	}
-	StateMutex.RLock()
-	ti := State.Tokens[addr.ByteValue]
-	StateMutex.RUnlock()
+	ti, _ := tokenOf(addr)
 	if ti.Name != "WONABRU TOKEN" || ti.Symbols != "WNB" || ti.Decimals != 2 {
 		t.Fatalf("registered as %q %q %d", ti.Name, ti.Symbols, ti.Decimals)
 	}

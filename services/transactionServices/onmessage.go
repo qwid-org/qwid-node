@@ -3,6 +3,7 @@ package transactionServices
 import (
 	"bytes"
 	"compress/flate"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -521,6 +522,7 @@ const (
 	refusedPoolFull
 	refusedDexToken
 	refusedRevealSuperseded
+	refusedLocalFault
 	storedSolicited
 )
 
@@ -566,6 +568,8 @@ func (a admission) String() string {
 		return "transaction would be held in the escrow or multisig pool and does not pay its hold fee, or is an approval no signer of a pending transaction may send"
 	case refusedDexToken:
 		return "DEX order for a contract that is not a registered token"
+	case refusedLocalFault:
+		return "the node could not read its own state to check the transaction; try again later"
 	case refusedRevealSuperseded:
 		return "a recovery reveal of this identity whose bind is older is already pooled"
 	case refusedStore:
@@ -665,6 +669,9 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// 2026-12-05 EVM-05); the pool does not hold it.
 	if err := blocks.DexOrderRefusal(t); err != nil {
 		logger.GetLogger().Println("pool admission:", err)
+		if errors.Is(err, blocks.ErrLocalStorage) {
+			return refusedLocalFault // this node's storage: the source is not charged
+		}
 		return refusedDexToken
 	}
 	hadBody := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())

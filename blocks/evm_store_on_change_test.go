@@ -39,10 +39,10 @@ func TestCommitEVMStateIfChanged(t *testing.T) {
 	}
 
 	// Block with contract activity: EvaluateSCForBlock marks the state.
-	var a [common.AddressLength]byte
-	a[0] = 0xAA
+	var a common.Address
+	a.ByteValue[0] = 0xAA
 	StateMutex.Lock()
-	State.Nonces[a] = 9
+	State.SetNonce(a, 9)
 	State.MarkChanged()
 	StateMutex.Unlock()
 	if err := CommitEVMStateIfChanged(8); err != nil {

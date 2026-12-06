@@ -179,7 +179,7 @@ func TestImplicitViewPanicRevertsAndUnlocks(t *testing.T) {
 
 	sawChange := false
 	implicitViewAfterRunHook = func() {
-		_, sawChange = State.Accounts[precompile.ByteValue]
+		sawChange = State.Exist(precompile)
 		panic("injected")
 	}
 	t.Cleanup(func() { implicitViewAfterRunHook = nil })
@@ -194,7 +194,7 @@ func TestImplicitViewPanicRevertsAndUnlocks(t *testing.T) {
 	if !StateMutex.TryLock() {
 		t.Fatal("StateMutex is still held after a panic in implicitView")
 	}
-	_, created := State.Accounts[precompile.ByteValue]
+	created := State.Exist(precompile)
 	journal := State.Snapshot()
 	StateMutex.Unlock()
 	if created || journal != 0 {

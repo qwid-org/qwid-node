@@ -229,7 +229,10 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 	// A registered token only, checked before the first call into the
 	// contract (audit 2026-12-05 EVM-05): any contract could be named, and
 	// the balance view below ran its code first.
-	ti, ok := registeredToken(tx.ContractAddress)
+	ti, ok, err := registeredToken(tx.ContractAddress)
+	if err != nil {
+		return nil, common.Address{}, 0, 0, 0, err
+	}
 	if !ok {
 		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("no token with a given address")
 	}
@@ -334,24 +337,43 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 	return common.Hex2Bytes(optData), fromAccountAddress, amountCoinInt64, amountTokenInt64, price, nil
 }
 
-// registeredToken is the registered-token entry of a contract.
-func registeredToken(contract common.Address) (stateDB.TokenInfo, bool) {
-	StateMutex.RLock()
-	defer StateMutex.RUnlock()
-	ti, ok := State.Tokens[contract.ByteValue]
-	return ti, ok
+// registeredToken is the registered-token entry of a contract. An error is
+// a read of the local state that failed: it wraps ErrLocalStorage and says
+// nothing about the contract.
+func registeredToken(contract common.Address) (stateDB.TokenInfo, bool, error) {
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	ti, ok, err := State.TokenOf(contract)
+	if err != nil {
+		return stateDB.TokenInfo{}, false, fmt.Errorf("%w: token lookup of %x: %v", ErrLocalStorage, contract.GetBytes(), err)
+	}
+	return ti, ok, nil
+}
+
+// localFault aborts block application on a failure of this node's storage:
+// the panic is recovered by CheckBlockAndTransferFunds and returned as
+// ErrLocalStorage, so nothing on the way treats it as the transaction's or
+// the block's fault (no skip, no drop, no ban).
+func localFault(err error) {
+	panic(stateDB.StorageError{Err: err})
 }
 
 // DexOrderRefusal refuses a DEX order naming a contract that is not a
 // registered token (audit 2026-12-05 EVM-05). Execution skips such an order
 // before any call into the contract (GenerateOptDataDEX), so a block carrying
 // one stays valid and pays its fee for nothing; pool admission and the
-// producer filter keep it out instead.
+// producer filter keep it out instead. A lookup that failed is returned
+// wrapped in ErrLocalStorage: admission refuses without charging the source,
+// the producer filter holds the order back.
 func DexOrderRefusal(tx transactionsDefinition.Transaction) error {
 	if n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); err != nil || n <= 512 {
 		return nil
 	}
-	if _, ok := registeredToken(tx.ContractAddress); !ok {
+	_, ok, err := registeredToken(tx.ContractAddress)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("DEX order %x names %x, which is not a registered token",
 			tx.Hash.GetBytes()[:8], tx.ContractAddress.GetBytes())
 	}
@@ -433,6 +455,9 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 			owed := max(reserved[t.TxParam.Sender.ByteValue]-evmMoved[t.TxParam.Sender.ByteValue], 0)
 			dexOptData, fromAddress, coinAmount, tokenAmount, price, err := GenerateOptDataDEX(t, operation, owed, bl)
 			loggerMain.GetLogger().Printf("Token Price: %v\n", price)
+			if errors.Is(err, ErrLocalStorage) {
+				localFault(err) // this node's storage, not the order: no skip
+			}
 			if err != nil {
 				// An order that cannot execute against the current state -
 				// unknown token, balances or pool too small, its price limit
@@ -489,14 +514,13 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				return false, nil, nil, nil, nil
 			}
 
-			ba := [common.AddressLength]byte{}
-			copy(ba[:], t.ContractAddress.GetBytes())
-			StateMutex.RLock()
-			_, ok := State.Tokens[ba]
-			StateMutex.RUnlock()
+			_, ok, err := registeredToken(t.ContractAddress)
+			if err != nil {
+				localFault(err)
+			}
 			if !ok {
 				loggerMain.GetLogger().Println("no token with a given address")
-				dropBadTransaction(t, bl, fmt.Errorf("no token with address %x", ba[:]))
+				dropBadTransaction(t, bl, fmt.Errorf("no token with address %x", t.ContractAddress.GetBytes()))
 				return false, nil, nil, nil, nil
 			}
 
@@ -641,7 +665,7 @@ func randaoFromParent(bl Block) *common.Hash {
 // execution, DEX token calls and views.
 //
 // Preimage recording is OFF (audit 2026-11-12 F-EVM-01). With it on, every
-// KECCAK256 input was kept in State.States: never read, never pruned, not
+// KECCAK256 input was kept in the state's preimage map: never read, never pruned, not
 // reverted when the call failed, and written out with every EVM snapshot -
 // 69 MB for one transaction costing 0.137 QWD.
 func evmExecutionConfig(tracer *vm.GVMLogger) vm.Config {

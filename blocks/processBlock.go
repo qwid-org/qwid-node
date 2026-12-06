@@ -1209,12 +1209,22 @@ const slowApplyThreshold = 300 * time.Millisecond
 // application is that error too (audit 2026-12-05 EVM-05): unwinding past the
 // callers left the block half applied, with no reset, and a sync batch's
 // deferred snapshot store could persist that state.
+//
+// A failed read of this node's storage (a stateDB.StorageError panic, or a
+// token lookup that failed) is returned wrapped in ErrLocalStorage: the
+// caller resets to the parent like for any error, but must not treat the
+// block as invalid, ban-count its transactions or penalise its peer.
 func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			height := int64(-1)
 			if newBlock != nil {
 				height = newBlock.GetHeader().Height
+			}
+			if se, ok := storageErrorOf(r); ok {
+				logger.GetLogger().Printf("LOCAL STORAGE FAULT in block application at height %d: %v - the block is not applied and not judged", height, se.Err)
+				err = fmt.Errorf("%w at height %d: %v: CheckBlockAndTransferFunds", ErrLocalStorage, height, se.Err)
+				return
 			}
 			logger.GetLogger().Printf("PANIC in block application at height %d: %v\n%s", height, r, debug.Stack())
 			// A lock taken without defer on the apply path (state, account,

@@ -14,12 +14,12 @@ func TestEVMStatePersistsAcrossReload(t *testing.T) {
 	defer logger.CloseLogger()
 	InitStateDB()
 
-	var a [common.AddressLength]byte
-	a[0] = 0xCD
+	var a common.Address
+	a.ByteValue[0] = 0xCD
 	StateMutex.Lock()
-	State.Codes[a] = []byte{0x01, 0x02, 0x03}
-	State.Nonces[a] = 42
-	State.StatesHashes[a] = map[common.Hash]common.Hash{{0x0A}: {0x0B}}
+	State.SetCode(a, []byte{0x01, 0x02, 0x03})
+	State.SetNonce(a, 42)
+	State.SetState(a, common.Hash{0x0A}, common.Hash{0x0B})
 	StateMutex.Unlock()
 
 	if err := CommitEVMState(100); err != nil {
@@ -30,10 +30,10 @@ func TestEVMStatePersistsAcrossReload(t *testing.T) {
 	if err := State.Load(100); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if State.Nonces[a] != 42 {
-		t.Fatalf("nonce not persisted: %d", State.Nonces[a])
+	if n := State.GetNonce(a); n != 42 {
+		t.Fatalf("nonce not persisted: %d", n)
 	}
-	if State.StatesHashes[a][common.Hash{0x0A}] != (common.Hash{0x0B}) {
+	if State.GetState(a, common.Hash{0x0A}) != (common.Hash{0x0B}) {
 		t.Fatal("storage slot not persisted")
 	}
 }

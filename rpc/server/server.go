@@ -694,10 +694,15 @@ func handleLTKN(line []byte, reply *[]byte) {
 	// registered meanwhile used to be a concurrent map read and write (F-RPC-01).
 	newAccs := map[string]stateDB.TokenInfo{}
 	blocks.StateMutex.RLock()
-	for k, v := range blocks.State.GetAllRegisteredTokens() {
+	tokens, err := blocks.State.GetAllRegisteredTokens()
+	blocks.StateMutex.RUnlock()
+	if err != nil {
+		*reply = []byte(fmt.Sprint("cannot read the token registry: ", err))
+		return
+	}
+	for k, v := range tokens {
 		newAccs[hex.EncodeToString(k[:])] = v
 	}
-	blocks.StateMutex.RUnlock()
 	if len(newAccs) > 0 {
 		am, err := json.Marshal(newAccs)
 		if err != nil {

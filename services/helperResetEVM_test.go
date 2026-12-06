@@ -25,18 +25,19 @@ func withFreshEVMState(t *testing.T) {
 }
 
 func evmNonceAt(addrByte byte) uint64 {
-	var a [common.AddressLength]byte
-	a[0] = addrByte
-	blocks.StateMutex.RLock()
-	defer blocks.StateMutex.RUnlock()
-	return blocks.State.Nonces[a]
+	var a common.Address
+	a.ByteValue[0] = addrByte
+	blocks.StateMutex.Lock()
+	defer blocks.StateMutex.Unlock()
+	return blocks.State.GetNonce(a)
 }
 
 func setEVMNonce(addrByte byte, n uint64) {
-	var a [common.AddressLength]byte
-	a[0] = addrByte
+	var a common.Address
+	a.ByteValue[0] = addrByte
 	blocks.StateMutex.Lock()
-	blocks.State.Nonces[a] = n
+	blocks.State.SetNonce(a, n)
+	blocks.State.ResetTransient() // a finished transaction: nothing left to revert
 	blocks.StateMutex.Unlock()
 }
 

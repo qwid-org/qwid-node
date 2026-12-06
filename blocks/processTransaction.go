@@ -305,6 +305,12 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 		// skipped by execution, its fee paid for nothing (audit 2026-12-05
 		// EVM-05): drop it, as pool admission refuses it.
 		if err := DexOrderRefusal(tx); err != nil {
+			if errors.Is(err, ErrLocalStorage) {
+				// This node could not read its state: hold the order back,
+				// it says nothing about the order.
+				logger.GetLogger().Printf("holding DEX order %s back: %v", tx.Hash.GetHex(), err)
+				continue
+			}
 			logger.GetLogger().Printf("dropping DEX order %s from pool: %v", tx.Hash.GetHex(), err)
 			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 			continue
