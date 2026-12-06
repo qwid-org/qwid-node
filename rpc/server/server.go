@@ -1540,7 +1540,9 @@ func handleVALS(line []byte, reply *[]byte) {
 			StakerCount:      activeStakers,
 			IsOperational:    hasOperator,
 		}
-		if pending, from, ok := account.PendingOperatorOfLocked(i); ok && from > nextHeight {
+		// A recorded change is never in force yet for the next block: it is
+		// promoted at the end of the block before it takes effect.
+		if pending, from, ok := account.PendingOperatorOfLocked(i); ok {
 			info.PendingOperatorAddress = hex.EncodeToString(pending[:])
 			info.PendingOperatorFrom = from
 		}

@@ -379,7 +379,6 @@ func warnIfNotOperator() {
 	op, ok := account.OperatorOfLocked(n, next)
 	pending, from, hasPending := account.PendingOperatorOfLocked(n)
 	account.StakingRWMutex.RUnlock()
-	hasPending = hasPending && from > next
 	if msg := operatorMismatch(n, w.MainAddress.ByteValue, op, ok, common.GetHeight()); msg != "" {
 		logger.GetLogger().Println(msg)
 	}

@@ -369,8 +369,8 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 		addr2 := []byte{51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70}
 
 		_ = Stake(addr1, 1000000, 100, 100, 51, true, 0, 0)
+		RecordTouchedOperatorCandidates(100)
 		_ = Stake(addr2, 2000000, 100, 100, 51, false, 0, 0)
-
 		RecordTouchedOperatorCandidates(100)
 		accs, sum, opAcc := GetStakedInDelegatedAccount(51, 101)
 		assert.Equal(t, 2, len(accs))
@@ -412,15 +412,19 @@ func TestOperatorTieUsesFirstSignal(t *testing.T) {
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
 
+	// The later signal has the smaller address: only the first-signal rule
+	// can pick the earlier one.
 	var early, late common.Address
-	early.ByteValue[0] = 1
-	late.ByteValue[0] = 2
+	early.ByteValue[0] = 2
+	late.ByteValue[0] = 1
 	assert.NoError(t, Stake(late.GetBytes(), common.MinStakingForNode, 100, 2000, 1, true, 0, 0))
 	assert.NoError(t, Stake(early.GetBytes(), common.MinStakingForNode, 100, 1000, 1, true, 0, 0))
 	RecordTouchedOperatorCandidates(100)
 
-	assert.True(t, IsTop128StakingNode(1, early, 101))
-	assert.False(t, IsTop128StakingNode(1, late, 101))
+	// Both hold stake, so the first operator is a recorded change.
+	from := 100 + common.OperatorChangeDelayBlocks
+	assert.True(t, IsTop128StakingNode(1, early, from))
+	assert.False(t, IsTop128StakingNode(1, late, from))
 }
 
 // Only delegated accounts that can sign nonces count towards the stake every

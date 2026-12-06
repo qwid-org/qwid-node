@@ -19,8 +19,8 @@ type StakingAccountsType struct {
 	// of the block that recorded it (0: nothing pending). The change takes
 	// effect for the blocks from PendingSince + OperatorChangeDelayBlocks on
 	// (account/operator.go, OperatorAt).
-	Operator        [common.AddressLength]byte `json:"operator,omitempty"`
-	PendingOperator [common.AddressLength]byte `json:"pending_operator,omitempty"`
+	Operator        [common.AddressLength]byte `json:"operator"`
+	PendingOperator [common.AddressLength]byte `json:"pending_operator"`
 	PendingSince    int64                      `json:"pending_since,omitempty"`
 }
 

@@ -131,6 +131,27 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	return nil
 }
 
+// checkBlockProducer runs, against the parent's state, the stake-dependent
+// checks (VerifyStakeDependent) and the producer's operator check that both
+// apply paths make: the delegated account holds the node minimum and the
+// header's operator is its operator for this block (account.OperatorAt;
+// none is never a producer).
+func checkBlockProducer(newBlock, lastBlock Block) error {
+	if err := VerifyStakeDependent(newBlock, lastBlock); err != nil {
+		return err
+	}
+	n, err := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
+	if err != nil || n < 1 || n > 255 {
+		return fmt.Errorf("wrong delegated account")
+	}
+	opAccBlockAddr := newBlock.GetHeader().OperatorAccount
+	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n, newBlock.GetHeader().Height); sumStaked < common.MinStakingForNode || opAcc.Address == ([common.AddressLength]byte{}) || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
+		return fmt.Errorf("not enough staked coins to be a node or not valid operational account %v %v %x %x",
+			sumStaked, common.MinStakingForNode, opAcc.Address[:5], opAccBlockAddr.GetBytes()[:5])
+	}
+	return nil
+}
+
 // validateBlockTxHashes rejects a transaction-hash list that repeats a hash or
 // exceeds the per-block maximum.
 //
@@ -930,9 +951,30 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 	if err := ProcessTransactionsEscrow(block.GetHeader().Height, tree); err != nil {
 		logger.GetLogger().Println("ProcessTransactionsEscrow: ", err)
 	}
-	applyOperatorChanges(block.GetHeader().Height)
 
 	return nil
+}
+
+// recoveryMaintenance is applyRecoveryMaintenance; a variable so a test can
+// stand in for a maintenance step that changes stake.
+var recoveryMaintenance = applyRecoveryMaintenance
+
+// endOfBlockMaintenance runs after a block's transfers: the recovery
+// maintenance (expired binds, scheme breaks), then the operator step
+// (applyOperatorChanges), so a stake change the maintenance makes is recorded
+// in the same block and a clock it restarts is seen before promotion. It
+// returns the delegated accounts promoted.
+func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
+	recoveryMaintenance(newBlock, lastBlock)
+	return applyOperatorChanges(newBlock.GetHeader().Height)
+}
+
+// ApplyGenesisOperatorChanges is the operator step for the genesis block,
+// which is applied through ProcessBlockTransfers without the rest of block
+// application: genesis transactions that stake are recorded (at height 0
+// always at once).
+func ApplyGenesisOperatorChanges() {
+	applyOperatorChanges(0)
 }
 
 // applyOperatorChanges is the end-of-block operator step (stage 2C, GOV-02):
@@ -940,9 +982,9 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 // unstaked or locked into, then promote the changes due - those whose block
 // PendingSince + OperatorChangeDelayBlocks is the next one - so the state the
 // next block is judged against already names its operator. A change recorded
-// here cannot be due here. Every path that applies a block (live, sync batch,
-// kept-suffix re-application, genesis) runs it, before the block's staking
-// snapshot is stored.
+// here cannot be due here. It runs last in block application
+// (endOfBlockMaintenance) and for genesis, before any staking snapshot of the
+// block is stored.
 func applyOperatorChanges(height int64) []int {
 	account.RecordTouchedOperatorCandidates(height)
 	// Stage 2C hook (Task 4): the promoted accounts' RANDAO commitments.
@@ -1051,16 +1093,8 @@ func CheckBlockAndTransactions(newBlock *Block, lastBlock Block, merkleTrie *tra
 	// RemoveBadTransactionByHash where they are detected.
 	// Stake-snapshot-dependent checks, run against the parent (height-1) state
 	// that is in memory before this block's transactions are applied.
-	if err := VerifyStakeDependent(*newBlock, lastBlock); err != nil {
-		return err
-	}
-	n, err := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
-	if err != nil || n < 1 || n > 255 {
-		return fmt.Errorf("wrong delegated account: CheckBlockAndTransactions")
-	}
-	opAccBlockAddr := newBlock.GetHeader().OperatorAccount
-	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n, newBlock.GetHeader().Height); int64(sumStaked) < common.MinStakingForNode || opAcc.Address == ([common.AddressLength]byte{}) || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
-		return fmt.Errorf("not enough staked coins to be a node or not valid operetional account: CheckBlockAndTransactions")
+	if err := checkBlockProducer(*newBlock, lastBlock); err != nil {
+		return fmt.Errorf("%w: CheckBlockAndTransactions", err)
 	}
 
 	reward, totalFee, err := CheckBlockTransfers(*newBlock, lastBlock, merkleTrie, true)
@@ -1210,18 +1244,10 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	// Stake-snapshot-dependent checks, run against the parent (height-1) state
 	// that is in memory before this block's transactions are applied.
 	phase = time.Now()
-	if err := VerifyStakeDependent(*newBlock, lastBlock); err != nil {
-		return err
+	if err := checkBlockProducer(*newBlock, lastBlock); err != nil {
+		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
 	tStakeDep = time.Since(phase)
-	n, err := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
-	if err != nil || n < 1 || n > 255 {
-		return fmt.Errorf("wrong delegated account: CheckBlockAndTransferFunds")
-	}
-	opAccBlockAddr := newBlock.GetHeader().OperatorAccount
-	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n, newBlock.GetHeader().Height); int64(sumStaked) < common.MinStakingForNode || opAcc.Address == ([common.AddressLength]byte{}) || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
-		return fmt.Errorf("not enough staked coins to be a node or not valid operetional account: CheckBlockAndTransferFunds %v %v %v %v", int64(sumStaked), common.MinStakingForNode, opAcc.Address[:5], opAccBlockAddr.GetBytes()[:5])
-	}
 
 	phase = time.Now()
 	reward, totalFee, err := CheckBlockTransfers(*newBlock, lastBlock, merkleTrie, false)
@@ -1288,7 +1314,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 		return err
 	}
 	newBlock.BlockFee -= refunds
-	applyRecoveryMaintenance(*newBlock, lastBlock)
+	endOfBlockMaintenance(*newBlock, lastBlock)
 	tProcess = time.Since(phase)
 	phase = time.Now()
 	// Batch every transaction's three DB writes — confirmed-store, included-mark

@@ -121,16 +121,18 @@ that height (producer: lastBlock's, validator: block height - 1, `SC` marker:
 the committed height). `LastUpdated`, rewards, withdrawals and the folded key-0
 aggregate stay out. Operator of a delegated account (stage 2C, GOV-02,
 `account/operator.go`): stored state, never recomputed by a reader. At the end
-of every block (`blocks.applyOperatorChanges`, last step of
-`processBlockTransfers`, so on every apply path and before the staking
-snapshot) the accounts the block staked, unstaked or locked into record their
+of every block (`blocks.applyOperatorChanges`, in `endOfBlockMaintenance`
+after `applyRecoveryMaintenance`, so on every apply path and before the staking
+snapshot; genesis: `ApplyGenesisOperatorChanges`) the accounts the block staked, unstaked or locked into record their
 candidate - the operational staker with the largest `OwnStake`, then the
 earlier `OperationalSince`, then the smaller address
 (`RecordTouchedOperatorCandidates`; rewards and time are no trigger): equal to
-`Operator` clears a pending change; with no operator (or at genesis) it
-becomes the operator at once; otherwise it becomes `PendingOperator` with
-`PendingSince` = this height, except that the clock keeps running while the
-current operator holds no operational stake and a change is already pending;
+`Operator` clears a pending change; at genesis, or with no operator in an
+account holding no stake but the candidate's own, it becomes the operator at
+once; otherwise (a first operator among delegators' stake included) it becomes
+`PendingOperator` with `PendingSince` = this height, except that the clock
+keeps running while the current operator is none or holds no operational
+stake and a change is already pending;
 no candidate is a pending change to none (zero address). Then
 `PromoteDueOperators` makes current every change with `PendingSince +
 common.OperatorChangeDelayBlocks` (8640, ~1 day) `- 1 <=` this height. Every

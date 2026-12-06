@@ -826,6 +826,7 @@ func InitGenesis(processTransactions bool) {
 		if err != nil {
 			logger.GetLogger().Fatalf("cannot process transactions in genesis block %v", err)
 		}
+		blocks.ApplyGenesisOperatorChanges()
 		err = genesisBlock.StoreBlock()
 
 		if err != nil {

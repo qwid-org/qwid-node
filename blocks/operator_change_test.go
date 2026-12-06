@@ -24,6 +24,16 @@ func operatorStakeTx(t *testing.T, k stageBKey, amount, nonce int64) transaction
 	return tx
 }
 
+// applyBlock runs the transfer and end-of-block steps of block application
+// on blk (parent unknown).
+func applyBlock(t *testing.T, blk Block) {
+	t.Helper()
+	if err := processBlockTransfers(blk, Block{}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	endOfBlockMaintenance(blk, Block{})
+}
+
 func storedOperators(n int) (op, pending [common.AddressLength]byte, since int64) {
 	account.StakingRWMutex.RLock()
 	defer account.StakingRWMutex.RUnlock()
@@ -58,9 +68,7 @@ func TestBlockApplicationRecordsAndPromotesTheOperator(t *testing.T) {
 
 	const p = int64(100)
 	stake := operatorStakeTx(t, k, 2*min, 1)
-	if err := processBlockTransfers(operatorBlock(p, a, pooled(t, stake)...), Block{}, 0, nil); err != nil {
-		t.Fatal(err)
-	}
+	applyBlock(t, operatorBlock(p, a, pooled(t, stake)...))
 	if op, pending, since := storedOperators(1); op != a.ByteValue || pending != k.addr.ByteValue || since != p {
 		t.Fatalf("after the stake: operator %02x pending %02x since %d", op[19], pending[19], since)
 	}
@@ -68,15 +76,11 @@ func TestBlockApplicationRecordsAndPromotesTheOperator(t *testing.T) {
 		t.Fatal("the out-staking delegator operates the next block")
 	}
 	d := common.OperatorChangeDelayBlocks
-	if err := processBlockTransfers(operatorBlock(p+d-2, a), Block{}, 0, nil); err != nil {
-		t.Fatal(err)
-	}
+	applyBlock(t, operatorBlock(p+d-2, a))
 	if op, _, _ := storedOperators(1); op != a.ByteValue {
 		t.Fatal("promoted a block early")
 	}
-	if err := processBlockTransfers(operatorBlock(p+d-1, a), Block{}, 0, nil); err != nil {
-		t.Fatal(err)
-	}
+	applyBlock(t, operatorBlock(p+d-1, a))
 	if op, _, since := storedOperators(1); op != k.addr.ByteValue || since != 0 {
 		t.Fatalf("after block P+D-1: operator %x, pending since %d", op[19], since)
 	}
@@ -125,10 +129,12 @@ func TestZeroStakeOperatorIsRewardedAndCounted(t *testing.T) {
 	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(d.GetBytes(), 2*min, 40, 1, 1, false, 0, 0); err != nil {
+	applyOperatorChanges(40)
+	account.ResetOperatorTriggers()
+	if err := account.Stake(d.GetBytes(), 2*min, 50, 1, 1, false, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	applyOperatorChanges(40)
+	applyOperatorChanges(50)
 	account.ResetOperatorTriggers()
 	if err := account.Unstake(a.GetBytes(), -min, 100, 2, 1); err != nil {
 		t.Fatal(err)
@@ -237,5 +243,71 @@ func TestStateRootCoversTheStoredOperator(t *testing.T) {
 	}
 	if root() != base {
 		t.Fatal("the state root is not a function of the staking state")
+	}
+}
+
+// Fix round 1, ordering: the operator step runs after the recovery
+// maintenance (scheme breaks; lock voids and clock restarts live there), so
+// an account that step touches is recorded in the same block.
+func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
+	logger.InitLogger()
+	initTestStaking()
+	min := common.MinStakingForNode
+	a, b := testAddress(0xC1), testAddress(0xC2)
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	saved := recoveryMaintenance
+	t.Cleanup(func() { recoveryMaintenance = saved })
+	const h = int64(100)
+	recoveryMaintenance = func(newBlock, lastBlock Block) {
+		// Stand-in for a maintenance step that changes stake in account 1.
+		if err := account.Stake(b.GetBytes(), 2*min, newBlock.GetHeader().Height, 2, 1, true, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blk := operatorBlock(h, a)
+	if err := processBlockTransfers(blk, Block{}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	endOfBlockMaintenance(blk, Block{})
+	if op, pending, since := storedOperators(1); op != a.ByteValue || pending != b.ByteValue || since != h {
+		t.Fatalf("operator %02x pending %02x since %d: the maintenance's stake was not recorded in its block", op[19], pending[19], since)
+	}
+}
+
+// Item 4: the producer checks of block application (VerifyStakeDependent
+// and the operator check that follows it) across a promotion: block r+D-1
+// is the old operator's, block r+D the new one's.
+func TestBlockProducerAcrossAPromotion(t *testing.T) {
+	logger.InitLogger()
+	initTestStaking()
+	min := common.MinStakingForNode
+	a, b := testAddress(0xC1), testAddress(0xC2)
+	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(40)
+	const r = int64(100)
+	account.ResetOperatorTriggers()
+	if err := account.Stake(b.GetBytes(), 2*min, r, 2, 1, true, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	applyOperatorChanges(r)
+	d := common.OperatorChangeDelayBlocks
+	if err := checkBlockProducer(operatorBlock(r+d-1, a), Block{}); err != nil {
+		t.Fatalf("block r+D-1 by the old operator refused: %v", err)
+	}
+	if err := checkBlockProducer(operatorBlock(r+d-1, b), Block{}); err == nil {
+		t.Fatal("block r+D-1 by the new operator accepted")
+	}
+	// Apply block r+D-1 (the old operator's) to the end of the block.
+	applyBlock(t, operatorBlock(r+d-1, a))
+	if err := checkBlockProducer(operatorBlock(r+d, a), Block{}); err == nil {
+		t.Fatal("block r+D by the old operator accepted")
+	}
+	if err := checkBlockProducer(operatorBlock(r+d, b), Block{}); err != nil {
+		t.Fatalf("block r+D by the new operator refused: %v", err)
 	}
 }

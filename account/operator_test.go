@@ -263,7 +263,8 @@ func TestOperatorRecordedChangeNotDueInItsBlock(t *testing.T) {
 func TestOperatorWithZeroStakeStillOperates(t *testing.T) {
 	c := newOpChain(t)
 	a, d := opAddr(1), opAddr(2)
-	c.block(40, c.stake(a, big, true), c.stake(d, 2*big, false))
+	c.block(40, c.stake(a, big, true))
+	c.block(50, c.stake(d, 2*big, false))
 	c.block(100, c.unstake(a, big))
 	if !IsTop128StakingNode(c.n, a, 101) {
 		t.Fatal("the departed operator no longer operates during its day")
@@ -382,4 +383,118 @@ func TestOperatorAtGenesisIsImmediate(t *testing.T) {
 	RecordOperatorCandidate(c.n, 0)
 	c.wantStored(b, noOp, 0)
 	c.wantAt(1, b)
+}
+
+// Fix round 1, I-1: "no operator takes the candidate at once" holds only for
+// an account holding no stake but the candidate's own. With delegators'
+// stake in it (matured, so ProducerStakeMatured would admit any operator),
+// the first operator is a pending change and waits the delay; a change of
+// candidate meanwhile keeps the clock (nobody operates).
+func TestOperatorFirstOneWaitsWhenOthersHoldStake(t *testing.T) {
+	c := newOpChain(t)
+	d, a, b := opAddr(4), opAddr(1), opAddr(2)
+	c.block(40, c.stake(d, 3*big, false))
+	c.wantStored(noOp, noOp, 0)
+	const p = int64(100)
+	c.block(p, c.stake(a, big, true))
+	c.wantStored(noOp, a, p)
+	c.wantAt(p+1, noOp)
+	c.wantAt(p+opD-1, noOp)
+	c.wantAt(p+opD, a)
+	c.block(p+50, c.stake(b, 2*big, true))
+	c.wantStored(noOp, b, p)
+	if got := c.block(p + opD - 1); len(got) != 1 {
+		t.Fatalf("the first operator was not promoted on the day: %v", got)
+	}
+	c.wantStored(b, noOp, 0)
+}
+
+// A genesis account with stake but no operational staker has no operator;
+// a later candidate waits the delay.
+func TestOperatorGenesisWithoutOperatorThenACandidate(t *testing.T) {
+	c := newOpChain(t)
+	d, a := opAddr(4), opAddr(1)
+	StakingAccounts[c.n].AllStakingAccounts[d.ByteValue] = StakingAccount{StakedBalance: 3 * big, Address: d.ByteValue}
+	RecordOperatorCandidate(c.n, 0)
+	c.wantStored(noOp, noOp, 0)
+	c.block(100, c.stake(a, big, true))
+	c.wantStored(noOp, a, 100)
+	c.wantAt(100+opD, a)
+}
+
+// M-2: the pending operator unstakes everything. While the operator holds
+// stake, the operator is the candidate again: cleared.
+func TestOperatorPendingLeavesWhileTheOperatorHoldsStake(t *testing.T) {
+	c := newOpChain(t)
+	a, b := opAddr(1), opAddr(2)
+	c.block(40, c.stake(a, big, true))
+	c.block(100, c.stake(b, 2*big, true))
+	c.wantStored(a, b, 100)
+	c.block(150, c.unstake(b, 2*big))
+	c.wantStored(a, noOp, 0)
+}
+
+// ... and after the operator left: a pending change to none, the clock kept.
+func TestOperatorPendingLeavesAfterTheOperatorLeft(t *testing.T) {
+	c := newOpChain(t)
+	a, b := opAddr(1), opAddr(2)
+	c.block(40, c.stake(a, big, true))
+	c.block(100, c.unstake(a, big))
+	c.block(150, c.stake(b, 2*big, true))
+	c.wantStored(a, b, 100)
+	c.block(200, c.unstake(b, 2*big))
+	c.wantStored(a, noOp, 100)
+	c.block(100 + opD - 1)
+	c.wantStored(noOp, noOp, 0)
+}
+
+// M-2: the departed operator stakes again without taking the lead: it holds
+// operational stake again, so the next change of candidate restarts the
+// clock.
+func TestOperatorDepartedRestakesThenCandidateChangeRestarts(t *testing.T) {
+	c := newOpChain(t)
+	a, b, d := opAddr(1), opAddr(2), opAddr(3)
+	c.block(40, c.stake(a, 2*big, true))
+	c.block(100, c.unstake(a, 2*big))
+	c.block(150, c.stake(b, 3*big, true))
+	c.wantStored(a, b, 100)
+	c.block(200, c.stake(a, big, true))
+	c.wantStored(a, b, 100)
+	c.block(300, c.stake(d, 4*big, true))
+	c.wantStored(a, d, 300)
+}
+
+// M-2: promotion catches up when the state is several blocks past due.
+func TestOperatorPromotionCatchesUp(t *testing.T) {
+	c := newOpChain(t)
+	a, b := opAddr(1), opAddr(2)
+	c.block(40, c.stake(a, big, true))
+	c.block(100, c.stake(b, 2*big, true))
+	c.wantAt(100+opD+10, b)
+	if got := PromoteDueOperators(100 + opD + 5); len(got) != 1 {
+		t.Fatalf("a change past due was not promoted: %v", got)
+	}
+	c.wantStored(b, noOp, 0)
+}
+
+// M-1: an encoding from before the operator fields decodes with no operator
+// and keeps StakeChangedAt.
+func TestOperatorFieldsAbsentInAnOldEncoding(t *testing.T) {
+	at := StakingAccountsType{
+		AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{opAddr(1).ByteValue: {StakedBalance: 5, Address: opAddr(1).ByteValue}},
+		StakeChangedAt:     7,
+		Operator:           opAddr(1).ByteValue,
+		PendingOperator:    opAddr(2).ByteValue,
+		PendingSince:       1234,
+	}
+	b := at.Marshal()
+	old := b[:len(b)-2*common.AddressLength-8]
+	var back StakingAccountsType
+	if err := back.Unmarshal(old); err != nil {
+		t.Fatal(err)
+	}
+	var none [common.AddressLength]byte
+	if back.StakeChangedAt != 7 || back.Operator != none || back.PendingOperator != none || back.PendingSince != 0 || len(back.AllStakingAccounts) != 1 {
+		t.Fatalf("old encoding decoded as %+v", back)
+	}
 }

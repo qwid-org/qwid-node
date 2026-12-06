@@ -256,11 +256,6 @@ func sendNonceMsgInLoopSelf() {
 	}
 }
 
-// canProduce reports whether this node is currently an eligible block producer:
-// its operator pubkey is registered on-chain (so peers can verify the blocks it
-// signs) and it is a staked top-128 validator. A node that is not (yet) a
-// registered, staked validator must not emit nonces — peers cannot verify them
-// and would otherwise reject/ban us.
 // isEligibleProducer is the testable core of canProduce: given the operator
 // address, its delegated-account id, and whether its pubkey is registered
 // on-chain, report whether it may produce the block at height (the next one:
@@ -272,6 +267,11 @@ func isEligibleProducer(operator common.Address, delID int, pubkeyRegistered boo
 	return account.IsTop128StakingNode(delID, operator, height)
 }
 
+// canProduce reports whether this node is currently an eligible block producer:
+// its operator pubkey is registered on-chain (so peers can verify the blocks it
+// signs) and it is a staked top-128 validator. A node that is not (yet) a
+// registered, staked validator must not emit nonces — peers cannot verify them
+// and would otherwise reject/ban us.
 func canProduce() bool {
 	w := wallet.GetActiveWallet()
 	if w == nil {

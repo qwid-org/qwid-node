@@ -49,8 +49,11 @@ makes an honest account wait without a way to see why.
   locks younger than a week that the broken scheme signed. The longest lock is ~5 years
   (15 768 000 blocks); shipped genesis configs locking for ~31 years get faster
   schedules when the owner regenerates them.
-- An account with no operator gets its first one at once. While the current operator
-  holds no operational stake, a change of candidate does not restart the clock.
+- An account with no operator gets its first one at once - amended in Task 3 fix
+  round 1 (controller's ruling): only when it holds no stake besides the candidate's
+  own; with other stakers' stake in it the first operator waits the day too. While
+  the current operator holds no operational stake (or there is none), a change of
+  candidate does not restart the clock.
 
 ## Approaches considered
 
@@ -82,13 +85,19 @@ State, per delegated account (`StakingAccountsType`), in the state root and snap
   address (today's order). One function; the duplicate in `GetStakedInDelegatedAccount`
   goes.
 - **Recording.** candidate == `Operator`: pending is cleared. `Operator` is "none"
-  (zero address; a new or abandoned account): the candidate becomes `Operator` at once,
-  nothing pending - there is nobody to protect, and the 36-block stake maturity still
-  applies before it can produce. Otherwise, if the candidate differs from
-  `PendingOperator`: `PendingOperator` = candidate, and `PendingSince` = this height
-  UNLESS the current operator holds no operational stake and a change is already
-  pending (then the clock keeps running: whoever leads when the day ends takes over,
-  so leapfrogging candidates cannot keep a departed operator in place). No candidate at
+  (zero address) AND the account holds no stake other than the candidate's own entry
+  (a new or fully abandoned account), or the block is the genesis: the candidate
+  becomes `Operator` at once, nothing pending - there is nobody to protect. With any
+  other staker's stake in the account (delegators, locked or not) the first operator
+  is a normal pending change: `ProducerStakeMatured` judges the account's stake, not
+  the operator's, so with matured delegator stake an operator taking it at once could
+  produce from the next block and command its reward share, proofs and the account's
+  whole vote weight (fix round 1, I-1). Otherwise, if the candidate differs from
+  `PendingOperator` (or nothing is pending): `PendingOperator` = candidate, and
+  `PendingSince` = this height UNLESS a change is already pending and the current
+  operator is "none" or holds no operational stake (then the clock keeps running:
+  whoever leads when the day ends takes over, so leapfrogging candidates cannot keep a
+  departed operator in place, and nobody is operating to be protected). No candidate at
   all is recorded as a pending change to "none"; every reader treats the zero address
   as "no operator".
 - **Effect.** `OperatorAt(n, h)`: `PendingOperator` if set and
