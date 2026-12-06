@@ -434,10 +434,11 @@ registered on chain, before you can use your account under it.
    that can recreate your keys for any future scheme. Wallets created in the web
    UI or on the public website have **no** phrase and cannot use the recovery
    below.
-2. **Open your account.** In the web UI, on the Send tab, tick
-   **Include Public Key** and send (amount 0, to your own address - both are
-   filled in for you). This one registration publishes your first key and
-   commits to two things, both taking effect at once:
+2. **Open your account.** In the web UI, on the Send tab, press
+   **Register Key** ("Check what will be sent" shows the transaction and its
+   recipient first). This one registration publishes one of the two keys
+   your address is the identity of - the live scheme's - and commits to two
+   things, both taking effect at once:
    - your **spare key's address** (`spareCommit`): the spare's public key
      stays unpublished;
    - your **recovery commitment** (`recoveryCommit`): a hash of a one-time
@@ -456,13 +457,13 @@ required approvals. Only then does its one-week maturity start.
 
 ### Case 1: your key's scheme is paused or replaced, your spare's still works
 
-This is the usual case and needs no recovery tool. In the web UI tick
-**Include Public Key** and send. If your registered key belongs to a paused
-scheme, the web UI registers your **committed spare** instead, signed by the
-spare itself: matching the committed address is what authorises it, so no
-paused key has to vouch for it. Then register the key of the new scheme the
-same way (tick **Register Paused public key** for a scheme that is still
-paused); it is signed by your now-registered spare.
+This is the usual case and needs no recovery tool. In the web UI press
+**Register Key**. If your registered key belongs to a paused scheme, the web
+UI registers your **committed spare** instead, signed by the spare itself:
+matching the committed address is what authorises it, so no paused key has
+to vouch for it. Then register the key of the new scheme the same way; it is
+a vouched registration (to the key-register address, with the new key's
+proof of possession), signed by your now-registered spare.
 
 ### Case 2: none of your registered keys works any more
 

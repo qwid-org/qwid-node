@@ -241,7 +241,7 @@ Do this once per hot account. **An escrow delay cannot be changed once set**
    pay the setup fees.
 3. **Open the account** (spare rule: until it is open the only thing it can
    send is a key registration): in the web UI (`go run cmd/webui/main.go`,
-   on the node host) load the hot wallet and send with "Include public key".
+   on the node host) load the hot wallet and press "Register Key" on the Send tab.
    That sends the opening registration to `common.RecoveryCommitAddress`,
    carrying the spare key's address and the recovery commitment. Wait for
    the block; the web UI's key info should then show the spare commitment.
@@ -344,8 +344,8 @@ hot-account transaction the store does not know, so the restored-store guard
 would block on it; acknowledge it:
 
 1. Stop the bot (`SIGTERM`, wait for it to exit).
-2. On the node host, in the web UI with the hot wallet loaded, send with
-   "Include public key": with the primary paused, the web UI registers the
+2. On the node host, in the web UI with the hot wallet loaded, press
+   "Register Key": with the primary paused, the web UI registers the
    committed spare key, signed by that key itself. A self-registration of
    the committed spare is exempt from the pause. Note its hash.
 3. `go run ./cmd/saleBot ack-hot-tx -store <store> -hash <registration hash>
@@ -363,7 +363,7 @@ signers are those it loaded at startup: the bot alerts `signature scheme
 replaced since the bot started: restart the bot (and register the new key)`
 and accepts and builds nothing. Stop the bot, restart it (the wallet then
 derives the new scheme's key from its recovery phrase), and register that
-key: stop the bot again, send it from the web UI with "Include public key"
+key: stop the bot again, send it from the web UI with "Register Key"
 (hot wallet loaded), `ack-hot-tx` the registration hash (with `-confirm`
 if it names in-flight purchases of a store that was not restored), and
 restart. Until
