@@ -30,7 +30,6 @@ func storeLinkedChain(t *testing.T, top int64, commit func(h int64) bool) {
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
 		require.NoError(t, account.StoreDexAccounts(h))
-		require.NoError(t, blocks.CommitEVMState(h))
 		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 		require.NoError(t, err)
 		bl := blocks.Block{
@@ -45,8 +44,10 @@ func storeLinkedChain(t *testing.T, top int64, commit func(h int64) bool) {
 		require.NoError(t, err)
 		require.NoError(t, bl.StoreBlock())
 		prev = bl.BlockHash
+		// Stage 2D: SC is written in the EVM persist batch; a height
+		// without it was never a persist point.
 		if commit(h) {
-			require.NoError(t, blocks.StoreStateCommit(h))
+			require.NoError(t, blocks.PersistEVMState(h))
 		}
 	}
 }

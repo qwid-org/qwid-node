@@ -693,9 +693,14 @@ func handleLTKN(line []byte, reply *[]byte) {
 	// Copied under the lock: the map is the live state's, and a token
 	// registered meanwhile used to be a concurrent map read and write (F-RPC-01).
 	newAccs := map[string]stateDB.TokenInfo{}
-	blocks.StateMutex.RLock()
+	// Exclusively: every store call needs it, reads included (stage 2D); the
+	// records read stay out of the overlay.
+	blocks.StateMutex.Lock()
 	tokens, err := blocks.State.GetAllRegisteredTokens()
-	blocks.StateMutex.RUnlock()
+	if derr := blocks.State.DropCleanReads(); err == nil {
+		err = derr
+	}
+	blocks.StateMutex.Unlock()
 	if err != nil {
 		*reply = []byte(fmt.Sprint("cannot read the token registry: ", err))
 		return

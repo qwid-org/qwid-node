@@ -104,35 +104,23 @@ func applyGenesis() (int64, error) {
 }
 
 // tokensBefore answers which contracts were registered tokens in the state a
-// block at `height` was applied on, reloading the EVM snapshot only when the
-// closest stored one changes.
+// block at `height` was applied on. Stage 2D: the EVM store holds the tip's
+// state only; a token's record carries the height of the block that
+// registered it (RegHeight), and a registration is never undone except by a
+// rewind, so "registered before height" is RegHeight <= height-1.
 type tokensBefore struct {
-	state  stateDB.StateAccount
-	loaded int64
-	tokens map[[common.AddressLength]byte]stateDB.TokenInfo
+	state stateDB.StateAccount
 }
 
 func (t *tokensBefore) registered(contract common.Address, height int64) (bool, error) {
-	h, err := t.state.ClosestStoredHeight(height - 1)
+	ti, ok, err := t.state.TokenOf(contract)
+	if derr := t.state.DropCleanReads(); err == nil {
+		err = derr
+	}
 	if err != nil {
 		return false, err
 	}
-	if h < 0 {
-		return false, nil // no EVM state yet: no token
-	}
-	if t.tokens == nil || h != t.loaded {
-		if err := t.state.Load(h); err != nil {
-			return false, err
-		}
-		tokens, err := t.state.GetAllRegisteredTokens()
-		if err != nil {
-			return false, err
-		}
-		t.loaded = h
-		t.tokens = tokens
-	}
-	_, ok := t.tokens[contract.ByteValue]
-	return ok, nil
+	return ok && ti.RegHeight <= height-1, nil
 }
 
 func short(b []byte) string { return fmt.Sprintf("%x", b) }
@@ -181,7 +169,12 @@ func main() {
 		fmt.Println("WARNING: no account snapshot could be loaded - check B (escrow settlements) is skipped")
 	}
 
-	tb := &tokensBefore{state: stateDB.CreateStateDB()}
+	evmState, err := stateDB.OpenStateDB(stateDB.NewDBBackend(database.MainDB))
+	if err != nil {
+		fmt.Println("UNREADABLE EVM state:", err)
+		os.Exit(2)
+	}
+	tb := &tokensBefore{state: evmState}
 	var findings, unread, txCount, dexOrders int
 	var settlements []settlement
 
@@ -250,25 +243,16 @@ func main() {
 	}
 
 	// Check D: the token registry at the tip.
-	tip := stateDB.CreateStateDB()
 	tokenCount := 0
-	if lh, err := tip.ClosestStoredHeight(top); err != nil {
-		fmt.Println("UNREADABLE EVM state at the tip:", err)
+	if tokens, err := evmState.GetAllRegisteredTokens(); err != nil {
+		fmt.Println("UNREADABLE token registry at the tip:", err)
 		unread++
-	} else if lh >= 0 {
-		if err := tip.Load(lh); err != nil {
-			fmt.Println("UNREADABLE EVM state at the tip:", err)
-			unread++
-		} else if tokens, err := tip.GetAllRegisteredTokens(); err != nil {
-			fmt.Println("UNREADABLE token registry at the tip:", err)
-			unread++
-		} else {
-			for addr, ti := range tokens {
-				tokenCount++
-				if badTokenText(ti.Name) || badTokenText(ti.Symbols) {
-					findings++
-					fmt.Printf("D token %x: name %q symbol %q is not clean UTF-8\n", addr, ti.Name, ti.Symbols)
-				}
+	} else {
+		for addr, ti := range tokens {
+			tokenCount++
+			if badTokenText(ti.Name) || badTokenText(ti.Symbols) {
+				findings++
+				fmt.Printf("D token %x: name %q symbol %q is not clean UTF-8\n", addr, ti.Name, ti.Symbols)
 			}
 		}
 	}

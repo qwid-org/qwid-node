@@ -389,7 +389,7 @@ func TestImplicitViewLeavesNoState(t *testing.T) {
 	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{}
 	token := ivDeploy(t, sender, ivRuntime(ivTokenCases(ivRuns(common.SelectorBalanceOf, callPriceOracle))), 1)
 	StateMutex.Lock()
-	State.RegisterNewToken(token, "T", "T", 8)
+	State.RegisterNewToken(token, "T", "T", 8, 0)
 	State.ResetTransient()
 	StateMutex.Unlock()
 
@@ -497,7 +497,7 @@ func TestDexOrderBalanceViewUsesItsBlock(t *testing.T) {
 	t.Cleanup(func() { common.SetHeight(saved) })
 	token := ivDeploy(t, sender, ivRuntime(ivTokenCases(ivRuns(common.SelectorBalanceOf, returnWordOf(0x43)))), 1)
 	StateMutex.Lock()
-	State.RegisterNewToken(token, "T", "T", 0)
+	State.RegisterNewToken(token, "T", "T", 0, 0)
 	StateMutex.Unlock()
 	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{
 		token.ByteValue: {CoinPool: 1_000_000_000, TokenPool: 1_000_000_000, TokenAddress: token},

@@ -1,7 +1,6 @@
 package blocks
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -9,54 +8,48 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 )
 
-// TestCommitEVMStateIfChanged: the block-apply paths call this every block, but
-// a snapshot may be written only for blocks that actually touched contract
-// state - otherwise the EV keyspace grows with chain length again.
-func TestCommitEVMStateIfChanged(t *testing.T) {
+// TestPersistEVMStateEveryPoint (stage 2D; replaces TestCommitEVMStateIfChanged):
+// every persist point writes the EVM batch, with or without contract
+// activity, so the journal chain names every point and SC+h exists for
+// each. A contract-free point adds one small journal record and the marker,
+// never a copy of the state; a point at or below E is refused.
+func TestPersistEVMStateEveryPoint(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
+	switchDB(t)
 
-	db := &database.BlockchainDB{}
-	pdb, err := db.InitPermanent(filepath.Join(t.TempDir(), "blockchain"))
-	if err != nil {
-		t.Skipf("RocksDB unavailable: %v", err)
+	if err := PersistEVMState(7); err != nil {
+		t.Fatalf("PersistEVMState(7): %v", err)
 	}
-	saved := database.MainDB
-	database.MainDB = pdb
-	t.Cleanup(func() {
-		pdb.Close()
-		database.MainDB = saved
-	})
-
-	InitStateDB() // fresh state; Load(-1) fails on the empty DB, which is fine
-
-	// Contract-free block: nothing marked, nothing stored.
-	if err := CommitEVMStateIfChanged(7); err != nil {
-		t.Fatalf("CommitEVMStateIfChanged(7): %v", err)
-	}
-	if h, err := State.LastStoredHeight(); err != nil || h != -1 {
-		t.Fatalf("snapshot zapisany mimo braku zmian: LastStoredHeight = %d, %v", h, err)
-	}
-
-	// Block with contract activity: EvaluateSCForBlock marks the state.
 	var a common.Address
 	a.ByteValue[0] = 0xAA
 	StateMutex.Lock()
 	State.SetNonce(a, 9)
-	State.MarkChanged()
+	State.ResetTransient()
 	StateMutex.Unlock()
-	if err := CommitEVMStateIfChanged(8); err != nil {
-		t.Fatalf("CommitEVMStateIfChanged(8): %v", err)
+	if err := PersistEVMState(8); err != nil {
+		t.Fatalf("PersistEVMState(8): %v", err)
 	}
-	if h, err := State.LastStoredHeight(); err != nil || h != 8 {
-		t.Fatalf("no snapshot was written after a change: LastStoredHeight = %d, %v", h, err)
+	before := len(evmKeys(t))
+	if err := PersistEVMState(9); err != nil {
+		t.Fatalf("PersistEVMState(9): %v", err)
 	}
-
-	// Next contract-free block: the flag was cleared by the store, so no new key.
-	if err := CommitEVMStateIfChanged(9); err != nil {
-		t.Fatalf("CommitEVMStateIfChanged(9): %v", err)
+	for _, h := range []int64{7, 8, 9} {
+		if !stored(t, stateCommitKey(h)) {
+			t.Fatalf("persist point %d has no SC marker", h)
+		}
 	}
-	if h, err := State.LastStoredHeight(); err != nil || h != 8 {
-		t.Fatalf("a snapshot was written for a block with no contract activity: LastStoredHeight = %d, %v", h, err)
+	// A contract-free point: SC+9 and EU+9 are new, EM rewritten in place.
+	if after := len(evmKeys(t)); after != before+2 {
+		t.Fatalf("a contract-free persist point added %d keys, want 2 (SC and its journal record)", after-before)
+	}
+	if State.Height() != 9 {
+		t.Fatalf("E = %d, want 9", State.Height())
+	}
+	if err := PersistEVMState(9); err == nil {
+		t.Fatal("a second persist at E was accepted")
+	}
+	if _, found, err := database.MainDB.GetOptional(stateCommitKey(10)); err != nil || found {
+		t.Fatalf("SC+10 exists (%v)", err)
 	}
 }

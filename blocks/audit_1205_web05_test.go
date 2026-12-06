@@ -114,15 +114,20 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 		t.Fatal("an implicit view changed the state root")
 	}
 
-	// The same code run as a transaction does touch the state, so the
-	// checks above are not vacuous.
+	// The same code run as a transaction journals the callee's account
+	// creation, so the transient checks above are not vacuous. (Stage 2D:
+	// under the existence rule that creation writes nothing the state root
+	// covers, in a transaction or a view.)
 	call := evmDeployTx(sender, []byte{0}, 100_000, 2)
 	call.TxData.Recipient = addr
 	if _, _, _, _, err := EvaluateSC(call, bl); err != nil {
 		t.Fatal(err)
 	}
-	if touched, _ := ComputeStateRoot(10); touched == before {
-		t.Fatal("the test contract does not touch the state; the view checks prove nothing")
+	StateMutex.Lock()
+	journalled := State.Snapshot()
+	StateMutex.Unlock()
+	if journalled == 0 {
+		t.Fatal("the test contract journals nothing; the view checks prove nothing")
 	}
 }
 

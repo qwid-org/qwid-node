@@ -35,24 +35,24 @@ func TestFailedConstructorLeavesNoAccount(t *testing.T) {
 	}
 }
 
-// S6-06: SELFDESTRUCT ends the contract - its code and storage are gone after
-// the transaction, not just its balance.
+// S6-06, stage 2D (EIP-6780): SELFDESTRUCT ends only a contract created in
+// the same transaction - a constructor that self-destructs leaves no code,
+// nonce or record. A contract from an earlier transaction keeps its code
+// (TestSelfDestructKeepsOlderContract).
 func TestSelfDestructRemovesTheContract(t *testing.T) {
 	sender := evmTestSender(t)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
-	// runtime: CALLER SELFDESTRUCT
-	_, _, addr, _, err := EvaluateSC(evmDeployTx(sender, deployRuntime([]byte{0x33, 0xff}), 100000, 5), bl)
+	// init: PUSH1 1 PUSH1 0 SSTORE CALLER SELFDESTRUCT
+	_, _, addr, _, err := EvaluateSC(evmDeployTx(sender, []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x33, 0xff}, 100000, 5), bl)
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	call := evmDeployTx(sender, []byte{0x01}, 100000, 6) // EvaluateSC runs only with call data
-	call.TxData.Recipient = addr
-	if _, _, _, _, err := EvaluateSC(call, bl); err != nil {
-		t.Fatalf("call: %v", err)
-	}
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	if len(State.GetCode(addr)) != 0 {
-		t.Fatal("a self-destructed contract still has code")
+	if len(State.GetCode(addr)) != 0 || State.GetNonce(addr) != 0 || State.Exist(addr) {
+		t.Fatal("a contract self-destructed in its creating transaction left code, a nonce or a record")
+	}
+	if State.GetState(addr, common.Hash{}) != (common.Hash{}) {
+		t.Fatal("a contract self-destructed in its creating transaction left storage")
 	}
 }

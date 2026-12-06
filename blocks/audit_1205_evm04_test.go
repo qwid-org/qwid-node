@@ -7,33 +7,28 @@ import (
 )
 
 // AUD5-EVM-04: a token whose name or symbol is not UTF-8 must give the same
-// state root before and after its EVM snapshot is stored and reloaded.
+// state root before and after its EVM state is persisted and reopened.
 func TestStateRootStableAcrossEVMReload(t *testing.T) {
 	sender := evmTestSender(t)
 	addr := vDeployForEVM04(t, sender)
 	StateMutex.Lock()
-	State.RegisterNewToken(addr, "\xff\xfeabc", string([]byte{'a', 'b', 0xe2, 0x82}), 8)
+	State.RegisterNewToken(addr, "\xff\xfeabc", string([]byte{'a', 'b', 0xe2, 0x82}), 8, 10)
 	StateMutex.Unlock()
 	r1, err := ComputeStateRoot(10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	StateMutex.Lock()
-	if err := State.Store(10); err != nil {
-		StateMutex.Unlock()
+	// Stage 2D: persisted, then the store reopened over the database.
+	if err := PersistEVMState(10); err != nil {
 		t.Fatal(err)
 	}
-	if err := State.Load(10); err != nil {
-		StateMutex.Unlock()
-		t.Fatal(err)
-	}
-	StateMutex.Unlock()
+	InitStateDB()
 	r2, err := ComputeStateRoot(10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r1 != r2 {
-		t.Fatalf("state root changed across Store/Load: %x -> %x", r1[:8], r2[:8])
+		t.Fatalf("state root changed across persist/reopen: %x -> %x", r1[:8], r2[:8])
 	}
 }
 

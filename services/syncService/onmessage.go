@@ -1236,16 +1236,6 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			timing.accounts += time.Since(phase)
 
-			// EVM snapshot at the batch end is exact for every restorable rewind
-			// target: those are all batch-end heights themselves, and any
-			// contract change inside a batch is included in that batch's
-			// end-of-batch snapshot.
-			phase = time.Now()
-			if err := blocks.CommitEVMStateIfChanged(hNow); err != nil {
-				logger.GetLogger().Println("cannot store EVM state", err)
-			}
-			timing.evm += time.Since(phase)
-
 			phase = time.Now()
 			if err := account.StoreStakingAccounts(hNow); err != nil {
 				logger.GetLogger().Println(err)
@@ -1258,10 +1248,13 @@ func OnMessage(addr [4]byte, m []byte) {
 			if err := account.StoreDexAccounts(hNow); err != nil {
 				logger.GetLogger().Println(err)
 			}
-			// S9-03: written last - commits this batch end for startup.
-			if err := blocks.StoreStateCommit(hNow); err != nil {
-				logger.GetLogger().Println("cannot store state commit marker", err)
-			}
+			// Stage 2D: the EVM persist batch, carrying the state commit
+			// marker SC (S9-03), is written LAST - the batch end is a persist
+			// point, every restorable rewind target is one. Its failure stops
+			// the node (R1/R5).
+			phase = time.Now()
+			blocks.PersistEVMStateOrDie(hNow)
+			timing.evm += time.Since(phase)
 
 			logger.GetLogger().Println("sync batch timing:", timing.summary())
 		}()

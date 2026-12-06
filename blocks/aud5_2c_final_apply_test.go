@@ -45,7 +45,7 @@ func applyRealBlock(t *testing.T, bl, parent Block) (Block, error) {
 	if err := account.StoreDexAccounts(h); err != nil {
 		t.Fatal(err)
 	}
-	if err := CommitEVMState(h); err != nil {
+	if err := PersistEVMState(h); err != nil {
 		t.Fatal(err)
 	}
 	return bl, nil
@@ -137,10 +137,10 @@ func rewindTo(t *testing.T, height, top int64) {
 	if err := account.LoadDexAccounts(height); err != nil {
 		t.Fatal(err)
 	}
-	StateMutex.Lock()
-	_, err := State.LoadAtOrBelow(height)
-	StateMutex.Unlock()
-	if err != nil {
+	if err := CanRewindEVMState(height); err != nil {
+		t.Fatal(err)
+	}
+	if err := RewindEVMState(height); err != nil {
 		t.Fatal(err)
 	}
 	for i := top; i > height; i-- {
@@ -229,7 +229,7 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	if err := grand.StoreBlock(); err != nil {
 		t.Fatal(err)
 	}
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, CommitEVMState} {
+	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
 		if err := store(p - 2); err != nil {
 			t.Fatal(err)
 		}

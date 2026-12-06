@@ -321,6 +321,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				err = blocks.CheckBlockAndTransferFunds(&newBlock, lastBlock, merkleTrie, true)
 				if err != nil {
 					// Locked variant: common.BlockMutex is held for this whole case.
+					// A local storage fault (blocks.ErrLocalStorage) is not the
+					// block's: nothing here marks it or penalises the peer.
 					services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
 					logger.GetLogger().Println("check transfer transactions in block fails", err)
 					return
@@ -338,13 +340,6 @@ func OnMessage(addr [4]byte, m []byte) {
 				if err != nil {
 					logger.GetLogger().Println(err)
 				}
-				// Store-on-change: a snapshot is written only when this block executed
-				// a contract/DEX/token transaction, so the EV keyspace grows with
-				// contract activity, not chain length.
-				if err := blocks.CommitEVMStateIfChanged(newBlock.GetHeader().Height); err != nil {
-					logger.GetLogger().Println("cannot store EVM state", err)
-				}
-
 				err = account.StoreStakingAccounts(newBlock.GetHeader().Height)
 				if err != nil {
 					logger.GetLogger().Println(err)
@@ -357,10 +352,10 @@ func OnMessage(addr [4]byte, m []byte) {
 				if err := account.StoreDexAccounts(newBlock.GetHeader().Height); err != nil {
 					logger.GetLogger().Println(err)
 				}
-				// S9-03: written last - commits this height for startup.
-				if err := blocks.StoreStateCommit(newBlock.GetHeader().Height); err != nil {
-					logger.GetLogger().Println("cannot store state commit marker", err)
-				}
+				// Stage 2D: the EVM persist batch, carrying the state commit
+				// marker SC (S9-03), is written LAST; its failure stops the node
+				// (R1/R5), so no later height is written ahead of it.
+				blocks.PersistEVMStateOrDie(newBlock.GetHeader().Height)
 				// Each of the two stores above writes a full copy of its state
 				// under this height, every block, and nothing used to remove the
 				// old ones — database size was state-size x block-count with no
@@ -371,13 +366,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				// Throttled: pruning scans the snapshot keyspace, which is not
 				// worth doing every 10 seconds to delete a handful of keys.
 				if bh := newBlock.GetHeader().Height; bh%common.SnapshotPruneInterval == 0 {
+					// The EVM undo journal keeps its own retention, at every
+					// persist point (stage 2D).
 					account.PruneStateSnapshots(bh)
-					// S6-04: the EVM keyspace follows the same retention.
-					if n, err := blocks.State.PruneStored(bh); err != nil {
-						logger.GetLogger().Println("EVM snapshot pruning failed:", err)
-					} else if n > 0 {
-						logger.GetLogger().Printf("pruned %d EVM snapshots", n)
-					}
 				}
 				common.SetHeight(h + 1)
 				// Attest the new tip at once (docs/SPEC_attestation_difficulty.md):

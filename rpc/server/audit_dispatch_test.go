@@ -28,7 +28,7 @@ func TestTokenListingDoesNotRaceRegistration(t *testing.T) {
 			var a common.Address
 			a.ByteValue[0], a.ByteValue[1] = byte(i), 0x77
 			blocks.StateMutex.Lock()
-			blocks.State.RegisterNewToken(a, "T", "T", 8)
+			blocks.State.RegisterNewToken(a, "T", "T", 8, 0)
 			blocks.StateMutex.Unlock()
 		}
 	}()

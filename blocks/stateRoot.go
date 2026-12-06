@@ -44,19 +44,41 @@ import (
 // height, VerifyStateRoot the block's height - 1, the state commit marker the
 // height it commits.
 func ComputeStateRoot(parentHeight int64) (common.Hash, error) {
-	return computeStateRoot(parentHeight, nil)
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	return computeStateRootLocked(parentHeight)
 }
 
-// computeStateRoot is ComputeStateRoot that also writes every hashed field,
-// one per line, to dump when it is not nil - the same walk, so a dump always
-// shows exactly what the root covers.
-func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
+// computeStateRootLocked is ComputeStateRoot for a caller holding StateMutex
+// (exclusively: every store call, reads included, needs it - store contract 2).
+// A failed read of the EVM root is a local fault (ErrLocalStorage).
+func computeStateRootLocked(parentHeight int64) (common.Hash, error) {
+	evmRoot, err := State.EVMRoot()
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("%w: EVM root: %v", ErrLocalStorage, err)
+	}
+	return computeStateRootWithEVMRoot(parentHeight, evmRoot, nil)
+}
+
+// computeStateRootWithEVMRoot is the one root body (stage 2D): the native
+// sections, then the EVM section, which is the contract-tree root of the EVM
+// store (bytes("evm") || u64(32) || evmRoot). It takes no StateMutex. With
+// dump set it also writes every hashed field, one per line - the same walk,
+// so a dump always shows exactly what the root covers.
+func computeStateRootWithEVMRoot(parentHeight int64, evmRoot common.Hash, dump io.Writer) (common.Hash, error) {
 	h, err := blake2b.New256(nil)
 	if err != nil {
 		return common.Hash{}, err
 	}
 	w := rootWriter{h: h, dump: dump}
+	writeNativeSections(w, parentHeight)
+	w.section("evm")
+	w.bytes(evmRoot[:])
+	return common.GetHashFromBytes(h.Sum(nil)), nil
+}
 
+// writeNativeSections writes the accounts, staking and DEX sections.
+func writeNativeSections(w rootWriter, parentHeight int64) {
 	w.section("accounts")
 	account.AccountsRWMutex.RLock()
 	accs := account.Accounts.AllAccounts
@@ -179,49 +201,6 @@ func computeStateRoot(parentHeight int64, dump io.Writer) (common.Hash, error) {
 	}
 	account.DexRWMutex.RUnlock()
 
-	w.section("evm")
-	StateMutex.RLock()
-	w.i64(int64(len(State.Accounts)))
-	for _, k := range sortedAddrKeys(State.Accounts) {
-		w.bytes(k[:])
-	}
-	w.i64(int64(len(State.Codes)))
-	for _, k := range sortedAddrKeys(State.Codes) {
-		w.bytes(k[:])
-		w.bytes(State.Codes[k])
-	}
-	w.i64(int64(len(State.Nonces)))
-	for _, k := range sortedAddrKeys(State.Nonces) {
-		w.bytes(k[:])
-		w.i64(int64(State.Nonces[k]))
-	}
-	w.i64(int64(len(State.StatesHashes)))
-	for _, k := range sortedAddrKeys(State.StatesHashes) {
-		slots := State.StatesHashes[k]
-		w.bytes(k[:])
-		w.i64(int64(len(slots)))
-		keys := make([]common.Hash, 0, len(slots))
-		for s := range slots {
-			keys = append(keys, s)
-		}
-		sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
-		for _, s := range keys {
-			v := slots[s]
-			w.bytes(s[:])
-			w.bytes(v[:])
-		}
-	}
-	w.i64(int64(len(State.Tokens)))
-	for _, k := range sortedAddrKeys(State.Tokens) {
-		t := State.Tokens[k]
-		w.bytes(k[:])
-		w.bytes([]byte(t.Name))
-		w.bytes([]byte(t.Symbols))
-		w.i64(int64(t.Decimals))
-	}
-	StateMutex.RUnlock()
-
-	return common.GetHashFromBytes(h.Sum(nil)), nil
 }
 
 // VerifyStateRoot checks a block's StateRoot against this node's current
@@ -285,7 +264,16 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	}
 	defer f.Close()
 	bw := bufio.NewWriter(f)
-	root, _ := computeStateRoot(height-1, bw)
+	StateMutex.Lock()
+	evmRoot, err := State.EVMRoot()
+	StateMutex.Unlock()
+	if err != nil {
+		fmt.Fprintf(bw, "evmRoot unreadable: %v\n", err)
+		_ = bw.Flush()
+		return
+	}
+	fmt.Fprintf(bw, "evmRoot %x\n", evmRoot.GetBytes())
+	root, _ := computeStateRootWithEVMRoot(height-1, evmRoot, bw)
 	fmt.Fprintf(bw, "root %x\n", root.GetBytes())
 	_ = bw.Flush()
 }
@@ -341,28 +329,31 @@ func sortedAddrKeys[V any](m map[[common.AddressLength]byte]V) [][common.Address
 	return keys
 }
 
-// Crash consistency (S9-03). Applying a block writes the block and then the
-// accounts, staking, EVM and DEX snapshots separately; a crash in between left
-// a height whose block is stored but whose state is partly missing or stale,
-// and startup only checked accounts and staking. StoreStateCommit is called
-// after the last snapshot write and records the root of the in-memory state
-// (the state after block height). VerifyStateCommit, run at startup once all
-// snapshots of that height are loaded, accepts the height only if the marker
-// exists and the loaded state hashes to it.
-func StoreStateCommit(height int64) error {
-	root, err := ComputeStateRoot(height)
+// Crash consistency (S9-03, stage 2D). The state commit marker SC+height is
+// the root of the state after block height. It is written in the EVM persist
+// batch (PersistEVMState), the last write of a persist point, after the
+// accounts, staking and DEX snapshots; start-up accepts a height only if the
+// marker exists and the loaded state hashes to it.
+
+// VerifyStateCommit checks the live state against SC+height.
+func VerifyStateCommit(height int64) error {
+	StateMutex.Lock()
+	evmRoot, err := State.EVMRoot()
+	StateMutex.Unlock()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: EVM root: %v", ErrLocalStorage, err)
 	}
-	return database.MainDB.Put(stateCommitKey(height), root.GetBytes())
+	return VerifyStateCommitWithEVMRoot(height, evmRoot)
 }
 
-func VerifyStateCommit(height int64) error {
+// VerifyStateCommitWithEVMRoot checks the loaded native state of height with
+// evmRoot as its EVM section against SC+height.
+func VerifyStateCommitWithEVMRoot(height int64, evmRoot common.Hash) error {
 	want, err := database.MainDB.Get(stateCommitKey(height))
 	if err != nil || len(want) != common.HashLength {
 		return fmt.Errorf("height %d was never committed (no state commit marker)", height)
 	}
-	root, err := ComputeStateRoot(height)
+	root, err := computeStateRootWithEVMRoot(height, evmRoot, nil)
 	if err != nil {
 		return err
 	}

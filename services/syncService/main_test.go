@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/internal/testhome"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -23,5 +24,8 @@ func TestMain(m *testing.M) {
 	// as connected sync peers, so their fallback headers get a slot.
 	transactionServices.SetSyncPeerConnectedForTest(func([4]byte) bool { return true })
 	// Wallets are created under HOME: never the real one.
+	// The EVM state of tests that open no database lives in memory; a
+	// node binds it to its database or stops (stage 2D).
+	blocks.UseMemEVMBackendForTest()
 	os.Exit(testhome.Run(m))
 }

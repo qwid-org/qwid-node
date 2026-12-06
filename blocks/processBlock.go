@@ -1029,14 +1029,7 @@ func RemoveAllTransactionsRelatedToBlock(newBlock Block) {
 // EvaluateSmartContracts executes bl's contract and DEX transactions on top of
 // lastBlock; contracts read the price lastBlock established (F-CONS-02).
 func EvaluateSmartContracts(bl *Block, lastBlock Block) bool {
-	height := (*bl).GetHeader().Height
 	if ok, logs, addresses, codes, _ := EvaluateSCForBlock(bl.withContractPrice(lastBlock)); ok {
-		StateMutex.Lock()
-		State.SetSnapShotNum(height, State.Snapshot())
-		for _, a := range addresses {
-			State.RecordContractCreation(height, a.ByteValue)
-		}
-		StateMutex.Unlock()
 		for th, a := range addresses {
 
 			prefix := common.OutputLogsHashesDBPrefix[:]

@@ -86,6 +86,8 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
 		holder: {Address: holder, Balance: h2Supply - staked},
 	}}
+	blocks.InitStateDB()
+	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
@@ -93,6 +95,13 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 			t.Fatal(err)
 		}
 		if err := account.StoreStakingAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		// Stage 2D: every height a persist point.
+		if err := account.StoreDexAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		if err := blocks.PersistEVMState(h); err != nil {
 			t.Fatal(err)
 		}
 		bl := unsignedTestBlock(t, h, prev, h2Supply, 0)

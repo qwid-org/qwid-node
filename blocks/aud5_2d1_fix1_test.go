@@ -70,8 +70,8 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	reverting := ivDeploy(t, deployer, ivRuntime(append(ivTokenCases(ivReverts(common.SelectorBalanceOf)), acceptEmpty)), 1)
 	empty := ivDeploy(t, deployer, ivRuntime(append(ivTokenCases(ivRuns(common.SelectorBalanceOf, stopRuntime)), acceptEmpty)), 2)
 	StateMutex.Lock()
-	State.RegisterNewToken(reverting, "R", "R", 8)
-	State.RegisterNewToken(empty, "E", "E", 8)
+	State.RegisterNewToken(reverting, "R", "R", 8, 0)
+	State.RegisterNewToken(empty, "E", "E", 8, 0)
 	State.ResetTransient()
 	StateMutex.Unlock()
 	for _, tok := range []common.Address{reverting, empty} {
@@ -102,7 +102,7 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	if err := parent.StoreBlock(); err != nil {
 		t.Fatal(err)
 	}
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, CommitEVMState} {
+	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
 		if err := store(p - 1); err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,9 @@ func TestImplicitViewPanicRevertsAndUnlocks(t *testing.T) {
 
 	sawChange := false
 	implicitViewAfterRunHook = func() {
-		sawChange = State.Exist(precompile)
+		// Stage 2D: the CALL creates no state (existence rule) but journals
+		// the callee's account creation.
+		sawChange = State.Snapshot() > 0
 		panic("injected")
 	}
 	t.Cleanup(func() { implicitViewAfterRunHook = nil })

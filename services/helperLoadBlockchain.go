@@ -57,8 +57,7 @@ func checkBlockConsistency(height int64) error {
 	// state had been rewound under an in-flight block application, balances no
 	// longer add up to the supply the block declares, and every following block
 	// is rejected on that invariant with no way out. Detect it here so startup
-	// rewinds to the last height that does add up. Loading the snapshots is a
-	// side effect the caller relies on - see checkMainChain.
+	// rewinds to the last height that does add up.
 	delta, err := SupplyInvariantDelta(height)
 	if err != nil {
 		return fmt.Errorf("cannot check supply invariant at height %d: %w", height, err)
@@ -66,18 +65,29 @@ func checkBlockConsistency(height int64) error {
 	if delta != 0 {
 		return fmt.Errorf("stored state at height %d breaks the block-supply invariant by %d", height, delta)
 	}
-	// S9-03: DEX and EVM state are consensus state too, and the commit marker
-	// is written only after every snapshot of the height landed.
+	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
+	// its undo chain); its evmRoot comes from EM or the journal record above
+	// it - O(1) reads, no EVM state is loaded.
+	if err := blocks.CanRewindEVMState(height); err != nil {
+		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
+	}
+	evmRoot, err := blocks.EVMRootAt(height)
+	if err != nil {
+		return fmt.Errorf("no EVM root for height %d: %w", height, err)
+	}
+	// Loading the native snapshots is a side effect the caller relies on -
+	// see checkMainChain. S9-03: the commit marker is written only after
+	// every snapshot of the height landed.
+	if err := account.LoadAccounts(height); err != nil {
+		return fmt.Errorf("cannot load the accounts of height %d: %w", height, err)
+	}
+	if err := account.LoadStakingAccounts(height); err != nil {
+		return fmt.Errorf("cannot load the staking accounts of height %d: %w", height, err)
+	}
 	if err := account.LoadDexAccounts(height); err != nil {
 		return fmt.Errorf("no DEX snapshot for height %d: %w", height, err)
 	}
-	blocks.StateMutex.Lock()
-	_, err = blocks.State.LoadAtOrBelow(height)
-	blocks.StateMutex.Unlock()
-	if err != nil {
-		return fmt.Errorf("no EVM state for height %d: %w", height, err)
-	}
-	return blocks.VerifyStateCommit(height)
+	return blocks.VerifyStateCommitWithEVMRoot(height, evmRoot)
 }
 
 // activateWalletFromBlock selects the wallet matching the signature schemes the
@@ -129,17 +139,26 @@ func checkMainChain() (int64, error) {
 		return height, nil
 	}
 
+	// Stage 2D (design sec. 7): nothing above the EVM store's E can be
+	// consistent - the walk starts at min(block tip, E).
+	blocks.StateMutex.Lock()
+	e := blocks.State.Height()
+	blocks.StateMutex.Unlock()
+	start := min(height, e)
+	if start < height {
+		logger.GetLogger().Println("the EVM state is persisted up to", e, "- the startup check starts there, below the block tip", height)
+	}
 	lowest := height - common.MaxStartupRewind
 	if lowest < 1 {
 		lowest = 1
 	}
-	for h := height; h >= lowest; h-- {
+	for h := start; h >= lowest; h-- {
 		if err := checkBlockConsistency(h); err != nil {
 			logger.GetLogger().Println("startup consistency check failed:", err)
 			continue
 		}
 		good := h
-		if good != height {
+		if good != height || good != e {
 			logger.GetLogger().Println("local chain tip inconsistent - rewinding from", height, "to", good)
 			ResetAccountsAndBlocksSync(good)
 			good = common.GetHeight()

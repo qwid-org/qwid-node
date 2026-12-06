@@ -34,6 +34,8 @@ func withTempDB(t *testing.T) {
 // storeSnapshotsUpTo writes accounts and staking snapshots for heights 0..height.
 func storeSnapshotsUpTo(t *testing.T, height int64) {
 	t.Helper()
+	blocks.InitStateDB() // stage 2D: every height a persist point
+	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
 	for i := 0; i < 256; i++ {
 		account.StakingAccounts[i] = account.StakingAccountsType{
@@ -43,6 +45,8 @@ func storeSnapshotsUpTo(t *testing.T, height int64) {
 	for h := int64(0); h <= height; h++ {
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		require.NoError(t, account.StoreDexAccounts(h))
+		require.NoError(t, blocks.PersistEVMState(h))
 		// A node holds the block of every height it has state for; a rewind
 		// reads the target's signature schemes from it.
 		storeTestBlock(t, h, 0, 0)
@@ -128,6 +132,8 @@ func TestResetRewindsHeightWhenSnapshotMissing(t *testing.T) {
 // behind.
 func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply int64, broken map[int64]bool) {
 	t.Helper()
+	blocks.InitStateDB() // stage 2D: every height a persist point
+	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	for i := 0; i < 256; i++ {
 		account.StakingAccounts[i] = account.StakingAccountsType{
 			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
@@ -145,6 +151,8 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 		}}
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		require.NoError(t, account.StoreDexAccounts(h))
+		require.NoError(t, blocks.PersistEVMState(h))
 
 		storeTestBlock(t, h, supply, fees)
 	}

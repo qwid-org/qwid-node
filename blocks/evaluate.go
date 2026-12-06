@@ -11,6 +11,7 @@ import (
 	vm "github.com/qwid-org/qwid-node/core/evm"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/core/types"
+	"github.com/qwid-org/qwid-node/database"
 	loggerMain "github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -142,40 +143,31 @@ func isEVMExecutionError(err error) bool {
 	return false
 }
 
+// InitStateDB binds State to the EVM store over the node's database and
+// reads EM only (design sec. 7): no EM is the empty state before genesis.
+// Without a database it stops the node through EVMStateFatal - a node never
+// runs its EVM state in memory. Tests opt into a memory backend through
+// the test hook (evmStateTesthook.go), and only while no database
+// is open.
 func InitStateDB() {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	State = stateDB.CreateStateDB()
-	// Phase 1: restore persisted EVM state so contracts survive restarts.
-	if err := State.Load(-1); err != nil {
-		loggerMain.GetLogger().Println("could not load persisted EVM state (starting empty):", err)
+	var b stateDB.Backend
+	switch {
+	case database.MainDB != nil:
+		b = stateDB.NewDBBackend(database.MainDB)
+	case testEVMBackend != nil:
+		b = testEVMBackend()
+	default:
+		EVMStateFatal("no database for the EVM state")
+		return
 	}
-}
-
-// CommitEVMState persists the current EVM state for a block height
-// unconditionally. Genesis uses it to write the floor snapshot every later
-// closest-at-or-below lookup bottoms out on; block-apply paths should use
-// CommitEVMStateIfChanged instead.
-func CommitEVMState(height int64) error {
-	StateMutex.Lock()
-	defer StateMutex.Unlock()
-	return State.Store(height)
-}
-
-// CommitEVMStateIfChanged persists the EVM state for a block height only when
-// a transaction of that block actually touched it (EvaluateSCForBlock marks
-// the state changed on every SC/DEX/token execution). Storing the full state
-// under every height made snapshots grow with chain length; skipping unchanged
-// heights keeps them proportional to contract activity while preserving the
-// rewind invariant — every height at which the state changed has a snapshot,
-// so the closest snapshot at-or-below any rewind target is exact.
-func CommitEVMStateIfChanged(height int64) error {
-	StateMutex.Lock()
-	defer StateMutex.Unlock()
-	if !State.ChangedSinceStore() {
-		return nil
+	st, err := stateDB.OpenStateDB(b)
+	if err != nil {
+		EVMStateFatal(fmt.Sprintf("cannot open the EVM state: %v", err))
+		return
 	}
-	return State.Store(height)
+	State = st
 }
 
 // ErrDexLimitExceeded marks a DEX order whose signed price limit the trade
@@ -370,6 +362,15 @@ func DexOrderRefusal(tx transactionsDefinition.Transaction) error {
 		return nil
 	}
 	_, ok, err := registeredToken(tx.ContractAddress)
+	// Pool admission and the producer filter: a read-only use outside block
+	// application, which must not grow the read cache (one record per
+	// distinct contract named).
+	StateMutex.Lock()
+	derr := State.DropCleanReads()
+	StateMutex.Unlock()
+	if err == nil && derr != nil {
+		err = fmt.Errorf("%w: %v", ErrLocalStorage, derr)
+	}
 	if err != nil {
 		return err
 	}
@@ -469,13 +470,6 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				loggerMain.GetLogger().Println("DEX order skipped:", err)
 				continue
 			}
-			// The DEX execution below runs token transfers through the EVM and
-			// mutates State (token balances, prices). Mark before executing:
-			// conservative marking costs at most one redundant snapshot, while a
-			// missed mark would silently corrupt every later rewind.
-			StateMutex.Lock()
-			State.MarkChanged()
-			StateMutex.Unlock()
 			// transfering tokens
 			l, _, _, _, err := EvaluateSCDex(t.ContractAddress, fromAddress, dexOptData, t, bl)
 			if err != nil {
@@ -576,13 +570,6 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 			continue
 		}
 
-		// EvaluateSC deploys or calls a contract on the shared State. Marked
-		// before the call for the same reason as the DEX branch above — even a
-		// reverted execution may leave persistable traces, and an extra snapshot
-		// is cheaper than a rewind on a stale one.
-		StateMutex.Lock()
-		State.MarkChanged()
-		StateMutex.Unlock()
 		l, ret, address, _, err := EvaluateSC(t, bl)
 		// A successful top-level deployment of token-shaped OptData gets its
 		// three registration views; the reserve its floor carries pays for
@@ -591,9 +578,14 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 		// never a block error.
 		if t.TxData.Recipient == common.EmptyAddress() && err == nil && transactionsDefinition.TokenShaped(t.TxData.OptData) {
 			if name, symbol, decimals, ok := tokenRegistrationViews(address, bl); ok {
+				// At the applying block's height on every node, whatever the
+				// persist cadence (stage 2D: the token hash commits to it).
 				StateMutex.Lock()
-				State.RegisterNewToken(address, string(name), string(symbol), decimals)
+				rerr := State.RegisterNewToken(address, string(name), string(symbol), decimals, bl.GetHeader().Height)
 				StateMutex.Unlock()
+				if rerr != nil {
+					localFault(rerr)
+				}
 			} else {
 				loggerMain.GetLogger().Printf("token %s not registered for the DEX: its name(), symbol() or decimals() failed or is malformed",
 					address.GetHex())
@@ -976,6 +968,26 @@ func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl B
 	}
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
+	// A failed state read inside the run is an error reply, never a panic
+	// past the dispatcher (stage 2D); deferred after the lock, so it runs
+	// before the unlock and after the revert below.
+	defer func() {
+		if r := recover(); r != nil {
+			se, ok := storageErrorOf(r)
+			if !ok {
+				panic(r)
+			}
+			ret, outputs, logs, leftOverGas = nil, "", "", 0
+			err = fmt.Errorf("%w: %v", ErrLocalStorage, se.Err)
+		}
+	}()
+	// What the view read stays out of the overlay: a view never grows the
+	// read cache, and never discards it (a block may be open).
+	defer func() {
+		if derr := State.DropCleanReads(); derr != nil && err == nil {
+			err = fmt.Errorf("%w: %v", ErrLocalStorage, derr)
+		}
+	}()
 	vm.SetQwidOracles(bl.contractOraclePrice(), bl.BaseBlock.RandOracle)
 	// Its own EVM: the package-level VM belongs to block application.
 	machine := vm.NewEVM(blockCtx, txCtx, &State, evmChainConfig(), configCtx)
@@ -993,6 +1005,5 @@ func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl B
 	State.PrepareAccessList(origin, &contractAddr, vm.ActivePrecompiles(machine.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
 
 	ret, leftOverGas, err = machine.StaticCall(vm.AccountRef(origin), contractAddr, OptData, uint64(common.RPCViewGasLimit))
-	output := hex.EncodeToString(ret)
-	return output, string(ret), ret, address, leftOverGas, err
+	return hex.EncodeToString(ret), string(ret), ret, address, leftOverGas, err
 }

@@ -19,5 +19,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	// Wallets are created under HOME: never the real one.
+	// The EVM state of tests that open no database lives in memory; a
+	// node binds it to its database or stops (stage 2D).
+	UseMemEVMBackendForTest()
 	os.Exit(testhome.Run(m))
 }

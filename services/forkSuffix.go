@@ -405,6 +405,7 @@ func reapplyKept(base, top int64) int {
 		return 0
 	}
 	applied := 0
+	stored := int64(-1) // a height is a persist point at most once
 	for h := base + 1; h <= top; h++ {
 		raw, err := database.MainDB.Get(keptBlockKey(h))
 		if err != nil || len(raw) == 0 {
@@ -431,22 +432,21 @@ func reapplyKept(base, top int64) int {
 		// further up then falls back only this far.
 		if int64(applied)%common.NumberOfHashesInBucket == 0 {
 			storeStateSnapshots(h)
+			stored = h
 		}
 	}
-	if applied > 0 {
+	if applied > 0 && common.GetHeight() != stored {
 		storeStateSnapshots(common.GetHeight())
 	}
 	return applied
 }
 
-// storeStateSnapshots stores the state at h in the order a sync batch does,
-// the state commit marker last.
+// storeStateSnapshots makes h a persist point in the order a sync batch
+// does: the native snapshots, then the EVM persist batch carrying the state
+// commit marker, LAST; its failure stops the node (stage 2D, R1/R5).
 func storeStateSnapshots(h int64) {
 	if err := account.StoreAccounts(h); err != nil {
 		logger.GetLogger().Println(err)
-	}
-	if err := blocks.CommitEVMStateIfChanged(h); err != nil {
-		logger.GetLogger().Println("cannot store EVM state", err)
 	}
 	if err := account.StoreStakingAccounts(h); err != nil {
 		logger.GetLogger().Println(err)
@@ -454,7 +454,5 @@ func storeStateSnapshots(h int64) {
 	if err := account.StoreDexAccounts(h); err != nil {
 		logger.GetLogger().Println(err)
 	}
-	if err := blocks.StoreStateCommit(h); err != nil {
-		logger.GetLogger().Println("cannot store state commit marker", err)
-	}
+	blocks.PersistEVMStateOrDie(h)
 }
