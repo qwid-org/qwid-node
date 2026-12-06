@@ -188,10 +188,18 @@ func OpenStore(b Backend) (*Store, error) {
 	return s, nil
 }
 
-// Height is E, the height whose state the backend holds (-1: none).
+// Height is E, the height whose state the backend holds (-1: none), as this
+// Store last knew it. After a failed Persist or CommitRewind (the store is
+// broken) it reports MEMORY's value, which may be behind the database: never
+// log or decide on it after a break - a new OpenStore (after a restart) reads
+// the real E.
 func (s *Store) Height() int64 { return s.meta.height }
 
-// JournalFloor is F: no rewind below it (-1: nothing pruned).
+// JournalFloor is F: no rewind below it (-1: nothing pruned), as this Store
+// last knew it. After a failed Persist or CommitRewind (the store is broken)
+// it reports MEMORY's value, which may be behind the database: never log or
+// decide on it after a break - a new OpenStore (after a restart) reads the
+// real F.
 func (s *Store) JournalFloor() int64 { return s.meta.floor }
 
 // Discard drops the overlay and the read cache (and a prepared rewind): the

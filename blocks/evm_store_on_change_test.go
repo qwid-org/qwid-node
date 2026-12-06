@@ -8,7 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 )
 
-// TestPersistEVMStateEveryPoint (stage 2D; replaces TestCommitEVMStateIfChanged):
+// TestPersistEVMStateEveryPoint (stage 2D; replaces the store-on-change test):
 // every persist point writes the EVM batch, with or without contract
 // activity, so the journal chain names every point and SC+h exists for
 // each. A contract-free point adds one small journal record and the marker,

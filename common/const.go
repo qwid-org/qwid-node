@@ -296,9 +296,8 @@ var (
 	OutputLogsHashesDBPrefix         = [2]byte{'O', '0'}
 	OutputLogDBPrefix                = [2]byte{'Z', '0'}
 	OutputAddressesHashesDBPrefix    = [2]byte{'C', '0'}
-	EVMStateDBPrefix                 = [2]byte{'E', 'V'}
-	// Stage 2D EVM store (core/stateDB/store*.go; design sec. 3). Not wired
-	// into the node yet: EVMStateDBPrefix stays until the switch.
+	// Stage 2D EVM store (core/stateDB/store*.go; design sec. 3); the old
+	// EV snapshots are gone (new genesis, no migration).
 	//   ES address(20)+slot key(32) -> 32-byte value, never zero
 	//   ER address(20) -> record (nonce, codeHash, storage-tree root, token)
 	//   EC codeHash(32) -> code, non-empty; exists iff a record names it
