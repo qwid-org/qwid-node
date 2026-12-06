@@ -181,7 +181,7 @@ func ownKeys(t *testing.T, w *wallet.Wallet, k wallet.RegisteredKeys) wallet.Reg
 var openKeys = wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: common.RecoveryBindAddress}
 
 func escrowAccount(w *wallet.Wallet) []byte {
-	return account.Account{Address: w.MainAddress.ByteValue, Balance: 1e12, TransactionDelay: 17280}.Marshal()
+	return account.Account{Address: w.MainAddress.ByteValue, Balance: 1e12, TransactionDelay: 720}.Marshal()
 }
 
 func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
@@ -220,7 +220,7 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := tx.MinGasUsage() + common.HoldFee(17280); fee < want {
+	if want := tx.MinGasUsage() + common.HoldFee(720); fee < want {
 		t.Errorf("fee %d < min+hold %d", fee, want)
 	}
 	if !wallet.Verify(hash[:], tx.Signature.GetBytes(), w.Account1.PublicKey.GetBytes(),
@@ -248,7 +248,7 @@ func TestBuildDeliveryRefusals(t *testing.T) {
 	if _, _, err := BuildDelivery(w, to, 1, 1, []byte("junk")); err == nil {
 		t.Error("unreadable sender account accepted (hold fee would be skipped)")
 	}
-	other := account.Account{Address: [20]byte{9}, TransactionDelay: 17280}.Marshal()
+	other := account.Account{Address: [20]byte{9}, TransactionDelay: 720}.Marshal()
 	if _, _, err := BuildDelivery(w, to, 1, 1, other); err == nil {
 		t.Error("another account's bytes accepted")
 	}
@@ -631,8 +631,8 @@ func TestSettledNotBeforeEscrowDelay(t *testing.T) {
 			t.Errorf("%v at height %d: %v, want %v", c.loc, c.height, got, c.want)
 		}
 	}
-	if EscrowDelayBlocks != 17280 {
-		t.Fatalf("EscrowDelayBlocks = %d, want 17280 (the hot account's delay)", EscrowDelayBlocks)
+	if EscrowDelayBlocks != 720 {
+		t.Fatalf("EscrowDelayBlocks = %d, want 720 (the hot account's delay)", EscrowDelayBlocks)
 	}
 }
 

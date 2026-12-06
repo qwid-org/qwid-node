@@ -80,7 +80,7 @@ type Config struct {
 	// BlockRange caps one FinalizedPurchases query. Default 2000.
 	BlockRange uint64
 	// DeliveryFee is reserved per outstanding delivery for its fees (minimum
-	// fee plus the escrow hold fee, about 0.29 QWD). Base units; default
+	// fee plus the escrow hold fee, about 0.012 QWD). Base units; default
 	// 1 QWD.
 	DeliveryFee int64
 }

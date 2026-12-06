@@ -258,7 +258,7 @@
             }
             if (id === null) throw new Error('Purchase sent (' + tx.hash + ') but its id was not found - check the status by id below.');
             rememberId(c, id);
-            setSaleAlert('Purchase #' + id + ' is pending. QWD arrive about 2 days after the Foundation accepts it.', false);
+            setSaleAlert('Purchase #' + id + ' is pending. QWD arrive about 2 hours after the Foundation accepts it.', false);
             refreshAll();
         } catch (e) {
             setSaleAlert(errorText(e), true);
@@ -326,7 +326,7 @@
                 line(row, 'Waiting for the Foundation to accept. Refundable from ' + new Date(Number(refundAt) * 1000).toLocaleString() + ' if not accepted.');
             }
         } else if (status === 2) {
-            line(row, 'Accepted: QWD arrive about 2 days after acceptance.');
+            line(row, 'Accepted: QWD arrive about 2 hours after acceptance.');
         } else if (status === 3) {
             // A log query from block 0: many public RPCs refuse such a range.
             // Without it, show the status without the transaction link.

@@ -52,10 +52,10 @@ func (l Location) String() string {
 	return "other"
 }
 
-// EscrowDelayBlocks is the hot sale account's escrow delay (2 days at 10 s per
+// EscrowDelayBlocks is the hot sale account's escrow delay (2 hours at 10 s per
 // block). A delivery leaves escrow at the earliest this many blocks after the
 // block that included it, and that block is at or above its stamped height.
-const EscrowDelayBlocks = 17280
+const EscrowDelayBlocks = 720
 
 // SettledNotBefore never lets a delivery count as settled before the QWID
 // height reaches its stamped height + EscrowDelayBlocks: before that its value

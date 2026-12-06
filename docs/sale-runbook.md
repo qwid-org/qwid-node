@@ -13,7 +13,7 @@ Roles used below:
   `accept`, `confirm` (payment to the treasury) and `reject` (payment back to
   the buyer).
 - **Hot account**: the QWID account deliveries are sent from. An escrow
-  account with a delay of exactly 17280 blocks (2 days), holding a bounded
+  account with a delay of exactly 720 blocks (2 hours), holding a bounded
   balance.
 - **QWID multisig**: the Foundation's QWID treasury, which tops up the hot
   account.
@@ -44,10 +44,10 @@ Roles used below:
    QWID height passes stamp + 8640 + 10 can never be included, and the bot
    marks it `halted` ("delivery expired unincluded - safe to ownerRefund")
    and alerts. It never re-signs it automatically.
-4. The delivery enters the escrow pool and **settles about 2 days later**
-   (17280 blocks). The buyer gets the QWD only then; the website says so.
+4. The delivery enters the escrow pool and **settles about 2 hours later**
+   (720 blocks). The buyer gets the QWD only then; the website says so.
    The bot never counts a delivery as settled before the QWID height reaches
-   its stamped height + 17280, whatever the node reports.
+   its stamped height + 720, whatever the node reports.
 5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
    `confirm(id, deliveryHash)` and the payment goes to the treasury.
 
@@ -73,7 +73,7 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
   and must be mode `0600` (or `0400`); the bot refuses anything readable by
   group or others.
 - At startup the bot refuses to run unless: the hot account exists on the
-  node, is an escrow account with delay exactly 17280, and is open (has spare
+  node, is an escrow account with delay exactly 720, and is open (has spare
   cover, so a plain transfer passes the spare rule); and the confirmer key's
   address equals the contract's `confirmer()`.
 
@@ -228,9 +228,9 @@ Do this once per hot account. **An escrow delay cannot be changed once set**
    That sends the opening registration to `common.RecoveryCommitAddress`,
    carrying the spare key's address and the recovery commitment. Wait for
    the block; the web UI's key info should then show the spare commitment.
-4. **Set the escrow delay to 17280** (web UI, escrow form: delay 17280,
+4. **Set the escrow delay to 720** (web UI, escrow form: delay 720,
    multisig number 0, no addresses). Wait for the block and check the
-   account's escrow delay reads 17280.
+   account's escrow delay reads 720.
 5. Fund it from the QWID multisig (see "Top-up").
 6. Start the bot with this wallet number. Its startup check confirms all of
    the above.
@@ -240,7 +240,7 @@ Do this once per hot account. **An escrow delay cannot be changed once set**
 The hot account holds only a bounded balance (a few days of expected sales);
 the multisig never sends it the whole allocation. To top up, send a plain
 transfer from the QWID multisig to the hot address. Incoming transfers do not
-trip the watchdog. Each delivery costs the amount plus about 0.29 QWD in fees
+trip the watchdog. Each delivery costs the amount plus about 0.012 QWD in fees
 (minimum fee plus the escrow hold fee); the bot reserves `-delivery-fee`
 (1 QWD) per outstanding delivery. Keep the contract's `remainingQwd` in step
 with what the Foundation is actually willing to deliver (`setRemainingQwd`
@@ -265,7 +265,7 @@ UI "Details" or the explorer; RPC `DETS`).
 - **No delivery signed** (store state `accept-sent`, `accepted` or `foreign`, zero hash): `ownerRefund(id)`
   from the Safe, with the bot stopped. After the restart the bot moves the
   record to `rejected` and never builds a delivery for it.
-- **Delivery in a block, still in its 2-day escrow window**: cancel it with an
+- **Delivery in a block, still in its 2-hour escrow window**: cancel it with an
   escrow cancellation transaction from the hot account. In the web UI (on the
   node host, hot wallet loaded) press Cancel on that hash: the web UI asks the
   node through the `CNCL` RPC, which for an escrowed transfer only answers
@@ -370,14 +370,14 @@ nothing. On an alert:
    pause, acknowledge a Foundation transaction as soon as its hash is
    known, before or right after sending it.)
 2. Otherwise treat the hot key as compromised. Every transfer from the hot
-   account waits out the 2-day escrow delay, which is your time to act.
+   account waits out the 2-hour escrow delay, which is your time to act.
    - Stop the bot and `pause()` the sale (Safe), so nothing new is accepted
      or signed from the compromised account.
    - Cancel the foreign transfer with an escrow cancellation transaction from
      the hot account (web UI, Cancel). An escrow cancellation applies in its
      block and cannot itself be cancelled, so the thief cannot undo it.
    - Move the remaining balance to the QWID multisig. That transfer is itself
-     held in escrow for 2 days, and the thief, holding the same key, can
+     held in escrow for 2 hours, and the thief, holding the same key, can
      cancel it (and any later sweep); keep watching, and repeat or cancel
      the thief's transfers as needed.
    - Set up a new hot account (above) and restart the bot with it, keeping

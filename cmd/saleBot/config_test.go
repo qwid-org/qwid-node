@@ -224,8 +224,8 @@ func TestHotAccountRefusal(t *testing.T) {
 		"missing":       {account.Account{}.Marshal(), open, "does not exist"},
 		"other address": {account.Account{Address: [20]byte{9}, TransactionDelay: hotEscrowDelay}.Marshal(), open, "does not exist"},
 		"not escrow":    {escrow(0), open, "not an escrow"},
-		"short delay":   {escrow(8640), open, "17280"},
-		"long delay":    {escrow(60480), open, "17280"},
+		"short delay":   {escrow(360), open, "720"},
+		"long delay":    {escrow(60480), open, "720"},
 		"not open":      {escrow(hotEscrowDelay), wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}, "spare"},
 		"garbage":       {[]byte{1, 2, 3}, open, "unreadable"},
 	}

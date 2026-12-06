@@ -1,6 +1,6 @@
 // Command saleBot delivers QWD for purchases made through the QwidSale
 // Ethereum contract: it accepts finalized purchases, sends each buyer's QWD
-// from the hot sale account (an escrow account, delay 17280 blocks) and
+// from the hot sale account (an escrow account, delay 720 blocks) and
 // confirms the purchase once the delivery has settled. See
 // docs/sale-runbook.md for setup and the manual procedures.
 //

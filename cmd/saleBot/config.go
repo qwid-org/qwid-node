@@ -20,8 +20,8 @@ import (
 )
 
 // hotEscrowDelay is the escrow delay, in QWID blocks, the hot sale account
-// must have: 2 days at 10 s per block. It is what makes a stolen hot key
-// survivable (every transfer waits two days, the watchdog alerts and the
+// must have: 2 hours at 10 s per block. It is what makes a stolen hot key
+// survivable (every transfer waits two hours, the watchdog alerts and the
 // Foundation cancels) and what the delivery's hold fee is computed for.
 const hotEscrowDelay = qwid.EscrowDelayBlocks
 
