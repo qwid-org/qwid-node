@@ -56,3 +56,22 @@ func TestGenesisStakingLockBelongsToTheStaker(t *testing.T) {
 		t.Fatalf("OwnStake = %d, want %d", got, amount)
 	}
 }
+
+// Task 11 fix round 1: a genesis lock never names the DEX pool account as
+// its staker, in an allocation or a genesis transaction.
+func TestGenesisLockRefusedForTheDexAccount(t *testing.T) {
+	dexAddr := common.GetDexAccountAddress()
+	dex := strings.ToLower(common.Bytes2Hex(dexAddr.ByteValue[:]))
+	staking := Genesis{StakedBalances: []GenesisStaking{{Account: dex, Amount: 1e15, LockedAmount: 1e15, ReleasedPerBlock: 1e8}}}
+	if err := validateGenesisLocks(staking); err == nil || !strings.Contains(err.Error(), "staked_balances[0]") {
+		t.Fatalf("an allocation locking into the DEX account: %v", err)
+	}
+	tx := Genesis{Transactions: []GenesisTransactions{{Account: dex, Amount: 1e15, LockedAmount: 5e14, ReleasedPerBlock: 1e8}}}
+	if err := validateGenesisLocks(tx); err == nil || !strings.Contains(err.Error(), "transactions[0]") {
+		t.Fatalf("a genesis transaction locking for the DEX account: %v", err)
+	}
+	unlocked := Genesis{Transactions: []GenesisTransactions{{Account: dex, Amount: 1e15}}}
+	if err := validateGenesisLocks(unlocked); err != nil {
+		t.Fatalf("no lock, nothing to refuse here: %v", err)
+	}
+}

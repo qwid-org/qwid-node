@@ -356,12 +356,28 @@ func initGenesisOperators() {
 	}
 }
 
+// isDexAccountHex reports whether acc, a config's hex account, is the DEX
+// pool account (common.GetDexAccountAddress). An account that does not decode
+// is not it; other checks refuse such an entry.
+func isDexAccountHex(acc string) bool {
+	b, err := hex.DecodeString(acc)
+	if err != nil {
+		return false
+	}
+	a, err := common.BytesToAddress(b)
+	return err == nil && a.ByteValue == common.GetDexAccountAddress().ByteValue
+}
+
 // validateGenesisLocks refuses a genesis allocation or transaction whose
 // lock breaks the schedule rule (stage 2C: every lock releases in full
 // within common.MaxLockBlocks), naming the entry and the minimum release
-// rate. 0/0 - no lock - is valid.
+// rate. 0/0 - no lock - is valid. A lock never names the DEX pool account
+// as its staker (Task 11 fix round 1).
 func validateGenesisLocks(g Genesis) error {
 	check := func(entry, acc string, locked, release int64) error {
+		if locked != 0 && isDexAccountHex(acc) {
+			return fmt.Errorf("%s (account %s): a genesis lock cannot name the DEX account as its staker", entry, acc)
+		}
 		if err := transactionsDefinition.LockScheduleRefusal(locked, release); err != nil {
 			return fmt.Errorf("%s (account %s): locked_amount %d at released_per_block %d is refused "+
 				"(minimum release rate %d per block, ~5 years at most): %w", entry, acc, locked, release,
@@ -687,7 +703,8 @@ func validateGenesisPolicies(g Genesis) error {
 			return fmt.Errorf("%s: %w", entry, err)
 		}
 		if _, derr := account.IntDelegatedAccountFromAddress(recipient); derr == nil ||
-			common.IsRecoveryAddress(recipient) || recipient.ByteValue == ([common.AddressLength]byte{}) {
+			common.IsRecoveryAddress(recipient) || recipient.ByteValue == ([common.AddressLength]byte{}) ||
+			recipient.ByteValue == common.GetDexAccountAddress().ByteValue {
 			return fmt.Errorf("%s: a policy needs an ordinary account, not a reserved address", entry)
 		}
 		if operator == nil {

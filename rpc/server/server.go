@@ -1020,7 +1020,7 @@ func checkOperatorIntent(tx transactionsDefinition.Transaction, mine common.Addr
 	if err == nil {
 		ownText = fmt.Sprintf("%d", own)
 	}
-	return fmt.Errorf("staking with 'Intend to be an Operator' into delegated account %d, but this node runs delegated account %s (DELEGATED_ACCOUNT in .env): the largest own operational stake is recorded as the account's next operator and takes over %d blocks (~1 day) later - at once if the account has none - so this would take account %d away from the node producing for it. Stake without the operator flag, or set DELEGATED_ACCOUNT=%d first if this node is to operate it",
+	return fmt.Errorf("staking with 'Intend to be an Operator' into delegated account %d, but this node runs delegated account %s (DELEGATED_ACCOUNT in .env): the largest own operational stake is recorded as the account's next operator and takes over %d blocks (~1 day) later - at once only when the account has no operator and no other staker's stake - so this would take account %d away from the node producing for it. Stake without the operator flag, or set DELEGATED_ACCOUNT=%d first if this node is to operate it",
 		target, ownText, common.OperatorChangeDelayBlocks, target, target)
 }
 

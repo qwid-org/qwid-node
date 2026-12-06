@@ -255,7 +255,9 @@ same rule as on chain, `account.LockScheduleRefusal`):
 - `locked_amount` L > 0 needs `released_per_block` between
   ceil(L / `common.MaxLockBlocks`) and L. `MaxLockBlocks` is 15,768,000 blocks
   (about 5 years at 10 s a block); there are no permanent locks. The refusal
-  names the minimum rate (`account.MinLockRelease`).
+  names the minimum rate (`account.MinLockRelease`);
+- a lock never names the DEX pool account (`common.GetDexAccountAddress`) as
+  its staker.
 
 The shipped `genesis_1node.json`, `genesis_2node.json`, `genesis_3nodes.json`,
 `genesis_qemu.json` and `genesis_test_fusion.json` lock 10,000,000,000,000,000

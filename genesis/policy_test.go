@@ -185,3 +185,18 @@ func TestGenesisKindPolicyToADelegatedRecipientDoesNotVerify(t *testing.T) {
 		t.Fatal("a genesis transaction carrying a policy to a delegated account verifies")
 	}
 }
+
+// Task 11 fix round 1: the DEX pool account never gets a genesis policy
+// (docs/genesis-procedure.md lists it among the reserved addresses).
+func TestGenesisPolicyRefusedForTheDexAccount(t *testing.T) {
+	logger.InitLogger()
+	w := genesisTestWallet(t)
+	first, second := hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes())
+	g := signableConfig(t, first, second, policyHot())
+	dex := common.GetDexAccountAddress()
+	g.Transactions[0].Account = hex.EncodeToString(dex.ByteValue[:])
+	g.Transactions[0].EscrowTransactionsDelay = 17280
+	if err := validateGenesisPolicies(g); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("a genesis policy for the DEX account: %v", err)
+	}
+}
