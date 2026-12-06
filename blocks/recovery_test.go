@@ -7,7 +7,6 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
-	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -238,36 +237,28 @@ func TestBindShape(t *testing.T) {
 	}
 }
 
-// The registration that opens an account points at its spare key's address
-// (Recipient) and carries the recovery commitment (OptData). Both apply at
-// once - there is nothing earlier to protect - and neither address gets an
-// account of its own.
+// The registration that opens an account names its spare key's address and
+// carries the recovery commitment (OptData). The spare - the partner the
+// address commits to - applies at once, the recovery commitment matures like
+// any change (stage 2B), and neither address gets an account of its own.
 func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
-	owner := registeredStageBKey(t)
-	fund(owner.addr)
-	spare := secondaryKey(t)
+	o := newOpeningIdentity(t)
 	c, _ := common.RecoveryCommitment(recoverySecret(5))
-	reg := commitmentRegistration(t, owner, spare.addr, &c, 31)
-	// The account is opened by this block: its keys were not public before.
-	for _, k := range []common.Address{owner.addr, owner.spare.addr} {
-		if err := pubkeys.StoreRegistrationHeight(k, 100); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before := balanceOf(t, owner.addr)
+	reg := o.opening(t, o.k1, true, o.k2.addr, &c, 31)
+	before := balanceOf(t, o.id)
 	if err := ProcessTransaction(reg, 100, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(owner.addr.GetBytes())
-	if acc.SpareCommit != spare.addr.ByteValue || acc.RecoveryCommit != c.ByteValue {
-		t.Fatalf("opening commitments not applied: spare %x recovery %x", acc.SpareCommit, acc.RecoveryCommit)
+	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	if acc.SpareCommit != o.k2.addr.ByteValue || acc.RecoveryPendingCommit != c.ByteValue || acc.RecoveryPendingHeight != 100 {
+		t.Fatalf("opening commitments not applied: spare %x recovery pending %x at %d", acc.SpareCommit, acc.RecoveryPendingCommit, acc.RecoveryPendingHeight)
 	}
-	for _, a := range []common.Address{spare.addr, c} {
+	for _, a := range []common.Address{o.k2.addr, c} {
 		if _, exists := account.GetAccountByAddressBytes(a.GetBytes()); exists {
 			t.Fatalf("an account was created for %s", a.GetHex())
 		}
 	}
-	if balanceOf(t, owner.addr) >= before {
+	if balanceOf(t, o.id) >= before {
 		t.Fatal("no fee charged")
 	}
 }

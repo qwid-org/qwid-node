@@ -137,24 +137,20 @@ func TestPausedPrimaryCannotReRegisterAPublishedKey(t *testing.T) {
 	}
 }
 
-// Self-registration of a key nobody has seen stays admitted under a pause:
-// forging it needs a preimage of the address, not a signature forgery.
-func TestPausedPrimaryStillBootstrapsAnUnpublishedKey(t *testing.T) {
-	registeredStageBKey(t) // fresh registry
-	var k stageBKey
-	if err := k.s.Init(common.SigName(), nil); err != nil {
-		t.Skipf("liboqs unavailable: %v", err)
-	}
-	var err error
-	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
-		t.Fatal(err)
-	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
-		t.Fatal(err)
-	}
-	reg := pureRegistration(t, k.addr, enclosed(t, k, k.addr, true), k, true)
+// An account whose first key's scheme is paused opens with its other key
+// (stage 2B): the address commits to both, so no pause exemption is needed.
+// The self-registration of a key the address hashed to, which a pause used to
+// exempt, is gone (KEYS-02).
+func TestPausedPrimaryAccountOpensWithItsSecondKey(t *testing.T) {
+	o := newOpeningIdentity(t)
+	reg := o.opening(t, o.k2, false, o.k1.addr, nil, 1)
 	if !reg.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
-		t.Fatal("an unpublished key could not register itself under a pause")
+		t.Fatal("an account could not open with its second key while the primary is paused")
+	}
+	k := freshPrimaryKey(t)
+	pure := pureRegistration(t, k.addr, enclosed(t, k, k.addr, true), k, true)
+	if pure.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
+		t.Fatal("a paused scheme's key registered itself")
 	}
 }
 

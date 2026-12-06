@@ -183,8 +183,8 @@ func TestNonceShapedTransferIsNotFree(t *testing.T) {
 	}
 }
 
-// S4-03: while the primary scheme is paused, only a pure key registration
-// (amount 0, no data, to itself) may still be signed with it.
+// S4-03: while the primary scheme is paused, only an opening (stage 2B; it
+// was a pure key registration) may still be signed with it.
 func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 	k := registeredStageBKey(t)
 	var pk common.PubKey
@@ -202,24 +202,15 @@ func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 		return tx
 	}
 	const paused = true
-	// The registration exemption covers only a key not yet published: an
-	// already registered key's paused-scheme signature is what a forger makes.
-	var fresh stageBKey
-	if err := fresh.s.Init(common.SigName(), nil); err != nil {
-		t.Skipf("liboqs unavailable: %v", err)
-	}
-	var err error
-	if fresh.pub, err = fresh.s.GenerateKeyPair(); err != nil {
-		t.Fatal(err)
-	}
-	if fresh.addr, err = common.PubKeyToAddress(fresh.pub, true); err != nil {
-		t.Fatal(err)
-	}
-	registration := pureRegistration(t, fresh.addr, enclosed(t, fresh, fresh.addr, true), fresh, true)
+	// What a paused scheme still signs: an opening (stage 2B), whose
+	// authority is the address committing to the key and its partner - the
+	// key was unpublished until now, so no forgery of the scheme makes it.
+	o := pairIdentity(t)
+	registration := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
 	dex := mk(common.GetDelegatedAccountAddress(512+3), common.GetByteInt64(1_000_000))
 	call := mk(testAddress(0x99), []byte{0xa9, 0x05, 0x9c, 0xbb})
 	if !registration.Verify(common.SigName(), common.SigName2(), paused, !paused) {
-		t.Fatal("a pure registration is refused while the primary is paused")
+		t.Fatal("an opening is refused while the primary is paused")
 	}
 	if dex.Verify(common.SigName(), common.SigName2(), paused, !paused) {
 		t.Fatal("a DEX order was authorised by a paused scheme")

@@ -57,6 +57,52 @@ func CommitmentRegistration(spare common.Address, recovery []byte) (common.Addre
 	return common.RecoveryCommitAddress, opt
 }
 
+// IdentityUnopened reports whether identity has no key in force and no
+// commitments as of asOf: its next commitment registration is its OPENING
+// (stage 2B design section 2). Account state is read as it stands, as for the
+// spare rule: the parent's at the block check, the tip's at pool admission.
+func IdentityUnopened(identity common.Address, asOf int64) bool {
+	if _, err := pubkeys.LoadAddressesAsOf(identity, asOf); err == nil {
+		return false
+	}
+	acc, ok := account.GetAccountByAddressBytes(identity.GetBytes())
+	return !ok || !acc.HasCommitments()
+}
+
+// OpensAccount reports whether tx is the opening registration of its sender
+// as of asOf. An opening is never held in the escrow or multisig pool and pays
+// no hold fee: its spare must be in force at once (design section 2).
+func OpensAccount(tx Transaction, asOf int64) bool {
+	return tx.IsCommitmentRegistration() && IdentityUnopened(tx.GetSenderAddress(), asOf)
+}
+
+// openingRefusal says why an opening registration does not open sender (nil
+// when it does): the enclosed key, with the partner id its OptData names, must
+// make the sender's address (common.ProvesIdentity) and sign the opening
+// itself; from an account with an escrow or multisig policy the opening
+// carries the partner only - its recovery commitment would otherwise apply
+// outside the policy, so it is set afterwards by a commitment change, held as
+// usual.
+func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, keyPrimary bool) error {
+	if sigPrimary != keyPrimary {
+		return fmt.Errorf("an opening must be signed by the key it registers")
+	}
+	opt := tx.TxData.OptData
+	var partner common.Address
+	if err := partner.Init(opt[:common.AddressLength]); err != nil {
+		return err
+	}
+	if !common.ProvesIdentity(sender, keyID, partner) {
+		return fmt.Errorf("key %s with partner %s does not make the address %s", keyID.GetHex(), partner.GetHex(), sender.GetHex())
+	}
+	if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok &&
+		(acc.TransactionDelay > 0 || acc.MultiSignNumber > 0) && len(opt) != common.AddressLength {
+		return fmt.Errorf("an opening of an escrow or multisig account carries its partner only (%d bytes, got %d); "+
+			"set the recovery commitment afterwards with a commitment change", common.AddressLength, len(opt))
+	}
+	return nil
+}
+
 // CommitmentValues are what a commitment registration commits to: the spare
 // key's address, and the recovery commitment (zero when absent, meaning
 // "leave it as it is").

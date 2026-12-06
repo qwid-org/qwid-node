@@ -788,11 +788,6 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// from the identity it serves, exactly as a secondary key always has.
 		addressMatch := false
 		resolvedFromRegistry := false
-		// Recorded so the single rejection line below can explain WHY, without
-		// the running commentary this branch used to print for every
-		// transaction that carried a key.
-		bootstrapAttempt := false
-		bootstrapSpare := false
 		// foreign: the key is registered, but under ANOTHER identity. Binding a
 		// key needs no proof of holding it when another key of the identity
 		// vouches for it, so anyone could bind somebody else's key to itself -
@@ -823,6 +818,33 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 				return false
 			}
 		}
+		// Opening (stage 2B, KEYS-03): a commitment registration from an
+		// identity with no key in force and no commitments as of asOf. Its
+		// authority is the address itself: the identity is IdentityAddress of
+		// the enclosed key's id and the partner id the registration names
+		// (common.ProvesIdentity), so a forged opening can only open the
+		// owner's address with the owner's keys and the owner's spare. The
+		// signature is the enclosed key's own, checked with the pause flags
+		// off - either key may open, whichever scheme is paused.
+		opening := tx.IsCommitmentRegistration() && IdentityUnopened(senderAddr, asOf)
+		if opening {
+			if err := tx.openingRefusal(senderAddr, pkAddr, primary, pkPrimary); err != nil {
+				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+					logger.GetLogger().Printf("Verify: opening of %s refused: %v%s", senderAddr.GetHex(), err, suppressedNote(skipped))
+				}
+				return false
+			}
+			addressMatch = true
+			effPaused, effPaused2 = false, false
+		} else if tx.IsCommitmentRegistration() && !resolvedFromRegistry {
+			// A commitment change carries a key already registered to the
+			// sender; a new key never rides on one.
+			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+				logger.GetLogger().Printf("Verify: commitment change of %s encloses key %s, which is not registered to it%s",
+					senderAddr.GetHex(), pkAddr.GetHex(), suppressedNote(skipped))
+			}
+			return false
+		}
 		// Committed spare: a pure registration of exactly the key whose
 		// address the identity committed to, signed by that key itself. The
 		// match with the committed address is the authority - the key was
@@ -843,7 +865,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 				}
 			}
 		}
-		if !resolvedFromRegistry && !spareReveal {
+		if !resolvedFromRegistry && !spareReveal && !opening {
 			// The key is new: there is no recorded binding, so the transaction
 			// has to demonstrate authority over the identity it names.
 			//
@@ -888,35 +910,19 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			// authorised only by a key of a LIVE scheme; the dual-key rule
 			// guarantees every identity that can send anything holds one.
 			if !authorised {
-				// Nothing is registered for this sender yet, so there is no
-				// identity to authorise anything: the very first key can only
-				// vouch for itself, and the sole claim a key can prove on its
-				// own is to the address it derives.
-				//
-				// The previous rule let a NON-DERIVING key bootstrap an
-				// identity on the strength of pk.MainAddress alone. That field
-				// is an assertion carried inside the transaction and proved by
-				// nothing, so enclosing your own spare key while naming
-				// somebody else's address bound your key to their identity:
-				// from then on LoadPubKey resolved it to them and your
-				// signature spent their coins. Registration is not a
-				// prerequisite for holding a balance, so every funded account
-				// that had not yet registered a key was takeable by anyone who
-				// knew its address.
-				//
-				// One consequence is deliberate and worth stating: an
-				// identity's FIRST on-chain key must be the key that derives
-				// it. A spare cannot open an account. Because the spare is live
-				// exactly while the primary is paused, no identity can be
-				// bootstrapped during a pause — a transient governance state,
-				// and the alternative is an unprovable claim. Every LATER key,
-				// including an entire new scheme's after a replacement, arrives
-				// through the authorised path above: signed by a key already
-				// registered to that identity.
-				// Silent when it succeeds; the rejection below explains itself.
-				addressMatch = bootstrapBindsKey(pkAddr, senderAddr)
-				bootstrapAttempt = true
-				bootstrapSpare = !addressMatch && !pkPrimary
+				// Nothing is registered for this sender in the signing slot, so
+				// no key of the identity can vouch for this one. An identity's
+				// first key arrives only through its opening (a commitment
+				// registration, above), whose authority is the address; the
+				// pure self-registration of a key the address hashed to is gone
+				// (stage 2B): it proved one key, not the pair the address
+				// commits to.
+				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+					logger.GetLogger().Printf("Verify: key %s cannot be registered by %s: no key of the identity in the signing slot "+
+						"vouches for it, and a first key opens an account only through an opening registration%s",
+						pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
+				}
+				return false
 			}
 		}
 
@@ -937,38 +943,10 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 
 		if !addressMatch {
 			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				hint := ""
-				if bootstrapAttempt && bootstrapSpare {
-					hint = "; a spare key cannot open an account — register the key that derives this address first, " +
-						"while its scheme is not paused, then introduce further keys by signing with it"
-				}
-				logger.GetLogger().Printf("Verify: key %s does not belong to sender %s (key names %s)%s%s",
-					pkAddr.GetHex(), senderAddr.GetHex(), pk.MainAddress.GetHex(), hint, suppressedNote(skipped))
+				logger.GetLogger().Printf("Verify: key %s does not belong to sender %s (key names %s)%s",
+					pkAddr.GetHex(), senderAddr.GetHex(), pk.MainAddress.GetHex(), suppressedNote(skipped))
 			}
 			return false
-		}
-
-		// Self-registration pause exemption (incident 2026-09-08): a PURE
-		// REGISTRATION (Amount==0) of the key that DERIVES the sender identity,
-		// signed by that same key (signature slot == key slot), verifies even
-		// while its scheme is paused. This is safe under a broken scheme: the
-		// public key of an unregistered identity has never been published, so
-		// forging this transaction requires a preimage of the address hash, not
-		// a signature forgery. Without it, no identity derived from the paused
-		// scheme can ever be bootstrapped, freezing every participant who did
-		// not register before the pause.
-		//
-		// Only while the key is still UNPUBLISHED (not in the registry as of
-		// asOf): once registered, the preimage argument is gone and a forger
-		// of the paused scheme could re-sign this registration at will, each
-		// copy burning the victim's gas.
-		if !resolvedFromRegistry && !foreign && tx.isPureRegistration() && primary == pkPrimary &&
-			bytes.Equal(pkAddr.GetBytes(), senderAddr.GetBytes()) {
-			if primary {
-				effPaused = false
-			} else {
-				effPaused2 = false
-			}
 		}
 
 		// The enclosed key is DATA — the key being registered. What SIGNED the
@@ -1089,18 +1067,6 @@ func (tx *Transaction) isPureRegistration() bool {
 // apply the same definition before sending.
 func (tx *Transaction) IsKeyRegistration() bool {
 	return len(tx.TxData.Pubkey.GetBytes()) > 0 && (tx.isPureRegistration() || tx.IsCommitmentRegistration())
-}
-
-// bootstrapBindsKey reports whether a key with no on-chain history may open the
-// identity that sent it. Only a key that DERIVES that address can: the address
-// is a hash of the key, so holding the key is itself the proof, and no other
-// claim a first key could make is backed by anything.
-//
-// In particular a spare key cannot open an account. Its address differs from
-// the identity by construction, so accepting it would mean believing the
-// transaction's own assertion about whose key it is.
-func bootstrapBindsKey(pkAddr, senderAddr common.Address) bool {
-	return bytes.Equal(pkAddr.GetBytes(), senderAddr.GetBytes())
 }
 
 // keyNamesSender reports whether an enclosed key claims the sender as its

@@ -20,23 +20,35 @@ func addr(t *testing.T, first byte) common.Address {
 }
 
 // The rule that decides whether a key with no on-chain history may open an
-// account. Registration is not a prerequisite for holding a balance, so an
-// unregistered address can be funded; binding a key to it hands its holder the
-// power to sign as it.
-func TestBootstrapRequiresTheKeyToDeriveTheIdentity(t *testing.T) {
-	victim := addr(t, 0x10)
-	attackerKey := addr(t, 0x90)
-
-	// The attack the old rule allowed: a spare key, whose own address is
-	// necessarily different from the identity, sent while naming the victim.
-	// It used to be accepted on the strength of that claim alone.
-	if bootstrapBindsKey(attackerKey, victim) {
-		t.Fatal("a key that does not derive the sender address opened its account")
+// account (stage 2B): the address commits to the pair of keys, so the key and
+// the partner its opening names must make it. Registration is not a
+// prerequisite for holding a balance, so an unregistered address can be
+// funded; binding a key to it hands its holder the power to sign as it.
+func TestOpeningRequiresTheKeyAndItsPartnerToMakeTheIdentity(t *testing.T) {
+	key, partner := addr(t, 0x10), addr(t, 0x40)
+	victim := common.IdentityAddress(key, partner)
+	opening := func(p common.Address) *Transaction {
+		tx := &Transaction{}
+		tx.TxData.Recipient, tx.TxData.OptData = CommitmentRegistration(p, nil)
+		return tx
 	}
 
-	// The one first-key claim that is self-proving: the address IS the key.
-	if !bootstrapBindsKey(victim, victim) {
-		t.Fatal("a key that derives the sender address was refused")
+	// A forger's own spare named as the partner opens another address.
+	if opening(addr(t, 0x90)).openingRefusal(victim, key, true, true) == nil {
+		t.Fatal("a key with a partner the address does not commit to opened it")
+	}
+	// The key the address once was the hash of no longer opens it.
+	if opening(partner).openingRefusal(key, key, true, true) == nil {
+		t.Fatal("an address equal to the key's id was opened")
+	}
+	if err := opening(partner).openingRefusal(victim, key, true, true); err != nil {
+		t.Fatalf("the key with its address partner was refused: %v", err)
+	}
+	if err := opening(key).openingRefusal(victim, partner, false, false); err != nil {
+		t.Fatalf("the partner key with the first key as its partner was refused: %v", err)
+	}
+	if opening(partner).openingRefusal(victim, key, false, true) == nil {
+		t.Fatal("an opening signed in another slot than its key was accepted")
 	}
 }
 

@@ -110,35 +110,6 @@ func AddPubKeyToAddress(pk common.PubKey, mainAddress common.Address) error {
 	return nil
 }
 
-func CreateAddressFromFirstPubKey(p common.PubKey) (common.Address, error) {
-	address, err := common.PubKeyToAddress(p.GetBytes(), p.Primary)
-	if err != nil {
-		return common.Address{}, err
-	}
-	as, err := LoadAddresses(address)
-	if err != nil {
-		if err.Error() != "key not found" {
-			return common.Address{}, err
-		}
-		as = []common.Address{}
-	}
-	if len(as) > 0 {
-		return common.Address{}, fmt.Errorf("there are just generated markle trie for given pubkey")
-	}
-	tree, err := BuildMerkleTree(address, []common.Address{address}, GlobalMerkleTree.DB)
-	if err != nil {
-		return common.Address{}, err
-	}
-	if !tree.IsAddressInTree(address) {
-		return common.Address{}, fmt.Errorf("addresses patricia trie fails to initialize")
-	}
-	err = tree.StoreTree(address)
-	if err != nil {
-		return common.Address{}, err
-	}
-	return address, nil
-}
-
 // LoadPubKey : a - address in bytes of pubkey
 func LoadPubKey(a []byte) (common.PubKey, error) {
 	ck := string(a)

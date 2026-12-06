@@ -360,10 +360,16 @@ const (
 	heldMultiSig = transactionsDefinition.HeldMultiSig
 )
 
-// heldPoolOf is transactionsDefinition.HeldPoolOf with the sender's account.
+// heldPoolOf is transactionsDefinition.HeldPoolOf with the sender's account
+// and the key registry: an opening is never held (stage 2B, design section 2).
+// Read as the state stands - the parent's at the block check, the tip's in the
+// pool and the producer filter - like Verify.
 func heldPoolOf(tx transactionsDefinition.Transaction) int {
 	sender := tx.GetSenderAddress()
 	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	if transactionsDefinition.OpensAccount(tx, pubkeys.NoHeightLimit) {
+		return heldNone
+	}
 	return transactionsDefinition.HeldPoolOf(tx, acc, ok)
 }
 
@@ -418,8 +424,7 @@ func pendingMultiSigMain(hash common.Hash, st *heldBlockState, admission bool) (
 func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) error {
 	sender := tx.GetSenderAddress()
 	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-	pool := transactionsDefinition.HeldPoolOf(tx, acc, ok)
-	if pool == heldNone {
+	if heldPoolOf(tx) == heldNone {
 		return nil
 	}
 	hold := transactionsDefinition.RequiredHoldFee(tx, acc, ok)
@@ -1098,7 +1103,7 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 			if mainTx.IsCommitmentRegistration() {
 				// Approved: the commitment change takes effect, its maturity
 				// counting from here.
-				return settleCommitment(mainTx, height, false)
+				return settleCommitment(mainTx, height)
 			}
 			err = AddBalance(address.ByteValue, -amount)
 			if err != nil {
@@ -1201,7 +1206,7 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 			} else if tx.IsCommitmentRegistration() {
 				// The escrow delay is over: the commitment change now takes
 				// effect, its maturity counting from here.
-				if err := settleCommitment(tx, height, false); err != nil {
+				if err := settleCommitment(tx, height); err != nil {
 					// Skipped, stays in the pool (AUD5-STATE-04).
 					logger.GetLogger().Printf("escrow commitment %x not settled: %v", tx.Hash.GetBytes()[:8], err)
 					failed++

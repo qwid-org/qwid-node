@@ -112,49 +112,10 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey) error {
 		logger.GetLogger().Println("OK", err)
 		addresses = []common.Address{}
 	}
-	if len(addresses) == 0 {
-		// This identity has no trie yet, so this key is its first. There are two
-		// shapes of "first key" and only one of them may go through
-		// CreateAddressFromFirstPubKey.
-		//
-		// That helper bootstraps an identity OUT OF the key: it derives an
-		// address from the key bytes and makes that address the identity. It is
-		// therefore correct only when the key actually derives MainAddress —
-		// the classic case of a primary key registering itself.
-		//
-		// A key whose derived address differs from MainAddress (any secondary
-		// key, and any key of a newly voted-in scheme) cannot bootstrap an
-		// identity it does not derive. Transaction verification already permits
-		// exactly this case: its bootstrap rule accepts a non-primary key when
-		// pk.MainAddress equals the sender, without requiring the key to derive
-		// it. Sending such a key down the helper's path made verification and
-		// application disagree — the block was accepted into the chain and then
-		// refused when applied, so the node rewound and retried it forever.
-		//
-		// Worse, the helper stores the derived-address trie BEFORE its caller
-		// checks the identity matches, so the first failed attempt left that
-		// trie behind and every retry then failed with a different error
-		// ("there are just generated markle trie for given pubkey") — a block
-		// the node could never get past.
-		derived, derr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
-		if derr != nil {
-			return derr
-		}
-		if bytes.Equal(derived.GetBytes(), pk.MainAddress.GetBytes()) {
-			mainAddress, err2 := pubkeys.CreateAddressFromFirstPubKey(pk)
-			if err2 != nil {
-				return err2
-			}
-			if !bytes.Equal(pk.MainAddress.GetBytes(), mainAddress.GetBytes()) {
-				return fmt.Errorf("error with creation of address from first pub key %v != %v", pk.MainAddress.GetHex(), mainAddress.GetHex())
-			}
-			return nil
-		}
-		// The identity is the one the key names, not one derived from it: open
-		// its trie with this key's address as the sole entry. This is the same
-		// construction the append path below performs, from an empty start.
-		addresses = []common.Address{}
-	}
+	// An identity with no list yet starts one with this key as its sole entry
+	// (the append below, from an empty start). No identity is derived from a
+	// key any more (stage 2B): its address is IdentityAddress of its two key
+	// ids, and the key names it in pk.MainAddress.
 	exist := false
 	for _, a := range addresses {
 		if bytes.Equal(a.GetBytes(), pk.Address.GetBytes()) {
@@ -250,10 +211,9 @@ func ProcessBlockPubKey(block Block) error {
 			}
 			pk.Address = derivedAddr
 		}
-		// Set MainAddress if not set
-		if bytes.Equal(pk.MainAddress.GetBytes(), zeroBytes) {
-			pk.MainAddress = pk.Address
-		}
+		// A key with no identity named is not registered: an identity is no
+		// longer the key's own address (stage 2B), and Verify requires every
+		// enclosed key to name its sender - the check below skips it.
 		// Defence in depth. Verify() is the consensus gate and now requires the
 		// enclosed key to name its sender as its identity, so this cannot fire
 		// for a transaction that passed it. It is here because the binding
@@ -288,18 +248,22 @@ func ProcessBlockPubKey(block Block) error {
 // keyRegistrationVoidable reports whether the key a transaction of the block
 // at `height` registers stands on another key's signature (P-01). Three kinds
 // of registration need no such signature and are never voided:
-//   - the key that derives the identity: holding it is the proof, and it was
-//     unpublished until now;
+//   - an opening (stage 2B): the address commits to the key and its partner,
+//     and the key was unpublished until now;
 //   - a recovery or address reveal: its authority is the revealed secret;
 //   - the spare the identity committed to (in force as of the parent, so set
 //     when the account was opened or matured): the commitment chose the key,
 //     whoever signed its registration.
+//
 // Every other key is vouched for by a key the identity already had - by a
 // signature, which is what a forger of that key's scheme produces. Such a key
 // is voided if a scheme is marked broken within RecoveryCommitMaturityBlocks.
+// A key whose id equals the identity's address is no exception any more: an
+// address reveal publishes the key an old address hashed to, after which a
+// forger of the identity's scheme could vouch it in.
 func keyRegistrationVoidable(tx transactionsDefinition.Transaction, pk common.PubKey, height int64) bool {
 	sender := tx.GetSenderAddress()
-	if bytes.Equal(pk.Address.GetBytes(), sender.GetBytes()) {
+	if tx.IsCommitmentRegistration() && opensAccount(sender, height) {
 		return false
 	}
 	if tx.IsRecoveryReveal() || tx.IsAddressReveal() {

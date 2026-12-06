@@ -88,18 +88,26 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 		return true, AddBalance(sender.ByteValue, -fee)
 
 	case tx.IsCommitmentRegistration():
-		// A commitment change hands control of the account over after a
-		// scheme break, so it is held exactly like a transfer: an escrow
-		// account's waits out its delay (and can be cancelled meanwhile), a
-		// multisig account's needs its approvals. Its maturity then counts
-		// from settlement (settleCommitment), not from inclusion. The fee is
-		// paid up front, as for every escrow and multisig transaction.
+		// An opening (stage 2B, design section 2) is never held: the address
+		// proved its spare, which is in force at once, and only its recovery
+		// commitment is pending. A commitment change hands control of the
+		// account over after a scheme break, so it is held exactly like a
+		// transfer: an escrow account's waits out its delay (and can be
+		// cancelled meanwhile), a multisig account's needs its approvals. Its
+		// maturity then counts from settlement (settleCommitment), not from
+		// inclusion. The fee is paid up front, as for every escrow and
+		// multisig transaction.
 		acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
 		if !ok {
 			return true, fmt.Errorf("no account %s for a recovery commitment", sender.GetHex())
 		}
 		account.AddTransactionsSender(sender.ByteValue, tx.GetHash())
 		switch {
+		case opensAccount(sender, height):
+			spare, recovery := tx.CommitmentValues()
+			if err := account.OpenAccountCommitments(sender.ByteValue, spare, recovery, height); err != nil {
+				return true, err
+			}
 		case acc.TransactionDelay > 0:
 			tx.Height = height
 			if !transactionsPool.AddEscrowTransaction(tx) {
@@ -111,7 +119,7 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 				return true, fmt.Errorf("%w: commitment change %x", errPendingPoolFull, tx.Hash.GetBytes()[:8])
 			}
 		default:
-			if err := settleCommitment(tx, height, opensAccount(sender, height)); err != nil {
+			if err := settleCommitment(tx, height); err != nil {
 				return true, err
 			}
 		}
@@ -120,22 +128,25 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 	return false, nil
 }
 
-// opensAccount reports whether a registration included at height is the one
-// that opens sender's account: no key of the identity was registered by the
-// parent block, so the key it carries is the first ever published.
+// opensAccount reports whether a commitment registration included at height
+// is the opening of sender's account: no key of the identity was in force by
+// the parent block. Verify judged it against the same parent, and an identity
+// without a key in force can send no other commitment registration (a
+// commitment change carries a registered key), so this is exactly the
+// registrations Verify accepted as openings - every one of a block, whatever
+// the earlier ones of the block applied.
 func opensAccount(sender common.Address, height int64) bool {
 	_, err := pubkeys.LoadAddressesAsOf(sender, height-1)
 	return err != nil
 }
 
-// settleCommitment makes a commitment registration take effect: its spare
-// address and recovery commitment become the sender's (account.SetCommitments:
-// at once when the registration opens the account, maturing from height
-// otherwise). A registration held in escrow or for approvals never opens an
-// account - it had a policy, so it existed - and always matures.
-func settleCommitment(tx transactionsDefinition.Transaction, height int64, opening bool) error {
+// settleCommitment makes a commitment change take effect: its spare address
+// and recovery commitment become the sender's pending change, maturing from
+// height (account.SetCommitments). Openings never get here
+// (account.OpenAccountCommitments).
+func settleCommitment(tx transactionsDefinition.Transaction, height int64) error {
 	spare, recovery := tx.CommitmentValues()
-	return account.SetAccountCommitments(tx.GetSenderAddress().ByteValue, spare, recovery, height, opening)
+	return account.SetAccountCommitments(tx.GetSenderAddress().ByteValue, spare, recovery, height, false)
 }
 
 // applyRecoveryMaintenance runs after a block's transfers: expired binds go,

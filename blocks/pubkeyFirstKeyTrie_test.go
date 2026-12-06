@@ -12,13 +12,12 @@ import (
 // A key that does NOT derive the identity it is registered under must still be
 // storable as that identity's FIRST key.
 //
-// Transaction verification already accepts this: its bootstrap rule lets a
-// non-primary key name an identity it does not derive, so long as
-// pk.MainAddress is the sender. Application used to disagree — it sent every
-// first key through CreateAddressFromFirstPubKey, which bootstraps the identity
-// *out of* the key bytes and so demands derived == MainAddress. A block
-// carrying such a registration was therefore accepted into the chain and then
-// refused when applied, and the node rewound and retried it forever.
+// Since stage 2B no identity derives from a key at all: its address is
+// IdentityAddress of its two key ids. Application once sent every first key
+// through a helper that bootstrapped the identity *out of* the key bytes and
+// demanded derived == MainAddress; a block carrying another first key was
+// accepted into the chain and then refused when applied, and the node rewound
+// and retried it forever. Every first key now starts its identity's list.
 //
 // The retry also failed with a *different* error than the first attempt,
 // because the helper stored the derived-address trie before its caller checked

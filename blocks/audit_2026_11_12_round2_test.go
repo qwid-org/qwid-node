@@ -85,39 +85,45 @@ func TestKeyLimitIsEnforcedBeforeApply(t *testing.T) {
 func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
-	victim := unregisteredPrimary(t)
-	own := pureRegistration(t, victim.addr, enclosed(t, victim, victim.addr, true), victim, true)
+	victim := pairIdentity(t)
+	own := victim.opening(t, victim.k1, true, victim.k2.addr, nil, 1)
 
-	squat := enclosed(t, victim, attacker.addr, true)
+	squat := enclosed(t, victim.k1, attacker.addr, true)
 	if err := registerPubKey(squat, 50, true); err != nil { // as applied from the attacker's registration
 		t.Fatal(err)
 	}
 	if !verifyNow(own) {
-		t.Fatal("the owner's first registration, signed with the key itself, no longer verifies")
+		t.Fatal("the owner's opening, signed with the key itself, no longer verifies")
 	}
 	if err := registerPubKey(own.TxData.Pubkey, 60, false); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := pubkeys.LoadPubKey(victim.addr.GetBytes())
-	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), victim.addr.GetBytes()) {
+	stored, err := pubkeys.LoadPubKey(victim.k1.addr.GetBytes())
+	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), victim.id.GetBytes()) {
 		t.Fatalf("the key is not bound to its owner after the owner registered it: %v", err)
 	}
-	if !pubkeys.IsRegisteredUnder(victim.addr, victim.addr) {
+	if !pubkeys.IsRegisteredUnder(victim.id, victim.k1.addr) {
 		t.Fatal("the key is missing from its owner's key list")
 	}
 	// the owner's key can now sign for the owner
-	fund(attacker.addr, victim.addr)
-	registerKey(t, enclosed(t, secondaryKey(t), victim.addr, false))
-	if tx := signedTx(t, victim, testAddress(0x55), 5, 99, 1); !verifyNow(tx) {
+	fund(attacker.addr, victim.id)
+	registerKey(t, enclosed(t, secondaryKey(t), victim.id, false))
+	tx := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: victim.id, SendingTime: 1, Nonce: 1},
+		TxData:  transactionsDefinition.TxData{Recipient: testAddress(0x55), Amount: 5},
+		Height:  99, GasPrice: 1, GasUsage: 100000,
+	}
+	signIn(t, &tx, victim.k1, true)
+	if !verifyNow(tx) {
 		t.Fatal("the owner cannot transact after registering")
 	}
 	// rewinding the owner's registration restores what was there before
 	UnregisterPubKeysAtHeight(60)
-	stored, err = pubkeys.LoadPubKey(victim.addr.GetBytes())
+	stored, err = pubkeys.LoadPubKey(victim.k1.addr.GetBytes())
 	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), attacker.addr.GetBytes()) {
 		t.Fatalf("after the rewind the earlier binding is not restored: %v", err)
 	}
-	if pubkeys.IsRegisteredUnder(victim.addr, victim.addr) {
+	if pubkeys.IsRegisteredUnder(victim.id, victim.k1.addr) {
 		t.Fatal("after the rewind the key is still in the owner's list")
 	}
 }
