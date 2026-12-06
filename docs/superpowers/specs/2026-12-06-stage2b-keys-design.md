@@ -229,21 +229,40 @@ identity's list has a record naming that identity.
 - **KEYS-02.** Delete the self-registration pause exemption. Exemptions left:
   the committed spare, reveals (signed by the new key), the proof of possession.
   `wallet.SendRefusal` and the Qt wallet open with the live slot's key.
-- **Scheme-aware voiding.** The registration record's flag becomes 0 = never
-  voidable, 1 = vouched by a slot-1 signature, 2 = vouched by a slot-2
-  signature. A break record (`PB`) carries the slot(s) it broke: a pause of the
-  live primary breaks slot 1, a spare replacement breaks slot 2, an unreadable
-  configuration both. A key is voided by a break only when it is voidable, was
-  registered less than `RecoveryCommitMaturityBlocks` before it, and its
-  voucher's slot is among the broken ones. Pending commitments stay voided by
-  any break (conservative; nobody halts on a voided commitment).
+- **Scheme-aware voiding.** The registration record's flag becomes a slot
+  mask, 0..3: 0 = never voidable (decided by shape: opening, committed spare's
+  pure registration, recovery and address reveal); for a vouched registration
+  the slot of the vouching signature (1 or 2) OR the mask of the voucher key's
+  own registration, if that key is voidable and was itself registered less
+  than `RecoveryCommitMaturityBlocks` before this registration's height. The
+  voucher key is the registered key of the sender that the transaction's
+  signature verifies under (the key `verify` authenticates it with, as of the
+  parent; `Transaction.VoucherKeyAsOf`). Without the inheritance a forger of
+  the spare vouches a primary key Kx in (slot 2), uses Kx once its scheme is
+  live to vouch Ky in (slot 1), and a spare replacement voids Kx while Ky keeps
+  signing (review of Task 5, Important 1). A break record (`PB`) carries the
+  slot(s) it broke: a pause of the live primary breaks slot 1, a spare
+  replacement breaks slot 2, an unreadable configuration both. A key is voided
+  by a break when its mask meets the broken slots and it was registered less
+  than `RecoveryCommitMaturityBlocks` before the break (the window counts from
+  the NEW key's registration - slightly longer than the voucher's own window,
+  which errs to voiding). Pending commitments stay voided by any break
+  (conservative; nobody halts on a voided commitment). Honest cost: a
+  validator that rotates through a spare-vouched key younger than a week
+  carries slot 2 on the new key too, so that key does not count for the
+  spare-replacement guard until a week after its own registration; a key
+  vouched for by an old (matured) or non-voidable key carries only the
+  signature's slot.
 - **Spare replacement guard.** A block that replaces slot 2 is valid only if
   (a) its producer's operator and (b) operators of eligible delegated accounts
   holding at least two thirds of `GetStakedInEligibleDelegatedAccounts` each
   hold a slot-1 key of the current primary that survives a slot-2 break at this
   height (`pubkeys.HasKeySurvivingBreakAt`, extended with the broken slot).
   Enforced where the un-pause quorum is: `VerifyEncryptionVotes`,
-  `EncryptionChangeRefusal`, and the producer check in `CheckBaseBlock`. A halt
+  `EncryptionChangeRefusal`, and the producer check, which runs in
+  `CheckBaseBlock` as a precheck and again in `VerifyEncryptionVotes` against
+  the registry after the parent's registrations and breaks (batched sync), for
+  a pause, an un-pause and a spare replacement alike. A halt
   becomes a refused vote: governance waits until re-keyed validators' keys are a
   week old or re-registered through a non-voidable path.
 - **One slot per block.** A block changes at most one slot's configuration, and
@@ -251,9 +270,10 @@ identity's list has a record naming that identity.
   in the block itself. (Today a block may pause the primary and replace the
   spare together: the new spare is then the only live scheme and nobody holds a
   key of it.)
-- **Record formats.** Every reader of the registration record treats a flag of
-  1 or 2 as voidable (`registration()` tests `== 1` today), and the break list
-  moves from 8-byte to 9-byte entries. Both live only in `pubkeys`.
+- **Record formats.** Every reader of the registration record treats any
+  non-zero mask (1, 2 or 3) as voidable (`registration()` tested `== 1`), and
+  the break list moves from 8-byte to 9-byte entries. Both live only in
+  `pubkeys`.
 - **Pause of the live primary: unchanged** apart from the slot-aware survival
   test - only the producer must hold a surviving spare. My call: an emergency
   pause must stay possible with one third of the stake; the cost is that
