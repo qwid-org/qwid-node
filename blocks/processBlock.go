@@ -274,19 +274,21 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 	// on every path (S3-06): neither the node's own config nor IsSyncing - which
 	// a peer can force - decides whether a block may change the scheme. The
 	// stake vote is counted in VerifyStakeDependent (S4-05).
-	for _, primary := range []bool{true, false} {
+	// A block changes at most one slot (KEYS-13, checkEncryptionSlotChanges).
+	changed, err := checkEncryptionSlotChanges(newBlock, lastBlock)
+	if err != nil {
+		return nil, err
+	}
+	for i, primary := range []bool{true, false} {
+		if !changed[i] {
+			continue
+		}
 		slot := newBlock.BaseBlock.BaseHeader.Encryption1
 		if !primary {
 			slot = newBlock.BaseBlock.BaseHeader.Encryption2
 		}
-		changed, err := checkEncryptionChangeShape(slot, lastBlock, primary)
-		if err != nil {
-			return nil, fmt.Errorf("encryption %v: %w", map[bool]int{true: 1, false: 2}[primary], err)
-		}
-		if changed {
-			if err := checkPauseLeavesRegisteredKey(newBlock, lastBlock, slot, primary); err != nil {
-				return nil, err
-			}
+		if err := checkPauseLeavesRegisteredKey(newBlock, lastBlock, slot, primary); err != nil {
+			return nil, err
 		}
 	}
 	return merkleTrie, nil
@@ -303,6 +305,12 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 // Un-pausing is the mirror image: the un-paused scheme becomes the active one,
 // so this block's operator must already hold a key of it (and two thirds of
 // the stake must, checkUnpauseKeyQuorum).
+//
+// Replacing the spare breaks slot 2 (KEYS-13): every primary key vouched for
+// by a spare signature within a maturity period is voided by it. The live
+// primary signs the next blocks, so this block's operator must hold a key of
+// it that the replacement does not void (and two thirds of the stake must,
+// checkSpareReplacementKeyQuorum).
 func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, primary bool) error {
 	next, err := oqs.FromBytesToEncryptionConfig(slot)
 	if err != nil {
@@ -313,11 +321,24 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 		return err
 	}
 	op := newBlock.GetHeader().OperatorAccount
+	parentHeight, height := lastBlock.GetHeader().Height, newBlock.GetHeader().Height
 	if isUnpause(cur, next) {
 		// The un-paused scheme signs this producer's next blocks.
-		if _, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, lastBlock.GetHeader().Height); kerr != nil {
+		if _, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight); kerr != nil {
 			return fmt.Errorf("refusing to un-pause %q: operator %s has no registered key of it - register it first, then un-pause",
 				next.SigName, op.GetHex())
+		}
+		return nil
+	}
+	if isSpareReplacement(cur, next, primary) {
+		live, err := parentSlotConfig(lastBlock, true)
+		if err != nil {
+			return err
+		}
+		if !pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2) {
+			return fmt.Errorf("refusing to replace the spare %q: operator %s has no key of the live primary %q that outlives the replacement - "+
+				"a primary key registered with a spare signature within the last %d blocks is voided by it",
+				cur.SigName, op.GetHex(), live.SigName, common.RecoveryCommitMaturityBlocks)
 		}
 		return nil
 	}
@@ -332,7 +353,7 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	// a key this very pause does not void (P-01, KEYS-13): a spare vouched for
 	// by the scheme being paused less than a maturity period ago is gone after
 	// this block.
-	if !pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, lastBlock.GetHeader().Height, newBlock.GetHeader().Height, slotChangeBreaks(cur, next, primary)) {
+	if !pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary)) {
 		return fmt.Errorf("refusing to pause %q: operator %s has no key of %q, the scheme that becomes active, that outlives the pause - "+
 			"a spare registered with a signature of the paused scheme within the last %d blocks is voided by it; commit to the spare when opening the account, or register it earlier",
 			cur.SigName, op.GetHex(), becomesActive.SigName, common.RecoveryCommitMaturityBlocks)

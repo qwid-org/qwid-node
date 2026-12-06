@@ -176,8 +176,10 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// S4-05: our vote goes into the header only if the proofs in this very
 	// block carry enough stake for it; otherwise repeat the parent's config.
 	// Validators run the same tally, so a block is never built to be rejected.
-	encryption1 = ownSchemeVote(bb.OracleProofs, lastBlock, encryption1, true, heightTransaction, myWallet.MainAddress)
-	encryption2 = ownSchemeVote(bb.OracleProofs, lastBlock, encryption2, false, heightTransaction, myWallet.MainAddress)
+	encryption1, encryption2 = ownSchemeVotes(lastBlock, encryption1, encryption2,
+		func(vote []byte, primary bool) []byte {
+			return ownSchemeVote(bb.OracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
+		})
 	common.BlockMutex.Unlock()
 	if err != nil {
 		return blocks.Block{}, err
@@ -310,6 +312,22 @@ func randaoForBlockOf(w *wallet.Wallet, n int, lastBlock blocks.Block, height in
 	}
 	commit, mix, rand = blocks.RandaoFields(lastBlock, height, reveal, next)
 	return reveal, commit, mix, rand, nil
+}
+
+// ownSchemeVotes is the pair of scheme configs this producer puts in its
+// header. A block changes at most one slot (KEYS-13,
+// blocks.checkEncryptionSlotChanges), so the slots are not decided
+// independently: the primary's vote is tried first (adopt), and only if it
+// changes nothing is the spare's - a pause of the primary wins over a spare
+// replacement voted at the same time, and a spare replacement is never valid
+// next to any primary change anyway.
+func ownSchemeVotes(lastBlock blocks.Block, vote1, vote2 []byte, adopt func(vote []byte, primary bool) []byte) (e1, e2 []byte) {
+	parent1, parent2 := lastBlock.GetHeader().Encryption1, lastBlock.GetHeader().Encryption2
+	e1 = adopt(vote1, true)
+	if !bytes.Equal(e1, parent1) {
+		return e1, parent2
+	}
+	return e1, adopt(vote2, false)
 }
 
 // ownSchemeVote is the scheme config this producer puts in its header: its own
