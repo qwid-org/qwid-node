@@ -232,6 +232,12 @@ func TestHotAccountRefusal(t *testing.T) {
 		// takes force at (500 + RecoveryCommitMaturityBlocks).
 		"pending escrow": {account.Account{Address: hot.ByteValue, Balance: 5, PendingTransactionDelay: hotEscrowDelay,
 			PolicyPendingHeight: 500}.Marshal(), open, "takes force at block 60980"},
+		// Fix round 1, M1: the kind is named, and a wrong pending delay is
+		// said to be refused once in force.
+		"pending wrong delay": {account.Account{Address: hot.ByteValue, Balance: 5, PendingTransactionDelay: 8640,
+			PolicyPendingHeight: 500}.Marshal(), open, "will be refused"},
+		"pending multisig": {account.Account{Address: hot.ByteValue, Balance: 5, PendingMultiSignNumber: 1,
+			PendingMultiSignAddresses: [][20]byte{{1}}, PolicyPendingHeight: 500}.Marshal(), open, "multisig"},
 	}
 	for name, c := range cases {
 		r := hotAccountRefusal(hot, c.acc, c.keys)

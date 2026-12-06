@@ -14,8 +14,8 @@ import (
 
 // Stage 2C, spec section 4 (Task 6): an account policy is recorded pending
 // and takes force RecoveryCommitMaturityBlocks later, at the end of block
-// PolicyPendingHeight + W - 1; a scheme break promotes the policies due and
-// voids every other pending one.
+// PolicyPendingHeight + W - 1; a scheme break promotes none and voids every
+// pending one.
 
 const policyWeek = common.RecoveryCommitMaturityBlocks
 
@@ -191,6 +191,66 @@ func TestPolicyCancelFromAnEscrowAccountIsHeldAndChangesNothing(t *testing.T) {
 	}
 }
 
+// A policy transaction from an account with a policy in force (it slipped
+// past the check: an old pool, a rule drift) changes nothing and does not
+// fail the block: held like any transfer of the account, fee paid
+// (fix round 1, M5).
+func TestPolicyOverOneInForceIsHeldAndDoesNotFailTheBlock(t *testing.T) {
+	policyState(t)
+	freshPolicyPools(t)
+	a := testAddress(0x77)
+	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+	withAccountPolicy(t, a, 10)
+	tx := policyTransfer(t, a, 20, nil, 1)
+	if err := ProcessTransaction(tx, 100, 1); err != nil {
+		t.Fatalf("a policy over one in force failed the block: %v", err)
+	}
+	acc := accountNow(t, a)
+	if acc.TransactionDelay != 10 || acc.HasPendingPolicy() {
+		t.Fatalf("the policy in force changed: delay %d, pending %v", acc.TransactionDelay, acc.HasPendingPolicy())
+	}
+	if acc.Balance != 1_000_000-feeOf(t, tx) {
+		t.Fatalf("balance %d, want the fee paid", acc.Balance)
+	}
+	if !transactionsPool.PoolTxEscrow.HasTransaction(tx.Hash.GetBytes()) {
+		t.Fatal("the transaction was not held like any transfer of the escrow account")
+	}
+}
+
+// A replacement or a cancel in the policy's last waiting block applies
+// before that block's promotion (transfers first, maintenance last): the
+// replacement restarts the week, the cancel leaves nothing (fix round 1, M5).
+func TestReplacementAndCancelInTheLastWaitingBlockBeatItsPromotion(t *testing.T) {
+	const p = int64(100)
+	last := p + policyWeek - 1
+	for _, cancel := range []bool{false, true} {
+		policyState(t)
+		a := testAddress(0x78)
+		account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+		if err := ProcessTransaction(policyTransfer(t, a, 10, nil, 1), p, 1); err != nil {
+			t.Fatal(err)
+		}
+		tx := policyTransfer(t, a, 30, nil, 2)
+		if cancel {
+			tx = cancelTransfer(t, a, 2)
+		}
+		if err := ProcessTransaction(tx, last, 1); err != nil {
+			t.Fatal(err)
+		}
+		endQuietBlock(t, last)
+		acc := accountNow(t, a)
+		if acc.PolicyInForce() {
+			t.Fatalf("cancel %v: the policy took force despite the change in its last block (delay %d)", cancel, acc.TransactionDelay)
+		}
+		if cancel && acc.HasPendingPolicy() {
+			t.Fatal("the cancel in the last block left the policy pending")
+		}
+		if !cancel && (acc.PendingTransactionDelay != 30 || acc.PolicyPendingHeight != last) {
+			t.Fatalf("the replacement: pending %d at %d, want 30 at %d", acc.PendingTransactionDelay, acc.PolicyPendingHeight, last)
+		}
+	}
+}
+
 // signedPolicy is k's policy transaction, signed.
 func signedPolicy(t *testing.T, k stageBKey, spoil func(*transactionsDefinition.Transaction), nonce int64) transactionsDefinition.Transaction {
 	t.Helper()
@@ -257,6 +317,15 @@ func TestPolicyVerifiesOnlyOnItsOwnTransaction(t *testing.T) {
 			t.Errorf("a policy on %s verifies", name)
 		}
 	}
+	// The stake and the lock to self are refused for the policy they carry,
+	// not for anything else: without it they verify (fix round 1, M4).
+	noPolicy := func(x *transactionsDefinition.Transaction) { x.TxData.EscrowTransactionsDelay = 0 }
+	for _, name := range []string{"a stake", "a lock to self"} {
+		spoil := bad[name]
+		if !verifyNow(signedPolicy(t, k, func(x *transactionsDefinition.Transaction) { spoil(x); noPolicy(x) }, 4)) {
+			t.Errorf("%s without a policy does not verify: the case does not test the policy rule", name)
+		}
+	}
 }
 
 func TestPolicyVerifiesOverAPendingOneNotOverOneInForce(t *testing.T) {
@@ -302,8 +371,8 @@ func TestPolicyCancelVerifiesAsAnOrdinaryTransaction(t *testing.T) {
 	}
 }
 
-// policyAccounts: due's policy is due at brk (recorded at brk-W+1), young's
-// one block later, inForce has a policy in force.
+// policyAccounts: due's policy has its last waiting block at brk (recorded
+// at brk-W+1), young's one block later, inForce has a policy in force.
 func policyAccounts(t *testing.T, brk int64) (due, young, inForce common.Address) {
 	t.Helper()
 	policyState(t)
@@ -321,22 +390,34 @@ func policyAccounts(t *testing.T, brk int64) (due, young, inForce common.Address
 	return due, young, inForce
 }
 
-// A break promotes first what is due at its height, then voids every other
-// pending policy; a policy in force is untouched. The same block without the
-// break voids nothing.
-func TestSchemeBreakPromotesDuePoliciesThenVoidsTheRest(t *testing.T) {
+// A break promotes no policy: every one still pending is voided, also one
+// whose last waiting block is the break block; a policy in force (promoted at
+// the end of an earlier block) is untouched. The same block without the
+// break promotes the due one and voids nothing (fix round 1, I1).
+func TestSchemeBreakVoidsEveryPendingPolicy(t *testing.T) {
 	const brk = int64(100_000)
 	due, young, inForce := policyAccounts(t, brk)
+	earlier := testAddress(0x98)
+	account.Accounts.AllAccounts[earlier.ByteValue] = account.Account{Address: earlier.ByteValue, Balance: 1_000}
+	if err := account.SetPendingPolicy(earlier.ByteValue, 50, 0, nil, brk-policyWeek); err != nil {
+		t.Fatal(err)
+	}
+	endQuietBlock(t, brk-1)
+	if accountNow(t, earlier).TransactionDelay != 50 {
+		t.Fatal("setup: the earlier policy did not take force at the end of brk-1")
+	}
 	pause, parent := pauseOf(t, brk)
 	endOfBlockMaintenance(pause, parent)
-	if acc := accountNow(t, due); acc.TransactionDelay != 30 || acc.HasPendingPolicy() {
-		t.Fatalf("the policy due at the break: delay %d pending %v", acc.TransactionDelay, acc.HasPendingPolicy())
-	}
-	if acc := accountNow(t, young); acc.PolicyInForce() || acc.HasPendingPolicy() || acc.PolicyPendingHeight != 0 {
-		t.Fatalf("the policy one block short survived the break: %+v", acc)
+	for name, a := range map[string]common.Address{"the policy whose last waiting block is the break": due, "the young policy": young} {
+		if acc := accountNow(t, a); acc.PolicyInForce() || acc.HasPendingPolicy() || acc.PolicyPendingHeight != 0 {
+			t.Fatalf("%s survived the break: %+v", name, acc)
+		}
 	}
 	if acc := accountNow(t, inForce); acc.TransactionDelay != 40 {
 		t.Fatal("the break touched a policy in force")
+	}
+	if acc := accountNow(t, earlier); acc.TransactionDelay != 50 {
+		t.Fatal("the break touched a policy that took force at the end of brk-1")
 	}
 
 	due, young, _ = policyAccounts(t, brk)
@@ -350,6 +431,53 @@ func TestSchemeBreakPromotesDuePoliciesThenVoidsTheRest(t *testing.T) {
 	endQuietBlock(t, brk+1)
 	if accountNow(t, young).MultiSignNumber != 1 {
 		t.Fatal("the young policy did not take force at the end of its own last block")
+	}
+}
+
+// One boundary for everything that matures (fix round 1, I1): a recovery
+// commitment, an account policy and an operator change recorded so that the
+// break block is their last waiting block - none takes force at the break;
+// the same three recorded one block earlier, in force or matured during the
+// break block, all survive it.
+func TestSchemeBreakBoundaryIsTheSameForCommitmentsPoliciesAndOperators(t *testing.T) {
+	const brk = int64(100_000)
+	for _, earlier := range []bool{false, true} {
+		policyState(t)
+		a, spare, c := testAddress(0xA1), testAddress(0xA2), testAddress(0xA3)
+		oldOp, newOp := testAddress(0xA4), testAddress(0xA5)
+		account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000}
+		shift := int64(0)
+		if earlier {
+			shift = 1
+		}
+		p := brk - policyWeek + 1 - shift // commitment and policy
+		if err := account.SetAccountCommitments(a.ByteValue, spare.ByteValue, c.ByteValue, p, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := account.SetPendingPolicy(a.ByteValue, 20, 0, nil, p); err != nil {
+			t.Fatal(err)
+		}
+		account.StakingRWMutex.Lock()
+		account.StakingAccounts[1].Operator = oldOp.ByteValue
+		account.StakingAccounts[1].PendingOperator = newOp.ByteValue
+		// Due at the end of block PendingSince + D - 1: brk, or brk-1.
+		account.StakingAccounts[1].PendingSince = brk - common.OperatorChangeDelayBlocks + 1 - shift
+		account.StakingRWMutex.Unlock()
+
+		endQuietBlock(t, brk-1)
+		pause, parent := pauseOf(t, brk)
+		endOfBlockMaintenance(pause, parent)
+
+		acc := accountNow(t, a)
+		commitment := acc.EffectiveRecoveryCommit(brk+1) == c.ByteValue
+		policy := acc.TransactionDelay == 20
+		account.StakingRWMutex.RLock()
+		operator := account.StakingAccounts[1].Operator == newOp.ByteValue
+		account.StakingRWMutex.RUnlock()
+		if commitment != earlier || policy != earlier || operator != earlier {
+			t.Fatalf("recorded one block earlier %v: commitment in force %v, policy in force %v, operator changed %v; want all %v",
+				earlier, commitment, policy, operator, earlier)
+		}
 	}
 }
 

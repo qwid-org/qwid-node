@@ -176,7 +176,12 @@ and an address reveal's old key has its own scheme check).
   OptData exactly `common.PolicyCancelMarker` cancels it (with nothing pending: no
   effect, fee paid). The marker differs from the escrow-cancellation prefix.
 - A block that marks a scheme as broken voids every pending policy (beside
-  `VoidPendingRecoveryCommits`; policies already due are moved into force first). A matured policy stays one-way and untouched, as today.
+  `VoidPendingRecoveryCommits`) and promotes none - amended in Task 6 fix round 1
+  (controller's ruling): also a policy whose last waiting block is the break block
+  is voided, the boundary of recovery commitments (a commitment recorded at the same
+  height is voided) and of pending operator changes (restarted, not promoted, at the
+  end of the break block). A policy that took force at the end of an earlier block
+  stays one-way and untouched, as today.
 - Policy fields on a staking transaction are refused (a policy rides only on its own
   transaction).
 - Genesis may set a policy: the policy fields a genesis transaction already carries

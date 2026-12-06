@@ -115,10 +115,73 @@ func TestGenesisPoliciesAreValidatedLikeAnyPolicy(t *testing.T) {
 			t.Errorf("a genesis policy with %s was accepted", name)
 		}
 	}
+	// The genesis's own max_transaction_delay bounds its policies, whatever
+	// the process holds (fix round 1, M2).
+	saved := common.MaxTransactionDelay
+	t.Cleanup(func() { common.MaxTransactionDelay = saved })
+	common.MaxTransactionDelay = 1_000_000
+	short := base()
+	short.MaxTransactionDelay = 100
+	short.Transactions[0].EscrowTransactionsDelay = 200
+	if err := validateGenesisPolicies(short); err == nil {
+		t.Fatal("a delay beyond the genesis's own max_transaction_delay was accepted")
+	}
+	common.MaxTransactionDelay = 10
+	long := base()
+	long.MaxTransactionDelay = 70_000
+	long.Transactions[0].EscrowTransactionsDelay = 65_000
+	if err := validateGenesisPolicies(long); err != nil {
+		t.Fatalf("a delay within the genesis's own max_transaction_delay was refused: %v", err)
+	}
+	common.MaxTransactionDelay = saved
+	opErr := func() error {
+		g := base()
+		g.Transactions[0].Account = op.GetHex()
+		return validateGenesisPolicies(g)
+	}()
+	if opErr == nil || !strings.Contains(opErr.Error(), "genesis transactions") {
+		t.Fatalf("the operator refusal does not say why: %v", opErr)
+	}
+
 	common.ClearChainTagForTest(t)
 	g := base()
 	g.Transactions[0].MultiSignNumber, g.Transactions[0].MultiSignAddresses = 1, s1
 	if _, err := SignConfig(&g, w); err == nil {
 		t.Fatal("SignConfig signed a config the node refuses (escrow and multisig)")
+	}
+}
+
+// A GENESIS-kind transaction carrying a policy to a delegated recipient does
+// not verify, while the same transaction without the policy does (fix round
+// 1, M4): the policy rule refuses it, not the signature or the recipient.
+func TestGenesisKindPolicyToADelegatedRecipientDoesNotVerify(t *testing.T) {
+	logger.InitLogger()
+	w := genesisTestWallet(t)
+	first, second := hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes())
+	delegated := common.GetDelegatedAccountAddress(1)
+	common.ClearChainTagForTest(t)
+	g := signableConfig(t, first, second, delegated)
+	g.Transactions[0].Amount = common.MinStakingUser
+	if _, err := SignConfig(&g, w); err != nil {
+		t.Fatalf("setup: a genesis stake without a policy was refused: %v", err)
+	}
+	op, _, err := deriveGenesisIdentities(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAsNode(g, op); err != nil {
+		t.Fatalf("setup: the genesis stake does not verify: %v", err)
+	}
+	g.Transactions[0].EscrowTransactionsDelay = 17280
+	tx, err := buildGenesisTransaction(op.address, delegated, g.Transactions[0], 0, g.Timestamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.SignGenesisLegacy(w, true); err != nil {
+		t.Fatal(err)
+	}
+	g.Transactions[0].Signature = tx.Signature.GetHex()
+	if err := verifyAsNode(g, op); err == nil {
+		t.Fatal("a genesis transaction carrying a policy to a delegated account verifies")
 	}
 }

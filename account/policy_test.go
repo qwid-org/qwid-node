@@ -164,13 +164,14 @@ func TestCancelClearsThePendingPolicy(t *testing.T) {
 	}
 }
 
-// A break promotes what is due at its height and voids the rest; a policy
-// already in force is untouched.
-func TestVoidPromotesTheDueAndDropsTheRest(t *testing.T) {
+// A break voids every pending policy - also one whose last waiting block is
+// the break block (recorded at brk-W+1), like a recovery commitment recorded
+// then - and touches no policy in force (stage 2C fix round 1, I1).
+func TestVoidDropsEveryPendingPolicy(t *testing.T) {
 	freshPolicyAccounts(1, 2, 3)
 	const brk = int64(100_000)
-	due, young, inForce := policyAddr(1), policyAddr(2), policyAddr(3)
-	if err := SetPendingPolicy(due, 30, 0, nil, brk-W+1); err != nil {
+	last, young, inForce := policyAddr(1), policyAddr(2), policyAddr(3)
+	if err := SetPendingPolicy(last, 30, 0, nil, brk-W+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := SetPendingPolicy(young, 40, 0, nil, brk-W+2); err != nil {
@@ -180,14 +181,13 @@ func TestVoidPromotesTheDueAndDropsTheRest(t *testing.T) {
 	if err := acc.ModifyAccountToMultiSign(1, []common.Address{{ByteValue: policyAddr(9)}}); err != nil {
 		t.Fatal(err)
 	}
-	if n := VoidPendingPolicies(brk); n != 1 {
-		t.Fatalf("voided %d, want 1", n)
+	if n := VoidPendingPolicies(brk); n != 2 {
+		t.Fatalf("voided %d, want 2", n)
 	}
-	if got := accountOf(t, due); got.TransactionDelay != 30 || got.HasPendingPolicy() {
-		t.Fatalf("the policy due at the break: delay %d pending %v", got.TransactionDelay, got.HasPendingPolicy())
-	}
-	if got := accountOf(t, young); got.TransactionDelay != 0 || got.HasPendingPolicy() || got.PolicyPendingHeight != 0 {
-		t.Fatalf("the young policy survived the break: %+v", got)
+	for name, a := range map[string][common.AddressLength]byte{"the policy whose last waiting block is the break": last, "the young policy": young} {
+		if got := accountOf(t, a); got.PolicyInForce() || got.HasPendingPolicy() || got.PolicyPendingHeight != 0 {
+			t.Fatalf("%s survived the break: %+v", name, got)
+		}
 	}
 	if got := accountOf(t, inForce); got.MultiSignNumber != 1 || len(got.MultiSignAddresses) != 1 {
 		t.Fatal("a break touched a policy in force")

@@ -609,7 +609,7 @@ func genesisSigners(list string) ([][common.AddressLength]byte, error) {
 // signers reach), rides on no lock, names an ordinary recipient - not the
 // operator, whose later genesis transfers it would hold, and not a delegated,
 // reward, DEX, recovery or empty address - and is the only policy of that
-// recipient. It runs after the consensus parameters are set.
+// recipient. The delay bound is the config's own max_transaction_delay.
 func validateGenesisPolicies(g Genesis) error {
 	seen := map[[common.AddressLength]byte]int{}
 	var operator *common.Address
@@ -622,7 +622,7 @@ func validateGenesisPolicies(g Genesis) error {
 			continue
 		}
 		entry := fmt.Sprintf("transactions[%d] (account %s)", i, tx.Account)
-		if err := account.PolicyShapeRefusal(tx.EscrowTransactionsDelay, tx.MultiSignNumber, signers); err != nil {
+		if err := account.PolicyShapeRefusalWithin(tx.EscrowTransactionsDelay, tx.MultiSignNumber, signers, g.MaxTransactionDelay); err != nil {
 			return fmt.Errorf("%s: policy refused: %w", entry, err)
 		}
 		if tx.LockedAmount != 0 || tx.ReleasedPerBlock != 0 {
@@ -644,7 +644,7 @@ func validateGenesisPolicies(g Genesis) error {
 			operator = &op.address
 		}
 		if recipient.ByteValue == operator.ByteValue {
-			return fmt.Errorf("%s: the genesis operator's account cannot get a policy", entry)
+			return fmt.Errorf("%s: the genesis operator's account cannot get a policy: it would hold the operator's later genesis transactions", entry)
 		}
 		if j, dup := seen[recipient.ByteValue]; dup {
 			return fmt.Errorf("%s: transactions[%d] already sets this account's policy", entry, j)

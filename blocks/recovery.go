@@ -204,22 +204,25 @@ func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 }
 
 // applyPolicyMaintenance is the end-of-block step for account policies
-// (stage 2C, spec section 4). Order: FIRST the pending policies due at this
-// block - recorded RecoveryCommitMaturityBlocks - 1 blocks before it or
-// earlier - take force (they matured before any break in this block), THEN,
-// in a block that marks a scheme as broken, every policy still pending is
-// voided: it may have been signed with a key of the broken scheme, and the
-// account stays a plain account (its pooled and held transactions are judged
-// as before). A policy in force is never touched. Nothing here is
-// journalled: the policies live in the account state, which a rewind
-// restores from its snapshot. It never fails the block.
+// (stage 2C, spec section 4). In a normal block the pending policies whose
+// last waiting block this is (recorded RecoveryCommitMaturityBlocks - 1
+// blocks before it, or earlier) take force. A block that marks a scheme as
+// broken promotes NONE: every policy still pending is voided, also one whose
+// last waiting block is the break block - the boundary of recovery
+// commitments and pending operator changes (fix round 1, I1). A pending
+// policy may have been signed with a key of the broken scheme; the account
+// stays a plain account. A policy in force - promoted at the end of an
+// earlier block - is never touched. Nothing here is journalled: the policies
+// live in the account state, which a rewind restores from its snapshot. It
+// never fails the block.
 func applyPolicyMaintenance(newBlock, lastBlock Block) {
 	h := newBlock.GetHeader().Height
-	account.PromoteDuePolicies(h)
-	if brokenSlots(newBlock, lastBlock) != 0 {
-		if n := account.VoidPendingPolicies(h); n > 0 {
-			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d pending account policy(ies)", h, n)
-		}
+	if brokenSlots(newBlock, lastBlock) == 0 {
+		account.PromoteDuePolicies(h)
+		return
+	}
+	if n := account.VoidPendingPolicies(h); n > 0 {
+		logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d pending account policy(ies)", h, n)
 	}
 }
 

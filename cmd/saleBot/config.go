@@ -196,8 +196,19 @@ func hotAccountRefusal(hot common.Address, accBytes []byte, keys wallet.Register
 	if acc.TransactionDelay == 0 && acc.HasPendingPolicy() {
 		// Stage 2C: a policy takes force a week after its transaction; the
 		// bot needs the delay in force (every delivery is held for it).
-		return fmt.Sprintf("hot account %s has its policy (escrow delay %d blocks) still pending: it takes force at block %d; start the bot from then",
-			hot.GetHex(), acc.PendingTransactionDelay, account.PolicyTakesForceAt(acc))
+		at := account.PolicyTakesForceAt(acc)
+		switch {
+		case acc.PendingTransactionDelay == 0:
+			return fmt.Sprintf("hot account %s has a multisig policy (%d of %d) pending, taking force at block %d: "+
+				"the bot needs an escrow account with delay %d blocks, which this account can then never become",
+				hot.GetHex(), acc.PendingMultiSignNumber, len(acc.PendingMultiSignAddresses), at, hotEscrowDelay)
+		case acc.PendingTransactionDelay != hotEscrowDelay:
+			return fmt.Sprintf("hot account %s has an escrow delay of %d blocks pending, taking force at block %d; "+
+				"it will be refused once in force: the delay must be exactly %d (send a policy with %d now; it replaces the pending one and restarts the week)",
+				hot.GetHex(), acc.PendingTransactionDelay, at, hotEscrowDelay, hotEscrowDelay)
+		}
+		return fmt.Sprintf("hot account %s has its escrow delay of %d blocks still pending: it takes force at block %d; start the bot from then",
+			hot.GetHex(), acc.PendingTransactionDelay, at)
 	}
 	if acc.TransactionDelay == 0 {
 		return fmt.Sprintf("hot account %s is not an escrow account; set its escrow delay to %d blocks", hot.GetHex(), hotEscrowDelay)
