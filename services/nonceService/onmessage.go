@@ -409,10 +409,11 @@ func OnMessage(addr [4]byte, m []byte) {
 // needs nothing but the list - is given a hold (carry-over item 1); any
 // other is still retried at its second, where CheckBaseBlock refuses it.
 func holdLiveBlock(block blocks.Block, wait int64, retry func()) {
+	now := time.Now()
 	d := time.Duration(wait) * time.Second
 	if err := blocks.ValidateBlockTxHashes(block.TransactionsHashes); err == nil {
-		if !transactionsPool.PoolsTx.HoldBodies(block.TransactionsHashes, time.Now().Add(d+heldBodyGrace)) {
-			logger.GetLogger().Printf("held block %d: the held-body bound is full, its bodies are left to the sweep", block.GetHeader().Height)
+		if !transactionsPool.PoolsTx.HoldBodies(block.TransactionsHashes, now, now.Add(d+heldBodyGrace)) {
+			logger.GetLogger().Printf("held block %d: not all its bodies are kept until its second (held-body bound full or a hold's lifetime reached); those are left to the sweep", block.GetHeader().Height)
 		}
 	}
 	time.AfterFunc(d, retry)

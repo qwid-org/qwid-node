@@ -304,9 +304,12 @@ refused (fix round 1).
   bodies from the sweep (`HoldBodies`) until 30 s past that second - only if its hash
   list passes `ValidateBlockTxHashes` (at most 5000, none twice), at most 4 x 5000
   hashes held in all (beyond that a new block's bodies are left to the sweep, as
-  before). A hold is never renewed: a hash already held keeps its first deadline and
-  does not count against the bound, and an expired hold stays recorded until the sweep
-  that deals with its body.
+  before). A hash already held does not count against the bound. Its record keeps the
+  time of the first hold: a later block listing the same hash (the next honest block,
+  when a held one never applied) may move the deadline forward, never past first hold +
+  `heldBodyMaxLifetime` (2 minutes), an expired record not yet swept included; a record
+  leaves only at a sweep, after its body was dealt with. So re-sent blocks keep a body
+  at most 2 minutes plus one sweep interval.
 
 ### 7. Task 0: carried from the 2B final re-review
 

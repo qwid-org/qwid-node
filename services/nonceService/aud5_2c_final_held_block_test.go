@@ -18,7 +18,10 @@ import (
 // the pool meanwhile (evicted by a better-paying one) and the periodic sweep
 // runs, the body must still be there when the block is processed - else the
 // block cannot apply live and waits for st recovery or sync.
-func TestHeldLiveBlockKeepsItsBodiesAcrossThePeriodicSweep(t *testing.T) {
+// pooledBodyForHold sets up a database and a main pool holding one
+// transaction whose body is stored in D0.
+func pooledBodyForHold(t *testing.T) transactionsDefinition.Transaction {
+	t.Helper()
 	logger.InitLogger()
 	db := &database.BlockchainDB{}
 	pdb, err := db.InitPermanent(filepath.Join(t.TempDir(), "blockchain"))
@@ -55,6 +58,11 @@ func TestHeldLiveBlockKeepsItsBodiesAcrossThePeriodicSweep(t *testing.T) {
 	}
 	transactionsPool.PoolsTx.AddTransaction(tx, tx.Hash)
 
+	return tx
+}
+
+func TestHeldLiveBlockKeepsItsBodiesAcrossThePeriodicSweep(t *testing.T) {
+	tx := pooledBodyForHold(t)
 	block := blocks.Block{TransactionsHashes: []common.Hash{tx.Hash}}
 	retried := make(chan struct{})
 	holdLiveBlock(block, 1, func() { close(retried) })
@@ -113,5 +121,35 @@ func TestHeldLiveBlockWithInvalidHashListHoldsNothing(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: the held block was never processed again", name)
 		}
+	}
+}
+
+// Carry-over fix round 1 (I-1): a held block B1 that never applied leaves
+// its transaction in the pool, so the next honest block B2 lists the same
+// hash with a later second. B2 arrives after B1's hold expired but before a
+// sweep; its hold must move the deadline forward, and the body must survive
+// a periodic sweep after B1's deadline so that B2 can apply.
+func TestNextBlockReholdsABodyAHeldBlockNeverApplied(t *testing.T) {
+	tx := pooledBodyForHold(t)
+	saved := transactionsPool.SweepNow
+	t.Cleanup(func() { transactionsPool.SweepNow = saved })
+	t0 := time.Now()
+	b1 := blocks.Block{TransactionsHashes: []common.Hash{tx.Hash}}
+	if !transactionsPool.PoolsTx.HoldBodies(b1.TransactionsHashes, t0, t0.Add(31*time.Second)) {
+		t.Fatal("B1's hold was refused")
+	}
+	// Evicted while held; B1 never applies.
+	transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+	b2 := blocks.Block{TransactionsHashes: []common.Hash{tx.Hash}}
+	at := t0.Add(35 * time.Second) // B1's hold expired, not swept yet
+	if !transactionsPool.PoolsTx.HoldBodies(b2.TransactionsHashes, at, at.Add(40*time.Second)) {
+		t.Fatal("B2's hold was swallowed by B1's expired record")
+	}
+	transactionsPool.SweepNow = func() time.Time { return t0.Add(45 * time.Second) }
+	if _, ran := transactionsPool.PeriodicSweep(t0.Add(45 * time.Second)); !ran {
+		t.Fatal("setup: the periodic sweep did not run")
+	}
+	if missing := blocks.IsAllTransactions(b2); len(missing) != 0 {
+		t.Fatalf("B2 lost %d body(ies) to the sweep after B1's deadline", len(missing))
 	}
 }

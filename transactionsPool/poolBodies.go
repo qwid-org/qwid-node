@@ -102,8 +102,8 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 			delete(tp.solicited, h)
 		}
 		// So is the body of a live block held until its second.
-		if until, ok := tp.held[h]; ok {
-			if now.Before(until) {
+		if rec, ok := tp.held[h]; ok {
+			if now.Before(rec.until) {
 				keep = append(keep, h)
 				tp.rwmutex.Unlock()
 				continue
@@ -135,8 +135,8 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 	// or never stored) are forgotten here; a released one stays recorded
 	// until the sweep that deals with its body, so a re-sent block cannot
 	// take it again in between.
-	for h, until := range tp.held {
-		if _, released := tp.released[h]; !released && !now.Before(until) {
+	for h, rec := range tp.held {
+		if _, released := tp.released[h]; !released && !now.Before(rec.until) {
 			delete(tp.held, h)
 		}
 	}
@@ -151,18 +151,32 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 // then recovers them through st).
 func maxHeldBodies() int { return 4 * int(common.MaxTransactionsPerBlock) }
 
+// heldBodyMaxLifetime bounds how long holds keep one body from the sweep,
+// counted from its FIRST hold, however many blocks list it.
+const heldBodyMaxLifetime = 2 * time.Minute
+
+// heldBody is a hold record: when the hash was first held, and until when
+// the sweep keeps its body.
+type heldBody struct {
+	first, until time.Time
+}
+
 // HoldBodies keeps the D0 bodies of hashes - those of a live block held
 // until its second (nonceService's liveAdoption) - from the sweep until
 // until, even if the pool releases them meanwhile (stage 2C final, item 9:
 // an eviction and a periodic sweep during the hold left the block unable to
 // apply at its second). The caller validates the block's hash list first
 // (blocks.ValidateBlockTxHashes); a list longer than MaxTransactionsPerBlock
-// is refused here too. A hold is never renewed (carry-over item 1): a hash
-// already held keeps its FIRST until and does not count against the bound,
-// and an expired hold stays recorded - so it cannot be taken again - until a
-// sweep has dealt with its body. It reports whether every listed hash is
-// held when it returns.
-func (tp *TransactionPool) HoldBodies(hashes []common.Hash, until time.Time) bool {
+// is refused here too. A record keeps the time of its FIRST hold (now, when
+// it is created); a later hold of the same hash - the next honest block
+// lists a transaction a held block that never applied listed - may move its
+// deadline forward, never past first hold + heldBodyMaxLifetime, an expired
+// record not yet swept included (carry-over, fix round 1). A record leaves
+// only at a sweep, which deals with its body first, so re-sending blocks
+// keeps a body at most heldBodyMaxLifetime plus one sweep interval. A hash
+// already recorded does not count against the bound. It reports whether
+// every listed hash is protected until until.
+func (tp *TransactionPool) HoldBodies(hashes []common.Hash, now, until time.Time) bool {
 	if tp.typePool != 0 || len(hashes) > int(common.MaxTransactionsPerBlock) {
 		return false
 	}
@@ -175,16 +189,26 @@ func (tp *TransactionPool) HoldBodies(hashes []common.Hash, until time.Time) boo
 			fresh[k] = struct{}{}
 		}
 	}
-	if len(fresh) == 0 {
-		return true
-	}
 	if len(tp.held)+len(fresh) > maxHeldBodies() {
 		return false
 	}
-	for k := range fresh {
-		tp.held[k] = until
+	protected := true
+	for _, h := range hashes {
+		k := [common.HashLength]byte(h)
+		rec, held := tp.held[k]
+		if !held {
+			rec.first = now
+		}
+		u := minTime(until, rec.first.Add(heldBodyMaxLifetime))
+		if u.After(rec.until) {
+			rec.until = u
+		}
+		tp.held[k] = rec
+		if rec.until.Before(until) {
+			protected = false
+		}
 	}
-	return true
+	return protected
 }
 
 // HeldCount is how many held bodies are recorded.
@@ -292,7 +316,9 @@ type solicitedBody struct {
 // record takes a different header at most once per 15 s, and at most
 // maxFallbackClocks() = 4 x (MaxInboundConnectionsPerTopic +
 // MaxPeersConnected) records stand, plus E for the sources the operator
-// chose (outbound sync peers, WHITELIST_IP, CLI peers; exempt from the cap).
+// chose, exempt from the cap: the source IPs we held an outbound sync
+// connection to within a record's lifetime (15 s), WHITELIST_IP addresses
+// and CLI peers.
 // So between two sweeps at most
 //
 //	(2 + PeriodicSweepInterval/15 s) x MaxTransactionsPerBlock x (maxFallbackClocks() + E)
