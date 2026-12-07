@@ -11,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 	"github.com/qwid-org/qwid-node/wallet"
@@ -168,6 +169,12 @@ func startupStopMessage(err error) (msg string, ok bool) {
 // can fail the read.
 var lastStoredHeight = blocks.LastHeightStoredInBlocks
 
+// readGenesisIndex reads the height index entry of block 0; a variable only
+// so a test can fail the read.
+var readGenesisIndex = func() ([]byte, bool, error) {
+	return database.MainDB.GetOptional(append(append([]byte{}, common.BlockByHeightDBPrefix[:]...), common.GetByteInt64(0)...))
+}
+
 // checkMainChain returns the height the node should start from. When the local
 // tip is inconsistent it rewinds up to common.MaxStartupRewind blocks to the
 // deepest consistent height; anything beyond that is left to the sync service.
@@ -176,8 +183,19 @@ var lastStoredHeight = blocks.LastHeightStoredInBlocks
 // with height -1 so a brand-new database falls through to genesis initialisation
 // in cmd/mining rather than prompting the operator.
 func checkMainChain() (int64, error) {
+	// Only a database WITHOUT block 0 is a fresh node (-1: cmd/mining runs
+	// genesis). A failed read, or a block 0 that is indexed but does not
+	// load, is a chain we cannot read right now: re-running genesis over it
+	// would overwrite its snapshots at 0 (final review m-3).
+	_, found, err := readGenesisIndex()
+	if err != nil {
+		return -1, fmt.Errorf("%w: reading the genesis block: %v", errChainHeightUnreadable, err)
+	}
+	if !found {
+		return -1, errors.New("cannot load genesis block: no block stored at height 0")
+	}
 	if _, err := blocks.LoadBlock(0); err != nil {
-		return -1, fmt.Errorf("cannot load genesis block: %w", err)
+		return -1, fmt.Errorf("%w: loading the genesis block: %v", errChainHeightUnreadable, err)
 	}
 
 	height, err := lastStoredHeight()
