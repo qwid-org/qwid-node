@@ -4,7 +4,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
@@ -186,10 +185,7 @@ func TestFailedBlockInBatchDropsTheBatch(t *testing.T) {
 func TestCrashBeforePersistBatchSyncPath(t *testing.T) {
 	r := syncWiredRun(t, 42)
 	syncAbove(t, r, 0, 21)
-	var fatal []string
-	savedFatal := blocks.EVMStateFatal
-	blocks.EVMStateFatal = func(m string) { fatal = append(fatal, m) }
-	t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+	fatalMsgs := wiredchain.StopOnFatal(t)
 	var hit atomic.Bool
 	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
 		if tag != stateDB.PersistBatchTag || hit.Load() {
@@ -203,12 +199,13 @@ func TestCrashBeforePersistBatchSyncPath(t *testing.T) {
 	syncBatch(t, r.Above[21:42])
 	restore()
 	end := r.P + 42
-	if !hit.Load() || len(fatal) != 1 {
+	if fatal := *fatalMsgs; !hit.Load() || len(fatal) != 1 {
 		t.Fatalf("the batch-end persist: hook ran %v, fatal %v", hit.Load(), fatal)
 	}
-	if !account.AccountsStoredAtHeight(end) || wiredchain.Stored(t, append(common.StateCommitDBPrefix[:], common.GetByteInt64(end)...)) {
-		t.Fatal("setup: the native snapshots of the batch end are stored, its marker is not")
-	}
+	// The sync site's ordering guard: the fatal stop (the handler's recover
+	// ends the message like the process exit would) came after the native
+	// snapshots of the batch end.
+	wiredchain.RequireNativeFirst(t, end, "sync batch end")
 
 	// The restart: the EVM state reopened, the start-up chain check.
 	savedWallet := wallet.GetActiveWallet()

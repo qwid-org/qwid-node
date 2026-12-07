@@ -967,21 +967,11 @@ func InitGenesis(processTransactions bool) {
 		if err != nil {
 			logger.GetLogger().Fatal(err)
 		}
-		err = account.StoreAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal(err)
-		}
-		err = account.StoreStakingAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal(err)
-		}
-		// Stage 2D: genesis is a persist point like any other - its own DEX
-		// snapshot AT 0 (a rewind to 0 needs no fallback), then the EVM
-		// persist batch with SC+0, last; a failure is fatal.
-		if err := account.StoreDexAccounts(0); err != nil {
-			logger.GetLogger().Fatal(err)
-		}
-		blocks.PersistEVMStateOrDie(genesisBlock.GetHeader().Height)
+		// Stage 2D: genesis is a persist point like any other - accounts,
+		// staking and its own DEX snapshot AT 0 (a rewind to 0 needs no
+		// fallback), then the EVM persist batch with SC+0, last; any
+		// failure is fatal.
+		blocks.StorePersistPoint(genesisBlock.GetHeader().Height, func(err error) { logger.GetLogger().Fatal(err) })
 	}
 }
 

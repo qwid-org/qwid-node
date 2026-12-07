@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -14,7 +15,14 @@ import (
 
 // Run is the scenario of the rewind-equality tests (stage 2D, T4): a chain
 // at P with what the database held there, and the real blocks P+1..P+m
-// applied above it on the live path.
+// applied above it on the live path. The reference "database that stopped
+// at P" is PDump: a byte dump of every EVM and SC key of THIS database,
+// taken when it stood at P - before any block above P existed, so it is
+// exactly what a second database stopped at P would hold (the fixture keeps
+// no second database). Re-application helpers re-store the blocks'
+// transaction bodies in the pool where the path needs them (Repool); a node
+// fetches them again. The kept-suffix path needs none: its re-application
+// finds the bodies the first application stored.
 type Run struct {
 	C       *Chain
 	P       int64
@@ -213,4 +221,57 @@ func DumpDiff(want, got map[string]string) string {
 		diff = append(diff[:12], fmt.Sprintf("... %d in all", len(diff)))
 	}
 	return strings.Join(diff, "\n")
+}
+
+// FatalStop is the panic value of StopOnFatal's EVMStateFatal.
+type FatalStop struct{ Msg string }
+
+// StopOnFatal replaces blocks.EVMStateFatal by one that records the message
+// and STOPS like the real one (it panics with FatalStop; the real one exits
+// the process): nothing after a fatal persist failure runs. Run the code
+// under test through RunUntilFatal.
+func StopOnFatal(t testing.TB) *[]string {
+	t.Helper()
+	msgs := &[]string{}
+	saved := blocks.EVMStateFatal
+	blocks.EVMStateFatal = func(m string) {
+		*msgs = append(*msgs, m)
+		panic(FatalStop{Msg: m})
+	}
+	t.Cleanup(func() { blocks.EVMStateFatal = saved })
+	return msgs
+}
+
+// RunUntilFatal runs f; a FatalStop panic ends it (stopped = true), any
+// other panic propagates.
+func RunUntilFatal(f func()) (stopped bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(FatalStop); !ok {
+				panic(r)
+			}
+			stopped = true
+		}
+	}()
+	f()
+	return false
+}
+
+// RequireNativeFirst is the ordering guard of a persist point whose EVM
+// persist batch failed (stage 2D: the native snapshots BEFORE the EVM batch
+// with SC): the accounts, staking and DEX snapshots of h are stored, SC+h
+// is not. Run after StopOnFatal stopped the persist of h - with the order
+// reversed the stop comes before any native snapshot is written.
+func RequireNativeFirst(t testing.TB, h int64, ctx string) {
+	t.Helper()
+	switch {
+	case !account.AccountsStoredAtHeight(h):
+		t.Fatalf("%s: the EVM persist batch of %d ran before the accounts snapshot", ctx, h)
+	case !account.StakingAccountsStoredAtHeight(h):
+		t.Fatalf("%s: the EVM persist batch of %d ran before the staking snapshot", ctx, h)
+	case !Stored(t, append(common.DexAccountsDBPrefix[:], common.GetByteInt64(h)...)):
+		t.Fatalf("%s: the EVM persist batch of %d ran before the DEX snapshot", ctx, h)
+	case Stored(t, append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)):
+		t.Fatalf("%s: SC+%d is stored although its EVM persist batch failed", ctx, h)
+	}
 }

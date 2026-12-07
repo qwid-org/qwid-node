@@ -1,7 +1,9 @@
 package services
 
 import (
+	"bytes"
 	"encoding/binary"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -92,19 +94,21 @@ func lastBlockOf(t *testing.T, h int64) blocks.Block {
 func TestCrashBeforePersistBatch(t *testing.T) {
 	r := runBelowTip(t, 4)
 	h := r.Tip()
-	fatal := recordFatal(t)
+	fatal := wiredchain.StopOnFatal(t)
 	ran := faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
-	_, err := wiredchain.ApplyLive(t, r.Above[len(r.Above)-1], lastBlockOf(t, h-1))
-	require.NoError(t, err)
+	require.True(t, wiredchain.RunUntilFatal(func() {
+		wiredchain.ApplyLive(t, r.Above[len(r.Above)-1], lastBlockOf(t, h-1))
+	}), "the failed persist did not stop the node")
 	require.True(t, ran(), "the persist batch never reached the fault hook")
 	require.Len(t, *fatal, 1)
 	require.Contains(t, (*fatal)[0], "persisting the EVM state at height")
-	require.True(t, account.AccountsStoredAtHeight(h), "setup: the native snapshots of h are stored")
-	require.False(t, wiredchain.Stored(t, append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)))
+	// The live site's ordering guard (blocks.CommitLiveBlock, the commit of
+	// nonceService.applyLiveBlock): the stop came after the snapshots.
+	wiredchain.RequireNativeFirst(t, h, "live block")
 
 	require.Equal(t, h-1, restart(t), "the restart did not land on E = h-1")
 	require.NoError(t, blocks.VerifyStateCommit(h-1))
-	_, err = blocks.LoadBlock(h)
+	_, err := blocks.LoadBlock(h)
 	require.Error(t, err, "block h survived the start-up")
 	require.False(t, account.AccountsStoredAtHeight(h))
 
@@ -113,6 +117,26 @@ func TestCrashBeforePersistBatch(t *testing.T) {
 	require.NoError(t, err)
 	r.CheckTip(t, "re-applied after the crash")
 	require.Len(t, *fatal, 1)
+}
+
+// TestKeptSuffixPersistsNativeFirst: the kept-suffix re-application's
+// persist point (the first bucket end, P+20) puts the native snapshots
+// before the EVM persist batch - its failure stops the node with the
+// snapshots stored and no SC.
+func TestKeptSuffixPersistsNativeFirst(t *testing.T) {
+	r := newWiredRun(t, 22)
+	RewindForFork(r.P, ForkAdoption{Required: r.Tip() + 1, ForkBlock: bytes.Repeat([]byte{0xF0}, 32), ForkHeight: r.P + 1})
+	t.Cleanup(clearKeptSuffix)
+	r.CheckAtP(t, "after the fork rewind")
+	fatal := wiredchain.StopOnFatal(t)
+	ran := faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
+	require.True(t, wiredchain.RunUntilFatal(func() {
+		RestoreKeptSuffixIfDue(time.Now().Add(ForkAdoptionWindow + time.Minute))
+	}), "the failed persist did not stop the node")
+	require.True(t, ran())
+	require.Len(t, *fatal, 1)
+	require.Contains(t, (*fatal)[0], fmt.Sprintf("at height %d", r.P+20))
+	wiredchain.RequireNativeFirst(t, r.P+20, "kept-suffix bucket end")
 }
 
 // TestCrashAfterPersistBatch (T5): the persist batch of h is written but its
@@ -339,7 +363,6 @@ func TestStaleKeptSuffixAfterAFatalForkRewind(t *testing.T) {
 	now := time.Now()
 	require.False(t, RestoreKeptSuffixIfDue(now), "the first look after a start only arms the window")
 	require.True(t, HasKeptSuffix())
-	r.C.Repool(t, r.Above...)
 	require.True(t, RestoreKeptSuffixIfDue(now.Add(ForkAdoptionWindow+time.Minute)))
 	require.False(t, HasKeptSuffix(), "the stale record was not settled")
 	r.CheckTip(t, "after the stale record was settled")

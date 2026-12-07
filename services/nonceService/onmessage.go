@@ -537,48 +537,14 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		logger.GetLogger().Println("check transfer transactions in block fails", err)
 		return false
 	}
-	err = newBlock.StoreBlock()
-	if err != nil {
+	// The production commit of a live block (shared with the wired test
+	// fixture): the block, the native snapshots, the EVM persist batch with
+	// SC LAST (stage 2D).
+	if err := blocks.CommitLiveBlock(newBlock); err != nil {
 		logger.GetLogger().Println(err)
 		logger.GetLogger().Println("cannot store block")
 		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
 		return false
-	}
-
-	logger.GetLogger().Println("New Block success -------------------------------------", h+1)
-	err = account.StoreAccounts(newBlock.GetHeader().Height)
-	if err != nil {
-		logger.GetLogger().Println(err)
-	}
-	err = account.StoreStakingAccounts(newBlock.GetHeader().Height)
-	if err != nil {
-		logger.GetLogger().Println(err)
-	}
-	// DEX pools and per-provider balances are consensus state read
-	// by later swaps, yet they were the ONE component never stored
-	// with an accepted block — every restart silently reverted them
-	// to genesis while other nodes kept the live values, splitting
-	// execution results with no error anywhere (QWID-2026-12).
-	if err := account.StoreDexAccounts(newBlock.GetHeader().Height); err != nil {
-		logger.GetLogger().Println(err)
-	}
-	// Stage 2D: the EVM persist batch, carrying the state commit
-	// marker SC (S9-03), is written LAST; its failure stops the node
-	// (R1/R5), so no later height is written ahead of it.
-	blocks.PersistEVMStateOrDie(newBlock.GetHeader().Height)
-	// Each of the two stores above writes a full copy of its state
-	// under this height, every block, and nothing used to remove the
-	// old ones — database size was state-size x block-count with no
-	// ceiling (a node running since early August reached 1.2 TB where
-	// a freshly synced one held 4 GB). Retention keeps a dense recent
-	// window plus sparse checkpoints; see account/snapshotRetention.go.
-	//
-	// Throttled: pruning scans the snapshot keyspace, which is not
-	// worth doing every 10 seconds to delete a handful of keys.
-	if bh := newBlock.GetHeader().Height; bh%common.SnapshotPruneInterval == 0 {
-		// The EVM undo journal keeps its own retention, at every
-		// persist point (stage 2D).
-		account.PruneStateSnapshots(bh)
 	}
 	common.SetHeight(h + 1)
 	return true

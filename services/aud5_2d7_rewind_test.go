@@ -192,7 +192,6 @@ func keptSuffixRound(t *testing.T, r *wiredchain.Run) {
 	t.Cleanup(clearKeptSuffix)
 	require.True(t, HasKeptSuffix())
 	r.CheckAtP(t, "after the fork rewind")
-	r.C.Repool(t, r.Above...)
 	require.True(t, RestoreKeptSuffixIfDue(time.Now().Add(ForkAdoptionWindow+time.Minute)), "the kept blocks were not re-applied")
 	require.False(t, HasKeptSuffix())
 	r.CheckTip(t, "the re-applied kept suffix")

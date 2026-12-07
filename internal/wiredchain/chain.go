@@ -352,12 +352,15 @@ func (c *Chain) Reseal(t testing.TB, bl *blocks.Block) {
 	}
 }
 
-// ApplyLive applies bl on parent as the live path of the nonce service does
-// (nonceService.applyLiveBlock): the base check, the application, the block
-// and the three native snapshots stored, the EVM persist point last. It
-// returns the block as applied (application sets its BlockFee). On an error
-// nothing was stored; the state may be partly applied - the caller rewinds,
-// as the node does.
+// ApplyLive applies bl on parent through the production live path's parts:
+// blocks.CheckBaseBlock, blocks.CheckBlockAndTransferFunds (the function
+// nonceService.liveBlockFunds is) and blocks.CommitLiveBlock - the commit
+// nonceService.applyLiveBlock runs: the block, the native snapshots, the EVM
+// persist batch with SC last. Only applyLiveBlock's reset-on-failure glue is
+// not here (this package cannot import nonceService: services' tests use
+// it); its tests in nonceService cover it. It returns the block as applied
+// (application sets its BlockFee). On an error nothing was stored; the state
+// may be partly applied - the caller rewinds, as the node does.
 func ApplyLive(t testing.TB, bl, parent blocks.Block) (blocks.Block, error) {
 	t.Helper()
 	tree, err := blocks.CheckBaseBlock(bl, parent, true)
@@ -368,13 +371,10 @@ func ApplyLive(t testing.TB, bl, parent blocks.Block) (blocks.Block, error) {
 	if err := blocks.CheckBlockAndTransferFunds(&bl, parent, tree, true); err != nil {
 		return bl, err
 	}
-	h := bl.GetHeader().Height
-	if err := bl.StoreBlock(); err != nil {
+	if err := blocks.CommitLiveBlock(&bl); err != nil {
 		t.Fatal(err)
 	}
-	StoreSnapshots(t, h)
-	blocks.PersistEVMStateOrDie(h)
-	common.SetHeight(h)
+	common.SetHeight(bl.GetHeader().Height)
 	return bl, nil
 }
 

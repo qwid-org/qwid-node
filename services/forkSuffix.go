@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -471,18 +470,9 @@ func reapplyKept(base, top int64) (applied int, localFault bool) {
 	return applied, false
 }
 
-// storeStateSnapshots makes h a persist point in the order a sync batch
-// does: the native snapshots, then the EVM persist batch carrying the state
+// storeStateSnapshots makes h a persist point: blocks.StorePersistPoint,
+// the native snapshots, then the EVM persist batch carrying the state
 // commit marker, LAST; its failure stops the node (stage 2D, R1/R5).
 func storeStateSnapshots(h int64) {
-	if err := account.StoreAccounts(h); err != nil {
-		logger.GetLogger().Println(err)
-	}
-	if err := account.StoreStakingAccounts(h); err != nil {
-		logger.GetLogger().Println(err)
-	}
-	if err := account.StoreDexAccounts(h); err != nil {
-		logger.GetLogger().Println(err)
-	}
-	blocks.PersistEVMStateOrDie(h)
+	blocks.StorePersistPoint(h, nil)
 }
