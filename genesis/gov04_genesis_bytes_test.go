@@ -89,7 +89,9 @@ func TestGOV04GenesisHeaderIndependentOfProcessConfig(t *testing.T) {
 // Equal public-key lengths in the two slots would make slot 2 unregistrable
 // (a key's slot is told by its length): genesis refuses such defaults.
 func TestGOV04GenesisRefusesSchemesOfOneKeyLength(t *testing.T) {
-	if err := genesisSchemesRefusal("Falcon-padded-512", "Falcon-512"); err == nil {
+	// Two fixed-length schemes of one key length (1,312 bytes): the length
+	// rule, not the fixed-length list (stage 3E section 5), refuses them.
+	if err := genesisSchemesRefusal("Dilithium2", "ML-DSA-44"); err == nil {
 		t.Fatal("genesis schemes of one public-key length were accepted")
 	}
 	n1, n2 := genesisSigNames()

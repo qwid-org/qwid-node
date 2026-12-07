@@ -702,7 +702,12 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		return true
 	}
 	signature := tx.GetSignature()
-	primary := signature.GetBytes()[0] == 0
+	// The slot flag is exactly 0 or 1 (stage 3E section 5); any other, or no
+	// signature, verifies nowhere.
+	primary, flagOK := common.SignatureFlag(signature.GetBytes())
+	if !flagOK {
+		return false
+	}
 
 	pk := tx.TxData.GetPubKey()
 	pkb := pk.GetBytes()
@@ -1193,13 +1198,14 @@ func (tx *Transaction) VoucherKeyAsOf(sigName, sigName2 string, asOf int64) (com
 }
 
 // SignatureSlot is the slot of the transaction's signature: 1 for the
-// primary, 2 for the secondary (the signature's first byte), 0 without one.
+// primary, 2 for the secondary (the signature's flag byte), 0 without one or
+// under a flag other than 0 or 1 (common.SignatureFlag).
 func (tx *Transaction) SignatureSlot() byte {
-	sig := tx.GetSignature().GetBytes()
-	if len(sig) == 0 {
+	primary, ok := common.SignatureFlag(tx.GetSignature().GetBytes())
+	if !ok {
 		return 0
 	}
-	if sig[0] == 0 {
+	if primary {
 		return 1
 	}
 	return 2

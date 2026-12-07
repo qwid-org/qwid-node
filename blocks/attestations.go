@@ -48,9 +48,13 @@ func freshNonceAccountOf(tx *transactionsDefinition.Transaction, height int64, p
 	return int(id), true
 }
 
+// primarySigned reports whether tx is NOT a valid secondary-slot signature:
+// signed in the primary slot, unsigned, or under a flag other than 0 or 1
+// (common.SignatureFlag, stage 3E section 5) - what a paused primary leaves
+// out.
 func primarySigned(tx *transactionsDefinition.Transaction) bool {
-	sig := tx.GetSignature().GetBytes()
-	return len(sig) == 0 || sig[0] == 0
+	primary, ok := common.SignatureFlag(tx.GetSignature().GetBytes())
+	return !ok || primary
 }
 
 // attestationBudgetError: a block's encoded attestations must fit

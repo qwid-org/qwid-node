@@ -107,7 +107,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			// ban; banning on a missing pubkey would ban our own sync source.
 			sender := transaction.GetSenderAddress()
 			sigb := transaction.GetSignature().GetBytes()
-			primary := len(sigb) > 0 && sigb[0] == 0
+			// A flag other than 0 or 1 is read as an empty signature is: no
+			// primary key (common.SignatureFlag, stage 3E section 5).
+			primary, _ := common.SignatureFlag(sigb)
 			if _, perr := pubkeys.LoadPubKeyWithPrimary(sender, primary); perr != nil {
 				if errors.Is(perr, pubkeys.ErrRegistryRead) {
 					noteNonceLocalFault(perr)

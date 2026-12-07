@@ -63,7 +63,11 @@ func keyPossessionRefusal(identity, keyID common.Address, key []byte, keyPrimary
 	if len(proof) < 2 {
 		return fmt.Errorf("no proof of possession")
 	}
-	if (proof[0] == 0) != keyPrimary {
+	proofPrimary, ok := common.SignatureFlag(proof)
+	if !ok {
+		return fmt.Errorf("the proof of possession has slot flag %d, neither 0 nor 1", proof[0])
+	}
+	if proofPrimary != keyPrimary {
 		return fmt.Errorf("the proof of possession is not in the key's slot")
 	}
 	msg, err := common.KeyPossessionMessage(identity, keyID)
@@ -175,8 +179,8 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 			return fmt.Errorf("%s is opened and key %s is not registered to it: no opening, no commitment change",
 				sender.GetHex(), keyID.GetHex())
 		}
-		if sig := tx.GetSignature().GetBytes(); len(sig) > 0 &&
-			((sig[0] == 0 && primaryPaused) || (sig[0] != 0 && secondaryPaused)) {
+		if sigPrimary, ok := common.SignatureFlag(tx.GetSignature().GetBytes()); ok &&
+			((sigPrimary && primaryPaused) || (!sigPrimary && secondaryPaused)) {
 			return fmt.Errorf("a commitment change of %s is signed in a paused slot", sender.GetHex())
 		}
 	}

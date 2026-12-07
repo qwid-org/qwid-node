@@ -95,8 +95,9 @@ func requireRevealApplied(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan, t
 	requireKeyListsNameTheirOwner(t)
 }
 
-// retiredE2ESchemes stand for two schemes the chain used and replaced.
-var retiredE2ESchemes = []string{"Falcon-512", "MAYO-1"}
+// retiredE2ESchemes stand for two schemes the chain used and replaced - both
+// fixed-length, as every scheme the chain can retire is (stage 3E section 5).
+var retiredE2ESchemes = []string{"Falcon-padded-1024", "MAYO-1"}
 
 // retiredIdentityWallet is a wallet whose address commits to two keys of
 // retiredE2ESchemes and whose current keys, from the same phrase, are of the

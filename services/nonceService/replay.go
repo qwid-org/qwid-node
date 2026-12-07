@@ -101,8 +101,7 @@ func acceptNonceFrom(sender, self common.Address, sendingTime, now, height, tip 
 // nonce without one cannot, whatever the registry says - so it is refused
 // before blocks.ProofCounts loads a block or verifies a signature.
 func nonceMayCount(tx *transactionsDefinition.Transaction) bool {
-	sig := tx.GetSignature().GetBytes()
-	if len(sig) > 0 && sig[0] != 0 {
+	if primary, ok := common.SignatureFlag(tx.GetSignature().GetBytes()); ok && !primary {
 		return true
 	}
 	sig2, _, ok := transactionsDefinition.NonceSecondSignature(*tx)

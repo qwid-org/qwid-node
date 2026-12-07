@@ -269,7 +269,7 @@ func (tx *Transaction) verifyRecoveryReveal(msg []byte, sigName, sigName2 string
 		}
 	}
 	sig := tx.GetSignature().GetBytes()
-	if len(sig) < 1 || (sig[0] == 0) != pk.Primary {
+	if sigPrimary, ok := common.SignatureFlag(sig); !ok || sigPrimary != pk.Primary {
 		return fmt.Errorf("recovery reveal must be signed by the revealed key")
 	}
 	if !wallet.Verify(msg, sig, pkb, sigName, sigName2, false, false) {
@@ -528,6 +528,16 @@ func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc ac
 	msg, err := common.AddressOpenMessage(sender, newKey, r.Next, r.Spare)
 	if err != nil {
 		return err
+	}
+	// One encoding (stage 3E section 5): the old signature carries no flag
+	// and is exactly the retired scheme's signature length; a scheme outside
+	// the fixed-length list was never in force and has none.
+	want, err := oqs.SignatureLengthOf(r.OldScheme)
+	if err != nil {
+		return fmt.Errorf("old signature scheme %q: %w", r.OldScheme, err)
+	}
+	if len(r.OldSig) != want {
+		return fmt.Errorf("the old signature is %d bytes, %s signatures are exactly %d", len(r.OldSig), r.OldScheme, want)
 	}
 	var v oqs.Signature
 	defer v.Clean()

@@ -1753,10 +1753,41 @@ func (w *Wallet) Sign(data []byte, primary bool) (*common.Signature, error) {
 	return nil, fmt.Errorf("input data are empty")
 }
 
+// SignatureEncodingRefusal says why sig is not the canonical encoding of a
+// QWID signature under the slot schemes sigName (primary) and sigName2
+// (secondary), or nil when it is (stage 3E section 5, CRYPTOIMPL-02): the flag
+// byte exactly 0 or 1 (common.SignatureFlag) and the body exactly the signature
+// length of the flagged slot's scheme (oqs.SignatureLengthOf - only schemes of
+// the fixed-length list have one). liboqs alone accepted a Falcon-padded
+// signature with its trailing zeros removed and read every non-zero flag as
+// the secondary slot, so one signature had many accepted encodings.
+func SignatureEncodingRefusal(sig []byte, sigName, sigName2 string) error {
+	primary, ok := common.SignatureFlag(sig)
+	if !ok {
+		if len(sig) == 0 {
+			return fmt.Errorf("empty signature")
+		}
+		return fmt.Errorf("signature flag %d is neither 0 (primary) nor 1 (secondary)", sig[0])
+	}
+	scheme := sigName
+	if !primary {
+		scheme = sigName2
+	}
+	want, err := oqs.SignatureLengthOf(scheme)
+	if err != nil {
+		return fmt.Errorf("signature of the %s slot: %w", map[bool]string{true: "primary", false: "secondary"}[primary], err)
+	}
+	if len(sig)-1 != want {
+		return fmt.Errorf("signature body is %d bytes, %s signatures are exactly %d", len(sig)-1, scheme, want)
+	}
+	return nil
+}
+
 func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isPaused, isPaused2 bool) bool {
-	// CW-M1: reject empty signature before indexing; this path is reachable
-	// from untrusted network input and must not panic.
-	if len(sig) < 1 {
+	// One encoding per signature (stage 3E section 5): the flag and the exact
+	// length first. It also rejects an empty signature before any indexing
+	// (CW-M1: reachable from untrusted network input, must not panic).
+	if SignatureEncodingRefusal(sig, sigName, sigName2) != nil {
 		return false
 	}
 	if len(msg) < 1 { // CW-M1: empty message would panic the underlying oqs Verify
@@ -1767,7 +1798,7 @@ func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isP
 	// tolerate a never-initialized (nil) context, so an unconditional defer is safe.
 	defer verifier.Clean()
 	var err error
-	primary := sig[0] == 0
+	primary, _ := common.SignatureFlag(sig) // settled by SignatureEncodingRefusal
 	sig = sig[1:]
 	//logger.GetLogger().Println("Primary:", primary)
 	if primary && !isPaused {

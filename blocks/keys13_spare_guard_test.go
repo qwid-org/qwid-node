@@ -24,10 +24,10 @@ func TestBlockChangingBothSlotsIsRefused(t *testing.T) {
 	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), mayo5(t)), parent); err != nil {
 		t.Fatalf("setup: a pause alone was refused: %v", err)
 	}
-	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, false), falcon1024(t, true)), parent); err != nil {
+	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, false), falconPadded1024(t, true)), parent); err != nil {
 		t.Fatalf("setup: a spare replacement alone was refused: %v", err)
 	}
-	both := blockWithEnc(101, falcon512(t, true), falcon1024(t, true))
+	both := blockWithEnc(101, falcon512(t, true), falconPadded1024(t, true))
 	if _, err := checkEncryptionSlotChanges(both, parent); !isOneSlotRefusal(err) {
 		t.Fatalf("a block pausing the primary and replacing the spare: %v, want the one-slot refusal", err)
 	}
@@ -42,14 +42,14 @@ func TestSpareReplacementWhilePrimaryPausedInTheBlockIsRefused(t *testing.T) {
 	live := blockWithEnc(100, falcon512(t, false), mayo5(t))
 	// Paused in the block itself: the new spare would be the only live
 	// scheme, and nobody holds a key of it. The one-slot rule refuses it.
-	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falcon1024(t, true)), live); !isOneSlotRefusal(err) {
+	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falconPadded1024(t, true)), live); !isOneSlotRefusal(err) {
 		t.Fatalf("a spare replacement next to a pause of the primary: %v, want the one-slot refusal", err)
 	}
 	// Paused in the parent: the spare is the live scheme. The shape rule
 	// refuses it first (a live scheme is paused before it is replaced); the
 	// explicit "primary live" rule behind it is unreachable.
 	paused := blockWithEnc(100, falcon512(t, true), mayo5(t))
-	_, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falcon1024(t, true)), paused)
+	_, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falconPadded1024(t, true)), paused)
 	if err == nil || !strings.Contains(err.Error(), "before replacing it") {
 		t.Fatalf("a spare replacement while the primary is paused: %v, want the shape refusal", err)
 	}

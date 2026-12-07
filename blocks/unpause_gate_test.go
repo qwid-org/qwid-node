@@ -32,7 +32,7 @@ func gateFakes(vs map[int]gateValidator) (func(int) (int64, common.Address), fun
 		return v.stake, v.op
 	}
 	hasKey := func(op common.Address, primary bool, keyLen int) bool {
-		if !primary || keyLen != 1793 { // the un-paused scheme is Falcon-1024
+		if !primary || keyLen != 1793 { // the un-paused scheme is Falcon-padded-1024
 			return false
 		}
 		for _, v := range vs {
@@ -47,8 +47,8 @@ func gateFakes(vs map[int]gateValidator) (func(int) (int64, common.Address), fun
 
 func TestUnpauseNeedsTwoThirdsOfStakeWithKeys(t *testing.T) {
 	logger.InitLogger()
-	parent := blockWithEnc(99, falcon1024(t, true), mayo5(t))
-	unpause := falcon1024(t, false)
+	parent := blockWithEnc(99, falconPadded1024(t, true), mayo5(t))
+	unpause := falconPadded1024(t, false)
 
 	cases := []struct {
 		name string
@@ -83,16 +83,16 @@ func TestUnpauseGateIgnoresOtherChanges(t *testing.T) {
 	if err := checkUnpauseKeyQuorum(falcon512(t, true), live, true, total, so, hk); err != nil {
 		t.Fatalf("a pause was gated: %v", err)
 	}
-	if err := checkUnpauseKeyQuorum(falcon1024(t, true), paused, true, total, so, hk); err != nil {
+	if err := checkUnpauseKeyQuorum(falconPadded1024(t, true), paused, true, total, so, hk); err != nil {
 		t.Fatalf("a paused replacement was gated: %v", err)
 	}
 }
 
 func TestUnpauseWithoutStakeIsRefused(t *testing.T) {
 	logger.InitLogger()
-	parent := blockWithEnc(99, falcon1024(t, true), mayo5(t))
+	parent := blockWithEnc(99, falconPadded1024(t, true), mayo5(t))
 	so, hk, _ := gateFakes(map[int]gateValidator{})
-	if err := checkUnpauseKeyQuorum(falcon1024(t, false), parent, true, 0, so, hk); err == nil {
+	if err := checkUnpauseKeyQuorum(falconPadded1024(t, false), parent, true, 0, so, hk); err == nil {
 		t.Fatal("an un-pause with no stake at all was accepted")
 	}
 }
@@ -138,7 +138,7 @@ func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 	stake(1, testAddress(1), min)   // eligible, no key of the scheme
 	stake(2, testAddress(2), min-1) // below the node minimum, holds a key
 
-	parent := blockWithEnc(99, falcon1024(t, true), mayo5(t))
+	parent := blockWithEnc(99, falconPadded1024(t, true), mayo5(t))
 	hasKey := func(op common.Address, primary bool, keyLen int) bool {
 		want := testAddress(2)
 		return bytes.Equal(op.GetBytes(), want.GetBytes())
@@ -147,7 +147,7 @@ func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 	if total != min {
 		t.Fatalf("eligible stake %d, want %d", total, min)
 	}
-	if err := checkUnpauseKeyQuorum(falcon1024(t, false), parent, true, total, stakeAndOperatorOfDelegated(account.LiveView(100)), hasKey); err == nil {
+	if err := checkUnpauseKeyQuorum(falconPadded1024(t, false), parent, true, total, stakeAndOperatorOfDelegated(account.LiveView(100)), hasKey); err == nil {
 		t.Fatal("stake of an account that cannot vote carried the un-pause key quorum")
 	}
 }

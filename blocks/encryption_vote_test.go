@@ -32,8 +32,11 @@ func encCfg(t *testing.T, name string, pub, priv, sig int, paused bool) []byte {
 func falcon512(t *testing.T, paused bool) []byte {
 	return encCfg(t, "Falcon-512", 897, 1281, 752, paused)
 }
-func falcon1024(t *testing.T, paused bool) []byte {
-	return encCfg(t, "Falcon-1024", 1793, 2305, 1462, paused)
+
+// falconPadded1024 is these tests' replacement scheme: a fixed-length one,
+// as only those can be voted in (stage 3E section 5; it was Falcon-1024).
+func falconPadded1024(t *testing.T, paused bool) []byte {
+	return encCfg(t, "Falcon-padded-1024", 1793, 2305, 1280, paused)
 }
 func mayo5(t *testing.T) []byte { return encCfg(t, "MAYO-5", 5554, 40, 964, false) }
 
@@ -41,7 +44,7 @@ func mayo5(t *testing.T) []byte { return encCfg(t, "MAYO-5", 5554, 40, 964, fals
 // a vote for exactly the proposed config counts.
 func TestEncryptionVoteTallyCountsOnlyMatchingVotes(t *testing.T) {
 	logger.InitLogger()
-	x, y := falcon512(t, true), falcon1024(t, true)
+	x, y := falcon512(t, true), falconPadded1024(t, true)
 	txs := map[byte]*transactionsDefinition.Transaction{
 		1: nonceTxWithVotes(1, 100, x, nil),
 		2: nonceTxWithVotes(2, 100, x, nil),
@@ -68,7 +71,7 @@ func TestEncryptionVoteThresholds(t *testing.T) {
 	logger.InitLogger()
 	live, _ := oqs.FromBytesToEncryptionConfig(falcon512(t, false))
 	paused, _ := oqs.FromBytesToEncryptionConfig(falcon512(t, true))
-	other, _ := oqs.FromBytesToEncryptionConfig(falcon1024(t, true))
+	other, _ := oqs.FromBytesToEncryptionConfig(falconPadded1024(t, true))
 	cases := []struct {
 		name          string
 		parent, next  oqs.ConfigEnc
@@ -100,19 +103,19 @@ func TestEncryptionChangeShapeUsesParentConfigEvenWhileSyncing(t *testing.T) {
 	liveParent := blockWithEnc(99, falcon512(t, false), mayo5(t))
 	pausedParent := blockWithEnc(99, falcon512(t, true), mayo5(t))
 
-	if _, err := checkEncryptionChangeShape(falcon1024(t, true), liveParent, true); err == nil {
+	if _, err := checkEncryptionChangeShape(falconPadded1024(t, true), liveParent, true); err == nil {
 		t.Fatal("replacing a live scheme without pausing it first must be rejected")
 	}
-	if _, err := checkEncryptionChangeShape(falcon1024(t, false), pausedParent, true); err == nil {
+	if _, err := checkEncryptionChangeShape(falconPadded1024(t, false), pausedParent, true); err == nil {
 		t.Fatal("a replacement scheme must start paused")
 	}
 	if _, err := checkEncryptionChangeShape(mayo5(t), pausedParent, true); err == nil {
 		t.Fatal("both slots may not hold the same scheme")
 	}
-	if _, err := checkEncryptionChangeShape(encCfg(t, "Falcon-1024", 999, 2305, 1462, true), pausedParent, true); err == nil {
+	if _, err := checkEncryptionChangeShape(encCfg(t, "Falcon-padded-1024", 999, 2305, 1280, true), pausedParent, true); err == nil {
 		t.Fatal("an invalid config must be rejected")
 	}
-	changed, err := checkEncryptionChangeShape(falcon1024(t, true), pausedParent, true)
+	changed, err := checkEncryptionChangeShape(falconPadded1024(t, true), pausedParent, true)
 	if err != nil || !changed {
 		t.Fatalf("a well-formed replacement: changed=%v err=%v", changed, err)
 	}

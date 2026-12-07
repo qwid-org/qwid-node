@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -240,7 +241,7 @@ func TestGOV04ReplacedSchemesKeyRefusedFromTheNextBlock(t *testing.T) {
 
 func TestGOV04ReplacedPrimarysKeyRefusedFromTheNextBlock(t *testing.T) {
 	logger.InitLogger()
-	const next = "Falcon-1024"
+	const next = "Falcon-padded-1024" // fixed-length (stage 3E section 5); was Falcon-1024
 	if common.SigName() == next || common.SigName2() == next {
 		t.Skipf("the test network already runs %s", next)
 	}
@@ -291,11 +292,11 @@ func TestGOV04ReplacedPrimarysKeyRefusedFromTheNextBlock(t *testing.T) {
 // The reviewer's split (GOV-04 fix round 1): the key's slot - and with it
 // its id - comes from the parent's schemes, never from the process
 // configuration PubKey.Init decodes under. Process behind the parent: the
-// parent's primary is Falcon-1024, the process still on Falcon-padded-512.
+// parent's primary is Falcon-padded-1024, the process still on Falcon-padded-512.
 // Process ahead: the reverse. Either way the key lands in slot 1.
 func TestGOV04SlotFromTheParentNotTheProcess(t *testing.T) {
 	logger.InitLogger()
-	const other = "Falcon-1024"
+	const other = "Falcon-padded-1024" // fixed-length (stage 3E section 5); was Falcon-1024
 	if common.SigName() == other || common.SigName2() == other {
 		t.Skipf("the test network runs %s", other)
 	}
@@ -386,7 +387,9 @@ func TestGOV04PauseChangesNoLength(t *testing.T) {
 // The new key it registers is judged against the parent like any other.
 func TestGOV04AddressRevealOldKeyOfARetiredSchemeOfAnotherLength(t *testing.T) {
 	logger.InitLogger()
-	const retired = "Falcon-1024"
+	// A fixed-length scheme (stage 3E section 5), of a length neither in
+	// force nor retiredTestScheme's.
+	const retired = "ML-DSA-65"
 	if common.SigName() == retired || common.SigName2() == retired {
 		t.Skipf("the test network runs %s", retired)
 	}
@@ -411,7 +414,7 @@ func TestGOV04AddressRevealOldKeyOfARetiredSchemeOfAnotherLength(t *testing.T) {
 	if err := pubkeys.RecordRetiredScheme(0, retired); err != nil {
 		t.Fatal(err)
 	}
-	o2.scheme = retired // o2.old is a Falcon-512 key
+	o2.scheme = retired // o2.old is a key of retiredTestScheme
 	o2.bind(t, o2.old.pub, o2.newKey.addr, common.RecoveryBindDelayBlocks)
 	if verifyNow(o2.reveal(t, o2.old, o2.oldSignature(t, o2.old), o2.newKey)) {
 		t.Fatalf("an address reveal naming %s for a key of another scheme was accepted", retired)
@@ -435,11 +438,13 @@ func TestGOV04ReplacementWithTheOtherSlotsKeyLengthIsRefused(t *testing.T) {
 	if common.SigName() != "Falcon-padded-512" {
 		t.Skipf("the test network runs %s", common.SigName())
 	}
-	// Primary Falcon-padded-512 live, spare paused (derived): replacing the
-	// spare with Falcon-512 (897-byte keys, as the primary's) is refused.
-	parent := blockWithEnc(99, schemeCfg(t, "Falcon-padded-512", false), schemeCfg(t, common.SigName2(), true))
-	want := schemeCfg(t, "Falcon-512", true)
-	if _, err := checkEncryptionChangeShape(want, parent, false); err == nil {
+	// Primary ML-DSA-44 live, spare paused (derived): replacing the spare with
+	// Dilithium2 (1,312-byte keys, as the primary's) is refused. Both are
+	// fixed-length (stage 3E section 5; this was Falcon-512 against
+	// Falcon-padded-512, which the fixed-length list now refuses first).
+	parent := blockWithEnc(99, schemeCfg(t, "ML-DSA-44", false), schemeCfg(t, common.SigName2(), true))
+	want := schemeCfg(t, "Dilithium2", true)
+	if _, err := checkEncryptionChangeShape(want, parent, false); err == nil || errors.Is(err, errVariableLengthScheme) {
 		t.Fatal("a spare replacement with the primary's key length passed the shape check")
 	}
 	if err := EncryptionChangeRefusal(nil, parent, want, false, 100, common.Address{}); err == nil || IsNoChange(err) {
@@ -450,9 +455,9 @@ func TestGOV04ReplacementWithTheOtherSlotsKeyLengthIsRefused(t *testing.T) {
 		t.Fatalf("a spare replacement of another key length was refused: %v", err)
 	}
 	// A primary replacement (the primary paused) with the spare's key length:
-	// Falcon-padded-512 against a Falcon-512 spare.
-	pausedPrimary2 := blockWithEnc(99, schemeCfg(t, "Falcon-1024", true), schemeCfg(t, "Falcon-512", false))
-	if _, err := checkEncryptionChangeShape(schemeCfg(t, "Falcon-padded-512", true), pausedPrimary2, true); err == nil {
+	// ML-DSA-44 against a Dilithium2 spare.
+	pausedPrimary2 := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", true), schemeCfg(t, "Dilithium2", false))
+	if _, err := checkEncryptionChangeShape(schemeCfg(t, "ML-DSA-44", true), pausedPrimary2, true); err == nil || errors.Is(err, errVariableLengthScheme) {
 		t.Fatal("a primary replacement with the spare's key length passed the shape check")
 	}
 }

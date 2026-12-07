@@ -76,14 +76,15 @@ func TestHandshakeMutualAuth(t *testing.T) {
 }
 
 // A peer that has already adopted a voted-in scheme this node does not run yet
-// (e.g. Falcon-1024 after a primary-scheme change) must still complete the
+// (e.g. Falcon-padded-1024 after a primary-scheme change; only fixed-length
+// schemes can be voted in, stage 3E section 5) must still complete the
 // handshake in BOTH directions: the presented key is self-certifying and the
 // signature is judged under the scheme matching that key, not the local chain
 // configuration — otherwise the lagging node could never connect to sync the
 // very blocks that would teach it the new scheme.
 func TestHandshakeAcrossSchemeChange(t *testing.T) {
-	local := newTestIdentity(t)                       // Falcon-512: local config
-	upgraded := newTestIdentityWith(t, "Falcon-1024") // scheme the local config does not run
+	local := newTestIdentity(t)                              // the local config's primary
+	upgraded := newTestIdentityWith(t, "Falcon-padded-1024") // scheme the local config does not run
 
 	for _, dir := range []struct {
 		name                 string

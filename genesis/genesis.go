@@ -155,11 +155,20 @@ func genesisSigName(primary bool) string {
 }
 
 // genesisSchemesRefusal says why genesis cannot start on these two schemes
-// (nil when it can): a key's slot is told by its length
+// (nil when it can): each must be a fixed-length scheme
+// (oqs.FixedLengthSignatureSchemes, stage 3E section 5), and a key's slot is
+// told by its length
 // (common.PubKeyInSlots), so the two slots never run schemes of one
 // public-key length - slot 2 would be unregistrable. Scheme replacements keep
 // the rule (blocks.checkEncryptionChangeShape).
 func genesisSchemesRefusal(sigName, sigName2 string) error {
+	// Only fixed-length schemes are ever in force (stage 3E section 5): one
+	// signature length, so one encoding per signature.
+	for _, s := range []struct{ slot, name string }{{"primary", sigName}, {"secondary", sigName2}} {
+		if !oqs.IsFixedLengthSignatureScheme(s.name) {
+			return fmt.Errorf("genesis %s scheme %q is not a fixed-length signature scheme", s.slot, s.name)
+		}
+	}
 	l1, err := oqs.PubKeyLength(sigName)
 	if err != nil {
 		return fmt.Errorf("genesis primary scheme %q: %w", sigName, err)

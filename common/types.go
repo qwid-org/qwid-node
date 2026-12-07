@@ -471,15 +471,15 @@ type Signature struct {
 }
 
 func (s *Signature) Init(b []byte, address Address) error {
-	var primary bool
 	MAX_VALUE := 65536
 	if len(b) == 0 {
 		return fmt.Errorf("error Signature initialization with wrong length, should be %v %v", SignatureLength(), len(b))
 	}
-	if b[0] == 0 {
-		primary = true
-	} else {
-		primary = false
+	// The flag is exactly 0 or 1 (stage 3E section 5): any other is refused at
+	// decode, never read as the secondary slot.
+	primary, ok := SignatureFlag(b)
+	if !ok {
+		return fmt.Errorf("error Signature initialization: slot flag %d is neither 0 (primary) nor 1 (secondary)", b[0])
 	}
 	if len(b) > MAX_VALUE {
 		return fmt.Errorf("error Signature initialization with wrong length, should be %v %v", MAX_VALUE, len(b))

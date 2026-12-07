@@ -239,12 +239,14 @@ func ProofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
 // The pause flags and scheme names are lastBlock's either way.
 func ProofCountsAsOf(tx *transactionsDefinition.Transaction, lastBlock Block, asOf int64) bool {
 	primaryPaused, _ := proofPauseFlags(lastBlock)
-	sig := tx.GetSignature().GetBytes()
-	if len(sig) == 0 {
+	// The slot flag is exactly 0 or 1 (stage 3E section 5): no signature, or
+	// another flag, counts nowhere.
+	sigPrimary, ok := common.SignatureFlag(tx.GetSignature().GetBytes())
+	if !ok {
 		return false
 	}
 	if primaryPaused {
-		return sig[0] != 0
+		return !sigPrimary
 	}
 	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
 	if err != nil {
@@ -264,7 +266,7 @@ func ProofCountsAsOf(tx *transactionsDefinition.Transaction, lastBlock Block, as
 	if len(eligible) == 0 {
 		return true
 	}
-	if sig[0] != 0 {
+	if !sigPrimary {
 		return false
 	}
 	sig2, msg, ok := transactionsDefinition.NonceSecondSignature(*tx)

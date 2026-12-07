@@ -57,10 +57,15 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if len(sig) < 2 {
 		return true
 	}
+	// A slot flag other than 0 or 1 is wrong in the transaction's own bytes
+	// (stage 3E section 5), as an empty signature is.
+	primary, flagOK := common.SignatureFlag(sig)
+	if !flagOK {
+		return true
+	}
 	if badKeyPossession(t) {
 		return true
 	}
-	primary := sig[0] == 0
 	scheme := common.SigName()
 	if !primary {
 		scheme = common.SigName2()
@@ -96,6 +101,13 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	}
 	if len(candidates) == 0 {
 		return false // a key this node does not know: state
+	}
+	// A body not of the exact length of the scheme of a key we hold for the
+	// sender is wrong in its own bytes (stage 3E section 5). Judged only here,
+	// after a key of that scheme was found: a node behind a scheme change does
+	// not know the scheme the signature was made under.
+	if wallet.SignatureEncodingRefusal(sig, common.SigName(), common.SigName2()) != nil {
+		return true
 	}
 	// The message Verify checks (stage 2A): on the bare hash every honest
 	// transaction would look intrinsically broken. Without a tag nothing can
@@ -161,7 +173,9 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 // either. A registry this node cannot read makes nothing intrinsic.
 func intrinsicBodyFailure(t transactionsDefinition.Transaction) (intrinsic bool) {
 	if fault := blocks.GuardLocalFault(func() {
-		intrinsic = !t.HashMatchesBody() || len(t.GetSignature().GetBytes()) < 2 || badKeyPossession(t)
+		sig := t.GetSignature().GetBytes()
+		_, flagOK := common.SignatureFlag(sig)
+		intrinsic = !t.HashMatchesBody() || len(sig) < 2 || !flagOK || badKeyPossession(t)
 	}); fault != nil {
 		noteTxLocalFault(fault)
 		return false

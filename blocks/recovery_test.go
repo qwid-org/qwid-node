@@ -351,8 +351,8 @@ func TestMaintenanceVoidsPendingOnlyOnBreakage(t *testing.T) {
 	}{
 		{"no change", [2][]byte{falcon512(t, false), mayo5(t)}, [2][]byte{falcon512(t, false), mayo5(t)}, false},
 		{"primary paused", [2][]byte{falcon512(t, false), mayo5(t)}, [2][]byte{falcon512(t, true), mayo5(t)}, true},
-		{"paused primary replaced", [2][]byte{falcon512(t, true), mayo5(t)}, [2][]byte{falcon1024(t, true), mayo5(t)}, false},
-		{"primary un-paused", [2][]byte{falcon1024(t, true), mayo5(t)}, [2][]byte{falcon1024(t, false), mayo5(t)}, false},
+		{"paused primary replaced", [2][]byte{falcon512(t, true), mayo5(t)}, [2][]byte{falconPadded1024(t, true), mayo5(t)}, false},
+		{"primary un-paused", [2][]byte{falconPadded1024(t, true), mayo5(t)}, [2][]byte{falconPadded1024(t, false), mayo5(t)}, false},
 		{"spare replaced", [2][]byte{falcon512(t, false), mayo5(t)}, [2][]byte{falcon512(t, false), mlDSA44}, true},
 	}
 	for _, c := range cases {
@@ -576,9 +576,11 @@ func newAddressOpening(t *testing.T) addressOpening {
 	return o
 }
 
-// retiredTestScheme stands for a scheme the chain used and replaced: plain
-// Falcon-512, which the defaults (Falcon-padded-512, MAYO-2) do not use.
-const retiredTestScheme = "Falcon-512"
+// retiredTestScheme stands for a scheme the chain used and replaced:
+// Falcon-padded-1024, which the defaults (Falcon-padded-512, MAYO-2) do not
+// use - a fixed-length scheme, as every scheme the chain can retire is (stage
+// 3E section 5; plain Falcon-512 was never in force).
+const retiredTestScheme = "Falcon-padded-1024"
 
 // retiredKey is a fresh key of retiredTestScheme.
 func retiredKey(t *testing.T) stageBKey {
@@ -739,7 +741,7 @@ func TestAddressRevealNeedsTheKeyBehindTheAddress(t *testing.T) {
 // commitments, never by revealing its address key again.
 func TestAddressRevealOnlyForAccountsWithoutKeys(t *testing.T) {
 	o := newAddressOpening(t)
-	registerKey(t, enclosed(t, o.old, o.id, true))
+	registerKey(t, enclosed(t, o.partner, o.id, false))
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	if verifyNow(o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)) {
 		t.Fatal("an account with a registered key was opened by address")

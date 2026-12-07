@@ -113,6 +113,12 @@ func parentSlotConfig(parent Block, primary bool) (oqs.ConfigEnc, error) {
 // decode to the same config (GOV-01, audit 2026-12-04).
 var errAliasedEncryption = errors.New("encryption config differs from the parent's in its bytes but not in its value")
 
+// errVariableLengthScheme: a replacement by a scheme outside
+// oqs.FixedLengthSignatureSchemes (stage 3E section 5). Such a scheme has no
+// exact signature length, so its signatures would have more than one encoding;
+// only fixed-length schemes are ever in force.
+var errVariableLengthScheme = errors.New("not a fixed-length signature scheme")
+
 // checkEncryptionChangeShape validates one header slot against the parent's
 // config and reports whether it proposes a change. Nothing here reads the
 // node's own config or sync mode.
@@ -160,6 +166,12 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool) (bo
 		return false, fmt.Errorf("both slots cannot hold %q", next.SigName)
 	}
 	if next.SigName != cur.SigName {
+		// Only a fixed-length scheme is voted in (stage 3E section 5),
+		// whatever else the replacement is: judged first, so the refusal is
+		// the same at every site.
+		if !oqs.IsFixedLengthSignatureScheme(next.SigName) {
+			return false, fmt.Errorf("replacement scheme %q: %w", next.SigName, errVariableLengthScheme)
+		}
 		// A key's slot is told by its length (common.PubKeyInSlots, GOV-04):
 		// a scheme of the other slot's key length would leave one slot's keys
 		// unregistrable. A rule from genesis, which refuses such defaults.

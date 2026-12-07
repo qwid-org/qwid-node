@@ -111,7 +111,9 @@ func TestAddressRevealRefusedWhenTheOldKeyIsBoundElsewhere(t *testing.T) {
 	logger.InitLogger()
 	o := newAddressOpening(t)
 	sq := enclosed(t, o.old, testAddress(0x77), true)
-	if err := registerPubKey(sq, 0, pubkeys.Slot1, common.SigName(), common.SigName2()); err != nil {
+	// Bound while the retired scheme was the primary (stage 3E section 5:
+	// a retired scheme's key has no in-force scheme of its length).
+	if err := registerPubKey(sq, 0, pubkeys.Slot1, retiredTestScheme, common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
