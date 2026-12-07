@@ -14,7 +14,8 @@
 > **Stage 3E update (2026-12-08, branch feature/audit-1205-stage3e, 41ce779..d844fe6; consensus rules for the
 > NEXT genesis).** DELTA-02, -04, -06, DEVNET-02, -05, CRYPTOIMPL-02, -04, -05, KEYS-08, KEYS-10, EVM-09,
 > EVM-10, LEDGER-22, DOCS-01, -03, FORKCHOICE-04 and NETWORK-07 give the stage 3E outcome (FIXED, PARTLY,
-> OUT or NOT CHANGED by decision, DEFERRED). Design: `2026-12-07-stage3e-consensus-rules-design.md`.
+> OUT or NOT CHANGED by decision, DEFERRED); the evidence columns still describe HEAD 192ba16, so a row
+> marked FIXED beside old evidence is not a contradiction. Design: `2026-12-07-stage3e-consensus-rules-design.md`.
 
 Source reports (untracked, main checkout): /home/wonabru/qwid-node/FINDINGS.md, FINAL_REPORT.md, ENGINEERING_HANDOFF/FINDING_ACTIONS.csv. Each section below is one verification lane's result.
 

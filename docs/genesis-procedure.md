@@ -376,8 +376,11 @@ rebuild, is planned for the same genesis):
    genesis staking list opens itself again, and commitments, policies, locks
    and binds exist only where genesis sets them. The website's paying wallet is
    funded and opened again at its unchanged address.
-8. **saleBot:** its store pins the old ChainTag and is refused ("... it belongs
-   to the chain before the new genesis"); archive it, never edit it, and start
+8. **saleBot:** its store pins the old ChainTag and is refused ("store <file>
+   belongs to the QWID network with chain tag X, but the node answers Y:
+   refusing to deliver on another network"; a store from before the tag was
+   pinned, holding records, is refused with "... it belongs to the chain before
+   the new genesis ..."); archive it, never edit it, and start
    the bot on a NEW `-store` file with a `-start-block` at the sale contract's
    current block (docs/sale-runbook.md).
 9. **Commit the new file** as `genesis/config/genesis.json`. From then on the
@@ -409,8 +412,9 @@ The example configs shipped before stage 2B (`genesis_1node.json`,
 `genesis_2node.json`, `genesis_3nodes.json`, `genesis_internal_tests.json`,
 `genesis_qemu.json`, `genesis_test_fusion.json`) were removed: they predate
 identity addresses and the lock rules and no longer loaded. For a devnet of
-your own, build a config with steps 1-3, starting from the parameters of
-`genesis/config/genesis.json`.
+your own, build a config with steps 1-3, starting from the unsigned 3E fixture
+`genesis/testdata/genesis-3e.json` (the shipped `genesis/config/genesis.json`
+is refused by this version until the owner regenerates it).
 
 The tests do not load the shipped file for its addresses. They build their own
 configs; the file's parameters (attestation slots, a ChainTag from a file, the

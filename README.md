@@ -586,8 +586,10 @@ static solc release and the `paris` EVM target, exactly as the web UI does:
   CREATE/CREATE2 fails its frame.
 - **MODEXP (`0x05`) is priced higher than on Ethereum** (an EIP-7883-like
   rule): at least 500 gas, complexity 16 for operands up to 32 bytes, else
-  2 x ceil(len/8)^2, and 16 per byte of exponent beyond 32 bytes; operands
-  longer than 1,024 bytes fail.
+  2 x ceil(len/8)^2 (len = the longer of base and modulus), multiplied by
+  the iteration count - msb of the exponent's first 32 bytes, plus 16 x
+  (exponent length - 32) when the exponent is longer than 32 bytes, at least
+  1; no divisor. Operands longer than 1,024 bytes fail.
 
 ## Tests and CI
 
