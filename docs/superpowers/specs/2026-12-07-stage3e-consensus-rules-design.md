@@ -47,7 +47,7 @@ genesis.
 | `attestation_slots` | kept: switch (0 = off) and cap on attestations per block | 254 |
 | `attestation_producer_per_mille` | kept | 900 |
 | `attestation_bonus_denominator` | removed (bonus is stake-weighted, section 1) | - |
-| `min_staking_for_attester` | kept; > 0 when slots > 0 | 10,000,000,000,000 (100,000 QWD) - see below |
+| `min_staking_for_attester` | kept; > 0 when slots > 0 | 100,000,000,000 (1,000 QWD, the owner's choice 2026-12-07) - see below |
 
   Four removed fields are non-`omitempty` (`difficulty_multiplier`, `difficulty_change`,
   `max_transactions_per_block`, `max_transaction_in_pool`), `attestation_bonus_denominator` is
@@ -58,9 +58,10 @@ genesis.
   At X = 10 QWD (today's value) 3,577x a day; 1,000 QWD 35.8x; 10,000 QWD 3.6x; 100,000 QWD 0.36 (36%)
   - about the genesis validator's 37.26 x 8,640 / 1,000,000 = 32% a day. The windfall ends as attester
   stake joins (yield per attester coin S/E_att against the producers' 0.9 R over their stake, so stake
-  flows to attesting until E_att is about a ninth of validator stake). If the public testnet should not
-  pay it, raise the minimum to 100,000 QWD; side effect: with attestations on, a stake flagged "Intend to
-  be an Operator" then needs 100,000 QWD as well (`blocks.MinOwnStake`).
+  flows to attesting until E_att is about a ninth of validator stake). The owner set the
+  testnet value to 1,000 QWD (2026-12-07; equal to `min_staking_user`, so `blocks.MinOwnStake` asks no
+  more of an "Intend to be an Operator" stake than of any stake): a lone first attester of 1,000 QWD
+  earns 35.8x its stake a day until others join - accepted. 100,000 QWD would bring that to 36% a day.
 
 ## Goals / non-goals / anti-goals
 
@@ -738,8 +739,8 @@ fixtures. Every number, formula, list and record layout above is fixed.
 ## Decisions
 
 1. Owner: only attestations count for the bonus; validators' oracle proofs no longer do (1.2).
-2. Owner: the reward denominator is E_att; `min_staking_for_attester` is raised if the windfall is
-   unwanted (rollout).
+2. Owner: the reward denominator is E_att; `min_staking_for_attester` on the testnet is 1,000 QWD
+   (owner, 2026-12-07; rollout).
 3. Owner: only a spare replacement is spaced, M after any scheme change; `PC` kept for the un-pause (7).
 4. Controller: variable-length schemes refused at replacement and genesis; one encoding per signature (5).
 5. Controller: the evidence counts no bonus off the parent's own snapshot (1.5).
