@@ -20,6 +20,7 @@ package blocks
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/big"
 	"math/rand/v2"
 	"os"
@@ -551,6 +552,22 @@ func modexpInput(base, exp, mod []byte) []byte {
 	return append(in, mod...)
 }
 
+var modexpAt = common.BytesToVMAddress([]byte{5})
+
+func evenModulus(seed byte, n int) []byte { m := oddModulus(seed, n); m[n-1] &^= 1; return m }
+
+// longModexpClass calls MODEXP with base and mod and a 1,024-byte all-ones
+// exponent; what a transaction has left below one such call goes to the
+// same operands with a 32-byte all-ones exponent, so the class fills its
+// target gas.
+func longModexpClass(t *testing.T, name, note string, base, mod []byte) benchClass {
+	t.Helper()
+	long, short := modexpInput(base, allOnes(1024), mod), modexpInput(base, allOnes(32), mod)
+	pc := vm.PrecompiledContractsBerlin[modexpAt]
+	note = fmt.Sprintf("%s (%d gas); each tx's last calls with a 32-byte exponent (%d gas)", note, pc.RequiredGas(long), pc.RequiredGas(short))
+	return precompileClass(t, name, note, modexpAt, long, short)
+}
+
 func randomBytes(seed byte, n int) []byte {
 	r := rand.New(rand.NewChaCha8([32]byte{seed}))
 	b := make([]byte, n)
@@ -749,30 +766,31 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 		a.push(params.MaxInitCodeSize - 32)
 		a.op(opMSTORE)
 	}
-	evenModulus := func(seed byte, n int) []byte { m := oddModulus(seed, n); m[n-1] &^= 1; return m }
 	classes := []benchClass{
-		precompileClass(t, "MODEXP 32/32/32", "EIP-2565: 32-byte base and modulus, 32-byte all-ones exponent", common.BytesToVMAddress([]byte{5}),
+		precompileClass(t, "MODEXP 32/32/32", "32-byte base and odd modulus, 32-byte all-ones exponent (16 x 255 = 4,080 gas)", modexpAt,
 			modexpInput(randomBytes(1, 32), allOnes(32), oddModulus(2, 32))),
-		precompileClass(t, "MODEXP 1/32/1", "EIP-2565: 1-byte base and modulus, 32-byte all-ones exponent (the 200-gas floor)", common.BytesToVMAddress([]byte{5}),
+		precompileClass(t, "MODEXP 32/4/32", "32-byte base and odd modulus, 4-byte all-ones exponent: the most work at the 500-gas floor (16 x 31 = 496)", modexpAt,
+			modexpInput(randomBytes(20, 32), allOnes(4), oddModulus(21, 32))),
+		precompileClass(t, "MODEXP 1/32/1", "1-byte base and modulus, 32-byte all-ones exponent (16 x 255 = 4,080 gas)", modexpAt,
 			modexpInput([]byte{0x03}, allOnes(32), []byte{0xFB})),
-		precompileClass(t, "MODEXP 512/32/512", "EIP-2565: 512-byte base and modulus, 32-byte all-ones exponent; each tx's last <3% with exponent 3", common.BytesToVMAddress([]byte{5}),
+		precompileClass(t, "MODEXP 512/32/512", "512-byte base and odd modulus, 32-byte all-ones exponent (2 x 64^2 x 255); each tx's last <16% with exponent 3", modexpAt,
 			modexpInput(randomBytes(3, 512), allOnes(32), oddModulus(4, 512)),
 			modexpInput(randomBytes(3, 512), []byte{3}, oddModulus(4, 512))),
-		precompileClass(t, "MODEXP 1/1024/1", "EIP-2565: 1-byte base and modulus, 1,024-byte all-ones exponent (8,191 squarings for 2,730 gas)", common.BytesToVMAddress([]byte{5}),
-			modexpInput([]byte{0x03}, allOnes(1024), []byte{0xFB})),
-		precompileClass(t, "MODEXP 1/1024/1 ev", "as MODEXP 1/1024/1 with an EVEN modulus (0xFA: big.Int.Exp without Montgomery)", common.BytesToVMAddress([]byte{5}),
-			modexpInput([]byte{0x03}, allOnes(1024), []byte{0xFA})),
-		precompileClass(t, "MODEXP 8/1024/8", "EIP-2565: 8-byte base and odd modulus, 1,024-byte all-ones exponent (2,730 gas)", common.BytesToVMAddress([]byte{5}),
-			modexpInput(randomBytes(7, 8), allOnes(1024), oddModulus(8, 8))),
-		precompileClass(t, "MODEXP 8/1024/8 ev", "as MODEXP 8/1024/8 with an EVEN modulus (no Montgomery)", common.BytesToVMAddress([]byte{5}),
-			modexpInput(randomBytes(7, 8), allOnes(1024), evenModulus(8, 8))),
-		precompileClass(t, "MODEXP 64/1024/64", "EIP-2565: 64-byte base and odd modulus, 1,024-byte all-ones exponent; each tx's last <2% with a 32-byte exponent", common.BytesToVMAddress([]byte{5}),
-			modexpInput(randomBytes(10, 64), allOnes(1024), oddModulus(11, 64)),
-			modexpInput(randomBytes(10, 64), allOnes(32), oddModulus(11, 64))),
+		longModexpClass(t, "MODEXP 1/1024/1", "1-byte base and modulus 0xFB, 1,024-byte all-ones exponent (8,191 squarings)", []byte{0x03}, []byte{0xFB}),
+		longModexpClass(t, "MODEXP 1/1024/1 ev", "as MODEXP 1/1024/1 with an EVEN modulus (0xFA: big.Int.Exp without Montgomery)", []byte{0x03}, []byte{0xFA}),
+		longModexpClass(t, "MODEXP 8/1024/8", "8-byte base and odd modulus, 1,024-byte all-ones exponent", randomBytes(7, 8), oddModulus(8, 8)),
+		longModexpClass(t, "MODEXP 8/1024/8 ev", "as MODEXP 8/1024/8 with an EVEN modulus (no Montgomery)", randomBytes(7, 8), evenModulus(8, 8)),
+		longModexpClass(t, "MODEXP 16/1024/16", "16-byte base and odd modulus, 1,024-byte all-ones exponent", randomBytes(12, 16), oddModulus(13, 16)),
+		longModexpClass(t, "MODEXP 16/1024/16 ev", "as MODEXP 16/1024/16 with an EVEN modulus", randomBytes(12, 16), evenModulus(13, 16)),
+		longModexpClass(t, "MODEXP 32/1024/32", "32-byte base and odd modulus, 1,024-byte all-ones exponent: the largest operands of complexity 16", randomBytes(14, 32), oddModulus(15, 32)),
+		longModexpClass(t, "MODEXP 32/1024/32 ev", "as MODEXP 32/1024/32 with an EVEN modulus", randomBytes(14, 32), evenModulus(15, 32)),
+		longModexpClass(t, "MODEXP 33/1024/33", "33-byte base and odd modulus, 1,024-byte all-ones exponent: the smallest operands of complexity 2 x words^2 (50)", randomBytes(16, 33), oddModulus(17, 33)),
+		longModexpClass(t, "MODEXP 33/1024/33 ev", "as MODEXP 33/1024/33 with an EVEN modulus", randomBytes(16, 33), evenModulus(17, 33)),
+		longModexpClass(t, "MODEXP 40/1024/40", "40-byte base and odd modulus, 1,024-byte all-ones exponent: the largest operands of complexity 50", randomBytes(18, 40), oddModulus(19, 40)),
+		longModexpClass(t, "MODEXP 40/1024/40 ev", "as MODEXP 40/1024/40 with an EVEN modulus", randomBytes(18, 40), evenModulus(19, 40)),
+		longModexpClass(t, "MODEXP 64/1024/64", "64-byte base and odd modulus, 1,024-byte all-ones exponent", randomBytes(10, 64), oddModulus(11, 64)),
 		precompileClass(t, "ORACLE 0x100", "the QWID price oracle precompile (100 gas), no input", vm.QwidPriceOracleAddress, []byte{}),
 		precompileClass(t, "ORACLE 0x101", "the QWID rand oracle precompile (100 gas), no input", vm.QwidRandOracleAddress, []byte{}),
-		precompileClass(t, "ECRECOVER", "0x01 is a stub here (charges 3,000, recovers nothing): call overhead only", common.BytesToVMAddress([]byte{1}),
-			randomBytes(5, 128)),
 		precompileClass(t, "BN256 pairing", "0x08, one pair (k=1: 79,000 gas, the worst per gas), full Miller loop + final exp", common.BytesToVMAddress([]byte{8}),
 			pairingInput()),
 		precompileClass(t, "BLAKE2F", "0x09, 50,000 rounds per call (1 gas per round)", common.BytesToVMAddress([]byte{9}),
@@ -838,7 +856,7 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 	var results []benchResult
 	for _, c := range classes {
 		r := e.run(c, target)
-		t.Logf("%-18s %d txs, gas %d of %d, exec %s, commit %s", r.name, r.txs, r.used, r.target, r.exec.Round(time.Microsecond), r.commit.Round(time.Microsecond))
+		t.Logf("%-20s %d txs, gas %d of %d, exec %s, commit %s", r.name, r.txs, r.used, r.target, r.exec.Round(time.Microsecond), r.commit.Round(time.Microsecond))
 		results = append(results, r)
 	}
 
@@ -857,7 +875,7 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 	fmt.Fprintf(&out, "each class at %.4g%% of the block (%d gas), s/150M extrapolated linearly; every class through the block path\n",
 		100*fraction, target)
 	fmt.Fprintf(&out, "(EvaluateSCForBlock + PersistEVMState on RocksDB, 10^6-slot contract); exec = EVM, commit = state root + persist batch\n")
-	fmt.Fprintf(&out, "%-18s %12s %7s %9s %9s %9s %8s %10s %8s %6s\n", "class", "gas used", "%", "exec s", "commit s", "total s", "Mgas/s", "s/150M", "1 call", "pc %")
+	fmt.Fprintf(&out, "%-20s %12s %7s %9s %9s %9s %8s %10s %8s %6s\n", "class", "gas used", "%", "exec s", "commit s", "total s", "Mgas/s", "s/150M", "1 call", "pc %")
 	for i, r := range results {
 		mark := ""
 		if i == slowest {
@@ -872,18 +890,26 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 			call = strconv.FormatUint(r.oneCall, 10)
 			share = fmt.Sprintf("%.1f", 100*float64(r.pcGas)/float64(r.used))
 		}
-		fmt.Fprintf(&out, "%-18s %12d %6.2f%% %9.3f %9.3f %9.3f %8.1f %10.3f %8s %6s%s\n", r.name, r.used,
+		fmt.Fprintf(&out, "%-20s %12d %6.2f%% %9.3f %9.3f %9.3f %8.1f %10.3f %8s %6s%s\n", r.name, r.used,
 			100*float64(r.used)/float64(r.target), r.exec.Seconds(), r.commit.Seconds(), total,
 			float64(r.used)/total/1e6, perBlock(r), call, share, mark)
 	}
 	w := results[slowest]
 	gasPerSec := float64(w.used) / (w.exec + w.commit).Seconds()
-	fmt.Fprintf(&out, "slowest: %s, %.3f s per 150M-gas block; it stays under 2 s up to %.0fM gas and under 5 s up to %.0fM gas per block on this machine (linear)\n",
-		w.name, perBlock(w), 2*gasPerSec/1e6, 5*gasPerSec/1e6)
+	fmt.Fprintf(&out, "slowest: %s, %.3f s per 150M-gas block; it stays under 2 s up to %.0fM gas and under 5 s up to %.0fM gas per block on this machine (linear, floored to whole millions)\n",
+		w.name, perBlock(w), math.Floor(2*gasPerSec/1e6), math.Floor(5*gasPerSec/1e6))
+	slowestOther := -1 // the slowest class that is not MODEXP
+	for i, r := range results {
+		if !isModexpClass(r) && (slowestOther < 0 || perBlock(r) > perBlock(results[slowestOther])) {
+			slowestOther = i
+		}
+	}
+	fmt.Fprintf(&out, "slowest non-MODEXP class: %s, %.3f s per 150M-gas block - no MODEXP class may be slower (design section 13)\n",
+		results[slowestOther].name, perBlock(results[slowestOther]))
 	fmt.Fprintf(&out, "1 call = the gas of one precompile call of the class's main shape; pc %% = share of the gas used charged by the precompile itself (the rest: CALL, stack, loop)\n")
 	fmt.Fprintf(&out, "notes:\n")
 	for _, r := range results {
-		fmt.Fprintf(&out, "  %-18s %s\n", r.name, r.note)
+		fmt.Fprintf(&out, "  %-20s %s\n", r.name, r.note)
 	}
 	fmt.Fprintf(&out, "  caches: the OS page cache is WARM (the store was written by this process minutes before; nothing evicts it)\n")
 	fmt.Fprintf(&out, "  and RocksDB's 256 MiB block cache may hold blocks the setup wrote; before every measured block the memtables\n")
@@ -896,7 +922,19 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 			t.Errorf("%s used %d of %d gas (< 99%%): the class measures less than a full block", r.name, r.used, r.target)
 		}
 	}
+	// The acceptance of the MODEXP pricing (stage 3E task 14, design section
+	// 13): a block full of MODEXP is no slower than the slowest other class.
+	if heavyTests() {
+		for _, r := range results {
+			if isModexpClass(r) && perBlock(r) > perBlock(results[slowestOther]) {
+				t.Errorf("%s takes %.3f s per 150M-gas block, more than the slowest non-MODEXP class %s (%.3f s)",
+					r.name, perBlock(r), results[slowestOther].name, perBlock(results[slowestOther]))
+			}
+		}
+	}
 }
+
+func isModexpClass(r benchResult) bool { return strings.HasPrefix(r.name, "MODEXP ") }
 
 // benchCall CALLs the address on the stack top ([i, addr] -> [i]) with no
 // value, input or output, and requires success.

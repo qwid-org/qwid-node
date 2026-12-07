@@ -142,6 +142,16 @@ const (
 	IdentityBaseGas     uint64 = 15   // Base price for a data copy operation
 	IdentityPerWordGas  uint64 = 3    // Per-work price for a data copy operation
 
+	// MODEXP (0x05), a consensus rule of this chain from height 0 in every
+	// instruction set (stage 3E, design section 13; modelled on EIP-7883):
+	// gas = max(ModExpMinGas, mc * max(1, adj)), mc = ModExpSmallComplexity
+	// when max(baseLen, modLen) <= 32, else 2 * ceil(maxLen/8)^2; adj =
+	// msb(expHead), plus ModExpLongExponentMultiplier * (expLen - 32) when
+	// expLen > 32. No divisor.
+	ModExpMinGas                 uint64 = 500
+	ModExpSmallComplexity        uint64 = 16
+	ModExpLongExponentMultiplier uint64 = 16
+
 	Bn256AddGasByzantium             uint64 = 500    // Byzantium gas needed for an elliptic curve addition
 	Bn256AddGasIstanbul              uint64 = 150    // Gas needed for an elliptic curve addition
 	Bn256ScalarMulGasByzantium       uint64 = 40000  // Byzantium gas needed for an elliptic curve scalar multiplication

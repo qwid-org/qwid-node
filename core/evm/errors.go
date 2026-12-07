@@ -34,7 +34,12 @@ var (
 	// any other execution failure it fails the call and consumes its gas; the
 	// common type lets block processing recognise it as a failed transaction
 	// rather than a node error.
-	ErrPrecompileFailed        = errors.New("precompiled contract failed")
+	ErrPrecompileFailed = errors.New("precompiled contract failed")
+	// ErrEcrecoverUnavailable is what the ECRECOVER precompile (0x01)
+	// returns for every input (stage 3E, design section 14): ECDSA
+	// authorises nothing on this chain, and the old empty success let
+	// Solidity's ecrecover yield address(0) for any signature.
+	ErrEcrecoverUnavailable    = errors.New("ecrecover is not available on this chain")
 	ErrMaxCodeSizeExceeded     = errors.New("max code size exceeded")
 	ErrMaxInitCodeSizeExceeded = errors.New("max initcode size exceeded")
 	ErrInvalidJump             = errors.New("invalid jump destination")
