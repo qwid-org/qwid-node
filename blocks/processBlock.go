@@ -563,10 +563,21 @@ var recoverBodyHookForTest func(hash []byte)
 // does: a provisional store racing it finds the validated copy and stores
 // nothing, and a later DropProvisionalBody cannot delete it. The verdicts and
 // errors are the ones the inline code gave.
-func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transactionsPool.MerkleTree) (transactionsDefinition.Transaction, error) {
+//
+// The caller's LoadBody read D0 outside the stripe, so a body may have been
+// stored since (a provisional sync body, a verified copy): D0 is read again
+// under the stripe first, and a body found there is used exactly as the
+// normal path uses it - with its provisional state - instead of being
+// deleted by the recovery's first step (final review m4).
+func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transactionsPool.MerkleTree) (transactionsDefinition.Transaction, bool, error) {
 	var poolTx transactionsDefinition.Transaction
+	isProvisional := false
 	err := transactionsPool.PoolsTx.WithBodyStripe(hash, func() error {
 		var err error
+		if poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash); err == nil {
+			isProvisional = transactionsPool.PoolsTx.IsProvisional(hash)
+			return nil
+		}
 		transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash)
 		poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash)
 		if err != nil {
@@ -630,7 +641,7 @@ func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transacti
 		transactionsPool.PoolsTx.EndProvisionalLocked(hash)
 		return nil
 	})
-	return poolTx, err
+	return poolTx, isProvisional, err
 }
 
 // CheckBlockTransfers checks the block's transactions against the parent's
@@ -780,8 +791,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		hash := tx.GetBytes()
 		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
-			isProvisional = false
-			poolTx, err = recoverBodyUnderStripe(hash, i, lastBlock, tree)
+			poolTx, isProvisional, err = recoverBodyUnderStripe(hash, i, lastBlock, tree)
 			if err != nil {
 				return 0, 0, err
 			}

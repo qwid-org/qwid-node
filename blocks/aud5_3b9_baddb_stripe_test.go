@@ -129,3 +129,30 @@ func TestProvisionalStoreWaitsForBadDBPath(t *testing.T) {
 		t.Fatalf("D0 holds the validated copy %v, provisional %v", d0Holds(t, tx), transactionsPool.PoolsTx.IsProvisional(h))
 	}
 }
+
+// Final review m4: LoadBody read D0 outside the stripe and found nothing;
+// a provisional body stored before the recovery took the stripe is used as
+// the normal path would use it - provisional - and not deleted by the
+// recovery's first step.
+func TestRecoveryReReadsD0UnderTheStripe(t *testing.T) {
+	tx, _, last := badDBOnly(t)
+	h := tx.Hash.GetBytes()
+	copyStored := otherCopy(tx)
+	stored, _, err := transactionsPool.PoolsTx.StoreProvisionalBody(copyStored,
+		transactionsPool.ProvisionalOrigin{SourceIP: [4]byte{198, 51, 100, 7}}, 10)
+	if !stored || err != nil {
+		t.Fatalf("setup: provisional store: stored %v err %v", stored, err)
+	}
+	t.Cleanup(func() { transactionsPool.DropProvisionalBody(h) })
+
+	got, provisional, err := recoverBodyUnderStripe(h, 0, last, nil)
+	if err != nil {
+		t.Fatalf("the body stored meanwhile was not used: %v", err)
+	}
+	if !bytes.Equal(got.GetBytes(), copyStored.GetBytes()) || !provisional {
+		t.Fatalf("recovered the D0 body %v, provisional %v; want the stored provisional copy", bytes.Equal(got.GetBytes(), copyStored.GetBytes()), provisional)
+	}
+	if !d0Holds(t, copyStored) || !transactionsPool.PoolsTx.IsProvisional(h) {
+		t.Fatal("the recovery deleted or unmarked the provisional body stored meanwhile")
+	}
+}
