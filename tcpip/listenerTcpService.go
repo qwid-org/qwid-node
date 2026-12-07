@@ -520,6 +520,22 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 				}
 				continue
 			}
+			if bytes.Equal(r, []byte("<-BAD->")) {
+				// KEYS-06: a record failed authentication (or declared an
+				// invalid length); the stream is broken for good. End this
+				// lifecycle as "<-CLS->" does: the stream is unregistered by
+				// pointer and its sender stopped, and discovery re-dials
+				// through ChanPeer with its cooldown and admission checks -
+				// never an in-place re-dial a corrupter could drive at will.
+				// Nobody is charged: an on-path corrupter must not get an
+				// honest peer banned.
+				logger.GetLogger().Printf("record from %v on topic %c%c failed authentication - connection closed, re-dial through discovery",
+					ip, topic[0], topic[1])
+				receiveChan <- []byte("EXIT")
+				cleanupOutbound()
+				conn.Close() // also when it was no longer registered
+				return
+			}
 			// Throttled to once a second: this runs per 1KB fragment, and a
 			// 3MB message would otherwise take the shared lock ~3000 times.
 			if time.Since(lastData) >= time.Second {
@@ -534,6 +550,14 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					tcpConn, err = net.DialTCP("tcp", nil, tcpAddr)
 					if err != nil {
 						logger.GetLogger().Printf("Connection attempt to %s failed: %v", ipport, err.Error())
+						// The old stream is closed: unregister it by pointer
+						// (a newer connection another lifecycle registered
+						// under the key stays), or it stays the send path and,
+						// on the self-nonce topic, hides the dead link from
+						// the supervisor (selfNonceLinkNeedsDial).
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
 						// Reconnection failed — exit cleanly, but explicitly ask
 						// discovery to retry: this goroutine holds the dialing
 						// slot, so nobody else could have started a lifecycle.
@@ -596,6 +620,9 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						if sKeys == nil {
 							logger.GetLogger().Println("re-dial handshake: no session keys derived for", ip)
 							tcpConn.Close()
+							PeersMutex.Lock()
+							CloseAndRemoveConnection(conn) // the old, closed stream, by pointer
+							PeersMutex.Unlock()
 							notifyReconnect()
 							receiveChan <- []byte("EXIT")
 							return
@@ -604,6 +631,9 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						if wrapErr != nil {
 							logger.GetLogger().Println("re-dial handshake: failed to wrap connection:", wrapErr)
 							tcpConn.Close()
+							PeersMutex.Lock()
+							CloseAndRemoveConnection(conn) // the old, closed stream, by pointer
+							PeersMutex.Unlock()
 							notifyReconnect()
 							receiveChan <- []byte("EXIT")
 							return

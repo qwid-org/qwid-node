@@ -284,8 +284,10 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 	foreign := newTestIdentity(t)
 	foreignErr := make(chan error, 1)
 	go func() {
-		// First dial: answered by this node, then a stream of records that
-		// do not decrypt - read errors, which make the loop re-dial.
+		// First dial: answered by this node. The test then closes the
+		// dialer's own stream - a transient read error (not a corrupt
+		// record, which since stage 3B ends the lifecycle instead), which
+		// makes the loop re-dial after ConnectionMaxTries.
 		c, err := l.Accept()
 		if err != nil {
 			return
@@ -293,13 +295,6 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 		defer c.Close()
 		if _, _, err := HandshakeResponder(c, self, SelfNonceTopic); err != nil {
 			return
-		}
-		junk := make([]byte, 4+64)
-		junk[3] = 64
-		for i := 0; i < 3*common.ConnectionMaxTries; i++ {
-			if _, err := c.Write(junk); err != nil {
-				return
-			}
 		}
 		// The re-dial: answered by another node.
 		c2, err := l.Accept()
@@ -314,6 +309,18 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 	recv := make(chan []byte, 8)
 	done := make(chan struct{})
 	go func() { StartNewConnection([4]byte{127, 0, 0, 1}, recv, SelfNonceTopic); close(done) }()
+	closed := false
+	for wait := time.Now().Add(3 * time.Second); !closed; time.Sleep(10 * time.Millisecond) {
+		PeersMutex.Lock()
+		for _, oc := range outboundConns[SelfNonceTopic] {
+			oc.Close()
+			closed = true
+		}
+		PeersMutex.Unlock()
+		if !closed && time.Now().After(wait) {
+			t.Fatal("the first self-nonce stream was not registered")
+		}
+	}
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):

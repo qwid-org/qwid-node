@@ -698,7 +698,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 			NoteInbound(topic, key)
 			lastNote = time.Now()
 		}
-		if bytes.Equal(r, []byte("<-CLS->")) || bytes.Equal(r, []byte("<-ERR->")) {
+		if bytes.Equal(r, []byte("<-CLS->")) || bytes.Equal(r, []byte("<-ERR->")) || bytes.Equal(r, []byte("<-BAD->")) {
 			// The peer closed or the stream broke; unregister whatever is still
 			// stored under this key so LoopSend stops targeting a dead socket.
 			PeersMutex.Lock()
@@ -706,6 +706,14 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 				CloseAndRemoveConnection(conn)
 			}
 			PeersMutex.Unlock()
+			if bytes.Equal(r, []byte("<-BAD->")) {
+				// KEYS-06: a record failed authentication - the stream is
+				// broken for good. Close it also when another connection is
+				// stored under the key. Nobody is charged.
+				logger.GetLogger().Printf("record from %s on topic %c%c failed authentication - connection closed",
+					PeerLabel(key), topic[0], topic[1])
+				conn.Close()
+			}
 			stopSender(conn) // a broken stream is no send path either
 			return
 		}

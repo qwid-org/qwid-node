@@ -2,6 +2,7 @@ package tcpip
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -578,14 +579,15 @@ func writeEncodedFrame(conn net.Conn, message []byte) error {
 	return nil
 }
 
-// Receive reads data from the connection and handles errors. conn is the
-// post-handshake connection stored in tcpConnections, which since Task 3 is
-// always an encryptedConn (net.Conn) for authenticated peers — Read()
-// transparently decrypts. A decrypt failure (tampering/desync) surfaces from
-// encryptedConn.Read as a plain error, is not io.EOF and not a net.Error
-// timeout, so it falls through to the "<-ERR->" sentinel below like any other
-// read error, and the caller (StartNewConnection's receive loop) drops/
-// reconnects the connection — it never continues past a decrypt failure.
+// Receive reads data from the connection with a 30 s read deadline. conn is
+// an encryptedConn for every authenticated peer; Read decrypts. The answer
+// is the bytes read, nil for a timeout (no data yet), "<-CLS->" for a closed
+// stream, "<-BAD->" for a record that failed authentication or declared an
+// invalid length (ErrRecordCorrupt: the connection is broken for good, every
+// later read answers the same) and "<-ERR->" for any other read error. Each
+// caller decides what to do: the outbound loop ends its lifecycle on
+// "<-BAD->" and re-dials through discovery, and retries in place on
+// "<-ERR->" (ConnectionMaxTries, then an in-loop re-dial).
 func Receive(topic [2]byte, conn net.Conn) []byte {
 	return receiveWithin(conn, 30*time.Second)
 }
@@ -608,6 +610,9 @@ func receiveWithin(conn net.Conn, wait time.Duration) []byte {
 	if err != nil {
 		if err == io.EOF {
 			return []byte("<-CLS->")
+		}
+		if errors.Is(err, ErrRecordCorrupt) {
+			return []byte("<-BAD->")
 		}
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 			return nil // read timeout, not an error — just no data yet

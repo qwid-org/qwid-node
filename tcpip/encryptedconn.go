@@ -3,6 +3,7 @@ package tcpip
 import (
 	"crypto/cipher"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,13 @@ import (
 )
 
 const maxRecordPayload = 16 * 1024
+
+// ErrRecordCorrupt is wrapped by every error of a connection whose record
+// failed authentication or declared an invalid length (KEYS-06). Such a
+// connection is broken for good: every later Read returns the same error.
+// No peer is charged for it - an on-path corrupter must not get an honest
+// peer banned.
+var ErrRecordCorrupt = errors.New("encrypted record corrupt")
 
 // SessionKeys are the two directional AEAD keys derived from the KEM handshake.
 type SessionKeys struct {
@@ -36,6 +44,12 @@ type encryptedConn struct {
 	hdrN int
 	ct   []byte
 	ctN  int
+	// broken is set by the first record that fails authentication or
+	// declares an invalid length (KEYS-06); from then on Read returns it
+	// without touching the socket or the record counter. Errors of the
+	// socket itself (timeouts, EOF, resets) never set it: they keep the
+	// resume state above.
+	broken error
 }
 
 func newEncryptedConn(raw net.Conn, keys *SessionKeys) (net.Conn, error) {
@@ -90,6 +104,9 @@ func (e *encryptedConn) Write(p []byte) (int, error) {
 func (e *encryptedConn) Read(p []byte) (int, error) {
 	e.readMu.Lock()
 	defer e.readMu.Unlock()
+	if e.broken != nil {
+		return 0, e.broken
+	}
 	if len(e.readBuf) == 0 {
 		for e.ct == nil {
 			if err := readMore(e.raw, e.hdr[:], &e.hdrN); err != nil {
@@ -100,7 +117,8 @@ func (e *encryptedConn) Read(p []byte) (int, error) {
 			// n == Overhead is an empty record. Write never sends one, and each
 			// cost the reader a full receive cycle for 20 wire bytes (S1-03).
 			if n <= e.readAEAD.Overhead() || n > maxRecordPayload+e.readAEAD.Overhead() {
-				return 0, fmt.Errorf("encryptedConn: bad record length %d", n)
+				e.broken = fmt.Errorf("%w: bad record length %d", ErrRecordCorrupt, n)
+				return 0, e.broken
 			}
 			e.ct, e.ctN = make([]byte, n), 0
 		}
@@ -113,7 +131,8 @@ func (e *encryptedConn) Read(p []byte) (int, error) {
 		e.readCtr++
 		pt, err := e.readAEAD.Open(nil, nonce, ct, nil)
 		if err != nil {
-			return 0, fmt.Errorf("encryptedConn: decrypt failed: %w", err)
+			e.broken = fmt.Errorf("%w: decrypt failed: %v", ErrRecordCorrupt, err)
+			return 0, e.broken
 		}
 		e.readBuf = pt
 	}
