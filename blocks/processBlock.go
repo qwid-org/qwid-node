@@ -184,7 +184,27 @@ func validateBlockTxHashes(txs []common.Hash) error {
 	return nil
 }
 
-func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*transactionsPool.MerkleTree, error) {
+// CheckBaseBlock checks newBlock on lastBlock before any state changes and
+// returns its transaction merkle tree. A failed read of this node's storage
+// during the check - the key registry's StorageError panic - is returned
+// wrapped in ErrLocalStorage, with no tree (AUD5-3A-2): no verdict on the
+// block, nothing to charge.
+func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (tree *transactionsPool.MerkleTree, err error) {
+	var built *transactionsPool.MerkleTree
+	if gerr := GuardLocalFault(func() {
+		tree, err = checkBaseBlock(newBlock, lastBlock, forceShouldCheck, &built)
+	}); gerr != nil {
+		if built != nil {
+			built.Destroy()
+		}
+		return nil, fmt.Errorf("%w: CheckBaseBlock at height %d", gerr, newBlock.GetHeader().Height)
+	}
+	return tree, err
+}
+
+// checkBaseBlock is CheckBaseBlock without the guard; built receives the
+// merkle tree as soon as it exists, so the guard can release it.
+func checkBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool, built **transactionsPool.MerkleTree) (*transactionsPool.MerkleTree, error) {
 	blockHeight := newBlock.GetHeader().Height
 	if newBlock.GetBlockSupply() > common.MaxTotalSupply {
 		return nil, fmt.Errorf("supply is too high")
@@ -250,6 +270,7 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 		txsBytes = append(txsBytes, hash)
 	}
 	merkleTrie, err := transactionsPool.BuildMerkleTree(blockHeight, txsBytes, transactionsPool.GlobalMerkleTree.DB)
+	*built = merkleTrie
 	if err != nil {
 		return nil, err
 	}
@@ -356,8 +377,10 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	parentHeight, height := lastBlock.GetHeader().Height, newBlock.GetHeader().Height
 	if isUnpause(cur, next) {
 		// The un-paused scheme signs this producer's next blocks.
-		// AUD5-3A: read error handled in task 2 (refused here)
-		if _, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight); kerr != nil {
+		// A failed read of the registry is a local fault (AUD5-3A-2).
+		_, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight)
+		transactionsDefinition.RaiseRegistryFault(kerr)
+		if kerr != nil {
 			return fmt.Errorf("refusing to un-pause %q: operator %s has no registered key of it - register it first, then un-pause",
 				next.SigName, op.GetHex())
 		}
@@ -368,8 +391,9 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 		if err != nil {
 			return err
 		}
-		// AUD5-3A: read error handled in task 2 (refused here)
-		if has, kerr := pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2); kerr != nil || !has {
+		has, kerr := pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2)
+		transactionsDefinition.RaiseRegistryFault(kerr)
+		if kerr != nil || !has {
 			return fmt.Errorf("refusing to replace the spare %q: operator %s has no key of the live primary %q that outlives the replacement - "+
 				"a primary key registered with a spare signature within the last %d blocks is voided by it",
 				cur.SigName, op.GetHex(), live.SigName, common.RecoveryCommitMaturityBlocks)
@@ -387,8 +411,9 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	// a key this very pause does not void (P-01, KEYS-13): a spare vouched for
 	// by the scheme being paused less than a maturity period ago is gone after
 	// this block.
-	// AUD5-3A: read error handled in task 2 (refused here)
-	if has, kerr := pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary)); kerr != nil || !has {
+	has, kerr := pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary))
+	transactionsDefinition.RaiseRegistryFault(kerr)
+	if kerr != nil || !has {
 		return fmt.Errorf("refusing to pause %q: operator %s has no key of %q, the scheme that becomes active, that outlives the pause - "+
 			"a spare registered with a signature of the paused scheme within the last %d blocks is voided by it; commit to the spare when opening the account, or register it earlier",
 			cur.SigName, op.GetHex(), becomesActive.SigName, common.RecoveryCommitMaturityBlocks)
@@ -466,7 +491,20 @@ func findTxInMemoryPools(hash []byte) (transactionsDefinition.Transaction, bool)
 	return transactionsDefinition.Transaction{}, false
 }
 
-func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (int64, int64, error) {
+// CheckBlockTransfers checks the block's transactions against the parent's
+// state. A failed read of this node's storage during the check - the key
+// registry's StorageError panic included - is returned wrapped in
+// ErrLocalStorage (AUD5-3A-2): no verdict on the block, nothing to charge.
+func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (reward int64, fee int64, err error) {
+	if gerr := GuardLocalFault(func() {
+		reward, fee, err = checkBlockTransfers(block, lastBlock, tree, onlyCheck)
+	}); gerr != nil {
+		return 0, 0, fmt.Errorf("%w: CheckBlockTransfers at height %d", gerr, block.GetHeader().Height)
+	}
+	return reward, fee, err
+}
+
+func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (int64, int64, error) {
 	txs := block.TransactionsHashes
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
@@ -672,7 +710,8 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
 			var listed bool
 			if aerr == nil {
-				// AUD5-3A: read error handled in task 2 (a local fault: the block is not judged, its transaction not marked bad)
+				// A failed read is a local fault: the block is not judged, its
+				// transaction not marked bad (AUD5-3A-2).
 				var lerr error
 				if listed, lerr = pubkeys.IsRegisteredUnder(sender, pkAddr); lerr != nil {
 					return 0, 0, fmt.Errorf("%w: transaction %x: %w", ErrLocalStorage, hash[:8], lerr)
@@ -680,7 +719,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 			if aerr == nil && !listed {
 				held := 0
-				// AUD5-3A: read error handled in task 2 (a local fault: the block is not judged, its transaction not marked bad)
+				// A failed read is a local fault, as above.
 				cur, lerr := pubkeys.LoadAddressesAsOf(sender, lastBlock.GetHeader().Height)
 				if lerr == nil {
 					held = len(cur)
@@ -1129,12 +1168,37 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 	workers := min(runtime.NumCPU(), len(txs))
 	next := make(chan int)
 	var wg sync.WaitGroup
+	// A registry read fault raised in a worker (the StorageError panic,
+	// AUD5-3A-2) would crash the process there: no caller's recover reaches
+	// another goroutine. The worker keeps it, goes on with the next item, and
+	// it is raised again here, on the caller's goroutine, after every worker
+	// has returned - a local fault before any other panic, so a block that
+	// met one is never judged. Another panic (a bug) is raised there too,
+	// where block application's recover turns it into the block's error.
+	var mu sync.Mutex
+	var fault, other any
+	verifyOne := func(i int) {
+		defer func() {
+			if r := recover(); r != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				if _, isFault := storageErrorOf(r); isFault {
+					if fault == nil {
+						fault = r
+					}
+				} else if other == nil {
+					other = fmt.Errorf("panic verifying transaction %d of the block: %v\n%s", i, r, debug.Stack())
+				}
+			}
+		}()
+		ok[i] = txs[i].VerifyAsOf(sigName, sigName2, isPaused, isPaused2, asOf)
+	}
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				ok[i] = txs[i].VerifyAsOf(sigName, sigName2, isPaused, isPaused2, asOf)
+				verifyOne(i)
 			}
 		}()
 	}
@@ -1143,6 +1207,12 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 	}
 	close(next)
 	wg.Wait()
+	if fault != nil {
+		panic(fault)
+	}
+	if other != nil {
+		panic(other)
+	}
 	return ok
 }
 

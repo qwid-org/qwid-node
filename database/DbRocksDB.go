@@ -250,8 +250,30 @@ func FailReadsForTest(prefixes ...[2]byte) (restore func()) {
 	return func() { readFaultPrefixes.Store(prev) }
 }
 
-// injectedReadFault reports whether the test hook fails reads of key.
+// readFaultWhere is nil outside tests: a predicate FailReadsWhereForTest
+// installed, failing the reads of every key it accepts.
+var readFaultWhere atomic.Pointer[func(key []byte) bool]
+
+// FailReadsWhereForTest makes Get and GetOptional, on EVERY *BlockchainDB,
+// return ErrInjectedReadFault for a key the predicate accepts, until the
+// returned function reinstates the previous predicate - a fault that hits
+// one reader's read only (a test may look at its caller). The predicate runs
+// on the reading goroutine and must not call into the database. IsKey and
+// the iterators are not affected. For tests only.
+func FailReadsWhereForTest(fails func(key []byte) bool) (restore func()) {
+	var next *func(key []byte) bool
+	if fails != nil {
+		next = &fails
+	}
+	prev := readFaultWhere.Swap(next)
+	return func() { readFaultWhere.Store(prev) }
+}
+
+// injectedReadFault reports whether the test hooks fail reads of key.
 func injectedReadFault(key []byte) bool {
+	if f := readFaultWhere.Load(); f != nil && (*f)(key) {
+		return true
+	}
 	ps := readFaultPrefixes.Load()
 	if ps == nil || len(key) < 2 {
 		return false

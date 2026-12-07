@@ -3,12 +3,12 @@ package blocks
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -236,14 +236,16 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 	}
 	var pk common.PubKey
 	if expLen, lerr := oqs.PubKeyLength(schemeName); lerr == nil {
-		// AUD5-3A: read error handled in task 2 (refused here)
 		pk, err = pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(a, primary, expLen, asOf)
+		// A failed read of the registry is a local fault, never a verdict on
+		// the header (AUD5-3A-2): no fallback past it.
+		transactionsDefinition.RaiseRegistryFault(err)
 	} else {
 		err = lerr
 	}
-	// AUD5-3A: read error handled in task 2 (refused here, no fallback past a failed read)
-	if err != nil && !errors.Is(err, pubkeys.ErrRegistryRead) {
+	if err != nil {
 		pk, err = pubkeys.LoadPubKeyWithPrimaryAsOf(a, primary, asOf)
+		transactionsDefinition.RaiseRegistryFault(err)
 	}
 	if err != nil {
 		logger.GetLogger().Println(err)

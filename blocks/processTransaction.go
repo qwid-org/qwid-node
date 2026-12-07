@@ -238,135 +238,147 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// The per-identity key limit as the block check counts it: keys held as
 	// of the parent plus the candidate's new keys of the sender.
 	newKeys := map[[common.AddressLength]byte]int{}
+	// A failed read of the key registry while judging a transaction is a
+	// local fault (AUD5-3A-2): the transaction is held back - left out of the
+	// candidate, kept pooled, marked nothing - and the others are judged.
+	heldBack := 0
+	var fault error
 	for _, tx := range txs {
-		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
-			continue
-		}
-		// One reveal per identity (a second would fail against the consumed
-		// commitment): the oldest bind, whatever it pays (KEYS-12). A reveal
-		// that cannot apply now is left out.
-		if _, ok := reveals[tx.Hash]; tx.IsRecoveryReveal() && !ok {
-			continue
-		}
-		// Outside the height window (S4-01) the block would be rejected; a
-		// transaction that has aged out can never become valid again.
-		if !TransactionHeightInWindow(tx.GetHeight(), height) {
-			if tx.GetHeight() < height {
-				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+		judge := func() {
+			if tx.IsAddressReveal() && addressRevealStale(tx, height) {
+				return
 			}
-			continue
-		}
-		// A held transaction that does not pay for its slot is refused by every
-		// block check, and the account's delay cannot change: evict it. An
-		// approval whose transaction is not pending yet waits in the pool.
-		if heldPoolOf(tx) != heldNone {
-			if err := HeldTxRefusal(tx, nil); err != nil {
-				if tx.IsApproval() {
-					if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, nil, false); !ok {
-						continue
-					}
+			// One reveal per identity (a second would fail against the consumed
+			// commitment): the oldest bind, whatever it pays (KEYS-12). A reveal
+			// that cannot apply now is left out.
+			if _, ok := reveals[tx.Hash]; tx.IsRecoveryReveal() && !ok {
+				return
+			}
+			// Outside the height window (S4-01) the block would be rejected; a
+			// transaction that has aged out can never become valid again.
+			if !TransactionHeightInWindow(tx.GetHeight(), height) {
+				if tx.GetHeight() < height {
+					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				}
-				logger.GetLogger().Printf("dropping held transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				return
+			}
+			// A held transaction that does not pay for its slot is refused by every
+			// block check, and the account's delay cannot change: evict it. An
+			// approval whose transaction is not pending yet waits in the pool.
+			if heldPoolOf(tx) != heldNone {
+				if err := HeldTxRefusal(tx, nil); err != nil {
+					if tx.IsApproval() {
+						if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, nil, false); !ok {
+							return
+						}
+					}
+					logger.GetLogger().Printf("dropping held transaction %s from pool: %v", tx.Hash.GetHex(), err)
+					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+					return
+				}
+			}
+			// A lock outside the schedule never verifies again (stage 2C).
+			if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-				continue
+				return
 			}
-		}
-		// A lock outside the schedule never verifies again (stage 2C).
-		if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
-			logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// A policy transaction of an account whose policy took force since
-		// it was pooled never applies again (stage 2C): Verify refuses it.
-		if err := PolicyChangeRefusal(tx); err != nil {
-			logger.GetLogger().Printf("dropping policy transaction %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// A lock of an account whose policy took force since it was pooled
-		// never applies again (stage 2C final, M-1): the block check refuses
-		// it (LockRefusal), and a policy in force cannot be lifted.
-		if err := LockRefusal(tx); err != nil {
-			logger.GetLogger().Printf("dropping lock %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// A deployment from an escrow or multisig account can never execute and
-		// the account cannot be converted back, so this is permanent: drop it
-		// rather than let it fail validation on every block attempt.
-		if err := ValidateContractDeployment(tx); err != nil {
-			logger.GetLogger().Printf("dropping deployment %s from pool: %v",
+			// A policy transaction of an account whose policy took force since
+			// it was pooled never applies again (stage 2C): Verify refuses it.
+			if err := PolicyChangeRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping policy transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// A lock of an account whose policy took force since it was pooled
+			// never applies again (stage 2C final, M-1): the block check refuses
+			// it (LockRefusal), and a policy in force cannot be lifted.
+			if err := LockRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping lock %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// A deployment from an escrow or multisig account can never execute and
+			// the account cannot be converted back, so this is permanent: drop it
+			// rather than let it fail validation on every block attempt.
+			if err := ValidateContractDeployment(tx); err != nil {
+				logger.GetLogger().Printf("dropping deployment %s from pool: %v",
+					tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// A DEX order naming a contract that is not a registered token is
+			// skipped by execution, its fee paid for nothing (audit 2026-12-05
+			// EVM-05): drop it, as pool admission refuses it.
+			if err := DexOrderRefusal(tx); err != nil {
+				if errors.Is(err, ErrLocalStorage) {
+					// This node could not read its state: hold the order back,
+					// it says nothing about the order.
+					logger.GetLogger().Printf("holding DEX order %s back: %v", tx.Hash.GetHex(), err)
+					return
+				}
+				logger.GetLogger().Printf("dropping DEX order %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
+				!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
+				return
+			}
+			// A key registration that can never verify again leaves the pool
+			// (final review I1): held back, it broke the next candidate.
+			if err := transactionsDefinition.KeyRegistrationDead(tx, height-1, common.IsPaused(), common.IsPaused2()); err != nil {
+				logger.GetLogger().Printf("dropping key registration %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// One own staking operation per sender and delegated account (the
+			// block check refuses a second; pacing fails it when applied): a
+			// later one waits pooled. Held, it will still be refused by pacing
+			// in the next blocks, until the first one's pacing period ends.
+			op, isOwnOp := ownStakeOp(tx)
+			if isOwnOp && ownStakeOps[op] {
+				return
+			}
+			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
+				return
+			}
+			if isOwnOp {
+				ownStakeOps[op] = true
+			}
+			target, isCancellation := tx.CancellationTarget()
+			if !isCancellation {
+				kept = append(kept, tx)
+				return
+			}
+			_, err := validateEscrowCancellation(tx, height)
+			if err == nil {
+				if cancelled[target] {
+					return
+				}
+				cancelled[target] = true
+				kept = append(kept, tx)
+				return
+			}
+			if errors.Is(err, ErrEscrowAlreadyMatured) {
+				// Unusable at every future height; keeping it would re-poison
+				// every subsequent block.
+				logger.GetLogger().Printf("dropping cancellation %s from pool: %v",
+					tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// Possibly transient (e.g. the target's block has not been processed
+			// here yet): hold it back from this block, but leave it pooled.
+			logger.GetLogger().Printf("holding back cancellation %s: %v",
 				tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
 		}
-		// A DEX order naming a contract that is not a registered token is
-		// skipped by execution, its fee paid for nothing (audit 2026-12-05
-		// EVM-05): drop it, as pool admission refuses it.
-		if err := DexOrderRefusal(tx); err != nil {
-			if errors.Is(err, ErrLocalStorage) {
-				// This node could not read its state: hold the order back,
-				// it says nothing about the order.
-				logger.GetLogger().Printf("holding DEX order %s back: %v", tx.Hash.GetHex(), err)
-				continue
-			}
-			logger.GetLogger().Printf("dropping DEX order %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
+		if err := GuardLocalFault(judge); err != nil {
+			heldBack++
+			fault = err
 		}
-		if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
-			!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
-			continue
-		}
-		// A key registration that can never verify again leaves the pool
-		// (final review I1): held back, it broke the next candidate.
-		if err := transactionsDefinition.KeyRegistrationDead(tx, height-1, common.IsPaused(), common.IsPaused2()); err != nil {
-			logger.GetLogger().Printf("dropping key registration %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// One own staking operation per sender and delegated account (the
-		// block check refuses a second; pacing fails it when applied): a
-		// later one waits pooled. Held, it will still be refused by pacing
-		// in the next blocks, until the first one's pacing period ends.
-		op, isOwnOp := ownStakeOp(tx)
-		if isOwnOp && ownStakeOps[op] {
-			continue
-		}
-		if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
-			continue
-		}
-		if isOwnOp {
-			ownStakeOps[op] = true
-		}
-		target, isCancellation := tx.CancellationTarget()
-		if !isCancellation {
-			kept = append(kept, tx)
-			continue
-		}
-		_, err := validateEscrowCancellation(tx, height)
-		if err == nil {
-			if cancelled[target] {
-				continue
-			}
-			cancelled[target] = true
-			kept = append(kept, tx)
-			continue
-		}
-		if errors.Is(err, ErrEscrowAlreadyMatured) {
-			// Unusable at every future height; keeping it would re-poison
-			// every subsequent block.
-			logger.GetLogger().Printf("dropping cancellation %s from pool: %v",
-				tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// Possibly transient (e.g. the target's block has not been processed
-		// here yet): hold it back from this block, but leave it pooled.
-		logger.GetLogger().Printf("holding back cancellation %s: %v",
-			tx.Hash.GetHex(), err)
 	}
+	noteProducerFilterFault(heldBack, "transaction(s)", fault)
 	return withoutRevealsOfRegistrants(kept)
 }
 
@@ -396,14 +408,15 @@ func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
 		return false
 	}
 	if _, counted := newKeys[sender]; !counted {
-		newKeys[sender] = 0
-		// AUD5-3A: read error handled in task 2 (held back)
 		held, err := pubkeys.LoadAddressesAsOf(tx.GetSenderAddress(), asOf)
+		// A failed read is a local fault (AUD5-3A-2), raised before anything
+		// is marked: the filter's guard holds the transaction back.
+		transactionsDefinition.RaiseRegistryFault(err)
 		if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
-			delete(newKeys, sender)
 			logger.GetLogger().Printf("holding back key registration %s: cannot read the key registry: %v", tx.Hash.GetHex(), err)
 			return false
 		}
+		newKeys[sender] = 0
 		if err == nil {
 			newKeys[sender] = len(held)
 		}
@@ -801,9 +814,11 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 		// Keys as of the parent block (S3-06): the check and apply passes see
 		// different live registries (this block's own registrations land in
 		// between), and the check used to be skipped altogether while syncing.
-		// AUD5-3A: read error handled in task 2 (refused here)
+		// A failed read is a local fault, never a refusal (AUD5-3A-2).
 		if operational && amount > 0 {
-			if has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1); kerr != nil || !has {
+			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1)
+			transactionsDefinition.RaiseRegistryFault(kerr)
+			if kerr != nil || !has {
 				logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: CheckStakingTransaction")
 				return false
 			}

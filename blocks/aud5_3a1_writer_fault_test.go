@@ -99,6 +99,10 @@ func TestWritersWriteNothingOnReadFault(t *testing.T) {
 		{"unregisterPubKey", common.PubKeyBytesMerkleTrieDBPrefix, func() error { return unregisterPubKey(k1.Address, id) }},
 		{"UnregisterPubKeysAboveHeight", common.SchemeBreaksDBPrefix, func() error { return UnregisterPubKeysAboveHeight(5, 60) }},
 		{"UnregisterPubKeysAboveHeight/PS", common.RetiredSchemesDBPrefix, func() error { return UnregisterPubKeysAboveHeight(26, 60) }},
+		// A journal entry (PJ) that cannot be read (AUD5-3A-2, Task 1 review
+		// minor): the per-height undo stops at it, the entry kept, nothing
+		// undone.
+		{"UnregisterPubKeysAtHeight/PJ", common.PubKeyRegistrationJournalDBPrefix, func() error { return UnregisterPubKeysAtHeight(12) }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -112,6 +116,26 @@ func TestWritersWriteNothingOnReadFault(t *testing.T) {
 			requireSameRegistry(t, c.name, before)
 		})
 	}
+
+	// The whole-journal sweep with its first entry unreadable: the scheme
+	// records above the target are dropped first (they were readable), then
+	// the sweep stops at the entry - every journal entry and every key
+	// record is kept. The caller, a rewind past its loads, stops the node.
+	t.Run("UnregisterPubKeysAboveHeight/PJ sweep", func(t *testing.T) {
+		// A registration above every scheme record, so the sweep from 31
+		// has a journal entry to read and no scheme record to cut.
+		if err := registerPubKeyAtHeight(testKey(t, id, 0x54, true), 35, common.SigName(), common.SigName2()); err != nil {
+			t.Fatal(err)
+		}
+		before := registrySnapshot(t)
+		restore := database.FailReadsForTest(common.PubKeyRegistrationJournalDBPrefix)
+		err := UnregisterPubKeysAboveHeight(31, 31+journalPerHeightScanLimit+1)
+		restore()
+		if !errors.Is(err, pubkeys.ErrRegistryRead) {
+			t.Fatalf("err = %v, want ErrRegistryRead", err)
+		}
+		requireSameRegistry(t, "the sweep stopped at an unreadable journal entry", before)
+	})
 
 	// The earlier entries are still there, readable.
 	if b, err := database.MainDB.Get(common.SchemeBreaksDBPrefix[:]); err != nil || len(b) != 18 {

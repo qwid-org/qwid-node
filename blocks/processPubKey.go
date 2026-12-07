@@ -312,7 +312,9 @@ func keyRegistrationSlots(tx transactionsDefinition.Transaction, pk common.PubKe
 // the parent under the parent's schemes (Transaction.VoucherKeyAsOf), as
 // Verify authenticated it. Key registrations (keyRegistrationSlots) and
 // locks (stage 2C) record it; what names what is being recorded, for the
-// log. Errs to voiding (BothSlots) where the key cannot be read.
+// log. Errs to voiding (BothSlots) where the key is not there; a failed
+// read of the registry is a local fault, never a guessed mask (AUD5-3A-2:
+// the StorageError panic, recovered by block application).
 func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock Block, what string) byte {
 	sender := tx.GetSenderAddress()
 	slot := tx.SignatureSlot()
@@ -326,6 +328,7 @@ func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock 
 			lastBlock.GetHeader().Height, what, err)
 		return pubkeys.BothSlots
 	}
+	// VoucherKeyAsOf raises a failed read of the registry (AUD5-3A-2).
 	voucher, err := tx.VoucherKeyAsOf(sigName, sigName2, height-1)
 	if err != nil {
 		// Verify authenticated the transaction with this very key, so this
@@ -335,8 +338,8 @@ func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock 
 		return pubkeys.BothSlots
 	}
 	inherited, err := pubkeys.InheritedSlots(voucher.Address.GetBytes(), height)
+	transactionsDefinition.RaiseRegistryFault(err)
 	if err != nil {
-		// AUD5-3A: read error handled in task 2 (errs to voiding, like a missing key)
 		logger.GetLogger().Printf("WARNING: cannot read the registration of the signing key of %s for %s: %v; voidable by any break",
 			sender.GetHex(), what, err)
 		return pubkeys.BothSlots
@@ -486,6 +489,10 @@ func journalPubKeyRegistration(height int64, derived, mainAddr common.Address, r
 	}
 }
 
+// pubKeyJournalKeyLen is the length of a pubkey registration journal key:
+// the PJ prefix, the height (8 bytes) and the registered key's id.
+const pubKeyJournalKeyLen = 2 + 8 + common.AddressLength
+
 // UnregisterPubKeysAtHeight undoes every pubkey registration the journal records
 // for the given block height, called from RemoveBlockFromDB during a rewind so an
 // orphaned branch's registrations do not persist and shadow the canonical chain
@@ -498,9 +505,8 @@ func UnregisterPubKeysAtHeight(height int64) error {
 	if err != nil {
 		return fmt.Errorf("%w: pubkey journal scan at height %d: %w", pubkeys.ErrRegistryRead, height, err)
 	}
-	const keyLen = 2 + 8 + common.AddressLength
 	for _, k := range keys {
-		if len(k) != keyLen {
+		if len(k) != pubKeyJournalKeyLen {
 			continue
 		}
 		if err := undoJournalEntry(k); err != nil {
@@ -513,9 +519,8 @@ func UnregisterPubKeysAtHeight(height int64) error {
 // undoJournalEntry undoes the registration one journal key records and
 // deletes the key. A malformed entry is deleted; a failed read keeps it.
 func undoJournalEntry(k []byte) error {
-	const keyLen = 2 + 8 + common.AddressLength
 	var derived common.Address
-	copy(derived.ByteValue[:], k[10:keyLen])
+	copy(derived.ByteValue[:], k[10:pubKeyJournalKeyLen])
 	mainB, found, gerr := database.MainDB.GetOptional(k)
 	if gerr != nil {
 		return fmt.Errorf("%w: pubkey journal entry %x: %w", pubkeys.ErrRegistryRead, k, gerr)
@@ -557,9 +562,13 @@ func undoPubKeyRegistration(derived common.Address, journalled []byte) error {
 // journal, which grows with the chain's history (S9-04).
 //
 // It returns the first failed read (ErrRegistryRead, AUD5-3A-1) and stops
-// there: a failed read writes nothing (the scheme-break and retired-scheme
-// records are read first), and the caller, a rewind after its loads, stops
-// the node on it.
+// there. A failed read of the scheme-break (PB) or retired-scheme (PS) record
+// writes nothing: both are read before either is written. A failed read
+// after them - of the journal or of a key's records - leaves the scheme
+// records already cut to target and the registrations undone before it
+// undone: a partly rewound registry. The caller, a rewind after its native
+// loads, stops the node on any such error (fatal, as every failure past a
+// rewind's checks), and start-up falls back to the last persist point.
 func UnregisterPubKeysAboveHeight(target, top int64) error {
 	// Both scheme records are read before either is written.
 	if err := pubkeys.SchemeRecordsReadable(); err != nil {
@@ -596,12 +605,11 @@ func UnregisterPubKeysAboveHeight(target, top int64) error {
 	if err != nil {
 		return fmt.Errorf("%w: pubkey journal sweep: %w", pubkeys.ErrRegistryRead, err)
 	}
-	const keyLen = 2 + 8 + common.AddressLength
 	// Journal keys carry little-endian heights, so the scan is in no height
 	// order: sort it, highest first.
 	above := keys[:0]
 	for _, k := range keys {
-		if len(k) == keyLen && common.GetInt64FromByte(k[2:10]) > target {
+		if len(k) == pubKeyJournalKeyLen && common.GetInt64FromByte(k[2:10]) > target {
 			above = append(above, k) // at or below the target stays canonical
 		}
 	}

@@ -147,19 +147,23 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 		return nil
 	}
 	sender := tx.GetSenderAddress()
-	// AUD5-3A: read error handled in task 2: a failed registry read judges
-	// nothing - the transaction is not dead, it stays pooled.
+	// A failed registry read judges nothing: it is raised
+	// (RaiseRegistryFault), and the producer filter and the post-block
+	// cleanup, under blocks.GuardLocalFault, keep the transaction pooled.
 	if bound, err := keyBoundElsewhere(keyID, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
 		return nil
 	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
 	inForce, err := keyInForce(keyID, sender, asOf)
 	if err != nil {
+		RaiseRegistryFault(err)
 		return nil
 	}
 	unopened, err := identityUnopened(sender, asOf)
 	if err != nil {
+		RaiseRegistryFault(err)
 		return nil
 	}
 	if !tx.IsCommitmentRegistration() {
@@ -177,9 +181,9 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 		}
 	}
 	if !inForce {
-		// AUD5-3A: read error handled in task 2 (not judged: stays pooled)
 		held, herr := pubkeys.LoadAddressesAsOf(sender, asOf)
 		if herr != nil && !errors.Is(herr, pubkeys.ErrKeyNotFound) {
+			RaiseRegistryFault(herr)
 			return nil
 		}
 		if herr == nil && len(held) >= common.MaxKeysPerIdentity {
@@ -190,10 +194,12 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 }
 
 // keyInForceFor reports whether the key with id keyID is in force for
-// identity as of asOf (its record names identity and no break voided it).
+// identity as of asOf (its record names identity and no break voided it). A
+// failed read is raised (RaiseRegistryFault): the answer decides whether a
+// block registers the key (RegisteredKeyID).
 func keyInForceFor(keyID, identity common.Address, asOf int64) bool {
-	// AUD5-3A: read error handled in task 2 (a read error is "not in force")
 	inForce, err := keyInForce(keyID, identity, asOf)
+	RaiseRegistryFault(err)
 	return err == nil && inForce
 }
 
@@ -217,8 +223,8 @@ func (tx *Transaction) vouchedRefusal(sender, keyID common.Address, alreadyInFor
 	if alreadyInForce {
 		return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
 	}
-	// AUD5-3A: read error handled in task 2 (refused here)
 	if bound, err := keyBoundElsewhere(keyID, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
 		return err
 	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())

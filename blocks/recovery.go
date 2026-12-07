@@ -7,7 +7,6 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
-	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
@@ -144,10 +143,12 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 // without a key in force can send no other commitment registration (a
 // commitment change carries a registered key), so this is exactly the
 // registrations Verify accepted as openings - every one of a block, whatever
-// the earlier ones of the block applied.
+// the earlier ones of the block applied. A failed read of the registry is a
+// local fault (AUD5-3A-2), never an answer: the opening decides the key's
+// voidability and where the commitments go.
 func opensAccount(sender common.Address, height int64) bool {
-	// AUD5-3A: read error handled in task 2 (a read error is no opening: the key stays voidable)
 	_, err := pubkeys.LoadAddressesAsOf(sender, height-1)
+	transactionsDefinition.RaiseRegistryFault(err)
 	return errors.Is(err, pubkeys.ErrKeyNotFound)
 }
 
@@ -158,9 +159,7 @@ func opensAccount(sender common.Address, height int64) bool {
 // from the chain's. CheckBlockAndTransferFunds recovers the panic, the state
 // goes back to the parent, and nobody is judged (AUD5-3A-1).
 func raiseRegistryWriterFault(err error) {
-	if errors.Is(err, pubkeys.ErrRegistryRead) {
-		panic(stateDB.StorageError{Err: err})
-	}
+	transactionsDefinition.RaiseRegistryFault(err)
 }
 
 // settleCommitment makes a commitment change take effect: its spare address

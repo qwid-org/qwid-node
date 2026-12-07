@@ -61,9 +61,11 @@ func CommitmentRegistration(spare common.Address, recovery []byte) (common.Addre
 // commitments as of asOf: its next commitment registration is its OPENING
 // (stage 2B design section 2). Account state is read as it stands, as for the
 // spare rule: the parent's at the block check, the tip's at pool admission.
+// A failed read of the key registry is raised (RaiseRegistryFault): the
+// answer decides whether a key is voidable and a transaction held.
 func IdentityUnopened(identity common.Address, asOf int64) bool {
-	// AUD5-3A: read error handled in task 2 (a read error counts as opened: no opening)
 	unopened, err := identityUnopened(identity, asOf)
+	RaiseRegistryFault(err)
 	return err == nil && unopened
 }
 
@@ -122,8 +124,8 @@ func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, 
 	// An opening never takes a key bound to another identity (design
 	// sections 2 and 4): its pause flags are off, so a forger of a paused
 	// scheme could take keys of that scheme with it.
-	// AUD5-3A: read error handled in task 2 (refused here)
 	if bound, err := keyBoundElsewhere(keyID, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
 		return err
 	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
@@ -295,10 +297,7 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 	}
 	// Registered to the sender already: nothing to recover with it.
 	stored, err := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf)
-	if errors.Is(err, pubkeys.ErrRegistryRead) {
-		// AUD5-3A: read error handled in task 2 (refused here)
-		return common.Address{}, account.Account{}, err
-	}
+	RaiseRegistryFault(err)
 	if err == nil && bytes.Equal(stored.MainAddress.GetBytes(), sender.GetBytes()) {
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key is already registered")
 	}
@@ -306,8 +305,8 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 	// design section 4): a key never moves, so this reveal can never apply
 	// (RevealCanNeverApply). Wallets check before they publish the secret
 	// (recoveryplan asks the node through PUBA).
-	// AUD5-3A: read error handled in task 2 (refused here)
 	if bound, err := keyBoundElsewhere(pkAddr, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
 		return common.Address{}, account.Account{}, err
 	} else if bound {
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key %s is bound to another identity", pkAddr.GetHex())
@@ -340,8 +339,10 @@ var ErrRevealNoAccount = errors.New("no account for")
 // its bind gone or expired, its account opened, its key registered to it or
 // bound to another identity - rather than not yet (bind immature, no
 // account).
+//
+// A failed registry read never reaches it - RevealBindHeight raises it
+// (RaiseRegistryFault) - and would judge nothing: the reveal is kept.
 func RevealCanNeverApply(err error) bool {
-	// AUD5-3A: read error handled in task 2 (a failed registry read judges nothing: the reveal is kept)
 	return err != nil && !errors.Is(err, ErrRevealBindImmature) && !errors.Is(err, ErrRevealNoAccount) &&
 		!errors.Is(err, pubkeys.ErrRegistryRead)
 }
@@ -376,8 +377,8 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 		if err != nil {
 			return account.RecoveryBind{}, err
 		}
-		// AUD5-3A: read error handled in task 2 (refused here)
 		if bound, err := keyBoundElsewhere(oldID, sender, asOf); err != nil {
+			RaiseRegistryFault(err)
 			return account.RecoveryBind{}, err
 		} else if bound {
 			return account.RecoveryBind{}, fmt.Errorf("the revealed old key %s is bound to another identity", oldID.GetHex())
@@ -492,7 +493,7 @@ func addressRevealSchemeRefusal(oldScheme, sigName, sigName2 string, asOf int64)
 	}
 	retired, err := pubkeys.SchemeRetiredAsOf(oldScheme, asOf)
 	if err != nil {
-		// AUD5-3A: read error handled in task 2 (refused here)
+		RaiseRegistryFault(err)
 		return err
 	}
 	if !retired {
@@ -547,7 +548,7 @@ func AddressOpeningRefusal(sender common.Address, acc account.Account, asOf int6
 	if _, err := pubkeys.LoadAddressesAsOf(sender, asOf); err == nil {
 		return fmt.Errorf("%s has registered keys; it recovers through its commitments", sender.GetHex())
 	} else if !errors.Is(err, pubkeys.ErrKeyNotFound) {
-		// AUD5-3A: read error handled in task 2 (refused here)
+		RaiseRegistryFault(err)
 		return err
 	}
 	if acc.HasCommitments() {
@@ -567,8 +568,8 @@ func hasSpareCover(identity common.Address, asOf int64) bool {
 			return true
 		}
 	}
-	// AUD5-3A: read error handled in task 2 (a read error is no cover)
 	has, err := pubkeys.HasOperatorKeysAsOf(identity, asOf)
+	RaiseRegistryFault(err)
 	return err == nil && has
 }
 

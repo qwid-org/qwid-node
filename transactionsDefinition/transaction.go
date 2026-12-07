@@ -2,7 +2,6 @@ package transactionsDefinition
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -580,8 +579,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	}
 	// If operator staking transaction, verify both pubkeys are registered
 	if n > 0 && n < 256 && len(tx.TxData.OptData) > 0 && tx.GetData().Amount > 0 {
-		// AUD5-3A: read error handled in task 2 (refused here)
-		if has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf); err != nil || !has {
+		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf)
+		RaiseRegistryFault(err)
+		if err != nil || !has {
 			logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: Verify")
 			return false
 		}
@@ -731,8 +731,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			// and no length-matched lookup is possible. Best effort: take the
 			// newest key registered in this slot.
 			var err error
-			// AUD5-3A: read error handled in task 2 (refused here)
 			pkp, err = pubkeys.LoadPubKeyWithPrimaryAsOf(senderAddr, primary, asOf)
+			RaiseRegistryFault(err)
 			if err != nil {
 				logger.GetLogger().Println("Verify: cannot load sender pubkey from DB:", err)
 				logger.GetLogger().Println("  Sender address:", senderAddr.GetHex())
@@ -741,8 +741,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			}
 		} else {
 			var err error
-			// AUD5-3A: read error handled in task 2 (refused here)
 			pkp, err = pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(senderAddr, primary, expLen, asOf)
+			RaiseRegistryFault(err)
 			if err != nil {
 				// Deliberately NOT falling back to "any key in this slot". Key
 				// length identifies the scheme here, so a key of a different
@@ -804,11 +804,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		addressMatch := false
 		resolvedFromRegistry := false
 		stored, lerr := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf)
-		if errors.Is(lerr, pubkeys.ErrRegistryRead) {
-			// AUD5-3A: read error handled in task 2 (refused here)
-			logger.GetLogger().Printf("Verify: cannot read the key registry: %v", lerr)
-			return false
-		}
+		RaiseRegistryFault(lerr)
 		if lerr == nil && bytes.Equal(stored.MainAddress.GetBytes(), senderAddr.GetBytes()) {
 			addressMatch = true
 			resolvedFromRegistry = true
@@ -820,8 +816,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// registration, nor a reveal (revealedKey). Takeover by a
 		// registration signed with the key itself is gone; a squatter needs
 		// a forged proof of possession.
-		// AUD5-3A: read error handled in task 2 (refused here)
-		if bound, berr := keyBoundElsewhere(pkAddr, senderAddr, asOf); berr != nil || bound {
+		bound, berr := keyBoundElsewhere(pkAddr, senderAddr, asOf)
+		RaiseRegistryFault(berr)
+		if berr != nil || bound {
 			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
 				logger.GetLogger().Printf("Verify: key %s enclosed by %s is bound to another identity%s",
 					pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
@@ -832,12 +829,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// applied (F-TX-04): a registration over the limit used to verify and
 		// then invalidate the block that carried it.
 		if !resolvedFromRegistry {
-			// AUD5-3A: read error handled in task 2 (refused here)
 			held, herr := pubkeys.LoadAddressesAsOf(senderAddr, asOf)
-			if errors.Is(herr, pubkeys.ErrRegistryRead) {
-				logger.GetLogger().Printf("Verify: cannot read the key registry: %v", herr)
-				return false
-			}
+			RaiseRegistryFault(herr)
 			if herr == nil && len(held) >= common.MaxKeysPerIdentity {
 				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
 					logger.GetLogger().Printf("Verify: sender %s already holds the maximum %d keys%s",
@@ -1001,8 +994,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// "LengthPublicKey: 66576 len(pubkey): 1793" — a signature made with the
 		// spare checked against the primary's key.
 		if expLen, lerr := oqs.PubKeyLength(signingSchemeName(primary, sigName, sigName2)); lerr == nil && len(pkb) != expLen {
-			// AUD5-3A: read error handled in task 2 (refused here)
 			signer, serr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(senderAddr, primary, expLen, asOf)
+			RaiseRegistryFault(serr)
 			if serr != nil {
 				logger.GetLogger().Printf("  cannot verify: the transaction is signed with %s but sender %s has no registered %s key (%d bytes): %v",
 					signingSchemeName(primary, sigName, sigName2), senderAddr.GetHex(),
@@ -1179,8 +1172,11 @@ func voucherKeyAsOf(sender common.Address, primary bool, sigName, sigName2 strin
 	if err != nil {
 		return common.PubKey{}, err
 	}
-	// AUD5-3A: read error handled in task 2 (callers refuse on any error)
-	return pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, asOf)
+	// A failed read is raised (RaiseRegistryFault): Verify must not refuse,
+	// and block application must not record a guessed mask, on it.
+	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, asOf)
+	RaiseRegistryFault(err)
+	return pk, err
 }
 
 // VoucherKeyAsOf is the key a vouched registration was authenticated with

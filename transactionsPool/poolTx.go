@@ -493,6 +493,16 @@ func (tp *TransactionPool) BlockTransactionByHash(hash []byte) {
 	tp.bannedTransactions[h] = common.NumberWhenWillBan
 }
 
+// BanCount is how many times hash was ban-counted (BanTransactionByHash;
+// NumberWhenWillBan once blocked), 0 for a hash never banned.
+func (tp *TransactionPool) BanCount(hash []byte) int {
+	h := [common.HashLength]byte{}
+	copy(h[:], hash)
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return tp.bannedTransactions[h]
+}
+
 func (tp *TransactionPool) TransactionExists(hash []byte) bool {
 	h := [common.HashLength]byte{}
 	copy(h[:], hash)

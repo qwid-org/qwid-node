@@ -246,8 +246,10 @@ func ProofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
 		return true // no known spare scheme: no second factor to require
 	}
 	eligible, err := pubkeys.SecondFactorKeysAsOf(tx.GetSenderAddress(), false, len2, lastBlock.GetHeader().Height)
+	// A failed read decides nothing about the proof - it changes the price
+	// and the vote tallies: a local fault (AUD5-3A-2).
+	transactionsDefinition.RaiseRegistryFault(err)
 	if err != nil {
-		// AUD5-3A: read error handled in task 2 (the proof does not count)
 		return false
 	}
 	if len(eligible) == 0 {
@@ -391,7 +393,19 @@ func AuthorizeOracleProofSigners(proofs [][]byte, height int64) error {
 // And a proof must name the candidate's ancestry (GENESIS-03,
 // ProofAncestryRefusal): one built on a block our chain has since replaced
 // would get the candidate refused.
-func AuthorizedOracleProofs(proofs [][]byte, lastBlock Block) [][]byte {
+//
+// A failed read of the key registry while filtering (AUD5-3A-2) keeps no
+// proof: the candidate carries none rather than one this node could not
+// judge, and the fault is logged at most once a minute.
+func AuthorizedOracleProofs(proofs [][]byte, lastBlock Block) (kept [][]byte) {
+	if err := GuardLocalFault(func() { kept = authorizedOracleProofs(proofs, lastBlock) }); err != nil {
+		noteProducerFilterFault(len(proofs), "oracle proof(s)", err)
+		return [][]byte{}
+	}
+	return kept
+}
+
+func authorizedOracleProofs(proofs [][]byte, lastBlock Block) [][]byte {
 	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(filterProofsOnAncestry(proofs, lastBlock), lastBlock), lastBlock), decodeProof, operatorOfBlockAt(lastBlock.GetHeader().Height+1)))
 }
 
