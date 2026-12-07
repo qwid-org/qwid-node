@@ -1,6 +1,8 @@
 package services
 
 import (
+	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -64,4 +66,32 @@ func TestRewindOntoAlteredNativeSnapshotIsFatal(t *testing.T) {
 		_, err := blocks.LoadBlock(h)
 		require.NoError(t, err, "block %d was removed", h)
 	}
+}
+
+// Stage 2D final review m-2: a start-up whose own rewind is refused stops
+// with the store-unusable class - never goes on at a height the reset did
+// not produce (the node ran at height 0 with the state of another height).
+// Here the walk accepts tip-1 and the reset's read of SC+(tip-1) fails.
+func TestStartUpStopsWhenItsRewindIsRefused(t *testing.T) {
+	r, _ := startupBelowTip(t, 0)
+	var reads atomic.Int32
+	t.Cleanup(blocks.FailStateCommitReadForTest(func(h int64) error {
+		if h == r.Tip()-1 && reads.Add(1) == 2 {
+			return errors.New("injected read failure of the rewind target's marker")
+		}
+		return nil
+	}))
+	before := wiredchain.EVMDump(t)
+
+	h, err := checkMainChain()
+
+	require.Equal(t, int32(2), reads.Load(), "setup: the reset never read SC+(tip-1)")
+	require.True(t, errors.Is(err, errEVMStoreUnusable), "error %v", err)
+	require.Equal(t, int64(-1), h)
+	msg, stop := startupStopMessage(err)
+	require.True(t, stop)
+	require.Contains(t, msg, "unreadable right now")
+	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a start-up whose rewind was refused")
+	_, loadErr := blocks.LoadBlock(r.Tip())
+	require.NoError(t, loadErr, "start-up removed blocks")
 }

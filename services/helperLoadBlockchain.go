@@ -130,7 +130,8 @@ var errChainHeightUnreadable = errors.New("cannot read the chain height")
 
 // errEVMStoreUnusable: start-up could not use the EVM state store - not open,
 // broken by a failed write, or a read failing twice (stage 2D, Task 7 fix
-// round 1). Like errChainHeightUnreadable it says nothing about the chain:
+// round 1) - or start-up's own rewind was refused or failed (final review
+// m-2), which leaves no height the state belongs to. Like errChainHeightUnreadable it says nothing about the chain:
 // no rewind is proposed and the database is never offered for deletion.
 var errEVMStoreUnusable = errors.New("cannot use the EVM state store")
 
@@ -235,8 +236,11 @@ func checkMainChain() (int64, error) {
 		good := h
 		if good != height || good != e {
 			logger.GetLogger().Println("local chain tip inconsistent - rewinding from", height, "to", good)
-			ResetAccountsAndBlocksSync(good)
-			good = common.GetHeight()
+			landed, ok := rewindAtStartup(good)
+			if !ok {
+				return -1, fmt.Errorf("%w: the start-up rewind from %d to %d was refused or failed", errEVMStoreUnusable, height, good)
+			}
+			good = landed
 		} else {
 			// A block cut short by a crash may have changed the escrow and
 			// multisig pools without being stored (F3-07); a rewind does
@@ -256,8 +260,10 @@ func checkMainChain() (int64, error) {
 	}
 	logger.GetLogger().Println("no consistent chain tip within", common.MaxStartupRewind,
 		"blocks below", height, "- rewinding to", target, "and leaving the rest to sync")
-	ResetAccountsAndBlocksSync(target)
-	h := common.GetHeight()
+	h, ok := rewindAtStartup(target)
+	if !ok {
+		return -1, fmt.Errorf("%w: the start-up rewind from %d to %d was refused or failed", errEVMStoreUnusable, height, target)
+	}
 	if err := installTipSchemes(h); err != nil {
 		return h, err
 	}
