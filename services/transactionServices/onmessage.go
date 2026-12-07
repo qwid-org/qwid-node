@@ -236,6 +236,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		// drained, and block application starved for CPU. Two cores are left
 		// free for the apply path and the other services.
 		var resMutex sync.Mutex
+		// Copies of one hash in this frame are judged one after the other
+		// (AUD5-3A-7 fix round 1): a second copy sees what the first left -
+		// the mark of a provisional body it may replace, or a verified body
+		// - instead of racing it for the expectation and being dropped as
+		// unsolicited.
+		var hashLocks sync.Map
 		var wg sync.WaitGroup
 		jobs := make(chan []byte, 2*common.MaxNumberTransactionInChunk)
 		workers := runtime.NumCPU() - 2
@@ -289,6 +295,9 @@ func OnMessage(addr [4]byte, m []byte) {
 						// (NETWORK-02).
 						t.ClearUnsignedFields()
 						h := t.Hash.GetBytes()
+						hl, _ := hashLocks.LoadOrStore(string(h), &sync.Mutex{})
+						hl.(*sync.Mutex).Lock()
+						defer hl.(*sync.Mutex).Unlock()
 						if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h) {
 							resMutex.Lock()
 							skippedExisting++
@@ -427,8 +436,12 @@ func OnMessage(addr [4]byte, m []byte) {
 						// from the expected set above (H5), filled only from the
 						// lists of authentic headers (S2-05), which is the bound
 						// NP-C6 needed. A full provisional set stores nothing and
-						// puts the expectation back (ruling R6).
-						stored, full, err := transactionsPool.PoolsTx.StoreProvisionalBody(t, maxProvisionalBodies())
+						// puts the expectation back (ruling R6); the run and the
+						// fallback slots have separate shares, the run's
+						// reserved (fix round 1). The frame's source is
+						// recorded as the supplier (ruling R17).
+						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr}
+						stored, full, err := transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
 						if err != nil {
 							resMutex.Lock()
 							storeFailures++
@@ -444,7 +457,9 @@ func OnMessage(addr [4]byte, m []byte) {
 								rearm()
 								provisionalFull++
 							} else {
-								// A copy that verified was stored meanwhile.
+								// D0 holds a body already - a copy that verified,
+								// or an earlier provisional copy: the first
+								// stored copy stands.
 								skippedExisting++
 							}
 							resMutex.Unlock()

@@ -384,26 +384,145 @@ func TestBatchKeyRegistrationBodyStaysAndApplies(t *testing.T) {
 	}
 }
 
-// otherSyncPeer: a live claim of another source, the highest first; none
-// when the only claims are the excluded peer's or expired.
+// otherSyncPeer (ruling R17): a live claim above our height from a source
+// not excluded; the candidates are taken in turn, never the highest claim
+// first; none when every claim is excluded, expired or not ahead.
 func TestOtherSyncPeer(t *testing.T) {
 	withN01Node(t)
-	if _, ok := otherSyncPeer(requestedPeer); ok {
+	server := map[[4]byte]bool{requestedPeer: true}
+	if _, ok := otherSyncPeer(80, server); ok {
 		t.Fatal("a peer was found with no claims")
 	}
 	claimHeight(requestedPeer, 100)
-	if _, ok := otherSyncPeer(requestedPeer); ok {
+	if _, ok := otherSyncPeer(80, server); ok {
 		t.Fatal("the excluded peer was returned")
 	}
+	claimHeight(otherPeer, 80)
+	if _, ok := otherSyncPeer(80, server); ok {
+		t.Fatal("a peer not ahead of us was returned")
+	}
 	claimHeight(otherPeer, 90)
-	claimHeight(provisionalSupplier, 95)
-	if got, ok := otherSyncPeer(requestedPeer); !ok || got != provisionalSupplier {
-		t.Fatalf("otherSyncPeer = %v %v, want the highest other claim", got, ok)
+	claimHeight(provisionalSupplier, 1000)
+	seen := map[[4]byte]int{}
+	for i := 0; i < 4; i++ {
+		got, ok := otherSyncPeer(80, server)
+		if !ok {
+			t.Fatal("no peer")
+		}
+		seen[got]++
+	}
+	if seen[otherPeer] != 2 || seen[provisionalSupplier] != 2 {
+		t.Fatalf("choices %v: want the two candidates in turn, the highest claim not preferred", seen)
+	}
+	both := map[[4]byte]bool{requestedPeer: true, provisionalSupplier: true}
+	for i := 0; i < 3; i++ {
+		if got, ok := otherSyncPeer(80, both); !ok || got != otherPeer {
+			t.Fatalf("otherSyncPeer = %v %v, want the one candidate not excluded", got, ok)
+		}
 	}
 	peerHeightClaimsMutex.Lock()
-	peerHeightClaims[provisionalSupplier] = peerHeightClaim{height: 95, timestamp: time.Now().Add(-2 * ClaimExpiryDuration)}
+	peerHeightClaims[otherPeer] = peerHeightClaim{height: 90, timestamp: time.Now().Add(-2 * ClaimExpiryDuration)}
 	peerHeightClaimsMutex.Unlock()
-	if got, ok := otherSyncPeer(requestedPeer); !ok || got != otherPeer {
-		t.Fatalf("otherSyncPeer = %v %v, want the live claim", got, ok)
+	if got, ok := otherSyncPeer(80, both); ok {
+		t.Fatalf("an expired claim was returned: %v", got)
+	}
+}
+
+// Ruling R17: the supplier of the bad body is recorded and not asked again,
+// even when it claims the highest height; the request goes to B. With the
+// batch's server and the supplier the only peers ahead, the request still
+// goes out (to the supplier - never lost).
+func TestReRequestAvoidsTheSupplier(t *testing.T) {
+	r := syncWiredRun(t, 3)
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	calls := recordBodyRequests(t)
+	charges := countSyncCharges(t)
+	claimHeight(requestedPeer, r.Tip()+5)
+	claimHeight(provisionalSupplier, r.Tip()+500)
+	claimHeight(otherPeer, r.Tip()+5)
+	genuine := confirmedTx(t, r.Above[1].TransactionsHashes[0])
+	h := genuine.Hash.GetBytes()
+	forgetConfirmed(t, genuine)
+
+	deliverBx(t, provisionalSupplier, true, badSignature(genuine))
+	if sup, ok := transactionsPool.PoolsTx.ProvisionalSupplier(h); !ok || sup != provisionalSupplier {
+		t.Fatalf("supplier %v %v not recorded", sup, ok)
+	}
+	r.C.Repool(t, r.Above[0])
+	syncBatch(t, r.Above[:2])
+	if got := common.GetHeight(); got >= r.P+2 {
+		t.Fatalf("the batch applied (height %d)", got)
+	}
+	if !requestedFrom(*calls, otherPeer, h) {
+		t.Fatalf("the hash was not asked for from B: %v", *calls)
+	}
+	if requestedFrom(*calls, provisionalSupplier, h) || requestedFrom(*calls, requestedPeer, h) {
+		t.Fatal("the hash was asked for from the supplier or the batch's server")
+	}
+
+	// Only the server and the supplier ahead: the request is not lost.
+	*calls = nil
+	peerHeightClaimsMutex.Lock()
+	delete(peerHeightClaims, otherPeer)
+	peerHeightClaimsMutex.Unlock()
+	deliverBx(t, provisionalSupplier, true, badSignature(genuine))
+	r.C.Repool(t, r.Above[0])
+	syncBatch(t, r.Above[:2])
+	if !requestedFrom(*calls, provisionalSupplier, h) {
+		t.Fatalf("with no third peer the request was not sent to the only other peer: %v", *calls)
+	}
+	if *charges != 0 {
+		t.Fatalf("%d charge(s)", *charges)
+	}
+}
+
+// Review test 6c: a provisional hash whose body block application dropped
+// is NOT loaded from the bad-transaction DB, even when a copy there would
+// verify: the batch waits for the re-request; the genuine answer applies it.
+func TestProvisionalHashWaitsForReRequestOverBadDBCopy(t *testing.T) {
+	r := syncWiredRun(t, 3)
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	calls := recordBodyRequests(t)
+	charges := countSyncCharges(t)
+	claimHeight(requestedPeer, r.Tip()+5)
+	claimHeight(otherPeer, r.Tip()+5)
+	genuine := confirmedTx(t, r.Above[1].TransactionsHashes[0])
+	h := genuine.Hash.GetBytes()
+	forgetConfirmed(t, genuine)
+	if err := genuine.StoreToDBPoolTx(common.BadTransactionDBPrefix[:]); err != nil {
+		t.Fatal(err)
+	}
+	deliverBx(t, provisionalSupplier, true, badSignature(genuine))
+	r.C.Repool(t, r.Above[0])
+	syncBatch(t, r.Above[:2]) // fails on the provisional body, which is dropped
+	// retry syncs block P+2 again from wherever the failed batch left us.
+	retry := func() {
+		if common.GetHeight() == r.P+1 {
+			syncBatch(t, r.Above[1:2])
+			return
+		}
+		r.C.Repool(t, r.Above[0])
+		syncBatch(t, r.Above[:2])
+	}
+	for i := 0; i < 2; i++ {
+		*calls = nil
+		retry()
+		if !requestedFrom(*calls, requestedPeer, h) && !requestedFrom(*calls, otherPeer, h) {
+			t.Fatalf("retry %d did not reach block application's NOT FOUND for the hash: %v", i, *calls)
+		}
+		if got := common.GetHeight(); got >= r.P+2 {
+			t.Fatalf("the batch applied from the bad-transaction DB copy (height %d)", got)
+		}
+	}
+	if !transactionsDefinition.CheckFromDBPoolTx(common.BadTransactionDBPrefix[:], h) {
+		t.Fatal("setup: the bad-transaction DB copy is gone")
+	}
+	deliverBx(t, otherPeer, false, genuine)
+	retry()
+	if got := common.GetHeight(); got != r.P+2 {
+		t.Fatalf("the batch reached %d after the re-requested body, want %d", got, r.P+2)
+	}
+	if *charges != 0 {
+		t.Fatalf("%d charge(s)", *charges)
 	}
 }

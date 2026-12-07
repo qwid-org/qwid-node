@@ -2,6 +2,7 @@ package transactionServices
 
 import (
 	"bytes"
+	"sync/atomic"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -134,21 +135,82 @@ func TestIntrinsicBodyRearmsItsExpectation(t *testing.T) {
 	}
 }
 
-// R6: a full provisional set stores nothing and puts the expectation back.
+// fillMarks takes n provisional marks of the given share on hashes no body
+// has.
+func fillMarks(t *testing.T, n int, fromSlot bool, limit int) {
+	t.Helper()
+	origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: [4]byte{203, 0, 113, 9}}
+	for i := 0; i < n; i++ {
+		b := make([]byte, common.HashLength)
+		b[0], b[1], b[2], b[3] = 0xFE, byte(i>>16), byte(i>>8), byte(i)
+		if fromSlot {
+			b[4] = 1
+		}
+		if !transactionsPool.PoolsTx.MarkProvisional(b, origin, limit) {
+			t.Fatalf("mark %d refused below its share", i)
+		}
+	}
+}
+
+func withSlotShare(t *testing.T, n int) {
+	t.Helper()
+	saved := maxProvisionalSlotBodies
+	maxProvisionalSlotBodies = func() int { return n }
+	t.Cleanup(func() { maxProvisionalSlotBodies = saved })
+}
+
+func withRunShare(t *testing.T, n int) {
+	t.Helper()
+	saved := transactionsPool.ProvisionalRunShare
+	transactionsPool.ProvisionalRunShare = func() int { return n }
+	t.Cleanup(func() { transactionsPool.ProvisionalRunShare = saved })
+}
+
+// Fix round 1 (review Important 1): the fallback slots filling their share
+// never refuse a verified run's body - the run's share is reserved.
+func TestFullSlotShareStillStoresRunBodies(t *testing.T) {
+	c, charges := wiredPool(t)
+	t.Cleanup(ClearExpectedTxBodies)
+	withRunShare(t, 2)
+	withSlotShare(t, 3)
+	fillMarks(t, 3, true, 3)
+	// The slot share is full: fallback traffic takes no more, and never a
+	// place of the run's.
+	extra := make([]byte, common.HashLength)
+	extra[0], extra[1] = 0xFC, 1
+	for i := 0; i < 2; i++ {
+		extra[2] = byte(i)
+		if transactionsPool.PoolsTx.MarkProvisional(extra, transactionsPool.ProvisionalOrigin{FromSlot: true}, maxProvisionalSlotBodies()) {
+			t.Fatal("a slot mark was taken past the slot share")
+		}
+	}
+	bad := badCopy(transfer(t, c, 61))
+	deliverExpected(t, bad) // a run expectation
+	if !storedInD0(bad) || !transactionsPool.PoolsTx.IsProvisional(bad.Hash.GetBytes()) {
+		t.Fatal("a run body was refused because the fallback slots' share is full")
+	}
+	if run, slot := transactionsPool.PoolsTx.ProvisionalShares(); run != 1 || slot != 3 {
+		t.Fatalf("shares run %d slot %d, want 1 and 3", run, slot)
+	}
+	if sup, _ := transactionsPool.PoolsTx.ProvisionalSupplier(bad.Hash.GetBytes()); sup != provisionalPeer {
+		t.Fatal("the frame's source was not recorded as the supplier")
+	}
+	if *charges != 0 {
+		t.Fatal("charged")
+	}
+}
+
+// R6: a full run share stores nothing and puts the expectation back; the
+// slot share is not touched by run marks.
 func TestProvisionalSetFullStoresNothing(t *testing.T) {
 	c, charges := wiredPool(t)
 	t.Cleanup(ClearExpectedTxBodies)
-	for i := 0; i < maxProvisionalBodies(); i++ {
-		b := make([]byte, common.HashLength)
-		b[0], b[1], b[2], b[3] = 0xFE, byte(i>>16), byte(i>>8), byte(i)
-		if !transactionsPool.PoolsTx.MarkProvisional(b, maxProvisionalBodies()) {
-			t.Fatalf("mark %d refused below the bound", i)
-		}
-	}
+	withRunShare(t, 3)
+	fillMarks(t, 3, false, maxProvisionalSlotBodies())
 	bad := badCopy(transfer(t, c, 53))
 	deliverExpected(t, bad)
 	if storedInD0(bad) || transactionsPool.PoolsTx.IsProvisional(bad.Hash.GetBytes()) {
-		t.Fatal("a provisional body was stored past the bound")
+		t.Fatal("a provisional body was stored past the run share")
 	}
 	if !BodyExpected(bad.Hash.GetBytes()) {
 		t.Fatal("the expectation of a body refused for the bound was not put back")
@@ -156,13 +218,79 @@ func TestProvisionalSetFullStoresNothing(t *testing.T) {
 	if *charges != 0 {
 		t.Fatal("a full provisional set charged the relay")
 	}
+	slotHash := make([]byte, common.HashLength)
+	slotHash[0] = 0xFD
+	if !transactionsPool.PoolsTx.MarkProvisional(slotHash, transactionsPool.ProvisionalOrigin{FromSlot: true}, maxProvisionalSlotBodies()) {
+		t.Fatal("run marks refused a slot mark")
+	}
 }
 
-// The bound is one batch of full blocks plus one header per fallback slot.
+// The bound: the run's reserved share, one batch of full blocks, plus the
+// slots' share, one header per fallback slot.
 func TestMaxProvisionalBodies(t *testing.T) {
-	want := common.MaxBatchBodies() + maxFallbackClocks()*int(common.MaxTransactionsPerBlock)
-	if got := maxProvisionalBodies(); got != want || got <= common.MaxBatchBodies() {
-		t.Fatalf("maxProvisionalBodies() = %d, want %d", got, want)
+	if got := transactionsPool.ProvisionalRunShare(); got != common.MaxBatchBodies() || got != 105_000 {
+		t.Fatalf("run share %d, want MaxBatchBodies() = 105,000", got)
+	}
+	if got := maxProvisionalSlotBodies(); got != maxFallbackClocks()*int(common.MaxTransactionsPerBlock) || got != 1_400_000 {
+		t.Fatalf("slot share %d, want 280 x 5000", got)
+	}
+	if got := maxProvisionalBodies(); got != 1_505_000 {
+		t.Fatalf("maxProvisionalBodies() = %d, want 1,505,000", got)
+	}
+}
+
+// otherBadCopy is a second bad copy of tx, with other bytes than badCopy's.
+func otherBadCopy(tx transactionsDefinition.Transaction) transactionsDefinition.Transaction {
+	b := append([]byte(nil), tx.Signature.GetBytes()...)
+	b[len(b)/3] ^= 0x0F
+	tx.Signature, _ = common.GetSignatureFromBytes(b, tx.TxParam.Sender)
+	return tx
+}
+
+// Fix round 1 item 4: two copies of one hash in one frame, in both orders.
+// The verifying copy ends up stored, final, whichever comes first - the
+// second copy is judged against what the first left, never dropped as
+// unsolicited; of two unverified copies the first stored stands, and a later
+// one does not replace it.
+func TestTwoCopiesOfOneHashInAFrame(t *testing.T) {
+	c, charges := wiredPool(t)
+	t.Cleanup(ClearExpectedTxBodies)
+	for i, order := range []string{"bad first", "good first"} {
+		genuine := transfer(t, c, int64(62+i))
+		frame := []transactionsDefinition.Transaction{badCopy(genuine), genuine}
+		if i == 1 {
+			frame[0], frame[1] = frame[1], frame[0]
+		}
+		for round := 0; round < 20; round++ { // worker order varies
+			_ = transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], genuine.Hash.GetBytes())
+			transactionsPool.PoolsTx.ForgetSolicitedBodies([]common.Hash{genuine.Hash})
+			before := atomic.LoadUint64(&unsolicitedBodies)
+			deliverExpected(t, frame...)
+			h := genuine.Hash.GetBytes()
+			if transactionsPool.PoolsTx.IsProvisional(h) || !bytes.Equal(d0Bytes(t, h), genuine.GetBytes()) {
+				t.Fatalf("%s, round %d: the verifying copy is not the stored, final body", order, round)
+			}
+			if atomic.LoadUint64(&unsolicitedBodies) != before {
+				t.Fatalf("%s, round %d: a copy was dropped as unsolicited", order, round)
+			}
+		}
+	}
+	// Two unverified copies: the first stored stands, a later frame's copy
+	// does not replace it.
+	genuine := transfer(t, c, 64)
+	h := genuine.Hash.GetBytes()
+	b1, b2 := badCopy(genuine), otherBadCopy(genuine)
+	deliverExpected(t, b1, b2)
+	first := d0Bytes(t, h)
+	if !transactionsPool.PoolsTx.IsProvisional(h) || (!bytes.Equal(first, b1.GetBytes()) && !bytes.Equal(first, b2.GetBytes())) {
+		t.Fatal("two unverified copies: no provisional copy stored")
+	}
+	OnMessage(provisionalPeer, bxMessage(b1, b2))
+	if !bytes.Equal(d0Bytes(t, h), first) {
+		t.Fatal("a later unverified copy replaced the first stored one")
+	}
+	if *charges != 0 {
+		t.Fatalf("%d charge(s)", *charges)
 	}
 }
 

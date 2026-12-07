@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -377,26 +378,35 @@ func peersAhead(height int64) (targets []peerTarget, live int) {
 	return targets, live
 }
 
-// otherSyncPeer is a sync peer other than exclude to ask for a transaction
-// body (AUD5-3A-7): the live claim (ClaimExpiryDuration) of another
-// source, the highest first, ties by address; false when there is none.
-func otherSyncPeer(exclude [4]byte) ([4]byte, bool) {
+// otherSyncPeer is a sync peer to ask again for a transaction body whose
+// provisional copy failed its signature (AUD5-3A-7, ruling R17): a live
+// claim (ClaimExpiryDuration) above height - our tip: a peer ahead of us,
+// as escalation asks (peersAhead) - from a source not in exclude (the batch's server and the bodies'
+// suppliers). Claims cost nothing to make, so the highest is NOT preferred
+// (an attacker claiming the highest height would be asked on every round):
+// the candidates, in address order, are taken in turn (reRequestRotation).
+// false when there is none.
+func otherSyncPeer(height int64, exclude map[[4]byte]bool) ([4]byte, bool) {
 	peerHeightClaimsMutex.RLock()
-	defer peerHeightClaimsMutex.RUnlock()
 	now := time.Now()
-	var best [4]byte
-	var bestHeight int64
-	found := false
+	var candidates [][4]byte
 	for addr, claim := range peerHeightClaims {
-		if addr == exclude || now.Sub(claim.timestamp) > ClaimExpiryDuration || tcpip.IsSelfIP(addr) {
+		if exclude[addr] || claim.height <= height || now.Sub(claim.timestamp) > ClaimExpiryDuration || tcpip.IsSelfIP(addr) {
 			continue
 		}
-		if !found || claim.height > bestHeight || (claim.height == bestHeight && bytes.Compare(addr[:], best[:]) < 0) {
-			best, bestHeight, found = addr, claim.height, true
-		}
+		candidates = append(candidates, addr)
 	}
-	return best, found
+	peerHeightClaimsMutex.RUnlock()
+	if len(candidates) == 0 {
+		return [4]byte{}, false
+	}
+	sort.Slice(candidates, func(i, j int) bool { return bytes.Compare(candidates[i][:], candidates[j][:]) < 0 })
+	n := atomic.AddUint64(&reRequestRotation, 1) - 1
+	return candidates[n%uint64(len(candidates))], true
 }
+
+// reRequestRotation turns otherSyncPeer's choice over the candidates.
+var reRequestRotation uint64
 
 // requestHeadersFromPeersAhead asks every peer whose live claim is above height
 // for the next batch, and reports how many requests went out and how many live

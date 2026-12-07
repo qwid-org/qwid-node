@@ -211,15 +211,22 @@ func (s *expectedSet) restore(h []byte, at time.Time) {
 	s.m[k] = at
 }
 
-// maxProvisionalBodies bounds the provisional sync bodies (AUD5-3A-7,
-// transactionsPool.MarkProvisional) as the expectations they come from are
-// bounded: one batch of full blocks for the verified run
-// (common.MaxBatchBodies()) plus one header per fallback slot
-// (maxFallbackClocks() x MaxTransactionsPerBlock) - 105,000 + 280 x 5000 at
-// today's values. A body that finds the set full is not stored and its
-// expectation is put back.
+// maxProvisionalSlotBodies is the fallback slots' share of the provisional
+// sync bodies (AUD5-3A-7 fix round 1, transactionsPool.StoreProvisionalBody):
+// one header per fallback slot, maxFallbackClocks() x MaxTransactionsPerBlock
+// = 280 x 5000 = 1,400,000 at today's values. The verified run has its own,
+// reserved share, transactionsPool.ProvisionalRunShare() =
+// common.MaxBatchBodies() = 105,000, which slot traffic cannot fill. A body
+// that finds its share full is not stored and its expectation is put back
+// (ruling R6). A variable for tests.
+var maxProvisionalSlotBodies = func() int {
+	return maxFallbackClocks() * int(common.MaxTransactionsPerBlock)
+}
+
+// maxProvisionalBodies is the whole bound: both shares, 1,505,000 at today's
+// values.
 func maxProvisionalBodies() int {
-	return common.MaxBatchBodies() + maxFallbackClocks()*int(common.MaxTransactionsPerBlock)
+	return transactionsPool.ProvisionalRunShare() + maxProvisionalSlotBodies()
 }
 
 // ClearExpectedTxBodies forgets every bt expectation, run and fallback. Live

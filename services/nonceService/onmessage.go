@@ -416,9 +416,9 @@ func OnMessage(addr [4]byte, m []byte) {
 					}
 					return
 				}
-				hashesMissing := blocks.IsAllTransactions(newBlock)
+				hashesMissing := liveMissingBodies(newBlock)
 				if len(hashesMissing) > 0 {
-					transactionServices.SendGT(addr, hashesMissing, "st")
+					requestLiveBodies(addr, hashesMissing, "st")
 					return
 				}
 
@@ -683,6 +683,33 @@ func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinitio
 // liveBlockFunds applies a live block's transactions; a variable only so a
 // test can inject a failure of this node's own storage.
 var liveBlockFunds = blocks.CheckBlockAndTransferFunds
+
+// requestLiveBodies asks addr for the bodies a live block lacks (st). A
+// variable so a test can see the request.
+var requestLiveBodies = transactionServices.SendGT
+
+// liveMissingBodies lists the bodies a live block lacks: those no pool or
+// database holds (blocks.IsAllTransactions), and those whose only body is a
+// PROVISIONAL sync body (AUD5-3A-7 fix round 1, review test 6b). A live
+// block builds on our tip, so its transactions verify on our state: a body
+// that did not verify when it arrived is treated as absent and fetched
+// again with st, whose answer is verified (admitSolicited) and replaces it.
+// Which blocks apply does not change; a provisional body is only not tried
+// first, which would fail the block, reset the state and drop the body.
+func liveMissingBodies(bl blocks.Block) [][]byte {
+	missing := blocks.IsAllTransactions(bl)
+	listed := make(map[string]bool, len(missing))
+	for _, hb := range missing {
+		listed[string(hb)] = true
+	}
+	for _, h := range bl.TransactionsHashes {
+		if hb := h.GetBytes(); !listed[string(hb)] && transactionsPool.PoolsTx.IsProvisional(hb) {
+			listed[string(hb)] = true
+			missing = append(missing, hb)
+		}
+	}
+	return missing
+}
 
 // resetToParent resets the state to the parent after a failed live block
 // (services.ResetAfterFailedBlockLocked); a variable only so a test can count

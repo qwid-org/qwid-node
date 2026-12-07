@@ -329,25 +329,33 @@ func rearmMissingTx(hashes [][]byte) {
 // reRequestProvisional asks again for the bodies of a failed block's
 // transactions whose signature failed and whose body was provisional
 // (AUD5-3A-7, design section 6): block application deleted them without a
-// ban; the expectation is put back and the request goes to a sync peer
-// other than addr - the batch's server, which may have supplied the bad
-// body (the supplier of a body is not recorded) - when one is connected,
-// otherwise to addr. It returns the hashes it asked for, which the caller
-// leaves out of its own request to addr.
+// ban; the expectation is put back and the request goes to a sync peer ahead
+// of height (our tip) that is neither addr - the batch's server - nor a supplier
+// of those bodies (ruling R17, the frame source recorded with each mark),
+// taken in turn, never the highest claim first (otherSyncPeer). With no such
+// peer: one other than addr (a supplier, when it is the only other), and
+// with none at all addr itself - the request is never lost. It returns the
+// hashes it asked for, which the caller leaves out of its own request to
+// addr.
 func reRequestProvisional(addr [4]byte, sigErr *blocks.TxSignatureError, height int64) [][]byte {
 	if sigErr == nil {
 		return nil
 	}
 	var hashes [][]byte
+	exclude := map[[4]byte]bool{addr: true}
 	for _, h := range sigErr.Hashes {
-		if transactionsPool.PoolsTx.IsProvisional(h) {
+		if supplier, ok := transactionsPool.PoolsTx.ProvisionalSupplier(h); ok {
 			hashes = append(hashes, h)
+			exclude[supplier] = true
 		}
 	}
 	if len(hashes) == 0 {
 		return nil
 	}
-	peer, ok := otherSyncPeer(addr)
+	peer, ok := otherSyncPeer(height, exclude)
+	if !ok {
+		peer, ok = otherSyncPeer(height, map[[4]byte]bool{addr: true})
+	}
 	if !ok {
 		peer = addr
 	}
