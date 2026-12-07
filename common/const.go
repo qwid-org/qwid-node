@@ -362,15 +362,26 @@ var MaxForkRewindDepth = MaxStartupRewind
 // stays inside this window, so keeping it dense costs nothing in capability.
 var SnapshotRetentionBlocks int64 = 4320 // ~12 hours at a 10 s block interval
 
+// MaxBlocksBetweenPersistPoints bounds the blocks between two persist points
+// (stage 2D): the live path persists every block; a sync batch persists at its
+// end and spans at most NumberOfHashesInBucket+1 heights
+// (syncService.headerRequestRange, the same bound as MaxBatchBodies); the
+// kept-suffix re-application persists every NumberOfHashesInBucket blocks.
+func MaxBlocksBetweenPersistPoints() int64 { return NumberOfHashesInBucket + 1 }
+
 // CheckRetentionCoversRewinds reports an error when the retention window is
 // shorter than a rewind the node promises: the fork recovery
-// (MaxForkRewindDepth) and the start-up check (MaxStartupRewind). The EVM
-// undo journal keeps exactly this window (stage 2D, design sec. 5), so a
-// shorter one would refuse rewinds the fork rules adopt.
+// (MaxForkRewindDepth) and the start-up check (MaxStartupRewind), each plus
+// the slack MaxBlocksBetweenPersistPoints - a rewind targets persist points
+// only, so a rewind to depth d lands on the one at or below tip-d, which may
+// lie that many blocks lower. The EVM undo journal keeps exactly this window
+// (stage 2D, design sec. 5), so a shorter one would refuse rewinds the fork
+// rules adopt. Shipped: 4320 >= 128 + 21.
 func CheckRetentionCoversRewinds() error {
-	if SnapshotRetentionBlocks < MaxForkRewindDepth || SnapshotRetentionBlocks < MaxStartupRewind {
-		return fmt.Errorf("SnapshotRetentionBlocks %d is below the deepest rewind the node performs (fork %d, start-up %d)",
-			SnapshotRetentionBlocks, MaxForkRewindDepth, MaxStartupRewind)
+	gap := MaxBlocksBetweenPersistPoints()
+	if SnapshotRetentionBlocks < MaxForkRewindDepth+gap || SnapshotRetentionBlocks < MaxStartupRewind+gap {
+		return fmt.Errorf("SnapshotRetentionBlocks %d is below the deepest rewind the node performs plus the persist gap %d (fork %d, start-up %d)",
+			SnapshotRetentionBlocks, gap, MaxForkRewindDepth, MaxStartupRewind)
 	}
 	return nil
 }
