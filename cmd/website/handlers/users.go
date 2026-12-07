@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -96,8 +97,14 @@ func (u *UserRegistry) load() error {
 	}
 	u.warnMissingWalletDirs()
 	// Every stored address becomes its wallet's identity address before
-	// anything (the welcome payment above all) is sent to it.
-	if err := u.recomputeAddresses(); err != nil {
+	// anything (the welcome payment above all) is sent to it. Not after a
+	// known-answer refusal (stage 3E section 6): the chain's schemes are not
+	// known then, nothing is paid or signed, and the registry is not
+	// rewritten because of the library - the next start on liboqs 0.13.0
+	// recomputes.
+	if r := oqs.KnownAnswerRefusal(); r != nil {
+		logger.GetLogger().Println("addresses not recomputed:", r)
+	} else if err := u.recomputeAddresses(); err != nil {
 		return err
 	}
 	if n := u.PaidWithoutHash(); len(n) > 0 {

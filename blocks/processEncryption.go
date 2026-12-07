@@ -111,7 +111,11 @@ func SetKnownAnswerFatalForTest(f func(error)) (restore func()) {
 // prechecked (CheckBaseBlock) under block k's new scheme before block k is
 // applied and that scheme checked here - a verdict on k+1 made by a liboqs
 // whose answer for the new scheme is not yet known; the check at block k's
-// application then stops the node before anything is stored.
+// application then stops the node. That stop comes after block k's TT/IX
+// commit batch (its transactions marked confirmed and included) and before
+// block k and its persist point are stored: the next start continues from
+// the last persist point and undoes every key-registry record above it
+// (services.undoRegistryAbove) - and stops again on the same liboqs.
 func EnsureSchemesKnownAnswers(schemes ...string) error {
 	if err := schemeKnownAnswers(schemes...); err != nil {
 		knownAnswerFatal(err)

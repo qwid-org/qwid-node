@@ -55,7 +55,11 @@ func main() {
 	}
 	sigName, sigName2, err := qtwidgets.SetCurrentEncryptions()
 	if err != nil {
-		widgets.QMessageBox_Information(nil, "Warning", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		text := "error with retrieving current encryption"
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			text = r.Error() // the operator's step (stage 3E section 6)
+		}
+		widgets.QMessageBox_Information(nil, "Warning", text, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 	}
 	if sigName == "" || sigName2 == "" {
 		// The node silent, or this liboqs refused a scheme it named (stage

@@ -74,10 +74,10 @@ func main() {
 	defer logger.CloseLogger()
 	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
 	// pin, before anything else. The known answers checked are those of the
-	// schemes in force at the tip (installTipSchemes), of every scheme a
-	// block or a rewind installs, and of a scheme on its first verification
-	// (wallet.Verify) - the compiled defaults only without a chain (genesis
-	// below). Any known-answer failure stops the node.
+	// schemes in force at the tip (installTipSchemes) and of every scheme a
+	// block or a rewind installs - the compiled defaults only without a
+	// chain (genesis below); a scheme only verified (a peer's key, a vote) is
+	// never checked (ruling R12). Any known-answer failure stops the node.
 	oqs.RequireLibraryVersion()
 	oqs.StopProcessOnKnownAnswerFailure()
 	// The net/http/pprof import registers its handlers on the default mux.

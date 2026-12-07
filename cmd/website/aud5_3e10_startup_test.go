@@ -2,27 +2,34 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
-// Stage 3E section 6, fix round 2 (I3): the website stays up after a
-// known-answer refusal. Its paying wallet is loaded under the schemes stored
-// in its own file - never under empty names, which took the scheme-change
-// branch and stopped the process with "the network switched primary
-// signature scheme to \"\"" - and its schemes, keys and identity stay.
-func TestWebsiteStartupSchemesAfterKnownAnswerRefusal(t *testing.T) {
+// Stage 3E section 6, fix round 3 (I-1, I-2): the website's start-up
+// decision. The node answered its schemes and they passed: a normal start
+// under the node's schemes, the paying wallet loaded. The node is silent: the
+// website exits (a supervisor restarts it until the node is up) - never a
+// start under the schemes stored in the paying wallet's file, which may be a
+// retired scheme's. A known-answer refusal: the site comes up WITHOUT the
+// paying wallet - the file is not loaded, so it is neither re-encrypted nor
+// migrated because of the library.
+func TestWebsiteStartupDecision(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	oqs.ResetKnownAnswersForTest()
+	t.Cleanup(oqs.ResetKnownAnswersForTest)
+
 	const num = 3
+	const password = "website-kat-password"
 	w := wallet.EmptyWallet(num, common.SigName(), common.SigName2())
-	w.SetPassword("website-kat-password")
+	w.SetPassword(password)
 	if err := w.GenerateIdentityAccounts(); err != nil {
 		t.Skipf("cannot build wallet: %v", err)
 	}
@@ -30,58 +37,57 @@ func TestWebsiteStartupSchemesAfterKnownAnswerRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(w.HomePath, "wallet"+strconv.Itoa(num)+".json")
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+
+	// 1. The node answered and its schemes passed: normal, wallet loaded.
+	mode, err := websiteStartMode(common.SigName(), common.SigName2())
+	if err != nil || mode != startNormal {
+		t.Fatalf("node answered: mode %v, %v", mode, err)
+	}
+	nw, err := loadPayingWallet(mode, num, password, common.SigName(), common.SigName2())
+	if err != nil || nw == nil || nw.MainAddress != w.MainAddress {
+		t.Fatalf("normal start: the paying wallet did not load: %v", err)
 	}
 
-	// The node named its schemes and they passed: those.
-	s1, s2, err := nodeWalletSchemes(common.SigName(), common.SigName2(), num)
-	if err != nil || s1 != common.SigName() || s2 != common.SigName2() {
-		t.Fatalf("node's schemes: %q %q %v", s1, s2, err)
+	// 2. The node is silent (no refusal): the website exits.
+	if _, err := websiteStartMode("", ""); err == nil {
+		t.Fatal("a silent node did not stop the website")
+	}
+	if _, err := websiteStartMode(common.SigName(), ""); err == nil {
+		t.Fatal("half an answer did not stop the website")
 	}
 
-	// The node named a scheme this liboqs fails: refusal, nothing installed.
-	oqs.ResetKnownAnswersForTest()
-	t.Cleanup(oqs.ResetKnownAnswersForTest)
+	// 3. The node named a scheme this liboqs fails: refusing, no wallet.
 	t.Cleanup(oqs.FailKnownAnswerForTest("ML-DSA-44"))
 	if err := oqs.EnsureSchemesInForce(common.SigName(), "ML-DSA-44"); err == nil {
 		t.Fatal("setup: the failing vector passed")
 	}
-	s1, s2, err = nodeWalletSchemes("", "", num)
+	before, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("the website would stop: %v", err)
+		t.Fatal(err)
 	}
-	if s1 != common.SigName() || s2 != common.SigName2() {
-		t.Fatalf("not the wallet file's own schemes: %q %q", s1, s2)
+	info, _ := os.Stat(path)
+	time.Sleep(10 * time.Millisecond)
+	mode, err = websiteStartMode("", "")
+	if err != nil || mode != startRefusing {
+		t.Fatalf("known-answer refusal: mode %v, %v (the website must stay up)", mode, err)
 	}
-	loaded, err := wallet.LoadJSON(num, "website-kat-password", s1, s2)
-	if err != nil {
-		t.Fatalf("the paying wallet does not load in the refusing state: %v", err)
+	nw, err = loadPayingWallet(mode, num, password, "", "")
+	if err != nil || nw != nil {
+		t.Fatalf("refusing start loaded the paying wallet: %v %v", nw, err)
 	}
-	if loaded.MainAddress != w.MainAddress {
-		t.Fatal("the paying wallet changed identity")
-	}
-	// Every load re-encrypts the file under a fresh nonce (StoreJSON); what
-	// must not move is what it holds: schemes, keys, identity - and no
-	// pre-* copy, which only a scheme change or migration makes.
 	after, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var b, a wallet.Wallet
-	if json.Unmarshal(before, &b) != nil || json.Unmarshal(after, &a) != nil {
-		t.Fatal("wallet file does not decode")
-	}
-	if a.SigName != b.SigName || a.SigName2 != b.SigName2 || a.MainAddress != b.MainAddress ||
-		!bytes.Equal(a.Account1.PublicKey.GetBytes(), b.Account1.PublicKey.GetBytes()) ||
-		!bytes.Equal(a.Account2.PublicKey.GetBytes(), b.Account2.PublicKey.GetBytes()) {
-		t.Fatal("the wallet file changed its schemes, keys or identity in the refusing state")
+	info2, _ := os.Stat(path)
+	if !bytes.Equal(before, after) || !info.ModTime().Equal(info2.ModTime()) {
+		t.Fatal("the paying wallet's file was rewritten in the refusing state")
 	}
 	if copies, _ := filepath.Glob(path + ".pre-*"); len(copies) != 0 {
-		t.Fatalf("a scheme-change or migration copy was made: %v", copies)
+		t.Fatalf("a copy of the paying wallet was made: %v", copies)
 	}
-	if oqs.KnownAnswerRefusal() == nil {
-		t.Fatal("the refusal was lifted")
+	// A refusal wins even when the node's names came back.
+	if mode, err := websiteStartMode(common.SigName(), common.SigName2()); err != nil || mode != startRefusing {
+		t.Fatalf("refusal with names: mode %v, %v", mode, err)
 	}
 }

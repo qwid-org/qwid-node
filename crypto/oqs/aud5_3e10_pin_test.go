@@ -91,7 +91,7 @@ func TestKATVectorsVerify(t *testing.T) {
 	sort.Strings(names)
 	ResetKnownAnswersForTest()
 	t.Cleanup(ResetKnownAnswersForTest)
-	if err := EnsureKnownAnswer(names...); err != nil {
+	if err := knownAnswerOf(names...); err != nil {
 		t.Fatal(err)
 	}
 	if HasKnownAnswer("OV-Is") || HasKnownAnswer("Falcon-512") || HasKnownAnswer("") {
@@ -101,7 +101,7 @@ func TestKATVectorsVerify(t *testing.T) {
 
 // A one-bit change of a stored signature fails verification, at its first,
 // middle and last byte; a stored vector whose signature is the flipped one is
-// refused by EnsureKnownAnswer naming the scheme, with the operator's step.
+// refused by knownAnswerOf naming the scheme, with the operator's step.
 func TestFlippedKATSignatureFails(t *testing.T) {
 	table, err := knownAnswerTable()
 	if err != nil {
@@ -114,7 +114,7 @@ func TestFlippedKATSignatureFails(t *testing.T) {
 			}
 		}
 		restore := FailKnownAnswerForTest(name)
-		err := EnsureKnownAnswer(name)
+		err := knownAnswerOf(name)
 		restore()
 		if err == nil || err.Error() != "this liboqs does not implement "+name+" as the pinned release does - install liboqs 0.13.0 and restart" {
 			t.Errorf("%s: a tampered vector gave %v", name, err)
@@ -133,7 +133,7 @@ func TestKATDetectsWrongAlgorithm(t *testing.T) {
 	for name, v := range table {
 		other := append([]byte("another message: "), v.msg...)
 		restore := overrideKnownAnswer(name, knownAnswer{pub: v.pub, msg: other, sig: v.sig})
-		err := EnsureKnownAnswer(name)
+		err := knownAnswerOf(name)
 		restore()
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: a signature of another message gave %v", name, err)
@@ -144,7 +144,7 @@ func TestKATDetectsWrongAlgorithm(t *testing.T) {
 	v := table["MAYO-2"]
 	restore := overrideKnownAnswer("MAYO-2", knownAnswer{pub: v.pub[1:], msg: v.msg, sig: v.sig})
 	defer restore()
-	if err := EnsureKnownAnswer("MAYO-2"); err == nil {
+	if err := knownAnswerOf("MAYO-2"); err == nil {
 		t.Error("a vector of another public-key length passed")
 	}
 }
@@ -156,10 +156,10 @@ func TestKnownAnswerMemoised(t *testing.T) {
 	ResetKnownAnswersForTest()
 	t.Cleanup(ResetKnownAnswersForTest)
 	before := KnownAnswerVerificationsForTest()
-	if err := EnsureKnownAnswer("MAYO-2", "MAYO-2"); err != nil {
+	if err := knownAnswerOf("MAYO-2", "MAYO-2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureKnownAnswer("MAYO-2"); err != nil {
+	if err := knownAnswerOf("MAYO-2"); err != nil {
 		t.Fatal(err)
 	}
 	if got := KnownAnswerVerificationsForTest() - before; got != 1 {
@@ -174,9 +174,9 @@ func TestKnownAnswerMemoised(t *testing.T) {
 	var stops int
 	t.Cleanup(SetKnownAnswerFailureHookForTest(func(error) { stops++ }))
 	before = KnownAnswerVerificationsForTest()
-	// Asked as a scheme NOT in force (EnsureKnownAnswer): the failure is the
+	// Asked as a scheme NOT in force (knownAnswerOf): the failure is the
 	// answer, but neither the refusal nor the stop.
-	if err := EnsureKnownAnswer("ML-DSA-44"); err == nil {
+	if err := knownAnswerOf("ML-DSA-44"); err == nil {
 		t.Fatal("a failing vector passed")
 	}
 	if KnownAnswerRefusal() != nil || stops != 0 {
@@ -272,14 +272,14 @@ func TestProvisionalRefusalLiftedBySchemesInForce(t *testing.T) {
 }
 
 // A scheme without a vector passes with a warning (the producer does not
-// propose it); EnsureKnownAnswer counts its calls for the install test.
+// propose it); knownAnswerOf counts its calls for the install test.
 func TestSchemeWithoutVectorPasses(t *testing.T) {
 	before := KnownAnswerChecksForTest()
-	if err := EnsureKnownAnswer("OV-Is"); err != nil {
+	if err := knownAnswerOf("OV-Is"); err != nil {
 		t.Fatalf("a scheme without a vector: %v", err)
 	}
 	if KnownAnswerChecksForTest() != before+1 {
-		t.Error("EnsureKnownAnswer was not counted")
+		t.Error("knownAnswerOf was not counted")
 	}
 	if KnownAnswerRefusal() != nil {
 		t.Error("a scheme without a vector set the refusal")
@@ -307,4 +307,18 @@ func TestKATFileIsCanonicalHex(t *testing.T) {
 			}
 		}
 	}
+}
+
+// knownAnswerOf answers, through the memo, whether this liboqs passes the
+// known answer of each scheme, refusing and stopping nothing (fix round 3,
+// I-3: no production code asks without acting - the schemes a process runs
+// go through EnsureSchemesInForce).
+func knownAnswerOf(schemes ...string) error {
+	knownAnswerChecks.Add(1)
+	for _, s := range schemes {
+		if err := ensureOne(s, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }

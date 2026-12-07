@@ -16,7 +16,7 @@ import (
 // CRYPTOIMPL-04; CI's pin, .github/workflows/ci.yml). Two nodes on liboqs
 // builds that verify a signature differently would disagree on a block; the
 // version gate refuses an older library, and the known answers
-// (EnsureKnownAnswer) check the algorithms themselves.
+// (EnsureSchemesInForce) check the algorithms themselves.
 const PinnedRelease = "0.13.0"
 
 var versionPattern = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(-.+)?$`)

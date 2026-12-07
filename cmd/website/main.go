@@ -69,9 +69,10 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
 	// Stage 3E section 6: the version gate. The schemes the node's ENCR
-	// names are checked when its answer arrives (SetCurrentEncryptions), the
-	// compiled defaults only when no node answers; a known-answer failure
-	// leaves the process up, refusing to sign (oqs.KnownAnswerRefusal).
+	// names are checked when its answer arrives (SetCurrentEncryptions); a
+	// node that does not answer stops the website (websiteStartMode), and a
+	// known-answer failure leaves it up without its paying wallet, refusing
+	// to sign (oqs.KnownAnswerRefusal).
 	oqs.RequireLibraryVersion()
 	statistics.InitStatsManager()
 	go clientrpc.ConnectRPC(ip)
@@ -106,7 +107,7 @@ func main() {
 		fmt.Printf("Waiting for node encryption config (attempt %d/15): %v\n", i+1, err)
 		time.Sleep(2 * time.Second)
 	}
-	sigName, sigName2, err = nodeWalletSchemes(sigName, sigName2, uint8(walletNum))
+	mode, err := websiteStartMode(sigName, sigName2)
 	if err != nil {
 		fmt.Println("Failed to load node wallet:", err)
 		os.Exit(1)
@@ -115,16 +116,19 @@ func main() {
 	handlers.SigName = sigName
 	handlers.SigName2 = sigName2
 
-	// Load node wallet for signing RPC messages
-	nodeWallet, err := wallet.LoadJSON(uint8(walletNum), walletPassword, sigName, sigName2)
+	// Load node wallet for signing RPC messages - not after a known-answer
+	// refusal (loadPayingWallet).
+	nodeWallet, err := loadPayingWallet(mode, uint8(walletNum), walletPassword, sigName, sigName2)
 	if err != nil {
 		fmt.Println("Failed to load node wallet:", err)
 		os.Exit(1)
 	}
 	// A wallet file from before identity addresses moves on this load: say so
 	// once, with the address it had and the copy kept of the file.
-	if m := nodeWallet.AddressMigration(); m != nil {
-		fmt.Println(m.Notice())
+	if nodeWallet != nil {
+		if m := nodeWallet.AddressMigration(); m != nil {
+			fmt.Println(m.Notice())
+		}
 	}
 	handlers.NodeWallet = nodeWallet
 	handlers.NodeIP = ipStr.String()
@@ -158,7 +162,9 @@ func main() {
 	}
 	// The paying wallet must be funded and opened at its (identity) address:
 	// a WARNING names what it lacks (final review I4).
-	handlers.CheckPayingWallet()
+	if mode == startNormal {
+		handlers.CheckPayingWallet()
+	}
 	if os.Getenv("WEBSITE_PUBLIC_URL") == "" {
 		fmt.Println("WARNING: WEBSITE_PUBLIC_URL is not set - confirmation mails cannot be sent, so no welcome QWD is paid")
 	}
@@ -272,31 +278,48 @@ func staticSecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// nodeWalletSchemes decides, at start, the schemes the website loads its
-// paying wallet and its users' wallets under (stage 3E section 6, fix round
-// 2). With the node's schemes (nodeSig1, nodeSig2: checked and installed by
-// SetCurrentEncryptions) those. Without them - the node silent, or this
-// liboqs refused a scheme the node named - the schemes stored in the paying
-// wallet's own file: never empty names (the scheme-change branch of the
-// wallet load would stop the website), and never a scheme change, so no
-// wallet file is rewritten because of the node or the library. With the
-// node silent those schemes are checked provisionally; in the refusing state
-// the website stays up for its open routes, and every signing handler,
-// login and registration answer the operator text (oqs.KnownAnswerRefusal).
-func nodeWalletSchemes(nodeSig1, nodeSig2 string, walletNum uint8) (string, string, error) {
-	if nodeSig1 != "" && nodeSig2 != "" {
-		return nodeSig1, nodeSig2, nil
-	}
-	s1, s2, err := wallet.StoredSchemesOfWallet(walletNum)
-	if err != nil {
-		return "", "", err
-	}
+// startMode is how the website runs (stage 3E section 6).
+type startMode int
+
+const (
+	// startNormal: the node answered its schemes and they passed their known
+	// answers; the paying wallet is loaded under them.
+	startNormal startMode = iota
+	// startRefusing: this liboqs failed the known answer of a scheme the
+	// node named. The site stays up for its open routes without the paying
+	// wallet; signing, login, registration and identity completion answer
+	// the operator text (oqs.KnownAnswerRefusal) until a restart.
+	startRefusing
+)
+
+// websiteStartMode decides, at start, how the website runs, from the
+// schemes its node answered (nodeSig1, nodeSig2: checked and installed by
+// SetCurrentEncryptions, empty when it did not answer or was refused). A
+// known-answer refusal is startRefusing; a node that did not answer is an
+// error - the website exits, as it always did, and its supervisor restarts it
+// until the node is up. It never falls back to the schemes stored in a
+// wallet file: the website creates and completes its users' wallets under
+// these names, and a retired scheme there would give users a permanent
+// identity the chain does not run (fix round 3, I-1).
+func websiteStartMode(nodeSig1, nodeSig2 string) (startMode, error) {
 	if r := oqs.KnownAnswerRefusal(); r != nil {
-		fmt.Println("WARNING:", r, "- the website stays up; signing, login and registration are refused")
-		return s1, s2, nil
+		fmt.Println("WARNING:", r, "- the website stays up without its paying wallet; signing, login and registration are refused")
+		return startRefusing, nil
 	}
-	if err := oqs.CheckProvisionalSchemes(os.Stdout, s1, s2); err != nil {
-		fmt.Println("WARNING:", err, "- signing is refused until the node answers")
+	if nodeSig1 == "" || nodeSig2 == "" {
+		return startNormal, fmt.Errorf("the node did not answer its signature schemes (ENCR) - start the node first")
 	}
-	return s1, s2, nil
+	return startNormal, nil
+}
+
+// loadPayingWallet loads the paying wallet under the node's schemes - or,
+// in the refusing state, not at all (nil, nil): nothing can be signed then,
+// and a load re-encrypts the file and may migrate a legacy one under schemes
+// that are not the chain's; a wallet file is never rewritten because of the
+// library (fix round 3, I-2).
+func loadPayingWallet(mode startMode, walletNum uint8, password, sigName, sigName2 string) (*wallet.Wallet, error) {
+	if mode == startRefusing {
+		return nil, nil
+	}
+	return wallet.LoadJSON(walletNum, password, sigName, sigName2)
 }

@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
@@ -146,5 +150,116 @@ func TestLoginAndRegisterRefusedAfterKnownAnswerFailure(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("%s in the refusing state: %d %s", name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// treeSnapshot is every regular file under root with its bytes and time.
+func treeSnapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			out[p] = "dir"
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		out[p] = info.ModTime().String() + "|" + string(b)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Fix round 3 (I-2): in the refusing state the website runs without its
+// paying wallet. The registry loads without recomputing (and saving) any
+// address, registration, login and identity completion are refused with the
+// operator text, the paying-wallet check reports the missing wallet instead
+// of letting a payment be attempted, and no file under the website directory
+// (users.json, users/) or the wallet directory is created or modified.
+func TestRefusingStateWritesNoWalletOrUserFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	oqs.ResetKnownAnswersForTest()
+	t.Cleanup(oqs.ResetKnownAnswersForTest)
+
+	base := filepath.Join(home, ".qwid", "website")
+	const email = "user@example.com"
+	walletDir := UserWalletDir(base, email)
+	uw := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+	uw.HomePath = walletDir
+	uw.SetPassword("longenough1")
+	if err := uw.GenerateIdentityAccounts(); err != nil {
+		t.Skipf("cannot build wallet: %v", err)
+	}
+	if err := uw.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
+	// A stored address that is not the wallet's identity: a recompute would
+	// rewrite users.json.
+	users := map[string]*UserEntry{email: {Email: email, WalletDir: walletDir,
+		Address: "0000000000000000000000000000000000000001"}}
+	data, _ := json.Marshal(users)
+	if err := os.WriteFile(filepath.Join(base, "users.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".qwid", "wallet"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(oqs.FailKnownAnswerForTest("ML-DSA-44"))
+	if err := oqs.EnsureSchemesInForce("ML-DSA-44"); err == nil {
+		t.Fatal("setup: the failing vector passed")
+	}
+	oldNW, oldBase, oldUsers := NodeWallet, WebsiteBasePath, Users
+	t.Cleanup(func() { NodeWallet, WebsiteBasePath, Users = oldNW, oldBase, oldUsers })
+	NodeWallet, WebsiteBasePath = nil, base
+
+	snap := treeSnapshot(t, home)
+	time.Sleep(10 * time.Millisecond)
+	if err := InitUserRegistry(base); err != nil {
+		t.Fatal(err)
+	}
+
+	want := "this liboqs does not implement ML-DSA-44 as the pinned release does - install liboqs 0.13.0 and restart"
+	for _, c := range []struct{ path, body string }{
+		{"/api/register", `{"email":"new@example.com","password":"longenough1"}`},
+		{"/api/login", `{"email":"` + email + `","password":"longenough1","completeWallet":true}`},
+	} {
+		h := Register
+		if c.path == "/api/login" {
+			h = Login
+		}
+		rec := httptest.NewRecorder()
+		h(rec, httptest.NewRequest("POST", c.path, strings.NewReader(c.body)))
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("%s in the refusing state: %d %s", c.path, rec.Code, rec.Body.String())
+		}
+	}
+	if missing, known := checkPayer(); !known || len(missing) == 0 {
+		t.Fatalf("paying-wallet check without a node wallet: %v %v", missing, known)
+	}
+	if got := treeSnapshot(t, home); !reflect.DeepEqual(got, snap) {
+		for p, v := range got {
+			if snap[p] != v {
+				t.Errorf("changed or created: %s", p)
+			}
+		}
+		for p := range snap {
+			if _, ok := got[p]; !ok {
+				t.Errorf("removed: %s", p)
+			}
+		}
+		t.Fatal("a file was written in the refusing state")
+	}
+	if e := Users.GetEntry(email); e == nil || e.Address != "0000000000000000000000000000000000000001" {
+		t.Fatal("the registry recomputed an address in the refusing state")
 	}
 }

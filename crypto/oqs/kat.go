@@ -114,8 +114,9 @@ func (e *KnownAnswerError) Error() string {
 //
 // What a failure DOES depends on the caller (ruling R12): only a scheme the
 // process runs or installs (EnsureSchemesInForce) sets the refusal and runs
-// the stop hook; a scheme merely asked about (EnsureKnownAnswer, e.g. the
-// producer's vote filter) or named by a peer is never a reason to stop.
+// the stop hook; a scheme a peer names (a handshake key, a block's vote) is
+// never a reason to stop, and nothing verifies through the memo: the vote
+// filter of the producer asks HasKnownAnswer only.
 var (
 	katMemo      sync.Map   // scheme -> error (nil: passed or no vector)
 	katMemoMu    sync.Mutex // serialises first verifications and the refusals
@@ -129,27 +130,12 @@ var (
 )
 
 // KnownAnswerChecksForTest is how many times the check was asked
-// (EnsureKnownAnswer, EnsureSchemesInForce, EnsureProvisionalSchemes).
+// (EnsureSchemesInForce, EnsureProvisionalSchemes, the tests' knownAnswerOf).
 func KnownAnswerChecksForTest() int64 { return knownAnswerChecks.Load() }
 
 // KnownAnswerVerificationsForTest is how many vectors were actually verified
 // (memo misses).
 func KnownAnswerVerificationsForTest() int64 { return knownAnswerVerifications.Load() }
-
-// EnsureKnownAnswer answers, through the memo, whether this liboqs passes the
-// known answer of each scheme: the stored signature verifies at the scheme's
-// exact lengths and, with one bit flipped, does not. A scheme without a
-// vector passes with one logged WARNING. It refuses nothing and stops
-// nothing: for a scheme the process runs, use EnsureSchemesInForce.
-func EnsureKnownAnswer(schemes ...string) error {
-	knownAnswerChecks.Add(1)
-	for _, s := range schemes {
-		if err := ensureOne(s, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // EnsureSchemesInForce is the check of the schemes this process runs or is
 // about to install (the node's tip, a block's or a rewind's new scheme, the
