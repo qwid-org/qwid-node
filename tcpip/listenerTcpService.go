@@ -295,12 +295,11 @@ func dispatch(topic [2]byte, s []byte) *sharedFrame {
 				logger.GetLogger().Println("when send to all, ignore connection", k)
 			}
 		}
-	} else {
-		if _, ok2 := validPeersConnected[canonicalIP(ipr)]; !ok2 {
-			logger.GetLogger().Println("ignore when send to ", ipr)
-		} else if tcpConn, ok := tcpConnections[topic][ipr]; ok {
-			targets = append(targets, connEntry{ipr, tcpConn})
-		}
+	} else if tcpConn, ok := unicastTargetLocked(topic, ipr); ok {
+		// One addressing rule for every unicast (EnqueueUnicast too).
+		targets = append(targets, connEntry{ipr, tcpConn})
+	} else if _, trusted := validPeersConnected[canonicalIP(ipr)]; !trusted {
+		logger.GetLogger().Println("ignore when send to ", ipr)
 	}
 	PeersMutex.RUnlock()
 

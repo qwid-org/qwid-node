@@ -841,9 +841,13 @@ func OnMessage(addr [4]byte, m []byte) {
 			logger.GetLogger().Println("empty blocks received from peer - possible fake height claim")
 			penalizePeer(addr)
 			// An empty answer to our request from the peer the catch-up
-			// grace waits for: it has nothing above us (NETWORK-01).
-			if takeAnyHeaderRequest(addr) {
-				common.EndCatchUpGraceFrom(addr)
+			// grace waits for: it has nothing above us (NETWORK-01) - but
+			// only for a request made since the grace opened (stage 3B
+			// design section 5 item 3). Matched to an older request the
+			// answer may be stale or delayed: the record is used up, the
+			// grace keeps running.
+			if at, ok := takeAnyHeaderRequest(addr); ok {
+				common.EndCatchUpGraceAnswering(addr, at)
 			}
 			// Exit sync if we have no progress
 			if !common.IsBehindNetwork() {

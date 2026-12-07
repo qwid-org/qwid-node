@@ -375,16 +375,16 @@ func TestAllowHeaderRequestThrottlesBursts(t *testing.T) {
 	delete(lastHeaderRequest, addr)
 	lastHeaderRequestMutex.Unlock()
 
-	if !allowHeaderRequest(addr) {
+	if _, ok := allowHeaderRequest(addr); !ok {
 		t.Fatal("first request must pass")
 	}
-	if allowHeaderRequest(addr) {
+	if _, ok := allowHeaderRequest(addr); ok {
 		t.Fatal("second request within the interval must be dropped")
 	}
 	lastHeaderRequestMutex.Lock()
-	lastHeaderRequest[addr] = time.Now().Add(-2 * headerRequestMinInterval)
+	lastHeaderRequest[addr] = headerRequestMark{at: time.Now().Add(-2 * headerRequestMinInterval)}
 	lastHeaderRequestMutex.Unlock()
-	if !allowHeaderRequest(addr) {
+	if _, ok := allowHeaderRequest(addr); !ok {
 		t.Fatal("request after the interval must pass")
 	}
 }

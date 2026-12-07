@@ -493,8 +493,8 @@ func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
 		t.Fatalf("the run count includes fallback requests: %d", n)
 	}
 	lastHeaderRequestMutex.Lock()
-	lastHeaderRequest[x] = time.Now().Add(-2 * headerRequestMinInterval)
-	lastHeaderRequest[y] = time.Now().Add(-2 * headerRequestMinInterval)
+	lastHeaderRequest[x] = headerRequestMark{at: time.Now().Add(-2 * headerRequestMinInterval)}
+	lastHeaderRequest[y] = headerRequestMark{at: time.Now().Add(-2 * headerRequestMinInterval)}
 	lastHeaderRequestMutex.Unlock()
 	t.Cleanup(func() {
 		lastHeaderRequestMutex.Lock()
@@ -502,10 +502,10 @@ func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
 		delete(lastHeaderRequest, y)
 		lastHeaderRequestMutex.Unlock()
 	})
-	if !allowHeaderRequest(y) {
+	if _, ok := allowHeaderRequest(y); !ok {
 		t.Fatal("another peer's fallback request throttled our header request to y")
 	}
-	if allowHeaderRequest(x) {
+	if _, ok := allowHeaderRequest(x); ok {
 		t.Fatal("x's own outstanding fallback request did not throttle requests to x")
 	}
 	// The slot takes the next header (our tip moved): x's request is gone.
