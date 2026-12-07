@@ -73,17 +73,35 @@ func SupplyInvariantDelta(height int64) (int64, error) {
 }
 
 // consistentRewindTarget walks down from height to the closest height that is
-// both restorable (native snapshots and an EVM persist point with its SC
-// marker) and internally consistent, so a rewind cannot land on a
-// snapshot that is guaranteed to reject every following block. Heights whose
-// block is missing are accepted as-is: an unauditable height must not make the
-// rewind impossible. The audit stops common.MaxStartupRewind blocks below the
-// requested height, so a corruption older than that degrades to the previous
-// behaviour instead of rewinding the node back towards genesis.
+// both restorable (native snapshots that load, and an EVM persist point with
+// its SC marker and a whole undo chain) and internally consistent, so a
+// rewind cannot land on a snapshot that is guaranteed to reject every
+// following block. Heights whose block is missing are accepted as-is: an
+// unauditable height must not make the rewind impossible. The audit stops
+// common.MaxStartupRewind blocks below the requested height, so a corruption
+// older than that degrades to the previous behaviour instead of rewinding the
+// node back towards genesis.
+//
+// A height it returns has passed every check the rewind makes before
+// anything is touched (account.CheckSnapshotsLoadable, the EVM chain and
+// marker): the rewind relies on that and does not repeat them. The EVM
+// candidates are decided with ONE walk of the undo journal (stage 2D, M4).
+// The caller holds common.BlockMutex.
 func consistentRewindTarget(height int64) int64 {
 	floor := height - common.MaxStartupRewind
+	targets, err := blocks.NewEVMRewindTargets()
+	if err != nil {
+		logger.GetLogger().Println("cannot read the EVM undo journal:", err)
+		return -1
+	}
 	for h := height; h >= 0; h-- {
 		if !account.AccountsStoredAtHeight(h) || !account.StakingAccountsStoredAtHeight(h) {
+			continue
+		}
+		// Stage 2D: a rewind target is a persist point the EVM store can
+		// reach - SC+h exists, h lies in [journal floor, E] and its undo
+		// chain is whole. Checked first: it is the cheap check now.
+		if _, err := targets.Check(h); err != nil {
 			continue
 		}
 		// A candidate whose native snapshots do not load (missing DEX
@@ -91,12 +109,6 @@ func consistentRewindTarget(height int64) int64 {
 		// point below is tried instead of refusing the whole rewind.
 		if err := account.CheckSnapshotsLoadable(h); err != nil {
 			logger.GetLogger().Println("the state snapshots of height", h, "do not load:", err, "- trying lower")
-			continue
-		}
-		// Stage 2D: a rewind target is a persist point the EVM store can
-		// reach - SC+h exists, h lies in [journal floor, E] and its undo
-		// chain is whole.
-		if err := blocks.CanRewindEVMState(h); err != nil {
 			continue
 		}
 		if h < floor {
@@ -173,19 +185,10 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) {
 		return
 	}
 	// Stage 2D: every refusal before anything is touched - the native
-	// snapshots must load and the EVM store must reach the target.
-	if err := account.CheckSnapshotsLoadable(height); err != nil {
-		logger.GetLogger().Println("cannot load the state snapshots of height", height, ":", err,
-			"- cannot rewind, staying in sync mode")
-		common.IsSyncing.Store(true)
-		return
-	}
-	if err := blocks.CanRewindEVMState(height); err != nil {
-		logger.GetLogger().Println("cannot rewind the EVM state to height", height, ":", err,
-			"- cannot rewind, staying in sync mode")
-		common.IsSyncing.Store(true)
-		return
-	}
+	// snapshots load and the EVM store reaches the target - was decided by
+	// consistentRewindTarget for exactly this height, under the BlockMutex
+	// held since (no persist point can have moved the store), and is not
+	// walked again (M4).
 	// H2: keep the blocks about to be removed (or extend a kept record down
 	// to the new target) before anything is deleted.
 	keepSuffixBeforeRewind(height, adopt)

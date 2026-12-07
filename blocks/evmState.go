@@ -70,13 +70,18 @@ func PersistEVMStateOrDie(height int64) {
 // touches nothing and runs before the native loads. It refuses (store:
 // target above E or below the journal floor, a journal chain that does not
 // reach target, a record that does not decode) and when SC+target does not
-// exist.
+// exist. To decide many heights use EVMRewindTargets: one walk for all.
 func CanRewindEVMState(target int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	if err := State.CanRewind(target); err != nil {
 		return err
 	}
+	return stateCommitExists(target)
+}
+
+// stateCommitExists refuses a target without its SC marker.
+func stateCommitExists(target int64) error {
 	if database.MainDB == nil {
 		return fmt.Errorf("rewind to %d: no database", target)
 	}
@@ -88,6 +93,40 @@ func CanRewindEVMState(target int64) error {
 		return fmt.Errorf("%w: height %d has no state commit marker", stateDB.ErrRewindRefused, target)
 	}
 	return nil
+}
+
+// EVMRewindTargets decides many candidate rewind targets with ONE walk of
+// the EVM undo journal (stage 2D, Task 7: the rewind-target search and the
+// start-up walk tried a walk per candidate, quadratic in the depth). It is
+// taken at the store's current E and refuses once the store has moved; the
+// caller holds common.BlockMutex across its use, so no block persists
+// meanwhile.
+type EVMRewindTargets struct{ w *stateDB.RewindTargets }
+
+// NewEVMRewindTargets starts a walk at the store's E.
+func NewEVMRewindTargets() (*EVMRewindTargets, error) {
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	w, err := State.RewindTargets()
+	if err != nil {
+		return nil, err
+	}
+	return &EVMRewindTargets{w: w}, nil
+}
+
+// Check is CanRewindEVMState(target) and EVMRootAt(target) in one: the
+// refusals of both, and the evmRoot of target. Reads only.
+func (t *EVMRewindTargets) Check(target int64) (common.Hash, error) {
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	root, err := t.w.Check(target)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	if err := stateCommitExists(target); err != nil {
+		return common.Hash{}, err
+	}
+	return root, nil
 }
 
 // RewindEVMState rewinds the EVM state to target (design sec. 6, B). The

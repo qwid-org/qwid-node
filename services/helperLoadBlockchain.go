@@ -23,6 +23,17 @@ import (
 // Divergence from the network is not something a node can detect on its own
 // anyway - the sync service resolves that against live peers.
 func checkBlockConsistency(height int64) error {
+	targets, err := blocks.NewEVMRewindTargets()
+	if err != nil {
+		return fmt.Errorf("cannot read the EVM undo journal: %w", err)
+	}
+	return checkBlockConsistencyWith(height, targets)
+}
+
+// checkBlockConsistencyWith is checkBlockConsistency deciding the EVM share
+// through targets, one journal walk shared by every height start-up tries
+// (stage 2D, M4).
+func checkBlockConsistencyWith(height int64, targets *blocks.EVMRewindTargets) error {
 	if height <= 0 {
 		return nil
 	}
@@ -68,12 +79,9 @@ func checkBlockConsistency(height int64) error {
 	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
 	// its undo chain); its evmRoot comes from EM or the journal record above
 	// it - O(1) reads, no EVM state is loaded.
-	if err := blocks.CanRewindEVMState(height); err != nil {
-		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
-	}
-	evmRoot, err := blocks.EVMRootAt(height)
+	evmRoot, err := targets.Check(height)
 	if err != nil {
-		return fmt.Errorf("no EVM root for height %d: %w", height, err)
+		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
 	}
 	// Loading the native snapshots is a side effect the caller relies on -
 	// see checkMainChain. S9-03: the commit marker is written only after
@@ -172,8 +180,12 @@ func checkMainChain() (int64, error) {
 	if lowest < 1 {
 		lowest = 1
 	}
+	targets, err := blocks.NewEVMRewindTargets()
+	if err != nil {
+		return -1, fmt.Errorf("%w: the EVM undo journal: %v", errChainHeightUnreadable, err)
+	}
 	for h := start; h >= lowest; h-- {
-		if err := checkBlockConsistency(h); err != nil {
+		if err := checkBlockConsistencyWith(h, targets); err != nil {
 			logger.GetLogger().Println("startup consistency check failed:", err)
 			continue
 		}

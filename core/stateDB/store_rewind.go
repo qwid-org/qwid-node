@@ -106,6 +106,69 @@ func (s *Store) CanRewind(target int64) error {
 	return err
 }
 
+// RewindTargets is one walk of the journal chain from E downwards, extended
+// on demand, that decides many candidate rewind targets: Check(h) answers
+// what CanRewind(h) and RootAt(h) answer, but every record is read and
+// decoded once for all candidates (the rewind-target search and the
+// start-up walk try up to MaxStartupRewind heights; a walk per candidate
+// was quadratic). It keeps the persist points reached and their roots, not
+// the records. It is valid for the E it was taken at: after a persist or a
+// rewind it refuses. The caller serialises it with the store's other calls.
+type RewindTargets struct {
+	s       *Store
+	e       int64
+	reached int64                 // the lowest persist point the walk has verified
+	roots   map[int64]common.Hash // persist points reached -> evmRoot there
+	stop    error                 // why the walk cannot go below reached (nil: not tried)
+}
+
+// RewindTargets starts a walk at E (nothing is read yet).
+func (s *Store) RewindTargets() (*RewindTargets, error) {
+	if s.broken != nil {
+		return nil, s.broken
+	}
+	return &RewindTargets{s: s, e: s.meta.height, reached: s.meta.height,
+		roots: map[int64]common.Hash{s.meta.height: s.meta.root}}, nil
+}
+
+// Check reports whether the store can be rewound to target - the same
+// refusals as CanRewind, wrapping ErrRewindRefused, a backend failure as it
+// is - and the evmRoot at target. It reads the records between the lowest
+// point reached so far and target, each once, decoding each in full.
+func (w *RewindTargets) Check(target int64) (common.Hash, error) {
+	s := w.s
+	if s.broken != nil {
+		return common.Hash{}, s.broken
+	}
+	if s.meta.height != w.e || s.rewind != nil {
+		return common.Hash{}, fmt.Errorf("evm store: the rewind-target walk was taken at E = %d, the store has moved", w.e)
+	}
+	if err := s.checkTarget(target); err != nil {
+		return common.Hash{}, err
+	}
+	for w.reached > target && w.stop == nil {
+		h := w.reached
+		j, _, err := s.readJournal(h)
+		if err != nil {
+			w.stop = err
+			break
+		}
+		if j.prevHeight >= h {
+			w.stop = fmt.Errorf("%w: the journal record of %d names a later height %d", ErrRewindRefused, h, j.prevHeight)
+			break
+		}
+		w.roots[j.prevHeight] = j.prevRoot
+		w.reached = j.prevHeight
+	}
+	if root, ok := w.roots[target]; ok {
+		return root, nil
+	}
+	if w.reached < target {
+		return common.Hash{}, fmt.Errorf("%w: %d is not a persist point", ErrRewindRefused, target)
+	}
+	return common.Hash{}, w.stop
+}
+
 // RootAt is the evmRoot at height: EM's when height == E, else the root the
 // journal record directly above height names. An error when the chain of
 // records from E does not reach height exactly, or height lies outside

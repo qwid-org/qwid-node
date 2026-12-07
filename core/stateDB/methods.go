@@ -216,6 +216,16 @@ func (sa *StateAccount) CanRewind(target int64) error {
 	return st.CanRewind(target)
 }
 
+// RewindTargets starts one walk of the journal chain that decides many
+// rewind targets (Store.RewindTargets).
+func (sa *StateAccount) RewindTargets() (*RewindTargets, error) {
+	st, err := sa.st()
+	if err != nil {
+		return nil, err
+	}
+	return st.RewindTargets()
+}
+
 // PrepareRewind drops the transient state and prepares the rewind to target
 // in memory (Store.PrepareRewind).
 func (sa *StateAccount) PrepareRewind(target int64) (common.Hash, []int64, error) {
