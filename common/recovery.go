@@ -14,6 +14,24 @@ import (
 // it must still work when every signature scheme an identity holds is broken.
 const (
 	RecoveryCommitMaturityBlocks int64 = 60480 // ~1 week: a new commitment is effective after this
+	// SchemeChangeSpacingBlocks: a replacement of the spare is refused
+	// within this many blocks after the previous scheme change of any slot
+	// (stage 3E section 7, KEYS-10): the primary keys the spare vouched for
+	// after a primary replacement - registered before the un-pause - have
+	// matured by then, so the slot-2 break of the replacement voids none.
+	SchemeChangeSpacingBlocks int64 = RecoveryCommitMaturityBlocks
+	// MaxPrimaryPubKeyHandshakeBytes and MaxPrimarySchemeHandshakeBytes bound
+	// the scheme a primary replacement may vote in (stage 3E section 8a): the
+	// P2P handshake carries the node's primary public key in msg1 and that
+	// key with its signature in msg2, each within one 16,384-byte handshake
+	// frame. msg1: 15-byte prelude, LB("ML-KEM-768") 14, LB(pub) 4, nonce 32,
+	// LB(kemPub) 4 + 1,184 = pub + 1,253. msg2: LB(pub) 4, nonce 32, LB(kemCt)
+	// 4 + 1,088, LB(sig) 4 + the slot byte = pub + sig + 1,133. Consensus
+	// constants, kept apart from the P2P ones and tied to them only by tests
+	// (tcpip TestHandshakeFitsPrimaryPubKeyBound / ...SchemeBound): a
+	// handshake change that shrinks the room fails those tests, never a vote.
+	MaxPrimaryPubKeyHandshakeBytes = 15131
+	MaxPrimarySchemeHandshakeBytes = 15251
 	// SecondFactorKeyAgeBlocks: a spare key registered on another key's word
 	// (voidable) serves as a validator's second signature only this long after
 	// its registration (audit 2026-11-14). An attacker who broke the primary

@@ -324,15 +324,148 @@ func DropRetiredSchemesAbove(target int64) error {
 	return storeRetiredSchemes(kept)
 }
 
-// SchemeRecordsReadable reads the scheme-break and retired-scheme records and
-// returns ErrRegistryRead when either cannot be read or decoded: a rewind
-// checks both before it drops entries from either, so a failed read leaves
-// both untouched.
+// RetiredSchemeNamesAsOf lists, in block order, the schemes the chain had
+// replaced by block asOf (stage 3E section 8b: a replacement may not bring
+// back the public-key length of any of them).
+func RetiredSchemeNamesAsOf(asOf int64) ([]string, error) {
+	rs, err := retiredSchemes()
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, r := range rs {
+		if r.height <= asOf {
+			names = append(names, r.name)
+		}
+	}
+	return names, nil
+}
+
+// Scheme changes (stage 3E section 7): every block that changed a
+// signature-scheme slot, ascending by height, in one record of 9-byte
+// entries: height (8) followed by the kind of the change. Unlike PB and PS it
+// also holds the un-pause, which a spare replacement is spaced after.
+const (
+	SchemeChangePausePrimary   byte = 1 // a pause of the live primary
+	SchemeChangeReplacePrimary byte = 2 // a replacement of the (paused) primary
+	SchemeChangeUnpausePrimary byte = 3 // an un-pause of the primary
+	SchemeChangeReplaceSpare   byte = 4 // a replacement of the spare
+)
+
+type schemeChange struct {
+	height int64
+	kind   byte
+}
+
+const schemeChangeEntryLen = 9
+
+func validSchemeChangeKind(kind byte) bool {
+	return kind >= SchemeChangePausePrimary && kind <= SchemeChangeReplaceSpare
+}
+
+// schemeChanges reads the record; none stored is no change. A length not a
+// multiple of 9, or a kind outside 1..4, is undecodable.
+func schemeChanges() ([]schemeChange, error) {
+	b, found, err := database.MainDB.GetOptional(common.SchemeChangesDBPrefix[:])
+	if err != nil {
+		return nil, readError("scheme changes", err)
+	}
+	if !found {
+		return nil, nil
+	}
+	if len(b)%schemeChangeEntryLen != 0 {
+		return nil, readError("scheme changes", fmt.Errorf("%d bytes, not a multiple of %d", len(b), schemeChangeEntryLen))
+	}
+	cs := make([]schemeChange, 0, len(b)/schemeChangeEntryLen)
+	for i := 0; i < len(b); i += schemeChangeEntryLen {
+		c := schemeChange{common.GetInt64FromByte(b[i : i+8]), b[i+8]}
+		if !validSchemeChangeKind(c.kind) {
+			return nil, readError("scheme changes", fmt.Errorf("entry at height %d has the kind %d", c.height, c.kind))
+		}
+		cs = append(cs, c)
+	}
+	return cs, nil
+}
+
+func storeSchemeChanges(cs []schemeChange) error {
+	b := make([]byte, 0, schemeChangeEntryLen*len(cs))
+	for _, c := range cs {
+		b = append(b, common.GetByteInt64(c.height)...)
+		b = append(b, c.kind)
+	}
+	return database.MainDB.Put(common.SchemeChangesDBPrefix[:], b)
+}
+
+// RecordSchemeChange notes that the block at `height` changed a scheme slot
+// in the way `kind` says. A block changes at most one slot, so a height holds
+// one entry: applying the same block again changes nothing, another kind at
+// that height replaces it. A failed read of the record writes nothing
+// (ErrRegistryRead): rewriting it from an empty read would erase every
+// earlier change. No journal entry: rewinds cut it by height
+// (DropSchemeChangesAbove), as PB and PS.
+func RecordSchemeChange(height int64, kind byte) error {
+	if !validSchemeChangeKind(kind) {
+		return fmt.Errorf("scheme change at %d of kind %d", height, kind)
+	}
+	cs, err := schemeChanges()
+	if err != nil {
+		return err
+	}
+	i := sort.Search(len(cs), func(i int) bool { return cs[i].height >= height })
+	if i < len(cs) && cs[i].height == height {
+		if cs[i].kind == kind {
+			return nil
+		}
+		cs[i].kind = kind
+		return storeSchemeChanges(cs)
+	}
+	cs = append(cs, schemeChange{})
+	copy(cs[i+1:], cs[i:])
+	cs[i] = schemeChange{height, kind}
+	return storeSchemeChanges(cs)
+}
+
+// DropSchemeChangesAbove forgets the changes of rewound blocks; a failed
+// read writes nothing.
+func DropSchemeChangesAbove(target int64) error {
+	cs, err := schemeChanges()
+	if err != nil {
+		return err
+	}
+	i := sort.Search(len(cs), func(i int) bool { return cs[i].height > target })
+	if i == len(cs) {
+		return nil
+	}
+	return storeSchemeChanges(cs[:i])
+}
+
+// LastSchemeChangeAsOf is the height of the latest scheme change of any slot
+// at or below block asOf, 0 when there is none (the genesis schemes are no
+// change).
+func LastSchemeChangeAsOf(asOf int64) (int64, error) {
+	cs, err := schemeChanges()
+	if err != nil {
+		return 0, err
+	}
+	i := sort.Search(len(cs), func(i int) bool { return cs[i].height > asOf })
+	if i == 0 {
+		return 0, nil
+	}
+	return cs[i-1].height, nil
+}
+
+// SchemeRecordsReadable reads the scheme-break, retired-scheme and
+// scheme-change records and returns ErrRegistryRead when any cannot be read
+// or decoded: a rewind checks all three before it drops entries from any, so
+// a failed read leaves them untouched.
 func SchemeRecordsReadable() error {
 	if _, err := schemeBreaks(); err != nil {
 		return err
 	}
-	_, err := retiredSchemes()
+	if _, err := retiredSchemes(); err != nil {
+		return err
+	}
+	_, err := schemeChanges()
 	return err
 }
 

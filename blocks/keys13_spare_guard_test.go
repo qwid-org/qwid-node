@@ -20,6 +20,7 @@ import (
 
 func TestBlockChangingBothSlotsIsRefused(t *testing.T) {
 	logger.InitLogger()
+	withTempRegistry(t) // the shape rule reads the scheme records (stage 3E)
 	parent := blockWithEnc(100, falcon512(t, false), mayo5(t))
 	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), mayo5(t)), parent); err != nil {
 		t.Fatalf("setup: a pause alone was refused: %v", err)
@@ -39,6 +40,7 @@ func TestBlockChangingBothSlotsIsRefused(t *testing.T) {
 
 func TestSpareReplacementWhilePrimaryPausedInTheBlockIsRefused(t *testing.T) {
 	logger.InitLogger()
+	withTempRegistry(t) // the shape rule reads the scheme records (stage 3E)
 	live := blockWithEnc(100, falcon512(t, false), mayo5(t))
 	// Paused in the block itself: the new spare would be the only live
 	// scheme, and nobody holds a key of it. The one-slot rule refuses it.

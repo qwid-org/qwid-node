@@ -102,7 +102,8 @@ func newRegistryFixture(t *testing.T) registryFixture {
 	t.Helper()
 	for _, p := range [][2]byte{common.PubKeyMarshalDBPrefix, common.PubKeyBytesMerkleTrieDBPrefix,
 		common.PubKeyMerkleTrieDBPrefix, common.PubKeyRootHashMerkleTreeDBPrefix,
-		common.PubKeyRegistrationHeightDBPrefix, common.SchemeBreaksDBPrefix, common.RetiredSchemesDBPrefix} {
+		common.PubKeyRegistrationHeightDBPrefix, common.SchemeBreaksDBPrefix, common.RetiredSchemesDBPrefix,
+		common.SchemeChangesDBPrefix} {
 		keys, err := database.MainDB.LoadAllKeys(p[:])
 		if err != nil {
 			t.Fatal(err)
@@ -129,6 +130,9 @@ func newRegistryFixture(t *testing.T) registryFixture {
 		t.Fatal(err)
 	}
 	if err := RecordRetiredScheme(fxRetired, fxOldName); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordSchemeChange(fxRetired, SchemeChangeReplacePrimary); err != nil {
 		t.Fatal(err)
 	}
 	return fx
@@ -303,6 +307,13 @@ func readersOf(prefix [2]byte) []readerCall {
 			return !r, err
 		}},
 	}
+	pc := []readerCall{
+		{"LastSchemeChangeAsOf", func(fx registryFixture) (bool, error) {
+			c, err := LastSchemeChangeAsOf(NoHeightLimit)
+			return c == 0, err
+		}},
+		{"SchemeRecordsReadable", func(fx registryFixture) (bool, error) { return true, SchemeRecordsReadable() }},
+	}
 	pm := []readerCall{
 		{"LoadPubKey", func(fx registryFixture) (bool, error) { pk, err := LoadPubKey(a(fx)); return pkZero(pk), err }},
 		{"LoadPubKeyAsOf", both[3].call},
@@ -333,6 +344,8 @@ func readersOf(prefix [2]byte) []readerCall {
 		return append(pb, both...)
 	case common.RetiredSchemesDBPrefix:
 		return ps
+	case common.SchemeChangesDBPrefix:
+		return pc
 	case common.PubKeyMarshalDBPrefix:
 		return pm
 	case common.PubKeyBytesMerkleTrieDBPrefix:
@@ -351,6 +364,7 @@ func TestReadersNeverAnswerOnReadFault(t *testing.T) {
 		common.PubKeyRegistrationHeightDBPrefix,
 		common.SchemeBreaksDBPrefix,
 		common.RetiredSchemesDBPrefix,
+		common.SchemeChangesDBPrefix,
 		common.PubKeyMarshalDBPrefix,
 		common.PubKeyBytesMerkleTrieDBPrefix,
 	} {

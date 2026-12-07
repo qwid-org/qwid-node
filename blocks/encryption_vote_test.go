@@ -97,29 +97,30 @@ func TestEncryptionVoteThresholds(t *testing.T) {
 // config, never the node's globals and never skipped because of IsSyncing.
 func TestEncryptionChangeShapeUsesParentConfigEvenWhileSyncing(t *testing.T) {
 	logger.InitLogger()
+	withTempRegistry(t) // the shape rule reads the retired schemes (stage 3E section 8b)
 	common.IsSyncing.Store(true)
 	defer common.IsSyncing.Store(false)
 
 	liveParent := blockWithEnc(99, falcon512(t, false), mayo5(t))
 	pausedParent := blockWithEnc(99, falcon512(t, true), mayo5(t))
 
-	if _, err := checkEncryptionChangeShape(falconPadded1024(t, true), liveParent, true); err == nil {
+	if _, err := checkEncryptionChangeShape(falconPadded1024(t, true), liveParent, true, 100); err == nil {
 		t.Fatal("replacing a live scheme without pausing it first must be rejected")
 	}
-	if _, err := checkEncryptionChangeShape(falconPadded1024(t, false), pausedParent, true); err == nil {
+	if _, err := checkEncryptionChangeShape(falconPadded1024(t, false), pausedParent, true, 100); err == nil {
 		t.Fatal("a replacement scheme must start paused")
 	}
-	if _, err := checkEncryptionChangeShape(mayo5(t), pausedParent, true); err == nil {
+	if _, err := checkEncryptionChangeShape(mayo5(t), pausedParent, true, 100); err == nil {
 		t.Fatal("both slots may not hold the same scheme")
 	}
-	if _, err := checkEncryptionChangeShape(encCfg(t, "Falcon-padded-1024", 999, 2305, 1280, true), pausedParent, true); err == nil {
+	if _, err := checkEncryptionChangeShape(encCfg(t, "Falcon-padded-1024", 999, 2305, 1280, true), pausedParent, true, 100); err == nil {
 		t.Fatal("an invalid config must be rejected")
 	}
-	changed, err := checkEncryptionChangeShape(falconPadded1024(t, true), pausedParent, true)
+	changed, err := checkEncryptionChangeShape(falconPadded1024(t, true), pausedParent, true, 100)
 	if err != nil || !changed {
 		t.Fatalf("a well-formed replacement: changed=%v err=%v", changed, err)
 	}
-	changed, err = checkEncryptionChangeShape(falcon512(t, false), liveParent, true)
+	changed, err = checkEncryptionChangeShape(falcon512(t, false), liveParent, true, 100)
 	if err != nil || changed {
 		t.Fatalf("the parent's own config is no change: changed=%v err=%v", changed, err)
 	}
@@ -171,7 +172,7 @@ func TestEncryptionChangeShapeRejectsAliasedEncoding(t *testing.T) {
 		{"secondary (derived paused), pause byte 1", alias(mayo5(t), 1), liveParent, false},
 		{"secondary (derived paused), pause byte 7", alias(mayo5(t), 7), liveParent, false},
 	} {
-		changed, err := checkEncryptionChangeShape(c.bytes, c.parent, c.primary)
+		changed, err := checkEncryptionChangeShape(c.bytes, c.parent, c.primary, 100)
 		if err == nil || !errors.Is(err, errAliasedEncryption) {
 			t.Errorf("%s: changed=%v err=%v, want errAliasedEncryption", c.name, changed, err)
 		}
@@ -181,7 +182,7 @@ func TestEncryptionChangeShapeRejectsAliasedEncoding(t *testing.T) {
 		}
 	}
 	// The parent's own bytes are still simply no change.
-	if changed, err := checkEncryptionChangeShape(mayo5(t), liveParent, false); err != nil || changed {
+	if changed, err := checkEncryptionChangeShape(mayo5(t), liveParent, false, 100); err != nil || changed {
 		t.Fatalf("parent's own secondary bytes: changed=%v err=%v", changed, err)
 	}
 }

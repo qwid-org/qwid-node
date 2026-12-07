@@ -305,6 +305,15 @@ var (
 	// (pubkeys.SchemeRetiredAsOf, P-08): an address opening accepts a key of
 	// a scheme in force or retired, and of no other. Trimmed on rewind.
 	RetiredSchemesDBPrefix = [2]byte{'P', 'S'}
+	// SchemeChangesDBPrefix (one record) lists every block that changed a
+	// signature-scheme slot (stage 3E section 7), 9-byte entries ascending
+	// by height: height(8) ‖ kind (pubkeys.SchemeChange*: 1 a pause of the
+	// live primary, 2 a replacement of the primary, 3 an un-pause of the
+	// primary, 4 a replacement of the spare). A spare replacement is spaced
+	// SchemeChangeSpacingBlocks after the latest of them
+	// (pubkeys.LastSchemeChangeAsOf). Built like PB and PS: no journal entry,
+	// trimmed on rewind and by start-up's registry rollback.
+	SchemeChangesDBPrefix = [2]byte{'P', 'C'}
 	//StakingDBPrefix                    = [2]byte{'S', 'S'}
 	TransactionPoolHashesDBPrefix    = [2]byte{'D', '0'}
 	TransactionToSendHashesDBPrefix  = [2]byte{'E', '0'}

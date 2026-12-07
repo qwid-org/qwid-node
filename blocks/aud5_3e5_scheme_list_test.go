@@ -16,6 +16,7 @@ import (
 // the votes.
 func TestVariableLengthSchemeRefused(t *testing.T) {
 	logger.InitLogger()
+	withTempRegistry(t) // the shape rule reads the retired schemes (stage 3E section 8b)
 	cases := []struct {
 		name    string
 		parent  Block
@@ -38,7 +39,7 @@ func TestVariableLengthSchemeRefused(t *testing.T) {
 		},
 	}
 	for _, c := range cases {
-		if _, err := checkEncryptionChangeShape(c.want, c.parent, c.primary); !errors.Is(err, errVariableLengthScheme) {
+		if _, err := checkEncryptionChangeShape(c.want, c.parent, c.primary, 100); !errors.Is(err, errVariableLengthScheme) {
 			t.Errorf("%s: checkEncryptionChangeShape = %v, want errVariableLengthScheme", c.name, err)
 		}
 		if err := EncryptionChangeRefusal(nil, c.parent, c.want, c.primary, 100, common.Address{}); !errors.Is(err, errVariableLengthScheme) {
@@ -50,7 +51,7 @@ func TestVariableLengthSchemeRefused(t *testing.T) {
 	}
 	// A fixed-length replacement of another family passes the shape rule.
 	parent := blockWithEnc(99, schemeCfg(t, "Falcon-padded-512", true), schemeCfg(t, "MAYO-2", false))
-	if changed, err := checkEncryptionChangeShape(schemeCfg(t, "ML-DSA-44", true), parent, true); err != nil || !changed {
+	if changed, err := checkEncryptionChangeShape(schemeCfg(t, "ML-DSA-44", true), parent, true, 100); err != nil || !changed {
 		t.Fatalf("control: a replacement by ML-DSA-44: changed=%v err=%v", changed, err)
 	}
 }
