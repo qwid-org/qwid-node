@@ -561,7 +561,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		// 4 MB body 64 times made the node load and queue 64 copies. A
 		// requester whose answer stopped at the budget asks again for what
 		// it still lacks.
-		if SendChannelCongested() {
+		if SendChannelCongested(addr) {
 			noteDroppedSend()
 			return
 		}
@@ -580,10 +580,11 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		logger.GetLogger().Println("SENT transaction is sync st to ", addr[:], "count:", len(txs))
 	case "bt":
-		// A bt answer is a multi-MB message. When the outbound channel is
-		// already backed up it would only be dropped on the way out (NP-M10) -
-		// skip building it; the requester retries after its retry interval.
-		if SendChannelCongested() {
+		// A bt answer is a multi-MB message. When the requester's send queue
+		// is already backed up it would only be dropped on the way out
+		// (NP-M10, NETWORK-03) - skip building it; the requester retries
+		// after its retry interval.
+		if SendChannelCongested(addr) {
 			noteDroppedSend()
 			return
 		}

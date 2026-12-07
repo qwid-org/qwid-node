@@ -38,14 +38,14 @@ var (
 	// otherwise the receive loop never notices the recycle, keeps holding the
 	// dialing-dedup slot, and every fresh dial dies with "connection already
 	// active or pending" while the topic has no send path at all.
-	outboundConns = make(map[[2]byte]map[[4]byte]net.Conn)
-	PeersMutex    = &sync.RWMutex{}
-	Quit                chan os.Signal
-	TransactionTopic    = [2]byte{'T', 'T'}
-	NonceTopic          = [2]byte{'N', 'N'}
-	SelfNonceTopic      = [2]byte{'S', 'S'}
-	SyncTopic           = [2]byte{'B', 'B'}
-	RPCTopic            = [2]byte{'R', 'P'}
+	outboundConns    = make(map[[2]byte]map[[4]byte]net.Conn)
+	PeersMutex       = &sync.RWMutex{}
+	Quit             chan os.Signal
+	TransactionTopic = [2]byte{'T', 'T'}
+	NonceTopic       = [2]byte{'N', 'N'}
+	SelfNonceTopic   = [2]byte{'S', 'S'}
+	SyncTopic        = [2]byte{'B', 'B'}
+	RPCTopic         = [2]byte{'R', 'P'}
 )
 
 var Ports = map[[2]byte]int{
@@ -57,6 +57,7 @@ var Ports = map[[2]byte]int{
 }
 
 var MyIP [4]byte
+
 // Last inbound activity per (topic, ip), at second granularity. The receive
 // loops track bytes-arrived locally for their own quiet-connection timeout;
 // this shared view exists for the missing-transaction watchdog, which must not
@@ -426,10 +427,18 @@ func releaseHandshake(ip [4]byte) {
 	}
 }
 
+// Send writes one message to conn now, framed. Outbound topic traffic goes
+// through LoopSend and the per-connection queues instead (sender.go); this is
+// the direct write for a caller that owns conn's writes.
 func Send(conn net.Conn, message []byte) error {
+	return writeEncodedFrame(conn, encodeFrame(message))
+}
 
-	message = encodeFrame(message)
-
+// writeEncodedFrame writes an already encoded frame to conn under the size-based
+// write deadline. Only the connection's sender (or the owner of a connection
+// not yet published) calls it: two writers on one connection would
+// interleave frames and break the encrypted transport's record counter.
+func writeEncodedFrame(conn net.Conn, message []byte) error {
 	// The write deadline scales with the message. A flat deadline broke the
 	// connection in a way no retry could fix: the encrypted transport writes
 	// AEAD records under a running counter, so a timeout that lands mid-record
@@ -644,6 +653,13 @@ func publishAcceptedConn(topic [2]byte, ip [4]byte, tcpConn net.Conn) {
 			// outbound receive loop gets a clean EOF instead of lingering and
 			// triggering repeated reconnections.
 			oldConn.Close()
+		}
+		// Whatever the old entry was - an older accepted stream (closed
+		// above), an outbound stream that keeps its receive loop, or the dial
+		// end of our own loopback link - it is no longer a send path: stop its
+		// sender and free its queue (NETWORK-03). Its receive side is untouched.
+		if oldConn != tcpConn {
+			stopSender(oldConn)
 		}
 	}
 

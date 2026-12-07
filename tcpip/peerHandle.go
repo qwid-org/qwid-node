@@ -396,6 +396,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Co
 				CloseAndRemoveConnection(conn)
 			}
 			PeersMutex.Unlock()
+			stopSender(conn) // a broken stream is no send path either
 			return
 		}
 		payloads, violation := fa.push(r)
@@ -406,6 +407,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Co
 			if ban {
 				BanIP(realIP)
 				conn.Close()
+				stopSender(conn)
 				return
 			}
 			// The valid frames of the same read are still dispatched, as the
@@ -430,6 +432,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Co
 				if ban {
 					BanIP(realIP)
 					conn.Close()
+					stopSender(conn)
 					return
 				}
 				continue

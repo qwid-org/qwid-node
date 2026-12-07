@@ -106,6 +106,7 @@ func closeAndRemovePeerTopic(topic [2]byte, ip [4]byte) [][]byte {
 	}
 	if accepted, ok := acceptedConnections[topic][ip]; ok {
 		accepted.Close()
+		stopSender(accepted)
 		delete(acceptedConnections[topic], ip)
 	}
 	// The outbound receive loop's stream is in tcpConnections only when nothing
@@ -115,6 +116,7 @@ func closeAndRemovePeerTopic(topic [2]byte, ip [4]byte) [][]byte {
 	// dedup slot and blocking every reconnection attempt.
 	if oc, ok := outboundConns[topic][ip]; ok {
 		oc.Close()
+		stopSender(oc)
 		delete(outboundConns[topic], ip)
 	}
 	return deletedIP
@@ -127,13 +129,7 @@ func StartNewListener(topic [2]byte) {
 		panic(err)
 	}
 	defer conn.Close()
-	defer func() {
-		PeersMutex.Lock()
-		defer PeersMutex.Unlock()
-		for _, tcpConn := range tcpConnections[topic] {
-			tcpConn.Close()
-		}
-	}()
+	defer closeTopicConnections(topic)
 	for {
 		select {
 		case <-Quit:
@@ -154,79 +150,93 @@ func StartNewListener(topic [2]byte) {
 	}
 }
 
+// closeTopicConnections closes every connection registered for sending on
+// topic and stops its sender (listener shutdown).
+func closeTopicConnections(topic [2]byte) {
+	PeersMutex.Lock()
+	defer PeersMutex.Unlock()
+	for _, tcpConn := range tcpConnections[topic] {
+		if tcpConn == nil {
+			continue
+		}
+		tcpConn.Close()
+		stopSender(tcpConn)
+	}
+}
+
 type connEntry struct {
 	ip   [4]byte
 	conn net.Conn
 }
 
 func LoopSend(sendChan <-chan []byte, topic [2]byte) {
-	var ipr [4]byte
 	for {
 		select {
 		case s := <-sendChan:
-			if len(s) > 4 {
-				copy(ipr[:], s[:4])
-			} else {
+			if len(s) <= 4 {
 				logger.GetLogger().Println("wrong message", topic)
 				continue
 			}
-
-			// Snapshot connections under RLock — do NOT hold the lock during I/O.
-			var targets []connEntry
-			PeersMutex.RLock()
-			if bytes.Equal(ipr[:], []byte{0, 0, 0, 0}) {
-				for k, tcpConn0 := range tcpConnections[topic] {
-					// Broadcasts go to peers, never back into our own listener:
-					// a self-connection would hand us our own 'hi' and let the
-					// node treat itself as a peer that is ahead of it. The
-					// self-nonce path sends to itself directly, not by broadcast.
-					if IsSelfIP(k) {
-						continue
-					}
-					// Trust counters are keyed by transport IP; the map key may
-					// be a peer handle - translate before the trust lookup, or
-					// every handle-keyed peer silently drops out of broadcasts.
-					if _, ok := validPeersConnected[canonicalIP(k)]; ok {
-						targets = append(targets, connEntry{k, tcpConn0})
-					} else {
-						logger.GetLogger().Println("when send to all, ignore connection", k)
-					}
-				}
-			} else {
-				if _, ok2 := validPeersConnected[canonicalIP(ipr)]; !ok2 {
-					logger.GetLogger().Println("ignore when send to ", ipr)
-				} else if tcpConn, ok := tcpConnections[topic][ipr]; ok {
-					targets = append(targets, connEntry{ipr, tcpConn})
-				}
-			}
-			PeersMutex.RUnlock()
-
-			// Send outside the lock — I/O must not hold PeersMutex.
-			var deletedIPs [][]byte
-			for _, t := range targets {
-				if err := Send(t.conn, s[4:]); err != nil {
-					logger.GetLogger().Printf("LoopSend: error sending to %v: %v", t.ip, err)
-					PeersMutex.Lock()
-					deleted := CloseAndRemoveConnection(t.conn)
-					PeersMutex.Unlock()
-					deletedIPs = append(deletedIPs, deleted...)
-				}
-			}
-
-			for _, deletedIP := range deletedIPs {
-				select {
-				case ChanPeer <- deletedIP:
-				default:
-					logger.GetLogger().Println("NP-M2: ChanPeer full, dropping peer notification")
-				}
-			}
+			dispatch(topic, s)
 		case <-Quit:
 			logger.GetLogger().Println("Should exit LoopSend")
+			stopTopicSenders(topic)
 			return
 		}
 		// NP-C2: no default case — the select blocks until sendChan or Quit is
 		// ready instead of busy-spinning at 100% CPU.
 	}
+}
+
+// dispatch picks the targets of one outbound message (its first four bytes:
+// 0.0.0.0 broadcasts, any other address is the one peer) and enqueues the
+// frame, encoded once, on each target's connection queue (NETWORK-03). It
+// writes nothing itself: a peer that stops reading delays only its own queue.
+// It returns the shared frame (nil when there was no target).
+func dispatch(topic [2]byte, s []byte) *sharedFrame {
+	var ipr [4]byte
+	copy(ipr[:], s[:4])
+
+	// Snapshot connections under RLock — no I/O and no queueing under it.
+	var targets []connEntry
+	PeersMutex.RLock()
+	if bytes.Equal(ipr[:], []byte{0, 0, 0, 0}) {
+		for k, tcpConn0 := range tcpConnections[topic] {
+			// Broadcasts go to peers, never back into our own listener:
+			// a self-connection would hand us our own 'hi' and let the
+			// node treat itself as a peer that is ahead of it. The
+			// self-nonce path sends to itself directly, not by broadcast.
+			if IsSelfIP(k) {
+				continue
+			}
+			// Trust counters are keyed by transport IP; the map key may
+			// be a peer handle - translate before the trust lookup, or
+			// every handle-keyed peer silently drops out of broadcasts.
+			if _, ok := validPeersConnected[canonicalIP(k)]; ok {
+				targets = append(targets, connEntry{k, tcpConn0})
+			} else {
+				logger.GetLogger().Println("when send to all, ignore connection", k)
+			}
+		}
+	} else {
+		if _, ok2 := validPeersConnected[canonicalIP(ipr)]; !ok2 {
+			logger.GetLogger().Println("ignore when send to ", ipr)
+		} else if tcpConn, ok := tcpConnections[topic][ipr]; ok {
+			targets = append(targets, connEntry{ipr, tcpConn})
+		}
+	}
+	PeersMutex.RUnlock()
+
+	if len(targets) == 0 {
+		return nil
+	}
+	f := newSharedFrame(s[4:])
+	for _, t := range targets {
+		if t.conn != nil {
+			enqueue(topic, t.ip, t.conn, f)
+		}
+	}
+	return f
 }
 
 func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
@@ -420,6 +430,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		} else {
 			if conn != nil {
 				conn.Close()
+				stopSender(conn)
 			}
 			PeersMutex.Unlock()
 			// Notify to re-establish the receive connection
@@ -475,6 +486,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						ip, topic[0], topic[1], time.Since(lastData).Truncate(time.Second))
 					if conn != nil {
 						conn.Close()
+						stopSender(conn)
 					}
 					deletedIP := closeAndRemovePeerTopic(topic, key)
 					receiveChan <- []byte("EXIT")
@@ -508,6 +520,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 				if reconnectionTries > common.ConnectionMaxTries {
 					logger.GetLogger().Println("error in read. Closing connection", ip, string(r))
 					conn.Close()
+					stopSender(conn)
 					tcpConn, err = net.DialTCP("tcp", nil, tcpAddr)
 					if err != nil {
 						logger.GetLogger().Printf("Connection attempt to %s failed: %v", ipport, err.Error())
@@ -559,41 +572,9 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 							receiveChan <- []byte("EXIT")
 							return
 						}
-						conn = newConn
 						newKey := connKeyFor(rePeerID, ip)
-						PeersMutex.Lock()
-						if _, ok := tcpConnections[topic]; !ok {
-							tcpConnections[topic] = make(map[[4]byte]net.Conn)
-						}
-						if newKey != key {
-							// A different node answered this transport address
-							// (NAT remap); move the registration to its identity.
-							if outboundStoredInMap {
-								delete(tcpConnections[topic], key)
-								var oldTopicIP [6]byte
-								copy(oldTopicIP[:], append(topic[:], key[:]...))
-								delete(peersConnected, oldTopicIP)
-							}
-							delete(outboundConns[topic], key)
-						}
-						// Take the send-path slot whenever it is free. A recycle
-						// may have emptied it since the original dial; trusting the
-						// stale outboundStoredInMap=false here would leave the topic
-						// with no send path at all until the peer dials us.
-						if existing, exists := tcpConnections[topic][newKey]; !exists || existing == nil {
-							tcpConnections[topic][newKey] = conn
-							outboundStoredInMap = true
-						} else if outboundStoredInMap {
-							tcpConnections[topic][newKey] = conn
-						}
-						var newTopicIP [6]byte
-						copy(newTopicIP[:], append(topic[:], newKey[:]...))
-						peersConnected[newTopicIP] = topic
-						if _, ok := outboundConns[topic]; !ok {
-							outboundConns[topic] = make(map[[4]byte]net.Conn)
-						}
-						outboundConns[topic][newKey] = conn
-						PeersMutex.Unlock()
+						outboundStoredInMap = registerRedialedOutbound(topic, key, newKey, conn, newConn, outboundStoredInMap)
+						conn = newConn
 						key = newKey
 					}
 					reconnectionTries = 0
@@ -662,6 +643,57 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	}
 }
 
+// registerRedialedOutbound moves the registration of an outbound stream that
+// was re-dialed (oldConn under oldKey) to the fresh stream newConn under
+// newKey - the key of whichever node answered the re-dial - and returns
+// whether newConn is now the send path under newKey. Every connection it
+// takes out of a send slot - oldConn itself, or an entry it overwrites - has
+// its sender stopped (NETWORK-03): those connections are not closed here.
+// Caller holds no lock.
+func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, oldConn, newConn net.Conn, storedInMap bool) bool {
+	PeersMutex.Lock()
+	defer PeersMutex.Unlock()
+	stopSender(oldConn)
+	if _, ok := tcpConnections[topic]; !ok {
+		tcpConnections[topic] = make(map[[4]byte]net.Conn)
+	}
+	if newKey != oldKey {
+		// A different node answered this transport address
+		// (NAT remap); move the registration to its identity.
+		if storedInMap {
+			if removed, ok := tcpConnections[topic][oldKey]; ok && removed != newConn {
+				stopSender(removed)
+			}
+			delete(tcpConnections[topic], oldKey)
+			var oldTopicIP [6]byte
+			copy(oldTopicIP[:], append(topic[:], oldKey[:]...))
+			delete(peersConnected, oldTopicIP)
+		}
+		delete(outboundConns[topic], oldKey)
+	}
+	// Take the send-path slot whenever it is free. A recycle
+	// may have emptied it since the original dial; trusting the
+	// stale outboundStoredInMap=false here would leave the topic
+	// with no send path at all until the peer dials us.
+	if existing, exists := tcpConnections[topic][newKey]; !exists || existing == nil {
+		tcpConnections[topic][newKey] = newConn
+		storedInMap = true
+	} else if storedInMap {
+		if existing != newConn {
+			stopSender(existing)
+		}
+		tcpConnections[topic][newKey] = newConn
+	}
+	var newTopicIP [6]byte
+	copy(newTopicIP[:], append(topic[:], newKey[:]...))
+	peersConnected[newTopicIP] = topic
+	if _, ok := outboundConns[topic]; !ok {
+		outboundConns[topic] = make(map[[4]byte]net.Conn)
+	}
+	outboundConns[topic][newKey] = newConn
+	return storedInMap
+}
+
 func CloseAndRemoveConnection(tcpConn net.Conn) [][]byte {
 	if tcpConn == nil {
 		return [][]byte{}
@@ -675,6 +707,7 @@ func CloseAndRemoveConnection(tcpConn net.Conn) [][]byte {
 			if conn == tcpConn {
 				deletedIP = append(deletedIP, append(topic[:], peerIP[:]...))
 				tcpConn.Close()
+				stopSender(tcpConn)
 				copy(topicipBytes[:], append(topic[:], peerIP[:]...))
 				delete(tcpConnections[topic], peerIP)
 				if accepted, ok := acceptedConnections[topic][peerIP]; ok && accepted == tcpConn {
@@ -708,5 +741,8 @@ func CloseAndRemoveConnection(tcpConn net.Conn) [][]byte {
 			}
 		}
 	}
+	// Not registered (any more): it is no send path, so no sender of it may
+	// stay either.
+	stopSender(tcpConn)
 	return deletedIP
 }
