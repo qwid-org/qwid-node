@@ -549,6 +549,90 @@ func findTxInMemoryPools(hash []byte) (transactionsDefinition.Transaction, bool)
 	return transactionsDefinition.Transaction{}, false
 }
 
+// recoverBodyHookForTest, if set, is called by recoverBodyUnderStripe right
+// after it stored the recovered body in D0, under the hash's body stripe.
+var recoverBodyHookForTest func(hash []byte)
+
+// recoverBodyUnderStripe is phase 1's recovery of a body D0 does not hold
+// (CheckBlockTransfers): the confirmed DB, else the bad-transaction DB
+// (never for a provisional hash) or the in-memory pools, a recovered body
+// verified against the parent; the body is then written back to D0. It runs
+// under the hash's body stripe (AUD5-3B-9, design section 5 item 2; order
+// BlockMutex -> body stripe -> tp.rwmutex, the caller holding BlockMutex),
+// and the D0 write ends the hash's provisional mark as StoreVerifiedBody
+// does: a provisional store racing it finds the validated copy and stores
+// nothing, and a later DropProvisionalBody cannot delete it. The verdicts and
+// errors are the ones the inline code gave.
+func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transactionsPool.MerkleTree) (transactionsDefinition.Transaction, error) {
+	var poolTx transactionsDefinition.Transaction
+	err := transactionsPool.PoolsTx.WithBodyStripe(hash, func() error {
+		var err error
+		transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash)
+		poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash)
+		if err != nil {
+			// Try to recover from bad transaction DB during sync - never
+			// for a provisional hash (AUD5-3A-7): its body was dropped
+			// for a bad signature and is being fetched again; a
+			// bad-transaction DB copy is not the genuine one either.
+			if !transactionsPool.PoolsTx.IsProvisional(hash) {
+				poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
+			}
+			if err != nil {
+				// Last resort: the in-memory pools. A transaction can sit
+				// there without a loadable pool-DB entry (e.g. escrow/
+				// multisig pools persist under their own prefixes), and
+				// IsAllTransactions counts those as PRESENT — so no
+				// missing-tx request ever fired while this loop failed
+				// forever with "NOT FOUND in any DB" (sync stall,
+				// incident 2026-09-08).
+				if memTx, ok := findTxInMemoryPools(hash); ok {
+					poolTx = memTx
+				} else {
+					logger.GetLogger().Printf("  tx[%d] %x NOT FOUND in any DB", i, hash[:8])
+					return err
+				}
+			}
+			// Validate the recovered bad transaction against the scheme
+			// config and key registry in force for THIS block - the
+			// parent's (S3-06). This used to run under the node's current
+			// config and registry, which differ from the block's while
+			// syncing, so it was skipped then (incident 2026-09-08); since
+			// IsSyncing can be forced by a peer (S2-03), that also let a
+			// live node apply an unverified body.
+			if !verifyAgainstParent(&poolTx, lastBlock) {
+				logger.GetLogger().Printf("  tx[%d] %x from badTx FAILED validation", i, hash[:8])
+				return txSignatureFailure{
+					msg: fmt.Sprintf("bad transaction failed validation: %x", hash[:8]),
+					sig: &TxSignatureError{Height: lastBlock.GetHeader().Height, Hashes: [][]byte{append([]byte(nil), hash...)}},
+				}
+			}
+			// Store to confirmed DB so re-adding to pool DB below succeeds
+			err = poolTx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
+			if err != nil {
+				return err
+			}
+		} else {
+			// TX was found in confirmed DB — check if it is already in a Merkle tree.
+			// If so, return the error immediately WITHOUT re-adding to pool DB.
+			// Re-adding first (old behaviour) left a stale pool DB entry that caused
+			// every subsequent block containing the same tx to also fail.
+			if checkErr := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree); checkErr != nil {
+				return checkErr
+			}
+		}
+		err = poolTx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:])
+		if err != nil {
+			return err
+		}
+		if recoverBodyHookForTest != nil {
+			recoverBodyHookForTest(hash)
+		}
+		transactionsPool.PoolsTx.EndProvisionalLocked(hash)
+		return nil
+	})
+	return poolTx, err
+}
+
 // CheckBlockTransfers checks the block's transactions against the parent's
 // state. A failed read of this node's storage during the check - the key
 // registry's StorageError panic included - is returned wrapped in
@@ -697,60 +781,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
 			isProvisional = false
-			transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash)
-			poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash)
-			if err != nil {
-				// Try to recover from bad transaction DB during sync - never
-				// for a provisional hash (AUD5-3A-7): its body was dropped
-				// for a bad signature and is being fetched again; a
-				// bad-transaction DB copy is not the genuine one either.
-				if !transactionsPool.PoolsTx.IsProvisional(hash) {
-					poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
-				}
-				if err != nil {
-					// Last resort: the in-memory pools. A transaction can sit
-					// there without a loadable pool-DB entry (e.g. escrow/
-					// multisig pools persist under their own prefixes), and
-					// IsAllTransactions counts those as PRESENT — so no
-					// missing-tx request ever fired while this loop failed
-					// forever with "NOT FOUND in any DB" (sync stall,
-					// incident 2026-09-08).
-					if memTx, ok := findTxInMemoryPools(hash); ok {
-						poolTx = memTx
-					} else {
-						logger.GetLogger().Printf("  tx[%d] %x NOT FOUND in any DB", i, hash[:8])
-						return 0, 0, err
-					}
-				}
-				// Validate the recovered bad transaction against the scheme
-				// config and key registry in force for THIS block - the
-				// parent's (S3-06). This used to run under the node's current
-				// config and registry, which differ from the block's while
-				// syncing, so it was skipped then (incident 2026-09-08); since
-				// IsSyncing can be forced by a peer (S2-03), that also let a
-				// live node apply an unverified body.
-				if !verifyAgainstParent(&poolTx, lastBlock) {
-					logger.GetLogger().Printf("  tx[%d] %x from badTx FAILED validation", i, hash[:8])
-					return 0, 0, txSignatureFailure{
-						msg: fmt.Sprintf("bad transaction failed validation: %x", hash[:8]),
-						sig: &TxSignatureError{Height: lastBlock.GetHeader().Height, Hashes: [][]byte{append([]byte(nil), hash...)}},
-					}
-				}
-				// Store to confirmed DB so re-adding to pool DB below succeeds
-				err = poolTx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
-				if err != nil {
-					return 0, 0, err
-				}
-			} else {
-				// TX was found in confirmed DB — check if it is already in a Merkle tree.
-				// If so, return the error immediately WITHOUT re-adding to pool DB.
-				// Re-adding first (old behaviour) left a stale pool DB entry that caused
-				// every subsequent block containing the same tx to also fail.
-				if checkErr := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree); checkErr != nil {
-					return 0, 0, checkErr
-				}
-			}
-			err = poolTx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:])
+			poolTx, err = recoverBodyUnderStripe(hash, i, lastBlock, tree)
 			if err != nil {
 				return 0, 0, err
 			}

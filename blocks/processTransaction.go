@@ -244,6 +244,11 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	heldBack := 0
 	var fault error
 	for _, tx := range txs {
+		// A withdrawal's draw on the staker's rewards, once taken, is
+		// returned if the judge then holds the transaction back for a local
+		// fault (AUD5-3B-9, m-7): the draw would otherwise stay reserved and
+		// hold back a later withdrawal of the same staker in the candidate.
+		drewN, drew := 0, false
 		judge := func() {
 			if tx.IsAddressReveal() && addressRevealStale(tx, height) {
 				return
@@ -321,9 +326,14 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
-			if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
-				!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
-				return
+			if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal {
+				if !withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
+					return
+				}
+				drewN, drew = n, true
+				if afterWithdrawalDrawHookForTest != nil {
+					afterWithdrawalDrawHookForTest(tx)
+				}
 			}
 			// A key registration that can never verify again leaves the pool
 			// (final review I1): held back, it broke the next candidate.
@@ -376,6 +386,9 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 		if err := GuardLocalFault(judge); err != nil {
 			heldBack++
 			fault = err
+			if drew {
+				withdrawn.undraw(tx.GetSenderAddress().ByteValue, drewN, tx.TxData.Amount)
+			}
 		}
 	}
 	noteProducerFilterFault(heldBack, "transaction(s)", fault)
@@ -745,6 +758,24 @@ func (w rewardWithdrawals) draw(sender [common.AddressLength]byte, n int, amount
 	w[key] = drawn
 	return true
 }
+
+// undraw returns a recorded draw of amount from sender's rewards in
+// delegated account n: the producer filter held its transaction back for a
+// local fault after the draw (AUD5-3B-9).
+func (w rewardWithdrawals) undraw(sender [common.AddressLength]byte, n int, amount int64) {
+	key := senderAndDelegated{sender: sender, n: n}
+	if left := w[key] - amount; left != 0 {
+		w[key] = left
+	} else {
+		delete(w, key)
+	}
+}
+
+// afterWithdrawalDrawHookForTest, if set, is called by the producer filter
+// right after a withdrawal's successful draw. No check after the draw reads
+// the key registry for a withdrawal today; the hook makes the fault path
+// testable.
+var afterWithdrawalDrawHookForTest func(tx transactionsDefinition.Transaction)
 
 // CheckStakingTransaction judges a transaction to a delegated account
 // (1..511) against the block's state before it (stage 2C, spec section 2):

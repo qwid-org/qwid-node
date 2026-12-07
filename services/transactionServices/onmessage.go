@@ -235,6 +235,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		provisionalReplaced := 0
 		provisionalIgnored := 0
 		provisionalFull := 0
+		// Copies refused because this source IP supplied a body of the hash
+		// that block application dropped for its signature (AUD5-3B-9).
+		repeatedBadSupplier := 0
+		// The frame's transport IP, as the provisional marks record their
+		// sources (AUD5-3B-9): every node id behind one IP is one source. A
+		// handle without a known IP gives the zero address - an unknown
+		// source, never listed.
+		sourceIP, _ := tcpip.RealIPForHandle(addr)
 		// charge: a body of this frame was bad by itself (ruling R7);
 		// intrinsicChecks bounds the signature work spent finding out.
 		charge := false
@@ -455,8 +463,20 @@ func OnMessage(addr [4]byte, m []byte) {
 						// fallback slots have separate shares, the run's
 						// reserved (fix round 1). The frame's source is
 						// recorded as the supplier (ruling R17).
-						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr}
+						// A source whose earlier body of this hash block
+						// application dropped for its signature is not stored
+						// again (AUD5-3B-9): the expectation goes back, so
+						// another source's copy is still taken; nobody is
+						// charged (the signature may fail on our state only).
+						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr, SourceIP: sourceIP}
 						stored, full, err := transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
+						if errors.Is(err, transactionsPool.ErrRepeatedBadSupplier) {
+							rearm()
+							resMutex.Lock()
+							repeatedBadSupplier++
+							resMutex.Unlock()
+							return
+						}
 						if err != nil {
 							resMutex.Lock()
 							storeFailures++
@@ -526,6 +546,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		if provisionalFull > 0 {
 			summary += fmt.Sprintf("; %d not stored: the provisional set is full (asked for again later)", provisionalFull)
+		}
+		if repeatedBadSupplier > 0 {
+			summary += fmt.Sprintf("; %d not stored: an earlier copy from this source failed its block's signature check (asked for again)", repeatedBadSupplier)
 		}
 		if unsolicited > 0 {
 			atomic.AddUint64(&unsolicitedBodies, uint64(unsolicited))
