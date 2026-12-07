@@ -649,6 +649,45 @@ only call-time readers (`MaxBatchBodies()`, `maxFallbackClocks()`), unchanged.
 | FORKCHOICE-02 (no finality / equivocation penalty), -03 (tickets per account) | OUT: design items of size L; known limits |
 | EVM-07 (CREATE addresses differ from Ethereum) | OUT to 3D: documentation |
 
+## 13. MODEXP pricing (owner decision 2026-12-07, after the benchmark of section 10)
+
+Measured (Task 9, Ryzen 9 7900X, warm caches): a 150M-gas block of MODEXP with base and modulus of at
+most 8 bytes and a 1,024-byte all-ones exponent takes 6.84 s (2,730 gas a call); every other class
+takes at most 2.51 s (cold CALL with JUMPDEST analysis). The owner chose to reprice MODEXP and keep
+`MaxGasUsagePerBlock` at 150,000,000.
+
+Rule (consensus from height 0; modelled on EIP-7883, stated here in full - this text is the spec):
+with `maxLen = max(baseLen, modLen)`, `words = ceil(maxLen / 8)`,
+- multiplication complexity `mc = 16` when `maxLen <= 32`, else `mc = 2 * words^2`;
+- iteration count `it = max(1, adj)`, `adj = msb(expHead)` when `expLen <= 32` (0 for a zero head),
+  else `adj = 16 * (expLen - 32) + msb(expHead)` (the multiplier was 8), `expHead` the first 32 bytes
+  of the exponent as today;
+- `gas = max(500, mc * it)` - no division by 3; a result beyond uint64 is `MaxUint64` as today.
+The precompile's `Run` is unchanged. The rule applies in every instruction set (one `bigModExp`
+configuration, not a fork flag). Acceptance, measured by the benchmark and recorded in the commit: no
+MODEXP class (the shapes of Task 9 plus 16/1024/16 and 32/1024/32, odd and even modulus) is slower per
+150M-gas block than the slowest non-MODEXP class on the same run. If a shape still is, the builder
+STOPS and reports the numbers - the constants above are then the owner's to change, not the builder's.
+Example: 8/1024/8 all-ones costs `16 * (16 * 992 + 255) = 258,032` gas (was 2,730).
+Not included: EIP-7823's 1,024-byte cap on the three lengths (large inputs are priced, not refused).
+Sites: `core/evm/contracts.go` `bigModExp.RequiredGas` only - contracts pay through the EVM; no
+transaction floor depends on it. Guard tests: `TestModExpGasRule` (table incl. the example, the 500
+floor, `expLen` 32 and 33, `maxLen` 32 and 33, zero lengths, overflow) and the benchmark's acceptance.
+
+## 14. ECRECOVER fails (owner decision 2026-12-07)
+
+Today the precompile at address 1 charges 3,000 gas, succeeds and returns nothing, so Solidity's
+`ecrecover` yields `address(0)` for every input - a ported contract that does not reject `address(0)`
+accepts any signature as the zero address's. Rule (consensus from height 0): `ecrecover.Run` returns
+an error (`ErrEcrecoverUnavailable`, "ecrecover is not available on this chain") for every input, in
+every instruction set. As for any failing precompile, the CALL returns 0 and consumes the gas
+forwarded to it; `RequiredGas` stays 3,000. ECDSA is not quantum-resistant and authorises nothing on
+this chain. The benchmark's ECRECOVER class is removed. Guard tests: `TestEcrecoverCallFails` (a
+contract that STATICCALLs address 1 with a valid Ethereum signature gets success flag 0 and an empty
+return; the block applies, the transaction's fee is paid) and a top-level transaction whose recipient
+is address 1 behaves as any failed execution (fee paid, never a block error). Documentation: README's
+smart-contract section and CLAUDE.md say that `ecrecover` reverts.
+
 ## Frozen vectors and pinned values this bundle changes
 
 - `docs/chain-tag-vectors.md`: the pinned config's marshal line (fields removed), its

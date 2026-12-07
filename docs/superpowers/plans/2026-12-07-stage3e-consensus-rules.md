@@ -399,6 +399,30 @@ Why one L task: the declared difficulty is judged by `CheckBaseBlock` (precheck 
 
 ---
 
+### Task 14: MODEXP repricing and a failing ECRECOVER (design sections 13, 14; runs BEFORE Task 11)  [M]
+
+Added after the benchmark (Task 9) by the owner's decisions of 2026-12-07. Runs before Task 11 so the new constants are in the protocol-constants list.
+
+**Files:**
+- Modify: `core/evm/contracts.go` - `bigModExp.RequiredGas` (the rule of design section 13, replacing the `eip2565` branch for every instruction set: find every `&bigModExp{...}` in the precompile maps and make them one configuration); `ecrecover.Run` returns `ErrEcrecoverUnavailable`
+- Modify: `core/evm/errors.go` (`ErrEcrecoverUnavailable = errors.New("ecrecover is not available on this chain")`); `params/protocol_params.go` (`ModExpMinGas uint64 = 500`, `ModExpSmallComplexity uint64 = 16`, `ModExpLongExponentMultiplier uint64 = 16`)
+- Modify: `blocks/evaluate.go` `isEVMExecutionError` only if a precompile failure at top level is not already an execution failure (fee paid, never a block error) - check first
+- Modify: `blocks/aud5_3e_gas_bench_test.go` - remove the ECRECOVER class; add MODEXP 16/1024/16 and 32/1024/32 (odd and even modulus); the closing line FLOORS the 2 s / 5 s block gas to whole millions; a final assertion (only under `QWID_HEAVY_TESTS`) that no MODEXP class is slower per 150M-gas block than the slowest non-MODEXP class
+- Test: `core/evm/aud5_3e14_modexp_test.go`, `core/evm/aud5_3e14_ecrecover_test.go`, `blocks/aud5_3e14_precompile_block_test.go`
+- Existing tests that change: grep `bigModExp`, `modexp`, `ecrecover`, `EcrecoverGas` in `*_test.go` (go-ethereum's precompile vector tests under core/evm, if present, pin EIP-2565 gas: their expected gas changes to the new rule, their expected OUTPUT must not change)
+
+**Interfaces:**
+- Consumes: Task 8's interpreter behaviour for dynamic errors; Task 9's benchmark harness.
+- Produces: nothing exported beyond the constants and the error.
+
+- [ ] **Step 1: Write the failing tests** - `TestModExpGasRule`: table with the exact expected gas beside its formula: 8/1024/8 all-ones = 258,032; 1/32/1 with exponent 0xff..ff = max(500, 16*255) = 4,080; 1/1/1 = 500 (floor); 32/32/32 all-ones = 16*255 = 4,080; 33/32/33 = 2*5^2*255 = 12,750; expLen 33 with all-ones head = mc*(16*1+255); zero lengths = 500; lengths giving a product beyond uint64 = MaxUint64. `TestModExpOutputUnchanged`: outputs of 20 seeded inputs equal `new(big.Int).Exp`. `TestEcrecoverCallFails` (core/evm): STATICCALL to address 1 with a valid Ethereum (hash, v, r, s) returns 0 on the stack, return data empty, the forwarded gas consumed. `TestEcrecoverInBlock` (blocks): a contract call that reaches ecrecover through an inner call and checks the flag succeeds as a transaction (the block applies); a top-level transaction to address 1 is included with its fee paid and no effect, identical in check and application.
+- [ ] **Step 2: Run** - FAIL (old gas; ecrecover succeeds).
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** PASS; then the benchmark for real (`QWID_HEAVY_TESTS=1`, scratch HOME, nothing else running) - its acceptance assertion must pass; the full table goes into the commit body and the report. If a MODEXP shape is still slower than the slowest non-MODEXP class: STOP, report NEEDS_CONTEXT with the table - do not change the constants.
+- [ ] **Step 5: Full suite and commit** - `AUD5-3E-14 MODEXP repriced (floor 500, complexity 16 / 2*words^2, long-exponent multiplier 16, no divisor); ecrecover fails instead of returning nothing`.
+
+---
+
 ### Task 11: compiled block and pool sizes; protocol constants in the genesis digest (design section 11, DOCS-03, DOCS-01)  [L]
 
 Why last of the rules: the list must carry every constant Tasks 1-10 added (`DifficultyWindow`, `DifficultyGain`, `DifficultyMaxStep`, `MinDifficulty`, `MaxDifficulty`, `AttestationBonusResolution`, `SchemeChangeSpacingBlocks`, the two handshake bounds, `MaxInitCodeSize`, `InitCodeWordGas`, `FixedLengthSignatureSchemes`), and the pinned ChainTag vectors change once - here - together with the removal of the four dead `Genesis` fields.
