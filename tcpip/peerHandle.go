@@ -46,6 +46,14 @@ var (
 	handlesByIP    = map[[4]byte]map[[4]byte]struct{}{}
 	handleUseClock int64
 	nextHandle     uint16 = 1
+	// closingHandles holds the handles evicted whose connections are still
+	// being closed (X-1, ruling R8), with the transport address they had: such
+	// a handle is never handed out again until its connections are gone, and
+	// canonicalIP still maps it to its source meanwhile. An entry lives from
+	// the eviction to the end of the HandleForPeer call that made it, so the
+	// map holds at most two entries per HandleForPeer call in flight and
+	// never more than handleSpace (a handle is either assigned or closing).
+	closingHandles = map[[4]byte][4]byte{}
 	// handleSpace is the number of usable handles: 240.254.0.1 - 240.254.255.254.
 	handleSpace = 65534
 )
@@ -73,35 +81,110 @@ func IsPeerHandle(ip [4]byte) bool {
 // HandleForPeer returns the stable handle for an authenticated peer nodeID,
 // allocating one on first sight, and records the transport IP currently behind
 // it (a peer may reconnect from a different address; the latest one wins).
+//
+// Allocating may evict a handle - the oldest of realIP's when it holds
+// maxHandlesPerIP, or the globally least recently used one when the whole
+// space is in use. An evicted handle's connections on every topic are closed
+// (X-1): after handleMutex is released, under PeersMutex, so the order stays
+// PeersMutex -> handleMutex; until they are, the handle is in closingHandles
+// and is not reused (R8). Precondition: the caller does not hold PeersMutex
+// (true for connKeyFor's callers: the dial, the re-dial and the inbound
+// handshake).
 func HandleForPeer(nodeID common.Address, realIP [4]byte) [4]byte {
 	var key [common.AddressLength]byte
 	copy(key[:], nodeID.GetBytes())
-	handleMutex.Lock()
-	defer handleMutex.Unlock()
-	handleUseClock++
-	if h, ok := handleByNodeID[key]; ok {
-		setHandleIPLocked(h, realIP)
-		handleLastUse[h] = handleUseClock
-		return h
-	}
-	if len(handlesByIP[realIP]) >= maxHandlesPerIP {
-		evictHandleLocked(oldestHandleLocked(handlesByIP[realIP]))
-	}
-	h, ok := freeHandleLocked()
-	if !ok {
-		all := make(map[[4]byte]struct{}, len(nodeIDByHandle))
-		for k := range nodeIDByHandle {
-			all[k] = struct{}{}
+	for {
+		var evicted [][4]byte
+		handleMutex.Lock()
+		handleUseClock++
+		if h, ok := handleByNodeID[key]; ok {
+			setHandleIPLocked(h, realIP)
+			handleLastUse[h] = handleUseClock
+			handleMutex.Unlock()
+			return h
 		}
-		evictHandleLocked(oldestHandleLocked(all))
-		h, _ = freeHandleLocked()
+		if len(handlesByIP[realIP]) >= maxHandlesPerIP {
+			h := oldestHandleLocked(handlesByIP[realIP])
+			evictHandleLocked(h)
+			evicted = append(evicted, h)
+		}
+		h, ok := freeHandleLocked()
+		if !ok && len(evicted) == 0 && len(nodeIDByHandle) > 0 {
+			// The whole space is in use: evict the globally least recently
+			// used handle. It is free only once its connections are closed,
+			// so the allocation is retried after that.
+			g := oldestAssignedHandleLocked()
+			evictHandleLocked(g)
+			evicted = append(evicted, g)
+		}
+		if ok {
+			handleByNodeID[key] = h
+			nodeIDByHandle[h] = nodeID
+			setHandleIPLocked(h, realIP)
+			handleLastUse[h] = handleUseClock
+		}
+		handleMutex.Unlock()
+		closeEvictedHandles(evicted)
+		if ok {
+			logger.GetLogger().Printf("peer handle %v allocated for nodeID %x (transport %v)", h, nodeID.GetBytes()[:6], realIP)
+			return h
+		}
+		if len(evicted) == 0 {
+			// Every unassigned handle is still being closed by another
+			// allocation; it is free in a moment.
+			time.Sleep(time.Millisecond)
+		}
 	}
-	handleByNodeID[key] = h
-	nodeIDByHandle[h] = nodeID
-	setHandleIPLocked(h, realIP)
-	handleLastUse[h] = handleUseClock
-	logger.GetLogger().Printf("peer handle %v allocated for nodeID %x (transport %v)", h, nodeID.GetBytes()[:6], realIP)
-	return h
+}
+
+// closeEvictedHandles closes and unregisters every connection keyed by the
+// evicted handles - send paths, accepted streams and outbound read streams on
+// every topic - stopping their senders, then releases the handles for reuse
+// (X-1). Discovery is not asked to re-dial them: a handle is no dialable
+// address, and the evicted node redials by itself. Caller holds neither
+// PeersMutex nor handleMutex. Closing a socket does not block (the close is
+// non-blocking and stopSender only frees the queue), so it runs under
+// PeersMutex like every other CloseAndRemoveConnection.
+func closeEvictedHandles(hs [][4]byte) {
+	if len(hs) == 0 {
+		return
+	}
+	PeersMutex.Lock()
+	for _, h := range hs {
+		for topic, conns := range tcpConnections {
+			if c, ok := conns[h]; ok {
+				CloseAndRemoveConnection(c)
+				delete(tcpConnections[topic], h)
+			}
+		}
+		for _, m := range []map[[2]byte]map[[4]byte]net.Conn{acceptedConnections, outboundConns} {
+			for topic, conns := range m {
+				if c, ok := conns[h]; ok {
+					if c != nil {
+						c.Close()
+						stopSender(c)
+					}
+					delete(m[topic], h)
+				}
+			}
+		}
+		for k := range peersConnected {
+			if [4]byte(k[2:]) == h {
+				delete(peersConnected, k)
+			}
+		}
+		for k := range oldPeers {
+			if [4]byte(k[2:]) == h {
+				delete(oldPeers, k)
+			}
+		}
+	}
+	PeersMutex.Unlock()
+	handleMutex.Lock()
+	for _, h := range hs {
+		delete(closingHandles, h)
+	}
+	handleMutex.Unlock()
 }
 
 func setHandleIPLocked(h, realIP [4]byte) {
@@ -118,9 +201,9 @@ func setHandleIPLocked(h, realIP [4]byte) {
 	handlesByIP[realIP][h] = struct{}{}
 }
 
-// freeHandleLocked returns the next handle not currently assigned.
+// freeHandleLocked returns the next handle neither assigned nor closing.
 func freeHandleLocked() ([4]byte, bool) {
-	if len(nodeIDByHandle) >= handleSpace {
+	if len(nodeIDByHandle)+len(closingHandles) >= handleSpace {
 		return [4]byte{}, false
 	}
 	for i := 0; i <= handleSpace; i++ {
@@ -133,7 +216,9 @@ func freeHandleLocked() ([4]byte, bool) {
 			continue
 		}
 		h := [4]byte{handlePrefix[0], handlePrefix[1], byte(n >> 8), byte(n)}
-		if _, used := nodeIDByHandle[h]; !used {
+		_, used := nodeIDByHandle[h]
+		_, closing := closingHandles[h]
+		if !used && !closing {
 			return h, true
 		}
 	}
@@ -151,6 +236,21 @@ func oldestHandleLocked(set map[[4]byte]struct{}) [4]byte {
 	return oldest
 }
 
+// oldestAssignedHandleLocked is the globally least recently used handle.
+func oldestAssignedHandleLocked() [4]byte {
+	var oldest [4]byte
+	best := int64(-1)
+	for h := range nodeIDByHandle {
+		if t := handleLastUse[h]; best < 0 || t < best {
+			oldest, best = h, t
+		}
+	}
+	return oldest
+}
+
+// evictHandleLocked unassigns h and records it in closingHandles with its
+// transport address: its connections are closed by the HandleForPeer call
+// that evicted it (closeEvictedHandles), and until then h is not reused.
 func evictHandleLocked(h [4]byte) {
 	id, ok := nodeIDByHandle[h]
 	if !ok {
@@ -167,20 +267,39 @@ func evictHandleLocked(h [4]byte) {
 			delete(handlesByIP, ip)
 		}
 	}
+	closingHandles[h] = realIPByHandle[h]
 	delete(realIPByHandle, h)
 	logger.GetLogger().Printf("peer handle %v evicted (nodeID %x)", h, id.GetBytes()[:6])
 }
 
 // RealIPForHandle translates a handle back to the transport IP last seen
 // behind it. For a non-handle address it returns the address itself.
+//
+// A handle evicted whose connections are still being closed maps to the
+// transport address it had, so the trust and per-source bookkeeping of those
+// closes lands on the right source.
 func RealIPForHandle(ip [4]byte) ([4]byte, bool) {
-	if !IsPeerHandle(ip) {
+	if ip[0] != handlePrefix[0] || ip[1] != handlePrefix[1] {
 		return ip, true
 	}
 	handleMutex.Lock()
 	defer handleMutex.Unlock()
-	real, ok := realIPByHandle[ip]
-	return real, ok
+	if _, ok := nodeIDByHandle[ip]; ok {
+		real, ok := realIPByHandle[ip]
+		return real, ok
+	}
+	if real, ok := closingHandles[ip]; ok {
+		return real, true
+	}
+	return ip, true
+}
+
+// retiredHandle reports whether key is a handle-range address that is no
+// longer assigned - evicted after a handshake allocated it. A connection is
+// never registered under such a key: the handle may be handed to another node
+// (R8). Callers hold PeersMutex (order PeersMutex -> handleMutex).
+func retiredHandle(key [4]byte) bool {
+	return key[0] == handlePrefix[0] && key[1] == handlePrefix[1] && !IsPeerHandle(key)
 }
 
 // canonicalIP maps a handle to its transport IP for the subsystems that work
@@ -207,7 +326,9 @@ func selfNodeID() (common.Address, bool) {
 // connKeyFor decides the map/tag key for an authenticated connection: the
 // peer's handle, except for our own self-connection, which keeps the transport
 // address so the established self-connection semantics (IsSelfIP, the shared
-// dial/accept ends of one loopback link) stay untouched.
+// dial/accept ends of one loopback link) stay untouched. Precondition: the
+// caller does not hold PeersMutex (HandleForPeer may close evicted
+// connections under it).
 func connKeyFor(peerID common.Address, realIP [4]byte) [4]byte {
 	if self, ok := selfNodeID(); ok && bytes.Equal(self.GetBytes(), peerID.GetBytes()) {
 		return realIP
@@ -287,6 +408,91 @@ type frameAssembler struct {
 	// cannot be resynchronised after that, so all further input is dropped and
 	// reported until the connection goes away.
 	broken bool
+	// skipSize is the declared length of the over-long frame being skipped.
+	skipSize int64
+	// started is when the frame in progress began (NETWORK-05); zero while
+	// no frame is partially received. boundary records that a push consumed
+	// a frame end, so the bytes left over belong to a new frame.
+	started  time.Time
+	boundary bool
+}
+
+// Partial-frame deadline (NETWORK-05). A frame an accepted connection has
+// STARTED - header seen and body incomplete, or header incomplete after its
+// first byte - must complete within frameDeadline of its start, or the
+// connection is closed (no penalty). An idle connection is never closed by
+// it: an accepted link that never sends is our send leg to that peer.
+//
+// The honest sender bounds every frame by its own overall write deadline,
+// 4 s + encoded bytes / 64 KiB s (writeEncodedFrame), and writes the frame
+// in one go, header and first body bytes in one record. A write returns when
+// the bytes are in the sender's kernel, so up to its socket send buffer may
+// still be on the way when its deadline passes: partialFrameSlack covers a
+// 4 MiB buffer (Linux's default tcp_wmem maximum) drained at the 64 KiB/s the
+// sender's deadline assumes. Our clock starts no earlier than the sender's
+// first write (bytes cannot arrive before they are sent) and after our own
+// handling of the read that carried them (noteClock), so an honest sender
+// within its bound is never cut.
+const (
+	// partialFrameSlack: 4 MiB at 64 KiB/s.
+	partialFrameSlack = 64 * time.Second
+	// partialHeaderDeadline: an honest peer never splits a header (it comes
+	// whole in the frame's first record).
+	partialHeaderDeadline = 4 * time.Second
+)
+
+// frameDeadline is how long a frame of the declared body size may take from
+// its first byte; known is false while its header is incomplete.
+func frameDeadline(size int64, known bool) time.Duration {
+	if !known {
+		return partialHeaderDeadline
+	}
+	encoded := size + frameHeaderLen
+	return 4*time.Second + time.Duration(encoded/(64*1024))*time.Second + partialFrameSlack
+}
+
+// inFrame reports whether a frame is partially received.
+func (fa *frameAssembler) inFrame() bool {
+	return !fa.broken && (len(fa.buf) > 0 || fa.skip > 0)
+}
+
+// declaredSize is the body length of the frame in progress, if its header
+// is complete.
+func (fa *frameAssembler) declaredSize() (int64, bool) {
+	if fa.skip > 0 {
+		return fa.skipSize, true
+	}
+	if len(fa.buf) >= frameHeaderLen {
+		return int64(binary.BigEndian.Uint32(fa.buf[4:frameHeaderLen])), true
+	}
+	return 0, false
+}
+
+// noteClock runs after a read's messages were handled: it starts the clock
+// of a frame that began in that read (at now, so our own handling time is
+// never counted against the peer) and clears it when no frame is partial.
+func (fa *frameAssembler) noteClock(now time.Time) {
+	switch {
+	case !fa.inFrame():
+		fa.started = time.Time{}
+	case fa.started.IsZero() || fa.boundary:
+		fa.started = now
+	}
+	fa.boundary = false
+}
+
+// dueBy is when the frame in progress must be complete.
+func (fa *frameAssembler) dueBy() (time.Time, bool) {
+	if !fa.inFrame() || fa.started.IsZero() {
+		return time.Time{}, false
+	}
+	return fa.started.Add(frameDeadline(fa.declaredSize())), true
+}
+
+// overdue reports whether a frame has started and now is past its deadline.
+func (fa *frameAssembler) overdue(now time.Time) bool {
+	due, ok := fa.dueBy()
+	return ok && now.After(due)
 }
 
 // push consumes one read chunk and returns every complete message payload,
@@ -300,6 +506,9 @@ func (fa *frameAssembler) push(r []byte) (payloads [][]byte, violation bool) {
 		n := min(fa.skip, int64(len(r)))
 		fa.skip -= n
 		r = r[n:]
+		if fa.skip == 0 {
+			fa.boundary = true
+		}
 	}
 	fa.buf = append(fa.buf, r...)
 	// off is how far into fa.buf complete frames have been taken. The buffer
@@ -325,6 +534,7 @@ func (fa *frameAssembler) push(r []byte) (payloads [][]byte, violation bool) {
 			rest := head[frameHeaderLen:]
 			n := min(size, int64(len(rest)))
 			fa.skip = size - n
+			fa.skipSize = size
 			off += frameHeaderLen + int(n)
 			continue
 		}
@@ -341,6 +551,7 @@ func (fa *frameAssembler) push(r []byte) (payloads [][]byte, violation bool) {
 		off += end
 	}
 	if off > 0 {
+		fa.boundary = true
 		rest := fa.buf[off:]
 		if len(rest) == 0 {
 			fa.buf = nil // do not pin a large buffer behind an idle connection
@@ -364,10 +575,31 @@ func (fa *frameAssembler) push(r []byte) (payloads [][]byte, violation bool) {
 // accepted link is our send-leg (the peer reads it and writes nothing), so a
 // quiet-death timeout would tear down our own send path. The loop exits only
 // when the connection actually errors or closes; TCP keepalive plus LoopSend
-// write errors handle genuinely dead sockets.
+// write errors handle genuinely dead sockets. The one exception is a frame
+// the peer STARTED and did not complete within frameDeadline (NETWORK-05):
+// the connection is closed, without a penalty.
 func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Conn) {
 	handler := topicHandler(topic)
 	fa := frameAssembler{topic: topic}
+	// closeOverdue closes the connection whose partial frame missed its
+	// deadline and reports whether it did.
+	closeOverdue := func() bool {
+		if !fa.overdue(frameNow()) {
+			return false
+		}
+		size, known := fa.declaredSize()
+		logger.GetLogger().Printf("%s on topic %c%c left a frame incomplete past its deadline (declared %d bytes, header complete %v) - connection closed",
+			PeerLabel(key), topic[0], topic[1], size, known)
+		PeersMutex.Lock()
+		CloseAndRemoveConnection(conn)
+		if stored, ok := acceptedConnections[topic][key]; ok && stored == conn {
+			delete(acceptedConnections[topic], key)
+		}
+		PeersMutex.Unlock()
+		conn.Close() // also when it was no send path
+		stopSender(conn)
+		return true
+	}
 	// lastNote throttles the shared inbound-activity record to ~1/s; this loop
 	// sees one call per KB fragment. Recorded under KEY (the handle), because
 	// that is the address the missing-tx watchdog knows the peer by — and this
@@ -380,8 +612,18 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Co
 			return
 		default:
 		}
-		r := Receive(topic, conn)
+		// Wake up for the partial frame's deadline, not only every idle wait.
+		wait := acceptedIdleReadWait
+		if due, ok := fa.dueBy(); ok {
+			if rem := due.Sub(frameNow()) + 10*time.Millisecond; rem < wait {
+				wait = max(rem, 50*time.Millisecond)
+			}
+		}
+		r := receiveWithin(conn, wait)
 		if r == nil {
+			if closeOverdue() {
+				return
+			}
 			continue
 		}
 		if time.Since(lastNote) >= time.Second {
@@ -441,5 +683,15 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Co
 				handler(key, m)
 			}
 		}
+		fa.noteClock(frameNow())
+		if closeOverdue() {
+			return
+		}
 	}
 }
+
+// Clock and idle read wait of the accepted receive loop; variables for tests.
+var (
+	frameNow             = time.Now
+	acceptedIdleReadWait = 30 * time.Second
+)

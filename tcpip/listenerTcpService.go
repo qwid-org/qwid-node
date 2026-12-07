@@ -340,6 +340,14 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		return
 	}
 	storeVerifiedNodeID(topic, ip, peerID)
+	// NETWORK-04: our self-nonce link must reach this node itself, judged by
+	// the authenticated node id. Another node answering our self-nonce
+	// address (a NAT forwarding it elsewhere) is refused, without a ban.
+	if topic == SelfNonceTopic && !bytes.Equal(peerID.GetBytes(), self.Address.GetBytes()) {
+		logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused (set NODE_IP_SELF_NONCE=127.0.0.1 if this host cannot reach its own public address)", ipport, peerID.GetBytes())
+		tcpConn.Close()
+		return
+	}
 	// Register and tag this connection under the authenticated peer's handle,
 	// so two nodes sharing one transport IP stay two distinct peers. Dialing,
 	// trust, bans and rate limits keep using the transport ip.
@@ -369,6 +377,14 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// keep it for sending (the other node reads from the outbound end of that connection).
 	// This outbound connection will still be used for the receive loop below.
 	PeersMutex.Lock()
+	if retiredHandle(key) {
+		// Evicted since the handshake allocated it (R8): the handle may
+		// belong to another node already.
+		PeersMutex.Unlock()
+		logger.GetLogger().Printf("peer handle %v was evicted during the handshake with %s - connection closed", key, ipport)
+		conn.Close()
+		return
+	}
 	if _, ok := tcpConnections[topic]; !ok {
 		tcpConnections[topic] = make(map[[4]byte]net.Conn)
 	}
@@ -538,7 +554,18 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					// receive loop resumes reading from it — otherwise an
 					// unauthenticated stream would be trusted just like the
 					// original, already-handshaken connection.
-					if rePeerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self); hsErr != nil {
+					rePeerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self)
+					if hsErr == nil && topic == SelfNonceTopic && !bytes.Equal(rePeerID.GetBytes(), self.Address.GetBytes()) {
+						// NETWORK-04, as on the first dial.
+						logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused", ipport, rePeerID.GetBytes())
+						tcpConn.Close()
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
+						receiveChan <- []byte("EXIT")
+						return
+					}
+					if hsErr != nil {
 						logger.GetLogger().Println("re-dial handshake failed with", ipport, ":", hsErr)
 						tcpConn.Close()
 						if isHandshakeProtocolViolation(hsErr) {
@@ -573,7 +600,17 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 							return
 						}
 						newKey := connKeyFor(rePeerID, ip)
-						outboundStoredInMap = registerRedialedOutbound(topic, key, newKey, conn, newConn, outboundStoredInMap)
+						stored, registered := registerRedialedOutbound(topic, key, newKey, conn, newConn, outboundStoredInMap)
+						if !registered {
+							// newKey was evicted since the handshake allocated
+							// it (R8): give the old registration up and let
+							// discovery start afresh.
+							newConn.Close()
+							receiveChan <- []byte("EXIT")
+							cleanupOutbound()
+							return
+						}
+						outboundStoredInMap = stored
 						conn = newConn
 						key = newKey
 					}
@@ -649,10 +686,14 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 // whether newConn is now the send path under newKey. Every connection it
 // takes out of a send slot - oldConn itself, or an entry it overwrites - has
 // its sender stopped (NETWORK-03): those connections are not closed here.
-// Caller holds no lock.
-func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, oldConn, newConn net.Conn, storedInMap bool) bool {
+// registered is false, and nothing changes, when newKey is a handle evicted
+// since the handshake allocated it (R8). Caller holds no lock.
+func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, oldConn, newConn net.Conn, storedInMap bool) (stored, registered bool) {
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
+	if retiredHandle(newKey) {
+		return storedInMap, false
+	}
 	stopSender(oldConn)
 	if _, ok := tcpConnections[topic]; !ok {
 		tcpConnections[topic] = make(map[[4]byte]net.Conn)
@@ -691,7 +732,7 @@ func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, oldConn, ne
 		outboundConns[topic] = make(map[[4]byte]net.Conn)
 	}
 	outboundConns[topic][newKey] = newConn
-	return storedInMap
+	return storedInMap, true
 }
 
 func CloseAndRemoveConnection(tcpConn net.Conn) [][]byte {

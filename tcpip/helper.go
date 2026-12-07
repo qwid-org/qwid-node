@@ -44,6 +44,70 @@ func isWhitelisted(ip [4]byte) bool {
 	return whiteListIPs[ip]
 }
 
+// Ban escalation (NETWORK-06). A repeated ban of one source lasts twice the
+// previous one, from BannedTimeSeconds (60 s) up to MaxBannedTimeSeconds
+// (1 h); every ban-free hour since the last ban ENDED halves the next one
+// (one level down). The level is kept in banHistory, at most maxBanHistory
+// IPs; when it is full, the record whose ban ended longest ago leaves. That
+// record is the most decayed one, and dropping it lifts no ban (the running
+// bans are in bannedIP): an attacker cycling addresses can at most make us
+// forget the history of a source whose ban ended before all of its own did.
+// A BanIP while a ban of the source is still running neither extends nor
+// escalates it (ruling R9); it only severs the connections again. An
+// operator-chosen source (IsOperatorChosenSource: WHITELIST_IP, a CLI peer, a
+// peer we hold an outbound connection to) keeps the flat BannedTimeSeconds
+// and gets no record - on a small network a doubled ban of the only sync
+// peer would stall the node; WHITELIST_IP is never banned at all.
+const (
+	// maxBanHistory bounds banHistory.
+	maxBanHistory = 4096
+	// maxBanLevel: BannedTimeSeconds << 6 = 3840 s is past the 1 h cap.
+	maxBanLevel = 6
+	// banDecaySeconds: one level down per ban-free hour.
+	banDecaySeconds int64 = 3600
+)
+
+// banRecord is a source's escalation state: the level of its next ban and
+// when its last ban ended (unix seconds).
+type banRecord struct {
+	level int
+	last  int64
+}
+
+// banHistory is guarded by bannedIPMutex.
+var banHistory = map[[4]byte]banRecord{}
+
+// banNow is the ban clock (unix seconds); a variable for tests.
+var banNow = common.GetCurrentTimeStampInSecond
+
+// banDurationLocked returns the length of a new ban of ip at now and records
+// it. Caller holds bannedIPMutex.
+func banDurationLocked(ip [4]byte, now int64, operatorChosen bool) int64 {
+	if operatorChosen {
+		return common.BannedTimeSeconds
+	}
+	rec, ok := banHistory[ip]
+	if ok && now > rec.last {
+		rec.level -= int((now - rec.last) / banDecaySeconds)
+		rec.level = max(rec.level, 0)
+	}
+	d := min(common.BannedTimeSeconds<<rec.level, common.MaxBannedTimeSeconds)
+	rec.level = min(rec.level+1, maxBanLevel)
+	rec.last = now + d
+	if !ok && len(banHistory) >= maxBanHistory {
+		var oldest [4]byte
+		first := true
+		for k, r := range banHistory {
+			if first || r.last < banHistory[oldest].last {
+				oldest, first = k, false
+			}
+		}
+		delete(banHistory, oldest)
+	}
+	banHistory[ip] = rec
+	return d
+}
+
 func IsIPBanned(ip [4]byte) bool {
 	ip = canonicalIP(ip) // bans are per transport source, tags may be handles
 	bannedIPMutex.Lock()
@@ -55,7 +119,7 @@ func IsIPBanned(ip [4]byte) bool {
 		return false
 	}
 	if hbanned, ok := bannedIP[ip]; ok {
-		if hbanned > common.GetCurrentTimeStampInSecond() {
+		if hbanned > banNow() {
 			return true
 		}
 		delete(bannedIP, ip) // NP-M1: evict the expired ban so the map does not grow unboundedly
@@ -69,17 +133,27 @@ func BanIP(ip [4]byte) {
 	if isWhitelisted(ip) {
 		return
 	}
+	// Before bannedIPMutex: IsOperatorChosenSource reads PeersMutex.
+	operatorChosen := IsOperatorChosenSource(NonceTopic, ip) ||
+		IsOperatorChosenSource(TransactionTopic, ip) ||
+		IsOperatorChosenSource(SyncTopic, ip)
 	bannedIPMutex.Lock()
 	// NP-M1: opportunistically evict already-expired bans so the map self-trims
 	// even for IPs that are never re-checked.
-	nowTs := common.GetCurrentTimeStampInSecond()
+	nowTs := banNow()
 	for k, exp := range bannedIP {
 		if exp <= nowTs {
 			delete(bannedIP, k)
 		}
 	}
-	logger.GetLogger().Println("BANNING ", ip)
-	bannedIP[ip] = common.GetCurrentTimeStampInSecond() + common.BannedTimeSeconds
+	if _, running := bannedIP[ip]; running {
+		// R9: a ban in force is neither extended nor escalated.
+		logger.GetLogger().Println("BANNING (ban already in force)", ip)
+	} else {
+		d := banDurationLocked(ip, nowTs, operatorChosen)
+		logger.GetLogger().Printf("BANNING %v for %d s", ip, d)
+		bannedIP[ip] = nowTs + d
+	}
 	bannedIPMutex.Unlock()
 	pruneRateLimits(ip)
 	// Lock, not TryLock: every caller releases PeersMutex before banning, and
@@ -95,7 +169,7 @@ func BanIP(ip [4]byte) {
 	// Connection maps are keyed by peer handle where one exists, so match
 	// every key whose transport address is the banned IP - a ban is per
 	// source and must sever ALL nodes arriving from it.
-	for _, topic := range [][2]byte{NonceTopic, TransactionTopic, SyncTopic} {
+	for _, topic := range [][2]byte{NonceTopic, TransactionTopic, SyncTopic, SelfNonceTopic} {
 		for key, tcpConn := range tcpConnections[topic] {
 			if canonicalIP(key) == ip {
 				CloseAndRemoveConnection(tcpConn)

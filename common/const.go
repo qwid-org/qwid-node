@@ -124,6 +124,7 @@ var (
 	MaxNumberTransactionInChunk          = 500
 	ConnectionMaxTries                   = 10
 	BannedTimeSeconds              int64 = 60                  // DoS hardening: was 2s; ~6 block intervals
+	MaxBannedTimeSeconds           int64 = 3600                // NETWORK-06: a repeated ban doubles from BannedTimeSeconds up to this
 	MessageInitialization                = [4]byte{2, 0, 2, 9} // will be overwrite in init() by MaxMessageSizeBytes
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
