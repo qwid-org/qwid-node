@@ -1,7 +1,6 @@
 package genesis
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -40,14 +39,16 @@ func ChainTagOf(g Genesis) ([32]byte, error) {
 }
 
 // ChainTagFromFile computes the ChainTag from a genesis.json alone, for
-// offline tools: no wallet (Load would open one) and no database.
+// offline tools: no wallet (Load would open one) and no database. Decoded as
+// the node decodes it (DecodeConfig: a removed field is refused). The tag
+// depends on this binary's protocol constants as well as on the file.
 func ChainTagFromFile(path string) ([32]byte, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return [32]byte{}, err
 	}
-	var g Genesis
-	if err := json.Unmarshal(content, &g); err != nil {
+	g, err := DecodeConfig(content)
+	if err != nil {
 		return [32]byte{}, fmt.Errorf("cannot decode genesis config %s: %w", path, err)
 	}
 	return ChainTagOf(g)
@@ -94,10 +95,12 @@ func chainTagAtStart(g Genesis, stored func() (common.Hash, bool, error)) ([32]b
 		return ChainTagFromDigest(fileDigest)
 	}
 	if storedDigest != fileDigest {
+		pd := ProtocolConstantsDigest()
 		return [32]byte{}, fmt.Errorf("genesis.json does not match the stored chain: its config digest is %x, "+
-			"block 0 of the database was made from config digest %x. Restore the genesis.json the chain "+
-			"was started with, or start from an empty database for the new config",
-			fileDigest.GetBytes(), storedDigest.GetBytes())
+			"block 0 of the database was made from config digest %x - the binary's protocol constants or the "+
+			"genesis.json differ (protocol digest %x). Run the release binary the chain was started with and "+
+			"restore the genesis.json it was started with, or start from an empty database for the new config",
+			fileDigest.GetBytes(), storedDigest.GetBytes(), pd[:])
 	}
 	return ChainTagFromDigest(storedDigest)
 }

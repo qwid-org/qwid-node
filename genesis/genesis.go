@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -50,34 +51,26 @@ type GenesisTransactions struct {
 
 // Genesis represents the genesis file.
 type Genesis struct {
-	Timestamp         int64   `json:"date"`
-	ChainID           int16   `json:"chain_id"`   // The chain id represents an unique id for this running instance.
-	Difficulty        int32   `json:"difficulty"` // How difficult it needs to be to solve the work problem.
-	RewardRatio       float64 `json:"reward_ratio"`
-	BlockTimeInterval int64   `json:"block_time_interval"`
-	MaxTotalSupply    int64   `json:"max_total_supply"`
-	InitSupply        int64   `json:"init_supply"`
-	// DifficultyMultiplier and DifficultyChange are no longer read (stage
-	// 3E section 4: the difficulty controller's constants are compiled);
-	// they stay in the struct, so in the digest, until the vectors are
-	// regenerated (Task 11).
-	DifficultyMultiplier    int32                 `json:"difficulty_multiplier"`
-	DifficultyChange        float32               `json:"difficulty_change"`
-	MaxGasUsage             int64                 `json:"max_gas_usage"`
-	MaxGasPrice             int64                 `json:"max_gas_price"`
-	MaxTransactionsPerBlock int16                 `json:"max_transactions_per_block"`
-	MaxTransactionInPool    int                   `json:"max_transaction_in_pool"`
-	MaxPeersConnected       int                   `json:"max_peers_connected"`
-	NumberOfHashesInBucket  int64                 `json:"number_of_hashes_in_bucket"`
-	NumberOfBlocksInBucket  int64                 `json:"number_of_blocks_in_bucket"`
-	MinStakingForNode       int64                 `json:"min_staking_for_node"`
-	MinStakingUser          int64                 `json:"min_staking_user"`
-	OraclesHeightDistance   int64                 `json:"oracles_height_distance"`
-	VotingHeightDistance    int64                 `json:"voting_height_distance"`
-	StakedBalances          []GenesisStaking      `json:"staked_balances"`
-	Transactions            []GenesisTransactions `json:"transactions"`
-	Signature               string                `json:"signature"`
-	OperatorPubKey          string                `json:"operator_pub_key"`
+	Timestamp              int64                 `json:"date"`
+	ChainID                int16                 `json:"chain_id"`   // The chain id represents an unique id for this running instance.
+	Difficulty             int32                 `json:"difficulty"` // How difficult it needs to be to solve the work problem.
+	RewardRatio            float64               `json:"reward_ratio"`
+	BlockTimeInterval      int64                 `json:"block_time_interval"`
+	MaxTotalSupply         int64                 `json:"max_total_supply"`
+	InitSupply             int64                 `json:"init_supply"`
+	MaxGasUsage            int64                 `json:"max_gas_usage"`
+	MaxGasPrice            int64                 `json:"max_gas_price"`
+	MaxPeersConnected      int                   `json:"max_peers_connected"`
+	NumberOfHashesInBucket int64                 `json:"number_of_hashes_in_bucket"`
+	NumberOfBlocksInBucket int64                 `json:"number_of_blocks_in_bucket"`
+	MinStakingForNode      int64                 `json:"min_staking_for_node"`
+	MinStakingUser         int64                 `json:"min_staking_user"`
+	OraclesHeightDistance  int64                 `json:"oracles_height_distance"`
+	VotingHeightDistance   int64                 `json:"voting_height_distance"`
+	StakedBalances         []GenesisStaking      `json:"staked_balances"`
+	Transactions           []GenesisTransactions `json:"transactions"`
+	Signature              string                `json:"signature"`
+	OperatorPubKey         string                `json:"operator_pub_key"`
 	// The operator's second key. Required (stage 2B): the operator's
 	// identity is IdentityAddress of the ids of operator_pub_key and this key.
 	// omitempty only keeps the digest of configs without it (the pinned test
@@ -92,32 +85,84 @@ type Genesis struct {
 	// absent attestation_slots leaves attestations off.
 	AttestationSlots            int64 `json:"attestation_slots,omitempty"`
 	AttestationProducerPerMille int64 `json:"attestation_producer_per_mille,omitempty"`
-	// No longer read (stage 3E: the bonus is stake-weighted); the field is
-	// removed with the other dead fields in Task 11 (ruling R1).
-	AttestationBonusDenominator int64 `json:"attestation_bonus_denominator,omitempty"`
 	MinStakingForAttester       int64 `json:"min_staking_for_attester,omitempty"`
 }
 
+// genesisDigestKind is the domain of GenesisConfigDigest (v2: with the
+// binary's protocol constants, stage 3E section 11).
+const genesisDigestKind = "QWID-genesis-v2"
+
 // GenesisConfigDigest hashes the whole genesis configuration - consensus
 // parameters, staking allocation, genesis transactions - except the header
-// signature, which signs over this digest (S9-01). It is stored as the
-// genesis block's StateRoot, so it enters the genesis BlockHash that peers
-// compare in the hi handshake (GB): a node started from a different
-// genesis.json has a different chain identity and is refused, instead of
-// syncing and then forking on the first block the two configs judge apart.
-// Genesis has no parent state to commit to, so the field is free at height 0
-// (VerifyStateRoot skips it).
+// signature, which signs over this digest (S9-01), together with the
+// binary's protocol constants (stage 3E section 11, DOCS-03):
+//
+//	H( LB("QWID-genesis-v2") || H(canonical JSON, signature blanked) || ProtocolConstantsDigest )
+//
+// so it covers the config AND the compiled consensus values: two builds that
+// judge blocks differently give two digests, two ChainTags, two networks. It
+// is stored as the genesis block's StateRoot, so it enters the genesis
+// BlockHash that peers compare in the hi handshake (GB): a node started from
+// a different genesis.json - or another build - has a different chain
+// identity and is refused, instead of syncing and then forking on the first
+// block the two judge apart. Genesis has no parent state to commit to, so the
+// field is free at height 0 (VerifyStateRoot skips it).
 func GenesisConfigDigest(g Genesis) (common.Hash, error) {
 	g.Signature = ""
 	b, err := json.Marshal(g)
 	if err != nil {
 		return common.Hash{}, err
 	}
-	h, err := common.CalcHashToByte(b)
+	configHash, err := common.CalcHashToByte(b)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	pd := ProtocolConstantsDigest()
+	pre := common.BytesToLenAndBytes([]byte(genesisDigestKind))
+	pre = append(pre, configHash...)
+	pre = append(pre, pd[:]...)
+	h, err := common.CalcHashToByte(pre)
 	if err != nil {
 		return common.Hash{}, err
 	}
 	return common.GetHashFromBytes(h), nil
+}
+
+// ErrRemovedGenesisField: a genesis config carries a field stage 3E removed.
+var ErrRemovedGenesisField = errors.New("genesis config carries a removed field")
+
+// removedGenesisFields are the genesis.json keys stage 3E removed (rollout
+// table, ruling R1): the difficulty controller's constants and the block and
+// pool sizes are compiled (sections 4 and 11), the attestation bonus is
+// stake-weighted (section 1). A config still carrying one is refused rather
+// than read with the value silently ignored.
+var removedGenesisFields = []struct{ key, why string }{
+	{"difficulty_multiplier", "the difficulty controller's constants are compiled"},
+	{"difficulty_change", "the difficulty controller's constants are compiled"},
+	{"max_transactions_per_block", "the block size is a compiled protocol constant (5000)"},
+	{"max_transaction_in_pool", "the pool size is a compiled protocol constant (50000)"},
+	{"attestation_bonus_denominator", "the attestation bonus is stake-weighted"},
+}
+
+// DecodeConfig decodes a genesis.json as every reader of one does (the
+// node's Load, ChainTagFromFile, genesisTool): a config carrying a removed
+// field is refused, naming it.
+func DecodeConfig(content []byte) (Genesis, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(content, &keys); err != nil {
+		return Genesis{}, err
+	}
+	for _, f := range removedGenesisFields {
+		if _, ok := keys[f.key]; ok {
+			return Genesis{}, fmt.Errorf("%w: %q is no longer a genesis field (%s); remove it and sign the "+
+				"config again (docs/genesis-procedure.md)", ErrRemovedGenesisField, f.key, f.why)
+		}
+	}
+	var g Genesis
+	if err := json.Unmarshal(content, &g); err != nil {
+		return Genesis{}, err
+	}
+	return g, nil
 }
 
 // genesisIdentity is an identity genesis registers keys for. Its address is
@@ -156,7 +201,8 @@ func genesisSigName(primary bool) string {
 
 // genesisSchemesRefusal says why genesis cannot start on these two schemes
 // (nil when it can): each must be a fixed-length scheme
-// (oqs.FixedLengthSignatureSchemes, stage 3E section 5), and a key's slot is
+// (oqs.FixedLengthSignatureSchemes, stage 3E section 5), the primary must fit
+// the P2P handshake (blocks.PrimaryHandshakeBoundRefusal, ruling R10), and a key's slot is
 // told by its length
 // (common.PubKeyInSlots), so the two slots never run schemes of one
 // public-key length - slot 2 would be unregistrable. Scheme replacements keep
@@ -179,6 +225,15 @@ func genesisSchemesRefusal(sigName, sigName2 string) error {
 	}
 	if l1 == l2 {
 		return fmt.Errorf("genesis schemes %q and %q have one public-key length (%d): the slots must differ in it", sigName, sigName2, l1)
+	}
+	// The primary key and its signature travel in the P2P handshake: the
+	// bounds a voted primary obeys hold for the default too (ruling R10).
+	sig1, err := oqs.SignatureLengthOf(sigName)
+	if err != nil {
+		return fmt.Errorf("genesis primary scheme %q: %w", sigName, err)
+	}
+	if err := blocks.PrimaryHandshakeBoundRefusal(sigName, l1, sig1); err != nil {
+		return fmt.Errorf("genesis primary %w", err)
 	}
 	return nil
 }
@@ -1079,8 +1134,6 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	common.InitSupply = genesisConfig.InitSupply
 	common.MaxGasUsage = genesisConfig.MaxGasUsage
 	common.MaxGasPrice = genesisConfig.MaxGasPrice
-	common.MaxTransactionsPerBlock = genesisConfig.MaxTransactionsPerBlock
-	common.MaxTransactionInPool = genesisConfig.MaxTransactionInPool
 	common.MaxPeersConnected = genesisConfig.MaxPeersConnected
 	common.NumberOfHashesInBucket = genesisConfig.NumberOfHashesInBucket
 	common.NumberOfBlocksInBucket = genesisConfig.NumberOfBlocksInBucket
@@ -1108,10 +1161,9 @@ func Load(path string) (Genesis, error) {
 		return Genesis{}, err
 	}
 
-	var genesis Genesis
-	err = json.Unmarshal(content, &genesis)
+	genesis, err := DecodeConfig(content)
 	if err != nil {
-		return Genesis{}, err
+		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)
 	}
 	if err := validateDifficultyParams(genesis); err != nil {
 		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)

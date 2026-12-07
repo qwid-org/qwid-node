@@ -25,6 +25,11 @@ import (
 
 const nonceSecondSignatureDomain = "QWID-NONCE-SIG2-v1"
 
+// HashDomains are the domains of the signing messages defined in
+// transactionsDefinition: the nonce second signature (they enter
+// genesis.ProtocolConstants, line SigningDomains).
+func HashDomains() []string { return []string{nonceSecondSignatureDomain} }
+
 const nonceHeadLen = 8 + common.HashLength + 16
 
 // splitNonceOptData returns the nonce data up to and including the votes, and

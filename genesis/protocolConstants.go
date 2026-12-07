@@ -1,0 +1,180 @@
+package genesis
+
+import (
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/common"
+	evm "github.com/qwid-org/qwid-node/core/evm"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/params"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/wallet"
+)
+
+// The binary's protocol constants (stage 3E section 11, DOCS-03): the
+// compiled consensus values, as canonical "<name>=<value>" lines, whose
+// digest (common.ProtocolConstantsDigestOf) enters GenesisConfigDigest. Two
+// builds that would judge blocks differently derive two ChainTags, so they
+// refuse each other at the handshake instead of forking. Assembled here
+// rather than in common: the list reads params, core/evm and blocks, which
+// import common (go list -deps: common -> crypto/oqs only), while genesis
+// imports them all.
+//
+// What genesis.json sets is in the digest's JSON part; producer and pool
+// policy, node-local values and values derived from listed ones stay out
+// (TestProtocolConstantsCoverCompiledConsensusValues names each and why).
+
+// protocolConstant is one line of the list: its name, its value, and the
+// package-level values it is read from ("pkg.Name", for the coverage test).
+type protocolConstant struct {
+	name, value string
+	from        []string
+}
+
+func itoa[T ~int | ~int16 | ~int32 | ~int64 | ~uint64](v T) string {
+	return strconv.FormatInt(int64(v), 10)
+}
+
+// sortedJoin is a list value: its members comma-joined in sorted order.
+func sortedJoin(members []string) string {
+	s := append([]string(nil), members...)
+	sort.Strings(s)
+	return strings.Join(s, ",")
+}
+
+// schemeConfigHex is a default scheme as the lowercase hex of its 33-byte
+// header encoding.
+func schemeConfigHex(c *oqs.ConfigEnc) string {
+	b, err := oqs.GenerateBytesFromParams(c.SigName, c.PubKeyLength, c.PrivateKeyLength, c.SignatureLength, c.IsPaused)
+	if err != nil {
+		panic(fmt.Sprintf("protocol constants: default scheme %q does not encode: %v", c.SigName, err))
+	}
+	return hex.EncodeToString(b)
+}
+
+// signingDomains are the domain strings of every signing message and
+// consensus hash: the SigningMessage kinds, the nonce second signature, key
+// possession, identity address, recovery and address opening, the RANDAO
+// seed, mix, commitment and RAND, the recovery secret, the block nonce, and
+// the ChainTag derivation (QWID-chain-v1, QWID-genesis-v2,
+// QWID-protocol-v1).
+func signingDomains() []string {
+	var d []string
+	d = append(d, common.HashDomains()...)
+	d = append(d, blocks.HashDomains()...)
+	d = append(d, transactionsDefinition.HashDomains()...)
+	d = append(d, wallet.HashDomains()...)
+	d = append(d, chainTagKind, genesisDigestKind)
+	return d
+}
+
+// protocolConstantTable is the list, in the order of the design's section 11
+// (ProtocolConstants sorts it). Values are read from the code, so a changed
+// constant changes the digest.
+func protocolConstantTable() []protocolConstant {
+	selectors := []string{}
+	for _, s := range [][]byte{common.SelectorName, common.SelectorSymbol, common.SelectorDecimals,
+		common.SelectorBalanceOf, common.SelectorTransfer} {
+		selectors = append(selectors, hex.EncodeToString(s))
+	}
+	return []protocolConstant{
+		{"ProtocolVersion", common.ProtocolVersion, []string{"common.ProtocolVersion"}},
+		{"EVMRules", common.EVMRules, []string{"common.EVMRules"}},
+		{"MaxBlockTimeInterval", itoa(common.MaxBlockTimeInterval), []string{"common.MaxBlockTimeInterval"}},
+		{"MaxBlockForwardInTime", itoa(common.MaxBlockForwardInTime), []string{"common.MaxBlockForwardInTime"}},
+		{"MinNumberOfBlocksInStake", itoa(common.MinNumberOfBlocksInStake), []string{"common.MinNumberOfBlocksInStake"}},
+		{"MaxActiveStakingNodes", itoa(account.MaxActiveStakingNodes), []string{"account.MaxActiveStakingNodes"}},
+		{"MaxTransactionsPerBlock", itoa(common.MaxTransactionsPerBlock), []string{"common.MaxTransactionsPerBlock"}},
+		{"MaxTransactionInPool", itoa(common.MaxTransactionInPool), []string{"common.MaxTransactionInPool"}},
+		{"DifficultyWindow", itoa(common.DifficultyWindow), []string{"common.DifficultyWindow"}},
+		{"DifficultyGain", itoa(common.DifficultyGain), []string{"common.DifficultyGain"}},
+		{"DifficultyMaxStep", itoa(common.DifficultyMaxStep), []string{"common.DifficultyMaxStep"}},
+		{"MinDifficulty", itoa(common.MinDifficulty), []string{"common.MinDifficulty"}},
+		{"MaxDifficulty", itoa(common.MaxDifficulty), []string{"common.MaxDifficulty"}},
+		{"AttestationBonusResolution", itoa(common.AttestationBonusResolution), []string{"common.AttestationBonusResolution"}},
+		{"MaxAttestationBudgetBytes", itoa(common.MaxAttestationBudgetBytes), []string{"common.MaxAttestationBudgetBytes"}},
+		{"MaxOracleProofBudgetBytes", itoa(common.MaxOracleProofBudgetBytes), []string{"common.MaxOracleProofBudgetBytes"}},
+		{"MaxOracleProofSize", itoa(blocks.MaxOracleProofSize), []string{"blocks.MaxOracleProofSize"}},
+		// The block decoder's caps on embedded proofs (not in the design's
+		// list; a block they refuse is invalid on every node).
+		{"MaxOracleProofs", itoa(blocks.MaxOracleProofs), []string{"blocks.MaxOracleProofs"}},
+		{"MaxOracleProofBytes", itoa(blocks.MaxOracleProofBytes), []string{"blocks.MaxOracleProofBytes"}},
+		{"MaxGasUsagePerBlock", itoa(common.MaxGasUsagePerBlock), []string{"common.MaxGasUsagePerBlock"}},
+		{"DexTokenCallGas", itoa(common.DexTokenCallGas), []string{"common.DexTokenCallGas"}},
+		{"ImplicitViewGas", itoa(common.ImplicitViewGas), []string{"common.ImplicitViewGas"}},
+		{"TokenViewsPerDeploy", itoa(common.TokenViewsPerDeploy), []string{"common.TokenViewsPerDeploy"}},
+		{"DexViewsPerOrder", itoa(common.DexViewsPerOrder), []string{"common.DexViewsPerOrder"}},
+		{"MaxTokenTextBytes", itoa(common.MaxTokenTextBytes), []string{"common.MaxTokenTextBytes"}},
+		{"MaxTokenDecimals", itoa(blocks.MaxTokenDecimals), []string{"blocks.MaxTokenDecimals"}},
+		{"TokenSelectors", sortedJoin(selectors), []string{"common.SelectorName", "common.SelectorSymbol",
+			"common.SelectorDecimals", "common.SelectorBalanceOf", "common.SelectorTransfer"}},
+		{"QwidOracleGas", itoa(evm.QwidOracleGas), []string{"evm.QwidOracleGas"}},
+		{"MaxCodeSize", itoa(params.MaxCodeSize), []string{"params.MaxCodeSize"}},
+		{"MaxInitCodeSize", itoa(params.MaxInitCodeSize), []string{"params.MaxInitCodeSize"}},
+		{"InitCodeWordGas", itoa(params.InitCodeWordGas), []string{"params.InitCodeWordGas"}},
+		// Stage 3E sections 13 and 14: MODEXP pricing and ECRECOVER.
+		{"ModExpMinGas", itoa(params.ModExpMinGas), []string{"params.ModExpMinGas"}},
+		{"ModExpSmallComplexity", itoa(params.ModExpSmallComplexity), []string{"params.ModExpSmallComplexity"}},
+		{"ModExpLongExponentMultiplier", itoa(params.ModExpLongExponentMultiplier), []string{"params.ModExpLongExponentMultiplier"}},
+		{"MaxModExpLen", itoa(evm.MaxModExpLen), []string{"evm.MaxModExpLen"}},
+		{"EcrecoverGas", itoa(params.EcrecoverGas), []string{"params.EcrecoverGas"}},
+		{"HeldTxFeePerWeek", itoa(common.HeldTxFeePerWeek), []string{"common.HeldTxFeePerWeek"}},
+		{"MaxTransactionAgeBlocks", itoa(common.MaxTransactionAgeBlocks), []string{"common.MaxTransactionAgeBlocks"}},
+		{"RandaoCommitExpiry", itoa(common.RandaoCommitExpiry), []string{"common.RandaoCommitExpiry"}},
+		{"MaxLockBlocks", itoa(common.MaxLockBlocks), []string{"common.MaxLockBlocks"}},
+		{"OperatorChangeDelayBlocks", itoa(common.OperatorChangeDelayBlocks), []string{"common.OperatorChangeDelayBlocks"}},
+		{"StakingDetailsRetentionBlocks", itoa(common.StakingDetailsRetentionBlocks), []string{"common.StakingDetailsRetentionBlocks"}},
+		{"MaxKeysPerIdentity", itoa(common.MaxKeysPerIdentity), []string{"common.MaxKeysPerIdentity"}},
+		{"MaxOraclesHeightDistance", itoa(common.MaxOraclesHeightDistance), []string{"common.MaxOraclesHeightDistance"}},
+		{"PolicyCancelMarker", hex.EncodeToString(common.PolicyCancelMarker), []string{"common.PolicyCancelMarker"}},
+		{"RecoveryCommitMaturityBlocks", itoa(common.RecoveryCommitMaturityBlocks), []string{"common.RecoveryCommitMaturityBlocks"}},
+		{"SecondFactorKeyAgeBlocks", itoa(common.SecondFactorKeyAgeBlocks), []string{"common.SecondFactorKeyAgeBlocks"}},
+		{"RecoveryBindDelayBlocks", itoa(common.RecoveryBindDelayBlocks), []string{"common.RecoveryBindDelayBlocks"}},
+		{"RecoveryBindExpiryBlocks", itoa(common.RecoveryBindExpiryBlocks), []string{"common.RecoveryBindExpiryBlocks"}},
+		{"SchemeChangeSpacingBlocks", itoa(common.SchemeChangeSpacingBlocks), []string{"common.SchemeChangeSpacingBlocks"}},
+		{"MaxPrimaryPubKeyHandshakeBytes", itoa(common.MaxPrimaryPubKeyHandshakeBytes), []string{"common.MaxPrimaryPubKeyHandshakeBytes"}},
+		{"MaxPrimarySchemeHandshakeBytes", itoa(common.MaxPrimarySchemeHandshakeBytes), []string{"common.MaxPrimarySchemeHandshakeBytes"}},
+		{"DefaultScheme1", schemeConfigHex(oqs.NewConfigEnc1()), nil},
+		{"DefaultScheme2", schemeConfigHex(oqs.NewConfigEnc2()), nil},
+		{"FixedLengthSignatureSchemes", sortedJoin(oqs.FixedLengthSignatureSchemes), nil},
+		{"SigningDomains", sortedJoin(signingDomains()), []string{"common.KindTx", "common.KindNonce",
+			"common.KindHeader", "common.KindRPC", "common.KindP2P", "common.ProtocolConstantsKind"}},
+	}
+}
+
+// buildProtocolConstants is the sorted list of lines and its digest; a list
+// that is not canonical is a build defect and stops the process.
+func buildProtocolConstants(table []protocolConstant) ([]string, [32]byte) {
+	lines := make([]string, 0, len(table))
+	for _, c := range table {
+		lines = append(lines, c.name+"="+c.value)
+	}
+	sort.Strings(lines)
+	d, err := common.ProtocolConstantsDigestOf(lines)
+	if err != nil {
+		panic("protocol constants: " + err.Error())
+	}
+	return lines, d
+}
+
+// The list as compiled, taken once at package initialisation (after every
+// imported package's init): what this binary is, whatever a process later
+// assigns to a variable.
+var protocolLines, protocolDigest = buildProtocolConstants(protocolConstantTable())
+
+// ProtocolConstants is the canonical list of this binary's protocol
+// constants: "<name>=<value>" lines sorted bytewise (a copy).
+func ProtocolConstants() []string {
+	return append([]string(nil), protocolLines...)
+}
+
+// ProtocolConstantsDigest is common.ProtocolConstantsDigestOf(ProtocolConstants()).
+func ProtocolConstantsDigest() [32]byte {
+	return protocolDigest
+}

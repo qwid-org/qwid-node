@@ -118,6 +118,28 @@ func KeyPossessionMessage(identity, keyID Address) ([]byte, error) {
 
 const keyPossessionDomain = "QWID-key-pop-v1"
 
+// The domains of the recovery and address-opening hashes (recoveryHash).
+const (
+	recoveryCommitDomain     = "qwid-recovery-commit"
+	recoveryTagDomain        = "qwid-recovery-tag"
+	recoveryPayloadDomain    = "qwid-recovery-payload"
+	recoveryBindKeyDomain    = "qwid-recovery-bind-key"
+	addressOpenDomain        = "qwid-address-open"
+	addressOpenPayloadDomain = "qwid-address-open-payload"
+)
+
+// HashDomains are the domain strings of every signing message and consensus
+// hash defined in common - the signature kinds, key possession, identity
+// address, recovery and address opening - and of the ChainTag derivation
+// chain (protocol constants). They enter the protocol constants
+// (genesis.ProtocolConstants, line SigningDomains): another domain is
+// another network.
+func HashDomains() []string {
+	return []string{KindTx, KindNonce, KindHeader, KindRPC, KindP2P, keyPossessionDomain, identityDomain,
+		recoveryCommitDomain, recoveryTagDomain, recoveryPayloadDomain, recoveryBindKeyDomain,
+		addressOpenDomain, addressOpenPayloadDomain, ProtocolConstantsKind}
+}
+
 func recoveryHash(size int, domain string, parts ...[]byte) ([]byte, error) {
 	var h hash.Hash
 	var err error
@@ -141,7 +163,7 @@ func RecoveryCommitment(secret []byte) (Address, error) {
 	if len(secret) != RecoverySecretLength {
 		return Address{}, fmt.Errorf("recovery secret must be %d bytes, got %d", RecoverySecretLength, len(secret))
 	}
-	b, err := recoveryHash(20, "qwid-recovery-commit", secret)
+	b, err := recoveryHash(20, recoveryCommitDomain, secret)
 	if err != nil {
 		return Address{}, err
 	}
@@ -156,7 +178,7 @@ func RecoveryCommitment(secret []byte) (Address, error) {
 // about who made a bind: what ties a bind to S is its payload.
 func RecoveryTag(secret []byte) ([32]byte, error) {
 	var t [32]byte
-	b, err := recoveryHash(32, "qwid-recovery-tag", secret)
+	b, err := recoveryHash(32, recoveryTagDomain, secret)
 	if err != nil {
 		return t, err
 	}
@@ -168,7 +190,7 @@ func RecoveryTag(secret []byte) ([32]byte, error) {
 // which commitment replaces the consumed one.
 func RecoveryPayload(identity, newKey, next Address, secret []byte) ([32]byte, error) {
 	var p [32]byte
-	b, err := recoveryHash(32, "qwid-recovery-payload", identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), secret)
+	b, err := recoveryHash(32, recoveryPayloadDomain, identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), secret)
 	if err != nil {
 		return p, err
 	}
@@ -186,7 +208,7 @@ func RecoveryPayload(identity, newKey, next Address, secret []byte) ([32]byte, e
 // already matured, consumes the commitment long before.
 func RecoveryBindKey(identity Address, tag, payload [32]byte) [32]byte {
 	var k [32]byte
-	b, _ := recoveryHash(32, "qwid-recovery-bind-key", identity.GetBytes(), tag[:], payload[:])
+	b, _ := recoveryHash(32, recoveryBindKeyDomain, identity.GetBytes(), tag[:], payload[:])
 	copy(k[:], b)
 	return k
 }
@@ -204,7 +226,7 @@ func AddressOpenMessage(identity, newKey, next, spare Address) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return recoveryHash(32, "qwid-address-open", identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), spare.GetBytes(),
+	return recoveryHash(32, addressOpenDomain, identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), spare.GetBytes(),
 		tag[:])
 }
 
@@ -212,7 +234,7 @@ func AddressOpenMessage(identity, newKey, next, spare Address) ([]byte, error) {
 // RecoveryPayload, it fixes in advance everything the reveal will do.
 func AddressOpenPayload(identity, newKey, next, spare Address, oldPub []byte) ([32]byte, error) {
 	var p [32]byte
-	b, err := recoveryHash(32, "qwid-address-open-payload", identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), spare.GetBytes(), oldPub)
+	b, err := recoveryHash(32, addressOpenPayloadDomain, identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), spare.GetBytes(), oldPub)
 	if err != nil {
 		return p, err
 	}

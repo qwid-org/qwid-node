@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"os"
 	"regexp"
 	"sort"
@@ -25,6 +26,16 @@ import (
 // blocks, wallet and transactionsDefinition, so no import cycle arises.
 
 const vectorsDoc = "../docs/chain-tag-vectors.md"
+
+// updateChainTagVectors regenerates docs/chain-tag-vectors.md from the code -
+// the ChainTag and protocol-constants section and every derived vector - and
+// logs the new pinned digest and tag for TestChainTagOfPinnedConfig (stage 3E
+// section 11: a deliberate change of a protocol constant or of the Genesis
+// struct). Run it alone and with -v:
+//
+//	go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-vectors -v
+var updateChainTagVectors = flag.Bool("update-chain-tag-vectors", false,
+	"rewrite docs/chain-tag-vectors.md from the code and print the pinned digest and ChainTag")
 
 var vectorLine = regexp.MustCompile(`(?m)^([a-z0-9_]+):[ \t]+([0-9a-f]+)[ \t]*$`)
 
@@ -47,17 +58,23 @@ func parseVectors(t *testing.T) (map[string][]byte, string) {
 		vals[m[1]] = b
 	}
 	// The canonical JSON is the first ```json block.
-	const open = "```json\n"
+	return vals, fencedBlock(t, doc, "json")
+}
+
+// fencedBlock is the content of the first ```<kind> block of doc.
+func fencedBlock(t *testing.T, doc, kind string) string {
+	t.Helper()
+	open := "```" + kind + "\n"
 	i := strings.Index(doc, open)
 	if i < 0 {
-		t.Fatal("no ```json block in the document")
+		t.Fatalf("no ```%s block in the document", kind)
 	}
 	rest := doc[i+len(open):]
 	j := strings.Index(rest, "\n```")
 	if j < 0 {
-		t.Fatal("unterminated ```json block")
+		t.Fatalf("unterminated ```%s block", kind)
 	}
-	return vals, rest[:j]
+	return rest[:j]
 }
 
 func h256(t *testing.T, parts ...[]byte) []byte {
@@ -72,6 +89,11 @@ func h256(t *testing.T, parts ...[]byte) []byte {
 func lb(s string) []byte { return common.BytesToLenAndBytes([]byte(s)) }
 
 func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
+	var recorded map[string][]byte
+	if *updateChainTagVectors {
+		writeChainTagSection(t)
+		recorded = map[string][]byte{}
+	}
 	vals, canonical := parseVectors(t)
 	used := map[string]bool{}
 	get := func(label string, n int) []byte {
@@ -88,6 +110,11 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 	}
 	same := func(label string, want []byte) {
 		t.Helper()
+		if recorded != nil {
+			get(label, -1)
+			recorded[label] = append([]byte(nil), want...)
+			return
+		}
 		got := get(label, len(want))
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s: document %x, code %x", label, got, want)
@@ -105,13 +132,23 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 		t.Fatalf("the canonical JSON in the document is not the marshal of the pinned config:\ndoc:  %s\ncode: %s", canonical, marshalled)
 	}
 
-	// 2. Digest and ChainTag.
+	// 2. Protocol constants, digest (v2) and ChainTag.
+	if got := fencedBlock(t, string(mustReadVectorsDoc(t)), "text"); got != strings.Join(ProtocolConstants(), "\n") {
+		t.Fatalf("the protocol constants in the document are not this binary's:\ndoc:\n%s\ncode:\n%s",
+			got, strings.Join(ProtocolConstants(), "\n"))
+	}
+	pd := ProtocolConstantsDigest()
+	same("protocol_constants_digest", pd[:])
 	digest, err := GenesisConfigDigest(pinnedGenesis())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(h256(t, marshalled), digest.GetBytes()) {
-		t.Fatal("digest is not H(canonical JSON)")
+	jsonHash := h256(t, marshalled)
+	same("genesis_config_json_hash", jsonHash)
+	digestPre := bytes.Join([][]byte{lb("QWID-genesis-v2"), jsonHash, pd[:]}, nil)
+	same("genesis_config_digest_preimage", digestPre)
+	if !bytes.Equal(h256(t, digestPre), digest.GetBytes()) {
+		t.Fatal("digest is not H(LB(\"QWID-genesis-v2\") || H(canonical JSON) || protocol digest)")
 	}
 	same("genesis_config_digest", digest.GetBytes())
 	tag, err := ChainTagOf(pinnedGenesis())
@@ -328,6 +365,14 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 		t.Fatal("the tx signing message does not depend on the ChainTag")
 	}
 
+	if recorded != nil {
+		rewriteVectorValues(t, recorded)
+		t.Logf("docs/chain-tag-vectors.md regenerated; paste into genesis/chainTag_test.go:\n"+
+			"\tpinnedDigestHex   = %q\n\tpinnedChainTagHex = %q", hex.EncodeToString(digest.GetBytes()),
+			hex.EncodeToString(recorded["chain_tag"]))
+		return
+	}
+
 	// Every labelled value of the document is checked; none is decoration.
 	var stray []string
 	for l := range vals {
@@ -359,4 +404,113 @@ func vectorTestWallet(t *testing.T) *wallet.Wallet {
 	w.Account2 = acc2
 	w.SetIdentityFromAccounts()
 	return &w
+}
+
+func mustReadVectorsDoc(t *testing.T) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(vectorsDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// writeChainTagSection (-update-chain-tag-vectors) rewrites the document's
+// "## ChainTag" section - up to "## Signing messages" - from the code: the
+// digest rule, the canonical JSON of the pinned config, the protocol
+// constants of this binary and the vectors derived from them.
+func writeChainTagSection(t *testing.T) {
+	t.Helper()
+	doc := string(mustReadVectorsDoc(t))
+	const head, next = "## ChainTag\n", "## Signing messages\n"
+	i, j := strings.Index(doc, head), strings.Index(doc, next)
+	if i < 0 || j < i {
+		t.Fatalf("the document has no %q section before %q", strings.TrimSpace(head), strings.TrimSpace(next))
+	}
+	g := pinnedGenesis()
+	g.Signature = ""
+	marshalled, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pd := ProtocolConstantsDigest()
+	jsonHash := h256(t, marshalled)
+	digestPre := bytes.Join([][]byte{lb("QWID-genesis-v2"), jsonHash, pd[:]}, nil)
+	digest, err := GenesisConfigDigest(pinnedGenesis())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := ChainTagOf(pinnedGenesis())
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := chainTagSectionText(string(marshalled), strings.Join(ProtocolConstants(), "\n"), map[string]string{
+		"protocol_constants_digest":      hex.EncodeToString(pd[:]),
+		"genesis_config_json_hash":       hex.EncodeToString(jsonHash),
+		"genesis_config_digest_preimage": hex.EncodeToString(digestPre),
+		"genesis_config_digest":          hex.EncodeToString(digest.GetBytes()),
+		"chain_tag_preimage":             hex.EncodeToString(append(lb("QWID-chain-v1"), digest.GetBytes()...)),
+		"chain_tag":                      hex.EncodeToString(tag[:]),
+	})
+	if err := os.WriteFile(vectorsDoc, []byte(doc[:i]+section+doc[j:]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// chainTagSectionText is the generated "## ChainTag" section.
+func chainTagSectionText(canonicalJSON, protocolLines string, v map[string]string) string {
+	return "## ChainTag\n\n" +
+		"```\n" +
+		"ProtocolConstantsDigest = H( LB(\"QWID-protocol-v1\") || u32BE(n) || LB(line_1) || ... || LB(line_n) )\n" +
+		"GenesisConfigDigest     = H( LB(\"QWID-genesis-v2\") || H(canonical JSON of the genesis config, \"signature\" set to \"\") || ProtocolConstantsDigest )\n" +
+		"ChainTag                = H( LB(\"QWID-chain-v1\") || GenesisConfigDigest )     (32 bytes)\n" +
+		"```\n\n" +
+		"GenesisConfigDigest covers the config AND the binary's protocol constants (stage 3E): two builds\n" +
+		"whose compiled consensus values differ give two ChainTags for one genesis.json, so operators compare\n" +
+		"tags made with the same release binary (`go run ./cmd/genesisTool tag -genesis <file>` prints the tag\n" +
+		"and the protocol digest).\n\n" +
+		"The canonical JSON is Go's `encoding/json` marshal of the `genesis.Genesis`\n" +
+		"struct (field order of the struct, `omitempty` fields absent when empty,\n" +
+		"`[]byte` as base64, `<`, `>`, `&` escaped as `\\u003c`, `\\u003e`, `\\u0026`) with the\n" +
+		"top-level `signature` field blanked. The digest covers this RE-MARSHAL, not the raw\n" +
+		"bytes of the `genesis.json` file: whitespace and key order do not change it. A config\n" +
+		"carrying a field stage 3E removed (`difficulty_multiplier`, `difficulty_change`,\n" +
+		"`max_transactions_per_block`, `max_transaction_in_pool`, `attestation_bonus_denominator`)\n" +
+		"is refused, not hashed. A tool that does not run Go must reproduce the marshal exactly (float\n" +
+		"fields use Go's shortest representation; `2e-8` below is `reward_ratio`). The pinned config\n" +
+		"below is the one pinned by `TestChainTagOfPinnedConfig`; its marshal, on one line, is:\n\n" +
+		"```json\n" + canonicalJSON + "\n```\n\n" +
+		"### Protocol constants\n\n" +
+		"The compiled consensus values of the binary (`genesis.ProtocolConstants`), one line\n" +
+		"`<name>=<value>` each, printable ASCII, sorted bytewise: integers in decimal, strings verbatim,\n" +
+		"lists comma-joined in sorted order, scheme configs as the lowercase hex of their 33-byte header\n" +
+		"encoding. `n` is the number of lines, `u32BE` a 4-byte big-endian integer. This binary's list:\n\n" +
+		"```text\n" + protocolLines + "\n```\n\n" +
+		"Changing a constant on purpose changes this list, the digests and every tagged vector below:\n" +
+		"regenerate the document with\n" +
+		"`go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-vectors -v`\n" +
+		"and paste the logged digest and tag into `genesis/chainTag_test.go`.\n\n" +
+		"protocol_constants_digest: " + v["protocol_constants_digest"] + "\n" +
+		"genesis_config_json_hash: " + v["genesis_config_json_hash"] + "\n" +
+		"genesis_config_digest_preimage: " + v["genesis_config_digest_preimage"] + "\n" +
+		"genesis_config_digest: " + v["genesis_config_digest"] + "\n" +
+		"chain_tag_preimage: " + v["chain_tag_preimage"] + "\n" +
+		"chain_tag: " + v["chain_tag"] + "\n\n"
+}
+
+// rewriteVectorValues (-update-chain-tag-vectors) replaces the value of each
+// recorded "label: hex" line of the document.
+func rewriteVectorValues(t *testing.T, recorded map[string][]byte) {
+	t.Helper()
+	doc := string(mustReadVectorsDoc(t))
+	for label, v := range recorded {
+		re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(label) + `:[ \t]+[0-9a-f]+[ \t]*$`)
+		if n := len(re.FindAllStringIndex(doc, -1)); n != 1 {
+			t.Fatalf("label %s appears %d times in the document", label, n)
+		}
+		doc = re.ReplaceAllLiteralString(doc, label+": "+hex.EncodeToString(v))
+	}
+	if err := os.WriteFile(vectorsDoc, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

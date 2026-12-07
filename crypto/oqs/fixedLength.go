@@ -8,9 +8,14 @@ import (
 
 // FixedLengthSignatureSchemes are the liboqs signature schemes whose every
 // signature has exactly length_signature bytes (stage 3E section 5,
-// CRYPTOIMPL-02). liboqs exposes no such property - OQS_SIG carries only the
-// maximum - so the list is compiled, sorted, and part of the protocol: adding a
-// scheme is a deliberate consensus change. Falcon-512 and Falcon-1024 are
+// CRYPTOIMPL-02) AND whose name fits a block header's scheme-name field
+// (sigNameLength, 20 bytes; GenerateBytesFromParams refuses a longer name, so
+// such a scheme could never be in force - ruling R9: every SPHINCS+ variant,
+// the cross-*-balanced variants and cross-rsdpg-*-small are left out, 33 of
+// liboqs 0.13.0's 54 remain). liboqs exposes no such property - OQS_SIG
+// carries only the maximum - so the list is compiled, sorted, and part of the
+// protocol (it enters the genesis digest): adding a scheme is a deliberate
+// consensus change. Falcon-512 and Falcon-1024 are
 // variable-length (a compressed signature of up to 752 / 1462 bytes) and are
 // not in it; their padded forms are. Only these schemes may be genesis
 // defaults or voted in, so every scheme in force has exactly one signature
@@ -40,36 +45,15 @@ var FixedLengthSignatureSchemes = []string{
 	"OV-V",
 	"OV-V-pkc",
 	"OV-V-pkc-skc",
-	"SPHINCS+-SHA2-128f-simple",
-	"SPHINCS+-SHA2-128s-simple",
-	"SPHINCS+-SHA2-192f-simple",
-	"SPHINCS+-SHA2-192s-simple",
-	"SPHINCS+-SHA2-256f-simple",
-	"SPHINCS+-SHA2-256s-simple",
-	"SPHINCS+-SHAKE-128f-simple",
-	"SPHINCS+-SHAKE-128s-simple",
-	"SPHINCS+-SHAKE-192f-simple",
-	"SPHINCS+-SHAKE-192s-simple",
-	"SPHINCS+-SHAKE-256f-simple",
-	"SPHINCS+-SHAKE-256s-simple",
-	"cross-rsdp-128-balanced",
 	"cross-rsdp-128-fast",
 	"cross-rsdp-128-small",
-	"cross-rsdp-192-balanced",
 	"cross-rsdp-192-fast",
 	"cross-rsdp-192-small",
-	"cross-rsdp-256-balanced",
 	"cross-rsdp-256-fast",
 	"cross-rsdp-256-small",
-	"cross-rsdpg-128-balanced",
 	"cross-rsdpg-128-fast",
-	"cross-rsdpg-128-small",
-	"cross-rsdpg-192-balanced",
 	"cross-rsdpg-192-fast",
-	"cross-rsdpg-192-small",
-	"cross-rsdpg-256-balanced",
 	"cross-rsdpg-256-fast",
-	"cross-rsdpg-256-small",
 }
 
 // IsFixedLengthSignatureScheme reports whether name is in

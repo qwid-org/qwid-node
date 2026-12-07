@@ -44,27 +44,17 @@ var (
 	MinDifficulty int32 = 500
 	// MaxDifficulty: the largest difficulty whose lottery threshold
 	// exponent 1280 - d/10 is not negative.
-	MaxDifficulty int32 = 12800
-	MaxGasUsage   int64 = 13700000 // per-transaction / per-EVM-call gas ceiling
-	// MaxGasUsagePerBlock caps the SUM of every transaction's declared GasUsage in
-	// one block. It must accommodate a full block of minimum-gas transfers, each
-	// of which declares GasUsageEstimate()'s 30000 floor, so it is sized as
-	// MaxTransactionsPerBlock * 30000. Using the per-call MaxGasUsage (13.7M) as
-	// the block sum cap instead limited a block to 13.7M/30000 ~= 456 transfers
-	// (QWID-2026-38 regression): MaxGasUsage bounds a SINGLE transaction / EVM
-	// call, not the whole block's fee-basis gas total.
-	MaxGasUsagePerBlock     int64 = int64(MaxTransactionsPerBlock) * 30000
-	MaxGasPrice             int64 = 100000
-	MaxTransactionsPerBlock int16 = 5000 // on average 500 TPS
-	MaxTransactionInPool          = 50000
-	MaxPeersConnected       int   = 6
-	MaxPeersSharedInHi      int   = 3 // NP-M14: cap peer IPs shared per 'hi' message (topology-leak reduction)
-	NumberOfHashesInBucket  int64 = 20
-	NumberOfBlocksInBucket  int64 = 20
-	MaxNumberOfTxBans       int   = 50 // number of bans
-	NumberWhenWillBan             = 100
-	MinStakingForNode       int64 = 100000000000000
-	MinStakingUser          int64 = 100000000000 // should be 100000000000
+	MaxDifficulty          int32 = 12800
+	MaxGasUsage            int64 = 13700000 // per-transaction / per-EVM-call gas ceiling
+	MaxGasPrice            int64 = 100000
+	MaxPeersConnected      int   = 6
+	MaxPeersSharedInHi     int   = 3 // NP-M14: cap peer IPs shared per 'hi' message (topology-leak reduction)
+	NumberOfHashesInBucket int64 = 20
+	NumberOfBlocksInBucket int64 = 20
+	MaxNumberOfTxBans      int   = 50 // number of bans
+	NumberWhenWillBan            = 100
+	MinStakingForNode      int64 = 100000000000000
+	MinStakingUser         int64 = 100000000000 // should be 100000000000
 	// Attestations (stage 3E design section 1). Operators of delegated
 	// accounts that cannot produce (outside the top 128, below the node
 	// minimum) sign nonces; a block that embeds them gets an easier lottery
@@ -230,6 +220,25 @@ var (
 
 	MaxInboundConnectionsPerTopic int = 64 // NP-H2: cap concurrent inbound conns per topic (~10x the ~6 legit peers) to bound fd exhaustion / slow-loris
 	MaxConcurrentRPCConnections   int = 64 // NP-H6: cap concurrent RPC conns (HTTP servers hold ~1 persistent conn each) to bound fd exhaustion
+)
+
+// The block, pool and block-gas sizes are compiled protocol constants (stage
+// 3E section 11, DOCS-01): genesis no longer sets them, so every size derived
+// from them at package init (MaxMsgSizeNonce, GossipVerifyBudget,
+// MaxHashesPerBodyRequest, RevealLaneGasShare, the escrow/multisig pool
+// capacity) agrees on every binary, and a change is a protocol-digest change.
+const (
+	MaxTransactionsPerBlock int16 = 5000 // on average 500 TPS
+	MaxTransactionInPool    int   = 50000
+	// MaxGasUsagePerBlock caps the SUM of every transaction's declared GasUsage in
+	// one block. It must accommodate a full block of minimum-gas transfers, each
+	// of which declares GasUsageEstimate()'s 30000 floor: 150,000,000 is
+	// MaxTransactionsPerBlock x 30,000, now a value of its own (stage 3E section
+	// 11). Using the per-call MaxGasUsage (13.7M) as the block sum cap instead
+	// limited a block to 13.7M/30000 ~= 456 transfers (QWID-2026-38 regression):
+	// MaxGasUsage bounds a SINGLE transaction / EVM call, not the whole block's
+	// fee-basis gas total.
+	MaxGasUsagePerBlock int64 = 150_000_000
 )
 
 // db prefixes

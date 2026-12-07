@@ -69,7 +69,7 @@ func TestPrimaryHandshakeBoundRule(t *testing.T) {
 		{15000, common.MaxPrimarySchemeHandshakeBytes - 15000 + 1, false},
 		{897, 666, true},
 	} {
-		err := primaryHandshakeBoundRefusal("X", c.pub, c.sig)
+		err := PrimaryHandshakeBoundRefusal("X", c.pub, c.sig)
 		if c.ok != (err == nil) || (err != nil && !errors.Is(err, errPrimaryHandshakeBound)) {
 			t.Errorf("pub %d sig %d: %v, want ok=%v", c.pub, c.sig, err, c.ok)
 		}

@@ -137,15 +137,17 @@ var errUsedKeyLength = errors.New("public-key length already used on this chain"
 // (stage 3E section 7, KEYS-10).
 var ErrSpareReplacementSpaced = errors.New("spare replacement too soon after the previous scheme change")
 
-// primaryHandshakeBoundRefusal applies the two handshake bounds to a primary
-// scheme of public-key length pub and signature length sig.
-func primaryHandshakeBoundRefusal(name string, pub, sig int) error {
+// PrimaryHandshakeBoundRefusal applies the two handshake bounds to a primary
+// scheme of public-key length pub and signature length sig: the one rule for
+// a voted primary (checkEncryptionChangeShape) and the genesis default
+// (genesis.genesisSchemesRefusal, ruling R10).
+func PrimaryHandshakeBoundRefusal(name string, pub, sig int) error {
 	if pub > common.MaxPrimaryPubKeyHandshakeBytes {
-		return fmt.Errorf("replacement scheme %q: %w: a public key of %d bytes, at most %d",
+		return fmt.Errorf("scheme %q: %w: a public key of %d bytes, at most %d",
 			name, errPrimaryHandshakeBound, pub, common.MaxPrimaryPubKeyHandshakeBytes)
 	}
 	if pub+sig > common.MaxPrimarySchemeHandshakeBytes {
-		return fmt.Errorf("replacement scheme %q: %w: a public key and signature of %d bytes, at most %d",
+		return fmt.Errorf("scheme %q: %w: a public key and signature of %d bytes, at most %d",
 			name, errPrimaryHandshakeBound, pub+sig, common.MaxPrimarySchemeHandshakeBytes)
 	}
 	return nil
@@ -260,8 +262,8 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool, hei
 			if perr != nil || serr != nil {
 				return false, fmt.Errorf("replacement scheme %q: unknown lengths: %v %v", next.SigName, perr, serr)
 			}
-			if err := primaryHandshakeBoundRefusal(next.SigName, pub, sig); err != nil {
-				return false, err
+			if err := PrimaryHandshakeBoundRefusal(next.SigName, pub, sig); err != nil {
+				return false, fmt.Errorf("replacement %w", err)
 			}
 		}
 		// A key's slot is told by its length (common.PubKeyInSlots, GOV-04):
