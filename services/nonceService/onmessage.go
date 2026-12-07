@@ -370,9 +370,10 @@ func OnMessage(addr [4]byte, m []byte) {
 				// apply and reset for a block whose only fault is its
 				// producer. The live state is the parent's (the block builds
 				// on our tip, checked above), so the verdict is the one
-				// application would give, and a refusal is the block's own.
-				// A held block comes back through OnMessage at its second
-				// and is judged then, on the state it is applied on.
+				// application would give. Who is charged depends on whether
+				// that state is the network's (liveRefusalCharges). A held
+				// block comes back through OnMessage at its second and is
+				// judged then, on the state it is applied on.
 				var refusal error
 				if fault := blocks.GuardLocalFault(func() {
 					refusal = blocks.LiveProducerRefusal(&newBlock, lastBlock)
@@ -384,8 +385,23 @@ func OnMessage(addr [4]byte, m []byte) {
 					return
 				}
 				if refusal != nil {
-					logger.GetLogger().Println("live block refused before application:", refusal)
-					penalizePeer(addr)
+					// The refusal read OUR staking state and registry. The
+					// block's fault only if it commits to exactly that state
+					// (ruling R15): a block declaring another state root may
+					// be an honest producer's on the network's state while
+					// ours diverged - charging it would ban the peers this
+					// node needs to resync. Which blocks are refused does not
+					// change; the root is computed for refused blocks only.
+					rootErr, fault := liveRefusalRoot(newBlock)
+					switch {
+					case fault != nil:
+						noteNonceLocalFault(fault)
+					case rootErr == nil:
+						logger.GetLogger().Println("live block refused before application:", refusal)
+						penalizePeer(addr)
+					default:
+						noteLiveRefusalOnOtherRoot(refusal, rootErr)
+					}
 					return
 				}
 				hashesMissing := blocks.IsAllTransactions(newBlock)
@@ -420,6 +436,37 @@ func OnMessage(addr [4]byte, m []byte) {
 // penalizePeer charges a nonce-topic peer for a fault of its own message; a
 // variable so a test can count the charges.
 var penalizePeer = tcpip.ReduceAndCheckIfBanIP
+
+// liveRefusalRoot checks the declared state root of a live block the
+// precheck refused, with blocks.VerifyStateRoot - application's check, on the
+// same (the parent's) state. rootErr is nil when the block commits to our
+// state and wraps blocks.ErrStateRootMismatch when it does not; any other
+// failure to compute our root, and a local-fault panic, is fault.
+func liveRefusalRoot(newBlock blocks.Block) (rootErr, fault error) {
+	if fault = blocks.GuardLocalFault(func() { rootErr = blocks.VerifyStateRoot(newBlock) }); fault != nil {
+		return nil, fault
+	}
+	if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
+		return nil, rootErr
+	}
+	return rootErr, nil
+}
+
+// lastLiveRefusalOnOtherRootLog is when the refusal of a live block declaring
+// another state root was last logged (unix nanoseconds); one line a minute.
+var lastLiveRefusalOnOtherRootLog atomic.Int64
+
+// noteLiveRefusalOnOtherRoot logs, at most once a minute, that a live block
+// was refused on our state, without a charge, because the state root it
+// declares differs from ours: our state may have diverged from the network's.
+func noteLiveRefusalOnOtherRoot(refusal, rootErr error) {
+	now := time.Now().UnixNano()
+	last := lastLiveRefusalOnOtherRootLog.Load()
+	if now-last < int64(nonceLocalFaultLogInterval) || !lastLiveRefusalOnOtherRootLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Printf("WARNING: live block refused on our state (%v), nobody charged: its declared state root differs from ours (%v) - this node's state may have diverged from the network's", refusal, rootErr)
+}
 
 // nonceLocalFaultLogInterval bounds the nonce service's local-fault line to
 // one a minute: nonces arrive several a second.

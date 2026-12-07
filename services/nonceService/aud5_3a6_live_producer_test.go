@@ -1,9 +1,11 @@
 package nonceServices
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -50,9 +52,9 @@ func requireBaseBlockPasses(t *testing.T, bl, parent blocks.Block) {
 	}
 }
 
-// requireRefusedAndCharged: the block was not applied, nothing reset, the
-// sender charged once.
-func requireRefusedAndCharged(t *testing.T, h int64, n *liveCounts, charges int) {
+// requireRefused: the block was not applied, nothing reset, the sender
+// charged want times.
+func requireRefused(t *testing.T, h int64, n *liveCounts, charges, want int) {
 	t.Helper()
 	if n.funds != 0 || common.GetHeight() != h {
 		t.Errorf("the block reached application (funds calls %d, height %d)", n.funds, common.GetHeight())
@@ -60,39 +62,31 @@ func requireRefusedAndCharged(t *testing.T, h int64, n *liveCounts, charges int)
 	if n.resets != 0 {
 		t.Errorf("%d reset(s) to the parent", n.resets)
 	}
-	if charges != 1 {
-		t.Errorf("the sender was charged %d time(s), want 1", charges)
+	if charges != want {
+		t.Errorf("the sender was charged %d time(s), want %d", charges, want)
 	}
 }
 
-func TestLiveForgedSignatureRefusedAndCharged(t *testing.T) {
-	c, charges := wiredNode(t)
-	h := c.Tip.GetHeader().Height
-	bl := liveNext(t, c)
+// forgedSignature flips a byte of bl's header signature (the slot byte
+// kept); the header and block hashes exclude it.
+func forgedSignature(t *testing.T, c *wiredchain.Chain, bl *blocks.Block) {
+	t.Helper()
 	sig := append([]byte{}, bl.GetHeader().Signature.GetBytes()...)
-	sig[len(sig)/2] ^= 0xFF // the slot byte (sig[0]) kept
+	sig[len(sig)/2] ^= 0xFF
 	forged, err := common.GetSignatureFromBytes(sig, c.Op.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bl.BaseBlock.BaseHeader.Signature = forged // the header and block hashes exclude it
-	requireBaseBlockPasses(t, bl, c.Tip)
-	n := countLive(t)
-
-	OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
-	requireRefusedAndCharged(t, h, n, *charges)
+	bl.BaseBlock.BaseHeader.Signature = forged
 }
 
-// The forger holds a registered key (X) and names itself the operator: its
-// signature is valid for the header's OperatorAccount, so only the producer
-// check refuses it.
-func TestLiveOtherKeyNamingItselfOperatorRefused(t *testing.T) {
-	c, charges := wiredNode(t)
-	h := c.Tip.GetHeader().Height
-	bl := liveNext(t, c)
+// otherKeyAsOperator: the forger holds a registered key (X) and names itself
+// the operator - its signature is valid for the header's OperatorAccount, so
+// only the producer check refuses the block.
+func otherKeyAsOperator(t *testing.T, c *wiredchain.Chain, bl *blocks.Block) {
+	t.Helper()
 	bl.BaseBlock.BaseHeader.OperatorAccount = c.X.Addr
-	wiredchain.ResealBy(t, &bl, c.X)
-	requireBaseBlockPasses(t, bl, c.Tip)
+	wiredchain.ResealBy(t, bl, c.X)
 	sigName, sigName2, paused, paused2, err := c.Tip.GetSigNames()
 	if err != nil {
 		t.Fatal(err)
@@ -100,10 +94,89 @@ func TestLiveOtherKeyNamingItselfOperatorRefused(t *testing.T) {
 	if !bl.BaseBlock.BaseHeader.Verify(sigName, sigName2, paused, paused2) {
 		t.Fatal("setup: X's header signature does not verify")
 	}
-	n := countLive(t)
+}
 
+// forgedLiveBlock is the operator's next block made into a forgery by
+// forge; with otherRoot its declared state root is not ours.
+func forgedLiveBlock(t *testing.T, c *wiredchain.Chain, forge func(*testing.T, *wiredchain.Chain, *blocks.Block), otherRoot bool) blocks.Block {
+	t.Helper()
+	bl := liveNext(t, c)
+	if otherRoot {
+		bl.BaseBlock.BaseHeader.StateRoot = common.GetHashFromBytes(bytes.Repeat([]byte{0xD1}, common.HashLength))
+		c.Reseal(t, &bl)
+	}
+	forge(t, c, &bl)
+	requireBaseBlockPasses(t, bl, c.Tip)
+	if err := blocks.VerifyStateRoot(bl); (err == nil) == otherRoot {
+		t.Fatalf("setup: other root %v, state root check %v", otherRoot, err)
+	}
+	return bl
+}
+
+// TestLiveForgedSignatureRefusedAndCharged: a block committing to exactly
+// our state whose signature is forged is the block's own fault - refused
+// before application, the sender charged once, nothing reset.
+func TestLiveForgedSignatureRefusedAndCharged(t *testing.T) {
+	c, charges := wiredNode(t)
+	h := c.Tip.GetHeader().Height
+	bl := forgedLiveBlock(t, c, forgedSignature, false)
+	n := countLive(t)
 	OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
-	requireRefusedAndCharged(t, h, n, *charges)
+	requireRefused(t, h, n, *charges, 1)
+}
+
+func TestLiveOtherKeyNamingItselfOperatorRefused(t *testing.T) {
+	c, charges := wiredNode(t)
+	h := c.Tip.GetHeader().Height
+	bl := forgedLiveBlock(t, c, otherKeyAsOperator, false)
+	n := countLive(t)
+	OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
+	requireRefused(t, h, n, *charges, 1)
+}
+
+// TestLiveRefusalOnOtherStateRootNotCharged (fix round 1, ruling R15): the
+// same refusals for a block declaring another state root are judged on a
+// state the block does not commit to - our state may be the diverged one:
+// refused, nothing applied or reset, nobody charged.
+func TestLiveRefusalOnOtherStateRootNotCharged(t *testing.T) {
+	for name, forge := range map[string]func(*testing.T, *wiredchain.Chain, *blocks.Block){
+		"forged signature": forgedSignature, "other key as operator": otherKeyAsOperator,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, charges := wiredNode(t)
+			h := c.Tip.GetHeader().Height
+			bl := forgedLiveBlock(t, c, forge, true)
+			n := countLive(t)
+			OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
+			requireRefused(t, h, n, *charges, 0)
+		})
+	}
+}
+
+// TestLiveHonestProducerOnDivergedNodeNotCharged (fix round 1): our staking
+// state diverged after the genuine producer sealed its block on the
+// network's state - here it names another operator for delegated account 1 -
+// so the precheck refuses the producer, but the block's root is the
+// network's, not ours: nobody is charged.
+func TestLiveHonestProducerOnDivergedNodeNotCharged(t *testing.T) {
+	c, charges := wiredNode(t)
+	h := c.Tip.GetHeader().Height
+	bl := liveNext(t, c)
+	account.StakingRWMutex.Lock()
+	saved := account.StakingAccounts[1].Operator
+	account.StakingAccounts[1].Operator = c.X.Addr.ByteValue
+	account.StakingRWMutex.Unlock()
+	t.Cleanup(func() {
+		account.StakingRWMutex.Lock()
+		account.StakingAccounts[1].Operator = saved
+		account.StakingRWMutex.Unlock()
+	})
+	if err := blocks.LiveProducerRefusal(&bl, c.Tip); err == nil {
+		t.Fatal("setup: the diverged state does not refuse the producer")
+	}
+	n := countLive(t)
+	OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
+	requireRefused(t, h, n, *charges, 0)
 }
 
 func TestLiveGenuineBlockApplies(t *testing.T) {

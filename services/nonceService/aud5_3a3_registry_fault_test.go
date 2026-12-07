@@ -228,8 +228,9 @@ func TestRegistryFaultAtEveryServiceEntryPoint(t *testing.T) {
 		requireNothing("fault on " + string(p[:]))
 
 		// A block with nothing for CheckBaseBlock to read in the registry
-		// meets the fault in its application (the CheckBlockAndTransferFunds
-		// row): not applied, state at the parent, nobody charged.
+		// meets the fault in the live producer precheck (AUD5-3A-6: the
+		// header key, read before application): not applied, state at the
+		// parent, nobody charged.
 		pubkeys.InvalidatePubKeyCache(c.Op.Addr.GetBytes())
 		restore = database.FailReadsForTest(p)
 		OnMessage(faultPeer, blockMsg)
@@ -240,12 +241,41 @@ func TestRegistryFaultAtEveryServiceEntryPoint(t *testing.T) {
 		funds = 0
 	}
 
+	// The fault only inside block application, after the precheck passed
+	// (the CheckBlockAndTransferFunds row): not applied, state back at the
+	// parent, nobody charged.
+	pubkeys.InvalidatePubKeyCache(c.Op.Addr.GetBytes())
+	appHits := 0
+	restore := database.FailReadsWhereForTest(func(key []byte) bool {
+		if !isRegistryKey(key) || !stackHas("blocks.CheckBlockAndTransferFunds") || stackHas("blocks.LiveProducerRefusal") {
+			return false
+		}
+		appHits++
+		return true
+	})
+	func() {
+		defer restore()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("fault in application: a panic escaped: %v", r)
+			}
+		}()
+		OnMessage(faultPeer, blockMsg)
+	}()
+	if appHits == 0 {
+		t.Fatal("the fault never reached block application")
+	}
+	if funds != 1 || *charges != 0 || common.GetHeight() != h {
+		t.Fatalf("fault in application: funds calls %d (want 1: the precheck passed), charges %d, height %d", funds, *charges, common.GetHeight())
+	}
+	funds = 0
+
 	// R2: the fault only in the KEYS-04 judgement (blocks.ProofCounts), after
 	// the signature verified - the nonce is still dropped with nothing
 	// recorded.
 	pubkeys.InvalidatePubKeyCache(c.Op.Addr.GetBytes())
 	hits := 0
-	restore := database.FailReadsWhereForTest(func(key []byte) bool {
+	restore = database.FailReadsWhereForTest(func(key []byte) bool {
 		if !isRegistryKey(key) || !stackHas("blocks.ProofCounts") {
 			return false
 		}

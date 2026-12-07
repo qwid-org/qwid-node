@@ -3,6 +3,7 @@ package blocks
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -206,6 +207,11 @@ func writeNativeSections(w rootWriter, parentHeight int64) {
 // VerifyStateRoot checks a block's StateRoot against this node's current
 // state, which must be the state after the block's parent. Height 0 has no
 // parent state and carries none.
+// ErrStateRootMismatch is VerifyStateRoot's answer for a block whose declared
+// state root is not the root of the state we hold; any other error of
+// VerifyStateRoot is a failure to compute ours.
+var ErrStateRootMismatch = errors.New("state root mismatch")
+
 func VerifyStateRoot(block Block) error {
 	if block.GetHeader().Height == 0 {
 		return nil
@@ -217,7 +223,7 @@ func VerifyStateRoot(block Block) error {
 	dumpStateIfAsked(block.GetHeader().Height, false)
 	if !bytes.Equal(ours.GetBytes(), block.GetHeader().StateRoot.GetBytes()) {
 		dumpStateIfAsked(block.GetHeader().Height, true)
-		return fmt.Errorf("block %d state root %x does not match our state %x", block.GetHeader().Height,
+		return fmt.Errorf("%w: block %d state root %x does not match our state %x", ErrStateRootMismatch, block.GetHeader().Height,
 			block.GetHeader().StateRoot.GetBytes()[:8], ours.GetBytes()[:8])
 	}
 	return nil
