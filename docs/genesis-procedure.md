@@ -219,7 +219,9 @@ an earlier run is another network.
    Every operator must see the `chain tag` that the LAST `sign` run printed. A
    different tag means a different file (or one signed by an earlier run) - or,
    since stage 3E, a different build: the tag also covers the binary's compiled
-   protocol constants, and `tag` prints them as `protocol digest: <64 hex>`.
+   protocol constants (sizes, delays, gas constants, the EVM gas schedule
+   and fork set, signing domains - `genesis/protocolConstants.go`), and `tag`
+   prints their digest as `protocol digest: <64 hex>`.
    Every operator runs the SAME release binary, and the `protocol digest`
    lines must match too.
 2. The genesis operator starts its node on an **empty database** (a fresh

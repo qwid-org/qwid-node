@@ -46,7 +46,8 @@ Measured on the current public testnet (reset 2026-11-27):
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
-  excluded) and, since stage 3E, of the binary's compiled protocol constants -
+  excluded) and, since stage 3E, of the binary's compiled protocol constants (sizes,
+  delays, gas constants, the EVM gas schedule and fork set) -
   two builds that would judge blocks differently are two networks. Wallets and tools that sign (Qt wallet, web UI, website,
   sendingTransaction, recoverKey, saleBot) take the tag from a reachable node of
   the same network and refuse to sign until they have it; they stop signing if
