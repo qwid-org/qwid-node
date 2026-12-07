@@ -32,8 +32,7 @@ const (
 	whyDerived    = "derived from listed values (or a hash/word size), covered by them or by ProtocolVersion"
 	whyFormat     = "format: a wire or record layout constant, covered by ProtocolVersion"
 	whyRuntime    = "runtime state (maps, mutexes, singletons, callbacks), not a parameter"
-	whyEVMRules   = "EVM instruction set, precompiles and gas schedule: covered by EVMRules (bumped with any change under params/ or core/evm)"
-	whyEthereum   = "Ethereum network data (DAO, bootnodes, checkpoints, chain configs, client version) QWID does not read in consensus"
+	whyEVMRules   = "EVM instruction set and precompiles in core/evm: covered by EVMRules (bumped with any change under core/evm; params is hashed, EVMGasSchedule)"
 	whyDisplay    = "display or wallet value: amounts are integers in base units everywhere in consensus"
 )
 
@@ -96,40 +95,11 @@ func protocolExclusions() map[string]string {
 	// oracles
 	add(whyRuntime, "oracles", `PriceOracles PriceOraclesRWMutex`)
 	add(whyNodeLocal, "oracles", `PriceFeedRefreshInterval PriceFeedMaxAge FixedQWDUSDPrice`)
-	// params
-	add(whyEVMRules, "params", `GasLimitBoundDivisor MinGasLimit MaxGasLimit GenesisGasLimit MaximumExtraDataSize
-		ExpByteGas SloadGas CallValueTransferGas CallNewAccountGas TxGas TxGasContractCreation TxDataZeroGas
-		QuadCoeffDiv LogDataGas CallStipend Keccak256Gas Keccak256WordGas SstoreSetGas SstoreResetGas
-		SstoreClearGas SstoreRefundGas NetSstoreNoopGas NetSstoreInitGas NetSstoreCleanGas NetSstoreDirtyGas
-		NetSstoreClearRefund NetSstoreResetRefund NetSstoreResetClearRefund SstoreSentryGasEIP2200
-		SstoreSetGasEIP2200 SstoreResetGasEIP2200 SstoreClearsScheduleRefundEIP2200 ColdAccountAccessCostEIP2929
-		ColdSloadCostEIP2929 WarmStorageReadCostEIP2929 SstoreClearsScheduleRefundEIP3529 JumpdestGas
-		EpochDuration CreateDataGas CallCreateDepth ExpGas LogGas CopyGas StackLimit TierStepGas LogTopicGas
-		CreateGas Create2Gas SelfdestructRefundGas MemoryGas TxDataNonZeroGasFrontier TxDataNonZeroGasEIP2028
-		TxAccessListAddressGas TxAccessListStorageKeyGas CallGasFrontier CallGasEIP150 BalanceGasFrontier
-		BalanceGasEIP150 BalanceGasEIP1884 ExtcodeSizeGasFrontier ExtcodeSizeGasEIP150 SloadGasFrontier
-		SloadGasEIP150 SloadGasEIP1884 SloadGasEIP2200 ExtcodeHashGasConstantinople ExtcodeHashGasEIP1884
-		SelfdestructGasEIP150 ExpByteFrontier ExpByteEIP158 ExtcodeCopyBaseFrontier ExtcodeCopyBaseEIP150
-		CreateBySelfdestructGas BaseFeeChangeDenominator ElasticityMultiplier InitialBaseFee Sha256BaseGas
-		Sha256PerWordGas Ripemd160BaseGas Ripemd160PerWordGas IdentityBaseGas IdentityPerWordGas
-		Bn256AddGasByzantium Bn256AddGasIstanbul Bn256ScalarMulGasByzantium Bn256ScalarMulGasIstanbul
-		Bn256PairingBaseGasByzantium Bn256PairingBaseGasIstanbul Bn256PairingPerPointGasByzantium
-		Bn256PairingPerPointGasIstanbul Bls12381G1AddGas Bls12381G1MulGas Bls12381G2AddGas Bls12381G2MulGas
-		Bls12381PairingBaseGas Bls12381PairingPerPairGas Bls12381MapG1Gas Bls12381MapG2Gas RefundQuotient
-		RefundQuotientEIP3529 Bls12381MultiExpDiscountTable DifficultyBoundDivisor GenesisDifficulty
-		MinimumDifficulty DurationLimit`)
-	add(whyEthereum, "params", `Wei GWei Ether BloomBitsBlocks BloomBitsBlocksClient BloomConfirms CHTFrequency
-		BloomTrieFrequency HelperTrieConfirmations HelperTrieProcessConfirmations CheckpointFrequency
-		CheckpointProcessConfirmations FullImmutabilityThreshold LightImmutabilityThreshold DAOForkBlockExtra
-		DAOForkExtraRange DAORefundContract VersionMajor VersionMinor VersionPatch VersionMeta Version
-		VersionWithMeta MainnetBootnodes RopstenBootnodes SepoliaBootnodes RinkebyBootnodes GoerliBootnodes
-		KilnBootnodes V5Bootnodes MainnetGenesisHash RopstenGenesisHash SepoliaGenesisHash RinkebyGenesisHash
-		GoerliGenesisHash KilnGenesisHash TrustedCheckpoints CheckpointOracles MainnetTerminalTotalDifficulty
-		MainnetChainConfig MainnetTrustedCheckpoint MainnetCheckpointOracle RopstenChainConfig
-		RopstenTrustedCheckpoint RopstenCheckpointOracle SepoliaChainConfig SepoliaTrustedCheckpoint
-		RinkebyChainConfig RinkebyTrustedCheckpoint RinkebyCheckpointOracle GoerliChainConfig
-		GoerliTrustedCheckpoint GoerliCheckpointOracle AllEthashProtocolChanges AllCliqueProtocolChanges
-		TestChainConfig TestRules NetworkNames`)
+	// params: the gas schedule and the executed chain config are lines
+	// (EVMGasSchedule, EVMForks); the rest is Ethereum data QWID never reads.
+	for n, why := range paramsExclusions() {
+		ex["params."+n] = why
+	}
 	// core/evm
 	add(whyEVMRules, "evm", `STOP ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND LT GT SLT SGT EQ
 		ISZERO AND OR XOR NOT BYTE SHL SHR SAR KECCAK256 ADDRESS BALANCE ORIGIN CALLER CALLVALUE CALLDATALOAD

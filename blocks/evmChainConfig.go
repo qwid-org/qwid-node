@@ -17,3 +17,8 @@ func evmChainConfig() *params.ChainConfig {
 	c.ChainID = big.NewInt(int64(common.GetChainID()))
 	return &c
 }
+
+// EVMChainConfig is the chain config every EVM run of block execution and the
+// views uses (evmChainConfig); its fork set enters the protocol constants
+// (genesis.ProtocolConstants, line EVMForks).
+func EVMChainConfig() *params.ChainConfig { return evmChainConfig() }

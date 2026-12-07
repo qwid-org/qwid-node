@@ -11,9 +11,11 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	evm "github.com/qwid-org/qwid-node/core/evm"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/params"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -29,6 +31,20 @@ import (
 // What genesis.json sets is in the digest's JSON part; producer and pool
 // policy, node-local values and values derived from listed ones stay out
 // (TestProtocolConstantsCoverCompiledConsensusValues names each and why).
+//
+// Not lines, covered by ProtocolVersion alone: wire and record layouts and
+// rule literals written inline or as unexported constants (e.g.
+// blocks.baseHeaderFixedBytes, blocks.oracleOptDataMinLen,
+// transactionsDefinition.nonceHeadLen, pubkeys.schemeBreakEntryLen /
+// schemeChangeEntryLen). A change to any of them is a consensus change and
+// MUST bump ProtocolVersion.
+//
+// The P2P handshake's transcript and key-derivation tags (tcpip
+// "QWID-P2P-HS-v2", "QWID-P2P-ENC-v2") are not listed: genesis does not
+// import tcpip (it would pull the network stack into genesisTool and the
+// offline tools). A mismatch there fails closed - the handshake signatures do
+// not verify and the session keys differ, so two such builds never connect;
+// the handshake's signature kind QWID-p2p-v2 is listed in SigningDomains.
 
 // protocolConstant is one line of the list: its name, its value, and the
 // package-level values it is read from ("pkg.Name", for the coverage test).
@@ -46,6 +62,26 @@ func sortedJoin(members []string) string {
 	s := append([]string(nil), members...)
 	sort.Strings(s)
 	return strings.Join(s, ",")
+}
+
+// byteList is bytes as two-digit lowercase hex, comma-joined in their
+// meaning's order (a tree's leaf tag, then its inner tag).
+func byteList(b ...byte) string {
+	parts := make([]string, len(b))
+	for i, x := range b {
+		parts[i] = hex.EncodeToString([]byte{x})
+	}
+	return strings.Join(parts, ",")
+}
+
+// mustEVMGasSchedule is the gas-schedule hash; a schedule that is not a
+// canonical list is a build defect.
+func mustEVMGasSchedule() []byte {
+	d, err := evmGasScheduleDigest(evmGasScheduleTable())
+	if err != nil {
+		panic("protocol constants: EVM gas schedule: " + err.Error())
+	}
+	return d[:]
 }
 
 // schemeConfigHex is a default scheme as the lowercase hex of its 33-byte
@@ -143,6 +179,17 @@ func protocolConstantTable() []protocolConstant {
 		{"DefaultScheme1", schemeConfigHex(oqs.NewConfigEnc1()), nil},
 		{"DefaultScheme2", schemeConfigHex(oqs.NewConfigEnc2()), nil},
 		{"FixedLengthSignatureSchemes", sortedJoin(oqs.FixedLengthSignatureSchemes), nil},
+		// Ruling R14: the EVM gas schedule and fork set, mechanically.
+		{"EVMGasSchedule", hex.EncodeToString(mustEVMGasSchedule()), evmGasScheduleSources()},
+		{"EVMForks", evmForks(blocks.EVMChainConfig()), []string{"params.AllEthashProtocolChanges"}},
+		// Consensus hash tags outside the scanned packages, and the header's
+		// scheme-name field (a longer name can never be in force).
+		{"StorageTreeTags", byteList(stateDB.StorageTreeTags.Leaf, stateDB.StorageTreeTags.Inner), nil},
+		{"ContractTreeTags", byteList(stateDB.ContractTreeTags.Leaf, stateDB.ContractTreeTags.Inner), nil},
+		{"RecordHashTag", byteList(stateDB.RecordHashTag), nil},
+		{"TokenHashTag", byteList(stateDB.TokenHashTag), nil},
+		{"TxMerkleTags", byteList(transactionsPool.MerkleTags()), nil},
+		{"SchemeNameFieldBytes", itoa(oqs.SchemeNameFieldBytes()), nil},
 		{"SigningDomains", sortedJoin(signingDomains()), []string{"common.KindTx", "common.KindNonce",
 			"common.KindHeader", "common.KindRPC", "common.KindP2P", "common.ProtocolConstantsKind"}},
 	}

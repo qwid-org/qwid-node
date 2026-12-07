@@ -49,6 +49,9 @@ func TestProtocolConstantsDigestRefusesNonCanonicalLists(t *testing.T) {
 		{"empty name", []string{"=1"}},
 		{"non-ASCII", []string{"A=é"}},
 		{"control byte", []string{"A=1\n"}},
+		// "A0=1" < "A=1" as lines ('0' < '='), but "A" < "A0" as names: the
+		// two orders must agree, or two implementations sort differently.
+		{"name order differs from line order", []string{"A0=1", "A=1"}},
 	} {
 		if _, err := ProtocolConstantsDigestOf(c.lines); err == nil {
 			t.Errorf("%s: %q has a digest", c.name, c.lines)
@@ -82,5 +85,23 @@ func TestCompiledBlockAndPoolSizes(t *testing.T) {
 	const gas = MaxGasUsagePerBlock
 	if tx != 5000 || pool != 50000 || gas != 150_000_000 {
 		t.Fatalf("sizes %d %d %d", tx, pool, gas)
+	}
+}
+
+// TestCanonicalListDigest: ProtocolConstantsDigestOf is the canonical-list
+// digest under the kind "QWID-protocol-v1" (Task 11 fix round 1: the EVM gas
+// schedule uses the same construction under its own kind).
+func TestCanonicalListDigest(t *testing.T) {
+	lines := []string{"A=1", "B=2"}
+	a, err := ProtocolConstantsDigestOf(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := CanonicalListDigest(ProtocolConstantsKind, lines)
+	if err != nil || a != b {
+		t.Fatalf("%x %x %v", a, b, err)
+	}
+	if c, _ := CanonicalListDigest("QWID-evm-gas-v1", lines); c == a {
+		t.Fatal("the kind does not enter the digest")
 	}
 }

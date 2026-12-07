@@ -33,11 +33,19 @@ const ProtocolConstantsKind = "QWID-protocol-v1"
 //	H( LB("QWID-protocol-v1") || u32BE(n) || LB(line_1) || ... || LB(line_n) )
 //
 // of a canonical list: lines "<name>=<value>" of printable ASCII, a non-empty
-// name, sorted bytewise, no name twice. Anything else is refused - one list
-// has exactly one spelling.
+// name, sorted bytewise - as whole lines and by name alike -, no name twice.
+// Anything else is refused - one list has exactly one spelling.
 func ProtocolConstantsDigestOf(lines []string) ([32]byte, error) {
+	return CanonicalListDigest(ProtocolConstantsKind, lines)
+}
+
+// CanonicalListDigest is H( LB(kind) || u32BE(n) || LB(line_1) || ... ||
+// LB(line_n) ) of a canonical "<name>=<value>" list (the rules of
+// ProtocolConstantsDigestOf); the EVM gas schedule (QWID-evm-gas-v1) uses it
+// too.
+func CanonicalListDigest(kind string, lines []string) ([32]byte, error) {
 	var out [32]byte
-	b := BytesToLenAndBytes([]byte(ProtocolConstantsKind))
+	b := BytesToLenAndBytes([]byte(kind))
 	var n [4]byte
 	binary.BigEndian.PutUint32(n[:], uint32(len(lines)))
 	b = append(b, n[:]...)
@@ -57,8 +65,12 @@ func ProtocolConstantsDigestOf(lines []string) ([32]byte, error) {
 			if prevName == name {
 				return out, fmt.Errorf("protocol constant %s named twice", name)
 			}
-			if prev >= l {
-				return out, fmt.Errorf("protocol constants not sorted: %q before %q", prev, l)
+			// Sorted as whole lines AND by name: the two orders differ only
+			// when one name is a prefix of the other followed by a byte
+			// below '=' ("A0=" < "A="), and such a pair is refused, so every
+			// implementation sorts the list one way.
+			if prev >= l || prevName >= name {
+				return out, fmt.Errorf("protocol constants not sorted by line and by name: %q before %q", prev, l)
 			}
 		}
 		prev = l

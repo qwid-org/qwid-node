@@ -23,8 +23,9 @@ func heavyTests() bool { return os.Getenv("QWID_HEAVY_TESTS") == "1" && !testing
 // enabled and declares the length SignatureLengthOf answers, the
 // variable-length Falcon schemes are absent, and the list is sorted. The
 // sweep that signs with every scheme - and with every liboqs scheme whose
-// name fits a header, so that none fixed-length is missing - costs about 26 s
-// and runs only with QWID_HEAVY_TESTS=1.
+// name fits a header, so that none fixed-length is missing - runs only with
+// QWID_HEAVY_TESTS=1 (under a second since the list fits a header; the old
+// sweep over every liboqs name, SPHINCS+ included, took about 26 s).
 func TestFixedLengthListMatchesLiboqs(t *testing.T) {
 	if got := len(FixedLengthSignatureSchemes); got != fixedLengthSchemeCount {
 		t.Fatalf("the list has %d schemes, want %d", got, fixedLengthSchemeCount)
