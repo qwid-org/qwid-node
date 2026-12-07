@@ -362,6 +362,25 @@ var MaxForkRewindDepth = MaxStartupRewind
 // stays inside this window, so keeping it dense costs nothing in capability.
 var SnapshotRetentionBlocks int64 = 4320 // ~12 hours at a 10 s block interval
 
+// CheckRetentionCoversRewinds reports an error when the retention window is
+// shorter than a rewind the node promises: the fork recovery
+// (MaxForkRewindDepth) and the start-up check (MaxStartupRewind). The EVM
+// undo journal keeps exactly this window (stage 2D, design sec. 5), so a
+// shorter one would refuse rewinds the fork rules adopt.
+func CheckRetentionCoversRewinds() error {
+	if SnapshotRetentionBlocks < MaxForkRewindDepth || SnapshotRetentionBlocks < MaxStartupRewind {
+		return fmt.Errorf("SnapshotRetentionBlocks %d is below the deepest rewind the node performs (fork %d, start-up %d)",
+			SnapshotRetentionBlocks, MaxForkRewindDepth, MaxStartupRewind)
+	}
+	return nil
+}
+
+func init() {
+	if err := CheckRetentionCoversRewinds(); err != nil {
+		panic(err)
+	}
+}
+
 // SnapshotPruneInterval is how often the live path applies snapshot retention.
 // Pruning scans the snapshot keyspace, so running it every block to delete a
 // handful of keys would cost more than it reclaims.

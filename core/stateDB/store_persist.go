@@ -22,6 +22,7 @@ package stateDB
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,11 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 )
+
+// JournalPrunePerPersist bounds the journal records one persist point
+// deletes (retention, design sec. 5): a backlog - the first persist after a
+// long sync batch or idle time - drains over the following persists.
+const JournalPrunePerPersist = 64
 
 // journalChunkBytes bounds one EU value.
 const journalChunkBytes = 1 << 20
@@ -328,7 +334,9 @@ func sortedNodeKeys(m map[string]nodeEntry) []string {
 
 // Persist makes height a persist point: ONE Write(PersistBatchTag) with the
 // changed ES/ER/ET/EN/EA keys, the new EC keys, the journal record EU+height,
-// EM and extra (the caller's SC marker); then it clears the overlay. A
+// the deletion of the journal records retention lets go (prunableJournal),
+// EM with the new floor and extra (the caller's SC marker); then it clears
+// the overlay. A
 // record is written even when nothing changed. An error before the Write
 // (root, reads) changes nothing. An error from the Write breaks the store
 // (ErrStoreBroken on every later call): the database is at E or at height,
@@ -365,7 +373,12 @@ func (s *Store) Persist(height int64, extra []KV) error {
 		d.puts = append(d.puts, KV{Key: key, Value: code})
 		j.created = append(j.created, h)
 	}
-	meta := storeMeta{height: height, floor: s.meta.floor, root: root, contract: s.contract}
+	pruned, floor, err := s.prunableJournal(height)
+	if err != nil {
+		return fmt.Errorf("evm store: persist at %d: %w", height, err)
+	}
+	d.deletes = append(d.deletes, pruned...)
+	meta := storeMeta{height: height, floor: floor, root: root, contract: s.contract}
 	d.puts = append(d.puts, KV{Key: metaKey(), Value: encodeMeta(meta)})
 	for i, c := range splitJournal(encodeJournal(j)) {
 		d.puts = append(d.puts, KV{Key: journalKey(height, uint32(i)), Value: c})
@@ -377,6 +390,55 @@ func (s *Store) Persist(height int64, extra []KV) error {
 	s.meta = meta
 	s.clearOverlay()
 	return nil
+}
+
+// prunableJournal lists the journal keys the persist point at height
+// deletes (retention, design sec. 5): the records at or below
+// height - common.SnapshotRetentionBlocks, oldest first (EU keys are
+// big-endian), at most JournalPrunePerPersist records, every chunk of each.
+// It returns them with the new floor F: the highest deleted height, or the
+// old F when nothing goes. The chain stays whole from E down to F: records
+// leave in chain order, so the lowest kept record names F as its previous
+// height. A rewind target inside the window keeps every record above it.
+// A key that is not a journal key stops the listing (the offline checker
+// reports it); reads only.
+func (s *Store) prunableJournal(height int64) ([][]byte, int64, error) {
+	floor := s.meta.floor
+	threshold := height - common.SnapshotRetentionBlocks
+	if threshold <= floor {
+		return nil, floor, nil
+	}
+	prefix := common.EVMUndoDBPrefix[:]
+	var keys [][]byte
+	var after []byte
+	records := 0
+	for {
+		page, err := s.b.KeysAfter(prefix, after, 256)
+		if err != nil {
+			return nil, floor, fmt.Errorf("listing %x: %w", prefix, err)
+		}
+		for _, k := range page {
+			if len(k) != 2+12 {
+				return keys, floor, nil
+			}
+			h := int64(binary.BigEndian.Uint64(k[2:10]))
+			if h > threshold || h > s.meta.height {
+				return keys, floor, nil
+			}
+			if records == 0 || h != floor { // the first chunk of a record
+				if records == JournalPrunePerPersist {
+					return keys, floor, nil
+				}
+				records++
+				floor = h
+			}
+			keys = append(keys, k)
+		}
+		if len(page) < 256 {
+			return keys, floor, nil
+		}
+		after = page[len(page)-1]
+	}
 }
 
 // WriteChanges writes the overlay's changes against E, one line each, in
