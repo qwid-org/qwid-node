@@ -167,7 +167,7 @@ func TestAdmissionLocalFault(t *testing.T) {
 		pubkeys.InvalidatePubKeyCache(c.X.Addr.GetBytes())
 		restore := database.FailReadsForTest(p)
 		noPanic(what, func() {
-			if got := admitToPool(valid); got != refusedLocalFault {
+			if got := admitToPool(valid, nil); got != refusedLocalFault {
 				t.Errorf("%s: admitToPool = %v, want refusedLocalFault", what, got)
 			}
 			OnMessage(admissionPeer, txFrame(valid, forged))
@@ -234,7 +234,7 @@ func TestAdmissionLocalFault(t *testing.T) {
 	hits = 0
 	restore = failRegistryUnder("blocks.HeldTxRefusal", &hits)
 	var got admission
-	noPanic("held rule", func() { got = admitToPool(commit) })
+	noPanic("held rule", func() { got = admitToPool(commit, nil) })
 	restore()
 	if hits == 0 {
 		t.Fatal("held rule: the fault never reached HeldTxRefusal")
@@ -245,10 +245,10 @@ func TestAdmissionLocalFault(t *testing.T) {
 	}
 
 	// The registry reads again: both are admitted.
-	if got := admitToPool(valid); got != admitted {
-		t.Fatalf("without the fault: admitToPool(transfer) = %v", got)
+	if got := admitToPool(valid, nil); got != admitted {
+		t.Fatalf("without the fault: admitToPool(transfer, nil) = %v", got)
 	}
-	if got := admitToPool(commit); got != admitted {
+	if got := admitToPool(commit, nil); got != admitted {
 		t.Fatalf("without the fault: admitToPool(commitment change) = %v", got)
 	}
 }

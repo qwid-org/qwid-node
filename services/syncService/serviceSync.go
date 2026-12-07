@@ -331,6 +331,13 @@ const (
 	headerRequestTTL = 2 * time.Minute
 	// maxOutstandingHeaderRequests bounds the per-peer list; the oldest goes.
 	maxOutstandingHeaderRequests = 4
+	// maxHeaderRequestPeers bounds the peers holding request records (X-2,
+	// AUD5-3A-10). Requests go to connected sync peers only, at most
+	// MaxInboundConnectionsPerTopic + MaxPeersConnected (70) at a time; a
+	// record outlives its peer's connection by at most headerRequestTTL.
+	// When a new peer finds the table full, expired records go first, then
+	// the peer whose newest request is the oldest.
+	maxHeaderRequestPeers = 256
 )
 
 var (
@@ -349,11 +356,42 @@ func recordForkHeaderRequest(addr [4]byte, from, to int64) {
 func addHeaderRequest(addr [4]byte, r headerRequest) {
 	pendingHeaderRequestsMutex.Lock()
 	defer pendingHeaderRequestsMutex.Unlock()
+	if _, ok := pendingHeaderRequests[addr]; !ok && len(pendingHeaderRequests) >= maxHeaderRequestPeers {
+		makeRoomForHeaderRequestPeerLocked(r.at)
+	}
 	reqs := append(pendingHeaderRequests[addr], r)
 	if len(reqs) > maxOutstandingHeaderRequests {
 		reqs = reqs[len(reqs)-maxOutstandingHeaderRequests:]
 	}
 	pendingHeaderRequests[addr] = reqs
+}
+
+// makeRoomForHeaderRequestPeerLocked frees one peer's place in
+// pendingHeaderRequests: every peer whose records have all expired, or else
+// the peer whose newest request is the oldest. The caller holds
+// pendingHeaderRequestsMutex.
+func makeRoomForHeaderRequestPeerLocked(now time.Time) {
+	var stalest [4]byte
+	var stalestAt time.Time
+	found := false
+	for a, reqs := range pendingHeaderRequests {
+		newest := reqs[0].at
+		for _, q := range reqs[1:] {
+			if q.at.After(newest) {
+				newest = q.at
+			}
+		}
+		if now.Sub(newest) > headerRequestTTL {
+			delete(pendingHeaderRequests, a)
+			continue
+		}
+		if !found || newest.Before(stalestAt) {
+			stalest, stalestAt, found = a, newest, true
+		}
+	}
+	if len(pendingHeaderRequests) >= maxHeaderRequestPeers && found {
+		delete(pendingHeaderRequests, stalest)
+	}
 }
 
 // takeHeaderRequest reports whether a batch spanning [first, last] from addr

@@ -84,7 +84,7 @@ func OnMessage(addr [4]byte, m []byte) {
 	isValid, amsg := message.CheckValidMessage(m)
 	if isValid == false {
 		logger.GetLogger().Println("transaction msg validation fails")
-		tcpip.ReduceAndCheckIfBanIP(addr)
+		penalizeSource(addr)
 		return
 	}
 
@@ -134,6 +134,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		intrinsic := false
 		intrinsicChecks := 0
 		solicited := 0
+		// LEDGER-08 (AUD5-3A-10): the source's verification budget. Once
+		// spent, the rest of the frame's gossip is dropped unverified, no
+		// penalty; answers to our st are outside the budget and still taken.
+		spend := gossipSpend(addr)
+		budgetSpent := false
+		budgetDropped := 0
 		for _, t := range decoded.Transactions {
 			res := admission(0)
 			if liveExpected(t.Hash.GetBytes()) {
@@ -144,8 +150,11 @@ func OnMessage(addr [4]byte, m []byte) {
 				if res == storedSolicited {
 					solicited++
 				}
+			} else if budgetSpent {
+				budgetDropped++
+				continue
 			} else {
-				res = admitToPool(t)
+				res = admitToPool(t, spend)
 			}
 			switch res {
 			case refusedHeight, refusedUnpayable:
@@ -160,7 +169,13 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 			case refusedPoolFull:
 				poolFull++
+			case refusedVerifyBudget:
+				budgetSpent = true
+				budgetDropped++
 			}
+		}
+		if budgetDropped > 0 {
+			noteVerifyBudgetDrop(budgetDropped)
 		}
 		// The source pays for the verification work it wasted (NP-H9): once
 		// per message, however many of its transactions failed, and only for
@@ -561,14 +576,21 @@ func OnMessage(addr [4]byte, m []byte) {
 		// 4 MB body 64 times made the node load and queue 64 copies. A
 		// requester whose answer stopped at the budget asks again for what
 		// it still lacks.
+		//
+		// At most MaxHashesPerBodyRequest hashes are looked at (NETWORK-02
+		// residual, AUD5-3A-10); a longer request charges its peer once.
+		request, over := capBodyRequest(amsg.(message.TransactionsMessage).GetTransactionsBytes())
+		if over {
+			penalizeSource(addr)
+		}
 		if SendChannelCongested(addr) {
 			noteDroppedSend()
 			return
 		}
 		budget := newAnswerBudget()
 		txs := []transactionsDefinition.Transaction{}
-		for _, v := range amsg.(message.TransactionsMessage).GetTransactionsBytes() {
-			txs = append(txs, budget.collect(v, loadForSt)...)
+		for _, v := range request {
+			txs = append(txs, budget.collect(v, loadStBody)...)
 		}
 		if len(txs) == 0 {
 			return
@@ -583,7 +605,11 @@ func OnMessage(addr [4]byte, m []byte) {
 		// A bt answer is a multi-MB message. When the requester's send queue
 		// is already backed up it would only be dropped on the way out
 		// (NP-M10, NETWORK-03) - skip building it; the requester retries
-		// after its retry interval.
+		// after its retry interval. Hashes capped as st's (AUD5-3A-10).
+		txn, over := capBodyRequest(amsg.(message.TransactionsMessage).GetTransactionsBytes())
+		if over {
+			penalizeSource(addr)
+		}
 		if SendChannelCongested(addr) {
 			noteDroppedSend()
 			return
@@ -592,22 +618,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		// as st (audit 2026-12-05 NETWORK-02); the requester re-asks for the
 		// hashes still missing after its retry interval.
 		budget := newAnswerBudget()
-		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
 		for topic, v := range txn {
-			txs := budget.collect(v, func(hs []byte) (transactionsDefinition.Transaction, bool) {
-				return loadForBt(hs, func(t transactionsDefinition.Transaction) (ok bool, fault error) {
-					// A body this node cannot judge now (its registry
-					// unreadable) is not served (AUD5-3A-3), logged at
-					// most once a minute, never as a failed validation.
-					if fault = blocks.GuardLocalFault(func() {
-						ok = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
-					}); fault != nil {
-						noteTxLocalFault(fault)
-						return false, fault
-					}
-					return ok, nil
-				})
-			})
+			txs := budget.collect(v, loadBtBody)
 			if len(txs) == 0 {
 				continue
 			}
@@ -654,6 +666,9 @@ const (
 	refusedDexToken
 	refusedRevealSuperseded
 	refusedLocalFault
+	// refusedVerifyBudget: the gossip source spent its verification
+	// budget (LEDGER-08, AUD5-3A-10); nothing was verified or charged.
+	refusedVerifyBudget
 	storedSolicited
 )
 
@@ -696,6 +711,13 @@ func noteTxLocalFault(err error) {
 	logger.GetLogger().Println("LOCAL STORAGE FAULT on the transaction topic - transaction left unjudged, nobody charged:", err)
 }
 
+// verifyForPool is the signature check of pool admission and of solicited
+// st answers: Verify with the schemes in force; a variable so a test can
+// count the verifications (AUD5-3A-10).
+var verifyForPool = func(t transactionsDefinition.Transaction) bool {
+	return t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+}
+
 // penalizeSource charges a gossip source for wasted work; a variable so a
 // test can count the charges.
 var penalizeSource = tcpip.ReduceAndCheckIfBanIP
@@ -724,6 +746,8 @@ func (a admission) String() string {
 		return "a recovery reveal of this identity whose bind is older is already pooled"
 	case refusedStore:
 		return "the node could not store the transaction"
+	case refusedVerifyBudget:
+		return "the source's budget of signature verifications is spent for now; send it again later"
 	case storedSolicited:
 		return "stored for a block being applied, outside the pool"
 	}
@@ -748,8 +772,14 @@ func (a admission) String() string {
 // - is refusedLocalFault (AUD5-3A-3): nothing was pooled, the source is not
 // charged. The panic is raised before any pool change (the reveal reads
 // before the pool lock, HeldTxRefusal before the insertion).
-func admitToPool(t transactionsDefinition.Transaction) (res admission) {
-	if fault := blocks.GuardLocalFault(func() { res = admitToPoolJudged(t) }); fault != nil {
+//
+// spend is called immediately before Verify - after the height window, the
+// reveal and full-pool guards and the de-duplication, so a transaction this
+// node already holds costs nothing - and a false answer refuses the
+// transaction unverified as refusedVerifyBudget (LEDGER-08, AUD5-3A-10). Gossip
+// passes its source's budget (gossipSpend); nil is no limit (RPC TRAN).
+func admitToPool(t transactionsDefinition.Transaction, spend func() bool) (res admission) {
+	if fault := blocks.GuardLocalFault(func() { res = admitToPoolJudged(t, spend) }); fault != nil {
 		noteTxLocalFault(fault)
 		return refusedLocalFault
 	}
@@ -757,7 +787,7 @@ func admitToPool(t transactionsDefinition.Transaction) (res admission) {
 }
 
 // admitToPoolJudged is admitToPool without the local-fault guard.
-func admitToPoolJudged(t transactionsDefinition.Transaction) admission {
+func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) admission {
 	// Unsigned and unbounded: what is pooled, stored and relayed is the
 	// signed transaction alone (audit 2026-12-05 NETWORK-02).
 	t.ClearUnsignedFields()
@@ -779,7 +809,22 @@ func admitToPoolJudged(t transactionsDefinition.Transaction) admission {
 		}
 		return refusedPoolFull
 	}
-	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
+	// De-duplication before the signature work (AUD5-3A-10): a pooled or
+	// confirmed transaction whose hash is its body's is "already known"
+	// without a verification and costs no budget - the node holds that
+	// signed body, verified, and admitVerified answered the same after a
+	// Verify that passed. A copy carrying another, invalid signature (the
+	// signature is outside the hash) used to be refusedSignature; it changes
+	// nothing either way. A body under a known hash that is not its own goes
+	// on to Verify, which refuses it as before.
+	if t.HashMatchesBody() && (transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes())) {
+		return alreadyKnown
+	}
+	if spend != nil && !spend() {
+		return refusedVerifyBudget
+	}
+	if !verifyForPool(t) {
 		return refusedSignature
 	}
 	return admitVerified(t)
@@ -913,7 +958,7 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	// is judged again.
 	var verified bool
 	if fault := blocks.GuardLocalFault(func() {
-		verified = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		verified = verifyForPool(t)
 	}); fault != nil {
 		noteTxLocalFault(fault)
 		return refusedLocalFault
@@ -961,7 +1006,7 @@ func AdmitLocalTransactions(txs []transactionsDefinition.Transaction) error {
 	refused := 0
 	var first admission
 	for _, t := range txs {
-		switch a := admitToPool(t); a {
+		switch a := admitToPool(t, nil); a {
 		case admitted, alreadyKnown:
 		default:
 			if refused == 0 {
@@ -1106,6 +1151,26 @@ func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) (bool,
 	}
 	return t, true
 }
+
+// loadStBody and loadBtBody are the st and bt answers' loaders; variables
+// so a test can count the loads (AUD5-3A-10).
+var (
+	loadStBody = loadForSt
+	loadBtBody = func(hs []byte) (transactionsDefinition.Transaction, bool) {
+		return loadForBt(hs, func(t transactionsDefinition.Transaction) (ok bool, fault error) {
+			// A body this node cannot judge now (its registry
+			// unreadable) is not served (AUD5-3A-3), logged at
+			// most once a minute, never as a failed validation.
+			if fault = blocks.GuardLocalFault(func() {
+				ok = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+			}); fault != nil {
+				noteTxLocalFault(fault)
+				return false, fault
+			}
+			return ok, nil
+		})
+	}
+)
 
 // answerBudget bounds one st or bt answer (audit 2026-12-05 NETWORK-02): each
 // requested hash is loaded at most once, and loading stops once the bodies

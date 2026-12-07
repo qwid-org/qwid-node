@@ -105,7 +105,7 @@ func TestSelfEvictedSolicitedBodyIsStillSwept(t *testing.T) {
 	t.Cleanup(func() { poolAdmitsPriority = saved })
 	tx := k.signed(t, pricedTransfer(k, 1, 95))
 	deliverSolicited(t, tx)
-	if got := admitToPool(tx); got != refusedPoolFull {
+	if got := admitToPool(tx, nil); got != refusedPoolFull {
 		t.Fatalf("a self-evicted candidate was answered %v", got)
 	}
 	*now = now.Add(expectedBodyForget + time.Second)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/joho/godotenv"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
@@ -645,3 +646,27 @@ const RPCViewBusyReply = "node busy: too many contract views running, try again 
 // returned data. Clients test for it before reading a reply as the view's
 // output; without it a failed view read as success with empty output.
 const RPCViewErrorPrefix = "view failed: "
+
+// Cheap-work limits on the transaction topic (AUD5-3A-10, design section 8).
+// Variables only because MaxTransactionsPerBlock, which they derive from, is
+// one; nothing assigns them.
+var (
+	// GossipVerifyBudget is how many signature verifications of GOSSIPED
+	// transactions one source (transport IP: every node id behind it shares
+	// it) may cost this node per GossipVerifyWindow (LEDGER-08). Twice one
+	// block's worth: honest load is at most MaxTransactionsPerBlock new
+	// transactions network-wide per block interval. Counted only for
+	// transactions this node does not already hold (pooled or confirmed),
+	// so re-gossip of known ones costs nothing. Solicited bodies (bx/bz
+	// answers, expected st answers) and RPC TRAN are outside it.
+	GossipVerifyBudget = 2 * int(MaxTransactionsPerBlock)
+	// MaxHashesPerBodyRequest caps the hashes one st or bt request may name,
+	// over all its fields (NETWORK-02 residual): an honest request names one
+	// live block's missing list (st) or a chunk of MaxNumberTransactionInChunk
+	// (bt). A longer one is answered for its first MaxHashesPerBodyRequest
+	// hashes and charges its peer once.
+	MaxHashesPerBodyRequest = int(MaxTransactionsPerBlock)
+)
+
+// GossipVerifyWindow is the period of GossipVerifyBudget (LEDGER-08).
+const GossipVerifyWindow = 10 * time.Second

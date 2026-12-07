@@ -459,6 +459,10 @@ var applyBlockFunds = blocks.CheckBlockAndTransferFunds
 // batch itself (a header whose transaction list CheckBaseBlock refuses).
 var penalizeBatchSource = tcpip.ReduceAndCheckIfBanIP
 
+// shHeadersDecoded counts the sh header items decoded (X-2): a test reads
+// it to see that an unsolicited batch is dropped before any decode.
+var shHeadersDecoded atomic.Uint64
+
 // penalizePeer charges a sync peer for a fault of its own message; a
 // variable so a test can count the charges.
 var penalizePeer = tcpip.ReduceAndCheckIfBanIP
@@ -792,41 +796,30 @@ func OnMessage(addr [4]byte, m []byte) {
 		h = common.GetHeight()
 
 		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
-		blcks := []blocks.Block{}
+		// X-2 (AUD5-3A-10): the indices are read and the headers only
+		// counted; the request check runs before a single header is decoded,
+		// so a batch we never asked this peer for costs a map lookup. An
+		// unsolicited batch is dropped without a charge: an honest answer
+		// arrives "unsolicited" once its request's TTL lapsed or a fifth
+		// request pushed it out (maxOutstandingHeaderRequests).
 		indices := []int64{}
-		for k, tx := range txn {
-			for _, t := range tx {
-				if k == [2]byte{'I', 'H'} {
-					// GetInt64FromByte panics on a slice shorter than 8 bytes;
-					// skip a malformed index item rather than crash the handler
-					// (QWID-2026-17).
-					if len(t) < 8 {
-						logger.GetLogger().Printf("malformed sh from %v: short index item (%d bytes); skipping", addr, len(t))
-						continue
-					}
-					index := common.GetInt64FromByte(t)
-					indices = append(indices, index)
-				} else if k == [2]byte{'H', 'V'} {
-					block := blocks.Block{
-						BaseBlock:          blocks.BaseBlock{},
-						TransactionsHashes: nil,
-						BlockHash:          common.Hash{},
-					}
-					block, err := block.GetFromBytes(t)
-					if err != nil {
-						logger.GetLogger().Println("cannot unmarshal header:", err)
-						return
-					}
-					blcks = append(blcks, block)
-				}
+		for _, t := range txn[[2]byte{'I', 'H'}] {
+			// GetInt64FromByte panics on a slice shorter than 8 bytes;
+			// skip a malformed index item rather than crash the handler
+			// (QWID-2026-17).
+			if len(t) < 8 {
+				logger.GetLogger().Printf("malformed sh from %v: short index item (%d bytes); skipping", addr, len(t))
+				continue
 			}
+			indices = append(indices, common.GetInt64FromByte(t))
 		}
+		headerItems := txn[[2]byte{'H', 'V'}]
 		hmax := common.GetHeightMax()
 		forkAnswer := false
 		// carried: what this peer showed of its branch before we asked it for
 		// the headers that locate the fork point (audit 2026-12-04 H2).
 		var carried *branchEvidence
-		if len(indices) > 0 && len(indices) == len(blcks) {
+		if len(indices) > 0 && len(indices) == len(headerItems) {
 			first, last := indices[0], indices[0]
 			for _, i := range indices {
 				first, last = min(first, i), max(last, i)
@@ -839,7 +832,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				return
 			}
 		}
-		if len(indices) == 0 || len(blcks) == 0 || len(indices) != len(blcks) {
+		if len(indices) == 0 || len(headerItems) == 0 || len(indices) != len(headerItems) {
 			logger.GetLogger().Println("empty blocks received from peer - possible fake height claim")
 			penalizePeer(addr)
 			// An empty answer to our request from the peer the catch-up
@@ -852,6 +845,17 @@ func OnMessage(addr [4]byte, m []byte) {
 				common.IsSyncing.Store(false)
 			}
 			return
+		}
+		// Only now, for the answer to our request, are the headers decoded.
+		blcks := make([]blocks.Block, 0, len(headerItems))
+		for _, t := range headerItems {
+			shHeadersDecoded.Add(1)
+			block, err := blocks.Block{}.GetFromBytes(t)
+			if err != nil {
+				logger.GetLogger().Println("cannot unmarshal header:", err)
+				return
+			}
+			blcks = append(blcks, block)
 		}
 		// F-SYNC-01: a batch is one run of consecutive heights. The passes
 		// below decide by height what was verified, so a repeated or

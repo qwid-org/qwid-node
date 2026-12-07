@@ -331,7 +331,7 @@ func TestVerifyingCopyReplacesProvisional(t *testing.T) {
 	if !transactionsPool.PoolsTx.IsProvisional(g2.Hash.GetBytes()) {
 		t.Fatal("the second bad-signature body is not provisional")
 	}
-	if got := admitToPool(g2); got != admitted {
+	if got := admitToPool(g2, nil); got != admitted {
 		t.Fatalf("gossip of the genuine transaction over a provisional body: %v", got)
 	}
 	if transactionsPool.PoolsTx.IsProvisional(g2.Hash.GetBytes()) || !bytes.Equal(d0Bytes(t, g2.Hash.GetBytes()), g2.GetBytes()) {
@@ -348,7 +348,7 @@ func TestProvisionalBodyNeverPooled(t *testing.T) {
 	genuine := transfer(t, c, 56)
 	bad := badCopy(genuine)
 	deliverExpected(t, bad)
-	if got := admitToPool(bad); got == admitted || transactionsPool.PoolsTx.TransactionExists(genuine.Hash.GetBytes()) {
+	if got := admitToPool(bad, nil); got == admitted || transactionsPool.PoolsTx.TransactionExists(genuine.Hash.GetBytes()) {
 		t.Fatalf("the provisional body's bytes were pooled (%v)", got)
 	}
 	expectLiveBodies([][]byte{genuine.Hash.GetBytes()})
