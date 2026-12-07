@@ -1,6 +1,6 @@
 # Stage 3A: node safety without a new genesis - design
 
-Status: design, awaiting approval (builder check pending)
+Status: design, awaiting approval (builder check done: `2026-12-07-stage3a-builder-check.md`)
 Date: 2026-12-07. Base: dev e46537b. Branch: feature/audit-1205-stage3.
 Evidence: `docs/superpowers/specs/2026-12-07-stage3-reverification.md` (the re-verification of the
 2026-12-05 audit at e46537b; every item below cites its row there).
@@ -43,8 +43,9 @@ that is valid before 3A is invalid after it (or the reverse) on a node whose dis
 
 For the three items where the shape was a real choice:
 
-**X-4, refused reset after a failed block.** (a) Stop the node with a FATAL like `EVMStateFatal`;
-start-up falls back to the last persist point. (b) Reload the last persist point in place and go on.
+**X-4, refused reset after a failed block.** (a) Stop the node with a FATAL like `EVMStateFatal`,
+only when the failed application had already changed state; start-up falls back to the last persist
+point. (b) Reload the last persist point in place and go on.
 (c) Keep running in sync mode and block production with a flag. Chosen: (a). The reset was refused
 because the snapshots, the schemes or the EVM journal cannot serve the target - (b) would run the same
 refused machinery again inside a process whose in-memory state is already wrong, and (c) leaves a node
@@ -52,9 +53,8 @@ that answers RPC and sync from half-applied state. Start-up already has the test
 point and its own error classes.
 
 **DEVNET-02, production after a fork rewind.** (a) Apply the winning block inside the handler that
-rewound, when the batch holds it. (b) Hold own production until the block at `ForkHeight` is applied
-or a short window lapses. (c) Both. Chosen: (b), with the window `common.CatchUpGrace` (20 s) counted
-from the rewind. (a) alone does not cover the case where the bodies are still missing, and it
+rewound, when the batch holds it. (b) Hold own production until the adopted branch has passed the
+height it must pass, or a short window without progress lapses. (c) Both. Chosen: (b). (a) alone does not cover the case where the bodies are still missing, and it
 duplicates the batch-application path inside two handlers; (b) is one check in `ProducerMayTry`. The
 kept suffix and its 5-minute restoration are unchanged - the hold only stops the node from producing
 a competing block at the fork height in the seconds after it decided to adopt the other one.
@@ -70,158 +70,203 @@ Everything else has one sensible shape, stated in its section.
 
 ### 1. Pubkey registry reads are fallible (X-3)
 
-`pubkeys` readers stop mapping a failed read to an answer. `registration()`, `schemeBreaks()`,
-`retiredSchemes()`, `LoadAddresses` and the `*AsOf` readers built on them read through
-`database.GetOptional` (stage 2D: found / not found / error) and return the error.
+**Readers.** No reader in `pubkeys` keeps an answer on a failed read: `registration`, `schemeBreaks`,
+`retiredSchemes`, `LoadAddresses`, `LoadPubKey`, `RegistrationRecord`, `IsRegisteredUnder`,
+`BoundElsewhereAsOf`, `SecondFactorKeysAsOf`, `HasKeySurvivingBreakAt`, `HasOperatorKeysAsOf` and the
+`*AsOf` readers built on them read through `database.GetOptional` (found / not found / error) and
+return the error, wrapped in one sentinel `pubkeys.ErrRegistryRead`. "Not found" stays an answer
+(genesis and fresh identities depend on it). A registration record that exists but cannot be decoded
+is an error, no longer "genesis key, never voidable". Callers that used `err == nil` as "has keys"
+are rewritten to the three-way result.
 
-Callers, by path:
-- **Block application and its prechecks** (`Verify`/`VerifyNonceAsOf` with a parent, proof and
-  attestation authentication, `VerifyStakeDependent`, key-quorum checks): a read error surfaces as
-  `blocks.ErrLocalStorage`. Exactly the stage 2D behaviour for EVM reads: the block is not applied, the
-  state goes back to the parent, nothing judges the block, its transactions or the peer.
-- **Pool admission** (`admitToPool`, `admitSolicited`): answered `refusedLocalFault`, source not
-  charged; `intrinsicVerifyFailure` treats a read error as "not intrinsic".
-- **Producer filters** (`FilterUnbuildableTransactions`, `AuthorizedOracleProofs`,
-  `AuthorizedAttestations`, `PruneDead*`): the item is held back (not evicted) for this candidate.
-- **Fork gate and `linkedHeader`**: a read error is a refusal on our state (`forkRefused`), never
-  `forkInvalid`.
-- **RPC (PUBA and friends)**: an error reply, never "no keys".
-- **Node-local signing decisions** (`services.SigningSlot`): on a read error the node does not sign
-  this round and logs at most once a minute.
+**Writers.** `RecordSchemeBreak`, `RecordRetiredScheme`, the `Drop*Above` pair, `registerPubKey` and
+`removeFromKeyList` read before they write; on a read error they write NOTHING and return the error
+(today they rewrite the record from an empty read, losing earlier entries), and tell "not found" from
+an error by the three-way result, not by the text "key not found". In block application that error is
+the local fault below; in a rewind, a failure after the loads is fatal as every such failure already
+is.
 
-How the error travels is the implementer's choice between an added `error` return and the existing
-`stateDB.StorageError` panic recovered at `CheckBlockAndTransferFunds` and the RPC view; the
-requirement is that NO reader keeps a default answer on error and that every caller above ends in the
-listed behaviour. Preference: explicit error returns in `pubkeys`, converted to the panic only inside
-block application where the recover already exists.
+**Transport.** Inside `pubkeys` errors are returned. The verification code (`Verify`, `VerifyAsOf`,
+`VerifyNonce*`, proof and attestation authentication, quorum checks) turns a registry read error into
+the existing `stateDB.StorageError` panic, so their bool results keep meaning "the signature/rule
+holds". Every ENTRY POINT that reaches them runs under one helper, `blocks.GuardLocalFault(func())
+error` (recover of that panic only), and handles its error as listed. A missed entry point is a crash
+on a disk fault (fail-stop), never a wrong verdict.
 
-Tests: a fault-injecting database wrapper (the 2D seam pattern) fails each of the four reader families
-in turn; for each, a block signed by a VOIDED key and a block signed by a valid key are applied - both
-must end as a local fault with state at the parent, no bad-block mark, no penalty; and a pool admission
-answers `refusedLocalFault`.
+| Entry point | On a local fault |
+|---|---|
+| `CheckBlockAndTransferFunds`, RPC view (recover exists) | as stage 2D: not applied, state to parent, nobody judged |
+| live `bl` handler `CheckBaseBlock`, sync verify pass, sync batch application | block left unjudged, peer not charged, retried by the normal paths |
+| nonce receipt (`VerifyNonce`, `ProofCounts`) | nonce dropped, sender not charged, replay slot not taken |
+| `admitToPool`, `admitSolicited`, `intrinsicVerifyFailure`, the `bx` goroutine | `refusedLocalFault` / body stored as provisional (section 6), source not charged |
+| fork gate, `linkedHeader`, `verifiedAheadTop` | refusal on our state (`forkRefused`), nothing armed |
+| producer filters, `PruneDead*`, `AuthorizedOracleProofs/Attestations` | item held back, not evicted |
+| `services.SigningSlot`, nonce creation, block creation | nothing signed this round, logged at most once a minute |
+| RPC `PUBA` and other key answers | error reply, never "no keys" |
+| `cmd/registerPubKey` | stops with the error |
 
-### 2. A refused reset stops the node (X-4)
+**Test seam.** `database` gets a test-only read-fault hook (fail reads of a given 2-byte prefix); the
+concrete `*BlockchainDB` stays. Tests: for each reader family, with the fault on, a block signed by a
+VOIDED key and a block signed by a valid key both end as a local fault with state at the parent, no
+bad-block mark and no penalty; pool admission answers `refusedLocalFault`; a nonce is dropped without
+charge; each writer leaves its record byte-identical.
 
-`ResetAccountsAndBlocksSync*` returns false when the rewind was refused. Its callers after a failed
-block (`nonceService.applyLiveBlock`, the two sync batch sites, the fork path) stop the node through
-one function, `services.StateResetFatal(height, reason)`: log `FATAL: the state could not be reset to
-height N after a failed block: <reason>` followed by `blocks.EVMStateFatalStep`, then exit like
-`EVMStateFatal`. The kept-suffix restoration keeps its own retry (dev 1db3e88): there nothing was
-applied yet, so it is not this case.
+### 2. A refused reset after a state-changing application stops the node (X-4)
 
-Before stopping, the function must not persist anything (no snapshot of the half-applied state).
-Test: with the reset seam forced to refuse, a failed live block and a failed batch block each end in
-the fatal hook (the test replaces the exit, as the EVM fatal tests do) and write no persist point.
+`ResetAccountsAndBlocksSync*` gains a bool result (it returns nothing today): false when the rewind
+was refused, which happens only before it touches anything. Callers:
+- the failed application had ALREADY CHANGED state (`CheckBlockAndTransferFunds` reports whether it
+  passed its first mutation; a failure at the header-signature or state-root step has not), in
+  `nonceService.applyLiveBlock`, the sync batch application, and kept-suffix re-application
+  (`forkSuffix.go`, a failed kept block): `services.StateResetFatal(height, reason)` - `FATAL: the
+  state could not be reset to height N after a failed block: <reason>` + `blocks.EVMStateFatalStep`,
+  exit as `EVMStateFatal`, nothing persisted first;
+- state intact (`RewindForFork`, the sync fork sites, an application that failed before mutating):
+  no stop - the refusal is logged and the caller abandons what it was doing, as today.
+So a peer cannot stop a node: it would need a block that passes every check up to the first mutation
+and then fails, on a node whose own disk read fails in the same moment.
 
-### 3. No production at the fork height right after a rewind (DEVNET-02)
+Tests: reset seam forced to refuse - a block failing after mutation ends in the fatal hook and writes
+no persist point; a block failing at the signature step, and a refused `RewindForFork`, do not.
 
-`services.RewindForFork` records `forkHold = {height: ForkHeight, until: now + CatchUpGrace}` (memory
-only). `ProducerMayTry` answers false while a hold stands and our height is below `forkHold.height`;
-the nonce service likewise sends no own nonce for that height. The hold ends when a block at that
-height is applied, when `until` passes, or when the kept suffix is restored or dropped.
+### 3. No own production while a fork rewind is being adopted (DEVNET-02)
 
-Test: after `RewindForFork`, `ProducerMayTry` is false; applying the fork block makes it true; without
-the block it becomes true after the grace; a restored suffix clears it.
+`services.RewindForFork` records a hold (memory only): `required` = the height the adopted branch must
+pass (the kept record's), `until` = now + `common.CatchUpGrace` (20 s). `ProducerMayTry` - the single
+entry of production - answers false while the hold stands, and the node sends no own nonce. Each
+block of the adopted branch applied renews `until`; the hold ends when our height reaches `required`,
+when `until` passes without progress, when 2 minutes have passed since the rewind, or when the kept
+suffix is restored or dropped. No deadlock: the equal-height order is total, so the branch's winner
+never rewinds and never holds, and every hold is time-bounded.
 
-### 4. Attestations count as evidence only when authenticated (DELTA-03)
+Tests: after `RewindForFork` production is refused; a block of the branch renews the hold; reaching
+`required` ends it; without progress it ends after the grace; the 2-minute cap; a restore clears it.
 
-`linkedHeader` (branch evidence, `verifiedAheadTop`, the fork gate's branch comparison) and
-`competingBlockValidOn` count a header's attestations for the lottery only after authenticating them
-as of our registry and our staking snapshot near the header's parent (`AuthenticateAttestations` and
-the signer authorisation `CheckBaseBlock`'s later stage applies). Attestations that cannot be
-authenticated on our state count as 0: a header whose lottery holds only with them is not linked.
-Consequence, accepted: a node whose registry lags the branch by a key registration judges such a
-header "not linked" and syncs it through the h+1 fallback (slower, never wrong). A read error there is
-section 1's refusal.
+### 4. Lottery evidence counts only what was authenticated (DELTA-03)
 
-Test: a header by an eligible producer with unsigned attestations that wins only with the bonus is not
-linked, does not arm `SetVerifiedAhead`, and does not strengthen a fork branch; the same header with
-authentic attestations is linked.
+`blocks.CheckLottery` is consensus code and is NOT changed. `linkedHeader` (also behind
+`verifiedAheadTop` and the branch comparison) uses a separate, node-local judgement:
+1. recompute the header's `BodyHash` from the body it was given (a relay cannot alter the lists);
+2. check the lottery counting NO attestations and NO fresh nonces among the embedded proofs; if it
+   holds, the header is linked at no further cost;
+3. otherwise authenticate the attestations and the fresh nonces as of our registry and the staking
+   snapshot near the header's parent and count only those that pass; what cannot be authenticated on
+   our state counts as 0.
+`competingBlockValidOn` already authenticates signatures through `CheckBaseBlock`; it gains the
+attester authorisation on the staking snapshot of index-1 (`StakingSnapshot` learns to answer it); a
+failure there is a refusal on our state (`forkRefused`, not charged).
 
-### 5. A forged header signature is refused before application (COORD-02)
+Consequence, accepted: a node whose registry or snapshot cannot authenticate a branch's attesters
+does not link that branch's bonus-dependent headers - it follows through the h+1 fallback (about one
+block per 15 s per peer) and cannot adopt that branch as a FORK until it can judge it. Never wrong,
+sometimes slower.
 
-In the nonce service's live path, after `CheckBaseBlock` passes and before `applyLiveBlock`, the
-header signature is verified as of the parent (our tip - the registry state is exactly the one
-application will use). A failure refuses the block WITHOUT a state reset and charges the sending peer
-once (`ReduceAndCheckIfBanIP`): on the live path the parent is ours, so the failure is the block's
-own. A registry read error is section 1's local fault (no charge). Batched sync is unchanged
-(`CheckBaseBlock` there runs before the batch's earlier registrations apply).
+Tests: an eligible producer's header winning only through unsigned attestations (and one through a
+forged fresh nonce) is not linked, arms no verified-ahead record, adds nothing to a branch; with
+authentic ones it is linked; a header winning without the bonus is linked without any attestation
+check (counter of authentications stays 0); an altered body list is refused.
 
-Test: a lottery-valid block for a real producer's winning second with a forged signature is refused,
-no reset runs (reset seam counts 0), the peer is charged; a genuine block passes.
+### 5. The live path judges signature AND producer before applying (COORD-02)
 
-### 6. Provisional sync bodies (CRYPTOIMPL-03)
+`BaseHeader.Verify` checks the signature against the key of the header's own `OperatorAccount`, and
+the lottery does not name the operator - so a signature check alone lets any registered key pass. In
+the nonce service's live path, after `CheckBaseBlock` and before `applyLiveBlock`, the node therefore
+checks, on the live state (= the parent: the live path already refuses a block not built on our tip):
+the producer is eligible for its delegated account at this height with matured stake
+(`IsTop128StakingNode`, `ProducerStakeMatured`, the operator named is `OperatorAt`), then the header
+signature as of the parent. A failure refuses the block without a state reset and charges the sender
+once. A read error is section 1's local fault. Batched sync is unchanged.
 
-A requested `bx` body that fails `Verify` on the current state is still stored (AUD5-FINAL), but as
-PROVISIONAL: a record (hash -> supplier source IP), bounded by `common.MaxBatchBodies()`, dropped with
-the body's solicited record.
-- A later copy of the same hash that VERIFIES replaces a provisional body and ends its provisional
-  state (a verified body is final). A later copy that does not verify is ignored, as today.
-- When block application fails on the signature of transaction X and X is provisional: the D0 body is
-  deleted, its expectation is re-opened, the hash is requested again from a peer other than the
-  recorded supplier when one is connected, and the supplier is charged once. The block's failure is
-  then not held against the peer that served the block.
-- The now pointless `Verify` result in the `bx` handler keeps deciding provisional vs verified - that
-  is its use again (LEDGER-02).
+Tests: a lottery-valid block for a real producer's second signed by (a) a forged signature, (b) a
+valid signature of another registered key naming itself operator - both refused, reset seam count 0,
+sender charged; the genuine block applies.
 
-Test: peer A answers a body request with a bad-signature body under the genuine hash; the block fails;
-the body is gone, A is charged, the hash is requested from B; B's genuine body applies the block. And:
-a body that fails `Verify` only because its sender's key registers earlier in the batch stays and
-applies (no deletion, no charge).
+### 6. Provisional sync bodies (CRYPTOIMPL-03; sync path only)
+
+A requested `bx` body that fails `Verify` on the current state is stored as PROVISIONAL: a set of
+hashes bounded like the expectations it comes from (the run's `MaxBatchBodies()`, plus one header per
+fallback slot), dropped with the body's solicited record.
+- A provisional body is never served to others (`st`, `bt`) and never enters a pool.
+- A later copy that verifies replaces it and ends the provisional state; one that does not is ignored.
+- Block application reports a transaction-signature failure as a typed error carrying the hash. If
+  that hash is provisional: its D0 body is deleted WITHOUT the move to the bad-transaction DB and
+  WITHOUT a ban count for the hash (today each round pushes the genuine transaction toward a pool
+  ban), the bad-DB fallback load must not hand the same bytes back, the expectation is re-armed and
+  the hash is requested again, from another connected peer when there is one. The block is retried
+  when the body arrives; the peer that served the block is not charged for this failure.
+- The supplier is charged only when `intrinsicVerifyFailure` says the body is bad by itself (hash or
+  shape); a signature we could not judge when it arrived is not charged - an honest relay cannot
+  judge it either.
+
+Tests: A answers with a bad-signature body under a genuine hash; the block fails; the body is gone,
+the hash carries no ban count, is not in the bad DB, is requested from B; B's body applies the block;
+a body failing `Verify` only because its sender's key registers earlier in the batch stays and
+applies; a provisional body is not served.
 
 ### 7. Sending: one queue and one sender per connection (NETWORK-03)
 
-`LoopSend` no longer writes. Each connection of a topic owns a sender goroutine and a bounded queue;
-`LoopSend` snapshots the targets as today and enqueues. Bounds per connection: at most
-`sendQueueMessages` (64) frames and `sendQueueBytes` (2 x the topic's frame cap) bytes. A frame that
-does not fit is dropped for that peer only, counted, and logged at most once a minute per peer - gossip
-is loss-tolerant and a sync requester asks again. The write deadline stays the existing size-based one
-(mobile uplinks), now per peer. A failed write closes that connection as today; closing a connection
-stops its sender and frees its queue. `Quit` stops all senders.
+`LoopSend` no longer writes: it snapshots the targets as today and enqueues. Each CONNECTION OBJECT
+(not map key - connections are rekeyed without closing) owns a sender goroutine and a queue. A frame
+is encoded once and shared by the queues it sits in. Bounds: per connection 64 frames and one frame
+cap of the topic in bytes; per topic, 8 frame caps of distinct frames queued in total (sync and
+transactions: 16 MB caps, so at most 128 MB per topic). A frame that does not fit is dropped for that
+peer, counted, logged at most once a minute per peer. Write deadline unchanged (size-based), now per
+peer. A failed write, `BanIP`, handle eviction, replacement of the connection and listener shutdown
+all stop the sender and free its queue. `SendChannelCongested`, which `st`/`bt` use to skip an answer,
+reads the REQUESTER's queue (above half its bound) instead of the global channel.
 
-Test: with one peer whose connection never drains, a broadcast reaches the other peers within the test
-deadline; the stalled peer's queue stops at its bound and its connection is closed by the deadline;
-no goroutine remains after the connection closes (count before/after).
+Tests: one peer never drains - the others receive a broadcast within the deadline, the stalled queue
+stops at its bound, its connection closes at the deadline; goroutine count returns after close, ban
+and eviction; the per-topic byte budget holds with 70 stalled connections; `st` skips for a congested
+requester.
 
 ### 8. Connection accounting and cheap-work limits
 
-- **X-1.** Evicting a peer handle closes every connection held under it (after `handleMutex` is
-  released). Eviction prefers a handle with no live connection; when all 32 handles of an IP are live
-  the new node id is refused instead.
-- **X-2.** The `sh` handler reads the batch's indices, checks the request
-  (`takeHeaderRequestWithEvidence`) and only then decodes the headers; an unsolicited non-empty batch
-  charges its peer once.
-- **NETWORK-04.** The self-nonce listener binds the address the node dials itself on
-  (`NODE_IP_SELF_NONCE`, else as today) and refuses a peer whose source is not one of our own
-  addresses; `BanIP` closes self-nonce connections too.
-- **NETWORK-05.** An accepted connection must complete a frame it started within the size-based
-  deadline used for writes, and one that has never completed a frame is closed after
-  `acceptedIdleTimeout` (60 s). Per source IP, the bytes held in frame assemblers are capped at one
-  frame cap of the topic.
-- **NETWORK-06.** Ban time doubles per repeated ban of an IP from `BannedTimeSeconds` (60 s) up to
-  1 h and halves per ban-free hour; the escalation table holds at most 4096 IPs (oldest out).
-  `WHITELIST_IP` stays exempt.
-- **LEDGER-08.** Transaction gossip has a per-source verification budget: 2 x
-  `MaxTransactionsPerBlock` signature checks per block interval (10 s). Past it, the rest of a frame
-  is dropped unverified with no penalty. Solicited bodies and `st` answers are outside it.
+- **X-1.** Evicting a peer handle - per-IP and global eviction alike - closes every connection held
+  under it and stops its sender, after `handleMutex` is released (no liveness test inside
+  `HandleForPeer`: that would invert the PeersMutex -> handleMutex order).
+- **X-2.** The `sh` handler reads the indices, checks the request and only then decodes the headers.
+  An unsolicited batch is dropped without a charge (honest answers arrive after the request's TTL).
+- **NETWORK-04.** On the self-nonce topic the handshake's node id must be our own, else the
+  connection is closed; `BanIP` closes self-nonce connections too. No bind change (NAT, hairpin).
+- **NETWORK-05.** A frame an accepted connection has STARTED must complete within the size-based
+  deadline. No idle close: an accepted link that never sends is our send leg to that peer.
+- **NETWORK-06.** Ban time doubles per repeated ban of an IP from 60 s up to 1 h and halves per
+  ban-free hour; at most 4096 IPs tracked (oldest out). Operator-chosen sources
+  (`tcpip.IsOperatorChosenSource`) keep the flat 60 s; `WHITELIST_IP` stays exempt.
+- **LEDGER-08.** Per source, at most 2 x `MaxTransactionsPerBlock` signature verifications of gossiped
+  transactions per 10 s, counted after de-duplication (known hashes cost nothing); past it the rest
+  of the frame is dropped unverified, no penalty. Solicited bodies are outside it.
 - **NETWORK-02 residual.** An `st`/`bt` request naming more than `MaxTransactionsPerBlock` hashes is
-  answered for the first `MaxTransactionsPerBlock` only and charges its peer once.
+  answered for the first that many and charges its peer once (honest requests name one block's list,
+  `bt` chunks of 500).
 
 Each bullet gets a test of its bound and of the honest case next to it.
 
-## Order of work
+## Tasks
 
-1. Section 1 (X-3) - largest, touches most callers. 2. Sections 2 and 3. 3. Sections 4 and 5.
-4. Section 6. 5. Section 7. 6. Section 8 (two tasks: connections X-1/NETWORK-04/05/06, work limits
-X-2/LEDGER-08/residual). 7. CLAUDE.md and the verification table. Final whole-branch review, then a
-3-node Docker run is recommended before the testnet is upgraded (never run so far).
+1a pubkeys readers, writers, fault seam. 1b consensus callers and recover points. 1c pool, nonce,
+sync, RPC, signing callers. 2 sections 2 and 3. 3 section 4. 4 section 5. 5 section 6. 6 section 7.
+7 X-1, NETWORK-04/05/06. 8 X-2, LEDGER-08, residual. 9 CLAUDE.md and the verification table. Final
+whole-branch review; a 3-node Docker run is recommended before the testnet is upgraded.
 
 ## Left to the builder
 
-Names of new functions and files; how the pubkeys error travels (within section 1's requirement); the
-exact queue type; test fixtures (`internal/wiredchain` exists).
+Names of new functions and files; the queue type; how `CheckBlockAndTransferFunds` reports "mutated";
+test fixtures (`internal/wiredchain` exists).
 
 ## Rollout
 
 No genesis, no wire change. Nodes upgrade one at a time. New operator-visible behaviour: the FATAL of
-section 2 (restart; if it repeats, `go run ./cmd/checkEVMState`), bans that grow with repetition.
+section 2 (restart; if it repeats, `go run ./cmd/checkEVMState`); bans that grow with repetition.
+
+## Changes after the builder check
+
+Section 1: error transport by panic with enumerated recover points; writers; more readers; test seam.
+Section 2: fatal only after a state-changing application. Section 3: hold until the branch passes the
+required height, renewed by progress, 2-minute cap. Section 4: `CheckLottery` untouched, zero-bonus
+check first, body hash recomputed, fresh nonces included. Section 5: producer eligibility added.
+Section 6: no supplier charge for an unjudgeable signature, provisional bodies never served, no ban
+count. Section 7: smaller bounds, shared frames, senders keyed by connection, congestion signal.
+Section 8: no idle close, no per-IP assembler cap, self-nonce by node id, no charge for unsolicited
+`sh`, eviction closes instead of refusing, operator-chosen sources exempt from escalation.
