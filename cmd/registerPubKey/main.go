@@ -36,6 +36,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -124,8 +125,8 @@ func main() {
 	// One key, one identity (stage 2B, KEYS-01): a key whose record names
 	// another identity stays with it; rewriting the record here would leave
 	// the key in that identity's list under a record naming this one.
-	// AUD5-3A: read error handled in task 3 (stops here, nothing written)
 	bound, err := pubkeys.BoundElsewhereAsOf(address, mainAddress, pubkeys.NoHeightLimit)
+	stopOnRegistryRead("cannot read the key record - nothing was written", err)
 	if err != nil {
 		fmt.Println("refusing: cannot read the key registry - nothing was written:", err)
 		os.Exit(1)
@@ -141,8 +142,8 @@ func main() {
 	// on this chain: the operator explicitly asserts the binding here. The
 	// list is read before anything is written: only an identity without one
 	// starts one (AUD5-3A-1).
-	// AUD5-3A: read error handled in task 3 (stops here, nothing written)
 	addresses, err := pubkeys.LoadAddresses(mainAddress)
+	stopOnRegistryRead("cannot read the key list - nothing was written", err)
 	if err != nil {
 		if !errors.Is(err, pubkeys.ErrKeyNotFound) {
 			fmt.Println("refusing: cannot read the key list - nothing was written:", err)
@@ -175,8 +176,8 @@ func main() {
 		}
 	}
 	// Read back through the exact lookup the node's verifier uses.
-	// AUD5-3A: read error handled in task 3 (reported as a failure)
 	got, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, primary, len(keyBytes))
+	stopOnRegistryRead("the key was written but cannot be read back to verify it", err)
 	if err != nil || got.GetHex() != pubKeyHex {
 		fmt.Println("VERIFICATION FAILED: key not found back under the main address:", err)
 		os.Exit(1)
@@ -226,8 +227,8 @@ func describeHeader(heightStr string) {
 		fmt.Println("  header scheme config:    unreadable:", err)
 	}
 	fmt.Println("  keys registered under this operator in THIS database:")
-	// AUD5-3A: read error handled in task 3 (printed)
 	addresses, err := pubkeys.LoadAddresses(operator)
+	stopOnRegistryRead("cannot read the key list", err)
 	if err != nil {
 		fmt.Println("    none - no address trie:", err)
 		return
@@ -237,8 +238,8 @@ func describeHeader(heightStr string) {
 		if a.Primary {
 			s = "primary"
 		}
-		// AUD5-3A: read error handled in task 3 (printed)
 		pk, err := pubkeys.LoadPubKey(a.GetBytes())
+		stopOnRegistryRead("cannot read the key of "+a.GetHex(), err)
 		if err != nil {
 			fmt.Printf("    %d: %s address %s - NO KEY STORED (%v)\n", i, s, a.GetHex(), err)
 			continue
@@ -263,8 +264,8 @@ func listKeys(mainAddrHex string) {
 	defer database.CloseDB()
 	pubkeys.InitTrie()
 
-	// AUD5-3A: read error handled in task 3 (printed)
 	addresses, err := pubkeys.LoadAddresses(mainAddress)
+	stopOnRegistryRead("cannot read the key list", err)
 	if err != nil {
 		fmt.Println("no address trie for this main address:", err)
 		os.Exit(1)
@@ -274,13 +275,32 @@ func listKeys(mainAddrHex string) {
 		if a.Primary {
 			slot = "primary"
 		}
-		// AUD5-3A: read error handled in task 3 (printed)
 		pk, err := pubkeys.LoadPubKey(a.GetBytes())
+		stopOnRegistryRead("cannot read the key of "+a.GetHex(), err)
 		if err != nil {
 			fmt.Printf("%d: %s address %s - NO KEY STORED (%v)\n", i, slot, a.GetHex(), err)
 			continue
 		}
 		fmt.Printf("%d: %s address %s - key length %d bytes\n", i, slot, a.GetHex(), len(pk.GetBytes()))
+	}
+}
+
+// registryReadStop is the message the tool stops with when err is a failed
+// read of the key registry (pubkeys.ErrRegistryRead, AUD5-3A-3), "" for any
+// other error: a registry it cannot read is never shown as "no keys", and a
+// write never starts on one.
+func registryReadStop(what string, err error) string {
+	if !errors.Is(err, pubkeys.ErrRegistryRead) {
+		return ""
+	}
+	return fmt.Sprintf("refusing: %s: %v (check the disk and the database; run only while the node is stopped)", what, err)
+}
+
+// stopOnRegistryRead stops the tool (exit status 1) when err is a failed read
+// of the key registry.
+func stopOnRegistryRead(what string, err error) {
+	if msg := registryReadStop(what, err); msg != "" {
+		log.Fatal(msg)
 	}
 }
 

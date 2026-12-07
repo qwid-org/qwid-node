@@ -176,13 +176,24 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// S4-05: our vote goes into the header only if the proofs in this very
 	// block carry enough stake for it; otherwise repeat the parent's config.
 	// Validators run the same tally, so a block is never built to be rejected.
+	// A vote this node could not judge (its key registry unreadable,
+	// AUD5-3A-3) builds no block: the header would not carry the vote.
+	var voteFault error
 	encryption1, encryption2 = ownSchemeVotes(lastBlock, encryption1, encryption2,
 		func(vote []byte, primary bool) []byte {
-			return ownSchemeVote(bb.OracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
+			cfg, ferr := ownSchemeVote(bb.OracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
+			if ferr != nil && voteFault == nil {
+				voteFault = ferr
+			}
+			return cfg
 		})
 	common.BlockMutex.Unlock()
 	if err != nil {
 		return blocks.Block{}, err
+	}
+	if voteFault != nil {
+		noteLocalSigningFault(voteFault)
+		return blocks.Block{}, fmt.Errorf("%w: %w", ErrSigningKeyUnreadable, voteFault)
 	}
 	bh := blocks.BaseHeader{
 		PreviousHash:     lastBlock.GetBlockHash(),
@@ -202,8 +213,13 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// of a live scheme. A header cannot carry its pubkey, and a node holding no
 	// such key (its scheme replaced or un-paused before it registered) would
 	// only produce blocks every peer rejects - and get banned for it.
-	signPrimary, ok := SigningSlot(myWallet.MainAddress, common.GetNodeSignPrimary(heightTransaction),
+	signPrimary, ok, serr := SigningSlotChecked(myWallet.MainAddress, common.GetNodeSignPrimary(heightTransaction),
 		myWallet.Account1.PublicKey.GetBytes(), myWallet.Account2.PublicKey.GetBytes())
+	if serr != nil {
+		// This node's registry could not be read: nothing signed this round.
+		noteLocalSigningFault(serr)
+		return blocks.Block{}, serr
+	}
 	if !ok {
 		return blocks.Block{}, fmt.Errorf("not producing: this node holds no registered key of a live signature scheme")
 	}
@@ -334,23 +350,29 @@ func ownSchemeVotes(lastBlock blocks.Block, vote1, vote2 []byte, adopt func(vote
 // vote if validators would accept it, otherwise the parent's. A refused vote
 // used to fall back silently, leaving an operator who voted with no clue why
 // nothing changed; the reason is now logged, at most once a minute per slot.
-func ownSchemeVote(proofs [][]byte, lastBlock blocks.Block, vote []byte, primary bool, height int64, operator common.Address) []byte {
+// A refusal this node could not judge - its own storage unreadable
+// (blocks.ErrLocalStorage) - is returned as the fault, with the parent's
+// config: the caller builds no block on it.
+func ownSchemeVote(proofs [][]byte, lastBlock blocks.Block, vote []byte, primary bool, height int64, operator common.Address) ([]byte, error) {
 	parent := lastBlock.GetHeader().Encryption1
 	if !primary {
 		parent = lastBlock.GetHeader().Encryption2
 	}
 	if len(vote) == 0 {
-		return parent
+		return parent, nil
 	}
 	err := blocks.EncryptionChangeRefusal(proofs, lastBlock, vote, primary, height, operator)
 	if err == nil {
-		return vote
+		return vote, nil
+	}
+	if errors.Is(err, blocks.ErrLocalStorage) {
+		return parent, err
 	}
 	if !blocks.IsNoChange(err) && shouldLogVoteRefusal(primary) {
 		logger.GetLogger().Printf("own %s scheme vote not adopted at block %d: %v",
 			map[bool]string{true: "primary", false: "secondary"}[primary], height, err)
 	}
-	return parent
+	return parent, nil
 }
 
 var lastVoteRefusalLog [2]atomic.Int64

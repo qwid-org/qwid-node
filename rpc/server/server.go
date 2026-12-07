@@ -243,7 +243,10 @@ func candidateVerificationKeys(operation string, payload []byte, primary bool) [
 	if addr, named := requestAccountAddress(operation, payload); named {
 		pk, err := lookupRegisteredPubKey(addr, primary)
 		if errors.Is(err, pubkeys.ErrRegistryRead) {
-			// AUD5-3A: read error handled in task 3 (no key: the request is refused)
+			// The node cannot read its key registry (AUD5-3A-3): no key, so
+			// the request is refused - never authenticated by a local
+			// wallet in place of the account's on-chain key.
+			logger.GetLogger().Println("RPC request refused: cannot read the key registry:", err)
 			return nil
 		}
 		if err == nil {
@@ -1448,7 +1451,9 @@ func handlePUBA(line []byte, reply *[]byte) {
 	}
 
 	resp := PubKeyResponse{}
-	// AUD5-3A: read error handled in task 3 (an error reply, never "no keys")
+	// A key registry the node cannot read is an error reply, never "no
+	// keys" (AUD5-3A-3): a wallet that read "no keys" would offer to open
+	// an opened account.
 	registryFault := func() {
 		*reply = []byte("{\"error\":\"the node could not read its key registry - try again\"}")
 	}

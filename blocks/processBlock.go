@@ -504,7 +504,28 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	return reward, fee, err
 }
 
+// checkBlockTransfers is judgeBlockTransfers with the bad transactions it
+// found taken out of the pools and ban-counted (RemoveBadTransactionByHash)
+// once it ends - unless it ends on a local fault (ErrLocalStorage, or the
+// StorageError panic, which skips this): a verdict on one transaction stands
+// only if the block was judged to the end. Before (AUD5-3A-3), a transaction
+// marked bad on successful reads stayed marked when a later read of the same
+// loop failed and the block became a local fault.
 func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (int64, int64, error) {
+	var bad [][]byte
+	reward, fee, err := judgeBlockTransfers(block, lastBlock, tree, onlyCheck, &bad)
+	if errors.Is(err, ErrLocalStorage) {
+		return reward, fee, err
+	}
+	for _, hash := range bad {
+		transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+	}
+	return reward, fee, err
+}
+
+// judgeBlockTransfers is the check proper; the bad transactions it finds are
+// appended to bad, for checkBlockTransfers to remove.
+func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, bad *[][]byte) (int64, int64, error) {
 	txs := block.TransactionsHashes
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
@@ -657,14 +678,14 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		hash := poolTx.GetHash().GetBytes()
 		var err error
 		if !verified[i] {
-			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			*bad = append(*bad, hash)
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x fails signature verification as of block %d", hash[:8], lastBlock.GetHeader().Height)
 			}
 			continue
 		}
 		if !TransactionHeightInWindow(poolTx.GetHeight(), block.GetHeader().Height) {
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x height %d outside the window for block %d", hash[:8], poolTx.GetHeight(), block.GetHeader().Height)
 			}
@@ -673,7 +694,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 
 		if pool := heldPoolOf(poolTx); pool != heldNone {
 			if heldRoom[pool] <= 0 {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("transaction %x would be held in a full %s pool",
 						hash[:8], map[int]string{heldEscrow: "escrow", heldMultiSig: "multisig"}[pool])
@@ -681,7 +702,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				continue
 			}
 			if err := HeldTxRefusal(poolTx, held); err != nil {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = err
 				}
@@ -731,7 +752,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				}
 				newKeys[sender.ByteValue][pkAddr.ByteValue] = true
 				if held+len(newKeys[sender.ByteValue]) > common.MaxKeysPerIdentity {
-					transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+					*bad = append(*bad, hash)
 					if badTxErr == nil {
 						badTxErr = fmt.Errorf("transaction %x registers a key beyond the %d keys of %s",
 							hash[:8], common.MaxKeysPerIdentity, sender.GetHex())
@@ -771,7 +792,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		// pass the running-balance check below as a credit.
 		total_amount, sumOK := common.AddInt64Checked(fee, amount)
 		if !sumOK {
-			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			*bad = append(*bad, hash)
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x: fee+amount overflows: CheckBlockTransfers", hash[:8])
 			}
@@ -804,7 +825,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		}
 		if op, isOwn := ownStakeOp(poolTx); isOwn {
 			if ownStakeOps[op] {
-				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+				*bad = append(*bad, poolTx.Hash.GetBytes())
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("second staking operation of %s on delegated account %d in one block: CheckBlockTransfers", address.GetHex(), n)
 				}
@@ -838,7 +859,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				// (S4-04): returning here purged one invalid staking transaction
 				// per production attempt, so a flood of them stalled production.
 				// The block is still rejected through badTxErr.
-				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+				*bad = append(*bad, poolTx.Hash.GetBytes())
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("staking transactions checking fails: CheckBlockTransfers")
 				}
@@ -847,7 +868,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			if isStaking {
 				after, ok := common.AddInt64Checked(staked, amount)
 				if !ok {
-					transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+					*bad = append(*bad, hash)
 					if badTxErr == nil {
 						badTxErr = fmt.Errorf("transaction %x: staking sum overflows: CheckBlockTransfers", hash[:8])
 					}
@@ -856,7 +877,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				stakedInBlock[entry] = after
 			}
 			if wn, isWithdrawal := isRewardWithdrawal(poolTx); isWithdrawal && !withdrawn.draw(address.ByteValue, wn, amount) {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("reward withdrawals of %s from delegated account %d exceed its rewards in one block: CheckBlockTransfers", address.GetHex(), wn)
 				}
@@ -867,14 +888,14 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		if !exist || !bytes.Equal(acc.Address[:], address.GetBytes()) {
 			// Sender account does not exist: drop+ban and keep scanning so the
 			// whole flood is purged in one pass (see badTxErr).
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("no account found in check block transafer: CheckBlockTransfers")
 			}
 			continue
 		}
 		if bytes.Equal(poolTx.TxParam.MultiSignTx.GetBytes(), ZerosHash) == false && (poolTx.TxData.Amount > 0 || len(poolTx.TxData.OptData) > 0 || poolTx.TxData.LockedAmount > 0 || poolTx.TxData.MultiSignNumber > 0) {
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
 			}
@@ -892,7 +913,7 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			// funds. Drop+ban it and SKIP WITHOUT debiting, so other transactions
 			// from the same sender are still judged against the true balance.
 			// Keep scanning to purge every unpayable tx this pass (see badTxErr).
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("not enough funds on account: CheckBlockTransfers")
 			}

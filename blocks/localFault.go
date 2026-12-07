@@ -49,7 +49,10 @@ func noteProducerFilterFault(n int, what string, err error) {
 }
 
 // noteFilterFaultLine logs one local-fault line of the pool filters, sharing
-// their once-a-minute bound.
+// their once-a-minute bound: the producer filters' line and the two post-block
+// prune lines (afterBlockPoolCleanup) use ONE limiter, so within a minute of
+// a filter line a prune line is not logged (and the reverse) - the bound is
+// one line a minute for all of them together.
 func noteFilterFaultLine(format string, args ...any) {
 	now := time.Now().UnixNano()
 	last := lastProducerFilterFaultLog.Load()

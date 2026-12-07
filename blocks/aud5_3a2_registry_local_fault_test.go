@@ -427,3 +427,71 @@ func TestBlockTransactionWorkersRaiseTheFaultOnTheCaller(t *testing.T) {
 	require.ErrorIs(t, err, ErrLocalStorage)
 	require.ErrorIs(t, err, database.ErrInjectedReadFault)
 }
+
+// TestRegistryFaultInsideTheTransactionPassMarksNothing (AUD5-3A-3, carried
+// from the Task 2 review): the read fault lands INSIDE the transaction pass
+// of the block check, not at the header. (1) In the parallel signature check
+// (VerifyAsOf, phase 2): no transaction is marked bad or ban-counted. (2) In
+// the per-transaction checks (phase 3) AFTER an earlier transaction of the
+// same block was found bad on successful reads: the block is a local fault,
+// and that earlier verdict is not applied either - nothing is marked. With
+// the registry readable the earlier transaction is marked as before.
+func TestRegistryFaultInsideTheTransactionPassMarksNothing(t *testing.T) {
+	c := newFaultChain(t)
+	h := c.parent.GetHeader().Height
+	unpayable := signedTx(t, c.x, testAddress(0xD8), 2_000_000_000_000, h, 1)
+	registration := vouch(t, c.x, secondaryKey(t), false)
+	bl := realBlock(t, c.op, h+1, c.parent, nil, seedOf(1), unpayable, registration)
+	tree, err := CheckBaseBlock(bl, c.parent, true)
+	require.NoError(t, err, "setup: the base check")
+	defer tree.Destroy()
+
+	requireNothingMarked := func(what string) {
+		t.Helper()
+		for _, tx := range []transactionsDefinition.Transaction{unpayable, registration} {
+			hash := tx.Hash.GetBytes()
+			require.False(t, transactionsDefinition.CheckFromDBPoolTx(common.BadTransactionDBPrefix[:], hash),
+				"%s: transaction %x marked bad", what, hash[:8])
+			require.Zero(t, transactionsPool.PoolsTx.BanCount(hash), "%s: transaction %x ban-counted", what, hash[:8])
+			require.True(t, transactionsPool.PoolsTx.TransactionExists(hash), "%s: transaction %x left the pool", what, hash[:8])
+		}
+	}
+
+	for _, at := range []struct {
+		what, fn string
+	}{
+		{"the signature pass", "transactionsDefinition.(*Transaction).VerifyAsOf"},
+		{"the per-transaction checks", "blocks.CheckBlockTransfers"},
+	} {
+		forgetKeys(c.op, c.x)
+		hits := 0
+		restore := database.FailReadsWhereForTest(func(key []byte) bool {
+			if !isRegistryKey(key) || !calledFrom(at.fn) {
+				return false
+			}
+			hits++
+			return true
+		})
+		_, _, err := CheckBlockTransfers(bl, c.parent, tree, true)
+		restore()
+		require.NotZero(t, hits, "%s: the fault never fired (err %v)", at.what, err)
+		require.ErrorIs(t, err, ErrLocalStorage, at.what)
+		requireNothingMarked(at.what)
+	}
+
+	_, _, err = CheckBlockTransfers(bl, c.parent, tree, true)
+	require.Error(t, err, "control: the block with an unpayable transfer passed")
+	require.False(t, errors.Is(err, ErrLocalStorage), "control: a local fault without one: %v", err)
+	require.True(t, transactionsDefinition.CheckFromDBPoolTx(common.BadTransactionDBPrefix[:], unpayable.Hash.GetBytes()),
+		"control: the unpayable transfer is not marked bad")
+}
+
+// isRegistryKey reports whether key is a record of the key registry.
+func isRegistryKey(key []byte) bool {
+	for _, p := range registryFaultPrefixes {
+		if bytes.HasPrefix(key, p[:]) {
+			return true
+		}
+	}
+	return false
+}

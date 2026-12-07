@@ -2,6 +2,7 @@ package syncServices
 
 import (
 	"bytes"
+	"errors"
 	"sync"
 	"time"
 
@@ -81,7 +82,17 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 		return forkRefused
 	}
 	header := block.GetHeader()
-	if len(header.Signature.GetBytes()) == 0 || !header.Verify(sigName, sigName2, isPaused, isPaused2) {
+	if len(header.Signature.GetBytes()) == 0 {
+		return forkInvalid
+	}
+	// A key registry this node cannot read judges nothing (AUD5-3A-3): a
+	// refusal on our state, never charged.
+	signed, fault := verifyHeaderSignature(header, sigName, sigName2, isPaused, isPaused2)
+	if fault != nil {
+		logger.GetLogger().Println("cannot judge competing block", index, "- local storage fault:", fault)
+		return forkRefused
+	}
+	if !signed {
 		return forkInvalid
 	}
 	if !bytes.Equal(header.PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
@@ -101,11 +112,17 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 // judge eligibility by, and the block is refused.
 //
 // On an error it also says which: a CheckBaseBlock failure is the block's own
-// (forkInvalid); a missing snapshot, or eligibility judged on our nearest
-// older one, is our state's (forkRefused, AUD-FINAL I1).
+// (forkInvalid); a missing snapshot, eligibility judged on our nearest
+// older one, or our own storage failing CheckBaseBlock's reads
+// (blocks.ErrLocalStorage, AUD5-3A-3) is our state's (forkRefused, AUD-FINAL
+// I1).
 func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 	trie, err := blocks.CheckBaseBlock(block, parent, false)
 	trie.Destroy()
+	if errors.Is(err, blocks.ErrLocalStorage) {
+		noteSyncLocalFault(err)
+		return forkRefused, err
+	}
 	if err != nil {
 		return forkInvalid, err
 	}
@@ -311,7 +328,25 @@ func authenticBatchHeader(block blocks.Block, index int64, parent blocks.Block) 
 	if err != nil || len(header.Signature.GetBytes()) == 0 {
 		return false
 	}
-	return header.Verify(sigName, sigName2, isPaused, isPaused2)
+	// A key registry this node cannot read authenticates nothing
+	// (AUD5-3A-3): the header is not acted on - no bodies fetched, no
+	// verified-ahead record armed - and nobody is charged.
+	signed, fault := verifyHeaderSignature(header, sigName, sigName2, isPaused, isPaused2)
+	if fault != nil {
+		noteSyncLocalFault(fault)
+		return false
+	}
+	return signed
+}
+
+// verifyHeaderSignature is header.Verify under blocks.GuardLocalFault: fault
+// is a failed read of this node's key registry (blocks.ErrLocalStorage), in
+// which case signed means nothing.
+func verifyHeaderSignature(header blocks.BaseHeader, sigName, sigName2 string, isPaused, isPaused2 bool) (signed bool, fault error) {
+	fault = blocks.GuardLocalFault(func() {
+		signed = header.Verify(sigName, sigName2, isPaused, isPaused2)
+	})
+	return signed, fault
 }
 
 // merkleRoot computes the root CheckBaseBlock compares against, without a

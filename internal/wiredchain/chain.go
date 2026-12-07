@@ -29,6 +29,8 @@ import (
 type Key struct {
 	s    oqs.Signature
 	Addr common.Address
+	// Pub is the key as registered (MainAddress = Addr).
+	Pub common.PubKey
 }
 
 // NewKey generates a primary-scheme key and registers it for its own
@@ -57,6 +59,7 @@ func NewKey(t testing.TB) *Key {
 	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
+	k.Pub = pk
 	return k
 }
 
@@ -81,6 +84,19 @@ func (k *Key) SignTx(t testing.TB, tx *transactionsDefinition.Transaction) {
 		t.Fatal(err)
 	}
 	msg, err := common.SigningMessage(common.KindTx, tx.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Signature = k.sign(t, msg)
+}
+
+// SignNonce sets tx's hash and signs it as a validator nonce (KindNonce).
+func (k *Key) SignNonce(t testing.TB, tx *transactionsDefinition.Transaction) {
+	t.Helper()
+	if err := tx.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := common.SigningMessage(common.KindNonce, tx.Hash.GetBytes())
 	if err != nil {
 		t.Fatal(err)
 	}

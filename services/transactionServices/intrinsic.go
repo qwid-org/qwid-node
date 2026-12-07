@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 
+	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/pubkeys"
@@ -35,8 +36,20 @@ const maxIntrinsicChecksPerFrame = 8
 // signature is empty, or its signature verifies against none of the keys it
 // could be signed with - the key it encloses and the sender's newest
 // registered key of the signature's slot and scheme - while the sender's key
-// set is settled. Pause flags are ignored: a pause is state.
-func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
+// set is settled. Pause flags are ignored: a pause is state. A registry this
+// node cannot read makes nothing intrinsic (AUD5-3A-3): our storage is no
+// fault of the source.
+func intrinsicVerifyFailure(t transactionsDefinition.Transaction) (intrinsic bool) {
+	if fault := blocks.GuardLocalFault(func() { intrinsic = judgeIntrinsicFailure(t) }); fault != nil {
+		noteTxLocalFault(fault)
+		return false
+	}
+	return intrinsic
+}
+
+// judgeIntrinsicFailure is intrinsicVerifyFailure without the local-fault
+// guard.
+func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if !t.HashMatchesBody() {
 		return true
 	}
@@ -58,7 +71,7 @@ func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
 	}
 	sender := t.GetSenderAddress()
 	var candidates [][]byte
-	// AUD5-3A: read error handled in task 3 (a read error is "not intrinsic")
+	// A read error is "not intrinsic": our storage, not the source.
 	addrs, err := pubkeys.LoadAddressesAsOf(sender, pubkeys.NoHeightLimit)
 	if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
 		return false

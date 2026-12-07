@@ -2,9 +2,11 @@ package syncServices
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/logger"
@@ -408,6 +410,29 @@ var applyBlockFunds = blocks.CheckBlockAndTransferFunds
 // batch itself (a header whose transaction list CheckBaseBlock refuses).
 var penalizeBatchSource = tcpip.ReduceAndCheckIfBanIP
 
+// penalizePeer charges a sync peer for a fault of its own message; a
+// variable so a test can count the charges.
+var penalizePeer = tcpip.ReduceAndCheckIfBanIP
+
+// syncLocalFaultLogInterval bounds the sync handler's local-fault line to one
+// a minute.
+const syncLocalFaultLogInterval = time.Minute
+
+// lastSyncLocalFaultLog is when that line was last logged (unix nanoseconds).
+var lastSyncLocalFaultLog atomic.Int64
+
+// noteSyncLocalFault logs, at most once a minute, that a batch (or a header,
+// or a competing block) was left unjudged because this node could not read
+// its own storage (blocks.ErrLocalStorage, AUD5-3A-3).
+func noteSyncLocalFault(err error) {
+	now := time.Now().UnixNano()
+	last := lastSyncLocalFaultLog.Load()
+	if now-last < int64(syncLocalFaultLogInterval) || !lastSyncLocalFaultLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Println("LOCAL STORAGE FAULT in sync - left unjudged, nobody charged:", err)
+}
+
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
 // logs the block individually, so a pathological block is visible by height.
 const slowBlockThreshold = 250 * time.Millisecond
@@ -533,7 +558,7 @@ func OnMessage(addr [4]byte, m []byte) {
 	isValid, amsg := message.CheckValidMessage(m)
 	if isValid == false {
 		logger.GetLogger().Println("sync msg validation fails")
-		tcpip.ReduceAndCheckIfBanIP(addr)
+		penalizePeer(addr)
 		return
 	}
 	tcpip.ValidRegisterPeer(addr)
@@ -767,7 +792,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		if len(indices) == 0 || len(blcks) == 0 || len(indices) != len(blcks) {
 			logger.GetLogger().Println("empty blocks received from peer - possible fake height claim")
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			// An empty answer to our request from the peer the catch-up
 			// grace waits for: it has nothing above us (NETWORK-01).
 			if takeAnyHeaderRequest(addr) {
@@ -784,7 +809,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		// unordered index let a block that failed verification be applied.
 		if len(indices) > 0 && len(indices) == len(blcks) && !batchIndicesConsecutive(indices) {
 			logger.GetLogger().Printf("sh from %s lists heights out of order - dropping the batch", tcpip.PeerLabel(addr))
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			return
 		}
 		// The answer to a fork-resolution request lies below our tip by design:
@@ -1150,13 +1175,26 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("ERROR: Height mismatch - Block header height: %d, Expected index: %d", header.Height, index)
 				// S2-01: a mislabelled header is the sender's error, not evidence
 				// about our chain - never a reason to rewind.
-				tcpip.ReduceAndCheckIfBanIP(addr)
+				penalizePeer(addr)
 				return
 			}
 
 			verifyStart := time.Now()
 			merkleTrie, err := blocks.CheckBaseBlock(block, oldBlock, false)
 			timing.verify += time.Since(verifyStart)
+			if errors.Is(err, blocks.ErrLocalStorage) {
+				// This node could not read its own storage (AUD5-3A-3): the
+				// block is left unjudged - nobody charged, no fork request -
+				// and the batch stops here; the verified prefix applies and
+				// the next round judges this block again.
+				merkleTrie.Destroy()
+				noteSyncLocalFault(err)
+				if verifiedUpTo > h {
+					logger.GetLogger().Printf("stopping batch at block %d (local storage fault) - applying verified blocks up to %d first", index, verifiedUpTo)
+					break
+				}
+				return
+			}
 			if err != nil {
 				merkleTrie.Destroy()
 				logger.GetLogger().Printf("ERROR: Base block verification failed for block %d: %v", index, err)
@@ -1181,7 +1219,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					logger.GetLogger().Printf("block %d does not link to our tip %d - asking %s for headers from %d", index, index-1, tcpip.PeerLabel(addr), from)
 					sendForkHeaderRequest(addr, from, index, evidenceFrom(blcks, indices, i, carried))
 				} else {
-					tcpip.ReduceAndCheckIfBanIP(addr)
+					penalizePeer(addr)
 				}
 				return
 

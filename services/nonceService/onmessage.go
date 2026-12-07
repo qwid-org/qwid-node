@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/logger"
@@ -43,7 +44,7 @@ func OnMessage(addr [4]byte, m []byte) {
 	isValid, amsg := message.CheckValidMessage(m)
 	if isValid == false {
 		logger.GetLogger().Println("nonce msg validation fails")
-		tcpip.ReduceAndCheckIfBanIP(addr)
+		penalizePeer(addr)
 		return
 	}
 	tcpip.ValidRegisterPeer(addr)
@@ -54,7 +55,16 @@ func OnMessage(addr [4]byte, m []byte) {
 		//defer common.NonceMutex.Unlock()
 		//fmt.Printf("%v", nonceTransaction)
 		//var topic [2]byte
-		txn, err := amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		// Items under TT/BB are verified by the decoder: a registry read
+		// fault there drops the message, charging nobody (AUD5-3A-3).
+		var txn map[[2]byte][]transactionsDefinition.Transaction
+		var err error
+		if fault := blocks.GuardLocalFault(func() {
+			txn, err = amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		}); fault != nil {
+			noteNonceLocalFault(fault)
+			return
+		}
 		if err != nil {
 			return
 		}
@@ -81,8 +91,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		if nonceAlreadyProcessed(nonceHash) { // S2-08: replay
 			return
 		}
-		//KU TEMP TODO
-		isValid = transaction.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		// A registry read fault while verifying is this node's: the nonce is
+		// dropped, its sender not charged, nothing recorded (AUD5-3A-3).
+		if fault := blocks.GuardLocalFault(func() {
+			isValid = transaction.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		}); fault != nil {
+			noteNonceLocalFault(fault)
+			return
+		}
 		if isValid == false {
 			// Distinguish an unregistered/unknown sender (we may simply be behind,
 			// or the sender has not registered its pubkey on-chain yet) from a
@@ -91,13 +107,16 @@ func OnMessage(addr [4]byte, m []byte) {
 			sender := transaction.GetSenderAddress()
 			sigb := transaction.GetSignature().GetBytes()
 			primary := len(sigb) > 0 && sigb[0] == 0
-			// AUD5-3A: read error handled in task 3 (a read error charges nobody)
 			if _, perr := pubkeys.LoadPubKeyWithPrimary(sender, primary); perr != nil {
+				if errors.Is(perr, pubkeys.ErrRegistryRead) {
+					noteNonceLocalFault(perr)
+					return
+				}
 				logger.GetLogger().Println("nonce from sender with unregistered pubkey, ignoring (not banning)")
 				return
 			}
 			logger.GetLogger().Println("nonce signature is invalid")
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			return
 		}
 		//register checked Node IP
@@ -114,7 +133,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		role := nonceSenderRole(n, mainAddress, nonceHeight)
 		if role == roleNone {
 			logger.GetLogger().Println("sender is neither an eligible top-128 staking node nor an attester", n, mainAddress.GetBytes()[:5])
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			return
 		}
 		var self common.Address
@@ -137,7 +156,19 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
 			}
 		}
-		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, countsOnTip(&transaction, h, tipHash))
+		// Ruling R2 (AUD5-3A-3): whether the nonce counts (blocks.ProofCounts,
+		// KEYS-04) is judged BEFORE admitNonce claims the replay slots, so a
+		// registry read fault there drops the nonce with nothing recorded -
+		// neither its hash nor its validator's slot. One ProofCounts per
+		// nonce accepted so far.
+		var counted bool
+		if fault := blocks.GuardLocalFault(func() {
+			counted = countsOnTip(&transaction, h, tipHash)()
+		}); fault != nil {
+			noteNonceLocalFault(fault)
+			return
+		}
+		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, func() bool { return counted })
 		if claim == slotRefused {
 			return
 		}
@@ -226,7 +257,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			// once a second - nothing to report. A RANDAO seed that cannot be
 			// derived is logged, once a minute, where it is found.
 			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) &&
-				!errors.Is(err, services.ErrRandaoSeedUnavailable) {
+				!errors.Is(err, services.ErrRandaoSeedUnavailable) && !errors.Is(err, services.ErrSigningKeyUnreadable) {
 				logger.GetLogger().Println(err)
 			}
 			return
@@ -237,6 +268,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			_, _, err := blocks.CheckBlockTransfers(newBlock, lastBlock, merkleTrie, false)
 			if err == nil {
 				services.BroadcastBlock(newBlock)
+			} else if errors.Is(err, blocks.ErrLocalStorage) {
+				// Our own storage, not the candidate's transactions.
+				noteNonceLocalFault(err)
 			} else {
 				logger.GetLogger().Println("new block is not valid. Bad transactions included:", err)
 			}
@@ -275,7 +309,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if err != nil {
 					logger.GetLogger().Println(err)
 					logger.GetLogger().Println("cannot load blocks from bytes")
-					tcpip.ReduceAndCheckIfBanIP(addr)
+					penalizePeer(addr)
 					return
 				}
 
@@ -308,9 +342,17 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
 				defer merkleTrie.Destroy()
+				if errors.Is(err, blocks.ErrLocalStorage) {
+					// This node could not read its own storage (AUD5-3A-3):
+					// the block is left unjudged - no penalty, no reset - and
+					// comes back through the normal paths (a later
+					// broadcast, or sync).
+					noteNonceLocalFault(err)
+					return
+				}
 				if err != nil {
 					logger.GetLogger().Println(err)
-					tcpip.ReduceAndCheckIfBanIP(addr)
+					penalizePeer(addr)
 					return
 				}
 				hashesMissing := blocks.IsAllTransactions(newBlock)
@@ -340,6 +382,29 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 	default:
 	}
+}
+
+// penalizePeer charges a nonce-topic peer for a fault of its own message; a
+// variable so a test can count the charges.
+var penalizePeer = tcpip.ReduceAndCheckIfBanIP
+
+// nonceLocalFaultLogInterval bounds the nonce service's local-fault line to
+// one a minute: nonces arrive several a second.
+const nonceLocalFaultLogInterval = time.Minute
+
+// lastNonceLocalFaultLog is when that line was last logged (unix nanoseconds).
+var lastNonceLocalFaultLog atomic.Int64
+
+// noteNonceLocalFault logs, at most once a minute, that a nonce or a live
+// block was dropped unjudged because this node could not read its own
+// storage (blocks.ErrLocalStorage, AUD5-3A-3).
+func noteNonceLocalFault(err error) {
+	now := time.Now().UnixNano()
+	last := lastNonceLocalFaultLog.Load()
+	if now-last < int64(nonceLocalFaultLogInterval) || !lastNonceLocalFaultLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Println("LOCAL STORAGE FAULT on the nonce topic - message left unjudged, nobody charged:", err)
 }
 
 // holdLiveBlock processes a live block stamped wait seconds ahead of our

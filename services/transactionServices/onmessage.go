@@ -303,14 +303,26 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
+						// A registry read fault - in the probe or inside
+						// Verify - makes the body "not verifiable here"
+						// (AUD5-3A-3): stored as such a body is, its
+						// expectation already consumed above is fulfilled,
+						// nobody is charged.
 						canVerify := len(t.TxData.GetPubKey().GetBytes()) > 0
 						if !canVerify {
-							// AUD5-3A: read error handled in task 3 (not verified here: stored, never charged)
 							if _, perr := pubkeys.LoadPubKeyWithPrimary(t.GetSenderAddress(), sigBytes[0] == 0); perr == nil {
 								canVerify = true
 							}
 						}
-						if canVerify && !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
+						verified := false
+						if canVerify {
+							if fault := blocks.GuardLocalFault(func() {
+								verified = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+							}); fault != nil {
+								noteTxLocalFault(fault)
+							}
+						}
+						if canVerify && !verified {
 							// Do not drop: this verification runs under the
 							// node's CURRENT height's scheme config and key
 							// registry, while the transaction belongs to a block
@@ -474,8 +486,16 @@ func OnMessage(addr [4]byte, m []byte) {
 		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
 		for topic, v := range txn {
 			txs := budget.collect(v, func(hs []byte) (transactionsDefinition.Transaction, bool) {
-				return loadForBt(hs, func(t transactionsDefinition.Transaction) bool {
-					return t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+				return loadForBt(hs, func(t transactionsDefinition.Transaction) (ok bool) {
+					// A body this node cannot judge now (its registry
+					// unreadable) is not served (AUD5-3A-3).
+					if fault := blocks.GuardLocalFault(func() {
+						ok = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+					}); fault != nil {
+						noteTxLocalFault(fault)
+						return false
+					}
+					return ok
 				})
 			})
 			if len(txs) == 0 {
@@ -547,6 +567,25 @@ func poolAdmits(t transactionsDefinition.Transaction) bool {
 	return poolAdmitsPriority(t.GetGasPrice())
 }
 
+// txLocalFaultLogInterval bounds the transaction topic's local-fault line to
+// one a minute: gossip carries thousands of transactions a minute.
+const txLocalFaultLogInterval = time.Minute
+
+// lastTxLocalFaultLog is when that line was last logged (unix nanoseconds).
+var lastTxLocalFaultLog atomic.Int64
+
+// noteTxLocalFault logs, at most once a minute, that a transaction was left
+// unjudged because this node could not read its own storage
+// (blocks.ErrLocalStorage, AUD5-3A-3).
+func noteTxLocalFault(err error) {
+	now := time.Now().UnixNano()
+	last := lastTxLocalFaultLog.Load()
+	if now-last < int64(txLocalFaultLogInterval) || !lastTxLocalFaultLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Println("LOCAL STORAGE FAULT on the transaction topic - transaction left unjudged, nobody charged:", err)
+}
+
 // penalizeSource charges a gossip source for wasted work; a variable so a
 // test can count the charges.
 var penalizeSource = tcpip.ReduceAndCheckIfBanIP
@@ -593,7 +632,22 @@ func (a admission) String() string {
 // in force, the check the decoder applied to TT items before: key
 // registrations, recovery reveals (signed by the new key), address reveals and
 // the committed spare verify through it as they did.
-func admitToPool(t transactionsDefinition.Transaction) admission {
+//
+// A read of this node's own storage that fails on the way - the key
+// registry inside Verify or the pool rules, raised as the StorageError panic
+// - is refusedLocalFault (AUD5-3A-3): nothing was pooled, the source is not
+// charged. The panic is raised before any pool change (the reveal reads
+// before the pool lock, HeldTxRefusal before the insertion).
+func admitToPool(t transactionsDefinition.Transaction) (res admission) {
+	if fault := blocks.GuardLocalFault(func() { res = admitToPoolJudged(t) }); fault != nil {
+		noteTxLocalFault(fault)
+		return refusedLocalFault
+	}
+	return res
+}
+
+// admitToPoolJudged is admitToPool without the local-fault guard.
+func admitToPoolJudged(t transactionsDefinition.Transaction) admission {
 	// Unsigned and unbounded: what is pooled, stored and relayed is the
 	// signed transaction alone (audit 2026-12-05 NETWORK-02).
 	t.ClearUnsignedFields()
@@ -732,19 +786,39 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 		}
 		return alreadyKnown
 	}
-	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
+	// A registry read fault here leaves the expectation in place
+	// (AUD5-3A-3): refusedLocalFault, nobody charged, and the next answer
+	// is judged again.
+	var verified bool
+	if fault := blocks.GuardLocalFault(func() {
+		verified = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+	}); fault != nil {
+		noteTxLocalFault(fault)
+		return refusedLocalFault
+	}
+	if !verified {
 		return refusedSignature
 	}
 	if !takeLiveExpected(h) {
 		return alreadyKnown // a concurrent answer took it
 	}
 	storedAt := expectedBodiesNow()
-	if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
-		if res := admitVerified(t); res == admitted || res == alreadyKnown {
-			// Pooled: a later eviction must not sweep it before the block.
-			transactionsPool.PoolsTx.KeepSolicitedBody(h, storedAt)
-			return res
+	// The expectation is consumed: a fault in the pool rules stores the
+	// body outside the pool below, never loses it.
+	var res admission
+	admittedNow := false
+	if fault := blocks.GuardLocalFault(func() {
+		if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
+			res = admitVerified(t)
+			admittedNow = res == admitted || res == alreadyKnown
 		}
+	}); fault != nil {
+		noteTxLocalFault(fault)
+	}
+	if admittedNow {
+		// Pooled: a later eviction must not sweep it before the block.
+		transactionsPool.PoolsTx.KeepSolicitedBody(h, storedAt)
+		return res
 	}
 	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
 		logger.GetLogger().Println("storing a requested body:", err)
