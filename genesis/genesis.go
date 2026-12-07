@@ -50,13 +50,17 @@ type GenesisTransactions struct {
 
 // Genesis represents the genesis file.
 type Genesis struct {
-	Timestamp               int64                 `json:"date"`
-	ChainID                 int16                 `json:"chain_id"`   // The chain id represents an unique id for this running instance.
-	Difficulty              int32                 `json:"difficulty"` // How difficult it needs to be to solve the work problem.
-	RewardRatio             float64               `json:"reward_ratio"`
-	BlockTimeInterval       float32               `json:"block_time_interval"`
-	MaxTotalSupply          int64                 `json:"max_total_supply"`
-	InitSupply              int64                 `json:"init_supply"`
+	Timestamp         int64   `json:"date"`
+	ChainID           int16   `json:"chain_id"`   // The chain id represents an unique id for this running instance.
+	Difficulty        int32   `json:"difficulty"` // How difficult it needs to be to solve the work problem.
+	RewardRatio       float64 `json:"reward_ratio"`
+	BlockTimeInterval int64   `json:"block_time_interval"`
+	MaxTotalSupply    int64   `json:"max_total_supply"`
+	InitSupply        int64   `json:"init_supply"`
+	// DifficultyMultiplier and DifficultyChange are no longer read (stage
+	// 3E section 4: the difficulty controller's constants are compiled);
+	// they stay in the struct, so in the digest, until the vectors are
+	// regenerated (Task 11).
 	DifficultyMultiplier    int32                 `json:"difficulty_multiplier"`
 	DifficultyChange        float32               `json:"difficulty_change"`
 	MaxGasUsage             int64                 `json:"max_gas_usage"`
@@ -1053,6 +1057,9 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateOraclesHeightDistance(genesisConfig); err != nil {
 		return err
 	}
+	if err := validateDifficultyParams(genesisConfig); err != nil {
+		return err
+	}
 	common.SetHeight(0)
 	common.SetChainID(genesisConfig.ChainID)
 	common.RewardRatio = genesisConfig.RewardRatio
@@ -1061,8 +1068,6 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	common.BlockTimeInterval = genesisConfig.BlockTimeInterval
 	common.MaxTotalSupply = genesisConfig.MaxTotalSupply
 	common.InitSupply = genesisConfig.InitSupply
-	common.DifficultyMultiplier = genesisConfig.DifficultyMultiplier
-	common.DifficultyChange = genesisConfig.DifficultyChange
 	common.MaxGasUsage = genesisConfig.MaxGasUsage
 	common.MaxGasPrice = genesisConfig.MaxGasPrice
 	common.MaxTransactionsPerBlock = genesisConfig.MaxTransactionsPerBlock
@@ -1098,6 +1103,9 @@ func Load(path string) (Genesis, error) {
 	err = json.Unmarshal(content, &genesis)
 	if err != nil {
 		return Genesis{}, err
+	}
+	if err := validateDifficultyParams(genesis); err != nil {
+		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)
 	}
 
 	op, _, err := deriveGenesisIdentities(genesis)

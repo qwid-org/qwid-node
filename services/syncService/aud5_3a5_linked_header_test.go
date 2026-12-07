@@ -203,12 +203,13 @@ func drawnH2BlockWith(t *testing.T, k *h2Key, parent blocks.Block, from int64, a
 	put(&bl, atts)
 	pts := parent.GetBlockTimeStamp()
 	h := bl.GetHeader().Height
+	// The block's difficulty (h2BlockWithTxs) is one value whatever its
+	// second (stage 3E section 4).
 	stamp := func(b *blocks.Block, s int64) {
 		b.BaseBlock.BlockTimeStamp = s
-		b.BaseBlock.BaseHeader.Difficulty = blocks.AdjustDifficulty(parent.GetHeader().Difficulty, s-pts)
 		b.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(s, b.GetHeader().DelegatedAccount, parent, h)
 	}
-	for s := from; s <= common.GetCurrentTimeStampInSecond(); s++ {
+	for s := max(from, pts+1); s <= common.GetCurrentTimeStampInSecond(); s++ {
 		stamp(&bl, s)
 		if blocks.CheckLotteryWeighted(bl, parent, qWith) != nil {
 			continue
@@ -261,13 +262,13 @@ func TestLinkedHeaderUsesEvidence(t *testing.T) {
 	if err := blocks.CheckLottery(padded[0], tip); err != nil {
 		t.Fatalf("setup: the padded header loses even by structure: %v", err)
 	}
-	if linkedHeader(padded[0], 61, tip, stakeSnapshots{}) {
+	if linkedHeader(padded[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) == linked {
 		t.Fatal("a header winning only through unsigned attestations was linked")
 	}
 	if top, bodies := verifiedAheadTop(padded, heightsFrom(61, n), 60); top != 60 || len(bodies) != 0 {
 		t.Fatalf("verifiedAheadTop over the padded batch = %d, want 60", top)
 	}
-	if got := branchTipFrom(append([]blocks.Block{tip}, padded...), heightsFrom(60, n+1), 0, nil); got != 60 {
+	if got, _ := branchTipFrom(append([]blocks.Block{tip}, padded...), heightsFrom(60, n+1), 0, nil, blocks.StoredTimes(tip)); got != 60 {
 		t.Fatalf("branchTipFrom passed the padded header: %d", got)
 	}
 	recordHeaderRequest(requestedPeer, 60, 70)
@@ -283,13 +284,13 @@ func TestLinkedHeaderUsesEvidence(t *testing.T) {
 	}
 
 	genuine := paddedBatch(t, k, tip, false)
-	if !linkedHeader(genuine[0], 61, tip, stakeSnapshots{}) {
+	if linkedHeader(genuine[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) != linked {
 		t.Fatal("a header winning through authentic attestations was not linked")
 	}
 	if top, _ := verifiedAheadTop(genuine, heightsFrom(61, n), 60); top != 60+int64(n) {
 		t.Fatalf("verifiedAheadTop over the authentic batch = %d, want %d", top, 60+n)
 	}
-	if got := branchTipFrom(append([]blocks.Block{tip}, genuine...), heightsFrom(60, n+1), 0, nil); got != 60+int64(n) {
+	if got, _ := branchTipFrom(append([]blocks.Block{tip}, genuine...), heightsFrom(60, n+1), 0, nil, blocks.StoredTimes(tip)); got != 60+int64(n) {
 		t.Fatalf("branchTipFrom stopped at %d over the authentic batch", got)
 	}
 	recordHeaderRequest(requestedPeer, 60, 70)
@@ -334,7 +335,7 @@ func TestLinkedHeaderEvidenceLocalFault(t *testing.T) {
 	tip := hardTip(t, chain)
 	charges := countSyncCharges(t)
 	genuine := paddedBatch(t, k, tip, false)
-	if !linkedHeader(genuine[0], 61, tip, stakeSnapshots{}) {
+	if linkedHeader(genuine[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) != linked {
 		t.Fatal("setup: the authentic header is not linked")
 	}
 	hits := 0
@@ -347,7 +348,7 @@ func TestLinkedHeaderEvidenceLocalFault(t *testing.T) {
 				t.Fatalf("a panic escaped linkedHeader: %v", p)
 			}
 		}()
-		if linkedHeader(genuine[0], 61, tip, stakeSnapshots{}) {
+		if linkedHeader(genuine[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) == linked {
 			t.Error("a header was linked on evidence our registry could not read")
 		}
 	}()
@@ -449,11 +450,11 @@ func TestLinkedHeaderBelowTipReadsRegistryAsOfParent(t *testing.T) {
 		pubkeys.InvalidatePubKeyCache(att.op.GetBytes())
 	}
 	register(58)
-	if !linkedHeader(bl, 59, parent, stakeSnapshots{}) {
+	if linkedHeader(bl, 59, parent, stakeSnapshots{}, blocks.StoredTimes(parent)) != linked {
 		t.Fatal("setup: a header whose attester key the parent holds was not linked")
 	}
 	register(59) // registered on our branch above the fork point, below our tip 60
-	if linkedHeader(bl, 59, parent, stakeSnapshots{}) {
+	if linkedHeader(bl, 59, parent, stakeSnapshots{}, blocks.StoredTimes(parent)) == linked {
 		t.Fatal("a header below our tip counted an attester key its parent does not hold")
 	}
 }
@@ -503,7 +504,12 @@ func TestForkGateA4OnlyOnSnapshotAtParent(t *testing.T) {
 		t.Fatalf("a block winning only through an attester unauthorised on the older snapshot gave verdict %d (%v), want forkRefused by the evidence", v, err)
 	}
 
-	// On a snapshot at the parent's height A4 refuses, as before.
+	// On a snapshot at the parent's height A4 refuses, as before. The fork
+	// gate judges a block on our stored block index-1 (its difficulty's
+	// anchors are ours, stage 3E section 4.2): easyParent is ours again.
+	if err := easyParent.StoreBlock(); err != nil {
+		t.Fatal(err)
+	}
 	if err := account.StoreStakingAccounts(easyParent.GetHeader().Height); err != nil {
 		t.Fatal(err)
 	}

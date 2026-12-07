@@ -25,11 +25,7 @@ func liveNextWith(t *testing.T, c *wiredchain.Chain, txs ...transactionsDefiniti
 	t.Helper()
 	bl := c.Seal(t, c.Tip, txs...)
 	parent := c.Tip
-	ts := common.GetCurrentTimeStampInSecond()
-	bl.BaseBlock.BlockTimeStamp = ts
-	bl.BaseBlock.BaseHeader.Difficulty = blocks.AdjustDifficulty(parent.GetHeader().Difficulty, ts-parent.GetBlockTimeStamp())
-	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, bl.GetHeader().DelegatedAccount, parent, bl.GetHeader().Height)
-	c.Reseal(t, &bl)
+	c.Restamp(t, &bl, parent, wiredchain.LiveSecond(t, parent, bl.GetHeader().DelegatedAccount, bl.GetHeader().Height, bl.GetHeader().Difficulty))
 	return bl
 }
 

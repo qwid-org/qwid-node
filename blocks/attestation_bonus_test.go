@@ -172,16 +172,16 @@ func TestWinningSecondCountsTheBonusHeld(t *testing.T) {
 	parent.BaseBlock.BaseHeader.Difficulty = 1000
 	del := common.GetDelegatedAccountAddress(1)
 	pts := parent.GetBlockTimeStamp()
+	const d = int32(1000)
 	for s := pts + 1; s < pts+5000; s++ {
-		d := AdjustDifficulty(1000, s-pts)
 		ticket := lotteryHash(NonceMessage(s, del, parent, 10))
 		if validProof(ticket, d) || !validProofWithBonus(ticket, d, 1000) {
 			continue
 		}
-		if _, _, ok := WinningSecond(parent, del, 10, s, s, 0); ok {
+		if _, ok := WinningSecond(parent, del, 10, s, s, 0, d); ok {
 			t.Fatal("a second that loses the plain draw was offered without a bonus")
 		}
-		if ts, diff, ok := WinningSecond(parent, del, 10, s, s, 1000); !ok || ts != s || diff != d {
+		if ts, ok := WinningSecond(parent, del, 10, s, s, 1000, d); !ok || ts != s {
 			t.Fatal("WinningSecond does not count the bonus the producer holds")
 		}
 		return

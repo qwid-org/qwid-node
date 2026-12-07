@@ -185,7 +185,7 @@ func newFaultChain(t *testing.T) *faultChain {
 	staked, rewarded := GetSupplyInStakedAccounts()
 	parent := parentAt(t, base)
 	parent.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	parent.BaseBlock.BaseHeader.Difficulty = 1
+	parent.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	parent.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	parent.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
 	parent.BaseBlock.PriceOracleData, parent.BaseBlock.RandOracleData = []byte{}, []byte{}
@@ -193,9 +193,7 @@ func newFaultChain(t *testing.T) *faultChain {
 	if parent.BlockHash, err = parent.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := parent.StoreBlock(); err != nil {
-		t.Fatal(err)
-	}
+	storeWithAnchors(t, &parent)
 	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
 		if err := store(base); err != nil {
 			t.Fatal(err)

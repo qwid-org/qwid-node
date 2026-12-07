@@ -145,6 +145,15 @@ func batchFixture(t *testing.T) (stageBKey, Block, Block, Block) {
 	return k, tip, b10, b11
 }
 
+// batchCheck is the sync batch's CheckBaseBlock of blk on parent: the
+// difficulty anchors from the batch's earlier blocks run, then our stored
+// chain below tip (stage 3E section 4.2).
+func batchCheck(blk, parent, tip Block, run ...Block) error {
+	tree, err := CheckBaseBlockWith(blk, parent, false, ChainTimes(run, StoredTimes(tip)))
+	tree.Destroy()
+	return err
+}
+
 func withProof(t *testing.T, k stageBKey, blk Block, proof transactionsDefinition.Transaction) Block {
 	t.Helper()
 	blk.BaseBlock.OracleProofs = [][]byte{proof.GetBytes()}
@@ -159,7 +168,7 @@ func TestPrecheckSkipsProofWhoseAncestorIsNotStoredYet(t *testing.T) {
 		"names the parent h+1": ancestryNonce(t, k, 11, b10.BlockHash),
 		"names our tip h":      ancestryNonce(t, k, 10, tip.BlockHash),
 	} {
-		if _, err := CheckBaseBlock(withProof(t, k, b11, proof), b10, false); err != nil {
+		if err := batchCheck(withProof(t, k, b11, proof), b10, tip, b10); err != nil {
 			t.Fatalf("block h+2, proof %s: refused: %v", name, err)
 		}
 	}
@@ -167,11 +176,11 @@ func TestPrecheckSkipsProofWhoseAncestorIsNotStoredYet(t *testing.T) {
 	// yet. Skipped - also when a stale record above our tip sits at h+1.
 	b12 := signedTestBlock(t, k, 12, b11, common.Hash{})
 	b12 = withProof(t, k, b12, ancestryNonce(t, k, 11, b10.BlockHash))
-	if _, err := CheckBaseBlock(b12, b11, false); err != nil {
+	if err := batchCheck(b12, b11, tip, b10, b11); err != nil {
 		t.Fatalf("the precheck refused a proof whose ancestor is not stored yet: %v", err)
 	}
 	storeHashAt(t, 10, hashOf(0xEE))
-	if _, err := CheckBaseBlock(b12, b11, false); err != nil {
+	if err := batchCheck(b12, b11, tip, b10, b11); err != nil {
 		t.Fatalf("the precheck read a record above our tip as the block's ancestor: %v", err)
 	}
 	// The apply pass decides, once block 10 is stored at its height.
@@ -185,13 +194,13 @@ func TestPrecheckSkipsProofWhoseAncestorIsNotStoredYet(t *testing.T) {
 }
 
 func TestPrecheckRefusesFoundAndDifferentAncestor(t *testing.T) {
-	k, _, b10, b11 := batchFixture(t)
+	k, tip, b10, b11 := batchFixture(t)
 	for name, proof := range map[string]transactionsDefinition.Transaction{
 		"names another tip h":     ancestryNonce(t, k, 10, hashOf(0xEE)),
 		"names another parent":    ancestryNonce(t, k, 11, hashOf(0xEE)),
 		"from before the genesis": ancestryNonce(t, k, 0, hashOf(0xEE)),
 	} {
-		_, err := CheckBaseBlock(withProof(t, k, b11, proof), b10, false)
+		err := batchCheck(withProof(t, k, b11, proof), b10, tip, b10)
 		if err == nil || !strings.Contains(err.Error(), "oracle proof") {
 			t.Fatalf("proof %s: CheckBaseBlock = %v, want a refusal", name, err)
 		}

@@ -59,7 +59,7 @@ func procedureConfig(op, second genesis.WalletKeys, bare common.Address) genesis
 	return genesis.Genesis{
 		Timestamp:               1_765_000_000,
 		ChainID:                 23,
-		Difficulty:              10,
+		Difficulty:              820, // stage 3E: within 500..12800
 		RewardRatio:             2e-08,
 		BlockTimeInterval:       10,
 		MaxTotalSupply:          230000000000000000,

@@ -48,6 +48,9 @@ func identityOfHex(t *testing.T, firstHex, secondHex string) common.Address {
 // entry for op and one for every other pair.
 func identityConfig(op keyPair, others ...keyPair) Genesis {
 	g := pinnedGenesis()
+	// pinnedGenesis keeps its pinned digest; a config that loads declares a
+	// difficulty within the stage 3E bounds (500..12800).
+	g.Difficulty = 820
 	g.OperatorPubKey, g.OperatorPubKey2 = op.first, op.second
 	g.StakedBalances = []GenesisStaking{{
 		Account: op.id.GetHex(), Amount: 5, DelegatedAccount: 1, OperationalAccount: true,

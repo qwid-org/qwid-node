@@ -371,9 +371,13 @@ func drawn(t *testing.T, c *wiredchain.Chain, bl blocks.Block, parent blocks.Blo
 	t.Helper()
 	pts := parent.GetBlockTimeStamp()
 	h := bl.GetHeader().Height
+	d, err := blocks.NextDifficulty(parent, blocks.StoredTimes(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for s := pts + 1; s < common.GetCurrentTimeStampInSecond(); s++ {
 		bl.BaseBlock.BlockTimeStamp = s
-		bl.BaseBlock.BaseHeader.Difficulty = blocks.AdjustDifficulty(parent.GetHeader().Difficulty, s-pts)
+		bl.BaseBlock.BaseHeader.Difficulty = d
 		bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(s, bl.GetHeader().DelegatedAccount, parent, h)
 		if blocks.CheckLotteryWeighted(bl, parent, with) == nil && blocks.CheckLotteryWeighted(bl, parent, less) != nil {
 			c.Reseal(t, &bl)

@@ -1,6 +1,9 @@
 package syncServices
 
 import (
+	"bytes"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -54,8 +57,24 @@ func newH2Key(t *testing.T) *h2Key {
 
 const h2Supply = int64(1_000_000_000_000_000)
 
-// storeH2Chain stores our chain 0..top: unsigned blocks stamped at second 0,
-// with accounts and staking snapshots at every height in which producer
+// h2Epoch is a fixed second in the past the h2 chains are stamped from: the
+// lottery tickets of every fork block (second, delegated account, parent's
+// RANDAO mix, height) are then the same in every run, so a fixture that
+// needs a winning second finds the same one each time.
+const h2Epoch = int64(1_700_000_000)
+
+// h2OurStamp is the second our chain's block at height h is stamped with:
+// ten seconds apart, long before any fork block (h2Stamp).
+func h2OurStamp(h int64) int64 {
+	return h2Epoch + 10*h
+}
+
+// h2OurDifficulty is what our chain's blocks declare (they are stored, never
+// verified): the controller keeps it while blocks are ten seconds apart.
+const h2OurDifficulty = int32(820)
+
+// storeH2Chain stores our chain 0..top: unsigned blocks stamped ten seconds
+// apart (h2OurStamp) at difficulty h2OurDifficulty, with accounts and staking snapshots at every height in which producer
 // operates delegated account 1 with the node minimum, staked at height 1.
 func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 	t.Helper()
@@ -105,6 +124,13 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 			t.Fatal(err)
 		}
 		bl := unsignedTestBlock(t, h, prev, h2Supply, 0)
+		// Stage 3E section 4: the anchors of a fork block's difficulty.
+		bl.BaseBlock.BlockTimeStamp = h2OurStamp(h)
+		bl.BaseBlock.BaseHeader.Difficulty = h2OurDifficulty
+		var err error
+		if bl.BlockHash, err = bl.CalcBlockHash(); err != nil {
+			t.Fatal(err)
+		}
 		if err := bl.StoreBlock(); err != nil {
 			t.Fatal(err)
 		}
@@ -142,17 +168,52 @@ func withH2Chain(t *testing.T, producer func() *h2Key) ([]blocks.Block, *h2Key) 
 	return chain, k
 }
 
-// h2Stamp is the second fork blocks at height h are stamped with: in the
-// past, ten seconds apart, and always later than our chain's (second 0), so
-// at equal height our blocks win the order (BetterAtEqualHeight).
+// h2Stamp is the earliest second fork blocks at height h are stamped with:
+// in the past, ten seconds apart, and always later than our chain's
+// (h2OurStamp), so at equal height our blocks win the order
+// (BetterAtEqualHeight). A block takes the first second from it (and after
+// its parent's) that wins its lottery.
 func h2Stamp(h int64) int64 {
-	return common.GetCurrentTimeStampInSecond() - 100_000 + 10*h
+	return h2Epoch + 100_000 + 10*h
+}
+
+// h2Built holds every fork block h2Block built, by hash: the branch's
+// difficulty anchors above our stored chain.
+var (
+	h2BuiltMutex sync.Mutex
+	h2Built      = map[common.Hash]blocks.Block{}
+)
+
+// h2Times is the time source of a block on parent: parent's branch as far as
+// h2Built knows it, then our stored chain below it (stage 3E section 4.2).
+func h2Times(parent blocks.Block) blocks.TimeSource {
+	h2BuiltMutex.Lock()
+	defer h2BuiltMutex.Unlock()
+	var run []blocks.Block
+	for b := parent; ; {
+		if hash, err := blocks.LoadHashOfBlock(b.GetHeader().Height); err == nil && bytes.Equal(hash, b.BlockHash.GetBytes()) {
+			slices.Reverse(run)
+			return blocks.ChainTimes(run, blocks.StoredTimes(b))
+		}
+		run = append(run, b)
+		up, ok := h2Built[b.GetHeader().PreviousHash]
+		if !ok {
+			if stored, err := blocks.LoadBlock(b.GetHeader().Height - 1); err == nil && stored.BlockHash == b.GetHeader().PreviousHash {
+				up = stored
+			} else {
+				slices.Reverse(run)
+				return blocks.ChainTimes(run, nil)
+			}
+		}
+		b = up
+	}
 }
 
 // h2Block is a block on parent, produced by k for delegated account 1, that
 // is valid on parent in every respect that needs no state: the difficulty
-// that follows from the parent's, a winning nonce, body and header hashes,
-// RANDAO mix and scheme slots. difficultyDelta skews the declared difficulty.
+// the controller derives on parent's branch (h2Times), a winning nonce,
+// body and header hashes, RANDAO mix and scheme slots. difficultyDelta skews
+// the declared difficulty (the lottery is won at the declared one).
 func h2Block(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32) blocks.Block {
 	t.Helper()
 	return h2BlockWithTxs(t, k, parent, difficultyDelta, []common.Hash{})
@@ -162,7 +223,17 @@ func h2Block(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32)
 func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta int32, txs []common.Hash) blocks.Block {
 	t.Helper()
 	h := parent.GetHeader().Height + 1
-	ts := h2Stamp(h)
+	d, err := blocks.NextDifficulty(parent, h2Times(parent))
+	if err != nil {
+		t.Fatalf("fixture: the difficulty of block %d: %v", h, err)
+	}
+	d += difficultyDelta
+	delegated := common.GetDelegatedAccountAddress(1)
+	from := max(h2Stamp(h), parent.GetBlockTimeStamp()+1)
+	ts, won := blocks.WinningSecond(parent, delegated, h, from, from+1_000_000, 0, d)
+	if !won {
+		t.Fatalf("fixture: no winning second for block %d at difficulty %d", h, d)
+	}
 	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	if err != nil {
 		t.Fatal(err)
@@ -171,12 +242,11 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 	if err != nil {
 		t.Fatal(err)
 	}
-	delegated := common.GetDelegatedAccountAddress(1)
 	bl := blocks.Block{
 		BaseBlock: blocks.BaseBlock{
 			BaseHeader: blocks.BaseHeader{
 				PreviousHash:     parent.BlockHash,
-				Difficulty:       blocks.AdjustDifficulty(parent.GetHeader().Difficulty, ts-parent.GetBlockTimeStamp()) + difficultyDelta,
+				Difficulty:       d,
 				Height:           h,
 				DelegatedAccount: delegated,
 				OperatorAccount:  k.op,
@@ -232,6 +302,9 @@ func sealH2Block(t *testing.T, k *h2Key, bl *blocks.Block) {
 		t.Fatal(err)
 	}
 	bl.BlockHash = hash
+	h2BuiltMutex.Lock()
+	h2Built[hash] = *bl
+	h2BuiltMutex.Unlock()
 }
 
 // h2Branch builds n blocks by k on parent; the first may skew its difficulty.

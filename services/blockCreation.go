@@ -61,7 +61,11 @@ func ProducerMayTry(lastBlock blocks.Block, height int64) bool {
 	if common.AttestationsEnabled() && len(oracles.GenerateAttestations(height)) > 0 {
 		q = common.AttestationBonusResolution
 	}
-	_, _, ok := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, q)
+	d, err := blocks.NextDifficulty(lastBlock, blocks.StoredTimes(lastBlock))
+	if err != nil {
+		return false
+	}
+	_, ok := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, q, d)
 	return ok
 }
 
@@ -108,8 +112,10 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// ticket per second. Take the earliest winning second of the last
 	// producerLookbackSeconds - never one ahead of our clock: validators accept
 	// up to MaxBlockForwardInTime of skew, an honest producer uses none. The
-	// difficulty follows from the chosen second (blocks.ValidDifficulty), and a
-	// second after the parent's is the only kind offered (audit F3-04).
+	// difficulty is the block's one value (blocks.NextDifficulty, stage 3E
+	// section 4), from the parent and an ancestor of our stored chain - the
+	// same validators derive - and a second after the parent's is the only
+	// kind offered (audit F3-04).
 	delID, derr := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
 	if derr != nil || !blocks.ProducerStakeMatured(delID, heightTransaction) {
 		return blocks.Block{}, blocks.AttestationSettlement{}, blocks.ErrStakeNotMatured
@@ -131,9 +137,13 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	if err != nil {
 		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
+	diff, err := blocks.NextDifficulty(lastBlock, blocks.StoredTimes(lastBlock))
+	if err != nil {
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
+	}
 	now := common.GetCurrentTimeStampInSecond()
-	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(),
-		heightTransaction, now-producerLookbackSeconds, now, settlement.Q)
+	blockTimeStamp, won := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(),
+		heightTransaction, now-producerLookbackSeconds, now, settlement.Q, diff)
 	if !won {
 		return blocks.Block{}, blocks.AttestationSettlement{}, blocks.ErrNoWinningSecond
 	}

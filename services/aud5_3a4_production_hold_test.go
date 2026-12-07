@@ -43,7 +43,11 @@ func TestProductionHoldAfterForkRewind(t *testing.T) {
 	t.Cleanup(func() { wallet.SetActiveWallet(savedWallet) })
 	require.Equal(t, common.GetDelegatedAccountAddress(1), common.GetDelegatedAccount())
 	h := r.Tip()
-	require.True(t, ProducerMayTry(r.Above[len(r.Above)-1], h+1), "the control: the producer may try without a hold")
+	// One difficulty per block (stage 3E section 4): the producer's window
+	// of five seconds holds a winning one, or a later window does - about a
+	// quarter of all seconds win at the floor.
+	require.Eventually(t, func() bool { return ProducerMayTry(r.Above[len(r.Above)-1], h+1) }, 2*time.Minute, 250*time.Millisecond,
+		"the control: the producer may try without a hold")
 
 	require.True(t, RewindForFork(h-1, ForkAdoption{Required: h + 2, ForkBlock: make([]byte, 32), ForkHeight: h}))
 	require.True(t, ProductionHeld(time.Now()))

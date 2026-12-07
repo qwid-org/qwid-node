@@ -121,3 +121,18 @@ func validateOraclesHeightDistance(g Genesis) error {
 	}
 	return nil
 }
+
+// validateDifficultyParams refuses a start difficulty outside the
+// controller's bounds and a target block time below one second (stage 3E
+// section 4.1, Q13): block 1 and 2 keep the genesis difficulty, so a start
+// value outside common.MinDifficulty..MaxDifficulty would be a difficulty no
+// later block can have.
+func validateDifficultyParams(g Genesis) error {
+	if g.Difficulty < common.MinDifficulty || g.Difficulty > common.MaxDifficulty {
+		return fmt.Errorf("difficulty %d must be in %d..%d", g.Difficulty, common.MinDifficulty, common.MaxDifficulty)
+	}
+	if g.BlockTimeInterval < 1 {
+		return fmt.Errorf("block_time_interval %d must be at least 1 second", g.BlockTimeInterval)
+	}
+	return nil
+}

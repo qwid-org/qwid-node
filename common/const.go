@@ -21,15 +21,31 @@ var (
 	RewardRatio          = 2e-8
 	// RewardRatioPerE10 is RewardRatio in units of 1e-10, the exact integer
 	// form GetReward uses (S9-02); set from genesis reward_ratio.
-	RewardRatioPerE10        int64   = 200
-	ValidationTag                    = "validationTag"
-	DifficultyMultiplier     int32   = 10
-	BlockTimeInterval        float32 = 10 // 10 sec.
-	MaxBlockTimeInterval     int64   = 2000
-	MinNumberOfBlocksInStake int64   = 36 // should be 36 but for testnet is released this number
-	MaxBlockForwardInTime    int64   = 15
-	DifficultyChange         float32 = 10
-	MaxGasUsage              int64   = 13700000 // per-transaction / per-EVM-call gas ceiling
+	RewardRatioPerE10 int64 = 200
+	ValidationTag           = "validationTag"
+	// BlockTimeInterval is the target block time in seconds (genesis
+	// block_time_interval, >= 1); the difficulty controller steers the mean
+	// block time to it (stage 3E section 4).
+	BlockTimeInterval        int64 = 10
+	MaxBlockTimeInterval     int64 = 2000
+	MinNumberOfBlocksInStake int64 = 36 // should be 36 but for testnet is released this number
+	MaxBlockForwardInTime    int64 = 15
+	// The difficulty controller (stage 3E section 4.1, DEVNET-05): from
+	// height 3 a block's difficulty is its parent's plus DifficultyGain x
+	// (BlockTimeInterval x w - span) / w, w = min(DifficultyWindow, h-2) and
+	// span the time of the parent's last w intervals; the step is clamped to
+	// +-DifficultyMaxStep and the difficulty to MinDifficulty..MaxDifficulty.
+	// Protocol constants (compiled).
+	DifficultyWindow  int64 = 4
+	DifficultyGain    int64 = 4
+	DifficultyMaxStep int64 = 120
+	// MinDifficulty: an account wins about 24% of its seconds at 500, so
+	// "every account wins every second" cannot be reached.
+	MinDifficulty int32 = 500
+	// MaxDifficulty: the largest difficulty whose lottery threshold
+	// exponent 1280 - d/10 is not negative.
+	MaxDifficulty int32 = 12800
+	MaxGasUsage   int64 = 13700000 // per-transaction / per-EVM-call gas ceiling
 	// MaxGasUsagePerBlock caps the SUM of every transaction's declared GasUsage in
 	// one block. It must accommodate a full block of minimum-gas transfers, each
 	// of which declares GasUsageEstimate()'s 30000 floor, so it is sized as

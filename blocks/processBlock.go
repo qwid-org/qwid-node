@@ -23,9 +23,13 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
+// validateBlockTimestamp applies the timestamp rules from block 1 (stage 3E
+// section 4.1, Q13): block 1 used to be exempt, so a block 1 stamped in the
+// future could hold block 2 back. Block 1's lower bound is the genesis
+// timestamp (the config's date).
 func validateBlockTimestamp(newBlock Block, lastBlock Block, shouldCheck bool) error {
 
-	if newBlock.GetHeader().Height < 2 {
+	if newBlock.GetHeader().Height < 1 {
 		return nil
 	}
 	blockTime := newBlock.GetBlockTimeStamp()
@@ -274,11 +278,23 @@ func validateBlockTxHashes(txs []common.Hash) error {
 // returns its transaction merkle tree. A failed read of this node's storage
 // during the check - the key registry's StorageError panic - is returned
 // wrapped in ErrLocalStorage, with no tree (AUD5-3A-2): no verdict on the
-// block, nothing to charge.
+// block, nothing to charge. The difficulty's anchor is read from our stored
+// chain (StoredTimes): lastBlock must be our stored block at its height,
+// else the block is refused (ErrAnchorUnavailable) - a block on another
+// chain is judged with CheckBaseBlockWith and that chain's times.
 func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (tree *transactionsPool.MerkleTree, err error) {
+	return CheckBaseBlockWith(newBlock, lastBlock, forceShouldCheck, StoredTimes(lastBlock))
+}
+
+// CheckBaseBlockWith is CheckBaseBlock with the difficulty's anchor read
+// from times (stage 3E section 4.2): a sync batch's block k+1 is judged
+// before block k is stored, with ChainTimes over the batch's earlier blocks
+// above StoredTimes of our tip. An ErrAnchorUnavailable from times refuses
+// the block; an error wrapping ErrLocalStorage is a local fault.
+func CheckBaseBlockWith(newBlock Block, lastBlock Block, forceShouldCheck bool, times TimeSource) (tree *transactionsPool.MerkleTree, err error) {
 	var built *transactionsPool.MerkleTree
 	if gerr := GuardLocalFault(func() {
-		tree, err = checkBaseBlock(newBlock, lastBlock, forceShouldCheck, &built)
+		tree, err = checkBaseBlock(newBlock, lastBlock, forceShouldCheck, times, &built)
 	}); gerr != nil {
 		if built != nil {
 			built.Destroy()
@@ -290,7 +306,7 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (tre
 
 // checkBaseBlock is CheckBaseBlock without the guard; built receives the
 // merkle tree as soon as it exists, so the guard can release it.
-func checkBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool, built **transactionsPool.MerkleTree) (*transactionsPool.MerkleTree, error) {
+func checkBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool, times TimeSource, built **transactionsPool.MerkleTree) (*transactionsPool.MerkleTree, error) {
 	blockHeight := newBlock.GetHeader().Height
 	if newBlock.GetBlockSupply() > common.MaxTotalSupply {
 		return nil, fmt.Errorf("supply is too high")
@@ -309,6 +325,16 @@ func checkBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool, buil
 	if newBlock.GetHeader().Height > 0 && !bytes.Equal(lastBlock.BlockHash.GetBytes(), newBlock.GetHeader().PreviousHash.GetBytes()) {
 		logger.GetLogger().Println("lastBlock.BlockHash", lastBlock.BlockHash.GetHex(), newBlock.GetHeader().PreviousHash.GetHex())
 		return nil, fmt.Errorf("last block hash not match to one stored in new block")
+	}
+	// The declared difficulty is the one the controller derives from the
+	// parent and one ancestor timestamp (stage 3E section 4) - judged before
+	// the lottery, which runs at it. Without this a producer could declare
+	// an arbitrarily low difficulty (consensus). Genesis has no parent to
+	// derive one from (InitGenesis checks it against itself).
+	if blockHeight > 0 {
+		if err := checkDeclaredDifficulty(newBlock, lastBlock, times); err != nil {
+			return nil, err
+		}
 	}
 	// The block nonce wins the lottery (F-CONS-01) - the precheck, with the
 	// largest bonus the block could have (stage 3E section 1.5); block
@@ -395,19 +421,6 @@ func checkBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool, buil
 	err = validateBlockTimestamp(newBlock, lastBlock, forceShouldCheck)
 	if err != nil {
 		return nil, err
-	}
-	// Recompute the expected difficulty from the parent block and the committed
-	// timestamps and reject any block that declares a different value. Without
-	// this a producer could declare an arbitrarily low difficulty (consensus).
-	// Genesis has no parent to derive a difficulty from (InitGenesis checks it
-	// against itself); every later block must match its parent's.
-	if blockHeight > 0 && !ValidDifficulty(
-		newBlock.GetHeader().Difficulty,
-		lastBlock.GetHeader().Difficulty,
-		lastBlock.GetBlockTimeStamp(),
-		newBlock.GetBlockTimeStamp(),
-	) {
-		return nil, fmt.Errorf("declared difficulty does not match expected difficulty derived from parent block")
 	}
 	// Signature-scheme changes are judged against the PARENT block's config,
 	// on every path (S3-06): neither the node's own config nor IsSyncing - which

@@ -92,16 +92,14 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	staked, rewarded := GetSupplyInStakedAccounts()
 	parent := parentAt(t, p-1)
 	parent.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	parent.BaseBlock.BaseHeader.Difficulty = 1
+	parent.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	parent.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	parent.BaseBlock.PriceOracleData, parent.BaseBlock.RandOracleData = []byte{}, []byte{}
 	var err error
 	if parent.BlockHash, err = parent.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := parent.StoreBlock(); err != nil {
-		t.Fatal(err)
-	}
+	storeWithAnchors(t, &parent)
 	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
 		if err := store(p - 1); err != nil {
 			t.Fatal(err)

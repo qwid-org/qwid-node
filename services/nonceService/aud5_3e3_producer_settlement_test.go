@@ -120,7 +120,13 @@ func TestOwnCandidateCheckedWithItsSettlement(t *testing.T) {
 	}
 
 	nonce, _ := c.ownNonce()
-	bl, s, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, tip, nil, nil)
+	var s blocks.AttestationSettlement
+	bl, err := untilWinning(t, func() (blocks.Block, error) {
+		var bl blocks.Block
+		var err error
+		bl, s, err = services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, tip, nil, nil)
+		return bl, err
+	})
 	if err != nil {
 		t.Fatalf("no candidate was built: %v", err)
 	}

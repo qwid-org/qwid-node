@@ -189,7 +189,7 @@ func (c *switchChain) sealParent(t *testing.T) {
 	staked, rewarded := GetSupplyInStakedAccounts()
 	grand := parentAt(t, c.p-2)
 	grand.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	grand.BaseBlock.BaseHeader.Difficulty = 1
+	grand.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	grand.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	grand.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
 	grand.BaseBlock.PriceOracleData, grand.BaseBlock.RandOracleData = []byte{}, []byte{}
@@ -197,9 +197,7 @@ func (c *switchChain) sealParent(t *testing.T) {
 	if grand.BlockHash, err = grand.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := grand.StoreBlock(); err != nil {
-		t.Fatal(err)
-	}
+	storeWithAnchors(t, &grand)
 	storeNative(t, c.p-2)
 	if err := PersistEVMState(c.p - 2); err != nil {
 		t.Fatal(err)

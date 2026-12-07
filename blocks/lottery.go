@@ -119,22 +119,22 @@ func CheckLotteryWeighted(newBlock, parent Block, q int64) error {
 }
 
 // WinningSecond returns the earliest second in [from, to] - after the parent's
-// - in which delegated wins the lottery at height, with the difficulty that
-// second implies, under the attestation bonus q of the block it would build
-// (its candidate settlement's Q; an upper bound in ProducerMayTry).
-func WinningSecond(parent Block, delegated common.Address, height, from, to, q int64) (int64, int32, bool) {
+// - in which delegated wins the lottery at height at difficulty d, under the
+// attestation bonus q of the block it would build (its candidate
+// settlement's Q; an upper bound in ProducerMayTry). d is the block's one
+// difficulty (NextDifficulty, stage 3E section 4): it does not depend on
+// the second stamped.
+func WinningSecond(parent Block, delegated common.Address, height, from, to, q int64, d int32) (int64, bool) {
 	pts := parent.GetBlockTimeStamp()
 	if from <= pts {
 		from = pts + 1
 	}
-	pd := parent.GetHeader().Difficulty
 	for s := from; s <= to; s++ {
-		d := AdjustDifficulty(pd, s-pts)
 		if validProofWithBonus(lotteryHash(NonceMessage(s, delegated, parent, height)), d, q) {
-			return s, d, true
+			return s, true
 		}
 	}
-	return 0, 0, false
+	return 0, false
 }
 
 // BetterAtEqualHeight orders two blocks of the same height on the same parent:

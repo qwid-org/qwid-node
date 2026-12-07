@@ -3,6 +3,7 @@ package syncServices
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -171,9 +172,18 @@ func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 // parent, which the answer to the fork request supplies. It travels with the
 // fork request, because that answer lies at or below our height by design and
 // so cannot show by itself that the branch is longer than ours.
+//
+// deferred are the run's lowest headers (at most common.DifficultyWindow,
+// above the anchor, in height order) whose difficulty could not be judged:
+// their anchors lie below the run, on the peer's branch (stage 3E section
+// 4.2, E2). Every other check passed; tip counts them provisionally. The
+// join re-judges them with the answer's run below them (branchTipFrom) and
+// cuts tip below the first that fails; nothing that moves state reads an
+// unjudged difficulty.
 type branchEvidence struct {
-	anchor blocks.Block
-	tip    int64
+	anchor   blocks.Block
+	tip      int64
+	deferred []blocks.Block
 }
 
 // stakeSnapshots caches our staking snapshots for one branch walk.
@@ -197,11 +207,32 @@ func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
 	return s
 }
 
+// linkState is linkedHeader's verdict.
+type linkState int
+
+const (
+	// notLinked: the header fails a check, or cannot be judged on our state.
+	notLinked linkState = iota
+	// linked: every check passed.
+	linked
+	// linkedDeferred: every check passed but the difficulty, whose anchor
+	// the time source does not hold (blocks.ErrAnchorUnavailable) - a header
+	// low in a run whose first parent is not ours (stage 3E section 4.2).
+	// Only branchTipFrom's deeper-fork walk may count it, and only for the
+	// lowest common.DifficultyWindow headers of the run.
+	linkedDeferred
+)
+
+// anchorTimes is blocks.StoredTimes; a variable so tests can make our stored
+// chain unable to answer.
+var anchorTimes = blocks.StoredTimes
+
 // linkedHeader reports whether block, at index on top of parent, extends an
 // authentic branch: authenticBatchHeader (hash, link, transaction list,
 // producer signature) plus the stateless lottery rules - a timestamp after the
-// parent's and not ahead of our clock, the difficulty that follows from the
-// parent's, and a nonce that wins at it, counting only the attester stake we
+// parent's and not ahead of our clock, the difficulty the controller derives
+// from the parent's and the anchor times holds (stage 3E section 4), and a
+// nonce that wins at it, counting only the attester stake we
 // authenticated (lotteryEvidenceHolds) - and a producer eligible in OUR
 // staking snapshot near index-1 (blocks.ProducerEligibleIn). Without that
 // last rule any registered key - Sybil keys over all 255 delegated ids - could
@@ -209,22 +240,42 @@ func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
 // in for the branch's own state, which we do not have; fork adoption is
 // shallow (common.MaxForkRewindDepth), so the two differ little, and a header
 // with no snapshot of ours within MinNumberOfBlocksInStake ends the walk.
-func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeSnapshots) bool {
+//
+// A difficulty whose anchor times does not hold gives linkedDeferred (every
+// other check passed); a failed read of our own storage for it links
+// nothing and charges nobody.
+func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeSnapshots, times blocks.TimeSource) linkState {
 	if !authenticBatchHeader(block, index, parent) {
-		return false
+		return notLinked
 	}
 	snap := snaps.near(index - 1)
 	if snap == nil || blocks.ProducerEligibleIn(snap, block) != nil {
-		return false
+		return notLinked
 	}
 	ts := block.GetBlockTimeStamp()
 	if ts <= parent.GetBlockTimeStamp() || ts > common.GetCurrentTimeStampInSecond()+common.MaxBlockForwardInTime {
-		return false
+		return notLinked
 	}
-	if !blocks.ValidDifficulty(block.GetHeader().Difficulty, parent.GetHeader().Difficulty, parent.GetBlockTimeStamp(), ts) {
-		return false
+	deferred := false
+	want, err := blocks.NextDifficulty(parent, times)
+	switch {
+	case errors.Is(err, blocks.ErrLocalStorage):
+		noteSyncLocalFault(err)
+		return notLinked
+	case errors.Is(err, blocks.ErrAnchorUnavailable):
+		deferred = true
+	case err != nil:
+		return notLinked
+	case want != block.GetHeader().Difficulty:
+		return notLinked
 	}
-	return lotteryEvidenceHolds(block, parent, snap)
+	if !lotteryEvidenceHolds(block, parent, snap) {
+		return notLinked
+	}
+	if deferred {
+		return linkedDeferred
+	}
+	return linked
 }
 
 // lotteryEvidenceHolds is blocks.CheckLotteryEvidence (AUD5-3A-5, DELTA-03;
@@ -265,6 +316,10 @@ func judgeLotteryEvidence(block, parent blocks.Block, snap *account.StakingSnaps
 // evidence that makes the node "behind" (common.SetVerifiedAhead, audit
 // 2026-12-05 NETWORK-01). bodies are the transaction hashes those verified
 // headers list - the bodies whose arrival is progress on them.
+//
+// The difficulty anchors come from the run, then our stored chain below h+1
+// (stage 3E section 4.2); a header whose difficulty cannot be judged there
+// ends the run - nothing is deferred on our own chain (ruling R4).
 func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64, bodies []common.Hash) {
 	start := -1
 	for i, index := range indices {
@@ -280,10 +335,11 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 	if err != nil {
 		return h, nil
 	}
+	below := anchorTimes(parent)
 	snaps := stakeSnapshots{}
 	top = h
 	for i := start; i < len(blcks) && indices[i] == top+1; i++ {
-		if !linkedHeader(blcks[i], indices[i], parent, snaps) {
+		if linkedHeader(blcks[i], indices[i], parent, snaps, blocks.ChainTimes(blcks[start:i], below)) != linked {
 			break
 		}
 		top, parent = indices[i], blcks[i]
@@ -297,35 +353,107 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 // returns the highest height reached - joined with carried evidence when the
 // walk meets it: either the batch holds the carried anchor itself, or the
 // anchor sits right on top of the walk's last block.
-func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence) int64 {
+//
+// Difficulty anchors (stage 3E section 4.2): the walk's own headers, then
+// below. below is our stored chain under blcks[from] when its parent is our
+// block (a verified fork block); nil for a run whose first parent is not
+// ours (a deeper fork), where nothing below the run is known: there the
+// lowest common.DifficultyWindow headers above blcks[from] may be linked
+// with their difficulty deferred, and they are returned. At the join the
+// carried anchor (when it lies on top of the walk) and the carried deferred
+// headers are judged again, on the walk's run below them: the carried tip
+// counts only while all of them pass - the first that fails cuts it below
+// itself, and a carried anchor that fails drops the carried evidence. A
+// header still undecidable there counts as failed, unless this walk is a
+// deeper one and it is among its own lowest headers (then it is deferred
+// again, with the new evidence).
+func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence, below blocks.TimeSource) (tip int64, deferred []blocks.Block) {
 	snaps := stakeSnapshots{}
+	deeper := below == nil
+	lowest := indices[from]
+	// accept judges b at height h on chain's last block, with the anchors
+	// chain holds and then below.
+	accept := func(chain []blocks.Block, b blocks.Block, h int64) bool {
+		switch linkedHeader(b, h, chain[len(chain)-1], snaps, blocks.ChainTimes(chain, below)) {
+		case linked:
+			return true
+		case linkedDeferred:
+			if deeper && h <= lowest+common.DifficultyWindow {
+				deferred = append(deferred, b)
+				return true
+			}
+		}
+		return false
+	}
 	i := from
-	for i+1 < len(blcks) && indices[i+1] == indices[i]+1 && linkedHeader(blcks[i+1], indices[i+1], blcks[i], snaps) {
+	for i+1 < len(blcks) && indices[i+1] == indices[i]+1 && accept(blcks[from:i+1], blcks[i+1], indices[i+1]) {
 		i++
 	}
-	tip := indices[i]
+	tip = indices[i]
 	if carried == nil {
-		return tip
+		return tip, deferred
 	}
 	a := carried.anchor.GetHeader().Height
+	var chain, rejudge []blocks.Block
 	switch {
-	case a >= indices[from] && a <= tip:
-		if bytes.Equal(blcks[i-int(tip-a)].BlockHash.GetBytes(), carried.anchor.BlockHash.GetBytes()) {
-			return max(tip, carried.tip)
+	case a >= lowest && a <= tip:
+		at := from + int(a-lowest)
+		if !bytes.Equal(blcks[at].BlockHash.GetBytes(), carried.anchor.BlockHash.GetBytes()) {
+			return tip, deferred
 		}
+		chain = append([]blocks.Block{}, blcks[from:at+1]...)
+		rejudge = carried.deferred
 	case a == tip+1:
-		if linkedHeader(carried.anchor, a, blcks[i], snaps) {
-			return max(tip, carried.tip)
-		}
+		chain = append([]blocks.Block{}, blcks[from:i+1]...)
+		rejudge = append([]blocks.Block{carried.anchor}, carried.deferred...)
+	default:
+		return tip, deferred
 	}
-	return tip
+	reached := chain[len(chain)-1].GetHeader().Height
+	for _, b := range rejudge {
+		h := reached + 1
+		if b.GetHeader().Height != h || !accept(chain, b, h) {
+			break
+		}
+		chain = append(chain, b)
+		reached = h
+	}
+	if reached < a {
+		// The carried anchor itself fails: the carried evidence proves nothing.
+		return tip, deferred
+	}
+	if reached == a+int64(len(carried.deferred)) {
+		return max(tip, carried.tip), deferred
+	}
+	// A carried deferred header fails: the carried branch is judged only up
+	// to the header below it.
+	return max(tip, reached), deferred
 }
 
 // evidenceFrom is the branch evidence a batch shows from blcks[from] up,
-// joined with what an earlier step of the fork walk carried.
+// joined with what an earlier step of the fork walk carried. blcks[from]'s
+// parent is not ours (a deeper fork): its lowest headers' difficulty is
+// deferred (branchTipFrom).
 func evidenceFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence) *branchEvidence {
-	return &branchEvidence{anchor: blcks[from], tip: branchTipFrom(blcks, indices, from, carried)}
+	tip, deferred := branchTipFrom(blcks, indices, from, carried, nil)
+	return &branchEvidence{anchor: blcks[from], tip: tip, deferred: deferred}
 }
+
+// storedTimesBelow is the time source of our stored chain up to height: the
+// anchors of a run whose first parent is our block at height. A block we
+// cannot load answers every height with a local fault.
+func storedTimesBelow(height int64) blocks.TimeSource {
+	parent, err := blocks.LoadBlock(height)
+	if err != nil {
+		return unreadableTimes{fmt.Errorf("%w: loading our block %d: %v", blocks.ErrLocalStorage, height, err)}
+	}
+	return anchorTimes(parent)
+}
+
+// unreadableTimes answers every height with err.
+type unreadableTimes struct{ err error }
+
+func (u unreadableTimes) TimestampAt(int64) (int64, error) { return 0, u.err }
 
 // forkTooDeep: a fork whose common ancestor with us, index-1 or lower, lies
 // more than common.MaxForkRewindDepth below our tip h is never adopted
