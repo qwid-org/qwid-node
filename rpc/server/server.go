@@ -589,7 +589,9 @@ func handleMINE(line []byte, reply *[]byte) {
 			nonceServices.InitNonceService()
 			go nonceServices.StartSubscribingNonceMsgSelf()
 			// Stage 3B: no nonce-topic dial to tcpip.MyIP - the
-			// handshake refuses this node's own key there.
+			// handshake refuses this node's own key there. The node's
+			// own blocks come back to it over the self-nonce link
+			// (services.BroadcastBlock, ruling R18).
 		})
 		if bytes.Equal(ip[:], []byte{0, 0, 0, 0}) == false {
 			go nonceServices.StartSubscribingNonceMsg(ip)

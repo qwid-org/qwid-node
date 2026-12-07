@@ -81,7 +81,8 @@ presenting this node's own public key is refused (`ErrHandshakeSelf`, no
 penalty). On the self-nonce topic the peer MUST present it (NETWORK-04, as
 today). The node's own dials to `tcpip.MyIP` on the nonce, transaction and sync
 topics (`cmd/mining/main.go:274-277`) are removed: no service unicasts to itself
-on those topics, and broadcasts already skip our own listener.
+on those topics, and broadcasts already skip our own listener. (False as written:
+the produced block was unicast to the own dial - see "As built", ruling R18.)
 
 **Transcript.** Both sides sign, with the node key as today,
 
@@ -313,6 +314,16 @@ Where the code at 8cdfe69 differs from the text above (CLAUDE.md describes the c
   refusal class), 10 min, 4096 entries; a charged refusal of a source banned for it is always logged.
   The RPC `MINE` handler's own dial on the nonce topic is removed with the three in `cmd/mining`. A
   failed in-loop re-dial (dial, handshake, keys, wrap) unregisters the old, closed stream.
+- Section 1, the premise "no service unicasts to itself on those topics" was FALSE (final review C1):
+  `services.BroadcastBlock` unicast the produced block to every key of the nonce topic, the node's own
+  dial included, and only the `bl` handler applies a live block - with the dial removed a producer
+  never applied its own block (a lone validator stayed at height 0). Ruling R18: `BroadcastBlock` also
+  sends the block to this node over the self-nonce link (`services.SendSelfNonce(MyIPSelfNonce, ...)`,
+  topic SS, the link of the node's own nonces, same frame cap `MaxMsgSizeNonce`, same handler
+  `nonceService.OnMessage`); the self dial on the nonce topic stays removed. The `bl` handler sends no
+  block on, so with peers the node gets its block once; a second copy at a height it holds is ignored.
+  A node whose self-nonce link is down neither receives its own nonces nor applies its own blocks (it
+  learns them through sync).
 - Section 3 (ruling R15): the 8 reserved slots are for `WHITELIST_IP`, CLI peers and the node's own
   addresses only (`isConfiguredSource` / `IsSelfIP`), not for every peer we hold an outbound sync
   connection to - peer discovery can make us dial a remote party's address. `IsOperatorChosenSource`

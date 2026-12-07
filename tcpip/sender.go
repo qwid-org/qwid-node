@@ -498,14 +498,18 @@ func SenderCountForTest() int {
 }
 
 // ConnectForTest registers conn as the send path under key on topic, its
-// source trusted, as an authenticated connection would be; remove closes and
-// unregisters it. For tests of other packages that read send queues.
+// source trusted and listed among the topic's peers (GetPeersConnected), as
+// an authenticated connection would be; remove closes and unregisters it.
+// For tests of other packages that read send queues.
 func ConnectForTest(topic [2]byte, key [4]byte, conn net.Conn) (remove func()) {
 	PeersMutex.Lock()
 	if tcpConnections[topic] == nil {
 		tcpConnections[topic] = map[[4]byte]net.Conn{}
 	}
 	tcpConnections[topic][key] = conn
+	var topicKey [6]byte
+	copy(topicKey[:], append(topic[:], key[:]...))
+	peersConnected[topicKey] = topic
 	validPeersConnected[canonicalIP(key)] = 3
 	PeersMutex.Unlock()
 	return func() {

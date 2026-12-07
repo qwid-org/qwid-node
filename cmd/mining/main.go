@@ -273,8 +273,11 @@ func main() {
 	})
 	// Stage 3B: no dials to tcpip.MyIP on the nonce, transaction and sync
 	// topics. Handshake v2 refuses this node's own key on every topic but
-	// the self-nonce one (ErrHandshakeSelf), nothing unicasts to MyIP on
-	// them, and broadcasts skip our own address.
+	// the self-nonce one (ErrHandshakeSelf), and broadcasts skip our own
+	// address. What used to come back over the own nonce-topic dial - the
+	// block this node produces, which only the `bl` handler applies - now
+	// travels to this node over the self-nonce link (services.BroadcastBlock,
+	// ruling R18).
 
 	time.Sleep(time.Second)
 

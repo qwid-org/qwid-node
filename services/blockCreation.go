@@ -282,6 +282,31 @@ func SendNonce(ip [4]byte, nb []byte) {
 
 }
 
+// SendSelfNonce puts nb, addressed to ip, on the self-nonce send channel.
+// Unlike nonceService.SendSelf it waits for the channel's lock instead of
+// giving up when the nonce loop holds it: a produced block must not be lost
+// to a momentary collision with a nonce.
+func SendSelfNonce(ip [4]byte, nb []byte) bool {
+	nb = append(ip[:], nb...)
+	SendMutexSelfNonce.Lock()
+	defer SendMutexSelfNonce.Unlock()
+	select {
+	case SendChanSelfNonce <- nb:
+		return true
+	default:
+		logger.GetLogger().Println("SendSelfNonce: channel full, dropping message")
+		return false
+	}
+}
+
+// BroadcastBlock sends a block this node produced to every peer on the
+// nonce topic and to this node itself over the self-nonce link (stage 3B,
+// ruling R18). A live block is applied only by the `bl` handler, so the
+// producer applies its own block when it comes back on that link - the one
+// that carries its own nonces. Before stage 3B the node's own dial on the
+// nonce topic brought it back; handshake v2 refuses our own key there. A
+// node whose self-nonce link is down neither receives its own nonces nor
+// applies its own blocks (it learns them through sync).
 func BroadcastBlock(bl blocks.Block) {
 	atm := GenerateBlockMessage(bl)
 	nb := atm.GetBytes()
@@ -291,6 +316,7 @@ func BroadcastBlock(bl blocks.Block) {
 		copy(ip[:], topicip[2:])
 		SendNonce(ip, nb)
 	}
+	SendSelfNonce(tcpip.MyIPSelfNonce, nb)
 }
 
 // randaoForBlock produces this node's RANDAO fields for its block at height on
