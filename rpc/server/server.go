@@ -584,7 +584,8 @@ func handleMINE(line []byte, reply *[]byte) {
 		started := startMiningOnce(func() {
 			nonceServices.InitNonceService()
 			go nonceServices.StartSubscribingNonceMsgSelf()
-			go nonceServices.StartSubscribingNonceMsg(tcpip.MyIP)
+			// Stage 3B: no nonce-topic dial to tcpip.MyIP - the
+			// handshake refuses this node's own key there.
 		})
 		if bytes.Equal(ip[:], []byte{0, 0, 0, 0}) == false {
 			go nonceServices.StartSubscribingNonceMsg(ip)

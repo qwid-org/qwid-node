@@ -325,9 +325,11 @@ func Accept(topic [2]byte, conn *net.TCPListener) (*net.TCPConn, error) {
 	}
 	go func() {
 		defer releaseHandshake(ip)
-		if err := completeInboundHandshake(topic, tcpConn, ip); err != nil {
-			logger.GetLogger().Println(err)
-		}
+		// completeInboundHandshake logs its own failures: a handshake
+		// refusal through the per-source limiter (logHandshakeRefusal), so
+		// a peer on another version redialling every few seconds does not
+		// flood the log.
+		_ = completeInboundHandshake(topic, tcpConn, ip)
 	}()
 	return tcpConn, nil
 }
@@ -340,19 +342,23 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 	// goroutine alone and is not reachable by any other (LoopSend, the receive
 	// loop in StartNewConnection, etc.) until publishAcceptedConn below runs —
 	// so there is no reader/writer racing the handshake frames on this stream.
-	self, idErr := activeWalletIdentity()
+	self, idErr := localHandshakeIdentity()
 	if idErr != nil {
 		logger.GetLogger().Println("handshake: cannot build identity:", idErr)
 		tcpConn.Close()
 		return fmt.Errorf("handshake identity unavailable")
 	}
-	peerID, sKeys, hsErr := HandshakeResponder(tcpConn, self)
+	peerID, sKeys, hsErr := HandshakeResponder(tcpConn, self, topic)
 	if hsErr != nil {
-		logger.GetLogger().Println("inbound handshake failed:", hsErr)
 		tcpConn.Close()
-		// Ban only authenticated protocol abuse. A peer that disconnects during
-		// handshake may simply have restarted or lost connectivity.
-		if isHandshakeProtocolViolation(hsErr) {
+		logHandshakeRefusal(ip, hsErr)
+		// Stage 3B: only a signature that fails under the presented key and
+		// an oversized frame charge the peer (typed, handshakePenalised).
+		// Another version, topic, network or KEM, a self-presentation, a
+		// malformed field or a transport failure charge nobody: the peer
+		// may be an honest node on another release or network, or may
+		// simply have restarted.
+		if handshakePenalised(hsErr) {
 			BanIP(ip)
 		}
 		return fmt.Errorf("inbound handshake failed: %w", hsErr)
@@ -364,9 +370,13 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 	// arrives from the router's address, and another node behind the same
 	// NAT shares ours). Another node is refused: closed, not published, not
 	// banned (an honest old binary may dial it).
+	// Since stage 3B the handshake refuses such a peer itself
+	// (ErrHandshakeNotSelf); this check stays as defence in depth.
 	if topic == SelfNonceTopic && !bytes.Equal(peerID.GetBytes(), self.Address.GetBytes()) {
 		tcpConn.Close()
-		return fmt.Errorf("self-nonce connection from another node %x refused", peerID.GetBytes())
+		err := fmt.Errorf("self-nonce connection from another node %x refused", peerID.GetBytes())
+		logger.GetLogger().Println(err)
+		return err
 	}
 
 	// TCP-specific options must be set on the raw *net.TCPConn before it is

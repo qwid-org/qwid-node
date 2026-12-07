@@ -2,9 +2,9 @@ package tcpip
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
@@ -58,13 +58,15 @@ func TestSelfNonceRefusesOtherNode(t *testing.T) {
 	isolateConnMaps(t)
 	src := [4]byte{198, 51, 100, 7} // e.g. the router of a hairpin NAT
 	c, res := acceptOne(t, SelfNonceTopic, src)
-	if _, _, err := HandshakeInitiator(c, newTestIdentity(t)); err != nil {
-		t.Fatalf("handshake itself should complete: %v", err)
+	// Stage 3B: the handshake itself refuses another node on SS, before
+	// any KEM work or signature (ErrHandshakeNotSelf).
+	if _, _, err := HandshakeInitiator(c, newTestIdentity(t), SelfNonceTopic); err == nil {
+		t.Fatal("another node's self-nonce handshake completed")
 	}
 	select {
 	case err := <-res:
-		if err == nil || !strings.Contains(err.Error(), "self-nonce connection from another node") {
-			t.Fatalf("inbound self-nonce handshake by another node: err = %v", err)
+		if !errors.Is(err, ErrHandshakeNotSelf) {
+			t.Fatalf("inbound self-nonce handshake by another node: err = %v, want ErrHandshakeNotSelf", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("handshake did not finish")
@@ -93,7 +95,7 @@ func TestSelfNonceAcceptsSelf(t *testing.T) {
 	}
 	for _, src := range [][4]byte{{127, 0, 0, 1}, {198, 51, 100, 8}} {
 		c, res := acceptOne(t, SelfNonceTopic, src)
-		if _, _, err := HandshakeInitiator(c, self); err != nil {
+		if _, _, err := HandshakeInitiator(c, self, SelfNonceTopic); err != nil {
 			t.Fatalf("self handshake from %v: %v", src, err)
 		}
 		select {
@@ -132,12 +134,9 @@ func TestSelfNonceDialRefusesOtherNode(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		if _, _, err := HandshakeResponder(c, other); err != nil {
-			closed <- err
-			return
-		}
-		c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		_, err = c.Read(make([]byte, 1))
+		// Stage 3B: the other node's responder refuses our key on SS
+		// itself, before answering.
+		_, _, err = HandshakeResponder(c, other, SelfNonceTopic)
 		closed <- err
 	}()
 	recv := make(chan []byte, 4)
@@ -148,8 +147,8 @@ func TestSelfNonceDialRefusesOtherNode(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("self-nonce dial answered by another node did not end")
 	}
-	if err := <-closed; err != io.EOF {
-		t.Fatalf("the other node's end saw %v, want EOF (connection closed)", err)
+	if err := <-closed; !errors.Is(err, ErrHandshakeNotSelf) {
+		t.Fatalf("the other node's responder returned %v, want ErrHandshakeNotSelf", err)
 	}
 	if keys := selfNonceKeys(); len(keys) != 0 {
 		t.Fatalf("self-nonce link to another node registered under %v", keys)
@@ -232,7 +231,7 @@ func TestBannedSourceAdmittedForOwnSelfNonceLink(t *testing.T) {
 		if err := <-res; err != nil {
 			return err
 		}
-		_, _, err = HandshakeInitiator(c, id)
+		_, _, err = HandshakeInitiator(c, id, topic)
 		return err
 	}
 	if err := accept(SyncTopic, self); err == nil {
@@ -283,6 +282,7 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 		<-ChanPeer
 	}
 	foreign := newTestIdentity(t)
+	foreignErr := make(chan error, 1)
 	go func() {
 		// First dial: answered by this node, then a stream of records that
 		// do not decrypt - read errors, which make the loop re-dial.
@@ -291,7 +291,7 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		if _, _, err := HandshakeResponder(c, self); err != nil {
+		if _, _, err := HandshakeResponder(c, self, SelfNonceTopic); err != nil {
 			return
 		}
 		junk := make([]byte, 4+64)
@@ -307,9 +307,9 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 			return
 		}
 		defer c2.Close()
-		HandshakeResponder(c2, foreign)
-		c2.SetReadDeadline(time.Now().Add(3 * time.Second))
-		c2.Read(make([]byte, 1))
+		// Stage 3B: the other node refuses our key on SS itself.
+		_, _, err = HandshakeResponder(c2, foreign, SelfNonceTopic)
+		foreignErr <- err
 	}()
 	recv := make(chan []byte, 8)
 	done := make(chan struct{})
@@ -327,6 +327,14 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 			if bytes.Equal(d, want) {
 				if keys := selfNonceKeys(); len(keys) != 0 {
 					t.Fatalf("refused re-dial left a registration under %v", keys)
+				}
+				select {
+				case err := <-foreignErr:
+					if !errors.Is(err, ErrHandshakeNotSelf) {
+						t.Fatalf("the other node's responder returned %v, want ErrHandshakeNotSelf", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("the other node's responder did not end")
 				}
 				return
 			}

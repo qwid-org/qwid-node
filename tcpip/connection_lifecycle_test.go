@@ -2,6 +2,8 @@ package tcpip
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -139,17 +141,35 @@ func TestBeginDialDeduplicatesTopicAndIP(t *testing.T) {
 	endDial(topic, ip)
 }
 
-func TestHandshakeViolationClassification(t *testing.T) {
-	if isHandshakeProtocolViolation(errors.New("read: connection reset by peer")) {
-		t.Fatal("transport reset must not be classified as protocol abuse")
+// Stage 3B: only a signature that does not verify under the presented key
+// and an oversized handshake frame charge the peer, matched by type, never by
+// the text of an error.
+func TestHandshakePenaltyOnlyForSignatureAndOversize(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("handshake: responder: %w", ErrHandshakeSignature),
+		fmt.Errorf("handshake: %w: 16385 > 16384", ErrHandshakeFrameTooLarge),
+	} {
+		if !handshakePenalised(err) {
+			t.Fatalf("%v must charge the peer", err)
+		}
 	}
-	if isHandshakeProtocolViolation(errors.New("EOF")) {
-		t.Fatal("EOF must not be classified as protocol abuse")
-	}
-	if !isHandshakeProtocolViolation(errors.New("handshake: responder signature invalid")) {
-		t.Fatal("invalid signature must be classified as protocol abuse")
-	}
-	if !isHandshakeProtocolViolation(errors.New("handshake: frame length 99999 exceeds max 1024")) {
-		t.Fatal("oversized handshake frame must be classified as protocol abuse")
+	for _, err := range []error{
+		nil,
+		io.EOF,
+		errors.New("read: connection reset by peer"),
+		errors.New("handshake: responder signature invalid"), // text alone charges nobody
+		errors.New("handshake: frame length 99999 exceeds max 1024"),
+		fmt.Errorf("x: %w", ErrHandshakeVersion),
+		fmt.Errorf("x: %w", ErrHandshakeTopic),
+		fmt.Errorf("x: %w", ErrHandshakeNetwork),
+		fmt.Errorf("x: %w", ErrHandshakeKEM),
+		fmt.Errorf("x: %w", ErrHandshakeSelf),
+		fmt.Errorf("x: %w", ErrHandshakeNotSelf),
+		fmt.Errorf("x: %w", ErrHandshakeMalformed),
+		fmt.Errorf("x: %w", ErrHandshakeNoChainTag),
+	} {
+		if handshakePenalised(err) {
+			t.Fatalf("%v must not charge the peer", err)
+		}
 	}
 }

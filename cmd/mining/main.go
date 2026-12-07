@@ -271,10 +271,10 @@ func main() {
 	go tcpip.SuperviseSelfNonceLink(selfLinkTicker.C, selfLinkDone, func() {
 		go nonceService.StartSubscribingNonceMsgSelf()
 	})
-	go nonceService.StartSubscribingNonceMsg(tcpip.MyIP)
-
-	go transactionServices.StartSubscribingTransactionMsg(tcpip.MyIP)
-	go syncServices.StartSubscribingSyncMsg(tcpip.MyIP)
+	// Stage 3B: no dials to tcpip.MyIP on the nonce, transaction and sync
+	// topics. Handshake v2 refuses this node's own key on every topic but
+	// the self-nonce one (ErrHandshakeSelf), nothing unicasts to MyIP on
+	// them, and broadcasts skip our own address.
 
 	time.Sleep(time.Second)
 
@@ -552,9 +552,10 @@ func (d *dialer) connectToPeer(ip [4]byte) {
 // arrive — so once every connection drops, nothing reconnects on its own and the
 // command-line peers are the only route back.
 //
-// The self-connection does not count. It is present on the sync topic even on a
-// node that is completely alone, and counting it made this check answer "we are
-// connected" while the only chain data reaching us was our own.
+// There is no self-connection on the sync topic any more (stage 3B: the
+// handshake refuses this node's own key there); CountPeersOnTopic skips our
+// own addresses all the same, so a stray one could never make a node that is
+// alone answer "we are connected".
 func needsBootstrap() bool {
 	return tcpip.GetPeersCount() == 0 || tcpip.CountPeersOnTopic(tcpip.SyncTopic) == 0
 }

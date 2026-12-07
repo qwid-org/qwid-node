@@ -59,7 +59,7 @@ func TestSilentConnectionsDoNotDelayHonestHandshake(t *testing.T) {
 	}
 	defer honest.Close()
 	start := time.Now()
-	_, _, hsErr := HandshakeInitiator(honest, newTestIdentity(t))
+	_, _, hsErr := HandshakeInitiator(honest, newTestIdentity(t), topic)
 	if el := time.Since(start); hsErr != nil || el > 2*time.Second {
 		t.Fatalf("honest handshake behind 3 silent connections: err=%v after %s", hsErr, el.Truncate(time.Millisecond))
 	}

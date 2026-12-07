@@ -354,7 +354,7 @@ func canonicalIP(ip [4]byte) [4]byte {
 // selfNodeID is the wallet identity handshakes present; a peer whose nodeID
 // equals ours is our own self-connection and never gets a handle.
 func selfNodeID() (common.Address, bool) {
-	id, err := activeWalletIdentity()
+	id, err := localHandshakeIdentity()
 	if err != nil {
 		return common.Address{}, false
 	}

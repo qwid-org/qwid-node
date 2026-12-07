@@ -330,19 +330,24 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// it is not yet reachable by LoopSend (which sends to whatever is already in
 	// tcpConnections[topic]) or by any other receive loop — so there is no
 	// reader/writer racing the handshake frames on this stream.
-	self, idErr := activeWalletIdentity()
+	self, idErr := localHandshakeIdentity()
 	if idErr != nil {
 		logger.GetLogger().Println("handshake: cannot build identity:", idErr)
 		tcpConn.Close()
 		return
 	}
-	peerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self)
+	peerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self, topic)
 	if hsErr != nil {
-		logger.GetLogger().Println("outbound handshake failed with", ipport, ":", hsErr)
 		tcpConn.Close()
-		// Only authenticated protocol abuse is bannable. EOF, reset and timeout
-		// are ordinary transport failures and end this lifecycle without a ban.
-		if isHandshakeProtocolViolation(hsErr) {
+		if errors.Is(hsErr, ErrHandshakeNotSelf) {
+			logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node - link refused (set NODE_IP_SELF_NONCE=127.0.0.1 if this host cannot reach its own public address): %v", ipport, hsErr)
+			return
+		}
+		logger.GetLogger().Println("outbound handshake failed with", ipport, ":", hsErr)
+		// Only a signature that fails under the presented key and an
+		// oversized frame charge the peer (stage 3B, typed). EOF, reset,
+		// timeout and every other refusal end this lifecycle without a ban.
+		if handshakePenalised(hsErr) {
 			BanIP(ip)
 		}
 		return
@@ -543,10 +548,12 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					// receive loop resumes reading from it — otherwise an
 					// unauthenticated stream would be trusted just like the
 					// original, already-handshaken connection.
-					rePeerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self)
-					if hsErr == nil && topic == SelfNonceTopic && !bytes.Equal(rePeerID.GetBytes(), self.Address.GetBytes()) {
-						// NETWORK-04, as on the first dial.
-						logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused", ipport, rePeerID.GetBytes())
+					rePeerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self, topic)
+					if errors.Is(hsErr, ErrHandshakeNotSelf) || hsErr == nil && topic == SelfNonceTopic && !bytes.Equal(rePeerID.GetBytes(), self.Address.GetBytes()) {
+						// NETWORK-04, as on the first dial (the handshake
+						// refuses another node itself since stage 3B; the
+						// id check stays as defence in depth).
+						logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused (%v)", ipport, rePeerID.GetBytes(), hsErr)
 						tcpConn.Close()
 						PeersMutex.Lock()
 						CloseAndRemoveConnection(conn)
@@ -561,7 +568,16 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					if hsErr != nil {
 						logger.GetLogger().Println("re-dial handshake failed with", ipport, ":", hsErr)
 						tcpConn.Close()
-						if isHandshakeProtocolViolation(hsErr) {
+						// The old stream is closed: unregister it, as the
+						// refusal above does. Since stage 3B a self-nonce
+						// address answered by another node ends here (that
+						// node refuses our key and closes); a stale entry
+						// would hide the missing link from the self-nonce
+						// supervisor (selfNonceLinkNeedsDial).
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
+						if handshakePenalised(hsErr) {
 							BanIP(ip)
 						} else {
 							// Transport-level failure, not abuse: retry later.
