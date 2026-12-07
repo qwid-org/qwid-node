@@ -151,10 +151,10 @@ func AuthenticateAttestations(newBlock, lastBlock Block, asOf int64) error {
 	return nil
 }
 
-// AuthorizeAttestationSigners checks rule A4 against the current staking
-// state, which must be the parent's: every attestation is signed by the
-// attester of the account it names (account.IsAttester).
-func AuthorizeAttestationSigners(atts [][]byte, height int64) error {
+// AuthorizeAttestationSigners checks rule A4 against view, the parent's
+// staking state for the attesting block's height: every attestation is
+// signed by the attester of the account it names (account.IsAttester).
+func AuthorizeAttestationSigners(view *account.DelegatedView, atts [][]byte) error {
 	for i, pb := range atts {
 		tx, err := decodeProof(pb)
 		if err != nil {
@@ -164,7 +164,7 @@ func AuthorizeAttestationSigners(atts [][]byte, height int64) error {
 		if err != nil || id <= 0 || id > 255 {
 			return fmt.Errorf("attestation %d names no delegated account", i)
 		}
-		if !account.IsAttester(int(id), tx.GetSenderAddress(), height) {
+		if !view.IsAttester(int(id), tx.GetSenderAddress()) {
 			return fmt.Errorf("attestation %d is not signed by the attester of delegated account %d", i, id)
 		}
 	}
@@ -180,14 +180,21 @@ func AuthorizeAttestationSigners(atts [][]byte, height int64) error {
 // attestation: the candidate carries none rather than one this node could not
 // judge, and the fault is logged at most once a minute.
 func AuthorizedAttestations(atts [][]byte, lastBlock Block, height int64, producerID int) (kept [][]byte) {
-	if err := GuardLocalFault(func() { kept = authorizedAttestations(atts, lastBlock, height, producerID) }); err != nil {
+	return AuthorizedAttestationsOn(account.LiveView(height), atts, lastBlock, producerID)
+}
+
+// AuthorizedAttestationsOn is AuthorizedAttestations judging the signers on
+// view, the parent's staking state for the candidate's height (a producer
+// builds one view per candidate, stage 3E section 2).
+func AuthorizedAttestationsOn(view *account.DelegatedView, atts [][]byte, lastBlock Block, producerID int) (kept [][]byte) {
+	if err := GuardLocalFault(func() { kept = authorizedAttestations(view, atts, lastBlock, producerID) }); err != nil {
 		noteProducerFilterFault(len(atts), "attestation(s)", err)
 		return [][]byte{}
 	}
 	return kept
 }
 
-func authorizedAttestations(atts [][]byte, lastBlock Block, height int64, producerID int) [][]byte {
+func authorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock Block, producerID int) [][]byte {
 	if !common.AttestationsEnabled() {
 		return nil
 	}
@@ -200,6 +207,7 @@ func authorizedAttestations(atts [][]byte, lastBlock Block, height int64, produc
 		return nil
 	}
 	asOf := lastBlock.GetHeader().Height
+	height := view.Height()
 	seen := map[int]struct{}{}
 	used := int64(4)
 	out := make([][]byte, 0, len(atts))
@@ -221,7 +229,7 @@ func authorizedAttestations(atts [][]byte, lastBlock Block, height int64, produc
 		if _, dup := seen[id]; dup {
 			continue
 		}
-		if !account.IsAttester(id, tx.GetSenderAddress(), height) {
+		if !view.IsAttester(id, tx.GetSenderAddress()) {
 			continue
 		}
 		need := int64(len(pb)) + 4

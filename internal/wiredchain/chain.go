@@ -157,6 +157,7 @@ func New(t *testing.T) *Chain {
 	for i := 0; i < 256; i++ {
 		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
 	}
+	account.BumpStakingGeneration()
 	account.ResetOperatorTriggers()
 	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	if err := account.Stake(c.Op.Addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {

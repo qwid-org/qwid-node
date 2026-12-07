@@ -165,11 +165,11 @@ func TestSpareReplacementQuorumUsesEligibleStake(t *testing.T) {
 	stake(2, keyedValidator(t, 2, pubkeys.Slot2), 3*min)
 	primary, spare := liveCfg(t)
 	want := replacementSpare(t)
-	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(101, primary, spare), false, 102); err == nil {
+	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(101, primary, spare), false, account.LiveView(102)); err == nil {
 		t.Fatal("a spare replacement voiding three quarters of the eligible stake's keys passed the quorum")
 	}
 	later := 100 + common.RecoveryCommitMaturityBlocks
-	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(later-1, primary, spare), false, later); err != nil {
+	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(later-1, primary, spare), false, account.LiveView(later)); err != nil {
 		t.Fatalf("the replacement a maturity period later was refused: %v", err)
 	}
 }
@@ -299,7 +299,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 	if ch, err := checkEncryptionSlotChanges(h101, h100); err != nil || !ch[0] || ch[1] {
 		t.Fatalf("the un-pause at 101: changed %v, %v", ch, err)
 	}
-	if err := checkSchemeChangeKeyQuorums(primary, h100, true, 101); err != nil {
+	if err := checkSchemeChangeKeyQuorums(primary, h100, true, account.LiveView(101)); err != nil {
 		t.Fatalf("the un-pause quorum refused keys in force: %v", err)
 	}
 	h102 := blockWithEnc(102, primary, want)
@@ -307,7 +307,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 	if ch, err := checkEncryptionSlotChanges(h102, h101); err != nil || ch[0] || !ch[1] {
 		t.Fatalf("the spare replacement at 102 as a shape: changed %v, %v", ch, err)
 	}
-	if err := checkSchemeChangeKeyQuorums(want, h101, false, 102); err == nil {
+	if err := checkSchemeChangeKeyQuorums(want, h101, false, account.LiveView(102)); err == nil {
 		t.Fatal("a spare replacement right after the un-pause, voiding every validator's primary key, passed the quorum")
 	}
 	if err := checkPauseLeavesRegisteredKey(h102, h101, want, false); err == nil {
@@ -321,7 +321,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 
 	later := 100 + common.RecoveryCommitMaturityBlocks
 	parent := blockWithEnc(later-1, primary, spare)
-	if err := checkSchemeChangeKeyQuorums(want, parent, false, later); err != nil {
+	if err := checkSchemeChangeKeyQuorums(want, parent, false, account.LiveView(later)); err != nil {
 		t.Fatalf("the replacement a maturity period after the keys was refused: %v", err)
 	}
 	hl := blockWithEnc(later, primary, want)

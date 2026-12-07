@@ -147,7 +147,7 @@ func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 	if total != min {
 		t.Fatalf("eligible stake %d, want %d", total, min)
 	}
-	if err := checkUnpauseKeyQuorum(falcon1024(t, false), parent, true, total, stakeAndOperatorOfDelegated(100), hasKey); err == nil {
+	if err := checkUnpauseKeyQuorum(falcon1024(t, false), parent, true, total, stakeAndOperatorOfDelegated(account.LiveView(100)), hasKey); err == nil {
 		t.Fatal("stake of an account that cannot vote carried the un-pause key quorum")
 	}
 }

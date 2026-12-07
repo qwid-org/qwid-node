@@ -151,7 +151,7 @@ func TestZeroStakeOperatorIsRewardedAndCounted(t *testing.T) {
 	if got := stakedBalanceRewards(1, d); got != 800 {
 		t.Fatalf("the delegator got %d, want 800", got)
 	}
-	staked, op := stakeAndOperatorOfDelegated(h)(1)
+	staked, op := stakeAndOperatorOfDelegated(account.LiveView(h))(1)
 	if staked != 2*min || op.ByteValue != a.ByteValue {
 		t.Fatalf("key quorum reads stake %d operator %x, want %d under the departed operator", staked, op.ByteValue[19], 2*min)
 	}
@@ -315,7 +315,7 @@ func TestBlockProducerAcrossAPromotion(t *testing.T) {
 	wantStoredOperators(t, "after block r", a, b, r)
 
 	// Block r+D-2, the old operator's, commits to seed 1.
-	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-3), r+d-2, a, nil, seedOf(1)), Block{}); err != nil {
+	if err := checkBlockProducerLive(randaoBlock(randaoParent(r+d-3), r+d-2, a, nil, seedOf(1)), Block{}); err != nil {
 		t.Fatalf("block r+D-2 by the old operator refused: %v", err)
 	}
 	applyBlock(t, randaoBlock(randaoParent(r+d-3), r+d-2, a, nil, seedOf(1)))
@@ -325,10 +325,10 @@ func TestBlockProducerAcrossAPromotion(t *testing.T) {
 	}
 
 	oldLast := randaoBlock(randaoParent(r+d-2), r+d-1, a, seedOf(1), seedOf(2))
-	if err := checkBlockProducer(oldLast, Block{}); err != nil {
+	if err := checkBlockProducerLive(oldLast, Block{}); err != nil {
 		t.Fatalf("block r+D-1 by the old operator refused: %v", err)
 	}
-	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-2), r+d-1, b, seedOf(1), seedOf(3)), Block{}); err == nil {
+	if err := checkBlockProducerLive(randaoBlock(randaoParent(r+d-2), r+d-1, b, seedOf(1), seedOf(3)), Block{}); err == nil {
 		t.Fatal("block r+D-1 by the new operator accepted")
 	}
 	// Apply block r+D-1 (the old operator's) to the end of the block.
@@ -338,20 +338,20 @@ func TestBlockProducerAcrossAPromotion(t *testing.T) {
 		t.Fatalf("the promotion left the old operator's commitment from %d", h)
 	}
 
-	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-1), r+d, a, seedOf(2), seedOf(4)), Block{}); err == nil {
+	if err := checkBlockProducerLive(randaoBlock(randaoParent(r+d-1), r+d, a, seedOf(2), seedOf(4)), Block{}); err == nil {
 		t.Fatal("block r+D by the old operator accepted")
 	}
-	if err := checkBlockProducer(randaoBlock(randaoParent(r+d-1), r+d, b, nil, seedOf(5)), Block{}); err != nil {
+	if err := checkBlockProducerLive(randaoBlock(randaoParent(r+d-1), r+d, b, nil, seedOf(5)), Block{}); err != nil {
 		t.Fatalf("block r+D by the new operator refused: %v", err)
 	}
-	if checkBlockProducer(randaoBlock(randaoParent(r+d-1), r+d, b, seedOf(2), seedOf(5)), Block{}) == nil {
+	if checkBlockProducerLive(randaoBlock(randaoParent(r+d-1), r+d, b, seedOf(2), seedOf(5)), Block{}) == nil {
 		t.Fatal("the new operator's first block revealed the old operator's seed")
 	}
 	newFirst := randaoBlock(randaoParent(r+d-1), r+d, b, nil, seedOf(5))
 	applyBlock(t, newFirst)
 	wantStoredOperators(t, "after block r+D", b, common.Address{}, 0)
 	// From then on the new operator reveals its own commitments.
-	if err := checkBlockProducer(randaoBlock(randaoParent(r+d), r+d+1, b, seedOf(5), seedOf(6)), Block{}); err != nil {
+	if err := checkBlockProducerLive(randaoBlock(randaoParent(r+d), r+d+1, b, seedOf(5), seedOf(6)), Block{}); err != nil {
 		t.Fatalf("block r+D+1 opening the new operator's commitment refused: %v", err)
 	}
 }
@@ -442,4 +442,10 @@ func TestStateRootCoversTheAccountsRandaoCommitment(t *testing.T) {
 	if root() != base {
 		t.Fatal("the state root is not a function of the staking state")
 	}
+}
+
+// checkBlockProducerLive is checkBlockProducer on a fresh view of the live
+// staking state for b's height, as block application builds it.
+func checkBlockProducerLive(b, p Block) error {
+	return checkBlockProducer(b, p, account.LiveView(b.GetHeader().Height))
 }

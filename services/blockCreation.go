@@ -112,8 +112,11 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// (docs/SPEC_attestation_difficulty.md), so the winning second depends on
 	// them. Only proofs whose signers still operate their delegated accounts:
 	// a stale one would get every candidate rejected (AuthorizedOracleProofs).
-	oracleProofs := blocks.AuthorizedOracleProofs(oracles.GenerateOracleProofs(heightTransaction), lastBlock)
-	attestations := blocks.AuthorizedAttestations(oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID)
+	// One view of the staking state (the tip's, the candidate's parent) for
+	// every staking question of this candidate (stage 3E section 2).
+	view := account.LiveView(heightTransaction)
+	oracleProofs := blocks.AuthorizedOracleProofsOn(view, oracles.GenerateOracleProofs(heightTransaction), lastBlock)
+	attestations := blocks.AuthorizedAttestationsOn(view, oracles.GenerateAttestations(heightTransaction), lastBlock, delID)
 	attested := blocks.CandidateAttestationCount(lastBlock, heightTransaction, common.GetDelegatedAccount(), oracleProofs, attestations)
 	now := common.GetCurrentTimeStampInSecond()
 	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(),
@@ -135,7 +138,7 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	if err != nil {
 		return blocks.Block{}, err
 	}
-	totalStaked := account.GetStakedInEligibleDelegatedAccounts(heightTransaction)
+	totalStaked := view.EligibleStake()
 	priceOracle, err := oracles.PriceFromData(priceOracleData, totalStaked)
 	if err != nil {
 		// S4-06: an unestablished price carries the parent's forward.

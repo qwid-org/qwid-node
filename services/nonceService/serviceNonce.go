@@ -383,13 +383,45 @@ const (
 // is to a node about to receive the block at height, in the current
 // (parent) staking state.
 func nonceSenderRole(n int, sender common.Address, height int64) nonceRole {
-	if account.IsTop128StakingNode(n, sender, height) {
+	view := roleView(height)
+	if view.IsTop128StakingNode(n, sender) {
 		return roleValidator
 	}
-	if common.AttestationsEnabled() && account.IsAttester(n, sender, height) {
+	if common.AttestationsEnabled() && view.IsAttester(n, sender) {
 		return roleAttester
 	}
 	return roleNone
+}
+
+// roleMemo is the staking view nonceSenderRole last judged on, with the
+// height and staking generation it was built for (stage 3E section 2,
+// DELTA-06, ruling R3: only the nonce service memoises a view). Every nonce
+// of a height is judged on it until the staking state changes.
+var roleMemo struct {
+	sync.Mutex
+	view       *account.DelegatedView
+	height     int64
+	generation uint64
+}
+
+// roleView is the live staking state's view for height, memoised on
+// (height, account.StakingGeneration()). The generation is read before and
+// after the view is built: it moves, under the staking write lock, with every
+// change of the state, so a view built while one ran is not kept.
+func roleView(height int64) *account.DelegatedView {
+	roleMemo.Lock()
+	defer roleMemo.Unlock()
+	gen := account.StakingGeneration()
+	if roleMemo.view != nil && roleMemo.height == height && roleMemo.generation == gen {
+		return roleMemo.view
+	}
+	view := account.LiveView(height)
+	if account.StakingGeneration() == gen {
+		roleMemo.view, roleMemo.height, roleMemo.generation = view, height, gen
+	} else {
+		roleMemo.view = nil
+	}
+	return view
 }
 
 func sendNonceMsg(ip [4]byte, topic [2]byte) bool {

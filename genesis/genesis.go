@@ -473,6 +473,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		account.StakingAccounts[stkTx.DelegatedAccount].AllStakingAccounts[addrb] = as
 		account.StakingAccounts[stkTx.DelegatedAccount].StakeChangedAt = genesis.Timestamp
 	}
+	account.BumpStakingGeneration()
 	initGenesisOperators()
 	err = account.StoreStakingAccounts(0)
 	if err != nil {

@@ -73,8 +73,21 @@ func validateBlockTimestamp(newBlock Block, lastBlock Block, shouldCheck bool) e
 // reflect height-1 (the block's parent). Running these inside CheckBaseBlock
 // was wrong for batched sync, where every batched block was verified against
 // the same start-of-batch snapshot and registry instead of its own parent's.
+//
+// It reads the staking state through one view of the live state
+// (account.LiveView); block application builds that view itself and calls
+// verifyStakeDependentOn.
 func VerifyStakeDependent(newBlock, lastBlock Block) error {
+	return verifyStakeDependentOn(newBlock, lastBlock, account.LiveView(newBlock.GetHeader().Height))
+}
+
+// verifyStakeDependentOn is VerifyStakeDependent on view, the parent's staking
+// state for this block's height (stage 3E section 2: one view per block).
+func verifyStakeDependentOn(newBlock, lastBlock Block, view *account.DelegatedView) error {
 	blockHeight := newBlock.GetHeader().Height
+	if view == nil || view.Height() != blockHeight {
+		return fmt.Errorf("%w: the staking view is for height %d, the block is at %d", ErrLocalStorage, view.Height(), blockHeight)
+	}
 	// H1: CheckBaseBlock's run of these, in the first pass of batched sync,
 	// saw the registry from before the batch - a key that an earlier block of
 	// the batch superseded or voided still verified, and a spare it registered
@@ -96,20 +109,20 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 		return fmt.Errorf("attestation authentication fails: %w", err)
 	}
 	if blockHeight > 0 {
-		if err := producerEligibilityRefusal(newBlock); err != nil {
+		if err := producerEligibilityRefusal(newBlock, view); err != nil {
 			return err
 		}
 	}
-	if err := AuthorizeOracleProofSigners(newBlock.BaseBlock.OracleProofs, blockHeight); err != nil {
+	if err := AuthorizeOracleProofSigners(view, newBlock.BaseBlock.OracleProofs); err != nil {
 		return fmt.Errorf("oracle proof authorization fails: %w", err)
 	}
-	if err := AuthorizeAttestationSigners(newBlock.BaseBlock.Attestations, blockHeight); err != nil {
+	if err := AuthorizeAttestationSigners(view, newBlock.BaseBlock.Attestations); err != nil {
 		return fmt.Errorf("attestation authorization fails: %w", err)
 	}
-	if err := VerifyEncryptionVotes(newBlock, lastBlock); err != nil {
+	if err := verifyEncryptionVotesOn(view, newBlock, lastBlock); err != nil {
 		return fmt.Errorf("scheme vote fails: %w", err)
 	}
-	totalStaked := account.GetStakedInEligibleDelegatedAccounts(blockHeight)
+	totalStaked := view.EligibleStake()
 	// S4-06: a price that cannot be established carries the parent's forward,
 	// so a producer embedding too few proofs can at most freeze it, never
 	// publish 0.
@@ -128,25 +141,27 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 // checks (VerifyStakeDependent) and the producer's operator check that both
 // apply paths make: the delegated account holds the node minimum and the
 // header's operator is its operator for this block (account.OperatorAt;
-// none is never a producer).
-func checkBlockProducer(newBlock, lastBlock Block) error {
-	if err := VerifyStakeDependent(newBlock, lastBlock); err != nil {
+// none is never a producer). view is the parent's staking state for this
+// block's height.
+func checkBlockProducer(newBlock, lastBlock Block, view *account.DelegatedView) error {
+	if err := verifyStakeDependentOn(newBlock, lastBlock, view); err != nil {
 		return err
 	}
 	return producerOperatorRefusal(newBlock)
 }
 
 // producerEligibilityRefusal is VerifyStakeDependent's producer rule, read
-// from the current staking state (the parent's): the header's operator
-// operates an eligible top-128 delegated account for this block (stage 2C:
-// account.OperatorAt) and the account's stake has matured.
-func producerEligibilityRefusal(newBlock Block) error {
+// from view, the current staking state (the parent's) for this block's
+// height: the header's operator operates an eligible top-128 delegated
+// account for this block (stage 2C: account.OperatorAt) and the account's
+// stake has matured (ProducerStakeMatured's rule, view.Matured).
+func producerEligibilityRefusal(newBlock Block, view *account.DelegatedView) error {
 	head := newBlock.GetHeader()
 	id := mustDelegatedAccountID(head.DelegatedAccount)
-	if !account.IsTop128StakingNode(id, head.OperatorAccount, head.Height) {
+	if !view.IsTop128StakingNode(id, head.OperatorAccount) {
 		return fmt.Errorf("block producer is not an eligible top-128 staking node")
 	}
-	if !ProducerStakeMatured(id, head.Height) {
+	if view.Matured(id) < common.MinStakingForNode {
 		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
 			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
 	}
@@ -204,7 +219,7 @@ func LiveProducerRefusal(newBlock *Block, lastBlock Block) error {
 	if err := producerOperatorRefusal(*newBlock); err != nil {
 		return err
 	}
-	return producerEligibilityRefusal(*newBlock)
+	return producerEligibilityRefusal(*newBlock, account.LiveView(newBlock.GetHeader().Height))
 }
 
 // ErrLiveHeaderSignature marks LiveProducerRefusal's refusal of a header
@@ -1487,6 +1502,9 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := VerifyStateRoot(*newBlock); err != nil {
 		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
+	// The parent's staking state, read once for every stake-dependent check
+	// of this block (stage 3E section 2, DELTA-06), before anything changes.
+	view := account.LiveView(newBlock.GetHeader().Height)
 	// The mutation mark (AUD5-3A-4): every failure from here on may leave
 	// the state half applied.
 	*mutating = true
@@ -1495,7 +1513,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	// Stake-snapshot-dependent checks, run against the parent (height-1) state
 	// that is in memory before this block's transactions are applied.
 	phase = time.Now()
-	if err := checkBlockProducer(*newBlock, lastBlock); err != nil {
+	if err := checkBlockProducer(*newBlock, lastBlock, view); err != nil {
 		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
 	tStakeDep = time.Since(phase)

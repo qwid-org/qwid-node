@@ -1,7 +1,6 @@
 package account
 
 import (
-	"bytes"
 	"fmt"
 	"sync/atomic"
 
@@ -54,7 +53,7 @@ func ReadStakingSnapshotAt(height int64) (*StakingSnapshot, error) {
 // IsTop128StakingNode is account.IsTop128StakingNode over the snapshot, for
 // the block at height (any height above the snapshot's; see OperatorAt).
 func (s *StakingSnapshot) IsTop128StakingNode(delegatedAccount int, operator common.Address, height int64) bool {
-	return s.View().IsTop128StakingNode(delegatedAccount, operator, height)
+	return s.ViewAt(height).IsTop128StakingNode(delegatedAccount, operator)
 }
 
 // OperatorAt is account.OperatorAt over the snapshot.
@@ -81,57 +80,26 @@ func (s *StakingSnapshot) MaturedStakeInDelegatedAccount(n int, height, window i
 // lottery evidence of linked headers) ask it; block validation keeps asking
 // the live account.IsAttester.
 func (s *StakingSnapshot) IsAttester(delegatedAccount int, operator common.Address, height int64) bool {
-	return s.View().IsAttester(delegatedAccount, operator, height)
+	return s.ViewAt(height).IsAttester(delegatedAccount, operator)
 }
 
-// snapshotTotalsComputed counts the delegated totals computed over
-// snapshots (View), for the tests.
+// snapshotTotalsComputed counts the views built over snapshots (ViewAt), for
+// the tests.
 var snapshotTotalsComputed atomic.Int64
 
-// SnapshotTotalsComputedForTest is the number of SnapshotView values made so
-// far.
+// SnapshotTotalsComputedForTest is the number of views built over snapshots
+// so far.
 func SnapshotTotalsComputedForTest() int64 { return snapshotTotalsComputed.Load() }
 
-// SnapshotView is a staking snapshot with its delegated totals computed once
-// (AUD5-3A-5 fix round 1): a reader asking many eligibility questions of one
-// snapshot - the lottery evidence judges up to 255 accounts per header - pays
-// the O(staking entries) totals once, not per question. Its answers are the
-// snapshot's own. A nil view answers false to everything.
-type SnapshotView struct {
-	s      *StakingSnapshot
-	totals [256]int64
-}
-
-// View computes the snapshot's delegated totals once; nil for a nil snapshot.
-func (s *StakingSnapshot) View() *SnapshotView {
+// ViewAt is the snapshot's DelegatedView for the block at height (any height
+// above the snapshot's; see OperatorAt): a reader asking many eligibility
+// questions of one snapshot - the lottery evidence judges up to 255 accounts
+// per header - walks the staking entries once, not per question (AUD5-3A-5
+// fix round 1). Its answers are the snapshot's own. nil for a nil snapshot.
+func (s *StakingSnapshot) ViewAt(height int64) *DelegatedView {
 	if s == nil {
 		return nil
 	}
 	snapshotTotalsComputed.Add(1)
-	return &SnapshotView{s: s, totals: delegatedTotalsOf(s.accounts)}
-}
-
-// IsTop128StakingNode is StakingSnapshot.IsTop128StakingNode on the view.
-func (v *SnapshotView) IsTop128StakingNode(delegatedAccount int, operator common.Address, height int64) bool {
-	if v == nil || delegatedAccount <= 0 || delegatedAccount >= len(v.s.accounts) {
-		return false
-	}
-	selected, ok := eligibleOperatorOf(v.s.accounts, &v.totals, delegatedAccount, height)
-	return ok && bytes.Equal(selected[:], operator.GetBytes())
-}
-
-// IsAttester is StakingSnapshot.IsAttester on the view.
-func (v *SnapshotView) IsAttester(delegatedAccount int, operator common.Address, height int64) bool {
-	if v == nil || delegatedAccount <= 0 || delegatedAccount >= len(v.s.accounts) {
-		return false
-	}
-	if _, validator := eligibleOperatorOf(v.s.accounts, &v.totals, delegatedAccount, height); validator {
-		return false
-	}
-	selected := operatorAt(&v.s.accounts[delegatedAccount], height)
-	var none [common.AddressLength]byte
-	if selected == none || v.totals[delegatedAccount] < common.MinStakingForAttester || !bytes.Equal(selected[:], operator.GetBytes()) {
-		return false
-	}
-	return maturedStakeOf(v.s.accounts, delegatedAccount, height-1, common.MinNumberOfBlocksInStake) >= common.MinStakingForAttester
+	return NewDelegatedView(s.accounts, height)
 }

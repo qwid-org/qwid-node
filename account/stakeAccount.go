@@ -244,6 +244,7 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	if amount < 0 {
 		return fmt.Errorf("staked amount has to be larger or equal than 0")
 	}
@@ -476,6 +477,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			touched = append(touched, n)
 		}
 	}
+	BumpStakingGeneration()
 	StakingRWMutex.Unlock()
 
 	AccountsRWMutex.Lock()
@@ -672,6 +674,7 @@ func Unstake(accb []byte, amount int64, height int64, stakingTime int64, delegat
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	if amount >= 0 {
 		return fmt.Errorf("unstaked amount has to be larger than 0")
 	}
@@ -728,6 +731,7 @@ func Reward(accb []byte, reward int64, height int64, delegatedAccount int) error
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	if reward < 0 {
 		return fmt.Errorf("reward has to be larger than 0")
 	}
@@ -762,6 +766,7 @@ func WithdrawReward(accb []byte, amount int64, height int64, delegatedAccount in
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	if amount >= 0 {
 		return fmt.Errorf("withdraw amount has to be larger than 0")
 	}
@@ -984,6 +989,7 @@ func SetRandCommit(n int, commit [common.HashLength]byte, height int64) error {
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	StakingAccounts[n].RandCommit = commit
 	StakingAccounts[n].RandCommitHeight = height
 	return nil
@@ -997,6 +1003,7 @@ func ClearRandCommit(n int) {
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	StakingAccounts[n].RandCommit = [common.HashLength]byte{}
 	StakingAccounts[n].RandCommitHeight = 0
 }

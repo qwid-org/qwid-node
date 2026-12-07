@@ -1,0 +1,334 @@
+package account
+
+import (
+	"bytes"
+	"math/rand"
+	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
+)
+
+// AUD5-3E-2 (design section 2, DELTA-06): one per-block view of the staking
+// totals answers every eligibility question. It is node-local and must
+// change no verdict: the references below are the readers as they were
+// before the view (accountsStakingStates.go, stage 3E Task 1), kept here
+// verbatim as the test's oracle.
+
+// refDelegatedTotalsOf is the former delegatedTotalsOf.
+func refDelegatedTotalsOf(s *[256]StakingAccountsType) [256]int64 {
+	var totals [256]int64
+	for id, delegated := range s {
+		for _, staking := range delegated.AllStakingAccounts {
+			totals[id] += staking.StakedBalance
+		}
+	}
+	return totals
+}
+
+// refEligibleOperatorOf is the former eligibleOperatorOf.
+func refEligibleOperatorOf(s *[256]StakingAccountsType, totals *[256]int64, delegatedAccount int, height int64) ([common.AddressLength]byte, bool) {
+	var none [common.AddressLength]byte
+	targetStake := totals[delegatedAccount]
+	if targetStake < common.MinStakingForNode {
+		return none, false
+	}
+
+	selectedOperator := operatorAt(&s[delegatedAccount], height)
+	if selectedOperator == none {
+		return none, false
+	}
+
+	targetTime := s[delegatedAccount].StakeChangedAt
+	rank := 1
+	for id, stake := range totals {
+		if id == delegatedAccount {
+			continue
+		}
+		candidateTime := s[id].StakeChangedAt
+		if stake > targetStake ||
+			(stake == targetStake && (candidateTime < targetTime ||
+				(candidateTime == targetTime && id < delegatedAccount))) {
+			rank++
+		}
+	}
+	return selectedOperator, rank <= MaxActiveStakingNodes
+}
+
+// refAnswers is the former readers' answers for every id of s at height,
+// each computed by the former bodies (IsTop128StakingNode,
+// IsEligibleDelegatedAccount, GetStakedInEligibleDelegatedAccounts,
+// IsAttester) - the totals once per state, as each former call did for itself.
+type refAnswers struct {
+	eligible      [256]bool
+	selected      [256][common.AddressLength]byte
+	attesterOp    [256][common.AddressLength]byte // zero: no attester
+	eligibleStake int64
+}
+
+func refAnswersOf(s *[256]StakingAccountsType, height int64) *refAnswers {
+	r := &refAnswers{}
+	totals := refDelegatedTotalsOf(s)
+	var none [common.AddressLength]byte
+	for id := 1; id < len(s); id++ {
+		selected, ok := refEligibleOperatorOf(s, &totals, id, height)
+		r.eligible[id], r.selected[id] = ok, selected
+		if ok {
+			r.eligibleStake += totals[id]
+			continue
+		}
+		// The former IsAttester body, for the operator it would admit.
+		op := operatorAt(&s[id], height)
+		if op == none || totals[id] < common.MinStakingForAttester {
+			continue
+		}
+		if maturedStakeOf(s, id, height-1, common.MinNumberOfBlocksInStake) >= common.MinStakingForAttester {
+			r.attesterOp[id] = op
+		}
+	}
+	return r
+}
+
+func (r *refAnswers) isEligible(id int) bool { return id > 0 && id < 256 && r.eligible[id] }
+
+func (r *refAnswers) isTop128(id int, op common.Address) bool {
+	return r.isEligible(id) && bytes.Equal(r.selected[id][:], op.GetBytes())
+}
+
+func (r *refAnswers) isAttester(id int, op common.Address) bool {
+	var none [common.AddressLength]byte
+	return id > 0 && id < 256 && r.attesterOp[id] != none && bytes.Equal(r.attesterOp[id][:], op.GetBytes())
+}
+
+const viewTestHeight = int64(100_000)
+
+// viewTestHeights are the two heights every state is judged at: one before a
+// pending operator change takes effect and one after.
+var viewTestHeights = []int64{viewTestHeight, viewTestHeight + common.OperatorChangeDelayBlocks}
+
+func viewTestAddr(b byte) [common.AddressLength]byte {
+	return [common.AddressLength]byte{b, 0x3E, 0x02}
+}
+
+// randomStakingState is a seeded staking state built to straddle every edge
+// of the readers: id 0 with stake, ties of totals with equal and different
+// StakeChangedAt, more than 128 accounts above the node minimum in some
+// states, operators set, pending (due at one test height, not the other) or
+// none, deposits in and out of the maturity window, early-withdrawn
+// third-party deposits larger than an entry's balance, and totals on both
+// sides of the attester and node minimums.
+func randomStakingState(r *rand.Rand) *[256]StakingAccountsType {
+	var s [256]StakingAccountsType
+	amounts := []int64{
+		0, 1,
+		common.MinStakingForAttester - 1, common.MinStakingForAttester, common.MinStakingForAttester + 1,
+		2 * common.MinStakingForAttester,
+		common.MinStakingForNode - 1, common.MinStakingForNode, common.MinStakingForNode + 1,
+		3 * common.MinStakingForNode,
+	}
+	crowd := r.Intn(4) == 0 // many validators: the top-128 cut binds
+	for id := range s {
+		s[id].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
+		if !crowd && r.Intn(3) == 0 {
+			continue
+		}
+		entries := 1 + r.Intn(3)
+		for e := 0; e < entries; e++ {
+			addr := viewTestAddr(byte(r.Intn(8)))
+			sa := StakingAccount{Address: addr, StakedBalance: amounts[r.Intn(len(amounts))], StakingDetails: map[int64][]StakingDetail{}}
+			if crowd && e == 0 {
+				sa.StakedBalance = common.MinStakingForNode * int64(1+r.Intn(3))
+			}
+			for d := r.Intn(4); d > 0; d-- {
+				// Heights around the window below either test height, and
+				// key 0 (never in the window).
+				var h int64
+				switch r.Intn(4) {
+				case 0:
+					h = 0
+				case 1:
+					h = viewTestHeights[r.Intn(2)] - 1 - int64(r.Intn(int(common.MinNumberOfBlocksInStake)+3))
+				case 2:
+					h = viewTestHeights[r.Intn(2)] - int64(r.Intn(3))
+				default:
+					h = int64(1 + r.Intn(int(viewTestHeight)))
+				}
+				amt := amounts[r.Intn(len(amounts))]
+				if r.Intn(4) == 0 {
+					amt = -amt
+				}
+				sa.StakingDetails[h] = append(sa.StakingDetails[h], StakingDetail{Amount: amt})
+			}
+			s[id].AllStakingAccounts[addr] = sa
+		}
+		s[id].StakeChangedAt = int64(r.Intn(3))
+		switch r.Intn(4) {
+		case 0: // no operator
+		case 1:
+			s[id].Operator = viewTestAddr(byte(r.Intn(8)))
+		case 2: // a pending change due between the two heights
+			s[id].Operator = viewTestAddr(byte(r.Intn(8)))
+			s[id].PendingOperator = viewTestAddr(byte(r.Intn(8)))
+			s[id].PendingSince = viewTestHeight - common.OperatorChangeDelayBlocks + 1 + int64(r.Intn(int(common.OperatorChangeDelayBlocks)))
+		default: // a change to none, or a first operator, pending
+			s[id].PendingOperator = viewTestAddr(byte(r.Intn(8)))
+			s[id].PendingSince = viewTestHeight - int64(r.Intn(2))*common.OperatorChangeDelayBlocks
+		}
+	}
+	return &s
+}
+
+// compareViewToReference checks every answer of v against the references.
+func compareViewToReference(t *testing.T, ctx string, s *[256]StakingAccountsType, ref *refAnswers, v *DelegatedView, h int64) {
+	t.Helper()
+	if v.Height() != h {
+		t.Fatalf("%s: view height %d, want %d", ctx, v.Height(), h)
+	}
+	if got, want := v.EligibleStake(), ref.eligibleStake; got != want {
+		t.Fatalf("%s at %d: EligibleStake %d, reference %d", ctx, h, got, want)
+	}
+	candidates := []common.Address{{}}
+	for b := byte(0); b < 8; b++ {
+		candidates = append(candidates, common.Address{ByteValue: viewTestAddr(b)})
+	}
+	for id := -1; id <= 256; id++ {
+		if got, want := v.IsEligible(id), ref.isEligible(id); got != want {
+			t.Fatalf("%s at %d: IsEligible(%d) %v, reference %v", ctx, h, id, got, want)
+		}
+		wantMatured := int64(0)
+		if id > 0 && id < 256 {
+			wantMatured = maturedStakeOf(s, id, h-1, common.MinNumberOfBlocksInStake)
+		}
+		if got := v.Matured(id); got != wantMatured {
+			t.Fatalf("%s at %d: Matured(%d) %d, reference %d", ctx, h, id, got, wantMatured)
+		}
+		for _, op := range candidates {
+			if got, want := v.IsTop128StakingNode(id, op), ref.isTop128(id, op); got != want {
+				t.Fatalf("%s at %d: IsTop128StakingNode(%d, %x) %v, reference %v", ctx, h, id, op.ByteValue[:3], got, want)
+			}
+			if got, want := v.IsAttester(id, op), ref.isAttester(id, op); got != want {
+				t.Fatalf("%s at %d: IsAttester(%d, %x) %v, reference %v", ctx, h, id, op.ByteValue[:3], got, want)
+			}
+		}
+	}
+}
+
+func TestDelegatedViewMatchesOldReaders(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	saved := StakingAccounts
+	t.Cleanup(func() { StakingAccounts = saved; BumpStakingGeneration() })
+	r := rand.New(rand.NewSource(0x3E2))
+	validators, attesters, cut := 0, 0, 0
+	for i := 0; i < 300; i++ {
+		s := randomStakingState(r)
+		for _, h := range viewTestHeights {
+			ref := refAnswersOf(s, h)
+			compareViewToReference(t, "NewDelegatedView", s, ref, NewDelegatedView(s, h), h)
+
+			snap := &StakingSnapshot{Height: h - 1, accounts: s}
+			compareViewToReference(t, "snapshot view", s, ref, snap.ViewAt(h), h)
+
+			StakingAccounts = *s
+			BumpStakingGeneration()
+			compareViewToReference(t, "live view", s, ref, LiveView(h), h)
+			if got := GetStakedInEligibleDelegatedAccounts(h); got != ref.eligibleStake {
+				t.Fatalf("state %d at %d: GetStakedInEligibleDelegatedAccounts %d, reference %d", i, h, got, ref.eligibleStake)
+			}
+			above := 0
+			for id := 1; id < 256; id++ {
+				if ref.isEligible(id) {
+					validators++
+				}
+				if ref.attesterOp[id] != ([common.AddressLength]byte{}) {
+					attesters++
+				}
+				if refDelegatedTotalsOf(s)[id] >= common.MinStakingForNode && operatorAt(&s[id], h) != ([common.AddressLength]byte{}) {
+					above++
+				}
+			}
+			if above > MaxActiveStakingNodes {
+				cut++
+			}
+			// The global wrappers and the snapshot's methods (each builds a
+			// view per call): a sample of ids, the rank boundary included.
+			for _, id := range []int{-1, 0, 1, 2, 64, 127, 128, 129, 200, 254, 255, 256} {
+				if got, want := IsEligibleDelegatedAccount(id, h), ref.isEligible(id); got != want {
+					t.Fatalf("state %d at %d: IsEligibleDelegatedAccount(%d) %v, reference %v", i, h, id, got, want)
+				}
+				op := common.Address{}
+				if id > 0 && id < 256 {
+					op = common.Address{ByteValue: operatorAt(&s[id], h)}
+				}
+				if got, want := IsTop128StakingNode(id, op, h), ref.isTop128(id, op); got != want {
+					t.Fatalf("state %d at %d: IsTop128StakingNode(%d) %v, reference %v", i, h, id, got, want)
+				}
+				if got, want := IsAttester(id, op, h), ref.isAttester(id, op); got != want {
+					t.Fatalf("state %d at %d: IsAttester(%d) %v, reference %v", i, h, id, got, want)
+				}
+				if got, want := snap.IsTop128StakingNode(id, op, h), ref.isTop128(id, op); got != want {
+					t.Fatalf("state %d at %d: snapshot IsTop128StakingNode(%d) %v, reference %v", i, h, id, got, want)
+				}
+				if got, want := snap.IsAttester(id, op, h), ref.isAttester(id, op); got != want {
+					t.Fatalf("state %d at %d: snapshot IsAttester(%d) %v, reference %v", i, h, id, got, want)
+				}
+			}
+		}
+	}
+	// The generator must reach both roles and the top-128 cut, or the
+	// comparison proves little.
+	if validators == 0 || attesters == 0 || cut == 0 {
+		t.Fatalf("the random states made %d validators, %d attesters and %d top-128 cuts: all must occur", validators, attesters, cut)
+	}
+	var nilSnap *StakingSnapshot
+	var nilView *DelegatedView
+	if nilSnap.ViewAt(1) != nil {
+		t.Fatal("a nil snapshot gave a view")
+	}
+	if nilView.IsTop128StakingNode(1, common.Address{}) || nilView.IsAttester(1, common.Address{}) ||
+		nilView.IsEligible(1) || nilView.EligibleStake() != 0 || nilView.Total(1) != 0 || nilView.Matured(1) != 0 {
+		t.Fatal("a nil view answered something")
+	}
+}
+
+// The generation moves with every change of the live staking state, so a
+// view memoised on (height, generation) is never stale.
+func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withStakingTestDB(t)
+	initTestStakingAccounts()
+	ResetOperatorTriggers()
+	const id = 9
+	a, b, payer := attesterTestOperator(31), attesterTestOperator(32), attesterTestOperator(33)
+	grew := func(what string, step func() error) {
+		t.Helper()
+		before := StakingGeneration()
+		if err := step(); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if StakingGeneration() <= before {
+			t.Fatalf("%s did not move the staking generation", what)
+		}
+	}
+	grew("Stake", func() error { return Stake(a.GetBytes(), common.MinStakingForNode, 100, 1, id, true) })
+	grew("operator recording", func() error { RecordTouchedOperatorCandidates(100); return nil })
+	grew("a larger Stake", func() error { return Stake(b.GetBytes(), 2*common.MinStakingForNode, 200, 2, id, true) })
+	RecordTouchedOperatorCandidates(200)
+	grew("operator promotion", func() error {
+		due := 200 + common.OperatorChangeDelayBlocks - 1
+		if got := PromoteDueOperators(due); len(got) != 1 || got[0] != id {
+			t.Fatalf("PromoteDueOperators(%d) = %v, want [%d]", due, got, id)
+		}
+		return nil
+	})
+	grew("StakeLockedFor", func() error {
+		return StakeLockedFor(a.GetBytes(), common.MinStakingUser, 300, 3, id, common.MinStakingUser, common.MinStakingUser, payer, 1)
+	})
+	grew("Unstake", func() error { return Unstake(a.GetBytes(), -common.MinStakingUser, 400, 4, id) })
+	if err := StoreStakingAccounts(400); err != nil {
+		t.Fatal(err)
+	}
+	grew("LoadStakingAccounts", func() error { return LoadStakingAccounts(400) })
+	grew("BumpStakingGeneration", func() error { BumpStakingGeneration(); return nil })
+}

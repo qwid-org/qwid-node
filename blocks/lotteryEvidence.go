@@ -103,15 +103,15 @@ func authenticatedBonusWins(bl, parent Block, s *account.StakingSnapshot, asOf i
 		producer = -1
 	}
 	primaryPaused, isPaused2 := proofPauseFlags(parent)
-	view := s.View() // the delegated totals, once per call
+	view := s.ViewAt(h.Height) // the staking entries walked once per call
 	judged := map[int]struct{}{}
 	n := int64(0)
 	lists := []struct {
 		items      [][]byte
 		authorised func(id int, sender common.Address) bool
 	}{
-		{bl.BaseBlock.Attestations, func(id int, sender common.Address) bool { return view.IsAttester(id, sender, h.Height) }},
-		{bl.BaseBlock.OracleProofs, func(id int, sender common.Address) bool { return view.IsTop128StakingNode(id, sender, h.Height) }},
+		{bl.BaseBlock.Attestations, func(id int, sender common.Address) bool { return view.IsAttester(id, sender) }},
+		{bl.BaseBlock.OracleProofs, func(id int, sender common.Address) bool { return view.IsTop128StakingNode(id, sender) }},
 	}
 	for _, list := range lists {
 		for _, pb := range list.items {
@@ -152,7 +152,7 @@ func AuthorizeAttestationSignersIn(s *account.StakingSnapshot, atts [][]byte, he
 	if len(atts) == 0 {
 		return nil
 	}
-	view := s.View()
+	view := s.ViewAt(height)
 	for i, pb := range atts {
 		tx, err := decodeProof(pb)
 		if err != nil {
@@ -162,7 +162,7 @@ func AuthorizeAttestationSignersIn(s *account.StakingSnapshot, atts [][]byte, he
 		if err != nil || id <= 0 || id > 255 {
 			return fmt.Errorf("attestation %d names no delegated account", i)
 		}
-		if !view.IsAttester(int(id), tx.GetSenderAddress(), height) {
+		if !view.IsAttester(int(id), tx.GetSenderAddress()) {
 			return fmt.Errorf("attestation %d is not signed by the attester of delegated account %d in our staking snapshot", i, id)
 		}
 	}

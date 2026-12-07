@@ -135,6 +135,7 @@ func main() {
 		for i := 1; i < 256; i++ {
 			account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
 		}
+		account.BumpStakingGeneration()
 		err = account.StoreStakingAccounts(0)
 		if err != nil {
 			logger.GetLogger().Fatal("Failed to store staking accounts:", err)
