@@ -596,6 +596,11 @@ func cleanupExpiredClaims() {
 func OnMessage(addr [4]byte, m []byte) {
 
 	h := common.GetHeight()
+	// The sender's key with the node id it belongs to now (stage 3B, design
+	// section 5 item 4): a drop, a recycle or a fallback request this message
+	// leads to acts only while the handle is still that node's, never on a
+	// node the handle was handed to meanwhile.
+	ref := tcpip.RefOf(addr)
 
 	//logger.GetLogger().Println("New message nonce from:", addr)
 	//common.BlockMutex.Lock()
@@ -642,7 +647,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("WARNING: dropping sync connection to %v: %s "+
 					"(further drops of this peer are not logged for %v)", addr, reason, genesisRejectionLogInterval)
 			}
-			tcpip.DropTopicConnection(tcpip.SyncTopic, addr)
+			tcpip.DropTopicConnection(tcpip.SyncTopic, ref)
 			return
 		}
 
@@ -1146,10 +1151,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// peers when the batch sender keeps not answering (missingtx.go).
 		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
 			if len(hashesMissingAll) > 0 {
-				requestMissingTxs(addr, hashesMissingAll, h)
+				requestMissingTxs(ref, hashesMissingAll, h)
 			}
 			if len(fallbackMissingHashes) > 0 {
-				requestFallbackTxs(addr, fallbackHeader, fallbackMissingHashes, h)
+				requestFallbackTxs(ref, fallbackHeader, fallbackMissingHashes, h)
 			}
 			if completeUpTo <= h {
 				logger.GetLogger().Println("Waiting for missing transactions before continuing sync")
@@ -1410,13 +1415,13 @@ func OnMessage(addr [4]byte, m []byte) {
 				var sigErr *blocks.TxSignatureError
 				var reRequested [][]byte
 				if errors.As(fundsErr, &sigErr) {
-					reRequested = reRequestProvisional(addr, sigErr, h)
+					reRequested = reRequestProvisional(ref, sigErr, h)
 				}
 				hashesMissing := withoutHashes(blocks.IsAllTransactions(block), reRequested)
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
 						len(hashesMissing), hashesMissing[0][:8])
-					requestMissingTxs(addr, hashesMissing, h)
+					requestMissingTxs(ref, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.
 				// A refused reset after a state change stops the node

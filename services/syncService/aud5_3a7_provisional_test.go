@@ -16,6 +16,7 @@ import (
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -43,8 +44,8 @@ func recordBodyRequests(t *testing.T) *[]bodyRequest {
 	t.Helper()
 	var calls []bodyRequest
 	saved := requestMissingTxs
-	requestMissingTxs = func(addr [4]byte, hashes [][]byte, height int64) int {
-		calls = append(calls, bodyRequest{peer: addr, hashes: append([][]byte(nil), hashes...)})
+	requestMissingTxs = func(peer tcpip.PeerRef, hashes [][]byte, height int64) int {
+		calls = append(calls, bodyRequest{peer: peer.Key, hashes: append([][]byte(nil), hashes...)})
 		return len(hashes)
 	}
 	t.Cleanup(func() { requestMissingTxs = saved })

@@ -99,7 +99,7 @@ func TestRecycleClosesUnregisteredOutboundReceiveStream(t *testing.T) {
 	outboundConns[topic][ip] = outbound
 	PeersMutex.Unlock()
 
-	RecycleTopicConnection(topic, ip)
+	RecycleTopicConnection(topic, RefOf(ip))
 
 	// The outbound stream must now be closed: a read on its peer end returns
 	// an error instead of blocking on a healthy pipe.

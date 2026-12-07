@@ -621,8 +621,11 @@ func checkSyncStall(now time.Time) {
 				if tcpip.IsSelfIP(ip) {
 					continue
 				}
+				// The owner is captured with the snapshot: a handle
+				// handed to another node since is left alone.
+				ref := tcpip.RefOf(ip)
 				logger.GetLogger().Printf("no 'hi' from %s for two stall rounds - recycling the sync-topic connection", tcpip.PeerLabel(ip))
-				tcpip.RecycleTopicConnection(tcpip.SyncTopic, ip)
+				tcpip.RecycleTopicConnection(tcpip.SyncTopic, ref)
 			}
 		}
 	} else {

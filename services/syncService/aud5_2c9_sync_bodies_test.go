@@ -9,6 +9,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -485,7 +486,7 @@ func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
 		t.Fatal("slot refused")
 	}
 	missing := [][]byte{hs[0].GetBytes(), hs[1].GetBytes()}
-	if due, _, _ := dueFallbackRequests(x, header, missing, time.Now()); len(due) != 2 {
+	if due, _, _ := dueFallbackRequests(tcpip.RefOf(x), header, missing, time.Now()); len(due) != 2 {
 		t.Fatalf("%d due, want 2", len(due))
 	}
 	if n := outstandingMissingTxCount(); n != 0 {
