@@ -4,7 +4,7 @@ For the chain owner: how to build, sign and check the `genesis.json` a new
 network (or a restart of one) starts from. Since stage 2B every address that
 holds keys is an **identity address**, derived from the identity's two public
 keys, and genesis registers those keys under it. A config from before stage 2B
-does not load; see "The shipped configs" at the end.
+does not load; see "The shipped config" at the end.
 
 The test `cmd/genesisTool` `TestGenesisProcedureEndToEnd` runs these steps in
 code (two operator wallets in a temporary HOME, a config built from their keys,
@@ -107,7 +107,7 @@ mining node prints the same values at start-up, under `GENESIS KEYS`.
 
 ## Step 2: the owner assembles genesis.json
 
-Start from the parameters of an existing config in `genesis/config/`. Then:
+Start from the parameters of the shipped `genesis/config/genesis.json`. Then:
 
 1. Set `date` to a new value, the Unix time at which you prepare the config.
    The ChainTag is a hash of the whole config, so a config equal to one already
@@ -259,16 +259,11 @@ same rule as on chain, `account.LockScheduleRefusal`):
 - a lock never names the DEX pool account (`common.GetDexAccountAddress`) as
   its staker.
 
-The shipped `genesis_1node.json`, `genesis_2node.json`, `genesis_3nodes.json`,
-`genesis_qemu.json` and `genesis_test_fusion.json` lock 10,000,000,000,000,000
-base units (100,000,000 QWD) at 100,000,000 (1 QWD) per block - fully released
-after 100,000,000 blocks, about 31.7 years - and are refused. For that amount
-the minimum is ceil(10^16 / 15,768,000) = **634,195,840 base units (6.3419584
-QWD) per block**, which releases it in exactly 15,768,000 blocks; any larger
-rate up to the locked amount is valid. Their smaller locks (10^15 and 5 * 10^14
-at 10^8 per block, 10,000,000 and 5,000,000 blocks) are valid as they are.
-The owner regenerates these configs with steps 1-3 (they need regenerating for
-stage 2B anyway); they are not edited by hand.
+Example: a lock of 10,000,000,000,000,000 base units (100,000,000 QWD) needs
+at least ceil(10^16 / 15,768,000) = **634,195,840 base units (6.3419584 QWD)
+per block**, which releases it in exactly 15,768,000 blocks; any larger rate up
+to the locked amount is valid. (The example configs shipped before stage 2C
+locked that amount at 1 QWD per block, about 31.7 years, and were refused.)
 
 **Genesis locks belong to the staker.** A lock in a genesis staking entry or
 genesis transaction is recorded as paid by the staker itself with slot mask 0
@@ -318,35 +313,20 @@ change was recorded. Until then only the OLD operator may produce. Keep the
 old wallet producing for that day; if it stops, no block reaches the
 promotion height and the chain stands still.
 
-## The shipped configs
+## The shipped config
 
-All seven configs in `genesis/config/` predate stage 2B and are refused at
-load: their staking `account` is the first key's id rather than the identity
-of the two keys, six of them have no `operator_pub_key_2`, and their signatures
-cover the old addresses. The owner regenerates each one with steps 1-3, with
-the operators' wallets, and a new `date`:
+`genesis/config/genesis.json` is the only config in the repository: the signed
+config of the live public testnet. To join that network, copy it to
+`~/.qwid/genesis/config/genesis.json` and check its tag (step 4). The owner
+replaces it at every restart of the network, with a new `date`.
 
-| File | Operator `operator_pub_key_2` | Staking entries | Genesis transactions |
-|---|---|---|---|
-| `genesis.json` | present | 1 (delegated 1) | none |
-| `genesis_1node.json` | missing | 1 (delegated 1) | none |
-| `genesis_2node.json` | missing | 2 (delegated 1, 2) | 1 |
-| `genesis_3nodes.json` | missing | 3 (delegated 1, 2, 3) | 2 |
-| `genesis_internal_tests.json` | missing | 1 (delegated 1) | none |
-| `genesis_qemu.json` | missing | 2 (delegated 1, 3); the second has no `pub_key_2` | 2 |
-| `genesis_test_fusion.json` | missing | 1 (delegated 1) | 2 |
+The example configs shipped before stage 2B (`genesis_1node.json`,
+`genesis_2node.json`, `genesis_3nodes.json`, `genesis_internal_tests.json`,
+`genesis_qemu.json`, `genesis_test_fusion.json`) were removed: they predate
+identity addresses and the lock rules and no longer loaded. For a devnet of
+your own, build a config with steps 1-3, starting from the parameters of
+`genesis/config/genesis.json`.
 
-All seven have the same `date` (1662296251), so configs that otherwise agree
-would share a ChainTag: give each a date of its own. The `pub_key` of their
-genesis transactions is ignored now. In `genesis_2node.json` and
-`genesis_3nodes.json` it was the operator's key and in
-`genesis_test_fusion.json` another account's, which genesis used to write as
-the recipient's key record.
-
-Five of them also carry a genesis lock that stage 2C refuses (see "Stage 2C"
-above: 10^16 at 10^8 per block); give those entries a release rate of at
-least 634,195,840 per block when regenerating.
-
-The tests do not load these files for their addresses. They build their own
-configs, and only the shipped files' parameters (attestation slots, a ChainTag
-from the file) are checked.
+The tests do not load the shipped file for its addresses. They build their own
+configs; only the file's parameters (attestation slots, a ChainTag from the
+file, the genesis header's scheme bytes) are checked.

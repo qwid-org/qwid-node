@@ -10,7 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/genesis"
 )
 
-var shippedGenesis = filepath.Join("..", "..", "genesis", "config", "genesis_internal_tests.json")
+var shippedGenesis = filepath.Join("..", "..", "genesis", "config", "genesis.json")
 
 // Stage 2A: recoverKey takes the tag from its node; when no node answers, from
 // genesis.json, and it says which source it used.

@@ -108,8 +108,8 @@ func TestChainTagFromFileMatchesChainTagOf(t *testing.T) {
 	if fromFile != of {
 		t.Fatalf("file %x, struct %x", fromFile, of)
 	}
-	// The shipped configs decode and give a tag, with no wallet loaded.
-	if _, err := ChainTagFromFile("config/genesis_internal_tests.json"); err != nil {
+	// The shipped config decodes and gives a tag, with no wallet loaded.
+	if _, err := ChainTagFromFile("config/genesis.json"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ChainTagFromFile(filepath.Join(t.TempDir(), "missing.json")); err == nil {
