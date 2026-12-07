@@ -183,20 +183,30 @@ func (tree *MerkleTree) StoreTree(address common.Address) error {
 	return nil
 }
 
+// LoadAddresses is mainAddress's key list, voided keys included: ErrKeyNotFound
+// for an identity without one, ErrRegistryRead for a failed read or a list
+// that does not decode.
 func LoadAddresses(mainAddress common.Address) ([]common.Address, error) {
 	prefix := common.PubKeyBytesMerkleTrieDBPrefix[:]
 	key := append(prefix, mainAddress.GetBytes()...)
-	pkbytes, err := GlobalMerkleTree.DB.Get(key)
+	pkbytes, found, err := GlobalMerkleTree.DB.GetOptional(key)
 	if err != nil {
-		return nil, err
+		return nil, readError("key list of "+mainAddress.GetHex(), err)
+	}
+	if !found {
+		return nil, ErrKeyNotFound
 	}
 	len_addr_pr := common.AddressLength + 1
+	if len(pkbytes)%len_addr_pr != 0 {
+		return nil, readError("key list of "+mainAddress.GetHex(),
+			fmt.Errorf("%d bytes, not a multiple of %d", len(pkbytes), len_addr_pr))
+	}
 	ret := []common.Address{}
 	for i := 0; i < len(pkbytes)/len_addr_pr; i++ {
 		a := common.Address{}
 		err = a.Init(pkbytes[len_addr_pr*i : len_addr_pr*(i+1)])
 		if err != nil {
-			return nil, err
+			return nil, readError("key list of "+mainAddress.GetHex(), err)
 		}
 		ret = append(ret, a)
 	}

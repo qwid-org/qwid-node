@@ -29,7 +29,7 @@ func TestOpeningRequiresTheKeyAndItsPartnerToMakeTheIdentity(t *testing.T) {
 	key, partner := addr(t, 0x10), addr(t, 0x40)
 	victim := common.IdentityAddress(key, partner)
 	saved := keyBoundElsewhere
-	keyBoundElsewhere = func(_, _ common.Address, _ int64) bool { return false }
+	keyBoundElsewhere = func(_, _ common.Address, _ int64) (bool, error) { return false, nil }
 	t.Cleanup(func() { keyBoundElsewhere = saved })
 	opening := func(p common.Address) *Transaction {
 		tx := &Transaction{}
@@ -67,7 +67,7 @@ func TestOpeningRequiresTheKeyAndItsPartnerToMakeTheIdentity(t *testing.T) {
 		t.Fatalf("an opening by a paused scheme's key with the partner only was refused: %v", err)
 	}
 	// A key bound to another identity never opens.
-	keyBoundElsewhere = func(_, _ common.Address, _ int64) bool { return true }
+	keyBoundElsewhere = func(_, _ common.Address, _ int64) (bool, error) { return true, nil }
 	if opening(partner).openingRefusal(victim, key, true, true, false, 0) == nil {
 		t.Fatal("an opening took a key bound to another identity")
 	}

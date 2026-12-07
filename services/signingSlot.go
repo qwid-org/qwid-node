@@ -44,6 +44,7 @@ func SigningSlot(addr common.Address, preferred bool, ownPrimary, ownSecondary [
 			return false
 		}
 		// Only keys in force: one a scheme break voided verifies nowhere.
+		// AUD5-3A: read error handled in task 3 (a read error is "not registered": nothing signed)
 		addrs, err := pubkeys.LoadAddressesAsOf(addr, pubkeys.NoHeightLimit)
 		if err != nil {
 			return false

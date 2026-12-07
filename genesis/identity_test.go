@@ -214,18 +214,18 @@ func TestGenesisRegistersBothKeysUnderTheIdentity(t *testing.T) {
 		t.Fatalf("registering the operator's keys again for its staking entry failed: %v", err)
 	}
 	for _, k := range []common.PubKey{id.first, id.second} {
-		if !pubkeys.IsRegisteredUnder(op.id, k.Address) {
+		if !mustRead(pubkeys.IsRegisteredUnder(op.id, k.Address)) {
 			t.Fatalf("key %s is not in the list of %s", k.Address.GetHex(), op.id.GetHex())
 		}
 		rec, err := pubkeys.LoadPubKey(k.Address.GetBytes())
 		if err != nil || rec.MainAddress.ByteValue != op.id.ByteValue {
 			t.Fatalf("key %s: record %v names %s, want %s", k.Address.GetHex(), err, rec.MainAddress.GetHex(), op.id.GetHex())
 		}
-		if r := pubkeys.RegistrationRecord(k.Address); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
+		if r := mustRead(pubkeys.RegistrationRecord(k.Address)); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
 			t.Fatalf("key %s: registration record %x, want height 0 and no slot mask (never voidable)", k.Address.GetHex(), r)
 		}
 	}
-	if !pubkeys.HasOperatorKeysAsOf(op.id, 0) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(op.id, 0)) {
 		t.Fatal("the identity does not hold both keys as of block 0")
 	}
 	if err := pubkeys.KeyListsNameTheirOwner(); err != nil {

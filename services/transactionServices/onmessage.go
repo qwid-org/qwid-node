@@ -305,6 +305,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						}
 						canVerify := len(t.TxData.GetPubKey().GetBytes()) > 0
 						if !canVerify {
+							// AUD5-3A: read error handled in task 3 (not verified here: stored, never charged)
 							if _, perr := pubkeys.LoadPubKeyWithPrimary(t.GetSenderAddress(), sigBytes[0] == 0); perr == nil {
 								canVerify = true
 							}

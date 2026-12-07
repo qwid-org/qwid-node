@@ -284,7 +284,12 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 	// sweep, instead of one RocksDB iterator per removed block (QWID-2026-07
 	// annex; sync-perf optimization).
 	top := max(hb, ha, hsa, common.GetHeight())
-	blocks.UnregisterPubKeysAboveHeight(height, top)
+	// A failed read of the key registry here comes after the native loads:
+	// fatal, as every failure of a rewind past its checks (AUD5-3A-1).
+	if err := blocks.UnregisterPubKeysAboveHeight(height, top); err != nil {
+		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind to %d failed after the native loads: cannot undo the key registrations above it: %v", height, err) + blocks.EVMStateFatalStep)
+		return false
+	}
 	// The escrow and multisig pools come back to the target with the rest of
 	// the state (F3-07).
 	transactionsPool.UndoPendingPoolsAbove(height)

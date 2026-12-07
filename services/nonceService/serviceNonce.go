@@ -278,6 +278,7 @@ func canProduce() bool {
 		return false
 	}
 	operator := w.MainAddress
+	// AUD5-3A: read error handled in task 3 (a read error is "not registered": nothing emitted)
 	_, pkErr := pubkeys.LoadPubKeyWithPrimary(operator, true)
 	delID, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
 	if err != nil {
@@ -304,6 +305,7 @@ func canEmit() bool {
 		return false
 	}
 	operator := w.MainAddress
+	// AUD5-3A: read error handled in task 3 (a read error is "not registered": nothing emitted)
 	_, pkErr := pubkeys.LoadPubKeyWithPrimary(operator, true)
 	delID, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
 	if err != nil {
@@ -530,6 +532,7 @@ func ownKeyRegistered(addr common.Address, primary bool, own []byte) bool {
 	if len(own) == 0 {
 		return false
 	}
+	// AUD5-3A: read error handled in task 3 (a read error is "not registered")
 	addrs, err := pubkeys.LoadAddressesAsOf(addr, pubkeys.NoHeightLimit)
 	if err != nil {
 		return false

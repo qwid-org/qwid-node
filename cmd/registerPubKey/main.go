@@ -34,6 +34,7 @@ package main
 import (
 	"bufio"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -123,23 +124,36 @@ func main() {
 	// One key, one identity (stage 2B, KEYS-01): a key whose record names
 	// another identity stays with it; rewriting the record here would leave
 	// the key in that identity's list under a record naming this one.
-	if pubkeys.BoundElsewhereAsOf(address, mainAddress, pubkeys.NoHeightLimit) {
-		fmt.Printf("refusing: key %s is bound to another identity - nothing was written\n", address.GetHex())
+	// AUD5-3A: read error handled in task 3 (stops here, nothing written)
+	bound, err := pubkeys.BoundElsewhereAsOf(address, mainAddress, pubkeys.NoHeightLimit)
+	if err != nil {
+		fmt.Println("refusing: cannot read the key registry - nothing was written:", err)
 		os.Exit(1)
 	}
-
-	if err := blocks.StorePubKey(pk); err != nil {
-		fmt.Println("StorePubKey failed:", err)
+	if bound {
+		fmt.Printf("refusing: key %s is bound to another identity - nothing was written\n", address.GetHex())
 		os.Exit(1)
 	}
 	// Bind the key's address under the main address. Unlike the consensus path
 	// (blocks.StorePubKeyInPatriciaTrie), this recovery tool also handles an
 	// identity with NO trie yet whose key does not derive to the main address —
 	// e.g. an identity created under a superseded scheme that never registered
-	// on this chain: the operator explicitly asserts the binding here.
+	// on this chain: the operator explicitly asserts the binding here. The
+	// list is read before anything is written: only an identity without one
+	// starts one (AUD5-3A-1).
+	// AUD5-3A: read error handled in task 3 (stops here, nothing written)
 	addresses, err := pubkeys.LoadAddresses(mainAddress)
 	if err != nil {
+		if !errors.Is(err, pubkeys.ErrKeyNotFound) {
+			fmt.Println("refusing: cannot read the key list - nothing was written:", err)
+			os.Exit(1)
+		}
 		addresses = []common.Address{}
+	}
+
+	if err := blocks.StorePubKey(pk); err != nil {
+		fmt.Println("StorePubKey failed:", err)
+		os.Exit(1)
 	}
 	present := false
 	for _, a := range addresses {
@@ -161,6 +175,7 @@ func main() {
 		}
 	}
 	// Read back through the exact lookup the node's verifier uses.
+	// AUD5-3A: read error handled in task 3 (reported as a failure)
 	got, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, primary, len(keyBytes))
 	if err != nil || got.GetHex() != pubKeyHex {
 		fmt.Println("VERIFICATION FAILED: key not found back under the main address:", err)
@@ -211,6 +226,7 @@ func describeHeader(heightStr string) {
 		fmt.Println("  header scheme config:    unreadable:", err)
 	}
 	fmt.Println("  keys registered under this operator in THIS database:")
+	// AUD5-3A: read error handled in task 3 (printed)
 	addresses, err := pubkeys.LoadAddresses(operator)
 	if err != nil {
 		fmt.Println("    none - no address trie:", err)
@@ -221,6 +237,7 @@ func describeHeader(heightStr string) {
 		if a.Primary {
 			s = "primary"
 		}
+		// AUD5-3A: read error handled in task 3 (printed)
 		pk, err := pubkeys.LoadPubKey(a.GetBytes())
 		if err != nil {
 			fmt.Printf("    %d: %s address %s - NO KEY STORED (%v)\n", i, s, a.GetHex(), err)
@@ -246,6 +263,7 @@ func listKeys(mainAddrHex string) {
 	defer database.CloseDB()
 	pubkeys.InitTrie()
 
+	// AUD5-3A: read error handled in task 3 (printed)
 	addresses, err := pubkeys.LoadAddresses(mainAddress)
 	if err != nil {
 		fmt.Println("no address trie for this main address:", err)
@@ -256,6 +274,7 @@ func listKeys(mainAddrHex string) {
 		if a.Primary {
 			slot = "primary"
 		}
+		// AUD5-3A: read error handled in task 3 (printed)
 		pk, err := pubkeys.LoadPubKey(a.GetBytes())
 		if err != nil {
 			fmt.Printf("%d: %s address %s - NO KEY STORED (%v)\n", i, slot, a.GetHex(), err)

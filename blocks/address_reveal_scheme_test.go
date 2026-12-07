@@ -40,7 +40,7 @@ func squatThenAddressReveal(t *testing.T, squat bool) (transactionsDefinition.Tr
 		if err := registerPubKey(sq, 0, pubkeys.Slot1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
-		if !pubkeys.BoundElsewhereAsOf(v.Account1.Address, v.MainAddress, pubkeys.NoHeightLimit) {
+		if !mustRead(pubkeys.BoundElsewhereAsOf(v.Account1.Address, v.MainAddress, pubkeys.NoHeightLimit)) {
 			t.Fatal("setup: K1 not bound elsewhere")
 		}
 	}
@@ -129,7 +129,7 @@ func TestAddressRevealRefusedWhenTheOldKeyIsBoundElsewhere(t *testing.T) {
 func TestAddressRevealOfARetiredSchemeStillApplies(t *testing.T) {
 	logger.InitLogger()
 	o := newAddressOpening(t)
-	if pubkeys.SchemeRetiredAsOf(o.scheme, pubkeys.NoHeightLimit) == false ||
+	if mustRead(pubkeys.SchemeRetiredAsOf(o.scheme, pubkeys.NoHeightLimit)) == false ||
 		o.scheme == common.SigName() || o.scheme == common.SigName2() {
 		t.Fatal("setup: the fixture's old scheme is not a retired one")
 	}

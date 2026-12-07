@@ -320,7 +320,9 @@ func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, tot
 // not void.
 func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, bool, int) bool {
 	return func(op common.Address, primary bool, keyLen int) bool {
-		return pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+		// AUD5-3A: read error handled in task 2 (a read error counts no key)
+		has, err := pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+		return err == nil && has
 	}
 }
 
@@ -398,6 +400,7 @@ func stakeAndOperatorOfDelegated(height int64) func(id int) (int64, common.Addre
 // every node judges an un-pause alike whatever it has applied since.
 func operatorHasKeyAsOf(asOf int64) func(common.Address, bool, int) bool {
 	return func(op common.Address, primary bool, keyLen int) bool {
+		// AUD5-3A: read error handled in task 2 (a read error counts no key)
 		_, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, keyLen, asOf)
 		return err == nil
 	}

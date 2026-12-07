@@ -2,10 +2,12 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
@@ -144,8 +146,21 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 // registrations Verify accepted as openings - every one of a block, whatever
 // the earlier ones of the block applied.
 func opensAccount(sender common.Address, height int64) bool {
+	// AUD5-3A: read error handled in task 2 (a read error is no opening: the key stays voidable)
 	_, err := pubkeys.LoadAddressesAsOf(sender, height-1)
-	return err != nil
+	return errors.Is(err, pubkeys.ErrKeyNotFound)
+}
+
+// raiseRegistryWriterFault fails the block being applied as a local storage
+// fault when a writer of the key registry could not read its record
+// (pubkeys.ErrRegistryRead): it wrote nothing, and a block applied without
+// its scheme break or retired scheme would leave this node's registry apart
+// from the chain's. CheckBlockAndTransferFunds recovers the panic, the state
+// goes back to the parent, and nobody is judged (AUD5-3A-1).
+func raiseRegistryWriterFault(err error) {
+	if errors.Is(err, pubkeys.ErrRegistryRead) {
+		panic(stateDB.StorageError{Err: err})
+	}
 }
 
 // settleCommitment makes a commitment change take effect: its spare address
@@ -169,6 +184,7 @@ func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 		// Keys that joined an identity on a signature of a broken slot within
 		// the same period are void from this block on (P-01, KEYS-13).
 		if err := pubkeys.RecordSchemeBreak(h, slots); err != nil {
+			raiseRegistryWriterFault(err)
 			logger.GetLogger().Printf("ERROR: cannot record the scheme break at block %d: %v", h, err)
 		}
 		// Commitments do not record the slot that signed them: any break
@@ -275,6 +291,7 @@ func recordRetiredSchemes(newBlock, lastBlock Block) {
 			continue
 		}
 		if err := pubkeys.RecordRetiredScheme(nh.Height, cur.SigName); err != nil {
+			raiseRegistryWriterFault(err)
 			logger.GetLogger().Printf("ERROR: cannot record the retired scheme %q at block %d: %v", cur.SigName, nh.Height, err)
 		}
 	}

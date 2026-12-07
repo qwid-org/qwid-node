@@ -180,7 +180,7 @@ func TestOpeningRecoveryCommitmentIsPending(t *testing.T) {
 	if acc.EffectiveSpareCommit(1<<40) != o.k2.addr.ByteValue {
 		t.Fatal("the break cleared the address-proven spare")
 	}
-	if !pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105) {
+	if !mustRead(pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105)) {
 		t.Fatal("the opening key was voided: an opening is never voidable")
 	}
 }
@@ -358,7 +358,7 @@ func TestOpeningFromPolicyAccountIsNeverHeld(t *testing.T) {
 			if spareCommitAt(o.id, 1<<40) != o.k2.addr.ByteValue {
 				t.Fatal("a break cleared the address-proven spare of a policy account")
 			}
-			if !pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105) {
+			if !mustRead(pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105)) {
 				t.Fatal("the opening key of a policy account was voided")
 			}
 		})
@@ -389,7 +389,7 @@ func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
 	if err := pubkeys.RecordSchemeBreak(55, pubkeys.BothSlots); err != nil {
 		t.Fatal(err)
 	}
-	if !pubkeys.VoidedAsOf(o.k1.addr.GetBytes(), 60) {
+	if !mustRead(pubkeys.VoidedAsOf(o.k1.addr.GetBytes(), 60)) {
 		t.Fatal("setup: the squatting registration was not voided")
 	}
 	if verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 3), false, false) {

@@ -2,6 +2,7 @@ package transactionServices
 
 import (
 	"bytes"
+	"errors"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
@@ -57,13 +58,23 @@ func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
 	}
 	sender := t.GetSenderAddress()
 	var candidates [][]byte
-	if addrs, err := pubkeys.LoadAddressesAsOf(sender, pubkeys.NoHeightLimit); err == nil {
+	// AUD5-3A: read error handled in task 3 (a read error is "not intrinsic")
+	addrs, err := pubkeys.LoadAddressesAsOf(sender, pubkeys.NoHeightLimit)
+	if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
+		return false
+	}
+	if err == nil {
 		for _, a := range addrs {
-			if pubkeys.RegistrationHeight(a.GetBytes())+penaltyKeySettleBlocks > common.GetHeight() {
+			h, herr := pubkeys.RegistrationHeight(a.GetBytes())
+			if herr != nil || h+penaltyKeySettleBlocks > common.GetHeight() {
 				return false
 			}
 		}
-		if pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, pubkeys.NoHeightLimit); err == nil {
+		pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, pubkeys.NoHeightLimit)
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return false
+		}
+		if err == nil {
 			candidates = append(candidates, pk.GetBytes())
 		}
 	}

@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -355,6 +356,7 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	parentHeight, height := lastBlock.GetHeader().Height, newBlock.GetHeader().Height
 	if isUnpause(cur, next) {
 		// The un-paused scheme signs this producer's next blocks.
+		// AUD5-3A: read error handled in task 2 (refused here)
 		if _, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight); kerr != nil {
 			return fmt.Errorf("refusing to un-pause %q: operator %s has no registered key of it - register it first, then un-pause",
 				next.SigName, op.GetHex())
@@ -366,7 +368,8 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 		if err != nil {
 			return err
 		}
-		if !pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2) {
+		// AUD5-3A: read error handled in task 2 (refused here)
+		if has, kerr := pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2); kerr != nil || !has {
 			return fmt.Errorf("refusing to replace the spare %q: operator %s has no key of the live primary %q that outlives the replacement - "+
 				"a primary key registered with a spare signature within the last %d blocks is voided by it",
 				cur.SigName, op.GetHex(), live.SigName, common.RecoveryCommitMaturityBlocks)
@@ -384,7 +387,8 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	// a key this very pause does not void (P-01, KEYS-13): a spare vouched for
 	// by the scheme being paused less than a maturity period ago is gone after
 	// this block.
-	if !pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary)) {
+	// AUD5-3A: read error handled in task 2 (refused here)
+	if has, kerr := pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary)); kerr != nil || !has {
 		return fmt.Errorf("refusing to pause %q: operator %s has no key of %q, the scheme that becomes active, that outlives the pause - "+
 			"a spare registered with a signature of the paused scheme within the last %d blocks is voided by it; commit to the spare when opening the account, or register it earlier",
 			cur.SigName, op.GetHex(), becomesActive.SigName, common.RecoveryCommitMaturityBlocks)
@@ -665,11 +669,23 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		}
 		if pk := poolTx.TxData.Pubkey; len(pk.GetBytes()) > 0 {
 			sender := poolTx.GetSenderAddress()
-			if pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary); aerr == nil &&
-				!pubkeys.IsRegisteredUnder(sender, pkAddr) {
+			pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+			var listed bool
+			if aerr == nil {
+				// AUD5-3A: read error handled in task 2 (a local fault: the block is not judged, its transaction not marked bad)
+				var lerr error
+				if listed, lerr = pubkeys.IsRegisteredUnder(sender, pkAddr); lerr != nil {
+					return 0, 0, fmt.Errorf("%w: transaction %x: %w", ErrLocalStorage, hash[:8], lerr)
+				}
+			}
+			if aerr == nil && !listed {
 				held := 0
-				if cur, lerr := pubkeys.LoadAddressesAsOf(sender, lastBlock.GetHeader().Height); lerr == nil {
+				// AUD5-3A: read error handled in task 2 (a local fault: the block is not judged, its transaction not marked bad)
+				cur, lerr := pubkeys.LoadAddressesAsOf(sender, lastBlock.GetHeader().Height)
+				if lerr == nil {
 					held = len(cur)
+				} else if !errors.Is(lerr, pubkeys.ErrKeyNotFound) {
+					return 0, 0, fmt.Errorf("%w: transaction %x: %w", ErrLocalStorage, hash[:8], lerr)
 				}
 				if newKeys[sender.ByteValue] == nil {
 					newKeys[sender.ByteValue] = map[[common.AddressLength]byte]bool{}
@@ -1266,6 +1282,11 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	phase = time.Now()
 	err = ProcessBlockPubKey(*newBlock, lastBlock)
 	if err != nil {
+		// A registration that could not read the registry wrote nothing
+		// (AUD5-3A-1): a local fault, not a verdict on the block.
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return fmt.Errorf("%w at height %d: registering the block's keys: %v", ErrLocalStorage, newBlock.GetHeader().Height, err)
+		}
 		return err
 	}
 	tPubKeys = time.Since(phase)

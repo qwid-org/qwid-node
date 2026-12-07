@@ -397,7 +397,14 @@ func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
 	}
 	if _, counted := newKeys[sender]; !counted {
 		newKeys[sender] = 0
-		if held, err := pubkeys.LoadAddressesAsOf(tx.GetSenderAddress(), asOf); err == nil {
+		// AUD5-3A: read error handled in task 2 (held back)
+		held, err := pubkeys.LoadAddressesAsOf(tx.GetSenderAddress(), asOf)
+		if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
+			delete(newKeys, sender)
+			logger.GetLogger().Printf("holding back key registration %s: cannot read the key registry: %v", tx.Hash.GetHex(), err)
+			return false
+		}
+		if err == nil {
 			newKeys[sender] = len(held)
 		}
 	}
@@ -794,9 +801,12 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 		// Keys as of the parent block (S3-06): the check and apply passes see
 		// different live registries (this block's own registrations land in
 		// between), and the check used to be skipped altogether while syncing.
-		if operational && amount > 0 && !pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1) {
-			logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: CheckStakingTransaction")
-			return false
+		// AUD5-3A: read error handled in task 2 (refused here)
+		if operational && amount > 0 {
+			if has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1); kerr != nil || !has {
+				logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: CheckStakingTransaction")
+				return false
+			}
 		}
 		if tx.GetLockedAmount() > 0 {
 

@@ -72,7 +72,7 @@ func TestPrimaryVouchedKeySurvivesASpareReplacement(t *testing.T) {
 	v := registeredStageBKey(t)
 	fund(v.addr)
 	key := rekeyed(t, v, true)
-	if got := pubkeys.VoucherSlots(key.addr.GetBytes()); got != pubkeys.Slot1 {
+	if got := mustRead(pubkeys.VoucherSlots(key.addr.GetBytes())); got != pubkeys.Slot1 {
 		t.Fatalf("voucher slot %d recorded for a primary-signed registration, want 1", got)
 	}
 	replaceSpareAt(t, 101)
@@ -86,7 +86,7 @@ func TestSpareVouchedKeyIsVoidedByASpareReplacement(t *testing.T) {
 	v := registeredStageBKey(t)
 	fund(v.addr)
 	key := rekeyed(t, v, false)
-	if got := pubkeys.VoucherSlots(key.addr.GetBytes()); got != pubkeys.Slot2 {
+	if got := mustRead(pubkeys.VoucherSlots(key.addr.GetBytes())); got != pubkeys.Slot2 {
 		t.Fatalf("voucher slot %d recorded for a spare-signed registration, want 2", got)
 	}
 	replaceSpareAt(t, 101)
@@ -232,10 +232,10 @@ func TestRewindBelowARegistrationAndItsRevivalLeavesNothing(t *testing.T) {
 			if _, err := pubkeys.LoadPubKey(key.addr.GetBytes()); err == nil {
 				t.Fatal("the key record outlived the rewind of its registration")
 			}
-			if pubkeys.IsRegisteredUnder(v.addr, key.addr) {
+			if mustRead(pubkeys.IsRegisteredUnder(v.addr, key.addr)) {
 				t.Fatal("the list entry outlived the rewind of its registration")
 			}
-			if rec := pubkeys.RegistrationRecord(key.addr); rec != nil {
+			if rec := mustRead(pubkeys.RegistrationRecord(key.addr)); rec != nil {
 				t.Fatalf("an orphan registration record %x outlived the rewind", rec)
 			}
 			if !bytes.Equal(secondaryAsOf(t, v.addr, pubkeys.NoHeightLimit), v.spare.pub) {

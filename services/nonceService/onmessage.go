@@ -91,6 +91,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			sender := transaction.GetSenderAddress()
 			sigb := transaction.GetSignature().GetBytes()
 			primary := len(sigb) > 0 && sigb[0] == 0
+			// AUD5-3A: read error handled in task 3 (a read error charges nobody)
 			if _, perr := pubkeys.LoadPubKeyWithPrimary(sender, primary); perr != nil {
 				logger.GetLogger().Println("nonce from sender with unregistered pubkey, ignoring (not banning)")
 				return

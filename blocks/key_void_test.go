@@ -152,7 +152,7 @@ func TestVoidedKeyCanBeRegisteredAgain(t *testing.T) {
 	if !bytes.Equal(secondaryAsOf(t, victim.addr, pubkeys.NoHeightLimit), victim.spare.pub) {
 		t.Fatal("rewinding the second registration did not leave the key voided")
 	}
-	if !pubkeys.IsRegisteredUnder(victim.addr, key.addr) || pubkeys.RegistrationHeight(key.addr.GetBytes()) != 100 {
+	if !mustRead(pubkeys.IsRegisteredUnder(victim.addr, key.addr)) || mustRead(pubkeys.RegistrationHeight(key.addr.GetBytes())) != 100 {
 		t.Fatal("rewinding the second registration lost the first one's record")
 	}
 }

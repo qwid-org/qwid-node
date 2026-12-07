@@ -82,7 +82,7 @@ func requireRevealApplied(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan, t
 	}
 	applyAt(t, tx, common.GetHeight()+1)
 	rec, err := pubkeys.LoadPubKey(p.NewKey.Address.GetBytes())
-	if err != nil || rec.MainAddress.ByteValue != w.MainAddress.ByteValue || !pubkeys.IsRegisteredUnder(w.MainAddress, p.NewKey.Address) {
+	if err != nil || rec.MainAddress.ByteValue != w.MainAddress.ByteValue || !mustRead(pubkeys.IsRegisteredUnder(w.MainAddress, p.NewKey.Address)) {
 		t.Fatalf("the planned key was not registered for the identity: %v", err)
 	}
 	acc, _ := account.GetAccountByAddressBytes(w.MainAddress.GetBytes())

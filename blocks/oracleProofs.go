@@ -245,7 +245,11 @@ func ProofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
 	if err != nil {
 		return true // no known spare scheme: no second factor to require
 	}
-	eligible := pubkeys.SecondFactorKeysAsOf(tx.GetSenderAddress(), false, len2, lastBlock.GetHeader().Height)
+	eligible, err := pubkeys.SecondFactorKeysAsOf(tx.GetSenderAddress(), false, len2, lastBlock.GetHeader().Height)
+	if err != nil {
+		// AUD5-3A: read error handled in task 2 (the proof does not count)
+		return false
+	}
 	if len(eligible) == 0 {
 		return true
 	}

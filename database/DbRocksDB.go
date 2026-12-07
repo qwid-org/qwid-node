@@ -228,6 +228,42 @@ func SetBatchFaultForTest(hook func(tag string) BatchFault) (restore func()) {
 	return func() { batchFaultHook.Store(prev) }
 }
 
+// ErrInjectedReadFault is what Get and GetOptional return for a key the
+// read-fault test hook fails (FailReadsForTest).
+var ErrInjectedReadFault = errors.New("injected read fault (test)")
+
+// readFaultPrefixes is nil outside tests: the 2-byte key prefixes whose reads
+// FailReadsForTest makes fail. Atomic, like batchFaultHook.
+var readFaultPrefixes atomic.Pointer[[][2]byte]
+
+// FailReadsForTest makes Get and GetOptional, on EVERY *BlockchainDB, return
+// ErrInjectedReadFault for a key whose first two bytes equal one of prefixes,
+// present or absent, until the returned function reinstates the previous
+// setting. IsKey and the iterators are not affected. For tests only.
+func FailReadsForTest(prefixes ...[2]byte) (restore func()) {
+	var next *[][2]byte
+	if len(prefixes) > 0 {
+		cp := append([][2]byte(nil), prefixes...)
+		next = &cp
+	}
+	prev := readFaultPrefixes.Swap(next)
+	return func() { readFaultPrefixes.Store(prev) }
+}
+
+// injectedReadFault reports whether the test hook fails reads of key.
+func injectedReadFault(key []byte) bool {
+	ps := readFaultPrefixes.Load()
+	if ps == nil || len(key) < 2 {
+		return false
+	}
+	for _, p := range *ps {
+		if key[0] == p[0] && key[1] == p[1] {
+			return true
+		}
+	}
+	return false
+}
+
 // NewBatch returns an empty in-memory write batch.
 func NewBatch() *Batch {
 	return &Batch{wb: gorocksdb.NewWriteBatch()}
@@ -444,6 +480,9 @@ func (d *BlockchainDB) Get(key []byte) ([]byte, error) {
 	if d == nil {
 		return nil, fmt.Errorf("database is nil")
 	}
+	if injectedReadFault(key) {
+		return nil, ErrInjectedReadFault
+	}
 
 	d.mutex.RLock()
 	defer d.mutex.RUnlock()
@@ -476,6 +515,9 @@ func (d *BlockchainDB) Get(key []byte) ([]byte, error) {
 func (d *BlockchainDB) GetOptional(key []byte) (value []byte, found bool, err error) {
 	if d == nil {
 		return nil, false, fmt.Errorf("database is nil")
+	}
+	if injectedReadFault(key) {
+		return nil, false, ErrInjectedReadFault
 	}
 
 	d.mutex.RLock()

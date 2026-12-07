@@ -3,6 +3,7 @@ package blocks
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
@@ -235,11 +236,13 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 	}
 	var pk common.PubKey
 	if expLen, lerr := oqs.PubKeyLength(schemeName); lerr == nil {
+		// AUD5-3A: read error handled in task 2 (refused here)
 		pk, err = pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(a, primary, expLen, asOf)
 	} else {
 		err = lerr
 	}
-	if err != nil {
+	// AUD5-3A: read error handled in task 2 (refused here, no fallback past a failed read)
+	if err != nil && !errors.Is(err, pubkeys.ErrRegistryRead) {
 		pk, err = pubkeys.LoadPubKeyWithPrimaryAsOf(a, primary, asOf)
 	}
 	if err != nil {
