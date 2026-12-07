@@ -32,7 +32,20 @@ import (
 //   - per topic: at most topicFrameBudget frames of the topic
 //     (topicByteBudget) of DISTINCT frames queued over all connections - a
 //     broadcast frame is encoded once and shared by every queue it sits in,
-//     and counts once.
+//     and counts once;
+//   - small frames (at most smallFrameBytes encoded: hi, header requests,
+//     nonces, small gossip) are held to the frame bound only (ruling R18):
+//     never counted against nor refused by the byte bounds, so peers that pin
+//     the topic budget with large answers they never read cannot stop them.
+//     They still wait in FIFO order behind the frame in flight. Worst case
+//     this adds per topic: connections x senderQueueFrames x smallFrameBytes,
+//     70 x 64 x 16 KiB = 70 MiB (64 inbound + 6 outbound connections).
+//
+// A peer that stops reading is detected below the encryption: the frame's
+// socket writes are cut to writeSliceBytes and each must complete within
+// writeStallTimeout (stallConn), else the write fails and the connection is
+// closed as on any failed write. The size-based deadline stays the overall
+// bound, so a slow but steady uplink is still served.
 //
 // A frame that does not fit is dropped for that peer only, counted, and
 // logged at most once a minute per connection. The sender goroutine runs only
@@ -47,7 +60,70 @@ const (
 	// connections, in frame caps of the topic: 8 x 16 MB = 128 MB on the sync
 	// and transaction topics.
 	topicFrameBudget = 8
+	// smallFrameBytes: a frame of at most this many encoded bytes bypasses
+	// both byte bounds (ruling R18).
+	smallFrameBytes = 16 << 10
+	// writeSliceBytes: the socket writes of a frame are cut to this size.
+	writeSliceBytes = 64 << 10
 )
+
+// writeStallTimeout: each socket write slice (writeSliceBytes) must complete
+// within it - at least 6.4 KB/s of progress. A variable for tests.
+var writeStallTimeout = 10 * time.Second
+
+// stallConn cuts every write to the connection below it into slices of
+// writeSliceBytes and gives each slice writeStallTimeout, never past the
+// overall write deadline set with SetWriteDeadline. It sits under the
+// encrypted connection (newEncryptedConn wraps the raw stream), so it sees
+// ciphertext: records, their boundaries and their counter are untouched, and
+// the byte stream is the same as one unsliced write.
+type stallConn struct {
+	net.Conn
+	mu    sync.Mutex
+	total time.Time // the overall write deadline; zero: none
+}
+
+// SetWriteDeadline records the overall deadline and sets it below.
+func (c *stallConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.total = t
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+// SetDeadline is SetWriteDeadline plus the read deadline.
+func (c *stallConn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.total = t
+	c.mu.Unlock()
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *stallConn) Write(p []byte) (int, error) {
+	written := 0
+	for len(p) > 0 {
+		slice := p
+		if len(slice) > writeSliceBytes {
+			slice = slice[:writeSliceBytes]
+		}
+		c.mu.Lock()
+		dl := time.Now().Add(writeStallTimeout)
+		if !c.total.IsZero() && c.total.Before(dl) {
+			dl = c.total
+		}
+		c.mu.Unlock()
+		if err := c.Conn.SetWriteDeadline(dl); err != nil {
+			return written, err
+		}
+		n, err := c.Conn.Write(slice)
+		written += n
+		if err != nil {
+			return written, err
+		}
+		p = p[n:]
+	}
+	return written, nil
+}
 
 // connByteBound is what one connection may hold queued on topic: one frame of
 // the topic's cap (the body cap plus the frame header, so a body at the cap
@@ -69,6 +145,15 @@ func topicByteBudget(topic [2]byte) int64 {
 type sharedFrame struct {
 	b    []byte
 	refs atomic.Int32
+}
+
+// counted is what f counts against the byte bounds: nothing for a small
+// frame (at most smallFrameBytes encoded), its encoded length otherwise.
+func (f *sharedFrame) counted() int64 {
+	if len(f.b) <= smallFrameBytes {
+		return 0
+	}
+	return int64(len(f.b))
 }
 
 // newSharedFrame encodes body once (the wire format of encodeFrame).
@@ -110,7 +195,6 @@ var (
 // frame was dropped for this peer (counted, logged at most once a minute per
 // connection).
 func enqueue(topic [2]byte, key [4]byte, conn net.Conn, f *sharedFrame) bool {
-	n := int64(len(f.b))
 	senderMutex.Lock()
 	s := senders[conn]
 	if s == nil {
@@ -123,9 +207,13 @@ func enqueue(topic [2]byte, key [4]byte, conn net.Conn, f *sharedFrame) bool {
 		droppedFrames.Add(1)
 		return false
 	}
-	fits := s.frames < senderQueueFrames && s.bytes+n <= connByteBound(topic)
-	if fits && f.refs.Load() == 0 && topicQueuedBytes[topic]+n > topicByteBudget(topic) {
-		fits = false
+	// A small frame is held to the frame bound only (ruling R18): it never
+	// counts against, and is never refused by, the byte bounds.
+	c := f.counted()
+	fits := s.frames < senderQueueFrames
+	if fits && c > 0 {
+		fits = s.bytes+c <= connByteBound(topic) &&
+			(f.refs.Load() > 0 || topicQueuedBytes[topic]+c <= topicByteBudget(topic))
 	}
 	if !fits {
 		s.dropped++
@@ -149,12 +237,12 @@ func enqueue(topic [2]byte, key [4]byte, conn net.Conn, f *sharedFrame) bool {
 		}
 		return false
 	}
-	if f.refs.Add(1) == 1 {
-		topicQueuedBytes[topic] += n
+	if f.refs.Add(1) == 1 && c > 0 {
+		topicQueuedBytes[topic] += c
 	}
 	s.queue = append(s.queue, f)
 	s.frames++
-	s.bytes += n
+	s.bytes += c
 	if !s.running {
 		s.running = true
 		go s.run()
@@ -166,8 +254,8 @@ func enqueue(topic [2]byte, key [4]byte, conn net.Conn, f *sharedFrame) bool {
 // releaseFrameLocked drops one reference to f; the last one takes the frame
 // out of its topic's budget. Caller holds senderMutex.
 func releaseFrameLocked(topic [2]byte, f *sharedFrame) {
-	if f.refs.Add(-1) == 0 {
-		topicQueuedBytes[topic] -= int64(len(f.b))
+	if f.refs.Add(-1) == 0 && f.counted() > 0 {
+		topicQueuedBytes[topic] -= f.counted()
 		if topicQueuedBytes[topic] <= 0 {
 			delete(topicQueuedBytes, topic)
 		}
@@ -197,7 +285,7 @@ func (s *connSender) run() {
 
 		senderMutex.Lock()
 		s.frames--
-		s.bytes -= int64(len(f.b))
+		s.bytes -= f.counted()
 		releaseFrameLocked(s.topic, f)
 		senderMutex.Unlock()
 
@@ -263,7 +351,7 @@ func stopSender(conn net.Conn) {
 	s.stopped = true
 	for i, f := range s.queue {
 		s.frames--
-		s.bytes -= int64(len(f.b))
+		s.bytes -= f.counted()
 		releaseFrameLocked(s.topic, f)
 		s.queue[i] = nil
 	}

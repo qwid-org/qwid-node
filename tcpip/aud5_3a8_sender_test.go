@@ -210,9 +210,38 @@ func TestStalledPeerDoesNotDelayOthers(t *testing.T) {
 	}
 }
 
+// setWriteStallTimeout shortens writeStallTimeout for one test. Call it
+// before isolateSenders, so it is restored after the test's senders are gone.
+func setWriteStallTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	saved := writeStallTimeout
+	writeStallTimeout = d
+	t.Cleanup(func() { writeStallTimeout = saved })
+}
+
+func topicQueued(topic [2]byte) int64 {
+	senderMutex.Lock()
+	defer senderMutex.Unlock()
+	return topicQueuedBytes[topic]
+}
+
+func registered(topic [2]byte, key [4]byte) bool {
+	PeersMutex.RLock()
+	defer PeersMutex.RUnlock()
+	_, ok := tcpConnections[topic][key]
+	return ok
+}
+
+// TestTopicBudgetWith70StalledConnections: 70 peers that never read pin the
+// sync topic's byte budget. The budget holds; small frames still flow (to a
+// healthy peer, and into a stalled peer's queue up to its frame bound); and
+// once the stalled writes make no progress for writeStallTimeout the stalled
+// connections are closed and the budget is free again (ruling R18).
 func TestTopicBudgetWith70StalledConnections(t *testing.T) {
-	topic := SyncTopic
+	stall := 4 * time.Second
+	setWriteStallTimeout(t, stall)
 	isolateSenders(t)
+	topic := SyncTopic
 	if topicByteBudget(topic) != topicFrameBudget*(int64(common.MaxMsgSizeSync)+frameHeaderLen) {
 		t.Fatalf("sync topic budget %d", topicByteBudget(topic))
 	}
@@ -224,14 +253,11 @@ func TestTopicBudgetWith70StalledConnections(t *testing.T) {
 		conns[i], _ = stalledPeer(t, topic, keys[i])
 	}
 	body := bytes.Repeat([]byte{'s'}, 1<<20)
-	limit := int64(8) * int64(common.MaxMsgSizeSync) // 128 MiB
+	// The budget: 8 frames of the sync cap with their headers, 128 MiB + 64 B.
 	check := func(step string) {
 		t.Helper()
-		senderMutex.Lock()
-		q := topicQueuedBytes[topic]
-		senderMutex.Unlock()
-		if q > topicByteBudget(topic) || q > limit {
-			t.Fatalf("%s: %d distinct bytes queued on the topic, above %d", step, q, limit)
+		if q := topicQueued(topic); q > topicByteBudget(topic) {
+			t.Fatalf("%s: %d distinct bytes queued on the topic, above %d", step, q, topicByteBudget(topic))
 		}
 	}
 
@@ -244,10 +270,7 @@ func TestTopicBudgetWith70StalledConnections(t *testing.T) {
 		}
 		t.Fatalf("broadcast frame refs %d, want one shared frame for %d targets", refs, n)
 	}
-	senderMutex.Lock()
-	q := topicQueuedBytes[topic]
-	senderMutex.Unlock()
-	if q != int64(len(f.b)) {
+	if q := topicQueued(topic); q != int64(len(f.b)) {
 		t.Fatalf("a frame shared by %d queues counts %d bytes, want once (%d)", n, q, len(f.b))
 	}
 
@@ -268,23 +291,92 @@ func TestTopicBudgetWith70StalledConnections(t *testing.T) {
 	if want := int(topicByteBudget(topic)/frameLen) - 1; accepted != want {
 		t.Fatalf("%d distinct frames accepted after the broadcast, want %d (the budget)", accepted, want)
 	}
-	for i := range conns {
-		frames, b, _ := senderOf(conns[i])
-		if frames > senderQueueFrames || b > connByteBound(topic) {
-			t.Fatalf("connection %d holds %d frames, %d bytes", i, frames, b)
-		}
+
+	// Fill the budget to the last byte with one more distinct frame.
+	rest := topicByteBudget(topic) - topicQueued(topic)
+	if rest <= smallFrameBytes {
+		t.Fatalf("budget remainder %d", rest)
+	}
+	before0 := droppedFrames.Load()
+	dispatch(topic, unicastMsg(keys[n-1], make([]byte, rest-frameHeaderLen)))
+	if droppedFrames.Load() != before0 || topicQueued(topic) != topicByteBudget(topic) {
+		t.Fatalf("the budget is not full: %d of %d", topicQueued(topic), topicByteBudget(topic))
 	}
 
-	// Every queue is freed when its connection goes: the budget returns.
-	for i := range conns {
-		conns[i].Close()
+	// The budget is pinned: a large distinct frame for a healthy peer is
+	// refused...
+	healthyKey := [4]byte{10, 88, 2, 200}
+	_, healthy := readingPeer(t, topic, healthyKey)
+	before := droppedFrames.Load()
+	dispatch(topic, unicastMsg(healthyKey, body))
+	if droppedFrames.Load() != before+1 {
+		t.Fatal("a large frame was accepted while the budget is pinned")
 	}
-	if !waitFor(5*time.Second, func() bool {
-		senderMutex.Lock()
-		defer senderMutex.Unlock()
-		return topicQueuedBytes[topic] == 0
+	// ...(i) but small frames are not dropped for bytes: to the healthy
+	// peer they are delivered, unicast and broadcast alike,
+	small := bytes.Repeat([]byte{'h'}, smallFrameBytes-frameHeaderLen)
+	for _, msg := range [][]byte{unicastMsg(healthyKey, small), broadcastMsg(small)} {
+		dispatch(topic, msg)
+		select {
+		case p := <-healthy:
+			if !bytes.Equal(p, small) {
+				t.Fatalf("small frame arrived as %d bytes", len(p))
+			}
+		case <-time.After(time.Second):
+			t.Fatal("a small frame did not reach the healthy peer while the budget is pinned")
+		}
+	}
+	// and a stalled peer's queue takes them up to its frame bound.
+	queuedFrames, _, _ := senderOf(conns[0])
+	took := 0
+	for i := 0; i < senderQueueFrames+5; i++ {
+		before := droppedFrames.Load()
+		dispatch(topic, unicastMsg(keys[0], small))
+		if droppedFrames.Load() == before {
+			took++
+		}
+	}
+	if took != senderQueueFrames-queuedFrames {
+		t.Fatalf("a stalled queue holding %d frames took %d small frames, want %d (its frame bound)", queuedFrames, took, senderQueueFrames-queuedFrames)
+	}
+	if frames, _, _ := senderOf(conns[0]); frames != senderQueueFrames {
+		t.Fatalf("stalled queue holds %d frames, want %d", frames, senderQueueFrames)
+	}
+	check("small frames")
+
+	// (ii) No slice of the stalled writes completes within writeStallTimeout:
+	// each stalled connection is closed, its sender stopped, the budget free.
+	if !waitFor(stall+4*time.Second, func() bool {
+		for _, k := range keys {
+			if registered(topic, k) {
+				return false
+			}
+		}
+		for _, c := range conns {
+			if _, _, ok := senderOf(c); ok {
+				return false
+			}
+		}
+		return topicQueued(topic) == 0
 	}) {
-		t.Fatal("the topic budget was not released when the connections closed")
+		t.Fatalf("stalled connections not closed and freed after the stall timeout (queued %d bytes)", topicQueued(topic))
+	}
+	if !registered(topic, healthyKey) {
+		t.Fatal("the healthy peer was closed")
+	}
+	// A new large distinct frame is accepted and delivered again.
+	before = droppedFrames.Load()
+	dispatch(topic, unicastMsg(healthyKey, body))
+	if droppedFrames.Load() != before {
+		t.Fatal("a large frame is still refused after the budget was released")
+	}
+	select {
+	case p := <-healthy:
+		if !bytes.Equal(p, body) {
+			t.Fatalf("large frame arrived as %d bytes", len(p))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the large frame did not reach the healthy peer")
 	}
 }
 

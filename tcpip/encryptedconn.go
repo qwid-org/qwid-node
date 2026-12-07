@@ -47,7 +47,10 @@ func newEncryptedConn(raw net.Conn, keys *SessionKeys) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &encryptedConn{raw: raw, writeAEAD: wa, readAEAD: ra}, nil
+	// The ciphertext goes to the socket through stallConn, which cuts it into
+	// slices that must each make progress within writeStallTimeout (ruling
+	// R18). Same bytes, same records; reads go straight through.
+	return &encryptedConn{raw: &stallConn{Conn: raw}, writeAEAD: wa, readAEAD: ra}, nil
 }
 
 func recordNonce(ctr uint64) []byte {

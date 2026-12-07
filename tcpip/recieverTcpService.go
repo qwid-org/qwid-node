@@ -452,7 +452,17 @@ func writeEncodedFrame(conn net.Conn, message []byte) error {
 	// minute. A deadline sized for 256KB/s would cut that transfer off at ~16s
 	// every time - the exact failure this exists to prevent, now guaranteed on
 	// the link most prone to it. Small messages keep the old snappy deadline.
+	//
+	// This deadline is the OVERALL bound. Below it every socket write slice
+	// must complete within writeStallTimeout (stallConn, sender.go): the
+	// encrypted connection carries a stallConn under its records; a plain
+	// connection is wrapped here for the write.
 	deadline := 4*time.Second + time.Duration(len(message)/(64*1024))*time.Second
+	if _, encrypted := conn.(*encryptedConn); !encrypted {
+		if _, sliced := conn.(*stallConn); !sliced {
+			conn = &stallConn{Conn: conn}
+		}
+	}
 	conn.SetWriteDeadline(time.Now().Add(deadline))
 
 	_, err := conn.Write(message)
