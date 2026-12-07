@@ -343,7 +343,8 @@ Where the code at 8cdfe69 differs from the text above (CLAUDE.md describes the c
 - Section 5 item 8: the genesis fault stops the node with `logger.Fatalf` naming "cannot read the key
   registry" (genesis creation runs before the start-up error classes of `services`); `genesisTool`'s
   check returns the error.
-- Section 5 item 10: the source is the bx frame's transport IP from `tcpip.RealIPForHandle`; a
+- Section 5 item 10: the source is the bx frame's transport IP from `tcpip.RealIPForHandle` (the zero
+  address for a released handle, which that function answers with itself - final review T9-1); a
   refusal re-arms the expectation, so another source's copy is still taken.
 - Section 2: the accepted loop closes its connection itself on `<-BAD->`, also when another connection
   is stored under the key.

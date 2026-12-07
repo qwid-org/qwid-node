@@ -248,8 +248,10 @@ changes the handshake, so every node upgrades together):
   banned. A ban for opening connections too fast is always 60 s (two nodes
   behind one address can trip it).
 - **Port 17023 (self-nonce) accepts only your own node.** Nothing to
-  configure. The node re-dials its own link every 15 s while it is down and
-  logs `no self-nonce link` at most once a minute. If the log says
+  configure. It carries your node's own nonces and, since stage 3B, its own
+  blocks back to it: while the link is down the node neither receives its
+  own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
+  while it is down and logs `no self-nonce link` at most once a minute. If the log says
   `self-nonce address ... is answered by another node`, or keeps saying
   `outbound handshake failed with <your address>:17023 : EOF` (another
   node of this version answers that address and refuses us), or the host
