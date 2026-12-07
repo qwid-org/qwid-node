@@ -373,6 +373,49 @@ var (
 	connRateMutex sync.Mutex
 )
 
+// maxRateEntries bounds msgRate and connRate (AUD5-3B-10, design section 5
+// item 6): before a NEW key goes in while a table holds this many, the
+// windows that have passed leave, then - if it is still full - the entry
+// with the oldest window (boundRateMapLocked).
+const maxRateEntries = 4096
+
+// boundRateMapLocked makes room for a NEW key in m (AUD5-3B-10), called with
+// the table's mutex held before the insertion. Below maxRateEntries it does
+// nothing, so a table that never fills behaves exactly as before. At the
+// bound every window that has passed (now - windowStart >= windowSecs)
+// leaves - its next event would reset it anyway, so nothing changes for its
+// source - and, if the table is still full, the entry with the oldest window
+// leaves: its source starts a fresh window at its next event.
+//
+// Known limit (ruling R17): evicting a LIVE window forgets an under-limit
+// count, so a source can exceed its per-window limit - only when more than
+// maxRateEntries distinct sources are inside their windows at once. A source
+// over the connection limit is banned through bannedIP (banForConnectionRate,
+// which also prunes its entry) and one over the message limit is charged in
+// the violation ledger (ReduceTrustRegisterPeer), both independent of this
+// table. O(len(m)) per insertion only while the table is full. No I/O.
+func boundRateMapLocked[K comparable](m map[K]*rateWindow, now, windowSecs int64) {
+	if len(m) < maxRateEntries {
+		return
+	}
+	for k, w := range m {
+		if now-w.windowStart >= windowSecs {
+			delete(m, k)
+		}
+	}
+	if len(m) < maxRateEntries {
+		return
+	}
+	var oldestKey K
+	var oldest *rateWindow
+	for k, w := range m {
+		if oldest == nil || w.windowStart < oldest.windowStart {
+			oldestKey, oldest = k, w
+		}
+	}
+	delete(m, oldestKey)
+}
+
 // allowInWindow records one event at `now` and reports whether the running count
 // stays within `limit` over a `windowSecs` sliding window (reset when the window
 // elapses). Pure/deterministic given its inputs.
@@ -438,6 +481,7 @@ func CheckMessageRate(ip [4]byte, head [2]byte) (allowed, penalise bool) {
 	defer msgRateMutex.Unlock()
 	w, ok := msgRate[key]
 	if !ok {
+		boundRateMapLocked(msgRate, now, common.MessageRateWindowSeconds)
 		w = &rateWindow{windowStart: now}
 		msgRate[key] = w
 	}
@@ -461,6 +505,7 @@ func AllowConnectionFromIP(ip [4]byte) bool {
 	defer connRateMutex.Unlock()
 	w, ok := connRate[ip]
 	if !ok {
+		boundRateMapLocked(connRate, now, common.ConnectionRateWindowSeconds)
 		w = &rateWindow{windowStart: now}
 		connRate[ip] = w
 	}

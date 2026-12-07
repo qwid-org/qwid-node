@@ -425,7 +425,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		}
 		return
 	}
-	storeVerifiedNodeID(topic, ip, peerID)
+	logPeerAuthenticated(topic, ip, peerID)
 	// NETWORK-04: our self-nonce link must reach this node itself, judged by
 	// the authenticated node id. Another node answering our self-nonce
 	// address (a NAT forwarding it elsewhere) is refused, without a ban.

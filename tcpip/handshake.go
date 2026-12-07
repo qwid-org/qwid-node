@@ -597,22 +597,11 @@ func activeWalletIdentity() (HandshakeIdentity, error) {
 	}, nil
 }
 
-// verifiedNodeIDs stores the handshake-verified nodeID per (topic, ip) — a
-// foundation for a future nodeID-keyed ban/allowlist. It is store-and-log only;
-// no logic in this codebase currently gates on it (trust model stays OPEN
-// peering — any peer that completes the handshake with a valid signature is
-// accepted, regardless of which nodeID it presents).
-var (
-	verifiedNodeIDs      = map[[6]byte]common.Address{} // key = topic || ip
-	verifiedNodeIDsMutex sync.Mutex
-)
-
-func storeVerifiedNodeID(topic [2]byte, ip [4]byte, id common.Address) {
-	var k [6]byte
-	copy(k[:2], topic[:])
-	copy(k[2:], ip[:])
-	verifiedNodeIDsMutex.Lock()
-	verifiedNodeIDs[k] = id
-	verifiedNodeIDsMutex.Unlock()
+// logPeerAuthenticated logs the node id a handshake verified on topic from
+// ip. Nothing gates on it: peering stays open (any peer completing the
+// handshake with a valid signature is accepted); the per-(topic, ip) table of
+// verified ids it used to fill was never read and grew without bound
+// (AUD5-3B-10).
+func logPeerAuthenticated(topic [2]byte, ip [4]byte, id common.Address) {
 	logger.GetLogger().Printf("peer authenticated: topic=%s ip=%v nodeID=%x", string(topic[:]), ip, id.ByteValue)
 }

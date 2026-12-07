@@ -382,7 +382,7 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 		}
 		return fmt.Errorf("inbound handshake failed: %w", hsErr)
 	}
-	storeVerifiedNodeID(topic, ip, peerID)
+	logPeerAuthenticated(topic, ip, peerID)
 	// NETWORK-04: the self-nonce topic carries our own nonces back to us, so
 	// its peer must be this node - recognised by the node id the handshake
 	// authenticated, never by address (behind a hairpin NAT our own link
