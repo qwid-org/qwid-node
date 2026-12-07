@@ -138,10 +138,11 @@ func EscrowMaturityHeight(tx transactionsDefinition.Transaction) int64 {
 var ErrDeployFromRestrictedAccount = errors.New(
 	"escrow and multi-signature accounts cannot deploy smart contracts")
 
-// isContractDeployment reports whether tx creates a contract: no recipient,
-// and code in OptData. This is the same shape EvaluateSC routes to VM.Create.
+// isContractDeployment reports whether tx creates a contract
+// (transactionsDefinition.IsContractDeployment, the shape EvaluateSC routes
+// to VM.Create).
 func isContractDeployment(tx transactionsDefinition.Transaction) bool {
-	return tx.TxData.Recipient == common.EmptyAddress() && len(tx.TxData.OptData) > 0
+	return transactionsDefinition.IsContractDeployment(tx)
 }
 
 // ValidateContractDeployment rejects a deployment from an account that cannot

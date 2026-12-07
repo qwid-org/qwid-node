@@ -25,6 +25,7 @@ func TestIsEVMExecutionError(t *testing.T) {
 		{"insufficient balance", vm.ErrInsufficientBalance, true},
 		{"addr collision", vm.ErrContractAddressCollision, true},
 		{"max code size", vm.ErrMaxCodeSizeExceeded, true},
+		{"max initcode size", vm.ErrMaxInitCodeSizeExceeded, true},
 		{"invalid jump", vm.ErrInvalidJump, true},
 		{"write protection", vm.ErrWriteProtection, true},
 		{"return data oob", vm.ErrReturnDataOutOfBounds, true},

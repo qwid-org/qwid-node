@@ -32,8 +32,9 @@ const penaltyKeySettleBlocks int64 = 360
 const maxIntrinsicChecksPerFrame = 8
 
 // intrinsicVerifyFailure reports, for a transaction that failed Verify,
-// whether the failure is intrinsic: its hash does not match its body, its
-// signature is empty, or its signature verifies against none of the keys it
+// whether the failure is intrinsic: its hash does not match its body, it
+// deploys initcode beyond EIP-3860's limit (stage 3E), its signature is
+// empty, or its signature verifies against none of the keys it
 // could be signed with - the key it encloses and the sender's newest
 // registered key of the signature's slot and scheme - while the sender's key
 // set is settled. Pause flags are ignored: a pause is state. A registry this
@@ -51,6 +52,11 @@ func intrinsicVerifyFailure(t transactionsDefinition.Transaction) (intrinsic boo
 // guard.
 func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if !t.HashMatchesBody() {
+		return true
+	}
+	// Initcode beyond EIP-3860's limit is wrong in the transaction's own
+	// bytes, as an oversized field is (stage 3E, EVM-09).
+	if transactionsDefinition.InitCodeSizeRefusal(t) != nil {
 		return true
 	}
 	sig := t.GetSignature().GetBytes()
@@ -161,7 +167,8 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 // (AUD5-3A-7, design section 6: bad by itself means "hash or shape"): only
 // what the body's own bytes decide - its hash does not match it, its
 // signature is too short to name a slot, or it is a key registration whose
-// proof of possession is missing or does not verify. It does not judge the
+// proof of possession is missing or does not verify, or it deploys initcode
+// beyond EIP-3860's limit (stage 3E). It does not judge the
 // signature against the sender's keys, as gossip does: a syncing node's
 // registry may lag the block by any number of blocks, so a key settled here
 // (penaltyKeySettleBlocks) says nothing about the block's parent - the
@@ -175,7 +182,8 @@ func intrinsicBodyFailure(t transactionsDefinition.Transaction) (intrinsic bool)
 	if fault := blocks.GuardLocalFault(func() {
 		sig := t.GetSignature().GetBytes()
 		_, flagOK := common.SignatureFlag(sig)
-		intrinsic = !t.HashMatchesBody() || len(sig) < 2 || !flagOK || badKeyPossession(t)
+		intrinsic = !t.HashMatchesBody() || len(sig) < 2 || !flagOK || badKeyPossession(t) ||
+			transactionsDefinition.InitCodeSizeRefusal(t) != nil
 	}); fault != nil {
 		noteTxLocalFault(fault)
 		return false

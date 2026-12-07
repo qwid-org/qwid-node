@@ -125,6 +125,13 @@ const (
 
 	MaxCodeSize = 24576 // Maximum bytecode to permit for a contract
 
+	// EIP-3860, a consensus rule of this chain from height 0 and NOT behind
+	// IsShanghai (stage 3E, EVM-09): initcode - a deployment transaction's
+	// OptData, CREATE's and CREATE2's memory slice - is at most
+	// MaxInitCodeSize bytes and costs InitCodeWordGas per 32-byte word.
+	MaxInitCodeSize        = 2 * MaxCodeSize // 49,152
+	InitCodeWordGas uint64 = 2
+
 	// Precompiled contract gas prices
 
 	EcrecoverGas        uint64 = 3000 // Elliptic curve sender recovery gas price

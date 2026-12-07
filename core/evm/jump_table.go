@@ -153,7 +153,7 @@ func newConstantinopleInstructionSet() JumpTable {
 	instructionSet[CREATE2] = &operation{
 		execute:     opCreate2,
 		constantGas: params.Create2Gas,
-		dynamicGas:  gasCreate2,
+		dynamicGas:  gasCreate2Eip3860, // EIP-3860, unconditional (stage 3E)
 		minStack:    minStack(4, 1),
 		maxStack:    maxStack(4, 1),
 		memorySize:  memoryCreate2,
@@ -1012,7 +1012,7 @@ func newFrontierInstructionSet() JumpTable {
 		CREATE: {
 			execute:     opCreate,
 			constantGas: params.CreateGas,
-			dynamicGas:  gasCreate,
+			dynamicGas:  gasCreateEip3860, // EIP-3860, unconditional (stage 3E)
 			minStack:    minStack(3, 1),
 			maxStack:    maxStack(3, 1),
 			memorySize:  memoryCreate,
