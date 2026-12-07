@@ -20,3 +20,15 @@ func UseMemEVMBackendForTest() {
 		InitStateDB()
 	}
 }
+
+// wrapEVMBackendForTest, when set, wraps the backend InitStateDB binds (a
+// test injecting read failures). Nil in a node.
+var wrapEVMBackendForTest func(stateDB.Backend) stateDB.Backend
+
+// WrapEVMBackendForTest makes the next InitStateDB calls bind the EVM state
+// to wrap(backend); restore undoes it. For tests only.
+func WrapEVMBackendForTest(wrap func(stateDB.Backend) stateDB.Backend) (restore func()) {
+	saved := wrapEVMBackendForTest
+	wrapEVMBackendForTest = wrap
+	return func() { wrapEVMBackendForTest = saved }
+}

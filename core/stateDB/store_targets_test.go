@@ -7,6 +7,7 @@ package stateDB
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -134,5 +135,80 @@ func TestRewindTargetsRefuseAfterTheStoreMoved(t *testing.T) {
 	buildChain(t, s, []int64{3})
 	if _, err := w.Check(1); err == nil {
 		t.Fatal("a walk of E=2 answered after a persist at 3")
+	}
+}
+
+// flakyJournal fails the next fails reads of EU keys with a backend error.
+type flakyJournal struct {
+	Backend
+	fails int
+}
+
+func (f *flakyJournal) GetOptional(key []byte) ([]byte, bool, error) {
+	if bytes.HasPrefix(key, common.EVMUndoDBPrefix[:]) && f.fails > 0 {
+		f.fails--
+		return nil, false, errors.New("injected read error")
+	}
+	return f.Backend.GetOptional(key)
+}
+
+// TestRewindTargetsRetryATransientReadError (fix round 1, item 8): a failed
+// journal read is retried once; a read that fails twice is returned as a
+// read error - not a refusal, not structural - and is not remembered: the
+// next Check reads again and reaches the same targets.
+func TestRewindTargetsRetryATransientReadError(t *testing.T) {
+	f := &flakyJournal{Backend: NewMemBackend()}
+	s := mustOpen(t, f)
+	for h := int64(0); h <= 10; h++ {
+		retentionStep(t, s, h)
+		mustPersist(t, s, h)
+	}
+	want, err := s.RootAt(5)
+	must(t, err)
+
+	w, err := s.RewindTargets()
+	must(t, err)
+	f.fails = 1
+	if got, err := w.Check(5); err != nil || got != want {
+		t.Fatalf("one failed read: %x, %v - want the retry to reach %x", got, err, want)
+	}
+
+	w, err = s.RewindTargets()
+	must(t, err)
+	f.fails = 2
+	_, err = w.Check(5)
+	if err == nil || errors.Is(err, ErrRewindRefused) || errors.Is(err, ErrJournalStructure) {
+		t.Fatalf("two failed reads: %v, want a read error that is neither a refusal nor structural", err)
+	}
+	if got, err := w.Check(5); err != nil || got != want {
+		t.Fatalf("after the read error: %x, %v - the failure was remembered", got, err)
+	}
+}
+
+// TestRewindTargetsStructuralStop (fix round 1, item 5): a damaged record on
+// the walk is a refusal (the node's rewind still refuses it) AND marked
+// ErrJournalStructure; a target outside [F, E] or one the walk passed is a
+// refusal only.
+func TestRewindTargetsStructuralStop(t *testing.T) {
+	mb := NewMemBackend()
+	s := mustOpen(t, mb)
+	for h := int64(0); h <= 10; h++ {
+		retentionStep(t, s, h)
+		mustPersist(t, s, h)
+	}
+	w, err := s.RewindTargets()
+	must(t, err)
+	if _, err := w.Check(11); !errors.Is(err, ErrRewindRefused) || errors.Is(err, ErrJournalStructure) {
+		t.Fatalf("above E: %v", err)
+	}
+	tamper(t, mb, nil, [][]byte{journalKey(7, 0)})
+	w, err = s.RewindTargets()
+	must(t, err)
+	_, err = w.Check(3)
+	if !errors.Is(err, ErrRewindRefused) || !errors.Is(err, ErrJournalStructure) {
+		t.Fatalf("a missing record: %v, want a structural refusal", err)
+	}
+	if err := s.CanRewind(3); !errors.Is(err, ErrRewindRefused) {
+		t.Fatalf("CanRewind over a missing record: %v", err)
 	}
 }

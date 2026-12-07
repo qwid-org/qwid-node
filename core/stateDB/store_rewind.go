@@ -21,6 +21,13 @@ import (
 // missing or undecodable. Nothing was touched.
 var ErrRewindRefused = errors.New("evm store: rewind refused")
 
+// ErrJournalStructure is wrapped, together with ErrRewindRefused, when a
+// RewindTargets walk meets a damaged record between E and F (missing,
+// undecodable, not canonical, naming a later height): the chain the store
+// keeps whole is broken - a corruption for the offline checker, not a target
+// that merely is not a persist point.
+var ErrJournalStructure = errors.New("evm store: the undo journal is damaged")
+
 // RewindRootMismatchError: the state recomputed from the journal does not
 // hash to the root the journal names for the target.
 type RewindRootMismatchError struct {
@@ -149,12 +156,20 @@ func (w *RewindTargets) Check(target int64) (common.Hash, error) {
 	for w.reached > target && w.stop == nil {
 		h := w.reached
 		j, _, err := s.readJournal(h)
+		if err != nil && !errors.Is(err, ErrRewindRefused) {
+			// A backend failure may be transient: read once more, and if
+			// that fails too return it without remembering it - it says
+			// nothing about the journal.
+			if j, _, err = s.readJournal(h); err != nil && !errors.Is(err, ErrRewindRefused) {
+				return common.Hash{}, fmt.Errorf("evm store: reading the journal record of %d (retried once): %w", h, err)
+			}
+		}
 		if err != nil {
-			w.stop = err
+			w.stop = fmt.Errorf("%w: %w", ErrJournalStructure, err)
 			break
 		}
 		if j.prevHeight >= h {
-			w.stop = fmt.Errorf("%w: the journal record of %d names a later height %d", ErrRewindRefused, h, j.prevHeight)
+			w.stop = fmt.Errorf("%w: %w: the journal record of %d names a later height %d", ErrJournalStructure, ErrRewindRefused, h, j.prevHeight)
 			break
 		}
 		w.roots[j.prevHeight] = j.prevRoot

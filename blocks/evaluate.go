@@ -162,6 +162,9 @@ func InitStateDB() {
 		EVMStateFatal("no database for the EVM state")
 		return
 	}
+	if wrapEVMBackendForTest != nil {
+		b = wrapEVMBackendForTest(b)
+	}
 	st, err := stateDB.OpenStateDB(b)
 	if err != nil {
 		EVMStateFatal(fmt.Sprintf("cannot open the EVM state: %v", err))
