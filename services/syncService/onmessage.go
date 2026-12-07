@@ -377,6 +377,27 @@ func peersAhead(height int64) (targets []peerTarget, live int) {
 	return targets, live
 }
 
+// otherSyncPeer is a sync peer other than exclude to ask for a transaction
+// body (AUD5-3A-7): the live claim (ClaimExpiryDuration) of another
+// source, the highest first, ties by address; false when there is none.
+func otherSyncPeer(exclude [4]byte) ([4]byte, bool) {
+	peerHeightClaimsMutex.RLock()
+	defer peerHeightClaimsMutex.RUnlock()
+	now := time.Now()
+	var best [4]byte
+	var bestHeight int64
+	found := false
+	for addr, claim := range peerHeightClaims {
+		if addr == exclude || now.Sub(claim.timestamp) > ClaimExpiryDuration || tcpip.IsSelfIP(addr) {
+			continue
+		}
+		if !found || claim.height > bestHeight || (claim.height == bestHeight && bytes.Compare(addr[:], best[:]) < 0) {
+			best, bestHeight, found = addr, claim.height, true
+		}
+	}
+	return best, found
+}
+
 // requestHeadersFromPeersAhead asks every peer whose live claim is above height
 // for the next batch, and reports how many requests went out and how many live
 // claims exist.
@@ -399,6 +420,24 @@ func requestHeadersFromPeersAhead(height int64) (sent int, live int) {
 		sent++
 	}
 	return sent, live
+}
+
+// withoutHashes is hashes without those in drop.
+func withoutHashes(hashes, drop [][]byte) [][]byte {
+	if len(drop) == 0 {
+		return hashes
+	}
+	skip := make(map[string]struct{}, len(drop))
+	for _, d := range drop {
+		skip[string(d)] = struct{}{}
+	}
+	out := hashes[:0:0]
+	for _, h := range hashes {
+		if _, ok := skip[string(h)]; !ok {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // applyBlockFunds applies a verified sync block's transfers and state; a
@@ -1350,7 +1389,16 @@ func OnMessage(addr [4]byte, m []byte) {
 			})
 			if fundsErr != nil {
 				logger.GetLogger().Printf("ERROR: Fund transfer failed for block %d: %v", index, fundsErr)
-				hashesMissing := blocks.IsAllTransactions(block)
+				// Provisional bodies whose signature failed (AUD5-3A-7):
+				// dropped without a ban by block application, asked for
+				// again from another peer; the block's server is not
+				// charged, and the block is retried when they arrive.
+				var sigErr *blocks.TxSignatureError
+				var reRequested [][]byte
+				if errors.As(fundsErr, &sigErr) {
+					reRequested = reRequestProvisional(addr, sigErr, h)
+				}
+				hashesMissing := withoutHashes(blocks.IsAllTransactions(block), reRequested)
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
 						len(hashesMissing), hashesMissing[0][:8])

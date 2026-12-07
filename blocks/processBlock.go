@@ -568,22 +568,56 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 // StorageError panic, which skips this): a verdict on one transaction stands
 // only if the block was judged to the end. Before (AUD5-3A-3), a transaction
 // marked bad on successful reads stayed marked when a later read of the same
-// loop failed and the block became a local fault.
+// loop failed and the block became a local fault. A PROVISIONAL sync body
+// whose signature failed (AUD5-3A-7) is only deleted from D0
+// (transactionsPool.DropProvisionalBody): no bad-transaction DB copy, no ban
+// count - the hash is a genuine transaction's, its supplier's signature was
+// bad.
 func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (int64, int64, error) {
-	var bad [][]byte
-	reward, fee, err := judgeBlockTransfers(block, lastBlock, tree, onlyCheck, &bad)
+	var bad, dropProvisional [][]byte
+	reward, fee, err := judgeBlockTransfers(block, lastBlock, tree, onlyCheck, &bad, &dropProvisional)
 	if errors.Is(err, ErrLocalStorage) {
 		return reward, fee, err
 	}
 	for _, hash := range bad {
 		transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
 	}
+	for _, hash := range dropProvisional {
+		transactionsPool.DropProvisionalBody(hash)
+	}
 	return reward, fee, err
 }
 
+// TxSignatureError is a block whose transactions fail signature verification
+// as of its parent (AUD5-3A-7): Height is the parent's, Hashes every such
+// transaction (phase 3's) or the one recovered from the bad-transaction DB
+// that failed (phase 1's). Block application fails exactly where it failed
+// before; only the type is new. The error CheckBlockTransfers returns keeps
+// its text and wraps this (errors.As): the sync handler asks again, from
+// another peer, for the hashes whose body was provisional.
+type TxSignatureError struct {
+	Height int64
+	Hashes [][]byte
+}
+
+func (e *TxSignatureError) Error() string {
+	return fmt.Sprintf("transaction(s) fail signature verification as of block %d", e.Height)
+}
+
+// txSignatureFailure is the error CheckBlockTransfers returns for a
+// signature failure: the text it always had, wrapping the TxSignatureError.
+type txSignatureFailure struct {
+	msg string
+	sig *TxSignatureError
+}
+
+func (f txSignatureFailure) Error() string { return f.msg }
+func (f txSignatureFailure) Unwrap() error { return f.sig }
+
 // judgeBlockTransfers is the check proper; the bad transactions it finds are
-// appended to bad, for checkBlockTransfers to remove.
-func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, bad *[][]byte) (int64, int64, error) {
+// appended to bad, for checkBlockTransfers to remove, except provisional
+// bodies whose signature failed, appended to dropProvisional.
+func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, bad, dropProvisional *[][]byte) (int64, int64, error) {
 	txs := block.TransactionsHashes
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
@@ -655,15 +689,24 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		pass, block.GetHeader().Height, len(txs), lastSupply)
 	// Phase 1: load every transaction of the block.
 	loaded := make([]transactionsDefinition.Transaction, 0, len(txs))
+	// provisional[i]: loaded[i] is a provisional sync body (AUD5-3A-7), read
+	// with its body under one lock.
+	provisional := make([]bool, 0, len(txs))
 	for i, tx := range txs {
 		hash := tx.GetBytes()
-		poolTx, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash)
+		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
+			isProvisional = false
 			transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash)
 			poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash)
 			if err != nil {
-				// Try to recover from bad transaction DB during sync
-				poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
+				// Try to recover from bad transaction DB during sync - never
+				// for a provisional hash (AUD5-3A-7): its body was dropped
+				// for a bad signature and is being fetched again; a
+				// bad-transaction DB copy is not the genuine one either.
+				if !transactionsPool.PoolsTx.IsProvisional(hash) {
+					poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
+				}
 				if err != nil {
 					// Last resort: the in-memory pools. A transaction can sit
 					// there without a loadable pool-DB entry (e.g. escrow/
@@ -688,7 +731,10 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				// live node apply an unverified body.
 				if !verifyAgainstParent(&poolTx, lastBlock) {
 					logger.GetLogger().Printf("  tx[%d] %x from badTx FAILED validation", i, hash[:8])
-					return 0, 0, fmt.Errorf("bad transaction failed validation: %x", hash[:8])
+					return 0, 0, txSignatureFailure{
+						msg: fmt.Sprintf("bad transaction failed validation: %x", hash[:8]),
+						sig: &TxSignatureError{Height: lastBlock.GetHeader().Height, Hashes: [][]byte{append([]byte(nil), hash...)}},
+					}
 				}
 				// Store to confirmed DB so re-adding to pool DB below succeeds
 				err = poolTx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
@@ -714,6 +760,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			return 0, 0, err
 		}
 		loaded = append(loaded, poolTx)
+		provisional = append(provisional, isProvisional)
 	}
 	if err := checkOneRevealPerIdentity(loaded); err != nil {
 		return 0, 0, err
@@ -731,14 +778,26 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	verified := verifyBlockTransactions(loaded, lastBlock)
 
 	// Phase 3: per-transaction checks.
+	var sigErr *TxSignatureError
 	for i := range loaded {
 		poolTx := loaded[i]
 		hash := poolTx.GetHash().GetBytes()
 		var err error
 		if !verified[i] {
-			*bad = append(*bad, hash)
+			if provisional[i] {
+				*dropProvisional = append(*dropProvisional, hash)
+			} else {
+				*bad = append(*bad, hash)
+			}
+			if sigErr == nil {
+				sigErr = &TxSignatureError{Height: lastBlock.GetHeader().Height}
+			}
+			sigErr.Hashes = append(sigErr.Hashes, append([]byte(nil), hash...))
 			if badTxErr == nil {
-				badTxErr = fmt.Errorf("transaction %x fails signature verification as of block %d", hash[:8], lastBlock.GetHeader().Height)
+				badTxErr = txSignatureFailure{
+					msg: fmt.Sprintf("transaction %x fails signature verification as of block %d", hash[:8], lastBlock.GetHeader().Height),
+					sig: sigErr,
+				}
 			}
 			continue
 		}

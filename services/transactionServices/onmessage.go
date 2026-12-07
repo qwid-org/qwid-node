@@ -212,8 +212,18 @@ func OnMessage(addr [4]byte, m []byte) {
 		undecodable := 0
 		droppedCount := 0
 		storeFailures := 0
-		storedUnverified := 0
 		unsolicited := 0
+		// Provisional bodies (AUD5-3A-7): stored without verifying, verified
+		// copies that replaced one, unverified copies offered over one, and
+		// bodies not stored because the provisional set was full.
+		storedProvisional := 0
+		provisionalReplaced := 0
+		provisionalIgnored := 0
+		provisionalFull := 0
+		// charge: a body of this frame was bad by itself (ruling R7);
+		// intrinsicChecks bounds the signature work spent finding out.
+		charge := false
+		intrinsicChecks := 0
 		var firstDecodeErr error
 		var firstDropReason string
 		var firstStoreErr error
@@ -256,7 +266,12 @@ func OnMessage(addr [4]byte, m []byte) {
 							// S2-02: the hash came from the wire; filing a body under a
 							// hash it does not produce would let block application
 							// execute it as the transaction that hash commits to.
+							// Bad by itself whatever our state (AUD5-3A-7, ruling
+							// R7): the frame's sender is charged, once per frame.
 							err = fmt.Errorf("tx %x: body does not match its hash", t.Hash.GetBytes()[:8])
+							resMutex.Lock()
+							charge = true
+							resMutex.Unlock()
 						}
 						if err != nil || len(rest) > 0 {
 							resMutex.Lock()
@@ -273,16 +288,30 @@ func OnMessage(addr [4]byte, m []byte) {
 						// Unsigned and unbounded; block execution writes its own
 						// (NETWORK-02).
 						t.ClearUnsignedFields()
-						if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) ||
-							transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()) {
+						h := t.Hash.GetBytes()
+						if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h) {
+							resMutex.Lock()
+							skippedExisting++
+							resMutex.Unlock()
+							return
+						}
+						// A provisional body (AUD5-3A-7) is not "present": a copy
+						// that verifies replaces it, with or without an
+						// expectation; a copy that does not is ignored.
+						inD0 := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h)
+						provisional := transactionsPool.PoolsTx.IsProvisional(h)
+						if inD0 && !provisional {
 							resMutex.Lock()
 							skippedExisting++
 							resMutex.Unlock()
 							return
 						}
 						// H5: only a body this node asked for is stored.
-						expected, slot, fromSlot := takeExpectedFrom(t.Hash.GetBytes())
-						if !expected {
+						expected, slot, fromSlot, rearm := false, [4]byte{}, false, func() {}
+						if !inD0 {
+							expected, slot, fromSlot, rearm = takeExpectedBody(h)
+						}
+						if !expected && !provisional {
 							resMutex.Lock()
 							unsolicited++
 							resMutex.Unlock()
@@ -293,86 +322,137 @@ func OnMessage(addr [4]byte, m []byte) {
 						// verification when the pubkey is genuinely not yet known during
 						// sync — block application verifies every transaction's signature
 						// as of the referencing block's parent (S3-06).
+						//
+						// A registry read fault - in the probe or inside Verify -
+						// makes the body "not verifiable here" (AUD5-3A-3): stored
+						// as such a body is, provisional, nobody charged.
 						sigBytes := t.GetSignature().GetBytes()
-						if len(sigBytes) == 0 {
+						verified := false
+						if len(sigBytes) > 0 {
+							canVerify := len(t.TxData.GetPubKey().GetBytes()) > 0
+							if !canVerify {
+								if _, perr := pubkeys.LoadPubKeyWithPrimary(t.GetSenderAddress(), sigBytes[0] == 0); perr == nil {
+									canVerify = true
+								}
+							}
+							if canVerify {
+								if fault := blocks.GuardLocalFault(func() {
+									verified = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+								}); fault != nil {
+									noteTxLocalFault(fault)
+									verified = false
+								}
+							}
+						}
+						if verified {
+							// A verified body: stored, and a provisional one it
+							// replaces ends its provisional state, atomically
+							// with block application's drop.
+							if err := transactionsPool.PoolsTx.StoreVerifiedBody(t); err != nil {
+								resMutex.Lock()
+								storeFailures++
+								if firstStoreErr == nil {
+									firstStoreErr = fmt.Errorf("tx %x: %w", h[:8], err)
+								}
+								resMutex.Unlock()
+								return
+							}
+							keepStored(t, expected, fromSlot, slot)
 							resMutex.Lock()
-							droppedCount++
-							if firstDropReason == "" {
-								firstDropReason = fmt.Sprintf("tx %x has an empty signature", t.Hash.GetBytes()[:8])
+							if provisional {
+								provisionalReplaced++
+							} else {
+								storedCount++
+							}
+							storedHashes = append(storedHashes, t.Hash)
+							resMutex.Unlock()
+							return
+						}
+						// Not verified. Bad by itself - its hash and shape say so
+						// whatever our state (intrinsicBodyFailure, at most
+						// maxIntrinsicChecksPerFrame checks per frame; a signature
+						// too short to name its slot needs none) - it is not
+						// stored and the frame's sender is charged once (ruling
+						// R7). A signature this node could not judge is no one's
+						// fault: an honest relay cannot judge it either.
+						intrinsic := len(sigBytes) < 2
+						if !intrinsic {
+							resMutex.Lock()
+							judge := intrinsicChecks < maxIntrinsicChecksPerFrame
+							if judge {
+								intrinsicChecks++
+							}
+							resMutex.Unlock()
+							intrinsic = judge && intrinsicBodyFailure(t)
+						}
+						if !expected {
+							// A copy offered over a provisional body that does
+							// not verify: ignored.
+							resMutex.Lock()
+							provisionalIgnored++
+							if intrinsic {
+								charge = true
 							}
 							resMutex.Unlock()
 							return
 						}
-						// A registry read fault - in the probe or inside
-						// Verify - makes the body "not verifiable here"
-						// (AUD5-3A-3): stored as such a body is, its
-						// expectation already consumed above is fulfilled,
-						// nobody is charged.
-						canVerify := len(t.TxData.GetPubKey().GetBytes()) > 0
-						if !canVerify {
-							if _, perr := pubkeys.LoadPubKeyWithPrimary(t.GetSenderAddress(), sigBytes[0] == 0); perr == nil {
-								canVerify = true
-							}
-						}
-						verified := false
-						if canVerify {
-							if fault := blocks.GuardLocalFault(func() {
-								verified = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
-							}); fault != nil {
-								noteTxLocalFault(fault)
-							}
-						}
-						if canVerify && !verified {
-							// Do not drop: this verification runs under the
-							// node's CURRENT height's scheme config and key
-							// registry, while the transaction belongs to a block
-							// this node is fetching - e.g. a key registration
-							// authorised by a key, or a sender's spare commitment,
-							// that an earlier block of the same batch registers.
-							// Dropping it stalled sync forever at the block that
-							// contains it ("NOT FOUND in any DB" loop, incident
-							// 2026-09-08). Storing is safe: transactions are
-							// hash-addressed (a forged body changes the hash),
-							// and block application verifies every signature
-							// against the chain state of the block's parent
-							// (S3-06, verifyBlockTransactions). Nothing here
-							// enters the pool (M1: admission verifies).
-							//
-							// The exception is keyed on the request, not on
-							// IsSyncing (AUD5-FINAL, review Important 1): the
-							// hash was taken from the expected set above (H5),
-							// filled only from the lists of authentic headers
-							// (S2-05), which is the bound NP-C6 needed. Keyed on
-							// IsSyncing, a lapsed verified-ahead record cleared
-							// the flag mid-fetch and every retry of such a body
-							// was dropped, so the batch never completed.
+						if intrinsic {
+							rearm()
 							resMutex.Lock()
-							storedUnverified++
+							charge = true
+							droppedCount++
+							if firstDropReason == "" {
+								firstDropReason = fmt.Sprintf("tx %x is bad by itself (signature shape or key possession proof)", h[:8])
+							}
 							resMutex.Unlock()
+							return
 						}
-						if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+						// Do not drop: this verification runs under the node's
+						// CURRENT height's scheme config and key registry, while
+						// the transaction belongs to a block this node is
+						// fetching - e.g. a key registration authorised by a key,
+						// or a sender's spare commitment, that an earlier block of
+						// the same batch registers. Dropping it stalled sync
+						// forever at the block that contains it ("NOT FOUND in any
+						// DB" loop, incident 2026-09-08). It is stored as
+						// PROVISIONAL (AUD5-3A-7): never served to others, never
+						// pooled, and if block application fails on its
+						// signature it is deleted without a ban count and asked
+						// for again elsewhere. Block application verifies every
+						// signature against the chain state of the block's parent
+						// (S3-06, verifyBlockTransactions).
+						//
+						// The exception is keyed on the request, not on IsSyncing
+						// (AUD5-FINAL, review Important 1): the hash was taken
+						// from the expected set above (H5), filled only from the
+						// lists of authentic headers (S2-05), which is the bound
+						// NP-C6 needed. A full provisional set stores nothing and
+						// puts the expectation back (ruling R6).
+						stored, full, err := transactionsPool.PoolsTx.StoreProvisionalBody(t, maxProvisionalBodies())
+						if err != nil {
 							resMutex.Lock()
 							storeFailures++
 							if firstStoreErr == nil {
-								firstStoreErr = fmt.Errorf("tx %x: %w", t.Hash.GetBytes()[:8], err)
+								firstStoreErr = fmt.Errorf("tx %x: %w", h[:8], err)
 							}
 							resMutex.Unlock()
 							return
 						}
-						// No pool owns it, whether it verified or not (a
-						// sync body is never admitted to the pool): if its
-						// block never applies, the D0 sweep deletes it once
-						// the window has passed - renewed while its header
-						// is acted on again (RenewSolicitedBodies). An
-						// included one carries IX and TT (stage 2C task 9).
-						// A body only a fallback slot expected is that
-						// slot's: replacing the slot ends its window.
-						if fromSlot {
-							transactionsPool.PoolsTx.KeepSlotSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow(), slot)
-						} else {
-							transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow())
+						if !stored {
+							resMutex.Lock()
+							if full {
+								rearm()
+								provisionalFull++
+							} else {
+								// A copy that verified was stored meanwhile.
+								skippedExisting++
+							}
+							resMutex.Unlock()
+							return
 						}
+						keepStored(t, expected, fromSlot, slot)
 						resMutex.Lock()
+						storedProvisional++
 						storedCount++
 						storedHashes = append(storedHashes, t.Hash)
 						resMutex.Unlock()
@@ -400,9 +480,22 @@ func OnMessage(addr [4]byte, m []byte) {
 		for _, h := range storedHashes {
 			common.RenewVerifiedAheadForBody(h)
 		}
+		// The frame's sender pays once for bodies bad by themselves (R7).
+		if charge {
+			penalizeSource(addr)
+		}
 		summary := fmt.Sprintf("bx: stored %d transaction(s), %d already present", storedCount, skippedExisting)
-		if storedUnverified > 0 {
-			summary += fmt.Sprintf("; %d stored despite failing verification under the CURRENT state (requested for a block; verified when it applies)", storedUnverified)
+		if storedProvisional > 0 {
+			summary += fmt.Sprintf("; %d stored provisional (failing verification under the CURRENT state; verified when its block applies, never served or pooled)", storedProvisional)
+		}
+		if provisionalReplaced > 0 {
+			summary += fmt.Sprintf("; %d provisional replaced", provisionalReplaced)
+		}
+		if provisionalIgnored > 0 {
+			summary += fmt.Sprintf("; %d unverified copy(ies) of a provisional body ignored", provisionalIgnored)
+		}
+		if provisionalFull > 0 {
+			summary += fmt.Sprintf("; %d not stored: the provisional set is full (asked for again later)", provisionalFull)
 		}
 		if unsolicited > 0 {
 			atomic.AddUint64(&unsolicitedBodies, uint64(unsolicited))
@@ -730,7 +823,10 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		}
 		return refusedDexToken
 	}
-	hadBody := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
+	// A provisional D0 body (AUD5-3A-7) counts as absent: it is not this
+	// transaction's verified body, which replaces it below.
+	provisional := transactionsPool.PoolsTx.IsProvisional(t.Hash.GetBytes())
+	hadBody := !provisional && transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
 	if !added {
 		return alreadyKnown
@@ -740,13 +836,18 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		// filled up after the guard above. Its body is not stored - that was
 		// the D0 leak (audit 2026-12-04): nothing would ever delete it. A body
 		// D0 held before (a bx body for a block not applied yet) is not this
-		// admission's to release.
+		// admission's to release - and a provisional one is replaced by this
+		// verified copy, leaving the sweep to its solicited record.
 		if hadBody {
 			transactionsPool.PoolsTx.KeepBody(t.Hash.GetBytes())
+		} else if provisional {
+			if err := transactionsPool.PoolsTx.StoreVerifiedBody(t); err != nil {
+				logger.GetLogger().Println("replacing a provisional body:", err)
+			}
 		}
 		return refusedPoolFull
 	}
-	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+	if err := transactionsPool.PoolsTx.StoreVerifiedBody(t); err != nil {
 		transactionsPool.PoolsTx.RemoveTransactionByHash(t.Hash.GetBytes())
 		if rerr := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()); rerr != nil {
 			logger.GetLogger().Println(rerr)
@@ -778,7 +879,11 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	}
 	pooled := transactionsPool.PoolsTx.TransactionExists(h)
 	confirmed := transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h)
-	if pooled || confirmed || transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h) {
+	// A provisional D0 body (AUD5-3A-7) counts as absent: a verified copy
+	// replaces it below.
+	inD0 := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h) &&
+		!transactionsPool.PoolsTx.IsProvisional(h)
+	if pooled || confirmed || inD0 {
 		// A stored body a live block asked for is that request's now: a
 		// replaced fallback slot that stored it no longer ends its window
 		// (stage 2C task 9, fix round 2).
@@ -821,7 +926,7 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 		transactionsPool.PoolsTx.KeepSolicitedBody(h, storedAt)
 		return res
 	}
-	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+	if err := transactionsPool.PoolsTx.StoreVerifiedBody(t); err != nil {
 		logger.GetLogger().Println("storing a requested body:", err)
 		return refusedStore
 	}
@@ -942,6 +1047,17 @@ func noteUnpayableDropped(n int) int {
 	return total
 }
 
+// keepStored records a stored bx body for the D0 sweep: as its fallback
+// slot's when only that slot expected it, otherwise as solicited (a run
+// expectation, or a verified copy that replaced a provisional body).
+func keepStored(t transactionsDefinition.Transaction, expected, fromSlot bool, slot [4]byte) {
+	if expected && fromSlot {
+		transactionsPool.PoolsTx.KeepSlotSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow(), slot)
+		return
+	}
+	transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow())
+}
+
 // loadForBt finds a requested transaction: confirmed DB, then pool, then the
 // bad-transaction DB - the last only if it still verifies. A bad transaction
 // is served as it is and NOT copied into the confirmed prefix (S2-07): that
@@ -954,7 +1070,9 @@ func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) (bool,
 	if t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hs); err == nil {
 		return t, true
 	}
-	if t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hs); err == nil {
+	// A provisional body (AUD5-3A-7) is never served: it did not verify
+	// here, and its requester would charge whoever relays a bad one.
+	if t, prov, err := transactionsPool.PoolsTx.LoadBody(hs); err == nil && !prov {
 		return t, true
 	}
 	t, err := transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hs)
@@ -1020,15 +1138,18 @@ func (b *answerBudget) collect(hashes [][]byte, load func([]byte) (transactionsD
 	return out
 }
 
-// loadForSt finds a requested body: pool DB, then confirmed DB. A live block
+// loadForSt finds a requested body: pool DB (not a provisional body), then
+// confirmed DB. A live block
 // lists pooled or confirmed transactions; the bad-transaction DB is not
 // served (stage 2C task 9) - its entries failed a block and are served
 // only to bt, and only when they verify (loadForBt).
 func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
-	for _, prefix := range [][2]byte{common.TransactionPoolHashesDBPrefix, common.TransactionDBPrefix} {
-		if t, err := transactionsDefinition.LoadFromDBPoolTx(prefix[:], hs); err == nil {
-			return t, true
-		}
+	// A provisional body (AUD5-3A-7) is never served.
+	if t, prov, err := transactionsPool.PoolsTx.LoadBody(hs); err == nil && !prov {
+		return t, true
+	}
+	if t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hs); err == nil {
+		return t, true
 	}
 	logger.GetLogger().Printf("  tx %x not in the pool or confirmed DB", hs[:min(8, len(hs))])
 	return transactionsDefinition.Transaction{}, false

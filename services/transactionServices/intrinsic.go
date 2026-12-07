@@ -144,3 +144,27 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 	}
 	return t.KeyPossessionRefusal(common.SigName(), common.SigName2()) != nil
 }
+
+// intrinsicBodyFailure is intrinsicVerifyFailure for a requested sync body
+// (AUD5-3A-7, design section 6: bad by itself means "hash or shape"): only
+// what the body's own bytes decide - its hash does not match it, its
+// signature is too short to name a slot, or it is a key registration whose
+// proof of possession is missing or does not verify. It does not judge the
+// signature against the sender's keys, as gossip does: a syncing node's
+// registry may lag the block by any number of blocks, so a key settled here
+// (penaltyKeySettleBlocks) says nothing about the block's parent - the
+// sender may register, earlier in the same batch, the key it signs with (a
+// vouched registration after its opening, a further key of the slot), and
+// that honest body must be stored (provisional) and apply. A bad signature
+// is caught when its block applies (the body is dropped without a ban and
+// asked for again), and charges nobody: an honest relay cannot judge it
+// either. A registry this node cannot read makes nothing intrinsic.
+func intrinsicBodyFailure(t transactionsDefinition.Transaction) (intrinsic bool) {
+	if fault := blocks.GuardLocalFault(func() {
+		intrinsic = !t.HashMatchesBody() || len(t.GetSignature().GetBytes()) < 2 || badKeyPossession(t)
+	}); fault != nil {
+		noteTxLocalFault(fault)
+		return false
+	}
+	return intrinsic
+}

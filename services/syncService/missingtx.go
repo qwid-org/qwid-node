@@ -4,10 +4,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/tcpip"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // Missing-transaction request bookkeeping.
@@ -298,10 +300,63 @@ func clearMissingTxFor(addr [4]byte, hashes [][]byte) {
 // spreading them over MaxNumberTransactionInChunk-sized chunks. Escalated
 // hashes additionally go to every live peer ahead of us and are called out in
 // the log - by hash - so the operator can grep the serving peer's log for what
-// happened to the answer.
-func requestMissingTxs(addr [4]byte, hashes [][]byte, height int64) (requested int) {
+// happened to the answer. A variable so a test can see where a request goes.
+var requestMissingTxs = func(addr [4]byte, hashes [][]byte, height int64) (requested int) {
 	due, escalate, recycle := dueMissingTxRequests(hashes, time.Now())
 	return sendBodyRequests(addr, due, escalate, recycle, height)
+}
+
+// rearmMissingTx makes the hashes due for a request at once, keeping their
+// escalation count (AUD5-3A-7): their provisional bodies were dropped when
+// their block failed on a signature, so the request that brought those
+// bodies was answered - by the wrong body - and the next one must not wait
+// out missingTxRetryInterval.
+func rearmMissingTx(hashes [][]byte) {
+	missingTxMutex.Lock()
+	defer missingTxMutex.Unlock()
+	for _, h := range hashes {
+		if len(h) != common.HashLength {
+			continue
+		}
+		k := [common.HashLength]byte(h)
+		if st, ok := missingTx[k]; ok {
+			st.lastRequest = time.Time{}
+			missingTx[k] = st
+		}
+	}
+}
+
+// reRequestProvisional asks again for the bodies of a failed block's
+// transactions whose signature failed and whose body was provisional
+// (AUD5-3A-7, design section 6): block application deleted them without a
+// ban; the expectation is put back and the request goes to a sync peer
+// other than addr - the batch's server, which may have supplied the bad
+// body (the supplier of a body is not recorded) - when one is connected,
+// otherwise to addr. It returns the hashes it asked for, which the caller
+// leaves out of its own request to addr.
+func reRequestProvisional(addr [4]byte, sigErr *blocks.TxSignatureError, height int64) [][]byte {
+	if sigErr == nil {
+		return nil
+	}
+	var hashes [][]byte
+	for _, h := range sigErr.Hashes {
+		if transactionsPool.PoolsTx.IsProvisional(h) {
+			hashes = append(hashes, h)
+		}
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	peer, ok := otherSyncPeer(addr)
+	if !ok {
+		peer = addr
+	}
+	rearmMissingTx(hashes)
+	transactionServices.ExpectTxBodies(hashes)
+	logger.GetLogger().Printf("%d transaction body(ies) of a failed block were provisional and failed their signature - dropped without a ban, asking %s again, first: %x",
+		len(hashes), tcpip.PeerLabel(peer), hashes[0][:8])
+	requestMissingTxs(peer, hashes, height)
+	return hashes
 }
 
 // requestFallbackTxs is requestMissingTxs for the missing bodies of addr's

@@ -95,8 +95,11 @@ type TransactionPool struct {
 	solicited map[[common.HashLength]byte]solicitedBody
 	// held holds, per body a live block held until its second lists, its
 	// hold record (HoldBodies).
-	held    map[[common.HashLength]byte]heldBody
-	rwmutex sync.RWMutex
+	held map[[common.HashLength]byte]heldBody
+	// provisional holds the hashes whose D0 body is a sync body that did
+	// not verify when it arrived (AUD5-3A-7, MarkProvisional).
+	provisional map[[common.HashLength]byte]struct{}
+	rwmutex     sync.RWMutex
 }
 
 // txSpend is TxSpend for the pending-spend accounting (0 when it fails).
@@ -164,6 +167,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		released:           make(map[[common.HashLength]byte]struct{}),
 		solicited:          make(map[[common.HashLength]byte]solicitedBody),
 		held:               make(map[[common.HashLength]byte]heldBody),
+		provisional:        make(map[[common.HashLength]byte]struct{}),
 		typePool:           typePool,
 		maxTransactions:    maxTransactions,
 	}

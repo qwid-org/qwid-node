@@ -161,11 +161,65 @@ func SetBodyClockForTest(now func() time.Time) func() {
 // fromSlot and slot say that only a fallback slot - that of source IP slot -
 // expected it.
 func takeExpectedFrom(h []byte) (ok bool, slot [4]byte, fromSlot bool) {
-	if expectedBodies.lookup(h, true) {
-		return true, slot, false
+	ok, slot, fromSlot, _ = takeExpectedBody(h)
+	return ok, slot, fromSlot
+}
+
+// takeExpectedBody is takeExpectedFrom with the way back: rearm puts a
+// consumed run expectation back with the time it was taken at, for a body
+// that was not stored (AUD5-3A-7: bad by itself, or the provisional set
+// full), so the honest answer is still taken and the expectation's lifetime
+// is not renewed by bad answers. A fallback slot's expectation was not
+// consumed (the slot keeps its header): its rearm does nothing.
+func takeExpectedBody(h []byte) (ok bool, slot [4]byte, fromSlot bool, rearm func()) {
+	if at, taken := expectedBodies.take(h); taken {
+		return true, slot, false, func() { expectedBodies.restore(h, at) }
 	}
 	slot, ok = fallbackBodies.contains(h)
-	return ok, slot, ok
+	return ok, slot, ok, func() {}
+}
+
+// take consumes the expectation of h and returns when it was recorded;
+// false when h is not expected (or forgotten).
+func (s *expectedSet) take(h []byte) (time.Time, bool) {
+	if len(h) != common.HashLength {
+		return time.Time{}, false
+	}
+	k := [common.HashLength]byte(h)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.m[k]
+	if !ok {
+		return time.Time{}, false
+	}
+	delete(s.m, k)
+	return at, expectedBodiesNow().Sub(at) <= expectedBodyForget
+}
+
+// restore puts back an expectation take consumed, with its time, within the
+// set's cap (common.MaxBatchBodies()); a newer expectation of h stays.
+func (s *expectedSet) restore(h []byte, at time.Time) {
+	if len(h) != common.HashLength {
+		return
+	}
+	k := [common.HashLength]byte(h)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.m[k]; ok || len(s.m) >= common.MaxBatchBodies() {
+		return
+	}
+	s.m[k] = at
+}
+
+// maxProvisionalBodies bounds the provisional sync bodies (AUD5-3A-7,
+// transactionsPool.MarkProvisional) as the expectations they come from are
+// bounded: one batch of full blocks for the verified run
+// (common.MaxBatchBodies()) plus one header per fallback slot
+// (maxFallbackClocks() x MaxTransactionsPerBlock) - 105,000 + 280 x 5000 at
+// today's values. A body that finds the set full is not stored and its
+// expectation is put back.
+func maxProvisionalBodies() int {
+	return common.MaxBatchBodies() + maxFallbackClocks()*int(common.MaxTransactionsPerBlock)
 }
 
 // ClearExpectedTxBodies forgets every bt expectation, run and fallback. Live

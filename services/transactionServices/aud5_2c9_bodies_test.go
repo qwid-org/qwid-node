@@ -300,13 +300,15 @@ func TestFallbackSlotIsPerSourceIP(t *testing.T) {
 // first stored through that slot - never a body the verified run stored or
 // took over, nor one a live block asked for.
 func TestReplacedSlotSparesRunAndLiveBodies(t *testing.T) {
-	withBxTestDB(t)
+	// The live-requested body verifies here: a provisional one (AUD5-3A-7)
+	// is absent to a live request, which takes over only a verified copy.
+	k := admitSender(t, 1_000_000_000_000)
 	a := [4]byte{10, 0, 0, 6}
 	withConnectedPeers(t, map[[4]byte]bool{a: true})
 	withSendChan(t)
 	now := withBodyClocks(t)
 	common.IsSyncing.Store(false)
-	runBody, takenOver, live, slotOnly := keylessTx(t, 0x94), keylessTx(t, 0x95), keylessTx(t, 0x96), keylessTx(t, 0x97)
+	runBody, takenOver, live, slotOnly := keylessTx(t, 0x94), keylessTx(t, 0x95), k.signed(t, pricedTransfer(k, 1, 96)), keylessTx(t, 0x97)
 	all := []common.Hash{runBody.Hash, takenOver.Hash, live.Hash, slotOnly.Hash}
 	ExpectTxBodies([][]byte{runBody.Hash.GetBytes()})
 	expectSlot(a, all)

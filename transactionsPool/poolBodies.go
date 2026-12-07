@@ -100,6 +100,22 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 				continue
 			}
 			delete(tp.solicited, h)
+			// A provisional body leaves with its record (AUD5-3A-7), mark
+			// and body together under the lock: it is never pooled or
+			// included, and nothing may read it as an ordinary body in
+			// between.
+			if _, provisional := tp.provisional[h]; provisional {
+				delete(tp.provisional, h)
+				if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hb) {
+					if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb); err != nil {
+						logger.GetLogger().Println("sweep provisional body:", err)
+					} else {
+						deleted++
+					}
+				}
+				tp.rwmutex.Unlock()
+				continue
+			}
 		}
 		// So is the body of a live block held until its second.
 		if rec, ok := tp.held[h]; ok {
@@ -429,18 +445,183 @@ func (tp *TransactionPool) EndSolicitedWindows(hashes []common.Hash, now time.Ti
 
 // ForgetSolicitedBodies drops the solicited records of transactions a block
 // just included: their bodies are confirmed (TT), so nothing is left to
-// sweep. Their releases, if any, are dropped by the next sweep.
+// sweep. Their releases, if any, are dropped by the next sweep. Their
+// provisional marks go too (AUD5-3A-7): an included body verified as of its
+// block's parent.
 func (tp *TransactionPool) ForgetSolicitedBodies(hashes []common.Hash) {
 	if tp.typePool != 0 || len(hashes) == 0 {
 		return
 	}
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
-	if len(tp.solicited) == 0 {
-		return
-	}
 	for _, hs := range hashes {
 		delete(tp.solicited, [common.HashLength]byte(hs))
+		delete(tp.provisional, [common.HashLength]byte(hs))
+	}
+}
+
+// Provisional sync bodies (AUD5-3A-7, design section 6, CRYPTOIMPL-03).
+//
+// A requested bx body that fails Verify on the node's current state is
+// stored all the same - its sender's key may register in an earlier block of
+// the batch it belongs to - but as PROVISIONAL: its hash is marked here.
+// A provisional body is never served to other nodes (st, bt), never enters a
+// pool, and when block application fails on its signature it is deleted
+// from D0 without the move to the bad-transaction DB and without a ban count
+// (DropProvisionalBody): a peer answering first with a bad signature under a
+// genuine hash used to get the genuine transaction ban-counted and the block
+// stalled. A later copy that verifies replaces it (StoreVerifiedBody).
+//
+// Bound: a mark is taken only for a body stored against an expectation (the
+// verified run's, at most common.MaxBatchBodies(), or a fallback slot's, one
+// header each), and only below the caller's limit (transactionServices'
+// maxProvisionalBodies: one batch of full blocks plus one header per
+// fallback slot); a body that finds the set full is not stored. A mark
+// leaves with the body's solicited record - inclusion
+// (ForgetSolicitedBodies), the sweep of an expired record
+// (SweepReleasedBodies, which deletes the body with it) - or when a
+// verifying copy replaces the body (ClearProvisional, StoreVerifiedBody).
+// The bx handler records the body as solicited when it marks it, so every
+// mark has a record whose lifetime (common.MaxSolicitedBodyLifetime) bounds
+// it. Marks are in memory: the start-up sweep (SweepOrphanBodies) deletes
+// every D0 body no pool holds and no block includes, so a provisional body
+// does not survive a restart as an ordinary one.
+
+// MarkProvisional marks the D0 body of hash as provisional. A hash already
+// marked keeps its mark; a new one is taken only while fewer than limit are
+// marked. false: the set is full - the caller does not store the body. Only
+// the main pool keeps marks.
+func (tp *TransactionPool) MarkProvisional(hash []byte, limit int) bool {
+	if tp.typePool != 0 || len(hash) != common.HashLength {
+		return false
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	_, ok := tp.markProvisionalLocked([common.HashLength]byte(hash), limit)
+	return ok
+}
+
+// markProvisionalLocked is MarkProvisional under tp.rwmutex; fresh says the
+// mark is new.
+func (tp *TransactionPool) markProvisionalLocked(h [common.HashLength]byte, limit int) (fresh, ok bool) {
+	if _, marked := tp.provisional[h]; marked {
+		return false, true
+	}
+	if len(tp.provisional) >= limit {
+		return false, false
+	}
+	tp.provisional[h] = struct{}{}
+	return true, true
+}
+
+// StoreProvisionalBody stores t - a requested sync body that did not verify
+// - in D0 as provisional (MarkProvisional with limit), under the lock
+// StoreVerifiedBody takes: a body D0 holds that is not provisional (a copy
+// that verified, stored meanwhile) is kept, never overwritten (stored and
+// full false). full: the set holds limit marks, nothing was stored.
+func (tp *TransactionPool) StoreProvisionalBody(t transactionsDefinition.Transaction, limit int) (stored, full bool, err error) {
+	hash := t.Hash.GetBytes()
+	if tp.typePool != 0 || len(hash) != common.HashLength {
+		return false, true, nil
+	}
+	h := [common.HashLength]byte(hash)
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if _, marked := tp.provisional[h]; !marked &&
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash) {
+		return false, false, nil
+	}
+	fresh, ok := tp.markProvisionalLocked(h, limit)
+	if !ok {
+		return false, true, nil
+	}
+	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		if fresh {
+			delete(tp.provisional, h)
+		}
+		return false, false, err
+	}
+	return true, false, nil
+}
+
+// IsProvisional reports whether hash is marked provisional.
+func (tp *TransactionPool) IsProvisional(hash []byte) bool {
+	if len(hash) != common.HashLength {
+		return false
+	}
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	_, ok := tp.provisional[[common.HashLength]byte(hash)]
+	return ok
+}
+
+// ClearProvisional ends the provisional state of hash.
+func (tp *TransactionPool) ClearProvisional(hash []byte) {
+	if len(hash) != common.HashLength {
+		return
+	}
+	tp.rwmutex.Lock()
+	delete(tp.provisional, [common.HashLength]byte(hash))
+	tp.rwmutex.Unlock()
+}
+
+// ProvisionalCount is how many hashes are marked provisional.
+func (tp *TransactionPool) ProvisionalCount() int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return len(tp.provisional)
+}
+
+// LoadBody loads the D0 body of hash and says whether it is provisional,
+// both under the lock StoreVerifiedBody and DropProvisionalBody take, so the
+// answer is the loaded body's.
+func (tp *TransactionPool) LoadBody(hash []byte) (transactionsDefinition.Transaction, bool, error) {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash)
+	if err != nil {
+		return t, false, err
+	}
+	_, provisional := tp.provisional[[common.HashLength]byte(hash)]
+	return t, provisional, nil
+}
+
+// StoreVerifiedBody writes t - a copy that verified - to D0 and ends the
+// provisional state of its hash, atomically with DropProvisionalBody: a
+// verifying copy stored is never deleted as the provisional body it
+// replaced.
+func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transaction) error {
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		return err
+	}
+	delete(tp.provisional, [common.HashLength]byte(t.Hash.GetBytes()))
+	return nil
+}
+
+// DropProvisionalBody deletes the D0 body of hash after block application
+// failed on its signature - only while the hash is still provisional (a
+// verifying copy may have replaced it meanwhile), and nothing else: no copy
+// to the bad-transaction DB (the bad-DB fallback would hand the same bytes
+// back), no ban count (the hash is a genuine transaction's; only its
+// supplier's signature was bad), no pool removal (a provisional body is in
+// no pool). The mark stays until its solicited record goes or a verifying
+// copy arrives, so the sync handler can ask for the hash again and block
+// application skips the bad-transaction DB for it.
+func DropProvisionalBody(hash []byte) { PoolsTx.dropProvisionalBody(hash) }
+
+func (tp *TransactionPool) dropProvisionalBody(hash []byte) {
+	if len(hash) != common.HashLength {
+		return
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if _, ok := tp.provisional[[common.HashLength]byte(hash)]; !ok {
+		return
+	}
+	if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash); err != nil {
+		logger.GetLogger().Println("dropping a provisional body:", err)
 	}
 }
 
