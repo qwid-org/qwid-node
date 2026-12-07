@@ -166,7 +166,8 @@ func (c *ecrecover) RequiredGas(input []byte) uint64 {
 }
 
 func (c *ecrecover) Run(input []byte) ([]byte, error) {
-	// This chain uses post-quantum signatures (Falcon-512/MAYO-5), not
+	// This chain uses post-quantum signatures (by default Falcon-padded-512
+	// and MAYO-2; a chain vote can replace either), not
 	// secp256k1, so ECDSA public-key recovery is not meaningful. Return an
 	// empty result rather than a deterministic garbage address, so contracts
 	// cannot rely on it (DB-C3). Gas is still charged via RequiredGas.

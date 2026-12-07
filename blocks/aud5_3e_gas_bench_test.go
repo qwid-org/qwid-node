@@ -77,6 +77,8 @@ const (
 	opLOG4         = 0xa4
 	opCREATE       = 0xf0
 	opCALL         = 0xf1
+	opCREATE2      = 0xf5
+	opBALANCE      = 0x31
 	opRETURN       = 0xf3
 	opSTATICCALL   = 0xfa
 	opINVALID      = 0xfe
@@ -149,13 +151,19 @@ func (a *benchAsm) loop(name string, threshold uint64, body func()) {
 	a.label(name + "_end")
 }
 
-// finish returns the gas left as a 32-byte word; "fail" makes the
+// finish returns two words: the gas left and, with counter, the stack top
+// (the gas the loops charged to precompiles; else 0). "fail" makes the
 // transaction fail (an assertion inside a loop).
-func (a *benchAsm) finish() {
+func (a *benchAsm) finish(counter bool) {
+	if !counter {
+		a.push(0)
+	}
+	a.push(32)
+	a.op(opMSTORE)
 	a.op(opGAS)
 	a.push(0)
 	a.op(opMSTORE)
-	a.push(32)
+	a.push(64)
 	a.push(0)
 	a.op(opRETURN)
 	a.label("fail")
@@ -320,8 +328,11 @@ func (e *benchEnv) populateStorage(code []byte) {
 }
 
 // populateContracts gives n addresses of set b1 distinct 24,576-byte code
-// (a STOP, then random bytes), persisted every 2,000 contracts.
-func (e *benchEnv) populateContracts(b1 byte, n int) {
+// (a STOP, then random bytes), persisted every 2,000 contracts. With
+// jumpTail the code starts PUSH2 24575 JUMP and ends with 33 zero bytes and
+// a JUMPDEST: a call jumps to the last byte, which makes the interpreter
+// analyse the whole code (codeBitmap, once per contract and transaction).
+func (e *benchEnv) populateContracts(b1 byte, n int, jumpTail bool) {
 	e.t.Helper()
 	code := make([]byte, benchCodeBytes)
 	for i := 0; i < n; i++ {
@@ -332,6 +343,14 @@ func (e *benchEnv) populateContracts(b1 byte, n int) {
 			copy(code[j:], w[:])
 		}
 		code[0] = opSTOP
+		if jumpTail {
+			last := len(code) - 1
+			copy(code, []byte{opPUSH2, byte(last >> 8), byte(last), opJUMP})
+			for j := last - 33; j < last; j++ {
+				code[j] = 0 // no PUSH operand reaches the last byte
+			}
+			code[last] = opJUMPDEST
+		}
 		e.install(benchAddr(0xC0, b1, uint32(i)+1), code)
 		if (i+1)%2000 == 0 || i == n-1 {
 			e.persist()
@@ -354,13 +373,15 @@ type benchClass struct {
 	code    []byte         // installed at addr unless nil (already there)
 	data    func(tx int) []byte
 	prepare func(e *benchEnv, txs int)
+	oneCall uint64 // precompile classes: the gas of one call of the main shape
 }
 
 type benchResult struct {
-	name, note   string
-	target, used int64
-	txs          int
-	exec, commit time.Duration
+	oneCall, pcGas uint64
+	name, note     string
+	target, used   int64
+	txs            int
+	exec, commit   time.Duration
 }
 
 func word(v uint64) []byte {
@@ -444,26 +465,32 @@ func (e *benchEnv) run(c benchClass, target int64) benchResult {
 		e.t.Fatal(err)
 	}
 
-	r := benchResult{name: c.name, note: c.note, target: target, txs: len(gas), exec: exec, commit: commit}
+	r := benchResult{oneCall: c.oneCall, name: c.name, note: c.note, target: target, txs: len(gas), exec: exec, commit: commit}
 	for i, tx := range txs {
 		ret, found := rets[[common.HashLength]byte(tx.Hash)]
-		if !found || len(ret) != 32 {
+		if !found || len(ret) != 64 {
 			e.t.Fatalf("%s: transaction %d failed (no reply: %v, %d bytes)", c.name, i, found, len(ret))
 		}
-		left := new(big.Int).SetBytes(ret).Int64()
+		left := new(big.Int).SetBytes(ret[:32]).Int64()
 		r.used += gas[i] - left
+		r.pcGas += new(big.Int).SetBytes(ret[32:]).Uint64()
 	}
 	return r
 }
 
-// precompileClass calls the precompile at addr once per iteration with
-// each phase's input, the later phases using up what the first leaves.
-func precompileClass(t *testing.T, name, note string, at byte, inputs ...[]byte) benchClass {
+// precompileClass calls the precompile at `at` with each phase's input,
+// the later phases using up what the first leaves. A cheap call is unrolled
+// (up to 32 calls per loop test, about 4,000 gas of precompile) so the
+// class measures the precompile, not the loop; the stack keeps the gas
+// charged to the precompile, which finish returns.
+func precompileClass(t *testing.T, name, note string, at common.Address, inputs ...[]byte) benchClass {
 	t.Helper()
-	pc := vm.PrecompiledContractsBerlin[common.BytesToVMAddress([]byte{at})]
+	pc := vm.PrecompiledContractsBerlin[at]
 	if pc == nil {
-		t.Fatalf("no precompile %d", at)
+		t.Fatalf("no precompile %x", at.GetBytes())
 	}
+	atWord := new(big.Int).SetBytes(at.ByteValue[:])
+	var oneCall uint64
 	var data []byte
 	offs := make([]int, len(inputs))
 	for i, in := range inputs {
@@ -481,6 +508,7 @@ func precompileClass(t *testing.T, name, note string, at byte, inputs ...[]byte)
 		a.push(0)
 		a.op(opCODECOPY)
 	}
+	a.push(0) // the precompile gas counter
 	for i, in := range inputs {
 		inOff, inLen := uint64(offs[i]), uint64(len(in))
 		if in == nil { // a large zero input above the copied data
@@ -490,18 +518,26 @@ func precompileClass(t *testing.T, name, note string, at byte, inputs ...[]byte)
 		if in != nil {
 			req = pc.RequiredGas(in)
 		}
-		a.loop(fmt.Sprintf("p%d", i), req*64/63+3000, func() {
-			a.push(32)
-			a.push(retOff)
-			a.push(inLen)
-			a.push(inOff)
-			a.push(uint64(at))
-			a.op(opGAS, opSTATICCALL)
-			a.failUnless()
+		if i == 0 {
+			oneCall = req
+		}
+		k := min(max(4000/req, 1), 32)
+		a.loop(fmt.Sprintf("p%d", i), k*(req*64/63+60)+3000, func() {
+			for j := uint64(0); j < k; j++ {
+				a.push(32)
+				a.push(retOff)
+				a.push(inLen)
+				a.push(inOff)
+				a.pushBig(atWord)
+				a.op(opGAS, opSTATICCALL)
+				a.failUnless()
+			}
+			a.push(k * req)
+			a.op(opADD)
 		})
 	}
-	a.finish()
-	return benchClass{name: name, note: note, addr: benchAddr(0xBE, at, 1), code: a.assemble(t, data),
+	a.finish(true)
+	return benchClass{name: name, note: note, oneCall: oneCall, addr: benchAddr(0xBE, 0, 1), code: a.assemble(t, data),
 		data: func(int) []byte { return calldata(1) }}
 }
 
@@ -570,7 +606,7 @@ func opcodeClass(t *testing.T, name, note string, b1 byte, setup func(a *benchAs
 		body := l.body
 		a.loop(fmt.Sprintf("l%d", k), l.threshold, func() { body(a) })
 	}
-	a.finish()
+	a.finish(false)
 	return benchClass{name: name, note: note, addr: benchAddr(0xBE, b1, 1), code: a.assemble(t, nil),
 		data: func(int) []byte { return calldata(1) }}
 }
@@ -582,15 +618,24 @@ type benchLoop = struct {
 
 // storageCode is the 10^6-slot contract's code: calldata (start, mode);
 // mode 0 reads populated slots (start + k*7919 mod 10^6, k = 1..) and
-// requires them non-zero, mode 1 writes new slots 0x52.. | start+k.
+// requires them non-zero, mode 1 writes new slots 0x52.. | start+k, mode 2
+// reads populated slots like mode 0 and overwrites each with another
+// non-zero value (2^32 + i).
 func storageCode(t *testing.T) []byte {
 	a := newBenchAsm()
 	a.push(0)
 	a.op(opCALLDATALOAD)
 	a.push(32)
-	a.op(opCALLDATALOAD)
+	a.op(opCALLDATALOAD) // [start, mode]
+	a.op(opDUP1)
+	a.push(1)
+	a.op(opEQ)
 	a.pushLabel("sstore")
 	a.op(opJUMPI)
+	a.push(2)
+	a.op(opEQ)
+	a.pushLabel("overwrite")
+	a.op(opJUMPI) // [start]
 	a.loop("sload", 3000, func() {
 		a.push(7919)
 		a.op(opADD)
@@ -602,7 +647,24 @@ func storageCode(t *testing.T) []byte {
 	})
 	a.pushLabel("done")
 	a.op(opJUMP)
+	a.label("overwrite")
+	a.loop("sow", 8000, func() {
+		a.push(7919)
+		a.op(opADD)
+		a.push(benchStorageSlots)
+		a.op(opSWAP1, opMOD, opDUP1)
+		a.pushBig(benchSlotPrefix)
+		a.op(opOR) // [i, key]
+		a.op(opDUP1, opSLOAD)
+		a.failUnless()
+		a.op(opDUP2)
+		a.push(1 << 32)
+		a.op(opADD, opSWAP1, opSSTORE) // slot[key] = 2^32 + i
+	})
+	a.pushLabel("done")
+	a.op(opJUMP)
 	a.label("sstore")
+	a.op(opPOP)
 	a.loop("sst", 25000, func() {
 		a.op(opDUP1)
 		a.push(1)
@@ -613,13 +675,13 @@ func storageCode(t *testing.T) []byte {
 		a.op(opADD)
 	})
 	a.label("done")
-	a.finish()
+	a.finish(false)
 	return a.assemble(t, nil)
 }
 
 // contractSetClass walks contract set b1 from calldata start: body gets
 // the address of contract i on the stack top ([i, addr]) and must leave [i].
-func contractSetClass(t *testing.T, name, note string, b1 byte, minIterGas int64, threshold uint64, setup func(a *benchAsm), body func(a *benchAsm)) benchClass {
+func contractSetClass(t *testing.T, name, note string, b1 byte, minIterGas int64, threshold uint64, jumpTail bool, setup func(a *benchAsm), body func(a *benchAsm)) benchClass {
 	first := benchAddr(0xC0, b1, 1)
 	base := new(big.Int).SetBytes(first.ByteValue[:])
 	c := opcodeClass(t, name, note, b1, setup, benchLoop{threshold: threshold, body: func(a *benchAsm) {
@@ -632,7 +694,7 @@ func contractSetClass(t *testing.T, name, note string, b1 byte, minIterGas int64
 	}})
 	perTx := common.MaxGasUsage/minIterGas + 1
 	c.data = func(tx int) []byte { return calldata(uint64(int64(tx) * perTx)) }
-	c.prepare = func(e *benchEnv, txs int) { e.populateContracts(b1, int(int64(txs)*perTx)+1) }
+	c.prepare = func(e *benchEnv, txs int) { e.populateContracts(b1, int(int64(txs)*perTx)+1, jumpTail) }
 	return c
 }
 
@@ -656,7 +718,7 @@ func cpuModel() string {
 // runs every class at that fraction of the block, extrapolated linearly.
 func TestWorstCaseBlockSeconds(t *testing.T) {
 	if testing.Short() || !heavyTests() {
-		t.Skip("worst-case block benchmark: heavy (a RocksDB store of 10^6 slots and ~3.6 GB of contract code; ~1 min and ~4.4 GB of RAM on a Ryzen 9 7900X) - only with QWID_HEAVY_TESTS=1, never under -short")
+		t.Skip("worst-case block benchmark: heavy (a RocksDB store of 10^6 slots and ~5 GB of contract code; ~1.5 min and ~4.6 GB of RAM on a Ryzen 9 7900X) - only with QWID_HEAVY_TESTS=1, never under -short")
 	}
 	fraction := 1.0
 	if s := os.Getenv("QWID_BENCH_FRACTION"); s != "" {
@@ -679,22 +741,44 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 	t.Logf("store: RocksDB in %s, %d slots of one contract populated in %s", dir, benchStorageSlots, time.Since(setupStart).Round(time.Millisecond))
 
 	initcodeWord := new(big.Int).Lsh(big.NewInt(0x61BFFE56), 224) // PUSH2 0xBFFE JUMP ...
+	initcodeSetup := func(a *benchAsm) {
+		a.pushBig(initcodeWord)
+		a.push(0)
+		a.op(opMSTORE)
+		a.push(0x5B00) // JUMPDEST STOP at 49150..49151
+		a.push(params.MaxInitCodeSize - 32)
+		a.op(opMSTORE)
+	}
+	evenModulus := func(seed byte, n int) []byte { m := oddModulus(seed, n); m[n-1] &^= 1; return m }
 	classes := []benchClass{
-		precompileClass(t, "MODEXP 32/32/32", "EIP-2565: 32-byte base and modulus, 32-byte all-ones exponent", 5,
+		precompileClass(t, "MODEXP 32/32/32", "EIP-2565: 32-byte base and modulus, 32-byte all-ones exponent", common.BytesToVMAddress([]byte{5}),
 			modexpInput(randomBytes(1, 32), allOnes(32), oddModulus(2, 32))),
-		precompileClass(t, "MODEXP 1/32/1", "EIP-2565: 1-byte base and modulus, 32-byte all-ones exponent (the 200-gas floor)", 5,
+		precompileClass(t, "MODEXP 1/32/1", "EIP-2565: 1-byte base and modulus, 32-byte all-ones exponent (the 200-gas floor)", common.BytesToVMAddress([]byte{5}),
 			modexpInput([]byte{0x03}, allOnes(32), []byte{0xFB})),
-		precompileClass(t, "MODEXP 512/32/512", "EIP-2565: 512-byte base and modulus, 32-byte all-ones exponent; each tx's last <3% with exponent 3", 5,
+		precompileClass(t, "MODEXP 512/32/512", "EIP-2565: 512-byte base and modulus, 32-byte all-ones exponent; each tx's last <3% with exponent 3", common.BytesToVMAddress([]byte{5}),
 			modexpInput(randomBytes(3, 512), allOnes(32), oddModulus(4, 512)),
 			modexpInput(randomBytes(3, 512), []byte{3}, oddModulus(4, 512))),
-		precompileClass(t, "ECRECOVER", "0x01 is a stub here (charges 3,000, recovers nothing): call overhead only", 1,
+		precompileClass(t, "MODEXP 1/1024/1", "EIP-2565: 1-byte base and modulus, 1,024-byte all-ones exponent (8,191 squarings for 2,730 gas)", common.BytesToVMAddress([]byte{5}),
+			modexpInput([]byte{0x03}, allOnes(1024), []byte{0xFB})),
+		precompileClass(t, "MODEXP 1/1024/1 ev", "as MODEXP 1/1024/1 with an EVEN modulus (0xFA: big.Int.Exp without Montgomery)", common.BytesToVMAddress([]byte{5}),
+			modexpInput([]byte{0x03}, allOnes(1024), []byte{0xFA})),
+		precompileClass(t, "MODEXP 8/1024/8", "EIP-2565: 8-byte base and odd modulus, 1,024-byte all-ones exponent (2,730 gas)", common.BytesToVMAddress([]byte{5}),
+			modexpInput(randomBytes(7, 8), allOnes(1024), oddModulus(8, 8))),
+		precompileClass(t, "MODEXP 8/1024/8 ev", "as MODEXP 8/1024/8 with an EVEN modulus (no Montgomery)", common.BytesToVMAddress([]byte{5}),
+			modexpInput(randomBytes(7, 8), allOnes(1024), evenModulus(8, 8))),
+		precompileClass(t, "MODEXP 64/1024/64", "EIP-2565: 64-byte base and odd modulus, 1,024-byte all-ones exponent; each tx's last <2% with a 32-byte exponent", common.BytesToVMAddress([]byte{5}),
+			modexpInput(randomBytes(10, 64), allOnes(1024), oddModulus(11, 64)),
+			modexpInput(randomBytes(10, 64), allOnes(32), oddModulus(11, 64))),
+		precompileClass(t, "ORACLE 0x100", "the QWID price oracle precompile (100 gas), no input", vm.QwidPriceOracleAddress, []byte{}),
+		precompileClass(t, "ORACLE 0x101", "the QWID rand oracle precompile (100 gas), no input", vm.QwidRandOracleAddress, []byte{}),
+		precompileClass(t, "ECRECOVER", "0x01 is a stub here (charges 3,000, recovers nothing): call overhead only", common.BytesToVMAddress([]byte{1}),
 			randomBytes(5, 128)),
-		precompileClass(t, "BN256 pairing", "0x08, one pair (k=1: 79,000 gas, the worst per gas), full Miller loop + final exp", 8,
+		precompileClass(t, "BN256 pairing", "0x08, one pair (k=1: 79,000 gas, the worst per gas), full Miller loop + final exp", common.BytesToVMAddress([]byte{8}),
 			pairingInput()),
-		precompileClass(t, "BLAKE2F", "0x09, 50,000 rounds per call (1 gas per round)", 9,
+		precompileClass(t, "BLAKE2F", "0x09, 50,000 rounds per call (1 gas per round)", common.BytesToVMAddress([]byte{9}),
 			blake2fInput(50_000)),
-		precompileClass(t, "SHA256 32 KiB", "0x02 over 32 KiB of memory per call", 2, nil),
-		precompileClass(t, "RIPEMD160 32 KiB", "0x03 over 32 KiB per call; each tx's last <1% over 64 bytes", 3,
+		precompileClass(t, "SHA256 32 KiB", "0x02 over 32 KiB of memory per call", common.BytesToVMAddress([]byte{2}), nil),
+		precompileClass(t, "RIPEMD160 32 KiB", "0x03 over 32 KiB per call; each tx's last <1% over 64 bytes", common.BytesToVMAddress([]byte{3}),
 			nil, randomBytes(6, 64)),
 		opcodeClass(t, "KECCAK256 1 MiB", "1 MiB of memory (its expansion, ~2.2M gas, once per tx); each tx's last <2% over 1 KiB", 0x20,
 			nil,
@@ -707,14 +791,7 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 		{name: "SSTORE new", note: "new slots of the 10^6-slot contract (22,100 gas each); root and persist in commit",
 			addr: e.storage, data: func(tx int) []byte { return calldata(uint64(tx)*1_000_000, 1) }},
 		opcodeClass(t, "CREATE 49,152 B", "CREATE of 49,152-byte initcode jumping to its last byte (full JUMPDEST analysis), empty code, new record", 0xF0,
-			func(a *benchAsm) {
-				a.pushBig(initcodeWord)
-				a.push(0)
-				a.op(opMSTORE)
-				a.push(0x5B00) // JUMPDEST STOP at 49150..49151
-				a.push(params.MaxInitCodeSize - 32)
-				a.op(opMSTORE)
-			},
+			initcodeSetup,
 			benchLoop{threshold: 40_000, body: func(a *benchAsm) {
 				a.push(params.MaxInitCodeSize)
 				a.push(0)
@@ -722,14 +799,19 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 				a.op(opCREATE)
 				a.failUnless()
 			}}),
-		contractSetClass(t, "EXTCODESIZE cold", "distinct contracts with distinct 24,576-byte code, size checked", 0xE1, 2600, 4000, nil,
+		create2Class(t, initcodeSetup),
+		{name: "SSTORE overwrite", note: "existing distinct slots of the 10^6-slot contract, non-zero -> other non-zero (5,000 gas each, read checked); root and persist in commit",
+			addr: e.storage, data: func(tx int) []byte {
+				return calldata(uint64(int64(tx+20)*10_000*7919%benchStorageSlots), 2) // cycle positions SLOAD cold does not use
+			}},
+		contractSetClass(t, "EXTCODESIZE cold", "distinct contracts with distinct 24,576-byte code, size checked", 0xE1, 2600, 4000, false, nil,
 			func(a *benchAsm) {
 				a.op(opEXTCODESIZE)
 				a.push(benchCodeBytes)
 				a.op(opEQ)
 				a.failUnless()
 			}),
-		contractSetClass(t, "EXTCODECOPY cold", "the whole 24,576-byte distinct code of distinct contracts", 0xE2, 4900, 8000, nil,
+		contractSetClass(t, "EXTCODECOPY cold", "the whole 24,576-byte distinct code of distinct contracts", 0xE2, 4900, 8000, false, nil,
 			func(a *benchAsm) { // [i, addr]
 				a.push(benchCodeBytes)
 				a.op(opSWAP1)
@@ -739,19 +821,13 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 				a.op(opSWAP1) // [i, size, 0, 0, addr]
 				a.op(opEXTCODECOPY)
 			}),
-		contractSetClass(t, "CALL cold", "CALL (no value) of distinct contracts with distinct 24,576-byte code (STOP first)", 0xE3, 2600, 5000, nil,
-			func(a *benchAsm) { // [i, addr]
-				for k := 0; k < 5; k++ { // retSize retOff argsSize argsOff value
-					a.push(0)
-					a.op(opSWAP1)
-				}
-				a.op(opGAS, opCALL)
-				a.failUnless()
-			}),
+		contractSetClass(t, "CALL cold", "CALL (no value) of distinct contracts with distinct 24,576-byte code (STOP first)", 0xE3, 2600, 5000, false, nil, benchCall),
+		contractSetClass(t, "CALL cold+JUMPDEST", "CALL of distinct contracts, distinct 24,576-byte code starting PUSH2 24575 JUMP: codeBitmap of the whole code per call", 0xE4, 2600, 5000, true, nil, benchCall),
 		opcodeClass(t, "LOG4 32 KiB", "LOG4 of 32 KiB of random memory (formatted into OutputLogs and stored); each tx's last <2% 256 bytes", 0xA4,
 			func(a *benchAsm) { a.fillRandomMemory(32 * 1024) },
 			benchLoop{threshold: 270_000, body: func(a *benchAsm) { benchLog(a, 32*1024) }},
 			benchLoop{threshold: 5_000, body: func(a *benchAsm) { benchLog(a, 256) }}),
+		balanceClass(t), // last: its 58,000 native accounts stay in every later state root
 	}
 
 	for i := range classes { // one fresh address per loop contract: code is set once
@@ -781,17 +857,30 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 	fmt.Fprintf(&out, "each class at %.4g%% of the block (%d gas), s/150M extrapolated linearly; every class through the block path\n",
 		100*fraction, target)
 	fmt.Fprintf(&out, "(EvaluateSCForBlock + PersistEVMState on RocksDB, 10^6-slot contract); exec = EVM, commit = state root + persist batch\n")
-	fmt.Fprintf(&out, "%-18s %12s %7s %9s %9s %9s %8s %10s\n", "class", "gas used", "%", "exec s", "commit s", "total s", "Mgas/s", "s/150M")
+	fmt.Fprintf(&out, "%-18s %12s %7s %9s %9s %9s %8s %10s %8s %6s\n", "class", "gas used", "%", "exec s", "commit s", "total s", "Mgas/s", "s/150M", "1 call", "pc %")
 	for i, r := range results {
 		mark := ""
 		if i == slowest {
 			mark = "  <- slowest"
 		}
+		if r.used*100 < r.target*99 {
+			mark += "  UNDER 99% OF THE TARGET GAS: measures less than a block"
+		}
 		total := (r.exec + r.commit).Seconds()
-		fmt.Fprintf(&out, "%-18s %12d %6.2f%% %9.3f %9.3f %9.3f %8.1f %10.3f%s\n", r.name, r.used,
+		call, share := "", ""
+		if r.oneCall > 0 {
+			call = strconv.FormatUint(r.oneCall, 10)
+			share = fmt.Sprintf("%.1f", 100*float64(r.pcGas)/float64(r.used))
+		}
+		fmt.Fprintf(&out, "%-18s %12d %6.2f%% %9.3f %9.3f %9.3f %8.1f %10.3f %8s %6s%s\n", r.name, r.used,
 			100*float64(r.used)/float64(r.target), r.exec.Seconds(), r.commit.Seconds(), total,
-			float64(r.used)/total/1e6, perBlock(r), mark)
+			float64(r.used)/total/1e6, perBlock(r), call, share, mark)
 	}
+	w := results[slowest]
+	gasPerSec := float64(w.used) / (w.exec + w.commit).Seconds()
+	fmt.Fprintf(&out, "slowest: %s, %.3f s per 150M-gas block; it stays under 2 s up to %.0fM gas and under 5 s up to %.0fM gas per block on this machine (linear)\n",
+		w.name, perBlock(w), 2*gasPerSec/1e6, 5*gasPerSec/1e6)
+	fmt.Fprintf(&out, "1 call = the gas of one precompile call of the class's main shape; pc %% = share of the gas used charged by the precompile itself (the rest: CALL, stack, loop)\n")
 	fmt.Fprintf(&out, "notes:\n")
 	for _, r := range results {
 		fmt.Fprintf(&out, "  %-18s %s\n", r.name, r.note)
@@ -807,6 +896,67 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 			t.Errorf("%s used %d of %d gas (< 99%%): the class measures less than a full block", r.name, r.used, r.target)
 		}
 	}
+}
+
+// benchCall CALLs the address on the stack top ([i, addr] -> [i]) with no
+// value, input or output, and requires success.
+func benchCall(a *benchAsm) {
+	for k := 0; k < 5; k++ { // retSize retOff argsSize argsOff value
+		a.push(0)
+		a.op(opSWAP1)
+	}
+	a.op(opGAS, opCALL)
+	a.failUnless()
+}
+
+// create2Class CREATE2s the 49,152-byte initcode with a distinct salt per
+// call (the calldata start, +1 a call): 32,000 + word gas + the Keccak of
+// the initcode per call.
+func create2Class(t *testing.T, setup func(a *benchAsm)) benchClass {
+	c := opcodeClass(t, "CREATE2 49,152 B", "CREATE2 of the same 49,152-byte initcode as CREATE, distinct salts (initcode hashed per call)", 0xF5,
+		setup,
+		benchLoop{threshold: 60_000, body: func(a *benchAsm) {
+			a.op(opDUP1) // salt
+			a.push(params.MaxInitCodeSize)
+			a.push(0)
+			a.push(0)
+			a.op(opCREATE2)
+			a.failUnless()
+			a.push(1)
+			a.op(opADD)
+		}})
+	c.data = func(tx int) []byte { return calldata(uint64(tx)*1_000_000 + 1) }
+	return c
+}
+
+// balanceClass reads BALANCE of distinct addresses, each a native account
+// (balance 1) the class adds before its block: a cold account access that
+// reads the native account map. The accounts stay, so every later state
+// root covers them.
+func balanceClass(t *testing.T) benchClass {
+	const b1 = 0xBA
+	first := benchAddr(0xC0, b1, 1)
+	base := new(big.Int).SetBytes(first.ByteValue[:])
+	c := opcodeClass(t, "BALANCE cold", "BALANCE of distinct addresses holding native accounts (balance checked non-zero); commit covers ~58,000 more accounts", b1, nil,
+		benchLoop{threshold: 4000, body: func(a *benchAsm) {
+			a.op(opDUP1)
+			a.pushBig(base)
+			a.op(opADD, opBALANCE)
+			a.failUnless()
+			a.push(1)
+			a.op(opADD)
+		}})
+	perTx := common.MaxGasUsage/2600 + 1
+	c.data = func(tx int) []byte { return calldata(uint64(int64(tx) * perTx)) }
+	c.prepare = func(e *benchEnv, txs int) {
+		account.AccountsRWMutex.Lock()
+		for i := 0; i <= txs*int(perTx); i++ {
+			a := benchAddr(0xC0, b1, uint32(i)+1)
+			account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1}
+		}
+		account.AccountsRWMutex.Unlock()
+	}
+	return c
 }
 
 func benchLog(a *benchAsm, size uint64) {
