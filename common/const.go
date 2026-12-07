@@ -657,8 +657,12 @@ var (
 	// block's worth: honest load is at most MaxTransactionsPerBlock new
 	// transactions network-wide per block interval. Counted only for
 	// transactions this node does not already hold (pooled or confirmed),
-	// so re-gossip of known ones costs nothing. Solicited bodies (bx/bz
-	// answers, expected st answers) and RPC TRAN are outside it.
+	// so re-gossip of known ones costs nothing. Past it the rest of the
+	// frame is dropped unverified, uncharged; relays send each hash once, so
+	// such a transaction stays out of our pool until another source sends it
+	// or a block includes it (its body then comes through st/bt). Fixed
+	// window: up to twice the budget across a window edge. Solicited bodies
+	// (bx/bz answers, expected st answers) and RPC TRAN are outside it.
 	GossipVerifyBudget = 2 * int(MaxTransactionsPerBlock)
 	// MaxHashesPerBodyRequest caps the hashes one st or bt request may name,
 	// over all its fields (NETWORK-02 residual): an honest request names one

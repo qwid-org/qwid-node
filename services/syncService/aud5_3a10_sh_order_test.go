@@ -7,6 +7,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/message"
+	"github.com/qwid-org/qwid-node/tcpip"
 )
 
 // AUD5-3A-10, X-2: the sh handler checks that it asked the peer for headers
@@ -118,7 +119,10 @@ func TestHeaderRequestRecordBound(t *testing.T) {
 	saved := pendingHeaderRequests
 	pendingHeaderRequests = map[[4]byte][]headerRequest{}
 	pendingHeaderRequestsMutex.Unlock()
+	savedConnected := syncConnectedPeers
+	syncConnectedPeers = func() map[[4]byte]bool { return nil } // none connected: stalest out
 	t.Cleanup(func() {
+		syncConnectedPeers = savedConnected
 		pendingHeaderRequestsMutex.Lock()
 		pendingHeaderRequests = saved
 		pendingHeaderRequestsMutex.Unlock()
@@ -163,5 +167,116 @@ func TestHeaderRequestRecordBound(t *testing.T) {
 	pendingHeaderRequestsMutex.Unlock()
 	if expiredKept || !liveKept || n != maxHeaderRequestPeers {
 		t.Fatalf("expired kept %v, stalest live kept %v, %d peers", expiredKept, liveKept, n)
+	}
+}
+
+// Fix round 1: the request's TTL covers the slowest answer the transport
+// lets an honest peer deliver - a MaxMsgSizeSync frame at the sender's
+// deadline plus the receiver's slack - with a margin for the queues.
+func TestHeaderRequestTTLCoversSlowestFrame(t *testing.T) {
+	frame := tcpip.FrameDeliveryBound(int64(common.MaxMsgSizeSync))
+	if headerRequestTTL < frame+headerRequestTTLMargin {
+		t.Fatalf("headerRequestTTL %v is below the frame bound %v plus the margin %v", headerRequestTTL, frame, headerRequestTTLMargin)
+	}
+	if headerRequestTTL < 7*time.Minute {
+		t.Fatalf("headerRequestTTL %v, want at least 7 min", headerRequestTTL)
+	}
+}
+
+// An honest answer arriving 5 minutes after its request is accepted and
+// decoded.
+func TestShAnswerAfterFiveMinutesAccepted(t *testing.T) {
+	chain := withChainAt30(t)
+	countShCharges(t)
+	peer := [4]byte{198, 51, 100, 13}
+	clearHeaderRequests(peer)
+	t.Cleanup(func() { clearHeaderRequests(peer) })
+	addHeaderRequest(peer, headerRequest{from: 30, to: 40, at: time.Now().Add(-5 * time.Minute)})
+	before := shHeadersDecoded.Load()
+
+	OnMessage(peer, shMessage([]int64{29, 30}, []blocks.Block{chain[29], chain[30]}))
+
+	if got := shHeadersDecoded.Load() - before; got != 0 {
+		// [29, 30] is not inside [30, 40]: refused, the record stays.
+		t.Fatalf("a batch outside the request was decoded (%d)", got)
+	}
+	OnMessage(peer, shMessage([]int64{30}, []blocks.Block{chain[30]}))
+	if got := shHeadersDecoded.Load() - before; got != 1 {
+		t.Fatalf("an answer 5 minutes after its request had %d header(s) decoded, want 1 (accepted)", got)
+	}
+}
+
+// A pending record never holds back the next request to the same peer: a
+// lost request is asked again after headerRequestMinInterval, as before the
+// TTL grew.
+func TestReAskAfterLostRequestNotDelayedByTTL(t *testing.T) {
+	withChainAt30(t)
+	ch := withSyncSendChannel(t)
+	peer := [4]byte{198, 51, 100, 14}
+	clearHeaderRequests(peer)
+	t.Cleanup(func() { clearHeaderRequests(peer) })
+	withFreshMissingTx(t)
+	lastHeaderRequestMutex.Lock()
+	lastHeaderRequest[peer] = time.Now().Add(-headerRequestMinInterval - 100*time.Millisecond)
+	lastHeaderRequestMutex.Unlock()
+	t.Cleanup(func() {
+		lastHeaderRequestMutex.Lock()
+		delete(lastHeaderRequest, peer)
+		lastHeaderRequestMutex.Unlock()
+	})
+	// The lost request: recorded, never answered.
+	recordHeaderRequest(peer, 30, 50)
+
+	SendGetHeaders(peer, 50)
+
+	select {
+	case <-ch:
+	default:
+		t.Fatal("a pending record held back the re-ask after headerRequestMinInterval")
+	}
+	pendingHeaderRequestsMutex.Lock()
+	n := len(pendingHeaderRequests[peer])
+	pendingHeaderRequestsMutex.Unlock()
+	if n != 2 {
+		t.Fatalf("%d records after the re-ask, want 2", n)
+	}
+}
+
+// A full table evicts a peer with no live sync connection before the
+// stalest connected one (whose large answer may be in flight).
+func TestHeaderRequestEvictionPrefersDisconnected(t *testing.T) {
+	pendingHeaderRequestsMutex.Lock()
+	saved := pendingHeaderRequests
+	pendingHeaderRequests = map[[4]byte][]headerRequest{}
+	pendingHeaderRequestsMutex.Unlock()
+	savedConnected := syncConnectedPeers
+	stalest, idle := [4]byte{198, 19, 0, 1}, [4]byte{198, 19, 0, 2}
+	syncConnectedPeers = func() map[[4]byte]bool {
+		m := map[[4]byte]bool{}
+		for i := 0; i <= maxHeaderRequestPeers; i++ {
+			if a := ([4]byte{198, 19, byte(i >> 8), byte(i)}); a != idle {
+				m[a] = true
+			}
+		}
+		return m
+	}
+	t.Cleanup(func() {
+		syncConnectedPeers = savedConnected
+		pendingHeaderRequestsMutex.Lock()
+		pendingHeaderRequests = saved
+		pendingHeaderRequestsMutex.Unlock()
+	})
+	now := time.Now()
+	for i := 1; i <= maxHeaderRequestPeers; i++ {
+		addHeaderRequest([4]byte{198, 19, byte(i >> 8), byte(i)}, headerRequest{from: 1, to: 20, at: now.Add(time.Duration(i) * time.Millisecond)})
+	}
+	addHeaderRequest([4]byte{198, 19, 1, 1}, headerRequest{from: 1, to: 20, at: now.Add(time.Second)})
+	pendingHeaderRequestsMutex.Lock()
+	_, stalestKept := pendingHeaderRequests[stalest]
+	_, idleKept := pendingHeaderRequests[idle]
+	n := len(pendingHeaderRequests)
+	pendingHeaderRequestsMutex.Unlock()
+	if !stalestKept || idleKept || n != maxHeaderRequestPeers {
+		t.Fatalf("stalest connected kept %v, disconnected kept %v, %d peers", stalestKept, idleKept, n)
 	}
 }

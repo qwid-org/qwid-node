@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -285,5 +286,64 @@ func TestFullBlockStAndBtChunkNotCharged(t *testing.T) {
 	}
 	if len(*loaded) != int(common.MaxTransactionsPerBlock) || *btLoads != common.MaxNumberTransactionInChunk {
 		t.Fatalf("honest requests answered for %d and %d hashes", len(*loaded), *btLoads)
+	}
+}
+
+// Fix round 1, order full-pool guard -> de-dup -> budget -> verify: a full
+// pool refusing gossip spends no budget.
+func TestFullPoolRefusalSpendsNoBudget(t *testing.T) {
+	f := withBudgetFixture(t)
+	src := [4]byte{198, 51, 100, 25}
+	fillPool(t, 2, 2, 5)
+	tx := budgetTxs(t, 50_000, 1)[0] // gas price 1, does not outbid 5
+	OnMessage(src, txFrame(tx))
+	if *f.verified != 0 {
+		t.Fatalf("a full pool's refusal cost %d verification(s)", *f.verified)
+	}
+	verifyBudgetMutex.Lock()
+	_, spent := verifyBudgets[src]
+	verifyBudgetMutex.Unlock()
+	if spent {
+		t.Fatal("a full pool's refusal spent the source's budget")
+	}
+}
+
+// A confirmed (TT) transaction is known too: no verification, no budget.
+func TestConfirmedTransactionSpendsNoBudget(t *testing.T) {
+	f := withBudgetFixture(t)
+	src := [4]byte{198, 51, 100, 26}
+	tx := budgetTxs(t, 60_000, 1)[0]
+	if err := tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
+		t.Fatal(err)
+	}
+	OnMessage(src, txFrame(tx))
+	verifyBudgetMutex.Lock()
+	_, spent := verifyBudgets[src]
+	verifyBudgetMutex.Unlock()
+	if *f.verified != 0 || spent {
+		t.Fatalf("a confirmed transaction: %d verification(s), budget spent %v", *f.verified, spent)
+	}
+}
+
+// A transaction dropped past source A's budget leaves no mark: source B's
+// copy is verified and admitted.
+func TestBudgetDropLeavesNoMark(t *testing.T) {
+	f := withBudgetFixture(t)
+	srcA, srcB := [4]byte{198, 51, 100, 27}, [4]byte{198, 51, 100, 28}
+	tx := budgetTxs(t, 70_000, 1)[0]
+	account.AccountsRWMutex.Lock()
+	sender := tx.TxParam.Sender
+	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{Address: sender.ByteValue, Balance: 1_000_000_000_000}
+	account.AccountsRWMutex.Unlock()
+	for i := 0; i < common.GossipVerifyBudget; i++ {
+		takeVerifySlot(srcA, *f.now)
+	}
+	OnMessage(srcA, txFrame(tx))
+	if *f.verified != 0 || transactionsPool.PoolsTx.TransactionExists(tx.Hash.GetBytes()) {
+		t.Fatalf("past A's budget: %d verification(s), pooled %v", *f.verified, transactionsPool.PoolsTx.TransactionExists(tx.Hash.GetBytes()))
+	}
+	OnMessage(srcB, txFrame(tx))
+	if *f.verified != 1 || !transactionsPool.PoolsTx.TransactionExists(tx.Hash.GetBytes()) {
+		t.Fatalf("from B: %d verification(s), pooled %v; want 1 and pooled", *f.verified, transactionsPool.PoolsTx.TransactionExists(tx.Hash.GetBytes()))
 	}
 }

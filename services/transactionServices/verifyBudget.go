@@ -24,8 +24,13 @@ import (
 // re-gossip of known transactions is free and an honest relay of a full
 // block's worth of new ones every block interval stays well inside it. A
 // frame past the budget is dropped unverified from that point, without a
-// penalty: its transactions can come again later, from this source or
-// another. The budget applies to every source alike - WHITELIST_IP and
+// penalty and without a mark: honest relays send each hash once (the seen
+// set of broadcastTransactionsMsgInLoop), so a dropped transaction is missing
+// from our pool - and not relayed on by us - unless another source sends it,
+// until a block includes it; that block's bodies then come through st/bt,
+// outside the budget (no effect on liveness or consensus). The window is
+// fixed, not sliding: a source may spend up to twice the budget across a
+// window edge. The budget applies to every source alike - WHITELIST_IP and
 // operator-chosen peers included - since it is no penalty and honest load
 // never reaches it. Solicited bodies (bx/bz answers, expected st answers)
 // and RPC TRAN are outside it.

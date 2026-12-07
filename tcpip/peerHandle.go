@@ -495,6 +495,14 @@ func frameDeadline(size int64, known bool) time.Duration {
 	return sender + max(partialFrameSlack, sender/2)
 }
 
+// FrameDeliveryBound is the longest an honest peer may take to deliver a
+// frame of bodyBytes from its first byte: the sender's size-based deadline
+// plus the receiver's slack (frameDeadline). Request/answer bookkeeping above
+// the transport (the sync header-request TTL) waits at least this long.
+func FrameDeliveryBound(bodyBytes int64) time.Duration {
+	return frameDeadline(bodyBytes, true)
+}
+
 // inFrame reports whether a frame is partially received.
 func (fa *frameAssembler) inFrame() bool {
 	return !fa.broken && (len(fa.buf) > 0 || fa.skip > 0)
