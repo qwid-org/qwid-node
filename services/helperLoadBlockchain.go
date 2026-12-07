@@ -18,11 +18,10 @@ import (
 )
 
 // checkBlockConsistencyWith validates block `height` against what is on disk
-// without replaying it. A full re-verification is impossible here:
-// CheckBlockAndTransactions requires the in-memory account state of the
-// parent (height-1), which at startup is loaded at the tip, and it also
-// removes the block's transactions from the pool (see the
-// RemoveAllTransactionsRelatedToBlock defer in blocks/processBlock.go).
+// without replaying it. A full re-verification is impossible here: block
+// application (blocks.CheckBlockAndTransferFunds) requires the in-memory
+// account state of the parent (height-1), which at startup is loaded at the
+// tip.
 // Divergence from the network is not something a node can detect on its own
 // anyway - the sync service resolves that against live peers. The EVM share
 // is decided through targets, one journal walk shared by every height

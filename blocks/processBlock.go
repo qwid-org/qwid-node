@@ -1068,8 +1068,8 @@ func EvaluateSmartContracts(bl *Block, lastBlock Block) bool {
 // same holds for a scheme replacement. This was masked while two schemes were
 // live at once and surfaced once exactly one scheme could be active.
 //
-// It is called FIRST in both apply paths (QWID-2026-07): the operator key is
-// resolved from the registry (state before this block), so authentication needs
+// It is called FIRST in CheckBlockAndTransferFunds (QWID-2026-07): the
+// operator key is resolved from the registry (state before this block), so authentication needs
 // nothing this block computes, and running it before transaction lookup, EVM
 // execution, pool mutation, or the persistent public-key writes in
 // ProcessBlockPubKey means a forged candidate cannot drive any expensive or
@@ -1084,67 +1084,6 @@ func verifyBlockHeaderSignature(newBlock *Block, lastBlock Block) error {
 	if head.Verify(sigName, sigName2, isPaused, isPaused2) == false {
 		return fmt.Errorf("header fails to verify")
 	}
-	return nil
-}
-
-func CheckBlockAndTransactions(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkFinal bool) error {
-	// Authenticate the producer BEFORE any expensive or persistent work
-	// (QWID-2026-07). Unconditional, matching the original end-of-function
-	// check this replaces; the operator key is already in the registry before
-	// the block, so nothing this block computes is needed.
-	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
-		return fmt.Errorf("%v: CheckBlockAndTransactions", err)
-	}
-	// S3-05: the block must be built on the state we hold.
-	if err := VerifyStateRoot(*newBlock); err != nil {
-		return fmt.Errorf("%w: CheckBlockAndTransactions", err)
-	}
-
-	// NOTE: deliberately NO deferred RemoveAllTransactionsRelatedToBlock here.
-	// That defer ran on FAILURE too, so a block that could not apply because
-	// SOME of its transactions were still in flight had ALL its already-fetched
-	// transactions deleted from the pool DB - the next attempt then reported
-	// the full set missing again and re-downloaded everything, forever (the
-	// "downloads them and they go missing again" loop). A failed apply must
-	// leave fetched transactions in place; the success path moves them to the
-	// confirmed DB and cleans the pool itself (the txStore loop below), and
-	// genuinely invalid transactions are removed point-wise by
-	// RemoveBadTransactionByHash where they are detected.
-	// Stake-snapshot-dependent checks, run against the parent (height-1) state
-	// that is in memory before this block's transactions are applied.
-	if err := checkBlockProducer(*newBlock, lastBlock); err != nil {
-		return fmt.Errorf("%w: CheckBlockAndTransactions", err)
-	}
-
-	reward, totalFee, err := CheckBlockTransfers(*newBlock, lastBlock, merkleTrie, true)
-	if err != nil {
-		return err
-	}
-	newBlock.BlockFee = totalFee + lastBlock.BlockFee
-
-	if EvaluateSmartContracts(newBlock, lastBlock) == false {
-		return fmt.Errorf("evaluation of smart contracts in block fails: CheckBlockAndTransactions")
-	}
-
-	staked, rewarded := GetSupplyInStakedAccounts()
-	//coinsInDex := account.GetCoinLiquidityInDex()
-	// AC-H7 invariant (check-only path): this function does NOT call
-	// ProcessBlockTransfers, so it runs against state in which this block's
-	// reward is already reflected in account/staking balances. The reward term
-	// is therefore intentionally omitted here. Do NOT add `reward` to match
-	// CheckBlockAndTransferFunds below — that path checks the invariant BEFORE
-	// distributing the reward, which is why it includes it.
-	if checkFinal && GetSupplyInAccounts()+staked+rewarded+lastBlock.BlockFee != newBlock.GetBlockSupply() {
-		logger.GetLogger().Println("GetSupplyInAccounts()", GetSupplyInAccounts())
-		logger.GetLogger().Println("staked:", staked)
-		logger.GetLogger().Println("rewarded", rewarded)
-		logger.GetLogger().Println("lastBlock.BlockFee", lastBlock.BlockFee)
-		logger.GetLogger().Println("GetSupplyInAccounts()+staked+rewarded+reward+lastBlock.BlockFee:", GetSupplyInAccounts()+staked+rewarded+reward+lastBlock.BlockFee, "newBlock.GetBlockSupply():", newBlock.GetBlockSupply())
-		return fmt.Errorf("block supply checking fails vs account balances: CheckBlockAndTransactions")
-	}
-
-	// Header signature already authenticated at the top of this function
-	// (QWID-2026-07).
 	return nil
 }
 
@@ -1298,8 +1237,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	supplyInAccounts := GetSupplyInAccounts()
 	// AC-H7 invariant (pre-distribution path): ProcessBlockTransfers is called
 	// later in this function, so the block reward has NOT yet been added to any
-	// balance. It is added here explicitly. This is why the formula differs from
-	// CheckBlockAndTransactions, which checks post-distribution state.
+	// balance. It is added here explicitly.
 	calculatedSupply := supplyInAccounts + staked + rewarded + reward + lastBlock.BlockFee
 	expectedSupply := newBlock.GetBlockSupply()
 	if calculatedSupply != expectedSupply {
