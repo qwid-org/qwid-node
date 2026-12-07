@@ -2,6 +2,8 @@ package tcpip
 
 import (
 	"errors"
+	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -37,36 +39,68 @@ func handshakePenalised(err error) bool {
 
 const (
 	// handshakeRefusalLogInterval: at most one refusal line per source IP
-	// in this time - a peer on another version redials every few seconds.
+	// and refusal class in this time - a peer on another version redials
+	// every few seconds.
 	handshakeRefusalLogInterval = 10 * time.Minute
 	// maxHandshakeRefusalLogEntries bounds the limiter's table.
 	maxHandshakeRefusalLogEntries = 4096
 )
 
+// handshakeRefusalKey is one entry of the limiter: a source IP and the
+// class of its refusal, so a first EOF line does not hide that address's
+// later "another handshake version" or "another network" WARNING.
+type handshakeRefusalKey struct {
+	ip    [4]byte
+	class string
+}
+
+// handshakeRefusalClasses are the typed refusals, each its own class.
+var handshakeRefusalClasses = []error{
+	ErrHandshakeVersion, ErrHandshakeTopic, ErrHandshakeNetwork, ErrHandshakeKEM,
+	ErrHandshakeSelf, ErrHandshakeNotSelf, ErrHandshakeMalformed,
+	ErrHandshakeSignature, ErrHandshakeFrameTooLarge, ErrHandshakeNoChainTag,
+}
+
+// handshakeRefusalClass names err's class: a typed refusal, a timeout, or
+// any other transport failure (the peer went away, a reset).
+func handshakeRefusalClass(err error) string {
+	for _, c := range handshakeRefusalClasses {
+		if errors.Is(err, c) {
+			return c.Error()
+		}
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "timeout"
+	}
+	return "transport"
+}
+
 var (
 	handshakeRefusalMu     sync.Mutex
-	handshakeRefusalLogged = map[[4]byte]time.Time{}
+	handshakeRefusalLogged = map[handshakeRefusalKey]time.Time{}
 	handshakeRefusalNow    = time.Now
 )
 
-// shouldLogHandshakeRefusal reports whether a refusal from ip is logged now
-// and records it. A full table drops the entries older than the interval
-// first, then the oldest one.
-func shouldLogHandshakeRefusal(ip [4]byte) bool {
+// shouldLogHandshakeRefusal reports whether a refusal of class from ip is
+// logged now and records it. A full table drops the entries older than the
+// interval first, then the oldest one.
+func shouldLogHandshakeRefusal(ip [4]byte, class string) bool {
 	handshakeRefusalMu.Lock()
 	defer handshakeRefusalMu.Unlock()
+	key := handshakeRefusalKey{ip, class}
 	now := handshakeRefusalNow()
-	if last, ok := handshakeRefusalLogged[ip]; ok && now.Sub(last) < handshakeRefusalLogInterval {
+	if last, ok := handshakeRefusalLogged[key]; ok && now.Sub(last) < handshakeRefusalLogInterval {
 		return false
 	}
-	if _, ok := handshakeRefusalLogged[ip]; !ok && len(handshakeRefusalLogged) >= maxHandshakeRefusalLogEntries {
+	if _, ok := handshakeRefusalLogged[key]; !ok && len(handshakeRefusalLogged) >= maxHandshakeRefusalLogEntries {
 		for k, at := range handshakeRefusalLogged {
 			if now.Sub(at) >= handshakeRefusalLogInterval {
 				delete(handshakeRefusalLogged, k)
 			}
 		}
 		if len(handshakeRefusalLogged) >= maxHandshakeRefusalLogEntries {
-			var oldest [4]byte
+			var oldest handshakeRefusalKey
 			first := true
 			for k, at := range handshakeRefusalLogged {
 				if first || at.Before(handshakeRefusalLogged[oldest]) {
@@ -76,22 +110,33 @@ func shouldLogHandshakeRefusal(ip [4]byte) bool {
 			delete(handshakeRefusalLogged, oldest)
 		}
 	}
-	handshakeRefusalLogged[ip] = now
+	handshakeRefusalLogged[key] = now
 	return true
 }
 
-// logHandshakeRefusal logs an inbound handshake failure from ip, at most
-// once per source IP per handshakeRefusalLogInterval. A peer on another
-// handshake version or another network is what an operator must act on
-// (upgrade it, or check its genesis), so those lines carry WARNING:.
-func logHandshakeRefusal(ip [4]byte, err error) {
-	if err == nil || !shouldLogHandshakeRefusal(ip) {
-		return
+// logHandshakeRefusal logs an inbound handshake failure from ip and reports
+// whether it did. A refusal that charges the peer (handshakePenalised) is
+// always logged: it comes with a ban, which bounds how often it recurs.
+// Any other is logged at most once per source IP and refusal class per
+// handshakeRefusalLogInterval. A peer on another handshake version or
+// another network is what an operator must act on (upgrade it, or check its
+// genesis), so those lines carry WARNING:.
+func logHandshakeRefusal(ip [4]byte, err error) bool {
+	if err == nil {
+		return false
 	}
-	prefix := ""
+	charged := handshakePenalised(err)
+	if !charged && !shouldLogHandshakeRefusal(ip, handshakeRefusalClass(err)) {
+		return false
+	}
+	prefix, suffix := "", fmt.Sprintf(" (further refusals of this kind from this address are not logged for %v)", handshakeRefusalLogInterval)
 	if errors.Is(err, ErrHandshakeVersion) || errors.Is(err, ErrHandshakeNetwork) {
 		prefix = "WARNING: "
 	}
-	logger.GetLogger().Printf("%sinbound handshake from %d.%d.%d.%d refused: %v (further refusals from this address are not logged for %v)",
-		prefix, ip[0], ip[1], ip[2], ip[3], err, handshakeRefusalLogInterval)
+	if charged {
+		suffix = " (the source is charged)"
+	}
+	logger.GetLogger().Printf("%sinbound handshake from %d.%d.%d.%d refused: %v%s",
+		prefix, ip[0], ip[1], ip[2], ip[3], err, suffix)
+	return true
 }

@@ -69,22 +69,22 @@ func TestSilentConnectionsDoNotDelayHonestHandshake(t *testing.T) {
 func TestHandshakeSlotsAreBoundedPerSource(t *testing.T) {
 	ip := [4]byte{198, 51, 100, 9}
 	for i := 0; i < maxPendingHandshakesPerIP; i++ {
-		if !tryReserveHandshake(ip) {
+		if !tryReserveHandshake(NonceTopic, ip, false) {
 			t.Fatalf("slot %d refused", i)
 		}
 	}
-	if tryReserveHandshake(ip) {
+	if tryReserveHandshake(NonceTopic, ip, false) {
 		t.Fatal("source got more than maxPendingHandshakesPerIP slots")
 	}
-	if !tryReserveHandshake([4]byte{198, 51, 100, 10}) {
+	if !tryReserveHandshake(NonceTopic, [4]byte{198, 51, 100, 10}, false) {
 		t.Fatal("another source was refused")
 	}
-	releaseHandshake([4]byte{198, 51, 100, 10})
+	releaseHandshake(NonceTopic, [4]byte{198, 51, 100, 10}, false)
 	for i := 0; i < maxPendingHandshakesPerIP; i++ {
-		releaseHandshake(ip)
+		releaseHandshake(NonceTopic, ip, false)
 	}
-	if !tryReserveHandshake(ip) {
+	if !tryReserveHandshake(NonceTopic, ip, false) {
 		t.Fatal("slot not returned after release")
 	}
-	releaseHandshake(ip)
+	releaseHandshake(NonceTopic, ip, false)
 }

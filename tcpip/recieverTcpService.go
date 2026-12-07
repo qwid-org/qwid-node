@@ -317,21 +317,28 @@ func Accept(topic [2]byte, conn *net.TCPListener) (*net.TCPConn, error) {
 	// S1-02: the handshake runs off the accept loop. Done inline, one peer
 	// that connects and stays silent held the listener for the whole
 	// handshake timeout, so a handful of such connections a minute kept every
-	// honest peer out. In-flight handshakes are bounded globally and per
-	// source instead.
-	if !tryReserveHandshake(ip) {
+	// honest peer out. In-flight handshakes are bounded per topic and per
+	// source instead (KEYS-07). The privilege is decided here, BEFORE the
+	// slot lock: IsOperatorChosenSource takes PeersMutex.
+	privileged := handshakeSourcePrivileged(topic, ip)
+	if !tryReserveHandshake(topic, ip, privileged) {
 		tcpConn.Close()
 		return nil, fmt.Errorf("too many handshakes in progress")
 	}
-	go func() {
-		defer releaseHandshake(ip)
-		// completeInboundHandshake logs its own failures: a handshake
-		// refusal through the per-source limiter (logHandshakeRefusal), so
-		// a peer on another version redialling every few seconds does not
-		// flood the log.
-		_ = completeInboundHandshake(topic, tcpConn, ip)
-	}()
+	go runInboundHandshake(topic, tcpConn, ip, privileged)
 	return tcpConn, nil
+}
+
+// runInboundHandshake completes an accepted connection's handshake and
+// returns the slot Accept reserved for it on every exit - success, each
+// refusal, a timeout or a panic (the deferred release runs while a panic
+// unwinds). A leaked slot would end in a node that accepts nobody.
+func runInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte, privileged bool) {
+	defer releaseHandshake(topic, ip, privileged)
+	// completeInboundHandshake logs its own failures: a handshake refusal
+	// through the per-source limiter (logHandshakeRefusal), so a peer on
+	// another version redialling every few seconds does not flood the log.
+	_ = completeInboundHandshake(topic, tcpConn, ip)
 }
 
 // completeInboundHandshake authenticates an accepted connection, wraps it in
@@ -428,37 +435,96 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 	return nil
 }
 
-// Bounds on inbound handshakes in flight (S1-02). A handshake costs a KEM
-// encapsulation and a signature and may wait the full handshakeTimeout, so
-// both the total and the share one source can hold are capped.
+// Bounds on inbound handshakes in flight (S1-02, KEYS-07; design section
+// 3). A handshake costs a KEM encapsulation and a signature and may wait up
+// to handshakeTimeout, so in-flight handshakes are capped:
+//   - per topic, maxPendingHandshakesPerTopic (each topic its own, the
+//     self-nonce topic included, so the node's own link never competes with
+//     the other topics);
+//   - of those, reservedHandshakeSlots are left to privileged sources
+//     (handshakeSourcePrivileged: operator-chosen sources and the node's own
+//     addresses) - other sources hold at most
+//     maxPendingHandshakesPerTopic - reservedHandshakeSlots per topic;
+//   - per source IP, maxPendingHandshakesPerIP across ALL topics.
+//
+// Nothing is exempt from the count. A refusal closes the connection and
+// charges nobody. The tables are bounded: pendingHandshakes and
+// pendingForeignHandshakes have one entry per listener topic, and
+// pendingHandshakesPerIP at most (number of topics x
+// maxPendingHandshakesPerTopic) entries, since each entry holds a slot;
+// every entry is deleted when it reaches 0.
 const (
-	maxPendingHandshakes      = 32
-	maxPendingHandshakesPerIP = 4
+	maxPendingHandshakesPerTopic = 32
+	reservedHandshakeSlots       = 8
+	maxPendingHandshakesPerIP    = 4
 )
 
 var (
-	pendingHandshakesMutex sync.Mutex
-	pendingHandshakes      int
-	pendingHandshakesPerIP = map[[4]byte]int{}
+	pendingHandshakesMutex   sync.Mutex
+	pendingHandshakes        = map[[2]byte]int{} // per topic, every source
+	pendingForeignHandshakes = map[[2]byte]int{} // per topic, unprivileged sources
+	pendingHandshakesPerIP   = map[[4]byte]int{} // per source IP, all topics
 )
 
-func tryReserveHandshake(ip [4]byte) bool {
+// handshakePrivilegeOf decides whether a source may use a topic's reserved
+// slots; tests replace it (handshakePrivilegeMu guards the variable, not
+// the call).
+var (
+	handshakePrivilegeMu sync.RWMutex
+	handshakePrivilegeOf = defaultHandshakePrivilege
+)
+
+// defaultHandshakePrivilege: an operator-chosen source (WHITELIST_IP, a CLI
+// peer, a peer we hold an outbound connection to on topic) or one of the
+// node's own addresses (loopback, MyIP, MyIPSelfNonce).
+func defaultHandshakePrivilege(topic [2]byte, ip [4]byte) bool {
+	return IsOperatorChosenSource(topic, ip) || IsSelfIP(ip)
+}
+
+// handshakeSourcePrivileged reports whether ip may take topic's reserved
+// handshake slots. It takes PeersMutex (IsOperatorChosenSource): call it
+// before pendingHandshakesMutex, never under it.
+func handshakeSourcePrivileged(topic [2]byte, ip [4]byte) bool {
+	handshakePrivilegeMu.RLock()
+	f := handshakePrivilegeOf
+	handshakePrivilegeMu.RUnlock()
+	return f(topic, ip)
+}
+
+// tryReserveHandshake takes a pending-handshake slot on topic for ip, or
+// reports false: topic full, the unreserved share full for an unprivileged
+// source, or ip at its limit across all topics. A true answer must be
+// matched by exactly one releaseHandshake with the same arguments.
+func tryReserveHandshake(topic [2]byte, ip [4]byte, privileged bool) bool {
 	pendingHandshakesMutex.Lock()
 	defer pendingHandshakesMutex.Unlock()
-	if pendingHandshakes >= maxPendingHandshakes || pendingHandshakesPerIP[ip] >= maxPendingHandshakesPerIP {
+	if pendingHandshakes[topic] >= maxPendingHandshakesPerTopic ||
+		(!privileged && pendingForeignHandshakes[topic] >= maxPendingHandshakesPerTopic-reservedHandshakeSlots) ||
+		pendingHandshakesPerIP[ip] >= maxPendingHandshakesPerIP {
 		return false
 	}
-	pendingHandshakes++
+	pendingHandshakes[topic]++
+	if !privileged {
+		pendingForeignHandshakes[topic]++
+	}
 	pendingHandshakesPerIP[ip]++
 	return true
 }
 
-func releaseHandshake(ip [4]byte) {
+// releaseHandshake returns a slot tryReserveHandshake granted.
+func releaseHandshake(topic [2]byte, ip [4]byte, privileged bool) {
 	pendingHandshakesMutex.Lock()
 	defer pendingHandshakesMutex.Unlock()
-	pendingHandshakes--
-	if pendingHandshakesPerIP[ip]--; pendingHandshakesPerIP[ip] <= 0 {
-		delete(pendingHandshakesPerIP, ip)
+	decrementOrDelete(pendingHandshakes, topic)
+	if !privileged {
+		decrementOrDelete(pendingForeignHandshakes, topic)
+	}
+	decrementOrDelete(pendingHandshakesPerIP, ip)
+}
+
+func decrementOrDelete[K comparable](m map[K]int, k K) {
+	if m[k]--; m[k] <= 0 {
+		delete(m, k)
 	}
 }
 

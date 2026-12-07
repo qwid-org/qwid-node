@@ -657,7 +657,7 @@ func TestOwnSelfNonceLinkUnderV2(t *testing.T) {
 func TestHandshakeRefusalLogBounded(t *testing.T) {
 	handshakeRefusalMu.Lock()
 	saved, savedNow := handshakeRefusalLogged, handshakeRefusalNow
-	handshakeRefusalLogged = map[[4]byte]time.Time{}
+	handshakeRefusalLogged = map[handshakeRefusalKey]time.Time{}
 	now := time.Unix(1_000_000, 0)
 	handshakeRefusalNow = func() time.Time { return now }
 	handshakeRefusalMu.Unlock()
@@ -667,11 +667,11 @@ func TestHandshakeRefusalLogBounded(t *testing.T) {
 		handshakeRefusalMu.Unlock()
 	})
 	ip := [4]byte{203, 0, 113, 1}
-	if !shouldLogHandshakeRefusal(ip) || shouldLogHandshakeRefusal(ip) {
+	if !shouldLogHandshakeRefusal(ip, "transport") || shouldLogHandshakeRefusal(ip, "transport") {
 		t.Fatal("a source must be logged once per interval")
 	}
 	for i := 0; i < 2*maxHandshakeRefusalLogEntries; i++ {
-		shouldLogHandshakeRefusal([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
+		shouldLogHandshakeRefusal([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}, "transport")
 	}
 	handshakeRefusalMu.Lock()
 	n := len(handshakeRefusalLogged)
@@ -680,7 +680,7 @@ func TestHandshakeRefusalLogBounded(t *testing.T) {
 		t.Fatalf("refusal log holds %d sources, bound %d", n, maxHandshakeRefusalLogEntries)
 	}
 	now = now.Add(handshakeRefusalLogInterval + time.Second)
-	if !shouldLogHandshakeRefusal(ip) {
+	if !shouldLogHandshakeRefusal(ip, "transport") {
 		t.Fatal("a source is logged again after the interval")
 	}
 }

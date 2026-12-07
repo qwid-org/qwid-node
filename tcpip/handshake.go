@@ -45,12 +45,43 @@ const (
 	roleResponder          byte = 'R'
 
 	handshakeNonceLen = 32
-	handshakeTimeout  = 10 * time.Second
 	maxHandshakeFrame = 16 * 1024 // msg1 with a MAYO-5 key is ~6.8 KB; 16 KB is generous
 
 	// helloPreludeLen is magic, version, topic and net.
 	helloPreludeLen = 4 + 1 + 2 + 8
 )
+
+// Handshake deadlines (KEYS-07, design section 1 "Deadlines"). The
+// responder waits at most handshakeHelloTimeout for msg1 and at most
+// handshakeFinishTimeout for msg3 after it wrote msg2, and the whole
+// exchange lasts at most handshakeTimeout; the initiator keeps
+// handshakeTimeout only. 5 s, not less: two lost segments on a mobile link
+// already take 3 s. They sit on the raw connection, before the encrypted
+// wrap, and are cleared on every exit. A deadline that expires is an
+// ordinary transport error: it charges nobody. Tests shorten them
+// (setHandshakeTimeoutsForTest); handshakeTimeoutsMu guards them because
+// listeners outlive a test.
+var (
+	handshakeTimeoutsMu    sync.RWMutex
+	handshakeHelloTimeout  = 5 * time.Second
+	handshakeFinishTimeout = 5 * time.Second
+	handshakeTimeout       = 10 * time.Second
+)
+
+// currentHandshakeTimeouts returns hello, finish and total.
+func currentHandshakeTimeouts() (hello, finish, total time.Duration) {
+	handshakeTimeoutsMu.RLock()
+	defer handshakeTimeoutsMu.RUnlock()
+	return handshakeHelloTimeout, handshakeFinishTimeout, handshakeTimeout
+}
+
+// earlier returns the earlier of two times.
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
 
 // kemAlg is the ephemeral KEM algorithm used to derive transport session keys.
 // Selected once at startup from whatever liboqs build this binary is linked
@@ -344,7 +375,8 @@ func HandshakeInitiator(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if kemAlg == "" {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: none available in this build", ErrHandshakeKEM)
 	}
-	_ = c.SetDeadline(time.Now().Add(handshakeTimeout))
+	_, _, total := currentHandshakeTimeouts()
+	_ = c.SetDeadline(time.Now().Add(total))
 	defer c.SetDeadline(time.Time{}) // clear for the normal receive loop
 
 	nonceI, err := randNonce()
@@ -433,13 +465,20 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if kemAlg == "" {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: none available in this build", ErrHandshakeKEM)
 	}
-	_ = c.SetDeadline(time.Now().Add(handshakeTimeout))
+	// Deadlines on the raw connection: msg1 within the hello timeout, the
+	// work and msg2 within the total, msg3 within the finish timeout after
+	// msg2 was written - never past the total.
+	helloWait, finishWait, totalWait := currentHandshakeTimeouts()
+	start := time.Now()
+	end := start.Add(totalWait)
+	_ = c.SetDeadline(earlier(start.Add(helloWait), end))
 	defer c.SetDeadline(time.Time{})
 
 	m1, err := readFrame(c, maxHandshakeFrame)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
+	_ = c.SetDeadline(end)
 	h, perr := parseHello(m1)
 	if errors.Is(perr, ErrHandshakeVersion) {
 		return common.Address{}, nil, perr
@@ -504,6 +543,7 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err := writeFrame(c, m2); err != nil {
 		return common.Address{}, nil, err
 	}
+	_ = c.SetDeadline(earlier(time.Now().Add(finishWait), end))
 
 	// msg3: sigI
 	m3, err := readFrame(c, maxHandshakeFrame)
