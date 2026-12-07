@@ -26,7 +26,15 @@ func SignMessage(line []byte) []byte {
 // transaction or a request): false, with the reason answered, while this
 // process does not hold the ChainTag of its node's network - not fetched yet
 // (node unreachable) or the node now serves another network (stage 2A).
+//
+// It also answers the sticky known-answer refusal (stage 3E section 6): after
+// this process's liboqs failed a scheme's known answer, no handler signs
+// until the process is restarted on liboqs 0.13.0 (wallet.Sign refuses too).
 func chainTagReady(w http.ResponseWriter) bool {
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		JsonError(w, err.Error(), http.StatusServiceUnavailable)
+		return false
+	}
 	if err := clientrpc.EnsureChainTag(); err != nil {
 		JsonError(w, err.Error(), http.StatusServiceUnavailable)
 		return false
@@ -51,14 +59,18 @@ func SetCurrentEncryptions() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	enc2, err := blocks.FromBytesToEncryptionConfig(enc2b, false)
 	if err != nil {
 		return "", "", err
 	}
-	// Stage 3E section 6: the schemes in force are checked against their
-	// known answers before this process verifies with them.
-	oqs.RequireKnownAnswers(enc1.SigName, enc2.SigName)
+	// Stage 3E section 6: the node's schemes pass their known answers
+	// (memoised) before either is installed. A failure installs nothing and
+	// leaves the sticky refusal (oqs.KnownAnswerRefusal): the process stays
+	// up for read-only views and signs nothing until restarted.
+	if err := oqs.EnsureKnownAnswer(enc1.SigName, enc2.SigName); err != nil {
+		return "", "", err
+	}
+	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	// The chain's attestation parameters follow: without them blocks of a
 	// chain with attestations on do not decode here.

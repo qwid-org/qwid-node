@@ -64,7 +64,9 @@ func main() {
 	if os.Args[1] == "keys" || os.Args[1] == "sign" {
 		// Stage 3E section 6: the keys and signatures of a genesis are of the
 		// compiled defaults; this liboqs must be the pinned one for them.
-		oqs.RequireLibrary(oqs.DefaultSchemes()...)
+		oqs.RequireLibraryVersion()
+		oqs.StopProcessOnKnownAnswerFailure()
+		oqs.RequireKnownAnswers(oqs.DefaultSchemes()...)
 	}
 	switch os.Args[1] {
 	case "keys":

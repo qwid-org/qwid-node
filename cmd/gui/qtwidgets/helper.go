@@ -26,6 +26,11 @@ func SignMessage(line []byte) []byte {
 // ChainTag of its node's network (stage 2A): not fetched yet (node
 // unreachable) or the node now serves another network is an error to show.
 func signTxForNode(tx *transactionsDefinition.Transaction, primary bool) error {
+	// Stage 3E section 6: nothing is signed after a known-answer failure of
+	// this process's liboqs, until it is restarted (wallet.Sign refuses too).
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		return err
+	}
 	if err := clientrpc.EnsureChainTag(); err != nil {
 		return err
 	}
@@ -82,14 +87,18 @@ func SetCurrentEncryptions() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	enc2, err := blocks.FromBytesToEncryptionConfig(enc2b, false)
 	if err != nil {
 		return "", "", err
 	}
-	// Stage 3E section 6: the schemes in force are checked against their
-	// known answers before this process verifies with them.
-	oqs.RequireKnownAnswers(enc1.SigName, enc2.SigName)
+	// Stage 3E section 6: the node's schemes pass their known answers
+	// (memoised) before either is installed. A failure installs nothing and
+	// leaves the sticky refusal (oqs.KnownAnswerRefusal): the process stays
+	// up for read-only views and signs nothing until restarted.
+	if err := oqs.EnsureKnownAnswer(enc1.SigName, enc2.SigName); err != nil {
+		return "", "", err
+	}
+	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	// The chain's attestation parameters follow: without them blocks of a
 	// chain with attestations on do not decode here.

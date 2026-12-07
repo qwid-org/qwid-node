@@ -89,3 +89,37 @@ func TestStartupChecksTipSchemesKnownAnswers(t *testing.T) {
 	require.True(t, stop, "a failed known answer must stop start-up without the wipe prompt")
 	require.Contains(t, msg, "install liboqs 0.13.0")
 }
+
+// Stage 3E section 6, fix round 1 (IMPORTANT 2): a rewind installs its
+// target's schemes; they pass their known answers (memoised) with the other
+// checks that run before anything is touched, and a failure stops the node
+// (oqs.StopForLibrary) instead of installing them - the chain is left as it
+// was. Beside the install-path pair TestInstallingScheme* (blocks).
+func TestRewindChecksTargetSchemesKnownAnswers(t *testing.T) {
+	const h = int64(10)
+	logger.InitLogger()
+	withTempDB(t)
+	blocks.InitStateDB()
+	storeChainWithBalances(t, h, 0, 1_000_000, nil)
+	savedHeight, savedSyncing := common.GetHeight(), common.IsSyncing.Load()
+	t.Cleanup(func() {
+		common.SetHeight(savedHeight)
+		common.IsSyncing.Store(savedSyncing)
+	})
+
+	// The target's slots name the schemes in force: a failure of the spare's.
+	t.Cleanup(oqs.FailKnownAnswerForTest(common.SigName2()))
+	var stopped error
+	t.Cleanup(blocks.SetKnownAnswerFatalForTest(func(err error) { stopped = err }))
+	common.SetHeight(h)
+	common.BlockMutex.Lock()
+	outcome := resetAccountsAndBlocksSyncLocked(h-1, nil)
+	common.BlockMutex.Unlock()
+	require.Equal(t, resetFatal, outcome, "a rewind whose target scheme failed its known answer went on")
+	var kae *oqs.KnownAnswerError
+	require.True(t, errors.As(stopped, &kae), "the node was not stopped: %v", stopped)
+	require.Equal(t, common.SigName2(), kae.Scheme)
+	require.Equal(t, h, common.GetHeight(), "the rewind touched the chain")
+	_, err := blocks.LoadBlock(h)
+	require.NoError(t, err, "a block above the target was removed")
+}

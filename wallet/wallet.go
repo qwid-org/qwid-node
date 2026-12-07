@@ -1705,7 +1705,20 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	return nil
 }
 
+// Sign signs a chain message (a transaction, a nonce, a header, a key's proof
+// of possession, ...). After a known-answer failure of this process's liboqs
+// (oqs.KnownAnswerRefusal, stage 3E section 6) it signs nothing until the
+// process restarts: a wallet front end stays up for read-only views, but no
+// signature this library makes can be trusted. The node's RPC request
+// signature (SignRPCRequest), local to this host, is not refused.
 func (w *Wallet) Sign(data []byte, primary bool) (*common.Signature, error) {
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		return nil, err
+	}
+	return w.sign(data, primary)
+}
+
+func (w *Wallet) sign(data []byte, primary bool) (*common.Signature, error) {
 	// Read-lock the live signer against a concurrent Wipe (website re-login) or
 	// scheme-change rewrite (AddNewEncryptionToActiveWallet during block apply),
 	// either of which would otherwise free or replace the CGO signer context
@@ -1801,6 +1814,18 @@ func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isP
 	primary, _ := common.SignatureFlag(sig) // settled by SignatureEncodingRefusal
 	sig = sig[1:]
 	//logger.GetLogger().Println("Primary:", primary)
+	// Stage 3E section 6 (ruling R11): the scheme that verifies passes its
+	// known answer first, once per process (memoised) - also a scheme a sync
+	// batch's block k installs before block k+1 is prechecked under it. A
+	// failure is no verdict on the signature: the node stops
+	// (oqs.StopProcessOnKnownAnswerFailure), a wallet keeps its refusal.
+	scheme := sigName2
+	if primary {
+		scheme = sigName
+	}
+	if oqs.EnsureKnownAnswer(scheme) != nil {
+		return false
+	}
 	if primary && !isPaused {
 		//logger.GetLogger().Println("Primary sign")
 		err = verifier.Init(sigName, nil)

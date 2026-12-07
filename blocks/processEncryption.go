@@ -46,7 +46,6 @@ func ProcessBlockEncryption(block Block, lastBlock Block) error {
 		!bytes.Equal(block.BaseBlock.BaseHeader.Encryption2[:], lastBlock.BaseBlock.BaseHeader.Encryption2[:])
 	if schemeChanged {
 		if err := installedSchemesKnownAnswers(block, lastBlock); err != nil {
-			knownAnswerFatal(err)
 			return err
 		}
 		if n := transactionsPool.PoolsTx.Clear(); n > 0 {
@@ -83,20 +82,42 @@ func ProcessBlockEncryption(block Block, lastBlock Block) error {
 	return errors.Join(errs...)
 }
 
-// schemeKnownAnswers and knownAnswerFatal are oqs.CheckKnownAnswers and
-// oqs.StopForLibrary; variables only so a test can fail the check and watch
-// the stop.
+// schemeKnownAnswers and knownAnswerFatal are oqs.EnsureKnownAnswer and
+// oqs.StopForLibrary; variables only so a test can watch the check and the
+// stop.
 var (
-	schemeKnownAnswers = oqs.CheckKnownAnswers
+	schemeKnownAnswers = oqs.EnsureKnownAnswer
 	knownAnswerFatal   = oqs.StopForLibrary
 )
+
+// SetKnownAnswerFatalForTest replaces the stop of EnsureSchemesKnownAnswers;
+// restore puts it back. Tests only.
+func SetKnownAnswerFatalForTest(f func(error)) (restore func()) {
+	old := knownAnswerFatal
+	knownAnswerFatal = f
+	return func() { knownAnswerFatal = old }
+}
+
+// EnsureSchemesKnownAnswers checks, through the memo, the known answers of
+// schemes this node is about to install (a block's new scheme, a rewind
+// target's schemes; stage 3E section 6). Node-local: a failure says this
+// liboqs cannot be trusted with the scheme, nothing about any block, so it
+// stops the process (oqs.StopForLibrary) before anything is installed; the
+// error is returned for a stop that returns (tests).
+func EnsureSchemesKnownAnswers(schemes ...string) error {
+	if err := schemeKnownAnswers(schemes...); err != nil {
+		knownAnswerFatal(err)
+		return err
+	}
+	return nil
+}
 
 // installedSchemesKnownAnswers checks the known answer of every scheme the
 // block installs in a slot (stage 3E section 6, CRYPTOIMPL-05) before the
 // process signs or verifies with it. Node-local: a failure says this liboqs
 // cannot be trusted with the scheme, nothing about the block, so the caller
 // stops the process. A slot whose config does not decode is left to the
-// install below, which reports it.
+// install below, which reports it. A failure has stopped the process.
 func installedSchemesKnownAnswers(block, lastBlock Block) error {
 	var names []string
 	if !bytes.Equal(block.BaseBlock.BaseHeader.Encryption1[:], lastBlock.BaseBlock.BaseHeader.Encryption1[:]) {
@@ -112,7 +133,7 @@ func installedSchemesKnownAnswers(block, lastBlock Block) error {
 	if len(names) == 0 {
 		return nil
 	}
-	return schemeKnownAnswers(names...)
+	return EnsureSchemesKnownAnswers(names...)
 }
 
 func SetVoteEncryption(enc []byte, primary bool) {

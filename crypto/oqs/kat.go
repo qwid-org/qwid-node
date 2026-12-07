@@ -28,6 +28,7 @@ var katJSON []byte
 
 type katFile struct {
 	Liboqs  string      `json:"liboqs"`
+	Source  string      `json:"source,omitempty"` // what the vectors were made from, when Liboqs alone does not say
 	Vectors []katVector `json:"vectors"`
 }
 
@@ -98,36 +99,160 @@ func HasKnownAnswer(scheme string) bool {
 	return ok
 }
 
-var knownAnswerChecks atomic.Int64
+// KnownAnswerError: this liboqs failed the known answer of Scheme. Its text is
+// the operator's step (stage 3E section 6).
+type KnownAnswerError struct{ Scheme string }
 
-// KnownAnswerChecksForTest is how many times CheckKnownAnswers ran.
-func KnownAnswerChecksForTest() int64 { return knownAnswerChecks.Load() }
-
-// CheckKnownAnswers checks this liboqs against the known answer of each
-// scheme: the stored signature verifies and, with one bit flipped, does not.
-// A scheme without a vector passes with a logged WARNING (producers do not
-// propose such a scheme). The error says what the operator must do.
-func CheckKnownAnswers(schemes ...string) error {
-	knownAnswerChecks.Add(1)
-	t, err := knownAnswerTable()
-	if err != nil {
-		return fmt.Errorf("%w - install liboqs %s and this release's kat.json", err, PinnedRelease)
-	}
-	return checkKnownAnswersIn(t, schemes...)
+func (e *KnownAnswerError) Error() string {
+	return fmt.Sprintf("this liboqs does not implement %s as the pinned release does - install liboqs %s and restart", e.Scheme, PinnedRelease)
 }
 
-func checkKnownAnswersIn(table map[string]knownAnswer, schemes ...string) error {
+// The memo (controller ruling R11): each scheme's vector is verified at most
+// once per process and the result kept - pass, "no vector" (logged once) or
+// the failure - so a caller asking again never re-verifies, and a failure
+// stays the answer until the process restarts.
+var (
+	katMemo      sync.Map   // scheme -> error (nil: passed or no vector)
+	katMemoMu    sync.Mutex // serialises first verifications and the fields below
+	katOverride  map[string]knownAnswer
+	katRefusal   atomic.Pointer[error]
+	katOnFailure atomic.Pointer[func(error)]
+
+	knownAnswerChecks        atomic.Int64
+	knownAnswerVerifications atomic.Int64
+)
+
+// KnownAnswerChecksForTest is how many times EnsureKnownAnswer was called.
+func KnownAnswerChecksForTest() int64 { return knownAnswerChecks.Load() }
+
+// KnownAnswerVerificationsForTest is how many vectors were actually verified
+// (memo misses).
+func KnownAnswerVerificationsForTest() int64 { return knownAnswerVerifications.Load() }
+
+// EnsureKnownAnswer is the one entry to the known-answer check: per scheme,
+// the stored signature verifies at the scheme's exact lengths and, with one
+// bit flipped, does not. Memoised per process and scheme. A scheme without a
+// vector passes with one logged WARNING (producers do not propose it). The
+// first failure becomes the process's sticky refusal (KnownAnswerRefusal)
+// and, when a process asked for it (StopProcessOnKnownAnswerFailure), stops
+// the process.
+func EnsureKnownAnswer(schemes ...string) error {
+	knownAnswerChecks.Add(1)
 	for _, s := range schemes {
-		ka, ok := table[s]
-		if !ok {
-			logger.GetLogger().Printf("WARNING: no known answer for signature scheme %s - its liboqs implementation is not checked", s)
-			continue
-		}
-		if !verifyKnownAnswer(s, ka.pub, ka.msg, ka.sig) || verifyKnownAnswer(s, ka.pub, ka.msg, flipMiddleBit(ka.sig)) {
-			return fmt.Errorf("this liboqs does not implement %s as the pinned release does - install liboqs %s", s, PinnedRelease)
+		if err := ensureOne(s); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func ensureOne(scheme string) error {
+	if r, ok := katMemo.Load(scheme); ok {
+		return memoErr(r)
+	}
+	katMemoMu.Lock()
+	if r, ok := katMemo.Load(scheme); ok {
+		katMemoMu.Unlock()
+		return memoErr(r)
+	}
+	err := verifyScheme(scheme)
+	katMemo.Store(scheme, err)
+	if err != nil {
+		katRefusal.CompareAndSwap(nil, &err)
+	}
+	katMemoMu.Unlock()
+	if err != nil {
+		if f := katOnFailure.Load(); f != nil {
+			(*f)(err)
+		}
+	}
+	return err
+}
+
+func memoErr(r any) error {
+	if r == nil {
+		return nil
+	}
+	err, _ := r.(error)
+	return err
+}
+
+// verifyScheme runs one scheme's vector; the caller holds katMemoMu.
+func verifyScheme(scheme string) error {
+	t, err := knownAnswerTable()
+	if err != nil {
+		return fmt.Errorf("%w - install liboqs %s and this release's kat.json, and restart", err, PinnedRelease)
+	}
+	ka, ok := katOverride[scheme]
+	if !ok {
+		ka, ok = t[scheme]
+	}
+	if !ok {
+		logger.GetLogger().Printf("WARNING: no known answer for signature scheme %s - its liboqs implementation is not checked", scheme)
+		return nil
+	}
+	knownAnswerVerifications.Add(1)
+	if !verifyKnownAnswer(scheme, ka.pub, ka.msg, ka.sig) || verifyKnownAnswer(scheme, ka.pub, ka.msg, flipMiddleBit(ka.sig)) {
+		return &KnownAnswerError{Scheme: scheme}
+	}
+	return nil
+}
+
+// KnownAnswerRefusal is the first known-answer failure of this process, nil
+// while there is none. Wallets refuse to sign and verify with it until
+// restarted (the process stays up for read-only views).
+func KnownAnswerRefusal() error {
+	if p := katRefusal.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// StopProcessOnKnownAnswerFailure makes any known-answer failure stop the
+// process (StopForLibrary): the node and the CLI tools; a wallet front end
+// keeps running on the sticky refusal instead.
+func StopProcessOnKnownAnswerFailure() {
+	f := StopForLibrary
+	katOnFailure.Store(&f)
+}
+
+// FailKnownAnswerForTest makes scheme's vector the stored one with a bit
+// flipped and forgets every memoised result; restore undoes both and clears
+// the refusal. Tests only.
+func FailKnownAnswerForTest(scheme string) (restore func()) {
+	t, _ := knownAnswerTable()
+	ka := t[scheme]
+	return overrideKnownAnswer(scheme, knownAnswer{pub: ka.pub, msg: ka.msg, sig: flipMiddleBit(ka.sig)})
+}
+
+// overrideKnownAnswer replaces scheme's vector and forgets the memo; restore
+// undoes both and clears the refusal.
+func overrideKnownAnswer(scheme string, ka knownAnswer) (restore func()) {
+	katMemoMu.Lock()
+	defer katMemoMu.Unlock()
+	if katOverride == nil {
+		katOverride = map[string]knownAnswer{}
+	}
+	katOverride[scheme] = ka
+	resetMemoLocked()
+	return func() {
+		katMemoMu.Lock()
+		defer katMemoMu.Unlock()
+		delete(katOverride, scheme)
+		resetMemoLocked()
+	}
+}
+
+// ResetKnownAnswersForTest forgets every memoised result and the refusal.
+func ResetKnownAnswersForTest() {
+	katMemoMu.Lock()
+	defer katMemoMu.Unlock()
+	resetMemoLocked()
+}
+
+func resetMemoLocked() {
+	katMemo.Range(func(k, _ any) bool { katMemo.Delete(k); return true })
+	katRefusal.Store(nil)
 }
 
 // verifyKnownAnswer: the signature verifies under pub, and pub and sig have

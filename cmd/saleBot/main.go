@@ -73,9 +73,10 @@ func run(cfg config) error {
 		return fmt.Errorf("store %s: %w", cfg.Store, err)
 	}
 
-	// Stage 3E section 6: version and the defaults' known answers; the
-	// schemes the node's ENCR names are checked in RefreshEncryption.
-	oqs.RequireLibrary(oqs.DefaultSchemes()...)
+	// Stage 3E section 6: the version gate; the schemes the node's ENCR
+	// names are checked in RefreshEncryption (a failure stops the bot).
+	oqs.RequireLibraryVersion()
+	oqs.StopProcessOnKnownAnswerFailure()
 	// QWID side: the node's live schemes first (ENCR needs no wallet), so
 	// the wallet loads the keys of the schemes in force.
 	go clientrpc.ConnectRPC(cfg.Node)

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -181,6 +182,12 @@ func sendTransactions(w *wallet.Wallet, total int64) {
 		// everything it signs would be rejected.
 		if _, _, err := qtwidgets.SetCurrentEncryptions(); err != nil {
 			logger.GetLogger().Println("could not refresh encryption config:", err)
+		}
+		// Stage 3E section 6: after a known-answer failure of this liboqs
+		// nothing is signed (wallet.Sign refuses); the tool keeps waiting.
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			logger.GetLogger().Println("not signing:", r)
+			continue
 		}
 		skip, stop := cycleNetworkCheck(clientrpc.EnsureChainTag)
 		if stop != nil {

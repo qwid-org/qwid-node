@@ -2,6 +2,7 @@ package oqs
 
 import (
 	"encoding/hex"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
@@ -27,6 +28,9 @@ func TestVersionGate(t *testing.T) {
 		{"garbage", true, false},
 		{"", true, false},
 		{"0.13", true, false},
+		{"0.9.2", true, false},
+		{"v0.13.0", true, false},
+		{"0.14.0-rc1", false, true},
 	}
 	for _, c := range cases {
 		w, err := CheckLiboqsVersion(c.v)
@@ -61,6 +65,17 @@ func TestKATVectorsVerify(t *testing.T) {
 			t.Errorf("%s has no known answer", name)
 		}
 	}
+	// Each vector pins the scheme's consensus lengths (stage 3E section 5).
+	for name, v := range table {
+		sigLen, err := SignatureLengthOf(name)
+		if err != nil || len(v.sig) != sigLen {
+			t.Errorf("%s: vector signature %d bytes, SignatureLengthOf %d (%v)", name, len(v.sig), sigLen, err)
+		}
+		pubLen, err := PubKeyLength(name)
+		if err != nil || len(v.pub) != pubLen {
+			t.Errorf("%s: vector public key %d bytes, PubKeyLength %d (%v)", name, len(v.pub), pubLen, err)
+		}
+	}
 	var names []string
 	for name := range table {
 		names = append(names, name)
@@ -72,7 +87,9 @@ func TestKATVectorsVerify(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	if err := CheckKnownAnswers(names...); err != nil {
+	ResetKnownAnswersForTest()
+	t.Cleanup(ResetKnownAnswersForTest)
+	if err := EnsureKnownAnswer(names...); err != nil {
 		t.Fatal(err)
 	}
 	if HasKnownAnswer("OV-Is") || HasKnownAnswer("Falcon-512") || HasKnownAnswer("") {
@@ -81,8 +98,8 @@ func TestKATVectorsVerify(t *testing.T) {
 }
 
 // A one-bit change of a stored signature fails verification, at its first,
-// middle and last byte; a table whose stored signature is the flipped one is
-// refused by CheckKnownAnswers naming the scheme.
+// middle and last byte; a stored vector whose signature is the flipped one is
+// refused by EnsureKnownAnswer naming the scheme, with the operator's step.
 func TestFlippedKATSignatureFails(t *testing.T) {
 	table, err := knownAnswerTable()
 	if err != nil {
@@ -94,10 +111,11 @@ func TestFlippedKATSignatureFails(t *testing.T) {
 				t.Errorf("%s: the signature with a bit of byte %d flipped verifies", name, at)
 			}
 		}
-		tampered := map[string]knownAnswer{name: {pub: v.pub, msg: v.msg, sig: flipBit(v.sig, len(v.sig)/2)}}
-		err := checkKnownAnswersIn(tampered, name)
-		if err == nil || err.Error() != "this liboqs does not implement "+name+" as the pinned release does - install liboqs 0.13.0" {
-			t.Errorf("%s: a tampered table gave %v", name, err)
+		restore := FailKnownAnswerForTest(name)
+		err := EnsureKnownAnswer(name)
+		restore()
+		if err == nil || err.Error() != "this liboqs does not implement "+name+" as the pinned release does - install liboqs 0.13.0 and restart" {
+			t.Errorf("%s: a tampered vector gave %v", name, err)
 		}
 	}
 }
@@ -112,8 +130,9 @@ func TestKATDetectsWrongAlgorithm(t *testing.T) {
 	}
 	for name, v := range table {
 		other := append([]byte("another message: "), v.msg...)
-		swapped := map[string]knownAnswer{name: {pub: v.pub, msg: other, sig: v.sig}}
-		err := checkKnownAnswersIn(swapped, name)
+		restore := overrideKnownAnswer(name, knownAnswer{pub: v.pub, msg: other, sig: v.sig})
+		err := EnsureKnownAnswer(name)
+		restore()
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: a signature of another message gave %v", name, err)
 		}
@@ -121,21 +140,77 @@ func TestKATDetectsWrongAlgorithm(t *testing.T) {
 	// Lengths are pinned too: a vector whose key is not the scheme's length
 	// is refused, never passed.
 	v := table["MAYO-2"]
-	short := map[string]knownAnswer{"MAYO-2": {pub: v.pub[1:], msg: v.msg, sig: v.sig}}
-	if err := checkKnownAnswersIn(short, "MAYO-2"); err == nil {
+	restore := overrideKnownAnswer("MAYO-2", knownAnswer{pub: v.pub[1:], msg: v.msg, sig: v.sig})
+	defer restore()
+	if err := EnsureKnownAnswer("MAYO-2"); err == nil {
 		t.Error("a vector of another public-key length passed")
 	}
 }
 
+// Ruling R11: the check is memoised per process and scheme. A second ask does
+// not verify again, a failure stays the answer and becomes the sticky
+// refusal, and the failure hook runs once.
+func TestKnownAnswerMemoised(t *testing.T) {
+	ResetKnownAnswersForTest()
+	t.Cleanup(ResetKnownAnswersForTest)
+	before := KnownAnswerVerificationsForTest()
+	if err := EnsureKnownAnswer("MAYO-2", "MAYO-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureKnownAnswer("MAYO-2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := KnownAnswerVerificationsForTest() - before; got != 1 {
+		t.Fatalf("MAYO-2 verified %d times, want once", got)
+	}
+	if KnownAnswerRefusal() != nil {
+		t.Fatal("a refusal with nothing failed")
+	}
+
+	restore := FailKnownAnswerForTest("ML-DSA-44")
+	t.Cleanup(restore)
+	var stops int
+	old := katOnFailure.Load()
+	f := func(error) { stops++ }
+	katOnFailure.Store(&f)
+	t.Cleanup(func() { katOnFailure.Store(old) })
+	before = KnownAnswerVerificationsForTest()
+	first := EnsureKnownAnswer("ML-DSA-44")
+	second := EnsureKnownAnswer("ML-DSA-44")
+	if first == nil || second == nil || first.Error() != second.Error() {
+		t.Fatalf("a failure did not stay the answer: %v, %v", first, second)
+	}
+	if got := KnownAnswerVerificationsForTest() - before; got != 1 {
+		t.Fatalf("the failing vector was verified %d times, want once", got)
+	}
+	if stops != 1 {
+		t.Fatalf("the failure hook ran %d times, want once", stops)
+	}
+	var kae *KnownAnswerError
+	if r := KnownAnswerRefusal(); !errors.As(r, &kae) || kae.Scheme != "ML-DSA-44" {
+		t.Fatalf("sticky refusal %v", r)
+	}
+	// Another scheme still passes, the refusal stays the first failure's.
+	if err := EnsureKnownAnswer("MAYO-2"); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.As(KnownAnswerRefusal(), &kae) || kae.Scheme != "ML-DSA-44" {
+		t.Fatal("the refusal moved")
+	}
+}
+
 // A scheme without a vector passes with a warning (the producer does not
-// propose it); CheckKnownAnswers counts its calls for the install test.
+// propose it); EnsureKnownAnswer counts its calls for the install test.
 func TestSchemeWithoutVectorPasses(t *testing.T) {
 	before := KnownAnswerChecksForTest()
-	if err := CheckKnownAnswers("OV-Is"); err != nil {
+	if err := EnsureKnownAnswer("OV-Is"); err != nil {
 		t.Fatalf("a scheme without a vector: %v", err)
 	}
 	if KnownAnswerChecksForTest() != before+1 {
-		t.Error("CheckKnownAnswers was not counted")
+		t.Error("EnsureKnownAnswer was not counted")
+	}
+	if KnownAnswerRefusal() != nil {
+		t.Error("a scheme without a vector set the refusal")
 	}
 }
 

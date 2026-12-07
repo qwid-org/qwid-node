@@ -42,10 +42,11 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
-	// Stage 3E section 6: version and the defaults' known answers (the node
-	// may be unreachable); the schemes the node names are checked when its
-	// ENCR answer arrives (SetCurrentEncryptions).
-	oqs.RequireLibrary(oqs.DefaultSchemes()...)
+	// Stage 3E section 6: the version gate. The schemes the node's ENCR
+	// names are checked when its answer arrives (SetCurrentEncryptions), the
+	// compiled defaults only when no node answers; a known-answer failure
+	// leaves the process up, refusing to sign (oqs.KnownAnswerRefusal).
+	oqs.RequireLibraryVersion()
 	statistics.InitStatsManager()
 	go clientrpc.ConnectRPC(ip)
 	time.Sleep(time.Second)
@@ -73,8 +74,18 @@ func main() {
 				sigName, common.IsPaused(), sigName2, common.IsPaused2())
 			break
 		}
+		if oqs.KnownAnswerRefusal() != nil {
+			fmt.Println("WARNING:", err, "- signing is refused")
+			break
+		}
 		fmt.Printf("Waiting for node encryption config (attempt %d/15): %v\n", i+1, err)
 		time.Sleep(2 * time.Second)
+	}
+	if sigName == "" && oqs.KnownAnswerRefusal() == nil {
+		// No node answered: this process works with the compiled defaults.
+		if err := oqs.CheckSchemes(os.Stdout, oqs.DefaultSchemes()...); err != nil {
+			fmt.Println("WARNING:", err, "- signing is refused")
+		}
 	}
 
 	// No wallet is published until LoadWallet/CreateWallet start a session

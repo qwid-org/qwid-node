@@ -9,6 +9,9 @@ package oqs
 // Run it on a host whose liboqs is exactly the pinned release (PinnedRelease,
 // CI's pin): every node checks the schemes in force against this file at
 // start, so regenerating it decides which liboqs builds the network accepts.
+// On any other version it refuses unless -oqs-kat-unpinned names the source
+// the build was made from (recorded in the file's "source" field), e.g. a
+// pre-release tree whose src/sig equals the release's.
 
 import (
 	"encoding/hex"
@@ -21,6 +24,9 @@ import (
 
 var updateOQSKAT = flag.Bool("update-oqs-kat", false,
 	"regenerate testdata/kat.json from this host's liboqs; run only on liboqs exactly "+PinnedRelease)
+
+var unpinnedKATSource = flag.String("oqs-kat-unpinned", "",
+	"allow -update-oqs-kat on a liboqs that is not exactly "+PinnedRelease+"; the value (the source tree, e.g. a commit whose src/sig equals the release's) is recorded in kat.json")
 
 const katPath = "testdata/kat.json"
 
@@ -58,10 +64,14 @@ func TestGenerateKAT(t *testing.T) {
 		t.Skip("run with -update-oqs-kat to regenerate " + katPath)
 	}
 	v := OQSVersion()
-	if w, err := CheckLiboqsVersion(v); err != nil || w != "" {
-		t.Logf("WARNING: generating known answers on liboqs %s, not the pinned release %s", v, PinnedRelease)
-	}
 	file := katFile{Liboqs: v}
+	if v != PinnedRelease {
+		if *unpinnedKATSource == "" {
+			t.Fatalf("liboqs %s is not the pinned release %s: generate on %s, or name the source with -oqs-kat-unpinned", v, PinnedRelease, PinnedRelease)
+		}
+		file.Source = *unpinnedKATSource
+		t.Logf("WARNING: generating known answers on liboqs %s, not the pinned release %s (source: %s)", v, PinnedRelease, file.Source)
+	}
 	for _, name := range katEligibleSchemes(t) { // sorted: the list is
 		var s Signature
 		if err := s.Init(name, nil); err != nil {

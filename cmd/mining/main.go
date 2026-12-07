@@ -73,9 +73,13 @@ func main() {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
-	// pin and the known answers of the compiled defaults, before the wallet
-	// loads; start-up checks the tip's schemes once it installs them.
-	oqs.RequireLibrary(common.SigName(), common.SigName2())
+	// pin, before anything else. The known answers checked are those of the
+	// schemes in force at the tip (installTipSchemes), of every scheme a
+	// block or a rewind installs, and of a scheme on its first verification
+	// (wallet.Verify) - the compiled defaults only without a chain (genesis
+	// below). Any known-answer failure stops the node.
+	oqs.RequireLibraryVersion()
+	oqs.StopProcessOnKnownAnswerFailure()
 	// The net/http/pprof import registers its handlers on the default mux.
 	// Loopback-only, and opt-in with -pprof (S10-01): left always on, any
 	// local user - or a DNS-rebinding page in the operator's browser - could
@@ -219,6 +223,8 @@ func main() {
 	if common.GetHeight() < 0 {
 		// Initialize genesis block
 		logger.GetLogger().Println("Initializing genesis block with processing transactions...")
+		// No chain yet: the genesis runs the compiled defaults.
+		oqs.RequireKnownAnswers(oqs.DefaultSchemes()...)
 		genesis.InitGenesis(true)
 	}
 

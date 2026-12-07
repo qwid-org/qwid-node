@@ -16,7 +16,7 @@ import (
 // CRYPTOIMPL-04; CI's pin, .github/workflows/ci.yml). Two nodes on liboqs
 // builds that verify a signature differently would disagree on a block; the
 // version gate refuses an older library, and the known answers
-// (CheckKnownAnswers) check the algorithms themselves.
+// (EnsureKnownAnswer) check the algorithms themselves.
 const PinnedRelease = "0.13.0"
 
 var versionPattern = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(-.+)?$`)
@@ -67,26 +67,32 @@ func DefaultSchemes() []string {
 	return []string{NewConfigEnc1().SigName, NewConfigEnc2().SigName}
 }
 
-// CheckLibrary is the start-up check of a process that verifies chain
-// signatures: the linked liboqs version against the pin, then the known
-// answers of schemes (those in force, the defaults without a chain). It
-// writes the version line and any warning to out and returns what must stop
-// the process.
-func CheckLibrary(out io.Writer, schemes ...string) error {
+// CheckLibraryVersion is the version gate every process that verifies chain
+// signatures runs at start, unconditionally: the linked liboqs against the
+// pin. It writes the version line and any warning to out.
+func CheckLibraryVersion(out io.Writer) error {
 	v := OQSVersion()
 	warning, err := CheckLiboqsVersion(v)
 	if err != nil {
 		return err
 	}
+	line := fmt.Sprintf("liboqs %s (pinned %s)", v, PinnedRelease)
 	if warning != "" {
-		fmt.Fprintln(out, warning)
-		logger.GetLogger().Println(warning)
+		line = warning
 	}
+	fmt.Fprintln(out, line)
+	logger.GetLogger().Println(line)
+	return nil
+}
+
+// CheckSchemes checks the known answers of schemes through the memo
+// (EnsureKnownAnswer) and writes one line with the time it took to out.
+func CheckSchemes(out io.Writer, schemes ...string) error {
 	start := time.Now()
-	if err := CheckKnownAnswers(schemes...); err != nil {
+	if err := EnsureKnownAnswer(schemes...); err != nil {
 		return err
 	}
-	line := fmt.Sprintf("liboqs %s (pinned %s): known answers of %v verified in %v", v, PinnedRelease, schemes, time.Since(start).Round(time.Microsecond))
+	line := fmt.Sprintf("liboqs known answers of %v checked in %v", schemes, time.Since(start).Round(time.Microsecond))
 	for _, s := range schemes {
 		if !HasKnownAnswer(s) {
 			line += fmt.Sprintf("\nWARNING: no known answer for signature scheme %s - its liboqs implementation is not checked", s)
@@ -100,19 +106,20 @@ func CheckLibrary(out io.Writer, schemes ...string) error {
 // exitProcess stops the process; a variable only so a test can watch it.
 var exitProcess = os.Exit
 
-// RequireLibrary runs CheckLibrary on standard error and stops the process
-// with one FATAL line on a failure.
-func RequireLibrary(schemes ...string) {
-	if err := CheckLibrary(os.Stderr, schemes...); err != nil {
+// RequireLibraryVersion runs CheckLibraryVersion on standard error and stops
+// the process with one FATAL line below the pin.
+func RequireLibraryVersion() {
+	if err := CheckLibraryVersion(os.Stderr); err != nil {
 		StopForLibrary(err)
 	}
 }
 
-// RequireKnownAnswers checks the known answers of schemes a process is about
-// to use - those its node's ENCR names - and stops it with one FATAL line on
-// a failure.
+// RequireKnownAnswers checks schemes (CheckSchemes on standard error) and
+// stops the process with one FATAL line on a failure: for the node and the
+// CLI tools, never for a wallet front end, which keeps running on the sticky
+// refusal (KnownAnswerRefusal).
 func RequireKnownAnswers(schemes ...string) {
-	if err := CheckKnownAnswers(schemes...); err != nil {
+	if err := CheckSchemes(os.Stderr, schemes...); err != nil {
 		StopForLibrary(err)
 	}
 }

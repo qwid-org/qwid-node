@@ -352,9 +352,9 @@ func installTipSchemes(height int64) error {
 	return nil
 }
 
-// tipKnownAnswers is oqs.CheckKnownAnswers; a variable only so a test can
-// watch and fail it.
-var tipKnownAnswers = oqs.CheckKnownAnswers
+// tipKnownAnswers is oqs.EnsureKnownAnswer (memoised); a variable only so a
+// test can watch and fail it.
+var tipKnownAnswers = oqs.EnsureKnownAnswer
 
 func SetBlockHeightAfterCheck() {
 	height, err := checkMainChain()

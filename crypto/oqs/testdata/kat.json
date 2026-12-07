@@ -1,5 +1,6 @@
 {
  "liboqs": "0.13.0-dev",
+ "source": "liboqs source commit 8ee6039c741d9fc6fd7a13bace39f9381d877c94 (0.12.0-34), whose src/sig is byte-identical to the 0.13.0 release tag (21b3f8b0)",
  "vectors": [
   {
    "scheme": "Dilithium2",
