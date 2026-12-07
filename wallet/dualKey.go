@@ -90,11 +90,15 @@ func (k RegisteredKeys) NewestKey(primary bool) ([common.AddressLength]byte, boo
 	return [common.AddressLength]byte{}, false
 }
 
-// ParsePUBA reads the node's PUBA reply.
+// ParsePUBA reads the node's PUBA reply. A reply carrying a non-empty
+// "error" field - the node could not read its key registry (AUD5-3A) - is an
+// error, never "no keys": read as no keys, a wallet would plan an opening for
+// an opened account.
 func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 	var resp struct {
-		HasPrimary   bool `json:"hasPrimary"`
-		HasSecondary bool `json:"hasSecondary"`
+		Error        string `json:"error"`
+		HasPrimary   bool   `json:"hasPrimary"`
+		HasSecondary bool   `json:"hasSecondary"`
 		Addresses    []struct {
 			Address string `json:"address"`
 			Primary bool   `json:"primary"`
@@ -107,6 +111,9 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 	}
 	if err := json.Unmarshal(reply, &resp); err != nil {
 		return RegisteredKeys{}, err
+	}
+	if resp.Error != "" {
+		return RegisteredKeys{}, fmt.Errorf("node did not answer which keys are registered - try again: %s", resp.Error)
 	}
 	k := RegisteredKeys{HasPrimary: resp.HasPrimary, HasSecondary: resp.HasSecondary}
 	for _, a := range resp.Addresses {

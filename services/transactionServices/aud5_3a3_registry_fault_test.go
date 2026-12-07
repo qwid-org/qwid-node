@@ -13,6 +13,7 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/message"
 	"github.com/qwid-org/qwid-node/pubkeys"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -249,5 +250,46 @@ func TestAdmissionLocalFault(t *testing.T) {
 	}
 	if got := admitToPool(commit); got != admitted {
 		t.Fatalf("without the fault: admitToPool(commitment change) = %v", got)
+	}
+}
+
+// TestBtLocalFaultServesNothing (fix round 1): a bt request for a body this
+// node holds in BadTransactionDB is answered only when the body verifies; on
+// a registry fault it is not served (the node cannot judge it) and nobody is
+// charged. Without the fault the same request is answered.
+func TestBtLocalFaultServesNothing(t *testing.T) {
+	c, charges := wiredPool(t)
+	ch := withSendChan(t)
+	tx := transfer(t, c, 3)
+	if err := tx.StoreToDBPoolTx(common.BadTransactionDBPrefix[:]); err != nil {
+		t.Fatal(err)
+	}
+	req, err := GenerateTransactionMsgGT([][]byte{tx.Hash.GetBytes()}, []byte("bt"), tcpip.TransactionTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range admissionFaultPrefixes {
+		pubkeys.InvalidatePubKeyCache(c.X.Addr.GetBytes())
+		restore := database.FailReadsForTest(p)
+		func() {
+			defer restore()
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("fault on %s: a panic escaped: %v", p, r)
+				}
+			}()
+			OnMessage(admissionPeer, req.GetBytes())
+		}()
+		if n := countItems(sentAnswers(t, ch)); n != 0 {
+			t.Errorf("fault on %s: %d body(ies) served that this node could not judge", p, n)
+		}
+		if *charges != 0 {
+			t.Errorf("fault on %s: %d charge(s)", p, *charges)
+		}
+	}
+	pubkeys.InvalidatePubKeyCache(c.X.Addr.GetBytes())
+	OnMessage(admissionPeer, req.GetBytes())
+	if n := countItems(sentAnswers(t, ch)); n != 1 {
+		t.Fatalf("without the fault the verifying body was not served (%d)", n)
 	}
 }

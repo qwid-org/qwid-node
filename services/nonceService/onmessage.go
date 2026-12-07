@@ -156,17 +156,25 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
 			}
 		}
-		// Ruling R2 (AUD5-3A-3): whether the nonce counts (blocks.ProofCounts,
-		// KEYS-04) is judged BEFORE admitNonce claims the replay slots, so a
-		// registry read fault there drops the nonce with nothing recorded -
-		// neither its hash nor its validator's slot. One ProofCounts per
-		// nonce accepted so far.
-		var counted bool
-		if fault := blocks.GuardLocalFault(func() {
-			counted = countsOnTip(&transaction, h, tipHash)()
-		}); fault != nil {
-			noteNonceLocalFault(fault)
+		// Ruling R2 (AUD5-3A-3): the refusals that need no judgement come
+		// first and record nothing (off-tip, time window, duplicate, final
+		// slot); then whether the nonce counts (blocks.ProofCounts, KEYS-04)
+		// is judged BEFORE admitNonce claims the replay slots, so a registry
+		// read fault there drops the nonce with nothing recorded - neither
+		// its hash nor its validator's slot.
+		refused, needCounts := nonceRefusedUnjudged(&transaction, tipHash, nonceHash, mainAddress, self,
+			transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight)
+		if refused {
 			return
+		}
+		var counted bool
+		if needCounts {
+			if fault := blocks.GuardLocalFault(func() {
+				counted = countsOnTip(&transaction, h, tipHash)()
+			}); fault != nil {
+				noteNonceLocalFault(fault)
+				return
+			}
 		}
 		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, func() bool { return counted })
 		if claim == slotRefused {

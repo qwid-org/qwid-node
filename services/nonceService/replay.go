@@ -205,6 +205,38 @@ func admitNonce(role nonceRole, tx *transactionsDefinition.Transaction, tipHash 
 	return acceptNonceShaped(sender, self, sendingTime, now, height, tip, nonceMayCount(tx), counts)
 }
 
+// nonceRefusedUnjudged is admitNonce's refusals that need no judgement of
+// whether the nonce counts, decided before anything is recorded (ruling R2,
+// AUD5-3A-3): a nonce of another node off our tip (AUD-M10), outside the
+// sending-time window, already processed, or for a slot that is final - a
+// counting nonce stored, or a non-counting one and this nonce cannot count
+// (nonceMayCount). needCounts is false when admitNonce would decide without
+// asking whether the nonce counts (our own nonce on a final slot), so
+// blocks.ProofCounts runs only for a nonce that can still be acted on and
+// before its hash or slot is claimed. It reads the replay records only.
+func nonceRefusedUnjudged(tx *transactionsDefinition.Transaction, tipHash []byte, nonceHash [32]byte, sender, self common.Address, sendingTime, now, height int64) (refused, needCounts bool) {
+	own := sender.ByteValue == self.ByteValue
+	if !own {
+		if !nonceBuiltOn(tx.TxData.OptData, tipHash) {
+			return true, false
+		}
+		if d := sendingTime - now; d > common.MaxBlockForwardInTime || -d > common.MaxBlockForwardInTime {
+			return true, false
+		}
+	}
+	seenNoncesMu.Lock()
+	_, processed := seenNonces[nonceHash]
+	counted, seen := seenSenders[senderHeight{sender.ByteValue, height}]
+	seenNoncesMu.Unlock()
+	if processed {
+		return true, false
+	}
+	if seen && (counted || !nonceMayCount(tx)) {
+		return !own, false
+	}
+	return false, true
+}
+
 var (
 	tipHashLogMu   sync.Mutex
 	tipHashLogLast int64

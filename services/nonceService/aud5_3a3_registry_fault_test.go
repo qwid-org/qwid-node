@@ -2,6 +2,7 @@ package nonceServices
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,6 +57,10 @@ func wiredNode(t *testing.T) (*wiredchain.Chain, *int) {
 	})
 	c := wiredchain.New(t)
 	common.IsSyncing.Store(false)
+	tip := c.Tip.GetHeader().Height
+	oracles.DropSubmissionsAbove(tip)
+	oracles.DropAttestationsAbove(tip)
+	t.Cleanup(func() { oracles.DropSubmissionsAbove(tip); oracles.DropAttestationsAbove(tip) })
 	resetSeenNonces()
 	t.Cleanup(resetSeenNonces)
 	if statistics.GetStatsManager() == nil {
@@ -295,5 +300,110 @@ func TestNoTask3Markers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestNonceRefusedBeforeProofCounts (fix round 1): the refusals that need no
+// judgement - another node's nonce off our tip, one already processed, one
+// for a final slot - come before blocks.ProofCounts: a fault confined to
+// ProofCounts never fires for them, and nothing is recorded for the off-tip
+// nonce.
+func TestNonceRefusedBeforeProofCounts(t *testing.T) {
+	c, charges := wiredNode(t)
+	h := c.Tip.GetHeader().Height
+	offTip := opNonce(t, c, 7)
+	opt := append([]byte{}, offTip.TxData.OptData...)
+	copy(opt[8:8+common.HashLength], bytes.Repeat([]byte{0xEE}, common.HashLength))
+	offTip.TxData.OptData = opt
+	c.Op.SignNonce(t, &offTip)
+	onTip := opNonce(t, c, 7)
+
+	hits := 0
+	restore := database.FailReadsWhereForTest(func(key []byte) bool {
+		if !isRegistryKey(key) || !stackHas("blocks.ProofCounts") {
+			return false
+		}
+		hits++
+		return true
+	})
+	pubkeys.InvalidatePubKeyCache(c.Op.Addr.GetBytes())
+	OnMessage(faultPeer, nonceMsg(offTip))
+	restore()
+	if hits != 0 {
+		t.Fatalf("an off-tip nonce of another node ran blocks.ProofCounts (%d faulted read(s))", hits)
+	}
+	if slotTaken(offTip) || proofsAt(h+1) != 0 || *charges != 0 {
+		t.Fatalf("the off-tip nonce was recorded (slot %v, proofs %d, charges %d)", slotTaken(offTip), proofsAt(h+1), *charges)
+	}
+
+	// The nonce on the tip is taken; resent, and again as a second nonce of
+	// the same (final, primary-signed) slot, it is refused before ProofCounts.
+	OnMessage(faultPeer, nonceMsg(onTip))
+	if proofsAt(h+1) != 1 {
+		t.Fatalf("setup: the nonce on the tip was not taken (proofs %d)", proofsAt(h+1))
+	}
+	again := opNonce(t, c, 8)
+	restore = database.FailReadsWhereForTest(func(key []byte) bool {
+		if !isRegistryKey(key) || !stackHas("blocks.ProofCounts") {
+			return false
+		}
+		hits++
+		return true
+	})
+	pubkeys.InvalidatePubKeyCache(c.Op.Addr.GetBytes())
+	OnMessage(faultPeer, nonceMsg(onTip))
+	OnMessage(faultPeer, nonceMsg(again))
+	restore()
+	if hits != 0 {
+		t.Fatalf("a duplicate or a nonce for a final slot ran blocks.ProofCounts (%d faulted read(s))", hits)
+	}
+	if *charges != 0 {
+		t.Fatalf("%d charge(s)", *charges)
+	}
+}
+
+// TestSigningFaultSignsNothing (fix round 1): with this node's key registry
+// unreadable, nonce creation sends no nonce and block creation builds no
+// signed block - both answer services.ErrSigningKeyUnreadable - and with the
+// registry readable again both work.
+func TestSigningFaultSignsNothing(t *testing.T) {
+	c := withOwnNonceChain(t)
+	for i := 0; i < 40; i++ { // past MinNumberOfBlocksInStake: the stake matured
+		c.store()
+	}
+	tip := c.stored[len(c.stored)-1]
+	nonce, _ := c.ownNonce()
+	create := func() (blocks.Block, error) {
+		return services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, tip, nil, nil)
+	}
+	if bl, err := create(); err != nil || len(bl.GetHeader().Signature.GetBytes()) == 0 {
+		t.Fatalf("setup: without the fault no signed block was built: %v", err)
+	}
+	for _, p := range registryFaultPrefixes {
+		pubkeys.InvalidatePubKeyCache(c.operator.GetBytes())
+		restore := database.FailReadsForTest(p)
+		func() {
+			defer restore()
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("fault on %s: a panic escaped: %v", p, r)
+				}
+			}()
+			msg, err := generateNonceMsg([2]byte{'N', 'N'})
+			if !errors.Is(err, services.ErrSigningKeyUnreadable) || len(msg.TransactionsBytes[[2]byte{'N', 'N'}]) != 0 {
+				t.Errorf("fault on %s: nonce creation: %d nonce(s), error %v", p, len(msg.TransactionsBytes[[2]byte{'N', 'N'}]), err)
+			}
+			bl, err := create()
+			if !errors.Is(err, services.ErrSigningKeyUnreadable) || len(bl.GetHeader().Signature.GetBytes()) != 0 {
+				t.Errorf("fault on %s: block creation: signature %d bytes, error %v", p, len(bl.GetHeader().Signature.GetBytes()), err)
+			}
+		}()
+	}
+	pubkeys.InvalidatePubKeyCache(c.operator.GetBytes())
+	if _, err := generateNonceMsg([2]byte{'N', 'N'}); err != nil {
+		t.Fatalf("after the fault: nonce creation: %v", err)
+	}
+	if _, err := create(); err != nil {
+		t.Fatalf("after the fault: block creation: %v", err)
 	}
 }

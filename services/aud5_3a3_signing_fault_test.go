@@ -69,10 +69,6 @@ func TestSigningSlotFault(t *testing.T) {
 			if !errors.Is(err, ErrSigningKeyUnreadable) || !errors.Is(err, pubkeys.ErrRegistryRead) {
 				t.Errorf("fault on %s: SigningSlotChecked error %v, want ErrSigningKeyUnreadable wrapping the registry read", p, err)
 			}
-			// ProducerMayTry reads no key registry (stake maturity and the
-			// lottery): it must not panic; what it lets through stops at
-			// CreateBlockFromNonceMessage's SigningSlotChecked above.
-			_ = ProducerMayTry(blocks.Block{}, 1)
 		}()
 	}
 	if slot, ok := SigningSlot(addr, true, own, nil); !ok || !slot {

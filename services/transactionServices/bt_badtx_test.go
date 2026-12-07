@@ -16,14 +16,14 @@ func TestBtServesBadTransactionWithoutConfirmingIt(t *testing.T) {
 	if err := tx.StoreToDBPoolTx(common.BadTransactionDBPrefix[:]); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := loadForBt(tx.Hash.GetBytes(), func(transactionsDefinition.Transaction) bool { return true })
+	got, ok := loadForBt(tx.Hash.GetBytes(), func(transactionsDefinition.Transaction) (bool, error) { return true, nil })
 	if !ok || got.Hash != tx.Hash {
 		t.Fatal("a valid bad-tx entry must still be served")
 	}
 	if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], tx.Hash.GetBytes()) {
 		t.Fatal("serving a bad transaction marked it confirmed")
 	}
-	if _, ok := loadForBt(tx.Hash.GetBytes(), func(transactionsDefinition.Transaction) bool { return false }); ok {
+	if _, ok := loadForBt(tx.Hash.GetBytes(), func(transactionsDefinition.Transaction) (bool, error) { return false, nil }); ok {
 		t.Fatal("a bad transaction that fails verification must not be served")
 	}
 }

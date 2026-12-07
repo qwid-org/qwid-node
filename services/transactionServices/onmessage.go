@@ -486,16 +486,17 @@ func OnMessage(addr [4]byte, m []byte) {
 		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
 		for topic, v := range txn {
 			txs := budget.collect(v, func(hs []byte) (transactionsDefinition.Transaction, bool) {
-				return loadForBt(hs, func(t transactionsDefinition.Transaction) (ok bool) {
+				return loadForBt(hs, func(t transactionsDefinition.Transaction) (ok bool, fault error) {
 					// A body this node cannot judge now (its registry
-					// unreadable) is not served (AUD5-3A-3).
-					if fault := blocks.GuardLocalFault(func() {
+					// unreadable) is not served (AUD5-3A-3), logged at
+					// most once a minute, never as a failed validation.
+					if fault = blocks.GuardLocalFault(func() {
 						ok = t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
 					}); fault != nil {
 						noteTxLocalFault(fault)
-						return false
+						return false, fault
 					}
-					return ok
+					return ok, nil
 				})
 			})
 			if len(txs) == 0 {
@@ -946,7 +947,10 @@ func noteUnpayableDropped(n int) int {
 // is served as it is and NOT copied into the confirmed prefix (S2-07): that
 // prefix means "already in the chain" to gossip dedup and the nonce service,
 // so promoting it kept a once-rejected transaction out of every later block.
-func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) bool) (transactionsDefinition.Transaction, bool) {
+// verify answers whether the body verifies, or a local fault (the node could
+// not judge it): such a body is not served either, and logged by verify
+// itself, not as a failed validation.
+func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) (bool, error)) (transactionsDefinition.Transaction, bool) {
 	if t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hs); err == nil {
 		return t, true
 	}
@@ -958,7 +962,11 @@ func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) bool) 
 		logger.GetLogger().Printf("  tx %x NOT FOUND in any DB", hs[:min(8, len(hs))])
 		return t, false
 	}
-	if !verify(t) {
+	ok, fault := verify(t)
+	if fault != nil {
+		return t, false
+	}
+	if !ok {
 		logger.GetLogger().Printf("  tx %x from badTx FAILED validation", hs[:min(8, len(hs))])
 		return t, false
 	}
