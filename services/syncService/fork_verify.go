@@ -287,11 +287,17 @@ func strongerBranch(fork blocks.Block, index, peerTip, h int64) (services.ForkAd
 // top of parent, is authentic enough to act on before full verification
 // (S2-05): its declared height and hash, its link to parent, a valid producer
 // signature, and a transaction list matching the signed merkle root - the
-// signature covers the root, not the list, so the list is checked separately.
-// Only authentic headers may feed the missing-transaction requests.
+// signature covers the root, not the list, so the list is checked separately
+// - that CheckBaseBlock's list rule admits: at most MaxTransactionsPerBlock
+// hashes, none twice (stage 2C task 9). Only authentic headers may feed the
+// missing-transaction requests: the one right above our tip on this check
+// alone, higher ones only within a linkedHeader run (sh handler).
 func authenticBatchHeader(block blocks.Block, index int64, parent blocks.Block) bool {
 	header := block.GetHeader()
 	if header.Height != index || !bytes.Equal(header.PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
+		return false
+	}
+	if blocks.ValidateBlockTxHashes(block.TransactionsHashes) != nil {
 		return false
 	}
 	hash, err := block.CalcBlockHash()

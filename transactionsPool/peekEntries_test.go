@@ -18,7 +18,7 @@ import (
 // so a transaction with delay d matures at 100+d.
 func poolTestTx(t *testing.T, nonce int64, delay int64) transactionsDefinition.Transaction {
 	t.Helper()
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{

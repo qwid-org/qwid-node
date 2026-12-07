@@ -47,6 +47,19 @@ type Account struct {
 	// recovery commitment: both are set by the same registration.
 	SpareCommit        [common.AddressLength]byte `json:"spareCommit,omitempty"`
 	SparePendingCommit [common.AddressLength]byte `json:"sparePendingCommit,omitempty"`
+	// Account policy waiting to take force (stage 2C, spec section 4): a
+	// policy transaction records the escrow delay or the multisig signers
+	// here, with the height of its block; PromoteDuePolicies moves them into
+	// the fields above at the end of block PolicyPendingHeight +
+	// RecoveryCommitMaturityBlocks - 1, and a scheme break before then voids
+	// them (VoidPendingPolicies). Nothing is pending when both
+	// PendingTransactionDelay and PendingMultiSignNumber are zero
+	// (HasPendingPolicy); every pending field is then zero. A policy is never
+	// pending at height 0: genesis policies are in force at once.
+	PendingTransactionDelay   int64                        `json:"pendingTransactionDelay,omitempty"`
+	PendingMultiSignNumber    uint8                        `json:"pendingMultiSignNumber,omitempty"`
+	PendingMultiSignAddresses [][common.AddressLength]byte `json:"pendingMultiSignAddresses,omitempty"`
+	PolicyPendingHeight       int64                        `json:"policyPendingHeight,omitempty"`
 }
 
 func GetAccountByAddressBytes(address []byte) (Account, bool) {
@@ -58,10 +71,13 @@ func GetAccountByAddressBytes(address []byte) (Account, bool) {
 	return acc, ok
 }
 
+// CanBeModifiedAccount reports whether a policy transaction may name the
+// account: it exists and has no policy IN FORCE. A pending policy does not
+// count - a newer one replaces it (stage 2C).
 func CanBeModifiedAccount(address []byte) bool {
 	acc, exist := GetAccountByAddressBytes(address)
 	if exist {
-		return acc.MultiSignNumber == 0 && acc.TransactionDelay == 0
+		return !acc.PolicyInForce()
 	} else {
 		return false
 	}
@@ -173,6 +189,15 @@ func (a Account) Marshal() []byte {
 	b = append(b, common.GetByteInt64(a.RecoveryPendingHeight)...)
 	b = append(b, a.SpareCommit[:]...)
 	b = append(b, a.SparePendingCommit[:]...)
+	// Stage 2C: the pending policy, appended (older encodings end above and
+	// decode with nothing pending).
+	b = append(b, common.GetByteInt64(a.PendingTransactionDelay)...)
+	b = append(b, a.PendingMultiSignNumber)
+	b = append(b, byte(len(a.PendingMultiSignAddresses)))
+	for _, msa := range a.PendingMultiSignAddresses {
+		b = append(b, msa[:]...)
+	}
+	b = append(b, common.GetByteInt64(a.PolicyPendingHeight)...)
 	return b
 }
 
@@ -259,6 +284,25 @@ func (a *Account) Unmarshal(data []byte) error {
 	if len(data) >= 2*common.AddressLength {
 		copy(a.SpareCommit[:], data[:common.AddressLength])
 		copy(a.SparePendingCommit[:], data[common.AddressLength:2*common.AddressLength])
+		data = data[2*common.AddressLength:]
+	}
+	// The pending policy (stage 2C); absent in older encodings.
+	if len(data) >= 8+1+1+8 {
+		a.PendingTransactionDelay = common.GetInt64FromByte(data[:8])
+		a.PendingMultiSignNumber = data[8]
+		n := int(data[9])
+		data = data[10:]
+		if len(data) < n*common.AddressLength+8 {
+			return fmt.Errorf("not enough data for pending multisign addresses: need %d, have %d", n*common.AddressLength+8, len(data))
+		}
+		if n > 0 {
+			a.PendingMultiSignAddresses = make([][common.AddressLength]byte, n)
+			for i := 0; i < n; i++ {
+				copy(a.PendingMultiSignAddresses[i][:], data[:common.AddressLength])
+				data = data[common.AddressLength:]
+			}
+		}
+		a.PolicyPendingHeight = common.GetInt64FromByte(data[:8])
 	}
 	return nil
 }
@@ -276,6 +320,14 @@ func (a Account) GetString() string {
 		r += "Multi Signature Addresses: \n"
 		for i, msa := range a.MultiSignAddresses {
 			r += "\t" + strconv.FormatInt(int64(i), 10) + ": " + hexutil.Encode(msa[:]) + "\n"
+		}
+	}
+	if a.HasPendingPolicy() {
+		r += "Pending policy, in force from block " + strconv.FormatInt(PolicyTakesForceAt(a), 10) + ": "
+		if a.PendingTransactionDelay > 0 {
+			r += "escrow, transactions delayed " + strconv.FormatInt(a.PendingTransactionDelay, 10) + " blocks\n"
+		} else {
+			r += "multi signature " + strconv.FormatInt(int64(a.PendingMultiSignNumber), 10) + "/" + strconv.FormatInt(int64(len(a.PendingMultiSignAddresses)), 10) + "\n"
 		}
 	}
 	if len(a.TransactionsSender) > 0 {

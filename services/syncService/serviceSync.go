@@ -14,6 +14,7 @@ import (
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/tcpip"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // sampleIPs returns up to n distinct entries of ips chosen at random (all of ips
@@ -221,7 +222,9 @@ var (
 // and if so records it. Bounded by the peer set, so the map cannot grow.
 func allowHeaderRequest(addr [4]byte) bool {
 	interval := headerRequestMinInterval
-	if outstandingMissingTxCount() > 0 {
+	// The run's missing bodies throttle every peer; a fallback header's
+	// only its own peer's (fix round 4).
+	if outstandingMissingTxCount() > 0 || fallbackRequestPending(addr) {
 		interval = headerRequestFetchingInterval
 	}
 	lastHeaderRequestMutex.Lock()
@@ -622,6 +625,7 @@ func sendSyncMsgInLoop() {
 	for {
 		settleKeptSuffix(time.Now())
 		releaseLapsedSyncMode()
+		sweepBodiesPeriodically(time.Now())
 		if len(tcpip.GetPeersConnected(tcpip.SyncTopic)) == 0 {
 			time.Sleep(3 * time.Second)
 			continue
@@ -633,6 +637,14 @@ func sendSyncMsgInLoop() {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// sweepBodiesPeriodically deletes released D0 bodies whose window has
+// passed at most once per transactionsPool.PeriodicSweepInterval, under
+// common.BlockMutex and never inside an open block batch, so they leave
+// even while no block applies (stage 2C task 9, fix round 1).
+func sweepBodiesPeriodically(now time.Time) {
+	transactionsPool.PeriodicSweep(now)
 }
 
 func startPublishingSyncMsg() {

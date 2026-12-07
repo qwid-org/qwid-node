@@ -18,8 +18,8 @@ func TestRevertUndoesCreateNonceAndCode(t *testing.T) {
 	if sa.Exist(a) || sa.GetNonce(a) != 0 || len(sa.GetCode(a)) != 0 || sa.GetCodeHash(a) != (common.Hash{}) {
 		t.Fatal("a reverted create left state behind")
 	}
-	if _, ok := sa.Nonces[a.ByteValue]; ok {
-		t.Fatal("a reverted SetNonce left a map entry")
+	if r, err := sa.EVMRoot(); err != nil || r != EmptyRoot {
+		t.Fatalf("a reverted create left a record behind: root %x, %v", r, err)
 	}
 
 	// An existing value comes back exactly.
@@ -55,8 +55,9 @@ func TestCommittedStateIsTheValueAtTxStart(t *testing.T) {
 	}
 }
 
-// S6-06: a self-destructed contract loses its code, storage and nonce once
-// its transaction succeeds.
+// S6-06 under EIP-6780: a contract created and self-destructed in one
+// transaction loses its code, storage and nonce once the transaction
+// succeeds.
 func TestFinaliseRemovesSelfDestructedContract(t *testing.T) {
 	sa := CreateStateDB()
 	a, keep := addr(0x33), addr(0x34)
@@ -75,5 +76,33 @@ func TestFinaliseRemovesSelfDestructedContract(t *testing.T) {
 	}
 	if !sa.Exist(keep) || len(sa.GetCode(keep)) == 0 || sa.GetState(keep, common.Hash{1}) != (common.Hash{2}) {
 		t.Fatal("finalising touched a contract that did not self-destruct")
+	}
+}
+
+// EIP-6780: a contract created in an earlier transaction keeps its code,
+// storage and nonce when it self-destructs.
+func TestFinaliseKeepsAnOlderContract(t *testing.T) {
+	sa := CreateStateDB()
+	a := addr(0x35)
+	sa.CreateAccount(a)
+	sa.SetNonce(a, 1)
+	sa.SetCode(a, []byte{0x60})
+	sa.SetState(a, common.Hash{1}, common.Hash{2})
+	sa.FinaliseTx()
+	sa.ResetTransient() // the next transaction
+	before, err := sa.EVMRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sa.Suicide(a) {
+		t.Fatal("suicide refused")
+	}
+	sa.FinaliseTx()
+	after, err := sa.EVMRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before || !sa.Exist(a) || sa.GetNonce(a) != 1 || len(sa.GetCode(a)) == 0 || sa.GetState(a, common.Hash{1}) != (common.Hash{2}) {
+		t.Fatal("an older contract lost its state on SELFDESTRUCT")
 	}
 }

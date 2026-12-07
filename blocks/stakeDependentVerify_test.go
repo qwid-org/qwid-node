@@ -37,8 +37,9 @@ func TestVerifyStakeDependent(t *testing.T) {
 	// id 129 falls outside the top 128.
 	for id := 1; id <= 129; id++ {
 		op := stakeOperator(byte(id))
-		assert.NoError(t, account.Stake(op.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true, 0, 0))
+		assert.NoError(t, account.Stake(op.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true))
 	}
+	account.RecordTouchedOperatorCandidates(100)
 
 	t.Run("top-128 producer with empty oracle data passes", func(t *testing.T) {
 		assert.NoError(t, VerifyStakeDependent(stakeDependentBlock(128, 0), Block{}))

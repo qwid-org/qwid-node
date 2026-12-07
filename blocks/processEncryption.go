@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 	"github.com/qwid-org/qwid-node/voting"
@@ -26,10 +27,13 @@ var voteEncryptionMutex sync.Mutex
 // is only detected once — by comparing this block's header against the previous
 // one — so a skipped SetVoteEncryption is never retried, and the node would keep
 // verifying with the wrong scheme configuration forever.
+//
+// It runs at every height (GOV-04 fix round 1): it used to return early for a
+// parent below height 3, so a change carried by blocks 1-3 - valid, as the
+// block check has no such gate - left the process on the parent's config
+// while every header after named the new one. After applying block h the
+// process config is block h's header config.
 func ProcessBlockEncryption(block Block, lastBlock Block) error {
-	if lastBlock.GetHeader().Height < 3 {
-		return nil
-	}
 	var errs []error
 	// A change to EITHER slot means the active signature scheme moved. Every
 	// transaction still pending in the main pool was verified at admission under
@@ -111,24 +115,37 @@ func (bl *Block) GetSigNames() (string, string, bool, bool, error) {
 }
 
 func SetEncryptionFromBlock(height int64) error {
-	block, err := LoadBlock(height)
+	enc1, enc2, err := EncryptionConfigsOfBlock(height)
 	if err != nil {
 		return err
+	}
+	ApplyEncryptionConfigs(enc1, enc2)
+	return nil
+}
+
+// EncryptionConfigsOfBlock reads the two slot configs of the stored block at
+// height, without installing them: a rewind reads them before it changes
+// anything, so a target whose config cannot be read fails the rewind.
+func EncryptionConfigsOfBlock(height int64) (oqs.ConfigEnc, oqs.ConfigEnc, error) {
+	block, err := LoadBlock(height)
+	if err != nil {
+		return oqs.ConfigEnc{}, oqs.ConfigEnc{}, err
 	}
 	enc1, err := FromBytesToEncryptionConfig(block.BaseBlock.BaseHeader.Encryption1[:], true)
 	if err != nil {
-		return err
+		return oqs.ConfigEnc{}, oqs.ConfigEnc{}, err
 	}
-
-	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
-
 	enc2, err := FromBytesToEncryptionConfig(block.BaseBlock.BaseHeader.Encryption2[:], false)
 	if err != nil {
-		return err
+		return oqs.ConfigEnc{}, oqs.ConfigEnc{}, err
 	}
+	return enc1, enc2, nil
+}
 
+// ApplyEncryptionConfigs installs a block's two slot configs in the process.
+func ApplyEncryptionConfigs(enc1, enc2 oqs.ConfigEnc) {
+	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
-	return nil
 }
 
 func SetEncryptionFromBytes(enc []byte, primary bool) error {

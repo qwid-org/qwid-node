@@ -5,30 +5,23 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 )
 
-// changeEntry is one reversible mutation recorded during execution.
+// changeEntry is one reversible mutation recorded during execution. A
+// revert writes the previous value back through the store's setters (never
+// Store.Discard, which drops the whole persist window); a store error there
+// is the StorageError panic.
 type changeEntry interface {
 	revert(sa *StateAccount)
 }
 
-// slotChange restores a storage slot to its prior value (or removes it if it
-// did not exist before).
+// slotChange restores a storage slot to its prior value (zero: absent).
 type slotChange struct {
-	addr    [common.AddressLength]byte
-	key     common.Hash
-	prev    common.Hash
-	existed bool
+	addr [common.AddressLength]byte
+	key  common.Hash
+	prev common.Hash
 }
 
 func (c slotChange) revert(sa *StateAccount) {
-	m, ok := sa.StatesHashes[c.addr]
-	if !ok {
-		return
-	}
-	if !c.existed {
-		delete(m, c.key)
-		return
-	}
-	m[c.key] = c.prev
+	mustStore(sa.runStore().SetSlot(c.addr, c.key, c.prev))
 }
 
 // logChange removes the last-added log on revert.
@@ -76,54 +69,41 @@ func (c balanceChange) revert(sa *StateAccount) {
 	account.SetBalance(c.addr, c.prev)
 }
 
-// createAccountChange undoes CreateAccount (S6-06): a reverted CREATE must not
-// leave its address behind.
+// createAccountChange undoes CreateAccount (S6-06): the address is no longer
+// created in this transaction (EIP-6780), together with everything the
+// create wrote, which the entries after it undo.
 type createAccountChange struct {
-	addr    [common.AddressLength]byte
-	prev    account.Account
-	existed bool
+	addr [common.AddressLength]byte
+	prev bool
 }
 
 func (c createAccountChange) revert(sa *StateAccount) {
-	if c.existed {
-		sa.Accounts[c.addr] = c.prev
+	if c.prev {
+		sa.createdInTx[c.addr] = true
 		return
 	}
-	delete(sa.Accounts, c.addr)
+	delete(sa.createdInTx, c.addr)
 }
 
 // nonceChange undoes SetNonce (S6-06): a failed constructor used to leave its
 // address at nonce 1, so the same CREATE could never be repeated.
 type nonceChange struct {
-	addr    [common.AddressLength]byte
-	prev    uint64
-	existed bool
+	addr [common.AddressLength]byte
+	prev uint64
 }
 
 func (c nonceChange) revert(sa *StateAccount) {
-	if c.existed {
-		sa.Nonces[c.addr] = c.prev
-		return
-	}
-	delete(sa.Nonces, c.addr)
+	mustStore(sa.runStore().SetNonce(c.addr, c.prev))
 }
 
 // codeChange undoes SetCode (S6-06).
 type codeChange struct {
 	addr     [common.AddressLength]byte
 	prevCode []byte
-	prevHash common.Hash
-	existed  bool
 }
 
 func (c codeChange) revert(sa *StateAccount) {
-	if c.existed {
-		sa.Codes[c.addr] = c.prevCode
-		sa.CodeHashes[c.addr] = c.prevHash
-		return
-	}
-	delete(sa.Codes, c.addr)
-	delete(sa.CodeHashes, c.addr)
+	mustStore(sa.runStore().SetCode(c.addr, c.prevCode))
 }
 
 // NativeBalanceDelta is the net change this transaction's journal made to

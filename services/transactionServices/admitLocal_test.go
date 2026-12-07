@@ -166,7 +166,7 @@ func registerSecondary(t *testing.T, identity common.Address) {
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 }

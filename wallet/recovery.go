@@ -3,6 +3,7 @@ package wallet
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -11,11 +12,21 @@ import (
 
 const recoverySecretDomain = "qwid-recovery-secret"
 
+// ErrNoRecoveryPhrase is what RecoverySecret returns for a wallet without a
+// recovery phrase. It is the ONLY derivation failure that lets an account open
+// without a recovery commitment (OpeningCommitments): any other one, the
+// unset ChainTag above all, stops the opening.
+var ErrNoRecoveryPhrase = errors.New("wallet has no recovery phrase: recovery secrets cannot be derived")
+
 // RecoverySecret is S_n, the n-th one-time recovery secret of this identity
 // (CLAUDE.md "Recovery commitment"). It is derived from the BIP39 seed and
 // never stored: the phrase is its only backup. There is deliberately no
 // fallback to a secret key - breaking a signature scheme can expose secret
 // keys, and S must survive exactly that.
+//
+// S_n = H( LB(domain) || ChainTag || LB(seed) || main || uint32 n ): it is per
+// network (stage 2A, GENESIS-02), so a secret revealed on one network opens
+// nothing on another, and it is refused while the ChainTag is unset.
 func (w *Wallet) RecoverySecret(n uint32) ([]byte, error) {
 	if w == nil {
 		return nil, fmt.Errorf("no wallet")
@@ -24,9 +35,14 @@ func (w *Wallet) RecoverySecret(n uint32) ([]byte, error) {
 	m.RLock()
 	defer m.RUnlock()
 	if len(w.seed) == 0 {
-		return nil, fmt.Errorf("wallet has no recovery phrase: recovery secrets cannot be derived")
+		return nil, ErrNoRecoveryPhrase
+	}
+	tag, err := common.ChainTag()
+	if err != nil {
+		return nil, err
 	}
 	b := common.BytesToLenAndBytes([]byte(recoverySecretDomain))
+	b = append(b, tag[:]...)
 	b = append(b, common.BytesToLenAndBytes(w.seed)...)
 	b = append(b, w.MainAddress.GetBytes()...)
 	b = binary.BigEndian.AppendUint32(b, n)
@@ -61,25 +77,116 @@ func (w *Wallet) FindRecoveryIndex(c common.Address, limit uint32) (uint32, erro
 	return 0, fmt.Errorf("commitment %s is not one of this wallet's first %d", c.GetHex(), limit)
 }
 
-// OpeningCommitments are what the registration opening an account commits to:
-// the ADDRESS of the wallet's key in the other slot than the one registered
-// (the spare, whose public key stays unpublished until needed), and the
-// recovery commitment C_0 (nil without a recovery phrase). The caller turns
-// them into the transaction's Recipient and OptData with
-// transactionsDefinition.CommitmentRegistration. ok is false once the
-// identity has commitments: later registrations leave them.
-func (w *Wallet) OpeningCommitments(keys RegisteredKeys, registerPrimary bool) (spare common.Address, recovery []byte, ok bool) {
+// OpeningData is what the registration that opens this wallet's account
+// carries (stage 2B, design section 2): key, the wallet's key of the LIVE slot
+// (Account2 while the primary is paused, Account1 otherwise), which signs the
+// opening itself; partner, the other identity key's id, which with key makes
+// the wallet's address (common.ProvesIdentity) and becomes the spare in force;
+// and recovery, C_0 (nil only for a wallet without a phrase). The caller turns
+// partner and recovery into the transaction's Recipient and OptData with
+// transactionsDefinition.CommitmentRegistration. For an identity that is
+// already open the same shape is a commitment change, whose key must be
+// registered.
+//
+// A key of the live slot that is not one of the identity keys - its scheme was
+// replaced since the wallet was created - cannot open: the other slot's key
+// is taken if it is one (an opening is valid whatever is paused), and an error
+// returned if neither is.
+//
+// Any recovery derivation failure other than "no phrase" - the ChainTag not
+// fetched yet, above all - is an error and nothing is to be sent: an opening
+// without C_0 would leave a phrase wallet without recovery until a commitment
+// change matures.
+//
+// A key of a paused slot opens with P only (recovery nil): a paused scheme
+// sets no recovery commitment, and consensus refuses one.
+func (w *Wallet) OpeningData(primaryPaused, secondaryPaused bool) (key common.PubKey, partner common.Address, recovery *common.Address, err error) {
+	return w.openingData(primaryPaused, primaryPaused, secondaryPaused)
+}
+
+// openingData is OpeningData with the slot tried first chosen apart from the
+// pause flags: the live slot first is preferSecondary = primaryPaused.
+func (w *Wallet) openingData(preferSecondary, primaryPaused, secondaryPaused bool) (key common.PubKey, partner common.Address, recovery *common.Address, err error) {
+	if key, partner, err = w.OpeningKey(preferSecondary); err != nil {
+		return common.PubKey{}, common.Address{}, nil, err
+	}
+	if (key.Primary && primaryPaused) || (!key.Primary && secondaryPaused) {
+		return key, partner, nil, nil
+	}
+	c, err := w.RecoveryCommitmentAddress(0)
+	switch {
+	case err == nil:
+		recovery = &c
+	case !errors.Is(err, ErrNoRecoveryPhrase):
+		return common.PubKey{}, common.Address{}, nil, fmt.Errorf("cannot derive the recovery commitment for the opening registration: %w", err)
+	}
+	return key, partner, recovery, nil
+}
+
+// OpeningFromPUBA is the spare and recovery commitment an opening of w's
+// account carries, given the node's PUBA reply for it: ok false when the
+// identity already has a commitment (in force or pending, spare or recovery)
+// - then it needs no opening -, an error when the reply does not parse (the
+// node did not say what is registered, and an opening sent blind could be a
+// commitment change) or when the wallet's key in registerPrimary's slot is
+// not one its address commits to. The web UI and Qt wallet build their
+// opening with it.
+func OpeningFromPUBA(w *Wallet, reply []byte, registerPrimary, primaryPaused, secondaryPaused bool) (spare common.Address, recovery []byte, ok bool, err error) {
+	keys, perr := ParsePUBA(reply)
+	if perr != nil {
+		if len(reply) > 80 {
+			reply = reply[:80]
+		}
+		return common.Address{}, nil, false, fmt.Errorf("node did not answer which keys are registered - try again (%q)", reply)
+	}
 	if keys.HasCommitments() {
-		return common.Address{}, nil, false
+		return common.Address{}, nil, false, nil
 	}
-	spare = w.Account2.Address
-	if !registerPrimary {
-		spare = w.Account1.Address
+	key, partner, rec, err := w.openingData(!registerPrimary, primaryPaused, secondaryPaused)
+	if err != nil {
+		return common.Address{}, nil, false, err
 	}
-	if c, err := w.RecoveryCommitmentAddress(0); err == nil {
-		recovery = c.GetBytes()
+	if key.Primary != registerPrimary {
+		return common.Address{}, nil, false, fmt.Errorf("the wallet's %s key is not one its address commits to; "+
+			"register the other key", map[bool]string{true: "primary", false: "secondary"}[registerPrimary])
 	}
-	return spare, recovery, true
+	if rec != nil {
+		recovery = rec.GetBytes()
+	}
+	return partner, recovery, true, nil
+}
+
+// OpeningKey is the key an opening of this wallet's account encloses and the
+// partner id it names (OpeningData without the recovery commitment): the live
+// slot's key when it is one of the identity keys, else the other slot's, else
+// an error.
+func (w *Wallet) OpeningKey(primaryPaused bool) (key common.PubKey, partner common.Address, err error) {
+	var zero [common.AddressLength]byte
+	if w.IdentityKeys[0].ByteValue == zero || w.IdentityKeys[1].ByteValue == zero {
+		return key, partner, fmt.Errorf("this wallet has no identity keys; reload it so its address can be derived from its keys")
+	}
+	slots := []bool{true, false}
+	if primaryPaused {
+		slots = []bool{false, true}
+	}
+	for _, primary := range slots {
+		acc, idx := w.Account1, 0
+		if !primary {
+			acc, idx = w.Account2, 1
+		}
+		if len(acc.PublicKey.GetBytes()) == 0 || acc.Address.ByteValue != w.IdentityKeys[idx].ByteValue {
+			continue
+		}
+		key = acc.PublicKey
+		key.MainAddress = w.MainAddress
+		return key, w.IdentityKeys[1-idx], nil
+	}
+	return common.PubKey{}, common.Address{}, fmt.Errorf("neither of this wallet's current keys is one its address %s "+
+		"commits to (its schemes were replaced since it was created), so no opening registration can open it: if the chain "+
+		"retired those schemes, open it by an address reveal (cmd/recoverKey prepare|bind|reveal, or the web UI's Recovery tab); "+
+		"on a chain that never used them, restore the wallet from its recovery phrase under the chain's schemes "+
+		"(cmd/generateNewWallet, choice 2)",
+		w.MainAddress.GetHex())
 }
 
 // NewTestRecoveryWallet builds a wallet with a seed and a primary public key
@@ -92,61 +199,74 @@ func NewTestRecoveryWallet(seed, primaryPub []byte) *Wallet {
 	return w
 }
 
-// SetMainAddressFromLiveScheme makes the address of the key whose scheme is
-// live the wallet's identity, and has both keys name it. An identity's first
-// on-chain key must be the one its address comes from; while the primary is
-// paused only the spare can sign that first registration and then vouch for
-// the primary key. An address taken from the paused primary key could open the
-// account but never add its spare - a paused scheme vouches for nothing - so
-// the account would stay frozen until the primary scheme is un-paused.
-func (w *Wallet) SetMainAddressFromLiveScheme(primaryPaused bool) {
-	main := w.Account1.Address
-	if primaryPaused {
-		main = w.Account2.Address
-	}
-	w.MainAddress = main
-	w.Account1.PublicKey.MainAddress = main
-	w.Account2.PublicKey.MainAddress = main
-}
-
-// SignWithAddressKey signs msg with the key whose address is the wallet's
-// identity, whichever scheme it belongs to - possibly one the chain no longer
-// uses, so not Account1/Account2 any more. It is rederived from the phrase for
-// each candidate scheme (both slots), or taken from the per-scheme key archive.
+// SignWithAddressKey signs msg with a key the wallet's address comes from -
+// one of its identity keys: one that is none of the wallet's current keys
+// (so of a scheme the chain retired, the only kind consensus lets sign an
+// address reveal; stage 2C task 1, I-2) first, then the live slot's first
+// (the primary's unless primaryPaused); for a wallet from before identity keys, the key whose id is
+// the address - whichever scheme it belongs to, possibly one the chain no
+// longer uses, so not Account1/Account2 any more. It is rederived from the
+// phrase for each candidate scheme, or taken from the per-scheme key archive.
 // Used to open an account that never registered a key (an address opening).
-func (w *Wallet) SignWithAddressKey(msg []byte, schemes []string) (sigName string, pub, sig []byte, err error) {
-	if w.HasSeed() {
-		for _, name := range schemes {
-			for _, primary := range []bool{true, false} {
-				acc, derr := GenerateNewAccountFromSeed(*w, name, primary)
-				if derr != nil || acc.Address.ByteValue != w.MainAddress.ByteValue {
-					continue
-				}
-				s, serr := acc.signer.Sign(msg)
-				acc.signer.Clean()
-				return name, acc.PublicKey.GetBytes(), s, serr
+func (w *Wallet) SignWithAddressKey(msg []byte, schemes []string, primaryPaused bool) (sigName string, pub, sig []byte, err error) {
+	var zero [common.AddressLength]byte
+	// The key ids the address comes from, in slot order (live slot first).
+	var wanted [][common.AddressLength]byte
+	slots := []bool{true, false}
+	if primaryPaused {
+		slots = []bool{false, true}
+	}
+	if w.IdentityKeys[0].ByteValue != zero && w.IdentityKeys[1].ByteValue != zero {
+		var current [][common.AddressLength]byte
+		for _, primary := range slots {
+			id := w.IdentityKeys[1].ByteValue
+			if primary {
+				id = w.IdentityKeys[0].ByteValue
+			}
+			if id == w.Account1.Address.ByteValue || id == w.Account2.Address.ByteValue {
+				current = append(current, id)
+			} else {
+				wanted = append(wanted, id)
 			}
 		}
+		wanted = append(wanted, current...)
+	} else {
+		wanted = [][common.AddressLength]byte{w.MainAddress.ByteValue}
 	}
-	for name, a := range w.Accounts {
-		if a.Address.ByteValue != w.MainAddress.ByteValue {
-			continue
+	for _, id := range wanted {
+		if w.HasSeed() {
+			for _, name := range schemes {
+				for _, primary := range slots {
+					acc, derr := GenerateNewAccountFromSeed(*w, name, primary)
+					if derr != nil || acc.Address.ByteValue != id {
+						continue
+					}
+					s, serr := acc.signer.Sign(msg)
+					acc.signer.Clean()
+					return name, acc.PublicKey.GetBytes(), s, serr
+				}
+			}
 		}
-		secret, derr := w.decrypt(a.EncryptedSecretKey)
-		if derr != nil {
-			continue
-		}
-		var signer oqs.Signature
-		ierr := signer.Init(name, secret)
-		ZeroBytes(secret)
-		if ierr != nil {
+		for name, a := range w.Accounts {
+			if a.Address.ByteValue != id {
+				continue
+			}
+			secret, derr := w.decrypt(a.EncryptedSecretKey)
+			if derr != nil {
+				continue
+			}
+			var signer oqs.Signature
+			ierr := signer.Init(name, secret)
+			ZeroBytes(secret)
+			if ierr != nil {
+				signer.Clean()
+				continue
+			}
+			s, serr := signer.Sign(msg)
 			signer.Clean()
-			continue
+			return name, a.PublicKey.GetBytes(), s, serr
 		}
-		s, serr := signer.Sign(msg)
-		signer.Clean()
-		return name, a.PublicKey.GetBytes(), s, serr
 	}
-	return "", nil, nil, fmt.Errorf("no key of this wallet hashes to its address %s (tried %v and the key archive)",
+	return "", nil, nil, fmt.Errorf("no key of this wallet makes its address %s (tried %v and the key archive)",
 		w.MainAddress.GetHex(), schemes)
 }

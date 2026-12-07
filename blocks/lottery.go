@@ -14,9 +14,11 @@ import (
 //
 // A block wins when the hash of its NONCE passes the difficulty. The nonce is
 // the whitepaper's "unique string value": the block's UNIX second, the
-// operator's address, the delegated account, the parent's RANDAO mix and the
-// height. It changes once a second, so an account holds exactly one ticket per
-// second - "the first node to solve the PoW" without anything to grind.
+// delegated account, the parent's RANDAO mix and the height. It changes once a
+// second, so an account holds exactly one ticket per second - "the first node
+// to solve the PoW" without anything to grind. The operator's address is not
+// in it (stage 2C, GOV-03): with it, moving operatorship to another address
+// was another draw for the same stake.
 //
 // The lottery used to be the hash of the whole header, signature included.
 // Falcon signs afresh, and validly, every time, and the header carries fields
@@ -41,11 +43,11 @@ var ErrNoWinningSecond = errors.New("no winning second for this producer")
 var ErrStakeNotMatured = errors.New("delegated account stake not matured")
 
 // NonceMessage is the block nonce for a block of height stamped ts, produced
-// by operator for delegated on top of parent.
-func NonceMessage(ts int64, operator, delegated common.Address, parent Block, height int64) []byte {
+// for delegated on top of parent: LB(domain) || ts || delegated || parent's
+// RANDAO mix || height.
+func NonceMessage(ts int64, delegated common.Address, parent Block, height int64) []byte {
 	b := common.BytesToLenAndBytes([]byte(nonceDomain))
 	b = append(b, common.GetByteInt64(ts)...)
-	b = append(b, operator.GetBytes()...)
 	b = append(b, delegated.GetBytes()...)
 	mix := parentMix(parent)
 	b = append(b, mix.GetBytes()...)
@@ -54,7 +56,7 @@ func NonceMessage(ts int64, operator, delegated common.Address, parent Block, he
 
 func blockNonce(newBlock, parent Block) []byte {
 	h := newBlock.GetHeader()
-	return NonceMessage(newBlock.GetBlockTimeStamp(), h.OperatorAccount, h.DelegatedAccount, parent, h.Height)
+	return NonceMessage(newBlock.GetBlockTimeStamp(), h.DelegatedAccount, parent, h.Height)
 }
 
 func lotteryHash(nonce []byte) common.Hash {
@@ -98,10 +100,10 @@ func CheckLottery(newBlock, parent Block) error {
 }
 
 // WinningSecond returns the earliest second in [from, to] - after the parent's
-// - in which operator wins the lottery for delegated at height, with the
-// difficulty that second implies, counting the attestations it would embed
+// - in which delegated wins the lottery at height, with the difficulty that
+// second implies, counting the attestations its block would embed
 // (attestationCount of the block it builds).
-func WinningSecond(parent Block, operator, delegated common.Address, height, from, to, attestations int64) (int64, int32, bool) {
+func WinningSecond(parent Block, delegated common.Address, height, from, to, attestations int64) (int64, int32, bool) {
 	pts := parent.GetBlockTimeStamp()
 	if from <= pts {
 		from = pts + 1
@@ -109,7 +111,7 @@ func WinningSecond(parent Block, operator, delegated common.Address, height, fro
 	pd := parent.GetHeader().Difficulty
 	for s := from; s <= to; s++ {
 		d := AdjustDifficulty(pd, s-pts)
-		if validProofWithAttestations(lotteryHash(NonceMessage(s, operator, delegated, parent, height)), d, attestations) {
+		if validProofWithAttestations(lotteryHash(NonceMessage(s, delegated, parent, height)), d, attestations) {
 			return s, d, true
 		}
 	}
@@ -146,7 +148,7 @@ func ProducerStakeMatured(n int, height int64) bool {
 func ProducerEligibleIn(s *account.StakingSnapshot, newBlock Block) error {
 	h := newBlock.GetHeader()
 	id := mustDelegatedAccountID(h.DelegatedAccount)
-	if !s.IsTop128StakingNode(id, h.OperatorAccount) {
+	if !s.IsTop128StakingNode(id, h.OperatorAccount, h.Height) {
 		return fmt.Errorf("block producer is not an eligible top-128 staking node")
 	}
 	if s.MaturedStakeInDelegatedAccount(id, h.Height-1, common.MinNumberOfBlocksInStake) < common.MinStakingForNode {

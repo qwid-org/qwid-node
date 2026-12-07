@@ -3,24 +3,25 @@ package blocks
 import (
 	"testing"
 
-	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/types"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
-// IsTokenToRegister decides whether deployed bytecode is treated as a token —
+// transactionsDefinition.TokenShaped decides whether deployed bytecode is treated as a token —
 // which is what makes it tradeable on the protocol DEX and gives it an entry in
 // the token registry. It answers that by looking for five ERC-20-ish function
 // selectors in the code, so both directions matter: missing one selector must
 // keep a contract out, and finding all five must let it in.
 
-// tokenSelectors is the exact set IsTokenToRegister looks for.
+// tokenSelectors is the exact set transactionsDefinition.TokenShaped looks for.
 func tokenSelectors() [][]byte {
 	return [][]byte{
-		stateDB.NameFunc,
-		stateDB.BalanceOfFunc,
-		stateDB.TransferFunc,
-		stateDB.SymbolFunc,
-		stateDB.DecimalsFunc,
+		common.SelectorName,
+		common.SelectorBalanceOf,
+		common.SelectorTransfer,
+		common.SelectorSymbol,
+		common.SelectorDecimals,
 	}
 }
 
@@ -37,7 +38,7 @@ func codeWith(sels [][]byte) []byte {
 }
 
 func TestContractWithEveryTokenSelectorRegisters(t *testing.T) {
-	if !IsTokenToRegister(codeWith(tokenSelectors())) {
+	if !transactionsDefinition.TokenShaped(codeWith(tokenSelectors())) {
 		t.Fatal("code containing all five selectors was not recognised as a token")
 	}
 }
@@ -56,7 +57,7 @@ func TestMissingAnySelectorPreventsRegistration(t *testing.T) {
 				subset = append(subset, s)
 			}
 		}
-		if IsTokenToRegister(codeWith(subset)) {
+		if transactionsDefinition.TokenShaped(codeWith(subset)) {
 			t.Errorf("code without %s() was still registered as a token", names[skip])
 		}
 	}
@@ -69,7 +70,7 @@ func TestEmptyAndTrivialCodeIsNotAToken(t *testing.T) {
 		"single byte":  {0x00},
 		"random bytes": {0xde, 0xad, 0xbe, 0xef, 0x11, 0x22},
 	} {
-		if IsTokenToRegister(code) {
+		if transactionsDefinition.TokenShaped(code) {
 			t.Errorf("%s was registered as a token", name)
 		}
 	}
@@ -88,7 +89,7 @@ func TestSelectorMustAppearContiguously(t *testing.T) {
 	code = append(code, 0xff)
 	code = append(code, last[2:]...)
 
-	if IsTokenToRegister(code) {
+	if transactionsDefinition.TokenShaped(code) {
 		t.Fatal("a selector broken by an inserted byte still counted as present")
 	}
 }

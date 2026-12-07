@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -58,7 +59,7 @@ func extractOracleSubmission(tx *transactionsDefinition.Transaction) (uint8, ora
 // signatures) is injected. It builds the set of authenticated submissions from
 // the proofs and then confirms every embedded price triple is backed by one of
 // them.
-// counts says whether a proof's price counts (proofCounts); one that does not
+// counts says whether a proof's price counts (ProofCounts); one that does not
 // stays embedded but is left out of the price data. nil counts every proof.
 func authenticateOracleProofs(blockHeight int64, proofs [][]byte, priceData []byte, decode verifiedDecoder, counts func(*transactionsDefinition.Transaction) bool) error {
 	subs := make(map[uint8]oracleSubmission)
@@ -212,7 +213,7 @@ func proofPauseFlags(lastBlock Block) (bool, bool) {
 	return enc1.IsPaused, false
 }
 
-// proofCounts reports whether a decoded proof's vote and price count in a
+// ProofCounts reports whether a decoded proof's vote and price count in a
 // block built on lastBlock.
 //
 //   - Pause gate (F-CONS-06): with the primary paused, a primary-signed proof
@@ -227,7 +228,7 @@ func proofPauseFlags(lastBlock Block) (bool, bool) {
 //
 // A proof that does not count leaves its block valid; it is left out of the
 // price and the vote tally.
-func proofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
+func ProofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
 	primaryPaused, _ := proofPauseFlags(lastBlock)
 	sig := tx.GetSignature().GetBytes()
 	if len(sig) == 0 {
@@ -270,7 +271,7 @@ func filterPausedProofs(proofs [][]byte, lastBlock Block) [][]byte {
 	out := make([][]byte, 0, len(proofs))
 	for _, pb := range proofs {
 		tx, err := decodeProof(pb)
-		if err != nil || !proofCounts(tx, lastBlock) {
+		if err != nil || !ProofCounts(tx, lastBlock) {
 			continue
 		}
 		out = append(out, pb)
@@ -280,7 +281,7 @@ func filterPausedProofs(proofs [][]byte, lastBlock Block) [][]byte {
 
 // AuthenticateOracleProofs verifies every oracle proof embedded in newBlock
 // against the key registry as of block asOf and requires the block's price
-// data to be exactly the values of the proofs that count (proofCounts, as of
+// data to be exactly the values of the proofs that count (ProofCounts, as of
 // lastBlock). Block validation passes asOf = lastBlock's height. The binding
 // verdict is the one of block application (VerifyStakeDependent), where the
 // registry holds exactly the parent's keys and scheme breaks (audit
@@ -299,7 +300,7 @@ func AuthenticateOracleProofs(newBlock, lastBlock Block, asOf int64) error {
 		isPaused, isPaused2 bool
 	}
 	cache := map[int64]sigNames{}
-	counts := func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, lastBlock) }
+	counts := func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }
 	return authenticateOracleProofs(blockHeight, newBlock.BaseBlock.OracleProofs, newBlock.BaseBlock.PriceOracleData, func(pb []byte) (*transactionsDefinition.Transaction, error) {
 		var tx transactionsDefinition.Transaction
 		decoded, _, err := tx.GetFromBytes(pb)
@@ -344,10 +345,18 @@ func authorizeOracleProofSigners(proofs [][]byte, decode verifiedDecoder, author
 	return nil
 }
 
+// operatorOfBlockAt authorises the operator of an account for the block at
+// height (account.OperatorAt, stage 2C) in the live staking state.
+func operatorOfBlockAt(height int64) oracleProofAuthorizer {
+	return func(id int, sender common.Address) bool {
+		return account.IsTop128StakingNode(id, sender, height)
+	}
+}
+
 // AuthorizeOracleProofSigners validates proof authority against the current
-// staking snapshot. It must be called while that snapshot represents the
-// proof-carrying block's parent.
-func AuthorizeOracleProofSigners(proofs [][]byte) error {
+// staking snapshot, for the proof-carrying block at height. It must be called
+// while that snapshot represents the block's parent.
+func AuthorizeOracleProofSigners(proofs [][]byte, height int64) error {
 	return authorizeOracleProofSigners(proofs, func(pb []byte) (*transactionsDefinition.Transaction, error) {
 		var tx transactionsDefinition.Transaction
 		decoded, rest, err := tx.GetFromBytes(pb)
@@ -358,7 +367,7 @@ func AuthorizeOracleProofSigners(proofs [][]byte) error {
 			return nil, fmt.Errorf("oracle proof has %d trailing bytes", len(rest))
 		}
 		return &decoded, nil
-	}, account.IsTop128StakingNode)
+	}, operatorOfBlockAt(height))
 }
 
 // AuthorizedOracleProofs keeps the proofs whose signer is, in the current
@@ -374,8 +383,160 @@ func AuthorizeOracleProofSigners(proofs [][]byte) error {
 // (audit 2026-12-04 H1b): one signed before the parent superseded or voided
 // its signer's key still decodes and names an authorised signer, but every
 // validator rejects it (AuthenticateOracleProofs, asOf = the parent).
+//
+// And a proof must name the candidate's ancestry (GENESIS-03,
+// ProofAncestryRefusal): one built on a block our chain has since replaced
+// would get the candidate refused.
 func AuthorizedOracleProofs(proofs [][]byte, lastBlock Block) [][]byte {
-	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(proofs, lastBlock), lastBlock), decodeProof, account.IsTop128StakingNode))
+	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(filterProofsOnAncestry(proofs, lastBlock), lastBlock), lastBlock), decodeProof, operatorOfBlockAt(lastBlock.GetHeader().Height+1)))
+}
+
+// ErrProofAncestorUnknown: the block an oracle proof names as its parent
+// could not be read to compare. Only the CheckBaseBlock precheck may skip such
+// a proof; where the binding check runs it is a refusal.
+var ErrProofAncestorUnknown = errors.New("the ancestor an oracle proof names is not available")
+
+// ProofAncestryRefusal (GENESIS-03, consensus from genesis): a validator
+// nonce embedded in containing as an oracle proof must name, as its parent
+// (OptData[8:40]), containing's ancestor at proof.Height-1. Without it a
+// producer could embed nonces built on another branch - their votes and
+// prices counting in a chain their signers never saw. A proof for
+// containing's own height names its parent, read from containing's header;
+// an older one names a block read through ancestorHash, which reports
+// ok=false when that block is not available (ErrProofAncestorUnknown).
+// proof.Height < 1 is refused: there is no block below the genesis.
+//
+// Attestations need no such rule: they are already bound to the parent -
+// a nonce for the block's own height naming its PreviousHash
+// (freshNonceAccountOf).
+func ProofAncestryRefusal(proof transactionsDefinition.Transaction, containing Block, ancestorHash func(height int64) ([]byte, bool)) error {
+	h := containing.GetHeader().Height
+	if proof.Height < 1 {
+		return fmt.Errorf("oracle proof at height %d names no ancestor", proof.Height)
+	}
+	if proof.Height > h {
+		return fmt.Errorf("oracle proof at height %d is above its block %d", proof.Height, h)
+	}
+	opt := proof.TxData.OptData
+	if len(opt) < 8+common.HashLength {
+		return fmt.Errorf("oracle proof carries no parent hash")
+	}
+	named := opt[8 : 8+common.HashLength]
+	at := proof.Height - 1
+	var want []byte
+	if at == h-1 {
+		want = containing.GetHeader().PreviousHash.GetBytes()
+	} else {
+		got, ok := ancestorHash(at)
+		if !ok {
+			return fmt.Errorf("%w: height %d", ErrProofAncestorUnknown, at)
+		}
+		want = got
+	}
+	if !bytes.Equal(named, want) {
+		return fmt.Errorf("oracle proof at height %d names %x as its parent, not the block's ancestor %x",
+			proof.Height, named[:8], want[:min(8, len(want))])
+	}
+	return nil
+}
+
+// storedAncestors reads the block hash at a height of our stored chain, for
+// heights up to top. Where it is used, the stored blocks at and below top are
+// the containing block's ancestors: the parent is stored at top (block
+// application, kept-suffix re-application, the fork gate, the producer) or top
+// is our tip, on which a sync batch builds (the precheck). Blocks only enter
+// the by-height index linked to the one below, and a rewind removes those
+// above its target before another branch is stored, so the index never mixes
+// branches below top. A record above top - left by an abandoned branch, or a
+// block of a batch not stored yet - is never read.
+//
+// The lookup remembers each height's answer, found or not: one check or
+// producer filter call meets thousands of proofs but at most
+// OraclesHeightDistance distinct heights, and takes a fresh lookup each time.
+// Not safe for concurrent use.
+func storedAncestors(top int64) func(int64) ([]byte, bool) {
+	type answer struct {
+		hash []byte
+		ok   bool
+	}
+	memo := map[int64]answer{}
+	return func(height int64) ([]byte, bool) {
+		if height < 0 || height > top {
+			return nil, false
+		}
+		if a, seen := memo[height]; seen {
+			return a.hash, a.ok
+		}
+		hb, err := loadAncestorHash(height)
+		a := answer{hb, err == nil && len(hb) == common.HashLength}
+		if !a.ok {
+			a.hash = nil
+		}
+		memo[height] = a
+		return a.hash, a.ok
+	}
+}
+
+// loadAncestorHash is the stored-chain read behind storedAncestors (a seam
+// for tests).
+var loadAncestorHash = LoadHashOfBlock
+
+// proofAncestryError applies ProofAncestryRefusal to every proof embedded in
+// newBlock. skipUnknown is the precheck's mode: a proof whose ancestor cannot
+// be read is passed over, unlogged and charging nobody; the binding check
+// (block application) decides it.
+func proofAncestryError(newBlock Block, ancestorHash func(int64) ([]byte, bool), skipUnknown bool) error {
+	for _, pb := range newBlock.BaseBlock.OracleProofs {
+		tx, err := decodeProof(pb)
+		if err != nil {
+			return err
+		}
+		if err := ProofAncestryRefusal(*tx, newBlock, ancestorHash); err != nil {
+			if skipUnknown && errors.Is(err, ErrProofAncestorUnknown) {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// verifyProofAncestry is the binding GENESIS-03 check, in block application
+// (VerifyStakeDependent): the parent is stored, so is every ancestor, and one
+// that cannot be read refuses the block.
+func verifyProofAncestry(newBlock, lastBlock Block) error {
+	return proofAncestryError(newBlock, storedAncestors(lastBlock.GetHeader().Height), false)
+}
+
+// precheckProofAncestry is CheckBaseBlock's run of the rule. In a sync batch
+// the parent and the blocks between it and our tip are not stored yet: only
+// what our stored chain holds up to our height is read, and a proof naming a
+// block above it is skipped - the apply pass decides. A hash that is found and
+// differs is refused. On every other path (live, fork gate, kept suffix) the
+// parent is stored and our height is at least its height, so every ancestor is
+// found and this is the binding check.
+func precheckProofAncestry(newBlock, lastBlock Block) error {
+	top := min(lastBlock.GetHeader().Height, common.GetHeight())
+	return proofAncestryError(newBlock, storedAncestors(top), true)
+}
+
+// filterProofsOnAncestry keeps the proofs a child of lastBlock may embed under
+// ProofAncestryRefusal, read as verifyProofAncestry reads them.
+func filterProofsOnAncestry(proofs [][]byte, lastBlock Block) [][]byte {
+	child := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{
+		Height:       lastBlock.GetHeader().Height + 1,
+		PreviousHash: lastBlock.GetBlockHash(),
+	}}}
+	ancestors := storedAncestors(lastBlock.GetHeader().Height)
+	out := make([][]byte, 0, len(proofs))
+	for _, pb := range proofs {
+		tx, err := decodeProof(pb)
+		if err != nil || ProofAncestryRefusal(*tx, child, ancestors) != nil {
+			continue
+		}
+		out = append(out, pb)
+	}
+	return out
 }
 
 // filterProofsVerifiedAtParent keeps the stored oracle proofs whose signature
@@ -403,12 +564,17 @@ func filterProofsVerifiedAtParent(proofs [][]byte, lastBlock Block) [][]byte {
 
 // FitOracleProofs keeps proofs, in order, while their encoding fits
 // common.MaxOracleProofBudgetBytes, so the block carrying them fits the nonce
-// topic it is broadcast on (common.MaxMsgSizeNonce). Leaving a proof out is
-// always allowed: the price data lists exactly the embedded proofs.
+// topic it is broadcast on (common.MaxMsgSizeNonce), and leaves out a proof
+// above MaxOracleProofSize (GENESIS-04). Leaving a proof out is always
+// allowed: the price data lists exactly the embedded proofs.
 func FitOracleProofs(proofs [][]byte) [][]byte {
 	used := int64(4) // the count prefix
 	out := make([][]byte, 0, len(proofs))
 	for _, pb := range proofs {
+		if len(pb) > MaxOracleProofSize {
+			logger.GetLogger().Println("leaving out an oracle proof larger than MaxOracleProofSize")
+			continue
+		}
 		need := int64(len(pb)) + 4
 		if used+need > int64(common.MaxOracleProofBudgetBytes) {
 			logger.GetLogger().Println("leaving out an oracle proof: the block's proof budget is full")
@@ -423,11 +589,16 @@ func FitOracleProofs(proofs [][]byte) [][]byte {
 // oracleProofBudgetError is the consensus rule behind FitOracleProofs (audit
 // 2026-11-15): a block's encoded oracle proofs - count prefix and each
 // length-prefixed proof - must fit common.MaxOracleProofBudgetBytes, so every
-// valid block fits the nonce topic it is broadcast on. Checked before any
-// proof is decoded or verified.
+// valid block fits the nonce topic it is broadcast on. Each proof must also
+// be at most MaxOracleProofSize (GENESIS-04), the limit the block decoder
+// applies, so a block's validity does not depend on whether it was decoded.
+// Checked before any proof is decoded or verified.
 func oracleProofBudgetError(proofs [][]byte) error {
 	used := int64(4)
-	for _, pb := range proofs {
+	for i, pb := range proofs {
+		if len(pb) > MaxOracleProofSize {
+			return fmt.Errorf("oracle proof %d takes %d bytes, over MaxOracleProofSize %d", i, len(pb), MaxOracleProofSize)
+		}
 		used += int64(len(pb)) + 4
 	}
 	if used > int64(common.MaxOracleProofBudgetBytes) {

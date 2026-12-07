@@ -88,9 +88,23 @@ var (
 	// operation; it is part of a DEX transaction's minimum gas (S6-03), so the
 	// execution is paid for.
 	DexTokenCallGas int64 = 210000
+	// ImplicitViewGas is the gas of each contract view block execution makes
+	// on its own (stage 2D, EVM-02): a token-shaped deployment's name(),
+	// symbol() and decimals(), a DEX order's two balanceOf(). It is reserved
+	// in the declared floor (Transaction.ImplicitViewReserve), so the views are
+	// paid for; a view that needs more fails (deployed, not registered; order
+	// skipped). Never raised to make a test pass.
+	ImplicitViewGas int64 = 50_000
+	// TokenViewsPerDeploy and DexViewsPerOrder count the implicit views of a
+	// token-shaped deployment and of a DEX order.
+	TokenViewsPerDeploy int64 = 3
+	DexViewsPerOrder    int64 = 2
+	// MaxTokenTextBytes bounds a registered token's name and symbol
+	// (TokenTextFromABI): a longer one is not registered.
+	MaxTokenTextBytes = 64
 	// RPCViewGasLimit is the gas of a contract view run for a wallet over RPC
 	// (GTBL, VIEW; audit 2026-12-05 WEB-05). Not a consensus value: views
-	// inside block application keep MaxGasUsage.
+	// inside block application run on ImplicitViewGas (stage 2D, EVM-02).
 	RPCViewGasLimit int64 = 1_000_000
 	// RPCViewConcurrency is how many RPC views may run or wait for the state
 	// at once; a further one is refused (RPCViewBusyReply), never queued.
@@ -114,7 +128,7 @@ var (
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
 	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("ADEX"), []byte("PUBA"), []byte("HELO"), []byte("VALS")}
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("ADEX"), []byte("PUBA"), []byte("HELO"), []byte("VALS"), []byte("CHTG")}
 	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this
@@ -256,14 +270,17 @@ var (
 	// so neither the order of work inside one block nor a registration left
 	// over from an abandoned apply can change a verdict. No record means
 	// height 0: genesis keys and keys stored before the index existed.
-	// A ninth byte 1 marks a voidable registration: the key was authorised
-	// by another key's signature (P-01, pubkeys.StoreRegistration).
+	// A ninth byte 1 or 2 marks a voidable registration: the key was
+	// authorised by another key's signature, of slot 1 or slot 2 (P-01,
+	// KEYS-13, pubkeys.StoreRegistration).
 	PubKeyRegistrationHeightDBPrefix = [2]byte{'P', 'R'}
-	// SchemeBreaksDBPrefix (one record) lists the heights of the blocks that
-	// marked a signature scheme as broken (blocks.schemeBroken). A key that
-	// joined an identity on another key's signature less than
+	// SchemeBreaksDBPrefix (one record) lists the blocks that marked a
+	// signature scheme as broken (blocks.brokenSlots), 9-byte entries:
+	// height(8) ‖ mask of the slots broken (1, 2 or 3). A key that joined an
+	// identity on a signature of a broken slot less than
 	// RecoveryCommitMaturityBlocks before such a block is void from it on
-	// (pubkeys.VoidedAsOf, P-01). Derived from the chain; trimmed on rewind.
+	// (pubkeys.VoidedAsOf, P-01, KEYS-13). Derived from the chain; trimmed on
+	// rewind.
 	SchemeBreaksDBPrefix = [2]byte{'P', 'B'}
 	// RetiredSchemesDBPrefix (one record) lists the signature schemes the
 	// chain replaced, each with the height of the block that replaced it
@@ -279,9 +296,26 @@ var (
 	OutputLogsHashesDBPrefix         = [2]byte{'O', '0'}
 	OutputLogDBPrefix                = [2]byte{'Z', '0'}
 	OutputAddressesHashesDBPrefix    = [2]byte{'C', '0'}
-	EVMStateDBPrefix                 = [2]byte{'E', 'V'}
-	TokenDetailsDBPrefix             = [2]byte{'T', 'D'}
-	DexAccountsDBPrefix              = [2]byte{'D', 'A'}
+	// Stage 2D EVM store (core/stateDB/store*.go; design sec. 3); the old
+	// EV snapshots are gone (new genesis, no migration).
+	//   ES address(20)+slot key(32) -> 32-byte value, never zero
+	//   ER address(20) -> record (nonce, codeHash, storage-tree root, token)
+	//   EC codeHash(32) -> code, non-empty; exists iff a record names it
+	//   EN address(20)+depth(2)+path prefix -> storage-tree node
+	//   EA depth(2)+path prefix -> contract-tree node
+	//   ET address(20) -> one byte: index of registered tokens
+	//   EU height(8, big-endian)+chunk(4, big-endian) -> undo journal
+	//   EM (single key) -> E, evmRoot at E, journal floor F, contract-tree root
+	EVMSlotDBPrefix         = [2]byte{'E', 'S'}
+	EVMRecordDBPrefix       = [2]byte{'E', 'R'}
+	EVMCodeDBPrefix         = [2]byte{'E', 'C'}
+	EVMStorageNodeDBPrefix  = [2]byte{'E', 'N'}
+	EVMContractNodeDBPrefix = [2]byte{'E', 'A'}
+	EVMTokenIndexDBPrefix   = [2]byte{'E', 'T'}
+	EVMUndoDBPrefix         = [2]byte{'E', 'U'}
+	EVMMetaDBPrefix         = [2]byte{'E', 'M'}
+	TokenDetailsDBPrefix    = [2]byte{'T', 'D'}
+	DexAccountsDBPrefix     = [2]byte{'D', 'A'}
 	// StateCommitDBPrefix + height holds the state root after that block,
 	// written LAST after all of its snapshots (S9-03): its presence commits
 	// the height, its value lets startup verify the stored state.
@@ -327,6 +361,36 @@ var MaxForkRewindDepth = MaxStartupRewind
 // consistency check bounded by MaxStartupRewind, and the sync fork recovery —
 // stays inside this window, so keeping it dense costs nothing in capability.
 var SnapshotRetentionBlocks int64 = 4320 // ~12 hours at a 10 s block interval
+
+// MaxBlocksBetweenPersistPoints bounds the blocks between two persist points
+// (stage 2D): the live path persists every block; a sync batch persists at its
+// end and spans at most NumberOfHashesInBucket+1 heights
+// (syncService.headerRequestRange, the same bound as MaxBatchBodies); the
+// kept-suffix re-application persists every NumberOfHashesInBucket blocks.
+func MaxBlocksBetweenPersistPoints() int64 { return NumberOfHashesInBucket + 1 }
+
+// CheckRetentionCoversRewinds reports an error when the retention window is
+// shorter than a rewind the node promises: the fork recovery
+// (MaxForkRewindDepth) and the start-up check (MaxStartupRewind), each plus
+// the slack MaxBlocksBetweenPersistPoints - a rewind targets persist points
+// only, so a rewind to depth d lands on the one at or below tip-d, which may
+// lie that many blocks lower. The EVM undo journal keeps exactly this window
+// (stage 2D, design sec. 5), so a shorter one would refuse rewinds the fork
+// rules adopt. Shipped: 4320 >= 128 + 21.
+func CheckRetentionCoversRewinds() error {
+	gap := MaxBlocksBetweenPersistPoints()
+	if SnapshotRetentionBlocks < MaxForkRewindDepth+gap || SnapshotRetentionBlocks < MaxStartupRewind+gap {
+		return fmt.Errorf("SnapshotRetentionBlocks %d is below the deepest rewind the node performs plus the persist gap %d (fork %d, start-up %d)",
+			SnapshotRetentionBlocks, gap, MaxForkRewindDepth, MaxStartupRewind)
+	}
+	return nil
+}
+
+func init() {
+	if err := CheckRetentionCoversRewinds(); err != nil {
+		panic(err)
+	}
+}
 
 // SnapshotPruneInterval is how often the live path applies snapshot retention.
 // Pruning scans the snapshot keyspace, so running it every block to delete a
@@ -549,6 +613,26 @@ func ApplyChainParams(b []byte) error {
 // a rewind or an equal-height replacement can still include it). Shared by the
 // sale bot and the website welcome payment.
 const ExpiryMarginBlocks int64 = 10
+
+// MaxLockBlocks is the longest a stake lock may take to release in full
+// (stage 2C, owner's decision): 15 768 000 blocks, ~5 years at 10 s. A lock
+// of L must release at least ceil(L / MaxLockBlocks) per block; there are no
+// permanent locks (account.LockScheduleRefusal). A validity rule from
+// genesis, genesis allocations included.
+const MaxLockBlocks int64 = 15768000
+
+// OperatorChangeDelayBlocks is how long a recorded change of a delegated
+// account's operator waits before it takes effect (stage 2C, GOV-02, owner's
+// decision): 8640 blocks, ~1 day at 10 s - longer than any unlocked
+// delegator needs to leave (MinNumberOfBlocksInStake). A change recorded at
+// height P is in force for the blocks from P + OperatorChangeDelayBlocks on
+// (account.OperatorAt). A validity rule from genesis.
+const OperatorChangeDelayBlocks int64 = 8640
+
+// MaxOraclesHeightDistance bounds genesis oracles_height_distance (stage 2A
+// network binding): genesis refuses a distance outside 1..64, so an oracle
+// proof's ancestor is a few parents back by rule, not by the habit of configs.
+const MaxOraclesHeightDistance int64 = 64
 
 // RPCViewBusyReply is the whole RPC reply to a GTBL or VIEW the node refused
 // because RPCViewConcurrency views are already running or waiting. Clients

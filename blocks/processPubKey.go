@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
+	"sort"
 )
 
 func StoreAddress(mainAddress common.Address, pk common.PubKey) error {
@@ -29,6 +30,11 @@ func StoreAddress(mainAddress common.Address, pk common.PubKey) error {
 
 func AddNewPubKeyToActiveWallet(sigName string, primary bool, height int64) error {
 	w := wallet.GetActiveWallet()
+	if w == nil {
+		// A process without a wallet (tools, tests) follows the chain's
+		// config all the same; there is just no key to derive.
+		return fmt.Errorf("no active wallet to adopt %q", sigName)
+	}
 	if w.GetSigName(primary) != sigName {
 		// The scheme name is switched by AddNewEncryptionToActiveWallet itself,
 		// under the wallet lock and only on success (S5-03): setting it here,
@@ -94,14 +100,17 @@ func StorePubKey(pk common.PubKey) error {
 	return err
 }
 
-func StorePubKeyInPatriciaTrie(pk common.PubKey) error {
-	// QWID-2026-16 (defense in depth): reject a key whose byte length matches no
-	// active scheme even if it reached application. Transaction.Verify already
-	// gates this, but application must not depend on that alone — a key admitted
-	// through any other path (a future caller, a verification bug) would
-	// otherwise bloat the trie with unverifiable bytes.
-	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary) {
-		return fmt.Errorf("refusing to register pubkey of length %d matching no active scheme", len(pk.GetBytes()))
+func StorePubKeyInPatriciaTrie(pk common.PubKey, sigName, sigName2 string) error {
+	// QWID-2026-16 (defense in depth): reject a key whose byte length is not
+	// that of its slot's scheme even if it reached application.
+	// Transaction.Verify already gates this, but application must not depend
+	// on that alone — a key admitted through any other path (a future caller,
+	// a verification bug) would otherwise bloat the trie with unverifiable
+	// bytes. sigName/sigName2 are the schemes as of the parent (GOV-04;
+	// genesis: its own), never this process's configuration.
+	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
+		return fmt.Errorf("refusing to register pubkey of length %d, no key of the %s scheme",
+			len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
 	}
 	addresses, err := pubkeys.LoadAddresses(pk.MainAddress)
 	if err != nil {
@@ -112,49 +121,10 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey) error {
 		logger.GetLogger().Println("OK", err)
 		addresses = []common.Address{}
 	}
-	if len(addresses) == 0 {
-		// This identity has no trie yet, so this key is its first. There are two
-		// shapes of "first key" and only one of them may go through
-		// CreateAddressFromFirstPubKey.
-		//
-		// That helper bootstraps an identity OUT OF the key: it derives an
-		// address from the key bytes and makes that address the identity. It is
-		// therefore correct only when the key actually derives MainAddress —
-		// the classic case of a primary key registering itself.
-		//
-		// A key whose derived address differs from MainAddress (any secondary
-		// key, and any key of a newly voted-in scheme) cannot bootstrap an
-		// identity it does not derive. Transaction verification already permits
-		// exactly this case: its bootstrap rule accepts a non-primary key when
-		// pk.MainAddress equals the sender, without requiring the key to derive
-		// it. Sending such a key down the helper's path made verification and
-		// application disagree — the block was accepted into the chain and then
-		// refused when applied, so the node rewound and retried it forever.
-		//
-		// Worse, the helper stores the derived-address trie BEFORE its caller
-		// checks the identity matches, so the first failed attempt left that
-		// trie behind and every retry then failed with a different error
-		// ("there are just generated markle trie for given pubkey") — a block
-		// the node could never get past.
-		derived, derr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
-		if derr != nil {
-			return derr
-		}
-		if bytes.Equal(derived.GetBytes(), pk.MainAddress.GetBytes()) {
-			mainAddress, err2 := pubkeys.CreateAddressFromFirstPubKey(pk)
-			if err2 != nil {
-				return err2
-			}
-			if !bytes.Equal(pk.MainAddress.GetBytes(), mainAddress.GetBytes()) {
-				return fmt.Errorf("error with creation of address from first pub key %v != %v", pk.MainAddress.GetHex(), mainAddress.GetHex())
-			}
-			return nil
-		}
-		// The identity is the one the key names, not one derived from it: open
-		// its trie with this key's address as the sole entry. This is the same
-		// construction the append path below performs, from an empty start.
-		addresses = []common.Address{}
-	}
+	// An identity with no list yet starts one with this key as its sole entry
+	// (the append below, from an empty start). No identity is derived from a
+	// key any more (stage 2B): its address is IdentityAddress of its two key
+	// ids, and the key names it in pk.MainAddress.
 	exist := false
 	for _, a := range addresses {
 		if bytes.Equal(a.GetBytes(), pk.Address.GetBytes()) {
@@ -219,7 +189,18 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey) error {
 //}
 
 // ProcessBlockPubKey : store pubkey on each transaction
-func ProcessBlockPubKey(block Block) error {
+func ProcessBlockPubKey(block, lastBlock Block) error {
+	// A key's slot, id and length come from the schemes of the parent
+	// (GOV-04): the parent's header, never the process-wide configuration,
+	// which PubKey.Init decoded the key under. Block application installs
+	// each block's config in the process (ProcessBlockEncryption, in a sync
+	// batch too), but a node whose process config ever differs from the
+	// header - a failed restore, a skipped change - must not assign another
+	// slot and split.
+	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
+	if err != nil {
+		return fmt.Errorf("cannot read the schemes of block %d: %w", lastBlock.GetHeader().Height, err)
+	}
 	for _, txh := range block.TransactionsHashes {
 		t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], txh.GetBytes())
 		if err != nil {
@@ -227,11 +208,16 @@ func ProcessBlockPubKey(block Block) error {
 			//transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], txh.GetBytes())
 			return err
 		}
-		pk := t.TxData.Pubkey
 		// Skip if pubkey bytes are empty (no pubkey included in transaction)
-		if len(pk.GetBytes()) == 0 {
+		if len(t.TxData.Pubkey.GetBytes()) == 0 {
 			continue
 		}
+		pk, err := common.PubKeyInSlots(t.TxData.Pubkey, sigName, sigName2)
+		if err != nil {
+			// Verify refused it as of the same parent: not in a checked block.
+			return fmt.Errorf("tx %s: %w", txh.GetHex(), err)
+		}
+		t.TxData.Pubkey = pk
 		// One line per registration, not the fifteen this used to emit. Every
 		// fact those lines carried is either in the summary below or in the
 		// error that reports the failure, and each error names the transaction
@@ -240,20 +226,9 @@ func ProcessBlockPubKey(block Block) error {
 		// back to back while syncing one, which is where the volume hurt.
 		senderAddr := t.GetSenderAddress()
 
-		zeroBytes := make([]byte, common.AddressLength)
-		// Derive address from pubkey bytes if not set
-		if bytes.Equal(pk.Address.GetBytes(), zeroBytes) {
-			derivedAddr, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
-			if err != nil {
-				logger.GetLogger().Printf("ERROR: tx %s carries a pubkey whose address cannot be derived: %v", txh.GetHex(), err)
-				continue
-			}
-			pk.Address = derivedAddr
-		}
-		// Set MainAddress if not set
-		if bytes.Equal(pk.MainAddress.GetBytes(), zeroBytes) {
-			pk.MainAddress = pk.Address
-		}
+		// A key with no identity named is not registered: an identity is no
+		// longer the key's own address (stage 2B), and Verify requires every
+		// enclosed key to name its sender - the check below skips it.
 		// Defence in depth. Verify() is the consensus gate and now requires the
 		// enclosed key to name its sender as its identity, so this cannot fire
 		// for a transaction that passed it. It is here because the binding
@@ -273,7 +248,7 @@ func ProcessBlockPubKey(block Block) error {
 		}
 
 		height := block.GetHeader().Height
-		if err := registerPubKey(pk, height, keyRegistrationVoidable(t, pk, height)); err != nil {
+		if err := registerPubKey(pk, height, keyRegistrationSlots(t, pk, height, lastBlock), sigName, sigName2); err != nil {
 			logger.GetLogger().Printf("ERROR: registering the key %s of identity %s from tx %s failed: %v",
 				pk.Address.GetHex(), pk.MainAddress.GetHex(), txh.GetHex(), err)
 			return err
@@ -285,33 +260,89 @@ func ProcessBlockPubKey(block Block) error {
 	return nil
 }
 
-// keyRegistrationVoidable reports whether the key a transaction of the block
-// at `height` registers stands on another key's signature (P-01). Three kinds
-// of registration need no such signature and are never voided:
-//   - the key that derives the identity: holding it is the proof, and it was
-//     unpublished until now;
+// keyRegistrationSlots is the slot mask recorded for the key a transaction
+// of the block at `height` registers (P-01, KEYS-13): the slots whose break
+// voids it, or pubkeys.NotVoidable for the registrations that need no
+// signature of the identity. Decided by the transaction's shape:
+//   - an opening (stage 2B): the address commits to the key and its partner,
+//     and the key was unpublished until now;
 //   - a recovery or address reveal: its authority is the revealed secret;
-//   - the spare the identity committed to (in force as of the parent, so set
-//     when the account was opened or matured): the commitment chose the key,
-//     whoever signed its registration.
-// Every other key is vouched for by a key the identity already had - by a
-// signature, which is what a forger of that key's scheme produces. Such a key
-// is voided if a scheme is marked broken within RecoveryCommitMaturityBlocks.
-func keyRegistrationVoidable(tx transactionsDefinition.Transaction, pk common.PubKey, height int64) bool {
+//   - the committed spare's own pure registration (the spare in force as of
+//     the parent, so set when the account was opened or matured): the
+//     commitment chose the key, whoever signed its registration.
+//
+// Every other key - a vouched registration, even of the committed spare - is
+// vouched for by a key the identity already had, by a signature, which is
+// what a forger of that key's scheme produces. Its mask is the slot of that
+// signature, together with the mask of the vouching key itself while that
+// key is voidable and younger than RecoveryCommitMaturityBlocks
+// (pubkeys.InheritedSlots): a key a forger of one slot vouched in can vouch
+// for a key of the other slot, and a break of the forged slot must void
+// both. The vouching key is the one Verify authenticated the transaction
+// with, as of the parent under the parent's schemes
+// (Transaction.VoucherKeyAsOf). Such a key is voided if a slot of its mask is
+// marked broken within RecoveryCommitMaturityBlocks (pubkeys.VoidedAsOf). A
+// key whose id equals the identity's address is no exception: an address
+// reveal publishes the key an old address hashed to, after which a forger of
+// the identity's scheme could vouch it in.
+func keyRegistrationSlots(tx transactionsDefinition.Transaction, pk common.PubKey, height int64, lastBlock Block) byte {
 	sender := tx.GetSenderAddress()
-	if bytes.Equal(pk.Address.GetBytes(), sender.GetBytes()) {
-		return false
+	if tx.IsCommitmentRegistration() && opensAccount(sender, height) {
+		return pubkeys.NotVoidable
 	}
 	if tx.IsRecoveryReveal() || tx.IsAddressReveal() {
-		return false
+		return pubkeys.NotVoidable
 	}
-	return !transactionsDefinition.IsCommittedSpare(sender, pk.Address, height-1)
+	if tx.IsPureRegistration() && transactionsDefinition.IsCommittedSpare(sender, pk.Address, height-1) {
+		return pubkeys.NotVoidable
+	}
+	return signerSlots(tx, height, lastBlock, "key "+pk.Address.GetHex())
+}
+
+// signerSlots is the slot mask of what tx's signature authorises in the
+// block at height on lastBlock: the slot of the signature together with the
+// mask its signing key inherits while voidable and younger than
+// RecoveryCommitMaturityBlocks (pubkeys.InheritedSlots), the key read as of
+// the parent under the parent's schemes (Transaction.VoucherKeyAsOf), as
+// Verify authenticated it. Key registrations (keyRegistrationSlots) and
+// locks (stage 2C) record it; what names what is being recorded, for the
+// log. Errs to voiding (BothSlots) where the key cannot be read.
+func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock Block, what string) byte {
+	sender := tx.GetSenderAddress()
+	slot := tx.SignatureSlot()
+	if slot == 0 {
+		// No signature: never in a verified block. Err to voiding.
+		return pubkeys.BothSlots
+	}
+	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
+	if err != nil {
+		logger.GetLogger().Printf("WARNING: cannot read the schemes of block %d to find the signing key of %s: %v; voidable by any break",
+			lastBlock.GetHeader().Height, what, err)
+		return pubkeys.BothSlots
+	}
+	voucher, err := tx.VoucherKeyAsOf(sigName, sigName2, height-1)
+	if err != nil {
+		// Verify authenticated the transaction with this very key, so this
+		// does not happen in a verified block. Err to voiding.
+		logger.GetLogger().Printf("WARNING: no signing key of %s as of block %d for %s: %v; voidable by any break",
+			sender.GetHex(), height-1, what, err)
+		return pubkeys.BothSlots
+	}
+	return slot | pubkeys.InheritedSlots(voucher.Address.GetBytes(), height)
 }
 
 // registerPubKeyAtHeight registers pk on its own authority (genesis keys,
 // tests): never voided.
-func registerPubKeyAtHeight(pk common.PubKey, height int64) error {
-	return registerPubKey(pk, height, false)
+func registerPubKeyAtHeight(pk common.PubKey, height int64, sigName, sigName2 string) error {
+	return registerPubKey(pk, height, pubkeys.NotVoidable, sigName, sigName2)
+}
+
+// RegisterGenesisKey registers a key genesis names under its identity
+// (pk.MainAddress) at height 0, through the routine block application uses:
+// key record, list entry and registration record, never voidable (stage 2B,
+// design section 7). A key already bound to another identity is an error.
+func RegisterGenesisKey(pk common.PubKey, sigName, sigName2 string) error {
+	return registerPubKeyAtHeight(pk, 0, sigName, sigName2)
 }
 
 // registerPubKey registers pk as of block `height`: the key record, the
@@ -319,97 +350,68 @@ func registerPubKeyAtHeight(pk common.PubKey, height int64) error {
 // registration record (height and voidability; historical registry, S3-06,
 // P-01) and the rewind journal.
 //
-// A key the identity already holds keeps its original record and gets no
-// journal entry, so a duplicate registration in a later block neither makes
-// the key look younger nor lets a rewind of that later block delete a key a
-// still-canonical earlier block registered (QWID-2026-07 annex). Membership is
-// read from the address list: FindAddressForMainAddress, used here before,
-// compares the raw address with hashed trie leaves, never matched, and so
-// journalled every duplicate.
+// One key, one identity (stage 2B, KEYS-01, design section 4): a key is bound
+// to the first identity that registers it - its record names that identity,
+// voided or not - and never moves. Every shape that registers a key refuses,
+// in Verify as of the parent, a key bound to another identity
+// (pubkeys.BoundElsewhereAsOf), and the block check refuses a block that
+// registers one key id twice, so a block the check accepted never brings such
+// a key here. Reaching this with one is a broken check: it fails the block.
+// Takeover - a registration signed with the key itself taking it from the
+// identity it was bound to (F-KEY-01) - is gone: squatting now needs a forged
+// proof of possession.
+//
+// A key the identity already holds - in its list AND its record naming it -
+// keeps its original record and gets no journal entry, so a duplicate
+// registration in a later block (a commitment change enclosing it) neither
+// makes the key look younger nor lets a rewind of that later block delete a
+// key a still-canonical earlier block registered (QWID-2026-07 annex).
 //
 // The one exception is a key a scheme break voided: it is still in the list
 // but in force nowhere, so registering it again is a new registration from
 // this height. The journal keeps the record it replaces, and a rewind puts
 // that back - the key is then voided again, as it was.
-func registerPubKey(pk common.PubKey, height int64, voidable bool) error {
-	held := pubkeys.IsRegisteredUnder(pk.MainAddress, pk.Address)
-	var replaced []byte
-	if held {
+func registerPubKey(pk common.PubKey, height int64, slots byte, sigName, sigName2 string) error {
+	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
+		return fmt.Errorf("key %s is %d bytes, no key of the %s scheme", pk.Address.GetHex(), len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
+	}
+	prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes())
+	if err == nil && !bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
+		return fmt.Errorf("key %s is bound to %s and cannot be registered for %s: the block check must refuse it",
+			pk.Address.GetHex(), prev.MainAddress.GetHex(), pk.MainAddress.GetHex())
+	}
+	// Held: the record names the identity and the key is in its list. A
+	// record naming it without a list entry is not written by any path (a
+	// genesis transaction used to leave one, stage 2B removed that); should a
+	// local database still hold one, it registers as new.
+	if err == nil && pubkeys.IsRegisteredUnder(pk.MainAddress, pk.Address) {
 		if !pubkeys.VoidedAsOf(pk.Address.GetBytes(), height-1) {
 			if err := StorePubKey(pk); err != nil {
 				return err
 			}
-			return StorePubKeyInPatriciaTrie(pk)
+			return StorePubKeyInPatriciaTrie(pk, sigName, sigName2)
 		}
-		replaced = pubkeys.RegistrationRecord(pk.Address)
+		return registerNew(pk, height, slots, pubkeys.RegistrationRecord(pk.Address), sigName, sigName2)
 	}
-	// The key is bound to ANOTHER identity (audit 2026-11-12 F-KEY-01). A
-	// voidable registration is one made on another key's signature, without a
-	// signature of this key: it cannot take a key from where it is, and is
-	// dropped - the transaction stays in the block. (Verify refuses it against
-	// the parent state; this is the case of both registrations in one block.)
-	// Any other registration is signed with the key itself and takes it over.
-	var takenFrom *common.Address
-	if !held {
-		if prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes()); err == nil &&
-			!bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
-			if voidable {
-				logger.GetLogger().Printf("key %s stays with identity %s: the registration by %s carries no signature of the key",
-					pk.Address.GetHex(), prev.MainAddress.GetHex(), pk.MainAddress.GetHex())
-				return nil
-			}
-			from := prev.MainAddress
-			takenFrom = &from
-			replaced = pubkeys.RegistrationRecord(pk.Address)
-		}
-	}
+	return registerNew(pk, height, slots, nil, sigName, sigName2)
+}
+
+// registerNew writes a registration from this height: the key record, the
+// list entry (kept when the key is a voided one of the identity's), the
+// registration record and the journal entry, which carries `replaced` - the
+// registration record of a voided key this revives, nil for a new key.
+func registerNew(pk common.PubKey, height int64, slots byte, replaced []byte, sigName, sigName2 string) error {
 	if err := StorePubKey(pk); err != nil {
 		return err
 	}
-	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := StorePubKeyInPatriciaTrie(pk, sigName, sigName2); err != nil {
 		return err
 	}
-	if err := pubkeys.StoreRegistration(pk.Address, height, voidable); err != nil {
+	if err := pubkeys.StoreRegistration(pk.Address, height, slots); err != nil {
 		return err
-	}
-	if takenFrom != nil {
-		journalPubKeyTakeover(height, pk.Address, pk.MainAddress, *takenFrom, replaced)
-		return nil
 	}
 	journalPubKeyRegistration(height, pk.Address, pk.MainAddress, replaced)
 	return nil
-}
-
-// takeoverMark separates a takeover journal entry (main, mark, previous
-// identity, previous registration record) from the two older shapes, which are
-// 20, 28 or 29 bytes long.
-const takeoverMark = 0xFF
-
-func journalPubKeyTakeover(height int64, derived, mainAddr, prevMain common.Address, prevRec []byte) {
-	v := append(append([]byte{}, mainAddr.GetBytes()...), takeoverMark)
-	v = append(append(v, prevMain.GetBytes()...), prevRec...)
-	if err := database.MainDB.Put(pubKeyJournalKey(height, derived), v); err != nil {
-		logger.GetLogger().Printf("WARNING: could not journal the takeover of key %s at height %d: %v",
-			derived.GetHex(), height, err)
-	}
-}
-
-// undoPubKeyTakeover gives a key back to the identity it was taken from.
-func undoPubKeyTakeover(derived, mainAddr, prevMain common.Address, prevRec []byte) {
-	removeFromKeyList(derived, mainAddr)
-	if pk, err := pubkeys.LoadPubKey(derived.GetBytes()); err == nil {
-		pk.MainAddress = prevMain
-		if serr := StorePubKey(pk); serr != nil {
-			logger.GetLogger().Println("cannot restore the binding of", derived.GetHex(), ":", serr)
-		}
-	}
-	if len(prevRec) > 0 {
-		if err := pubkeys.RestoreRegistrationRecord(derived, prevRec); err != nil {
-			logger.GetLogger().Println("cannot restore the registration record of", derived.GetHex(), ":", err)
-		}
-	} else {
-		_ = pubkeys.DeleteRegistrationHeight(derived)
-	}
 }
 
 // pubKeyJournalKey builds the registration-journal key for one derived address
@@ -466,13 +468,6 @@ func UnregisterPubKeysAtHeight(height int64) {
 // undoPubKeyRegistration reverses one journalled registration: a new key is
 // unregistered, a revived one gets back the record it had while voided.
 func undoPubKeyRegistration(derived common.Address, journalled []byte) {
-	if len(journalled) >= 2*common.AddressLength+1 && journalled[common.AddressLength] == takeoverMark {
-		var mainAddr, prevMain common.Address
-		copy(mainAddr.ByteValue[:], journalled[:common.AddressLength])
-		copy(prevMain.ByteValue[:], journalled[common.AddressLength+1:2*common.AddressLength+1])
-		undoPubKeyTakeover(derived, mainAddr, prevMain, journalled[2*common.AddressLength+1:])
-		return
-	}
 	if replaced := journalled[common.AddressLength:]; len(replaced) > 0 {
 		if err := pubkeys.RestoreRegistrationRecord(derived, replaced); err != nil {
 			logger.GetLogger().Println("cannot restore the registration record of", derived.GetHex(), ":", err)
@@ -505,8 +500,13 @@ func UnregisterPubKeysAboveHeight(target, top int64) {
 	if err := pubkeys.DropRetiredSchemesAbove(target); err != nil {
 		logger.GetLogger().Println("cannot drop retired schemes above", target, ":", err)
 	}
+	// Registrations are undone from the top height down, the reverse of the
+	// order they were made in: a key registered, voided and registered again
+	// above target is first given back its earlier record (by the later
+	// registration's undo) and only then unregistered (by the earlier one's).
+	// Bottom up, the later undo restored a record for a key already gone.
 	if top > target && top-target <= journalPerHeightScanLimit {
-		for h := target + 1; h <= top; h++ {
+		for h := top; h > target; h-- {
 			UnregisterPubKeysAtHeight(h)
 		}
 		return
@@ -517,13 +517,18 @@ func UnregisterPubKeysAboveHeight(target, top int64) {
 		return
 	}
 	const keyLen = 2 + 8 + common.AddressLength
+	// Journal keys carry little-endian heights, so the scan is in no height
+	// order: sort it, highest first.
+	above := keys[:0]
 	for _, k := range keys {
-		if len(k) != keyLen {
-			continue
+		if len(k) == keyLen && common.GetInt64FromByte(k[2:10]) > target {
+			above = append(above, k) // at or below the target stays canonical
 		}
-		if common.GetInt64FromByte(k[2:10]) <= target {
-			continue // registration at or below the rewind target stays canonical
-		}
+	}
+	sort.SliceStable(above, func(i, j int) bool {
+		return common.GetInt64FromByte(above[i][2:10]) > common.GetInt64FromByte(above[j][2:10])
+	})
+	for _, k := range above {
 		var derived common.Address
 		copy(derived.ByteValue[:], k[10:keyLen])
 		mainB, gerr := database.MainDB.Get(k)

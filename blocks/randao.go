@@ -20,19 +20,26 @@ import (
 //
 // So every block mixes exactly one contribution, its producer's own:
 //
-//	block H by operator O:
-//	  RandReveal = seed whose commitment O recorded in the last block it
-//	               produced (required while that commitment is younger than
-//	               RandaoCommitExpiry; empty when O has none or it lapsed)
-//	  RandCommit = commitment to the seed O will reveal in its next block
+//	block H for delegated account N (by its operator):
+//	  RandReveal = seed whose commitment the last block produced for N
+//	               recorded (required while that commitment is younger than
+//	               RandaoCommitExpiry; empty when N has none or it lapsed)
+//	  RandCommit = commitment to the seed N's next block will reveal
 //	  RandMix    = mixHash(parentMix, H, RandReveal)
 //	  RandOracle = randFromMix(RandMix)
 //
-// The seed was fixed before O could know the parent mix, and the reveal is
-// checked against the chain's record, so O's only lever is whether to produce
-// at all: one bit per block, paid for with the block reward. RandOracle is
-// derived from the block's OWN mix, so a transaction cannot be placed knowing
-// the value it will see.
+// The seed was fixed before the producer could know the parent mix, and the
+// reveal is checked against the chain's record, so its only lever is whether
+// to produce at all: one bit per block, paid for with the block reward.
+// RandOracle is derived from the block's OWN mix, so a transaction cannot be
+// placed knowing the value it will see.
+//
+// The commitment is the delegated account's (stage 2C, GOV-03), not its
+// operator's: moving operatorship to another address gives no fresh,
+// reveal-free draw. A new operator cannot open its predecessor's commitment,
+// so the promotion that installs it clears the commitment (at the end of
+// the block before its first, a height fixed a day ahead -
+// blocks.applyOperatorChanges).
 //
 // Seeds derive from the producer's wallet secret and the commitment height
 // (wallet.RandaoSeed), so a restart or rewind never loses them.
@@ -90,8 +97,8 @@ func RandaoFields(parent Block, height int64, reveal, nextSeed []byte) (commit, 
 	return RandaoCommitment(nextSeed), mix, randFromMix(mix)
 }
 
-// RevealDue reports whether an operator whose recorded commitment was made at
-// commitHeight must reveal in a block at height.
+// RevealDue reports whether a delegated account whose recorded commitment
+// was made at commitHeight must reveal in a block at height.
 func RevealDue(commitHeight, height int64) bool {
 	return commitHeight > 0 && height-commitHeight <= common.RandaoCommitExpiry
 }
@@ -125,8 +132,8 @@ func verifyRandaoStateless(newBlock, lastBlock Block) error {
 }
 
 // verifyRandaoReveal checks the reveal against the commitment the chain holds
-// for the block's operator. Needs the parent's staking state, so it runs in
-// VerifyStakeDependent.
+// for the block's delegated account. Needs the parent's staking state, so it
+// runs in VerifyStakeDependent.
 func verifyRandaoReveal(newBlock Block) error {
 	height := newBlock.GetHeader().Height
 	if height == 0 {
@@ -136,7 +143,7 @@ func verifyRandaoReveal(newBlock Block) error {
 	if n < 1 || n > 255 {
 		return fmt.Errorf("wrong delegated account for RANDAO")
 	}
-	commit, commitHeight := account.GetRandCommit(n, newBlock.GetHeader().OperatorAccount.ByteValue)
+	commit, commitHeight := account.GetRandCommit(n)
 	reveal := newBlock.BaseBlock.RandReveal
 	if !RevealDue(commitHeight, height) {
 		if len(reveal) != 0 {
@@ -145,16 +152,16 @@ func verifyRandaoReveal(newBlock Block) error {
 		return nil
 	}
 	if len(reveal) == 0 {
-		return fmt.Errorf("operator committed at height %d and must reveal", commitHeight)
+		return fmt.Errorf("the delegated account committed at height %d and must reveal", commitHeight)
 	}
 	if !bytes.Equal(RandaoCommitment(reveal).GetBytes(), commit[:]) {
-		return fmt.Errorf("RANDAO reveal does not open the operator's commitment from height %d", commitHeight)
+		return fmt.Errorf("RANDAO reveal does not open the delegated account's commitment from height %d", commitHeight)
 	}
 	return nil
 }
 
-// applyRandaoCommit records the block's commitment as its operator's live
-// one. Part of block application.
+// applyRandaoCommit records the block's commitment as its delegated
+// account's live one. Part of block application.
 func applyRandaoCommit(block Block) error {
 	height := block.GetHeader().Height
 	if height == 0 {
@@ -166,5 +173,5 @@ func applyRandaoCommit(block Block) error {
 	}
 	var commit [common.HashLength]byte
 	copy(commit[:], block.BaseBlock.RandCommit.GetBytes())
-	return account.SetRandCommit(n, block.GetHeader().OperatorAccount.ByteValue, commit, height)
+	return account.SetRandCommit(n, commit, height)
 }

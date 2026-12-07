@@ -24,7 +24,7 @@ import (
 
 func deployTx(t *testing.T, sender common.Address, marker byte) transactionsDefinition.Transaction {
 	t.Helper()
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{

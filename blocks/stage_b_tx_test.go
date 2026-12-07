@@ -57,26 +57,22 @@ func primaryOnlyStageBKey(t *testing.T) stageBKey {
 	if err := StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	return k
 }
 
+// sign signs tx as a transaction (KindTx), signNonce as a validator nonce
+// (KindNonce): the role comes from the signer, as in production.
 func (k stageBKey) sign(t *testing.T, tx *transactionsDefinition.Transaction) {
 	t.Helper()
-	if err := tx.CalcHashAndSet(); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := k.s.Sign(tx.Hash.GetBytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := common.GetSignatureFromBytes(append([]byte{0}, raw...), k.addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx.Signature = sig
+	k.signOver(t, tx, common.KindTx)
+}
+
+func (k stageBKey) signNonce(t *testing.T, tx *transactionsDefinition.Transaction) {
+	t.Helper()
+	k.signOver(t, tx, common.KindNonce)
 }
 
 func verifyNow(tx transactionsDefinition.Transaction) bool {
@@ -89,8 +85,9 @@ func TestDexTokenAddressIsSigned(t *testing.T) {
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: 1},
 		TxData:  transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(512 + 3), OptData: common.GetByteInt64(1000)},
-		Height:  common.GetHeight(), GasPrice: 1, GasUsage: 300000, // above the DEX minimum incl. DexTokenCallGas (S6-03)
+		Height:  common.GetHeight(), GasPrice: 1,
 	}
+	tx.GasUsage = tx.MinGasUsage() // DexTokenCallGas (S6-03) and the view reserve (stage 2D)
 	tx.ContractAddress.ByteValue[19] = 0xA1
 	k.sign(t, &tx)
 	if !verifyNow(tx) {
@@ -149,12 +146,12 @@ func TestHeightZeroGetsNoGenesisExemption(t *testing.T) {
 func TestGenesisTransactionsVerifyExplicitly(t *testing.T) {
 	k := registeredStageBKey(t)
 	tx := plainTransfer(k, 0, 0, 0)
-	k.sign(t, &tx)
+	k.signOver(t, &tx, "") // genesis transactions sign the bare hash (stage 2A)
 	if !tx.VerifyGenesis(common.SigName(), common.SigName2(), false, false) {
 		t.Fatal("a genesis transaction no longer verifies")
 	}
 	later := plainTransfer(k, 7, 0, 0)
-	k.sign(t, &later)
+	k.signOver(t, &later, "")
 	if later.VerifyGenesis(common.SigName(), common.SigName2(), false, false) {
 		t.Fatal("VerifyGenesis accepted a transaction from height 7")
 	}
@@ -170,24 +167,25 @@ func TestNonceShapedTransferIsNotFree(t *testing.T) {
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1},
 		TxData: transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(5),
 			OptData: append(make([]byte, 8+common.HashLength+16), 0, 0, 0, 0, 0, 0, 0, 0)},
-		Height:  common.GetHeight(),
+		Height: common.GetHeight(),
 	}
 	k.sign(t, &tx)
 	if verifyNow(tx) {
 		t.Fatal("a zero-fee nonce-shaped transaction verified as an ordinary transaction")
 	}
+	k.signNonce(t, &tx)
 	if !tx.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 		t.Fatal("a nonce no longer verifies as a nonce")
 	}
 	notNonce := plainTransfer(k, common.GetHeight(), 0, 0)
-	k.sign(t, &notNonce)
+	k.signNonce(t, &notNonce)
 	if notNonce.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 		t.Fatal("VerifyNonce accepted a transfer that is not nonce-shaped")
 	}
 }
 
-// S4-03: while the primary scheme is paused, only a pure key registration
-// (amount 0, no data, to itself) may still be signed with it.
+// S4-03: while the primary scheme is paused, only an opening (stage 2B; it
+// was a pure key registration) may still be signed with it.
 func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 	k := registeredStageBKey(t)
 	var pk common.PubKey
@@ -205,24 +203,15 @@ func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 		return tx
 	}
 	const paused = true
-	// The registration exemption covers only a key not yet published: an
-	// already registered key's paused-scheme signature is what a forger makes.
-	var fresh stageBKey
-	if err := fresh.s.Init(common.SigName(), nil); err != nil {
-		t.Skipf("liboqs unavailable: %v", err)
-	}
-	var err error
-	if fresh.pub, err = fresh.s.GenerateKeyPair(); err != nil {
-		t.Fatal(err)
-	}
-	if fresh.addr, err = common.PubKeyToAddress(fresh.pub, true); err != nil {
-		t.Fatal(err)
-	}
-	registration := pureRegistration(t, fresh.addr, enclosed(t, fresh, fresh.addr, true), fresh, true)
+	// What a paused scheme still signs: an opening (stage 2B), whose
+	// authority is the address committing to the key and its partner - the
+	// key was unpublished until now, so no forgery of the scheme makes it.
+	o := pairIdentity(t)
+	registration := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
 	dex := mk(common.GetDelegatedAccountAddress(512+3), common.GetByteInt64(1_000_000))
 	call := mk(testAddress(0x99), []byte{0xa9, 0x05, 0x9c, 0xbb})
 	if !registration.Verify(common.SigName(), common.SigName2(), paused, !paused) {
-		t.Fatal("a pure registration is refused while the primary is paused")
+		t.Fatal("an opening is refused while the primary is paused")
 	}
 	if dex.Verify(common.SigName(), common.SigName2(), paused, !paused) {
 		t.Fatal("a DEX order was authorised by a paused scheme")

@@ -23,7 +23,7 @@ func registerTestKey(t *testing.T, identityByte, keyByte byte, height int64) (co
 		t.Fatalf("build identity: %v", err)
 	}
 
-	kb := make([]byte, common.PubKeyLength2(false))
+	kb := make([]byte, common.PubKeyLength2())
 	for i := range kb {
 		kb[i] = keyByte
 	}
@@ -39,7 +39,7 @@ func registerTestKey(t *testing.T, identityByte, keyByte byte, height int64) (co
 	if err := StorePubKey(pk); err != nil {
 		t.Fatalf("StorePubKey: %v", err)
 	}
-	if err := StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("StorePubKeyInPatriciaTrie: %v", err)
 	}
 	journalPubKeyRegistration(height, derived, identity, nil)

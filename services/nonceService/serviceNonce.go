@@ -92,8 +92,36 @@ func shouldWarnNoSigningKey() bool {
 	return now-last >= 60 && lastNoSigningKeyWarning.CompareAndSwap(last, now)
 }
 
+// errNoTipHash: the node cannot read its tip's hash, so it sends no nonce. A
+// nonce names the block it was built on, and an embedded one must name the
+// containing block's ancestor (GENESIS-03): a nonce naming an empty hash would
+// be refused in every block.
+var errNoTipHash = errors.New("cannot read the hash of the tip block - not sending a nonce")
+
+var lastNoTipHashWarning atomic.Int64
+
+// shouldWarnNonceError says whether a nonce path logs err from
+// generateNonceMsg: errNoSigningKey never (it is warned where it arises, at
+// most once a minute), errNoTipHash at most once a minute - the paths try
+// about once a second - and any other error always.
+func shouldWarnNonceError(err error) bool {
+	switch err {
+	case errNoSigningKey:
+		return false
+	case errNoTipHash:
+		now := time.Now().Unix()
+		last := lastNoTipHashWarning.Load()
+		return now-last >= 60 && lastNoTipHashWarning.CompareAndSwap(last, now)
+	}
+	return true
+}
+
 func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 	h := common.GetHeight()
+	lastBlockHash, err := blocks.LoadHashOfBlock(h)
+	if err != nil || len(lastBlockHash) != common.HashLength {
+		return message.TransactionsMessage{}, errNoTipHash
+	}
 	w := wallet.GetActiveWallet()
 	primary := common.GetNodeSignPrimary(h)
 	sender := wallet.GetActiveWallet().MainAddress
@@ -104,10 +132,6 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 		Sender:      sender,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       0,
-	}
-	lastBlockHash, err := blocks.LoadHashOfBlock(h)
-	if err != nil {
-		lastBlockHash = common.EmptyHash().GetBytes()
 	}
 	optData := common.GetByteInt64(h)
 	optData = append(optData, lastBlockHash...)
@@ -178,7 +202,7 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 
 	// With the primary live, the spare signs the nonce too: a validator holding
 	// an eligible spare key counts (vote and price) only with both signatures,
-	// so breaking one scheme no longer forges its vote (blocks.proofCounts).
+	// so breaking one scheme no longer forges its vote (blocks.ProofCounts).
 	if primary && !common.IsPaused() && ownKeyRegistered(sender, false, w.Account2.PublicKey.GetBytes()) {
 		if msg, merr := transactionsDefinition.NonceSecondSignatureMessage(nonceTransaction); merr == nil {
 			if sig2, serr := w.Sign(msg, false); serr == nil {
@@ -192,7 +216,7 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 		return message.TransactionsMessage{}, err
 	}
 
-	err = (&nonceTransaction).Sign(w, primary)
+	err = (&nonceTransaction).SignNonce(w, primary)
 	if err != nil {
 		return message.TransactionsMessage{}, err
 	}
@@ -232,21 +256,22 @@ func sendNonceMsgInLoopSelf() {
 	}
 }
 
+// isEligibleProducer is the testable core of canProduce: given the operator
+// address, its delegated-account id, and whether its pubkey is registered
+// on-chain, report whether it may produce the block at height (the next one:
+// the account's operator for it, account.OperatorAt).
+func isEligibleProducer(operator common.Address, delID int, pubkeyRegistered bool, height int64) bool {
+	if !pubkeyRegistered {
+		return false
+	}
+	return account.IsTop128StakingNode(delID, operator, height)
+}
+
 // canProduce reports whether this node is currently an eligible block producer:
 // its operator pubkey is registered on-chain (so peers can verify the blocks it
 // signs) and it is a staked top-128 validator. A node that is not (yet) a
 // registered, staked validator must not emit nonces — peers cannot verify them
 // and would otherwise reject/ban us.
-// isEligibleProducer is the testable core of canProduce: given the operator
-// address, its delegated-account id, and whether its pubkey is registered
-// on-chain, report whether it may produce blocks.
-func isEligibleProducer(operator common.Address, delID int, pubkeyRegistered bool) bool {
-	if !pubkeyRegistered {
-		return false
-	}
-	return account.IsTop128StakingNode(delID, operator)
-}
-
 func canProduce() bool {
 	w := wallet.GetActiveWallet()
 	if w == nil {
@@ -258,7 +283,7 @@ func canProduce() bool {
 	if err != nil {
 		return false
 	}
-	return isEligibleProducer(operator, delID, pkErr == nil)
+	return isEligibleProducer(operator, delID, pkErr == nil, common.GetHeight()+1)
 }
 
 // mayEmitNonce: a node that is behind, syncing, or neither a registered,
@@ -312,7 +337,7 @@ const (
 // is to a node about to receive the block at height, in the current
 // (parent) staking state.
 func nonceSenderRole(n int, sender common.Address, height int64) nonceRole {
-	if account.IsTop128StakingNode(n, sender) {
+	if account.IsTop128StakingNode(n, sender, height) {
 		return roleValidator
 	}
 	if common.AttestationsEnabled() && account.IsAttester(n, sender, height) {
@@ -327,7 +352,7 @@ func sendNonceMsg(ip [4]byte, topic [2]byte) bool {
 	}
 	n, err := generateNonceMsg(topic)
 	if err != nil {
-		if err != errNoSigningKey {
+		if shouldWarnNonceError(err) {
 			logger.GetLogger().Println(err)
 		}
 		return false
@@ -354,7 +379,7 @@ func sendNonceMsgSelf(ip [4]byte, topic [2]byte) bool {
 	}
 	n, err := generateNonceMsg(topic)
 	if err != nil {
-		if err != errNoSigningKey {
+		if shouldWarnNonceError(err) {
 			logger.GetLogger().Println(err)
 		}
 		return false
@@ -460,7 +485,7 @@ func sendReply(addr [4]byte) {
 	var topic = [2]byte{'N', 'N'}
 	n, err := generateNonceMsg(topic)
 	if err != nil {
-		if err != errNoSigningKey {
+		if shouldWarnNonceError(err) {
 			logger.GetLogger().Println(err)
 		}
 		return

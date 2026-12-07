@@ -2,10 +2,10 @@ package qtwidgets
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -13,8 +13,22 @@ import (
 	"os"
 )
 
+// SignMessage builds an RPC request signed, where the operation needs it,
+// by MainWallet. A request that carries a chain signature is built only once
+// the process holds its node's ChainTag (clientrpc.SignRequest); otherwise
+// nothing is sent and the reply says why.
 func SignMessage(line []byte) []byte {
-	return wallet.SignRPCRequest(MainWallet, line)
+	return clientrpc.SignRequest(MainWallet, line)
+}
+
+// signTxForNode signs tx with MainWallet only while the process holds the
+// ChainTag of its node's network (stage 2A): not fetched yet (node
+// unreachable) or the node now serves another network is an error to show.
+func signTxForNode(tx *transactionsDefinition.Transaction, primary bool) error {
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return err
+	}
+	return tx.SignTx(MainWallet, primary)
 }
 
 func StoreWalletNewGenerated(w *wallet.Wallet) error {
@@ -81,54 +95,15 @@ func SetCurrentEncryptions() (string, string, error) {
 	return enc1.SigName, enc2.SigName, nil
 }
 
-// registrationSignPrimaryGUI picks which key must SIGN a key-carrying
-// registration transaction: the enclosed key itself when nothing is registered
-// (bootstrap), a REGISTERED key otherwise (wallet.RegistrationSigningPrimary;
-// incident 2026-09-08). Falls back to defaultPrimary when the node cannot
-// answer the PUBA query.
-func registrationSignPrimaryGUI(registerPrimary, defaultPrimary bool) bool {
-	clientrpc.InRPC <- SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...))
-	reply := <-clientrpc.OutRPC
-	if bytes.Equal(reply, []byte("Timeout")) {
-		logger.GetLogger().Println("could not ask the node which keys are registered; signing registration with the default key")
-		return defaultPrimary
-	}
-	var resp struct {
-		HasPrimary   bool `json:"hasPrimary"`
-		HasSecondary bool `json:"hasSecondary"`
-	}
-	if err := json.Unmarshal(reply, &resp); err != nil {
-		logger.GetLogger().Println("could not read the registered-key reply; signing registration with the default key:", err)
-		return defaultPrimary
-	}
-	chosen := wallet.RegistrationSigningPrimary(resp.HasPrimary, resp.HasSecondary, registerPrimary, defaultPrimary)
-	if chosen != defaultPrimary {
-		logger.GetLogger().Printf("registration transaction will be signed with the %s key (registered: primary=%v secondary=%v)",
-			map[bool]string{true: "primary", false: "secondary"}[chosen], resp.HasPrimary, resp.HasSecondary)
-	}
-	return chosen
-}
-
-// openingCommitmentsGUI mirrors the webui's openingCommitments: the account's
-// opening registration points at the spare key's address and carries C_0.
-func openingCommitmentsGUI(registerPrimary bool) (spare common.Address, recovery []byte, ok bool) {
-	clientrpc.InRPC <- SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...))
-	keys, err := wallet.ParsePUBA(<-clientrpc.OutRPC)
-	if err != nil {
-		return common.Address{}, nil, false
-	}
-	return MainWallet.OpeningCommitments(keys, registerPrimary)
-}
-
 // sendRefusalGUI reports why consensus would refuse tx because of the sender's
 // keys (dual-key rule, paused-scheme rule; wallet.SendRefusal), or "" — also
 // when the node cannot say which keys are registered, leaving it to consensus.
 func sendRefusalGUI(tx *transactionsDefinition.Transaction, signPrimary bool) string {
-	clientrpc.InRPC <- SignMessage(append([]byte("PUBA"), MainWallet.MainAddress.GetBytes()...))
-	keys, err := wallet.ParsePUBA(<-clientrpc.OutRPC)
+	keys, err := wallet.ParsePUBA(nodeCall(keyactions.PUBARequest(MainWallet)))
 	if err != nil {
 		return ""
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
-	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused)
+	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
+		tx.CommitmentOptData(), wallet.CommittedSpareRegistration(keys, tx.TxData.Pubkey, tx.IsPureRegistration()), tx.WalletShape())
 }

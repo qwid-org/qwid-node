@@ -76,10 +76,12 @@ jobs:
           cache: true
 
       - name: Provision node config for tests
-        # common.init-style config loader reads ~/.qwid/.env (and node startup
-        # reads the genesis config) and calls logger.Fatal if absent, so the
-        # wallet/voting tests need a real node config present — same files the
-        # README tells an operator to copy.
+        # common.init-style config loader reads ~/.qwid/.env and calls
+        # logger.Fatal if absent, so the wallet/voting tests need it present.
+        # The genesis copy is only a file at the expected path: no test loads
+        # it through genesis.Load (the shipped configs predate stage 2B
+        # identity addresses and are refused until the chain owner regenerates
+        # them, docs/genesis-procedure.md); tests build their own configs.
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.qwid/genesis/config"

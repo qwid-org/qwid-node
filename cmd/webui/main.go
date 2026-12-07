@@ -44,6 +44,12 @@ func main() {
 	statistics.InitStatsManager()
 	go clientrpc.ConnectRPC(ip)
 	time.Sleep(time.Second)
+	// Stage 2A: the network every signature is bound to comes from the node.
+	// Without it the UI still comes up, and every signing handler answers
+	// why until a later attempt reaches the node.
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		fmt.Println("WARNING:", err, "- signing is refused until the node answers")
+	}
 
 	ipThis := tcpip.MyIP
 	ipStr := net.IPv4(ipThis[0], ipThis[1], ipThis[2], ipThis[3])
@@ -88,6 +94,8 @@ func main() {
 	mux.HandleFunc("/api/account", corsMiddleware(auth(handlers.GetAccount)))
 	mux.HandleFunc("/api/send", corsMiddleware(auth(handlers.SendTransaction)))
 	mux.HandleFunc("/api/registration-recipient", corsMiddleware(auth(handlers.RegistrationRecipient)))
+	mux.HandleFunc("/api/register-key", corsMiddleware(auth(handlers.RegisterKey)))
+	mux.HandleFunc("/api/set-recovery-commitment", corsMiddleware(auth(handlers.SetRecoveryCommitment)))
 	mux.HandleFunc("/api/recovery/status", corsMiddleware(auth(handlers.RecoveryStatus)))
 	mux.HandleFunc("/api/recovery/bind", corsMiddleware(auth(handlers.RecoveryBind)))
 	mux.HandleFunc("/api/recovery/reveal", corsMiddleware(auth(handlers.RecoveryReveal)))
@@ -108,6 +116,7 @@ func main() {
 	mux.HandleFunc("/api/encryption-status", corsMiddleware(handlers.GetEncryptionStatus))
 	mux.HandleFunc("/api/pubkey-info", corsMiddleware(auth(handlers.GetPubKeyInfo)))
 	mux.HandleFunc("/api/escrow/modify", corsMiddleware(auth(handlers.ModifyEscrow)))
+	mux.HandleFunc("/api/escrow/cancel-pending", corsMiddleware(auth(handlers.CancelPendingPolicy)))
 	mux.HandleFunc("/api/smartcontract/call", corsMiddleware(auth(handlers.CallSmartContract)))
 	mux.HandleFunc("/api/smartcontract/compile", corsMiddleware(auth(handlers.CompileSmartContract)))
 	mux.HandleFunc("/api/smartcontract/selector", corsMiddleware(handlers.GetFunctionSelector))

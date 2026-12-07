@@ -79,3 +79,34 @@ func TestNonceSecondSignatureField(t *testing.T) {
 		t.Fatal("a fourth field is accepted")
 	}
 }
+
+// GENESIS-04 (consensus part): OutputLogs and ContractAddress sit outside a
+// nonce's hash and signature. A nonce embedded in a block (an oracle proof or
+// an attestation) is under the block's body hash and cannot be cleared, so a
+// nonce carrying either is refused wherever nonces are checked.
+func TestNonceWithOutputLogsRefused(t *testing.T) {
+	tx := canonicalNonce()
+	tx.OutputLogs = []byte{0}
+	if nonceShapeError(tx) == nil {
+		t.Fatal("a nonce carrying OutputLogs is accepted")
+	}
+	tx.OutputLogs = []byte{}
+	if err := nonceShapeError(tx); err != nil {
+		t.Fatalf("a nonce with empty OutputLogs is refused: %v", err)
+	}
+}
+
+func TestNonceWithContractAddressRefused(t *testing.T) {
+	for _, i := range []int{0, common.AddressLength - 1} {
+		tx := canonicalNonce()
+		tx.ContractAddress.ByteValue[i] = 1
+		if nonceShapeError(tx) == nil {
+			t.Fatalf("a nonce whose ContractAddress has byte %d set is accepted", i)
+		}
+	}
+	tx := canonicalNonce()
+	tx.ContractAddress = common.EmptyAddress()
+	if err := nonceShapeError(tx); err != nil {
+		t.Fatalf("a nonce with the empty ContractAddress is refused: %v", err)
+	}
+}

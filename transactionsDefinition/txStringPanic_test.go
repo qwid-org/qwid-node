@@ -14,8 +14,8 @@ import (
 // fixed-width truncation of a shorter string.
 func TestGetStringHandlesAKeylessTransaction(t *testing.T) {
 	cases := map[string]common.PubKey{
-		"no key at all":       {},
-		"empty but not nil":   {ByteValue: []byte{}},
+		"no key at all":        {},
+		"empty but not nil":    {ByteValue: []byte{}},
 		"shorter than the cut": {ByteValue: []byte{0x01, 0x02}},
 	}
 	for name, pk := range cases {
@@ -78,7 +78,7 @@ func TestPubKeyInitRejectsImpossiblyShortKeys(t *testing.T) {
 		}
 	}
 	// A real key must still be accepted; rejecting one would break decoding.
-	realKey := make([]byte, common.PubKeyLength(false))
+	realKey := make([]byte, common.PubKeyLength())
 	pk := common.PubKey{}
 	if err := pk.Init(realKey, common.Address{}); err != nil {
 		t.Fatalf("a key of the primary scheme's length was rejected: %v", err)

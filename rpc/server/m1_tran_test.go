@@ -51,7 +51,11 @@ func (k m1RPCKey) sign(t *testing.T, tx *transactionsDefinition.Transaction) {
 	if err := tx.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := k.s.Sign(tx.Hash.GetBytes())
+	msg, err := common.SigningMessage(common.KindTx, tx.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := k.s.Sign(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +100,7 @@ func m1RPCState(t *testing.T, victim m1RPCKey) {
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -13,13 +13,14 @@ import (
 // price - two thirds of the stake for any scheme change, any price - until the
 // scheme is paused. A validator holding an eligible spare key therefore also
 // signs its nonce with the spare; its vote and price count only with both
-// signatures (blocks.proofCounts).
+// signatures (blocks.ProofCounts).
 //
 // OptData = height(8) || parent hash(32) || price(8) || rand slot(8)
 //         || LB(vote1) || LB(vote2) || LB(second signature)
 //
 // The second signature signs the nonce with that last field empty, under its
-// own domain: it is no signature of any transaction. The first signature signs
+// own domain and the ChainTag: H( LB(domain) || ChainTag || hash ). It is no
+// signature of any transaction. The first signature signs
 // the whole nonce, second signature included, as before.
 
 const nonceSecondSignatureDomain = "QWID-NONCE-SIG2-v1"
@@ -72,7 +73,14 @@ func NonceSecondSignatureMessage(tx Transaction) ([]byte, error) {
 	if err := c.CalcHashAndSet(); err != nil {
 		return nil, err
 	}
-	msg := append(common.BytesToLenAndBytes([]byte(nonceSecondSignatureDomain)), c.Hash.GetBytes()...)
+	// Bound to the network like every chain signature (stage 2A), under its
+	// own domain: H( LB(domain) || ChainTag || hash ).
+	tag, err := common.ChainTag()
+	if err != nil {
+		return nil, err
+	}
+	msg := append(common.BytesToLenAndBytes([]byte(nonceSecondSignatureDomain)), tag[:]...)
+	msg = append(msg, c.Hash.GetBytes()...)
 	return common.CalcHashToByte(msg)
 }
 

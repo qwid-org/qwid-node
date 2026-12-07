@@ -37,6 +37,39 @@ func (tx Transaction) CancellationTarget() (common.Hash, bool) {
 	return common.GetHashFromBytes(data[len(cancelTransactionPrefix):]), true
 }
 
+// WalletShape is what wallet.SendRefusal judges of tx beyond its keys: its
+// lock fields and the account policy it carries.
+func (tx Transaction) WalletShape() wallet.TxShape {
+	d := tx.TxData
+	return wallet.TxShape{
+		LockedAmount:       d.LockedAmount,
+		ReleasePerBlock:    d.ReleasePerBlock,
+		EscrowDelay:        d.EscrowTransactionsDelay,
+		MultiSignNumber:    d.MultiSignNumber,
+		MultiSignAddresses: d.MultiSignAddresses,
+	}
+}
+
+// HasPolicyFields reports whether tx carries escrow or multisig settings.
+func (tx Transaction) HasPolicyFields() bool {
+	d := tx.TxData
+	return d.EscrowTransactionsDelay != 0 || d.MultiSignNumber != 0 || len(d.MultiSignAddresses) != 0
+}
+
+// IsPolicyCancel reports whether tx cancels its sender's pending account
+// policy (stage 2C, spec section 4): sent to the sender itself, amount 0, no
+// key, no lock or policy fields, not an approval, OptData exactly
+// common.PolicyCancelMarker. It is an ordinary transaction otherwise - the
+// spare rule applies, it runs no EVM, and from an account with a policy in
+// force it is a self transfer of nothing, held like any other, clearing
+// nothing (an account with a policy in force has none pending).
+func IsPolicyCancel(tx Transaction) bool {
+	d := tx.TxData
+	return bytes.Equal(d.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) && d.Amount == 0 &&
+		len(d.Pubkey.GetBytes()) == 0 && d.LockedAmount == 0 && d.ReleasePerBlock == 0 &&
+		!tx.HasPolicyFields() && !tx.IsApproval() && bytes.Equal(d.OptData, common.PolicyCancelMarker)
+}
+
 type Transaction struct {
 	TxData          TxData           `json:"tx_data"`
 	TxParam         TxParam          `json:"tx_param"`
@@ -58,7 +91,9 @@ func (mt *Transaction) GetParam() TxParam {
 }
 
 // MinGasUsage is the least gas a transaction may declare: size-based, plus
-// the token call a DEX operation executes (S6-03).
+// the token call a DEX operation executes (S6-03), plus the gas of the
+// implicit views block execution makes for it (ImplicitViewReserve, stage
+// 2D EVM-02).
 func (mt *Transaction) MinGasUsage() int64 {
 	gas := int64(len(mt.TxData.OptData)) * 100
 	gas += int64(len(mt.TxData.Pubkey.GetBytes())) * 100
@@ -66,19 +101,23 @@ func (mt *Transaction) MinGasUsage() int64 {
 	if isDexOperation(mt.TxData.Recipient) {
 		gas += common.DexTokenCallGas
 	}
-	return gas
+	return gas + mt.ImplicitViewReserve()
 }
 
 // GasUsageEstimate is what wallets declare. A contract call or deployment
-// gets EVMGasEstimateHeadroom times the minimum, capped at MaxGasUsage: the
-// EVM runs on exactly the declared gas, so the sender pays for the headroom.
+// gets EVMGasEstimateHeadroom times its minimum without the view reserve,
+// plus the reserve (the headroom multiplies the EVM part only), capped at
+// MaxGasUsage: the EVM runs on exactly the declared gas less the reserve, so
+// the sender pays for the headroom.
 func (mt *Transaction) GasUsageEstimate() int64 {
 	gas := mt.MinGasUsage()
 	if mt.runsEVM() {
-		if gas > common.MaxGasUsage/common.EVMGasEstimateHeadroom {
+		reserve := mt.ImplicitViewReserve()
+		evmPart := gas - reserve
+		if evmPart > (common.MaxGasUsage-reserve)/common.EVMGasEstimateHeadroom {
 			return common.MaxGasUsage
 		}
-		gas *= common.EVMGasEstimateHeadroom
+		gas = reserve + evmPart*common.EVMGasEstimateHeadroom
 	}
 	return gas
 }
@@ -88,7 +127,7 @@ func (mt *Transaction) GasUsageEstimate() int64 {
 // (binds, reveals and commitments carry recovery data, not EVM input, and
 // used to declare 10x their floor for nothing - KEYS-12).
 func (mt *Transaction) runsEVM() bool {
-	if len(mt.TxData.OptData) == 0 || common.IsRecoveryAddress(mt.TxData.Recipient) {
+	if len(mt.TxData.OptData) == 0 || common.IsRecoveryAddress(mt.TxData.Recipient) || IsPolicyCancel(*mt) {
 		return false
 	}
 	_, err := account.IntDelegatedAccountFromAddress(mt.TxData.Recipient)
@@ -451,6 +490,26 @@ func (tx *Transaction) VerifyGenesis(sigName, sigName2 string, isPausedTmp, isPa
 }
 
 func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp, isPaused2Tmp bool, asOf int64) bool {
+	// An enclosed key's slot and id are the ones the schemes of the parent
+	// (sigName/sigName2) give it, never the slot PubKey.Init picked by this
+	// process's configuration (GOV-04): everything below - the opening, the
+	// vouched and committed-spare shapes, the reveals - reads the key from
+	// this copy. A key of neither slot's scheme is refused here (QWID-2026-16:
+	// PubKeyToAddress hashes any input, so junk of any length would otherwise
+	// derive a valid-looking id and bloat the pubkey trie and decode cache).
+	if len(tx.TxData.Pubkey.GetBytes()) > 0 {
+		pk, err := common.PubKeyInSlots(tx.TxData.Pubkey, sigName, sigName2)
+		if err != nil {
+			sender := tx.GetSenderAddress()
+			if ok, skipped := shouldLogVerifyFailure(sender); ok {
+				logger.GetLogger().Printf("Verify: sender %s enclosed a key: %v%s", sender.GetHex(), err, suppressedNote(skipped))
+			}
+			return false
+		}
+		cp := *tx
+		cp.TxData.Pubkey = pk
+		tx = &cp
+	}
 	recipientAddress := tx.TxData.Recipient
 	n, err := account.IntDelegatedAccountFromAddress(recipientAddress)
 	switch kind {
@@ -518,12 +577,6 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		logger.GetLogger().Println("transaction amount is beyond the total supply")
 		return false
 	}
-	// An account is escrow or multisig, never both: such a transaction can
-	// never apply (F-TX-04).
-	if tx.TxData.EscrowTransactionsDelay > 0 && tx.TxData.MultiSignNumber > 0 {
-		logger.GetLogger().Println("an account cannot be made both escrow and multisig")
-		return false
-	}
 	// If operator staking transaction, verify both pubkeys are registered
 	if n > 0 && n < 256 && len(tx.TxData.OptData) > 0 && tx.GetData().Amount > 0 {
 		if !pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf) {
@@ -548,6 +601,12 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		}
 		return false
 	}
+	// Every lock releases in full within MaxLockBlocks, and a release needs
+	// a lock (stage 2C, from genesis).
+	if err := LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
+		logger.GetLogger().Println("transaction lock:", err)
+		return false
+	}
 	if tx.GetLockedAmount() > 0 {
 		n, err := account.IntDelegatedAccountFromAddress(tx.GetDelegatedAccountForLocking())
 
@@ -555,60 +614,15 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			logger.GetLogger().Println("transaction locking must have delegated account properly set")
 			return false
 		}
-		if tx.GetLockedAmount() < 0 {
-			logger.GetLogger().Println("transaction locked amount has to be larger or equal 0")
-			return false
-		}
 		if tx.GetLockedAmount() > tx.GetData().Amount {
 			logger.GetLogger().Println("transaction locked amount has to be less or equal amount")
 			return false
 		}
-		if tx.GetReleasePerBlock() < 0 {
-			logger.GetLogger().Println("transaction release amount per block has to be larger or equal 0")
-			return false
-		}
-		if tx.GetReleasePerBlock() > tx.GetLockedAmount() {
-			logger.GetLogger().Println("transaction release amount per block has to be less or equal locked amount")
-			return false
-		}
 	}
 
-	// Escrow/multisig policy is a SELF-modification: it may only target the
-	// signer's own account. Without this a third party could send a zero-amount
-	// transfer that names a victim as recipient and carries policy fields,
-	// permanently imposing a one-week escrow delay or an attacker-controlled
-	// multisig policy on an account it does not own (QWID-2026-05). Every
-	// legitimate setup flow already sets Recipient == Sender.
-	if (tx.TxData.EscrowTransactionsDelay > 0 || tx.TxData.MultiSignNumber > 0) &&
-		!bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
-		logger.GetLogger().Println("escrow/multisig policy may only be set on the sender's own account")
+	if err := tx.policyRefusal(kind); err != nil {
+		logger.GetLogger().Println("transaction policy:", err)
 		return false
-	}
-
-	canAccountBeModified := account.CanBeModifiedAccount(tx.TxData.Recipient.GetBytes())
-
-	if canAccountBeModified == false && (tx.TxData.EscrowTransactionsDelay > 0 || tx.TxData.MultiSignNumber > 0) {
-		logger.GetLogger().Println("Account cannot be modified")
-		return false
-	}
-
-	//escrow check
-	if tx.TxData.EscrowTransactionsDelay > 0 {
-		if tx.TxData.EscrowTransactionsDelay > common.MaxTransactionDelay {
-			logger.GetLogger().Println("transaction delay has to be less than ", common.MaxTransactionDelay)
-			return false
-		}
-	} else if tx.TxData.EscrowTransactionsDelay < 0 {
-		logger.GetLogger().Println("transaction delay must be larger than 0")
-		return false
-	}
-
-	// multisign check
-	if tx.TxData.MultiSignNumber > 0 {
-		if int(tx.TxData.MultiSignNumber) > len(tx.TxData.MultiSignAddresses) {
-			logger.GetLogger().Println("number of signatures cannot overflow number of defined addresses in multi sign account")
-			return false
-		}
 	}
 
 	// DEX shape check at admission, not only at execution. A recipient that is
@@ -640,6 +654,14 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			return false
 		}
 	}
+	// The key-register address takes vouched registrations only (KEYS-09).
+	// They are never held, so no approval names one.
+	if tx.sentToKeyRegister() {
+		if err := tx.verifyVouchedShape(); err != nil {
+			logger.GetLogger().Println("Verify:", err)
+			return false
+		}
+	}
 	b := tx.GetHash().GetBytes()
 	err = tx.CalcHashAndSet()
 	if err != nil {
@@ -650,11 +672,26 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		logger.GetLogger().Println("check transaction hash fails")
 		return false
 	}
+	// What the signature signs: SigningMessage of the caller's role (stage
+	// 2A), so a signature made on another network or for the other role does
+	// not verify. A genesis transaction alone signs the bare hash, checked by
+	// verifyGenesisLegacySignature below.
+	var msg []byte
+	if kind != txKindGenesis {
+		role := common.KindTx
+		if kind == txKindNonce {
+			role = common.KindNonce
+		}
+		if msg, err = common.SigningMessage(role, b); err != nil {
+			logger.GetLogger().Println("Verify:", err)
+			return false
+		}
+	}
 	if tx.IsRecoveryReveal() {
 		if kind != txKindRegular {
 			return false
 		}
-		if err := tx.verifyRecoveryReveal(b, sigName, sigName2, asOf); err != nil {
+		if err := tx.verifyRecoveryReveal(msg, sigName, sigName2, asOf); err != nil {
 			if ok, skipped := shouldLogVerifyFailure(tx.GetSenderAddress()); ok {
 				logger.GetLogger().Printf("Verify: recovery reveal refused: %v%s", err, suppressedNote(skipped))
 			}
@@ -668,10 +705,11 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	pk := tx.TxData.GetPubKey()
 	pkb := pk.GetBytes()
 	// Effective pause flags for the final signature verification. The pubkey-
-	// carrying branch below may clear one of them for a PURE REGISTRATION
-	// transaction (Amount==0) — the narrow escape hatch that lets an identity
-	// stranded by a scheme pause register its keys (see the comments at the
-	// exemption sites). Ordinary transactions always verify under the real flags.
+	// carrying branch below clears them for exactly two registrations whose
+	// authority is not a signature of the identity: an opening (the address
+	// commits to the key) and the committed spare (the commitment named the
+	// key) - see the comments at those sites. Everything else verifies under
+	// the real flags.
 	effPaused, effPaused2 := isPausedTmp, isPaused2Tmp
 	if len(pkb) == 0 {
 		senderAddr := tx.GetSenderAddress()
@@ -733,21 +771,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// carried are folded into the single line each failure below reports,
 		// so nothing is lost except the volume an attacker could conjure.
 
-		// Use the pubkey's own Primary flag for address derivation
+		// The key's slot, settled against the parent's schemes at the top
+		// (common.PubKeyInSlots, GOV-04), as is its length.
 		pkPrimary := pk.Primary
-		// QWID-2026-16: a newly enclosed key may only register if its byte
-		// length matches an active signature scheme's public-key length for
-		// its slot (current or the one it superseded). PubKeyToAddress hashes
-		// any input, so without this an attacker enclosing megabytes of junk
-		// would derive a valid-looking address and, once in a block, bloat the
-		// pubkey trie and decode cache with a key no scheme can ever verify.
-		if !common.IsValidPubKeyLength(len(pkb), pkPrimary) {
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: sender %s enclosed a key of length %d that matches no active scheme%s",
-					senderAddr.GetHex(), len(pkb), suppressedNote(skipped))
-			}
-			return false
-		}
 		pkAddr, err := common.PubKeyToAddress(pkb, pkPrimary)
 		if err != nil {
 			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
@@ -773,28 +799,24 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// from the identity it serves, exactly as a secondary key always has.
 		addressMatch := false
 		resolvedFromRegistry := false
-		// Recorded so the single rejection line below can explain WHY, without
-		// the running commentary this branch used to print for every
-		// transaction that carried a key.
-		bootstrapAttempt := false
-		bootstrapSpare := false
-		// foreign: the key is registered, but under ANOTHER identity. Binding a
-		// key needs no proof of holding it when another key of the identity
-		// vouches for it, so anyone could bind somebody else's key to itself -
-		// and, the registry holding one identity per key, keep its owner from
-		// ever registering it: a first registration, a committed spare or a
-		// recovery key seen in the mempool (audit 2026-11-12 F-KEY-01). Such a
-		// binding therefore yields to a registration SIGNED WITH THE KEY ITSELF
-		// (the self-registration and committed-spare paths below), and is
-		// refused where no such proof exists (the vouched path).
-		foreign := false
-		if stored, lerr := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); lerr == nil {
-			if bytes.Equal(stored.MainAddress.GetBytes(), senderAddr.GetBytes()) {
-				addressMatch = true
-				resolvedFromRegistry = true
-			} else {
-				foreign = true
+		if stored, lerr := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); lerr == nil &&
+			bytes.Equal(stored.MainAddress.GetBytes(), senderAddr.GetBytes()) {
+			addressMatch = true
+			resolvedFromRegistry = true
+		}
+		// One key, one identity (stage 2B, KEYS-01, design section 4): a key
+		// whose record names another identity as of asOf - in force or voided
+		// by a break - is bound to it for good, and no shape registers it for
+		// anybody else: not an opening, a committed spare, a vouched
+		// registration, nor a reveal (revealedKey). Takeover by a
+		// registration signed with the key itself is gone; a squatter needs
+		// a forged proof of possession.
+		if keyBoundElsewhere(pkAddr, senderAddr, asOf) {
+			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+				logger.GetLogger().Printf("Verify: key %s enclosed by %s is bound to another identity%s",
+					pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
 			}
+			return false
 		}
 		// The per-identity key limit, here and not only when the block is
 		// applied (F-TX-04): a registration over the limit used to verify and
@@ -808,6 +830,34 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 				return false
 			}
 		}
+		// Opening (stage 2B, KEYS-03): a commitment registration from an
+		// identity with no key in force and no commitments as of asOf. Its
+		// authority is the address itself: the identity is IdentityAddress of
+		// the enclosed key's id and the partner id the registration names
+		// (common.ProvesIdentity), so a forged opening can only open the
+		// owner's address with the owner's keys and the owner's spare. The
+		// signature is the enclosed key's own, checked with the pause flags
+		// off - either key may open, whichever scheme is paused.
+		opening := tx.IsCommitmentRegistration() && IdentityUnopened(senderAddr, asOf)
+		if opening {
+			if err := tx.openingRefusal(senderAddr, pkAddr, primary, pkPrimary,
+				(primary && isPausedTmp) || (!primary && isPaused2Tmp), asOf); err != nil {
+				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+					logger.GetLogger().Printf("Verify: opening of %s refused: %v%s", senderAddr.GetHex(), err, suppressedNote(skipped))
+				}
+				return false
+			}
+			addressMatch = true
+			effPaused, effPaused2 = false, false
+		} else if tx.IsCommitmentRegistration() && !resolvedFromRegistry {
+			// A commitment change carries a key already registered to the
+			// sender; a new key never rides on one.
+			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+				logger.GetLogger().Printf("Verify: commitment change of %s encloses key %s, which is not registered to it%s",
+					senderAddr.GetHex(), pkAddr.GetHex(), suppressedNote(skipped))
+			}
+			return false
+		}
 		// Committed spare: a pure registration of exactly the key whose
 		// address the identity committed to, signed by that key itself. The
 		// match with the committed address is the authority - the key was
@@ -816,21 +866,46 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// case it exists for) and needs no other key to vouch for it.
 		spareReveal := !resolvedFromRegistry && tx.isPureRegistration() && primary == pkPrimary &&
 			isCommittedSpare(senderAddr, pkAddr, asOf)
-		if spareReveal {
-			addressMatch = true
-			// The pause exemption rests on the key being unpublished; a key
-			// somebody else already put on the chain is public.
-			if !foreign {
-				if primary {
-					effPaused = false
-				} else {
-					effPaused2 = false
+		// A key travels only in a registration (stage 2B, KEYS-09, design
+		// section 3): an opening, a commitment change, the committed spare,
+		// a reveal (handled above) or a vouched registration. Any other
+		// transaction carrying a key - a transfer, a stake, a DEX order, a
+		// contract call, a pure registration of anything but the committed
+		// spare - is refused: a key riding on it was registered as a side
+		// effect, vouched for by the sender's signature alone.
+		vouched := tx.IsVouchedRegistration()
+		if !opening && !tx.IsCommitmentRegistration() && !spareReveal && !vouched {
+			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+				logger.GetLogger().Printf("Verify: sender %s enclosed key %s in a transaction that is no key registration%s",
+					senderAddr.GetHex(), pkAddr.GetHex(), suppressedNote(skipped))
+			}
+			return false
+		}
+		if vouched {
+			if err := tx.vouchedRefusal(senderAddr, pkAddr, resolvedFromRegistry, sigName, sigName2, asOf); err != nil {
+				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+					logger.GetLogger().Printf("Verify: vouched registration of key %s by %s refused: %v%s",
+						pkAddr.GetHex(), senderAddr.GetHex(), err, suppressedNote(skipped))
 				}
+				return false
 			}
 		}
-		if !resolvedFromRegistry && !spareReveal {
-			// The key is new: there is no recorded binding, so the transaction
-			// has to demonstrate authority over the identity it names.
+		if spareReveal {
+			addressMatch = true
+			// The pause exemption rests on the key being unpublished, which
+			// the commitment to its address and the refusal above of a key
+			// bound elsewhere stand for.
+			if primary {
+				effPaused = false
+			} else {
+				effPaused2 = false
+			}
+		}
+		if !resolvedFromRegistry && !spareReveal && !opening {
+			// A vouched registration (the only shape left here): the key is
+			// new, so the transaction has to demonstrate authority over the
+			// identity it names; the key's proof of possession, checked
+			// above, shows only that its holder agrees.
 			//
 			// It does that by being SIGNED WITH A KEY ALREADY REGISTERED under
 			// that identity, while the new key rides along as data. Signing with
@@ -841,26 +916,13 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			// a scheme replacement arrives paused, so the incoming primary
 			// cannot sign anything — the spare, live exactly while the primary
 			// is paused, is what authorises it.
-			signingScheme := sigName
-			if !primary {
-				signingScheme = sigName2
-			}
 			authorised := false
-			if expLen, lerr := oqs.PubKeyLength(signingScheme); lerr == nil {
-				if existing, aerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(senderAddr, primary, expLen, asOf); aerr == nil {
-					// Verify the signature against the REGISTERED key, not the
-					// enclosed one.
-					pkb = existing.GetBytes()
-					addressMatch = bytes.Equal(pk.MainAddress.GetBytes(), senderAddr.GetBytes())
-					authorised = true
-				}
-			}
-			if authorised && foreign {
-				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-					logger.GetLogger().Printf("Verify: key %s is registered to another identity; sender %s can take it only by signing with it%s",
-						pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
-				}
-				return false
+			if existing, aerr := voucherKeyAsOf(senderAddr, primary, sigName, sigName2, asOf); aerr == nil {
+				// Verify the signature against the REGISTERED key, not the
+				// enclosed one.
+				pkb = existing.GetBytes()
+				addressMatch = bytes.Equal(pk.MainAddress.GetBytes(), senderAddr.GetBytes())
+				authorised = true
 			}
 			// No pause exemption on this path. The stranded-identity escape
 			// hatch (incident 2026-09-08) admitted a registration signed with
@@ -873,35 +935,19 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			// authorised only by a key of a LIVE scheme; the dual-key rule
 			// guarantees every identity that can send anything holds one.
 			if !authorised {
-				// Nothing is registered for this sender yet, so there is no
-				// identity to authorise anything: the very first key can only
-				// vouch for itself, and the sole claim a key can prove on its
-				// own is to the address it derives.
-				//
-				// The previous rule let a NON-DERIVING key bootstrap an
-				// identity on the strength of pk.MainAddress alone. That field
-				// is an assertion carried inside the transaction and proved by
-				// nothing, so enclosing your own spare key while naming
-				// somebody else's address bound your key to their identity:
-				// from then on LoadPubKey resolved it to them and your
-				// signature spent their coins. Registration is not a
-				// prerequisite for holding a balance, so every funded account
-				// that had not yet registered a key was takeable by anyone who
-				// knew its address.
-				//
-				// One consequence is deliberate and worth stating: an
-				// identity's FIRST on-chain key must be the key that derives
-				// it. A spare cannot open an account. Because the spare is live
-				// exactly while the primary is paused, no identity can be
-				// bootstrapped during a pause — a transient governance state,
-				// and the alternative is an unprovable claim. Every LATER key,
-				// including an entire new scheme's after a replacement, arrives
-				// through the authorised path above: signed by a key already
-				// registered to that identity.
-				// Silent when it succeeds; the rejection below explains itself.
-				addressMatch = bootstrapBindsKey(pkAddr, senderAddr)
-				bootstrapAttempt = true
-				bootstrapSpare = !addressMatch && !pkPrimary
+				// Nothing is registered for this sender in the signing slot, so
+				// no key of the identity can vouch for this one. An identity's
+				// first key arrives only through its opening (a commitment
+				// registration, above), whose authority is the address; the
+				// pure self-registration of a key the address hashed to is gone
+				// (stage 2B): it proved one key, not the pair the address
+				// commits to.
+				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
+					logger.GetLogger().Printf("Verify: key %s cannot be registered by %s: no key of the identity in the signing slot "+
+						"vouches for it, and a first key opens an account only through an opening registration%s",
+						pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
+				}
+				return false
 			}
 		}
 
@@ -922,38 +968,10 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 
 		if !addressMatch {
 			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				hint := ""
-				if bootstrapAttempt && bootstrapSpare {
-					hint = "; a spare key cannot open an account — register the key that derives this address first, " +
-						"while its scheme is not paused, then introduce further keys by signing with it"
-				}
-				logger.GetLogger().Printf("Verify: key %s does not belong to sender %s (key names %s)%s%s",
-					pkAddr.GetHex(), senderAddr.GetHex(), pk.MainAddress.GetHex(), hint, suppressedNote(skipped))
+				logger.GetLogger().Printf("Verify: key %s does not belong to sender %s (key names %s)%s",
+					pkAddr.GetHex(), senderAddr.GetHex(), pk.MainAddress.GetHex(), suppressedNote(skipped))
 			}
 			return false
-		}
-
-		// Self-registration pause exemption (incident 2026-09-08): a PURE
-		// REGISTRATION (Amount==0) of the key that DERIVES the sender identity,
-		// signed by that same key (signature slot == key slot), verifies even
-		// while its scheme is paused. This is safe under a broken scheme: the
-		// public key of an unregistered identity has never been published, so
-		// forging this transaction requires a preimage of the address hash, not
-		// a signature forgery. Without it, no identity derived from the paused
-		// scheme can ever be bootstrapped, freezing every participant who did
-		// not register before the pause.
-		//
-		// Only while the key is still UNPUBLISHED (not in the registry as of
-		// asOf): once registered, the preimage argument is gone and a forger
-		// of the paused scheme could re-sign this registration at will, each
-		// copy burning the victim's gas.
-		if !resolvedFromRegistry && !foreign && tx.isPureRegistration() && primary == pkPrimary &&
-			bytes.Equal(pkAddr.GetBytes(), senderAddr.GetBytes()) {
-			if primary {
-				effPaused = false
-			} else {
-				effPaused2 = false
-			}
 		}
 
 		// The enclosed key is DATA — the key being registered. What SIGNED the
@@ -982,7 +1000,73 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// storePubKeyImmediately(pk, senderAddr)
 	}
 	//logger.GetLogger().Println(sigName, sigName2, isPausedTmp, isPaused2Tmp)
-	return wallet.Verify(b, signature.GetBytes(), pkb, sigName, sigName2, effPaused, effPaused2)
+	if kind == txKindGenesis {
+		return verifyGenesisLegacySignature(b, signature.GetBytes(), pkb, sigName, sigName2, effPaused, effPaused2)
+	}
+	return wallet.Verify(msg, signature.GetBytes(), pkb, sigName, sigName2, effPaused, effPaused2)
+}
+
+// verifyGenesisLegacySignature is the legacy branch of VerifyGenesis: a
+// genesis transaction signs its bare hash (its signature is inside the config
+// digest the ChainTag comes from). Nothing else may verify a bare hash.
+func verifyGenesisLegacySignature(hash, sig, pubkey []byte, sigName, sigName2 string, isPaused, isPaused2 bool) bool {
+	return wallet.Verify(hash, sig, pubkey, sigName, sigName2, isPaused, isPaused2)
+}
+
+// policyRefusal judges the escrow/multisig settings a transaction carries
+// (stage 2C, spec section 4). A policy rides only on its own transaction: a
+// transfer to the sender itself, with no lock, no key and no approval -
+// never on a staking, reward, DEX, recovery or key-registration
+// transaction, where it used to be applied with the stake or ignored. Its
+// values are a policy (account.PolicyShapeRefusal: escrow or multisig, never
+// both, an escrow delay within MaxTransactionDelay - F-TX-04 - a multisig
+// threshold its distinct signers can reach). The account may not have a
+// policy in force; a pending one is replaced (CanBeModifiedAccount).
+//
+// A genesis transaction's policy applies to its RECIPIENT, in force from
+// height 0 (the sender is the genesis operator); the config is checked as a
+// whole when it is loaded (genesis.validateGenesisPolicies).
+//
+// Self only (QWID-2026-05): without it a third party could send a
+// zero-amount transfer naming a victim as recipient and impose an escrow
+// delay or an attacker-controlled multisig policy on an account it does not
+// own.
+func (tx *Transaction) policyRefusal(kind txKind) error {
+	if !tx.HasPolicyFields() {
+		return nil
+	}
+	d := tx.TxData
+	if err := account.PolicyShapeRefusal(d.EscrowTransactionsDelay, d.MultiSignNumber, d.MultiSignAddresses); err != nil {
+		return err
+	}
+	if d.LockedAmount != 0 || d.ReleasePerBlock != 0 {
+		return fmt.Errorf("a policy rides on no lock")
+	}
+	if len(d.Pubkey.GetBytes()) != 0 {
+		return fmt.Errorf("a policy rides on no key registration")
+	}
+	if tx.IsApproval() {
+		return fmt.Errorf("a policy rides on no multisig approval")
+	}
+	if _, err := account.IntDelegatedAccountFromAddress(d.Recipient); err == nil {
+		return fmt.Errorf("a policy rides on no staking, reward or DEX transaction")
+	}
+	if common.IsRecoveryAddress(d.Recipient) || d.Recipient.ByteValue == ([common.AddressLength]byte{}) {
+		return fmt.Errorf("a policy rides on no recovery transaction or contract deployment")
+	}
+	if kind == txKindGenesis {
+		if acc, ok := account.GetAccountByAddressBytes(d.Recipient.GetBytes()); ok && acc.PolicyInForce() {
+			return fmt.Errorf("genesis account %s already has a policy", d.Recipient.GetHex())
+		}
+		return nil
+	}
+	if !bytes.Equal(d.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
+		return fmt.Errorf("escrow/multisig policy may only be set on the sender's own account")
+	}
+	if !account.CanBeModifiedAccount(d.Recipient.GetBytes()) {
+		return fmt.Errorf("account %s has a policy in force and cannot be modified", d.Recipient.GetHex())
+	}
+	return nil
 }
 
 // nonceShapeError: a validator nonce has exactly one shape - OptData is the
@@ -991,11 +1075,20 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 // every policy field are zero. Its free fields used to let one validator sign
 // any number of distinct nonces for one height, each a block candidate to every
 // receiver (audit 2026-11-13).
+//
+// Nor may a nonce carry anything outside its signature (GENESIS-04):
+// OutputLogs and ContractAddress are serialized after the signature and
+// outside the hash. The nonce topic clears them on receipt, but a nonce
+// embedded in a block - an oracle proof or an attestation - is under the
+// block's body hash and cannot be cleared, so there they are a refusal.
 func nonceShapeError(tx Transaction) error {
 	const head = 8 + common.HashLength + 16
 	d := tx.TxData
 	if tx.TxParam.Nonce != 0 || tx.GasPrice != 0 || tx.GasUsage != 0 {
 		return fmt.Errorf("nonce number and gas must be zero")
+	}
+	if len(tx.OutputLogs) != 0 || tx.ContractAddress.ByteValue != [common.AddressLength]byte{} {
+		return fmt.Errorf("a nonce carries nothing outside its signature (output logs, contract address)")
 	}
 	if len(d.Pubkey.GetBytes()) != 0 || d.LockedAmount != 0 || d.ReleasePerBlock != 0 || d.EscrowTransactionsDelay != 0 ||
 		d.MultiSignNumber != 0 || len(d.MultiSignAddresses) != 0 ||
@@ -1049,24 +1142,63 @@ func (tx *Transaction) isPureRegistration() bool {
 	return tx.pureShape() && bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes())
 }
 
-// IsKeyRegistration reports whether the transaction is a pure registration
-// that actually carries a key - with or without a recovery commitment - the
-// only kind an identity without both keys may send. Exported so wallets
-// apply the same definition before sending.
-func (tx *Transaction) IsKeyRegistration() bool {
-	return len(tx.TxData.Pubkey.GetBytes()) > 0 && (tx.isPureRegistration() || tx.IsCommitmentRegistration())
+// IsPureRegistration is isPureRegistration for block application, which
+// tells the committed spare's own registration (never voidable) from a
+// vouched one by its shape (KEYS-13).
+func (tx *Transaction) IsPureRegistration() bool {
+	return tx.isPureRegistration()
 }
 
-// bootstrapBindsKey reports whether a key with no on-chain history may open the
-// identity that sent it. Only a key that DERIVES that address can: the address
-// is a hash of the key, so holding the key is itself the proof, and no other
-// claim a first key could make is backed by anything.
-//
-// In particular a spare key cannot open an account. Its address differs from
-// the identity by construction, so accepting it would mean believing the
-// transaction's own assertion about whose key it is.
-func bootstrapBindsKey(pkAddr, senderAddr common.Address) bool {
-	return bytes.Equal(pkAddr.GetBytes(), senderAddr.GetBytes())
+// voucherKeyAsOf is the registered key a vouched registration's signature is
+// verified under: the sender's newest key in force as of asOf in the
+// signature's slot, of the length of that slot's scheme (sigName, sigName2:
+// the parent's config).
+func voucherKeyAsOf(sender common.Address, primary bool, sigName, sigName2 string, asOf int64) (common.PubKey, error) {
+	scheme := sigName
+	if !primary {
+		scheme = sigName2
+	}
+	expLen, err := oqs.PubKeyLength(scheme)
+	if err != nil {
+		return common.PubKey{}, err
+	}
+	return pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, asOf)
+}
+
+// VoucherKeyAsOf is the key a vouched registration was authenticated with
+// when verified as of asOf under sigName, sigName2 - exactly the key Verify
+// checks its signature against. Block application reads it to give the new
+// key the slots of a young voidable voucher (KEYS-13,
+// pubkeys.InheritedSlots).
+func (tx *Transaction) VoucherKeyAsOf(sigName, sigName2 string, asOf int64) (common.PubKey, error) {
+	slot := tx.SignatureSlot()
+	if slot == 0 {
+		return common.PubKey{}, fmt.Errorf("transaction is not signed")
+	}
+	return voucherKeyAsOf(tx.GetSenderAddress(), slot == 1, sigName, sigName2, asOf)
+}
+
+// SignatureSlot is the slot of the transaction's signature: 1 for the
+// primary, 2 for the secondary (the signature's first byte), 0 without one.
+func (tx *Transaction) SignatureSlot() byte {
+	sig := tx.GetSignature().GetBytes()
+	if len(sig) == 0 {
+		return 0
+	}
+	if sig[0] == 0 {
+		return 1
+	}
+	return 2
+}
+
+// IsKeyRegistration reports whether the transaction is a registration that
+// actually carries a key - a pure registration, a commitment registration or
+// a vouched registration (KEYS-09) - the only kind an identity without spare
+// cover may send. Exported so wallets apply the same definition before
+// sending.
+func (tx *Transaction) IsKeyRegistration() bool {
+	return len(tx.TxData.Pubkey.GetBytes()) > 0 &&
+		(tx.isPureRegistration() || tx.IsCommitmentRegistration() || tx.IsVouchedRegistration())
 }
 
 // keyNamesSender reports whether an enclosed key claims the sender as its
@@ -1150,9 +1282,37 @@ func signingSchemeName(primary bool, sigName, sigName2 string) string {
 	return sigName2
 }
 
-func (tx *Transaction) Sign(w *wallet.Wallet, primary bool) error {
-	b := tx.GetHash()
-	sign, err := w.Sign(b.GetBytes(), primary)
+// SignTx signs an ordinary transaction: SigningMessage(KindTx, hash), bound
+// to this process's ChainTag (stage 2A). An error while the tag is unset.
+func (tx *Transaction) SignTx(w *wallet.Wallet, primary bool) error {
+	return tx.signTagged(w, primary, common.KindTx)
+}
+
+// SignNonce signs a validator nonce (an oracle proof or attestation once a
+// block embeds it): SigningMessage(KindNonce, hash).
+func (tx *Transaction) SignNonce(w *wallet.Wallet, primary bool) error {
+	return tx.signTagged(w, primary, common.KindNonce)
+}
+
+func (tx *Transaction) signTagged(w *wallet.Wallet, primary bool, kind string) error {
+	msg, err := common.SigningMessage(kind, tx.GetHash().GetBytes())
+	if err != nil {
+		return err
+	}
+	sign, err := w.Sign(msg, primary)
+	if err != nil {
+		return err
+	}
+	tx.Signature = *sign
+	return nil
+}
+
+// SignGenesisLegacy signs the bare transaction hash. Genesis preparation
+// only: a genesis transaction's signature is part of the config digest the
+// ChainTag is derived from, so it cannot sign over the tag. VerifyGenesis is
+// the only verifier that accepts it.
+func (tx *Transaction) SignGenesisLegacy(w *wallet.Wallet, primary bool) error {
+	sign, err := w.Sign(tx.GetHash().GetBytes(), primary)
 	if err != nil {
 		return err
 	}

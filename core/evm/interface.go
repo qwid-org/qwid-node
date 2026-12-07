@@ -30,7 +30,6 @@ type StateDB interface {
 	SubBalance(common.Address, *big.Int)
 	AddBalance(common.Address, *big.Int)
 	GetBalance(common.Address) *big.Int
-	RegisterNewToken(a common.Address, name string, symbol string, decimals uint8)
 	GetNonce(common.Address) uint64
 	SetNonce(common.Address, uint64)
 
@@ -72,8 +71,6 @@ type StateDB interface {
 
 	AddLog(*types.Log)
 	AddPreimage(common.Hash, []byte)
-
-	ForEachStorage(common.Address, func(common.Hash, common.Hash) bool) error
 }
 
 // CallContext provides a basic interface for the EVM calling conventions. The EVM

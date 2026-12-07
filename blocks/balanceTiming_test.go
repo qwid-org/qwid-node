@@ -60,7 +60,7 @@ func balanceOf(t *testing.T, a common.Address) int64 {
 
 func transferTx(t *testing.T, sender, recipient common.Address, amount int64, multiSignTx common.Hash, marker byte) transactionsDefinition.Transaction {
 	t.Helper()
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{

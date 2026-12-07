@@ -18,7 +18,7 @@ import (
 
 // specTx builds a decodable transaction with a synthetic full-length signature.
 func specTx(marker byte, gasPrice int64) transactionsDefinition.Transaction {
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{

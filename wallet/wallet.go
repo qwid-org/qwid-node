@@ -76,22 +76,34 @@ type Wallet struct {
 	// Argon2id key as the secret keys. The phrase is stored rather than the seed
 	// because PBKDF2 is one-way: from a seed the words cannot be shown again.
 	// omitempty keeps pre-existing wallet files byte-identical.
-	EncryptedMnemonic []byte             `json:"encrypted_mnemonic,omitempty"`
-	Iv                []byte             `json:"iv"`
-	KdfSalt           []byte             `json:"kdf_salt"`
-	HomePath          string             `json:"home_path"`
-	WalletNumber      uint8              `json:"wallet_number"`
-	MainAddress       common.Address     `json:"main_address"`
-	SigName           string             `json:"sig_name"`
-	SigName2          string             `json:"sig_name_2"`
-	Account1          Account            `json:"account_1"`
-	Account2          Account            `json:"account_2"`
-	Accounts          map[string]Account `json:"accounts"`
+	EncryptedMnemonic []byte         `json:"encrypted_mnemonic,omitempty"`
+	Iv                []byte         `json:"iv"`
+	KdfSalt           []byte         `json:"kdf_salt"`
+	HomePath          string         `json:"home_path"`
+	WalletNumber      uint8          `json:"wallet_number"`
+	MainAddress       common.Address `json:"main_address"`
+	// IdentityKeys are the key ids of the slot-1 and slot-2 keys the wallet
+	// was created (or restored) with; MainAddress is their
+	// common.IdentityAddress (stage 2B). Kept in the file and never
+	// recomputed after a scheme change: the address commits to these two
+	// keys, whatever keys the wallet signs with later.
+	IdentityKeys [2]common.Address  `json:"identity_keys"`
+	SigName      string             `json:"sig_name"`
+	SigName2     string             `json:"sig_name_2"`
+	Account1     Account            `json:"account_1"`
+	Account2     Account            `json:"account_2"`
+	Accounts     map[string]Account `json:"accounts"`
 
 	// legacyKeys: loaded from a file without kdf_salt, so legacy AES-CTR
 	// ciphertexts may still be present until the load path re-stores it
 	// (S5-04).
 	legacyKeys bool
+
+	// migration is the move of a legacy file to its identity address this
+	// load performed (AddressMigration), nil otherwise. Never marshalled.
+	migration *AddressMigration
+	// replacedBackup is the copy the last write kept of the file it replaced.
+	replacedBackup string
 
 	// mu guards the live key material (Account{1,2}.signer / .secretKey and the
 	// scheme names) against concurrent Sign / Wipe / scheme-change rewrites
@@ -113,12 +125,17 @@ func InitActiveWallet(walletNumber uint8, password string, sigName, sigName2 str
 	w, err := LoadJSON(walletNumber, password, sigName, sigName2)
 	activeWallet = w
 	if err != nil {
-		logger.GetLogger().Println("wrong password", err)
+		logger.GetLogger().Println("cannot load wallet", walletNumber, ":", err)
+		fmt.Fprintf(os.Stderr, "cannot load wallet %d: %v\n", walletNumber, err)
 		os.Exit(1)
 	}
 	if activeWallet == nil {
 		logger.GetLogger().Println("failed to load wallet")
 		os.Exit(1)
+	}
+	if m := activeWallet.AddressMigration(); m != nil {
+		// Command-line tools and the node: say it on the terminal too, once.
+		fmt.Println(m.Notice())
 	}
 }
 
@@ -729,7 +746,6 @@ func (w *Wallet) RestoreSecretKeyFromMnemonic(mnemonic string, primary bool) err
 	w.EncryptedMnemonic = enc
 	w.Account1 = acc1
 	w.Account2 = acc2
-	w.MainAddress = w.Account1.Address
 	// Rebuild the per-scheme key archive from scratch. Whatever was in it before
 	// belongs to the identity this restore just replaced (or to another wallet
 	// entirely) and the new phrase does not derive it; leaving it would put two
@@ -742,11 +758,31 @@ func (w *Wallet) RestoreSecretKeyFromMnemonic(mnemonic string, primary bool) err
 	// the wallet's identity.)
 	w.Accounts = map[string]Account{w.SigName2: acc2}
 	w.Accounts[w.SigName] = acc1
-	// Realigns role metadata (Primary flags, PublicKey.MainAddress) across both
-	// accounts with the new MainAddress — the same fix-up loadKeys applies after
-	// reading a wallet off disk, so a restored wallet matches its reloaded form.
-	w.normalizeAccountRoles()
+	// The identity is the pair of keys the phrase derives under the wallet's
+	// schemes; SetIdentityFromAccounts also realigns role metadata (Primary
+	// flags, PublicKey.MainAddress) across both accounts - the same fix-up
+	// loadKeys applies after reading a wallet off disk, so a restored wallet
+	// matches its reloaded form.
+	w.SetIdentityFromAccounts()
 	return nil
+}
+
+// SetIdentityFromAccounts makes the wallet's two current keys its identity
+// keys and MainAddress their common.IdentityAddress, and has both keys name
+// it (stage 2B, design section 1). Called when a wallet is created or
+// restored - never after a scheme change, which leaves the identity as it
+// was. The address does not depend on which scheme is paused: an account
+// opens with either key.
+func (w *Wallet) SetIdentityFromAccounts() {
+	w.normalizeAccountRoles()
+	// Key ids are 20-byte values: the slot flag is not part of them (and a
+	// JSON round trip of an Address does not keep it).
+	w.IdentityKeys = [2]common.Address{
+		{ByteValue: w.Account1.Address.ByteValue, Primary: true},
+		{ByteValue: w.Account2.Address.ByteValue, Primary: true},
+	}
+	w.MainAddress = common.IdentityAddress(w.Account1.Address, w.Account2.Address)
+	w.normalizeAccountRoles()
 }
 
 // setArchivedAccount records acc as the per-scheme archive entry for sigName,
@@ -784,7 +820,34 @@ func (w *Wallet) normalizeAccountRoles() {
 	w.Account2.secretKey.Primary = false
 }
 
+// StoreJSON writes the wallet file. When the file on disk holds a key, or a
+// recovery phrase, that the new content lacks (a restore, a recreate, a new
+// wallet over an occupied number), a copy of it is kept first
+// (wallet<n>.json.pre-replace-<time>, ReplacedFileBackup); if the copy cannot
+// be made nothing is written. A re-save of the same keys copies nothing.
 func (w *Wallet) StoreJSON() error {
+	return w.storeJSON("pre-replace", false)
+}
+
+// StoreJSONReplacing writes the wallet file after keeping a copy of the file
+// it replaces, if one exists, labelled label, whatever it holds. It returns
+// the copy's path ("" when there was no file). For tools that knowingly
+// replace a wallet (cmd/generateNewWallet's confirmed overwrite,
+// cmd/resetWallet).
+func (w *Wallet) StoreJSONReplacing(label string) (string, error) {
+	if err := w.storeJSON(label, true); err != nil {
+		return "", err
+	}
+	return w.replacedBackup, nil
+}
+
+// ReplacedFileBackup is the copy the last write of this wallet kept of the
+// file it replaced, "" when it kept none.
+func (w *Wallet) ReplacedFileBackup() string {
+	return w.replacedBackup
+}
+
+func (w *Wallet) storeJSON(backupLabel string, alwaysBackup bool) error {
 	// Exclusive lock: StoreJSON re-encrypts and rewrites Account{1,2}.
 	// EncryptedSecretKey and the archive map, which must not race a concurrent
 	// scheme-change rewrite or Wipe (QWID-2026-18). It is never called while this
@@ -912,6 +975,17 @@ func (w *Wallet) StoreJSON() error {
 		logger.GetLogger().Println(err)
 		return err
 	}
+	// The test write guard runs before anything is created on disk.
+	if err := checkWrite(walletFile + ".json"); err != nil {
+		return err
+	}
+	// Never replace a file holding keys this content lacks without a copy.
+	w.replacedBackup = ""
+	backup, err := backupBeforeReplacing(walletFile+".json", w, backupLabel, alwaysBackup)
+	if err != nil {
+		return err
+	}
+	w.replacedBackup = backup
 	// Create wallet directory if it doesn't exist (0700: owner-only, CW-H3)
 	if err := os.MkdirAll(w.HomePath, 0700); err != nil {
 		return err
@@ -940,6 +1014,9 @@ func (w *Wallet) StoreJSON() error {
 // rename itself is durable. On any error the temp file is removed and the
 // existing destination is left untouched.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	if err := checkWrite(path); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
 	// os.CreateTemp creates the file 0600, so there is no window in which the
 	// wallet material is world-readable.
@@ -1005,7 +1082,7 @@ func LoadJSONFromDir(walletDir string, walletNumber uint8, password string, sigN
 	}
 	w.HomePath = walletDir
 	w.WalletNumber = walletNumber
-	return loadWalletFromStruct(&w, walletDir, password, sigName, sigName2)
+	return loadWalletFromStruct(&w, walletFile, walletDir, password, sigName, sigName2, nil)
 }
 
 // LoadJSON if height >= 0 current wallet will be replaced by latest but not larger than height
@@ -1026,10 +1103,18 @@ func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*W
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, err
 	}
-	return loadWalletFromStruct(&w, homePath, password, sigName, sigName2)
+	// The file read is the file written back, whatever wallet_number it states.
+	w.HomePath = homePath
+	w.WalletNumber = walletNumber
+	return loadWalletFromStruct(&w, walletFile, homePath, password, sigName, sigName2, nil)
 }
 
-func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 string) (*Wallet, error) {
+// loadWalletFromStruct unlocks a wallet read from srcFile and stores it back.
+// fill, when not nil, runs once the password and seed are set and before the
+// identity check (CompleteIdentityKeys adds a missing key there). A file
+// without identity keys is moved to the identity of its two stored keys,
+// after a copy of srcFile is kept (stage 2B).
+func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigName2 string, fill func(*Wallet) error) (*Wallet, error) {
 	// A file without a kdf_salt predates the Argon2id migration and may hold
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
@@ -1052,6 +1137,24 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 		}
 	}
 
+	if fill != nil {
+		if err := fill(w); err != nil {
+			return nil, err
+		}
+	}
+	// The identity: checked here for a file that names it. A legacy file
+	// (no identity keys) takes it from the two keys the load ENDS with -
+	// after the scheme-change branches below - which are the keys it signs
+	// with on this chain (final review client I1: the identity of stored
+	// keys of schemes the chain does not use could never be opened). Never
+	// recomputed afterwards.
+	legacy := zeroIdentityKeys(w.IdentityKeys)
+	if !legacy {
+		if err := w.migrateToIdentity(); err != nil {
+			return nil, err
+		}
+	}
+
 	// Follow a change of the PRIMARY scheme regardless of its pause state, for
 	// the same reason as the spare branch below — and here it is not merely a
 	// missed update but a deadlock. A primary replacement can only be voted in
@@ -1061,6 +1164,9 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 	// sign anything once the pause lifted. The wallet kept the superseded key and
 	// looked healthy while being unable to act.
 	if w.SigName != sigName {
+		if legacy {
+			w.keepStoredKeyInArchive(w.SigName, w.Account1)
+		}
 		w.SigName = sigName
 		// The seed outranks the per-scheme key archive, and is consulted FIRST.
 		// For a seeded wallet the phrase defines the identity: derivation is
@@ -1090,6 +1196,9 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 			// key archive can itself go stale across reloads, a separate,
 			// pre-existing issue), so lead with that and mention a file backup
 			// only as a secondary option.
+			if legacy {
+				return nil, w.legacyWithoutChainKeyError("primary", sigName, sigName2)
+			}
 			return nil, fmt.Errorf("the network switched primary signature scheme to %q, but this wallet has neither a stored key for %q nor a recovery phrase to derive one from; restore this wallet from its 24-word recovery phrase (preferred), or from a wallet-file backup taken after a %q key was already present", sigName, sigName, sigName)
 		}
 	}
@@ -1099,6 +1208,9 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 	// spare — and the spare's key must already be registered on-chain before the
 	// primary can be paused, which is the one moment the spare is needed.
 	if w.SigName2 != sigName2 {
+		if legacy {
+			w.keepStoredKeyInArchive(w.SigName2, w.Account2)
+		}
 		w.SigName2 = sigName2
 		// Seed first — see the matching comment in the primary branch above.
 		if w.HasSeed() {
@@ -1114,7 +1226,17 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 			copy(w.Account2.EncryptedSecretKey[:], a.EncryptedSecretKey[:])
 		} else {
 			// See the matching comment in the primary branch above.
+			if legacy {
+				return nil, w.legacyWithoutChainKeyError("secondary", sigName, sigName2)
+			}
 			return nil, fmt.Errorf("the network switched secondary signature scheme to %q, but this wallet has neither a stored key for %q nor a recovery phrase to derive one from; restore this wallet from its 24-word recovery phrase (preferred), or from a wallet-file backup taken after a %q key was already present", sigName2, sigName2, sigName2)
+		}
+	}
+
+	// A legacy file: the identity of the keys the load ended with.
+	if legacy {
+		if err := w.migrateToIdentity(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1193,37 +1315,15 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 	w.Account1.PublicKey.Primary = true
 	w.Account2.PublicKey.Primary = false
 
-	// Ensure MainAddress is set correctly
-	zeroAddr := make([]byte, common.AddressLength)
-	account1HasAddress := !bytes.Equal(w.Account1.Address.GetBytes(), zeroAddr)
-	account2HasAddress := !bytes.Equal(w.Account2.Address.GetBytes(), zeroAddr)
-
-	if bytes.Equal(w.MainAddress.GetBytes(), zeroAddr) {
-		// MainAddress is empty - set from whichever account has an address
-		if account1HasAddress {
-			w.MainAddress = w.Account1.Address
-			logger.GetLogger().Println("MainAddress was empty, set from Account1.Address:", w.MainAddress.GetHex())
-		} else if account2HasAddress {
-			w.MainAddress = w.Account2.Address
-			logger.GetLogger().Println("MainAddress was empty, set from Account2.Address:", w.MainAddress.GetHex())
+	// MainAddress is the identity of IdentityKeys (checked or set above).
+	// After a signature-scheme change Account1/Account2 hold keys of the new
+	// schemes, whose ids are not identity keys: that is the normal state, and
+	// the address does not follow them.
+	for i, acc := range []Account{w.Account1, w.Account2} {
+		if len(acc.PublicKey.GetBytes()) > 0 && acc.Address.ByteValue != w.IdentityKeys[i].ByteValue {
+			logger.GetLogger().Printf("slot %d signs with key %s, not the identity key %s it was created with (a scheme change since)",
+				i+1, acc.Address.GetHex(), w.IdentityKeys[i].GetHex())
 		}
-	} else if account1OK && account1HasAddress && !bytes.Equal(w.MainAddress.GetBytes(), w.Account1.Address.GetBytes()) {
-		// Report the difference, but do NOT repoint MainAddress at Account1.
-		//
-		// MainAddress is the wallet's stable identity: public keys are
-		// registered UNDER it (pubkeys.AddPubKeyToAddress) and looked up by it,
-		// and the operator's stake is held against it. After a signature-scheme
-		// change Account1 legitimately holds a key of the NEW scheme, whose
-		// address differs — that is the normal state, not a fault. Following it
-		// here silently moved the wallet to a fresh identity, orphaning every
-		// key already registered under the old one along with the stake.
-		//
-		// A restore from a recovery phrase, where the identity really does
-		// change, sets MainAddress itself in RestoreSecretKeyFromMnemonic's
-		// atomic commit; it does not rely on this branch.
-		logger.GetLogger().Println("MainAddress differs from Account1.Address (normal after a signature-scheme change):")
-		logger.GetLogger().Println("  MainAddress (identity, keys registered under it):", w.MainAddress.GetHex())
-		logger.GetLogger().Println("  Account1.Address (current primary-scheme key):", w.Account1.Address.GetHex())
 	}
 
 	// Ensure MainAddress is set on PublicKeys (may be empty from older wallet JSON)
@@ -1236,6 +1336,23 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 	w.Account2.secretKey.Primary = false
 
 	w.HomePath = homePath
+	// A file from before the Argon2id salt: archived keys that are not live
+	// in memory keep their AES-CTR ciphertext through StoreJSON, and once this
+	// load sets legacyKeys false nothing could decrypt them again. Re-encrypt
+	// them now, in memory; the copy below is still taken from disk.
+	if w.legacyKeys {
+		w.reencryptLegacyArchive()
+	}
+	// A legacy file is copied before it is rewritten under its identity: if
+	// the copy cannot be made, nothing is written and the load fails.
+	var migrationBackup string
+	if w.migration != nil {
+		b, err := backupWalletFile(srcFile, "pre-identity")
+		if err != nil {
+			return nil, err
+		}
+		migrationBackup = b
+	}
 	// QWID-2026-04 (annex): propagate the persist error instead of discarding
 	// it. On a scheme-change load branch a newly derived key exists only in
 	// memory until this write lands; swallowing the error left the wallet
@@ -1250,6 +1367,10 @@ func loadWalletFromStruct(w *Wallet, homePath, password, sigName, sigName2 strin
 		return nil, err
 	}
 	w.legacyKeys = false // re-stored in GCM under the Argon2id key
+	if w.migration != nil {
+		w.migration.Backup = migrationBackup
+		logger.GetLogger().Println(w.migration.Notice())
+	}
 	logger.GetLogger().Println("MainAddress:", w.MainAddress.GetHex())
 	return w, nil
 }
@@ -1283,6 +1404,7 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 		HomePath:     w.HomePath,
 		WalletNumber: w.WalletNumber,
 		MainAddress:  w.MainAddress,
+		IdentityKeys: w.IdentityKeys,
 		SigName:      w.SigName,
 		SigName2:     w.SigName2,
 		Account1:     w.Account1,

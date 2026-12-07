@@ -42,9 +42,9 @@ func testIdentity(t *testing.T, b byte) common.Address {
 // carrying its derived address, as ProcessBlockPubKey hands it on.
 func testKey(t *testing.T, identity common.Address, keyByte byte, primary bool) common.PubKey {
 	t.Helper()
-	n := common.PubKeyLength2(false)
+	n := common.PubKeyLength2()
 	if primary {
-		n = common.PubKeyLength(false)
+		n = common.PubKeyLength()
 	}
 	kb := make([]byte, n)
 	for i := range kb {
@@ -68,7 +68,7 @@ func TestS306_RegistryAnswersAsOfHeight(t *testing.T) {
 	withTempRegistry(t)
 	id := testIdentity(t, 0x11)
 	pk := testKey(t, id, 0x22, false)
-	if err := registerPubKeyAtHeight(pk, 5); err != nil {
+	if err := registerPubKeyAtHeight(pk, 5, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	d := pk.Address.GetBytes()
@@ -98,10 +98,10 @@ func TestS306_DuplicateRegistrationKeepsOriginalHeight(t *testing.T) {
 	withTempRegistry(t)
 	id := testIdentity(t, 0x33)
 	pk := testKey(t, id, 0x44, false)
-	if err := registerPubKeyAtHeight(pk, 5); err != nil {
+	if err := registerPubKeyAtHeight(pk, 5, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register at 5: %v", err)
 	}
-	if err := registerPubKeyAtHeight(pk, 9); err != nil {
+	if err := registerPubKeyAtHeight(pk, 9, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("re-register at 9: %v", err)
 	}
 	if h := pubkeys.RegistrationHeight(pk.Address.GetBytes()); h != 5 {
@@ -120,7 +120,7 @@ func TestS306_RewindDropsRegistrationHeight(t *testing.T) {
 	withTempRegistry(t)
 	id := testIdentity(t, 0x55)
 	pk := testKey(t, id, 0x66, false)
-	if err := registerPubKeyAtHeight(pk, 9); err != nil {
+	if err := registerPubKeyAtHeight(pk, 9, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	UnregisterPubKeysAtHeight(9)
@@ -128,7 +128,7 @@ func TestS306_RewindDropsRegistrationHeight(t *testing.T) {
 		t.Fatal("the registration height must go with the key")
 	}
 	// Registered again later, the key gets its new height, not genesis.
-	if err := registerPubKeyAtHeight(pk, 12); err != nil {
+	if err := registerPubKeyAtHeight(pk, 12, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("re-register: %v", err)
 	}
 	if h := pubkeys.RegistrationHeight(pk.Address.GetBytes()); h != 12 {
@@ -141,10 +141,10 @@ func TestS306_RewindDropsRegistrationHeight(t *testing.T) {
 func TestS306_OperatorKeysAsOfParent(t *testing.T) {
 	withTempRegistry(t)
 	id := testIdentity(t, 0x77)
-	if err := registerPubKeyAtHeight(testKey(t, id, 0x01, true), 2); err != nil {
+	if err := registerPubKeyAtHeight(testKey(t, id, 0x01, true), 2, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register primary: %v", err)
 	}
-	if err := registerPubKeyAtHeight(testKey(t, id, 0x02, false), 6); err != nil {
+	if err := registerPubKeyAtHeight(testKey(t, id, 0x02, false), 6, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register secondary: %v", err)
 	}
 	if pubkeys.HasOperatorKeysAsOf(id, 5) {

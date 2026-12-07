@@ -30,8 +30,8 @@ func TestGasEstimateAndMinimum(t *testing.T) {
 	}
 
 	dex := Transaction{TxData: TxData{Recipient: common.GetDelegatedAccountAddress(600), OptData: make([]byte, 20)}}
-	if dex.MinGasUsage() != 30000+20*100+common.DexTokenCallGas {
-		t.Fatalf("a DEX operation must pay for its token call: min=%d", dex.MinGasUsage())
+	if dex.MinGasUsage() != 30000+20*100+common.DexTokenCallGas+common.DexViewsPerOrder*common.ImplicitViewGas {
+		t.Fatalf("a DEX operation must pay for its token call and its two balance views: min=%d", dex.MinGasUsage())
 	}
 	if dex.GasUsageEstimate() != dex.MinGasUsage() {
 		t.Fatalf("DEX estimate needs no headroom: %d", dex.GasUsageEstimate())

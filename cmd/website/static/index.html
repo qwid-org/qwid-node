@@ -217,6 +217,13 @@
                 <span id="email-banner-text"></span>
                 <button class="btn-secondary" id="email-banner-btn" onclick="resendVerification()"></button>
             </div>
+            <div id="keys-banner" class="alert alert-error hidden" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <span id="keys-banner-text"></span>
+                <span style="display:flex;gap:8px;align-items:center">
+                    <input type="password" id="keys-complete-password" placeholder="Your password" autocomplete="current-password">
+                    <button class="btn-secondary" onclick="completeWallet()">Complete wallet</button>
+                </span>
+            </div>
             <!-- Dashboard -->
             <div id="panel-dashboard" class="panel active">
                 <div class="card">
@@ -285,14 +292,16 @@
                         <input type="number" id="send-amount" placeholder="0.00" step="0.00000001" min="0">
                     </div>
                     <div class="checkbox-group">
-                        <input type="checkbox" id="send-pubkey">
-                        <label for="send-pubkey">Register my public key (opens the account; done automatically on your first transaction - recipient and amount are ignored)</label>
-                    </div>
-                    <div class="checkbox-group">
                         <input type="checkbox" id="send-primary" checked>
                         <label for="send-primary">Use primary encryption</label>
                     </div>
                     <button class="btn-primary" onclick="sendTransaction()">Send Transaction</button>
+                </div>
+                <div class="card">
+                    <h3>Register key</h3>
+                    <div id="regkey-alert"></div>
+                    <p>A public key travels only in a key registration. Your account is opened automatically before your first transaction; use this to open it now, or to register your second key so it can sign. Fee only.</p>
+                    <button class="btn-primary" onclick="registerKey()">Register key</button>
                 </div>
             </div>
 
@@ -585,13 +594,24 @@ async function login() {
     const password = document.getElementById('auth-password').value;
     if (!username || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
     try {
-        const data = await api('/api/login', {
+        let data = await api('/api/login', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({username, password})
         });
+        // A wallet with one key (address rules changed): completed only
+        // after the user agrees, because its address changes.
+        if (data.keysIncomplete && confirm(data.completionNotice + '\n\nComplete the wallet now?')) {
+            data = await api('/api/login', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({username, password, completeWallet: true})
+            });
+        }
         currentUser = {username: data.username, address: data.address,
-            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid};
+            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid,
+            keysIncomplete: !!data.keysIncomplete, completionNotice: data.completionNotice};
+        if (data.migrationNotice) { alert(data.migrationNotice); }
         enterApp();
     } catch(e) {
         setAlert('auth-alert', e.message, true);
@@ -630,10 +650,44 @@ async function checkSession() {
     try {
         const data = await api('/api/session');
         currentUser = {username: data.username, address: data.address,
-            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid};
+            email: data.email, emailVerified: data.emailVerified, welcomePaid: data.welcomePaid,
+            keysIncomplete: !!data.keysIncomplete, completionNotice: data.completionNotice};
         enterApp();
     } catch(e) {
         // Not logged in
+    }
+}
+
+// A wallet with one key (address rules changed): the same consent step as at
+// login, from the banner. The password is needed to complete the wallet; it
+// goes only to /api/login, as at login.
+function updateKeysBanner() {
+    const banner = document.getElementById('keys-banner');
+    if (!currentUser || !currentUser.keysIncomplete) { banner.classList.add('hidden'); return; }
+    document.getElementById('keys-banner-text').textContent =
+        'Your wallet holds one key: you can see your account but not send until you complete it.';
+    banner.classList.remove('hidden');
+}
+
+async function completeWallet() {
+    const pw = document.getElementById('keys-complete-password');
+    if (!pw.value) { showMessage('Enter your password to complete the wallet', true); return; }
+    if (!confirm(currentUser.completionNotice + '\n\nComplete the wallet now?')) { return; }
+    try {
+        const data = await api('/api/login', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({username: currentUser.username, password: pw.value, completeWallet: true})
+        });
+        pw.value = '';
+        Object.assign(currentUser, {address: data.address, keysIncomplete: !!data.keysIncomplete,
+            completionNotice: data.completionNotice});
+        if (data.migrationNotice) { alert(data.migrationNotice); }
+        updateKeysBanner();
+        loadDashboard();
+    } catch(e) {
+        pw.value = '';
+        showMessage(e.message, true);
     }
 }
 
@@ -642,6 +696,7 @@ function enterApp() {
     document.getElementById('app-screen').classList.remove('hidden');
     document.getElementById('user-btn').textContent = currentUser.username;
     updateEmailBanner();
+    updateKeysBanner();
     loadDashboard();
     statsInterval = setInterval(loadStats, 10000);
 }
@@ -739,6 +794,13 @@ async function loadAccount() {
         if (data.stakingDetails && data.stakingDetails.length > 0) {
             data.stakingDetails.forEach(d => {
                 details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>Rewards: ${d.rewards.toFixed(8)}</span></div>`;
+                // Stage 2C: the operator with a recorded change, and whose each lock is.
+                if (d.operatorNote) {
+                    details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
+                }
+                (d.locks || []).forEach(l => {
+                    details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">Locked ${l.remaining.toFixed(8)} QWD, fully released at block ${escapeHtml(l.releasedAt)} - ${l.own ? 'your own lock' : escapeHtml(l.note)}</div>`;
+                });
             });
         }
     } catch(e) {
@@ -758,22 +820,17 @@ function copyAddress() {
 async function sendTransaction() {
     const recipient = document.getElementById('send-recipient').value.trim();
     const amount = parseFloat(document.getElementById('send-amount').value);
-    const includePubKey = document.getElementById('send-pubkey').checked;
     const usePrimary = document.getElementById('send-primary').checked;
 
-    // "Include public key" sends only the key registration that opens the
-    // account; recipient and amount do not apply to it.
-    if (!includePubKey) {
-        if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
-        if (!amount || amount <= 0) { setAlert('send-alert', 'Enter valid amount', true); return; }
-    }
+    if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
+    if (!amount || amount <= 0) { setAlert('send-alert', 'Enter valid amount', true); return; }
     setAlert('send-alert', '');
 
     try {
         const data = await api('/api/send', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({recipient, amount, includePubKey, usePrimaryEncryption: usePrimary})
+            body: JSON.stringify({recipient, amount, usePrimaryEncryption: usePrimary})
         });
         setAlert('send-alert', (data.message || 'Transaction sent!') + ' Hash: ' + data.txHash, false);
         document.getElementById('send-amount').value = '';
@@ -783,12 +840,22 @@ async function sendTransaction() {
     }
 }
 
+// --- Register key ---
+async function registerKey() {
+    setAlert('regkey-alert', '');
+    try {
+        const data = await api('/api/register-key', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+        setAlert('regkey-alert', data.message + ' Hash: ' + data.txHash, false);
+    } catch(e) {
+        setAlert('regkey-alert', e.message, true);
+    }
+}
+
 // --- Staking ---
 async function executeStaking() {
     const action = document.getElementById('stk-action').value;
     const delegatedAccount = document.getElementById('stk-delegated').value.trim();
     const amount = parseFloat(document.getElementById('stk-amount').value);
-    const includePubKey = false; // the key is registered automatically (account opening)
     const usePrimary = document.getElementById('stk-primary').checked;
 
     if (!amount || amount <= 0) { setAlert('staking-alert', 'Enter valid amount', true); return; }
@@ -798,7 +865,7 @@ async function executeStaking() {
         const data = await api('/api/staking/execute', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({action, delegatedAccount, amount, includePubKey, usePrimaryEncryption: usePrimary})
+            body: JSON.stringify({action, delegatedAccount, amount, usePrimaryEncryption: usePrimary})
         });
         setAlert('staking-alert', 'Staking tx sent! Hash: ' + data.txHash, false);
         loadAccount();

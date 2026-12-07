@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -15,6 +16,10 @@ import (
 )
 
 var StatsLabel *widgets.QLabel
+
+// qtValsCache keeps the node's VALS reply one block interval: the account
+// page refreshes more often and VALS walks every delegated account.
+var qtValsCache = keyactions.NewReplyCache(keyactions.BlockInterval, keyactions.ValidVALS)
 var MainWallet *wallet.Wallet
 
 func UpdateAccountStats() {
@@ -80,44 +85,26 @@ func UpdateAccountStats() {
 	rewards := 0.0
 	uncRewards := 0.0
 	locks := 0.0
-	var stakeAccs [256]account.StakingAccount
 	if MainWallet.Check() == false {
 		return
 	}
-	// One ACCS call returns the stake across all delegated accounts at once.
+	// One ACCS call returns the stake across all delegated accounts at once;
+	// VALS names each account's operator and a recorded change (stage 2C).
 	inb = append([]byte("ACCS"), MainWallet.MainAddress.GetBytes()...)
 	clientrpc.InRPC <- SignMessage(inb)
 	re = <-clientrpc.OutRPC
 	if string(re) == "Timeout" {
 		return
 	}
-	if len(re) >= 4 {
-		count := int(common.GetInt32FromByte(re[:4]))
-		b := re[4:]
-		for j := 0; j < count; j++ {
-			blob, rest, uerr := common.BytesWithLenToBytes(b)
-			if uerr != nil {
-				break
-			}
-			b = rest
-			if len(blob) < 8 {
-				continue
-			}
-			var sa account.StakingAccount
-			if uerr := sa.Unmarshal(blob[:len(blob)-8]); uerr != nil {
-				continue
-			}
-			da := common.Address{}
-			da.Init(sa.DelegatedAccount[:])
-			id, uerr := account.IntDelegatedAccountFromAddress(da)
-			if uerr != nil || id <= 0 || id >= 256 {
-				continue
-			}
-			stakeAccs[id] = sa
-			stake += account.Int64toFloat64(sa.StakedBalance)
-			rewards += account.Int64toFloat64(sa.StakingRewards)
-			locks += account.Int64toFloat64(common.GetInt64FromByte(blob[len(blob)-8:]))
-		}
+	ops, verr := keyactions.ParseVALS(qtValsCache.Get(func() []byte { return nodeCall([]byte("VALS")) }))
+	if verr != nil {
+		ops = nil
+	}
+	positions := keyactions.StakePositions(re, st.Height, ops)
+	for _, p := range positions {
+		stake += account.Int64toFloat64(p.Staked)
+		rewards += account.Int64toFloat64(p.Rewards)
+		locks += account.Int64toFloat64(p.Locked)
 	}
 
 	txt += fmt.Sprintln("\n\nYour Address:", MainWallet.MainAddress.GetHex())
@@ -129,18 +116,11 @@ func UpdateAccountStats() {
 	//txt += fmt.Sprintf("Unconfirmed staked amount: %18.8f QWD\n", uncStake)
 	txt += fmt.Sprintf("Rewards amount: %18.8f QWD\n", rewards)
 	//txt += fmt.Sprintf("Unconfirmed rewards amount: %18.8f QWD\n", uncRewards)
-	txt += fmt.Sprintf("\nStaking details:\n")
-	for i, acc := range stakeAccs {
-		if acc.StakedBalance == 0 && acc.StakingRewards == 0 {
-			continue
-		}
-		a := common.Address{}
-		a.Init(acc.DelegatedAccount[:])
-
-		txt += fmt.Sprintf("Delegated Address: %v\n", a.GetHex())
-		txt += fmt.Sprintf("Staked: %v = %v\n", i, account.Int64toFloat64(acc.StakedBalance))
-		txt += fmt.Sprintf("Rewards: %v = %v\n", i, account.Int64toFloat64(acc.StakingRewards))
+	if pp := pendingPolicyText(acc); pp != "" {
+		txt += "\n" + pp + "\n"
 	}
+	txt += fmt.Sprintf("\nStaking details:\n")
+	txt += stakingDetailsText(positions)
 	StatsLabel.SetText(txt)
 	//txt2 := ""
 	//if lastSt.Heights == 0 {

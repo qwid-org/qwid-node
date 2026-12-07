@@ -84,26 +84,6 @@ func TestAdjustShiftInPastInReset(t *testing.T) {
 	})
 }
 
-func TestRevertVMToBlockHeight(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-
-	t.Run("revert to zero height", func(t *testing.T) {
-		result := RevertVMToBlockHeight(0)
-		assert.True(t, result)
-	})
-
-	t.Run("revert to positive height", func(t *testing.T) {
-		result := RevertVMToBlockHeight(10)
-		assert.True(t, result)
-	})
-
-	t.Run("revert to negative height", func(t *testing.T) {
-		result := RevertVMToBlockHeight(-1)
-		assert.True(t, result)
-	})
-}
-
 func TestQUITAtomicBool(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()

@@ -52,11 +52,16 @@ func newTestWallet(t *testing.T, number uint8) *wallet.Wallet {
 
 // signRequest is byte-for-byte what wallet.SignRPCRequest (behind every
 // client's SignMessage) does for an operation that needs verification:
-// length-prefix the line, add a replay guard, sign both, append the signature.
+// length-prefix the line, add a replay guard, sign both (bound to the chain
+// tag, wallet.RPCSigningMessage), append the signature.
 func signRequest(t *testing.T, w *wallet.Wallet, line []byte, primary bool) []byte {
 	t.Helper()
 	msg := append(common.BytesToLenAndBytes(line), common.NewRPCGuard()...)
-	sign, err := w.Sign(msg, primary)
+	signed, err := wallet.RPCSigningMessage(msg)
+	if err != nil {
+		t.Fatalf("signing failed: %v", err)
+	}
+	sign, err := w.Sign(signed, primary)
 	if err != nil {
 		t.Fatalf("signing failed: %v", err)
 	}
@@ -140,11 +145,11 @@ func TestSecondarySchemeIsAcceptedOnlyWhileThePrimaryIsPaused(t *testing.T) {
 	}
 
 	// Pause the primary: the spare takes over and must authenticate.
-	common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(false),
-		common.PrivateKeyLength(), common.SignatureLength(false), true, true)
+	common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(),
+		common.PrivateKeyLength(), common.SignatureLength(), true, true)
 	t.Cleanup(func() {
-		common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(false),
-			common.PrivateKeyLength(), common.SignatureLength(false), false, true)
+		common.GetEncryptionConfigInstance().SetEncryption(common.SigName(), common.PubKeyLength(),
+			common.PrivateKeyLength(), common.SignatureLength(), false, true)
 	})
 
 	reply = localCall(t, user, append([]byte("PEND"), user.MainAddress.GetBytes()...), false)

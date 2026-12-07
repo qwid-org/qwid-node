@@ -46,7 +46,7 @@ func TestPubKeyCacheReflectsAReWrite(t *testing.T) {
 	withPubKeyCacheDB(t)
 
 	first, second := identity(t, 0x10), identity(t, 0x50)
-	keyBytes := make([]byte, common.PubKeyLength(false))
+	keyBytes := make([]byte, common.PubKeyLength())
 	for i := range keyBytes {
 		keyBytes[i] = byte(i % 251)
 	}
@@ -87,7 +87,7 @@ func TestPubKeyCacheReflectsAReWrite(t *testing.T) {
 func TestPubKeyCacheIsolatesCallers(t *testing.T) {
 	withPubKeyCacheDB(t)
 
-	keyBytes := make([]byte, common.PubKeyLength(false))
+	keyBytes := make([]byte, common.PubKeyLength())
 	for i := range keyBytes {
 		keyBytes[i] = byte(i % 241)
 	}

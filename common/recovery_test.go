@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 )
 
@@ -58,5 +59,30 @@ func TestRecoveryHashesAreDomainSeparatedAndDeterministic(t *testing.T) {
 func TestRecoveryCommitmentRejectsWrongSecretLength(t *testing.T) {
 	if _, err := RecoveryCommitment([]byte{1, 2, 3}); err == nil {
 		t.Fatal("short secret accepted")
+	}
+}
+
+// Stage 2A: the address-opening message takes the ChainTag in place of the
+// chain id, so an opening signed on one network is useless on another, and
+// none is made while the tag is unset.
+func TestAddressOpenMessageBoundToTag(t *testing.T) {
+	var id, nk, next, spare Address
+	id.ByteValue[0], nk.ByteValue[0], next.ByteValue[0], spare.ByteValue[0] = 1, 2, 3, 4
+	SetChainTagForTest(t, [32]byte{0xA1})
+	a, err := AddressOpenMessage(id, nk, next, spare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetChainTagForTest(t, [32]byte{0xB1})
+	b, err := AddressOpenMessage(id, nk, next, spare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(a, b) {
+		t.Fatal("the address-opening message does not depend on the tag")
+	}
+	ClearChainTagForTest(t)
+	if _, err := AddressOpenMessage(id, nk, next, spare); !errors.Is(err, ErrChainTagUnset) {
+		t.Fatalf("address-opening message without a tag: err = %v, want ErrChainTagUnset", err)
 	}
 }

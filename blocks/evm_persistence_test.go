@@ -8,32 +8,36 @@ import (
 )
 
 // TestEVMStatePersistsAcrossReload deploys nothing but exercises the
-// store/reload path directly on blocks.State.
+// persist/reopen path directly on blocks.State (stage 2D: a reopened store
+// reads EM only and serves the persisted values).
 func TestEVMStatePersistsAcrossReload(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	InitStateDB()
+	switchDB(t)
 
-	var a [common.AddressLength]byte
-	a[0] = 0xCD
+	var a common.Address
+	a.ByteValue[0] = 0xCD
 	StateMutex.Lock()
-	State.Codes[a] = []byte{0x01, 0x02, 0x03}
-	State.Nonces[a] = 42
-	State.StatesHashes[a] = map[common.Hash]common.Hash{{0x0A}: {0x0B}}
+	State.SetCode(a, []byte{0x01, 0x02, 0x03})
+	State.SetNonce(a, 42)
+	State.SetState(a, common.Hash{0x0A}, common.Hash{0x0B})
+	State.ResetTransient()
 	StateMutex.Unlock()
 
-	if err := CommitEVMState(100); err != nil {
-		t.Skipf("DB not available: %v", err)
+	if err := PersistEVMState(100); err != nil {
+		t.Fatal(err)
 	}
-	// Wipe in-memory state, then reload from DB.
+	// Drop the in-memory state, then reopen the store over the database.
 	InitStateDB()
-	if err := State.Load(100); err != nil {
-		t.Fatalf("Load: %v", err)
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	if State.Height() != 100 {
+		t.Fatalf("the reopened store is at %d, want 100", State.Height())
 	}
-	if State.Nonces[a] != 42 {
-		t.Fatalf("nonce not persisted: %d", State.Nonces[a])
+	if n := State.GetNonce(a); n != 42 {
+		t.Fatalf("nonce not persisted: %d", n)
 	}
-	if State.StatesHashes[a][common.Hash{0x0A}] != (common.Hash{0x0B}) {
+	if State.GetState(a, common.Hash{0x0A}) != (common.Hash{0x0B}) {
 		t.Fatal("storage slot not persisted")
 	}
 }

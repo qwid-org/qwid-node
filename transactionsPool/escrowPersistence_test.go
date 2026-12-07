@@ -3,18 +3,18 @@ package transactionsPool
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/stretchr/testify/assert"
 )
 
 // buildEscrowTx returns a serializable delayed transaction for persistence tests.
 func buildEscrowTx(marker byte) transactionsDefinition.Transaction {
 	// A full-length primary signature (selector byte 0 + SignatureLength bytes)
 	// so the transaction serializes and decodes through GetBytes/GetFromBytes.
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{

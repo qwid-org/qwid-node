@@ -7,8 +7,9 @@
 //	B. a height at which more than one escrow transfer fell due (STATE-04: the
 //	   settlement order is now height-then-hash; it matters only where one
 //	   transfer depended on another - those groups are marked DEPENDENT);
-//	C. a DEX order naming a contract that was not a registered token (EVM-05:
-//	   its balanceOf is no longer called);
+//	C. a DEX order naming a contract that was not a registered token when it
+//	   executed - registered neither by an earlier block nor by a deployment
+//	   earlier in the same block (EVM-05: its balanceOf is no longer called);
 //	D. a registered token whose name or symbol is not clean UTF-8 (EVM-04).
 //
 // Usage:
@@ -28,10 +29,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -103,32 +106,29 @@ func applyGenesis() (int64, error) {
 	return g.MaxTotalSupply, nil
 }
 
-// tokensBefore answers which contracts were registered tokens in the state a
-// block at `height` was applied on, reloading the EVM snapshot only when the
-// closest stored one changes.
-type tokensBefore struct {
-	state  stateDB.StateAccount
-	loaded int64
-	tokens map[[common.AddressLength]byte]stateDB.TokenInfo
+// registeredBefore answers whether contract was a registered token in the
+// state a block at height was applied on. Stage 2D: the EVM store holds the
+// tip's state only, and a token's record carries the height of the block
+// whose execution registered it (RegHeight); a registration is never undone
+// except by a rewind, so "registered before height" is RegHeight <=
+// height-1 - exact, from one read of the tip registry.
+func registeredBefore(tokens map[[20]byte]stateDB.TokenInfo, contract common.Address, height int64) bool {
+	ti, ok := tokens[contract.ByteValue]
+	return ok && ti.RegHeight <= height-1
 }
 
-func (t *tokensBefore) registered(contract common.Address, height int64) (bool, error) {
-	h, err := t.state.ClosestStoredHeight(height - 1)
-	if err != nil {
-		return false, err
+// registeredFor answers whether a DEX order naming contract in the block at
+// height executed against a registered token: registered before the block,
+// or registered by the block itself through a deployment placed EARLIER in
+// it (deployedEarlier: the contracts the block's transactions before the
+// order created) - block application runs the transactions in order and
+// registers a token at its deploying transaction.
+func registeredFor(tokens map[[20]byte]stateDB.TokenInfo, contract common.Address, height int64, deployedEarlier map[[20]byte]bool) bool {
+	if registeredBefore(tokens, contract, height) {
+		return true
 	}
-	if h < 0 {
-		return false, nil // no EVM state yet: no token
-	}
-	if t.tokens == nil || h != t.loaded {
-		if err := t.state.Load(h); err != nil {
-			return false, err
-		}
-		t.loaded = h
-		t.tokens = t.state.GetAllRegisteredTokens()
-	}
-	_, ok := t.tokens[contract.ByteValue]
-	return ok, nil
+	ti, ok := tokens[contract.ByteValue]
+	return ok && ti.RegHeight == height && deployedEarlier[contract.ByteValue]
 }
 
 func short(b []byte) string { return fmt.Sprintf("%x", b) }
@@ -177,7 +177,17 @@ func main() {
 		fmt.Println("WARNING: no account snapshot could be loaded - check B (escrow settlements) is skipped")
 	}
 
-	tb := &tokensBefore{state: stateDB.CreateStateDB()}
+	// The token registry of the tip, read once (checks C and D).
+	evmState, err := stateDB.OpenStateDB(stateDB.NewDBBackend(database.MainDB))
+	if err != nil {
+		fmt.Println("UNREADABLE EVM state:", err)
+		os.Exit(1)
+	}
+	tokens, err := evmState.GetAllRegisteredTokens()
+	if err != nil {
+		fmt.Println("UNREADABLE token registry at the tip:", err)
+		os.Exit(1)
+	}
 	var findings, unread, txCount, dexOrders int
 	var settlements []settlement
 
@@ -188,6 +198,7 @@ func main() {
 			unread++
 			continue
 		}
+		deployedEarlier := map[[20]byte]bool{} // contracts created by this block so far
 		for _, hash := range block.GetBlockTransactionsHashes() {
 			tx, err := loadTx(hash.GetBytes())
 			if err != nil {
@@ -206,15 +217,17 @@ func main() {
 
 			if isDexOrder(tx) {
 				dexOrders++
-				ok, err := tb.registered(tx.ContractAddress, h)
-				if err != nil {
-					fmt.Printf("UNREADABLE EVM state before block %d: %v\n", h, err)
-					unread++
-				} else if !ok {
+				if !registeredFor(tokens, tx.ContractAddress, h, deployedEarlier) {
 					findings++
 					fmt.Printf("C block %d tx %s sender %s: DEX order names contract %s, not a registered token before this block\n",
 						h, short(hash.GetBytes()), sender.GetHex(), tx.ContractAddress.GetHex())
 				}
+			}
+
+			// A deployment's stored body carries the contract it created
+			// (an execution output, written by block application).
+			if tx.TxData.Recipient == common.EmptyAddress() && tx.ContractAddress.ByteValue != ([20]byte{}) {
+				deployedEarlier[tx.ContractAddress.ByteValue] = true
 			}
 
 			if accountsLoaded {
@@ -245,26 +258,19 @@ func main() {
 		}
 	}
 
-	// Check D: the token registry at the tip.
-	tip := stateDB.CreateStateDB()
-	tokenCount := 0
-	if lh, err := tip.ClosestStoredHeight(top); err != nil {
-		fmt.Println("UNREADABLE EVM state at the tip:", err)
-		unread++
-	} else if lh >= 0 {
-		if err := tip.Load(lh); err != nil {
-			fmt.Println("UNREADABLE EVM state at the tip:", err)
-			unread++
-		} else {
-			for addr, ti := range tip.GetAllRegisteredTokens() {
-				tokenCount++
-				if badTokenText(ti.Name) || badTokenText(ti.Symbols) {
-					findings++
-					fmt.Printf("D token %x: name %q symbol %q is not clean UTF-8\n", addr, ti.Name, ti.Symbols)
-				}
-			}
+	// Check D: the token registry at the tip, in address order.
+	addrs := make([][20]byte, 0, len(tokens))
+	for a := range tokens {
+		addrs = append(addrs, a)
+	}
+	sort.Slice(addrs, func(i, j int) bool { return bytes.Compare(addrs[i][:], addrs[j][:]) < 0 })
+	for _, a := range addrs {
+		if ti := tokens[a]; badTokenText(ti.Name) || badTokenText(ti.Symbols) {
+			findings++
+			fmt.Printf("D token %x: name %q symbol %q is not clean UTF-8\n", a, ti.Name, ti.Symbols)
 		}
 	}
+	tokenCount := len(tokens)
 
 	fmt.Printf("\nscanned %d blocks, %d transactions, %d DEX orders, %d escrow transfers, %d registered tokens\n",
 		to-from+1, txCount, dexOrders, len(settlements), tokenCount)

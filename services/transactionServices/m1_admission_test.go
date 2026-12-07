@@ -61,7 +61,7 @@ func (k m1Key) register(t *testing.T) {
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,7 +71,11 @@ func (k m1Key) sign(t *testing.T, tx *transactionsDefinition.Transaction) {
 	if err := tx.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := k.s.Sign(tx.Hash.GetBytes())
+	msg, err := common.SigningMessage(common.KindTx, tx.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := k.s.Sign(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,16 +195,18 @@ func TestM1ValidTransferIsAdmittedByGossip(t *testing.T) {
 	}
 }
 
-// The account-opening registration: the key the address derives from,
-// carried by the transaction and signed by it, sent while nothing of the
-// identity is registered and it has no spare cover.
+// The account-opening registration: one of the two keys the address commits
+// to (stage 2B, common.IdentityAddress), carried by the transaction and signed
+// by it, naming the other as its partner, sent while nothing of the identity
+// is registered and it has no spare cover.
 func TestM1OpeningKeyRegistrationIsAdmitted(t *testing.T) {
 	k, spare := m1NewKey(t), m1NewKey(t)
-	m1Fund(t, nil, k.addr)
+	id := common.IdentityAddress(k.addr, spare.addr)
+	m1Fund(t, nil, id)
 	recipient, opt := transactionsDefinition.CommitmentRegistration(spare.addr, nil)
 	tx := transactionsDefinition.Transaction{
-		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: 1},
-		TxData:  transactionsDefinition.TxData{Recipient: recipient, OptData: opt, Pubkey: k.enclosed(t, k.addr)},
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: id, SendingTime: 1, Nonce: 1},
+		TxData:  transactionsDefinition.TxData{Recipient: recipient, OptData: opt, Pubkey: k.enclosed(t, id)},
 		Height:  common.GetHeight(), GasPrice: 1, GasUsage: 1_000_000,
 	}
 	k.sign(t, &tx)

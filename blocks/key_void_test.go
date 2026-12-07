@@ -26,7 +26,8 @@ func applyRegistration(t *testing.T, tx transactionsDefinition.Transaction, heig
 		t.Fatal(err)
 	}
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: height}}, TransactionsHashes: []common.Hash{tx.Hash}}
-	if err := ProcessBlockPubKey(bl); err != nil {
+	primary, spare := liveCfg(t)
+	if err := ProcessBlockPubKey(bl, blockWithEnc(height-1, primary, spare)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -38,7 +39,7 @@ func pausePrimaryAt(t *testing.T, height int64) {
 
 func secondaryAsOf(t *testing.T, id common.Address, asOf int64) []byte {
 	t.Helper()
-	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(id, false, common.PubKeyLength2(false), asOf)
+	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(id, false, common.PubKeyLength2(), asOf)
 	if err != nil {
 		return nil
 	}
@@ -51,7 +52,7 @@ func secondaryAsOf(t *testing.T, id common.Address, asOf int64) []byte {
 func plantedSpare(t *testing.T, victim stageBKey) stageBKey {
 	t.Helper()
 	attacker := secondaryKey(t)
-	plant := pureRegistration(t, victim.addr, enclosed(t, attacker, victim.addr, false), victim, true)
+	plant := vouchedBy(t, victim.addr, attacker, false, victim, true)
 	if !verifyNow(plant) {
 		t.Fatal("setup: the live primary did not authorise a new spare")
 	}
@@ -138,7 +139,7 @@ func TestVoidedKeyCanBeRegisteredAgain(t *testing.T) {
 	key := plantedSpare(t, victim)
 	pausePrimaryAt(t, 101)
 
-	if err := registerPubKey(enclosed(t, key, victim.addr, false), 200, false); err != nil {
+	if err := registerPubKey(enclosed(t, key, victim.addr, false), 200, 0, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Equal(secondaryAsOf(t, victim.addr, 199), key.pub) {
@@ -163,12 +164,12 @@ func TestVoidedKeysDoNotCountAgainstTheKeyLimit(t *testing.T) {
 	victim := registeredStageBKey(t)
 	fund(victim.addr)
 	for i := 2; i < common.MaxKeysPerIdentity; i++ {
-		if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 100, true); err != nil {
+		if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 100, 1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	pausePrimaryAt(t, 101)
-	if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 102, false); err != nil {
+	if err := registerPubKey(enclosed(t, secondaryKey(t), victim.addr, false), 102, 0, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("the owner cannot register a key after the planted ones were voided: %v", err)
 	}
 }
@@ -179,9 +180,9 @@ func TestVoidedKeysDoNotCountAgainstTheKeyLimit(t *testing.T) {
 func TestPauseProducerNeedsAKeyThePauseDoesNotVoid(t *testing.T) {
 	logger.InitLogger()
 	primary := func(paused bool) []byte {
-		return encCfg(t, common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), paused)
+		return encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), paused)
 	}
-	spare := encCfg(t, common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), false)
+	spare := encCfg(t, common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), false)
 	parent := blockWithEnc(100, primary(false), spare)
 	pausing := func(op common.Address) error {
 		b := blockWithEnc(101, primary(true), spare)
@@ -195,7 +196,7 @@ func TestPauseProducerNeedsAKeyThePauseDoesNotVoid(t *testing.T) {
 	}
 
 	recent := primaryOnlyStageBKey(t)
-	if err := registerPubKey(enclosed(t, secondaryKey(t), recent.addr, false), 100, true); err != nil {
+	if err := registerPubKey(enclosed(t, secondaryKey(t), recent.addr, false), 100, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	if err := pausing(recent.addr); err == nil {
@@ -203,7 +204,7 @@ func TestPauseProducerNeedsAKeyThePauseDoesNotVoid(t *testing.T) {
 	}
 
 	late := primaryOnlyStageBKey(t)
-	if err := registerPubKey(enclosed(t, secondaryKey(t), late.addr, false), 101, false); err != nil {
+	if err := registerPubKey(enclosed(t, secondaryKey(t), late.addr, false), 101, 0, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	if err := pausing(late.addr); err == nil {

@@ -43,7 +43,7 @@ func TestAccountQueryIsVerifiedAgainstTheAccountsOwnKey(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
-	registered := make([]byte, common.PubKeyLength(false))
+	registered := make([]byte, common.PubKeyLength())
 	registered[0] = 0xAB
 	withStubbedPubKeyLookup(t, registered, nil)
 
@@ -201,7 +201,7 @@ func TestAccountlessRequestUsesTheMatchingSchemeHalf(t *testing.T) {
 func TestNamedAccountDoesNotFallBackToLocalWallets(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	registered := make([]byte, common.PubKeyLength(false))
+	registered := make([]byte, common.PubKeyLength())
 	registered[0] = 0x7F
 	withStubbedPubKeyLookup(t, registered, nil)
 	withStubbedLocalWallets(t, []wallet.WalletPublicKeys{
@@ -219,7 +219,7 @@ func TestNamedAccountDoesNotFallBackToLocalWallets(t *testing.T) {
 func TestShortAccountPayloadFallsBackSafely(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	registered := make([]byte, common.PubKeyLength(false))
+	registered := make([]byte, common.PubKeyLength())
 	registered[0] = 0xEF
 	withStubbedPubKeyLookup(t, registered, nil)
 	withStubbedLocalWallets(t, []wallet.WalletPublicKeys{
@@ -248,7 +248,7 @@ func TestSchemeSelectionIsPassedToTheLookup(t *testing.T) {
 	lookupRegisteredPubKey = func(_ common.Address, primary bool) (common.PubKey, error) {
 		askedPrimary = primary
 		pk := common.PubKey{}
-		_ = pk.Init(make([]byte, common.PubKeyLength(false)), common.EmptyAddress())
+		_ = pk.Init(make([]byte, common.PubKeyLength()), common.EmptyAddress())
 		return pk, nil
 	}
 	t.Cleanup(func() { lookupRegisteredPubKey = saved })

@@ -25,7 +25,7 @@ func TestExactlyOneSchemeIsActive(t *testing.T) {
 	}
 
 	// Pause the primary: the spare must take over in the same breath.
-	GetEncryptionConfigInstance().SetEncryption(SigName(), PubKeyLength(false), PrivateKeyLength(), SignatureLength(false), true, true)
+	GetEncryptionConfigInstance().SetEncryption(SigName(), PubKeyLength(), PrivateKeyLength(), SignatureLength(), true, true)
 
 	if !IsPaused() {
 		t.Fatal("pausing the primary did not take effect")
@@ -35,7 +35,7 @@ func TestExactlyOneSchemeIsActive(t *testing.T) {
 	}
 
 	// Unpause: the spare goes back into reserve.
-	GetEncryptionConfigInstance().SetEncryption(SigName(), PubKeyLength(false), PrivateKeyLength(), SignatureLength(false), false, true)
+	GetEncryptionConfigInstance().SetEncryption(SigName(), PubKeyLength(), PrivateKeyLength(), SignatureLength(), false, true)
 
 	if IsPaused() {
 		t.Fatal("unpausing the primary did not take effect")

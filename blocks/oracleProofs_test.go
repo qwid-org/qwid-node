@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/stretchr/testify/assert"
 )
 
 // oracleTriple builds the 17-byte on-block encoding of one oracle entry:
@@ -203,8 +203,11 @@ func TestFilterAuthorizedOracleProofs(t *testing.T) {
 }
 
 // A stake that hands delegated account 1 to another operator must not leave
-// the old operator's still-fresh proof in the next block: validators reject
-// it, every candidate carried it, and the chain halted (2026-10-23, block 3214).
+// the old operator's still-fresh proof in the block where the new one takes
+// over: validators reject it, every candidate carried it, and the chain
+// halted (2026-10-23, block 3214). Since stage 2C the change is recorded and
+// takes effect OperatorChangeDelayBlocks later: until then the old
+// operator's proof stays authorised.
 func TestStakeChangingOperatorDropsItsProof(t *testing.T) {
 	logger.InitLogger()
 	saved := account.StakingAccounts
@@ -214,20 +217,26 @@ func TestStakeChangingOperatorDropsItsProof(t *testing.T) {
 	}
 	oldOp, newOp := stakeOperator(1), stakeOperator(2)
 	min := common.MinStakingForNode
-	assert.NoError(t, account.Stake(oldOp.GetBytes(), min, 100, 1000, 1, true, 0, 0))
+	assert.NoError(t, account.Stake(oldOp.GetBytes(), min, 100, 1000, 1, true))
+	applyOperatorChanges(100)
 
 	txs := map[byte]*transactionsDefinition.Transaction{1: nonceTxFor(1, 3214, 100, 0)}
 	txs[1].TxParam.Sender = oldOp
 	proofs := [][]byte{{1}}
-	assert.NoError(t, authorizeOracleProofSigners(proofs, decoderFor(txs, 0xff), account.IsTop128StakingNode))
+	assert.NoError(t, authorizeOracleProofSigners(proofs, decoderFor(txs, 0xff), operatorOfBlockAt(101)))
 
 	// Another wallet stakes more into delegated account 1 as an operator.
-	assert.NoError(t, account.Stake(newOp.GetBytes(), 2*min, 200, 2000, 1, true, 0, 0))
-	assert.Error(t, authorizeOracleProofSigners(proofs, decoderFor(txs, 0xff), account.IsTop128StakingNode),
+	account.ResetOperatorTriggers()
+	assert.NoError(t, account.Stake(newOp.GetBytes(), 2*min, 200, 2000, 1, true))
+	applyOperatorChanges(200)
+	takeover := 200 + common.OperatorChangeDelayBlocks
+	assert.NoError(t, authorizeOracleProofSigners(proofs, decoderFor(txs, 0xff), operatorOfBlockAt(takeover-1)),
+		"the old operator signs until the change takes effect")
+	assert.Error(t, authorizeOracleProofSigners(proofs, decoderFor(txs, 0xff), operatorOfBlockAt(takeover)),
 		"validators reject the stale proof")
 
-	kept := filterAuthorizedOracleProofs(proofs, decoderFor(txs, 0xff), account.IsTop128StakingNode)
+	kept := filterAuthorizedOracleProofs(proofs, decoderFor(txs, 0xff), operatorOfBlockAt(takeover))
 	assert.Empty(t, kept)
-	assert.NoError(t, authorizeOracleProofSigners(kept, decoderFor(txs, 0xff), account.IsTop128StakingNode),
+	assert.NoError(t, authorizeOracleProofSigners(kept, decoderFor(txs, 0xff), operatorOfBlockAt(takeover)),
 		"the producer's filtered proofs pass validation")
 }

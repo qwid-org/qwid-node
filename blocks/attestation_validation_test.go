@@ -93,9 +93,10 @@ func TestAuthorizeAttestationSigners(t *testing.T) {
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
 	initTestStaking()
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 50, 1, 5, true, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 50, 1, 5, true); err != nil {
 		t.Fatal(err)
 	}
+	account.RecordTouchedOperatorCandidates(50)
 	if err := AuthorizeAttestationSigners([][]byte{attestationFor(t, k, 5, 100, common.Hash{0x11})}, 100); err != nil {
 		t.Fatalf("the attester of account 5 was refused: %v", err)
 	}

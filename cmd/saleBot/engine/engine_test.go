@@ -124,6 +124,7 @@ type fakeQwid struct {
 	sentCount      int64
 	sentRecent     [][32]byte
 	sentErr        error
+	heightErr      error
 }
 
 func (q *fakeQwid) SentHistory(common.Address) (int64, [][32]byte, error) {
@@ -160,7 +161,12 @@ func (q *fakeQwid) CanSign() (bool, error) {
 	}
 	return !q.cannotSign, nil
 }
-func (q *fakeQwid) Height() (int64, error)                { return q.height, nil }
+func (q *fakeQwid) Height() (int64, error) {
+	if q.heightErr != nil {
+		return 0, q.heightErr
+	}
+	return q.height, nil
+}
 func (q *fakeQwid) Balance(common.Address) (int64, error) { return q.balance, nil }
 func (q *fakeQwid) Location(h [32]byte) (qwid.Location, error) {
 	return q.loc[h], nil

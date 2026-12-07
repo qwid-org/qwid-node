@@ -61,8 +61,9 @@ func TestUnexecutableDexOrderDoesNotInvalidateBlock(t *testing.T) {
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: 1},
 		TxData:  transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(512 + 3), OptData: transactionsDefinition.DexOrderOptData(1000, 0)},
-		Height:  99, GasPrice: 1, GasUsage: 300000,
+		Height:  99, GasPrice: 1,
 	}
+	tx.GasUsage = tx.MinGasUsage()
 	tx.ContractAddress.ByteValue[19] = 0xEE // no such token
 	k.sign(t, &tx)
 	blk := childOf(last, pooled(t, tx)...)

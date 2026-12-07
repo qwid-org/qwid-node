@@ -35,15 +35,32 @@
 //	    keys would silently replace the staked identity.
 //
 //	resetWallet recreate <walletNumber> <sigName> <sigName2>
-//	    Throw the keys away and generate NEW random ones for the named schemes.
-//	    This is a NEW identity with no stake and no registered keys: only for a
-//	    throwaway testnet wallet. Requires typing the wallet number back.
+//	    Generate NEW random keys for the named schemes. This is a NEW identity
+//	    with no stake and no registered keys: only for a throwaway testnet
+//	    wallet. Requires typing the wallet number back, and is refused for a
+//	    wallet with a recovery phrase (use realign).
+//
+//	resetWallet complete <walletNumber> [-dir <walletDir>] [<sigName> <sigName2>]
+//	    For a wallet file from before identity addresses that holds only ONE
+//	    of its two keys (the node refuses to load it): add the missing key -
+//	    derived from the recovery phrase, or, for a wallet without one, a
+//	    random key after a typed confirmation - and move the wallet to the
+//	    identity address of its two keys. -dir names a wallet directory that
+//	    is not ~/.qwid/wallet/<n> (a website user's). The schemes default to
+//	    this build's starting schemes.
+//
+// Stage 2B: a wallet's address is the identity of the two keys it was
+// created with (IdentityKeys). No mode changes it except recreate, which
+// makes a new wallet; reset and realign only change the keys it signs with.
+// Every mode that writes keeps a copy of the file as it was next to it
+// (wallet<n>.json.pre-<mode>-<time>), never overwriting an earlier copy.
 package main
 
 import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -87,6 +104,17 @@ func main() {
 	}
 
 	switch args[0] {
+	case "complete":
+		dir, sig1, sig2, err := completeArgs(uint8(num), args[2:])
+		if err != nil {
+			fmt.Println(err)
+			usage()
+			os.Exit(2)
+		}
+		if err := complete(os.Stdout, bufio.NewReader(os.Stdin), readPassword, dir, uint8(num), sig1, sig2); err != nil {
+			fmt.Println("complete failed:", err)
+			os.Exit(1)
+		}
 	case "inspect":
 		if err := inspect(uint8(num)); err != nil {
 			fmt.Println("inspect failed:", err)
@@ -113,6 +141,7 @@ func usage() {
 	fmt.Println("  resetWallet inspect  <walletNumber>")
 	fmt.Println("  resetWallet realign  <walletNumber> <sigName> <sigName2>   (re-derives from the recovery phrase, keeps the identity)")
 	fmt.Println("  resetWallet recreate <walletNumber> <sigName> <sigName2>   (NEW random keys, NEW identity, no stake)")
+	fmt.Println("  resetWallet complete <walletNumber> [-dir <walletDir>] [<sigName> <sigName2>]   (adds the missing key of a one-key wallet)")
 	fmt.Println("run only while the node is stopped")
 }
 
@@ -124,7 +153,81 @@ func walletPath(walletNumber uint8) (string, string, error) {
 	// Same derivation the node uses (wallet.EmptyWallet): each wallet lives in
 	// its own numbered directory, e.g. ~/.qwid/wallet/0/wallet0.json.
 	dir := home + common.DefaultWalletHomePath + strconv.Itoa(int(walletNumber))
-	return dir, filepath.Join(dir, "wallet"+strconv.Itoa(int(walletNumber))+".json"), nil
+	return dir, walletFileIn(dir, walletNumber), nil
+}
+
+func walletFileIn(dir string, walletNumber uint8) string {
+	return filepath.Join(dir, "wallet"+strconv.Itoa(int(walletNumber))+".json")
+}
+
+func readPassword() ([]byte, error) {
+	fmt.Print("Password: ")
+	pw, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+	return pw, err
+}
+
+// completeArgs parses "[-dir <walletDir>] [<sigName> <sigName2>]".
+func completeArgs(walletNumber uint8, args []string) (dir, sig1, sig2 string, err error) {
+	if len(args) >= 2 && args[0] == "-dir" {
+		dir, args = args[1], args[2:]
+	} else {
+		if dir, _, err = walletPath(walletNumber); err != nil {
+			return "", "", "", err
+		}
+	}
+	switch len(args) {
+	case 0:
+		return dir, common.SigName(), common.SigName2(), nil
+	case 2:
+		return dir, args[0], args[1], nil
+	}
+	return "", "", "", fmt.Errorf("complete takes [-dir <walletDir>] [<sigName> <sigName2>]")
+}
+
+// complete adds the missing key of a one-key legacy wallet
+// (wallet.CompleteIdentityKeys): from the phrase when the file has one,
+// otherwise a random key only after the operator types the confirmation.
+func complete(out io.Writer, in *bufio.Reader, password func() ([]byte, error), dir string, walletNumber uint8, sigName, sigName2 string) error {
+	path := walletFileIn(dir, walletNumber)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var f struct {
+		EncryptedMnemonic []byte `json:"encrypted_mnemonic"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return err
+	}
+	allowRandom := false
+	if len(f.EncryptedMnemonic) == 0 {
+		want := fmt.Sprintf("complete wallet %d with a random key", walletNumber)
+		fmt.Fprintf(out, "Wallet %d has no recovery phrase: its missing key will be a NEW random key, kept only in this file.\n", walletNumber)
+		fmt.Fprintln(out, "Its address becomes the identity of the key it holds and this new key, and from then on the identity")
+		fmt.Fprintln(out, "depends on that key FOREVER: lose the wallet file and the identity is lost, with no phrase to restore it from.")
+		fmt.Fprintln(out, "Back the file up right afterwards, and keep the backup safe.")
+		fmt.Fprintf(out, "To continue, type exactly: %s\n> ", want)
+		answer, _ := in.ReadString('\n')
+		if strings.Join(strings.Fields(strings.ToLower(answer)), " ") != want {
+			return fmt.Errorf("not confirmed; nothing was written")
+		}
+		allowRandom = true
+	}
+	pw, err := password()
+	if err != nil {
+		return err
+	}
+	w, err := wallet.CompleteIdentityKeys(dir, walletNumber, string(pw), sigName, sigName2, allowRandom)
+	wallet.ZeroBytes(pw)
+	if err != nil {
+		return err
+	}
+	if m := w.AddressMigration(); m != nil {
+		fmt.Fprintln(out, m.Notice())
+	}
+	fmt.Fprintf(out, "wallet %d now holds both keys; address (identity) %s\n", walletNumber, w.MainAddress.GetHex())
+	return nil
 }
 
 // inspect reads the file directly. It deliberately prints lengths and addresses
@@ -139,13 +242,14 @@ func inspect(walletNumber uint8) error {
 		return err
 	}
 	var f struct {
-		SigName           string `json:"sig_name"`
-		SigName2          string `json:"sig_name_2"`
-		EncryptedMnemonic []byte `json:"encrypted_mnemonic"`
-		MainAddress       json.RawMessage `json:"main_address"`
-		Account1 storedAccount            `json:"account_1"`
-		Account2 storedAccount            `json:"account_2"`
-		Accounts map[string]storedAccount `json:"accounts"`
+		SigName           string                   `json:"sig_name"`
+		SigName2          string                   `json:"sig_name_2"`
+		EncryptedMnemonic []byte                   `json:"encrypted_mnemonic"`
+		MainAddress       json.RawMessage          `json:"main_address"`
+		IdentityKeys      []json.RawMessage        `json:"identity_keys"`
+		Account1          storedAccount            `json:"account_1"`
+		Account2          storedAccount            `json:"account_2"`
+		Accounts          map[string]storedAccount `json:"accounts"`
 	}
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return err
@@ -154,6 +258,16 @@ func inspect(walletNumber uint8) error {
 	fmt.Println("file:", path)
 	fmt.Printf("recovery phrase present: %v\n", len(f.EncryptedMnemonic) > 0)
 	fmt.Printf("main address (identity):  %s\n", showAddr(f.MainAddress))
+	if len(f.IdentityKeys) == 2 {
+		fmt.Printf("identity keys:            %s / %s\n", showAddr(f.IdentityKeys[0]), showAddr(f.IdentityKeys[1]))
+	} else {
+		fmt.Println("identity keys:            (absent: a file from before identity addresses; its first load moves it)")
+	}
+	if id, err := wallet.IdentityAddressOfWalletFile(path); err == nil {
+		fmt.Printf("address after loading:    %s (under the schemes the file stores)\n", id.Address.GetHex())
+	} else {
+		fmt.Println("address after loading:   ", err)
+	}
 	fmt.Println()
 	report("primary  ", f.SigName, f.Account1)
 	report("secondary", f.SigName2, f.Account2)
@@ -229,8 +343,14 @@ func originalAccount(w *wallet.Wallet, sigName string, primary bool) (wallet.Acc
 		}
 		return acc, nil
 	}
-	if a, ok := w.Accounts[sigName]; ok {
-		return a, nil
+	if _, ok := w.Accounts[sigName]; ok {
+		// Unlocked, so the write can re-encrypt it; an archived entry read off
+		// disk carries no secret key in memory.
+		acc, err := w.ArchivedAccount(sigName, primary)
+		if err != nil {
+			return wallet.Account{}, fmt.Errorf("the wallet has no recovery phrase and its archived %q key cannot be used (%v); nothing was written", sigName, err)
+		}
+		return acc, nil
 	}
 	return wallet.Account{}, fmt.Errorf("this wallet has no recovery phrase and no archived %q key, so its original key cannot be reproduced. "+
 		"Restore it from its 24-word phrase or a wallet-file backup, or use \"recreate\" if this is a throwaway "+
@@ -238,29 +358,33 @@ func originalAccount(w *wallet.Wallet, sigName string, primary bool) (wallet.Acc
 }
 
 func rewrite(mode string, walletNumber uint8, sigName, sigName2 string) error {
+	dir, _, err := walletPath(walletNumber)
+	if err != nil {
+		return err
+	}
+	return rewriteWallet(os.Stdout, bufio.NewReader(os.Stdin), readPassword, mode, dir, walletNumber, sigName, sigName2)
+}
+
+func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, error), mode, dir string, walletNumber uint8, sigName, sigName2 string) error {
 	for _, n := range []string{sigName, sigName2} {
 		if _, err := oqs.PubKeyLength(n); err != nil {
 			return fmt.Errorf("%q is not a signature scheme this build knows: %v", n, err)
 		}
 	}
-	dir, path, err := walletPath(walletNumber)
-	if err != nil {
-		return err
-	}
+	path := walletFileIn(dir, walletNumber)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("no wallet file at %s: %v", path, err)
 	}
 
-	fmt.Print("Password: ")
-	pw, err := term.ReadPassword(int(os.Stdin.Fd()))
+	pw, err := password()
 	if err != nil {
 		return err
 	}
-	fmt.Println()
 
-	// Load naming the CURRENT stored schemes, so loading itself does not try to
-	// adopt anything; the rewrite below is what changes the schemes.
+	// Load naming the target schemes. A file from before identity addresses
+	// is moved to its identity here, by the wallet package (its own backup).
 	w, err := wallet.LoadJSONFromDir(dir, walletNumber, string(pw), sigName, sigName2)
+	wallet.ZeroBytes(pw)
 	if err != nil {
 		// A mismatched wallet may refuse to load under the target schemes. Say
 		// so plainly rather than leaving the operator with a Go error.
@@ -268,6 +392,11 @@ func rewrite(mode string, walletNumber uint8, sigName, sigName2 string) error {
 			"run \"resetWallet inspect %d\" to see what the file actually holds",
 			sigName, sigName2, err, walletNumber)
 	}
+	if m := w.AddressMigration(); m != nil {
+		fmt.Fprintln(out, m.Notice())
+	}
+	identity := w.MainAddress
+	var done string // said only once the write succeeded
 
 	switch mode {
 	case "reset":
@@ -285,16 +414,7 @@ func rewrite(mode string, walletNumber uint8, sigName, sigName2 string) error {
 			return err2
 		}
 		w.Account1, w.Account2 = acc1, acc2
-		// Restore the identity too. MainAddress is the address of the primary
-		// key, and a scheme change used to drag it along to the new key's
-		// address — leaving a file whose identity names one algorithm's key
-		// while the primary slot holds another's. Resetting to the original
-		// state means putting it back on the primary key.
-		if before := w.MainAddress.GetHex(); before != acc1.Address.GetHex() {
-			fmt.Printf("main address was %s, restoring to the primary key's address %s\n", before, acc1.Address.GetHex())
-		}
-		w.MainAddress = acc1.Address
-		fmt.Println("restored both keys to their original values")
+		done = "restored both keys to their original values; the address (identity) is kept"
 	case "realign":
 		if !w.HasSeed() {
 			return fmt.Errorf("this wallet has no recovery phrase, so its keys cannot be re-derived. " +
@@ -310,39 +430,60 @@ func rewrite(mode string, walletNumber uint8, sigName, sigName2 string) error {
 			return fmt.Errorf("deriving the %s key: %v", sigName2, err)
 		}
 		w.Account1, w.Account2 = acc1, acc2
-		fmt.Println("re-derived both keys from the recovery phrase; identity kept")
+		done = "re-derived both keys from the recovery phrase; identity kept"
 	case "recreate":
+		// A phrase wallet is never recreated: random keys beside a phrase that
+		// no longer derives them would make the phrase a false backup, and
+		// realign already gives such a wallet the keys of any scheme.
+		if w.HasSeed() || len(w.EncryptedMnemonic) > 0 {
+			return fmt.Errorf("wallet %d has a recovery phrase; recreate would leave the phrase backing keys the wallet no longer has. "+
+				"Use \"realign\", or create a new wallet with cmd/generateNewWallet under a free number", walletNumber)
+		}
 		want := fmt.Sprintf("recreate wallet %d", walletNumber)
-		fmt.Printf("\nThis DISCARDS the keys in wallet %d and generates new ones.\n", walletNumber)
-		fmt.Println("The result is a NEW identity: no stake, no registered public keys, no funds.")
-		fmt.Printf("To continue, type exactly: %s\n> ", want)
-		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		fmt.Fprintf(out, "\nThis REPLACES the keys in wallet %d with new ones (the file as it was is kept next to it).\n", walletNumber)
+		fmt.Fprintln(out, "The result is a NEW identity: no stake, no registered public keys, no funds.")
+		fmt.Fprintf(out, "To continue, type exactly: %s\n> ", want)
+		answer, _ := in.ReadString('\n')
 		if strings.Join(strings.Fields(strings.ToLower(answer)), " ") != want {
 			return fmt.Errorf("not confirmed; nothing was written")
 		}
-		acc1, err := wallet.GenerateNewAccount(*w, sigName)
-		if err != nil {
-			return fmt.Errorf("generating the %s key: %v", sigName, err)
+		w.SigName, w.SigName2 = sigName, sigName2
+		fresh := *w
+		fresh.Accounts = map[string]wallet.Account{}
+		if err := fresh.GenerateIdentityAccounts(); err != nil {
+			return err
 		}
-		acc2, err := wallet.GenerateNewAccount(*w, sigName2)
-		if err != nil {
-			return fmt.Errorf("generating the %s key: %v", sigName2, err)
-		}
-		w.Account1, w.Account2 = acc1, acc2
-		w.MainAddress = acc1.Address
-		fmt.Println("generated new keys; this wallet now has a NEW identity")
+		*w = fresh
+		// The archive holds the new keys only; the old ones stay in the copy.
+		w.Accounts = map[string]wallet.Account{sigName2: w.Account2, sigName: w.Account1}
+		identity = w.MainAddress
+		done = "generated new keys; this wallet now has a NEW identity"
+	default:
+		return fmt.Errorf("unknown mode %q", mode)
 	}
 
 	w.SigName, w.SigName2 = sigName, sigName2
-	w.Account1.PublicKey.MainAddress = w.MainAddress
-	w.Account2.PublicKey.MainAddress = w.MainAddress
-
-	if err := w.StoreJSON(); err != nil {
-		return fmt.Errorf("writing the wallet: %v", err)
+	// The identity is never recomputed here (except by recreate, above).
+	w.SetIdentity(w.IdentityKeys)
+	if w.MainAddress.ByteValue != identity.ByteValue {
+		return fmt.Errorf("internal error: the identity moved from %s to %s; nothing was written", identity.GetHex(), w.MainAddress.GetHex())
 	}
-	fmt.Printf("wrote %s\n", path)
-	fmt.Printf("  primary   %s  address %s\n", w.SigName, w.Account1.Address.GetHex())
-	fmt.Printf("  secondary %s  address %s\n", w.SigName2, w.Account2.Address.GetHex())
-	fmt.Printf("  main address (identity) %s\n", w.MainAddress.GetHex())
+	// The copy of the file as it was is made by the write itself; if it
+	// cannot be made nothing is written.
+	backup, err := w.StoreJSONReplacing("pre-" + mode)
+	if err != nil {
+		return fmt.Errorf("writing the wallet (nothing was changed): %v", err)
+	}
+	fmt.Fprintln(out, done)
+	for i, acc := range []wallet.Account{w.Account1, w.Account2} {
+		if acc.Address.ByteValue != w.IdentityKeys[i].ByteValue {
+			fmt.Fprintf(out, "note: slot %d now signs with key %s, not the identity key %s the wallet was created with\n",
+				i+1, acc.Address.GetHex(), w.IdentityKeys[i].GetHex())
+		}
+	}
+	fmt.Fprintf(out, "wrote %s (the file as it was: %s)\n", path, backup)
+	fmt.Fprintf(out, "  primary   %s  key %s\n", w.SigName, w.Account1.Address.GetHex())
+	fmt.Fprintf(out, "  secondary %s  key %s\n", w.SigName2, w.Account2.Address.GetHex())
+	fmt.Fprintf(out, "  address (identity) %s\n", w.MainAddress.GetHex())
 	return nil
 }

@@ -232,6 +232,8 @@ func LoadAccounts(height int64) error {
 	// its lists; move it to the DB index so the next store is slim. No-op for
 	// snapshots written after the index existed (their lists are empty).
 	migrateTxHistoryLocked()
+	// The pending-policy index is derived from the state (policy.go).
+	rebuildPendingPolicyIndexLocked()
 	return nil
 }
 

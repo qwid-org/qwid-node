@@ -1,0 +1,239 @@
+# ChainTag test vectors
+
+For anyone writing an independent wallet or tool. Every hex value below is
+lowercase and is recomputed by `TestChainTagVectorsDocumentMatchesCode`
+(`genesis/chainTag_vectors_test.go`), which fails when this document or the
+code changes alone. A line of the form `label: hex` is a vector; the prose
+around them is not checked.
+
+## Primitives
+
+- `H(x)` is BLAKE2b with a 32-byte output and no key (`common.CalcHashToByte`,
+  `blake2b.New256(nil)`).
+- `LB(x)` is a 4-byte big-endian length of `x` followed by `x`
+  (`common.BytesToLenAndBytes`). `LB("QWID-tx-v1")` is `0000000a` followed by the
+  ten ASCII bytes.
+- `||` is concatenation. Integers in derivations are fixed width: a 32-bit
+  index is big-endian, a block height is 8 bytes little-endian
+  (`common.GetByteInt64`).
+
+## ChainTag
+
+```
+GenesisConfigDigest = H( canonical JSON of the genesis config, "signature" set to "" )
+ChainTag            = H( LB("QWID-chain-v1") || GenesisConfigDigest )     (32 bytes)
+```
+
+The canonical JSON is Go's `encoding/json` marshal of the `genesis.Genesis`
+struct (field order of the struct, `omitempty` fields absent when empty,
+`[]byte` as base64, `<`, `>`, `&` escaped as `\u003c`, `\u003e`, `\u0026`) with the
+top-level `signature` field blanked. The digest covers this RE-MARSHAL, not the raw
+bytes of the `genesis.json` file: whitespace, key order and unknown fields do not
+change it. A tool that does not run Go must reproduce the marshal exactly (float
+fields use Go's shortest representation; `2e-8` below is
+`reward_ratio`). The pinned config below is the one pinned by
+`TestChainTagOfPinnedConfig`; its marshal, on one line, is:
+
+```json
+{"date":1700000000,"chain_id":23,"difficulty":100,"reward_ratio":2e-8,"block_time_interval":10,"max_total_supply":2300000000000000000,"init_supply":1000000000000000000,"difficulty_multiplier":10,"difficulty_change":0.1,"max_gas_usage":13700000,"max_gas_price":100000,"max_transactions_per_block":5000,"max_transaction_in_pool":50000,"max_peers_connected":6,"number_of_hashes_in_bucket":100,"number_of_blocks_in_bucket":100,"min_staking_for_node":100000000000000,"min_staking_user":100000000000,"oracles_height_distance":6,"voting_height_distance":60,"staked_balances":[{"account":"aa","amount":5,"locked_amount":0,"released_per_block":0,"delegated_account":1,"operational_account":true,"pub_key":"bb"}],"transactions":[{"account":"cc","amount":7,"locked_amount":0,"released_per_block":0,"delegated_account":0,"pub_key":"dd","signature":"ee","escrow_transactions_delay":0,"multi_sign_number":0,"multi_sign_addresses":""}],"signature":"","operator_pub_key":"bb","max_transaction_delay":60480,"max_transaction_in_multi_sig_pool":100,"message_initialization":"CQIAAg==","max_message_size_bytes":151126018}
+```
+
+genesis_config_digest: cedeb26a457429411e961ea0377f5dce15ee822d7dae236d3e738a05b0753f77
+chain_tag_preimage: 0000000d515749442d636861696e2d7631cedeb26a457429411e961ea0377f5dce15ee822d7dae236d3e738a05b0753f77
+chain_tag: 7070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6
+
+## Signing messages
+
+Every signature of a transaction, validator nonce, block header or signed RPC
+request signs not the bare hash but
+
+```
+SigningMessage(kind, hash) = H( LB(kind) || ChainTag || hash )
+```
+
+| Signature | kind | `hash` |
+|---|---|---|
+| transaction | `QWID-tx-v1` | the transaction hash |
+| validator nonce (also oracle proofs and attestations) | `QWID-nonce-v1` | the nonce transaction's hash |
+| block header | `QWID-header-v1` | `H(header bytes without the signature)` |
+| signed RPC request | `QWID-rpc-v1` | `H(LB(line) || guard)`, guard = 8-byte LE unix time + 16 random bytes |
+
+Genesis TRANSACTIONS are the one exception (their signatures are inside the
+digest) and sign the bare hash. The genesis header signs the tagged message like
+every other header. The vectors use the pinned config's ChainTag above and example
+hashes of 32 bytes (`00..1f`, `20..3f`, `40..5f`).
+
+### Transaction, kind `QWID-tx-v1`
+
+example_tx_hash: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+tx_signing_preimage: 0000000a515749442d74782d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+tx_signing_message: 904eb117d92fa60f6a33bb2a943b2ddbb0a4e750f125674cd0412938f0d85e12
+
+### Validator nonce, kind `QWID-nonce-v1`
+
+example_nonce_hash: 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+nonce_signing_preimage: 0000000d515749442d6e6f6e63652d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+nonce_signing_message: 350dca1c41c7486df85c67e24583a10a543844f6a7aa0237ae260ca1596a690f
+
+### Block header, kind `QWID-header-v1`
+
+example_header_hash: 404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+header_signing_preimage: 0000000e515749442d6865616465722d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+header_signing_message: 78d1e53657d13793a34ac5b1af2eb2f122e4a5378ef045d03740ae74cd336ad1
+
+### Signed RPC request, kind `QWID-rpc-v1`
+
+The example is `LB("ACCT" || 20 bytes 0xcd)` followed by a guard (time
+1700000000, sixteen bytes 0xa5). The signature signs the message of its hash.
+
+example_rpc_request_and_guard: 0000001841434354cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd00f1536500000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5
+rpc_request_hash: c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
+rpc_signing_preimage: 0000000b515749442d7270632d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
+rpc_signing_message: 98a2fe6173cedcbd4e60ef420645260c017e7e3d96a3f4b89a33e7ff4e5989b5
+
+### Nonce second signature
+
+A validator nonce may carry a second signature (a spare key) in the third
+length-prefixed field after its votes. It signs
+`H( LB("QWID-NONCE-SIG2-v1") || ChainTag || hash )`, where `hash` is the hash of the
+nonce with that field set to `LB("")` (empty). The first signature covers the whole
+nonce, second signature included.
+
+example_nonce_core_hash: 606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+second_signature_preimage: 00000012515749442d4e4f4e43452d534947322d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+second_signature_message: 10c697126cc5b7cc4d5040c266943302a747504c2581190b2ebe31b6b862debe
+
+### Address opening, domain `qwid-address-open`
+
+An address opening (an account that never registered a key, opened by revealing
+one of the two keys its address is the identity of, which proves the address
+together with the partner's key id; the revealed key must be of a scheme the
+chain retired - an address whose keys are both of schemes in force opens with
+an opening registration) signs, with that old key,
+
+```
+AddressOpenMessage = H( LB("qwid-address-open") || LB(identity) || LB(newKey) || LB(next) || LB(spare) || LB(ChainTag) )
+```
+
+where `identity`, `newKey` (the address of the key registered), `next` (the next
+recovery commitment) and `spare` (the spare key's address) are 20-byte addresses.
+The ChainTag is LB-wrapped like the other parts. The example inputs are those four
+addresses in that order: 20 bytes of 0x11, 0x22, 0x33 and 0x44.
+
+example_address_open_inputs: 1111111111111111111111111111111111111111222222222222222222222222222222222222222233333333333333333333333333333333333333334444444444444444444444444444444444444444
+address_open_preimage: 00000011717769642d616464726573732d6f70656e000000141111111111111111111111111111111111111111000000142222222222222222222222222222222222222222000000143333333333333333333333333333333333333333000000144444444444444444444444444444444444444444000000207070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6
+address_open_message: af39578b3297a8c95a537ba47d3cbba4010f0b4b2edab24ccf1374824f0a19ec
+
+## Identities and key registration (stage 2B)
+
+An address is not the hash of one key. It commits to both keys of the identity,
+the primary (slot 1) and the spare (slot 2); each key is named by its key id, the
+20-byte address derived from the public key (`PubKeyToAddress`).
+
+```
+IdentityAddress(first, second) = H160( LB("QWID-identity-v1") || first(20) || second(20) )
+```
+
+`H160` is BLAKE2b with a 20-byte output. The two key ids are NOT length-prefixed
+inside the hash (they are fixed width). The order matters: the primary's key id
+comes first. `ProvesIdentity(identity, key, partner)` holds when
+`IdentityAddress(key, partner)` or `IdentityAddress(partner, key)` equals the
+identity, the partner is non-zero and differs from the key. The first two vectors
+are also pinned by `common/identity_test.go`.
+
+identity_first_key_id: 0102030405060708090a0b0c0d0e0f1011121314
+identity_second_key_id: 65666768696a6b6c6d6e6f707172737475767778
+identity_preimage: 00000010515749442d6964656e746974792d76310102030405060708090a0b0c0d0e0f101112131465666768696a6b6c6d6e6f707172737475767778
+identity_address_first_second: 94347c31cf8adc247c0c4abe4460ba526fe68061
+identity_address_second_first: 87f5bcffe7e47372a797ac7cce60aae9c8a7429f
+
+### Opening registration
+
+The first transaction of an identity that has no key registered: signed by one of
+its two keys, sent from the identity address, enclosing that key's public key.
+`Recipient` is `RecoveryCommitAddress` (18 bytes of 0xff, then `R`, `C`) and
+`OptData` is `P` (the partner key id, 20 bytes), optionally followed by `C` (the
+recovery commitment, 20 bytes). A key of a paused scheme opens with `P` only.
+
+opening_recipient: ffffffffffffffffffffffffffffffffffff5243
+opening_partner_key_id: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+opening_recovery_commitment: c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+opening_optdata_partner_only: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+opening_optdata_with_commitment: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+
+### Address reveal
+
+An account that never registered a key, whose address keys are of schemes the
+chain retired, is opened by revealing one of the two keys its address is the
+identity of (`ProvesIdentity(old key id, partner)`). Its `OptData` (longer than the 52 bytes of a commitment
+reveal) is
+
+```
+next(20) || spare(20) || partner(20) || LB(oldScheme) || LB(oldPub) || LB(oldSig)
+```
+
+`partner` is the id of the address's other key and is not signed; `oldSig` signs
+`AddressOpenMessage` (above). A worked example with next = 0x11 x 20, spare =
+0x22 x 20, partner = 0x33 x 20, scheme `old` (6f6c64), a 3-byte "key" 010203 and a
+2-byte "signature" 0405 (not real key material):
+
+reveal_next: 1111111111111111111111111111111111111111
+reveal_spare: 2222222222222222222222222222222222222222
+reveal_partner: 3333333333333333333333333333333333333333
+reveal_old_scheme: 6f6c64
+reveal_old_pub: 010203
+reveal_old_sig: 0405
+address_reveal_optdata: 111111111111111111111111111111111111111122222222222222222222222222222222222222223333333333333333333333333333333333333333000000036f6c6400000003010203000000020405
+
+### Proof of possession and the vouched registration
+
+A key joins an identity on another key's signature (a vouched registration, sent
+to `KeyRegisterAddress`, 18 bytes of 0xff then `R`, `K`) only together with a
+proof that the new key is held by the one registering it: a signature BY THE NEW
+KEY over
+
+```
+KeyPossessionMessage(identity, keyID) = H( LB("QWID-key-pop-v1") || ChainTag || identity(20) || keyID(20) )
+```
+
+key_register_recipient: ffffffffffffffffffffffffffffffffffff524b
+possession_identity: d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+possession_key_id: e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
+possession_preimage: 0000000f515749442d6b65792d706f702d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
+possession_message: ba26414619a642d5d7223e5ee7d7416a0f5e98939c3a26090cec5ed164c88b92
+
+### Stored records (node database)
+
+For anyone reading a node's database. The registration record of a key (prefix
+`PR` + key id) is the registration height, 8 bytes little-endian, followed for a
+voidable key by one byte, the slot mask (1 = vouched by slot 1, 2 = slot 2, 3 =
+both); a key on its own authority has the 8 bytes alone. The scheme-break record
+(`PB`, one record) is a list of 9-byte entries: height (8 bytes little-endian),
+then the mask of the slots the block broke (1 = the primary, 2 = the spare, 3 =
+both). A break voids a key when the two masks meet. Height 1000 is `e803000000000000`.
+
+registration_record_slot2: e80300000000000002
+registration_record_not_voidable: e803000000000000
+scheme_break_entry: e80300000000000003
+
+## Derived secrets (per network)
+
+Both take the ChainTag, so the same phrase gives different values on different
+networks, and are refused while the tag is unknown.
+
+```
+RecoverySecret S_n = H( LB("qwid-recovery-secret") || ChainTag || LB(seed) || main || uint32_be(n) )
+RandaoSeed(height) = H( LB("QWID-RANDAO-seed-v1")   || ChainTag || LB(secret) || int64_le(height) )
+```
+
+`seed` is the 64-byte BIP39 seed, `main` the 20-byte main address, `secret` the BIP39
+seed (or, for a wallet without a phrase, its primary secret key). The values below
+use an obviously fake seed (64 bytes of 0x07) and a main address of 0xaa followed by
+zeros; they are not secrets.
+
+example_fake_seed: 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+example_main_address: aa00000000000000000000000000000000000000
+recovery_secret_preimage: 00000014717769642d7265636f766572792d7365637265747070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb60000004007070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707aa0000000000000000000000000000000000000000000000
+recovery_secret_n0: 7aa69480d1e8f61db17db836739a5dc55ddd993fd4616935f776c3abd11d1412
+randao_seed_preimage: 00000013515749442d52414e44414f2d736565642d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb600000040070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070a00000000000000
+randao_seed_height_10: 66e1ab0e308972a9a675ab7b0fdc8a2be5dd836fc76f430a07bfe9a014bbb52f

@@ -3,7 +3,8 @@ package blocks
 import "testing"
 
 // S6-05: a view call that reverts must report the failure, not hand back
-// empty output as if the contract had answered (a DEX balance read as 0).
+// empty output as if the contract had answered (a DEX balance read as 0) -
+// the implicit view of block execution and the RPC view alike.
 func TestViewCallReportsRevert(t *testing.T) {
 	sender := evmTestSender(t)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
@@ -13,7 +14,10 @@ func TestViewCallReportsRevert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	if _, _, _, _, _, err := GetViewFunctionReturns(addr, []byte{1, 2, 3, 4}, bl); err == nil {
-		t.Fatal("a reverting view call returned no error")
+	if _, _, err := implicitView(addr, []byte{1, 2, 3, 4}, bl); err == nil {
+		t.Fatal("a reverting implicit view returned no error")
+	}
+	if _, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, []byte{1, 2, 3, 4}, bl); err == nil {
+		t.Fatal("a reverting RPC view returned no error")
 	}
 }

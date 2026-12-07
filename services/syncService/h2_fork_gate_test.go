@@ -46,7 +46,7 @@ func newH2Key(t *testing.T) *h2Key {
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -79,11 +79,15 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 			LastStakeHeight:    1,
 			StakingDetails:     map[int64][]account.StakingDetail{1: {{Amount: staked, LastUpdated: 1}}},
 		}
+		// Stage 2C: the stake of height 1 recorded it as the operator.
+		account.RecordOperatorCandidate(1, 1)
 	}
 	holder := [common.AddressLength]byte{1, 2, 3}
 	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
 		holder: {Address: holder, Balance: h2Supply - staked},
 	}}
+	blocks.InitStateDB()
+	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
@@ -91,6 +95,13 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 			t.Fatal(err)
 		}
 		if err := account.StoreStakingAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		// Stage 2D: every height a persist point.
+		if err := account.StoreDexAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		if err := blocks.PersistEVMState(h); err != nil {
 			t.Fatal(err)
 		}
 		bl := unsignedTestBlock(t, h, prev, h2Supply, 0)
@@ -152,11 +163,11 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 	t.Helper()
 	h := parent.GetHeader().Height + 1
 	ts := h2Stamp(h)
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	if err != nil {
 		t.Fatal(err)
 	}
-	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	enc2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,13 +194,21 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 	seed := make([]byte, 32)
 	seed[0], seed[1] = byte(h), byte(h>>8)
 	bl.BaseBlock.RandCommit, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = blocks.RandaoFields(parent, h, nil, seed)
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, delegated, parent, h)
+	sealH2Block(t, k, &bl)
+	return bl
+}
+
+// sealH2Block recomputes bl's body hash, header signature (by k), header hash
+// and block hash, after its body was built or changed.
+func sealH2Block(t *testing.T, k *h2Key, bl *blocks.Block) {
+	t.Helper()
 	body, err := bl.BaseBlock.CalcBodyHash()
 	if err != nil {
 		t.Fatal(err)
 	}
 	bl.BaseBlock.BaseHeader.BodyHash = body
-	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, k.op, delegated, parent, h)
-	digest, err := common.CalcHashToByte(bl.BaseBlock.BaseHeader.GetBytesWithoutSignature())
+	digest, err := bl.BaseBlock.BaseHeader.HeaderSigningMessage()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +232,6 @@ func h2BlockWithTxs(t *testing.T, k *h2Key, parent blocks.Block, difficultyDelta
 		t.Fatal(err)
 	}
 	bl.BlockHash = hash
-	return bl
 }
 
 // h2Branch builds n blocks by k on parent; the first may skew its difficulty.

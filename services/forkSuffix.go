@@ -2,12 +2,12 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -73,6 +73,10 @@ type keptSuffixMeta struct {
 	// applied: a branch that was being delivered is not refused after a
 	// restore.
 	Advanced bool
+	// LocalFault records that a re-application stopped on this node's own
+	// storage fault: the retry waits a window and does not judge the branch
+	// again (fix round 2, A).
+	LocalFault bool
 }
 
 const keptMetaLen = 8 + common.HashLength + 8 + 8 + common.HashLength + 8 + 8 + 8 + 1
@@ -95,11 +99,14 @@ func (m keptSuffixMeta) marshal() []byte {
 	b = append(b, common.GetByteInt64(m.ForkHeight)...)
 	b = append(b, common.GetByteInt64(m.Progress)...)
 	b = append(b, common.GetByteInt64(m.ProgressAt)...)
-	adv := byte(0)
+	flags := byte(0) // bit 0 Advanced, bit 1 LocalFault
 	if m.Advanced {
-		adv = 1
+		flags |= 1
 	}
-	return append(b, adv)
+	if m.LocalFault {
+		flags |= 2
+	}
+	return append(b, flags)
 }
 
 func fixedHash(h []byte) []byte {
@@ -122,7 +129,7 @@ func unmarshalKeptMeta(b []byte) (keptSuffixMeta, error) {
 	m.ForkBlock = append([]byte{}, b[o:o+common.HashLength]...)
 	o += common.HashLength
 	m.ForkHeight, m.Progress, m.ProgressAt = i64(o), i64(o+8), i64(o+16)
-	m.Advanced = b[o+24] == 1
+	m.Advanced, m.LocalFault = b[o+24]&1 != 0, b[o+24]&2 != 0
 	return m, nil
 }
 
@@ -196,7 +203,7 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 		if adopt != nil {
 			m.Required = max(m.Required, adopt.Required)
 			m.ForkBlock, m.ForkHeight = adopt.ForkBlock, adopt.ForkHeight
-			m.Progress, m.ProgressAt, m.Advanced = target, now, false
+			m.Progress, m.ProgressAt, m.Advanced, m.LocalFault = target, now, false, false
 		} else if target >= from {
 			return
 		}
@@ -323,7 +330,7 @@ func RestoreKeptSuffixIfDue(now time.Time) bool {
 	if now.Unix()-m.ProgressAt < int64(ForkAdoptionWindow/time.Second) {
 		return false
 	}
-	return restoreKeptSuffixLocked(m)
+	return restoreKeptSuffixLocked(m, now)
 }
 
 // keptArmed: this process has started the record's progress window (a fork
@@ -342,7 +349,7 @@ func saveKeptMeta(m keptSuffixMeta) {
 	}
 }
 
-func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
+func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
 	ourParent, err := blocks.LoadHashOfBlock(m.ForkParent)
 	if err != nil || !bytes.Equal(ourParent, m.ParentHash) {
 		logger.GetLogger().Println("our chain no longer holds the kept blocks' parent", m.ForkParent, "- dropping them")
@@ -354,7 +361,9 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 	// A branch that never delivered a block is refused for a while; one
 	// that was being delivered may be the network's, merely slow, and stays
 	// adoptable.
-	if !m.Advanced {
+	// A retry after a local fault says nothing new about the branch: it was
+	// judged by the first attempt.
+	if !m.Advanced && !m.LocalFault {
 		markAbandonedFork(m.ForkBlock)
 	}
 	// Back to the fork point; a rewind that lands lower extends the record.
@@ -371,10 +380,26 @@ func restoreKeptSuffixLocked(m keptSuffixMeta) bool {
 	}
 	// One D0 sweep for the whole re-application, at its end (audit
 	// 2026-12-04, D0 leak): a later kept block may need a released body.
+	var localFault bool
 	applied := func() int {
 		defer transactionsPool.BeginBlockBatch()()
-		return reapplyKept(base, m.OldTip)
+		n, lf := reapplyKept(base, m.OldTip)
+		localFault = lf
+		return n
 	}()
+	if localFault {
+		// This node's storage failed, not the blocks: the record is the only
+		// local copy of them, so it stays, and the retry waits one
+		// ForkAdoptionWindow instead of rewinding and re-applying on every
+		// sync loop (fix round 2, A).
+		if r, ok := loadKeptMeta(); ok {
+			r.ProgressAt, r.LocalFault = now.Unix(), true
+			saveKeptMeta(r)
+		}
+		logger.GetLogger().Printf("WARNING: re-applying the kept blocks stopped on a local storage fault after %d block(s), height %d - keeping them, retrying in %v; check this node's disk and database",
+			applied, common.GetHeight(), ForkAdoptionWindow)
+		return applied > 0
+	}
 	clearKeptSuffix()
 	logger.GetLogger().Printf("re-applied %d kept block(s); height %d", applied, common.GetHeight())
 	return applied > 0
@@ -398,13 +423,13 @@ var applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
 // reapplyKept applies the kept blocks (base, top] in order, storing the state
 // snapshots every NumberOfHashesInBucket blocks and at the end, like sync. A block that fails stops it: the
 // state goes back to the last stored one and sync takes over from there.
-func reapplyKept(base, top int64) int {
+func reapplyKept(base, top int64) (applied int, localFault bool) {
 	parent, err := blocks.LoadBlock(base)
 	if err != nil {
 		logger.GetLogger().Println("cannot load block", base, "to re-apply the kept blocks:", err)
-		return 0
+		return 0, false
 	}
-	applied := 0
+	stored := int64(-1) // a height is a persist point at most once
 	for h := base + 1; h <= top; h++ {
 		raw, err := database.MainDB.Get(keptBlockKey(h))
 		if err != nil || len(raw) == 0 {
@@ -419,10 +444,15 @@ func reapplyKept(base, top int64) int {
 		if err := applyKeptBlock(&bl, parent); err != nil {
 			logger.GetLogger().Println("cannot re-apply kept block", h, ":", err)
 			// The failed application may have changed the state: back to
-			// the last stored one.
+			// the last stored one. A local storage fault is not the
+			// block's: the record stays (the caller keeps it).
+			if errors.Is(err, blocks.ErrLocalStorage) {
+				resetAccountsAndBlocksSyncLocked(parent.GetHeader().Height, nil)
+				return applied, true
+			}
 			clearKeptSuffix()
 			resetAccountsAndBlocksSyncLocked(parent.GetHeader().Height, nil)
-			return applied
+			return applied, false
 		}
 		common.SetHeight(h)
 		parent = bl
@@ -431,30 +461,18 @@ func reapplyKept(base, top int64) int {
 		// further up then falls back only this far.
 		if int64(applied)%common.NumberOfHashesInBucket == 0 {
 			storeStateSnapshots(h)
+			stored = h
 		}
 	}
-	if applied > 0 {
+	if applied > 0 && common.GetHeight() != stored {
 		storeStateSnapshots(common.GetHeight())
 	}
-	return applied
+	return applied, false
 }
 
-// storeStateSnapshots stores the state at h in the order a sync batch does,
-// the state commit marker last.
+// storeStateSnapshots makes h a persist point: blocks.StorePersistPoint,
+// the native snapshots, then the EVM persist batch carrying the state
+// commit marker, LAST; its failure stops the node (stage 2D, R1/R5).
 func storeStateSnapshots(h int64) {
-	if err := account.StoreAccounts(h); err != nil {
-		logger.GetLogger().Println(err)
-	}
-	if err := blocks.CommitEVMStateIfChanged(h); err != nil {
-		logger.GetLogger().Println("cannot store EVM state", err)
-	}
-	if err := account.StoreStakingAccounts(h); err != nil {
-		logger.GetLogger().Println(err)
-	}
-	if err := account.StoreDexAccounts(h); err != nil {
-		logger.GetLogger().Println(err)
-	}
-	if err := blocks.StoreStateCommit(h); err != nil {
-		logger.GetLogger().Println("cannot store state commit marker", err)
-	}
+	blocks.StorePersistPoint(h, nil)
 }

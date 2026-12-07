@@ -2,6 +2,7 @@ package clientrpc
 
 import (
 	"errors"
+	"fmt"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/tcpip"
 	"net/rpc"
@@ -105,6 +106,7 @@ func connectDirect(addr string) error {
 	direct, directAddr = c, addr
 	directMu.Unlock()
 	touchDirect()
+	markTagStale() // a new connection: the node's tag is asked again
 	if old != nil {
 		old.Close()
 	}
@@ -141,7 +143,13 @@ func redialDirect() {
 
 // Call performs one request/response, bounded by callTimeout. Without a
 // direct connection it falls back to the serialized channel pair.
+//
+// A nil msg is a request SignRequest refused to build: it is answered with
+// the reason and nothing is sent.
 func Call(msg []byte) []byte {
+	if msg == nil {
+		return refusedReply()
+	}
 	c, ok := freshDirect()
 	if !ok {
 		// Nothing was written; "Timeout" is also what callers treat as
@@ -201,12 +209,18 @@ func ConnectRPC(ip string) {
 	lastUse := nowFunc()
 	for {
 		line := <-InRPC
+		if line == nil {
+			// A request SignRequest refused to build: nothing is sent.
+			OutRPC <- refusedReply()
+			continue
+		}
 		muRPC.Lock()
 		if nowFunc().Sub(lastUse) > idleRedialAfter {
 			// AUD-M8: replace an idle connection before writing to it.
 			if nc, derr := rpc.Dial("tcp", address); derr == nil {
 				client.Close()
 				client = nc
+				markTagStale()
 			}
 		}
 		var reply []byte // NP-M7: net/rpc gob sizes the reply slice itself; no fixed pre-alloc
@@ -218,6 +232,7 @@ func ConnectRPC(ip string) {
 			for {
 				client, err = rpc.Dial("tcp", address)
 				if err == nil {
+					markTagStale()
 					break
 				}
 				logger.GetLogger().Printf("Failed to reconnect to RPC server at %s: %v. Retrying in %v...", address, err, reconnectBackoff)
@@ -249,4 +264,18 @@ func TransactionAccepted(reply []byte) error {
 // accepted it.
 func SubmitTransaction(signedMsg []byte) error {
 	return TransactionAccepted(Call(signedMsg))
+}
+
+// chainTagFromReply reads a CHTG answer: exactly 32 bytes, not all zero.
+// Anything else ("Timeout", the node's error text) is no tag.
+func chainTagFromReply(reply []byte) ([32]byte, error) {
+	var tag [32]byte
+	if len(reply) != len(tag) {
+		return [32]byte{}, fmt.Errorf("node gave no chain tag: %q", reply)
+	}
+	copy(tag[:], reply)
+	if tag == ([32]byte{}) {
+		return [32]byte{}, errors.New("node answered a zero chain tag")
+	}
+	return tag, nil
 }

@@ -404,6 +404,10 @@ func requestHeadersFromPeersAhead(height int64) (sent int, live int) {
 // blocks that carry no state commitment.
 var applyBlockFunds = blocks.CheckBlockAndTransferFunds
 
+// penalizeBatchSource charges the sender of a sync batch for a fault of the
+// batch itself (a header whose transaction list CheckBaseBlock refuses).
+var penalizeBatchSource = tcpip.ReduceAndCheckIfBanIP
+
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
 // logs the block individually, so a pathological block is visible by height.
 const slowBlockThreshold = 250 * time.Millisecond
@@ -832,6 +836,20 @@ func OnMessage(addr [4]byte, m []byte) {
 		// at all. It stays at h when nothing new is complete.
 		completeUpTo := h
 		merkleTries := map[int64]*transactionsPool.MerkleTree{}
+		// aheadTop is the top of the linkedHeader run above our tip
+		// (verifiedAheadTop), worked out once per batch when first needed;
+		// aheadBodies are the hashes its headers list.
+		var (
+			aheadKnown  bool
+			aheadTop    int64
+			aheadBodies []common.Hash
+			// The fallback header's missing bodies (its expectations are in
+			// the sender's fallback slot), and every hash the headers this
+			// batch may fetch for list.
+			fallbackHeader        common.Hash
+			fallbackMissingHashes [][]byte
+			listedAll             [][]byte
+		)
 		// One deferred sweep instead of a defer per verified block (S2-11).
 		defer func() {
 			for _, mt := range merkleTries {
@@ -935,12 +953,79 @@ func OnMessage(addr [4]byte, m []byte) {
 			} else {
 				break
 			}
+			// A list CheckBaseBlock refuses (over MaxTransactionsPerBlock
+			// hashes, or one twice) is the sender's fault: charged once,
+			// and the batch is cut here (stage 2C task 9).
+			if err := blocks.ValidateBlockTxHashes(block.TransactionsHashes); err != nil {
+				logger.GetLogger().Printf("header %d from %s: %v - not acting on its transaction list", index, tcpip.PeerLabel(addr), err)
+				penalizeBatchSource(addr)
+				break
+			}
 			if !authenticBatchHeader(block, index, parent) {
 				logger.GetLogger().Printf("header %d from %s is not authentic - not acting on its transaction list", index, tcpip.PeerLabel(addr))
 				break
 			}
+			// Stage 2C task 9: bodies are fetched for the header right above
+			// our tip on the check above alone - our staking snapshot may be
+			// unable to judge its producer, and without its bodies we could
+			// never advance - and above it only for the run of headers that
+			// pass linkedHeader (lottery, eligible producer). Anything else
+			// any registered key could sign.
+			if !aheadKnown {
+				aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
+				aheadKnown = true
+			}
+			// The fallback header's expectations go to the sender's one
+			// fallback slot (a connected sync peer's), never to the capped
+			// run set, which fallback headers could otherwise fill.
+			fallback := index == h+1 && index > aheadTop
+			// No slot (the sender's source holds no sync connection right
+			// now, or its slot took a different header less than 15 s ago
+			// on our unchanged tip - fix round 3 - or the record cap is
+			// full) only matters when something is missing: a complete
+			// header needs no expectation (fix round 2).
+			slotRefusal := transactionServices.FallbackTaken
+			if fallback {
+				slotRefusal = transactionServices.RegisterFallbackBodies(addr, block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: parent.BlockHash}, block.TransactionsHashes)
+			}
+			slotted := fallback && slotRefusal == transactionServices.FallbackTaken
+			if fallback && !slotted {
+				// Refused: addr's request record goes unless it is for the
+				// header its slot still serves (fix round 4).
+				fallbackRequestPending(addr)
+			}
+			mayFetch := slotted || index <= aheadTop
+			if mayFetch {
+				// Its batch is still being fetched: keep the bodies already
+				// stored for it (the D0 sweep's window, within its
+				// lifetime); a run header takes them over from any slot.
+				if fallback {
+					transactionServices.RenewSolicitedBodies(block.TransactionsHashes)
+				} else {
+					transactionServices.RenewRunBodies(block.TransactionsHashes)
+				}
+				for _, th := range block.TransactionsHashes {
+					listedAll = append(listedAll, th.GetBytes())
+				}
+			}
 			hashesMissing := blocks.IsAllTransactions(block)
 			if len(hashesMissing) > 0 {
+				if fallback && !slotted {
+					logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its %d missing transaction(s)",
+						index, tcpip.PeerLabel(addr), slotRefusal, len(hashesMissing))
+					break
+				}
+				if !mayFetch {
+					logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its %d missing transaction(s)",
+						index, tcpip.PeerLabel(addr), h, len(hashesMissing))
+					break
+				}
+				if fallback {
+					logger.GetLogger().Printf("Block %d (fallback, signature and link only) is missing %d transaction(s), first: %x",
+						index, len(hashesMissing), hashesMissing[0][:8])
+					fallbackHeader, fallbackMissingHashes = block.BlockHash, hashesMissing
+					continue
+				}
 				logger.GetLogger().Printf("Block %d is missing %d transaction(s), first: %x",
 					index, len(hashesMissing), hashesMissing[0][:8])
 				hashesMissingAll = append(hashesMissingAll, hashesMissing...)
@@ -958,7 +1043,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// passes without progress on them or our height reaches them (then
 		// the catch-up grace below). Set before the missing
 		// transactions are requested: their bodies arrive while syncing.
-		if top, bodies := verifiedAheadTop(blcks, indices, h); top > h {
+		if !aheadKnown {
+			aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
+		}
+		if top, bodies := aheadTop, aheadBodies; top > h {
 			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 			if common.VerifiedAhead() > 0 {
 				common.IsSyncing.Store(true)
@@ -970,8 +1058,13 @@ func OnMessage(addr [4]byte, m []byte) {
 		// can be verified and applied whole instead of crawling forward one block
 		// per message. Requests are throttled per hash and escalate to other
 		// peers when the batch sender keeps not answering (missingtx.go).
-		if len(hashesMissingAll) > 0 {
-			requestMissingTxs(addr, hashesMissingAll, h)
+		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
+			if len(hashesMissingAll) > 0 {
+				requestMissingTxs(addr, hashesMissingAll, h)
+			}
+			if len(fallbackMissingHashes) > 0 {
+				requestFallbackTxs(addr, fallbackHeader, fallbackMissingHashes, h)
+			}
 			if completeUpTo <= h {
 				logger.GetLogger().Println("Waiting for missing transactions before continuing sync")
 				return
@@ -980,10 +1073,11 @@ func OnMessage(addr [4]byte, m []byte) {
 			// a contiguous run from our tip, so they can be applied right away.
 			logger.GetLogger().Printf("Requested missing transactions - applying the complete run up to %d meanwhile", completeUpTo)
 		} else {
-			// Nothing missing in this batch - whatever we were chasing arrived.
-			// Clearing the bookkeeping makes a future re-miss of the same hash
-			// start a fresh escalation cycle instead of inheriting a stale count.
-			clearMissingTx()
+			// Nothing missing in this batch - what it was chasing arrived.
+			// Clearing its bookkeeping makes a future re-miss of the same hash
+			// start a fresh escalation cycle instead of inheriting a stale
+			// count. Only its own: other batches' requests stay in flight.
+			clearMissingTxFor(addr, listedAll)
 		}
 
 		for i := 0; i < len(blcks); i++ {
@@ -1142,16 +1236,6 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			timing.accounts += time.Since(phase)
 
-			// EVM snapshot at the batch end is exact for every restorable rewind
-			// target: those are all batch-end heights themselves, and any
-			// contract change inside a batch is included in that batch's
-			// end-of-batch snapshot.
-			phase = time.Now()
-			if err := blocks.CommitEVMStateIfChanged(hNow); err != nil {
-				logger.GetLogger().Println("cannot store EVM state", err)
-			}
-			timing.evm += time.Since(phase)
-
 			phase = time.Now()
 			if err := account.StoreStakingAccounts(hNow); err != nil {
 				logger.GetLogger().Println(err)
@@ -1164,10 +1248,13 @@ func OnMessage(addr [4]byte, m []byte) {
 			if err := account.StoreDexAccounts(hNow); err != nil {
 				logger.GetLogger().Println(err)
 			}
-			// S9-03: written last - commits this batch end for startup.
-			if err := blocks.StoreStateCommit(hNow); err != nil {
-				logger.GetLogger().Println("cannot store state commit marker", err)
-			}
+			// Stage 2D: the EVM persist batch, carrying the state commit
+			// marker SC (S9-03), is written LAST - the batch end is a persist
+			// point, every restorable rewind target is one. Its failure stops
+			// the node (R1/R5).
+			phase = time.Now()
+			blocks.PersistEVMStateOrDie(hNow)
+			timing.evm += time.Since(phase)
 
 			logger.GetLogger().Println("sync batch timing:", timing.summary())
 		}()
@@ -1234,6 +1321,10 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 
 			logger.GetLogger().Println("Sync New Block success -------------------------------------", block.GetHeader().Height)
+			// Its transactions are included: their request bookkeeping goes
+			// now, not after missingTxForget (fix round 2).
+			dropMissingTxFor(block.TransactionsHashes)
+			dropFallbackRequestsFor(block.BlockHash)
 			// Accounts/staking/EVM snapshots are stored once per batch in the
 			// deferred store above - marshaling the full account history for
 			// every single block was where nearly all sync time went.

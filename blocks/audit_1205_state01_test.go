@@ -17,8 +17,9 @@ import (
 // filter leaves such reveals out; the block check is unchanged (a block
 // ordered reveal first, registration second applies today).
 
-// openingPair is an unopened account with a matured bind, its address reveal
-// and its opening commitment registration.
+// openingPair is an unopened identity-address account with a matured bind,
+// its address reveal and its opening registration: the same key the reveal
+// reveals, naming the address's partner, signed by itself.
 func openingPair(t *testing.T) (addressOpening, transactionsDefinition.Transaction, transactionsDefinition.Transaction) {
 	t.Helper()
 	o := newAddressOpening(t)
@@ -27,7 +28,8 @@ func openingPair(t *testing.T) (addressOpening, transactionsDefinition.Transacti
 	}
 	reveal := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
 	c, _ := common.RecoveryCommitment(recoverySecret(6))
-	reg := commitmentRegistration(t, o.old, o.spare, &c, 31)
+	id := openingIdentity{k1: o.old, k2: o.partner, id: o.id}
+	reg := id.opening(t, o.old, true, o.partner.addr, &c, 31)
 	return o, reveal, reg
 }
 
@@ -123,7 +125,7 @@ func TestFailingCandidateTransactionDroppedAtOnce(t *testing.T) {
 		if own {
 			bl.BaseBlock.BaseHeader.OperatorAccount = op
 		}
-		if err := processBlockTransfers(bl, 0, nil); err == nil {
+		if err := processBlockTransfers(bl, last, 0, nil); err == nil {
 			t.Fatal("setup: the registration-first block applied")
 		}
 		readmitted := transactionsPool.PoolsTx.AddTransaction(reveal, reveal.Hash)

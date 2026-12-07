@@ -23,10 +23,10 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 	ownLock := func(a common.Address, marker byte) (bool, error) {
 		tx := transferTx(t, a, a, amount, common.EmptyHash(), marker)
 		tx.TxData.LockedAmount = amount
-		tx.TxData.ReleasePerBlock = 1
+		tx.TxData.ReleasePerBlock = account.MinLockRelease(amount)
 		tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)
 		_ = tx.CalcHashAndSet()
-		return CheckStakingTransaction(tx, amount, 1, blk), ProcessTransaction(tx, 100, 1000)
+		return CheckStakingTransaction(tx, 0, account.GetBalance(tx.TxParam.Sender.ByteValue), blk), ProcessTransaction(tx, 100, 1000)
 	}
 	for _, c := range []struct {
 		name string

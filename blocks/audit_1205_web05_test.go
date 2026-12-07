@@ -9,7 +9,6 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	vm "github.com/qwid-org/qwid-node/core/evm"
-	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
 )
 
@@ -33,13 +32,19 @@ func TestRPCViewGasCapped(t *testing.T) {
 	addr := evm05Deploy(t, sender, countdownRuntime(80_000), 1)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 
-	// Block application's view is unchanged: it has MaxGasUsage.
-	_, _, _, _, left, err := GetViewFunctionReturns(addr, nil, bl)
+	// As a transaction with MaxGasUsage the loop completes, above the RPC limit.
+	call := evmDeployTx(sender, []byte{0}, common.MaxGasUsage, 3)
+	call.TxData.Recipient = addr
+	_, _, _, left, err := EvaluateSC(call, bl)
 	if err != nil {
-		t.Fatalf("the consensus view of a 2.1M-gas loop failed: %v", err)
+		t.Fatalf("a 2.1M-gas loop failed with MaxGasUsage: %v", err)
 	}
 	if used := uint64(common.MaxGasUsage) - left; used <= uint64(common.RPCViewGasLimit) {
 		t.Fatalf("the loop used %d gas, the test needs more than RPCViewGasLimit", used)
+	}
+	// Block application's implicit view stops at ImplicitViewGas (stage 2D).
+	if _, used, err := implicitView(addr, nil, bl); !errors.Is(err, vm.ErrOutOfGas) || used != uint64(common.ImplicitViewGas) {
+		t.Fatalf("an implicit view of a 2.1M-gas loop: used %d, %v; want out of gas at ImplicitViewGas", used, err)
 	}
 
 	_, _, _, _, left, err = GetViewFunctionReturnsRPC(addr, nil, bl)
@@ -68,47 +73,74 @@ var precompileCallRuntime = []byte{
 
 func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 	sender := evmTestSender(t)
+	// The viewed contract CALLs the identity precompile (EVM-01). Under
+	// StaticCall the EVM refuses every write that reaches the overlay
+	// (SSTORE, CREATE, value, LOG, SELFDESTRUCT, TSTORE); what it can still
+	// journal is transient - here the precompile's account creation
+	// (CreateAccount: the EIP-6780 created-in-transaction mark). The hooks
+	// show that journal inside the run, so the checks after the view are not
+	// vacuous for the transient state (fix round 2, C); the root and
+	// existence assertions guard against a view path that ever ran writable.
 	addr := evm05Deploy(t, sender, precompileCallRuntime, 1)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	var precompile common.Address
 	precompile.ByteValue[common.AddressLength-1] = 0x04
+	StateMutex.Lock()
+	if State.Exist(precompile) {
+		StateMutex.Unlock()
+		t.Fatal("setup: the precompile's account exists before the view")
+	}
+	StateMutex.Unlock()
 
 	before, err := ComputeStateRoot(10)
 	if err != nil {
 		t.Fatal(err)
 	}
+	seen := 0
+	rpcViewAfterRunHook = func() {
+		if State.Snapshot() > 0 {
+			seen++
+		}
+	}
+	implicitViewAfterRunHook = rpcViewAfterRunHook
+	t.Cleanup(func() { rpcViewAfterRunHook, implicitViewAfterRunHook = nil, nil })
+
+	check := func(what string) {
+		t.Helper()
+		if seen != 1 {
+			t.Fatalf("%s: the run journalled nothing (seen %d): the checks prove nothing", what, seen)
+		}
+		seen = 0
+		after, err := ComputeStateRoot(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after != before {
+			t.Fatalf("%s changed the state root: %x -> %x", what, before, after)
+		}
+		StateMutex.Lock()
+		created := State.Exist(precompile)
+		logs, refund := len(State.GetLogs()), State.GetRefund()
+		warm := State.AddressInAccessList(addr) || State.AddressInAccessList(precompile)
+		journal := State.Snapshot()
+		StateMutex.Unlock()
+		if created {
+			t.Fatalf("%s left the precompile's account in the EVM state", what)
+		}
+		if logs != 0 || refund != 0 || warm || journal != 0 {
+			t.Fatalf("%s left transient state: logs %d refund %d warm %v journal %d", what, logs, refund, warm, journal)
+		}
+	}
 	if _, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, nil, bl); err != nil {
 		t.Fatalf("the RPC view failed: %v", err)
 	}
-	after, err := ComputeStateRoot(10)
-	if err != nil {
+	check("an RPC view")
+	// The implicit view of block execution is reverted the same way (stage
+	// 2D, C7).
+	if _, _, err := implicitView(addr, nil, bl); err != nil {
 		t.Fatal(err)
 	}
-	if after != before {
-		t.Fatalf("an RPC view changed the state root: %x -> %x", before, after)
-	}
-	StateMutex.Lock()
-	_, created := State.Accounts[precompile.ByteValue]
-	logs, refund := len(State.GetLogs()), State.GetRefund()
-	warm := State.AddressInAccessList(addr) || State.AddressInAccessList(precompile)
-	journal := State.Snapshot()
-	StateMutex.Unlock()
-	if created {
-		t.Fatal("an RPC view left the precompile's account in the EVM state")
-	}
-	if logs != 0 || refund != 0 || warm || journal != 0 {
-		t.Fatalf("an RPC view left transient state: logs %d refund %d warm %v journal %d", logs, refund, warm, journal)
-	}
-
-	// The same view on the consensus path does touch the state (unchanged
-	// there on purpose: every node runs it alike), so the check above is not
-	// vacuous.
-	if _, _, _, _, _, err := GetViewFunctionReturns(addr, nil, bl); err != nil {
-		t.Fatal(err)
-	}
-	if touched, _ := ComputeStateRoot(10); touched == before {
-		t.Fatal("the test view does not touch the state; the RPC check proves nothing")
-	}
+	check("an implicit view")
 }
 
 func TestRPCViewRefusesWhenBusy(t *testing.T) {
@@ -197,11 +229,11 @@ func TestTokenTemplateViewsFitRPCGasLimit(t *testing.T) {
 
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	views := map[string][]byte{
-		"balanceOf": append(append([]byte{}, stateDB.BalanceOfFunc...), addressArg(minter)...),
+		"balanceOf": append(append([]byte{}, common.SelectorBalanceOf...), addressArg(minter)...),
 		"balances":  append(common.Hex2Bytes("27e235e3"), addressArg(minter)...),
-		"name":      stateDB.NameFunc,
-		"symbol":    stateDB.SymbolFunc,
-		"decimals":  stateDB.DecimalsFunc,
+		"name":      common.SelectorName,
+		"symbol":    common.SelectorSymbol,
+		"decimals":  common.SelectorDecimals,
 		"minter":    common.Hex2Bytes("07546172"),
 	}
 	for name, input := range views {

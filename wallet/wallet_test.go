@@ -89,6 +89,7 @@ func TestStoreAndLoadWallet(t *testing.T) {
 	acc2, err := GenerateNewAccount(wallet, wallet.SigName2)
 	assert.NoError(t, err)
 	wallet.Account2 = acc2
+	wallet.SetIdentityFromAccounts()
 
 	// Store the wallet
 	err = wallet.StoreJSON()
@@ -123,6 +124,7 @@ func TestStoreAndLoadWalletJSON(t *testing.T) {
 	acc2, err := GenerateNewAccount(wallet, wallet.SigName2)
 	assert.NoError(t, err)
 	wallet.Account2 = acc2
+	wallet.SetIdentityFromAccounts()
 
 	// Store the wallet
 	err = wallet.StoreJSON()
@@ -158,6 +160,7 @@ func TestChangePassword(t *testing.T) {
 	acc2, err := GenerateNewAccount(wallet, wallet.SigName2)
 	assert.NoError(t, err)
 	wallet.Account2 = acc2
+	wallet.SetIdentityFromAccounts()
 
 	// Store the wallet first
 	err = wallet.StoreJSON()

@@ -15,7 +15,7 @@ import (
 
 func gasSpecTx(t *testing.T, recipient common.Address, gasUsage, gasPrice int64, opt []byte) transactionsDefinition.Transaction {
 	t.Helper()
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{
@@ -60,7 +60,7 @@ func TestQWID13_ShortDexOptDataIsErrorNotPanic(t *testing.T) {
 				}
 			}()
 			tx := gasSpecTx(t, testAddress(3), 30000, 1, make([]byte, n))
-			if _, _, _, _, _, err := GenerateOptDataDEX(tx, 3, 0); err == nil {
+			if _, _, _, _, _, err := GenerateOptDataDEX(tx, 3, 0, Block{}); err == nil {
 				t.Fatalf("GenerateOptDataDEX accepted %d-byte OptData; exactly 8 required", n)
 			}
 		}()

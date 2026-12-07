@@ -65,10 +65,20 @@ func pureRegistration(t *testing.T, identity common.Address, pk common.PubKey, s
 
 func signIn(t *testing.T, tx *transactionsDefinition.Transaction, signer stageBKey, primary bool) {
 	t.Helper()
+	signInAs(t, tx, signer, primary, common.KindTx)
+}
+
+// signInAs signs tx in the given slot over SigningMessage(kind, hash).
+func signInAs(t *testing.T, tx *transactionsDefinition.Transaction, signer stageBKey, primary bool, kind string) {
+	t.Helper()
 	if err := tx.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := signer.s.Sign(tx.Hash.GetBytes())
+	msg, err := common.SigningMessage(kind, tx.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := signer.s.Sign(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +95,7 @@ func signIn(t *testing.T, tx *transactionsDefinition.Transaction, signer stageBK
 
 func registerKey(t *testing.T, pk common.PubKey) {
 	t.Helper()
-	if err := registerPubKeyAtHeight(pk, 0); err != nil {
+	if err := registerPubKeyAtHeight(pk, 0, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -98,7 +108,7 @@ func TestPausedPrimaryCannotAttachAForeignSpare(t *testing.T) {
 	victim := primaryOnlyStageBKey(t)
 	attacker := secondaryKey(t)
 
-	hijack := pureRegistration(t, victim.addr, enclosed(t, attacker, victim.addr, false), victim, true)
+	hijack := vouchedBy(t, victim.addr, attacker, false, victim, true)
 	if hijack.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
 		t.Fatal("a signature under the PAUSED primary attached a foreign spare key to the victim's identity")
 	}
@@ -110,7 +120,7 @@ func TestLivePrimaryAuthorisesTheSpare(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	spare := secondaryKey(t)
 
-	reg := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), owner, true)
+	reg := vouchedBy(t, owner.addr, spare, false, owner, true)
 	if !reg.Verify(common.SigName(), common.SigName2(), false, true) {
 		t.Fatal("the live primary could not register the identity's spare")
 	}
@@ -127,24 +137,20 @@ func TestPausedPrimaryCannotReRegisterAPublishedKey(t *testing.T) {
 	}
 }
 
-// Self-registration of a key nobody has seen stays admitted under a pause:
-// forging it needs a preimage of the address, not a signature forgery.
-func TestPausedPrimaryStillBootstrapsAnUnpublishedKey(t *testing.T) {
-	registeredStageBKey(t) // fresh registry
-	var k stageBKey
-	if err := k.s.Init(common.SigName(), nil); err != nil {
-		t.Skipf("liboqs unavailable: %v", err)
-	}
-	var err error
-	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
-		t.Fatal(err)
-	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
-		t.Fatal(err)
-	}
-	reg := pureRegistration(t, k.addr, enclosed(t, k, k.addr, true), k, true)
+// An account whose first key's scheme is paused opens with its other key
+// (stage 2B): the address commits to both, so no pause exemption is needed.
+// The self-registration of a key the address hashed to, which a pause used to
+// exempt, is gone (KEYS-02).
+func TestPausedPrimaryAccountOpensWithItsSecondKey(t *testing.T) {
+	o := newOpeningIdentity(t)
+	reg := o.opening(t, o.k2, false, o.k1.addr, nil, 1)
 	if !reg.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
-		t.Fatal("an unpublished key could not register itself under a pause")
+		t.Fatal("an account could not open with its second key while the primary is paused")
+	}
+	k := freshPrimaryKey(t)
+	pure := pureRegistration(t, k.addr, enclosed(t, k, k.addr, true), k, true)
+	if pure.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
+		t.Fatal("a paused scheme's key registered itself")
 	}
 }
 
@@ -208,7 +214,7 @@ func TestSpareAuthorisesReplacementPrimary(t *testing.T) {
 	if _, err := oqs.PubKeyLength(common.SigName2()); err != nil {
 		t.Skip(err)
 	}
-	reg := pureRegistration(t, owner.addr, enclosed(t, next, owner.addr, true), *owner.spare, false)
+	reg := vouchedBy(t, owner.addr, next, true, *owner.spare, false)
 	if !reg.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
 		t.Fatal("the live spare could not authorise a new primary key while the primary is paused")
 	}

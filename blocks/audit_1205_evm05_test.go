@@ -81,7 +81,7 @@ func TestViewOnSstoreFirstContractDoesNotPanic(t *testing.T) {
 
 	var viewErr error
 	if p := panicOf(func() {
-		_, _, _, _, _, viewErr = GetViewFunctionReturns(addr, []byte{1, 2, 3, 4}, bl)
+		_, _, viewErr = implicitView(addr, []byte{1, 2, 3, 4}, bl)
 	}); p != nil {
 		t.Fatalf("a view of a contract whose first storage access is an SSTORE panicked: %v", p)
 	}
@@ -127,20 +127,11 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	if err := DexOrderRefusal(tx); err == nil {
 		t.Fatal("a DEX order naming an unregistered contract is not refused")
 	}
-	StateMutex.Lock()
-	State.RegisterNewToken(addr, "T", "T", 8)
-	StateMutex.Unlock()
-	if err := DexOrderRefusal(tx); err != nil {
-		t.Fatalf("a DEX order naming a registered token is refused: %v", err)
-	}
-	StateMutex.Lock()
-	delete(State.Tokens, addr.ByteValue)
-	StateMutex.Unlock()
 
 	// Execution: the order is refused before any token call - the error is
 	// the registration one, not a balance view's (or its panic).
 	var genErr error
-	if p := panicOf(func() { _, _, _, _, _, genErr = GenerateOptDataDEX(tx, 3, 0) }); p != nil {
+	if p := panicOf(func() { _, _, _, _, _, genErr = GenerateOptDataDEX(tx, 3, 0, Block{}) }); p != nil {
 		t.Fatalf("the DEX order panicked: %v", p)
 	}
 	if genErr == nil || !strings.Contains(genErr.Error(), "no token") {
@@ -166,7 +157,7 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	// must now skip it without a token call.
 	// A stored transaction decodes only with a signature of the scheme's
 	// length; application does not verify it.
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), sender)
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), sender)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +176,14 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	}
 	if after := account.GetBalance(sender.ByteValue); after != before {
 		t.Fatalf("the skipped order moved coins: %d -> %d", before, after)
+	}
+
+	// Once the contract is a registered token, the order is not refused.
+	StateMutex.Lock()
+	State.RegisterNewToken(addr, "T", "T", 8, 0)
+	StateMutex.Unlock()
+	if err := DexOrderRefusal(tx); err != nil {
+		t.Fatalf("a DEX order naming a registered token is refused: %v", err)
 	}
 }
 
@@ -210,14 +209,14 @@ func TestViewAndDexCallWarmTheirCallee(t *testing.T) {
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	const warmUse = 2 + 100
 
-	_, _, _, _, left, err := GetViewFunctionReturns(addr, nil, bl)
+	_, used, err := implicitView(addr, nil, bl)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if used := uint64(common.MaxGasUsage) - left; used != warmUse {
+	if used != warmUse {
 		t.Fatalf("a view used %d gas, want %d with its contract warm", used, warmUse)
 	}
-	_, _, _, left, err = EvaluateSCDex(addr, sender, nil, evmDeployTx(sender, nil, 100000, 2), bl)
+	_, _, _, left, err := EvaluateSCDex(addr, sender, nil, evmDeployTx(sender, nil, 100000, 2), bl)
 	if err != nil {
 		t.Fatal(err)
 	}

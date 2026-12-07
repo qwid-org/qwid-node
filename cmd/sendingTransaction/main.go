@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -41,6 +42,11 @@ func main() {
 	}
 	ip := cfg.node
 	go clientrpc.ConnectRPC(ip)
+	// Stage 2A: every transaction is signed for the node's network; without
+	// its tag nothing is signed (each cycle asks again).
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		fmt.Println("WARNING:", err, "- nothing is signed until the node answers")
+	}
 	fmt.Print("Enter password: ")
 	password, err := terminal.ReadPassword(0)
 	if err != nil {
@@ -72,8 +78,10 @@ func main() {
 	}
 }
 
+// SignMessage builds an RPC request; one that carries a chain signature only
+// once the process holds its node's ChainTag (clientrpc.SignRequest).
 func SignMessage(line []byte) []byte {
-	return wallet.SignRPCRequest(MainWallet, line)
+	return clientrpc.SignRequest(MainWallet, line)
 }
 
 func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
@@ -129,7 +137,7 @@ func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
 	// "true" produced transactions signed with a paused algorithm the moment the
 	// chain paused its primary scheme — every one of them rejected, with nothing
 	// in this tool's output to say why.
-	err = t.Sign(w, !common.IsPaused())
+	err = t.SignTx(w, !common.IsPaused())
 	if err != nil {
 		logger.GetLogger().Println("Signing error", err)
 	}
@@ -141,6 +149,22 @@ func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
 	//}
 	//t.Signature = sig
 	return t
+}
+
+// cycleNetworkCheck runs the ChainTag guard (ensure) before a send cycle:
+// skip the cycle while the node cannot confirm the network (unreachable -
+// tried again next cycle); stop is set when the node now serves another
+// network, which only a restart can follow.
+func cycleNetworkCheck(ensure func() error) (skip bool, stop error) {
+	err := ensure()
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) {
+		return true, err
+	}
+	fmt.Println("not signing:", err)
+	return true, nil
 }
 
 func sendTransactions(w *wallet.Wallet, total int64) {
@@ -157,6 +181,14 @@ func sendTransactions(w *wallet.Wallet, total int64) {
 		// everything it signs would be rejected.
 		if _, _, err := qtwidgets.SetCurrentEncryptions(); err != nil {
 			logger.GetLogger().Println("could not refresh encryption config:", err)
+		}
+		skip, stop := cycleNetworkCheck(clientrpc.EnsureChainTag)
+		if stop != nil {
+			fmt.Println("stopping:", stop)
+			os.Exit(1)
+		}
+		if skip {
+			continue
 		}
 		var txs []transactionsDefinition.Transaction
 		for i := 0; i < batchSize; i++ {

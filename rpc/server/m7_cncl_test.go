@@ -66,7 +66,7 @@ func TestUnnamedCancelWithoutActiveWalletHasNoKeys(t *testing.T) {
 func TestNamedCancelKeepsItsAccountBinding(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	registered := make([]byte, common.PubKeyLength(false))
+	registered := make([]byte, common.PubKeyLength())
 	registered[0] = 0xAB
 	withStubbedPubKeyLookup(t, registered, nil)
 	withStubbedLocalWallets(t, nil)

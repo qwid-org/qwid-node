@@ -20,6 +20,17 @@ var (
 // keeping one per delegated account: the first received for its newest
 // height (the node acts on one nonce per validator and height).
 func SaveAttestation(delegatedAccount common.Address, height int64, txBytes []byte) error {
+	return saveAttestation(delegatedAccount, height, txBytes, false)
+}
+
+// ReplaceAttestation is SaveAttestation that also replaces the attestation
+// stored for the same height: the nonce service's KEYS-04 replacement of a
+// nonce that does not count (blocks.ProofCounts) by one that does.
+func ReplaceAttestation(delegatedAccount common.Address, height int64, txBytes []byte) error {
+	return saveAttestation(delegatedAccount, height, txBytes, true)
+}
+
+func saveAttestation(delegatedAccount common.Address, height int64, txBytes []byte, replace bool) error {
 	id, err := common.GetIDFromDelegatedAccountAddress(delegatedAccount)
 	if err != nil {
 		return err
@@ -29,7 +40,7 @@ func SaveAttestation(delegatedAccount common.Address, height int64, txBytes []by
 	}
 	attestationsRWMutex.Lock()
 	defer attestationsRWMutex.Unlock()
-	if p, ok := attestations[uint8(id)]; !ok || p.height < height {
+	if p, ok := attestations[uint8(id)]; !ok || p.height < height || (replace && p.height == height) {
 		cp := make([]byte, len(txBytes))
 		copy(cp, txBytes)
 		attestations[uint8(id)] = oracleProof{height: height, txBytes: cp}
