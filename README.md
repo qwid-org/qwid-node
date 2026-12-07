@@ -226,6 +226,25 @@ this version; details and function names in CLAUDE.md):
   A policy in force never changes. Only a policy set in the genesis config is
   in force at once.
 
+Node safety (stage 3A: no new genesis and no wire change, so nodes can be
+upgraded one at a time):
+
+- **A new stop: `FATAL: the state could not be reset to height N after a
+  failed block: ...`.** The node stops when a block failed after it had
+  already changed the node's state and the reset to the previous block was
+  refused; it never goes on from a half-applied state. Restart the node: it
+  starts again from its last saved state. If the same stop repeats, stop the
+  node and run `go run ./cmd/checkEVMState`; exit 2 (corruption) means delete
+  the blockchain database (never the wallets) and resync.
+- **Bans grow with repetition.** A peer banned again is banned twice as long
+  as the last time: 60 s, 2 min, 4 min, ... up to 1 hour; every hour without a
+  ban halves the next one. Peers you chose (`WHITELIST_IP`, peers given on the
+  command line, peers your node connected out to) keep a flat 60 s, and
+  `WHITELIST_IP` is never banned.
+- **Port 17023 (self-nonce) accepts only your own node.** Nothing to
+  configure. If the log says `self-nonce address ... is answered by another
+  node`, set `NODE_IP_SELF_NONCE=127.0.0.1` and restart.
+
 Ports TCP needed to be opened:
 
     TransactionTopic: 19023,

@@ -270,3 +270,70 @@ Section 6: no supplier charge for an unjudgeable signature, provisional bodies n
 count. Section 7: smaller bounds, shared frames, senders keyed by connection, congestion signal.
 Section 8: no idle close, no per-IP assembler cap, self-nonce by node id, no charge for unsolicited
 `sh`, eviction closes instead of refusing, operator-chosen sources exempt from escalation.
+
+## Changes during implementation
+
+Controller rulings R1-R22 (ledger `.superpowers/sdd/2026-12-07-stage3a-node-safety/progress.md`)
+that change or complete the sections above; the code at the end of the branch is the authority.
+
+- **Section 1.** R12: a registry read fault that persists through the reset to the parent ends in the
+  rewind's existing fatal stop (`UnregisterPubKeysAboveHeight` checks `pubkeys.SchemeRecordsReadable`
+  before dropping anything), one message - the undo cannot be done without the read. R2: nonce receipt
+  evaluates `ProofCounts` before the replay slot is claimed, so a fault leaves neither hash nor slot.
+  A record that exists and does not decode is an error too (`PR` not 8/9 bytes or mask outside 1..3,
+  `PB` not a multiple of 9, a key list not a multiple of 21). The `bx` row of the table: a fault is
+  stored provisional (section 6).
+- **Section 2.** R3: everything after `VerifyStateRoot` passes counts as "state changed"
+  (`blocks.ErrNothingApplied` / `blocks.StateChanged`); the reset answers false only for a refusal
+  before it touched anything.
+- **Section 3.** R4: the hold sits in `mayEmitNonce` as well as `ProducerMayTry`, so own attestations
+  stop too. Progress is seen when the hold is asked (about once a second), bounded by the cap.
+- **Section 4.** R13: the evidence rule also covers the fork gate's own competing block -
+  `competingBlockValidOn` runs `CheckLotteryEvidence` (under `GuardLocalFault`; a failure is
+  `forkRefused`, not charged); "the gate already authenticates through `CheckBaseBlock`" was incomplete,
+  since fresh nonces in `OracleProofs` are authorised only in `VerifyStakeDependent`. R14: the evidence
+  reads the registry as of min(parent height, our height) and verifies under the judged block's own
+  scheme names (with the parent's pause flags), as consensus does. A fresh nonce in `OracleProofs` is
+  authorised by `IsTop128StakingNode` on the snapshot (the rule of `AuthorizeOracleProofSigners`), an
+  attestation by `IsAttester`; only the first fresh nonce per delegated account is judged.
+- **Section 5.** R5: the live precheck checks only the four facts named (eligibility, matured stake,
+  operator, signature). R16: the header signature is checked FIRST and its failure is charged directly,
+  with no state-root computation. R15: a producer refusal is charged only when the block's declared
+  state root matches ours; another root is refused uncharged with a once-a-minute `WARNING:` (our state
+  may have diverged). An unreadable tip scheme configuration is a local fault.
+- **Section 6.** R6 as amended by R17: a full provisional share stores nothing and re-arms the
+  expectation; the supplier's address is recorded with the mark and excluded from the re-request, which
+  goes, in turn, to the other sync peers ahead (not the highest claim), falling back to the batch's
+  server. The set has two shares: `MaxBatchBodies()` reserved for the verified run (105,000) and
+  `maxFallbackClocks()` x `MaxTransactionsPerBlock` for the fallback slots (1,400,000), so fallback
+  traffic cannot take a run place. The supplier charge uses a narrower predicate than gossip's,
+  `intrinsicBodyFailure` (hash/body mismatch, a signature shorter than 2 bytes, a bad proof of
+  possession): `intrinsicVerifyFailure` would charge honest relays whose bodies' keys register earlier
+  in the same batch. R7: such a body charges its sender once per frame. Live blocks treat a provisional
+  body as absent and fetch it with `st` before trying the block. The first stored provisional copy
+  stands; D0 operations that must agree with a mark run under a per-hash stripe.
+- **Section 7.** R18: a frame of at most 16 KiB encoded bypasses the per-connection byte bound and the
+  per-topic budget (only the 64-frame count applies); below the encryption every raw write must finish
+  within 10 s (`writeStallTimeout`). R19: after a 10 s grace from its first byte a frame must keep
+  16 KiB/s on average (`writeMinRate`). Corrected figure: records are 16 KiB, so the stall check alone
+  guarantees about 1.6 KiB/s (one record per 10 s), not the 6.4 KiB/s first stated; the rate check is
+  what bounds a trickler. R10: the global send channels stay; `SendChannelCongested` takes the
+  requester's address and reads that requester's queue (a requester with no send path counts as
+  congested). Budgets count encoded bytes: the transaction topic's is ~128.5 MiB (its cap is 16 MiB +
+  64 KiB), the nonce topics' ~37.7 MiB.
+- **Section 8.** X-1: R8 - an evicted handle stays out of reuse until its connections are closed
+  (`closingHandles`), no connection registers under a handle no longer its peer's, and eviction takes a
+  handle without a registered connection first. NETWORK-04: R20 replaces "`BanIP` closes self-nonce
+  connections too" - the node's own self-nonce link is never closed by `BanIP` and a banned source is
+  admitted on that topic (blacklist and rate limit still apply), since every self-nonce link is provably
+  ours; the id check also runs on our own dial. NETWORK-05: the partial-frame deadline is the sender's
+  deadline plus max(64 s, half of it) (390 s for 16 MiB), the declared size clamped to the topic cap -
+  the sender's bytes may sit in its kernel buffer past its own deadline. NETWORK-06: R9 - a `BanIP`
+  while a ban runs neither extends nor escalates it; decay counts from the END of the last ban.
+  NETWORK-02 residual: R21 - the cap is the message decoder's existing item cap (more than
+  `MaxTransactionsPerBlock` items: dropped whole, sender charged once), not "answer the first 5,000";
+  the handler cap stays as a backstop. LEDGER-08: R22 - only pooled and confirmed hashes are "known"; a
+  body only in D0 still costs a verification. X-2: the header-request TTL is derived from the transport
+  bound, `tcpip.FrameDeliveryBound(MaxMsgSizeSync)` + 1 min = 7.5 min (it was 2 min, shorter than an
+  honest large answer under section 7's bounds); the request table holds at most 256 peers, evicting
+  peers without a sync connection first.
