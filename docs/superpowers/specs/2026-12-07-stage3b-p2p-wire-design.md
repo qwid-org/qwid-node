@@ -301,3 +301,40 @@ deadlines 5 s; the RPC start time is taken when the RPC listener starts and
 compared with `<=`; stale-handle records carry the node id rather than re-keying
 by IP; the stripe-held path ends the provisional mark; the corrupt-record re-dial
 goes through the cooldown path.
+
+## As built
+
+Where the code at 8cdfe69 differs from the text above (CLAUDE.md describes the code):
+
+- Section 1: the self-nonce topic's "must be this node" refusal has its own sentinel
+  `ErrHandshakeNotSelf`, and the initiator applies the self rule to the responder's key too (before it
+  verifies the responder's signature). The responder also refuses a KEM public key of the wrong length
+  before encapsulating (`ErrHandshakeMalformed`). The refusal log is one limiter keyed on (source IP,
+  refusal class), 10 min, 4096 entries; a charged refusal of a source banned for it is always logged.
+  The RPC `MINE` handler's own dial on the nonce topic is removed with the three in `cmd/mining`. A
+  failed in-loop re-dial (dial, handshake, keys, wrap) unregisters the old, closed stream.
+- Section 3 (ruling R15): the 8 reserved slots are for `WHITELIST_IP`, CLI peers and the node's own
+  addresses only (`isConfiguredSource` / `IsSelfIP`), not for every peer we hold an outbound sync
+  connection to - peer discovery can make us dial a remote party's address. `IsOperatorChosenSource`
+  is unchanged for the ban escalation and the fallback slots.
+- Section 5 item 3 (ruling R16): EVERY answer that ends the catch-up grace must match a request made
+  since the grace opened - empty `sh`, the non-empty "shorter other chain" answer
+  (`EndCatchUpGraceFrom` is removed; `EndCatchUpGraceAnswering(peer, requestAt)`) and a verified batch
+  re-arming the record (`SetVerifiedAhead(requestAt, ...)`). Acceptance of the headers keeps the
+  7.5-minute window. The start is not exported as a plain getter: `CatchUpGraceStartFor(peer)` is used
+  only to prefer a record made inside the grace when matching; the verdict is taken under the grace's
+  own lock.
+- Section 5 item 6 (ruling R17): the bound evicts expired windows first, then the oldest window, live
+  or not; with more than 4096 live sources an under-limit count can be reset (a source over a limit is
+  banned or charged outside these tables). Known limit, not closed.
+- Section 5 item 7: the per-peer throttle is reserved before the enqueue and released when the frame is
+  refused (fork requests included); the record carries the handle's owner.
+- Section 5 item 8: the genesis fault stops the node with `logger.Fatalf` naming "cannot read the key
+  registry" (genesis creation runs before the start-up error classes of `services`); `genesisTool`'s
+  check returns the error.
+- Section 5 item 10: the source is the bx frame's transport IP from `tcpip.RealIPForHandle`; a
+  refusal re-arms the expectation, so another source's copy is still taken.
+- Section 2: the accepted loop closes its connection itself on `<-BAD->`, also when another connection
+  is stored under the key.
+- Section 5 item 2: the whole of phase 1's recovery (confirmed DB, bad-transaction DB, memory pools)
+  runs under the stripe, and every successful recovery's D0 write ends the provisional mark.
