@@ -319,7 +319,7 @@ func Accept(topic [2]byte, conn *net.TCPListener) (*net.TCPConn, error) {
 	// handshake timeout, so a handful of such connections a minute kept every
 	// honest peer out. In-flight handshakes are bounded per topic and per
 	// source instead (KEYS-07). The privilege is decided here, BEFORE the
-	// slot lock: IsOperatorChosenSource takes PeersMutex.
+	// slot lock.
 	privileged := handshakeSourcePrivileged(topic, ip)
 	if !tryReserveHandshake(topic, ip, privileged) {
 		tcpConn.Close()
@@ -442,8 +442,8 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 //     self-nonce topic included, so the node's own link never competes with
 //     the other topics);
 //   - of those, reservedHandshakeSlots are left to privileged sources
-//     (handshakeSourcePrivileged: operator-chosen sources and the node's own
-//     addresses) - other sources hold at most
+//     (handshakeSourcePrivileged: WHITELIST_IP, CLI peers and the node's own
+//     addresses; ruling R15) - other sources hold at most
 //     maxPendingHandshakesPerTopic - reservedHandshakeSlots per topic;
 //   - per source IP, maxPendingHandshakesPerIP across ALL topics.
 //
@@ -474,16 +474,20 @@ var (
 	handshakePrivilegeOf = defaultHandshakePrivilege
 )
 
-// defaultHandshakePrivilege: an operator-chosen source (WHITELIST_IP, a CLI
-// peer, a peer we hold an outbound connection to on topic) or one of the
-// node's own addresses (loopback, MyIP, MyIPSelfNonce).
-func defaultHandshakePrivilege(topic [2]byte, ip [4]byte) bool {
-	return IsOperatorChosenSource(topic, ip) || IsSelfIP(ip)
+// defaultHandshakePrivilege (ruling R15): a source the operator configured
+// (isConfiguredSource: WHITELIST_IP, a CLI peer) or one of the node's own
+// addresses (loopback, MyIP, MyIPSelfNonce). NOT a peer we merely hold an
+// outbound connection to, which IsOperatorChosenSource also names: peer
+// discovery dials addresses a remote party advertises, so such a party
+// could make itself privileged and fill a topic's reserved slots. topic is
+// not consulted.
+func defaultHandshakePrivilege(_ [2]byte, ip [4]byte) bool {
+	return isConfiguredSource(ip) || IsSelfIP(ip)
 }
 
 // handshakeSourcePrivileged reports whether ip may take topic's reserved
-// handshake slots. It takes PeersMutex (IsOperatorChosenSource): call it
-// before pendingHandshakesMutex, never under it.
+// handshake slots. It takes bannedIPMutex and operatorPeersMutex (read):
+// call it before pendingHandshakesMutex, never under it.
 func handshakeSourcePrivileged(topic [2]byte, ip [4]byte) bool {
 	handshakePrivilegeMu.RLock()
 	f := handshakePrivilegeOf

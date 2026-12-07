@@ -507,3 +507,106 @@ func TestHandshakeDeadlineValues(t *testing.T) {
 		t.Fatal("slot values differ from the design (32 per topic, 8 reserved, 4 per IP)")
 	}
 }
+
+// whitelistForTest whitelists ip for one test.
+func whitelistForTest(t *testing.T, ip [4]byte) {
+	t.Helper()
+	bannedIPMutex.Lock()
+	was := whiteListIPs[ip]
+	whiteListIPs[ip] = true
+	bannedIPMutex.Unlock()
+	t.Cleanup(func() {
+		bannedIPMutex.Lock()
+		if !was {
+			delete(whiteListIPs, ip)
+		}
+		bannedIPMutex.Unlock()
+	})
+}
+
+// operatorPeerForTest adds ip as a CLI peer for one test.
+func operatorPeerForTest(t *testing.T, ip [4]byte) {
+	t.Helper()
+	operatorPeersMutex.RLock()
+	was := operatorPeers[ip]
+	operatorPeersMutex.RUnlock()
+	AddOperatorPeer(ip)
+	t.Cleanup(func() {
+		if !was {
+			operatorPeersMutex.Lock()
+			delete(operatorPeers, ip)
+			operatorPeersMutex.Unlock()
+		}
+	})
+}
+
+// Ruling R15: the production privilege rule, branch by branch, with
+// documentation addresses. A peer we merely hold an outbound connection to
+// (one peer discovery can make us dial) is NOT privileged for slots,
+// although IsOperatorChosenSource names it.
+func TestHandshakePrivilegeRule(t *testing.T) {
+	isolateConnMaps(t)
+	withTestMyIP(t, [4]byte{10, 0, 0, 7})
+	white, cli, plain, dialled := [4]byte{203, 0, 113, 21}, [4]byte{203, 0, 113, 22}, [4]byte{198, 51, 100, 23}, [4]byte{198, 51, 100, 24}
+	whitelistForTest(t, white)
+	operatorPeerForTest(t, cli)
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	register(outboundConns, SyncTopic, dialled, c1)
+	if !IsOperatorChosenSource(SyncTopic, dialled) {
+		t.Fatal("setup: the dialled peer is not an outbound-connection peer")
+	}
+	for _, c := range []struct {
+		name string
+		ip   [4]byte
+		want bool
+	}{
+		{"whitelisted", white, true},
+		{"CLI peer", cli, true},
+		{"own self-nonce address", MyIPSelfNonce, true},
+		{"plain foreign", plain, false},
+		{"outbound sync connection only", dialled, false},
+	} {
+		for _, topic := range [][2]byte{SyncTopic, NonceTopic, SelfNonceTopic} {
+			if got := handshakeSourcePrivileged(topic, c.ip); got != c.want {
+				t.Fatalf("%s on %s: privileged %v, want %v", c.name, string(topic[:]), got, c.want)
+			}
+		}
+	}
+}
+
+// A charged refusal of a source that is never banned (whitelisted) goes
+// through the (IP, class) limiter; a banned source always logs.
+func TestChargedRefusalOfWhitelistedSourceIsLimited(t *testing.T) {
+	handshakeRefusalMu.Lock()
+	saved, savedNow := handshakeRefusalLogged, handshakeRefusalNow
+	handshakeRefusalLogged = map[handshakeRefusalKey]time.Time{}
+	now := time.Unix(1_000_000, 0)
+	handshakeRefusalNow = func() time.Time { return now }
+	handshakeRefusalMu.Unlock()
+	t.Cleanup(func() {
+		handshakeRefusalMu.Lock()
+		handshakeRefusalLogged, handshakeRefusalNow = saved, savedNow
+		handshakeRefusalMu.Unlock()
+	})
+	white, other := [4]byte{203, 0, 113, 31}, [4]byte{203, 0, 113, 32}
+	whitelistForTest(t, white)
+	big := fmt.Errorf("handshake: %w", ErrHandshakeFrameTooLarge)
+	sig := fmt.Errorf("handshake: %w", ErrHandshakeSignature)
+	if !logHandshakeRefusal(white, big) || logHandshakeRefusal(white, big) {
+		t.Fatal("a whitelisted source's oversized frames: want one line per interval")
+	}
+	if !logHandshakeRefusal(white, sig) || logHandshakeRefusal(white, sig) {
+		t.Fatal("a whitelisted source's bad signatures: want one line per interval (own class)")
+	}
+	for i := 0; i < 3; i++ {
+		if !logHandshakeRefusal(other, big) {
+			t.Fatal("a banned source's charged refusal not logged")
+		}
+	}
+	now = now.Add(handshakeRefusalLogInterval + time.Second)
+	if !logHandshakeRefusal(white, big) {
+		t.Fatal("a whitelisted source not logged again after the interval")
+	}
+}

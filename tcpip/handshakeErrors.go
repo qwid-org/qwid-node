@@ -115,10 +115,11 @@ func shouldLogHandshakeRefusal(ip [4]byte, class string) bool {
 }
 
 // logHandshakeRefusal logs an inbound handshake failure from ip and reports
-// whether it did. A refusal that charges the peer (handshakePenalised) is
-// always logged: it comes with a ban, which bounds how often it recurs.
-// Any other is logged at most once per source IP and refusal class per
-// handshakeRefusalLogInterval. A peer on another handshake version or
+// whether it did. A refusal that charges a source which is banned for it
+// (handshakePenalised) is always logged: the ban bounds how often it
+// recurs. Any other - and a charged refusal of a whitelisted source, which
+// is never banned and has no connection-rate limit - is logged at most once
+// per source IP and refusal class per handshakeRefusalLogInterval. A peer on another handshake version or
 // another network is what an operator must act on (upgrade it, or check its
 // genesis), so those lines carry WARNING:.
 func logHandshakeRefusal(ip [4]byte, err error) bool {
@@ -126,14 +127,15 @@ func logHandshakeRefusal(ip [4]byte, err error) bool {
 		return false
 	}
 	charged := handshakePenalised(err)
-	if !charged && !shouldLogHandshakeRefusal(ip, handshakeRefusalClass(err)) {
+	banned := charged && !isWhitelisted(ip)
+	if !banned && !shouldLogHandshakeRefusal(ip, handshakeRefusalClass(err)) {
 		return false
 	}
 	prefix, suffix := "", fmt.Sprintf(" (further refusals of this kind from this address are not logged for %v)", handshakeRefusalLogInterval)
 	if errors.Is(err, ErrHandshakeVersion) || errors.Is(err, ErrHandshakeNetwork) {
 		prefix = "WARNING: "
 	}
-	if charged {
+	if banned {
 		suffix = " (the source is charged)"
 	}
 	logger.GetLogger().Printf("%sinbound handshake from %d.%d.%d.%d refused: %v%s",
