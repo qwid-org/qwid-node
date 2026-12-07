@@ -333,7 +333,7 @@ func TestCommittedSpareAndVouchedOfOneKeyInABlock(t *testing.T) {
 	if pooledNow(vouched) {
 		t.Fatal("the vouched duplicate stayed pooled after the pure registration applied")
 	}
-	if got := pubkeys.VoucherSlots(spare.addr.GetBytes()); got != pubkeys.NotVoidable {
+	if got := mustRead(pubkeys.VoucherSlots(spare.addr.GetBytes())); got != pubkeys.NotVoidable {
 		t.Fatalf("the committed spare registered with slots %d, want never voidable", got)
 	}
 }

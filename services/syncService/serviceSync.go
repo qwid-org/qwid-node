@@ -326,12 +326,48 @@ type headerRequest struct {
 	evidence *branchEvidence
 }
 
+// headerRequestTTL is how long an answer to a header request is accepted
+// (AUD5-3A-10 fix round 1). Since X-2 an answer past it is dropped before it
+// is decoded, so it must cover the slowest answer an honest peer may deliver:
+// an sh frame of MaxMsgSizeSync at the transport's own bound (the sender's
+// size-based deadline plus the receiver's slack, tcpip.FrameDeliveryBound:
+// 6.5 min for 16 MiB) plus headerRequestTTLMargin for our request's queueing
+// and the peer's building of the answer - 7.5 min. It governs ONLY which
+// answers are accepted and when a record expires; when the node asks again
+// is set by allowHeaderRequest (headerRequestMinInterval /
+// headerRequestFetchingInterval), the fork limiter and the stall watchdog,
+// none of which reads a pending record, so a lost request is re-asked as
+// soon as before.
+var headerRequestTTL = tcpip.FrameDeliveryBound(int64(common.MaxMsgSizeSync)) + headerRequestTTLMargin
+
 const (
-	// headerRequestTTL must cover a multi-MB answer over a slow link.
-	headerRequestTTL = 2 * time.Minute
+	// headerRequestTTLMargin: our request's wait in our send queue and the
+	// peer's queueing and building of its answer.
+	headerRequestTTLMargin = time.Minute
 	// maxOutstandingHeaderRequests bounds the per-peer list; the oldest goes.
 	maxOutstandingHeaderRequests = 4
+	// maxHeaderRequestPeers bounds the peers holding request records (X-2,
+	// AUD5-3A-10). Requests go to connected sync peers only, at most
+	// MaxInboundConnectionsPerTopic + MaxPeersConnected (70) at a time; a
+	// record outlives its peer's connection by at most headerRequestTTL.
+	// When a new peer finds the table full, expired records go first, then
+	// the stalest peer without a live sync connection, and only then the
+	// stalest connected one (whose large answer may still be in flight).
+	maxHeaderRequestPeers = 256
 )
+
+// syncConnectedPeers is the set of peers holding a sync connection (handles,
+// or transport addresses); a variable so a test can choose it. Read outside
+// pendingHeaderRequestsMutex: it takes tcpip.PeersMutex.
+var syncConnectedPeers = func() map[[4]byte]bool {
+	out := map[[4]byte]bool{}
+	for k := range tcpip.GetPeersConnected(tcpip.SyncTopic) {
+		var a [4]byte
+		copy(a[:], k[2:])
+		out[a] = true
+	}
+	return out
+}
 
 var (
 	pendingHeaderRequestsMutex sync.Mutex
@@ -347,13 +383,63 @@ func recordForkHeaderRequest(addr [4]byte, from, to int64) {
 }
 
 func addHeaderRequest(addr [4]byte, r headerRequest) {
+	// Which peers are connected matters only when a new peer meets a full
+	// table; read before the lock (order: PeersMutex is never taken under
+	// pendingHeaderRequestsMutex).
+	var connected map[[4]byte]bool
+	pendingHeaderRequestsMutex.Lock()
+	_, known := pendingHeaderRequests[addr]
+	full := len(pendingHeaderRequests) >= maxHeaderRequestPeers
+	pendingHeaderRequestsMutex.Unlock()
+	if !known && full {
+		connected = syncConnectedPeers()
+	}
 	pendingHeaderRequestsMutex.Lock()
 	defer pendingHeaderRequestsMutex.Unlock()
+	if _, ok := pendingHeaderRequests[addr]; !ok && len(pendingHeaderRequests) >= maxHeaderRequestPeers {
+		makeRoomForHeaderRequestPeerLocked(r.at, connected)
+	}
 	reqs := append(pendingHeaderRequests[addr], r)
 	if len(reqs) > maxOutstandingHeaderRequests {
 		reqs = reqs[len(reqs)-maxOutstandingHeaderRequests:]
 	}
 	pendingHeaderRequests[addr] = reqs
+}
+
+// makeRoomForHeaderRequestPeerLocked frees one peer's place in
+// pendingHeaderRequests: every peer whose records have all expired, or else
+// the stalest peer (newest request the oldest) not in connected, or else the
+// stalest of all. The caller holds pendingHeaderRequestsMutex.
+func makeRoomForHeaderRequestPeerLocked(now time.Time, connected map[[4]byte]bool) {
+	var stalest, stalestIdle [4]byte
+	var stalestAt, stalestIdleAt time.Time
+	found, foundIdle := false, false
+	for a, reqs := range pendingHeaderRequests {
+		newest := reqs[0].at
+		for _, q := range reqs[1:] {
+			if q.at.After(newest) {
+				newest = q.at
+			}
+		}
+		if now.Sub(newest) > headerRequestTTL {
+			delete(pendingHeaderRequests, a)
+			continue
+		}
+		if !found || newest.Before(stalestAt) {
+			stalest, stalestAt, found = a, newest, true
+		}
+		if !connected[a] && (!foundIdle || newest.Before(stalestIdleAt)) {
+			stalestIdle, stalestIdleAt, foundIdle = a, newest, true
+		}
+	}
+	if len(pendingHeaderRequests) < maxHeaderRequestPeers {
+		return
+	}
+	if foundIdle {
+		delete(pendingHeaderRequests, stalestIdle)
+	} else if found {
+		delete(pendingHeaderRequests, stalest)
+	}
 }
 
 // takeHeaderRequest reports whether a batch spanning [first, last] from addr

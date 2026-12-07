@@ -175,7 +175,19 @@ func AuthorizeAttestationSigners(atts [][]byte, height int64) error {
 // attestations a block at height on lastBlock, produced for delegated account
 // producerID, may carry - the rules validators apply, a primary-signed one
 // dropped under a primary the parent paused, kept within the budget.
-func AuthorizedAttestations(atts [][]byte, lastBlock Block, height int64, producerID int) [][]byte {
+//
+// A failed read of the key registry while filtering (AUD5-3A-2) keeps no
+// attestation: the candidate carries none rather than one this node could not
+// judge, and the fault is logged at most once a minute.
+func AuthorizedAttestations(atts [][]byte, lastBlock Block, height int64, producerID int) (kept [][]byte) {
+	if err := GuardLocalFault(func() { kept = authorizedAttestations(atts, lastBlock, height, producerID) }); err != nil {
+		noteProducerFilterFault(len(atts), "attestation(s)", err)
+		return [][]byte{}
+	}
+	return kept
+}
+
+func authorizedAttestations(atts [][]byte, lastBlock Block, height int64, producerID int) [][]byte {
 	if !common.AttestationsEnabled() {
 		return nil
 	}

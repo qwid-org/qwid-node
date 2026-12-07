@@ -135,7 +135,7 @@ func TestSelfEvictedCandidateIsNotStored(t *testing.T) {
 	poolAdmitsPriority = func(int64) bool { return true } // the race: the guard said yes
 	t.Cleanup(func() { poolAdmitsPriority = saved })
 	tx := k.signed(t, pricedTransfer(k, 1, 1))
-	if got := admitToPool(tx); got != refusedPoolFull {
+	if got := admitToPool(tx, nil); got != refusedPoolFull {
 		t.Fatalf("a self-evicted candidate was answered %v", got)
 	}
 	if inD0(tx.Hash.GetBytes()) {

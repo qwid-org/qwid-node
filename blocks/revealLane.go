@@ -44,12 +44,22 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 		height int64
 	}
 	best := map[[common.AddressLength]byte]pick{}
+	heldBack := 0
+	var fault error
 	for _, tx := range txs {
 		if !tx.IsRecoveryReveal() {
 			continue
 		}
 		s := tx.GetSenderAddress().ByteValue
-		bh, err := transactionsDefinition.RevealBindHeight(tx, height-1)
+		var bh int64
+		var err error
+		// A failed read of the key registry is a local fault (AUD5-3A-2):
+		// the reveal is not chosen - held back, pooled - and not dropped.
+		if ferr := GuardLocalFault(func() { bh, err = transactionsDefinition.RevealBindHeight(tx, height-1) }); ferr != nil {
+			heldBack++
+			fault = ferr
+			continue
+		}
 		if err != nil {
 			// Left out either way; dropped only when it can never apply.
 			if transactionsDefinition.RevealCanNeverApply(err) {
@@ -63,6 +73,7 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 			best[s] = pick{tx.Hash, bh}
 		}
 	}
+	noteProducerFilterFault(heldBack, "recovery reveal(s)", fault)
 	chosen := make(map[common.Hash]int64, len(best))
 	for _, p := range best {
 		chosen[p.hash] = p.height
@@ -162,8 +173,20 @@ func AssembleCandidate(txs []transactionsDefinition.Transaction, height int64) [
 // leave (KEYS-12, at most MaxProtectedReveals checked per block), so do key
 // registrations that can never verify again (final review I1, as many), then
 // the released D0 bodies are swept. The caller holds common.BlockMutex.
+//
+// A failed read of the key registry while judging (AUD5-3A-2) ends that
+// prune with nothing more evicted - a transaction it could not judge stays
+// pooled - and the rest of the cleanup still runs: the block is applied.
 func afterBlockPoolCleanup(height int64) {
-	transactionsPool.PoolsTx.PruneDeadReveals(height, common.MaxProtectedReveals)
-	transactionsPool.PoolsTx.PruneDeadKeyRegistrations(height, common.MaxProtectedReveals)
+	if err := GuardLocalFault(func() {
+		transactionsPool.PoolsTx.PruneDeadReveals(height, common.MaxProtectedReveals)
+	}); err != nil {
+		noteFilterFaultLine("LOCAL STORAGE FAULT in the post-block pool cleanup - pruning of dead recovery reveals stopped, nothing more evicted: %v", err)
+	}
+	if err := GuardLocalFault(func() {
+		transactionsPool.PoolsTx.PruneDeadKeyRegistrations(height, common.MaxProtectedReveals)
+	}); err != nil {
+		noteFilterFaultLine("LOCAL STORAGE FAULT in the post-block pool cleanup - pruning of dead key registrations stopped, nothing more evicted: %v", err)
+	}
 	transactionsPool.SweepAfterBlock()
 }

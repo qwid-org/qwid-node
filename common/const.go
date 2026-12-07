@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/joho/godotenv"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
@@ -124,6 +125,7 @@ var (
 	MaxNumberTransactionInChunk          = 500
 	ConnectionMaxTries                   = 10
 	BannedTimeSeconds              int64 = 60                  // DoS hardening: was 2s; ~6 block intervals
+	MaxBannedTimeSeconds           int64 = 3600                // NETWORK-06: a repeated ban doubles from BannedTimeSeconds up to this
 	MessageInitialization                = [4]byte{2, 0, 2, 9} // will be overwrite in init() by MaxMessageSizeBytes
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
@@ -644,3 +646,34 @@ const RPCViewBusyReply = "node busy: too many contract views running, try again 
 // returned data. Clients test for it before reading a reply as the view's
 // output; without it a failed view read as success with empty output.
 const RPCViewErrorPrefix = "view failed: "
+
+// Cheap-work limits on the transaction topic (AUD5-3A-10, design section 8).
+// Variables only because MaxTransactionsPerBlock, which they derive from, is
+// one; nothing assigns them.
+var (
+	// GossipVerifyBudget is how many signature verifications of GOSSIPED
+	// transactions one source (transport IP: every node id behind it shares
+	// it) may cost this node per GossipVerifyWindow (LEDGER-08). Twice one
+	// block's worth: honest load is at most MaxTransactionsPerBlock new
+	// transactions network-wide per block interval. Counted only for
+	// transactions this node does not already hold (pooled or confirmed),
+	// so re-gossip of known ones costs nothing. Past it the rest of the
+	// frame is dropped unverified, uncharged; relays send each hash once, so
+	// such a transaction stays out of our pool until another source sends it
+	// or a block includes it (its body then comes through st/bt). Fixed
+	// window: up to twice the budget across a window edge. Solicited bodies
+	// (bx/bz answers, expected st answers) and RPC TRAN are outside it.
+	GossipVerifyBudget = 2 * int(MaxTransactionsPerBlock)
+	// MaxHashesPerBodyRequest caps the hashes one st or bt request may name,
+	// over all its fields (NETWORK-02 residual): an honest request names one
+	// live block's missing list (st) or a chunk of MaxNumberTransactionInChunk
+	// (bt). A longer one never reaches a handler: the transaction-topic
+	// decoder drops a message of more than MaxTransactionsPerBlock items
+	// whole and its sender is charged once (ruling R21); the handlers'
+	// capBodyRequest, which answers the first MaxHashesPerBodyRequest
+	// hashes, is only a backstop.
+	MaxHashesPerBodyRequest = int(MaxTransactionsPerBlock)
+)
+
+// GossipVerifyWindow is the period of GossipVerifyBudget (LEDGER-08).
+const GossipVerifyWindow = 10 * time.Second

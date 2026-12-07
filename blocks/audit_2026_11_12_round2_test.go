@@ -120,7 +120,7 @@ func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	if err != nil || !bytes.Equal(stored.MainAddress.GetBytes(), attacker.addr.GetBytes()) {
 		t.Fatalf("the squatted key moved: %v", err)
 	}
-	if !pubkeys.IsRegisteredUnder(victim.id, victim.k2.addr) {
+	if !mustRead(pubkeys.IsRegisteredUnder(victim.id, victim.k2.addr)) {
 		t.Fatal("the owner's opening key is missing from its key list")
 	}
 	// the owner's opening key now signs for the owner (the opening's spare in force)
@@ -140,7 +140,7 @@ func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	}
 	// rewinding the owner's opening leaves the squat as it was
 	UnregisterPubKeysAtHeight(60)
-	if pubkeys.IsRegisteredUnder(victim.id, victim.k2.addr) {
+	if mustRead(pubkeys.IsRegisteredUnder(victim.id, victim.k2.addr)) {
 		t.Fatal("after the rewind the key is still in the owner's list")
 	}
 	stored, err = pubkeys.LoadPubKey(victim.k1.addr.GetBytes())
@@ -178,10 +178,10 @@ func TestKeyBoundToItsOwnerCannotBeRebound(t *testing.T) {
 	if !bytes.Equal(stored.MainAddress.GetBytes(), victim.addr.GetBytes()) {
 		t.Fatal("the key was rebound to the attacker")
 	}
-	if pubkeys.VoidedAsOf(victim.addr.GetBytes(), 60) || len(pubkeys.RegistrationRecord(victim.addr)) == 9 {
+	if mustRead(pubkeys.VoidedAsOf(victim.addr.GetBytes(), 60)) || len(mustRead(pubkeys.RegistrationRecord(victim.addr))) == 9 {
 		t.Fatal("the owner's key was marked voidable by the attacker's registration")
 	}
-	if pubkeys.IsRegisteredUnder(attacker.addr, victim.addr) {
+	if mustRead(pubkeys.IsRegisteredUnder(attacker.addr, victim.addr)) {
 		t.Fatal("the key entered the attacker's key list")
 	}
 	requireKeyListsNameTheirOwner(t)

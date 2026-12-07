@@ -3,8 +3,10 @@ package nonceServices
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/logger"
@@ -43,7 +45,7 @@ func OnMessage(addr [4]byte, m []byte) {
 	isValid, amsg := message.CheckValidMessage(m)
 	if isValid == false {
 		logger.GetLogger().Println("nonce msg validation fails")
-		tcpip.ReduceAndCheckIfBanIP(addr)
+		penalizePeer(addr)
 		return
 	}
 	tcpip.ValidRegisterPeer(addr)
@@ -54,7 +56,16 @@ func OnMessage(addr [4]byte, m []byte) {
 		//defer common.NonceMutex.Unlock()
 		//fmt.Printf("%v", nonceTransaction)
 		//var topic [2]byte
-		txn, err := amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		// Items under TT/BB are verified by the decoder: a registry read
+		// fault there drops the message, charging nobody (AUD5-3A-3).
+		var txn map[[2]byte][]transactionsDefinition.Transaction
+		var err error
+		if fault := blocks.GuardLocalFault(func() {
+			txn, err = amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		}); fault != nil {
+			noteNonceLocalFault(fault)
+			return
+		}
 		if err != nil {
 			return
 		}
@@ -81,8 +92,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		if nonceAlreadyProcessed(nonceHash) { // S2-08: replay
 			return
 		}
-		//KU TEMP TODO
-		isValid = transaction.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		// A registry read fault while verifying is this node's: the nonce is
+		// dropped, its sender not charged, nothing recorded (AUD5-3A-3).
+		if fault := blocks.GuardLocalFault(func() {
+			isValid = transaction.VerifyNonce(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+		}); fault != nil {
+			noteNonceLocalFault(fault)
+			return
+		}
 		if isValid == false {
 			// Distinguish an unregistered/unknown sender (we may simply be behind,
 			// or the sender has not registered its pubkey on-chain yet) from a
@@ -92,11 +109,15 @@ func OnMessage(addr [4]byte, m []byte) {
 			sigb := transaction.GetSignature().GetBytes()
 			primary := len(sigb) > 0 && sigb[0] == 0
 			if _, perr := pubkeys.LoadPubKeyWithPrimary(sender, primary); perr != nil {
+				if errors.Is(perr, pubkeys.ErrRegistryRead) {
+					noteNonceLocalFault(perr)
+					return
+				}
 				logger.GetLogger().Println("nonce from sender with unregistered pubkey, ignoring (not banning)")
 				return
 			}
 			logger.GetLogger().Println("nonce signature is invalid")
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			return
 		}
 		//register checked Node IP
@@ -113,7 +134,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		role := nonceSenderRole(n, mainAddress, nonceHeight)
 		if role == roleNone {
 			logger.GetLogger().Println("sender is neither an eligible top-128 staking node nor an attester", n, mainAddress.GetBytes()[:5])
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			return
 		}
 		var self common.Address
@@ -136,7 +157,27 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
 			}
 		}
-		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, countsOnTip(&transaction, h, tipHash))
+		// Ruling R2 (AUD5-3A-3): the refusals that need no judgement come
+		// first and record nothing (off-tip, time window, duplicate, final
+		// slot); then whether the nonce counts (blocks.ProofCounts, KEYS-04)
+		// is judged BEFORE admitNonce claims the replay slots, so a registry
+		// read fault there drops the nonce with nothing recorded - neither
+		// its hash nor its validator's slot.
+		refused, needCounts := nonceRefusedUnjudged(&transaction, tipHash, nonceHash, mainAddress, self,
+			transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight)
+		if refused {
+			return
+		}
+		var counted bool
+		if needCounts {
+			if fault := blocks.GuardLocalFault(func() {
+				counted = countsOnTip(&transaction, h, tipHash)()
+			}); fault != nil {
+				noteNonceLocalFault(fault)
+				return
+			}
+		}
+		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, func() bool { return counted })
 		if claim == slotRefused {
 			return
 		}
@@ -225,7 +266,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			// once a second - nothing to report. A RANDAO seed that cannot be
 			// derived is logged, once a minute, where it is found.
 			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) &&
-				!errors.Is(err, services.ErrRandaoSeedUnavailable) {
+				!errors.Is(err, services.ErrRandaoSeedUnavailable) && !errors.Is(err, services.ErrSigningKeyUnreadable) {
 				logger.GetLogger().Println(err)
 			}
 			return
@@ -236,6 +277,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			_, _, err := blocks.CheckBlockTransfers(newBlock, lastBlock, merkleTrie, false)
 			if err == nil {
 				services.BroadcastBlock(newBlock)
+			} else if errors.Is(err, blocks.ErrLocalStorage) {
+				// Our own storage, not the candidate's transactions.
+				noteNonceLocalFault(err)
 			} else {
 				logger.GetLogger().Println("new block is not valid. Bad transactions included:", err)
 			}
@@ -274,7 +318,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if err != nil {
 					logger.GetLogger().Println(err)
 					logger.GetLogger().Println("cannot load blocks from bytes")
-					tcpip.ReduceAndCheckIfBanIP(addr)
+					penalizePeer(addr)
 					return
 				}
 
@@ -307,14 +351,76 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
 				defer merkleTrie.Destroy()
-				if err != nil {
-					logger.GetLogger().Println(err)
-					tcpip.ReduceAndCheckIfBanIP(addr)
+				if errors.Is(err, blocks.ErrLocalStorage) {
+					// This node could not read its own storage (AUD5-3A-3):
+					// the block is left unjudged - no penalty, no reset - and
+					// comes back through the normal paths (a later
+					// broadcast, or sync).
+					noteNonceLocalFault(err)
 					return
 				}
-				hashesMissing := blocks.IsAllTransactions(newBlock)
+				if err != nil {
+					logger.GetLogger().Println(err)
+					penalizePeer(addr)
+					return
+				}
+				// The producer and the header signature, judged before
+				// anything is applied (AUD5-3A-6, COORD-02): the lottery
+				// needs no stake, so anyone could otherwise make the node
+				// apply and reset for a block whose only fault is its
+				// producer. The live state is the parent's (the block builds
+				// on our tip, checked above), so the verdict is the one
+				// application would give. Who is charged: a bad header
+				// signature always (ruling R16); a producer refusal only
+				// when the block commits to our state root (liveRefusalRoot,
+				// ruling R15). A held
+				// block comes back through OnMessage at its second and is
+				// judged then, on the state it is applied on.
+				var refusal error
+				if fault := blocks.GuardLocalFault(func() {
+					refusal = blocks.LiveProducerRefusal(&newBlock, lastBlock)
+				}); fault != nil || errors.Is(refusal, blocks.ErrLocalStorage) {
+					if fault == nil {
+						fault = refusal
+					}
+					noteNonceLocalFault(fault)
+					return
+				}
+				if errors.Is(refusal, blocks.ErrLiveHeaderSignature) {
+					// The header signature, checked first against the key
+					// registry as of the parent - the same blocks as our tip,
+					// not staking state: the block's own failure, charged
+					// once without a state-root computation (ruling R16), so
+					// a forger without key or stake cannot make the node
+					// compute a root.
+					logger.GetLogger().Println("live block refused before application:", refusal)
+					penalizePeer(addr)
+					return
+				}
+				if refusal != nil {
+					// A producer refusal (eligibility, matured stake,
+					// operator) read OUR staking state. The block's fault
+					// only if it commits to exactly that state (ruling R15):
+					// a block declaring another state root may be an honest
+					// producer's on the network's state while ours diverged -
+					// charging it would ban the peers this node needs to
+					// resync. Which blocks are refused does not change; the
+					// root is computed for producer refusals only.
+					rootErr, fault := liveRefusalRoot(newBlock)
+					switch {
+					case fault != nil:
+						noteNonceLocalFault(fault)
+					case rootErr == nil:
+						logger.GetLogger().Println("live block refused before application:", refusal)
+						penalizePeer(addr)
+					default:
+						noteLiveRefusalOnOtherRoot(refusal, rootErr)
+					}
+					return
+				}
+				hashesMissing := liveMissingBodies(newBlock)
 				if len(hashesMissing) > 0 {
-					transactionServices.SendGT(addr, hashesMissing, "st")
+					requestLiveBodies(addr, hashesMissing, "st")
 					return
 				}
 
@@ -339,6 +445,64 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 	default:
 	}
+}
+
+// penalizePeer charges a nonce-topic peer for a fault of its own message; a
+// variable so a test can count the charges.
+var penalizePeer = tcpip.ReduceAndCheckIfBanIP
+
+// liveRefusalRoot checks the declared state root of a live block the
+// precheck refused, with blocks.VerifyStateRoot - application's check, on the
+// same (the parent's) state. rootErr is nil when the block commits to our
+// state and wraps blocks.ErrStateRootMismatch when it does not; any other
+// failure to compute our root, and a local-fault panic, is fault.
+func liveRefusalRoot(newBlock blocks.Block) (rootErr, fault error) {
+	if fault = blocks.GuardLocalFault(func() { rootErr = verifyLiveStateRoot(newBlock) }); fault != nil {
+		return nil, fault
+	}
+	if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
+		return nil, rootErr
+	}
+	return rootErr, nil
+}
+
+// verifyLiveStateRoot is liveRefusalRoot's root step (blocks.VerifyStateRoot);
+// a variable only so a test can count the root computations.
+var verifyLiveStateRoot = blocks.VerifyStateRoot
+
+// lastLiveRefusalOnOtherRootLog is when the refusal of a live block declaring
+// another state root was last logged (unix nanoseconds); one line a minute.
+var lastLiveRefusalOnOtherRootLog atomic.Int64
+
+// noteLiveRefusalOnOtherRoot logs, at most once a minute, that a live block
+// was refused on our state, without a charge, because the state root it
+// declares differs from ours: our state may have diverged from the network's.
+func noteLiveRefusalOnOtherRoot(refusal, rootErr error) {
+	now := time.Now().UnixNano()
+	last := lastLiveRefusalOnOtherRootLog.Load()
+	if now-last < int64(nonceLocalFaultLogInterval) || !lastLiveRefusalOnOtherRootLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Printf("WARNING: live block refused on our state (%v), nobody charged: its declared state root differs from ours (%v) - this node's state may have diverged from the network's", refusal, rootErr)
+}
+
+// nonceLocalFaultLogInterval bounds the nonce service's local-fault line to
+// one a minute: nonces arrive several a second.
+const nonceLocalFaultLogInterval = time.Minute
+
+// lastNonceLocalFaultLog is when that line was last logged (unix nanoseconds).
+var lastNonceLocalFaultLog atomic.Int64
+
+// noteNonceLocalFault logs, at most once a minute, that a nonce or a live
+// block was dropped unjudged because this node could not read its own
+// storage (blocks.ErrLocalStorage, AUD5-3A-3).
+func noteNonceLocalFault(err error) {
+	now := time.Now().UnixNano()
+	last := lastNonceLocalFaultLog.Load()
+	if now-last < int64(nonceLocalFaultLogInterval) || !lastNonceLocalFaultLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Println("LOCAL STORAGE FAULT on the nonce topic - message left unjudged, nobody charged:", err)
 }
 
 // holdLiveBlock processes a live block stamped wait seconds ahead of our
@@ -522,6 +686,38 @@ func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinitio
 // test can inject a failure of this node's own storage.
 var liveBlockFunds = blocks.CheckBlockAndTransferFunds
 
+// requestLiveBodies asks addr for the bodies a live block lacks (st). A
+// variable so a test can see the request.
+var requestLiveBodies = transactionServices.SendGT
+
+// liveMissingBodies lists the bodies a live block lacks: those no pool or
+// database holds (blocks.IsAllTransactions), and those whose only body is a
+// PROVISIONAL sync body (AUD5-3A-7 fix round 1, review test 6b). A live
+// block builds on our tip, so its transactions verify on our state: a body
+// that did not verify when it arrived is treated as absent and fetched
+// again with st, whose answer is verified (admitSolicited) and replaces it.
+// Which blocks apply does not change; a provisional body is only not tried
+// first, which would fail the block, reset the state and drop the body.
+func liveMissingBodies(bl blocks.Block) [][]byte {
+	missing := blocks.IsAllTransactions(bl)
+	listed := make(map[string]bool, len(missing))
+	for _, hb := range missing {
+		listed[string(hb)] = true
+	}
+	for _, h := range bl.TransactionsHashes {
+		if hb := h.GetBytes(); !listed[string(hb)] && transactionsPool.PoolsTx.IsProvisional(hb) {
+			listed[string(hb)] = true
+			missing = append(missing, hb)
+		}
+	}
+	return missing
+}
+
+// resetToParent resets the state to the parent after a failed live block
+// (services.ResetAfterFailedBlockLocked); a variable only so a test can count
+// the resets.
+var resetToParent = services.ResetAfterFailedBlockLocked
+
 // applyLiveBlock applies a live block that passed CheckBaseBlock on
 // lastBlock (the tip at h) and makes it a persist point. On a failure it
 // resets to the parent and reports false; nothing here judges the block or
@@ -532,9 +728,10 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 	if err != nil {
 		// Locked variant: common.BlockMutex is held for this whole case.
 		// A local storage fault (blocks.ErrLocalStorage) is not the
-		// block's: nothing here marks it or penalises the peer.
-		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		// block's: nothing here marks it or penalises the peer. A refused
+		// reset after a state change stops the node (AUD5-3A-4).
 		logger.GetLogger().Println("check transfer transactions in block fails", err)
+		resetToParent(lastBlock.GetHeader().Height, err)
 		return false
 	}
 	// The production commit of a live block (shared with the wired test
@@ -543,7 +740,8 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 	if err := blocks.CommitLiveBlock(newBlock); err != nil {
 		logger.GetLogger().Println(err)
 		logger.GetLogger().Println("cannot store block")
-		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		// The block was applied: always a state change.
+		resetToParent(lastBlock.GetHeader().Height, fmt.Errorf("committing the block: %w", err))
 		return false
 	}
 	common.SetHeight(h + 1)

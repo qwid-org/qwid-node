@@ -2,7 +2,9 @@ package transactionServices
 
 import (
 	"bytes"
+	"errors"
 
+	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/pubkeys"
@@ -34,8 +36,20 @@ const maxIntrinsicChecksPerFrame = 8
 // signature is empty, or its signature verifies against none of the keys it
 // could be signed with - the key it encloses and the sender's newest
 // registered key of the signature's slot and scheme - while the sender's key
-// set is settled. Pause flags are ignored: a pause is state.
-func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
+// set is settled. Pause flags are ignored: a pause is state. A registry this
+// node cannot read makes nothing intrinsic (AUD5-3A-3): our storage is no
+// fault of the source.
+func intrinsicVerifyFailure(t transactionsDefinition.Transaction) (intrinsic bool) {
+	if fault := blocks.GuardLocalFault(func() { intrinsic = judgeIntrinsicFailure(t) }); fault != nil {
+		noteTxLocalFault(fault)
+		return false
+	}
+	return intrinsic
+}
+
+// judgeIntrinsicFailure is intrinsicVerifyFailure without the local-fault
+// guard.
+func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if !t.HashMatchesBody() {
 		return true
 	}
@@ -57,13 +71,23 @@ func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
 	}
 	sender := t.GetSenderAddress()
 	var candidates [][]byte
-	if addrs, err := pubkeys.LoadAddressesAsOf(sender, pubkeys.NoHeightLimit); err == nil {
+	// A read error is "not intrinsic": our storage, not the source.
+	addrs, err := pubkeys.LoadAddressesAsOf(sender, pubkeys.NoHeightLimit)
+	if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
+		return false
+	}
+	if err == nil {
 		for _, a := range addrs {
-			if pubkeys.RegistrationHeight(a.GetBytes())+penaltyKeySettleBlocks > common.GetHeight() {
+			h, herr := pubkeys.RegistrationHeight(a.GetBytes())
+			if herr != nil || h+penaltyKeySettleBlocks > common.GetHeight() {
 				return false
 			}
 		}
-		if pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, pubkeys.NoHeightLimit); err == nil {
+		pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, pubkeys.NoHeightLimit)
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return false
+		}
+		if err == nil {
 			candidates = append(candidates, pk.GetBytes())
 		}
 	}
@@ -119,4 +143,28 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 		return false
 	}
 	return t.KeyPossessionRefusal(common.SigName(), common.SigName2()) != nil
+}
+
+// intrinsicBodyFailure is intrinsicVerifyFailure for a requested sync body
+// (AUD5-3A-7, design section 6: bad by itself means "hash or shape"): only
+// what the body's own bytes decide - its hash does not match it, its
+// signature is too short to name a slot, or it is a key registration whose
+// proof of possession is missing or does not verify. It does not judge the
+// signature against the sender's keys, as gossip does: a syncing node's
+// registry may lag the block by any number of blocks, so a key settled here
+// (penaltyKeySettleBlocks) says nothing about the block's parent - the
+// sender may register, earlier in the same batch, the key it signs with (a
+// vouched registration after its opening, a further key of the slot), and
+// that honest body must be stored (provisional) and apply. A bad signature
+// is caught when its block applies (the body is dropped without a ban and
+// asked for again), and charges nobody: an honest relay cannot judge it
+// either. A registry this node cannot read makes nothing intrinsic.
+func intrinsicBodyFailure(t transactionsDefinition.Transaction) (intrinsic bool) {
+	if fault := blocks.GuardLocalFault(func() {
+		intrinsic = !t.HashMatchesBody() || len(t.GetSignature().GetBytes()) < 2 || badKeyPossession(t)
+	}); fault != nil {
+		noteTxLocalFault(fault)
+		return false
+	}
+	return intrinsic
 }

@@ -247,8 +247,11 @@ func SendGT(ip [4]byte, txsHashes [][]byte, syncPre string) {
 }
 
 var (
-	sendDropMutex   sync.Mutex
-	sendDropCount   int
+	sendDropMutex sync.Mutex
+	sendDropCount int
+	// sendDropTotal counts every dropped or skipped send since start (the
+	// once-a-minute line resets sendDropCount).
+	sendDropTotal   int64
 	sendDropLogTime time.Time
 )
 
@@ -309,6 +312,7 @@ func TimeSinceLastBxArrival() time.Duration {
 func noteDroppedSend() {
 	sendDropMutex.Lock()
 	sendDropCount++
+	sendDropTotal++
 	if time.Since(sendDropLogTime) > time.Minute {
 		logger.GetLogger().Printf("NP-M10: tx send channel full - dropped %d outbound message(s) in the last minute "+
 			"(outbound bandwidth saturated; peers re-request anything they miss)", sendDropCount)
@@ -318,16 +322,22 @@ func noteDroppedSend() {
 	sendDropMutex.Unlock()
 }
 
-// SendChannelCongested reports whether the outbound transaction channel is
-// nearly full. Building a multi-MB bt answer that will only be dropped on the
-// way out wastes the CPU and memory the congestion is already short of.
-func SendChannelCongested() bool {
-	services.SendMutexTx.RLock()
-	defer services.SendMutexTx.RUnlock()
-	if services.SendChanTx == nil {
-		return true
-	}
-	return len(services.SendChanTx) > 3*cap(services.SendChanTx)/4
+// SendChannelCongested reports whether an answer to addr would be dropped on
+// the way out: the REQUESTER's send queue on the transaction topic - where
+// st and bt answers travel (Send -> SendChanTx -> LoopSend) - holds more than
+// half of its frame or byte bound, or addr has no send path at all
+// (tcpip.QueueCongested; audit 2026-12-05 NETWORK-03). Building a multi-MB
+// answer that will only be dropped wastes the CPU and memory the congestion
+// is already short of. Since the queues are per connection, one slow
+// requester no longer makes the node refuse every other one.
+func SendChannelCongested(addr [4]byte) bool {
+	return requesterCongested(addr)
+}
+
+// requesterCongested is SendChannelCongested's reading of the queue; tests of
+// the answers' content, which have no connection to the requester, replace it.
+var requesterCongested = func(addr [4]byte) bool {
+	return tcpip.QueueCongested(tcpip.TransactionTopic, addr)
 }
 
 func Send(addr [4]byte, nb []byte) bool {

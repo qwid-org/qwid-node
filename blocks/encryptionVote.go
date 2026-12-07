@@ -320,7 +320,10 @@ func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, tot
 // not void.
 func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, bool, int) bool {
 	return func(op common.Address, primary bool, keyLen int) bool {
-		return pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+		has, err := pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+		// A failed read decides no quorum: a local fault (AUD5-3A-2).
+		transactionsDefinition.RaiseRegistryFault(err)
+		return err == nil && has
 	}
 }
 
@@ -399,6 +402,8 @@ func stakeAndOperatorOfDelegated(height int64) func(id int) (int64, common.Addre
 func operatorHasKeyAsOf(asOf int64) func(common.Address, bool, int) bool {
 	return func(op common.Address, primary bool, keyLen int) bool {
 		_, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, keyLen, asOf)
+		// A failed read decides no quorum: a local fault (AUD5-3A-2).
+		transactionsDefinition.RaiseRegistryFault(err)
 		return err == nil
 	}
 }
@@ -459,7 +464,19 @@ var errNoChange = fmt.Errorf("no change from the parent's config")
 // be the parent's. That a block changes at most one slot
 // (checkEncryptionSlotChanges) is the caller's to keep: it adopts at most one
 // change (services.ownSchemeVotes).
-func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) error {
+//
+// A failed read of the key registry is returned wrapped in ErrLocalStorage
+// (AUD5-3A-2): the producer proposes no change on it.
+func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) (refusal error) {
+	if err := GuardLocalFault(func() {
+		refusal = encryptionChangeRefusal(proofs, lastBlock, want, primary, height, operator)
+	}); err != nil {
+		return err
+	}
+	return refusal
+}
+
+func encryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) error {
 	changed, err := checkEncryptionChangeShape(want, lastBlock, primary)
 	if errors.Is(err, errAliasedEncryption) {
 		// The producer's vote is the parent's config in other bytes: nothing

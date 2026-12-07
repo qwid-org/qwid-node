@@ -210,18 +210,18 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 	for _, w := range []*wallet.Wallet{w0, w1} {
 		for _, acc := range []wallet.Account{w.Account1, w.Account2} {
 			kid := acc.PublicKey.Address
-			if !pubkeys.IsRegisteredUnder(w.MainAddress, kid) {
+			if !mustRead(pubkeys.IsRegisteredUnder(w.MainAddress, kid)) {
 				t.Fatalf("key %s is not in the list of %s", kid.GetHex(), w.MainAddress.GetHex())
 			}
 			rec, err := pubkeys.LoadPubKey(kid.GetBytes())
 			if err != nil || rec.MainAddress.ByteValue != w.MainAddress.ByteValue || !bytes.Equal(rec.GetBytes(), acc.PublicKey.GetBytes()) {
 				t.Fatalf("key %s: record (%v) names %s", kid.GetHex(), err, rec.MainAddress.GetHex())
 			}
-			if r := pubkeys.RegistrationRecord(kid); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
+			if r := mustRead(pubkeys.RegistrationRecord(kid)); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
 				t.Fatalf("key %s: registration record %x, want height 0, slot mask 0", kid.GetHex(), r)
 			}
 		}
-		if !pubkeys.HasOperatorKeysAsOf(w.MainAddress, 0) {
+		if !mustRead(pubkeys.HasOperatorKeysAsOf(w.MainAddress, 0)) {
 			t.Fatalf("%s does not hold both keys as of block 0", w.MainAddress.GetHex())
 		}
 	}

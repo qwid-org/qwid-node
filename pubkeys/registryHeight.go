@@ -2,6 +2,7 @@ package pubkeys
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -68,14 +69,15 @@ func StoreRegistration(derived common.Address, height int64, slots byte) error {
 	return database.MainDB.Put(registrationHeightKey(derived.GetBytes()), rec)
 }
 
-// RegistrationRecord is the raw record of a key, nil without one; a rewind
-// puts it back with RestoreRegistrationRecord.
-func RegistrationRecord(derived common.Address) []byte {
-	b, err := database.MainDB.Get(registrationHeightKey(derived.GetBytes()))
-	if err != nil || (len(b) != 8 && len(b) != 9) {
-		return nil
+// RegistrationRecord is the raw record of a key, (nil, nil) without one; a
+// rewind puts it back with RestoreRegistrationRecord. A failed read, or a
+// record that does not decode, is ErrRegistryRead.
+func RegistrationRecord(derived common.Address) ([]byte, error) {
+	b, found, err := readRegistration(derived.GetBytes())
+	if err != nil || !found {
+		return nil, err
 	}
-	return b
+	return b, nil
 }
 
 func RestoreRegistrationRecord(derived common.Address, rec []byte) error {
@@ -87,26 +89,49 @@ func DeleteRegistrationHeight(derived common.Address) error {
 	return database.MainDB.Delete(registrationHeightKey(derived.GetBytes()))
 }
 
+// readRegistration reads and checks the raw record of a key: the height (8
+// bytes), followed for a voidable key by its mask (one byte, 1..3). Anything
+// else stored there is undecodable - an error, no longer "a genesis key,
+// never voidable" (AUD5-3A-1).
+func readRegistration(derived []byte) (rec []byte, found bool, err error) {
+	b, found, err := database.MainDB.GetOptional(registrationHeightKey(derived))
+	if err != nil {
+		return nil, false, readError(fmt.Sprintf("registration record of %x", derived), err)
+	}
+	if !found {
+		return nil, false, nil
+	}
+	if len(b) != 8 && len(b) != 9 {
+		return nil, false, readError(fmt.Sprintf("registration record of %x", derived),
+			fmt.Errorf("%d bytes, not 8 or 9", len(b)))
+	}
+	if len(b) == 9 && (b[8] == NotVoidable || b[8]&^BothSlots != 0) {
+		return nil, false, readError(fmt.Sprintf("registration record of %x", derived),
+			fmt.Errorf("slot mask %d is not one of 1..3", b[8]))
+	}
+	return b, true, nil
+}
+
 // registration reads a key's record: its height and the mask of the slots
 // whose break voids it (NotVoidable for a key on its own authority or
 // without a record). Every voidability test goes through here: any non-zero
 // mask is voidable.
-func registration(derived []byte) (height int64, slots byte) {
-	b, err := database.MainDB.Get(registrationHeightKey(derived))
-	if err != nil || (len(b) != 8 && len(b) != 9) {
-		return 0, NotVoidable
+func registration(derived []byte) (height int64, slots byte, err error) {
+	b, found, err := readRegistration(derived)
+	if err != nil || !found {
+		return 0, NotVoidable, err
 	}
-	if len(b) == 9 && b[8]&^BothSlots == 0 {
+	if len(b) == 9 {
 		slots = b[8]
 	}
-	return common.GetInt64FromByte(b[:8]), slots
+	return common.GetInt64FromByte(b[:8]), slots, nil
 }
 
 // VoucherSlots is the mask of the slots whose break voids the key deriving
 // `derived`, NotVoidable for a key that stands on its own authority.
-func VoucherSlots(derived []byte) byte {
-	_, slots := registration(derived)
-	return slots
+func VoucherSlots(derived []byte) (byte, error) {
+	_, slots, err := registration(derived)
+	return slots, err
 }
 
 // InheritedSlots is the mask a key vouched for at `height` by the key
@@ -117,20 +142,23 @@ func VoucherSlots(derived []byte) byte {
 // new key, of the other slot, to vouch a third one, which a break of the
 // forged slot would not void. A matured or non-voidable voucher passes on
 // nothing: its own signature is all the new key stands on.
-func InheritedSlots(voucher []byte, height int64) byte {
-	h, slots := registration(voucher)
-	if slots == NotVoidable || height-h >= common.RecoveryCommitMaturityBlocks {
-		return NotVoidable
+func InheritedSlots(voucher []byte, height int64) (byte, error) {
+	h, slots, err := registration(voucher)
+	if err != nil {
+		return NotVoidable, err
 	}
-	return slots
+	if slots == NotVoidable || height-h >= common.RecoveryCommitMaturityBlocks {
+		return NotVoidable, nil
+	}
+	return slots, nil
 }
 
 // RegistrationHeight returns the height of the block that registered the key
 // deriving `derived`. A key without a record - a genesis key, or one stored
 // before this index existed - counts as registered at height 0.
-func RegistrationHeight(derived []byte) int64 {
-	h, _ := registration(derived)
-	return h
+func RegistrationHeight(derived []byte) (int64, error) {
+	h, _, err := registration(derived)
+	return h, err
 }
 
 // Scheme breaks (P-01, KEYS-13). The blocks that marked a signature scheme
@@ -146,16 +174,23 @@ type schemeBreak struct {
 
 const schemeBreakEntryLen = 9
 
-func schemeBreaks() []schemeBreak {
-	b, err := database.MainDB.Get(common.SchemeBreaksDBPrefix[:])
-	if err != nil || len(b)%schemeBreakEntryLen != 0 {
-		return nil
+// schemeBreaks reads the record; none stored is no break.
+func schemeBreaks() ([]schemeBreak, error) {
+	b, found, err := database.MainDB.GetOptional(common.SchemeBreaksDBPrefix[:])
+	if err != nil {
+		return nil, readError("scheme breaks", err)
+	}
+	if !found {
+		return nil, nil
+	}
+	if len(b)%schemeBreakEntryLen != 0 {
+		return nil, readError("scheme breaks", fmt.Errorf("%d bytes, not a multiple of %d", len(b), schemeBreakEntryLen))
 	}
 	bs := make([]schemeBreak, 0, len(b)/schemeBreakEntryLen)
 	for i := 0; i < len(b); i += schemeBreakEntryLen {
 		bs = append(bs, schemeBreak{common.GetInt64FromByte(b[i : i+8]), b[i+8]})
 	}
-	return bs
+	return bs, nil
 }
 
 func storeSchemeBreaks(bs []schemeBreak) error {
@@ -169,12 +204,17 @@ func storeSchemeBreaks(bs []schemeBreak) error {
 
 // RecordSchemeBreak notes that the block at `height` marked the schemes of
 // `slots` (a mask of Slot1 and Slot2) as broken. Applying the same block
-// again changes nothing.
+// again changes nothing. A failed read of the record writes nothing
+// (ErrRegistryRead): rewriting it from an empty read would erase every
+// earlier break.
 func RecordSchemeBreak(height int64, slots byte) error {
 	if slots == 0 || slots&^BothSlots != 0 {
 		return fmt.Errorf("scheme break at %d with slot mask %d", height, slots)
 	}
-	bs := schemeBreaks()
+	bs, err := schemeBreaks()
+	if err != nil {
+		return err
+	}
 	i := sort.Search(len(bs), func(i int) bool { return bs[i].height >= height })
 	if i < len(bs) && bs[i].height == height {
 		if bs[i].slots|slots == bs[i].slots {
@@ -189,9 +229,13 @@ func RecordSchemeBreak(height int64, slots byte) error {
 	return storeSchemeBreaks(bs)
 }
 
-// DropSchemeBreaksAbove forgets the breaks of rewound blocks.
+// DropSchemeBreaksAbove forgets the breaks of rewound blocks; a failed read
+// writes nothing.
 func DropSchemeBreaksAbove(target int64) error {
-	bs := schemeBreaks()
+	bs, err := schemeBreaks()
+	if err != nil {
+		return err
+	}
 	i := sort.Search(len(bs), func(i int) bool { return bs[i].height > target })
 	if i == len(bs) {
 		return nil
@@ -208,22 +252,30 @@ type retiredScheme struct {
 	name   string
 }
 
-func retiredSchemes() []retiredScheme {
-	b, err := database.MainDB.Get(common.RetiredSchemesDBPrefix[:])
+// retiredSchemes reads the record; none stored is no retired scheme. A
+// record with a broken entry or trailing bytes is undecodable.
+func retiredSchemes() ([]retiredScheme, error) {
+	b, found, err := database.MainDB.GetOptional(common.RetiredSchemesDBPrefix[:])
 	if err != nil {
-		return nil
+		return nil, readError("retired schemes", err)
+	}
+	if !found {
+		return nil, nil
 	}
 	var out []retiredScheme
-	for len(b) >= 8 {
+	for len(b) > 0 {
+		if len(b) < 8 {
+			return nil, readError("retired schemes", fmt.Errorf("%d trailing bytes", len(b)))
+		}
 		h := common.GetInt64FromByte(b[:8])
 		name, rest, err := common.BytesWithLenToBytes(b[8:])
 		if err != nil {
-			return out
+			return nil, readError("retired schemes", err)
 		}
 		out = append(out, retiredScheme{h, string(name)})
 		b = rest
 	}
-	return out
+	return out, nil
 }
 
 func storeRetiredSchemes(rs []retiredScheme) error {
@@ -236,9 +288,13 @@ func storeRetiredSchemes(rs []retiredScheme) error {
 }
 
 // RecordRetiredScheme notes that the block at `height` replaced the scheme
-// `name`. Applying the same block again changes nothing.
+// `name`. Applying the same block again changes nothing. A failed read
+// writes nothing.
 func RecordRetiredScheme(height int64, name string) error {
-	rs := retiredSchemes()
+	rs, err := retiredSchemes()
+	if err != nil {
+		return err
+	}
 	for _, r := range rs {
 		if r.height == height && r.name == name {
 			return nil
@@ -249,9 +305,13 @@ func RecordRetiredScheme(height int64, name string) error {
 	return storeRetiredSchemes(rs)
 }
 
-// DropRetiredSchemesAbove forgets the replacements of rewound blocks.
+// DropRetiredSchemesAbove forgets the replacements of rewound blocks; a
+// failed read writes nothing.
 func DropRetiredSchemesAbove(target int64) error {
-	rs := retiredSchemes()
+	rs, err := retiredSchemes()
+	if err != nil {
+		return err
+	}
 	kept := rs[:0]
 	for _, r := range rs {
 		if r.height <= target {
@@ -264,15 +324,31 @@ func DropRetiredSchemesAbove(target int64) error {
 	return storeRetiredSchemes(kept)
 }
 
+// SchemeRecordsReadable reads the scheme-break and retired-scheme records and
+// returns ErrRegistryRead when either cannot be read or decoded: a rewind
+// checks both before it drops entries from either, so a failed read leaves
+// both untouched.
+func SchemeRecordsReadable() error {
+	if _, err := schemeBreaks(); err != nil {
+		return err
+	}
+	_, err := retiredSchemes()
+	return err
+}
+
 // SchemeRetiredAsOf reports whether the chain had replaced the scheme `name`
 // by block asOf.
-func SchemeRetiredAsOf(name string, asOf int64) bool {
-	for _, r := range retiredSchemes() {
+func SchemeRetiredAsOf(name string, asOf int64) (bool, error) {
+	rs, err := retiredSchemes()
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rs {
 		if r.name == name && r.height <= asOf {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // voidedBy reports whether a key registered at regHeight with the slot mask
@@ -300,61 +376,88 @@ func voidedBy(breaks []schemeBreak, regHeight int64, slots byte, asOf int64) boo
 // scheme break at or before block asOf. A voided key stays in its identity's
 // address list - so the registry as of earlier blocks is unchanged and a
 // rewind needs nothing put back - but no *AsOf reader returns it.
-func VoidedAsOf(derived []byte, asOf int64) bool {
-	h, slot := registration(derived)
-	return voidedBy(schemeBreaks(), h, slot, asOf)
+func VoidedAsOf(derived []byte, asOf int64) (bool, error) {
+	h, slot, err := registration(derived)
+	if err != nil {
+		return false, err
+	}
+	breaks, err := schemeBreaks()
+	if err != nil {
+		return false, err
+	}
+	return voidedBy(breaks, h, slot, asOf), nil
 }
 
 // SurvivesBreakAt reports whether the key would still stand if the block at
 // breakHeight marked the schemes of brokenSlots as broken.
-func SurvivesBreakAt(derived []byte, breakHeight int64, brokenSlots byte) bool {
-	h, slot := registration(derived)
-	return !voidedBy([]schemeBreak{{breakHeight, brokenSlots}}, h, slot, breakHeight)
+func SurvivesBreakAt(derived []byte, breakHeight int64, brokenSlots byte) (bool, error) {
+	h, slot, err := registration(derived)
+	if err != nil {
+		return false, err
+	}
+	return !voidedBy([]schemeBreak{{breakHeight, brokenSlots}}, h, slot, breakHeight), nil
 }
 
 // RegisteredAsOf reports whether the key deriving `derived` was registered by
 // block asOf or earlier and not voided by then. NoHeightLimit asks about now.
-func RegisteredAsOf(derived []byte, asOf int64) bool {
-	h, slot := registration(derived)
-	if asOf != NoHeightLimit && h > asOf {
-		return false
+func RegisteredAsOf(derived []byte, asOf int64) (bool, error) {
+	h, slot, err := registration(derived)
+	if err != nil {
+		return false, err
 	}
-	return !voidedBy(schemeBreaks(), h, slot, asOf)
+	// The breaks are read before the height test, as they always were: a
+	// failed read of them is an error whatever the key.
+	breaks, err := schemeBreaks()
+	if err != nil {
+		return false, err
+	}
+	if asOf != NoHeightLimit && h > asOf {
+		return false, nil
+	}
+	return !voidedBy(breaks, h, slot, asOf), nil
 }
 
 // IsRegisteredUnder reports whether `derived` is in mainAddress's address
 // list - the authoritative membership test. (FindAddressForMainAddress
 // compares the raw address against hashed trie leaves and never matches.)
-func IsRegisteredUnder(mainAddress, derived common.Address) bool {
+// An identity without a list is (false, nil).
+func IsRegisteredUnder(mainAddress, derived common.Address) (bool, error) {
 	addrs, err := LoadAddresses(mainAddress)
+	if errors.Is(err, ErrKeyNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, a := range addrs {
 		if bytes.Equal(a.GetBytes(), derived.GetBytes()) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // LoadAddressesAsOf is LoadAddresses limited to keys registered by block asOf
 // or earlier and not voided by then (with NoHeightLimit: the keys in force
-// now - LoadAddresses itself also lists voided ones). An identity with no key by then reports "key not found", like
-// one that never registered.
+// now - LoadAddresses itself also lists voided ones). An identity with no key
+// by then reports ErrKeyNotFound, like one that never registered.
 func LoadAddressesAsOf(mainAddress common.Address, asOf int64) ([]common.Address, error) {
 	addrs, err := LoadAddresses(mainAddress)
 	if err != nil {
-		return addrs, err
+		return nil, err
 	}
 	kept := make([]common.Address, 0, len(addrs))
 	for _, a := range addrs {
-		if RegisteredAsOf(a.GetBytes(), asOf) {
+		ok, err := RegisteredAsOf(a.GetBytes(), asOf)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			kept = append(kept, a)
 		}
 	}
 	if len(kept) == 0 {
-		return nil, fmt.Errorf("key not found")
+		return nil, ErrKeyNotFound
 	}
 	return kept, nil
 }
@@ -362,8 +465,12 @@ func LoadAddressesAsOf(mainAddress common.Address, asOf int64) ([]common.Address
 // LoadPubKeyAsOf is LoadPubKey limited to keys registered by block asOf or
 // earlier.
 func LoadPubKeyAsOf(a []byte, asOf int64) (common.PubKey, error) {
-	if !RegisteredAsOf(a, asOf) {
-		return common.PubKey{}, fmt.Errorf("key not registered as of height %d", asOf)
+	ok, err := RegisteredAsOf(a, asOf)
+	if err != nil {
+		return common.PubKey{}, err
+	}
+	if !ok {
+		return common.PubKey{}, fmt.Errorf("key not registered as of height %d: %w", asOf, ErrKeyNotFound)
 	}
 	return LoadPubKey(a)
 }
@@ -380,11 +487,12 @@ func LoadPubKeyWithPrimaryAsOf(mainAddress common.Address, primary bool, asOf in
 			return LoadPubKey(addresses[i].GetBytes())
 		}
 	}
-	return common.PubKey{}, fmt.Errorf("no pubkey found")
+	return common.PubKey{}, fmt.Errorf("no pubkey found: %w", ErrKeyNotFound)
 }
 
 // LoadPubKeyWithPrimaryOfLengthAsOf is LoadPubKeyWithPrimaryOfLength limited
-// to keys registered by block asOf or earlier.
+// to keys registered by block asOf or earlier. A listed key whose record
+// cannot be read is an error, never skipped for an older one (AUD5-3A-1).
 func LoadPubKeyWithPrimaryOfLengthAsOf(mainAddress common.Address, primary bool, length int, asOf int64) (common.PubKey, error) {
 	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
 	if err != nil {
@@ -396,6 +504,9 @@ func LoadPubKeyWithPrimaryOfLengthAsOf(mainAddress common.Address, primary bool,
 			continue
 		}
 		pkm, err := LoadPubKey(addr.GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return common.PubKey{}, err
+		}
 		if err != nil {
 			continue
 		}
@@ -403,36 +514,53 @@ func LoadPubKeyWithPrimaryOfLengthAsOf(mainAddress common.Address, primary bool,
 			return pkm, nil
 		}
 	}
-	return common.PubKey{}, fmt.Errorf("no pubkey of length %d found", length)
+	return common.PubKey{}, fmt.Errorf("no pubkey of length %d found: %w", length, ErrKeyNotFound)
 }
 
 // HasKeySurvivingBreakAt reports whether mainAddress held, as of block asOf, a
 // key of the given slot and length that a break of the schemes of brokenSlots
 // at breakHeight would not void - a key it can still sign with after that
 // block.
-func HasKeySurvivingBreakAt(mainAddress common.Address, primary bool, length int, asOf, breakHeight int64, brokenSlots byte) bool {
+func HasKeySurvivingBreakAt(mainAddress common.Address, primary bool, length int, asOf, breakHeight int64, brokenSlots byte) (bool, error) {
 	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
+	if errors.Is(err, ErrKeyNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, addr := range addresses {
-		if addr.Primary != primary || !SurvivesBreakAt(addr.GetBytes(), breakHeight, brokenSlots) {
+		if addr.Primary != primary {
 			continue
 		}
-		if pkm, err := LoadPubKey(addr.GetBytes()); err == nil && len(pkm.GetBytes()) == length {
-			return true
+		survives, err := SurvivesBreakAt(addr.GetBytes(), breakHeight, brokenSlots)
+		if err != nil {
+			return false, err
+		}
+		if !survives {
+			continue
+		}
+		pkm, err := LoadPubKey(addr.GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return false, err
+		}
+		if err == nil && len(pkm.GetBytes()) == length {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // HasOperatorKeysAsOf reports whether mainAddress had both a primary and a
 // secondary key registered by block asOf or earlier - the requirement for
 // operational staking.
-func HasOperatorKeysAsOf(mainAddress common.Address, asOf int64) bool {
+func HasOperatorKeysAsOf(mainAddress common.Address, asOf int64) (bool, error) {
 	addrs, err := LoadAddressesAsOf(mainAddress, asOf)
+	if errors.Is(err, ErrKeyNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	hasPrimary, hasSecondary := false, false
 	for _, a := range addrs {
@@ -442,33 +570,43 @@ func HasOperatorKeysAsOf(mainAddress common.Address, asOf int64) bool {
 			hasSecondary = true
 		}
 	}
-	return hasPrimary && hasSecondary
+	return hasPrimary && hasSecondary, nil
 }
 
 // SecondFactorKeysAsOf returns the keys of mainAddress that may make its
 // second signature as of asOf (audit 2026-11-14): in the given slot and of the
 // given length, in force, and either not voidable - the key deriving the
 // identity, a committed spare, a recovered key - or registered at least
-// common.SecondFactorKeyAgeBlocks before asOf.
-func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, asOf int64) []common.PubKey {
+// common.SecondFactorKeyAgeBlocks before asOf. None is (nil, nil).
+func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, asOf int64) ([]common.PubKey, error) {
 	addrs, err := LoadAddressesAsOf(mainAddress, asOf)
+	if errors.Is(err, ErrKeyNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []common.PubKey
 	for _, a := range addrs {
 		if a.Primary != primary {
 			continue
 		}
-		h, slot := registration(a.GetBytes())
+		h, slot, err := registration(a.GetBytes())
+		if err != nil {
+			return nil, err
+		}
 		if slot != NotVoidable && h > asOf-common.SecondFactorKeyAgeBlocks {
 			continue
 		}
-		if pk, err := LoadPubKey(a.GetBytes()); err == nil && len(pk.GetBytes()) == length {
+		pk, err := LoadPubKey(a.GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return nil, err
+		}
+		if err == nil && len(pk.GetBytes()) == length {
 			out = append(out, pk)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // BoundElsewhereAsOf reports whether the key deriving `derived` is bound, as
@@ -485,11 +623,24 @@ func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, 
 // or the height the registry stands at. No consensus path reads below the
 // registry's height - only block application calls it with a height, the
 // parent's, which is the registry's own - so the answer is always about the
-// current record.
-func BoundElsewhereAsOf(derived, identity common.Address, asOf int64) bool {
+// current record. A key without a record is (false, nil).
+func BoundElsewhereAsOf(derived, identity common.Address, asOf int64) (bool, error) {
 	pk, err := LoadPubKey(derived.GetBytes())
-	if err != nil || bytes.Equal(pk.MainAddress.GetBytes(), identity.GetBytes()) {
-		return false
+	if errors.Is(err, ErrKeyNotFound) {
+		return false, nil
 	}
-	return asOf == NoHeightLimit || RegistrationHeight(derived.GetBytes()) <= asOf
+	if err != nil {
+		return false, err
+	}
+	if bytes.Equal(pk.MainAddress.GetBytes(), identity.GetBytes()) {
+		return false, nil
+	}
+	if asOf == NoHeightLimit {
+		return true, nil
+	}
+	h, err := RegistrationHeight(derived.GetBytes())
+	if err != nil {
+		return false, err
+	}
+	return h <= asOf, nil
 }

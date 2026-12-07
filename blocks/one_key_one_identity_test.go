@@ -111,7 +111,7 @@ func TestBoundKeyIsRefusedInEveryShape(t *testing.T) {
 					if err := pubkeys.RecordSchemeBreak(55, pubkeys.BothSlots); err != nil {
 						t.Fatal(err)
 					}
-					if !pubkeys.VoidedAsOf(s.key.addr.GetBytes(), 60) {
+					if !mustRead(pubkeys.VoidedAsOf(s.key.addr.GetBytes(), 60)) {
 						t.Fatalf("%s: setup: the binding was not voided", name)
 					}
 				}
@@ -134,7 +134,7 @@ func TestBoundKeyIsRefusedInEveryShape(t *testing.T) {
 				if err != nil || !bytes.Equal(rec.MainAddress.GetBytes(), other.GetBytes()) {
 					t.Fatalf("%s (voided %v): the key moved: %v", name, voided, err)
 				}
-				if pubkeys.IsRegisteredUnder(s.owner, s.key.addr) {
+				if mustRead(pubkeys.IsRegisteredUnder(s.owner, s.key.addr)) {
 					t.Fatalf("%s (voided %v): the key entered the owner's list", name, voided)
 				}
 				requireKeyListsNameTheirOwner(t)
@@ -160,7 +160,7 @@ func TestForgedVouchThenOpeningCannotLaunder(t *testing.T) {
 		t.Fatal("setup: the forged vouch does not verify")
 	}
 	applyRegistration(t, forged, 100)
-	if len(pubkeys.RegistrationRecord(forger.k1.addr)) != 9 {
+	if len(mustRead(pubkeys.RegistrationRecord(forger.k1.addr))) != 9 {
 		t.Fatal("setup: the vouched key is not voidable")
 	}
 
@@ -174,12 +174,12 @@ func TestForgedVouchThenOpeningCannotLaunder(t *testing.T) {
 		t.Fatal("applying the laundering opening did not fail")
 	}
 	rec, _ := pubkeys.LoadPubKey(forger.k1.addr.GetBytes())
-	if !bytes.Equal(rec.MainAddress.GetBytes(), victim.addr.GetBytes()) || len(pubkeys.RegistrationRecord(forger.k1.addr)) != 9 {
+	if !bytes.Equal(rec.MainAddress.GetBytes(), victim.addr.GetBytes()) || len(mustRead(pubkeys.RegistrationRecord(forger.k1.addr))) != 9 {
 		t.Fatal("the vouched key lost its binding to the victim or its voidability")
 	}
 
 	pausePrimaryAt(t, 102)
-	if !pubkeys.VoidedAsOf(forger.k1.addr.GetBytes(), 102) {
+	if !mustRead(pubkeys.VoidedAsOf(forger.k1.addr.GetBytes(), 102)) {
 		t.Fatal("the break did not void the forged key")
 	}
 	if verifyWith(launder, true, false) {
@@ -202,7 +202,7 @@ func TestVoidedKeyRegistersAgainForItsIdentity(t *testing.T) {
 	fund(victim.addr)
 	key := plantedSpare(t, victim)
 	pausePrimaryAt(t, 101)
-	if !pubkeys.VoidedAsOf(key.addr.GetBytes(), 101) {
+	if !mustRead(pubkeys.VoidedAsOf(key.addr.GetBytes(), 101)) {
 		t.Fatal("setup: the planted key was not voided")
 	}
 
@@ -217,7 +217,7 @@ func TestVoidedKeyRegistersAgainForItsIdentity(t *testing.T) {
 		t.Fatal("the identity cannot register its voided key again")
 	}
 	applyRegistration(t, again, 200)
-	if !pubkeys.RegisteredAsOf(key.addr.GetBytes(), 200) || pubkeys.RegistrationHeight(key.addr.GetBytes()) != 200 {
+	if !mustRead(pubkeys.RegisteredAsOf(key.addr.GetBytes(), 200)) || mustRead(pubkeys.RegistrationHeight(key.addr.GetBytes())) != 200 {
 		t.Fatal("the voided key registered again is not in force from its new height")
 	}
 	rec, _ := pubkeys.LoadPubKey(key.addr.GetBytes())
@@ -227,10 +227,10 @@ func TestVoidedKeyRegistersAgainForItsIdentity(t *testing.T) {
 	requireKeyListsNameTheirOwner(t)
 
 	UnregisterPubKeysAtHeight(200)
-	if !pubkeys.VoidedAsOf(key.addr.GetBytes(), 300) || pubkeys.RegistrationHeight(key.addr.GetBytes()) != 100 {
+	if !mustRead(pubkeys.VoidedAsOf(key.addr.GetBytes(), 300)) || mustRead(pubkeys.RegistrationHeight(key.addr.GetBytes())) != 100 {
 		t.Fatal("rewinding the second registration did not restore the voided record")
 	}
-	if !pubkeys.IsRegisteredUnder(victim.addr, key.addr) {
+	if !mustRead(pubkeys.IsRegisteredUnder(victim.addr, key.addr)) {
 		t.Fatal("rewinding the second registration removed the key from its identity's list")
 	}
 	requireKeyListsNameTheirOwner(t)
@@ -286,7 +286,7 @@ func TestRewindOfARegistrationRestoresTheRegistry(t *testing.T) {
 	if _, err := pubkeys.LoadPubKey(key.addr.GetBytes()); err == nil {
 		t.Fatal("the rewound registration left its key record")
 	}
-	if pubkeys.IsRegisteredUnder(owner.addr, key.addr) || len(pubkeys.RegistrationRecord(key.addr)) != 0 {
+	if mustRead(pubkeys.IsRegisteredUnder(owner.addr, key.addr)) || len(mustRead(pubkeys.RegistrationRecord(key.addr))) != 0 {
 		t.Fatal("the rewound registration left its list entry or registration record")
 	}
 	if !verifyNow(vouch(t, other, key, false)) {

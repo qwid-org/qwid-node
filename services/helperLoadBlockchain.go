@@ -123,6 +123,10 @@ func activateWalletFromBlock(height int64) {
 // stops the node instead.
 var errTipSchemesUnreadable = errors.New("cannot install the signature schemes of the tip block")
 
+// errRegistryRollback: start-up could not undo the key-registry records of
+// blocks above the height it continues from (final review I-1).
+var errRegistryRollback = errors.New("cannot undo the key registry above the start height")
+
 // errChainHeightUnreadable: start-up could not read the height of the stored
 // chain (fix round 2, B). It says nothing about the chain, so it is never
 // answered with the offer to delete the database.
@@ -156,6 +160,11 @@ func startupStopMessage(err error) (msg string, ok bool) {
 		// Neither the wipe prompt nor genesis initialisation: the database
 		// may be sound, only unreadable right now.
 		return fmt.Sprint(err, " - the node stops; check the database and start it again."), true
+	case errors.Is(err, errRegistryRollback):
+		// The registry would hold keys or scheme breaks of blocks this
+		// node does not have: never run on it.
+		return fmt.Sprint(err, " - the node stops; the key registry could not be read or cleaned. Check the disk and start the node again; ",
+			"if it keeps failing, delete the blockchain database (not the wallets) and resync."), true
 	case errors.Is(err, errTipSchemesUnreadable):
 		// Not the wipe prompt below: the database may be sound and the
 		// block only unreadable to this build.
@@ -214,6 +223,9 @@ func checkMainChain() (int64, error) {
 			if err := blocks.CanRewindEVMState(0); err != nil {
 				return 0, fmt.Errorf("the genesis block is stored but its state was never committed (a stop during genesis) - delete the blockchain database and start the node again: %w", err)
 			}
+			if err := undoRegistryAbove(0); err != nil {
+				return 0, err
+			}
 		}
 		return height, nil
 	}
@@ -264,6 +276,9 @@ func checkMainChain() (int64, error) {
 			// this itself.
 			transactionsPool.UndoPendingPoolsAbove(good)
 		}
+		if err := undoRegistryAbove(good); err != nil {
+			return good, err
+		}
 		if err := installTipSchemes(good); err != nil {
 			return good, err
 		}
@@ -281,11 +296,34 @@ func checkMainChain() (int64, error) {
 	if !ok {
 		return -1, fmt.Errorf("%w: the start-up rewind from %d to %d was refused or failed", errEVMStoreUnusable, height, target)
 	}
+	if err := undoRegistryAbove(h); err != nil {
+		return h, err
+	}
 	if err := installTipSchemes(h); err != nil {
 		return h, err
 	}
 	activateWalletFromBlock(h)
 	return h, nil
+}
+
+// undoRegistryAbove undoes every key-registry record above the height
+// start-up continues from: registrations (PM, key list, PR, PJ), scheme
+// breaks (PB) and retired schemes (PS) of blocks that are not stored (final
+// review I-1). Block application writes the registry before the block and
+// its persist point are stored, so a fatal stop in between - a failed
+// persist, StateResetFatal, a rewind's fatal stop (R12) - leaves records of a
+// block this node never kept; with the tip consistent no rewind runs, and a
+// start-up rewind trims only up to the pre-rewind tip. The whole journal is
+// swept (target = top: the full-journal branch of
+// UnregisterPubKeysAboveHeight), once per start; with nothing above it
+// writes nothing. It runs before anything reads the registry (the tip's
+// schemes, the wallet, the pools, the services). A failure stops start-up:
+// the node never runs on a registry it could not clean.
+func undoRegistryAbove(height int64) error {
+	if err := blocks.UnregisterPubKeysAboveHeight(height, height); err != nil {
+		return fmt.Errorf("%w %d: %v", errRegistryRollback, height, err)
+	}
+	return nil
 }
 
 // installTipSchemes installs the signature schemes of the stored block at

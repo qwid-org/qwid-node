@@ -241,7 +241,15 @@ func activeWalletKeys() []wallet.WalletPublicKeys {
 // unencrypted in the wallet files, so the node needs no password to know them.
 func candidateVerificationKeys(operation string, payload []byte, primary bool) [][]byte {
 	if addr, named := requestAccountAddress(operation, payload); named {
-		if pk, err := lookupRegisteredPubKey(addr, primary); err == nil {
+		pk, err := lookupRegisteredPubKey(addr, primary)
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			// The node cannot read its key registry (AUD5-3A-3): no key, so
+			// the request is refused - never authenticated by a local
+			// wallet in place of the account's on-chain key.
+			logger.GetLogger().Println("RPC request refused: cannot read the key registry:", err)
+			return nil
+		}
+		if err == nil {
 			if b := pk.GetBytes(); len(b) > 0 {
 				return [][]byte{b}
 			}
@@ -1443,6 +1451,12 @@ func handlePUBA(line []byte, reply *[]byte) {
 	}
 
 	resp := PubKeyResponse{}
+	// A key registry the node cannot read is an error reply, never "no
+	// keys" (AUD5-3A-3): a wallet that read "no keys" would offer to open
+	// an opened account.
+	registryFault := func() {
+		*reply = []byte("{\"error\":\"the node could not read its key registry - try again\"}")
+	}
 	// Key ids after the identity (wallet.PUBAPayload): those bound to ANOTHER
 	// identity, in force or voided (stage 2B, KEYS-01). Consensus never
 	// registers them for this one, so a wallet refuses to publish a reveal
@@ -1450,13 +1464,24 @@ func handlePUBA(line []byte, reply *[]byte) {
 	ids := line[common.AddressLength:]
 	for i := 0; i+common.AddressLength <= len(ids) && i < maxPUBAKeyIDs*common.AddressLength; i += common.AddressLength {
 		var id common.Address
-		if id.Init(ids[i:i+common.AddressLength]) == nil &&
-			pubkeys.BoundElsewhereAsOf(id, addr, pubkeys.NoHeightLimit) {
+		if id.Init(ids[i:i+common.AddressLength]) != nil {
+			continue
+		}
+		bound, err := pubkeys.BoundElsewhereAsOf(id, addr, pubkeys.NoHeightLimit)
+		if err != nil {
+			registryFault()
+			return
+		}
+		if bound {
 			resp.BoundElsewhere = append(resp.BoundElsewhere, id.GetHex())
 		}
 	}
 	// Keys in force only: one a scheme break voided is of no use to the wallet.
 	addresses, err := pubkeys.LoadAddressesAsOf(addr, pubkeys.NoHeightLimit)
+	if errors.Is(err, pubkeys.ErrRegistryRead) {
+		registryFault()
+		return
+	}
 	if err == nil {
 		for _, a := range addresses {
 			resp.Addresses = append(resp.Addresses, PubKeyAddrInfo{
@@ -1472,12 +1497,14 @@ func handlePUBA(line []byte, reply *[]byte) {
 	// looks occupied while nothing can actually verify a signature made under
 	// the new scheme — the UI reported "Registered" for a key the node could not
 	// use. Same mistake as the retired CHCK once made.
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength()); err == nil {
-		resp.HasPrimary = true
+	_, perr := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength())
+	_, serr := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2())
+	if errors.Is(perr, pubkeys.ErrRegistryRead) || errors.Is(serr, pubkeys.ErrRegistryRead) {
+		registryFault()
+		return
 	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2()); err == nil {
-		resp.HasSecondary = true
-	}
+	resp.HasPrimary = perr == nil
+	resp.HasSecondary = serr == nil
 
 	if acc, ok := account.GetAccountByAddressBytes(addr.GetBytes()); ok {
 		var zero [common.AddressLength]byte

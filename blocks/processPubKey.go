@@ -3,6 +3,7 @@ package blocks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -101,6 +102,18 @@ func StorePubKey(pk common.PubKey) error {
 }
 
 func StorePubKeyInPatriciaTrie(pk common.PubKey, sigName, sigName2 string) error {
+	tree, err := planKeyListAdd(pk, sigName, sigName2)
+	if err != nil || tree == nil {
+		return err
+	}
+	return tree.StoreTree(pk.MainAddress)
+}
+
+// planKeyListAdd makes every read and check of adding pk to its identity's
+// key list and returns the list's new tree, nil when pk is listed already. It
+// writes nothing (AUD5-3A-1: a registration reads everything before its first
+// write, so a failed read leaves the registry untouched).
+func planKeyListAdd(pk common.PubKey, sigName, sigName2 string) (*pubkeys.MerkleTree, error) {
 	// QWID-2026-16 (defense in depth): reject a key whose byte length is not
 	// that of its slot's scheme even if it reached application.
 	// Transaction.Verify already gates this, but application must not depend
@@ -109,37 +122,31 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey, sigName, sigName2 string) error
 	// bytes. sigName/sigName2 are the schemes as of the parent (GOV-04;
 	// genesis: its own), never this process's configuration.
 	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
-		return fmt.Errorf("refusing to register pubkey of length %d, no key of the %s scheme",
+		return nil, fmt.Errorf("refusing to register pubkey of length %d, no key of the %s scheme",
 			len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
 	}
+	// Only an identity without a list starts one; a failed read is an error.
 	addresses, err := pubkeys.LoadAddresses(pk.MainAddress)
 	if err != nil {
-		if err.Error() != "key not found" {
+		if !errors.Is(err, pubkeys.ErrKeyNotFound) {
 			logger.GetLogger().Println(err)
-			return err
+			return nil, err
 		}
-		logger.GetLogger().Println("OK", err)
 		addresses = []common.Address{}
 	}
 	// An identity with no list yet starts one with this key as its sole entry
 	// (the append below, from an empty start). No identity is derived from a
 	// key any more (stage 2B): its address is IdentityAddress of its two key
 	// ids, and the key names it in pk.MainAddress.
-	exist := false
 	for _, a := range addresses {
 		if bytes.Equal(a.GetBytes(), pk.Address.GetBytes()) {
-			exist = true
-			break
+			return nil, nil
 		}
-	}
-	if exist {
-		//logger.GetLogger().Println(" address from pub key is just stored in mainaddress of patricia trie")
-		return nil
 	}
 
 	address, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// QWID-2026-16: cap the number of keys one identity may register. Without
 	// this an attacker holding a single identity could sign an unbounded stream
@@ -149,30 +156,29 @@ func StorePubKeyInPatriciaTrie(pk common.PubKey, sigName, sigName2 string) error
 	// could otherwise fill the allowance and leave the owner no room (P-01).
 	inForce := 0
 	for _, a := range addresses {
-		if pubkeys.RegisteredAsOf(a.GetBytes(), pubkeys.NoHeightLimit) {
+		registered, err := pubkeys.RegisteredAsOf(a.GetBytes(), pubkeys.NoHeightLimit)
+		if err != nil {
+			return nil, err
+		}
+		if registered {
 			inForce++
 		}
 	}
 	if inForce >= common.MaxKeysPerIdentity {
-		return fmt.Errorf("identity %s already registered the maximum %d public keys",
+		return nil, fmt.Errorf("identity %s already registered the maximum %d public keys",
 			pk.MainAddress.GetHex(), common.MaxKeysPerIdentity)
 	}
 	addresses = append(addresses, address)
 	tree, err := pubkeys.BuildMerkleTree(pk.MainAddress, addresses, pubkeys.GlobalMerkleTree.DB)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, a := range addresses {
 		if !tree.IsAddressInTree(a) {
-			return fmt.Errorf("pubkey patricia trie fails to add pubkey")
+			return nil, fmt.Errorf("pubkey patricia trie fails to add pubkey")
 		}
 	}
-	err = tree.StoreTree(pk.MainAddress)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return tree, nil
 }
 
 // LoadPubKey : a - address in bytes of pubkey
@@ -306,7 +312,9 @@ func keyRegistrationSlots(tx transactionsDefinition.Transaction, pk common.PubKe
 // the parent under the parent's schemes (Transaction.VoucherKeyAsOf), as
 // Verify authenticated it. Key registrations (keyRegistrationSlots) and
 // locks (stage 2C) record it; what names what is being recorded, for the
-// log. Errs to voiding (BothSlots) where the key cannot be read.
+// log. Errs to voiding (BothSlots) where the key is not there; a failed
+// read of the registry is a local fault, never a guessed mask (AUD5-3A-2:
+// the StorageError panic, recovered by block application).
 func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock Block, what string) byte {
 	sender := tx.GetSenderAddress()
 	slot := tx.SignatureSlot()
@@ -320,6 +328,7 @@ func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock 
 			lastBlock.GetHeader().Height, what, err)
 		return pubkeys.BothSlots
 	}
+	// VoucherKeyAsOf raises a failed read of the registry (AUD5-3A-2).
 	voucher, err := tx.VoucherKeyAsOf(sigName, sigName2, height-1)
 	if err != nil {
 		// Verify authenticated the transaction with this very key, so this
@@ -328,7 +337,14 @@ func signerSlots(tx transactionsDefinition.Transaction, height int64, lastBlock 
 			sender.GetHex(), height-1, what, err)
 		return pubkeys.BothSlots
 	}
-	return slot | pubkeys.InheritedSlots(voucher.Address.GetBytes(), height)
+	inherited, err := pubkeys.InheritedSlots(voucher.Address.GetBytes(), height)
+	transactionsDefinition.RaiseRegistryFault(err)
+	if err != nil {
+		logger.GetLogger().Printf("WARNING: cannot read the registration of the signing key of %s for %s: %v; voidable by any break",
+			sender.GetHex(), what, err)
+		return pubkeys.BothSlots
+	}
+	return slot | inherited
 }
 
 // registerPubKeyAtHeight registers pk on its own authority (genesis keys,
@@ -375,8 +391,14 @@ func registerPubKey(pk common.PubKey, height int64, slots byte, sigName, sigName
 	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
 		return fmt.Errorf("key %s is %d bytes, no key of the %s scheme", pk.Address.GetHex(), len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
 	}
+	// Every read comes before the first write (AUD5-3A-1): a failed read of
+	// the registry returns ErrRegistryRead and writes nothing.
 	prev, err := pubkeys.LoadPubKey(pk.Address.GetBytes())
-	if err == nil && !bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
+	if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
+		return err
+	}
+	known := err == nil
+	if known && !bytes.Equal(prev.MainAddress.GetBytes(), pk.MainAddress.GetBytes()) {
 		return fmt.Errorf("key %s is bound to %s and cannot be registered for %s: the block check must refuse it",
 			pk.Address.GetHex(), prev.MainAddress.GetHex(), pk.MainAddress.GetHex())
 	}
@@ -384,16 +406,38 @@ func registerPubKey(pk common.PubKey, height int64, slots byte, sigName, sigName
 	// record naming it without a list entry is not written by any path (a
 	// genesis transaction used to leave one, stage 2B removed that); should a
 	// local database still hold one, it registers as new.
-	if err == nil && pubkeys.IsRegisteredUnder(pk.MainAddress, pk.Address) {
-		if !pubkeys.VoidedAsOf(pk.Address.GetBytes(), height-1) {
-			if err := StorePubKey(pk); err != nil {
-				return err
-			}
-			return StorePubKeyInPatriciaTrie(pk, sigName, sigName2)
-		}
-		return registerNew(pk, height, slots, pubkeys.RegistrationRecord(pk.Address), sigName, sigName2)
+	if !known {
+		return registerNew(pk, height, slots, nil, sigName, sigName2)
 	}
-	return registerNew(pk, height, slots, nil, sigName, sigName2)
+	listed, err := pubkeys.IsRegisteredUnder(pk.MainAddress, pk.Address)
+	if err != nil {
+		return err
+	}
+	if !listed {
+		return registerNew(pk, height, slots, nil, sigName, sigName2)
+	}
+	voided, err := pubkeys.VoidedAsOf(pk.Address.GetBytes(), height-1)
+	if err != nil {
+		return err
+	}
+	if !voided {
+		tree, err := planKeyListAdd(pk, sigName, sigName2)
+		if err != nil {
+			return err
+		}
+		if err := StorePubKey(pk); err != nil {
+			return err
+		}
+		if tree != nil {
+			return tree.StoreTree(pk.MainAddress)
+		}
+		return nil
+	}
+	replaced, err := pubkeys.RegistrationRecord(pk.Address)
+	if err != nil {
+		return err
+	}
+	return registerNew(pk, height, slots, replaced, sigName, sigName2)
 }
 
 // registerNew writes a registration from this height: the key record, the
@@ -401,11 +445,19 @@ func registerPubKey(pk common.PubKey, height int64, slots byte, sigName, sigName
 // registration record and the journal entry, which carries `replaced` - the
 // registration record of a voided key this revives, nil for a new key.
 func registerNew(pk common.PubKey, height int64, slots byte, replaced []byte, sigName, sigName2 string) error {
+	// Reads first: the list's tree is planned before the key record is
+	// written, so a failed read writes nothing.
+	tree, err := planKeyListAdd(pk, sigName, sigName2)
+	if err != nil {
+		return err
+	}
 	if err := StorePubKey(pk); err != nil {
 		return err
 	}
-	if err := StorePubKeyInPatriciaTrie(pk, sigName, sigName2); err != nil {
-		return err
+	if tree != nil {
+		if err := tree.StoreTree(pk.MainAddress); err != nil {
+			return err
+		}
 	}
 	if err := pubkeys.StoreRegistration(pk.Address, height, slots); err != nil {
 		return err
@@ -437,46 +489,63 @@ func journalPubKeyRegistration(height int64, derived, mainAddr common.Address, r
 	}
 }
 
+// pubKeyJournalKeyLen is the length of a pubkey registration journal key:
+// the PJ prefix, the height (8 bytes) and the registered key's id.
+const pubKeyJournalKeyLen = 2 + 8 + common.AddressLength
+
 // UnregisterPubKeysAtHeight undoes every pubkey registration the journal records
 // for the given block height, called from RemoveBlockFromDB during a rewind so an
 // orphaned branch's registrations do not persist and shadow the canonical chain
-// (QWID-2026-07 annex). Best-effort: errors are logged, never fatal to the rewind.
-func UnregisterPubKeysAtHeight(height int64) {
+// (QWID-2026-07 annex). A failed read of the journal or of the registry stops
+// it with ErrRegistryRead and leaves that entry, and the entries after it, in
+// place (AUD5-3A-1); write failures are logged, as before.
+func UnregisterPubKeysAtHeight(height int64) error {
 	prefix := append(common.PubKeyRegistrationJournalDBPrefix[:], common.GetByteInt64(height)...)
 	keys, err := database.MainDB.LoadAllKeys(prefix)
 	if err != nil {
-		logger.GetLogger().Println("pubkey journal scan failed at height", height, ":", err)
-		return
+		return fmt.Errorf("%w: pubkey journal scan at height %d: %w", pubkeys.ErrRegistryRead, height, err)
 	}
-	const keyLen = 2 + 8 + common.AddressLength
 	for _, k := range keys {
-		if len(k) != keyLen {
+		if len(k) != pubKeyJournalKeyLen {
 			continue
 		}
-		var derived common.Address
-		copy(derived.ByteValue[:], k[10:keyLen])
-		mainB, gerr := database.MainDB.Get(k)
-		if gerr != nil || len(mainB) < common.AddressLength {
-			_ = database.MainDB.Delete(k)
-			continue
+		if err := undoJournalEntry(k); err != nil {
+			return err
 		}
-		undoPubKeyRegistration(derived, mainB)
-		_ = database.MainDB.Delete(k)
 	}
+	return nil
+}
+
+// undoJournalEntry undoes the registration one journal key records and
+// deletes the key. A malformed entry is deleted; a failed read keeps it.
+func undoJournalEntry(k []byte) error {
+	var derived common.Address
+	copy(derived.ByteValue[:], k[10:pubKeyJournalKeyLen])
+	mainB, found, gerr := database.MainDB.GetOptional(k)
+	if gerr != nil {
+		return fmt.Errorf("%w: pubkey journal entry %x: %w", pubkeys.ErrRegistryRead, k, gerr)
+	}
+	if found && len(mainB) >= common.AddressLength {
+		if err := undoPubKeyRegistration(derived, mainB); err != nil {
+			return err
+		}
+	}
+	_ = database.MainDB.Delete(k)
+	return nil
 }
 
 // undoPubKeyRegistration reverses one journalled registration: a new key is
 // unregistered, a revived one gets back the record it had while voided.
-func undoPubKeyRegistration(derived common.Address, journalled []byte) {
+func undoPubKeyRegistration(derived common.Address, journalled []byte) error {
 	if replaced := journalled[common.AddressLength:]; len(replaced) > 0 {
 		if err := pubkeys.RestoreRegistrationRecord(derived, replaced); err != nil {
 			logger.GetLogger().Println("cannot restore the registration record of", derived.GetHex(), ":", err)
 		}
-		return
+		return nil
 	}
 	var mainAddr common.Address
 	copy(mainAddr.ByteValue[:], journalled[:common.AddressLength])
-	unregisterPubKey(derived, mainAddr)
+	return unregisterPubKey(derived, mainAddr)
 }
 
 // UnregisterPubKeysAboveHeight undoes, in a SINGLE journal sweep, every pubkey
@@ -491,13 +560,37 @@ func undoPubKeyRegistration(derived common.Address, journalled []byte) {
 // A rewind of up to journalPerHeightScanLimit blocks reads only those heights'
 // journal prefixes; only a deeper one falls back to sweeping the whole
 // journal, which grows with the chain's history (S9-04).
-func UnregisterPubKeysAboveHeight(target, top int64) {
+//
+// It returns the first failed read (ErrRegistryRead, AUD5-3A-1) and stops
+// there. A failed read of the scheme-break (PB) or retired-scheme (PS) record
+// writes nothing: both are read before either is written. A failed read
+// after them - of the journal or of a key's records - leaves the scheme
+// records already cut to target and the registrations undone before it
+// undone: a partly rewound registry. The caller, a rewind after its native
+// loads, stops the node on any such error (fatal, as every failure past a
+// rewind's checks). Start-up then continues from the last persist point and,
+// before anything reads the registry, calls this with target = top = that
+// height (services.undoRegistryAbove, final review I-1): the full-journal
+// branch below undoes every registration, scheme break and retired scheme
+// above it, also those of a block whose application stopped before it was
+// stored; it stops start-up if that fails.
+func UnregisterPubKeysAboveHeight(target, top int64) error {
+	// Both scheme records are read before either is written.
+	if err := pubkeys.SchemeRecordsReadable(); err != nil {
+		return err
+	}
 	// The scheme breaks of the rewound blocks go with them: the keys they
 	// voided are in force again (P-01).
 	if err := pubkeys.DropSchemeBreaksAbove(target); err != nil {
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return err
+		}
 		logger.GetLogger().Println("cannot drop scheme breaks above", target, ":", err)
 	}
 	if err := pubkeys.DropRetiredSchemesAbove(target); err != nil {
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return err
+		}
 		logger.GetLogger().Println("cannot drop retired schemes above", target, ":", err)
 	}
 	// Registrations are undone from the top height down, the reverse of the
@@ -507,21 +600,21 @@ func UnregisterPubKeysAboveHeight(target, top int64) {
 	// Bottom up, the later undo restored a record for a key already gone.
 	if top > target && top-target <= journalPerHeightScanLimit {
 		for h := top; h > target; h-- {
-			UnregisterPubKeysAtHeight(h)
+			if err := UnregisterPubKeysAtHeight(h); err != nil {
+				return err
+			}
 		}
-		return
+		return nil
 	}
 	keys, err := database.MainDB.LoadAllKeys(common.PubKeyRegistrationJournalDBPrefix[:])
 	if err != nil {
-		logger.GetLogger().Println("pubkey journal sweep failed:", err)
-		return
+		return fmt.Errorf("%w: pubkey journal sweep: %w", pubkeys.ErrRegistryRead, err)
 	}
-	const keyLen = 2 + 8 + common.AddressLength
 	// Journal keys carry little-endian heights, so the scan is in no height
 	// order: sort it, highest first.
 	above := keys[:0]
 	for _, k := range keys {
-		if len(k) == keyLen && common.GetInt64FromByte(k[2:10]) > target {
+		if len(k) == pubKeyJournalKeyLen && common.GetInt64FromByte(k[2:10]) > target {
 			above = append(above, k) // at or below the target stays canonical
 		}
 	}
@@ -529,14 +622,11 @@ func UnregisterPubKeysAboveHeight(target, top int64) {
 		return common.GetInt64FromByte(above[i][2:10]) > common.GetInt64FromByte(above[j][2:10])
 	})
 	for _, k := range above {
-		var derived common.Address
-		copy(derived.ByteValue[:], k[10:keyLen])
-		mainB, gerr := database.MainDB.Get(k)
-		if gerr == nil && len(mainB) >= common.AddressLength {
-			undoPubKeyRegistration(derived, mainB)
+		if err := undoJournalEntry(k); err != nil {
+			return err
 		}
-		_ = database.MainDB.Delete(k)
 	}
+	return nil
 }
 
 const journalPerHeightScanLimit = 2048
@@ -544,19 +634,28 @@ const journalPerHeightScanLimit = 2048
 // unregisterPubKey removes one key record and drops its derived address from the
 // identity's patricia trie (rebuilding the trie, or removing it entirely when the
 // identity has no keys left). Mirror of StorePubKey + StorePubKeyInPatriciaTrie.
-func unregisterPubKey(derived, mainAddr common.Address) {
+// The list is read first: a failed read removes nothing.
+func unregisterPubKey(derived, mainAddr common.Address) error {
+	if err := removeFromKeyList(derived, mainAddr); err != nil {
+		return err
+	}
 	_ = database.MainDB.Delete(append(common.PubKeyMarshalDBPrefix[:], derived.GetBytes()...))
 	pubkeys.InvalidatePubKeyCache(derived.GetBytes())
 	_ = pubkeys.DeleteRegistrationHeight(derived)
-	removeFromKeyList(derived, mainAddr)
+	return nil
 }
 
 // removeFromKeyList drops derived from mainAddr's key list, rebuilding its
-// trie or removing it when no key is left.
-func removeFromKeyList(derived, mainAddr common.Address) {
+// trie or removing it when no key is left. An identity without a list has
+// nothing to remove; a failed read of the list is returned and nothing is
+// written. Write failures are logged.
+func removeFromKeyList(derived, mainAddr common.Address) error {
 	addrs, err := pubkeys.LoadAddresses(mainAddr)
+	if errors.Is(err, pubkeys.ErrKeyNotFound) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 	kept := make([]common.Address, 0, len(addrs))
 	for _, a := range addrs {
@@ -565,20 +664,21 @@ func removeFromKeyList(derived, mainAddr common.Address) {
 		}
 	}
 	if len(kept) == len(addrs) {
-		return // nothing removed
+		return nil // nothing removed
 	}
 	if len(kept) == 0 {
 		if rerr := pubkeys.RemoveMerkleTrieFromDB(mainAddr); rerr != nil {
 			logger.GetLogger().Println("cannot remove pubkey trie for", mainAddr.GetHex(), ":", rerr)
 		}
-		return
+		return nil
 	}
 	tree, terr := pubkeys.BuildMerkleTree(mainAddr, kept, pubkeys.GlobalMerkleTree.DB)
 	if terr != nil {
 		logger.GetLogger().Println("cannot rebuild pubkey trie for", mainAddr.GetHex(), ":", terr)
-		return
+		return nil
 	}
 	if serr := tree.StoreTree(mainAddr); serr != nil {
 		logger.GetLogger().Println("cannot store rebuilt pubkey trie for", mainAddr.GetHex(), ":", serr)
 	}
+	return nil
 }

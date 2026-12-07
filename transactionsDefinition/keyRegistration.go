@@ -2,6 +2,7 @@ package transactionsDefinition
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -146,15 +147,30 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 		return nil
 	}
 	sender := tx.GetSenderAddress()
-	if keyBoundElsewhere(keyID, sender, asOf) {
+	// A failed registry read judges nothing: it is raised
+	// (RaiseRegistryFault), and the producer filter and the post-block
+	// cleanup, under blocks.GuardLocalFault, keep the transaction pooled.
+	if bound, err := keyBoundElsewhere(keyID, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
+		return nil
+	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
-	inForce := keyInForceFor(keyID, sender, asOf)
+	inForce, err := keyInForce(keyID, sender, asOf)
+	if err != nil {
+		RaiseRegistryFault(err)
+		return nil
+	}
+	unopened, err := identityUnopened(sender, asOf)
+	if err != nil {
+		RaiseRegistryFault(err)
+		return nil
+	}
 	if !tx.IsCommitmentRegistration() {
 		if inForce {
 			return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
 		}
-	} else if !IdentityUnopened(sender, asOf) {
+	} else if !unopened {
 		if !inForce {
 			return fmt.Errorf("%s is opened and key %s is not registered to it: no opening, no commitment change",
 				sender.GetHex(), keyID.GetHex())
@@ -165,7 +181,12 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 		}
 	}
 	if !inForce {
-		if held, herr := pubkeys.LoadAddressesAsOf(sender, asOf); herr == nil && len(held) >= common.MaxKeysPerIdentity {
+		held, herr := pubkeys.LoadAddressesAsOf(sender, asOf)
+		if herr != nil && !errors.Is(herr, pubkeys.ErrKeyNotFound) {
+			RaiseRegistryFault(herr)
+			return nil
+		}
+		if herr == nil && len(held) >= common.MaxKeysPerIdentity {
 			return fmt.Errorf("%s already holds the maximum %d keys", sender.GetHex(), common.MaxKeysPerIdentity)
 		}
 	}
@@ -173,10 +194,23 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 }
 
 // keyInForceFor reports whether the key with id keyID is in force for
-// identity as of asOf (its record names identity and no break voided it).
+// identity as of asOf (its record names identity and no break voided it). A
+// failed read is raised (RaiseRegistryFault): the answer decides whether a
+// block registers the key (RegisteredKeyID).
 func keyInForceFor(keyID, identity common.Address, asOf int64) bool {
+	inForce, err := keyInForce(keyID, identity, asOf)
+	RaiseRegistryFault(err)
+	return err == nil && inForce
+}
+
+// keyInForce is keyInForceFor with a failed read of the key registry
+// returned (ErrRegistryRead) instead of answered.
+func keyInForce(keyID, identity common.Address, asOf int64) (bool, error) {
 	stored, err := pubkeys.LoadPubKeyAsOf(keyID.GetBytes(), asOf)
-	return err == nil && bytes.Equal(stored.MainAddress.GetBytes(), identity.GetBytes())
+	if errors.Is(err, pubkeys.ErrRegistryRead) {
+		return false, err
+	}
+	return err == nil && bytes.Equal(stored.MainAddress.GetBytes(), identity.GetBytes()), nil
 }
 
 // vouchedRefusal says why a vouched registration of the key with id keyID
@@ -189,7 +223,10 @@ func (tx *Transaction) vouchedRefusal(sender, keyID common.Address, alreadyInFor
 	if alreadyInForce {
 		return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
 	}
-	if keyBoundElsewhere(keyID, sender, asOf) {
+	if bound, err := keyBoundElsewhere(keyID, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
+		return err
+	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
 	pk := tx.TxData.Pubkey

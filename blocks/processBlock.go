@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -94,18 +95,10 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	if err := AuthenticateAttestations(newBlock, lastBlock, asOf); err != nil {
 		return fmt.Errorf("attestation authentication fails: %w", err)
 	}
-	// Stage 2C: the header's operator must be the account's operator for
-	// this block (account.OperatorAt), read from the parent's state.
-	if blockHeight > 0 && !account.IsTop128StakingNode(
-		mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount),
-		newBlock.GetHeader().OperatorAccount,
-		blockHeight,
-	) {
-		return fmt.Errorf("block producer is not an eligible top-128 staking node")
-	}
-	if blockHeight > 0 && !ProducerStakeMatured(mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount), blockHeight) {
-		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
-			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
+	if blockHeight > 0 {
+		if err := producerEligibilityRefusal(newBlock); err != nil {
+			return err
+		}
 	}
 	if err := AuthorizeOracleProofSigners(newBlock.BaseBlock.OracleProofs, blockHeight); err != nil {
 		return fmt.Errorf("oracle proof authorization fails: %w", err)
@@ -140,6 +133,31 @@ func checkBlockProducer(newBlock, lastBlock Block) error {
 	if err := VerifyStakeDependent(newBlock, lastBlock); err != nil {
 		return err
 	}
+	return producerOperatorRefusal(newBlock)
+}
+
+// producerEligibilityRefusal is VerifyStakeDependent's producer rule, read
+// from the current staking state (the parent's): the header's operator
+// operates an eligible top-128 delegated account for this block (stage 2C:
+// account.OperatorAt) and the account's stake has matured.
+func producerEligibilityRefusal(newBlock Block) error {
+	head := newBlock.GetHeader()
+	id := mustDelegatedAccountID(head.DelegatedAccount)
+	if !account.IsTop128StakingNode(id, head.OperatorAccount, head.Height) {
+		return fmt.Errorf("block producer is not an eligible top-128 staking node")
+	}
+	if !ProducerStakeMatured(id, head.Height) {
+		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
+			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
+	}
+	return nil
+}
+
+// producerOperatorRefusal is checkBlockProducer's operator rule, read from
+// the current staking state (the parent's): a valid delegated account
+// holding the node minimum, whose operator for this block is the header's
+// (none is never a producer).
+func producerOperatorRefusal(newBlock Block) error {
 	n, err := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
 	if err != nil || n < 1 || n > 255 {
 		return fmt.Errorf("wrong delegated account")
@@ -151,6 +169,47 @@ func checkBlockProducer(newBlock, lastBlock Block) error {
 	}
 	return nil
 }
+
+// LiveProducerRefusal judges, before a live block is applied, the facts of
+// its producer that block application judges (design section 5, AUD5-3A-6,
+// COORD-02), in this order: the header signature verifies as of the parent
+// (verifyBlockHeaderSignature, application's first check), the delegated
+// account is valid and its operator for this block is the header's
+// (producerOperatorRefusal, checkBlockProducer's rule), and the producer is
+// eligible for its delegated account at this height with matured stake
+// (producerEligibilityRefusal, VerifyStakeDependent's rule). The lottery does not name the operator and the
+// header is verified against the key of the operator it names, so without
+// the producer rules any registered key could sign a lottery-valid block.
+//
+// It must run on the live state of lastBlock - the node's tip, which the
+// live path checks - so its verdict is application's: a block refused here
+// is one application refuses, never the reverse. Nothing else of
+// VerifyStakeDependent runs here (ruling R5). A failed read of the key
+// registry raises the local-fault panic; the caller runs it under
+// GuardLocalFault. A parent whose scheme configuration cannot be read is
+// this node's state, not the block's: that error wraps ErrLocalStorage.
+//
+// The header signature is checked FIRST and its failure wraps
+// ErrLiveHeaderSignature: it is judged against the key registry as of the
+// parent, not against staking state, so the caller charges it without a
+// state-root comparison (ruling R16). The producer rules come after it; their
+// refusals read our staking state.
+func LiveProducerRefusal(newBlock *Block, lastBlock Block) error {
+	if _, _, _, _, err := lastBlock.GetSigNames(); err != nil {
+		return fmt.Errorf("%w: the tip's scheme configuration: %w", ErrLocalStorage, err)
+	}
+	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
+		return fmt.Errorf("%w: %w", ErrLiveHeaderSignature, err)
+	}
+	if err := producerOperatorRefusal(*newBlock); err != nil {
+		return err
+	}
+	return producerEligibilityRefusal(*newBlock)
+}
+
+// ErrLiveHeaderSignature marks LiveProducerRefusal's refusal of a header
+// signature that does not verify as of the parent.
+var ErrLiveHeaderSignature = errors.New("live block header signature")
 
 // validateBlockTxHashes rejects a transaction-hash list that repeats a hash or
 // exceeds the per-block maximum.
@@ -183,7 +242,27 @@ func validateBlockTxHashes(txs []common.Hash) error {
 	return nil
 }
 
-func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*transactionsPool.MerkleTree, error) {
+// CheckBaseBlock checks newBlock on lastBlock before any state changes and
+// returns its transaction merkle tree. A failed read of this node's storage
+// during the check - the key registry's StorageError panic - is returned
+// wrapped in ErrLocalStorage, with no tree (AUD5-3A-2): no verdict on the
+// block, nothing to charge.
+func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (tree *transactionsPool.MerkleTree, err error) {
+	var built *transactionsPool.MerkleTree
+	if gerr := GuardLocalFault(func() {
+		tree, err = checkBaseBlock(newBlock, lastBlock, forceShouldCheck, &built)
+	}); gerr != nil {
+		if built != nil {
+			built.Destroy()
+		}
+		return nil, fmt.Errorf("%w: CheckBaseBlock at height %d", gerr, newBlock.GetHeader().Height)
+	}
+	return tree, err
+}
+
+// checkBaseBlock is CheckBaseBlock without the guard; built receives the
+// merkle tree as soon as it exists, so the guard can release it.
+func checkBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool, built **transactionsPool.MerkleTree) (*transactionsPool.MerkleTree, error) {
 	blockHeight := newBlock.GetHeader().Height
 	if newBlock.GetBlockSupply() > common.MaxTotalSupply {
 		return nil, fmt.Errorf("supply is too high")
@@ -249,6 +328,7 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 		txsBytes = append(txsBytes, hash)
 	}
 	merkleTrie, err := transactionsPool.BuildMerkleTree(blockHeight, txsBytes, transactionsPool.GlobalMerkleTree.DB)
+	*built = merkleTrie
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +435,10 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	parentHeight, height := lastBlock.GetHeader().Height, newBlock.GetHeader().Height
 	if isUnpause(cur, next) {
 		// The un-paused scheme signs this producer's next blocks.
-		if _, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight); kerr != nil {
+		// A failed read of the registry is a local fault (AUD5-3A-2).
+		_, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight)
+		transactionsDefinition.RaiseRegistryFault(kerr)
+		if kerr != nil {
 			return fmt.Errorf("refusing to un-pause %q: operator %s has no registered key of it - register it first, then un-pause",
 				next.SigName, op.GetHex())
 		}
@@ -366,7 +449,9 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 		if err != nil {
 			return err
 		}
-		if !pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2) {
+		has, kerr := pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2)
+		transactionsDefinition.RaiseRegistryFault(kerr)
+		if kerr != nil || !has {
 			return fmt.Errorf("refusing to replace the spare %q: operator %s has no key of the live primary %q that outlives the replacement - "+
 				"a primary key registered with a spare signature within the last %d blocks is voided by it",
 				cur.SigName, op.GetHex(), live.SigName, common.RecoveryCommitMaturityBlocks)
@@ -384,7 +469,9 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	// a key this very pause does not void (P-01, KEYS-13): a spare vouched for
 	// by the scheme being paused less than a maturity period ago is gone after
 	// this block.
-	if !pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary)) {
+	has, kerr := pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary))
+	transactionsDefinition.RaiseRegistryFault(kerr)
+	if kerr != nil || !has {
 		return fmt.Errorf("refusing to pause %q: operator %s has no key of %q, the scheme that becomes active, that outlives the pause - "+
 			"a spare registered with a signature of the paused scheme within the last %d blocks is voided by it; commit to the spare when opening the account, or register it earlier",
 			cur.SigName, op.GetHex(), becomesActive.SigName, common.RecoveryCommitMaturityBlocks)
@@ -462,7 +549,75 @@ func findTxInMemoryPools(hash []byte) (transactionsDefinition.Transaction, bool)
 	return transactionsDefinition.Transaction{}, false
 }
 
-func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (int64, int64, error) {
+// CheckBlockTransfers checks the block's transactions against the parent's
+// state. A failed read of this node's storage during the check - the key
+// registry's StorageError panic included - is returned wrapped in
+// ErrLocalStorage (AUD5-3A-2): no verdict on the block, nothing to charge.
+func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (reward int64, fee int64, err error) {
+	if gerr := GuardLocalFault(func() {
+		reward, fee, err = checkBlockTransfers(block, lastBlock, tree, onlyCheck)
+	}); gerr != nil {
+		return 0, 0, fmt.Errorf("%w: CheckBlockTransfers at height %d", gerr, block.GetHeader().Height)
+	}
+	return reward, fee, err
+}
+
+// checkBlockTransfers is judgeBlockTransfers with the bad transactions it
+// found taken out of the pools and ban-counted (RemoveBadTransactionByHash)
+// once it ends - unless it ends on a local fault (ErrLocalStorage, or the
+// StorageError panic, which skips this): a verdict on one transaction stands
+// only if the block was judged to the end. Before (AUD5-3A-3), a transaction
+// marked bad on successful reads stayed marked when a later read of the same
+// loop failed and the block became a local fault. A PROVISIONAL sync body
+// whose signature failed (AUD5-3A-7) is only deleted from D0
+// (transactionsPool.DropProvisionalBody): no bad-transaction DB copy, no ban
+// count - the hash is a genuine transaction's, its supplier's signature was
+// bad.
+func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (int64, int64, error) {
+	var bad, dropProvisional [][]byte
+	reward, fee, err := judgeBlockTransfers(block, lastBlock, tree, onlyCheck, &bad, &dropProvisional)
+	if errors.Is(err, ErrLocalStorage) {
+		return reward, fee, err
+	}
+	for _, hash := range bad {
+		transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+	}
+	for _, hash := range dropProvisional {
+		transactionsPool.DropProvisionalBody(hash)
+	}
+	return reward, fee, err
+}
+
+// TxSignatureError is a block whose transactions fail signature verification
+// as of its parent (AUD5-3A-7): Height is the parent's, Hashes every such
+// transaction (phase 3's) or the one recovered from the bad-transaction DB
+// that failed (phase 1's). Block application fails exactly where it failed
+// before; only the type is new. The error CheckBlockTransfers returns keeps
+// its text and wraps this (errors.As): the sync handler asks again, from
+// another peer, for the hashes whose body was provisional.
+type TxSignatureError struct {
+	Height int64
+	Hashes [][]byte
+}
+
+func (e *TxSignatureError) Error() string {
+	return fmt.Sprintf("transaction(s) fail signature verification as of block %d", e.Height)
+}
+
+// txSignatureFailure is the error CheckBlockTransfers returns for a
+// signature failure: the text it always had, wrapping the TxSignatureError.
+type txSignatureFailure struct {
+	msg string
+	sig *TxSignatureError
+}
+
+func (f txSignatureFailure) Error() string { return f.msg }
+func (f txSignatureFailure) Unwrap() error { return f.sig }
+
+// judgeBlockTransfers is the check proper; the bad transactions it finds are
+// appended to bad, for checkBlockTransfers to remove, except provisional
+// bodies whose signature failed, appended to dropProvisional.
+func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, bad, dropProvisional *[][]byte) (int64, int64, error) {
 	txs := block.TransactionsHashes
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
@@ -534,15 +689,24 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		pass, block.GetHeader().Height, len(txs), lastSupply)
 	// Phase 1: load every transaction of the block.
 	loaded := make([]transactionsDefinition.Transaction, 0, len(txs))
+	// provisional[i]: loaded[i] is a provisional sync body (AUD5-3A-7), read
+	// with its body under one lock.
+	provisional := make([]bool, 0, len(txs))
 	for i, tx := range txs {
 		hash := tx.GetBytes()
-		poolTx, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash)
+		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
+			isProvisional = false
 			transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash)
 			poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash)
 			if err != nil {
-				// Try to recover from bad transaction DB during sync
-				poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
+				// Try to recover from bad transaction DB during sync - never
+				// for a provisional hash (AUD5-3A-7): its body was dropped
+				// for a bad signature and is being fetched again; a
+				// bad-transaction DB copy is not the genuine one either.
+				if !transactionsPool.PoolsTx.IsProvisional(hash) {
+					poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
+				}
 				if err != nil {
 					// Last resort: the in-memory pools. A transaction can sit
 					// there without a loadable pool-DB entry (e.g. escrow/
@@ -567,7 +731,10 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				// live node apply an unverified body.
 				if !verifyAgainstParent(&poolTx, lastBlock) {
 					logger.GetLogger().Printf("  tx[%d] %x from badTx FAILED validation", i, hash[:8])
-					return 0, 0, fmt.Errorf("bad transaction failed validation: %x", hash[:8])
+					return 0, 0, txSignatureFailure{
+						msg: fmt.Sprintf("bad transaction failed validation: %x", hash[:8]),
+						sig: &TxSignatureError{Height: lastBlock.GetHeader().Height, Hashes: [][]byte{append([]byte(nil), hash...)}},
+					}
 				}
 				// Store to confirmed DB so re-adding to pool DB below succeeds
 				err = poolTx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
@@ -593,6 +760,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			return 0, 0, err
 		}
 		loaded = append(loaded, poolTx)
+		provisional = append(provisional, isProvisional)
 	}
 	if err := checkOneRevealPerIdentity(loaded); err != nil {
 		return 0, 0, err
@@ -610,19 +778,31 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	verified := verifyBlockTransactions(loaded, lastBlock)
 
 	// Phase 3: per-transaction checks.
+	var sigErr *TxSignatureError
 	for i := range loaded {
 		poolTx := loaded[i]
 		hash := poolTx.GetHash().GetBytes()
 		var err error
 		if !verified[i] {
-			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			if provisional[i] {
+				*dropProvisional = append(*dropProvisional, hash)
+			} else {
+				*bad = append(*bad, hash)
+			}
+			if sigErr == nil {
+				sigErr = &TxSignatureError{Height: lastBlock.GetHeader().Height}
+			}
+			sigErr.Hashes = append(sigErr.Hashes, append([]byte(nil), hash...))
 			if badTxErr == nil {
-				badTxErr = fmt.Errorf("transaction %x fails signature verification as of block %d", hash[:8], lastBlock.GetHeader().Height)
+				badTxErr = txSignatureFailure{
+					msg: fmt.Sprintf("transaction %x fails signature verification as of block %d", hash[:8], lastBlock.GetHeader().Height),
+					sig: sigErr,
+				}
 			}
 			continue
 		}
 		if !TransactionHeightInWindow(poolTx.GetHeight(), block.GetHeader().Height) {
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x height %d outside the window for block %d", hash[:8], poolTx.GetHeight(), block.GetHeader().Height)
 			}
@@ -631,7 +811,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 
 		if pool := heldPoolOf(poolTx); pool != heldNone {
 			if heldRoom[pool] <= 0 {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("transaction %x would be held in a full %s pool",
 						hash[:8], map[int]string{heldEscrow: "escrow", heldMultiSig: "multisig"}[pool])
@@ -639,7 +819,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				continue
 			}
 			if err := HeldTxRefusal(poolTx, held); err != nil {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = err
 				}
@@ -665,18 +845,31 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		}
 		if pk := poolTx.TxData.Pubkey; len(pk.GetBytes()) > 0 {
 			sender := poolTx.GetSenderAddress()
-			if pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary); aerr == nil &&
-				!pubkeys.IsRegisteredUnder(sender, pkAddr) {
+			pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+			var listed bool
+			if aerr == nil {
+				// A failed read is a local fault: the block is not judged, its
+				// transaction not marked bad (AUD5-3A-2).
+				var lerr error
+				if listed, lerr = pubkeys.IsRegisteredUnder(sender, pkAddr); lerr != nil {
+					return 0, 0, fmt.Errorf("%w: transaction %x: %w", ErrLocalStorage, hash[:8], lerr)
+				}
+			}
+			if aerr == nil && !listed {
 				held := 0
-				if cur, lerr := pubkeys.LoadAddressesAsOf(sender, lastBlock.GetHeader().Height); lerr == nil {
+				// A failed read is a local fault, as above.
+				cur, lerr := pubkeys.LoadAddressesAsOf(sender, lastBlock.GetHeader().Height)
+				if lerr == nil {
 					held = len(cur)
+				} else if !errors.Is(lerr, pubkeys.ErrKeyNotFound) {
+					return 0, 0, fmt.Errorf("%w: transaction %x: %w", ErrLocalStorage, hash[:8], lerr)
 				}
 				if newKeys[sender.ByteValue] == nil {
 					newKeys[sender.ByteValue] = map[[common.AddressLength]byte]bool{}
 				}
 				newKeys[sender.ByteValue][pkAddr.ByteValue] = true
 				if held+len(newKeys[sender.ByteValue]) > common.MaxKeysPerIdentity {
-					transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+					*bad = append(*bad, hash)
 					if badTxErr == nil {
 						badTxErr = fmt.Errorf("transaction %x registers a key beyond the %d keys of %s",
 							hash[:8], common.MaxKeysPerIdentity, sender.GetHex())
@@ -716,7 +909,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		// pass the running-balance check below as a credit.
 		total_amount, sumOK := common.AddInt64Checked(fee, amount)
 		if !sumOK {
-			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			*bad = append(*bad, hash)
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x: fee+amount overflows: CheckBlockTransfers", hash[:8])
 			}
@@ -749,7 +942,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		}
 		if op, isOwn := ownStakeOp(poolTx); isOwn {
 			if ownStakeOps[op] {
-				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+				*bad = append(*bad, poolTx.Hash.GetBytes())
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("second staking operation of %s on delegated account %d in one block: CheckBlockTransfers", address.GetHex(), n)
 				}
@@ -783,7 +976,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				// (S4-04): returning here purged one invalid staking transaction
 				// per production attempt, so a flood of them stalled production.
 				// The block is still rejected through badTxErr.
-				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+				*bad = append(*bad, poolTx.Hash.GetBytes())
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("staking transactions checking fails: CheckBlockTransfers")
 				}
@@ -792,7 +985,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			if isStaking {
 				after, ok := common.AddInt64Checked(staked, amount)
 				if !ok {
-					transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+					*bad = append(*bad, hash)
 					if badTxErr == nil {
 						badTxErr = fmt.Errorf("transaction %x: staking sum overflows: CheckBlockTransfers", hash[:8])
 					}
@@ -801,7 +994,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				stakedInBlock[entry] = after
 			}
 			if wn, isWithdrawal := isRewardWithdrawal(poolTx); isWithdrawal && !withdrawn.draw(address.ByteValue, wn, amount) {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("reward withdrawals of %s from delegated account %d exceed its rewards in one block: CheckBlockTransfers", address.GetHex(), wn)
 				}
@@ -812,14 +1005,14 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		if !exist || !bytes.Equal(acc.Address[:], address.GetBytes()) {
 			// Sender account does not exist: drop+ban and keep scanning so the
 			// whole flood is purged in one pass (see badTxErr).
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("no account found in check block transafer: CheckBlockTransfers")
 			}
 			continue
 		}
 		if bytes.Equal(poolTx.TxParam.MultiSignTx.GetBytes(), ZerosHash) == false && (poolTx.TxData.Amount > 0 || len(poolTx.TxData.OptData) > 0 || poolTx.TxData.LockedAmount > 0 || poolTx.TxData.MultiSignNumber > 0) {
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
 			}
@@ -837,7 +1030,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			// funds. Drop+ban it and SKIP WITHOUT debiting, so other transactions
 			// from the same sender are still judged against the true balance.
 			// Keep scanning to purge every unpayable tx this pass (see badTxErr).
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("not enough funds on account: CheckBlockTransfers")
 			}
@@ -1113,12 +1306,37 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 	workers := min(runtime.NumCPU(), len(txs))
 	next := make(chan int)
 	var wg sync.WaitGroup
+	// A registry read fault raised in a worker (the StorageError panic,
+	// AUD5-3A-2) would crash the process there: no caller's recover reaches
+	// another goroutine. The worker keeps it, goes on with the next item, and
+	// it is raised again here, on the caller's goroutine, after every worker
+	// has returned - a local fault before any other panic, so a block that
+	// met one is never judged. Another panic (a bug) is raised there too,
+	// where block application's recover turns it into the block's error.
+	var mu sync.Mutex
+	var fault, other any
+	verifyOne := func(i int) {
+		defer func() {
+			if r := recover(); r != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				if _, isFault := storageErrorOf(r); isFault {
+					if fault == nil {
+						fault = r
+					}
+				} else if other == nil {
+					other = fmt.Errorf("panic verifying transaction %d of the block: %v\n%s", i, r, debug.Stack())
+				}
+			}
+		}()
+		ok[i] = txs[i].VerifyAsOf(sigName, sigName2, isPaused, isPaused2, asOf)
+	}
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				ok[i] = txs[i].VerifyAsOf(sigName, sigName2, isPaused, isPaused2, asOf)
+				verifyOne(i)
 			}
 		}()
 	}
@@ -1127,6 +1345,12 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 	}
 	close(next)
 	wg.Wait()
+	if fault != nil {
+		panic(fault)
+	}
+	if other != nil {
+		panic(other)
+	}
 	return ok
 }
 
@@ -1146,7 +1370,19 @@ const slowApplyThreshold = 300 * time.Millisecond
 // token lookup that failed) is returned wrapped in ErrLocalStorage: the
 // caller resets to the parent like for any error, but must not treat the
 // block as invalid, ban-count its transactions or penalise its peer.
+//
+// An error from before the first state change - the header signature and
+// the state root, a local fault or a panic there included - wraps
+// ErrNothingApplied (AUD5-3A-4): the state is still the parent's
+// (StateChanged is false). Everything after the state root counts as
+// state-changing (conservative, ruling R3).
 func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) (err error) {
+	var mutating bool
+	defer func() {
+		if err != nil && !mutating {
+			err = markNothingApplied(err)
+		}
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			height := int64(-1)
@@ -1166,10 +1402,13 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 			err = fmt.Errorf("panic in block application at height %d: %v: CheckBlockAndTransferFunds", height, r)
 		}
 	}()
-	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync)
+	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync, &mutating)
 }
 
-func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) error {
+// checkBlockAndTransferFunds sets *mutating once it passes the last check
+// that changes nothing (the state root); from there on a failure may have
+// changed the state.
+func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool, mutating *bool) error {
 
 	applyStart := time.Now()
 	var tStakeDep, tTransfers, tSC, tSupply, tPubKeys, tHeader, tProcess, tTxStore time.Duration
@@ -1207,6 +1446,9 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := VerifyStateRoot(*newBlock); err != nil {
 		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
+	// The mutation mark (AUD5-3A-4): every failure from here on may leave
+	// the state half applied.
+	*mutating = true
 	tHeader = time.Since(phase)
 
 	// Stake-snapshot-dependent checks, run against the parent (height-1) state
@@ -1266,6 +1508,11 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	phase = time.Now()
 	err = ProcessBlockPubKey(*newBlock, lastBlock)
 	if err != nil {
+		// A registration that could not read the registry wrote nothing
+		// (AUD5-3A-1): a local fault, not a verdict on the block.
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return fmt.Errorf("%w at height %d: registering the block's keys: %v", ErrLocalStorage, newBlock.GetHeader().Height, err)
+		}
 		return err
 	}
 	tPubKeys = time.Since(phase)

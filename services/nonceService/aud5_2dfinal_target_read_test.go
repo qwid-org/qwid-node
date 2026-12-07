@@ -64,7 +64,9 @@ func TestTargetReadFaultDoesNotDropTheTip(t *testing.T) {
 
 	saved := liveBlockFunds
 	liveBlockFunds = func(*blocks.Block, blocks.Block, *transactionsPool.MerkleTree, bool) error {
-		return fmt.Errorf("injected block failure")
+		// Fails before any state change (AUD5-3A-4): the refused reset
+		// leaves the node on intact state and does not stop it.
+		return fmt.Errorf("%w: injected block failure", blocks.ErrNothingApplied)
 	}
 	t.Cleanup(func() { liveBlockFunds = saved })
 	var failed atomic.Int32

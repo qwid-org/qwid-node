@@ -183,10 +183,10 @@ func TestSpareRegisteredOnAnotherKeysWordQualifiesAfterItsAge(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := len(pk.GetBytes())
-	if got := pubkeys.SecondFactorKeysAsOf(k.addr, false, n, 1000+common.SecondFactorKeyAgeBlocks-1); len(got) != 0 {
+	if got := mustRead(pubkeys.SecondFactorKeysAsOf(k.addr, false, n, 1000+common.SecondFactorKeyAgeBlocks-1)); len(got) != 0 {
 		t.Fatal("a spare registered on the primary's word qualified before its age")
 	}
-	if got := pubkeys.SecondFactorKeysAsOf(k.addr, false, n, 1000+common.SecondFactorKeyAgeBlocks); len(got) != 1 {
+	if got := mustRead(pubkeys.SecondFactorKeysAsOf(k.addr, false, n, 1000+common.SecondFactorKeyAgeBlocks)); len(got) != 1 {
 		t.Fatal("the spare did not qualify once old enough")
 	}
 }

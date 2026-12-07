@@ -61,12 +61,26 @@ func CommitmentRegistration(spare common.Address, recovery []byte) (common.Addre
 // commitments as of asOf: its next commitment registration is its OPENING
 // (stage 2B design section 2). Account state is read as it stands, as for the
 // spare rule: the parent's at the block check, the tip's at pool admission.
+// A failed read of the key registry is raised (RaiseRegistryFault): the
+// answer decides whether a key is voidable and a transaction held.
 func IdentityUnopened(identity common.Address, asOf int64) bool {
-	if _, err := pubkeys.LoadAddressesAsOf(identity, asOf); err == nil {
-		return false
+	unopened, err := identityUnopened(identity, asOf)
+	RaiseRegistryFault(err)
+	return err == nil && unopened
+}
+
+// identityUnopened is IdentityUnopened with a failed read of the key registry
+// returned (ErrRegistryRead) instead of answered.
+func identityUnopened(identity common.Address, asOf int64) (bool, error) {
+	_, err := pubkeys.LoadAddressesAsOf(identity, asOf)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, pubkeys.ErrKeyNotFound) {
+		return false, err
 	}
 	acc, ok := account.GetAccountByAddressBytes(identity.GetBytes())
-	return !ok || !acc.HasCommitments()
+	return !ok || !acc.HasCommitments(), nil
 }
 
 // OpensAccount reports whether tx is the opening registration of its sender
@@ -110,7 +124,10 @@ func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, 
 	// An opening never takes a key bound to another identity (design
 	// sections 2 and 4): its pause flags are off, so a forger of a paused
 	// scheme could take keys of that scheme with it.
-	if keyBoundElsewhere(keyID, sender, asOf) {
+	if bound, err := keyBoundElsewhere(keyID, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
+		return err
+	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
 	if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok &&
@@ -279,15 +296,19 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key's address does not derive from it")
 	}
 	// Registered to the sender already: nothing to recover with it.
-	if stored, err := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf); err == nil &&
-		bytes.Equal(stored.MainAddress.GetBytes(), sender.GetBytes()) {
+	stored, err := pubkeys.LoadPubKeyAsOf(pkAddr.GetBytes(), asOf)
+	RaiseRegistryFault(err)
+	if err == nil && bytes.Equal(stored.MainAddress.GetBytes(), sender.GetBytes()) {
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key is already registered")
 	}
 	// Bound to ANOTHER identity, in force or voided (stage 2B, KEYS-01,
 	// design section 4): a key never moves, so this reveal can never apply
 	// (RevealCanNeverApply). Wallets check before they publish the secret
 	// (recoveryplan asks the node through PUBA).
-	if keyBoundElsewhere(pkAddr, sender, asOf) {
+	if bound, err := keyBoundElsewhere(pkAddr, sender, asOf); err != nil {
+		RaiseRegistryFault(err)
+		return common.Address{}, account.Account{}, err
+	} else if bound {
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key %s is bound to another identity", pkAddr.GetHex())
 	}
 	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
@@ -318,8 +339,12 @@ var ErrRevealNoAccount = errors.New("no account for")
 // its bind gone or expired, its account opened, its key registered to it or
 // bound to another identity - rather than not yet (bind immature, no
 // account).
+//
+// A failed registry read never reaches it - RevealBindHeight raises it
+// (RaiseRegistryFault) - and would judge nothing: the reveal is kept.
 func RevealCanNeverApply(err error) bool {
-	return err != nil && !errors.Is(err, ErrRevealBindImmature) && !errors.Is(err, ErrRevealNoAccount)
+	return err != nil && !errors.Is(err, ErrRevealBindImmature) && !errors.Is(err, ErrRevealNoAccount) &&
+		!errors.Is(err, pubkeys.ErrRegistryRead)
 }
 
 // revealBind returns the bind that authorises the reveal, judged at the
@@ -352,7 +377,10 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 		if err != nil {
 			return account.RecoveryBind{}, err
 		}
-		if keyBoundElsewhere(oldID, sender, asOf) {
+		if bound, err := keyBoundElsewhere(oldID, sender, asOf); err != nil {
+			RaiseRegistryFault(err)
+			return account.RecoveryBind{}, err
+		} else if bound {
 			return account.RecoveryBind{}, fmt.Errorf("the revealed old key %s is bound to another identity", oldID.GetHex())
 		}
 		secret = r.OldPub
@@ -463,7 +491,12 @@ func addressRevealSchemeRefusal(oldScheme, sigName, sigName2 string, asOf int64)
 	if oldScheme == sigName || oldScheme == sigName2 {
 		return fmt.Errorf("old signature scheme %q is in force: the account opens with an opening registration, not an address reveal", oldScheme)
 	}
-	if !pubkeys.SchemeRetiredAsOf(oldScheme, asOf) {
+	retired, err := pubkeys.SchemeRetiredAsOf(oldScheme, asOf)
+	if err != nil {
+		RaiseRegistryFault(err)
+		return err
+	}
+	if !retired {
 		return fmt.Errorf("old signature scheme %q was never retired by this chain", oldScheme)
 	}
 	return nil
@@ -514,6 +547,9 @@ func verifyAddressOpening(sender, newKey common.Address, r AddressReveal, acc ac
 func AddressOpeningRefusal(sender common.Address, acc account.Account, asOf int64) error {
 	if _, err := pubkeys.LoadAddressesAsOf(sender, asOf); err == nil {
 		return fmt.Errorf("%s has registered keys; it recovers through its commitments", sender.GetHex())
+	} else if !errors.Is(err, pubkeys.ErrKeyNotFound) {
+		RaiseRegistryFault(err)
+		return err
 	}
 	if acc.HasCommitments() {
 		return fmt.Errorf("%s already has commitments", sender.GetHex())
@@ -532,7 +568,9 @@ func hasSpareCover(identity common.Address, asOf int64) bool {
 			return true
 		}
 	}
-	return pubkeys.HasOperatorKeysAsOf(identity, asOf)
+	has, err := pubkeys.HasOperatorKeysAsOf(identity, asOf)
+	RaiseRegistryFault(err)
+	return err == nil && has
 }
 
 // isCommittedSpare reports whether keyAddr is the spare key address identity

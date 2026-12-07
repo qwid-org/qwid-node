@@ -38,14 +38,14 @@ var (
 	// otherwise the receive loop never notices the recycle, keeps holding the
 	// dialing-dedup slot, and every fresh dial dies with "connection already
 	// active or pending" while the topic has no send path at all.
-	outboundConns = make(map[[2]byte]map[[4]byte]net.Conn)
-	PeersMutex    = &sync.RWMutex{}
-	Quit                chan os.Signal
-	TransactionTopic    = [2]byte{'T', 'T'}
-	NonceTopic          = [2]byte{'N', 'N'}
-	SelfNonceTopic      = [2]byte{'S', 'S'}
-	SyncTopic           = [2]byte{'B', 'B'}
-	RPCTopic            = [2]byte{'R', 'P'}
+	outboundConns    = make(map[[2]byte]map[[4]byte]net.Conn)
+	PeersMutex       = &sync.RWMutex{}
+	Quit             chan os.Signal
+	TransactionTopic = [2]byte{'T', 'T'}
+	NonceTopic       = [2]byte{'N', 'N'}
+	SelfNonceTopic   = [2]byte{'S', 'S'}
+	SyncTopic        = [2]byte{'B', 'B'}
+	RPCTopic         = [2]byte{'R', 'P'}
 )
 
 var Ports = map[[2]byte]int{
@@ -56,7 +56,21 @@ var Ports = map[[2]byte]int{
 	RPCTopic:         19009,
 }
 
+// portsMutex orders this package's reads of Ports against a test that
+// points a topic at its own listener (setPortForTest): a listener or dial
+// goroutine of an earlier test may still read it. Nothing in a node writes
+// Ports.
+var portsMutex sync.RWMutex
+
+// portOf is Ports[topic].
+func portOf(topic [2]byte) int {
+	portsMutex.RLock()
+	defer portsMutex.RUnlock()
+	return Ports[topic]
+}
+
 var MyIP [4]byte
+
 // Last inbound activity per (topic, ip), at second granularity. The receive
 // loops track bytes-arrived locally for their own quiet-connection timeout;
 // this shared view exists for the missing-transaction watchdog, which must not
@@ -284,7 +298,7 @@ func Accept(topic [2]byte, conn *net.TCPListener) (*net.TCPConn, error) {
 		tcpConn.Close()
 		return nil, fmt.Errorf("registration failed for connection: %w", err)
 	}
-	if !admitPeer(ip) {
+	if !admitInbound(topic, ip) {
 		tcpConn.Close()
 		return nil, fmt.Errorf("registration failed for connection")
 	}
@@ -344,6 +358,16 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 		return fmt.Errorf("inbound handshake failed: %w", hsErr)
 	}
 	storeVerifiedNodeID(topic, ip, peerID)
+	// NETWORK-04: the self-nonce topic carries our own nonces back to us, so
+	// its peer must be this node - recognised by the node id the handshake
+	// authenticated, never by address (behind a hairpin NAT our own link
+	// arrives from the router's address, and another node behind the same
+	// NAT shares ours). Another node is refused: closed, not published, not
+	// banned (an honest old binary may dial it).
+	if topic == SelfNonceTopic && !bytes.Equal(peerID.GetBytes(), self.Address.GetBytes()) {
+		tcpConn.Close()
+		return fmt.Errorf("self-nonce connection from another node %x refused", peerID.GetBytes())
+	}
 
 	// TCP-specific options must be set on the raw *net.TCPConn before it is
 	// wrapped in encryptedConn (net.Conn has no SetKeepAlive).
@@ -381,13 +405,15 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 	// keeps them apart everywhere downstream (maps, claims, counters). Our own
 	// self-connection keeps the transport key (see connKeyFor).
 	key := connKeyFor(peerID, ip)
-	publishAcceptedConn(topic, key, ec)
+	if !publishAcceptedConn(topic, key, peerID, ec) {
+		return fmt.Errorf("inbound connection from %v: its peer handle was evicted during the handshake", ip)
+	}
 	// Read the inbound stream too. A peer that cannot be dialed back (NAT)
 	// sends on the very link it dialed to us; without a reader here it was
 	// mute. Self-connections keep the historical single-reader model (the dial
 	// end reads), so no reader is spawned for them (key == transport IP then).
 	if IsPeerHandle(key) {
-		go acceptedReceiveLoop(topic, key, ip, ec)
+		go acceptedReceiveLoop(topic, key, ip, peerID, ec)
 	}
 	return nil
 }
@@ -426,10 +452,18 @@ func releaseHandshake(ip [4]byte) {
 	}
 }
 
+// Send writes one message to conn now, framed. Outbound topic traffic goes
+// through LoopSend and the per-connection queues instead (sender.go); this is
+// the direct write for a caller that owns conn's writes.
 func Send(conn net.Conn, message []byte) error {
+	return writeEncodedFrame(conn, encodeFrame(message))
+}
 
-	message = encodeFrame(message)
-
+// writeEncodedFrame writes an already encoded frame to conn under the size-based
+// write deadline. Only the connection's sender (or the owner of a connection
+// not yet published) calls it: two writers on one connection would
+// interleave frames and break the encrypted transport's record counter.
+func writeEncodedFrame(conn net.Conn, message []byte) error {
 	// The write deadline scales with the message. A flat deadline broke the
 	// connection in a way no retry could fix: the encrypted transport writes
 	// AEAD records under a running counter, so a timeout that lands mid-record
@@ -443,7 +477,17 @@ func Send(conn net.Conn, message []byte) error {
 	// minute. A deadline sized for 256KB/s would cut that transfer off at ~16s
 	// every time - the exact failure this exists to prevent, now guaranteed on
 	// the link most prone to it. Small messages keep the old snappy deadline.
+	//
+	// This deadline is the OVERALL bound. Below it every socket write slice
+	// must complete within writeStallTimeout (stallConn, sender.go): the
+	// encrypted connection carries a stallConn under its records; a plain
+	// connection is wrapped here for the write.
 	deadline := 4*time.Second + time.Duration(len(message)/(64*1024))*time.Second
+	if _, encrypted := conn.(*encryptedConn); !encrypted {
+		if _, sliced := conn.(*stallConn); !sliced {
+			conn = &stallConn{Conn: conn}
+		}
+	}
 	conn.SetWriteDeadline(time.Now().Add(deadline))
 
 	_, err := conn.Write(message)
@@ -463,11 +507,16 @@ func Send(conn net.Conn, message []byte) error {
 // read error, and the caller (StartNewConnection's receive loop) drops/
 // reconnects the connection — it never continues past a decrypt failure.
 func Receive(topic [2]byte, conn net.Conn) []byte {
+	return receiveWithin(conn, 30*time.Second)
+}
+
+// receiveWithin is Receive with a read deadline of wait from now.
+func receiveWithin(conn net.Conn, wait time.Duration) []byte {
 	if conn == nil {
 		return []byte("<-CLS->")
 	}
 
-	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	conn.SetReadDeadline(time.Now().Add(wait))
 	// S1-03: read into a pooled buffer and return only the bytes received. A
 	// fresh 64KB buffer per read let a peer sending tiny records force ~3000x
 	// more allocation than it sent.
@@ -600,7 +649,31 @@ func admitPeer(ip [4]byte) bool {
 	}
 	if !AllowConnectionFromIP(ip) {
 		logger.GetLogger().Println("connection rate limit exceeded for", ip)
-		BanIP(ip)
+		banForConnectionRate(ip) // flat, never escalated (R24)
+		return false
+	}
+	return true
+}
+
+// admitInbound is admitPeer for every topic but the self-nonce one, where
+// a temporarily banned source is admitted (ruling R20): only this node
+// itself passes the self-nonce handshake (NETWORK-04), and behind a hairpin
+// NAT our own link arrives from the router's address, which another host
+// behind the NAT can get banned. A BLACKLIST_IP address stays refused, and
+// the connection rate limit applies without a ban.
+func admitInbound(topic [2]byte, ip [4]byte) bool {
+	if topic != SelfNonceTopic {
+		return admitPeer(ip)
+	}
+	bannedIPMutex.RLock()
+	black := blackListIPs[ip]
+	bannedIPMutex.RUnlock()
+	if black {
+		logger.GetLogger().Println("IP is BLACKLISTED", ip)
+		return false
+	}
+	if !AllowConnectionFromIP(ip) {
+		logger.GetLogger().Println("connection rate limit exceeded for", ip)
 		return false
 	}
 	return true
@@ -611,12 +684,22 @@ func admitPeer(ip [4]byte) bool {
 // on tcpConn, because publishing into tcpConnections makes the connection a
 // live target for LoopSend — publishing before the handshake completes would
 // let ordinary topic traffic interleave on the wire with handshake frames.
-func publishAcceptedConn(topic [2]byte, ip [4]byte, tcpConn net.Conn) {
+// It returns false, having closed tcpConn, when ip is a handle no longer
+// assigned to peerID (evicted since the handshake allocated it, R8/M-2).
+func publishAcceptedConn(topic [2]byte, ip [4]byte, peerID common.Address, tcpConn net.Conn) bool {
 	var topicipBytes [6]byte
 	copy(topicipBytes[:], append(topic[:], ip[:]...))
 
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
+
+	// A handle evicted since the handshake allocated it may already belong
+	// to another node: never register under it (R8). The peer redials.
+	if handleNotOwnedBy(ip, peerID) {
+		logger.GetLogger().Printf("peer handle %v was evicted during the handshake - connection closed", ip)
+		tcpConn.Close()
+		return false
+	}
 
 	// Initialize the map for the topic if it doesn't exist
 	if _, ok := tcpConnections[topic]; !ok {
@@ -645,6 +728,13 @@ func publishAcceptedConn(topic [2]byte, ip [4]byte, tcpConn net.Conn) {
 			// triggering repeated reconnections.
 			oldConn.Close()
 		}
+		// Whatever the old entry was - an older accepted stream (closed
+		// above), an outbound stream that keeps its receive loop, or the dial
+		// end of our own loopback link - it is no longer a send path: stop its
+		// sender and free its queue (NETWORK-03). Its receive side is untouched.
+		if oldConn != tcpConn {
+			stopSender(oldConn)
+		}
 	}
 
 	// Register the accepted connection for sending. Trust counters are per
@@ -655,6 +745,7 @@ func publishAcceptedConn(topic [2]byte, ip [4]byte, tcpConn net.Conn) {
 	trustIP := canonicalIP(ip)
 	validPeersConnected[trustIP] = common.ConnectionMaxTries
 	nodePeersConnected[trustIP] = common.ConnectionMaxTries
+	return true
 }
 
 // HasConnection reports whether a connection exists for exactly this

@@ -168,7 +168,10 @@ func storeKept(from, to int64, m keptSuffixMeta) error {
 	return database.MainDB.CommitBatch(b)
 }
 
+// clearKeptSuffix drops the kept suffix (restored or no longer needed) and
+// with it the production hold of the fork rewind that made it (AUD5-3A-4).
 func clearKeptSuffix() {
+	clearProductionHold()
 	keys, err := database.MainDB.LoadAllKeys(common.KeptSuffixDBPrefix[:])
 	if err != nil {
 		logger.GetLogger().Println("cannot list the kept suffix:", err)
@@ -243,11 +246,24 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 }
 
 // RewindForFork rewinds to forkParent to adopt a branch that passed the
-// pre-rewind gate, keeping the removed blocks (see above).
-func RewindForFork(forkParent int64, adopt ForkAdoption) {
+// pre-rewind gate, keeping the removed blocks (see above). It reports
+// whether the node now stands at the fork point. A refused rewind touched
+// nothing (the state is intact, nothing stops - AUD5-3A-4): the caller
+// abandons the fork. A rewind that went through holds own production until
+// the adopted branch reaches the height it must pass (productionHold.go).
+func RewindForFork(forkParent int64, adopt ForkAdoption) bool {
 	common.BlockMutex.Lock()
 	defer common.BlockMutex.Unlock()
-	resetAccountsAndBlocksSyncLocked(forkParent, &adopt)
+	if resetAccountsAndBlocksSyncLocked(forkParent, &adopt) != resetDone {
+		logger.GetLogger().Printf("the fork rewind to %d was not done - not adopting the branch", forkParent)
+		return false
+	}
+	required := adopt.Required
+	if m, ok := loadKeptMeta(); ok {
+		required = m.Required
+	}
+	startProductionHold(required, time.Now())
+	return true
 }
 
 var (
@@ -367,7 +383,7 @@ func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
 		markAbandonedFork(m.ForkBlock)
 	}
 	// Back to the fork point; a rewind that lands lower extends the record.
-	if !resetAccountsAndBlocksSyncLocked(m.ForkParent, nil) {
+	if resetAccountsAndBlocksSyncLocked(m.ForkParent, nil) != resetDone {
 		// Refused before anything was touched (a failed read while choosing
 		// the target, no restorable snapshot): this node's fault, not the
 		// blocks'. The record is the only local copy of them, so it stays
@@ -424,7 +440,8 @@ var applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
 	trie, err := blocks.CheckBaseBlock(*bl, parent, false)
 	defer trie.Destroy()
 	if err != nil {
-		return fmt.Errorf("verification fails: %w", err)
+		// The base check changes no state (AUD5-3A-4).
+		return fmt.Errorf("verification fails: %w: %w", err, blocks.ErrNothingApplied)
 	}
 	if err := blocks.CheckBlockAndTransferFunds(bl, parent, trie, false); err != nil {
 		return err
@@ -456,14 +473,15 @@ func reapplyKept(base, top int64) (applied int, localFault bool) {
 		if err := applyKeptBlock(&bl, parent); err != nil {
 			logger.GetLogger().Println("cannot re-apply kept block", h, ":", err)
 			// The failed application may have changed the state: back to
-			// the last stored one. A local storage fault is not the
+			// the last stored one; a refused reset after a state change
+			// stops the node (AUD5-3A-4). A local storage fault is not the
 			// block's: the record stays (the caller keeps it).
 			if errors.Is(err, blocks.ErrLocalStorage) {
-				resetAccountsAndBlocksSyncLocked(parent.GetHeader().Height, nil)
+				ResetAfterFailedBlockLocked(parent.GetHeader().Height, err)
 				return applied, true
 			}
 			clearKeptSuffix()
-			resetAccountsAndBlocksSyncLocked(parent.GetHeader().Height, nil)
+			ResetAfterFailedBlockLocked(parent.GetHeader().Height, err)
 			return applied, false
 		}
 		common.SetHeight(h)
