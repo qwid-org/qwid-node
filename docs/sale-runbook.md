@@ -115,8 +115,18 @@ that wrote it, keep it as the archive, and start the new network with a new
 deployment). A node that answers another tag while the bot runs stops it (exit
 code 1); no answer it gave after the switch (reads included) is acted on, so
 after a node is moved to another network, check which store belongs to it before
-restarting. The tag is a hash of the node's exact `genesis.json`; the node
-itself refuses to start when that file differs from its database.
+restarting. The tag is a hash of the node's exact `genesis.json` and, since
+stage 3E, of its binary's compiled protocol constants; the node itself refuses
+to start when either differs from its database. The stage 3E genesis is such a
+new network: start the bot on a NEW `-store` file with a `-start-block` at the
+sale contract's current block, and archive the old store (docs/genesis-procedure.md,
+"Stage 3E").
+
+At start the bot checks the linked liboqs (stage 3E): a version below 0.13.0,
+or a signature scheme its node names (`ENCR`) whose known answer fails ("this
+liboqs does not implement <scheme> as the pinned release does - install liboqs
+0.13.0 and restart"), stops it with one FATAL line (exit code 1) before it
+signs anything. Build it against the liboqs 0.13.0 release, as the node.
 
 The bot takes an exclusive lock on `<store>.lock` before opening the store
 and refuses to start while another process holds it: two bots on one store

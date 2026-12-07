@@ -518,8 +518,9 @@ For a replacement (`next.SigName != cur.SigName`), besides section 5's fixed-len
   LB(pub) 4, nonce 32, LB(kemCt) 4 + 1,088, LB(sig) 4 + slot byte 1 = pub + sig + 1,133 <= 16,384; msg3
   carries only LB(sig)). Two `tcpip` tests encode msg1 at the first bound and msg2 at the second and
   assert each fits `maxHandshakeFrame`, and one byte more does not: a handshake change that shrinks the
-  room fails them. Refused as primary today: SPHINCS+ 128f, 192s, 192f, 256s, 256f; cross-rsdp-128-fast and
-  every rsdp/rsdpg 192/256 variant; every OV variant. The spare is not bounded (the handshake carries only
+  room fails them. Refused as primary: cross-rsdp-128-fast and every rsdp/rsdpg 192/256 variant; every OV
+  variant. (SPHINCS+ 128f, 192s, 192f, 256s and 256f would be too, but no SPHINCS+ name fits a header's
+  20-byte scheme field: they are unreachable and left out of the fixed-length list, ruling R9.) The spare is not bounded (the handshake carries only
   slot 1).
 - (b) Either slot (E3): refused when `length_public_key(next)` equals that of the REPLACED scheme, of the
   other slot's scheme (today's rule, :166), or of ANY scheme the chain retired as of the parent (the `PS`
@@ -565,8 +566,9 @@ EIP-3860 (consensus) is PORTED - none of it exists here (no gas function, error 
 Benchmark (not consensus): `blocks/aud5_3e_gas_bench_test.go`, `TestWorstCaseBlockSeconds`, runs only with
 `QWID_HEAVY_TESTS=1` and not under `-short`. On a RocksDB store in a temp dir (or `QWID_BENCH_DB_DIR` for
 a store larger than RAM), the EVM store pre-populated to 10^6 slots, it executes through the block path,
-per class, transactions filling `MaxGasUsagePerBlock`: MODEXP (EIP-2565 shapes: 32-byte base/modulus with a
-32-byte all-ones exponent; 1-byte base/modulus; 512-byte modulus), ECRECOVER, BN256 pairing, BLAKE2F at
+per class, transactions filling `MaxGasUsagePerBlock`: MODEXP (32-byte base/modulus with a 32-byte all-ones
+exponent; 1-byte base/modulus; 512-byte modulus; 1,024-byte exponents with small and large operands, odd and
+even modulus; the most work at the floor - the shapes and prices of section 13), BN256 pairing, BLAKE2F at
 maximum rounds per gas, SHA256/RIPEMD160 over large input, KECCAK256 over 1 MiB memory, cold SLOAD of
 distinct slots, SSTORE of new slots with root and persist, CREATE with 49,152-byte initcode, cold
 EXTCODESIZE/EXTCODECOPY over many contracts, LOG with maximum data, CALL to cold addresses. It prints CPU

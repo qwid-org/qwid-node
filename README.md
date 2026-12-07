@@ -36,11 +36,18 @@ Measured on the current public testnet (reset 2026-11-27):
 - **Genesis:** the live public testnet runs on `genesis/config/genesis.json`,
   the only config shipped (see below). A node with any other genesis file is
   on a different chain and cannot sync. How a config is built and signed:
-  `docs/genesis-procedure.md`.
+  `docs/genesis-procedure.md`. **This version (stage 3E) does not load the
+  shipped file**: it is the pre-3E testnet config, and the node refuses a
+  config that still carries `difficulty_multiplier`, `difficulty_change`,
+  `max_transactions_per_block`, `max_transaction_in_pool` or
+  `attestation_bonus_denominator`. The owner restarts the testnet from a new,
+  regenerated config (`docs/genesis-procedure.md`, "Stage 3E"); until it is in
+  the repository, run the release that matches the live testnet.
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
-  excluded). Wallets and tools that sign (Qt wallet, web UI, website,
+  excluded) and, since stage 3E, of the binary's compiled protocol constants -
+  two builds that would judge blocks differently are two networks. Wallets and tools that sign (Qt wallet, web UI, website,
   sendingTransaction, recoverKey, saleBot) take the tag from a reachable node of
   the same network and refuse to sign until they have it; they stop signing if
   their node moves to another network (restart them). The node takes the tag from
@@ -74,7 +81,18 @@ Install RocksDB:
     sudo make install-static
     sudo ldconfig
 
-Install OQS library:
+Install OQS library - exactly the 0.13.0 release (the tag, not a commit of
+`main`): every node of a network must verify signatures the same way. Every
+binary that verifies chain signatures (the node, genesisTool, recoverKey,
+saleBot, the Qt wallet, the web UI, the website) checks the library at start:
+a version below 0.13.0 stops it ("liboqs X is older than the pinned 0.13.0"),
+`0.13.0-dev` or a newer release only gives a `WARNING:`, and the known answers
+in `crypto/oqs/testdata/kat.json` decide - a scheme in force whose stored
+signature does not verify (or whose one-bit-flipped signature does) gives
+"this liboqs does not implement <scheme> as the pinned release does - install
+liboqs 0.13.0 and restart". The node, genesisTool, recoverKey and saleBot then
+stop; the web UI and the Qt wallet stay up but sign nothing; the website stays
+up for its open pages without its paying wallet (no login or registration).
 
     git clone https://github.com/open-quantum-safe/liboqs.git
     cd liboqs/
@@ -146,12 +164,16 @@ install go modules
     mkdir -p ~/.qwid/genesis/config
 
 To join the live public testnet, copy its genesis config, the only one in
-`genesis/config/`, and check its tag:
+`genesis/config/`, and check its tag (with this version only once the owner has
+replaced it by the stage 3E config, see "Genesis" above):
 
     cp genesis/config/genesis.json ~/.qwid/genesis/config/genesis.json
     go run ./cmd/genesisTool tag -genesis ~/.qwid/genesis/config/genesis.json
 
-The node logs the same `chain tag` at start-up (run it with `-log`), and so
+It prints the `chain tag` and the `protocol digest` of the binary it was built
+from: compare both with the other operators using the SAME release build - a
+different tag means a different file or a different build. The node logs the
+same `chain tag` at start-up (run it with `-log`), and so
 does every other node of the network; a node with another config is refused in
 the sync handshake. Start on an empty database (`~/.qwid/db`): a node whose
 stored block 0 came from another config refuses to start.
@@ -456,8 +478,12 @@ Sizes in bytes. "Primary" says whether the scheme fits the primary slot: the nod
 signature travel in the P2P handshake, so a primary scheme needs a public key of at most 15,131 bytes
 and public key + signature of at most 15,251 bytes. The secondary (spare) slot has no such bound. A
 replacement is also refused when its public-key length equals that of the scheme it replaces or of a
-scheme the chain retired earlier (e.g. Dilithium2 -> ML-DSA-44, or one SPHINCS+ variant for another of
-the same level), and the two slots never run schemes of one public-key length.
+scheme the chain retired earlier (e.g. Dilithium2 -> ML-DSA-44, or one CROSS variant for another of the
+same family and level), and the two slots never run schemes of one public-key length. A replacement of
+the spare is also refused within 60,480 blocks (about a week) after the chain's previous scheme change of
+any kind. Every signature is one flag byte (0x00 primary slot, 0x01 secondary) followed by exactly the
+scheme's signature length; any other encoding is invalid. Only the 21 schemes other than the OV variants
+have a known answer (above); producers never propose a scheme without one.
 
 | Scheme | Public key | Signature | Primary |
 |---|---:|---:|:---:|
@@ -543,6 +569,24 @@ draw with RAND) is in `smartContracts/oracleToken.sol`. Compile with the officia
 static solc release and the `paris` EVM target, exactly as the web UI does:
 
     solc --evm-version paris --bin --abi smartContracts/oracleDemo.sol
+
+### EVM differences that matter to contracts (stage 3E)
+
+- **`ecrecover` fails.** The precompile at address `0x01` returns an error
+  for every input ("ecrecover is not available on this chain"): a call to it
+  returns 0 (failure) and consumes the gas forwarded to it, so Solidity's
+  `ecrecover` reverts. ECDSA is not quantum-resistant and authorises nothing
+  on this chain - contracts must not rely on it (on Ethereum-ported code that
+  checks signatures, replace that check). Before stage 3E it returned
+  `address(0)` for any signature.
+- **Initcode limit (EIP-3860).** A deployment's initcode, and the initcode
+  of CREATE/CREATE2, is at most 49,152 bytes and pays 2 gas per 32-byte word;
+  a larger deployment transaction is refused by the node, a larger
+  CREATE/CREATE2 fails its frame.
+- **MODEXP (`0x05`) is priced higher than on Ethereum** (an EIP-7883-like
+  rule): at least 500 gas, complexity 16 for operands up to 32 bytes, else
+  2 x ceil(len/8)^2, and 16 per byte of exponent beyond 32 bytes; operands
+  longer than 1,024 bytes fail.
 
 ## Tests and CI
 
