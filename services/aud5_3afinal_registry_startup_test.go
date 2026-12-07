@@ -26,7 +26,9 @@ var registryPrefixes = [][2]byte{
 
 // registryDump is every registry record, key -> value. An EMPTY scheme-break
 // or retired-scheme record reads as none (a rewind trimming every entry
-// leaves one), so it is left out: it equals an absent record.
+// leaves one), so it is left out: it equals an absent record. The journal's
+// meta keys PJ+TOP and PJ+CUT (AUD5-3B-8) are scan bounds, no registry
+// answer, and are left out too; tests check them by value.
 func registryDump(t *testing.T) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
@@ -34,6 +36,9 @@ func registryDump(t *testing.T) map[string][]byte {
 		keys, err := database.MainDB.LoadAllKeys(p[:])
 		require.NoError(t, err)
 		for _, k := range keys {
+			if p == common.PubKeyRegistrationJournalDBPrefix && len(k) == 5 {
+				continue
+			}
 			v, err := database.MainDB.Get(k)
 			require.NoError(t, err)
 			if len(v) == 0 && (p == common.SchemeBreaksDBPrefix || p == common.RetiredSchemesDBPrefix) {
@@ -112,6 +117,7 @@ func TestStartupUndoesRegistryOfUnstoredBlock(t *testing.T) {
 	_, err = pubkeys.LoadPubKey(pk.Address.GetBytes())
 	require.ErrorIs(t, err, pubkeys.ErrKeyNotFound, "the key of the unstored block survived start-up")
 	requireSameRegistry(t, before, registryDump(t), "after the first start-up")
+	require.Equal(t, h, journalTop(t), "PJ+TOP after the first start-up")
 
 	require.Equal(t, h, restart(t))
 	requireSameRegistry(t, before, registryDump(t), "after the second start-up")
