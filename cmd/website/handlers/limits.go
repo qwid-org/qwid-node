@@ -107,3 +107,26 @@ func DexViewRateLimit(next http.HandlerFunc) http.HandlerFunc {
 		next(w, r)
 	}
 }
+
+// Task 10 fix round 1: /api/account makes four node requests (DETS, ACCS and
+// the cached STAT and VALS). A session gets accountViewsPerMinute a minute,
+// keyed like DexViewRateLimit. The page asks for it when the dashboard opens
+// and after a send or a stake - never on a timer - so normal use stays far
+// below the limit.
+const accountViewsPerMinute = 60
+
+var accountViewLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+
+func AccountViewRateLimit(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := "ip\x00" + getClientIP(r)
+		if sess := GetSession(r.Context()); sess != nil {
+			key = "user\x00" + sess.Username
+		}
+		if !accountViewLimiter.allow(key, accountViewsPerMinute, time.Minute) {
+			JsonError(w, "Too many requests. Please slow down.", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}

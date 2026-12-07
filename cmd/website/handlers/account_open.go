@@ -1,18 +1,16 @@
 package handlers
 
 import (
-	"bytes"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
-	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -23,65 +21,15 @@ import (
 // registration. Website wallets used to send nothing of the kind, so every
 // transfer, stake, DEX order and token deployment of a new user was dropped by
 // the node ("failed to decode or verify"). The website now opens the account
-// itself, with the registration the CLI and the web UI send: the key the
-// address comes from (or the registered one), to common.RecoveryCommitAddress,
-// carrying the spare key's ADDRESS - the spare's public key stays unpublished.
+// itself, with the registration every front end sends (keyactions): the
+// identity key of a live scheme, to common.RecoveryCommitAddress, naming the
+// other identity key's ADDRESS as the spare - the spare's public key stays
+// unpublished.
 
 // accountNeedsOpening reports whether the spare rule still refuses everything
 // but a key registration from this identity.
 func accountNeedsOpening(keys wallet.RegisteredKeys) bool {
 	return !keys.HasSpareCover()
-}
-
-// openingRegistrationData builds the opening registration for wl and says
-// which slot signs it. primaryPaused/secondaryPaused are the chain's scheme
-// states; a paused scheme may not set commitments, so no opening is possible
-// while the key that would sign belongs to one.
-func openingRegistrationData(wl *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused, secondaryPaused bool) (transactionsDefinition.TxData, bool, error) {
-	var registerPrimary bool
-	switch {
-	case !keys.AnyPrimary && !keys.AnySecondary:
-		// The first key must be the one the address is the hash of.
-		switch {
-		case bytes.Equal(wl.Account1.Address.GetBytes(), wl.MainAddress.GetBytes()):
-			registerPrimary = true
-		case bytes.Equal(wl.Account2.Address.GetBytes(), wl.MainAddress.GetBytes()):
-			registerPrimary = false
-		default:
-			return transactionsDefinition.TxData{}, false, fmt.Errorf("neither key of this wallet derives its address " +
-				"under the chain's current signature schemes, so the account cannot be opened; create a new account")
-		}
-	case keys.HasPrimary && !primaryPaused:
-		registerPrimary = true
-	case keys.HasSecondary && !secondaryPaused:
-		registerPrimary = false
-	default:
-		return transactionsDefinition.TxData{}, false, fmt.Errorf("the registered key of this account belongs to a " +
-			"paused signature scheme, which may not set a spare commitment; wait until it is un-paused")
-	}
-	if (registerPrimary && primaryPaused) || (!registerPrimary && secondaryPaused) {
-		return transactionsDefinition.TxData{}, false, fmt.Errorf("the key that must open this account belongs to a " +
-			"paused signature scheme; wait until it is un-paused")
-	}
-	spare, rec, ok := wl.OpeningCommitments(keys, registerPrimary)
-	if !ok {
-		return transactionsDefinition.TxData{}, false, fmt.Errorf("this account already has a recovery commitment " +
-			"but no spare key; it cannot be opened from the website")
-	}
-	pk := wl.Account2.PublicKey
-	if registerPrimary {
-		pk = wl.Account1.PublicKey
-	}
-	recipient, opt := transactionsDefinition.CommitmentRegistration(spare, rec)
-	return transactionsDefinition.TxData{
-		Recipient:                  recipient,
-		Amount:                     0,
-		OptData:                    opt,
-		Pubkey:                     pk,
-		LockedAmount:               0,
-		ReleasePerBlock:            0,
-		DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
-	}, registerPrimary, nil
 }
 
 // openingInFlight remembers the opening registrations sent recently, so a
@@ -99,11 +47,52 @@ type openingRecord struct {
 
 const openingRetryAfter = 2 * time.Minute
 
-// ensureAccountOpen sends the opening registration when the account needs one.
-// It returns the hash of the registration sent now or still pending ("" when
-// the account is open, or when the node cannot say - consensus decides then).
+// nodeKeys asks the node (PUBA) which keys and commitments wl's identity
+// has, and which of wl's two keys are bound to another identity.
+func nodeKeys(wl *wallet.Wallet) (wallet.RegisteredKeys, error) {
+	return wallet.ParsePUBA(clientrpc.Call(SignMessage(keyactions.PUBARequest(wl))))
+}
+
+// submitKeyAction builds act for wl (keyactions.Build: proof of possession,
+// gas, hold fee from the sender's public account record and keys), signs it
+// in act's slot and hands it to the node. It returns the transaction hash.
+func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (string, error) {
+	height, err := nodeHeight()
+	if err != nil {
+		return "", fmt.Errorf("failed to get network stats")
+	}
+	tx, err := keyactions.Build(wl, act, keys, height, acctRaw)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.SignTx(wl, act.SignPrimary); err != nil {
+		return "", fmt.Errorf("failed to sign the key registration")
+	}
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		return "", fmt.Errorf("failed to generate message")
+	}
+	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+		return "", fmt.Errorf("key registration rejected by node: %v", err)
+	}
+	return tx.Hash.GetHex(), nil
+}
+
+// accountRecord is the node's record of the sender, read publicly
+// (fetchAccount): it tells an escrow/multisig account (no recovery commitment
+// in its opening, a hold on a commitment change). None yet means no policy.
+func accountRecord(wl *wallet.Wallet) []byte {
+	_, raw, _ := fetchAccount(wl.MainAddress)
+	return raw
+}
+
+// ensureAccountOpen sends the opening registration when the account needs one
+// (keyactions.AccountOpening: the identity key of a live scheme, its partner
+// id; no recovery commitment - website wallets have no phrase). It returns
+// the hash of the registration sent now or still pending ("" when the account
+// is open, or when the node cannot say - consensus decides then).
 func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
-	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), wl.MainAddress.GetBytes()...))))
+	keys, err := nodeKeys(wl)
 	if err != nil || !accountNeedsOpening(keys) {
 		return "", nil
 	}
@@ -115,41 +104,15 @@ func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 	}
 
 	SetCurrentEncryptions()
-	txd, signPrimary, err := openingRegistrationData(wl, keys, common.IsPaused(), common.IsPaused2())
+	raw := accountRecord(wl)
+	act, err := keyactions.AccountOpening(wl, keys, keyactions.PolicyAccount(raw, wl.MainAddress), common.IsPaused(), common.IsPaused2())
 	if err != nil {
 		return "", err
 	}
-	tx := transactionsDefinition.Transaction{
-		TxData: txd,
-		TxParam: transactionsDefinition.TxParam{
-			ChainID:     int16(23),
-			Sender:      wl.MainAddress,
-			SendingTime: common.GetCurrentTimeStampInSecond(),
-			Nonce:       common.RandomNonce(),
-		},
-		GasPrice: int64(rand.Intn(0x0000000f)) + 1,
-	}
-	reply := clientrpc.Call(SignMessage([]byte("STAT")))
-	st := statistics.GetStatsManager().Stats
-	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
-		return "", fmt.Errorf("failed to get network stats")
-	}
-	tx.GasUsage = tx.GasUsageEstimate()
-	tx.Height = st.Height
-	if err := tx.CalcHashAndSet(); err != nil {
-		return "", fmt.Errorf("failed to calculate hash")
-	}
-	if err := tx.Sign(wl, signPrimary); err != nil {
-		return "", fmt.Errorf("failed to sign the key registration")
-	}
-	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	hash, err := submitKeyAction(wl, act, keys, raw)
 	if err != nil {
-		return "", fmt.Errorf("failed to generate message")
+		return "", err
 	}
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		return "", fmt.Errorf("key registration rejected by node: %v", err)
-	}
-	hash := tx.Hash.GetHex()
 	openingInFlight[wl.MainAddress.ByteValue] = openingRecord{hash: hash, at: time.Now()}
 	logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)
 	return hash, nil
@@ -159,6 +122,9 @@ func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 // true when the account may send; otherwise it has answered the request with
 // what happened (registration sent or pending, or why it cannot be).
 func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet) bool {
+	if !chainTagReady(w) {
+		return false
+	}
 	hash, err := ensureAccountOpen(wl)
 	if err != nil {
 		JsonError(w, "Your account is not yet registered on the chain and could not be registered: "+err.Error(),
@@ -172,4 +138,60 @@ func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet) bool {
 		hash+", fee only). Wait about 20 seconds until it is in a block, then repeat this operation.",
 		http.StatusConflict)
 	return false
+}
+
+// RegisterKey is the "Register key" action (POST /api/register-key): the one
+// way the website adds a key (KEYS-09). An unopened account is opened; an
+// opened one registers the wallet's key the chain does not hold yet: the
+// committed spare by itself (never voidable), any other key vouched for by its
+// registered key of the other, live slot (keyactions.RegisterKey).
+func RegisterKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	sess := GetSession(r.Context())
+	if sess == nil || sess.Wallet == nil {
+		JsonError(w, "Wallet not loaded", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
+		return
+	}
+	wl := sess.Wallet
+	keys, err := nodeKeys(wl)
+	if err != nil {
+		JsonError(w, "The node did not say which keys are registered; try again", http.StatusBadGateway)
+		return
+	}
+	SetCurrentEncryptions()
+	raw := accountRecord(wl)
+	act, err := keyactions.RegisterKey(wl, keys, keyactions.PolicyAccount(raw, wl.MainAddress), common.IsPaused(), common.IsPaused2())
+	if err != nil {
+		JsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if act.Kind == keyactions.Opening {
+		// One opening at a time, shared with the automatic one.
+		hash, err := ensureAccountOpen(wl)
+		if err != nil {
+			JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if hash == "" {
+			JsonError(w, "Your account is already open; try again to register your other key.", http.StatusConflict)
+			return
+		}
+		JsonResponse(w, map[string]string{"success": "true", "txHash": hash, "kind": string(act.Kind),
+			"message": act.Note + " Wait about 20 seconds until it is in a block before sending QWD."})
+		return
+	}
+	hash, err := submitKeyAction(wl, act, keys, raw)
+	if err != nil {
+		JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	logger.GetLogger().Println("key registration", act.Kind, "for", wl.MainAddress.GetHex(), "sent:", hash)
+	JsonResponse(w, map[string]string{"success": "true", "txHash": hash, "kind": string(act.Kind),
+		"message": act.Note + " Wait about 20 seconds until it is in a block."})
 }

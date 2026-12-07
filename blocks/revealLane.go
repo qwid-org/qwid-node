@@ -159,9 +159,11 @@ func AssembleCandidate(txs []transactionsDefinition.Transaction, height int64) [
 
 // afterBlockPoolCleanup is the pool maintenance every node runs after
 // applying block height: pooled recovery reveals that can no longer apply
-// leave (KEYS-12, at most MaxProtectedReveals checked per block), then the
-// released D0 bodies are swept. The caller holds common.BlockMutex.
+// leave (KEYS-12, at most MaxProtectedReveals checked per block), so do key
+// registrations that can never verify again (final review I1, as many), then
+// the released D0 bodies are swept. The caller holds common.BlockMutex.
 func afterBlockPoolCleanup(height int64) {
 	transactionsPool.PoolsTx.PruneDeadReveals(height, common.MaxProtectedReveals)
+	transactionsPool.PoolsTx.PruneDeadKeyRegistrations(height, common.MaxProtectedReveals)
 	transactionsPool.SweepAfterBlock()
 }

@@ -16,10 +16,11 @@ func TestThirdPartyLockedStakeDoesNotDelayOwner(t *testing.T) {
 	var owner [common.AddressLength]byte
 	owner[0] = 0x51
 	amount := common.MinStakingUser
-	if err := Stake(owner[:], 3*amount, 100, 1, 1, false, 0, 0); err != nil {
+	if err := Stake(owner[:], 3*amount, 100, 1, 1, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := StakeLockedFor(owner[:], amount, 120, 2, 1, amount, 1); err != nil {
+	payer := common.Address{ByteValue: [common.AddressLength]byte{0x52}}
+	if err := StakeLockedFor(owner[:], amount, 120, 2, 1, amount, MinLockRelease(amount), payer, 1); err != nil {
 		t.Fatal(err)
 	}
 	acc := GetStakingAccountByAddressBytes(owner[:], 1)

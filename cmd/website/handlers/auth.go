@@ -138,7 +138,7 @@ func init() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
-			for _, rl := range []*rateLimiter{registerLimiter, loginLimiter, loginLockout, loginLockoutGlobal, financialLimiter, welcomeLimiter, publicReadLimiter, changePasswordLimiter, dexViewLimiter} {
+			for _, rl := range []*rateLimiter{registerLimiter, loginLimiter, loginLockout, loginLockoutGlobal, financialLimiter, welcomeLimiter, publicReadLimiter, changePasswordLimiter, dexViewLimiter, accountViewLimiter} {
 				rl.cleanup(time.Hour)
 			}
 		}
@@ -273,48 +273,20 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	wl.SetPassword(req.Password)
 	wl.Iv = wallet.GenerateNewIv()
 
-	acc, err := wallet.GenerateNewAccount(wl, wl.SigName)
-	if err != nil {
-		if !common.IsPaused() {
-			JsonError(w, fmt.Sprintf("Failed to generate primary account: %v", err), http.StatusInternalServerError)
-			return
-		}
-		logger.GetLogger().Println("Warning: primary account generation failed (paused):", err)
-	} else {
-		wl.MainAddress = acc.Address
-		acc.PublicKey.MainAddress = wl.MainAddress
-		wl.Account1 = acc
-		copy(wl.Account1.EncryptedSecretKey, acc.EncryptedSecretKey)
-	}
-
-	acc, err = wallet.GenerateNewAccount(wl, wl.SigName2)
-	if err != nil {
-		// Always an error, even though the spare scheme is paused. Paused here
-		// means "held in reserve", not "not needed": a wallet created without a
-		// working spare key looks fine until the primary scheme is paused, and
-		// at that point it cannot sign anything and the key can no longer be
-		// registered on-chain either.
-		JsonError(w, fmt.Sprintf("Failed to generate secondary (spare) account: %v", err), http.StatusInternalServerError)
+	// Both keys, whatever is paused: the address is the identity of the two
+	// (stage 2B, common.IdentityAddress), and either opens the account. The
+	// spare key is required even though its scheme is paused: paused means
+	// "held in reserve", and a wallet without it cannot sign once the primary
+	// is paused.
+	if err := wl.GenerateIdentityAccounts(); err != nil {
+		logger.GetLogger().Println("registration: cannot generate the wallet's keys:", err)
+		JsonError(w, "Failed to generate the wallet's keys", http.StatusInternalServerError)
 		return
 	}
-	{
-		// If primary failed (paused), use secondary address as main
-		emptyAddr := common.EmptyAddress()
-		if bytes.Equal(wl.MainAddress.GetBytes(), emptyAddr.GetBytes()) {
-			wl.MainAddress = acc.Address
-		}
-		acc.PublicKey.MainAddress = wl.MainAddress
-		wl.Account2 = acc
-		copy(wl.Account2.EncryptedSecretKey, acc.EncryptedSecretKey)
-	}
-
-	// The identity is the address of the LIVE scheme's key: while the primary
-	// is paused, an address from the primary key could never add its spare
-	// (SetMainAddressFromLiveScheme).
-	wl.SetMainAddressFromLiveScheme(common.IsPaused())
 
 	if err := wl.StoreJSON(); err != nil {
-		JsonError(w, fmt.Sprintf("Failed to store wallet: %v", err), http.StatusInternalServerError)
+		logger.GetLogger().Println("registration: cannot store the wallet:", err)
+		JsonError(w, "Failed to store wallet", http.StatusInternalServerError)
 		return
 	}
 
@@ -372,6 +344,10 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		// CompleteWallet is the user's consent (keyCompletionConsent) to
+		// complete a wallet that holds one key: the site generates the
+		// missing key and the address changes (stage 2B).
+		CompleteWallet bool `json:"completeWallet"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -438,7 +414,40 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		loginBeforeLoadHook(req.Username)
 	}
 	userWallet, err := loadUserWallet(entry.WalletDir, req.Password)
+	// A wallet file with one key (stage 2B) is completed only with the
+	// user's consent: the missing key is random (website wallets have no
+	// phrase) and the address changes.
+	keysIncomplete := errors.Is(err, wallet.ErrWalletMissingKey)
+	if keysIncomplete && req.CompleteWallet {
+		userWallet, err = wallet.CompleteIdentityKeys(entry.WalletDir, 0, req.Password, SigName, SigName2, true)
+		keysIncomplete = false
+	}
 	releaseKDF()
+	if keysIncomplete {
+		// Logged in without a wallet: the account's state can be seen,
+		// nothing can be sent (every sending handler needs the wallet).
+		if matchedID == loginName {
+			clearLoginFailures(loginName, ip)
+		}
+		Sessions.DeleteByUsername(req.Username)
+		token, terr := Sessions.Create(req.Username, nil)
+		if terr != nil {
+			JsonError(w, "Failed to create session", http.StatusInternalServerError)
+			return
+		}
+		Sessions.SetCookie(w, token)
+		JsonResponse(w, map[string]interface{}{
+			"success":          true,
+			"username":         req.Username,
+			"address":          entry.Address,
+			"email":            entry.Email,
+			"emailVerified":    entry.EmailVerified,
+			"welcomePaid":      entry.WelcomePaid,
+			"keysIncomplete":   true,
+			"completionNotice": keyCompletionConsent,
+		})
+		return
+	}
 	if err != nil {
 		if entry.PendingPasswordHash != "" {
 			// An interrupted rotation (AUD-M3): both hashes are accepted, but
@@ -448,7 +457,10 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 			return
 		}
-		JsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusInternalServerError)
+		// The detail (a wallet error may name paths or wallet numbers) stays
+		// in the server log.
+		logger.GetLogger().Printf("login of %s: cannot load or complete the wallet: %v", req.Username, err)
+		JsonError(w, "Your wallet could not be opened. Please try again later or contact support.", http.StatusInternalServerError)
 		return
 	}
 	// A released account's login says nothing about the address's current
@@ -473,6 +485,14 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The stored address follows the wallet: a login that moved a legacy
+	// file to its identity address, or completed a one-key file, records it
+	// (start-up already recomputed it for files with two keys).
+	address := userWallet.MainAddress.GetHex()
+	if aerr := Users.SetIdentityAddress(req.Username, address); aerr != nil {
+		logger.GetLogger().Println("login: new address of", req.Username, "not saved:", aerr)
+	}
+
 	// WH-H8: invalidate any prior sessions for this user before issuing a new one.
 	Sessions.DeleteByUsername(req.Username)
 
@@ -484,14 +504,19 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	Sessions.SetCookie(w, token)
 
-	JsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"success":       true,
 		"username":      req.Username,
-		"address":       entry.Address,
+		"address":       address,
 		"email":         entry.Email,
 		"emailVerified": entry.EmailVerified,
 		"welcomePaid":   entry.WelcomePaid,
-	})
+	}
+	// Shown once: the load that moved the file reports it, later loads do not.
+	if notice := websiteMigrationNotice(userWallet.AddressMigration()); notice != "" {
+		resp["migrationNotice"] = notice
+	}
+	JsonResponse(w, resp)
 }
 
 func Logout(w http.ResponseWriter, r *http.Request) {
@@ -526,13 +551,20 @@ func GetSessionInfo(w http.ResponseWriter, r *http.Request) {
 	if entry != nil {
 		email, verified, paid = entry.Email, entry.EmailVerified, entry.WelcomePaid
 	}
-	JsonResponse(w, map[string]interface{}{
-		"username":      sess.Username,
-		"address":       address,
-		"email":         email,
-		"emailVerified": verified,
-		"welcomePaid":   paid,
-	})
+	resp := map[string]interface{}{
+		"username":       sess.Username,
+		"address":        address,
+		"email":          email,
+		"emailVerified":  verified,
+		"welcomePaid":    paid,
+		"keysIncomplete": sess.Wallet == nil,
+	}
+	if sess.Wallet == nil {
+		// After a page reload the browser offers the same consent step as
+		// at login.
+		resp["completionNotice"] = keyCompletionConsent
+	}
+	JsonResponse(w, resp)
 }
 
 func loadUserWallet(walletDir, password string) (*wallet.Wallet, error) {
@@ -541,6 +573,10 @@ func loadUserWallet(walletDir, password string) (*wallet.Wallet, error) {
 
 // welcomeAmountQWD is paid once an account confirms its email address.
 const welcomeAmountQWD = 15
+
+// welcomeMaxGasPrice is the highest gas price a welcome payment draws; the
+// paying wallet check counts the fee at it (welcomeMaxFee).
+const welcomeMaxGasPrice = 0x0f
 
 // buildWelcomeTxFunc builds and signs the welcome transaction; tests replace
 // it. It sends nothing: the caller records the hash before the send (AUD-M2).
@@ -552,6 +588,10 @@ var submitWelcomeFunc = submitWelcomeTx
 // welcomeLookupFunc asks the node where it holds the transaction (DETS
 // location, "" when unknown) and for its current height; tests replace it.
 var welcomeLookupFunc = lookupWelcomeTx
+
+// welcomeChainGuard confirms the node serves this process's network
+// (clientrpc.EnsureChainTag); tests replace it.
+var welcomeChainGuard = clientrpc.EnsureChainTag
 
 // welcomeLocks serialize tryPayWelcome per account (AUD-M2): reconcile,
 // refund, release and re-claim are one single-flight step.
@@ -571,6 +611,10 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 	var tx transactionsDefinition.Transaction
 	if NodeWallet == nil {
 		return tx, errors.New("node wallet not loaded")
+	}
+	// Stage 2A: signed only for the network of the node the site talks to.
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return tx, err
 	}
 	amount := int64(welcomeAmountQWD * 1e8)
 
@@ -597,7 +641,7 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  int64(rand.Intn(welcomeMaxGasPrice)) + 1,
 		GasUsage:  0,
 	}
 
@@ -619,7 +663,7 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 	// scheme the node has since paused, and every such transaction is rejected.
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
-	if err := tx.Sign(NodeWallet, primary); err != nil {
+	if err := tx.SignTx(NodeWallet, primary); err != nil {
 		return tx, fmt.Errorf("failed to sign: %w", err)
 	}
 	return tx, nil
@@ -631,8 +675,7 @@ func nodeHeight() (int64, error) {
 	if bytes.Equal(reply, []byte("Timeout")) {
 		return 0, errors.New("timeout getting stats")
 	}
-	sm := statistics.GetStatsManager()
-	st := sm.Stats
+	var st statistics.Stats // only the node's reply is read
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
 		return 0, fmt.Errorf("failed to unmarshal stats: %w", err)
 	}
@@ -641,8 +684,25 @@ func nodeHeight() (int64, error) {
 
 // lookupWelcomeTx: DETS on the hash answers "TX" + location + bytes for a
 // transaction the node holds (pool or chain) and a bare "TX" for an unknown
-// one.
+// one. Both answers count only while the node is confirmed to serve this
+// process's network (stage 2A), checked before the reads and after them (a
+// reconnection in between may have reached a node of another network, where
+// our transaction is unknown and the height far past its window).
 func lookupWelcomeTx(h common.Hash) (string, int64, error) {
+	if err := welcomeChainGuard(); err != nil {
+		return "", 0, err
+	}
+	loc, height, err := readWelcomeTx(h)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := welcomeChainGuard(); err != nil {
+		return "", 0, err
+	}
+	return loc, height, nil
+}
+
+func readWelcomeTx(h common.Hash) (string, int64, error) {
 	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
 		return "", 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
@@ -676,7 +736,8 @@ func isExplicitRejection(err error) bool {
 
 // submitWelcomeTransaction sends the already claimed, already signed welcome
 // transaction. The claim and the budget reservation are given back only on an
-// explicit rejection; on any other outcome both stay, and a later resend
+// explicit rejection or a request that was never sent (clientrpc.NotSent); on
+// any other outcome both stay, and a later resend
 // reconciles them against the node by the stored hash.
 func submitWelcomeTransaction(username string, tx transactionsDefinition.Transaction) {
 	err := submitWelcomeFunc(tx)
@@ -684,8 +745,10 @@ func submitWelcomeTransaction(username string, tx transactionsDefinition.Transac
 		logger.GetLogger().Println("sendWelcomeTransaction: sent", welcomeAmountQWD, "QWD to", tx.TxData.Recipient.GetHex())
 		return
 	}
-	if isExplicitRejection(err) {
-		logger.GetLogger().Println("sendWelcomeTransaction: node rejected the transaction:", err)
+	if isExplicitRejection(err) || clientrpc.NotSent(err) {
+		// The node refused it, or it never left this process (no ChainTag):
+		// either way it was not admitted.
+		logger.GetLogger().Println("sendWelcomeTransaction: not admitted:", err)
 		releaseWelcomeIfLogged(username, tx.Hash.GetHex())
 		return
 	}

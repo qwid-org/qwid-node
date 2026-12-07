@@ -90,7 +90,9 @@ func sessionQwid(r *http.Request) (string, [20]byte, bool) {
 		return "", out, false
 	}
 	entry := Users.GetEntry(sess.Username)
-	if entry == nil {
+	// A one-key wallet's stored address is not the address its completed
+	// wallet will have (stage 2B): nothing is bought for it.
+	if entry == nil || entry.KeysIncomplete {
 		return "", out, false
 	}
 	b, err := hex.DecodeString(strings.TrimPrefix(entry.Address, "0x"))
@@ -114,7 +116,7 @@ func GetSaleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	qwid, _, ok := sessionQwid(r)
 	if !ok {
-		JsonError(w, "Your account has no QWID address", http.StatusInternalServerError)
+		JsonError(w, "Your account has no usable QWID address (a wallet with one key: log in and complete it first)", http.StatusConflict)
 		return
 	}
 	JsonResponse(w, map[string]interface{}{
@@ -166,7 +168,7 @@ func IssueSaleVoucher(w http.ResponseWriter, r *http.Request) {
 	}
 	_, qwid, ok := sessionQwid(r)
 	if !ok {
-		JsonError(w, "Your account has no QWID address", http.StatusInternalServerError)
+		JsonError(w, "Your account has no usable QWID address (a wallet with one key: log in and complete it first)", http.StatusConflict)
 		return
 	}
 	key, err := loadVoucherKey(cfg.keyFile)

@@ -216,6 +216,10 @@ func main() {
 		genesis.InitGenesis(true)
 	}
 
+	// Final review I2: nothing else checks that wallet 0 runs the delegated
+	// account this node is configured for. Warning only.
+	warnIfNotOperator()
+
 	// Restore pending escrow/multisig transactions AFTER the chain's encryption
 	// config is installed (SetBlockHeightAfterCheck / InitGenesis above). These
 	// reloads verify each entry's signature under the CURRENT scheme; running
@@ -231,6 +235,14 @@ func main() {
 	if err := transactionsPool.LoadMultiSignPoolFromDB(); err != nil {
 		logger.GetLogger().Println("could not load persisted multisig pool", err)
 	}
+	// Stage 2C task 9: D0 bodies nothing needs any more - released or
+	// solicited before the restart (those sets live in memory), or fetched
+	// for a sync batch that never applied - are deleted once, here: after
+	// the escrow and multisig pools are back, before any service can store
+	// or admit a body. Confirmed (TT) bodies, which the kept fork suffix
+	// re-applies from, are not touched.
+	logger.GetLogger().Printf("start-up D0 sweep: deleted %d stored body(ies) no block, pool or confirmed record needs",
+		transactionsPool.SweepOrphanBodies())
 
 	// Initialize services
 	logger.GetLogger().Println("Initializing transaction service...")
@@ -322,15 +334,10 @@ QF:
 // into the network.
 const bootstrapRetryInterval = 15 * time.Second
 
-// printGenesisKeys writes this wallet's two public keys and their addresses as
-// hex, in the exact encoding genesis/config/*.json expects.
-//
-// The wallet file cannot be used as the source directly: it stores a PubKey
-// whose ByteValue is a []byte, which encoding/json writes as base64, while
-// genesis.storeGenesisPubKey reads its pub_key field with hex.DecodeString.
-// Copying the key out of the wallet file therefore produces a config that
-// aborts the node at startup. Printing it here in the target encoding removes
-// the conversion step, and the guesswork, entirely.
+// printGenesisKeys writes this wallet's genesis entry - its identity address
+// and its two public keys as hex, in the encoding genesis/config/*.json
+// expects (the wallet file stores keys as base64). go run ./cmd/genesisTool
+// keys prints the same without a node (docs/genesis-procedure.md).
 //
 // This runs before genesis.InitGenesis on purpose: the operator needs these
 // values precisely when the genesis config is still wrong, which is exactly
@@ -343,16 +350,89 @@ func printGenesisKeys() {
 	}
 
 	log := logger.GetLogger()
+	// The same check as go run ./cmd/genesisTool keys: the account printed is
+	// the identity of the two keys, and a wallet whose address is not that
+	// identity gets no entry to paste.
+	k, err := genesis.KeysOfWallet(w)
+	if err != nil {
+		log.Println("no genesis keys to print:", err)
+		return
+	}
 	log.Println("=========== GENESIS KEYS (hex — paste straight into genesis config) ===========")
-	log.Printf("  \"account\":   \"%s\"", w.Account1.Address.GetHex())
-	log.Printf("  \"pub_key\":   \"%s\"   (%s)", hex.EncodeToString(w.Account1.PublicKey.ByteValue), w.SigName)
-	log.Printf("  \"pub_key_2\": \"%s\"   (%s)", hex.EncodeToString(w.Account2.PublicKey.ByteValue), w.SigName2)
-	// The secondary key has an address of its own, derived with the non-primary
-	// flag. It is printed for reference only — genesis has no field for it, and
-	// its "account" must be the address of the PRIMARY key above, because
-	// storeGenesisPubKey derives the account from pub_key with primary=true.
-	log.Printf("  (secondary key address, not a genesis field: %s)", w.Account2.Address.GetHex())
+	log.Printf("  \"account\":   \"%s\"", k.Account)
+	log.Printf("  \"pub_key\":   \"%s\"   (%s)", k.PubKey, w.SigName)
+	log.Printf("  \"pub_key_2\": \"%s\"   (%s)", k.PubKey2, w.SigName2)
+	log.Println("  (the genesis operator uses pub_key / pub_key_2 as operator_pub_key / operator_pub_key_2)")
 	log.Println("==============================================================================")
+}
+
+// warnIfNotOperator logs a WARNING when wallet 0's identity is not the
+// operator of this node's DELEGATED_ACCOUNT for the next block in the loaded
+// staking state (genesis or later, stage 2C account.OperatorAt): such a node
+// follows the chain but produces no block for that account. Never fatal -
+// the stake may arrive later, or a recorded change may hand it the account
+// (announced by pendingOperatorNote).
+func warnIfNotOperator() {
+	w := wallet.GetActiveWallet()
+	if w == nil {
+		return
+	}
+	n, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
+	if err != nil {
+		logger.GetLogger().Println("WARNING: DELEGATED_ACCOUNT is not a delegated account:", err)
+		return
+	}
+	next := common.GetHeight() + 1
+	account.StakingRWMutex.RLock()
+	op, ok := account.OperatorOfLocked(n, next)
+	pending, from, hasPending := account.PendingOperatorOfLocked(n)
+	account.StakingRWMutex.RUnlock()
+	if msg := operatorMismatch(n, w.MainAddress.ByteValue, op, ok, common.GetHeight()); msg != "" {
+		logger.GetLogger().Println(msg)
+	}
+	if msg := pendingOperatorNote(n, w.MainAddress.ByteValue, op, hasPending, pending, from); msg != "" {
+		logger.GetLogger().Println(msg)
+	}
+}
+
+// pendingOperatorNote announces a recorded operator change of delegated
+// account n that concerns self - it becomes the operator from height from, or
+// stops being it - and is empty otherwise. An operator change takes effect
+// common.OperatorChangeDelayBlocks after the block that recorded it (stage 2C).
+func pendingOperatorNote(n int, self, operator [common.AddressLength]byte, hasPending bool, pending [common.AddressLength]byte, from int64) string {
+	if !hasPending {
+		return ""
+	}
+	if pending == self {
+		return fmt.Sprintf("delegated account %d (DELEGATED_ACCOUNT): wallet 0 (%s) is recorded as its next operator and operates it from height %d",
+			n, hex.EncodeToString(self[:]), from)
+	}
+	if operator == self {
+		next := "nobody (no operational stake is left)"
+		var none [common.AddressLength]byte
+		if pending != none {
+			next = hex.EncodeToString(pending[:])
+		}
+		return fmt.Sprintf("WARNING: wallet 0 (%s) stops operating delegated account %d (DELEGATED_ACCOUNT) at height %d: the recorded next operator is %s",
+			hex.EncodeToString(self[:]), n, from, next)
+	}
+	return ""
+}
+
+// operatorMismatch is warnIfNotOperator's message, empty when self is the
+// operator of delegated account n.
+func operatorMismatch(n int, self, operator [common.AddressLength]byte, ok bool, height int64) string {
+	if ok && self == operator {
+		return ""
+	}
+	selfHex := hex.EncodeToString(self[:])
+	if !ok {
+		return fmt.Sprintf("WARNING: delegated account %d (DELEGATED_ACCOUNT) has no operator in the staking state at height %d; "+
+			"wallet 0 (%s) is not its operator and this node will not produce blocks for it", n, height, selfHex)
+	}
+	return fmt.Sprintf("WARNING: wallet 0 (%s) is not the operator of delegated account %d (DELEGATED_ACCOUNT) at height %d - "+
+		"the operator is %s; this node will not produce blocks for it. Check that wallet 0 holds the keys of the "+
+		"account's staking entry (genesis: pub_key / pub_key_2) and that DELEGATED_ACCOUNT is right", selfHex, n, height, hex.EncodeToString(operator[:]))
 }
 
 // parsePeerIPs extracts bootstrap peer addresses from the command line. Flags

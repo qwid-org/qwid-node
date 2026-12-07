@@ -52,10 +52,10 @@ func (l Location) String() string {
 	return "other"
 }
 
-// EscrowDelayBlocks is the hot sale account's escrow delay (2 days at 10 s per
+// EscrowDelayBlocks is the hot sale account's escrow delay (2 hours at 10 s per
 // block). A delivery leaves escrow at the earliest this many blocks after the
 // block that included it, and that block is at or above its stamped height.
-const EscrowDelayBlocks = 17280
+const EscrowDelayBlocks = 720
 
 // SettledNotBefore never lets a delivery count as settled before the QWID
 // height reaches its stamped height + EscrowDelayBlocks: before that its value
@@ -156,9 +156,14 @@ func allZero(b []byte) bool {
 }
 
 // registeredKeys returns the identity's registered keys and commitments (RPC
-// PUBA, public). A variable so tests need no node.
+// PUBA, public), read only while the node is confirmed to serve this
+// process's network (as RPCClient.request). A variable so tests need no node.
 var registeredKeys = func(a common.Address) (wallet.RegisteredKeys, error) {
-	return wallet.ParsePUBA(clientrpc.Call(common.BytesToLenAndBytes(append([]byte("PUBA"), a.GetBytes()...))))
+	reply, err := (&RPCClient{}).request(append([]byte("PUBA"), a.GetBytes()...))
+	if err != nil {
+		return wallet.RegisteredKeys{}, err
+	}
+	return wallet.ParsePUBA(reply)
 }
 
 // BuildDelivery builds and signs the plain transfer of amount base units from
@@ -223,13 +228,13 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 	}
 	// A plain transfer carries no key, so the paused-scheme rule of
 	// SendRefusal does not apply; the spare rule does.
-	if r := wallet.SendRefusal(keys, false, false, false); r != "" {
+	if r := wallet.SendRefusal(keys, false, false, false, nil, false, wallet.TxShape{}); r != "" {
 		return hash, nil, errors.New(r)
 	}
 	if !CanSignWith(keys, w, !primary) {
 		return hash, nil, errors.New("the sale account has no registered key of the signature scheme in force; the node would refuse the delivery (after a primary pause: register the committed spare, runbook)")
 	}
-	if err := tx.Sign(w, primary); err != nil {
+	if err := tx.SignTx(w, primary); err != nil {
 		return hash, nil, err
 	}
 	copy(hash[:], tx.Hash.GetBytes())
@@ -253,9 +258,9 @@ func CanSignWith(keys wallet.RegisteredKeys, w *wallet.Wallet, primaryPaused boo
 		return false
 	}
 	primary := !primaryPaused
-	pk, n, has := w.Account1.PublicKey.GetBytes(), common.PubKeyLength(false), keys.HasPrimary
+	pk, n, has := w.Account1.PublicKey.GetBytes(), common.PubKeyLength(), keys.HasPrimary
 	if !primary {
-		pk, n, has = w.Account2.PublicKey.GetBytes(), common.PubKeyLength2(false), keys.HasSecondary
+		pk, n, has = w.Account2.PublicKey.GetBytes(), common.PubKeyLength2(), keys.HasSecondary
 	}
 	if !has || len(pk) == 0 || len(pk) != n {
 		return false
@@ -320,6 +325,9 @@ type Client interface {
 type RPCClient struct {
 	W    *wallet.Wallet
 	call func([]byte) []byte
+	// guard confirms the node still serves this process's network
+	// (clientrpc.EnsureChainTag when nil); see request.
+	guard func() error
 	// sigName, sigName2: the primary and secondary schemes W's keys and
 	// signers were loaded for (SetWallet). The wallet never reloads them, so
 	// once the scheme in force differs W would sign with a superseded one.
@@ -342,16 +350,36 @@ func NewRPCClient(w *wallet.Wallet) *RPCClient {
 	return &RPCClient{W: w, call: clientrpc.Call}
 }
 
-func (c *RPCClient) request(line []byte) []byte {
+// request sends line and returns the node's answer only while the node is
+// confirmed to serve this process's network (stage 2A), for reads as much as
+// for signed requests: a delivery's state decided from another network's
+// answers (an unknown hash, a far height) would be wrong. The guard runs
+// before the call and again after it - a reconnection during the call may
+// have reached a node of another network, and then the answer is discarded.
+func (c *RPCClient) request(line []byte) ([]byte, error) {
 	call := c.call
 	if call == nil {
 		call = clientrpc.Call
 	}
-	return call(wallet.SignRPCRequest(c.W, line))
+	guard := c.guard
+	if guard == nil {
+		guard = clientrpc.EnsureChainTag
+	}
+	if err := guard(); err != nil {
+		return nil, err
+	}
+	reply := call(clientrpc.SignRequest(c.W, line))
+	if err := guard(); err != nil {
+		return nil, err
+	}
+	return reply, nil
 }
 
 func (c *RPCClient) Height() (int64, error) {
-	reply := c.request([]byte("STAT"))
+	reply, err := c.request([]byte("STAT"))
+	if err != nil {
+		return 0, fmt.Errorf("STAT: %w", err)
+	}
 	var st statistics.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
 		return 0, fmt.Errorf("STAT: %w (reply %.40q)", err, reply)
@@ -360,7 +388,10 @@ func (c *RPCClient) Height() (int64, error) {
 }
 
 func (c *RPCClient) Balance(a common.Address) (int64, error) {
-	reply := c.request(append([]byte("DETS"), a.GetBytes()...))
+	reply, err := c.request(append([]byte("DETS"), a.GetBytes()...))
+	if err != nil {
+		return 0, fmt.Errorf("DETS account: %w", err)
+	}
 	if len(reply) < 2 || string(reply[:2]) != "AC" {
 		return 0, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
 	}
@@ -378,7 +409,10 @@ const sentHistoryListed = 50
 // SentHistory implements Client (RPC DETS: the account with its SentCount and
 // its last 50 sent-transaction hashes).
 func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
-	reply := c.request(append([]byte("DETS"), a.GetBytes()...))
+	reply, err := c.request(append([]byte("DETS"), a.GetBytes()...))
+	if err != nil {
+		return 0, nil, fmt.Errorf("DETS account: %w", err)
+	}
 	if len(reply) < 2 || string(reply[:2]) != "AC" {
 		return 0, nil, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
 	}
@@ -406,7 +440,10 @@ func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
 
 // Account returns a's bare account encoding, as BuildDelivery takes it.
 func (c *RPCClient) Account(a common.Address) ([]byte, error) {
-	reply := c.request(append([]byte("DETS"), a.GetBytes()...))
+	reply, err := c.request(append([]byte("DETS"), a.GetBytes()...))
+	if err != nil {
+		return nil, fmt.Errorf("DETS account: %w", err)
+	}
 	if len(reply) < 2 || string(reply[:2]) != "AC" {
 		return nil, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
 	}
@@ -414,7 +451,11 @@ func (c *RPCClient) Account(a common.Address) ([]byte, error) {
 }
 
 func (c *RPCClient) Location(hash [32]byte) (Location, error) {
-	return ParseDETSLocation(c.request(append([]byte("DETS"), hash[:]...)))
+	reply, err := c.request(append([]byte("DETS"), hash[:]...))
+	if err != nil {
+		return LocUnknown, fmt.Errorf("DETS: %w", err)
+	}
+	return ParseDETSLocation(reply)
 }
 
 // Broadcast submits signed transaction bytes (from BuildDelivery) unchanged.
@@ -431,7 +472,11 @@ func (c *RPCClient) Broadcast(txBytes []byte) error {
 	if err != nil {
 		return err
 	}
-	return clientrpc.TransactionAccepted(c.request(append([]byte("TRAN"), msg.GetBytes()...)))
+	reply, err := c.request(append([]byte("TRAN"), msg.GetBytes()...))
+	if err != nil {
+		return fmt.Errorf("TRAN not sent: %w", err)
+	}
+	return clientrpc.TransactionAccepted(reply)
 }
 
 // CanSign implements Client for the wallet's main address (the hot account).
@@ -459,7 +504,10 @@ func (c *RPCClient) CanSign() (bool, error) {
 // RefreshEncryption reads the node's schemes (RPC ENCR, as the website's
 // SetCurrentEncryptions) and applies them only once the whole reply parsed.
 func (c *RPCClient) RefreshEncryption() error {
-	reply := c.request([]byte("ENCR"))
+	reply, err := c.request([]byte("ENCR"))
+	if err != nil {
+		return fmt.Errorf("ENCR: %w", err)
+	}
 	if bytes.Equal(reply, []byte("Timeout")) {
 		return errors.New("ENCR: timeout")
 	}
@@ -492,7 +540,10 @@ func (c *RPCClient) RefreshEncryption() error {
 // node caps each pool at 50 entries, so this is best-effort: a delivery's
 // state comes from Location, never from this list.
 func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
-	reply := c.request(append([]byte("PEND"), a.GetBytes()...))
+	reply, err := c.request(append([]byte("PEND"), a.GetBytes()...))
+	if err != nil {
+		return nil, fmt.Errorf("PEND: %w", err)
+	}
 	var raw []struct {
 		Hash      string      `json:"hash"`
 		Sender    string      `json:"sender"`
@@ -569,7 +620,10 @@ func qwdToBaseUnits(n json.Number) (int64, error) {
 // node's answer for "none"; anything that is not that or a JSON object is an
 // error, never an empty set.
 func (c *RPCClient) Tokens() (map[common.Address]bool, error) {
-	reply := c.request([]byte("LTKN"))
+	reply, err := c.request([]byte("LTKN"))
+	if err != nil {
+		return nil, fmt.Errorf("LTKN: %w", err)
+	}
 	out := map[common.Address]bool{}
 	if len(reply) == 0 {
 		return out, nil

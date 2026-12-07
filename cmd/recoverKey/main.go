@@ -4,6 +4,11 @@
 //	recoverKey bind -wallet P -data HEX [-node IP]   send the bind from payer wallet P
 //	recoverKey reveal -wallet N [-node IP] [-gas-price P]
 //	                                                 send the reveal (after the bind matured)
+//
+// Every command takes [-genesis PATH]: the genesis.json whose ChainTag is used
+// when the node does not answer CHTG (default ~/.qwid/genesis/config/genesis.json).
+// Such a tag only serves prepare: bind and reveal send nothing until the node
+// answers the same tag.
 package main
 
 import (
@@ -13,10 +18,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/genesis"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/recoveryplan"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -38,6 +45,7 @@ func main() {
 	data := fs.String("data", "", "bind data hex (bind only)")
 	node := fs.String("node", "127.0.0.1", "node IP")
 	gasPrice := fs.Int64("gas-price", common.RecoveryRevealGasPrice, "gas price of the reveal (reveal only)")
+	genesisPath := fs.String("genesis", defaultGenesisPath(), "genesis.json to take the network tag from when the node does not answer")
 	_ = fs.Parse(os.Args[2:])
 	if *num < 0 || *num > 255 {
 		usage()
@@ -49,8 +57,14 @@ func main() {
 	defaultSchemes = []string{common.SigName(), common.SigName2()} // before the chain's are installed
 	go clientrpc.ConnectRPC(*node)
 	time.Sleep(time.Second)
+	source, err := resolveChainTag(clientrpc.EnsureChainTag, *genesisPath)
+	if err != nil {
+		fmt.Println("error:", err)
+		os.Exit(1)
+	}
+	tag, _ := common.ChainTag()
+	fmt.Printf("network tag %x (from %s)\n", tag, source)
 	w := loadWallet(uint8(*num))
-	var err error
 	switch os.Args[1] {
 	case "prepare":
 		err = prepare(w)
@@ -67,8 +81,39 @@ func main() {
 	}
 }
 
+// resolveChainTag sets this process's ChainTag (stage 2A) from the node
+// (fetch, clientrpc.EnsureChainTag) or, when the node does not answer, from
+// the genesis.json at genesisPath. It returns the source used: "node" or
+// "genesis file <path>, unconfirmed by the node". A file tag serves prepare,
+// which sends nothing; signAndSend sends only once the node confirmed it.
+func resolveChainTag(fetch func() error, genesisPath string) (string, error) {
+	nodeErr := fetch()
+	if nodeErr == nil {
+		return "node", nil
+	}
+	tag, err := genesis.ChainTagFromFile(genesisPath)
+	if err != nil {
+		return "", fmt.Errorf("no network tag: the node did not give one (%v) and genesis file %s: %w", nodeErr, genesisPath, err)
+	}
+	if err := common.SetChainTag(tag); err != nil {
+		return "", err
+	}
+	// Unconfirmed: the node is asked again before anything is sent
+	// (signAndSend), and nothing goes out unless it answers this tag.
+	clientrpc.MarkChainTagUnconfirmed()
+	return "genesis file " + genesisPath + ", unconfirmed by the node", nil
+}
+
+func defaultGenesisPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".qwid", "genesis", "config", "genesis.json")
+	}
+	return filepath.Join(home, ".qwid", "genesis", "config", "genesis.json")
+}
+
 func usage() {
-	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P]")
+	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P] [-genesis PATH]")
 	os.Exit(2)
 }
 
@@ -119,8 +164,14 @@ func readPassword() ([]byte, error) {
 	return bytes.TrimRight(line, "\r\n"), nil
 }
 
+// keysOf asks the node about w's identity and whether any of w's keys or
+// identity keys is bound to another identity (a reveal into one, or with one,
+// could never apply).
 func keysOf(w *wallet.Wallet) (wallet.RegisteredKeys, error) {
-	return wallet.ParsePUBA(noWallet("PUBA", w.MainAddress.GetBytes()))
+	// The identity keys too: an address reveal with an old key bound
+	// elsewhere never applies (final review C1). PUBA answers for 4 ids.
+	return wallet.ParsePUBA(noWallet("PUBA", wallet.PUBAPayload(w.MainAddress, w.Account1.PublicKey.Address, w.Account2.PublicKey.Address,
+		w.IdentityKeys[0], w.IdentityKeys[1])))
 }
 
 func prepare(w *wallet.Wallet) error {
@@ -188,7 +239,14 @@ func newTx(sender, recipient common.Address, opt []byte, pk common.PubKey) trans
 	}
 }
 
+// signAndSend signs and sends tx only for the network the node serves:
+// clientrpc.EnsureChainTag first, so a tag taken from genesis.json is
+// confirmed by the node (or refused: unreachable, another network) before a
+// bind or a reveal - which carries the recovery secret in clear - leaves.
 func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, primary bool) error {
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return fmt.Errorf("nothing sent: %w", err)
+	}
 	st := &statistics.Stats{} // only the node's reply is read; no stats manager runs here
 	if err := common.Unmarshal(noWallet("STAT", nil), common.StatDBPrefix, &st); err != nil {
 		return fmt.Errorf("cannot read node height: %w", err)
@@ -198,7 +256,7 @@ func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, prima
 	if err := tx.CalcHashAndSet(); err != nil {
 		return err
 	}
-	if err := tx.Sign(w, primary); err != nil {
+	if err := tx.SignTx(w, primary); err != nil {
 		return err
 	}
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{*tx}, []byte("tx"), [2]byte{'T', 'T'})

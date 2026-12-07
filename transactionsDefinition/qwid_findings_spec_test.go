@@ -56,7 +56,7 @@ func TestQWID06_FiveSignerMultisigRoundTrips(t *testing.T) {
 func TestQWID03_17_TransactionDecoderNeverPanics(t *testing.T) {
 	// A well-formed transaction with OptData and a synthetic signature, so the
 	// serialization exercises every internal length-prefixed field.
-	sigBytes := make([]byte, common.SignatureLength(false)+1)
+	sigBytes := make([]byte, common.SignatureLength()+1)
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := Transaction{
 		TxParam: TxParam{ChainID: common.GetChainID(), Sender: common.EmptyAddress(), SendingTime: 1, Nonce: 1},

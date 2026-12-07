@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -53,7 +54,7 @@ func ProducerMayTry(lastBlock blocks.Block, height int64) bool {
 	// exactly (CreateBlockFromNonceMessage).
 	a := blocks.CandidateAttestationCount(lastBlock, height, common.GetDelegatedAccount(),
 		oracles.GenerateOracleProofs(height), oracles.GenerateAttestations(height))
-	_, _, ok := blocks.WinningSecond(lastBlock, w.MainAddress, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, a)
+	_, _, ok := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, a)
 	return ok
 }
 
@@ -111,14 +112,14 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	attestations := blocks.AuthorizedAttestations(oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID)
 	attested := blocks.CandidateAttestationCount(lastBlock, heightTransaction, common.GetDelegatedAccount(), oracleProofs, attestations)
 	now := common.GetCurrentTimeStampInSecond()
-	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, myWallet.MainAddress, common.GetDelegatedAccount(),
+	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(),
 		heightTransaction, now-producerLookbackSeconds, now, attested)
 	if !won {
 		return blocks.Block{}, blocks.ErrNoWinningSecond
 	}
 	// The producer share plus one slot per embedded attestation.
 	supply := lastBlock.GetBlockSupply() + blocks.MintedReward(account.GetReward(lastBlock.GetBlockSupply()), len(attestations))
-	nonceMessage := blocks.NonceMessage(blockTimeStamp, myWallet.MainAddress, common.GetDelegatedAccount(), lastBlock, heightTransaction)
+	nonceMessage := blocks.NonceMessage(blockTimeStamp, common.GetDelegatedAccount(), lastBlock, heightTransaction)
 	rootMerkleTrie := common.Hash{}
 	rootMerkleTrie.Set(merkleTrie.GetRootHash())
 	// The body is fixed BEFORE the header is signed: the signature now covers
@@ -130,7 +131,7 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	if err != nil {
 		return blocks.Block{}, err
 	}
-	totalStaked := account.GetStakedInEligibleDelegatedAccounts()
+	totalStaked := account.GetStakedInEligibleDelegatedAccounts(heightTransaction)
 	priceOracle, err := oracles.PriceFromData(priceOracleData, totalStaked)
 	if err != nil {
 		// S4-06: an unestablished price carries the parent's forward.
@@ -139,6 +140,12 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	}
 	randReveal, randCommit, randMix, randOracle, err := randaoForBlock(myWallet, lastBlock, heightTransaction)
 	if err != nil {
+		// No seed, no block: never a commitment to a zero or network-free
+		// seed. Logged here at most once a minute - this runs every second
+		// the node wins - and the caller stays quiet about it.
+		if errors.Is(err, ErrRandaoSeedUnavailable) && shouldLogRandaoSeedFailure() {
+			logger.GetLogger().Printf("no block produced at height %d: %v", heightTransaction, err)
+		}
 		return blocks.Block{}, err
 	}
 	bb := blocks.BaseBlock{
@@ -169,8 +176,10 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// S4-05: our vote goes into the header only if the proofs in this very
 	// block carry enough stake for it; otherwise repeat the parent's config.
 	// Validators run the same tally, so a block is never built to be rejected.
-	encryption1 = ownSchemeVote(bb.OracleProofs, lastBlock, encryption1, true, heightTransaction, myWallet.MainAddress)
-	encryption2 = ownSchemeVote(bb.OracleProofs, lastBlock, encryption2, false, heightTransaction, myWallet.MainAddress)
+	encryption1, encryption2 = ownSchemeVotes(lastBlock, encryption1, encryption2,
+		func(vote []byte, primary bool) []byte {
+			return ownSchemeVote(bb.OracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
+		})
 	common.BlockMutex.Unlock()
 	if err != nil {
 		return blocks.Block{}, err
@@ -274,10 +283,23 @@ func randaoForBlock(w *wallet.Wallet, lastBlock blocks.Block, height int64) (rev
 	if err != nil || n < 1 || n > 255 {
 		return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("wrong delegated account for RANDAO")
 	}
-	held, heldAt := account.GetRandCommit(n, w.MainAddress.ByteValue)
+	return randaoForBlockOf(w, n, lastBlock, height)
+}
+
+// ErrRandaoSeedUnavailable: the wallet cannot derive a RANDAO seed now - the
+// ChainTag is not set (seeds are per network, stage 2A GENESIS-07) or its
+// secret is locked or wiped. The node produces no block meanwhile.
+var ErrRandaoSeedUnavailable = errors.New("cannot derive this node's RANDAO seed")
+
+// randaoForBlockOf is randaoForBlock for delegated account n.
+func randaoForBlockOf(w *wallet.Wallet, n int, lastBlock blocks.Block, height int64) (reveal []byte, commit, mix common.Hash, rand int64, err error) {
+	held, heldAt := account.GetRandCommit(n)
 	if blocks.RevealDue(heldAt, height) {
 		seed, serr := w.RandaoSeed(heldAt)
-		if serr != nil || !bytes.Equal(blocks.RandaoCommitment(seed).GetBytes(), held[:]) {
+		if serr != nil {
+			return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("%w (reveal of height %d): %w", ErrRandaoSeedUnavailable, heldAt, serr)
+		}
+		if !bytes.Equal(blocks.RandaoCommitment(seed).GetBytes(), held[:]) {
 			return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf(
 				"cannot open this node's RANDAO commitment from height %d (wallet secret changed?): "+
 					"it can produce again from height %d", heldAt, heldAt+common.RandaoCommitExpiry+1)
@@ -286,10 +308,26 @@ func randaoForBlock(w *wallet.Wallet, lastBlock blocks.Block, height int64) (rev
 	}
 	next, err := w.RandaoSeed(height)
 	if err != nil {
-		return nil, common.Hash{}, common.Hash{}, 0, err
+		return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("%w (commitment at height %d): %w", ErrRandaoSeedUnavailable, height, err)
 	}
 	commit, mix, rand = blocks.RandaoFields(lastBlock, height, reveal, next)
 	return reveal, commit, mix, rand, nil
+}
+
+// ownSchemeVotes is the pair of scheme configs this producer puts in its
+// header. A block changes at most one slot (KEYS-13,
+// blocks.checkEncryptionSlotChanges), so the slots are not decided
+// independently: the primary's vote is tried first (adopt), and only if it
+// changes nothing is the spare's - a pause of the primary wins over a spare
+// replacement voted at the same time, and a spare replacement is never valid
+// next to any primary change anyway.
+func ownSchemeVotes(lastBlock blocks.Block, vote1, vote2 []byte, adopt func(vote []byte, primary bool) []byte) (e1, e2 []byte) {
+	parent1, parent2 := lastBlock.GetHeader().Encryption1, lastBlock.GetHeader().Encryption2
+	e1 = adopt(vote1, true)
+	if !bytes.Equal(e1, parent1) {
+		return e1, parent2
+	}
+	return e1, adopt(vote2, false)
 }
 
 // ownSchemeVote is the scheme config this producer puts in its header: its own
@@ -316,6 +354,15 @@ func ownSchemeVote(proofs [][]byte, lastBlock blocks.Block, vote []byte, primary
 }
 
 var lastVoteRefusalLog [2]atomic.Int64
+
+// lastRandaoSeedLog: when a failed RANDAO seed derivation was last logged.
+var lastRandaoSeedLog atomic.Int64
+
+func shouldLogRandaoSeedFailure() bool {
+	now := time.Now().Unix()
+	last := lastRandaoSeedLog.Load()
+	return now-last >= 60 && lastRandaoSeedLog.CompareAndSwap(last, now)
+}
 
 func shouldLogVoteRefusal(primary bool) bool {
 	i := 0

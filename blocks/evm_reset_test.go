@@ -8,7 +8,7 @@ import (
 )
 
 // TestResetTransientClearsAccessListAndSuicided is a regression test for the
-// final-review Issue 1 leak: EvaluateSCDex and GetViewFunctionReturns invoke
+// final-review Issue 1 leak: EvaluateSCDex and the block-execution views invoke
 // the VM against the shared singleton blocks.State without resetting
 // transient per-tx execution state, so a warmed access-list address or a
 // suicided address from a previous execution would leak into the next one.

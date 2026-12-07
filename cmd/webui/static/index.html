@@ -423,6 +423,7 @@
                 <div id="accountDetails" style="font-family:monospace;">
                     <p>Escrow Delay: <span id="accountEscrowDelay" style="color:#aaa;">-</span> blocks</p>
                     <p>Multi-Sig Required: <span id="accountMultiSig" style="color:#aaa;">-</span></p>
+                    <p>Pending Policy: <span id="accountPendingPolicy" style="color:#aaa;">none</span></p>
                     <p>Sent Transactions: <span id="accountSentCount" style="color:#aaa;">-</span></p>
                     <p>Received Transactions: <span id="accountRecvCount" style="color:#aaa;">-</span></p>
                 </div>
@@ -446,8 +447,10 @@
                     <input type="number" id="sendLockedAmount" placeholder="0" step="0.00000001" min="0" value="0">
                 </div>
                 <div class="form-group">
-                    <label>Release Per Block - Optional</label>
+                    <label>Release Per Block (QWD) - required with a lock</label>
                     <input type="number" id="releasePerBlock" placeholder="0" step="0.00000001" min="0" value="0">
+                    <p id="lockBoundNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
+                    <p id="thirdPartyLockNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
                 </div>
                 <div class="form-group">
                     <label>Delegated Account For Locking (1-255)</label>
@@ -461,18 +464,26 @@
                     <label>Smart Contract Data (hex, optional)</label>
                     <textarea id="smartContractData" rows="3" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;" placeholder="Enter hex data for smart contract"></textarea>
                 </div>
-                <div class="form-group" style="display:flex;gap:20px;">
-                    <label style="display:flex;align-items:center;cursor:pointer;">
-                        <input type="checkbox" id="includePubKey" style="width:auto;margin-right:8px;" onchange="onIncludePubKeyChange()">
-                        Include Public Key
-                    </label>
-                    <label style="display:flex;align-items:center;cursor:pointer;">
-                        <input type="checkbox" id="usePrimaryEncryption" checked style="width:auto;margin-right:8px;" title="Registers the paused scheme's public key. The signing key is chosen automatically: whichever scheme is currently live.">
-                        Register Paused public key
-                    </label>
-                </div>
-                <p id="registrationHint" style="display:none;color:#00d4ff;font-size:0.85em;margin:0 0 12px;"></p>
                 <button class="btn-primary" onclick="sendTransaction()">Send Transaction</button>
+            </div>
+
+            <div class="card">
+                <h3>Register Key</h3>
+                <p style="color:#aaa;font-size:0.85em;margin:0 0 10px">
+                    A public key travels only in a key registration. This opens an account that has none yet, or registers
+                    the wallet's key the chain does not hold (after a voted scheme change, or your second key so it can sign).
+                </p>
+                <p id="registrationHint" style="color:#00d4ff;font-size:0.85em;margin:0 0 12px;"></p>
+                <button class="btn-secondary" onclick="previewRegisterKey()">Check what will be sent</button>
+                <button class="btn-primary" onclick="registerKey()">Register Key</button>
+                <div id="recoveryCommitmentBox" style="display:none;margin-top:12px;">
+                    <p style="color:#aaa;font-size:0.85em;margin:0 0 10px">
+                        Your account is open but has no recovery commitment (an escrow or multisig account opens without
+                        one, as does an opening signed by a paused scheme's key). Set it from your recovery phrase; from an
+                        escrow or multisig account it waits for the delay or the approvals, and pays the hold.
+                    </p>
+                    <button class="btn-secondary" onclick="setRecoveryCommitment()">Set Recovery Commitment</button>
+                </div>
             </div>
 
             <div class="card">
@@ -526,8 +537,9 @@
                 <div class="form-group">
                     <label style="display:flex;align-items:center;cursor:pointer;">
                         <input type="checkbox" id="intendOperator" style="width:auto;margin-right:8px;">
-                        Intend to be an Operator
+                        <span id="operatorCheckboxText">Intend to be an Operator</span>
                     </label>
+                    <p id="operatorFlagNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
                 </div>
 
                 <div class="form-group" style="display:flex;gap:20px;">
@@ -576,7 +588,13 @@
         <div class="panel" id="panel-escrow">
             <div class="card">
                 <h3>Account Security Settings</h3>
-                <p style="color:#888;margin-bottom:20px;">Configure escrow delay and multi-signature requirements for your account.</p>
+                <p style="color:#888;margin-bottom:10px;">Configure escrow delay and multi-signature requirements for your account.</p>
+                <p id="policyMaturityNote" style="color:#888;font-size:12px;margin-bottom:10px;"></p>
+                <p id="policyWarningNote" style="color:#ffc800;font-size:12px;margin-bottom:10px;"></p>
+                <div id="pendingPolicyBox" style="display:none;margin-bottom:20px;padding:10px;border:1px solid rgba(255,200,0,0.4);border-radius:6px;">
+                    <p id="pendingPolicyText" style="color:#ffc800;font-size:12px;margin-bottom:10px;"></p>
+                    <button class="btn-secondary" onclick="cancelPendingPolicy()">Cancel Pending Policy</button>
+                </div>
 
                 <div class="form-group">
                     <label>Escrow Transaction Delay (blocks)</label>
@@ -724,8 +742,8 @@ contract Coin {
                 <h3>Account Recovery</h3>
                 <p style="color:#888;margin-bottom:15px;">
                     Use this when none of your registered keys works any more (its signature scheme was paused
-                    or replaced), or when funds sit on an address that never registered a key and whose scheme the
-                    chain no longer uses. Ownership is proven from your recovery phrase, which never leaves this
+                    or replaced), or when funds sit on an address that never registered a key and whose two schemes the
+                    chain no longer uses (an address with a key of a scheme in force opens with "Register Key" instead). Ownership is proven from your recovery phrase, which never leaves this
                     machine; no working signature scheme of yours is needed.
                 </p>
                 <div id="recoveryStatus" style="font-family:monospace;font-size:0.9em;line-height:1.7;">Loading...</div>
@@ -1014,6 +1032,9 @@ contract Coin {
 
         // Recovery tab: the server does prepare/bind/reveal with the loaded
         // wallet; the browser shows where the recovery stands.
+        // Stage 2C texts served with the account (GetAccount, keyactions.UITexts).
+        let uiTexts = {};
+
         function escapeHtml(t) {
             return String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
@@ -1145,6 +1166,9 @@ contract Coin {
                         '<p class="wallet-info">Address: ' + res.address + '</p>';
                     if (res.warnings && res.warnings.length > 0) {
                         res.warnings.forEach(w => showMessage(w, 'warning'));
+                    }
+                    if (res.migrationNotice) {
+                        alert(res.migrationNotice);
                     }
                     updateAccount();
                     checkWallet(); // Update encryption status
@@ -1359,6 +1383,15 @@ contract Coin {
                             html += '<span>Delegated: ' + s.delegatedAddress.substring(0, 16) + '...</span>';
                             html += '<span>Staked: ' + s.staked.toFixed(4) + ' | Rewards: ' + s.rewards.toFixed(4) + '</span>';
                             html += '</div>';
+                            // Stage 2C: the operator and a recorded change, and whose each lock is.
+                            if (s.operatorNote) {
+                                html += '<div style="font-size:11px;color:#888;margin:0 0 4px 10px;word-break:break-all;">' + escapeHtml(s.operatorNote) + '</div>';
+                            }
+                            (s.locks || []).forEach(l => {
+                                html += '<div style="font-size:11px;color:#888;margin:0 0 4px 10px;word-break:break-all;">Locked ' +
+                                    l.remaining.toFixed(8) + ' QWD, fully released at block ' + escapeHtml(l.releasedAt) + ' - ' +
+                                    (l.own ? 'your own lock' : escapeHtml(l.note)) + '</div>';
+                            });
                         });
                         document.getElementById('stakingDetails').innerHTML = html;
                     }
@@ -1375,6 +1408,21 @@ contract Coin {
                     } else {
                         msEl.textContent = res.multiSignNumber || '0';
                     }
+                    // Stage 2C texts, from the node-side constants (keyactions).
+                    if (res.texts) {
+                        uiTexts = res.texts;
+                        document.getElementById('lockBoundNote').textContent = res.texts.lockBound || '';
+                        document.getElementById('thirdPartyLockNote').textContent = res.texts.thirdPartyLock || '';
+                        document.getElementById('operatorCheckboxText').textContent = res.texts.operatorCheckbox || 'Intend to be an Operator';
+                        document.getElementById('operatorFlagNote').textContent = res.texts.operatorFlag || '';
+                        document.getElementById('policyMaturityNote').textContent = res.texts.policyMaturity || '';
+                        document.getElementById('policyWarningNote').textContent =
+                            (res.texts.policyPooledTransfer || '') + ' ' + (res.texts.policyHoldFee || '');
+                    }
+                    const pp = res.pendingPolicy;
+                    document.getElementById('accountPendingPolicy').textContent = pp ? ('takes force at block ' + pp.takesForceAt) : 'none';
+                    document.getElementById('pendingPolicyBox').style.display = pp ? 'block' : 'none';
+                    document.getElementById('pendingPolicyText').textContent = pp ? pp.note : '';
                     document.getElementById('accountSentCount').textContent = res.sentCount || '0';
                     document.getElementById('accountRecvCount').textContent = res.receivedCount || '0';
                 }
@@ -1419,7 +1467,7 @@ contract Coin {
                         document.getElementById('pubkeyAddresses').innerHTML = html;
                     } else {
                         document.getElementById('pubkeyAddresses').innerHTML =
-                            '<p style="color:#888;font-size:12px;">No pubkey addresses registered. Send a transaction with "Include PubKey" to register.</p>';
+                            '<p style="color:#888;font-size:12px;">No pubkey addresses registered. Open the account with "Register Key" (Send tab) to register one.</p>';
                     }
                 }
             } catch (e) {
@@ -1498,31 +1546,50 @@ contract Coin {
             }
         }
 
-        // A key registration goes to the wallet's own address with amount 0;
-        // the node attaches the first recovery commitment itself when the
-        // identity has none, and the hint says so.
-        async function onIncludePubKeyChange() {
+        // "Register key": the preview names the real recipient (commitment
+        // address for an opening, key-register address for a vouched
+        // registration, your own address for the committed spare).
+        async function previewRegisterKey() {
             const hint = document.getElementById('registrationHint');
-            if (!document.getElementById('includePubKey').checked) {
-                hint.style.display = 'none';
-                return;
-            }
             try {
-                const usePrimary = document.getElementById('usePrimaryEncryption').checked;
-                const res = await api('/api/registration-recipient?usePrimaryEncryption=' + usePrimary);
+                const res = await api('/api/registration-recipient');
+                document.getElementById('recoveryCommitmentBox').style.display = res.needsRecoveryCommitment ? 'block' : 'none';
                 if (res.error) {
                     hint.textContent = res.error;
                     hint.style.color = '#ff6b6b';
                 } else {
                     hint.style.color = '#00d4ff';
-                    document.getElementById('recipientAddress').value = res.recipient;
-                    document.getElementById('sendAmount').value = '0';
-                    hint.textContent = res.note;
+                    hint.textContent = res.note + ' Recipient: ' + res.recipient;
                 }
             } catch (e) {
                 hint.textContent = 'Could not prepare the registration: ' + e.message;
             }
-            hint.style.display = 'block';
+        }
+
+        async function setRecoveryCommitment() {
+            try {
+                const res = await api('/api/set-recovery-commitment', 'POST', {});
+                if (res.error) {
+                    showMessage(res.error, 'error');
+                } else {
+                    showMessage(res.message + ' Hash: ' + res.txHash);
+                }
+            } catch (e) {
+                showMessage('Setting the recovery commitment failed: ' + e.message, 'error');
+            }
+        }
+
+        async function registerKey() {
+            try {
+                const res = await api('/api/register-key', 'POST', {});
+                if (res.error) {
+                    showMessage(res.error, 'error');
+                } else {
+                    showMessage(res.message + ' Hash: ' + res.txHash);
+                }
+            } catch (e) {
+                showMessage('Key registration failed: ' + e.message, 'error');
+            }
         }
 
         // Send transaction
@@ -1534,8 +1601,6 @@ contract Coin {
             const delegatedAccountForLocking = document.getElementById('delegatedAccountForLocking').value || '1';
             const multiSigTxHash = document.getElementById('multiSigTxHash').value || '';
             const smartContractData = document.getElementById('smartContractData').value || '';
-            const includePubKey = document.getElementById('includePubKey').checked;
-            const usePrimaryEncryption = document.getElementById('usePrimaryEncryption').checked;
 
             if (!recipient) {
                 showMessage('Please enter recipient address', 'error');
@@ -1543,6 +1608,10 @@ contract Coin {
             }
             if (amount < 0) {
                 showMessage('Amount cannot be negative', 'error');
+                return;
+            }
+            if (lockedAmount > 0 && releasePerBlock <= 0) {
+                showMessage(uiTexts.lockBound || 'A lock needs a release per block', 'error');
                 return;
             }
 
@@ -1554,9 +1623,7 @@ contract Coin {
                     releasePerBlock,
                     delegatedAccountForLocking,
                     multiSigTxHash,
-                    smartContractData,
-                    includePubKey,
-                    usePrimaryEncryption
+                    smartContractData
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');
@@ -1612,8 +1679,7 @@ contract Coin {
                     action,
                     delegatedAccount,
                     amount,
-                    intendOperator,
-                    includePubKey: false
+                    intendOperator
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');
@@ -1923,10 +1989,23 @@ contract Coin {
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
-                    showMessage(res.message || 'Account modified successfully! Hash: ' + res.txHash);
+                    showMessage((res.message || 'Policy sent.') + ' Hash: ' + res.txHash);
                 }
             } catch (e) {
                 showMessage('Modify account failed: ' + e.message, 'error');
+            }
+        }
+
+        async function cancelPendingPolicy() {
+            try {
+                const res = await api('/api/escrow/cancel-pending', 'POST', {});
+                if (res.error) {
+                    showMessage(res.error, 'error');
+                } else {
+                    showMessage(res.message + ' Hash: ' + res.txHash);
+                }
+            } catch (e) {
+                showMessage('Cancel pending policy failed: ' + e.message, 'error');
             }
         }
 

@@ -1,0 +1,415 @@
+package wallet
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
+)
+
+// Wallet files and identity addresses (stage 2B, design section 8).
+//
+// A wallet's address is common.IdentityAddress of the key ids it was created
+// with (IdentityKeys). A file written before identity addresses has no
+// IdentityKeys: its first successful load with the password takes them from
+// the two keys the load ends with - the file's keys, or, where the chain's
+// schemes differ from the file's, the keys of the chain's schemes from its
+// phrase or key archive - keeps a copy of the file next to it, and rewrites it
+// through StoreJSON's atomic write. No secret key, phrase or archived key is
+// dropped (a replaced stored key stays in the archive), and the change of
+// address is reported once (AddressMigration). A file that cannot get both
+// keys of the chain's schemes is not migrated and not written.
+
+// ErrWalletMissingKey: a wallet file without IdentityKeys that holds only one
+// of its two keys (created while a scheme was paused, or older). It cannot
+// form an identity, and the load path invents no key: the operator completes
+// it with CompleteIdentityKeys (`go run ./cmd/resetWallet complete <n>`).
+var ErrWalletMissingKey = errors.New("wallet holds only one of its two keys")
+
+// AddressMigration reports the one-time move of a legacy wallet file to its
+// identity address: the address it had, the address it has now, and the copy
+// of the file as it was before.
+type AddressMigration struct {
+	Old    common.Address
+	New    common.Address
+	Backup string
+}
+
+// AddressMigration is the migration this load performed, nil when the file
+// already carried its identity keys. Front ends show it to the user once.
+func (w *Wallet) AddressMigration() *AddressMigration {
+	return w.migration
+}
+
+// walletWriteHook, set only by tests, is consulted before the package writes
+// any file (the wallet itself and its backups).
+var walletWriteHook func(path string) error
+
+func checkWrite(path string) error {
+	if walletWriteHook == nil {
+		return nil
+	}
+	return walletWriteHook(path)
+}
+
+// keyIDOfStored is the key id of a stored account, computed from its public
+// key bytes (not from the address field next to them); ok false when the
+// slot holds no key.
+func keyIDOfStored(acc Account, primary bool) (common.Address, bool, error) {
+	pub := acc.PublicKey.GetBytes()
+	if len(pub) == 0 {
+		return common.Address{}, false, nil
+	}
+	id, err := common.PubKeyToAddress(pub, primary)
+	if err != nil {
+		return common.Address{}, false, err
+	}
+	return common.Address{ByteValue: id.ByteValue, Primary: true}, true, nil
+}
+
+// identityKeysOfPublicKeys are the identity keys of a wallet whose two stored
+// public keys are pub1 (slot 1) and pub2 (slot 2).
+func identityKeysOfPublicKeys(pub1, pub2 []byte, walletNumber uint8) ([2]common.Address, error) {
+	var a1, a2 Account
+	a1.PublicKey.ByteValue = pub1
+	a2.PublicKey.ByteValue = pub2
+	id1, ok1, err := keyIDOfStored(a1, true)
+	if err != nil {
+		return [2]common.Address{}, err
+	}
+	id2, ok2, err := keyIDOfStored(a2, false)
+	if err != nil {
+		return [2]common.Address{}, err
+	}
+	switch {
+	case ok1 && ok2:
+		return [2]common.Address{id1, id2}, nil
+	case !ok1 && !ok2:
+		return [2]common.Address{}, fmt.Errorf("wallet %d holds no public key at all", walletNumber)
+	}
+	held, missing := "secondary (slot 2)", "primary (slot 1)"
+	if ok1 {
+		held, missing = missing, held
+	}
+	return [2]common.Address{}, fmt.Errorf("%w: wallet %d has its %s key but no %s key, and an address is the identity of both. "+
+		"Nothing was changed. Back up the wallet file, then run `go run ./cmd/resetWallet complete %d` with the node stopped: "+
+		"it derives the missing key from the recovery phrase, or, for a wallet without one, generates it after a typed confirmation",
+		ErrWalletMissingKey, walletNumber, held, missing, walletNumber)
+}
+
+func zeroIdentityKeys(k [2]common.Address) bool {
+	var zero [common.AddressLength]byte
+	return k[0].ByteValue == zero && k[1].ByteValue == zero
+}
+
+// SetIdentity makes keys the wallet's identity keys and their
+// common.IdentityAddress its address, and has both keys name it. For a
+// restore that found the identity on chain under other schemes than the
+// wallet's current keys (cmd/generateNewWallet); creation uses
+// SetIdentityFromAccounts.
+func (w *Wallet) SetIdentity(keys [2]common.Address) {
+	w.IdentityKeys = [2]common.Address{
+		{ByteValue: keys[0].ByteValue, Primary: true},
+		{ByteValue: keys[1].ByteValue, Primary: true},
+	}
+	w.MainAddress = common.IdentityAddress(keys[0], keys[1])
+	w.normalizeAccountRoles()
+}
+
+// GenerateIdentityAccounts creates the wallet's two keys under its scheme
+// names - from the recovery phrase when it has one, random otherwise -
+// whatever is paused, and makes their identity the wallet's address. Every
+// path that creates a wallet uses it: an address needs both keys.
+func (w *Wallet) GenerateIdentityAccounts() error {
+	acc1, err := GenerateNewAccountFromSeed(*w, w.SigName, true)
+	if err != nil {
+		return fmt.Errorf("generating the primary (%s) key: %w", w.SigName, err)
+	}
+	acc2, err := GenerateNewAccountFromSeed(*w, w.SigName2, false)
+	if err != nil {
+		return fmt.Errorf("generating the secondary (%s) key: %w", w.SigName2, err)
+	}
+	w.Account1, w.Account2 = acc1, acc2
+	w.SetIdentityFromAccounts()
+	return nil
+}
+
+// migrateToIdentity checks the identity of a wallet that names one, and gives
+// a wallet loaded without identity keys the identity of its two current keys.
+// The load path calls it for a legacy file AFTER the scheme-change branches,
+// so the identity is that of the keys of the chain's schemes the wallet signs
+// with (final review client I1); the keys the file stored stay in its key
+// archive (keepStoredKeyInArchive) and the file as it was is copied before the
+// rewrite.
+func (w *Wallet) migrateToIdentity() error {
+	var zero [common.AddressLength]byte
+	if !zeroIdentityKeys(w.IdentityKeys) {
+		if w.IdentityKeys[0].ByteValue == zero || w.IdentityKeys[1].ByteValue == zero {
+			return fmt.Errorf("wallet %d names only one identity key; the file is damaged - restore it from a backup", w.WalletNumber)
+		}
+		want := common.IdentityAddress(w.IdentityKeys[0], w.IdentityKeys[1])
+		if w.MainAddress.ByteValue != want.ByteValue {
+			return fmt.Errorf("wallet %d: its address %s is not the identity %s of its identity keys; "+
+				"the file was edited or damaged - restore it from a backup", w.WalletNumber, w.MainAddress.GetHex(), want.GetHex())
+		}
+		return nil
+	}
+	keys, err := identityKeysOfPublicKeys(w.Account1.PublicKey.GetBytes(), w.Account2.PublicKey.GetBytes(), w.WalletNumber)
+	if err != nil {
+		return err
+	}
+	old := w.MainAddress
+	w.SetIdentity(keys)
+	w.migration = &AddressMigration{Old: old, New: w.MainAddress}
+	return nil
+}
+
+// keepStoredKeyInArchive puts a legacy file's stored key of scheme name into
+// the key archive before a scheme-change branch of the load replaces it, when
+// the archive has no entry for that scheme: the migration keeps every key.
+func (w *Wallet) keepStoredKeyInArchive(name string, acc Account) {
+	if name == "" || len(acc.PublicKey.GetBytes()) == 0 || len(acc.EncryptedSecretKey) == 0 {
+		return
+	}
+	if _, ok := w.Accounts[name]; ok {
+		return
+	}
+	w.setArchivedAccount(name, acc)
+}
+
+// legacyWithoutChainKeyError: a legacy file (no identity keys) holds no key of
+// the chain's scheme for a slot and no phrase to derive one. Its identity must
+// be that of keys of the chain's schemes, so it is not migrated and the file
+// is not written. The two ways forward on a chain that never used the file's
+// schemes. A file that stores a phrase the load could not decrypt is a wrong
+// password, almost always (stage 2C task 1, M-3): said so, without the
+// destructive way forward.
+func (w *Wallet) legacyWithoutChainKeyError(slot, sigName, sigName2 string) error {
+	if len(w.EncryptedMnemonic) > 0 && !w.HasSeed() {
+		return fmt.Errorf("wallet %d: wrong password, or its stored recovery phrase cannot be decrypted; the wallet file was not changed",
+			w.WalletNumber)
+	}
+	name := sigName
+	if slot == "secondary" {
+		name = sigName2
+	}
+	return fmt.Errorf("wallet %d predates identity addresses and holds no key of the chain's %s scheme %q, nor a recovery phrase "+
+		"to derive one: its address must be the identity of keys of the chain's schemes, so it was not migrated and the file was "+
+		"not changed. Ways forward: restore it from its 24-word recovery phrase (go run cmd/generateNewWallet/main.go, "+
+		"choice 2; with -genesis when preparing a new genesis), or, for a wallet with nothing to keep, go run ./cmd/resetWallet recreate %d %s %s (new random keys, new "+
+		"identity, no stake)", w.WalletNumber, slot, name, w.WalletNumber, sigName, sigName2)
+}
+
+// backupWalletFile copies the file at path to path.<label>-<UTC time>, adding
+// -1, -2, ... when that name is taken: an earlier copy is never overwritten.
+// The copy is created exclusively, written and synced before it counts.
+func backupWalletFile(path, label string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("reading the wallet file to back it up: %w", err)
+	}
+	base := path + "." + label + "-" + time.Now().UTC().Format("20060102T150405Z")
+	for i := 0; i < 1000; i++ {
+		name := base
+		if i > 0 {
+			name = base + "-" + strconv.Itoa(i)
+		}
+		if err := checkWrite(name); err != nil {
+			return "", fmt.Errorf("backing up the wallet file: %w", err)
+		}
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("backing up the wallet file: %w", err)
+		}
+		_, werr := f.Write(data)
+		serr := f.Sync()
+		cerr := f.Close()
+		if werr != nil || serr != nil || cerr != nil {
+			_ = os.Remove(name)
+			return "", fmt.Errorf("backing up the wallet file: %v", errors.Join(werr, serr, cerr))
+		}
+		if d, derr := os.Open(filepath.Dir(name)); derr == nil {
+			_ = d.Sync()
+			_ = d.Close()
+		}
+		return name, nil
+	}
+	return "", fmt.Errorf("backing up the wallet file: no free backup name next to %s", path)
+}
+
+// BackupWalletFile keeps a copy of the wallet file at path before a tool
+// rewrites it (cmd/resetWallet), named path.<label>-<UTC time>[-n]; an
+// earlier copy is never overwritten. It returns the copy's path.
+func BackupWalletFile(path, label string) (string, error) {
+	return backupWalletFile(path, label)
+}
+
+// WalletFileIdentity is what IdentityAddressOfWalletFile reads from a wallet
+// file without its password.
+type WalletFileIdentity struct {
+	// Address: the identity of the file's identity keys, or, for a legacy
+	// file (from before identity addresses), the identity its first load
+	// gives it when loaded under the schemes it stores - that of its two
+	// stored public keys.
+	Address common.Address
+	// Legacy: the file has no identity keys; its first load fixes them.
+	Legacy bool
+	// SigName, SigName2: the schemes the file's stored keys are of.
+	SigName, SigName2 string
+}
+
+// AddressMayChangeUnder reports whether the file's first load under the
+// chain's schemes (sigName, sigName2) may give it another address than
+// Address: a legacy file stored under other schemes takes the identity of
+// the keys the load ends with - of the chain's schemes, from its phrase or
+// key archive, which only the password unlocks (stage 2C task 1, I-3). Empty
+// names (the node did not say) report false.
+func (id WalletFileIdentity) AddressMayChangeUnder(sigName, sigName2 string) bool {
+	return id.Legacy && sigName != "" && sigName2 != "" && (id.SigName != sigName || id.SigName2 != sigName2)
+}
+
+// IdentityAddressOfWalletFile reads the address of the wallet file at path
+// without its password, with the scheme names it stores (WalletFileIdentity).
+// ErrWalletMissingKey for a legacy file with one key.
+func IdentityAddressOfWalletFile(path string) (WalletFileIdentity, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return WalletFileIdentity{}, err
+	}
+	var doc walletFileDoc
+	if err := doc.parse(raw); err != nil {
+		return WalletFileIdentity{}, err
+	}
+	id := WalletFileIdentity{Legacy: zeroIdentityKeys(doc.IdentityKeys), SigName: doc.SigName, SigName2: doc.SigName2}
+	id.Address, err = doc.identityAddress()
+	return id, err
+}
+
+func (doc walletFileDoc) identityAddress() (common.Address, error) {
+	if !zeroIdentityKeys(doc.IdentityKeys) {
+		return common.IdentityAddress(doc.IdentityKeys[0], doc.IdentityKeys[1]), nil
+	}
+	keys, err := identityKeysOfPublicKeys(doc.Account1.PublicKey.ByteValue, doc.Account2.PublicKey.ByteValue, doc.WalletNumber)
+	if err != nil {
+		return common.Address{}, err
+	}
+	return common.IdentityAddress(keys[0], keys[1]), nil
+}
+
+// CompleteIdentityKeys is the explicit step for a legacy wallet file that
+// holds only one of its two keys (ErrWalletMissingKey): it generates the
+// missing key under the scheme in force for its slot (sigName / sigName2) -
+// from the recovery phrase when the wallet has one; a random key only when
+// allowRandom, which the caller sets after the operator typed a confirmation
+// - and then loads the wallet, which moves it to the identity of its two keys
+// (backup first, atomic write, AddressMigration reported). The stored key,
+// the phrase and the key archive are kept. A wrong password, or any failure,
+// writes nothing.
+func CompleteIdentityKeys(walletDir string, walletNumber uint8, password, sigName, sigName2 string, allowRandom bool) (*Wallet, error) {
+	if len(password) == 0 {
+		return nil, fmt.Errorf("password cannot be empty")
+	}
+	walletFile := filepath.Join(walletDir, "wallet"+strconv.Itoa(int(walletNumber))+".json")
+	data, err := os.ReadFile(walletFile)
+	if err != nil {
+		return nil, err
+	}
+	var w Wallet
+	if err := json.Unmarshal(data, &w); err != nil {
+		return nil, err
+	}
+	w.HomePath = walletDir
+	w.WalletNumber = walletNumber
+	if !zeroIdentityKeys(w.IdentityKeys) {
+		return nil, fmt.Errorf("wallet %d already has its identity keys; there is nothing to complete", walletNumber)
+	}
+	has1 := len(w.Account1.PublicKey.GetBytes()) > 0
+	has2 := len(w.Account2.PublicKey.GetBytes()) > 0
+	if has1 == has2 {
+		if has1 {
+			return nil, fmt.Errorf("wallet %d holds both keys; it needs no completion - loading it moves it to its identity address", walletNumber)
+		}
+		return nil, fmt.Errorf("wallet %d holds no key at all; there is nothing to complete", walletNumber)
+	}
+	fill := func(w *Wallet) error {
+		present := w.Account2
+		if has1 {
+			present = w.Account1
+		}
+		// The password must open the key the file holds before anything is
+		// generated: a key encrypted under a mistyped password would be lost.
+		secret, err := w.decrypt(present.EncryptedSecretKey)
+		if err != nil {
+			return fmt.Errorf("the password does not open wallet %d: %w", walletNumber, err)
+		}
+		ZeroBytes(secret)
+		primary := !has1
+		name := sigName
+		if !primary {
+			name = sigName2
+		}
+		var acc Account
+		archived, inArchive := w.Accounts[name]
+		inArchive = inArchive && len(archived.PublicKey.GetBytes()) > 0
+		switch {
+		case inArchive && bytes.Equal(archived.PublicKey.GetBytes(), present.PublicKey.GetBytes()):
+			return fmt.Errorf("wallet %d: the key archive's %s entry is the key the wallet already holds, so the missing key "+
+				"cannot be told apart from it; nothing was changed - complete it by hand from a backup", walletNumber, name)
+		case inArchive:
+			// The archive already holds a key of the missing slot's scheme:
+			// that key is the wallet's, never overwritten by a new one.
+			acc, err = w.ArchivedAccount(name, primary)
+			if err != nil {
+				return fmt.Errorf("wallet %d: the key archive already holds a %s key, which is kept and not replaced, "+
+					"but it does not open: %w; nothing was changed", walletNumber, name, err)
+			}
+			logger.GetLogger().Printf("wallet %d: took its missing %s key from the key archive", walletNumber, name)
+		case w.HasSeed():
+			acc, err = GenerateNewAccountFromSeed(*w, name, primary)
+			if err == nil {
+				logger.GetLogger().Printf("wallet %d: derived its missing %s key from the recovery phrase", walletNumber, name)
+			}
+		case allowRandom:
+			acc, err = GenerateNewAccount(*w, name)
+			if err == nil {
+				logger.GetLogger().Printf("wallet %d: generated a random %s key (no recovery phrase)", walletNumber, name)
+			}
+		default:
+			return fmt.Errorf("wallet %d has no recovery phrase to derive its missing %s key from; "+
+				"a random key needs the operator's typed confirmation", walletNumber, name)
+		}
+		if err != nil {
+			return err
+		}
+		if primary {
+			w.Account1, w.SigName = acc, name
+		} else {
+			w.Account2, w.SigName2 = acc, name
+		}
+		w.setArchivedAccount(name, acc)
+		return nil
+	}
+	return loadWalletFromStruct(&w, walletFile, walletDir, password, sigName, sigName2, fill)
+}
+
+// Notice is the one-time message about the move, for the operator.
+func (m *AddressMigration) Notice() string {
+	old := "(none)"
+	var zero [common.AddressLength]byte
+	if m.Old.ByteValue != zero {
+		old = m.Old.GetHex()
+	}
+	return fmt.Sprintf("WALLET ADDRESS CHANGED: this wallet file predates identity addresses; its address is now the identity of its two keys.\n"+
+		"  old address: %s\n  new address: %s\n  the file as it was is kept at %s\n"+
+		"Funds and registrations are tied to an address: use the new one from now on.", old, m.New.GetHex(), m.Backup)
+}

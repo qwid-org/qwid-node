@@ -78,11 +78,27 @@ const CatchUpGrace = 20 * time.Second
 // behind for at most this long per verified batch.
 const VerifiedBodyFetchLimit = 5 * time.Minute
 
-// maxVerifiedAheadBodies bounds verifiedAheadBodies: what one header request
-// (NumberOfHashesInBucket+1 blocks) of full blocks can list.
-func maxVerifiedAheadBodies() int {
+// MaxBatchBodies is how many transaction hashes one sync batch of full blocks
+// lists: a header request spans at most NumberOfHashesInBucket+1 heights
+// (syncService.headerRequestRange), each with at most MaxTransactionsPerBlock.
+// It bounds every per-batch body set: the verified-ahead bodies, the expected
+// bodies and the missing-transaction bookkeeping (stage 2C task 9).
+func MaxBatchBodies() int {
 	return int(NumberOfHashesInBucket+1) * int(MaxTransactionsPerBlock)
 }
+
+// SolicitedBodyWindow is how long a requested transaction body is expected,
+// and how long the D0 sweep keeps a stored solicited body that no block has
+// included since it was stored or its window last renewed (stage 2C task 9).
+const SolicitedBodyWindow = 10 * time.Minute
+
+// MaxSolicitedBodyLifetime caps renewals: a solicited body is kept at most
+// this long after it was first stored, however often its header is acted on
+// again; a later need fetches it again (stage 2C task 9, fix round 1).
+const MaxSolicitedBodyLifetime = 3 * SolicitedBodyWindow
+
+// maxVerifiedAheadBodies bounds verifiedAheadBodies: one batch.
+func maxVerifiedAheadBodies() int { return MaxBatchBodies() }
 
 var heightMutex sync.RWMutex
 var BlockMutex sync.Mutex

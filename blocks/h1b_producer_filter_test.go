@@ -25,7 +25,7 @@ func TestH1bProducerDropsOracleProofWithKeySupersededByParent(t *testing.T) {
 	h1Validator(t, v)
 	k2 := otherPrimaryKey(t)
 	parent := parentAt(t, 101)
-	if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, true); err != nil {
+	if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	stale := pricedNonce(t, v, 102, 0)
@@ -52,7 +52,7 @@ func TestH1bProducerDropsAttestationWithKeySupersededByParent(t *testing.T) {
 	k2 := otherPrimaryKey(t)
 	parent := parentAt(t, 101)
 	parent.BlockHash = common.Hash{0x11}
-	if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, true); err != nil {
+	if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	stale := attestationFor(t, v, 5, 102, parent.BlockHash)

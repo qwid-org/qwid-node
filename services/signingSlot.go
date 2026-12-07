@@ -36,9 +36,9 @@ func SigningSlot(addr common.Address, preferred bool, ownPrimary, ownSecondary [
 		return common.IsPaused2()
 	}
 	registered := func(primary bool) bool {
-		n, own := common.PubKeyLength2(false), ownSecondary
+		n, own := common.PubKeyLength2(), ownSecondary
 		if primary {
-			n, own = common.PubKeyLength(false), ownPrimary
+			n, own = common.PubKeyLength(), ownPrimary
 		}
 		if len(own) == 0 {
 			return false

@@ -10,7 +10,6 @@ import (
 	"net/rpc"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -145,10 +144,6 @@ func requestAccountAddress(operation string, payload []byte) (common.Address, bo
 	case "PEND":
 		// Optional: an address narrows the pools to that account's traffic.
 		carries = len(payload) == common.AddressLength
-	case "CHCK":
-		// The wallet's two account addresses, primary first. The first is the
-		// main address, which is the identity to authenticate against.
-		carries = len(payload) == 2*common.AddressLength
 	case "VOTE":
 		// The voter, followed by the two encryption blobs. Unlike the others
 		// this is not optional — see handleVOTE.
@@ -385,7 +380,11 @@ func (l *Listener) Send(lineBeg []byte, reply *[]byte) error {
 		}
 		guard := signatureBytes[:common.RPCGuardLength]
 		signatureBytes = signatureBytes[common.RPCGuardLength:]
-		signedMessage := append(common.BytesToLenAndBytes(line), guard...)
+		signedMessage, err := wallet.RPCSigningMessage(append(common.BytesToLenAndBytes(line), guard...))
+		if err != nil {
+			*reply = []byte("Invalid signature: " + err.Error())
+			return nil
+		}
 		primary := signatureBytes[0] == 0
 		signed := false
 		for _, pubKey := range candidateVerificationKeys(operation, byt, primary) {
@@ -441,10 +440,10 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleACCT(byt, reply)
 	case "MINE":
 		handleMINE(byt, reply)
-	case "CHCK":
-		handleCHECK(byt, reply)
 	case "ENCR":
 		handleENCR(byt, reply)
+	case "CHTG":
+		handleCHTG(reply)
 	case "VOTE":
 		handleVOTE(byt, reply)
 	case "DETS":
@@ -489,61 +488,14 @@ func handleWALL(line []byte, reply *[]byte) {
 	*reply = r
 }
 
-// handleCHECK reports whether an account's two scheme keys are registered
-// on-chain. The addresses come from the request — primary first, then secondary
-// — so a wallet other than the mining one learns about ITS OWN registration
-// rather than the node's. An empty payload still means the node's own wallet.
-func handleCHECK(line []byte, reply *[]byte) {
-	logger.GetLogger().Println(string(line))
-	*reply = nil
-
-	// The wire format still carries both addresses so existing callers keep
-	// working, but only the primary one is used: it IS the main address that
-	// both schemes' keys are registered under, and the secondary key is looked
-	// up by scheme length rather than by its own address (see below).
-	var primaryAddr []byte
-	if len(line) == 2*common.AddressLength {
-		primaryAddr = line[:common.AddressLength]
-	} else {
-		w := wallet.GetActiveWallet()
-		if w == nil {
-			*reply = []byte("no wallet loaded on this node; send the addresses to check")
-			return
-		}
-		primaryAddr = w.MainAddress.GetBytes()
-	}
-
-	// Ask the question the consensus paths ask: is there a key of the CURRENT
-	// scheme's length? LoadPubKey answers only "is anything stored at this
-	// address", which stays true after a signature-scheme change — the previous
-	// scheme's key is still there. CHECK then reported the secondary key as
-	// registered while blockCreation (which uses the length-aware lookup) kept
-	// falling back to the primary key, leaving the operator unable to pause the
-	// primary scheme and with no indication why.
-	//
-	// mainAddress is the primary account address: wallet.MainAddress is set to
-	// Account1.Address, and keys of both schemes are registered under it.
-	mainAddress := common.Address{}
-	if err := mainAddress.Init(primaryAddr); err != nil {
-		*reply = []byte("invalid primary address")
-		return
-	}
-
-	var missing []string
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, true, common.PubKeyLength(false)); err != nil {
-		missing = append(missing, fmt.Sprintf("Primary pubkey (%s, %d bytes) is not registered in blockchain. Please send transaction including primary PubKey to blockchain",
-			common.SigName(), common.PubKeyLength(false)))
-	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, false, common.PubKeyLength2(false)); err != nil {
-		missing = append(missing, fmt.Sprintf("Secondary pubkey (%s, %d bytes) is not registered in blockchain. Please send transaction including secondary PubKey to blockchain",
-			common.SigName2(), common.PubKeyLength2(false)))
-	}
-	// Report every missing key. The previous form assigned to *reply twice, so
-	// when both were missing the operator was told only about the secondary.
-	if len(missing) > 0 {
-		*reply = []byte(strings.Join(missing, "\n"))
-	}
-}
+// CHCK used to sit here. It answered whether an account's two scheme keys
+// were registered, looking them up under the first address of the request -
+// the primary key's id, which stage 2B made no longer an account's address
+// (an address is the identity of its two keys) - and told users to send a
+// transaction "including" the key, which consensus refuses (KEYS-09: a key
+// travels only in a key registration). No front end calls it any more: they
+// ask PUBA about the identity, and register keys with "Register key"
+// (keyactions). The operation is unknown now.
 
 // ESCR and MULT used to sit here. Both only logged their payload and returned
 // nothing — handleESCR's intended body was commented out — and nothing in the
@@ -561,14 +513,14 @@ func handleENCR(line []byte, reply *[]byte) {
 	logger.GetLogger().Println(string(line))
 	*reply = nil
 
-	enb1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused())
+	enb1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	if err != nil {
 		*reply = []byte(err.Error())
 		return
 	}
 	enb := common.BytesToLenAndBytes(enb1)
 
-	enb2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2())
+	enb2, err := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
 	if err != nil {
 		*reply = []byte(err.Error())
 		return
@@ -579,6 +531,18 @@ func handleENCR(line []byte, reply *[]byte) {
 	// two configs and ignore the rest.
 	enb = append(enb, common.ChainParamsBytes()...)
 	*reply = enb
+}
+
+// handleCHTG answers the node's ChainTag, 32 bytes: wallets fetch it (no
+// signature, they cannot sign before they have it) and bind every signature
+// to it. Unset, the answer is an error text, never 32 bytes.
+func handleCHTG(reply *[]byte) {
+	tag, err := common.ChainTag()
+	if err != nil {
+		*reply = []byte(err.Error())
+		return
+	}
+	*reply = append([]byte(nil), tag[:]...)
 }
 
 func handleHELO(line []byte, reply *[]byte) {
@@ -633,7 +597,7 @@ func handleMINE(line []byte, reply *[]byte) {
 // The node has exactly ONE vote: it is cast by its delegated account, weighted
 // by that account's stake (voting.SaveVotesEncryption1), and it travels inside
 // the nonce transaction the mining wallet signs. There is no per-account vote
-// to keep, so unlike CNCL, PEND and CHCK the address in the request is not a
+// to keep, so unlike CNCL and PEND the address in the request is not a
 // question to answer — it is the claim of who is voting, and the node casts the
 // vote only for the wallet it actually mines with.
 //
@@ -699,9 +663,7 @@ func handleGTBL(byt []byte, reply *[]byte) {
 		addr.Init(byt[:common.AddressLength])
 		coin := common.Address{}
 		coin.Init(byt[common.AddressLength : 2*common.AddressLength])
-		inputs := stateDB.BalanceOfFunc
-		ba := common.LeftPadBytes(addr.GetBytes(), 32)
-		inputs = append(inputs, ba...)
+		inputs := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(addr.GetBytes(), 32)...)
 
 		h := common.GetHeight()
 
@@ -727,23 +689,70 @@ func handleGTBL(byt []byte, reply *[]byte) {
 	}
 }
 
+// ltknCache is the LTKN reply built from the token records, with the
+// stateDB.TokenListGeneration it was built at (audit stage 2D, Task 5 review
+// M5): reading the registry takes one record read per token under the
+// EXCLUSIVE StateMutex, so a client polling LTKN would hold up block
+// application O(tokens) reads per call. The reply is rebuilt only when the
+// generation moved - a block persisted, a rewind, a discard, a token
+// registered (also in the open overlay of a sync batch) - and StateMutex is
+// held only while rebuilding. Concurrent callers wait on mu for one rebuild.
+var ltknCache struct {
+	mu    sync.Mutex
+	valid bool
+	gen   uint64
+	reply []byte // nil: no token registered (the reply is left as it is)
+}
+
+// ltknRebuilds counts the rebuilds of the LTKN reply (tests).
+var ltknRebuilds atomic.Int64
+
 func handleLTKN(line []byte, reply *[]byte) {
-	// Copied under the lock: the map is the live state's, and a token
-	// registered meanwhile used to be a concurrent map read and write (F-RPC-01).
-	newAccs := map[string]stateDB.TokenInfo{}
-	blocks.StateMutex.RLock()
-	for k, v := range blocks.State.GetAllRegisteredTokens() {
-		newAccs[hex.EncodeToString(k[:])] = v
-	}
-	blocks.StateMutex.RUnlock()
-	if len(newAccs) > 0 {
-		am, err := json.Marshal(newAccs)
+	ltknCache.mu.Lock()
+	defer ltknCache.mu.Unlock()
+	if !ltknCache.valid || ltknCache.gen != stateDB.TokenListGeneration() {
+		r, gen, err := buildLTKN()
 		if err != nil {
 			*reply = []byte(fmt.Sprint(err))
 			return
 		}
-		*reply = am
+		ltknCache.valid, ltknCache.gen, ltknCache.reply = true, gen, r
 	}
+	if ltknCache.reply != nil {
+		*reply = append([]byte(nil), ltknCache.reply...)
+	}
+}
+
+// buildLTKN reads the token registry (records persisted and in the open
+// overlay) and encodes it: a JSON object keyed by the hex address, keys in
+// sorted order, so equal states give equal bytes. It returns the
+// generation read together with the registry, under the same lock.
+func buildLTKN() ([]byte, uint64, error) {
+	ltknRebuilds.Add(1)
+	// Exclusively: every store call needs it, reads included (stage 2D); the
+	// records read stay out of the overlay.
+	blocks.StateMutex.Lock()
+	gen := stateDB.TokenListGeneration()
+	tokens, err := blocks.State.GetAllRegisteredTokens()
+	if derr := blocks.State.DropCleanReads(); err == nil {
+		err = derr
+	}
+	blocks.StateMutex.Unlock()
+	if err != nil {
+		return nil, 0, fmt.Errorf("cannot read the token registry: %w", err)
+	}
+	if len(tokens) == 0 {
+		return nil, gen, nil
+	}
+	newAccs := make(map[string]stateDB.TokenInfo, len(tokens))
+	for k, v := range tokens {
+		newAccs[hex.EncodeToString(k[:])] = v
+	}
+	am, err := json.Marshal(newAccs) // map keys are written sorted
+	if err != nil {
+		return nil, 0, err
+	}
+	return am, gen, nil
 }
 
 func handleADEX(byt []byte, reply *[]byte) {
@@ -1029,11 +1038,13 @@ func rejectUnacceptableTransactions(txs []transactionsDefinition.Transaction) er
 
 // checkOperatorIntent refuses a stake that intends to become the operator of
 // a delegated account other than the one this node runs (DELEGATED_ACCOUNT
-// in .env). The largest operational stake in a delegated account makes its
-// operator, so such a stake - easily sent by mistake, from a wallet whose
-// node runs another account - silently takes the account away from the node
-// that was producing for it, and nothing here would produce for it instead.
-// Becoming an operator on purpose means setting DELEGATED_ACCOUNT first.
+// in .env). The largest own operational stake in a delegated account is
+// recorded as its next operator and takes the account over
+// common.OperatorChangeDelayBlocks later (at once if it has none), so such a
+// stake - easily sent by mistake, from a wallet whose node runs another
+// account - takes the account away from the node that was producing for it,
+// and nothing here would produce for it instead. Becoming an operator on
+// purpose means setting DELEGATED_ACCOUNT first.
 //
 // This is a local guard against mistakes, not a consensus rule: the chain
 // cannot know any node's .env, and a stake sent through another node is not
@@ -1054,8 +1065,8 @@ func checkOperatorIntent(tx transactionsDefinition.Transaction, mine common.Addr
 	if err == nil {
 		ownText = fmt.Sprintf("%d", own)
 	}
-	return fmt.Errorf("staking with 'Intend to be an Operator' into delegated account %d, but this node runs delegated account %s (DELEGATED_ACCOUNT in .env): the largest operational stake becomes the account's operator, so this would take account %d away from the node producing for it. Stake without the operator flag, or set DELEGATED_ACCOUNT=%d first if this node is to operate it",
-		target, ownText, target, target)
+	return fmt.Errorf("staking with 'Intend to be an Operator' into delegated account %d, but this node runs delegated account %s (DELEGATED_ACCOUNT in .env): the largest own operational stake is recorded as the account's next operator and takes over %d blocks (~1 day) later - at once only when the account has no operator and no other staker's stake - so this would take account %d away from the node producing for it. Stake without the operator flag, or set DELEGATED_ACCOUNT=%d first if this node is to operate it",
+		target, ownText, common.OperatorChangeDelayBlocks, target, target)
 }
 
 // handleTRAN accepts a transaction batch from the local wallet.
@@ -1260,8 +1271,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	// could not attribute. A bare PEND still returns everything: wallets built
 	// before this change send one, and an empty list would read as "nothing
 	// pending".
+	//
+	// Each pool answers at most pendPerPool entries. A named account's are
+	// found in the WHOLE pool before that cap (stage 2C task 1, M-7): the
+	// first 50 entries filtered missed the account's pending transaction
+	// behind better-paying ones, and with it the wallets' in-flight guard.
+	const pendPerPool = 50
+	scan := pendPerPool
 	concerns := func(transactionsDefinition.Transaction) bool { return true }
 	if addr, named := requestAccountAddress("PEND", byt); named {
+		scan = common.MaxTransactionInPool
 		want := addr.GetBytes()
 		concerns = func(tx transactionsDefinition.Transaction) bool {
 			return bytes.Equal(tx.TxParam.Sender.GetBytes(), want) ||
@@ -1272,11 +1291,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	pendingTxs := []PendingTx{}
 
 	// Get from main pool
-	txs := transactionsPool.PoolsTx.PeekTransactions(50, 0)
+	txs := transactionsPool.PoolsTx.PeekTransactions(scan, 0)
+	found := 0
 	for _, tx := range txs {
+		if found >= pendPerPool {
+			break
+		}
 		if !concerns(tx) {
 			continue
 		}
+		found++
 		pendingTxs = append(pendingTxs, PendingTx{
 			Hash:      tx.Hash.GetHex(),
 			Sender:    tx.TxParam.Sender.GetHex(),
@@ -1293,11 +1317,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	// tx.Height + tx.TxData.EscrowTransactionsDelay, and that field is set only
 	// on a ModifyEscrow configuration transaction, so for an ordinary transfer
 	// it is zero and the key equals the transaction's own height.
-	for _, e := range transactionsPool.PoolTxEscrow.PeekEntries(50) {
+	found = 0
+	for _, e := range transactionsPool.PoolTxEscrow.PeekEntries(scan) {
 		tx := e.Transaction
+		if found >= pendPerPool {
+			break
+		}
 		if !concerns(tx) {
 			continue
 		}
+		found++
 		pendingTxs = append(pendingTxs, PendingTx{
 			Hash:      tx.Hash.GetHex(),
 			Sender:    tx.TxParam.Sender.GetHex(),
@@ -1314,11 +1343,16 @@ func handlePEND(byt []byte, reply *[]byte) {
 	// the multi-signature hash, so that query could never match and the wallet
 	// showed no pending multi-signature transactions at all. No MaturesAt
 	// here: a multisig transaction waits for co-signers, not for a height.
-	for _, e := range transactionsPool.PoolTxMultiSign.PeekEntries(50) {
+	found = 0
+	for _, e := range transactionsPool.PoolTxMultiSign.PeekEntries(scan) {
 		tx := e.Transaction
+		if found >= pendPerPool {
+			break
+		}
 		if !concerns(tx) {
 			continue
 		}
+		found++
 		entry := PendingTx{
 			Hash:      tx.Hash.GetHex(),
 			Sender:    tx.TxParam.Sender.GetHex(),
@@ -1377,6 +1411,9 @@ func handlePEER(byt []byte, reply *[]byte) {
 	*reply = result
 }
 
+// maxPUBAKeyIDs bounds the key ids one PUBA request asks about.
+const maxPUBAKeyIDs = 4
+
 func handlePUBA(line []byte, reply *[]byte) {
 	if len(line) < common.AddressLength {
 		*reply = []byte("{\"error\":\"invalid address length\"}")
@@ -1402,9 +1439,22 @@ func handlePUBA(line []byte, reply *[]byte) {
 		RecoveryPending string           `json:"recoveryPending,omitempty"`
 		SpareCommit     string           `json:"spareCommit,omitempty"`
 		SparePending    string           `json:"sparePending,omitempty"`
+		BoundElsewhere  []string         `json:"boundElsewhere,omitempty"`
 	}
 
 	resp := PubKeyResponse{}
+	// Key ids after the identity (wallet.PUBAPayload): those bound to ANOTHER
+	// identity, in force or voided (stage 2B, KEYS-01). Consensus never
+	// registers them for this one, so a wallet refuses to publish a reveal
+	// into one (recoveryplan). At most a wallet's two keys are asked about.
+	ids := line[common.AddressLength:]
+	for i := 0; i+common.AddressLength <= len(ids) && i < maxPUBAKeyIDs*common.AddressLength; i += common.AddressLength {
+		var id common.Address
+		if id.Init(ids[i:i+common.AddressLength]) == nil &&
+			pubkeys.BoundElsewhereAsOf(id, addr, pubkeys.NoHeightLimit) {
+			resp.BoundElsewhere = append(resp.BoundElsewhere, id.GetHex())
+		}
+	}
 	// Keys in force only: one a scheme break voided is of no use to the wallet.
 	addresses, err := pubkeys.LoadAddressesAsOf(addr, pubkeys.NoHeightLimit)
 	if err == nil {
@@ -1421,11 +1471,11 @@ func handlePUBA(line []byte, reply *[]byte) {
 	// superseded key is still registered and still flagged primary, so the slot
 	// looks occupied while nothing can actually verify a signature made under
 	// the new scheme — the UI reported "Registered" for a key the node could not
-	// use. Same mistake as handleCHECK once made.
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength(false)); err == nil {
+	// use. Same mistake as the retired CHCK once made.
+	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength()); err == nil {
 		resp.HasPrimary = true
 	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2(false)); err == nil {
+	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2()); err == nil {
 		resp.HasSecondary = true
 	}
 
@@ -1489,6 +1539,11 @@ func handleVALS(line []byte, reply *[]byte) {
 		TotalStaked      float64 `json:"totalStaked"`
 		StakerCount      int     `json:"stakerCount"`
 		IsOperational    bool    `json:"isOperational"`
+		// Stage 2C: a recorded operator change - the operator to be (all
+		// zeros: none) and the height of the first block it operates. Both
+		// absent when nothing is pending.
+		PendingOperatorAddress string `json:"pendingOperatorAddress,omitempty"`
+		PendingOperatorFrom    int64  `json:"pendingOperatorFrom,omitempty"`
 	}
 	type VALSResponse struct {
 		TotalStaked float64         `json:"totalStaked"`
@@ -1498,6 +1553,8 @@ func handleVALS(line []byte, reply *[]byte) {
 	totalStaked := account.GetStakedInAllDelegatedAccounts()
 
 	validators := []ValidatorInfo{}
+	// The operator of the next block: what this node would accept now.
+	nextHeight := common.GetHeight() + 1
 	account.StakingRWMutex.RLock()
 	for i := 1; i < 256; i++ {
 		stakers := account.StakingAccounts[i].AllStakingAccounts
@@ -1512,23 +1569,29 @@ func handleVALS(line []byte, reply *[]byte) {
 				activeStakers++
 			}
 		}
-		// The operator consensus selects (largest operational stake): the
-		// explorer matches block producers to validators by this address. Any
-		// operational staker - whichever the map handed out last - used to be
-		// named instead.
-		operatorAddr, hasOperator := account.OperatorOfLocked(i)
+		// The operator consensus stores for the next block (stage 2C,
+		// account.OperatorAt): the explorer matches block producers to
+		// validators by this address.
+		operatorAddr, hasOperator := account.OperatorOfLocked(i, nextHeight)
 		if sum == 0 {
 			continue
 		}
 		da := common.GetDelegatedAccountAddress(int16(i))
-		validators = append(validators, ValidatorInfo{
+		info := ValidatorInfo{
 			ID:               i,
 			DelegatedAddress: da.GetHex(),
 			OperatorAddress:  hex.EncodeToString(operatorAddr[:]),
 			TotalStaked:      account.Int64toFloat64(sum),
 			StakerCount:      activeStakers,
 			IsOperational:    hasOperator,
-		})
+		}
+		// A recorded change is never in force yet for the next block: it is
+		// promoted at the end of the block before it takes effect.
+		if pending, from, ok := account.PendingOperatorOfLocked(i); ok {
+			info.PendingOperatorAddress = hex.EncodeToString(pending[:])
+			info.PendingOperatorFrom = from
+		}
+		validators = append(validators, info)
 	}
 	account.StakingRWMutex.RUnlock()
 	// Marshal outside the lock — JSON encoding can be slow for large data sets.

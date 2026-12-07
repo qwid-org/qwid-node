@@ -175,3 +175,49 @@ func TestFirstCommitmentsOutsideOpeningMature(t *testing.T) {
 		t.Fatal("commitments set outside the opening did not mature")
 	}
 }
+
+// Stage 2B (KEYS-03): an opening puts the address-proven spare in force at
+// once and only RECORDS its recovery commitment as pending. The spare must
+// survive a break that voids the pending recovery commitment, the maturing of
+// a later pending change, and the account snapshot a rewind restores.
+func TestOpeningSpareIsInForceAndRecoveryPending(t *testing.T) {
+	var spare common.Address
+	spare.ByteValue = c(7)
+	var a Account
+	a.SetOpeningSpare(spare)
+	a.SetCommitments(c(7), c(1), 100, false)
+	if a.EffectiveSpareCommit(100) != c(7) {
+		t.Fatal("the address-proven spare is not in force at once")
+	}
+	if a.EffectiveRecoveryCommit(100+D-1) != z() || a.EffectiveRecoveryCommit(100+D) != c(1) {
+		t.Fatal("the opening's recovery commitment must mature like any change")
+	}
+
+	// A break before maturity voids C, never the spare.
+	addr := c(0x30)
+	a.Address = addr
+	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{addr: a}}
+	if n := VoidPendingRecoveryCommits(100 + 5); n != 1 {
+		t.Fatalf("voided %d, want 1", n)
+	}
+	b := Accounts.AllAccounts[addr]
+	if b.SpareCommit != c(7) || b.EffectiveSpareCommit(100+D) != c(7) || b.EffectiveRecoveryCommit(100+D) != z() {
+		t.Fatalf("after the break: spare %x recovery %x", b.EffectiveSpareCommit(100+D), b.EffectiveRecoveryCommit(100+D))
+	}
+
+	// A later change that sets only a recovery commitment keeps the spare
+	// when it matures; a zero is "unchanged", never a clear.
+	b.SetCommitments(z(), c(2), 200, false)
+	if b.EffectiveSpareCommit(200+D) != c(7) || b.EffectiveRecoveryCommit(200+D) != c(2) {
+		t.Fatal("a matured change cleared the address-proven spare")
+	}
+
+	// The spare is plain account state: it round-trips through a snapshot.
+	var r Account
+	if err := r.Unmarshal(b.Marshal()); err != nil {
+		t.Fatal(err)
+	}
+	if r.SpareCommit != c(7) {
+		t.Fatal("the opening spare did not survive a snapshot round trip")
+	}
+}

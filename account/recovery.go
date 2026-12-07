@@ -74,6 +74,38 @@ func (a *Account) SetCommitments(spare, c [common.AddressLength]byte, height int
 	a.SparePendingCommit, a.RecoveryPendingCommit, a.RecoveryPendingHeight = spare, c, height
 }
 
+// SetOpeningSpare puts the spare an opening registration names in force at
+// once (stage 2B, KEYS-03). The opening proved it: the identity's address is
+// IdentityAddress of the opening key and this spare's id, so no forged
+// opening can name another. Nothing clears it afterwards - promoteMatured
+// writes only non-zero commitments, VoidPendingRecoveryCommits touches only
+// the pending pair - so a break that voids the opening's pending recovery
+// commitment, or a later change maturing without a spare, leaves it; a rewind
+// restores it with the account snapshot.
+func (a *Account) SetOpeningSpare(spare common.Address) {
+	a.SpareCommit = spare.ByteValue
+}
+
+// OpenAccountCommitments applies an opening registration's commitments to
+// the account at addr: the spare in force at once (SetOpeningSpare) and, when
+// given, the recovery commitment c as a PENDING change at height with the
+// same spare - maturing after RecoveryCommitMaturityBlocks and voided by a
+// break before then, like every change.
+func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64) error {
+	AccountsRWMutex.Lock()
+	defer AccountsRWMutex.Unlock()
+	acc, ok := Accounts.AllAccounts[addr]
+	if !ok {
+		return fmt.Errorf("no account %x to open", addr)
+	}
+	acc.SetOpeningSpare(common.Address{ByteValue: spare, Primary: true})
+	if c != zeroCommit {
+		acc.SetCommitments(spare, c, height, false)
+	}
+	Accounts.AllAccounts[addr] = acc
+	return nil
+}
+
 // ConsumeRecoveryCommit: a reveal is authorised by S itself, so its next
 // recovery commitment needs no maturing. The spare commitment is untouched.
 func (a *Account) ConsumeRecoveryCommit(next [common.AddressLength]byte) {
@@ -109,7 +141,7 @@ func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte) error {
 }
 
 // VoidPendingRecoveryCommits runs when a block marks a signature scheme as
-// broken (blocks.schemeBroken). Pending commitments may have been written with
+// broken (blocks.brokenSlots). Pending commitments may have been written with
 // a key of that scheme, so only those that matured before the break survive
 // (promoted); the rest are dropped. Returns how many accounts lost some.
 func VoidPendingRecoveryCommits(height int64) int {

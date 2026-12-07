@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/user"
@@ -22,6 +24,34 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 	"golang.org/x/crypto/ssh/terminal"
 )
+
+var errGenesisMode = errors.New("genesis mode: no node asked")
+
+const usage = "usage: go run cmd/generateNewWallet/main.go [-genesis | <node_ip>]"
+
+// parseArgs reads the command line: -genesis (a wallet for a new genesis:
+// ask no node, use the default schemes) or the node to ask (default
+// 127.0.0.1), not both.
+func parseArgs(args []string) (nodeIP string, genesis bool, err error) {
+	nodeIP = "127.0.0.1"
+	ipGiven := false
+	for _, a := range args {
+		switch {
+		case a == "-genesis" || a == "--genesis":
+			genesis = true
+		case strings.HasPrefix(a, "-"):
+			return "", false, fmt.Errorf("unknown flag %q; %s", a, usage)
+		case ipGiven:
+			return "", false, fmt.Errorf("more than one node address; %s", usage)
+		default:
+			nodeIP, ipGiven = a, true
+		}
+	}
+	if genesis && ipGiven {
+		return "", false, fmt.Errorf("-genesis asks no node: give no node address with it; %s", usage)
+	}
+	return nodeIP, genesis, nil
+}
 
 func main() {
 	// Get the current user
@@ -55,15 +85,27 @@ func main() {
 	// Keys and the address must be those of the schemes the chain runs NOW.
 	// Ask the node (argument 1, default 127.0.0.1); without one, fall back to
 	// the built-in defaults - right only for a chain that never changed its
-	// schemes, e.g. when preparing a genesis.
-	nodeIP := "127.0.0.1"
-	if len(os.Args) > 1 {
-		nodeIP = os.Args[1]
+	// schemes. -genesis (preparing a new genesis) asks no node at all: a
+	// still-running node of the previous chain would answer with that chain's
+	// schemes (final review I3).
+	nodeIP, genesisMode, err := parseArgs(os.Args[1:])
+	if err != nil {
+		logger.GetLogger().Fatal(err)
 	}
 	defaultSig, defaultSig2 := common.SigName(), common.SigName2()
-	sigName, sigName2, primaryPaused, schemeErr := chainSchemes(nodeIP)
+	var sigName, sigName2 string
+	var primaryPaused bool
+	var schemeErr error
+	if genesisMode {
+		sigName, sigName2 = defaultSig, defaultSig2
+		schemeErr = errGenesisMode
+	} else {
+		sigName, sigName2, primaryPaused, schemeErr = chainSchemes(nodeIP)
+	}
 	online := schemeErr == nil
-	if online {
+	if genesisMode {
+		fmt.Printf("Genesis mode: no node asked; the default schemes %s / %s.\n", sigName, sigName2)
+	} else if online {
 		fmt.Printf("Chain signature schemes: %s (primary%s) / %s\n", sigName, map[bool]string{true: ", PAUSED", false: ""}[primaryPaused], sigName2)
 	} else {
 		sigName, sigName2 = defaultSig, defaultSig2
@@ -163,37 +205,16 @@ func main() {
 	w.SetPassword(string(password))
 	w.Iv = wallet.GenerateNewIv()
 
-	if err := w.SetMnemonic(mnemonic); err != nil {
-		logger.GetLogger().Fatal(err)
-	}
-
 	// A derivation failure here must stop everything: the operator has already
 	// been shown (or has already typed in) the recovery phrase and believes it
-	// backs a real wallet. Falling through with a zero-value account would
-	// silently write a wallet file for the zero address instead. Fatal exits
-	// non-zero before any file is created.
-	acc1, err := wallet.GenerateNewAccountFromSeed(w, w.SigName, true)
-	if err != nil {
+	// backs a real wallet. Fatal exits non-zero before any file is created.
+	var known func(common.Address) bool
+	if online {
+		known = knownOnChain
+	}
+	if err := buildWallet(os.Stdout, &w, mnemonic, mode == "2", schemeContext{defaultSig, defaultSig2}, known); err != nil {
 		logger.GetLogger().Fatalf("Can not create wallet, no file was written. Error %v", err)
 	}
-	acc2, err := wallet.GenerateNewAccountFromSeed(w, w.SigName2, false)
-	if err != nil {
-		logger.GetLogger().Fatalf("Can not create wallet, no file was written. Error %v", err)
-	}
-	w.Account1 = acc1
-	copy(w.Account1.EncryptedSecretKey, acc1.EncryptedSecretKey)
-	w.Account2 = acc2
-	copy(w.Account2.EncryptedSecretKey, acc2.EncryptedSecretKey)
-
-	if mode == "2" {
-		restoreIdentity(&w, online, primaryPaused, defaultSig, defaultSig2)
-	} else {
-		// A new identity takes its address from the LIVE scheme's key: while the
-		// primary is paused, an address from the primary key could open the
-		// account but never add its spare (wallet.SetMainAddressFromLiveScheme).
-		w.SetMainAddressFromLiveScheme(online && primaryPaused)
-	}
-	fmt.Println("Wallet address (identity):", w.MainAddress.GetHex())
 
 	folderPath := w.HomePath
 	err = os.MkdirAll(folderPath, 0700) // CW-H3: owner-only; matches StoreJSON's 0700 (MkdirAll won't chmod an existing dir)
@@ -216,63 +237,118 @@ func main() {
 	fmt.Printf("Write permission: %v\n", hasWritePermission)
 	fmt.Printf("Execute permission: %v\n", hasExecutePermission)
 
-	// Re-check right before the write. The guard above ran several prompts ago;
-	// this closes the window in which the file appeared in the meantime (another
-	// generator run, a restored backup) and would be destroyed by a confirmation
-	// that was never given for it.
-	if !overwriteConfirmed {
-		if _, statErr := os.Stat(walletFile); statErr == nil {
-			logger.GetLogger().Fatalf("file %s appeared while the wallet was being created and no overwrite was confirmed — nothing was written", walletFile)
-		}
-	}
-
-	err = w.StoreJSON()
-	if err != nil {
-		logger.GetLogger().Println(err)
-		return
+	if err := saveNewWallet(os.Stdout, &w, walletFile, overwriteConfirmed); err != nil {
+		logger.GetLogger().Fatalf("%v", err)
 	}
 
 	fmt.Printf("\nWallet address: %s\n", w.MainAddress.GetHex())
 }
 
+// saveNewWallet writes the new wallet to walletFile. Without a confirmed
+// overwrite an existing file is never touched (it may have appeared since the
+// first check, several prompts ago). With one, a copy of the old file is kept
+// next to it first (wallet<n>.json.pre-generate-<time>) and nothing is written
+// if the copy cannot be made: the old file may be the only copy of its keys.
+func saveNewWallet(out io.Writer, w *wallet.Wallet, walletFile string, overwriteConfirmed bool) error {
+	if !overwriteConfirmed {
+		if _, statErr := os.Stat(walletFile); statErr == nil {
+			return fmt.Errorf("file %s appeared while the wallet was being created and no overwrite was confirmed — nothing was written", walletFile)
+		}
+		return w.StoreJSON()
+	}
+	backup, err := w.StoreJSONReplacing("pre-generate")
+	if err != nil {
+		return fmt.Errorf("the old wallet file was not replaced: %w", err)
+	}
+	if backup != "" {
+		fmt.Fprintf(out, "The wallet file it replaced is kept at %s\n", backup)
+	}
+	return nil
+}
+
+// schemeContext is what the generator knows about the schemes: the build's
+// defaults, against which the schemes in force (the wallet's) are compared.
+type schemeContext struct {
+	defaultSig, defaultSig2 string
+}
+
+// buildWallet gives w its recovery phrase, derives both keys from it under
+// the wallet's schemes, whatever is paused, and sets the identity: for a new
+// wallet the identity of the two keys (stage 2B, common.IdentityAddress), for
+// a restore the identity the phrase owns on chain (restoreIdentity). known
+// is nil without a node. It prints the address - no node needed for that.
+func buildWallet(out io.Writer, w *wallet.Wallet, mnemonic []byte, restore bool, sch schemeContext, known func(common.Address) bool) error {
+	if err := w.SetMnemonic(mnemonic); err != nil {
+		return err
+	}
+	if err := w.GenerateIdentityAccounts(); err != nil {
+		return err
+	}
+	if restore {
+		restoreIdentity(out, w, sch, known)
+	}
+	fmt.Fprintln(out, "Wallet address (identity):", w.MainAddress.GetHex())
+	return nil
+}
+
+// restoreIdentity sets the identity a restored wallet signs as. The phrase
+// derives a key per scheme and slot, and an address is the identity of the
+// two keys of the schemes in force when the wallet was CREATED. After a
+// scheme replacement those are not the wallet's current keys, so a restore
+// under the current schemes alone gives another address (spec "Residuals":
+// the wallet file is the backup of the identity keys). With a node, look for
+// the identity of every pair of current and default schemes that the chain
+// knows; without one, or when none is known, keep the identity of the
+// current keys and say what that means.
+func restoreIdentity(out io.Writer, w *wallet.Wallet, sch schemeContext, known func(common.Address) bool) {
+	schemesChanged := w.SigName != sch.defaultSig || w.SigName2 != sch.defaultSig2
+	if known != nil {
+		if known(w.MainAddress) {
+			fmt.Fprintln(out, "Restored the on-chain identity of the two keys of the current schemes")
+			return
+		}
+		var cands []identityCandidate
+		for _, n1 := range uniqueNames(w.SigName, sch.defaultSig) {
+			for _, n2 := range uniqueNames(w.SigName2, sch.defaultSig2) {
+				k1, err1 := deriveAddress(w, n1, true)
+				k2, err2 := deriveAddress(w, n2, false)
+				if err1 != nil || err2 != nil {
+					continue
+				}
+				cands = append(cands, identityCandidate{keys: [2]common.Address{k1, k2}, label: n1 + " / " + n2})
+			}
+		}
+		if c, ok := chooseRestoredIdentity(identityCandidates(cands), known); ok {
+			w.SetIdentity(c.keys)
+			fmt.Fprintln(out, "Restored the on-chain identity of the keys of the schemes", c.label)
+			return
+		}
+		fmt.Fprintln(out, "WARNING: no identity of this phrase is registered on chain; using the identity of the two keys of the current schemes.")
+	} else {
+		fmt.Fprintln(out, "WARNING: no node to look the identity up; using the identity of the two keys of the schemes "+
+			w.SigName+" / "+w.SigName2+".")
+	}
+	if schemesChanged {
+		fmt.Fprintf(out, "WARNING: the chain's schemes (%s / %s) are not the defaults (%s / %s). An address is the identity of\n"+
+			"the keys of the schemes in force when the wallet was created: a wallet created before a scheme change has\n"+
+			"ANOTHER address than the one printed below, and restoring its phrase now cannot reproduce it. Restore the\n"+
+			"wallet FILE for that address (it keeps the identity keys); an identity that never registered a key cannot\n"+
+			"be found on chain by this tool.\n", w.SigName, w.SigName2, sch.defaultSig, sch.defaultSig2)
+	} else {
+		fmt.Fprintln(out, "If this wallet was created under other schemes, its address was another one: restore its wallet file instead.")
+	}
+}
+
+func uniqueNames(a, b string) []string {
+	if a == b {
+		return []string{a}
+	}
+	return []string{a, b}
+}
+
 // walletFilePath is the file StoreJSON writes for this wallet number. Kept next
 // to the overwrite guard so the guard can never end up checking a different path
 // than the one that is about to be written.
-// restoreIdentity sets the identity a restored wallet signs as. The phrase
-// derives a key per scheme and slot, and which of them an identity's address
-// came from depends on the schemes when it was created - so look for the one
-// the chain knows instead of assuming the primary key.
-func restoreIdentity(w *wallet.Wallet, online, primaryPaused bool, defaultSig, defaultSig2 string) {
-	cands := []identityCandidate{
-		{w.Account1.Address, w.SigName + " primary key"},
-		{w.Account2.Address, w.SigName2 + " spare key"},
-	}
-	for _, d := range []struct {
-		name    string
-		primary bool
-	}{{defaultSig, true}, {defaultSig2, false}} {
-		if a, err := deriveAddress(w, d.name, d.primary); err == nil {
-			cands = append(cands, identityCandidate{a, d.name + " key (default scheme)"})
-		}
-	}
-	cands = identityCandidates(cands)
-	if online {
-		if c, ok := chooseRestoredIdentity(cands, knownOnChain); ok {
-			w.MainAddress = c.addr
-			w.Account1.PublicKey.MainAddress = c.addr
-			w.Account2.PublicKey.MainAddress = c.addr
-			fmt.Println("Restored the on-chain identity whose address comes from the", c.label)
-			return
-		}
-		fmt.Println("WARNING: no identity of this phrase is registered on chain; treating it as a new one.")
-		w.SetMainAddressFromLiveScheme(primaryPaused)
-		return
-	}
-	fmt.Println("WARNING: no node to look the identity up; using the address of the primary key. If this wallet " +
-		"was created under other schemes, run the generator again with a reachable node.")
-	w.SetMainAddressFromLiveScheme(false)
-}
-
 func walletFilePath(homePath string, walletNumber int) string {
 	return filepath.Join(homePath, "wallet"+strconv.Itoa(walletNumber)+".json")
 }
@@ -313,10 +389,10 @@ func confirmOverwriteIfExists(in *bufio.Reader, walletFile string, walletNumber 
 
 	fmt.Printf("\n!!! WARNING: wallet number %d ALREADY EXISTS !!!\n", walletNumber)
 	fmt.Printf("File: %s\n", walletFile)
-	fmt.Println("Continuing will OVERWRITE this file. The keys stored in it will be")
-	fmt.Println("destroyed irreversibly — if this wallet was created before recovery")
-	fmt.Println("phrases existed, this file is the only copy of its keys and nothing")
-	fmt.Println("will rebuild them afterwards. The funds on it will be lost.")
+	fmt.Println("Continuing will REPLACE this file. A copy of it is kept next to it")
+	fmt.Println("(wallet<n>.json.pre-generate-<time>), but the node will no longer use")
+	fmt.Println("its keys - if this wallet was created before recovery phrases existed,")
+	fmt.Println("that copy is the only one of its keys. Keep it safe.")
 	fmt.Println("If you only meant to restore a wallet from a phrase, use a FREE number.")
 	fmt.Printf("\nTo overwrite, type exactly: %s\nOtherwise press Enter to abort.\n> ", overwriteConfirmationPhrase(walletNumber))
 
@@ -466,10 +542,15 @@ func knownOnChain(a common.Address) bool {
 	return err == nil && (keys.AnyPrimary || keys.AnySecondary)
 }
 
-// identityCandidate is an address the phrase may own, with where it comes from.
+// identityCandidate is an identity the phrase may own: the ids of its two
+// keys, with the schemes they come from.
 type identityCandidate struct {
-	addr  common.Address
+	keys  [2]common.Address
 	label string
+}
+
+func (c identityCandidate) addr() common.Address {
+	return common.IdentityAddress(c.keys[0], c.keys[1])
 }
 
 func identityCandidates(in []identityCandidate) []identityCandidate {
@@ -477,7 +558,7 @@ func identityCandidates(in []identityCandidate) []identityCandidate {
 	for _, c := range in {
 		dup := false
 		for _, o := range out {
-			if bytes.Equal(o.addr.GetBytes(), c.addr.GetBytes()) {
+			if o.addr().ByteValue == c.addr().ByteValue {
 				dup = true
 				break
 			}
@@ -489,21 +570,18 @@ func identityCandidates(in []identityCandidate) []identityCandidate {
 	return out
 }
 
-// chooseRestoredIdentity picks the candidate the chain already knows. Which key
-// an identity's address came from depends on the schemes when it was created
-// (the defaults, a later primary, or the live spare during a pause), so a
-// restore must find it rather than assume the first derived key.
+// chooseRestoredIdentity picks the candidate the chain already knows.
 func chooseRestoredIdentity(cands []identityCandidate, known func(common.Address) bool) (identityCandidate, bool) {
 	for _, c := range cands {
-		if known(c.addr) {
+		if known(c.addr()) {
 			return c, true
 		}
 	}
 	return identityCandidate{}, false
 }
 
-// deriveAddress is the address of the key the phrase yields for one scheme
-// and slot - a candidate identity.
+// deriveAddress is the id of the key the phrase yields for one scheme and
+// slot.
 func deriveAddress(w *wallet.Wallet, sigName string, primary bool) (common.Address, error) {
 	acc, err := wallet.GenerateNewAccountFromSeed(*w, sigName, primary)
 	if err != nil {

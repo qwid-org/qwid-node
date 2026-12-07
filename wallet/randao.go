@@ -16,7 +16,9 @@ const randaoSeedDomain = "QWID-RANDAO-seed-v1"
 //
 // The secret is the BIP39 seed when the wallet has a recovery phrase, which
 // survives signature-scheme changes, and the primary secret key otherwise.
-// A seed reveals nothing about either: it is a domain-separated hash.
+// A seed reveals nothing about either: it is a domain-separated hash,
+// H( LB(domain) || ChainTag || LB(secret) || height ), per network (stage 2A,
+// GENESIS-07) and refused while the ChainTag is unset.
 func (w *Wallet) RandaoSeed(height int64) ([]byte, error) {
 	if w == nil {
 		return nil, fmt.Errorf("no wallet")
@@ -31,7 +33,12 @@ func (w *Wallet) RandaoSeed(height int64) ([]byte, error) {
 	if len(secret) == 0 {
 		return nil, fmt.Errorf("wallet secret unavailable (locked or wiped)")
 	}
+	tag, err := common.ChainTag()
+	if err != nil {
+		return nil, err
+	}
 	b := common.BytesToLenAndBytes([]byte(randaoSeedDomain))
+	b = append(b, tag[:]...)
 	b = append(b, common.BytesToLenAndBytes(secret)...)
 	b = append(b, common.GetByteInt64(height)...)
 	h, err := common.CalcHashToByte(b)

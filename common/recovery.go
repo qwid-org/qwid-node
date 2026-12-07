@@ -36,6 +36,13 @@ const (
 	MaxProtectedReveals = 1000
 )
 
+// PolicyCancelMarker is the whole OptData of the transaction that cancels an
+// account's pending policy (stage 2C, spec section 4): sent to the sender
+// itself, amount 0, no key, no lock or policy fields
+// (transactionsDefinition.IsPolicyCancel). It differs from the escrow
+// cancellation prefix ("QWID_CANCEL_V1" followed by a hash).
+var PolicyCancelMarker = []byte("QWID_POLICY_CANCEL_V1")
+
 // RevealLaneGasShare is the declared gas the producer's reveal lane may take
 // of a block (one tenth of MaxGasUsagePerBlock); reveals past it compete by
 // price (KEYS-12).
@@ -49,6 +56,11 @@ var (
 	// RecoveryCommitAddress marks a commitment registration (P-05): the spare
 	// key's address and the recovery commitment travel in OptData.
 	RecoveryCommitAddress = recoveryAddress('C')
+	// KeyRegisterAddress marks a vouched key registration (stage 2B, KEYS-09):
+	// a key joins an identity on the signature of a registered live key of
+	// the identity together with the new key's proof of possession, which
+	// travels in OptData.
+	KeyRegisterAddress = recoveryAddress('K')
 )
 
 func recoveryAddress(kind byte) Address {
@@ -65,8 +77,28 @@ func recoveryAddress(kind byte) Address {
 func IsRecoveryAddress(a Address) bool {
 	return bytes.Equal(a.GetBytes(), RecoveryBindAddress.GetBytes()) ||
 		bytes.Equal(a.GetBytes(), RecoveryRevealAddress.GetBytes()) ||
-		bytes.Equal(a.GetBytes(), RecoveryCommitAddress.GetBytes())
+		bytes.Equal(a.GetBytes(), RecoveryCommitAddress.GetBytes()) ||
+		bytes.Equal(a.GetBytes(), KeyRegisterAddress.GetBytes())
 }
+
+// KeyPossessionMessage is what a key signs to prove it is held by whoever
+// registers it into identity (stage 2B, KEYS-09): H( LB("QWID-key-pop-v1") ||
+// ChainTag || identity(20) || keyID(20) ). Without it any registered key of an
+// identity could vouch somebody else's published key into it. An error while
+// the tag is unset.
+func KeyPossessionMessage(identity, keyID Address) ([]byte, error) {
+	tag, err := ChainTag()
+	if err != nil {
+		return nil, err
+	}
+	b := BytesToLenAndBytes([]byte(keyPossessionDomain))
+	b = append(b, tag[:]...)
+	b = append(b, identity.ByteValue[:]...)
+	b = append(b, keyID.ByteValue[:]...)
+	return CalcHashToByte(b)
+}
+
+const keyPossessionDomain = "QWID-key-pop-v1"
 
 func recoveryHash(size int, domain string, parts ...[]byte) ([]byte, error) {
 	var h hash.Hash
@@ -142,13 +174,20 @@ func RecoveryBindKey(identity Address, tag, payload [32]byte) [32]byte {
 }
 
 // AddressOpenMessage is what the old key signs when an account that never
-// registered a key is opened by revealing that key (the address is its hash):
-// the identity, the new key that joins it, and both commitments it starts
+// registered a key is opened by revealing that key (the address is the
+// identity of its id and a partner id the reveal names, which this message
+// need not cover: another partner makes another address): the identity, the new key that joins it, and both commitments it starts
 // with. The signature makes the reveal useless to anyone who merely knows the
 // old public key - for instance because it was published on another chain.
+// It is bound to the network by the ChainTag (stage 2A; it used to carry the
+// chain id, which every QWID network shares); an error while the tag is unset.
 func AddressOpenMessage(identity, newKey, next, spare Address) ([]byte, error) {
+	tag, err := ChainTag()
+	if err != nil {
+		return nil, err
+	}
 	return recoveryHash(32, "qwid-address-open", identity.GetBytes(), newKey.GetBytes(), next.GetBytes(), spare.GetBytes(),
-		GetByteInt64(int64(GetChainID())))
+		tag[:])
 }
 
 // AddressOpenPayload is the bind payload of an address opening: like

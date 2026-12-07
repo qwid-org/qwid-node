@@ -315,3 +315,35 @@ func (tp *TransactionPool) PruneDeadReveals(asOf int64, limit int) int {
 	}
 	return dropped
 }
+
+// PruneDeadKeyRegistrations drops, after block asOf has been applied, pooled
+// key-carrying transactions that can never verify again
+// (transactionsDefinition.KeyRegistrationDead, under the pause flags in
+// force) - at most limit are judged. Every node
+// runs it per block (blocks.afterBlockPoolCleanup), so such a registration
+// does not wait for this node to produce to leave (stage 2B final review I1).
+// Returns how many it dropped.
+func (tp *TransactionPool) PruneDeadKeyRegistrations(asOf int64, limit int) int {
+	tp.rwmutex.RLock()
+	var check []transactionsDefinition.Transaction
+	for _, tx := range tp.transactions {
+		if len(check) >= limit {
+			break
+		}
+		if len(tx.TxData.Pubkey.GetBytes()) > 0 && !tx.IsRecoveryReveal() {
+			check = append(check, tx)
+		}
+	}
+	tp.rwmutex.RUnlock()
+	dropped := 0
+	for _, tx := range check {
+		if transactionsDefinition.KeyRegistrationDead(tx, asOf, common.IsPaused(), common.IsPaused2()) != nil {
+			tp.DropTransactionByHash(tx.Hash.GetBytes())
+			dropped++
+		}
+	}
+	if dropped > 0 {
+		logger.GetLogger().Printf("dropped %d pooled key registration(s) that can no longer verify", dropped)
+	}
+	return dropped
+}

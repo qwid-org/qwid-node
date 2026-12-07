@@ -3,25 +3,32 @@ package services
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
-// checkBlockConsistency validates block `height` against what is on disk without
-// replaying it. A full re-verification is impossible here: CheckBlockAndTransactions
-// requires the in-memory account state of the parent (height-1), which at startup
-// is loaded at the tip, and it also removes the block's transactions from the pool
-// (see the RemoveAllTransactionsRelatedToBlock defer in blocks/processBlock.go).
+// checkBlockConsistencyWith validates block `height` against what is on disk
+// without replaying it. A full re-verification is impossible here: block
+// application (blocks.CheckBlockAndTransferFunds) requires the in-memory
+// account state of the parent (height-1), which at startup is loaded at the
+// tip.
 // Divergence from the network is not something a node can detect on its own
-// anyway - the sync service resolves that against live peers.
-func checkBlockConsistency(height int64) error {
+// anyway - the sync service resolves that against live peers. The EVM share
+// is decided through targets, one journal walk shared by every height
+// start-up tries (stage 2D, M4). An EVM error that is not a refusal (a read
+// failure, retried once by the walk; a broken store) wraps
+// errEVMStoreUnusable; a damaged journal wraps stateDB.ErrJournalStructure.
+func checkBlockConsistencyWith(height int64, targets *blocks.EVMRewindTargets) error {
 	if height <= 0 {
 		return nil
 	}
@@ -56,8 +63,7 @@ func checkBlockConsistency(height int64) error {
 	// state had been rewound under an in-flight block application, balances no
 	// longer add up to the supply the block declares, and every following block
 	// is rejected on that invariant with no way out. Detect it here so startup
-	// rewinds to the last height that does add up. Loading the snapshots is a
-	// side effect the caller relies on - see checkMainChain.
+	// rewinds to the last height that does add up.
 	delta, err := SupplyInvariantDelta(height)
 	if err != nil {
 		return fmt.Errorf("cannot check supply invariant at height %d: %w", height, err)
@@ -65,18 +71,29 @@ func checkBlockConsistency(height int64) error {
 	if delta != 0 {
 		return fmt.Errorf("stored state at height %d breaks the block-supply invariant by %d", height, delta)
 	}
-	// S9-03: DEX and EVM state are consensus state too, and the commit marker
-	// is written only after every snapshot of the height landed.
+	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
+	// its undo chain); its evmRoot comes from EM or the journal record above
+	// it - O(1) reads, no EVM state is loaded.
+	evmRoot, err := targets.Check(height)
+	if err != nil {
+		if !errors.Is(err, stateDB.ErrRewindRefused) {
+			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
+		}
+		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
+	}
+	// Loading the native snapshots is a side effect the caller relies on -
+	// see checkMainChain. S9-03: the commit marker is written only after
+	// every snapshot of the height landed.
+	if err := account.LoadAccounts(height); err != nil {
+		return fmt.Errorf("cannot load the accounts of height %d: %w", height, err)
+	}
+	if err := account.LoadStakingAccounts(height); err != nil {
+		return fmt.Errorf("cannot load the staking accounts of height %d: %w", height, err)
+	}
 	if err := account.LoadDexAccounts(height); err != nil {
 		return fmt.Errorf("no DEX snapshot for height %d: %w", height, err)
 	}
-	blocks.StateMutex.Lock()
-	_, err = blocks.State.LoadAtOrBelow(height)
-	blocks.StateMutex.Unlock()
-	if err != nil {
-		return fmt.Errorf("no EVM state for height %d: %w", height, err)
-	}
-	return blocks.VerifyStateCommit(height)
+	return blocks.VerifyStateCommitWithEVMRoot(height, evmRoot)
 }
 
 // activateWalletFromBlock selects the wallet matching the signature schemes the
@@ -100,6 +117,63 @@ func activateWalletFromBlock(height int64) {
 	wallet.SetActiveWallet(cw)
 }
 
+// errTipSchemesUnreadable: start-up could not install the signature schemes
+// of the block it starts from (stage 2C final, M-3). Going on would verify
+// under stale schemes and penalise honest relays; SetBlockHeightAfterCheck
+// stops the node instead.
+var errTipSchemesUnreadable = errors.New("cannot install the signature schemes of the tip block")
+
+// errChainHeightUnreadable: start-up could not read the height of the stored
+// chain (fix round 2, B). It says nothing about the chain, so it is never
+// answered with the offer to delete the database.
+var errChainHeightUnreadable = errors.New("cannot read the chain height")
+
+// errEVMStoreUnusable: start-up could not use the EVM state store - not open,
+// broken by a failed write, or a read failing twice (stage 2D, Task 7 fix
+// round 1) - or start-up's own rewind was refused or failed (final review
+// m-2), which leaves no height the state belongs to. Like errChainHeightUnreadable it says nothing about the chain:
+// no rewind is proposed and the database is never offered for deletion.
+var errEVMStoreUnusable = errors.New("cannot use the EVM state store")
+
+// errEVMJournalDamaged: the start-up walk met a damaged EVM undo journal
+// record between E and F. No height below it can be reached, so no deeper
+// rewind is tried; the operator runs the offline checker.
+var errEVMJournalDamaged = errors.New("the EVM undo journal is damaged")
+
+// startupStopMessage is the operator message for an error that stops
+// start-up without the delete-the-database prompt; ok is false for every
+// other error.
+func startupStopMessage(err error) (msg string, ok bool) {
+	switch {
+	case errors.Is(err, errEVMJournalDamaged):
+		return fmt.Sprint(err, " - the node stops. Run `go run ./cmd/checkEVMState` with the node stopped. ",
+			"If it reports it could not read the database, the storage is failing: fix the disk or restore the database, then start the node again. ",
+			"If it reports corruption, the EVM state cannot be trusted: delete the blockchain database (not the wallets) and resync, or restore a backup."), true
+	case errors.Is(err, errEVMStoreUnusable):
+		return fmt.Sprint(err, " - the node stops; the database may be sound, only unreadable right now. Check the disk and start the node again; ",
+			"if it keeps failing, run `go run ./cmd/checkEVMState` with the node stopped."), true
+	case errors.Is(err, errChainHeightUnreadable):
+		// Neither the wipe prompt nor genesis initialisation: the database
+		// may be sound, only unreadable right now.
+		return fmt.Sprint(err, " - the node stops; check the database and start it again."), true
+	case errors.Is(err, errTipSchemesUnreadable):
+		// Not the wipe prompt below: the database may be sound and the
+		// block only unreadable to this build.
+		return fmt.Sprint(err, " - the tip block is unreadable; the node will not run under stale signature schemes. Restore the database or resync."), true
+	}
+	return "", false
+}
+
+// lastStoredHeight reads the stored chain's height; a variable only so a test
+// can fail the read.
+var lastStoredHeight = blocks.LastHeightStoredInBlocks
+
+// readGenesisIndex reads the height index entry of block 0; a variable only
+// so a test can fail the read.
+var readGenesisIndex = func() ([]byte, bool, error) {
+	return database.MainDB.GetOptional(append(append([]byte{}, common.BlockByHeightDBPrefix[:]...), common.GetByteInt64(0)...))
+}
+
 // checkMainChain returns the height the node should start from. When the local
 // tip is inconsistent it rewinds up to common.MaxStartupRewind blocks to the
 // deepest consistent height; anything beyond that is left to the sync service.
@@ -108,42 +182,90 @@ func activateWalletFromBlock(height int64) {
 // with height -1 so a brand-new database falls through to genesis initialisation
 // in cmd/mining rather than prompting the operator.
 func checkMainChain() (int64, error) {
+	// Only a database WITHOUT block 0 is a fresh node (-1: cmd/mining runs
+	// genesis). A failed read, or a block 0 that is indexed but does not
+	// load, is a chain we cannot read right now: re-running genesis over it
+	// would overwrite its snapshots at 0 (final review m-3).
+	_, found, err := readGenesisIndex()
+	if err != nil {
+		return -1, fmt.Errorf("%w: reading the genesis block: %v", errChainHeightUnreadable, err)
+	}
+	if !found {
+		return -1, errors.New("cannot load genesis block: no block stored at height 0")
+	}
 	if _, err := blocks.LoadBlock(0); err != nil {
-		return -1, fmt.Errorf("cannot load genesis block: %w", err)
+		return -1, fmt.Errorf("%w: loading the genesis block: %v", errChainHeightUnreadable, err)
 	}
 
-	height, err := blocks.LastHeightStoredInBlocks()
+	height, err := lastStoredHeight()
 	if err != nil {
-		logger.GetLogger().Println(err)
+		// Before the genesis check below: a failed read is not a chain of
+		// height 0 whose genesis state is missing.
+		return -1, fmt.Errorf("%w: %v", errChainHeightUnreadable, err)
 	}
 	logger.GetLogger().Println("blocks.LastHeightStoredInBlocks() height: ", height)
 	if height <= 0 {
-		// Only the genesis block is stored - a fresh node. Nothing to check.
+		// Only the genesis block is stored - a fresh node. Its state must
+		// have been committed (stage 2D, fix round 1 M1): a crash between
+		// storing block 0 and the genesis persist leaves no SC+0, and
+		// genesis cannot be redone over the half-written state - the
+		// operator is asked to delete the database and start again.
+		if height == 0 {
+			if err := blocks.CanRewindEVMState(0); err != nil {
+				return 0, fmt.Errorf("the genesis block is stored but its state was never committed (a stop during genesis) - delete the blockchain database and start the node again: %w", err)
+			}
+		}
 		return height, nil
 	}
 
+	// Stage 2D (design sec. 7): nothing above the EVM store's E can be
+	// consistent - the walk starts at min(block tip, E).
+	blocks.StateMutex.Lock()
+	e := blocks.State.Height()
+	blocks.StateMutex.Unlock()
+	start := min(height, e)
+	if start < height {
+		logger.GetLogger().Println("the EVM state is persisted up to", e, "- the startup check starts there, below the block tip", height)
+	}
 	lowest := height - common.MaxStartupRewind
 	if lowest < 1 {
 		lowest = 1
 	}
-	for h := height; h >= lowest; h-- {
-		if err := checkBlockConsistency(h); err != nil {
+	targets, err := blocks.NewEVMRewindTargets()
+	if err != nil {
+		return -1, fmt.Errorf("%w: %v", errEVMStoreUnusable, err)
+	}
+	for h := start; h >= lowest; h-- {
+		if err := checkBlockConsistencyWith(h, targets); err != nil {
+			// A store that cannot be read, or a damaged journal, is not a
+			// reason to try lower heights: nothing below is reachable or
+			// judged any better, and a deeper rewind would drop blocks for
+			// a local fault.
+			if errors.Is(err, errEVMStoreUnusable) {
+				return -1, err
+			}
+			if errors.Is(err, stateDB.ErrJournalStructure) {
+				return -1, fmt.Errorf("%w: %v", errEVMJournalDamaged, err)
+			}
 			logger.GetLogger().Println("startup consistency check failed:", err)
 			continue
 		}
 		good := h
-		if good != height {
+		if good != height || good != e {
 			logger.GetLogger().Println("local chain tip inconsistent - rewinding from", height, "to", good)
-			ResetAccountsAndBlocksSync(good)
-			good = common.GetHeight()
+			landed, ok := rewindAtStartup(good)
+			if !ok {
+				return -1, fmt.Errorf("%w: the start-up rewind from %d to %d was refused or failed", errEVMStoreUnusable, height, good)
+			}
+			good = landed
 		} else {
 			// A block cut short by a crash may have changed the escrow and
 			// multisig pools without being stored (F3-07); a rewind does
 			// this itself.
 			transactionsPool.UndoPendingPoolsAbove(good)
 		}
-		if err := blocks.SetEncryptionFromBlock(good); err != nil {
-			logger.GetLogger().Println("cannot set encryption from block", good, ":", err)
+		if err := installTipSchemes(good); err != nil {
+			return good, err
 		}
 		activateWalletFromBlock(good)
 		return good, nil
@@ -155,17 +277,31 @@ func checkMainChain() (int64, error) {
 	}
 	logger.GetLogger().Println("no consistent chain tip within", common.MaxStartupRewind,
 		"blocks below", height, "- rewinding to", target, "and leaving the rest to sync")
-	ResetAccountsAndBlocksSync(target)
-	h := common.GetHeight()
-	if err := blocks.SetEncryptionFromBlock(h); err != nil {
-		logger.GetLogger().Println("cannot set encryption from block", h, ":", err)
+	h, ok := rewindAtStartup(target)
+	if !ok {
+		return -1, fmt.Errorf("%w: the start-up rewind from %d to %d was refused or failed", errEVMStoreUnusable, height, target)
+	}
+	if err := installTipSchemes(h); err != nil {
+		return h, err
 	}
 	activateWalletFromBlock(h)
 	return h, nil
 }
 
+// installTipSchemes installs the signature schemes of the stored block at
+// height, the one start-up continues from.
+func installTipSchemes(height int64) error {
+	if err := blocks.SetEncryptionFromBlock(height); err != nil {
+		return fmt.Errorf("%w %d: %v", errTipSchemesUnreadable, height, err)
+	}
+	return nil
+}
+
 func SetBlockHeightAfterCheck() {
 	height, err := checkMainChain()
+	if msg, stop := startupStopMessage(err); stop {
+		logger.GetLogger().Fatal(msg)
+	}
 	// height < 0 means there is no chain in the database at all - a brand-new
 	// node, which cmd/mining initialises from genesis. Only a database that has
 	// content but cannot be used reaches the destructive prompt below.

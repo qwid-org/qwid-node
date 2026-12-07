@@ -1,7 +1,14 @@
-// registerPubKey is an operator recovery tool: it registers a validator's
-// public key directly in the LOCAL node database, exactly as if a block-carried
-// announcement had been processed (blocks.StorePubKey + patricia trie).
+// registerPubKey is a DEVELOPMENT tool: it writes a public key directly into
+// the LOCAL node database (blocks.StorePubKey + patricia trie), outside
+// consensus. It refuses once the local chain holds any block above genesis
+// (stage 2B): a key written here has none of the records a registration
+// leaves (registration height and voucher slot, journal entry), so every rule
+// that reads them would see a height-0, non-voidable key that survives every
+// scheme break - and no other node has it. On a running chain the only way to
+// register a key is a registration transaction. "list" and "header" only
+// read, and work on any chain.
 //
+// Former use (before stage 2B, kept for a fresh development database only):
 // Use case: a node cannot verify another validator's blocks because that
 // validator's key for a newly voted-in signature scheme never propagated (the
 // pre-fix self-registration bug). Injecting the peer's public key unblocks
@@ -15,7 +22,7 @@
 // Usage (the node MUST be stopped - RocksDB allows one writer; operates on
 // $HOME/.qwid/db/blockchain of the CURRENT user):
 //
-//	go run cmd/registerPubKey/main.go <mainAddressHex> <pubKeyHex> <primary|secondary>
+//	go run cmd/registerPubKey/main.go [-dev] <mainAddressHex> <pubKeyHex> <primary|secondary>
 //	go run cmd/registerPubKey/main.go list <mainAddressHex>
 //
 // The owning node prints both values at startup (cmd/mining logs "MainAddress"
@@ -43,6 +50,13 @@ func main() {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
+	// -dev (first argument): the operator states this is a development
+	// database that is not a node of a running network.
+	dev := len(os.Args) > 1 && os.Args[1] == "-dev"
+	if dev {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	}
+
 	if len(os.Args) == 3 && os.Args[1] == "list" {
 		listKeys(os.Args[2])
 		return
@@ -52,7 +66,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 4 || (os.Args[3] != "primary" && os.Args[3] != "secondary") {
-		fmt.Println("usage: registerPubKey <mainAddressHex> <pubKeyHex> <primary|secondary>")
+		fmt.Println("usage: registerPubKey [-dev] <mainAddressHex> <pubKeyHex> <primary|secondary>")
 		fmt.Println("       registerPubKey list <mainAddressHex>")
 		fmt.Println("run only while the node is stopped")
 		os.Exit(2)
@@ -96,7 +110,23 @@ func main() {
 
 	database.InitDB()
 	defer database.CloseDB()
+	if reason := runningChainRefusal(blocks.LoadHashOfBlock); reason != "" {
+		fmt.Println(reason)
+		os.Exit(1)
+	}
+	if reason := networkNodeRefusal(os.Getenv("HEIGHT_OF_NETWORK"), dev); reason != "" {
+		fmt.Println(reason)
+		os.Exit(1)
+	}
 	pubkeys.InitTrie()
+
+	// One key, one identity (stage 2B, KEYS-01): a key whose record names
+	// another identity stays with it; rewriting the record here would leave
+	// the key in that identity's list under a record naming this one.
+	if pubkeys.BoundElsewhereAsOf(address, mainAddress, pubkeys.NoHeightLimit) {
+		fmt.Printf("refusing: key %s is bound to another identity - nothing was written\n", address.GetHex())
+		os.Exit(1)
+	}
 
 	if err := blocks.StorePubKey(pk); err != nil {
 		fmt.Println("StorePubKey failed:", err)
@@ -233,6 +263,34 @@ func listKeys(mainAddrHex string) {
 		}
 		fmt.Printf("%d: %s address %s - key length %d bytes\n", i, slot, a.GetHex(), len(pk.GetBytes()))
 	}
+}
+
+// runningChainRefusal refuses a local key write once the database holds a
+// block above genesis (see the package comment); hashAt reads the stored
+// block hash of a height.
+func runningChainRefusal(hashAt func(height int64) ([]byte, error)) string {
+	if h, err := hashAt(1); err == nil && len(h) > 0 {
+		return "refusing: this database holds a chain above genesis. registerPubKey is a development tool for a fresh " +
+			"database; on a running chain a key is registered only by a registration transaction (the key written here " +
+			"would count as registered at height 0, survive every scheme break, and exist on this node alone). Nothing was written"
+	}
+	return ""
+}
+
+// networkNodeRefusal refuses a local key write on a node configured for a
+// running network (HEIGHT_OF_NETWORK above 0 in its .env), even while its
+// database is still empty - it is about to sync that network - unless the
+// operator passed -dev.
+func networkNodeRefusal(heightOfNetwork string, dev bool) string {
+	if dev {
+		return ""
+	}
+	if h, err := strconv.ParseInt(strings.TrimSpace(heightOfNetwork), 10, 64); err == nil && h > 0 {
+		return "refusing: HEIGHT_OF_NETWORK is " + strconv.FormatInt(h, 10) + ", so this node belongs to a running network " +
+			"and its database will hold that chain. Keys are registered there by registration transactions. Pass -dev as the " +
+			"first argument only for a development database. Nothing was written"
+	}
+	return ""
 }
 
 // confirmLocalRegistration explains what a local registration does and

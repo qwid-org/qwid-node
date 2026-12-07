@@ -28,9 +28,12 @@ by `go test ./blocks/` rather than by the first person trying to deploy.
 
 ## Token registration
 
-`blocks.IsTokenToRegister` only treats deployed code as a token — and therefore
-as tradeable on the protocol DEX — when the creation bytecode contains all five
-selectors below. `contract.sol` is written to satisfy them; note that
+`transactionsDefinition.TokenShaped` only treats deployed code as a token — and
+therefore as tradeable on the protocol DEX — when the creation bytecode contains
+all five selectors below (`common.Selector*`); such a deployment's declared gas
+also carries the reserve for its three registration views, and it registers only
+when `name()` and `symbol()` pass the ABI string rule (1..64 bytes) and
+`decimals()` returns 0..18 (stage 2D). `contract.sol` is written to satisfy them; note that
 `transfer` takes `int64`, not the ERC-20 `uint256`, so its selector differs from
 the usual `a9059cbb`.
 

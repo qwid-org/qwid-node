@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // TestPendingSpendTracksAddAndRemove verifies the per-sender pending-spend
@@ -45,7 +46,7 @@ func TestCumulativeAdmissionCapsUnderfundedSender(t *testing.T) {
 	sAddr := common.EmptyAddress()
 	sender := sAddr.GetBytes()
 
-	const cost = int64(6)   // fee 5 + amount 1
+	const cost = int64(6)     // fee 5 + amount 1
 	const balance = int64(11) // like the 11 QWD account in the incident
 
 	admitted := 0
@@ -93,5 +94,44 @@ func TestClearDropsAllPendingAndAccounting(t *testing.T) {
 	}
 	if got := len(pool.PeekTransactions(100, 0)); got != 0 {
 		t.Fatalf("after Clear pool still returns %d transactions, want 0", got)
+	}
+}
+
+// releaseTx is specTx(marker, 5) turned into an unstake of amount (negative)
+// from delegated account 1.
+func releaseTx(marker byte, amount int64) transactionsDefinition.Transaction {
+	tx := specTx(marker, 5)
+	tx.TxData.Recipient = common.GetDelegatedAccountAddress(1)
+	tx.TxData.Amount = amount
+	_ = tx.CalcHashAndSet()
+	return tx
+}
+
+// Stage 2C (spec section 2): a pooled unstake or reward withdrawal may never
+// apply (pacing, rewards spent meanwhile), so it is no credit for the
+// sender's other pooled transactions. It counts as no spend once what it
+// releases covers its fee, and as the uncovered rest of its fee otherwise -
+// never as a negative reservation.
+func TestPendingSpendCountsNoCreditForReleases(t *testing.T) {
+	pool := NewTransactionPool(common.MaxTransactionInPool, 0)
+	sAddr := common.EmptyAddress()
+	sender := sAddr.GetBytes()
+
+	spend := specTx(1, 5) // fee 5 + amount 1
+	big := releaseTx(2, -1000)
+	small := releaseTx(3, -2) // releases less than its fee 5
+	for _, tx := range []transactionsDefinition.Transaction{spend, big, small} {
+		pool.AddTransaction(tx, tx.Hash)
+	}
+	if got := pool.PendingSpend(sender); got != 6+3 {
+		t.Fatalf("PendingSpend = %d, want %d: a pooled release counted as a credit", got, 6+3)
+	}
+	if got, ok := TxSpend(big); !ok || got != 0 {
+		t.Fatalf("TxSpend(unstake of 1000) = %d, %v; want 0, true", got, ok)
+	}
+	pool.RemoveTransactionByHash(big.Hash.GetBytes())
+	pool.RemoveTransactionByHash(small.Hash.GetBytes())
+	if got := pool.PendingSpend(sender); got != 6 {
+		t.Fatalf("after removing the releases PendingSpend = %d, want 6", got)
 	}
 }

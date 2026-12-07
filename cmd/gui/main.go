@@ -43,6 +43,12 @@ func main() {
 	if err != nil {
 		widgets.QMessageBox_Information(nil, "Warning", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 	}
+	// Stage 2A: the network every signature is bound to comes from the node.
+	// Without it the wallet still opens; signing is refused (and the fetch
+	// retried) until the node answers.
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		widgets.QMessageBox_Information(nil, "Warning", fmt.Sprint(err, " - signing is refused until the node answers"), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+	}
 	w := wallet.EmptyWallet(0, sigName, sigName2)
 
 	qtwidgets.MainWallet = &w

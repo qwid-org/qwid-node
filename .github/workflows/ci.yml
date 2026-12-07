@@ -76,15 +76,15 @@ jobs:
           cache: true
 
       - name: Provision node config for tests
-        # common.init-style config loader reads ~/.qwid/.env (and node startup
-        # reads the genesis config) and calls logger.Fatal if absent, so the
-        # wallet/voting tests need a real node config present — same files the
-        # README tells an operator to copy.
+        # common.init-style config loader reads ~/.qwid/.env and calls
+        # logger.Fatal if absent, so the wallet/voting tests need it present.
+        # The genesis copy is the shipped config (the public testnet's); tests
+        # that need a chain build their own configs.
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.qwid/genesis/config"
           cp .qwid/.env "$HOME/.qwid/.env"
-          cp genesis/config/genesis_internal_tests.json "$HOME/.qwid/genesis/config/genesis.json"
+          cp genesis/config/genesis.json "$HOME/.qwid/genesis/config/genesis.json"
 
       - name: Build and test (excluding Qt commands)
         env:

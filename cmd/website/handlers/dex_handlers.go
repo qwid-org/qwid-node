@@ -18,6 +18,9 @@ import (
 )
 
 func GetTokens(w http.ResponseWriter, r *http.Request) {
+	if !chainTagReady(w) {
+		return
+	}
 	reply := clientrpc.Call(SignMessage([]byte("LTKN")))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		JsonError(w, "Timeout", http.StatusGatewayTimeout)
@@ -44,6 +47,9 @@ var tokenDecimalsFunc = func(token common.Address) (uint8, error) {
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {
+	if !chainTagReady(w) {
+		return
+	}
 	tokenAddr := r.URL.Query().Get("token")
 	if tokenAddr == "" {
 		JsonError(w, "Token address required", http.StatusBadRequest)
@@ -234,7 +240,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	// scheme the node has since paused, and every such transaction is rejected.
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
-	if err := tx.Sign(wl, primary); err != nil {
+	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -387,7 +393,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	// scheme the node has since paused, and every such transaction is rejected.
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
-	if err := tx.Sign(wl, primary); err != nil {
+	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}

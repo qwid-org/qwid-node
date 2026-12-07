@@ -1,6 +1,8 @@
 package transactionServices
 
 import (
+	"bytes"
+
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/pubkeys"
@@ -41,6 +43,9 @@ func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
 	if len(sig) < 2 {
 		return true
 	}
+	if badKeyPossession(t) {
+		return true
+	}
 	primary := sig[0] == 0
 	scheme := common.SigName()
 	if !primary {
@@ -68,10 +73,50 @@ func intrinsicVerifyFailure(t transactionsDefinition.Transaction) bool {
 	if len(candidates) == 0 {
 		return false // a key this node does not know: state
 	}
+	// The message Verify checks (stage 2A): on the bare hash every honest
+	// transaction would look intrinsically broken. Without a tag nothing can
+	// be judged, and our own state is no fault of the source.
+	msg, err := common.SigningMessage(common.KindTx, t.Hash.GetBytes())
+	if err != nil {
+		return false
+	}
 	for _, key := range candidates {
-		if wallet.Verify(t.Hash.GetBytes(), sig, key, common.SigName(), common.SigName2(), false, false) {
+		if wallet.Verify(msg, sig, key, common.SigName(), common.SigName2(), false, false) {
 			return false
 		}
 	}
 	return true
+}
+
+// badKeyPossession reports a transaction to the key-register address whose
+// proof of possession is missing or does not verify (stage 2B, KEYS-09): like
+// a bad signature it depends on the transaction's bytes alone. A key whose
+// length fits no scheme in force here is not judged: a node behind a scheme
+// change does not know the scheme it was made under.
+func badKeyPossession(t transactionsDefinition.Transaction) bool {
+	if !bytes.Equal(t.TxData.Recipient.GetBytes(), common.KeyRegisterAddress.GetBytes()) {
+		return false
+	}
+	pk := t.TxData.Pubkey
+	if len(pk.GetBytes()) == 0 || len(t.TxData.OptData) < 2 {
+		return true
+	}
+	scheme := common.SigName()
+	if !pk.Primary {
+		scheme = common.SigName2()
+	}
+	if expLen, err := oqs.PubKeyLength(scheme); err != nil || expLen != len(pk.GetBytes()) {
+		return false
+	}
+	// The message the proof signs cannot be formed without the ChainTag:
+	// that is this node's state, no fault of the source - as on the
+	// signature path above.
+	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	if err != nil {
+		return false
+	}
+	if _, err := common.KeyPossessionMessage(t.GetSenderAddress(), keyID); err != nil {
+		return false
+	}
+	return t.KeyPossessionRefusal(common.SigName(), common.SigName2()) != nil
 }

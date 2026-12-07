@@ -55,38 +55,6 @@ func CheckQuotationAndRetainString(base string) (string, bool) {
 	return base, false
 }
 
-// GetStringFromSCBytes decodes an ABI-style dynamic string return value.
-//
-// The input is CONTRACT-CONTROLLED: it is whatever bytes a deployed contract
-// chose to return from a metadata call, so nothing about its shape can be
-// assumed. The previous version sliced [startIndex:+32] and then
-// [startIndex+64 : +64+length] with the length itself read from those bytes —
-// a return that was short, or declared an oversized length, panicked every
-// validator applying the block (QWID-2026-09), turning one user deployment
-// into a deterministic chain halt. Malformed input now decodes to "", which
-// is deterministic across nodes and simply registers the token with an empty
-// name rather than deciding block validity.
-func GetStringFromSCBytes(code []byte, startIndex uint) string {
-	if uint64(startIndex)+32 > uint64(len(code)) {
-		return ""
-	}
-	o1 := code[startIndex : startIndex+32]
-	l := GetUintFromSCByte(o1)
-	// Cap the declared length before doing arithmetic with it: the value is a
-	// full 64-bit integer chosen by the contract, so unchecked addition could
-	// overflow as well as overrun.
-	const maxSCString = 4096
-	if l > maxSCString {
-		return ""
-	}
-	start := uint64(startIndex) + 64
-	end := start + uint64(l)
-	if end > uint64(len(code)) {
-		return ""
-	}
-	return string(code[start:end])
-}
-
 func RoundCoin(v float64) float64 {
 	return math.Round(v*math.Pow10(int(Decimals))) * math.Pow10(-int(Decimals))
 }

@@ -8,7 +8,7 @@ import (
 
 func TestTokenInfoJSONRoundTripsInvalidUTF8(t *testing.T) {
 	sym := strings.Repeat("a", 30) + "\xe2\x82" // a multibyte rune cut in two
-	in := TokenInfo{Name: "\xff\xfeabc", Symbols: sym, Decimals: 8}
+	in := TokenInfo{Name: "\xff\xfeabc", Symbols: sym, Decimals: 8, RegHeight: 7}
 	b, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)

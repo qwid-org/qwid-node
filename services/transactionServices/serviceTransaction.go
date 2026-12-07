@@ -232,7 +232,10 @@ func SendGT(ip [4]byte, txsHashes [][]byte, syncPre string) {
 	if syncPre == "st" {
 		// Live recovery (AUD-FINAL I2): the answers come back as tx and are
 		// stored past the full-pool guard only for hashes asked for here.
-		expectLiveBodies(txsHashes)
+		// The set is capped: what it refuses is not asked for this time.
+		if txsHashes = expectLiveBodies(txsHashes); len(txsHashes) == 0 {
+			return
+		}
 	}
 	transactionMsg, err := GenerateTransactionMsgGT(txsHashes, []byte(syncPre), topic)
 	if err != nil {

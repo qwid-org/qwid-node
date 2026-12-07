@@ -45,7 +45,7 @@ func proofVotes(tx *transactionsDefinition.Transaction) (vote1, vote2 []byte, er
 
 // tallyEncryptionVotes sums the stake of the proofs voting for exactly want
 // in the given slot. A proof without readable vote data simply does not vote.
-// counts says whether a proof's vote counts (proofCounts: pause gate, second
+// counts says whether a proof's vote counts (ProofCounts: pause gate, second
 // signature); nil counts every proof.
 func tallyEncryptionVotes(proofs [][]byte, primary bool, want []byte, decode verifiedDecoder, stakeOf func(id int) int64, counts func(*transactionsDefinition.Transaction) bool) (int64, error) {
 	staked := int64(0)
@@ -160,6 +160,12 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool) (bo
 		return false, fmt.Errorf("both slots cannot hold %q", next.SigName)
 	}
 	if next.SigName != cur.SigName {
+		// A key's slot is told by its length (common.PubKeyInSlots, GOV-04):
+		// a scheme of the other slot's key length would leave one slot's keys
+		// unregistrable. A rule from genesis, which refuses such defaults.
+		if sameKeyLength(next.SigName, other.SigName) {
+			return false, fmt.Errorf("replacement scheme %q has the public-key length of %q in the other slot", next.SigName, other.SigName)
+		}
 		if !cur.IsPaused {
 			return false, fmt.Errorf("pause %q before replacing it with %q", cur.SigName, next.SigName)
 		}
@@ -209,6 +215,129 @@ func isUnpause(cur, next oqs.ConfigEnc) bool {
 	return next.SigName == cur.SigName && cur.IsPaused && !next.IsPaused
 }
 
+// isSpareReplacement reports whether next replaces the scheme of the spare
+// slot.
+func isSpareReplacement(cur, next oqs.ConfigEnc, primary bool) bool {
+	return !primary && next.SigName != cur.SigName
+}
+
+// checkEncryptionSlotChanges validates both header slots against the parent
+// (checkEncryptionChangeShape) and reports which change, in slot order. A
+// block changes at most one slot (KEYS-13): today's shape rules judge each
+// slot against the parent alone, so a block could pause the live primary
+// (one third of the stake) and replace the spare (two thirds) at once - the
+// new spare then the only live scheme, and nobody holding a key of it. And a
+// spare replacement is valid only while the primary is live, in the parent
+// and in the block itself.
+func checkEncryptionSlotChanges(newBlock, lastBlock Block) ([2]bool, error) {
+	var changed [2]bool
+	for i, primary := range []bool{true, false} {
+		slot := newBlock.GetHeader().Encryption1
+		if !primary {
+			slot = newBlock.GetHeader().Encryption2
+		}
+		c, err := checkEncryptionChangeShape(slot, lastBlock, primary)
+		if err != nil {
+			return changed, fmt.Errorf("encryption %d: %w", i+1, err)
+		}
+		changed[i] = c
+	}
+	if changed[0] && changed[1] {
+		return changed, fmt.Errorf("a block changes at most one signature-scheme slot: this one changes both")
+	}
+	if changed[1] {
+		cur, err := parentSlotConfig(lastBlock, false)
+		if err != nil {
+			return changed, err
+		}
+		next, err := oqs.FromBytesToEncryptionConfig(newBlock.GetHeader().Encryption2)
+		if err != nil {
+			return changed, err
+		}
+		primary, err := parentSlotConfig(lastBlock, true)
+		if err != nil {
+			return changed, err
+		}
+		// Unreachable behind checkEncryptionChangeShape, which already
+		// refuses replacing a live spare (the spare is live exactly while the
+		// primary is paused); kept so the rule stands on its own here.
+		if isSpareReplacement(cur, next, false) && primary.IsPaused {
+			return changed, fmt.Errorf("the spare %q can be replaced only while the primary %q is live", cur.SigName, primary.SigName)
+		}
+	}
+	return changed, nil
+}
+
+// checkSpareReplacementKeyQuorum: replacing the spare breaks slot 2
+// (KEYS-13), voiding every key vouched for by a spare signature within a
+// maturity period - which is how a new primary key arrives after a primary
+// replacement (it starts paused; the spare vouches for it). If the operators
+// holding most of the stake sign with such keys, nobody can sign the next
+// blocks and no transaction can repair it: the chain halts. So a spare
+// replacement needs two thirds of the stake to sit with operators holding a
+// key of the live primary, in force as of the parent, that a slot-2 break at
+// this block does not void (hasSurvivingKey). Until then the vote is refused:
+// governance waits until the re-keyed validators' keys are a maturity period
+// old or registered again through a path that is not voidable.
+func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, total int64,
+	stakeAndOperator func(id int) (int64, common.Address),
+	hasSurvivingKey func(op common.Address, primary bool, keyLen int) bool) error {
+	next, err := oqs.FromBytesToEncryptionConfig(want)
+	if err != nil {
+		return err
+	}
+	cur, err := parentSlotConfig(parent, primary)
+	if err != nil {
+		return err
+	}
+	if !isSpareReplacement(cur, next, primary) {
+		return nil
+	}
+	live, err := parentSlotConfig(parent, true)
+	if err != nil {
+		return err
+	}
+	if total <= 0 {
+		return fmt.Errorf("refusing to replace the spare %q: nothing is staked", cur.SigName)
+	}
+	withKeys := int64(0)
+	for id := 1; id < 256; id++ {
+		staked, op := stakeAndOperator(id)
+		if staked > 0 && hasSurvivingKey(op, true, live.PubKeyLength) {
+			withKeys += staked
+		}
+	}
+	if withKeys*3 < total*2 {
+		return fmt.Errorf("refusing to replace the spare %q: operators holding only %d of %d staked hold a key of the live primary %q that the replacement does not void, two thirds are needed - "+
+			"a primary key registered with a spare signature within the last %d blocks is voided by it; wait until such keys are that old",
+			cur.SigName, withKeys, total, live.SigName, common.RecoveryCommitMaturityBlocks)
+	}
+	return nil
+}
+
+// operatorHasKeySurvivingSpareBreak answers, from the registry as of the
+// parent, whether an operator holds a key a slot-2 break at breakHeight does
+// not void.
+func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, bool, int) bool {
+	return func(op common.Address, primary bool, keyLen int) bool {
+		return pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+	}
+}
+
+// checkSchemeChangeKeyQuorums runs the stake quorums of a scheme change: an
+// un-pause (checkUnpauseKeyQuorum) and a spare replacement
+// (checkSpareReplacementKeyQuorum), against the parent's staking state.
+func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, height int64) error {
+	total := account.GetStakedInEligibleDelegatedAccounts(height)
+	parentHeight := parent.GetHeader().Height
+	if err := checkUnpauseKeyQuorum(want, parent, primary, total,
+		stakeAndOperatorOfDelegated(height), operatorHasKeyAsOf(parentHeight)); err != nil {
+		return err
+	}
+	return checkSpareReplacementKeyQuorum(want, parent, primary, total,
+		stakeAndOperatorOfDelegated(height), operatorHasKeySurvivingSpareBreak(parentHeight, height))
+}
+
 // checkUnpauseKeyQuorum: un-pausing a scheme makes it the one every following
 // block and transaction must be signed with, and pauses the other. If the
 // operators holding most of the stake have no key of it yet, nobody can sign
@@ -247,16 +376,22 @@ func checkUnpauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	return nil
 }
 
-// stakeAndOperatorOfDelegated counts only delegated accounts that can vote,
-// like the total it is weighed against (GetStakedInEligibleDelegatedAccounts).
-func stakeAndOperatorOfDelegated(id int) (int64, common.Address) {
-	var a common.Address
-	if !account.IsEligibleDelegatedAccount(id) {
-		return 0, a
+// stakeAndOperatorOfDelegated counts only delegated accounts that can vote in
+// the block at height, like the total it is weighed against
+// (GetStakedInEligibleDelegatedAccounts), each with its operator for that
+// block (account.OperatorAt, stage 2C): the whole account's stake, even when
+// the operator itself holds none. An account without an operator cannot vote
+// and counts 0.
+func stakeAndOperatorOfDelegated(height int64) func(id int) (int64, common.Address) {
+	return func(id int) (int64, common.Address) {
+		var a common.Address
+		if !account.IsEligibleDelegatedAccount(id, height) {
+			return 0, a
+		}
+		_, staked, op := account.GetStakedInDelegatedAccount(id, height)
+		_ = a.Init(op.Address[:])
+		return staked, a
 	}
-	_, staked, op := account.GetStakedInDelegatedAccount(id)
-	_ = a.Init(op.Address[:])
-	return staked, a
 }
 
 // operatorHasKeyAsOf answers from the key registry as of the parent block, so
@@ -269,33 +404,39 @@ func operatorHasKeyAsOf(asOf int64) func(common.Address, bool, int) bool {
 }
 
 func stakeOfDelegated(id int) int64 {
-	_, staked, _ := account.GetStakedInDelegatedAccount(id)
-	return staked
+	return account.StakedInDelegatedAccount(id)
 }
 
 // VerifyEncryptionVotes rejects a block whose header changes a signature
 // scheme without enough stake voting for it in the block's own proofs. It
 // must run against the parent's staking snapshot (VerifyStakeDependent).
 func VerifyEncryptionVotes(newBlock, lastBlock Block) error {
-	for _, primary := range []bool{true, false} {
+	changed, err := checkEncryptionSlotChanges(newBlock, lastBlock)
+	if err != nil {
+		return err
+	}
+	for i, primary := range []bool{true, false} {
+		if !changed[i] {
+			continue
+		}
 		want := newBlock.GetHeader().Encryption1
 		if !primary {
 			want = newBlock.GetHeader().Encryption2
 		}
-		changed, err := checkEncryptionChangeShape(want, lastBlock, primary)
-		if err != nil {
+		// The producer's own key (pause, un-pause, spare replacement), here
+		// against the registry after the parent's registrations and breaks.
+		// CheckBaseBlock runs it too, but only as a precheck: in batched sync
+		// it sees the registry from before the batch, without the breaks of
+		// the batch's earlier blocks (CLAUDE.md, H1).
+		if err := checkPauseLeavesRegisteredKey(newBlock, lastBlock, want, primary); err != nil {
 			return err
-		}
-		if !changed {
-			continue
 		}
 		if err := encryptionChangeAuthorised(newBlock.BaseBlock.OracleProofs, lastBlock, want, primary,
-			newBlock.GetHeader().Height, account.GetStakedInEligibleDelegatedAccounts(), decodeProof, stakeOfDelegated,
-			func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, lastBlock) }); err != nil {
+			newBlock.GetHeader().Height, account.GetStakedInEligibleDelegatedAccounts(newBlock.GetHeader().Height), decodeProof, stakeOfDelegated,
+			func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {
 			return err
 		}
-		if err := checkUnpauseKeyQuorum(want, lastBlock, primary, account.GetStakedInEligibleDelegatedAccounts(),
-			stakeAndOperatorOfDelegated, operatorHasKeyAsOf(lastBlock.GetHeader().Height)); err != nil {
+		if err := checkSchemeChangeKeyQuorums(want, lastBlock, primary, newBlock.GetHeader().Height); err != nil {
 			return err
 		}
 	}
@@ -313,8 +454,11 @@ var errNoChange = fmt.Errorf("no change from the parent's config")
 
 // EncryptionChangeRefusal says why a producer may not put want into its
 // header, or nil if it may. It runs every rule validators apply to a scheme
-// change - shape, votes, the un-pause stake quorum and the producer's own key
-// (operator) - and the staking state must be the parent's.
+// change to one slot - shape, votes, the un-pause and spare-replacement stake
+// quorums and the producer's own key (operator) - and the staking state must
+// be the parent's. That a block changes at most one slot
+// (checkEncryptionSlotChanges) is the caller's to keep: it adopts at most one
+// change (services.ownSchemeVotes).
 func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) error {
 	changed, err := checkEncryptionChangeShape(want, lastBlock, primary)
 	if errors.Is(err, errAliasedEncryption) {
@@ -332,15 +476,23 @@ func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, prim
 	if err := checkPauseLeavesRegisteredKey(asBuilt, lastBlock, want, primary); err != nil {
 		return err
 	}
-	total := account.GetStakedInEligibleDelegatedAccounts()
+	total := account.GetStakedInEligibleDelegatedAccounts(height)
 	if err := encryptionChangeAuthorised(proofs, lastBlock, want, primary, height,
 		total, decodeProof, stakeOfDelegated,
-		func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, lastBlock) }); err != nil {
+		func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {
 		return err
 	}
-	return checkUnpauseKeyQuorum(want, lastBlock, primary, total,
-		stakeAndOperatorOfDelegated, operatorHasKeyAsOf(lastBlock.GetHeader().Height))
+	return checkSchemeChangeKeyQuorums(want, lastBlock, primary, height)
 }
 
 // IsNoChange reports whether a refusal only means the vote equals the parent.
 func IsNoChange(err error) bool { return err == errNoChange }
+
+// sameKeyLength reports whether schemes a and b have one public-key length,
+// or either is unknown to liboqs (refused all the same: its length cannot be
+// told apart).
+func sameKeyLength(a, b string) bool {
+	la, errA := oqs.PubKeyLength(a)
+	lb, errB := oqs.PubKeyLength(b)
+	return errA != nil || errB != nil || la == lb
+}

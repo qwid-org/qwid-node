@@ -11,6 +11,7 @@ import (
 	vm "github.com/qwid-org/qwid-node/core/evm"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/core/types"
+	"github.com/qwid-org/qwid-node/database"
 	loggerMain "github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -48,6 +49,9 @@ func evmTransfer(db vm.StateDB, from, to common.Address, amount *big.Int) {
 func isContractCallTx(tx transactionsDefinition.Transaction, senderAcc account.Account, height int64) bool {
 	if _, ok := tx.CancellationTarget(); ok {
 		return false
+	}
+	if transactionsDefinition.IsPolicyCancel(tx) {
+		return false // a protocol marker, not EVM input (stage 2C)
 	}
 	if len(tx.TxData.OptData) == 0 {
 		return false
@@ -139,40 +143,34 @@ func isEVMExecutionError(err error) bool {
 	return false
 }
 
+// InitStateDB binds State to the EVM store over the node's database and
+// reads EM only (design sec. 7): no EM is the empty state before genesis.
+// Without a database it stops the node through EVMStateFatal - a node never
+// runs its EVM state in memory. Tests opt into a memory backend through
+// the test hook (evmStateTesthook.go), and only while no database
+// is open.
 func InitStateDB() {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	State = stateDB.CreateStateDB()
-	// Phase 1: restore persisted EVM state so contracts survive restarts.
-	if err := State.Load(-1); err != nil {
-		loggerMain.GetLogger().Println("could not load persisted EVM state (starting empty):", err)
+	var b stateDB.Backend
+	switch {
+	case database.MainDB != nil:
+		b = stateDB.NewDBBackend(database.MainDB)
+	case testEVMBackend != nil:
+		b = testEVMBackend()
+	default:
+		EVMStateFatal("no database for the EVM state")
+		return
 	}
-}
-
-// CommitEVMState persists the current EVM state for a block height
-// unconditionally. Genesis uses it to write the floor snapshot every later
-// closest-at-or-below lookup bottoms out on; block-apply paths should use
-// CommitEVMStateIfChanged instead.
-func CommitEVMState(height int64) error {
-	StateMutex.Lock()
-	defer StateMutex.Unlock()
-	return State.Store(height)
-}
-
-// CommitEVMStateIfChanged persists the EVM state for a block height only when
-// a transaction of that block actually touched it (EvaluateSCForBlock marks
-// the state changed on every SC/DEX/token execution). Storing the full state
-// under every height made snapshots grow with chain length; skipping unchanged
-// heights keeps them proportional to contract activity while preserving the
-// rewind invariant — every height at which the state changed has a snapshot,
-// so the closest snapshot at-or-below any rewind target is exact.
-func CommitEVMStateIfChanged(height int64) error {
-	StateMutex.Lock()
-	defer StateMutex.Unlock()
-	if !State.ChangedSinceStore() {
-		return nil
+	if wrapEVMBackendForTest != nil {
+		b = wrapEVMBackendForTest(b)
 	}
-	return State.Store(height)
+	st, err := stateDB.OpenStateDB(b)
+	if err != nil {
+		EVMStateFatal(fmt.Sprintf("cannot open the EVM state: %v", err))
+		return
+	}
+	State = st
 }
 
 // ErrDexLimitExceeded marks a DEX order whose signed price limit the trade
@@ -203,7 +201,7 @@ func checkDexLimit(operation int, amountCoin, coinLimit int64) error {
 // reserved is what the sender's transactions of the same block still owe when
 // the block's transfers are applied (blockReservedSpend); the order must leave
 // it covered. 0 judges the order on its own, as a preview does.
-func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, reserved int64) ([]byte, common.Address, int64, int64, int64, error) {
+func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, reserved int64, bl Block) ([]byte, common.Address, int64, int64, int64, error) {
 	// 2 - adding liquidity, 3 - buy trade, 4 -sell trade, 5 - withdraw token, 6 - withdraw KURA (5,6 inactive, just withdraw is selling opposite)
 
 	// OptData is sender-controlled and no earlier layer enforces a DEX shape:
@@ -226,12 +224,15 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 	// A registered token only, checked before the first call into the
 	// contract (audit 2026-12-05 EVM-05): any contract could be named, and
 	// the balance view below ran its code first.
-	ti, ok := registeredToken(tx.ContractAddress)
+	ti, ok, err := registeredToken(tx.ContractAddress)
+	if err != nil {
+		return nil, common.Address{}, 0, 0, 0, err
+	}
 	if !ok {
 		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("no token with a given address")
 	}
 	accDex := account.GetDexAccountByAddressBytes(tokenAddress.GetBytes())
-	balanceToken, err := GetBalance(tx.ContractAddress, sender)
+	balanceToken, err := GetBalance(tx.ContractAddress, sender, bl)
 	if err != nil {
 		return nil, common.Address{}, 0, 0, 0, err
 	}
@@ -264,7 +265,7 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 	if dexAccount.Balance-amountCoinInt64 < 0 {
 		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough coins in dex account")
 	}
-	balanceDexToken, err := GetBalance(tx.ContractAddress, dex)
+	balanceDexToken, err := GetBalance(tx.ContractAddress, dex, bl)
 	if err != nil {
 		return nil, common.Address{}, 0, 0, 0, err
 	}
@@ -314,14 +315,14 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 	if amountTokenInt64 > 0 {
 		dexByte := common.LeftPadBytes(senderAccount.Address[:], 32)
 		amountByte := common.LeftPadBytes(common.GetInt64ToBytesSC(amountTokenInt64), 32)
-		optData += common.Bytes2Hex(stateDB.TransferFunc)
+		optData += common.Bytes2Hex(common.SelectorTransfer)
 		optData += common.Bytes2Hex(dexByte)
 		optData += common.Bytes2Hex(amountByte)
 		fromAccountAddress = dex
 	} else if amountTokenInt64 < 0 {
 		dexByte := common.LeftPadBytes(dex.GetBytes(), 32)
 		amountByte := common.LeftPadBytes(common.GetInt64ToBytesSC(-amountTokenInt64), 32)
-		optData += common.Bytes2Hex(stateDB.TransferFunc)
+		optData += common.Bytes2Hex(common.SelectorTransfer)
 		optData += common.Bytes2Hex(dexByte)
 		optData += common.Bytes2Hex(amountByte)
 		fromAccountAddress = sender
@@ -331,24 +332,52 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 	return common.Hex2Bytes(optData), fromAccountAddress, amountCoinInt64, amountTokenInt64, price, nil
 }
 
-// registeredToken is the registered-token entry of a contract.
-func registeredToken(contract common.Address) (stateDB.TokenInfo, bool) {
-	StateMutex.RLock()
-	defer StateMutex.RUnlock()
-	ti, ok := State.Tokens[contract.ByteValue]
-	return ti, ok
+// registeredToken is the registered-token entry of a contract. An error is
+// a read of the local state that failed: it wraps ErrLocalStorage and says
+// nothing about the contract.
+func registeredToken(contract common.Address) (stateDB.TokenInfo, bool, error) {
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	ti, ok, err := State.TokenOf(contract)
+	if err != nil {
+		return stateDB.TokenInfo{}, false, fmt.Errorf("%w: token lookup of %x: %v", ErrLocalStorage, contract.GetBytes(), err)
+	}
+	return ti, ok, nil
+}
+
+// localFault aborts block application on a failure of this node's storage:
+// the panic is recovered by CheckBlockAndTransferFunds and returned as
+// ErrLocalStorage, so nothing on the way treats it as the transaction's or
+// the block's fault (no skip, no drop, no ban).
+func localFault(err error) {
+	panic(stateDB.StorageError{Err: err})
 }
 
 // DexOrderRefusal refuses a DEX order naming a contract that is not a
 // registered token (audit 2026-12-05 EVM-05). Execution skips such an order
 // before any call into the contract (GenerateOptDataDEX), so a block carrying
 // one stays valid and pays its fee for nothing; pool admission and the
-// producer filter keep it out instead.
+// producer filter keep it out instead. A lookup that failed is returned
+// wrapped in ErrLocalStorage: admission refuses without charging the source,
+// the producer filter holds the order back.
 func DexOrderRefusal(tx transactionsDefinition.Transaction) error {
 	if n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); err != nil || n <= 512 {
 		return nil
 	}
-	if _, ok := registeredToken(tx.ContractAddress); !ok {
+	_, ok, err := registeredToken(tx.ContractAddress)
+	// Pool admission and the producer filter: a read-only use outside block
+	// application, which must not grow the read cache (one record per
+	// distinct contract named).
+	StateMutex.Lock()
+	derr := State.DropCleanReads()
+	StateMutex.Unlock()
+	if err == nil && derr != nil {
+		err = fmt.Errorf("%w: %v", ErrLocalStorage, derr)
+	}
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("DEX order %x names %x, which is not a registered token",
 			tx.Hash.GetBytes()[:8], tx.ContractAddress.GetBytes())
 	}
@@ -428,8 +457,11 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				reserved = blockReservedSpend(bl)
 			}
 			owed := max(reserved[t.TxParam.Sender.ByteValue]-evmMoved[t.TxParam.Sender.ByteValue], 0)
-			dexOptData, fromAddress, coinAmount, tokenAmount, price, err := GenerateOptDataDEX(t, operation, owed)
+			dexOptData, fromAddress, coinAmount, tokenAmount, price, err := GenerateOptDataDEX(t, operation, owed, bl)
 			loggerMain.GetLogger().Printf("Token Price: %v\n", price)
+			if errors.Is(err, ErrLocalStorage) {
+				localFault(err) // this node's storage, not the order: no skip
+			}
 			if err != nil {
 				// An order that cannot execute against the current state -
 				// unknown token, balances or pool too small, its price limit
@@ -441,13 +473,6 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				loggerMain.GetLogger().Println("DEX order skipped:", err)
 				continue
 			}
-			// The DEX execution below runs token transfers through the EVM and
-			// mutates State (token balances, prices). Mark before executing:
-			// conservative marking costs at most one redundant snapshot, while a
-			// missed mark would silently corrupt every later rewind.
-			StateMutex.Lock()
-			State.MarkChanged()
-			StateMutex.Unlock()
 			// transfering tokens
 			l, _, _, _, err := EvaluateSCDex(t.ContractAddress, fromAddress, dexOptData, t, bl)
 			if err != nil {
@@ -486,14 +511,13 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				return false, nil, nil, nil, nil
 			}
 
-			ba := [common.AddressLength]byte{}
-			copy(ba[:], t.ContractAddress.GetBytes())
-			StateMutex.RLock()
-			_, ok := State.Tokens[ba]
-			StateMutex.RUnlock()
+			_, ok, err := registeredToken(t.ContractAddress)
+			if err != nil {
+				localFault(err)
+			}
 			if !ok {
 				loggerMain.GetLogger().Println("no token with a given address")
-				dropBadTransaction(t, bl, fmt.Errorf("no token with address %x", ba[:]))
+				dropBadTransaction(t, bl, fmt.Errorf("no token with address %x", t.ContractAddress.GetBytes()))
 				return false, nil, nil, nil, nil
 			}
 
@@ -545,49 +569,29 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 		if _, ok := t.CancellationTarget(); ok {
 			continue
 		}
+		if transactionsDefinition.IsPolicyCancel(t) {
+			continue
+		}
 
-		// EvaluateSC deploys or calls a contract on the shared State. Marked
-		// before the call for the same reason as the DEX branch above — even a
-		// reverted execution may leave persistable traces, and an extra snapshot
-		// is cheaper than a rewind on a stale one.
-		StateMutex.Lock()
-		State.MarkChanged()
-		StateMutex.Unlock()
 		l, ret, address, _, err := EvaluateSC(t, bl)
-		if t.TxData.Recipient == common.EmptyAddress() {
-			code := t.TxData.OptData
-			if ok := IsTokenToRegister(code); ok && err == nil {
-				input := stateDB.NameFunc
-				output, _, _, _, _, err := GetViewFunctionReturns(address, input, bl)
-				var name string
-				if err == nil {
-					name = common.GetStringFromSCBytes(common.Hex2Bytes(output), 0)
+		// A successful top-level deployment of token-shaped OptData gets its
+		// three registration views; the reserve its floor carries pays for
+		// them (stage 2D, EVM-02). A view that fails, exceeds its cap or
+		// does not decode leaves the contract deployed and NOT registered -
+		// never a block error.
+		if t.TxData.Recipient == common.EmptyAddress() && err == nil && transactionsDefinition.TokenShaped(t.TxData.OptData) {
+			if name, symbol, decimals, ok := tokenRegistrationViews(address, bl); ok {
+				// At the applying block's height on every node, whatever the
+				// persist cadence (stage 2D: the token hash commits to it).
+				StateMutex.Lock()
+				rerr := State.RegisterNewToken(address, string(name), string(symbol), decimals, bl.GetHeader().Height)
+				StateMutex.Unlock()
+				if rerr != nil {
+					localFault(rerr)
 				}
-				input = stateDB.SymbolFunc
-				output, _, _, _, _, err = GetViewFunctionReturns(address, input, bl)
-				var symbol string
-				if err == nil {
-					symbol = common.GetStringFromSCBytes(common.Hex2Bytes(output), 0)
-				}
-				input = stateDB.DecimalsFunc
-				output, _, _, _, _, err = GetViewFunctionReturns(address, input, bl)
-				// A token that declares more decimals than an int64 amount
-				// can carry (or a value that is no number of decimals at
-				// all) is not registered: the DEX could not account for it.
-				// The low byte of the word used to be taken as it came.
-				var decimals uint8
-				decimalsOK := true
-				if err == nil {
-					decimals, decimalsOK = tokenDecimalsFromWord(common.Hex2Bytes(output))
-				}
-				if decimalsOK {
-					StateMutex.Lock()
-					State.RegisterNewToken(address, name, symbol, decimals)
-					StateMutex.Unlock()
-				} else {
-					loggerMain.GetLogger().Printf("token %s not registered for the DEX: its decimals() is not a number up to %d",
-						address.GetHex(), MaxTokenDecimals)
-				}
+			} else {
+				loggerMain.GetLogger().Printf("token %s not registered for the DEX: its name(), symbol() or decimals() failed or is malformed",
+					address.GetHex())
 			}
 		}
 		if err != nil {
@@ -656,7 +660,7 @@ func randaoFromParent(bl Block) *common.Hash {
 // execution, DEX token calls and views.
 //
 // Preimage recording is OFF (audit 2026-11-12 F-EVM-01). With it on, every
-// KECCAK256 input was kept in State.States: never read, never pruned, not
+// KECCAK256 input was kept in the state's preimage map: never read, never pruned, not
 // reverted when the call failed, and written out with every EVM snapshot -
 // 69 MB for one transaction costing 0.137 QWD.
 func evmExecutionConfig(tracer *vm.GVMLogger) vm.Config {
@@ -681,6 +685,19 @@ func evmGasBudget(declared int64) uint64 {
 	// Exactly the declared gas (S6-03): fee, per-transaction and per-block
 	// limits all count the declaration, so the EVM may not burn more.
 	return uint64(declared)
+}
+
+// deployGasBudget is what a deployment's constructor runs on: the declared
+// gas less the implicit-view reserve (stage 2D, EVM-02), saturating at 0, so
+// the deployment and its registration views together never exceed the
+// declaration.
+func deployGasBudget(tx transactionsDefinition.Transaction) uint64 {
+	budget := evmGasBudget(tx.GasUsage)
+	reserve := uint64(tx.ImplicitViewReserve())
+	if reserve >= budget {
+		return 0
+	}
+	return budget - reserve
 }
 
 func EvaluateSC(tx transactionsDefinition.Transaction, bl Block) (logs string, ret []byte, address common.Address, leftOverGas uint64, err error) {
@@ -759,7 +776,7 @@ func EvaluateSC(tx transactionsDefinition.Transaction, bl Block) (logs string, r
 	State.PrepareAccessList(tx.TxParam.Sender, accessDest, vm.ActivePrecompiles(rules), nil)
 
 	if tx.TxData.Recipient == common.EmptyAddress() {
-		ret, address, leftOverGas, err = VM.Create(vm.AccountRef(origin), code, evmGasBudget(tx.GasUsage), big.NewInt(tx.TxData.Amount), nonce)
+		ret, address, leftOverGas, err = VM.Create(vm.AccountRef(origin), code, deployGasBudget(tx), big.NewInt(tx.TxData.Amount), nonce)
 
 		if err != nil {
 			loggerMain.GetLogger().Println(err)
@@ -873,136 +890,28 @@ func EvaluateSCDex(tokenAddress common.Address, sender common.Address, optData [
 	return logger.ToString(), ret, tokenAddress, leftOverGas, nil
 }
 
-func GetViewFunctionReturns(contractAddr common.Address, OptData []byte, bl Block) (outputs string, logs string, ret []byte, address common.Address, leftOverGas uint64, err error) {
-
-	origin := common.EmptyAddress()
-	input := OptData
-	// Publish this block's consensus oracle values for the oracle precompiles
-	// (0x100 price, 0x101 rand) before any EVM execution (deterministic:
-	// the values are sealed in the block being evaluated).
-	blockCtx := vm.BlockContext{
-		CanTransfer: evmCanTransfer,
-		Transfer:    evmTransfer,
-		GetHash: func(height uint64) common.Hash {
-			hashBytes, _ := LoadHashOfBlock(int64(height))
-			return common.BytesToHash(hashBytes)
-		},
-		Coinbase:    common.EmptyAddress(),
-		GasLimit:    uint64(common.MaxGasUsage),
-		BlockNumber: new(big.Int).SetInt64(bl.GetHeader().Height),
-		// The COMMITTED block timestamp, never the wall clock. Every validator
-		// replays this block at a different moment; TIMESTAMP fed from the
-		// local clock gave the same transaction different environmental input
-		// on each node, so a contract branching on it could split state
-		// silently — the header commits no post-state root, so nothing would
-		// ever flag the divergence (QWID-2026-10). Replaying old blocks would
-		// also be unable to reconstruct the original state.
-		Time:       new(big.Int).SetInt64(bl.GetBlockTimeStamp()),
-		Difficulty: new(big.Int).SetInt64(int64(bl.GetHeader().Difficulty)),
-		BaseFee:    new(big.Int).SetInt64(int64(0)),
-		// Consensus-committed and replay-stable: the parent block hash from
-		// the header every validator already agreed on. Deterministic across
-		// nodes and across time, which is the property QWID-2026-10 demands of
-		// every environmental input; deliberately NOT node-local. It is of
-		// course miner-known — PREVRANDAO here is an anti-panic determinism
-		// value, not a randomness source; contracts needing randomness must
-		// use the RAND oracle.
-		Random: randaoFromParent(bl),
-	}
-	logger := vm.CreateGVMLogger()
-	configCtx := evmExecutionConfig(&logger)
-	txCtx := vm.TxContext{
-		Origin:   origin,
-		GasPrice: new(big.Int).SetInt64(0),
-	}
-	StateMutex.Lock()
-	defer StateMutex.Unlock()
-	// Inside the lock (S6-02): the precompiles read package-level values, and
-	// every EVM run - block execution and RPC views alike - holds StateMutex,
-	// so no concurrent run can replace them before this one reads them.
-	vm.SetQwidOracles(bl.contractOraclePrice(), bl.BaseBlock.RandOracle)
-	VM = vm.NewEVM(blockCtx, txCtx, &State, evmChainConfig(), configCtx)
-	defer VM.Cancel()
-
-	VM.Origin = origin
-	VM.GasPrice = new(big.Int).SetInt64(0)
-
-	// Reset all per-transaction transient execution state before invoking the
-	// VM so warm access-list entries / suicide marks / journal from a prior
-	// EvaluateSC or EvaluateSCDex call don't bleed into this view execution.
-	State.ResetTransient()
-	// EIP-2929: warm the caller, the contract and the precompiles, as
-	// EvaluateSC does (audit 2026-12-05 EVM-05).
-	State.PrepareAccessList(origin, &contractAddr, vm.ActivePrecompiles(VM.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
-
-	ret, leftOverGas, err = VM.StaticCall(vm.AccountRef(origin), contractAddr, input, uint64(common.MaxGasUsage))
-	// The output is the call's return data, hex-encoded - what the tracer's
-	// CaptureExit used to record for the top frame before tracing was turned
-	// off (S6-01). A revert or out-of-gas is an error (S6-05): read as empty
-	// output it made a DEX token balance look like 0.
-	output := hex.EncodeToString(ret)
-	if err != nil {
-		return output, string(ret), ret, address, leftOverGas, err
-	}
-	return output, string(ret), ret, address, leftOverGas, nil
-}
-
-func IsTokenToRegister(code []byte) bool {
-	toRegister := true
-	if bytes.Index(code, stateDB.NameFunc) < 0 {
-		toRegister = false
-	}
-	if bytes.Index(code, stateDB.BalanceOfFunc) < 0 {
-		toRegister = false
-	}
-	if bytes.Index(code, stateDB.TransferFunc) < 0 {
-		toRegister = false
-	}
-	if bytes.Index(code, stateDB.SymbolFunc) < 0 {
-		toRegister = false
-	}
-	if bytes.Index(code, stateDB.DecimalsFunc) < 0 {
-		toRegister = false
-	}
-	return toRegister
-}
-
-func GetBalance(coin common.Address, owner common.Address) (int64, error) {
-
-	inputs := stateDB.BalanceOfFunc
-	ba := common.LeftPadBytes(owner.GetBytes(), 32)
-	inputs = append(inputs, ba...)
-
-	h := common.GetHeight()
-
-	var bl Block
-	var err error
-
-	// The tip: while a block is applied it is that block's parent, so a token
-	// contract reading the price in balanceOf sees the price block execution
-	// serves (the parent's, F-CONS-02); between blocks it is the latest.
-	bl, err = LoadBlock(h)
-	if err != nil {
-		loggerMain.GetLogger().Println(err)
-		return 0, err
-	}
-
-	output, _, _, _, _, err := GetViewFunctionReturns(coin, inputs, bl)
+// GetBalance is a token's balanceOf(owner) as the DEX reads it: an implicit
+// view (implicitView, capped at common.ImplicitViewGas, reverted) in the block
+// being applied - its number and time, the parent's price - with no block
+// read from the database (stage 2D, EVM-02; it used to load the tip). A
+// failed view is an error and the order is skipped: a revert, out of gas, and
+// a return that is not a 32-byte word holding an int64 (common.Int64FromSCWord;
+// an EMPTY return included - it used to read as a balance of 0).
+func GetBalance(coin common.Address, owner common.Address, bl Block) (int64, error) {
+	input := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(owner.GetBytes(), 32)...)
+	ret, _, err := implicitView(coin, input, bl)
 	if err != nil {
 		loggerMain.GetLogger().Println("Some error in SC query Get Balance", err)
 		return 0, err
 	}
-	if output != "" {
-		// The whole 256-bit word: a balance beyond int64 is refused, not
-		// wrapped into a negative or truncated number.
-		bal, ok := common.Int64FromSCWord(common.Hex2Bytes(output))
-		if !ok {
-			return 0, fmt.Errorf("token %s: balance of %s does not fit in int64", coin.GetHex(), owner.GetHex())
-		}
-		return bal, nil
-	} else {
-		return 0, nil
+	// The whole 256-bit word: a balance beyond int64 is refused, not
+	// wrapped into a negative or truncated number.
+	bal, ok := common.Int64FromSCWord(ret)
+	if !ok {
+		return 0, fmt.Errorf("token %s: balance of %s is not a 32-byte word holding an int64 (%d bytes returned)",
+			coin.GetHex(), owner.GetHex(), len(ret))
 	}
+	return bal, nil
 }
 
 // ErrRPCViewBusy refuses an RPC view while common.RPCViewConcurrency others
@@ -1016,16 +925,17 @@ var rpcViewSlots = make(chan struct{}, common.RPCViewConcurrency)
 func RPCViewsInFlight() int { return len(rpcViewSlots) }
 
 // GetViewFunctionReturnsRPC runs a contract view for a wallet (RPC GTBL,
-// VIEW), never for block application, which keeps GetViewFunctionReturns
-// (audit 2026-12-05 WEB-05, EVM-01). It differs from it in three ways:
-//   - the gas is common.RPCViewGasLimit, not MaxGasUsage;
-//   - everything the run journals - accounts it touched (a zero-value CALL
-//     creates the callee, EVM-01), storage, balances, logs, access list - is
-//     reverted, and the transient state reset, on every exit, panic included;
+// VIEW), never for block application, which uses implicitView (audit
+// 2026-12-05 WEB-05, EVM-01; stage 2D EVM-02). Like it, everything the run
+// journals - accounts it touched (a zero-value CALL creates the callee,
+// EVM-01), storage, balances, logs, access list - is reverted, and the
+// transient state reset, on every exit, panic included. It differs in two
+// ways:
+//   - the gas is common.RPCViewGasLimit, not common.ImplicitViewGas;
 //   - at most common.RPCViewConcurrency run or wait for StateMutex at once; a
 //     further one returns ErrRPCViewBusy at once, without taking the mutex.
 //
-// Like the consensus view it holds StateMutex exclusively, so it never runs
+// Like the implicit view it holds StateMutex exclusively, so it never runs
 // in the middle of an EVM execution of block application.
 func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl Block) (outputs string, logs string, ret []byte, address common.Address, leftOverGas uint64, err error) {
 	select {
@@ -1036,8 +946,8 @@ func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl B
 	defer func() { <-rpcViewSlots }()
 
 	origin := common.EmptyAddress()
-	// The block context of GetViewFunctionReturns: a view answers what the
-	// consensus view would, within its gas.
+	// The block context of implicitView: a view answers what the implicit
+	// view would, within its gas.
 	blockCtx := vm.BlockContext{
 		CanTransfer: evmCanTransfer,
 		Transfer:    evmTransfer,
@@ -1061,6 +971,26 @@ func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl B
 	}
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
+	// A failed state read inside the run is an error reply, never a panic
+	// past the dispatcher (stage 2D); deferred after the lock, so it runs
+	// before the unlock and after the revert below.
+	defer func() {
+		if r := recover(); r != nil {
+			se, ok := storageErrorOf(r)
+			if !ok {
+				panic(r)
+			}
+			ret, outputs, logs, leftOverGas = nil, "", "", 0
+			err = fmt.Errorf("%w: %v", ErrLocalStorage, se.Err)
+		}
+	}()
+	// What the view read stays out of the overlay: a view never grows the
+	// read cache, and never discards it (a block may be open).
+	defer func() {
+		if derr := State.DropCleanReads(); derr != nil && err == nil {
+			err = fmt.Errorf("%w: %v", ErrLocalStorage, derr)
+		}
+	}()
 	vm.SetQwidOracles(bl.contractOraclePrice(), bl.BaseBlock.RandOracle)
 	// Its own EVM: the package-level VM belongs to block application.
 	machine := vm.NewEVM(blockCtx, txCtx, &State, evmChainConfig(), configCtx)
@@ -1078,6 +1008,12 @@ func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl B
 	State.PrepareAccessList(origin, &contractAddr, vm.ActivePrecompiles(machine.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
 
 	ret, leftOverGas, err = machine.StaticCall(vm.AccountRef(origin), contractAddr, OptData, uint64(common.RPCViewGasLimit))
-	output := hex.EncodeToString(ret)
-	return output, string(ret), ret, address, leftOverGas, err
+	if rpcViewAfterRunHook != nil {
+		rpcViewAfterRunHook()
+	}
+	return hex.EncodeToString(ret), string(ret), ret, address, leftOverGas, err
 }
+
+// rpcViewAfterRunHook is nil outside tests. A test sets it to look at the
+// state the view left before its deferred revert (StateMutex held).
+var rpcViewAfterRunHook func()

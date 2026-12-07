@@ -10,8 +10,8 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	vm "github.com/qwid-org/qwid-node/core/evm"
-	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -76,7 +76,7 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	del := common.GetDelegatedAccountAddress(1)
 	amount := common.MinStakingUser
 	// staked at 90 with everything locked for a long time
-	if err := account.Stake(k.addr.GetBytes(), 2*amount, 90, 1, 1, false, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), 2*amount, 90, 1, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	early := signedTx(t, k, del, -amount, 99, 1)
@@ -84,7 +84,9 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, early)...), last, nil, true); err == nil {
 		t.Fatalf("an unstake %d blocks after the stake passed the check", 100-90)
 	}
-	if err := account.StakeLockedFor(k.addr.GetBytes(), amount, 91, 1, 1, amount, 0); err != nil {
+	// A slow lock (stage 2C: every lock releases within MaxLockBlocks), still
+	// almost all locked at the heights below.
+	if err := account.StakeLockedFor(k.addr.GetBytes(), amount, 91, 1, 1, amount, account.MinLockRelease(amount), testAddress(0x9C), pubkeys.Slot1); err != nil {
 		t.Fatal(err)
 	}
 	late := parentAt(t, 90+common.MinNumberOfBlocksInStake+10)
@@ -103,7 +105,7 @@ func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	last := parentAt(t, 99)
@@ -166,29 +168,10 @@ func TestMultiSignSettlementWithoutFundsVoidsInsteadOfFailingTheBlock(t *testing
 	}
 }
 
-func TestPolicyChangeThatCannotApplyDoesNotFailTheBlock(t *testing.T) {
-	logger.InitLogger()
-	withBalanceTestDB(t)
-	initTestAccounts()
-	a := testAddress(70)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
-	first := transferTx(t, a, a, 0, common.EmptyHash(), 1)
-	first.TxData.EscrowTransactionsDelay = 10
-	_ = first.CalcHashAndSet()
-	second := transferTx(t, a, a, 0, common.EmptyHash(), 2)
-	second.TxData.EscrowTransactionsDelay = 20
-	_ = second.CalcHashAndSet()
-	if err := ProcessTransaction(first, 100, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := ProcessTransaction(second, 100, 1); err != nil {
-		t.Fatalf("a second policy change in the block failed it: %v", err)
-	}
-	acc, _ := account.GetAccountByAddressBytes(a.GetBytes())
-	if acc.TransactionDelay != 10 {
-		t.Fatalf("delay = %d, want the first change (10)", acc.TransactionDelay)
-	}
-}
+// TestPolicyChangeThatCannotApplyDoesNotFailTheBlock moved to
+// policy_mature_test.go (stage 2C): two policy changes of one block no longer
+// collide - the later one replaces the pending earlier one
+// (TestLastPolicyTransactionOfABlockWins).
 
 func TestEscrowAndMultisigPolicyTogetherDoNotVerify(t *testing.T) {
 	k := registeredStageBKey(t)
@@ -239,7 +222,7 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 		tx.TxData.ReleasePerBlock = 1
 		tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)
 		_ = tx.CalcHashAndSet()
-		if CheckStakingTransaction(tx, amount, 1, Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}) {
+		if CheckStakingTransaction(tx, 0, account.GetBalance(victim.ByteValue), Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}) {
 			t.Errorf("%s: the block check accepts a locked stake into another account", name)
 		}
 		if err := ProcessTransaction(tx, 100, 1000); err == nil {
@@ -253,7 +236,7 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 	payer, friend := testAddress(44), testAddress(45)
 	account.Accounts.AllAccounts[payer.ByteValue] = account.Account{Address: payer.ByteValue, Balance: 2 * amount}
 	tx := transferTx(t, payer, friend, amount, common.EmptyHash(), 3)
-	tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = amount, 1
+	tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = amount, account.MinLockRelease(amount)
 	tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)
 	_ = tx.CalcHashAndSet()
 	if err := ProcessTransaction(tx, 100, 1000); err != nil {
@@ -280,7 +263,7 @@ func negativeTransferReverts(t *testing.T, code []byte) {
 	if _, _, err := machine.Call(vm.AccountRef(minter), contract, mint, uint64(common.MaxGasUsage), big.NewInt(0)); err != nil {
 		t.Fatal(err)
 	}
-	in := append(append(append([]byte{}, stateDB.TransferFunc...), addressArg(victim)...), neg...)
+	in := append(append(append([]byte{}, common.SelectorTransfer...), addressArg(victim)...), neg...)
 	if _, _, err := machine.Call(vm.AccountRef(attacker), contract, in, uint64(common.MaxGasUsage), big.NewInt(0)); err == nil {
 		t.Fatal("transfer(victim, -1000) from an empty account succeeded: it takes the victim's tokens")
 	}
@@ -310,7 +293,7 @@ func TestTokenSourceRefusesNegativeAmounts(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	code := common.Hex2Bytes(strings.TrimSpace(lines[len(lines)-1]))
-	if !IsTokenToRegister(code) {
+	if !transactionsDefinition.TokenShaped(code) {
 		t.Fatal("the compiled source no longer qualifies as a token")
 	}
 	negativeTransferReverts(t, code)

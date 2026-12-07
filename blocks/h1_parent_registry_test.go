@@ -44,12 +44,13 @@ func h1Precheck(blk, parent Block) error {
 func h1Validator(t *testing.T, k stageBKey) {
 	t.Helper()
 	initTestStaking()
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true); err != nil {
 		t.Fatal(err)
 	}
+	account.RecordTouchedOperatorCandidates(40)
 }
 
 // h1Block is a child of parent produced by k for delegated account 1,
@@ -95,7 +96,7 @@ func secondarySignedNonce(t *testing.T, identity common.Address, signer stageBKe
 	tx.TxParam = transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: identity, SendingTime: 1}
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
-	signIn(t, &tx, asIdentity(signer, identity), false)
+	signInAs(t, &tx, asIdentity(signer, identity), false, common.KindNonce)
 	return tx
 }
 
@@ -153,7 +154,7 @@ func h1OracleProofWithKeySupersededByParent(t *testing.T) {
 
 	stale := h1Block(parent, v, []transactionsDefinition.Transaction{pricedNonce(t, v, 102, 0)}, nil)
 	h1Divergence(t, stale, parent, func() {
-		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, true); err != nil {
+		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -170,11 +171,11 @@ func TestH1OracleProofWithKeyVoidedByParent(t *testing.T) {
 	v := registeredStageBKey(t)
 	h1Validator(t, v)
 	s2 := secondaryKey(t)
-	if err := registerPubKey(enclosed(t, s2, v.addr, false), 95, true); err != nil {
+	if err := registerPubKey(enclosed(t, s2, v.addr, false), 95, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	parent := parentAt(t, 101)
-	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), true)
+	enc1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestH1OracleProofWithKeyVoidedByParent(t *testing.T) {
 }
 
 // Block 101 registers V's spare (a committed spare: in force at once, never
-// voidable), so from 102 on V's price counts only dual-signed (proofCounts).
+// voidable), so from 102 on V's price counts only dual-signed (ProofCounts).
 // Block 102 embeds V's single-signed price and counts it in its price data.
 func TestH1SingleSignedPriceAfterParentRegisteredTheSpare(t *testing.T) {
 	logger.InitLogger()
@@ -201,7 +202,7 @@ func TestH1SingleSignedPriceAfterParentRegisteredTheSpare(t *testing.T) {
 	stale := h1Block(parent, v, []transactionsDefinition.Transaction{pricedNonce(t, v, 102, price)}, nil)
 	stale.BaseBlock.PriceOracle = price
 	h1Divergence(t, stale, parent, func() {
-		if err := registerPubKey(enclosed(t, spare, v.addr, false), 101, false); err != nil {
+		if err := registerPubKey(enclosed(t, spare, v.addr, false), 101, 0, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -227,7 +228,7 @@ func TestH1AttestationWithKeySupersededByParent(t *testing.T) {
 
 	stale := h1Block(parent, v, nil, [][]byte{attestationFor(t, v, 5, 102, parent.BlockHash)})
 	h1Divergence(t, stale, parent, func() {
-		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, true); err != nil {
+		if err := registerPubKey(enclosed(t, k2, v.addr, true), 101, 1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
 	})

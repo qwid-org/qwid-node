@@ -3,6 +3,7 @@ package transactionServices
 import (
 	"bytes"
 	"compress/flate"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -280,7 +281,8 @@ func OnMessage(addr [4]byte, m []byte) {
 							return
 						}
 						// H5: only a body this node asked for is stored.
-						if !takeExpected(t.Hash.GetBytes()) {
+						expected, slot, fromSlot := takeExpectedFrom(t.Hash.GetBytes())
+						if !expected {
 							resMutex.Lock()
 							unsolicited++
 							resMutex.Unlock()
@@ -307,7 +309,6 @@ func OnMessage(addr [4]byte, m []byte) {
 								canVerify = true
 							}
 						}
-						storedDespiteVerify := false
 						if canVerify && !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
 							// Do not drop: this verification runs under the
 							// node's CURRENT height's scheme config and key
@@ -332,7 +333,6 @@ func OnMessage(addr [4]byte, m []byte) {
 							// IsSyncing, a lapsed verified-ahead record cleared
 							// the flag mid-fetch and every retry of such a body
 							// was dropped, so the batch never completed.
-							storedDespiteVerify = true
 							resMutex.Lock()
 							storedUnverified++
 							resMutex.Unlock()
@@ -346,11 +346,18 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
-						if storedDespiteVerify {
-							// No pool owns it: if its block never applies,
-							// the D0 sweep deletes it once the expectation
-							// window has passed (an included one carries IX).
-							transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow().Add(expectedBodyForget))
+						// No pool owns it, whether it verified or not (a
+						// sync body is never admitted to the pool): if its
+						// block never applies, the D0 sweep deletes it once
+						// the window has passed - renewed while its header
+						// is acted on again (RenewSolicitedBodies). An
+						// included one carries IX and TT (stage 2C task 9).
+						// A body only a fallback slot expected is that
+						// slot's: replacing the slot ends its window.
+						if fromSlot {
+							transactionsPool.PoolsTx.KeepSlotSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow(), slot)
+						} else {
+							transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow())
 						}
 						resMutex.Lock()
 						storedCount++
@@ -515,6 +522,7 @@ const (
 	refusedPoolFull
 	refusedDexToken
 	refusedRevealSuperseded
+	refusedLocalFault
 	storedSolicited
 )
 
@@ -560,6 +568,8 @@ func (a admission) String() string {
 		return "transaction would be held in the escrow or multisig pool and does not pay its hold fee, or is an approval no signer of a pending transaction may send"
 	case refusedDexToken:
 		return "DEX order for a contract that is not a registered token"
+	case refusedLocalFault:
+		return "the node could not read its own state to check the transaction; try again later"
 	case refusedRevealSuperseded:
 		return "a recovery reveal of this identity whose bind is older is already pooled"
 	case refusedStore:
@@ -632,15 +642,13 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// confirmed balance - a sender with 11 QWD could otherwise pool thousands
 	// of individually-affordable txs that together need ~25k QWD, none of
 	// which the block can include, stalling production (incident 2026-09-08).
-	fee, ferr := t.CalcFee()
-	if ferr != nil {
-		return refusedUnpayable
-	}
 	senderAddr := t.GetSenderAddress()
 	sacc, sok := account.GetAccountByAddressBytes(senderAddr.GetBytes())
 	// Checked sums (audit 2026-12-05 COORD-06): a wrapped fee+amount read as
-	// affordable and pooled a transfer no block could apply.
-	cost, costOK := common.AddInt64Checked(fee, t.TxData.Amount)
+	// affordable and pooled a transfer no block could apply. A release is no
+	// credit (transactionsPool.TxSpend, stage 2C); a fee it cannot compute
+	// refuses it.
+	cost, costOK := transactionsPool.TxSpend(t)
 	if !costOK || !sok {
 		return refusedUnpayable
 	}
@@ -661,6 +669,9 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// 2026-12-05 EVM-05); the pool does not hold it.
 	if err := blocks.DexOrderRefusal(t); err != nil {
 		logger.GetLogger().Println("pool admission:", err)
+		if errors.Is(err, blocks.ErrLocalStorage) {
+			return refusedLocalFault // this node's storage: the source is not charged
+		}
 		return refusedDexToken
 	}
 	hadBody := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
@@ -709,10 +720,15 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	if !t.HashMatchesBody() {
 		return refusedSignature
 	}
-	if transactionsPool.PoolsTx.TransactionExists(h) ||
-		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h) ||
-		transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h) {
-		takeLiveExpected(h)
+	pooled := transactionsPool.PoolsTx.TransactionExists(h)
+	confirmed := transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], h)
+	if pooled || confirmed || transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h) {
+		// A stored body a live block asked for is that request's now: a
+		// replaced fallback slot that stored it no longer ends its window
+		// (stage 2C task 9, fix round 2).
+		if takeLiveExpected(h) && !pooled && !confirmed {
+			transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
+		}
 		return alreadyKnown
 	}
 	if !t.Verify(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2()) {
@@ -721,11 +737,11 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	if !takeLiveExpected(h) {
 		return alreadyKnown // a concurrent answer took it
 	}
-	keepUntil := expectedBodiesNow().Add(expectedBodyForget)
+	storedAt := expectedBodiesNow()
 	if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
 		if res := admitVerified(t); res == admitted || res == alreadyKnown {
 			// Pooled: a later eviction must not sweep it before the block.
-			transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)
+			transactionsPool.PoolsTx.KeepSolicitedBody(h, storedAt)
 			return res
 		}
 	}
@@ -733,7 +749,7 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 		logger.GetLogger().Println("storing a requested body:", err)
 		return refusedStore
 	}
-	transactionsPool.PoolsTx.KeepSolicitedBody(h, keepUntil)
+	transactionsPool.PoolsTx.KeepSolicitedBody(h, storedAt)
 	return storedSolicited
 }
 
@@ -921,14 +937,16 @@ func (b *answerBudget) collect(hashes [][]byte, load func([]byte) (transactionsD
 	return out
 }
 
-// loadForSt finds a requested body: pool DB, then confirmed DB, then the
-// bad-transaction DB.
+// loadForSt finds a requested body: pool DB, then confirmed DB. A live block
+// lists pooled or confirmed transactions; the bad-transaction DB is not
+// served (stage 2C task 9) - its entries failed a block and are served
+// only to bt, and only when they verify (loadForBt).
 func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
-	for _, prefix := range [][2]byte{common.TransactionPoolHashesDBPrefix, common.TransactionDBPrefix, common.BadTransactionDBPrefix} {
+	for _, prefix := range [][2]byte{common.TransactionPoolHashesDBPrefix, common.TransactionDBPrefix} {
 		if t, err := transactionsDefinition.LoadFromDBPoolTx(prefix[:], hs); err == nil {
 			return t, true
 		}
 	}
-	logger.GetLogger().Printf("  tx %x not in the pool, confirmed or bad-transaction DB", hs[:min(8, len(hs))])
+	logger.GetLogger().Printf("  tx %x not in the pool or confirmed DB", hs[:min(8, len(hs))])
 	return transactionsDefinition.Transaction{}, false
 }

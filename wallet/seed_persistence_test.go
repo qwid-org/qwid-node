@@ -27,8 +27,6 @@ func fillAccountsFromSeed(t *testing.T, w *Wallet) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.MainAddress = acc.Address
-	acc.PublicKey.MainAddress = w.MainAddress
 	w.Account1 = acc
 
 	acc2, err := GenerateNewAccountFromSeed(*w, w.SigName2, false)
@@ -36,6 +34,9 @@ func fillAccountsFromSeed(t *testing.T, w *Wallet) {
 		t.Fatal(err)
 	}
 	w.Account2 = acc2
+	// A wallet as every creation path makes it (stage 2B): its address is
+	// the identity of the two keys.
+	w.SetIdentityFromAccounts()
 }
 
 func TestSetMnemonicRejectsInvalidPhrase(t *testing.T) {
@@ -433,9 +434,9 @@ const (
 func withSchemeChangeTarget(t *testing.T) {
 	t.Helper()
 	origSigName := common.SigName()
-	origPub := common.PubKeyLength(false)
+	origPub := common.PubKeyLength()
 	origPriv := common.PrivateKeyLength()
-	origSig := common.SignatureLength(false)
+	origSig := common.SignatureLength()
 	common.SetEncryption(schemeChangeTarget, schemeChangeTargetPubKeyLen, schemeChangeTargetPrivKeyLen, schemeChangeTargetSigLen, false, true)
 	t.Cleanup(func() {
 		common.SetEncryption(origSigName, origPub, origPriv, origSig, false, true)
@@ -514,6 +515,7 @@ func TestLegacyWalletSchemeChangeFailsSafely(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Account2 = acc2
+	w.SetIdentityFromAccounts()
 	if err := w.StoreJSON(); err != nil {
 		t.Fatal(err)
 	}
@@ -693,8 +695,8 @@ func TestRestoreFromDifferentPhraseLeavesNoStaleArchive(t *testing.T) {
 	if err := w.RestoreSecretKeyFromMnemonic(string(phraseB), true); err != nil {
 		t.Fatal(err)
 	}
-	addressFromB := w.MainAddress.GetHex()
-	if addressFromB == addressFromA {
+	addressFromB := w.Account1.Address.GetHex() // the phrase's primary key; the identity is the pair (stage 2B)
+	if w.MainAddress.GetHex() == addressFromA {
 		t.Fatal("test setup: two different phrases produced the same wallet")
 	}
 	if err := w.StoreJSON(); err != nil {
@@ -723,9 +725,9 @@ func TestRestoreFromDifferentPhraseLeavesNoStaleArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the restored wallet does not load: %v", err)
 	}
-	if loaded.MainAddress.GetHex() != addressFromB {
+	if loaded.MainAddress.GetHex() != w.MainAddress.GetHex() || w.MainAddress.ByteValue != common.IdentityAddress(w.Account1.Address, w.Account2.Address).ByteValue {
 		t.Fatalf("after reloading, MainAddress = %s, expected %s (the identity from the restored phrase)",
-			loaded.MainAddress.GetHex(), addressFromB)
+			loaded.MainAddress.GetHex(), w.MainAddress.GetHex())
 	}
 	if loaded.Account1.Address.GetHex() != addressFromB {
 		t.Fatalf("after reloading, Account1 = %s, expected %s",

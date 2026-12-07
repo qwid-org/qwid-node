@@ -56,8 +56,22 @@ type senderHeight struct {
 	height int64
 }
 
-// seenSenders: the validators whose nonce for a height was acted on.
+// seenSenders: the validators whose nonce for a height was acted on, and
+// whether that nonce counts (blocks.ProofCounts on our tip, KEYS-04).
 var seenSenders = map[senderHeight]bool{}
+
+// slotClaim is what the node does with a nonce after its replay checks.
+type slotClaim int
+
+const (
+	// slotRefused: not acted on.
+	slotRefused slotClaim = iota
+	// slotActs: acted on; the stores keep what they hold for the height.
+	slotActs
+	// slotReplaces: acted on, and the nonce replaces the non-counting one
+	// stored for its validator and height (KEYS-04).
+	slotReplaces
+)
 
 // acceptNonceFrom decides, after a nonce's signature and its sender's
 // authorization passed, whether to act on it (audit 2026-11-13). One nonce
@@ -65,26 +79,77 @@ var seenSenders = map[senderHeight]bool{}
 // made every receiver build a block candidate. Our own nonces are exempt -
 // they are the once-a-second trigger of our production. A nonce sent from a
 // clock more than MaxBlockForwardInTime away from ours is not acted on.
-func acceptNonceFrom(sender, self common.Address, sendingTime, now, height, tip int64) bool {
-	if sender.ByteValue == self.ByteValue {
+//
+// KEYS-04: with the primary live, a validator holding an eligible spare
+// counts only with the second signature on its nonce. A forger of the
+// primary could send a one-signature nonce of the validator first, and the
+// real one was refused here. So counts (blocks.ProofCounts on our tip) is
+// asked when the slot is free or holds a nonce that does not count: a
+// counting nonce takes the slot of a non-counting one (slotReplaces) - once,
+// since a counting nonce is final and nothing is judged for its slot again.
+// Our own nonces are acted on whatever the slot holds, but the stores follow
+// the slot: a copy of our nonce that does not count never stays over one
+// that does.
+func acceptNonceFrom(sender, self common.Address, sendingTime, now, height, tip int64, counts func() bool) slotClaim {
+	return acceptNonceShaped(sender, self, sendingTime, now, height, tip, true, counts)
+}
+
+// nonceMayCount is the cheap shape test in front of the KEYS-04 predicate
+// (final fix wave N5): a nonce can count where the slot's earlier nonce did
+// not only if it is signed in the spare slot (it counts while the primary is
+// paused) or carries a well-formed second-signature field. A primary-signed
+// nonce without one cannot, whatever the registry says - so it is refused
+// before blocks.ProofCounts loads a block or verifies a signature.
+func nonceMayCount(tx *transactionsDefinition.Transaction) bool {
+	sig := tx.GetSignature().GetBytes()
+	if len(sig) > 0 && sig[0] != 0 {
 		return true
 	}
-	if d := sendingTime - now; d > common.MaxBlockForwardInTime || -d > common.MaxBlockForwardInTime {
-		return false
-	}
-	seenNoncesMu.Lock()
-	defer seenNoncesMu.Unlock()
-	for k := range seenSenders {
-		if k.height <= tip-1 {
-			delete(seenSenders, k)
+	sig2, _, ok := transactionsDefinition.NonceSecondSignature(*tx)
+	return ok && len(sig2) >= 2 && sig2[0] == 1
+}
+
+// acceptNonceShaped is acceptNonceFrom with the nonce's shape verdict
+// (nonceMayCount): a nonce that cannot count is refused for a slot holding a
+// non-counting nonce without running counts.
+func acceptNonceShaped(sender, self common.Address, sendingTime, now, height, tip int64, mayCount bool, counts func() bool) slotClaim {
+	own := sender.ByteValue == self.ByteValue
+	if !own {
+		if d := sendingTime - now; d > common.MaxBlockForwardInTime || -d > common.MaxBlockForwardInTime {
+			return slotRefused
 		}
 	}
 	k := senderHeight{sender.ByteValue, height}
-	if seenSenders[k] {
-		return false
+	refused := slotRefused
+	if own {
+		refused = slotActs
 	}
-	seenSenders[k] = true
-	return true
+	seenNoncesMu.Lock()
+	for e := range seenSenders {
+		if e.height <= tip-1 {
+			delete(seenSenders, e)
+		}
+	}
+	counted, seen := seenSenders[k]
+	seenNoncesMu.Unlock()
+	if seen && (counted || !mayCount) {
+		return refused
+	}
+	// Judged outside the lock: it reads the key registry and may verify a
+	// signature.
+	c := counts()
+	seenNoncesMu.Lock()
+	defer seenNoncesMu.Unlock()
+	counted, seen = seenSenders[k]
+	switch {
+	case !seen:
+		seenSenders[k] = c
+		return slotActs
+	case !counted && c:
+		seenSenders[k] = true
+		return slotReplaces
+	}
+	return refused
 }
 
 // dropReplayRecordsAbove is the nonce service's rewind hook (AUD-M10): it
@@ -128,15 +193,16 @@ func nonceBuiltOn(optData, tipHash []byte) bool {
 // height, and SaveOracleProof/SaveAttestation kept the stale one. The sender
 // is not penalised - honest nodes on a competing tip send these. Our own
 // nonces (the once-a-second production trigger) are exempt. Then the replay
-// rules: once per nonce, once per validator and height.
-func admitNonce(role nonceRole, tx *transactionsDefinition.Transaction, tipHash []byte, nonceHash [32]byte, sender, self common.Address, sendingTime, now, height, tip int64) bool {
+// rules: once per nonce, once per validator and height - save that a nonce
+// that counts replaces one that does not (KEYS-04, acceptNonceFrom).
+func admitNonce(role nonceRole, tx *transactionsDefinition.Transaction, tipHash []byte, nonceHash [32]byte, sender, self common.Address, sendingTime, now, height, tip int64, counts func() bool) slotClaim {
 	if sender.ByteValue != self.ByteValue && !nonceBuiltOn(tx.TxData.OptData, tipHash) {
-		return false
+		return slotRefused
 	}
 	if !claimNonce(nonceHash, height, tip) { // S2-08: concurrent duplicate
-		return false
+		return slotRefused
 	}
-	return acceptNonceFrom(sender, self, sendingTime, now, height, tip)
+	return acceptNonceShaped(sender, self, sendingTime, now, height, tip, nonceMayCount(tx), counts)
 }
 
 var (

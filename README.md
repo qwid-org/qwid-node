@@ -33,9 +33,24 @@ Measured on the current public testnet (reset 2026-11-27):
   `~/.qwid/wallet` on the same machine (encrypted with its password). Generate
   it on the node with `go run cmd/generateNewWallet/main.go`, and keep a copy
   of the recovery phrase offline.
-- **Genesis:** the live public testnet runs on
-  `genesis/config/genesis_internal_tests.json` (see below). A node with any
-  other genesis file is on a different chain and cannot sync.
+- **Genesis:** the live public testnet runs on `genesis/config/genesis.json`,
+  the only config shipped (see below). A node with any other genesis file is
+  on a different chain and cannot sync. How a config is built and signed:
+  `docs/genesis-procedure.md`.
+- **Network binding:** every signature (transactions, nonces, block headers,
+  signed wallet requests) and every recovery secret and RANDAO seed is bound to
+  the network's *ChainTag*, a hash of the exact `genesis.json` (signature
+  excluded). Wallets and tools that sign (Qt wallet, web UI, website,
+  sendingTransaction, recoverKey, saleBot) take the tag from a reachable node of
+  the same network and refuse to sign until they have it; they stop signing if
+  their node moves to another network (restart them). The node takes the tag from
+  its stored genesis block and **refuses to start when `genesis.json` differs from
+  its database** - restore the right file, or delete the database to start a new
+  chain. The tag is "this exact genesis config": a network restarted from an
+  unchanged `genesis.json`, or a mainnet config equal to a public test config,
+  shares the tag and old transactions can be replayed on it - every network and
+  every restart must differ in the config (e.g. its `date` field). Test vectors
+  for other implementations: `docs/chain-tag-vectors.md`.
 
 Install prerequisites
 
@@ -130,9 +145,27 @@ install go modules
 
     mkdir -p ~/.qwid/genesis/config
 
-Copy the genesis config of the live public testnet:
+To join the live public testnet, copy its genesis config, the only one in
+`genesis/config/`, and check its tag:
 
-    cp genesis/config/genesis_internal_tests.json ~/.qwid/genesis/config/genesis.json
+    cp genesis/config/genesis.json ~/.qwid/genesis/config/genesis.json
+    go run ./cmd/genesisTool tag -genesis ~/.qwid/genesis/config/genesis.json
+
+The node logs the same `chain tag` at start-up (run it with `-log`), and so
+does every other node of the network; a node with another config is refused in
+the sync handshake. Start on an empty database (`~/.qwid/db`): a node whose
+stored block 0 came from another config refuses to start.
+
+To start a network of your own (a devnet, or a restart), build and sign a new
+config as `docs/genesis-procedure.md` describes: each operator creates its
+node wallet as wallet 0 and prints its identity address and both public keys
+with `go run ./cmd/genesisTool keys`, the owner assembles the config with a new
+`date`, the genesis operator signs it once with
+`go run ./cmd/genesisTool sign -genesis genesis.json`, and every operator
+checks that `go run ./cmd/genesisTool tag -genesis genesis.json` gives the
+tag of that last signing. Since stage 2B an address that holds keys is an
+identity address (derived from a wallet's two keys); a config from before it
+does not load.
 
 Copy env file and change accordingly.
 
@@ -153,6 +186,45 @@ Optional node settings (leave unset for the secure defaults):
 
 
 In the case you are the first who run blockchain and generate genesis block you need to set in .env: DELEGATED_ACCOUNT=1. In other case if you join to other node which is running you can choose unique DELEGATED_ACCOUNT > 1 and < 255.
+
+Operators, locks and account policies (consensus rules from the genesis of
+this version; details and function names in CLAUDE.md):
+
+- **Becoming the operator takes a day.** A delegated account's operator is
+  stored on chain. The candidate is the staker flagged "Intend to be an
+  Operator" with the largest OWN stake (stake another address locked into it
+  does not count). A new candidate takes over 8,640 blocks (about one day,
+  `common.OperatorChangeDelayBlocks`) after it is recorded, so delegators can
+  leave first; an operator that withdraws its stake stays the operator for
+  that day. Only an account with no operator and no other staker's stake gets
+  its first operator at once. A block that marks a signature scheme as broken
+  (a pause of the primary, a replacement of the spare) restarts every pending
+  change's day. VALS, the explorer and
+  the wallets show a pending operator and the height it takes over.
+- **Single-validator devnet:** after an operator change the old operator's
+  wallet must keep producing until the change takes effect (about a day);
+  if it stops, no block reaches the height of the change and the chain stands.
+- **Lottery and RANDAO:** the lottery ticket is drawn per delegated account and
+  second, without the operator's address (`blocks.NonceMessage`), and the
+  RANDAO commitment belongs to the delegated account; a new operator's first
+  block reveals nothing.
+- **Locks:** every lock needs a release rate and releases in full within
+  15,768,000 blocks (about five years, `common.MaxLockBlocks`); there are no
+  permanent locks. A lock records who paid it. A lock made less than a week
+  before a break of the signature scheme that signed it is undone: a lock paid
+  by someone else returns its unreleased part to the payer (a genuine vesting
+  grant too), an own lock is simply unlocked.
+- **One own staking operation per delegated account per block:** a second
+  stake, unstake or own lock of the same sender on the same delegated account
+  waits for the next block (a lock paid into someone else's stake is not
+  counted).
+- **Escrow and multi-signature policies take force a week later.** A policy
+  transaction is pending for 60,480 blocks (about one week); the wallets show
+  the height it takes force at and offer "Cancel pending policy". Until then
+  the account is a plain account. A newer policy replaces the pending one and
+  restarts the week; a break of a signature scheme voids every pending policy.
+  A policy in force never changes. Only a policy set in the genesis config is
+  in force at once.
 
 Ports TCP needed to be opened:
 
@@ -196,7 +268,7 @@ Web UI Features:
 - **Staking**: Stake, unstake, withdraw rewards
 - **History**: View sent and received transactions
 - **Details**: Search by transaction hash, address, or block height
-- **Escrow**: Configure transaction delay and multi-signature settings
+- **Escrow**: Configure transaction delay and multi-signature settings (they take force a week after they are sent; a pending policy can be cancelled)
 - **Smart Contract**: Call smart contract view functions
 - **Vote**: Vote on encryption algorithm changes
 - **DEX**: Trade tokens, add/remove liquidity
@@ -398,15 +470,20 @@ registered on chain, before you can use your account under it.
 
        go run cmd/generateNewWallet/main.go [node_ip]
 
-   It asks the node which schemes are in force (default `127.0.0.1`). Write
-   the 24 words down and keep them offline: the phrase is the only backup that
-   can recreate your keys for any future scheme. Wallets created in the web UI
-   or on the public website have **no** phrase and cannot use the recovery
+   It asks the node which schemes are in force (default `127.0.0.1`); for an
+   operator of a NEW genesis use `-genesis` instead, which asks no node and
+   takes the default schemes (docs/genesis-procedure.md). It signs
+   nothing and needs no ChainTag, but the recovery commitment of your account is
+   derived later, per network, by a tool that has fetched the tag from its node.
+   Write the 24 words down and keep them offline: the phrase is the only backup
+   that can recreate your keys for any future scheme. Wallets created in the web
+   UI or on the public website have **no** phrase and cannot use the recovery
    below.
-2. **Open your account.** In the web UI, on the Send tab, tick
-   **Include Public Key** and send (amount 0, to your own address - both are
-   filled in for you). This one registration publishes your first key and
-   commits to two things, both taking effect at once:
+2. **Open your account.** In the web UI, on the Send tab, press
+   **Register Key** ("Check what will be sent" shows the transaction and its
+   recipient first). This one registration publishes one of the two keys
+   your address is the identity of - the live scheme's - and commits to two
+   things, both taking effect at once:
    - your **spare key's address** (`spareCommit`): the spare's public key
      stays unpublished;
    - your **recovery commitment** (`recoveryCommit`): a hash of a one-time
@@ -419,19 +496,23 @@ registered on chain, before you can use your account under it.
    effect after 60,480 blocks (about one week); if a scheme is paused as
    broken before then, the change is voided.
 
+An **escrow** or **multi-signature** account opens with the spare's address
+only (the node refuses a recovery commitment in such an opening); set the
+recovery commitment afterwards with **Set Recovery Commitment** in the web
+UI (or the Qt wallet's Send tab), a commitment change.
+
 On an **escrow** account a commitment change waits for the escrow delay (and
 can be cancelled during it); on a **multi-signature** account it needs the
 required approvals. Only then does its one-week maturity start.
 
 ### Case 1: your key's scheme is paused or replaced, your spare's still works
 
-This is the usual case and needs no recovery tool. In the web UI tick
-**Include Public Key** and send. If your registered key belongs to a paused
-scheme, the web UI registers your **committed spare** instead, signed by the
-spare itself: matching the committed address is what authorises it, so no
-paused key has to vouch for it. Then register the key of the new scheme the
-same way (tick **Register Paused public key** for a scheme that is still
-paused); it is signed by your now-registered spare.
+This is the usual case and needs no recovery tool. In the web UI press
+**Register Key**: it registers your **committed spare**, signed by the spare
+itself - matching the committed address is what authorises it, so no paused
+key has to vouch for it, and no later scheme break can void it. Then register the key of the new scheme the same way; it is
+a vouched registration (to the key-register address, with the new key's
+proof of possession), signed by your now-registered spare.
 
 ### Case 2: none of your registered keys works any more
 
@@ -483,10 +564,20 @@ recovery secret never leave the machine running the web UI.
 ### Case 3: your account never registered a key, and its scheme is gone
 
 Funds were sent to your address, but you never registered a key, and the
-chain no longer uses the scheme of the key your address was made from. The
-same tool opens the account by revealing that old key - its hash is your
-address - together with its signature; the old scheme is checked once, by
-name, and never used again. Run the same three steps:
+chain no longer uses the schemes of the keys your address was made from (both
+were replaced). The same tool opens the account by revealing one of those old
+keys - your address is the identity of that key and its partner's id - together
+with its signature; the old scheme is checked once, by name, and never used
+again. The key revealed must be of a retired scheme: when only ONE of your
+address keys was replaced, `prepare` reveals that one (the other, of a scheme
+in force, becomes the spare). When both keys are of schemes in force (live or
+paused), the account opens with an opening registration instead ("Register
+key", Case 1), and `prepare` says so: an address reveal signed with a key of a
+scheme in force, or with an old key bound to another identity, is refused by
+every node. "Register key" in turn refuses to open such an account with a key
+of the paused slot when the other address key is of a retired scheme - the
+account would hold only a key that cannot sign - and points here. Run the
+same three steps:
 
     go run cmd/recoverKey/main.go prepare -wallet <N>
     go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare>
@@ -494,7 +585,8 @@ name, and never used again. Run the same three steps:
     go run cmd/recoverKey/main.go reveal -wallet <N>
 
 The web UI's **Recovery** tab does the same, and `prepare` too recognises
-the case by itself (nothing registered, no commitments). The wallet must still hold the old key: from its recovery
+the case by itself (nothing registered, no commitments, an address key of a
+retired scheme). The wallet must still hold the old key: from its recovery
 phrase, or in its key archive. The reveal opens the account with a key of a
 working scheme and sets both commitments, so it can send at once.
 
@@ -509,7 +601,10 @@ Run the generator with your node reachable and choose "restore":
     go run cmd/generateNewWallet/main.go [node_ip]
 
 It finds the account your phrase already owns on chain, whichever scheme its
-address came from, and creates keys for the schemes currently in force.
+address came from, and creates keys for the schemes currently in force. After
+a scheme replacement the keys, and so the address, differ from the wallet's
+earlier ones (the generator says so); the wallet file is the backup of the old
+identity.
 
 ### Who can attach a key to your account
 
@@ -521,11 +616,14 @@ sets your next commitment, made from the next secret.
 
 There are exactly five ways a key can be attached to an account:
 
-1. **A normal registration**, signed by a key already registered to the
-   account in a scheme that is **not paused**. A paused scheme approves
-   nothing.
-2. **The first key of an empty account**: only the key whose hash is the
-   account's address, and only while nothing is registered for it yet.
+1. **A vouched registration**, signed by a key already registered to the
+   account in a scheme that is **not paused**, together with the new key's own
+   proof of possession (a signature by the new key). A paused scheme approves
+   nothing. A key already bound to another account is refused.
+2. **The opening of an empty account**: one of the two keys the account's
+   address is the identity of, sent with the id of the other key, and only
+   while nothing is registered for the account yet. A forged opening naming
+   another partner opens another address.
 3. **Recovery** (`recoverKey`), which needs all four of these:
    - a secret `S` whose hash equals your matured commitment;
    - a bind for exactly that `S`, at least 360 blocks old (only the first bind
@@ -534,8 +632,8 @@ There are exactly five ways a key can be attached to an account:
    - the reveal signed by the new key itself.
 4. **The committed spare**: exactly the key whose address the account
    committed to, signed by that key itself.
-5. **Opening an account that never registered a key** (Case 3): the old key
-   behind the address, its signature, and a matured bind, as in recovery.
+5. **Opening an account that never registered a key** (Case 3): one of the two keys
+   behind the address with its partner's key id, its signature, and a matured bind, as in recovery.
 
 What an attacker can and cannot do:
 
@@ -553,8 +651,37 @@ A broken, paused scheme gives an attacker nothing. No recovery mechanism can
 protect against theft of the phrase, or against a key stolen before anyone
 noticed.
 
+### Wallet files from before stage 2B
+
+A wallet file written before address identities (no `identity_keys`) moves to
+the identity address of its two keys the first time it is opened with its
+password: a copy is kept next to it as `wallet<N>.json.pre-identity-<time>`,
+the old and the new address are shown once, and nothing else changes. A file
+with only one key is refused until `go run ./cmd/resetWallet complete <N>`
+adds the missing one (derived from the phrase; a wallet without a phrase
+generates it after a typed confirmation). Every write that would drop a key or
+a phrase first keeps a `pre-replace`, `pre-generate` or `pre-<mode>` copy, and
+an existing wallet file that cannot be read blocks the write. Website users
+keep their wallets; their addresses are recomputed at start-up, and a
+one-key website wallet is completed only on a login that carries the user's
+consent.
+
 ### Limits
 
+- Every address changes with stage 2B, a genesis config from before it does
+  not load, and wallets, `recoverKey` and the front ends must be of this
+  version and run against an upgraded node.
+- While the primary scheme is paused the spare is the only live scheme; keys a
+  forger of the spare vouches in that era cannot be told from your own new
+  primary key, and the spare can be replaced only a week after both.
+- Between the publication of a key (in the mempool) and its registration a
+  forger of a live scheme can bind that key to an address of its own; nobody is
+  locked: open with your other key or commit to a new spare (a week).
+- Before a pause a forger can turn an account into a multisig of its own
+  addresses or lock its coins into stake; a policy is pending for a week and
+  a lock signed by the broken scheme in the week before the pause is undone,
+  so the pause voids both. A forger can still stake your coins without a
+  lock: unstake them once the staking pacing allows.
 - A wallet without a recovery phrase cannot be recovered this way: back up
   its wallet file.
 - Without an effective recovery commitment, the recovery tool cannot help:

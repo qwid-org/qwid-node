@@ -10,9 +10,9 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/evm"
-	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/params"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // End-to-end against the real compiled artefact of smartContracts/contract.sol,
@@ -92,7 +92,7 @@ func TestCompiledContractQualifiesAsToken(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
-	if !IsTokenToRegister(loadContractBin(t)) {
+	if !transactionsDefinition.TokenShaped(loadContractBin(t)) {
 		t.Fatal("the compiled contract is not recognised as a token; check that " +
 			"name/symbol/decimals/balanceOf/transfer(address,int64) survive compilation")
 	}
@@ -126,13 +126,13 @@ func TestDeployMintAndTransferOnRealBytecode(t *testing.T) {
 	}
 
 	// --- decimals(), a constant the DEX prices against -----------------------
-	if got := wordToInt64(callWord(t, machine, minter, contract, stateDB.DecimalsFunc)); got != 2 {
+	if got := wordToInt64(callWord(t, machine, minter, contract, common.SelectorDecimals)); got != 2 {
 		t.Errorf("decimals() = %d, want 2", got)
 	}
 
 	// --- balances start empty ----------------------------------------------
 	balOf := func(who common.Address) int64 {
-		input := append(append([]byte{}, stateDB.BalanceOfFunc...), addressArg(who)...)
+		input := append(append([]byte{}, common.SelectorBalanceOf...), addressArg(who)...)
 		return wordToInt64(callWord(t, machine, minter, contract, input))
 	}
 	if got := balOf(minter); got != 0 {
@@ -151,7 +151,7 @@ func TestDeployMintAndTransferOnRealBytecode(t *testing.T) {
 	}
 
 	// --- transfer(recipient, 400) -------------------------------------------
-	transferInput := append(append(append([]byte{}, stateDB.TransferFunc...),
+	transferInput := append(append(append([]byte{}, common.SelectorTransfer...),
 		addressArg(recipient)...), int64Arg(400)...)
 	if _, _, err := machine.Call(vm.AccountRef(minter), contract, transferInput,
 		uint64(common.MaxGasUsage), big.NewInt(0)); err != nil {
@@ -199,7 +199,7 @@ func TestTransferBeyondBalanceRevertsAndChangesNothing(t *testing.T) {
 		t.Fatalf("mint reverted: %v", err)
 	}
 
-	transferInput := append(append(append([]byte{}, stateDB.TransferFunc...),
+	transferInput := append(append(append([]byte{}, common.SelectorTransfer...),
 		addressArg(recipient)...), int64Arg(500)...)
 	_, _, err = machine.Call(vm.AccountRef(minter), contract, transferInput,
 		uint64(common.MaxGasUsage), big.NewInt(0))
@@ -208,7 +208,7 @@ func TestTransferBeyondBalanceRevertsAndChangesNothing(t *testing.T) {
 	}
 
 	balOf := func(who common.Address) int64 {
-		input := append(append([]byte{}, stateDB.BalanceOfFunc...), addressArg(who)...)
+		input := append(append([]byte{}, common.SelectorBalanceOf...), addressArg(who)...)
 		return wordToInt64(callWord(t, machine, minter, contract, input))
 	}
 	if got := balOf(minter); got != 100 {
@@ -251,7 +251,7 @@ func TestOnlyMinterCanMint(t *testing.T) {
 		t.Fatal("a non-minter successfully minted tokens")
 	}
 
-	balInput := append(append([]byte{}, stateDB.BalanceOfFunc...), addressArg(stranger)...)
+	balInput := append(append([]byte{}, common.SelectorBalanceOf...), addressArg(stranger)...)
 	if got := wordToInt64(callWord(t, machine, minter, contract, balInput)); got != 0 {
 		t.Errorf("the stranger holds %d after a rejected mint, want 0", got)
 	}

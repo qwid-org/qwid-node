@@ -12,7 +12,7 @@ import (
 // byte budget, so the transaction topic no longer needs a 151 MB frame cap -
 // a frame a peer may keep half-sent costs that much memory per connection.
 func bigTx(marker byte, optData int) transactionsDefinition.Transaction {
-	sig, _ := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)+1), common.EmptyAddress())
+	sig, _ := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()+1), common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
 		TxParam:   transactionsDefinition.TxParam{ChainID: common.GetChainID(), Nonce: int64(marker)},
 		TxData:    transactionsDefinition.TxData{OptData: make([]byte, optData)},

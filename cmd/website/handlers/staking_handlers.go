@@ -39,7 +39,6 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		DelegatedAccount     string  `json:"delegatedAccount"`
 		Amount               float64 `json:"amount"`
 		IntendOperator       bool    `json:"intendOperator"`
-		IncludePubKey        bool    `json:"includePubKey"`
 		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
 		TargetOperator       string  `json:"targetOperator"`
 	}
@@ -104,8 +103,8 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		optData = []byte{1}
 	}
 
-	// The key is registered by requireOpenAccount; a stake carrying it would
-	// not be a pure registration and consensus would refuse it.
+	// A key travels only in a registration (KEYS-09): requireOpenAccount
+	// opens the account, "Register key" adds a key; a stake carries none.
 	pk := common.PubKey{}
 	primary := req.UsePrimaryEncryption
 
@@ -180,7 +179,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Sign(wl, primary); err != nil {
+	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}

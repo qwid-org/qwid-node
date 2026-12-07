@@ -100,7 +100,7 @@ func attestationFor(t *testing.T, k stageBKey, id uint8, height int64, parentHas
 	tx := nonceTxFor(id, height, 0, 0)
 	copy(tx.TxData.OptData[8:8+common.HashLength], parentHash.GetBytes())
 	tx.TxParam = transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1}
-	k.sign(t, tx)
+	k.signNonce(t, tx)
 	return tx.GetBytes()
 }
 
@@ -178,7 +178,7 @@ func TestCheckLotteryCountsTheEmbeddedAttestations(t *testing.T) {
 	del := bl.GetHeader().DelegatedAccount
 	found := false
 	for s := parent.GetBlockTimeStamp() + 1; s < parent.GetBlockTimeStamp()+5000; s++ {
-		ticket := lotteryHash(NonceMessage(s, k.addr, del, parent, 10))
+		ticket := lotteryHash(NonceMessage(s, del, parent, 10))
 		if !validProof(ticket, 1000) && validProofWithAttestations(ticket, 1000, 1) {
 			bl.BaseBlock.BlockTimeStamp = s
 			found = true
@@ -204,20 +204,20 @@ func TestCheckLotteryCountsTheEmbeddedAttestations(t *testing.T) {
 func TestWinningSecondCountsTheAttestationsHeld(t *testing.T) {
 	withAttestationsEnabled(t)
 	withBonusDenominator(t, 1)
-	k, parent := headerTestSetup(t)
+	_, parent := headerTestSetup(t)
 	parent.BaseBlock.BaseHeader.Difficulty = 1000
 	del := common.GetDelegatedAccountAddress(1)
 	pts := parent.GetBlockTimeStamp()
 	for s := pts + 1; s < pts+5000; s++ {
 		d := AdjustDifficulty(1000, s-pts)
-		ticket := lotteryHash(NonceMessage(s, k.addr, del, parent, 10))
+		ticket := lotteryHash(NonceMessage(s, del, parent, 10))
 		if validProof(ticket, d) || !validProofWithAttestations(ticket, d, 1) {
 			continue
 		}
-		if _, _, ok := WinningSecond(parent, k.addr, del, 10, s, s, 0); ok {
+		if _, _, ok := WinningSecond(parent, del, 10, s, s, 0); ok {
 			t.Fatal("a second that loses the plain draw was offered without attestations")
 		}
-		if ts, diff, ok := WinningSecond(parent, k.addr, del, 10, s, s, 1); !ok || ts != s || diff != d {
+		if ts, diff, ok := WinningSecond(parent, del, 10, s, s, 1); !ok || ts != s || diff != d {
 			t.Fatal("WinningSecond does not count the attestations the producer holds")
 		}
 		return

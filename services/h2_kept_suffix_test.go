@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -31,11 +32,15 @@ func storeKeptTestChain(t *testing.T, top int64, tag byte) [][]byte {
 	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
 		holder: {Address: holder, Balance: supply},
 	}}
+	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	hashes := make([][]byte, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		// Stage 2D: every height a persist point.
+		require.NoError(t, account.StoreDexAccounts(h))
+		require.NoError(t, blocks.PersistEVMState(h))
 		bl := linkedBlock(t, h, prev, supply, tag)
 		require.NoError(t, bl.StoreBlock())
 		hashes = append(hashes, bl.BlockHash.GetBytes())
@@ -46,7 +51,7 @@ func storeKeptTestChain(t *testing.T, top int64, tag byte) [][]byte {
 
 func linkedBlock(t *testing.T, h int64, prev common.Hash, supply int64, tag byte) blocks.Block {
 	t.Helper()
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), common.EmptyAddress())
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 	require.NoError(t, err)
 	bl := blocks.Block{
 		BaseBlock: blocks.BaseBlock{
@@ -256,4 +261,61 @@ func TestH2SecondForkRewindRetargetsTheKeptSuffix(t *testing.T) {
 	require.Equal(t, int64(11), m.Required, "the height to pass is still our old tip's")
 	require.Equal(t, int64(4), m.ForkHeight)
 	require.True(t, bytes.Equal(fixedHash(second), m.ForkBlock))
+}
+
+// Task 5 fix round 1, I4: a local storage fault while re-applying the kept
+// blocks is not theirs - the record (the only local copy of them) survives
+// and the next settle attempt re-applies the suffix.
+func TestH2LocalFaultKeepsTheKeptSuffix(t *testing.T) {
+	ours := withKeptSuffixChain(t)
+	RewindForFork(5, ForkAdoption{Required: 11, ForkBlock: adoptedFork, ForkHeight: 6})
+
+	store := applyKeptBlock
+	faults := 0
+	applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
+		if bl.GetHeader().Height == 8 && faults == 0 {
+			faults++
+			return fmt.Errorf("%w: injected", blocks.ErrLocalStorage)
+		}
+		return store(bl, parent)
+	}
+	attempts := 0
+	wrapped := applyKeptBlock
+	applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
+		if bl.GetHeader().Height == 6 {
+			attempts++
+		}
+		return wrapped(bl, parent)
+	}
+	t.Cleanup(func() { applyKeptBlock = store })
+	abandoned := func() bool { return IsAbandonedFork(adoptedFork) }
+	t0 := time.Now()
+	RestoreKeptSuffixIfDue(t0.Add(ForkAdoptionWindow + time.Second))
+	require.Equal(t, 1, faults, "the fault was not injected")
+	require.True(t, HasKeptSuffix(), "a local fault dropped the kept blocks")
+	require.Equal(t, 1, attempts)
+	require.True(t, abandoned(), "the first attempt judges a branch that never advanced")
+
+	// Fix round 2, A: the retry waits one window from the fault.
+	tFault := t0.Add(ForkAdoptionWindow + time.Second)
+	require.False(t, RestoreKeptSuffixIfDue(tFault.Add(time.Second)))
+	require.False(t, RestoreKeptSuffixIfDue(tFault.Add(ForkAdoptionWindow-time.Second)))
+	require.Equal(t, 1, attempts, "the retry did not wait a window after the local fault")
+
+	// The retry does not judge the branch again: forget the first
+	// judgement, and the retry leaves it forgotten.
+	forgetAbandonedFork(adoptedFork)
+	require.True(t, RestoreKeptSuffixIfDue(tFault.Add(ForkAdoptionWindow+time.Second)), "the retry did not re-apply")
+	require.Equal(t, 2, attempts)
+	require.False(t, abandoned(), "the local-fault retry refreshed the abandoned-fork mark")
+	assertOurChain(t, ours)
+	require.False(t, HasKeptSuffix())
+}
+
+func forgetAbandonedFork(hash []byte) {
+	var k [common.HashLength]byte
+	copy(k[:], hash)
+	abandonedForksMutex.Lock()
+	delete(abandonedForks, k)
+	abandonedForksMutex.Unlock()
 }

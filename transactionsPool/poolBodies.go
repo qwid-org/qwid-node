@@ -1,10 +1,12 @@
 package transactionsPool
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
@@ -91,13 +93,22 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 		// A solicited body inside its window stays released for a later
 		// sweep (AUD-FINAL I2): its block may still be applied.
 		tp.rwmutex.Lock()
-		if until, ok := tp.solicited[h]; ok {
-			if now.Before(until) {
+		if sb, ok := tp.solicited[h]; ok {
+			if now.Before(sb.until) {
 				keep = append(keep, h)
 				tp.rwmutex.Unlock()
 				continue
 			}
 			delete(tp.solicited, h)
+		}
+		// So is the body of a live block held until its second.
+		if rec, ok := tp.held[h]; ok {
+			if now.Before(rec.until) {
+				keep = append(keep, h)
+				tp.rwmutex.Unlock()
+				continue
+			}
+			delete(tp.held, h)
 		}
 		tp.rwmutex.Unlock()
 		if _, included := IncludedTxHeight(hb); included ||
@@ -116,14 +127,95 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 		}
 		tp.rwmutex.Unlock()
 	}
-	if len(keep) > 0 {
-		tp.rwmutex.Lock()
-		for _, h := range keep {
-			tp.released[h] = struct{}{}
-		}
-		tp.rwmutex.Unlock()
+	tp.rwmutex.Lock()
+	for _, h := range keep {
+		tp.released[h] = struct{}{}
 	}
+	// Expired holds whose bodies are not released (still pooled, included,
+	// or never stored) are forgotten here; a released one stays recorded
+	// until the sweep that deals with its body, so a re-sent block cannot
+	// take it again in between.
+	for h, rec := range tp.held {
+		if _, released := tp.released[h]; !released && !now.Before(rec.until) {
+			delete(tp.held, h)
+		}
+	}
+	tp.rwmutex.Unlock()
 	return deleted
+}
+
+// maxHeldBodies bounds the held-block bookkeeping: a few blocks' hashes. A
+// hold is recorded before the block's signature is checked (only its hash
+// list is validated), so anyone can ask for one; beyond the bound a new hold
+// is not recorded, which leaves its bodies to the sweep as before (the block
+// then recovers them through st).
+func maxHeldBodies() int { return 4 * int(common.MaxTransactionsPerBlock) }
+
+// heldBodyMaxLifetime bounds how long holds keep one body from the sweep,
+// counted from its FIRST hold, however many blocks list it.
+const heldBodyMaxLifetime = 2 * time.Minute
+
+// heldBody is a hold record: when the hash was first held, and until when
+// the sweep keeps its body.
+type heldBody struct {
+	first, until time.Time
+}
+
+// HoldBodies keeps the D0 bodies of hashes - those of a live block held
+// until its second (nonceService's liveAdoption) - from the sweep until
+// until, even if the pool releases them meanwhile (stage 2C final, item 9:
+// an eviction and a periodic sweep during the hold left the block unable to
+// apply at its second). The caller validates the block's hash list first
+// (blocks.ValidateBlockTxHashes); a list longer than MaxTransactionsPerBlock
+// is refused here too. A record keeps the time of its FIRST hold (now, when
+// it is created); a later hold of the same hash - the next honest block
+// lists a transaction a held block that never applied listed - may move its
+// deadline forward, never past first hold + heldBodyMaxLifetime, an expired
+// record not yet swept included (carry-over, fix round 1). A record leaves
+// only at a sweep, which deals with its body first, so re-sending blocks
+// keeps a body at most heldBodyMaxLifetime plus one sweep interval. A hash
+// already recorded does not count against the bound. It reports whether
+// every listed hash is protected until until.
+func (tp *TransactionPool) HoldBodies(hashes []common.Hash, now, until time.Time) bool {
+	if tp.typePool != 0 || len(hashes) > int(common.MaxTransactionsPerBlock) {
+		return false
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	fresh := make(map[[common.HashLength]byte]struct{}, len(hashes))
+	for _, h := range hashes {
+		k := [common.HashLength]byte(h)
+		if _, held := tp.held[k]; !held {
+			fresh[k] = struct{}{}
+		}
+	}
+	if len(tp.held)+len(fresh) > maxHeldBodies() {
+		return false
+	}
+	protected := true
+	for _, h := range hashes {
+		k := [common.HashLength]byte(h)
+		rec, held := tp.held[k]
+		if !held {
+			rec.first = now
+		}
+		u := minTime(until, rec.first.Add(heldBodyMaxLifetime))
+		if u.After(rec.until) {
+			rec.until = u
+		}
+		tp.held[k] = rec
+		if rec.until.Before(until) {
+			protected = false
+		}
+	}
+	return protected
+}
+
+// HeldCount is how many held bodies are recorded.
+func (tp *TransactionPool) HeldCount() int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return len(tp.held)
 }
 
 // IsFull reports whether the pool holds as many entries as it may: one more
@@ -136,13 +228,17 @@ func (tp *TransactionPool) IsFull() bool {
 }
 
 // KeepBody withdraws a release: the body under hash is not the pool's to
-// delete (D0 held it before this admission - a bx body for a block not
-// applied yet).
+// delete (D0 held it before this admission). A solicited body keeps its
+// release (stage 2C task 9): what makes it permanent is inclusion or a pool
+// that holds it, which the sweep checks - an admission the pool evicted at
+// once is neither, and withdrawing the release left the body for good.
 func (tp *TransactionPool) KeepBody(hash []byte) {
 	h := [common.HashLength]byte{}
 	copy(h[:], hash)
 	tp.rwmutex.Lock()
-	delete(tp.released, h)
+	if _, solicited := tp.solicited[h]; !solicited {
+		delete(tp.released, h)
+	}
 	tp.rwmutex.Unlock()
 }
 
@@ -183,13 +279,75 @@ func sweepAndLog() int {
 // SweepNow is the sweep's clock; a variable so tests can move it.
 var SweepNow = time.Now
 
+// solicitedBody is the sweep's window for a solicited body: kept until
+// until, which renewals move forward but never past deadline - when the body
+// was first STORED plus common.MaxSolicitedBodyLifetime. fromSlot records
+// that it was stored as the answer to a fallback slot's header (slot is
+// that slot's source IP) and nothing else has claimed it since: only such a
+// body has its window ended when that slot is replaced (EndSolicitedWindows).
+type solicitedBody struct {
+	until, deadline time.Time
+	slot            [4]byte
+	fromSlot        bool
+}
+
+// Bound of the solicited (and so of the released) bookkeeping, stage 2C
+// task 9: an entry exists only for a body stored against an expectation -
+// the verified run's (capped at common.MaxBatchBodies()), a live block's st
+// request (capped alike), or one source IP's fallback slot (one header, at
+// most MaxTransactionsPerBlock hashes, at a time). It leaves when its block
+// is applied (ForgetSolicitedBodies) or at the first sweep after its window:
+// at most common.MaxSolicitedBodyLifetime after it was first stored (the
+// lifetime counts from the first store; renewals do not extend it), and for a
+// body only a replaced slot held, at the first sweep after the replacement.
+// Sweeps run after every applied block outside a batch and, in the sync
+// loop, at least every PeriodicSweepInterval. Per source IP the slot holds
+// one live header (5000 bodies) plus the headers it replaced since the last
+// sweep. A slot takes a DIFFERENT header at once only after our tip moved,
+// otherwise at most once per 15 s (transactionServices'
+// fallbackReplaceInterval, fix round 3); every tip move comes with a sweep
+// (after the block, or at the end of its batch), so between two sweeps the
+// tip stands still and the slot takes at most 1 + 60 s / 15 s = 5 headers.
+// That is at most 6 x 5000 = 30,000 bodies per IP (the live header and the
+// 5 taken), the replaced ones gone at the next sweep. The 15 s record is
+// the source IP's and outlives its slot, so a reconnect does not reset it
+// (fix round 4). Globally, whatever the churn of source IPs (final fix
+// wave, task 9): every header a slot takes needs the source's record, a
+// record takes a different header at most once per 15 s, and at most
+// maxFallbackClocks() = 4 x (MaxInboundConnectionsPerTopic +
+// MaxPeersConnected) records stand, plus E for the sources the operator
+// chose, exempt from the cap: the source IPs we held an outbound sync
+// connection to within a record's lifetime (15 s), WHITELIST_IP addresses
+// and CLI peers.
+// So between two sweeps at most
+//
+//	(2 + PeriodicSweepInterval/15 s) x MaxTransactionsPerBlock x (maxFallbackClocks() + E)
+//
+// fallback bodies are stored: 6 x 5000 x 280 = 8,400,000 with E = 0. In
+// bytes that is bounded by those sources' delivery bandwidth over the
+// interval; there is no per-body size cap at decode.
+
 // KeepSolicitedBody records a body this node stored because a block it is
-// applying lacked it (AUD-FINAL I2, the answer to an st request): until
-// keepUntil the sweep leaves it alone even when the pool releases its hash -
-// gossip may admit the same transaction and evict it before the block
-// applies. The hash is also released, so a body whose block never applies is
-// swept once the window has passed (an included one carries IX and is kept).
-func (tp *TransactionPool) KeepSolicitedBody(hash []byte, keepUntil time.Time) {
+// applying or fetching lacked it - the verified run's bx answer or a live
+// block's st answer (AUD-FINAL I2) - at now: the sweep leaves it alone for
+// common.SolicitedBodyWindow even when the pool releases its hash - gossip
+// may admit the same transaction and evict it before the block applies. The
+// hash is also released, so a body whose block never applies is swept once
+// the window has passed (an included one carries IX and is kept). A body
+// still recorded keeps its first lifetime, and is no longer a slot's: a
+// replaced slot does not end its window.
+func (tp *TransactionPool) KeepSolicitedBody(hash []byte, now time.Time) {
+	tp.keepSolicited(hash, now, [4]byte{}, false)
+}
+
+// KeepSlotSolicitedBody is KeepSolicitedBody for a bx answer to the fallback
+// header of the slot of source IP slot. A body already recorded keeps its
+// owner.
+func (tp *TransactionPool) KeepSlotSolicitedBody(hash []byte, now time.Time, slot [4]byte) {
+	tp.keepSolicited(hash, now, slot, true)
+}
+
+func (tp *TransactionPool) keepSolicited(hash []byte, now time.Time, slot [4]byte, fromSlot bool) {
 	if tp.typePool != 0 {
 		return
 	}
@@ -197,8 +355,194 @@ func (tp *TransactionPool) KeepSolicitedBody(hash []byte, keepUntil time.Time) {
 	copy(h[:], hash)
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
-	tp.solicited[h] = keepUntil
-	tp.released[h] = struct{}{} // past the cap too: bounded by the requests
+	sb, ok := tp.solicited[h]
+	if !ok {
+		sb.deadline = now.Add(common.MaxSolicitedBodyLifetime)
+		sb.slot, sb.fromSlot = slot, fromSlot
+	} else if !fromSlot {
+		sb.fromSlot = false
+	}
+	sb.until = minTime(now.Add(common.SolicitedBodyWindow), sb.deadline)
+	tp.solicited[h] = sb
+	tp.released[h] = struct{}{} // past the cap too: bounded as said above
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// RenewSolicitedBodies gives every listed hash that is a solicited body a new
+// window from now, never past its lifetime (stage 2C task 9): its header is
+// being acted on again as a header this node expects bodies for, so the
+// block may still apply. byRun: that header belongs to the verified run,
+// which takes the body over - a replaced slot no longer ends its window.
+// Hashes that are not solicited bodies are left alone - renewal never adds
+// an entry.
+func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.Time, byRun bool) {
+	if tp.typePool != 0 || len(hashes) == 0 {
+		return
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if len(tp.solicited) == 0 {
+		return
+	}
+	until := now.Add(common.SolicitedBodyWindow)
+	for _, hs := range hashes {
+		h := [common.HashLength]byte(hs)
+		sb, ok := tp.solicited[h]
+		if !ok {
+			continue
+		}
+		if u := minTime(until, sb.deadline); sb.until.Before(u) {
+			sb.until = u
+		}
+		if byRun {
+			sb.fromSlot = false
+		}
+		tp.solicited[h] = sb
+	}
+}
+
+// EndSolicitedWindows ends, at now, the window of every listed hash whose
+// body was stored for the slot of source IP slot and claimed by nothing
+// since (no run header, no live request): that slot's header was replaced,
+// so the next sweep deletes it unless it is included or pooled. Every other
+// hash is left alone.
+func (tp *TransactionPool) EndSolicitedWindows(hashes []common.Hash, now time.Time, slot [4]byte) {
+	if tp.typePool != 0 || len(hashes) == 0 {
+		return
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	for _, hs := range hashes {
+		h := [common.HashLength]byte(hs)
+		if sb, ok := tp.solicited[h]; ok && sb.fromSlot && sb.slot == slot && sb.until.After(now) {
+			sb.until = now
+			tp.solicited[h] = sb
+		}
+	}
+}
+
+// ForgetSolicitedBodies drops the solicited records of transactions a block
+// just included: their bodies are confirmed (TT), so nothing is left to
+// sweep. Their releases, if any, are dropped by the next sweep.
+func (tp *TransactionPool) ForgetSolicitedBodies(hashes []common.Hash) {
+	if tp.typePool != 0 || len(hashes) == 0 {
+		return
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if len(tp.solicited) == 0 {
+		return
+	}
+	for _, hs := range hashes {
+		delete(tp.solicited, [common.HashLength]byte(hs))
+	}
+}
+
+// SolicitedCount is how many solicited bodies are recorded.
+func (tp *TransactionPool) SolicitedCount() int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return len(tp.solicited)
+}
+
+// PeriodicSweepInterval is how often the sync loop sweeps released bodies on
+// its own (PeriodicSweep), so they leave on a node where no block applies.
+const PeriodicSweepInterval = time.Minute
+
+var (
+	periodicSweepMu   sync.Mutex
+	lastPeriodicSweep time.Time
+)
+
+// PeriodicSweep sweeps the main pool's released bodies if the last periodic
+// sweep is at least PeriodicSweepInterval old, the sweep can take
+// common.BlockMutex at once (a block being applied sweeps after it anyway),
+// and no block batch is open (a later block of the batch may need a released
+// body). It reports how many bodies it deleted and whether it ran.
+func PeriodicSweep(now time.Time) (int, bool) {
+	periodicSweepMu.Lock()
+	defer periodicSweepMu.Unlock()
+	if !lastPeriodicSweep.IsZero() && now.Sub(lastPeriodicSweep) < PeriodicSweepInterval {
+		return 0, false
+	}
+	if !common.BlockMutex.TryLock() {
+		return 0, false
+	}
+	defer common.BlockMutex.Unlock()
+	if blockBatchDepth.Load() > 0 {
+		return 0, false
+	}
+	lastPeriodicSweep = now
+	return sweepAndLog(), true
+}
+
+// ResetPeriodicSweepForTest forgets when the periodic sweep last ran.
+func ResetPeriodicSweepForTest() {
+	periodicSweepMu.Lock()
+	lastPeriodicSweep = time.Time{}
+	periodicSweepMu.Unlock()
+}
+
+func resetPeriodicSweepForTest() { ResetPeriodicSweepForTest() }
+
+// orphanSweepPage is how many D0 keys SweepOrphanBodies holds at a time.
+const orphanSweepPage = 1000
+
+// SweepOrphanBodies deletes, once at start-up, every D0 body nothing needs
+// (stage 2C task 9): not confirmed (TT - the kept fork suffix's blocks were
+// applied, so their bodies are there, and a rewind does not delete TT), not
+// marked included (IX), and in none of the three pools. The release and
+// solicited sets are in memory, so the bodies they would have swept - and
+// those of a sync batch that never applied - are otherwise kept for good.
+// Run it after the escrow and multisig pools are reloaded and before any
+// service starts; never on a database opened read-only. It walks D0 in
+// pages, holding one page in memory, and only deletes, so an interrupted run
+// is completed by the next. Returns how many bodies it deleted.
+func SweepOrphanBodies() int {
+	if database.MainDB == nil {
+		return 0
+	}
+	prefix := common.TransactionPoolHashesDBPrefix[:]
+	deleted := 0
+	var after []byte
+	for {
+		keys, err := database.MainDB.KeysAfter(prefix, after, orphanSweepPage)
+		if err != nil {
+			logger.GetLogger().Println("start-up D0 sweep:", err)
+			return deleted
+		}
+		for _, k := range keys {
+			hb := k[len(prefix):]
+			if len(hb) != common.HashLength || bodyNeeded(hb) {
+				continue
+			}
+			if err := database.MainDB.Delete(k); err != nil {
+				logger.GetLogger().Println("start-up D0 sweep:", err)
+				continue
+			}
+			deleted++
+		}
+		if len(keys) < orphanSweepPage {
+			return deleted
+		}
+		after = keys[len(keys)-1]
+	}
+}
+
+// bodyNeeded reports whether a D0 body under hb must stay: confirmed,
+// included, or pooled.
+func bodyNeeded(hb []byte) bool {
+	if _, included := IncludedTxHeight(hb); included {
+		return true
+	}
+	return transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hb) ||
+		PoolsTx.HasTransaction(hb) || PoolTxEscrow.HasTransaction(hb) || PoolTxMultiSign.HasTransaction(hb)
 }
 
 // ReleaseForTest releases hash as a pool exit would.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/logger"
@@ -135,7 +136,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
 			}
 		}
-		if !admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h) {
+		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, countsOnTip(&transaction, h, tipHash))
+		if claim == slotRefused {
 			return
 		}
 		//delMy := common.GetDelegatedAccount()
@@ -154,11 +156,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			// An attestation (docs/SPEC_attestation_difficulty.md): kept for
 			// the block of this height, never counted in the price or the
 			// votes. It may still give this node a winning second - below.
-			if err := oracles.SaveAttestation(txDelAcc, nonceHeight, transaction.GetBytes()); err != nil {
-				logger.GetLogger().Println("could not save attestation", err)
-			}
+			saveAttestation(transaction, txDelAcc, nonceHeight, claim == slotReplaces)
 		} else {
-			saveValidatorNonce(transaction, txDelAcc, n, nonceHeight)
+			saveValidatorNonce(transaction, txDelAcc, n, nonceHeight, claim == slotReplaces)
 		}
 
 		lastBlock, err := blocks.LoadBlock(h)
@@ -222,8 +222,10 @@ func OnMessage(addr [4]byte, m []byte) {
 
 		if err != nil {
 			// Not our second, or our stake has not matured: the normal case,
-			// once a second - nothing to report.
-			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) {
+			// once a second - nothing to report. A RANDAO seed that cannot be
+			// derived is logged, once a minute, where it is found.
+			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) &&
+				!errors.Is(err, services.ErrRandaoSeedUnavailable) {
 				logger.GetLogger().Println(err)
 			}
 			return
@@ -300,7 +302,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						common.GetCurrentTimeStampInSecond()-newBlock.GetBlockTimeStamp())
 					return
 				} else if wait > 0 {
-					time.AfterFunc(time.Duration(wait)*time.Second, func() { OnMessage(addr, m) })
+					holdLiveBlock(newBlock, wait, func() { OnMessage(addr, m) })
 					return
 				}
 				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
@@ -316,68 +318,9 @@ func OnMessage(addr [4]byte, m []byte) {
 					return
 				}
 
-				err = blocks.CheckBlockAndTransferFunds(&newBlock, lastBlock, merkleTrie, true)
-				if err != nil {
-					// Locked variant: common.BlockMutex is held for this whole case.
-					services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
-					logger.GetLogger().Println("check transfer transactions in block fails", err)
+				if !applyLiveBlock(&newBlock, lastBlock, merkleTrie, h) {
 					return
 				}
-				err = newBlock.StoreBlock()
-				if err != nil {
-					logger.GetLogger().Println(err)
-					logger.GetLogger().Println("cannot store block")
-					services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
-					return
-				}
-
-				logger.GetLogger().Println("New Block success -------------------------------------", h+1)
-				err = account.StoreAccounts(newBlock.GetHeader().Height)
-				if err != nil {
-					logger.GetLogger().Println(err)
-				}
-				// Store-on-change: a snapshot is written only when this block executed
-				// a contract/DEX/token transaction, so the EV keyspace grows with
-				// contract activity, not chain length.
-				if err := blocks.CommitEVMStateIfChanged(newBlock.GetHeader().Height); err != nil {
-					logger.GetLogger().Println("cannot store EVM state", err)
-				}
-
-				err = account.StoreStakingAccounts(newBlock.GetHeader().Height)
-				if err != nil {
-					logger.GetLogger().Println(err)
-				}
-				// DEX pools and per-provider balances are consensus state read
-				// by later swaps, yet they were the ONE component never stored
-				// with an accepted block — every restart silently reverted them
-				// to genesis while other nodes kept the live values, splitting
-				// execution results with no error anywhere (QWID-2026-12).
-				if err := account.StoreDexAccounts(newBlock.GetHeader().Height); err != nil {
-					logger.GetLogger().Println(err)
-				}
-				// S9-03: written last - commits this height for startup.
-				if err := blocks.StoreStateCommit(newBlock.GetHeader().Height); err != nil {
-					logger.GetLogger().Println("cannot store state commit marker", err)
-				}
-				// Each of the two stores above writes a full copy of its state
-				// under this height, every block, and nothing used to remove the
-				// old ones — database size was state-size x block-count with no
-				// ceiling (a node running since early August reached 1.2 TB where
-				// a freshly synced one held 4 GB). Retention keeps a dense recent
-				// window plus sparse checkpoints; see account/snapshotRetention.go.
-				//
-				// Throttled: pruning scans the snapshot keyspace, which is not
-				// worth doing every 10 seconds to delete a handful of keys.
-				if bh := newBlock.GetHeader().Height; bh%common.SnapshotPruneInterval == 0 {
-					account.PruneStateSnapshots(bh)
-					// S6-04: the EVM keyspace follows the same retention.
-					if n, err := blocks.State.PruneStored(bh); err != nil {
-						logger.GetLogger().Println("EVM snapshot pruning failed:", err)
-					} else if n > 0 {
-						logger.GetLogger().Printf("pruned %d EVM snapshots", n)
-					}
-				}
-				common.SetHeight(h + 1)
 				// Attest the new tip at once (docs/SPEC_attestation_difficulty.md):
 				// a nonce counts only in the block of its height, and the
 				// producers of that block look for their winning second within
@@ -397,6 +340,29 @@ func OnMessage(addr [4]byte, m []byte) {
 	default:
 	}
 }
+
+// holdLiveBlock processes a live block stamped wait seconds ahead of our
+// clock again at its second (retry). Until shortly after it, the sweep keeps
+// the bodies the block lists even if the pool releases them meanwhile
+// (stage 2C final, item 9): evicted and swept during the hold, a body was
+// gone when the block came to apply. Only a block whose hash list passes
+// blocks.ValidateBlockTxHashes - the first check of CheckBaseBlock, which
+// needs nothing but the list - is given a hold (carry-over item 1); any
+// other is still retried at its second, where CheckBaseBlock refuses it.
+func holdLiveBlock(block blocks.Block, wait int64, retry func()) {
+	now := time.Now()
+	d := time.Duration(wait) * time.Second
+	if err := blocks.ValidateBlockTxHashes(block.TransactionsHashes); err == nil {
+		if !transactionsPool.PoolsTx.HoldBodies(block.TransactionsHashes, now, now.Add(d+heldBodyGrace)) {
+			logger.GetLogger().Printf("held block %d: not all its bodies are kept until its second (held-body bound full or a hold's lifetime reached); those are left to the sweep", block.GetHeader().Height)
+		}
+	}
+	time.AfterFunc(d, retry)
+}
+
+// heldBodyGrace is how long past its second a held block's bodies stay
+// kept: the retry waits for common.BlockMutex behind whatever runs then.
+const heldBodyGrace = 30 * time.Second
 
 // liveAdoption decides when a block received live for the next height is
 // processed: now (wait 0), after wait seconds (stamped ahead of our clock but
@@ -418,39 +384,105 @@ func liveAdoption(ts, now int64) (wait int64, adopt bool) {
 }
 
 // saveValidatorNonce records a validator's nonce: its price submission, the
-// nonce itself as the oracle proof backing it, and its scheme votes.
-func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc common.Address, n int, nonceHeight int64) {
+// nonce itself as the oracle proof backing it, and its scheme votes. With
+// replace (KEYS-04, slotReplaces) the nonce takes the place of the one stored
+// for its height in all three.
+func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc common.Address, n int, nonceHeight int64, replace bool) {
 	optData := transaction.TxData.OptData[8+common.HashLength:]
-	_, stakedInDelAcc, _ := account.GetStakedInDelegatedAccount(n)
-	stakedInDelAccInt := int64(stakedInDelAcc)
+	stakedInDelAccInt := account.StakedInDelegatedAccount(n)
+	price := common.GetInt64FromByte(optData[:8])
 
-	err := oracles.SavePriceOracle(common.GetInt64FromByte(optData[:8]), nonceHeight, txDelAcc, stakedInDelAccInt)
+	savePrice, saveProof := oracles.SavePriceOracle, oracles.SaveOracleProof
+	if replace {
+		savePrice, saveProof = oracles.ReplacePriceOracle, oracles.ReplaceOracleProof
+	}
+	err := savePrice(price, nonceHeight, txDelAcc, stakedInDelAccInt)
 	if err != nil {
 		logger.GetLogger().Println("could not save price oracle", err)
 	}
 	// Retain the signed nonce transaction so it can be embedded in the block
 	// as a provenance proof for the oracle values above.
-	err = oracles.SaveOracleProof(txDelAcc, nonceHeight, transaction.GetBytes())
+	err = saveProof(txDelAcc, nonceHeight, transaction.GetBytes())
 	if err != nil {
 		logger.GetLogger().Println("could not save oracle proof", err)
 	}
 
-	vb, b2, err := common.BytesWithLenToBytes(optData[16:])
+	vote1, b2, err := common.BytesWithLenToBytes(optData[16:])
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, parse bytes fails, 1", err)
 	}
-	err = voting.SaveVotesEncryption1(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
-	if err != nil {
-		logger.GetLogger().Println("could not save voting, 1", err)
-	}
-	vb, b2, err = common.BytesWithLenToBytes(b2[:])
+	vote2, _, err := common.BytesWithLenToBytes(b2[:])
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, parse bytes fails, 2", err)
 	}
-	err = voting.SaveVotesEncryption2(vb[:], nonceHeight, txDelAcc, stakedInDelAccInt)
+	if replace {
+		if err := voting.ReplaceVotes(vote1, vote2, nonceHeight, txDelAcc, stakedInDelAccInt); err != nil {
+			logger.GetLogger().Println("could not replace voting", err)
+		}
+		return
+	}
+	err = voting.SaveVotesEncryption1(vote1[:], nonceHeight, txDelAcc, stakedInDelAccInt)
+	if err != nil {
+		logger.GetLogger().Println("could not save voting, 1", err)
+	}
+	err = voting.SaveVotesEncryption2(vote2[:], nonceHeight, txDelAcc, stakedInDelAccInt)
 	if err != nil {
 		logger.GetLogger().Println("could not save voting, 2", err)
 	}
+}
+
+// saveAttestation records an attester's nonce; with replace (KEYS-04,
+// slotReplaces) in place of the one stored for its height.
+func saveAttestation(transaction transactionsDefinition.Transaction, txDelAcc common.Address, nonceHeight int64, replace bool) {
+	save := oracles.SaveAttestation
+	if replace {
+		save = oracles.ReplaceAttestation
+	}
+	if err := save(txDelAcc, nonceHeight, transaction.GetBytes()); err != nil {
+		logger.GetLogger().Println("could not save attestation", err)
+	}
+}
+
+// countsOnTip is blocks.ProofCounts for a nonce on our tip at height h (whose
+// hash is tipHash) - the verdict a block built on that tip gives the nonce as
+// an oracle proof. A tip that cannot be loaded counts nothing: such a nonce
+// can still be replaced. The tip is loaded once per height and hash
+// (tipBlock, final fix wave N5), not once per judged nonce.
+func countsOnTip(tx *transactionsDefinition.Transaction, h int64, tipHash []byte) func() bool {
+	return func() bool {
+		lastBlock, err := tipBlock(h, tipHash)
+		if err != nil {
+			return false
+		}
+		return blocks.ProofCounts(tx, lastBlock)
+	}
+}
+
+var (
+	tipBlockMu    sync.Mutex
+	tipBlockHash  []byte
+	tipBlockValue blocks.Block
+)
+
+// tipBlock is the block at height h whose hash is hash, from a one-entry
+// cache: every nonce judged for a height reads the same tip. Only a block
+// whose hash matches is cached or served, so a rewind (another block at h)
+// is never answered from the cache; without a hash nothing is cached.
+func tipBlock(h int64, hash []byte) (blocks.Block, error) {
+	tipBlockMu.Lock()
+	defer tipBlockMu.Unlock()
+	if len(hash) > 0 && bytes.Equal(hash, tipBlockHash) && tipBlockValue.GetHeader().Height == h {
+		return tipBlockValue, nil
+	}
+	b, err := blocks.LoadBlock(h)
+	if err != nil {
+		return blocks.Block{}, err
+	}
+	if len(hash) > 0 && bytes.Equal(b.GetBlockHash().GetBytes(), hash) {
+		tipBlockHash = append([]byte{}, hash...)
+		tipBlockValue = b
+	}
+	return b, nil
 }
 
 // firstNonce picks the nonce a message carries, with its unsigned fields
@@ -484,4 +516,36 @@ func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinitio
 		}
 	}
 	return txs
+}
+
+// liveBlockFunds applies a live block's transactions; a variable only so a
+// test can inject a failure of this node's own storage.
+var liveBlockFunds = blocks.CheckBlockAndTransferFunds
+
+// applyLiveBlock applies a live block that passed CheckBaseBlock on
+// lastBlock (the tip at h) and makes it a persist point. On a failure it
+// resets to the parent and reports false; nothing here judges the block or
+// penalises its peer, so a local storage fault (blocks.ErrLocalStorage)
+// leaves the block free to apply later. The caller holds common.BlockMutex.
+func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *transactionsPool.MerkleTree, h int64) bool {
+	err := liveBlockFunds(newBlock, lastBlock, merkleTrie, true)
+	if err != nil {
+		// Locked variant: common.BlockMutex is held for this whole case.
+		// A local storage fault (blocks.ErrLocalStorage) is not the
+		// block's: nothing here marks it or penalises the peer.
+		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		logger.GetLogger().Println("check transfer transactions in block fails", err)
+		return false
+	}
+	// The production commit of a live block (shared with the wired test
+	// fixture): the block, the native snapshots, the EVM persist batch with
+	// SC LAST (stage 2D).
+	if err := blocks.CommitLiveBlock(newBlock); err != nil {
+		logger.GetLogger().Println(err)
+		logger.GetLogger().Println("cannot store block")
+		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		return false
+	}
+	common.SetHeight(h + 1)
+	return true
 }

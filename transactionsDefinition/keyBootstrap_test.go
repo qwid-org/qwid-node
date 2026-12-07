@@ -1,6 +1,7 @@
 package transactionsDefinition
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -20,23 +21,55 @@ func addr(t *testing.T, first byte) common.Address {
 }
 
 // The rule that decides whether a key with no on-chain history may open an
-// account. Registration is not a prerequisite for holding a balance, so an
-// unregistered address can be funded; binding a key to it hands its holder the
-// power to sign as it.
-func TestBootstrapRequiresTheKeyToDeriveTheIdentity(t *testing.T) {
-	victim := addr(t, 0x10)
-	attackerKey := addr(t, 0x90)
-
-	// The attack the old rule allowed: a spare key, whose own address is
-	// necessarily different from the identity, sent while naming the victim.
-	// It used to be accepted on the strength of that claim alone.
-	if bootstrapBindsKey(attackerKey, victim) {
-		t.Fatal("a key that does not derive the sender address opened its account")
+// account (stage 2B): the address commits to the pair of keys, so the key and
+// the partner its opening names must make it. Registration is not a
+// prerequisite for holding a balance, so an unregistered address can be
+// funded; binding a key to it hands its holder the power to sign as it.
+func TestOpeningRequiresTheKeyAndItsPartnerToMakeTheIdentity(t *testing.T) {
+	key, partner := addr(t, 0x10), addr(t, 0x40)
+	victim := common.IdentityAddress(key, partner)
+	saved := keyBoundElsewhere
+	keyBoundElsewhere = func(_, _ common.Address, _ int64) bool { return false }
+	t.Cleanup(func() { keyBoundElsewhere = saved })
+	opening := func(p common.Address) *Transaction {
+		tx := &Transaction{}
+		tx.TxData.Recipient, tx.TxData.OptData = CommitmentRegistration(p, nil)
+		return tx
 	}
 
-	// The one first-key claim that is self-proving: the address IS the key.
-	if !bootstrapBindsKey(victim, victim) {
-		t.Fatal("a key that derives the sender address was refused")
+	// A forger's own spare named as the partner opens another address.
+	if opening(addr(t, 0x90)).openingRefusal(victim, key, true, true, false, 0) == nil {
+		t.Fatal("a key with a partner the address does not commit to opened it")
+	}
+	// The key the address once was the hash of no longer opens it.
+	if opening(partner).openingRefusal(key, key, true, true, false, 0) == nil {
+		t.Fatal("an address equal to the key's id was opened")
+	}
+	if err := opening(partner).openingRefusal(victim, key, true, true, false, 0); err != nil {
+		t.Fatalf("the key with its address partner was refused: %v", err)
+	}
+	if err := opening(key).openingRefusal(victim, partner, false, false, false, 0); err != nil {
+		t.Fatalf("the partner key with the first key as its partner was refused: %v", err)
+	}
+	if opening(partner).openingRefusal(victim, key, false, true, false, 0) == nil {
+		t.Fatal("an opening signed in another slot than its key was accepted")
+	}
+	// A paused scheme's key carries the partner only (fix round 1).
+	withC := &Transaction{}
+	withC.TxData.Recipient, withC.TxData.OptData = CommitmentRegistration(partner, bytes.Repeat([]byte{0x70}, common.AddressLength))
+	if withC.openingRefusal(victim, key, true, true, true, 0) == nil {
+		t.Fatal("an opening by a paused scheme's key carried a recovery commitment")
+	}
+	if err := withC.openingRefusal(victim, key, true, true, false, 0); err != nil {
+		t.Fatalf("an opening by a live key with C was refused: %v", err)
+	}
+	if err := opening(partner).openingRefusal(victim, key, true, true, true, 0); err != nil {
+		t.Fatalf("an opening by a paused scheme's key with the partner only was refused: %v", err)
+	}
+	// A key bound to another identity never opens.
+	keyBoundElsewhere = func(_, _ common.Address, _ int64) bool { return true }
+	if opening(partner).openingRefusal(victim, key, true, true, false, 0) == nil {
+		t.Fatal("an opening took a key bound to another identity")
 	}
 }
 

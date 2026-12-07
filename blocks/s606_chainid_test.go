@@ -19,7 +19,7 @@ func TestEVMChainIDIsTheQwidChainID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	_, _, ret, _, _, err := GetViewFunctionReturns(addr, []byte{1}, bl)
+	ret, _, err := implicitView(addr, []byte{1}, bl)
 	want := common.LeftPadBytes(big.NewInt(int64(common.GetChainID())).Bytes(), 32)
 	if err != nil || !bytes.Equal(ret, want) {
 		t.Fatalf("CHAINID returned %x (%v), want the chain id %d", ret, err, common.GetChainID())

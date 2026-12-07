@@ -26,6 +26,8 @@ func storeTestChain(t *testing.T, top int64) []blocks.Block {
 	}
 	holder := [common.AddressLength]byte{1, 2, 3}
 	const supply, fee = int64(1_000_000_000), int64(150000)
+	blocks.InitStateDB()
+	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
@@ -36,6 +38,13 @@ func storeTestChain(t *testing.T, top int64) []blocks.Block {
 			t.Fatal(err)
 		}
 		if err := account.StoreStakingAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		// Stage 2D: every height a persist point.
+		if err := account.StoreDexAccounts(h); err != nil {
+			t.Fatal(err)
+		}
+		if err := blocks.PersistEVMState(h); err != nil {
 			t.Fatal(err)
 		}
 		bl := unsignedTestBlock(t, h, prev, supply, h*fee)
@@ -50,7 +59,7 @@ func storeTestChain(t *testing.T, top int64) []blocks.Block {
 
 func unsignedTestBlock(t *testing.T, h int64, prev common.Hash, supply, fees int64) blocks.Block {
 	t.Helper()
-	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength(false)), common.EmptyAddress())
+	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +175,7 @@ func signedForkBlockWithTxs(t *testing.T, h int64, parent blocks.Block, txs []co
 	if err := blocks.StorePubKey(pk); err != nil {
 		t.Fatal(err)
 	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk); err != nil {
+	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	bl := unsignedTestBlock(t, h, parent.BlockHash, parent.GetBlockSupply(), 0)
@@ -176,8 +185,7 @@ func signedForkBlockWithTxs(t *testing.T, h int64, parent blocks.Block, txs []co
 		bl.TransactionsHashes = txs
 		bl.BaseBlock.BaseHeader.RootMerkleTree = merkleRootOf(t, txs)
 	}
-	msg := bl.BaseBlock.BaseHeader.GetBytesWithoutSignature()
-	digest, err := common.CalcHashToByte(msg)
+	digest, err := bl.BaseBlock.BaseHeader.HeaderSigningMessage()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +199,7 @@ func signedForkBlockWithTxs(t *testing.T, h int64, parent blocks.Block, txs []co
 	}
 	bl.BaseBlock.BaseHeader.Signature = sig
 	// The block nonce (F-CONS-01); difficulty 7 wins every second.
-	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(bl.GetBlockTimeStamp(), op,
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(bl.GetBlockTimeStamp(),
 		bl.GetHeader().DelegatedAccount, parent, h)
 	hash, err := bl.CalcBlockHash()
 	if err != nil {
@@ -367,7 +375,7 @@ func TestUnverifiedHeaderDoesNotFeedMissingTx(t *testing.T) {
 
 	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
 
-	if n := outstandingMissingTxCount(); n != 0 {
+	if n := pendingBodyRequestCount(); n != 0 {
 		t.Fatalf("an unsigned header put %d hashes into the missing-tx bookkeeping", n)
 	}
 }
@@ -384,7 +392,7 @@ func TestSignedHeaderWithSwappedTxListDoesNotFeedMissingTx(t *testing.T) {
 
 	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
 
-	if n := outstandingMissingTxCount(); n != 0 {
+	if n := pendingBodyRequestCount(); n != 0 {
 		t.Fatalf("a header with a swapped transaction list put %d hashes into the bookkeeping", n)
 	}
 }
@@ -399,7 +407,7 @@ func TestAuthenticHeaderFeedsMissingTx(t *testing.T) {
 
 	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
 
-	if n := outstandingMissingTxCount(); n != 3 {
+	if n := pendingBodyRequestCount(); n != 3 {
 		t.Fatalf("missing-tx bookkeeping holds %d hashes, want the block's 3", n)
 	}
 }

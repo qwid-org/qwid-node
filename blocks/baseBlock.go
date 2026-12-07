@@ -135,9 +135,9 @@ func FromBytesToEncryptionConfig(bb []byte, primary bool) (oqs.ConfigEnc, error)
 	// checks — for a header that says nothing more than "no change".
 	if len(bb) == 0 {
 		if primary {
-			return oqs.CreateEncryptionScheme(common.SigName(), common.PubKeyLength(false), common.PrivateKeyLength(), common.SignatureLength(false), common.IsPaused()), nil
+			return oqs.CreateEncryptionScheme(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused()), nil
 		}
-		return oqs.CreateEncryptionScheme(common.SigName2(), common.PubKeyLength2(false), common.PrivateKeyLength2(), common.SignatureLength2(false), common.IsPaused2()), nil
+		return oqs.CreateEncryptionScheme(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2()), nil
 	}
 	return oqs.FromBytesToEncryptionConfig(bb[:])
 }
@@ -208,9 +208,9 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 		logger.GetLogger().Println("signatures are different")
 		return false
 	}
-	calcHash, err := common.CalcHashToByte(signatureBlockHeaderMessage)
+	msg, err := bh.HeaderSigningMessage()
 	if err != nil {
-		logger.GetLogger().Println(err)
+		logger.GetLogger().Println("header verify:", err)
 		return false
 	}
 	a := bh.OperatorAccount
@@ -246,7 +246,7 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 		logger.GetLogger().Println(err)
 		return false
 	}
-	ok := wallet.Verify(calcHash, bh.Signature.GetBytes(), pk.GetBytes(), sigName, sigName2, isPaused, isPaused2)
+	ok := wallet.Verify(msg, bh.Signature.GetBytes(), pk.GetBytes(), sigName, sigName2, isPaused, isPaused2)
 	if !ok {
 		// Diagnostic: a header rejection is otherwise indistinguishable between
 		// "wrong signature", "scheme not accepted right now" and "the operator
@@ -258,14 +258,27 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 	return ok
 }
 
+// HeaderSigningMessage is what a header signature signs:
+// SigningMessage(KindHeader, H(header bytes without the signature)), bound to
+// the network (stage 2A). The genesis header is no exception: the config
+// digest blanks the top-level signature, which is the header's. An error
+// while the tag is unset.
+func (bh *BaseHeader) HeaderSigningMessage() ([]byte, error) {
+	h, err := common.CalcHashToByte(bh.GetBytesWithoutSignature())
+	if err != nil {
+		return nil, err
+	}
+	return common.SigningMessage(common.KindHeader, h)
+}
+
 func (bh *BaseHeader) Sign(primary bool) (common.Signature, []byte, error) {
 	signatureBlockHeaderMessage := bh.GetBytesWithoutSignature()
-	calcHash, err := common.CalcHashToByte(signatureBlockHeaderMessage)
+	msg, err := bh.HeaderSigningMessage()
 	if err != nil {
 		return common.Signature{}, nil, err
 	}
 	w := wallet.GetActiveWallet()
-	sign, err := w.Sign(calcHash, primary)
+	sign, err := w.Sign(msg, primary)
 	if err != nil {
 		return common.Signature{}, nil, err
 	}

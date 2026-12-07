@@ -163,7 +163,7 @@ func TestOperatorIntentOnlyForThisNodesDelegatedAccount(t *testing.T) {
 	mine := common.GetDelegatedAccountAddress(2)
 	stake := func(da int16, amount int64, opt []byte, locked int64) transactionsDefinition.Transaction {
 		return transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{
-			Recipient: common.GetDelegatedAccountAddress(da), Amount: amount, OptData: opt, LockedAmount: locked}}
+			Recipient: common.GetDelegatedAccountAddress(da), Amount: amount, OptData: opt, LockedAmount: locked, ReleasePerBlock: locked}} // a lock releases (stage 2C)
 	}
 	cases := []struct {
 		name string

@@ -3,9 +3,10 @@ package qtwidgets
 import (
 	"encoding/hex"
 	"fmt"
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
-	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/therecipe/qt/widgets"
@@ -21,9 +22,6 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	widget := widgets.NewQTabWidget(nil)
 	widget.SetLayout(widgets.NewQVBoxLayout())
 
-	pubkeyInclude := widgets.NewQCheckBox(nil)
-	pubkeyInclude.SetText("Public key include in transaction")
-	widget.Layout().AddWidget(pubkeyInclude)
 	primaryChb := widgets.NewQCheckBox(nil)
 	primaryChb.SetText("Use primary encryption")
 	primaryChb.SetChecked(true)
@@ -38,6 +36,11 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	addressesMulti1 := widgets.NewQLineEdit(nil)
 	addressesMulti1.SetPlaceholderText("Primary account to set MultiSignature: set addresses seperated with comma , (default empty)")
 	widget.Layout().AddWidget(addressesMulti1)
+	// Stage 2C: a policy is pending for a week before it takes force.
+	policyNote := widgets.NewQLabel2(keyactions.PolicyMaturityNote+"\n"+keyactions.PolicyPooledTransferWarning+" "+
+		keyactions.PolicyHoldFeeNote, nil, 0)
+	policyNote.SetWordWrap(true)
+	widget.Layout().AddWidget(policyNote)
 	buttonChangePrimary := widgets.NewQPushButton2("Modify account", nil)
 	buttonChangePrimary.ConnectClicked(func(bool) {
 		var info *string
@@ -53,22 +56,9 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			return
 		}
 
-		pk := common.PubKey{}
-		if pubkeyInclude.IsChecked() {
-			if primaryChb.IsChecked() {
-				pk = MainWallet.Account1.PublicKey
-				primary = true
-			} else {
-				pk = MainWallet.Account2.PublicKey
-				primary = false
-			}
-		} else {
-			if primaryChb.IsChecked() {
-				primary = true
-			} else {
-				primary = false
-			}
-		}
+		// A key travels only in a registration (KEYS-09), sent with "Register
+		// key" on the Send tab: a policy change carries none.
+		primary = primaryChb.IsChecked()
 
 		escrowDelay, err := strconv.ParseInt(delayEscrow1.Text(), 10, 64)
 		if err != nil {
@@ -86,7 +76,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			return
 		}
 		if numMulti > 255 || numMulti < 0 {
-			v = fmt.Sprintf("number of multisign approvals must be less than 256 and more or equal than 0, currently %v", numMulti)
+			v = fmt.Sprintf("multisig approvals must be between 0 and 255, not %v", numMulti)
 			info = &v
 			return
 		}
@@ -112,21 +102,14 @@ func ShowEscrowPage() *widgets.QTabWidget {
 				multiAddresses_mod = append(multiAddresses_mod, ab)
 			}
 		}
-		if len(multiAddresses_mod) < int(numMulti) {
-			v = fmt.Sprintf("number of adddresses in multisignature must be more or equal to %v, currently %v", numMulti, len(multiAddresses_mod))
+		// The policy's shape, with the node's words (account.PolicyShapeRefusal).
+		if err := keyactions.PolicyRefusal(escrowDelay, int(numMulti), multiAddresses_mod); err != nil {
+			v = "Policy: " + err.Error()
 			info = &v
 			return
 		}
 
-		txd := transactionsDefinition.TxData{
-			Recipient:               MainWallet.MainAddress,
-			Amount:                  int64(0),
-			OptData:                 []byte{},
-			Pubkey:                  pk,
-			EscrowTransactionsDelay: escrowDelay,
-			MultiSignNumber:         uint8(numMulti),
-			MultiSignAddresses:      multiAddresses_mod,
-		}
+		txd := policyTxData(MainWallet.MainAddress, escrowDelay, uint8(numMulti), multiAddresses_mod)
 		par := transactionsDefinition.TxParam{
 			ChainID:     ChainID,
 			Sender:      MainWallet.MainAddress,
@@ -161,25 +144,61 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
-		err = tx.Sign(MainWallet, primary)
-		if err != nil {
-			v = fmt.Sprint(err)
+		if refusal := sendRefusalGUI(&tx, primary); refusal != "" {
+			v = refusal
 			info = &v
 			return
 		}
-		msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
-		if err != nil {
-			v = fmt.Sprint(err)
-			info = &v
-			return
-		}
-		tmm := msg.GetBytes()
-		clientrpc.InRPC <- SignMessage(append([]byte("TRAN"), tmm...))
-		<-clientrpc.OutRPC
-		v = string(reply)
+		v = submitSignedGUI(&tx, primary, "Policy sent. "+keyactions.PolicyMaturityNote+" "+keyactions.PolicyPooledTransferWarning)
 		info = &v
 	})
 	widget.Layout().AddWidget(buttonChangePrimary)
+
+	// The pending policy, with its maturity height, and its cancel.
+	pendingLabel := widgets.NewQLabel2("Pending policy: press \"Show pending policy\"", nil, 0)
+	pendingLabel.SetWordWrap(true)
+	widget.Layout().AddWidget(pendingLabel)
+	buttonShowPending := widgets.NewQPushButton2("Show pending policy", nil)
+	buttonShowPending.ConnectClicked(func(bool) {
+		if !MainWallet.Check() {
+			pendingLabel.SetText("Load wallet first")
+			return
+		}
+		var acc account.Account
+		if err := acc.Unmarshal(nodeCall(append([]byte("ACCT"), MainWallet.MainAddress.GetBytes()...))); err != nil {
+			pendingLabel.SetText("The node did not answer with the account - try again")
+			return
+		}
+		if txt := pendingPolicyText(acc); txt != "" {
+			pendingLabel.SetText(txt)
+			return
+		}
+		pendingLabel.SetText("No policy is pending.")
+	})
+	widget.Layout().AddWidget(buttonShowPending)
+	buttonCancelPending := widgets.NewQPushButton2("Cancel pending policy", nil)
+	buttonCancelPending.ConnectClicked(func(bool) {
+		v := "Not sent"
+		defer func() {
+			widgets.QMessageBox_Information(nil, "Info", v, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		}()
+		if !MainWallet.Check() {
+			v = "Load wallet first"
+			return
+		}
+		tx, p, err := policyCancelTransaction(MainWallet, nodeCall)
+		if err != nil {
+			v = "Not sent: " + err.Error()
+			return
+		}
+		primary = primaryChb.IsChecked()
+		if refusal := sendRefusalGUI(&tx, primary); refusal != "" {
+			v = refusal
+			return
+		}
+		v = submitSignedGUI(&tx, primary, fmt.Sprintf("Cancel sent: once it is in a block before block %d, the pending policy is gone.", p.TakesForceAt))
+	})
+	widget.Layout().AddWidget(buttonCancelPending)
 
 	//delayEscrow2 := widgets.NewQLineEdit(nil)
 	//delayEscrow2.SetPlaceholderText("Secondary account to set Escrow: set delay transaction in blocks number > 0 (default 0)")
@@ -313,7 +332,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	//		info = &v
 	//		return
 	//	}
-	//	err = tx.Sign(MainWallet, primary)
+	//	err = tx.SignTx(MainWallet, primary)
 	//	if err != nil {
 	//		v = fmt.Sprint(err)
 	//		info = &v

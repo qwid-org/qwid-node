@@ -13,7 +13,7 @@ Roles used below:
   `accept`, `confirm` (payment to the treasury) and `reject` (payment back to
   the buyer).
 - **Hot account**: the QWID account deliveries are sent from. An escrow
-  account with a delay of exactly 17280 blocks (2 days), holding a bounded
+  account with a delay of exactly 720 blocks (2 hours), holding a bounded
   balance.
 - **QWID multisig**: the Foundation's QWID treasury, which tops up the hot
   account.
@@ -44,10 +44,10 @@ Roles used below:
    QWID height passes stamp + 8640 + 10 can never be included, and the bot
    marks it `halted` ("delivery expired unincluded - safe to ownerRefund")
    and alerts. It never re-signs it automatically.
-4. The delivery enters the escrow pool and **settles about 2 days later**
-   (17280 blocks). The buyer gets the QWD only then; the website says so.
+4. The delivery enters the escrow pool and **settles about 2 hours later**
+   (720 blocks). The buyer gets the QWD only then; the website says so.
    The bot never counts a delivery as settled before the QWID height reaches
-   its stamped height + 17280, whatever the node reports.
+   its stamped height + 720, whatever the node reports.
 5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
    `confirm(id, deliveryHash)` and the payment goes to the treasury.
 
@@ -73,7 +73,7 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
   and must be mode `0600` (or `0400`); the bot refuses anything readable by
   group or others.
 - At startup the bot refuses to run unless: the hot account exists on the
-  node, is an escrow account with delay exactly 17280, and is open (has spare
+  node, is an escrow account with delay exactly 720, and is open (has spare
   cover, so a plain transfer passes the spare rule); and the confirmer key's
   address equals the contract's `confirmer()`.
 
@@ -100,6 +100,23 @@ bot in `tmux`/`screen` (or another session with a TTY). `SIGINT`/`SIGTERM`
 stop it after the current pass; a pass can take minutes while it waits for
 Ethereum receipts, so give it time. Killing it harder is safe (every step is
 resumed from the store) but not necessary.
+
+The store is bound to one QWID network: on its first run the bot records
+the ChainTag its node answers (`CHTG`) in the store (`ChainTag`, hex), and
+it refuses to start against a node with another tag - a testnet store must
+never drive deliveries on mainnet (use a new `-store` file per network). A
+store written before the tag existed is adopted only while it holds no
+purchase records and no hot-account sent-history state; one with either is
+refused at start with "... it belongs to the chain before the new genesis"
+(exit code 1). That store is the record of deliveries on the OLD chain: do not
+edit it to make the bot start. Settle its open purchases with the bot version
+that wrote it, keep it as the archive, and start the new network with a new
+`-store` file (and a `-start-block` at or after the new contract's
+deployment). A node that answers another tag while the bot runs stops it (exit
+code 1); no answer it gave after the switch (reads included) is acted on, so
+after a node is moved to another network, check which store belongs to it before
+restarting. The tag is a hash of the node's exact `genesis.json`; the node
+itself refuses to start when that file differs from its database.
 
 The bot takes an exclusive lock on `<store>.lock` before opening the store
 and refuses to start while another process holds it: two bots on one store
@@ -224,23 +241,54 @@ Do this once per hot account. **An escrow delay cannot be changed once set**
    pay the setup fees.
 3. **Open the account** (spare rule: until it is open the only thing it can
    send is a key registration): in the web UI (`go run cmd/webui/main.go`,
-   on the node host) load the hot wallet and send with "Include public key".
+   on the node host) load the hot wallet and press "Register Key" on the Send tab.
    That sends the opening registration to `common.RecoveryCommitAddress`,
    carrying the spare key's address and the recovery commitment. Wait for
    the block; the web UI's key info should then show the spare commitment.
-4. **Set the escrow delay to 17280** (web UI, escrow form: delay 17280,
+4. **Set the escrow delay to 720** (web UI, escrow form: delay 720,
    multisig number 0, no addresses). Wait for the block and check the
-   account's escrow delay reads 17280.
+   account's escrow delay reads 720.
 5. Fund it from the QWID multisig (see "Top-up").
 6. Start the bot with this wallet number. Its startup check confirms all of
    the above.
+
+## Hot account on a new chain
+
+Since stage 2C an escrow policy sent on a running chain is **pending for
+60,480 blocks (about one week)** before it takes force
+(`account.PromoteDuePolicies`); until then the account is a plain account. The
+bot refuses to start while the hot account's escrow is pending and names the
+block it takes force at ("hot account ... has its escrow delay of N blocks
+still pending: it takes force at block H; start the bot from then"). A pending
+delay other than the hot account's escrow delay (`qwid.EscrowDelayBlocks`) is
+refused with the same height: send the right one, which replaces the pending
+policy and restarts the week. A signature-scheme break before the policy takes
+force voids it; send it again. On a running chain, plan step 4 of "Hot account
+setup" a week ahead.
+
+On a **new chain**, make the hot account an escrow account in genesis instead,
+so it works from the first block:
+
+1. Create the hot wallet before the config is assembled (step 1 of "Hot
+   account setup", with `-genesis` instead of the node IP while the new
+   chain's node is not running) and give its address to the chain owner.
+2. The owner adds a genesis transaction paying the hot address (a few QWD for
+   the setup fees) with `escrow_transactions_delay` set to the hot account's
+   escrow delay (`qwid.EscrowDelayBlocks`); it is in force from height 0
+   (docs/genesis-procedure.md, "Stage 2C"). The hot account must be an address
+   of its own: genesis refuses a policy for the genesis operator's identity.
+3. Open the account (step 3 of "Hot account setup"). From an escrow account
+   the opening carries the spare key's address only; set the recovery
+   commitment afterwards with "Set Recovery Commitment" (held for the escrow
+   delay like a transfer). Skip step 4.
+4. Fund it and start the bot as in steps 5-6.
 
 ## Top-up
 
 The hot account holds only a bounded balance (a few days of expected sales);
 the multisig never sends it the whole allocation. To top up, send a plain
 transfer from the QWID multisig to the hot address. Incoming transfers do not
-trip the watchdog. Each delivery costs the amount plus about 0.29 QWD in fees
+trip the watchdog. Each delivery costs the amount plus about 0.012 QWD in fees
 (minimum fee plus the escrow hold fee); the bot reserves `-delivery-fee`
 (1 QWD) per outstanding delivery. Keep the contract's `remainingQwd` in step
 with what the Foundation is actually willing to deliver (`setRemainingQwd`
@@ -265,7 +313,7 @@ UI "Details" or the explorer; RPC `DETS`).
 - **No delivery signed** (store state `accept-sent`, `accepted` or `foreign`, zero hash): `ownerRefund(id)`
   from the Safe, with the bot stopped. After the restart the bot moves the
   record to `rejected` and never builds a delivery for it.
-- **Delivery in a block, still in its 2-day escrow window**: cancel it with an
+- **Delivery in a block, still in its 2-hour escrow window**: cancel it with an
   escrow cancellation transaction from the hot account. In the web UI (on the
   node host, hot wallet loaded) press Cancel on that hash: the web UI asks the
   node through the `CNCL` RPC, which for an escrowed transfer only answers
@@ -327,10 +375,10 @@ hot-account transaction the store does not know, so the restored-store guard
 would block on it; acknowledge it:
 
 1. Stop the bot (`SIGTERM`, wait for it to exit).
-2. On the node host, in the web UI with the hot wallet loaded, send with
-   "Include public key": with the primary paused, the web UI registers the
-   committed spare key, signed by that key itself. A self-registration of
-   the committed spare is exempt from the pause. Note its hash.
+2. On the node host, in the web UI with the hot wallet loaded, press
+   "Register Key": with the primary paused, the web UI registers the
+   committed spare key, signed by that key itself. The committed spare's own
+   (pure) registration is exempt from the pause. Note its hash.
 3. `go run ./cmd/saleBot ack-hot-tx -store <store> -hash <registration hash>
    -note "spare registration"`. If it refuses because of `accept-sent` or
    `accepted` records (normal while purchases are in flight) and this store
@@ -346,7 +394,7 @@ signers are those it loaded at startup: the bot alerts `signature scheme
 replaced since the bot started: restart the bot (and register the new key)`
 and accepts and builds nothing. Stop the bot, restart it (the wallet then
 derives the new scheme's key from its recovery phrase), and register that
-key: stop the bot again, send it from the web UI with "Include public key"
+key: stop the bot again, send it from the web UI with "Register Key"
 (hot wallet loaded), `ack-hot-tx` the registration hash (with `-confirm`
 if it names in-flight purchases of a store that was not restored), and
 restart. Until
@@ -370,14 +418,14 @@ nothing. On an alert:
    pause, acknowledge a Foundation transaction as soon as its hash is
    known, before or right after sending it.)
 2. Otherwise treat the hot key as compromised. Every transfer from the hot
-   account waits out the 2-day escrow delay, which is your time to act.
+   account waits out the 2-hour escrow delay, which is your time to act.
    - Stop the bot and `pause()` the sale (Safe), so nothing new is accepted
      or signed from the compromised account.
    - Cancel the foreign transfer with an escrow cancellation transaction from
      the hot account (web UI, Cancel). An escrow cancellation applies in its
      block and cannot itself be cancelled, so the thief cannot undo it.
    - Move the remaining balance to the QWID multisig. That transfer is itself
-     held in escrow for 2 days, and the thief, holding the same key, can
+     held in escrow for 2 hours, and the thief, holding the same key, can
      cancel it (and any later sweep); keep watching, and repeat or cancel
      the thief's transfers as needed.
    - Set up a new hot account (above) and restart the bot with it, keeping

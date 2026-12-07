@@ -8,7 +8,6 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"sort"
 	"sync"
-	"time"
 )
 
 var (
@@ -93,18 +92,37 @@ type TransactionPool struct {
 	released map[[common.HashLength]byte]struct{}
 	// solicited holds, per body stored for a block being applied (an st
 	// answer), the time until which the sweep keeps it (KeepSolicitedBody).
-	solicited map[[common.HashLength]byte]time.Time
-	rwmutex   sync.RWMutex
+	solicited map[[common.HashLength]byte]solicitedBody
+	// held holds, per body a live block held until its second lists, its
+	// hold record (HoldBodies).
+	held    map[[common.HashLength]byte]heldBody
+	rwmutex sync.RWMutex
 }
 
-// txSpend is the balance a pooled transaction commits from its sender:
-// fee + amount, matching CheckBlockTransfers' per-transaction debit.
+// txSpend is TxSpend for the pending-spend accounting (0 when it fails).
 func txSpend(tx transactionsDefinition.Transaction) int64 {
+	s, _ := TxSpend(tx)
+	return s
+}
+
+// TxSpend is the balance a pooled transaction commits from its sender:
+// fee + amount, CheckBlockTransfers' per-transaction debit, but never below
+// 0 (stage 2C, spec section 2). A release - an unstake or a reward
+// withdrawal, negative amount - may never apply (pacing, rewards spent
+// meanwhile), so it is no credit for the sender's other pooled transactions;
+// when it applies it pays its fee out of what it releases, in one step, so
+// it commits only the part of its fee it does not cover. ok is false when
+// the fee cannot be computed or the sum overflows.
+func TxSpend(tx transactionsDefinition.Transaction) (int64, bool) {
 	fee, err := tx.CalcFee()
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return fee + tx.TxData.Amount
+	s, ok := common.AddInt64Checked(fee, tx.TxData.Amount)
+	if !ok {
+		return 0, false
+	}
+	return max(s, 0), true
 }
 
 // addPendingLocked / subPendingLocked keep pendingBySender in step with the
@@ -144,7 +162,8 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		pendingBySender:    make(map[[common.AddressLength]byte]int64),
 		revealOf:           make(map[[common.AddressLength]byte]*Item),
 		released:           make(map[[common.HashLength]byte]struct{}),
-		solicited:          make(map[[common.HashLength]byte]time.Time),
+		solicited:          make(map[[common.HashLength]byte]solicitedBody),
+		held:               make(map[[common.HashLength]byte]heldBody),
 		typePool:           typePool,
 		maxTransactions:    maxTransactions,
 	}

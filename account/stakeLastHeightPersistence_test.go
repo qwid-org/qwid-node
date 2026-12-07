@@ -69,9 +69,9 @@ func TestUnmarshalAcceptsSnapshotWithoutLastStakeHeight(t *testing.T) {
 	}
 
 	// An old snapshot is byte-identical minus the trailing 8 bytes - and the
-	// RANDAO commitment appended after them (S4-06).
+	// lock-record count after them (stage 2C, no locks: 8 bytes).
 	old := acc.Marshal()
-	old = old[:len(old)-common.HashLength-8-8]
+	old = old[:len(old)-8-8]
 
 	var restored StakingAccount
 	err := restored.Unmarshal(old)
@@ -93,12 +93,12 @@ func TestStakingDelayStillEnforcedAfterStateReload(t *testing.T) {
 	addr := []byte{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50}
 	stakeHeight := int64(1000)
 
-	err := Stake(addr, common.MinStakingUser, stakeHeight, stakeHeight, delegated, false, 0, 0)
+	err := Stake(addr, common.MinStakingUser, stakeHeight, stakeHeight, delegated, false)
 	assert.NoError(t, err)
 
 	// Sanity: while the process keeps the account in memory, the delay holds.
 	tooSoon := stakeHeight + common.MinNumberOfBlocksInStake - 1
-	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false, 0, 0)
+	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false)
 	assert.Error(t, err, "a second stake inside the delay window must be rejected")
 
 	// Simulate a restart: the account is rebuilt from its snapshot bytes.
@@ -112,42 +112,36 @@ func TestStakingDelayStillEnforcedAfterStateReload(t *testing.T) {
 	assert.Equal(t, stakeHeight, reloaded.LastStakeHeight,
 		"the reloaded account must remember when it last staked")
 
-	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false, 0, 0)
+	err = Stake(addr, common.MinStakingUser, tooSoon, tooSoon, delegated, false)
 	assert.Error(t, err,
 		"the delay must survive a reload - otherwise a restarted node accepts "+
 			"a transaction a running node rejects, and the two fork")
 
 	// The rule must still let a legitimate stake through afterwards.
 	late := stakeHeight + common.MinNumberOfBlocksInStake
-	err = Stake(addr, common.MinStakingUser, late, late, delegated, false, 0, 0)
+	err = Stake(addr, common.MinStakingUser, late, late, delegated, false)
 	assert.NoError(t, err, "staking after the delay window must still succeed")
 }
 
-// The RANDAO commitment is consensus state and round-trips through the
-// snapshot; a snapshot written before it existed decodes with none (S4-06).
-func TestRandCommitRoundTripsThroughSnapshot(t *testing.T) {
+// LastStakeHeight round-trips through the snapshot, and a staking entry
+// carries no RANDAO commitment any more (stage 2C, GOV-03: the commitment is
+// the delegated account's, TestRandCommitMarshalsWithTheDelegatedAccount).
+// The lock-record count follows LastStakeHeight directly.
+func TestStakingEntryEncodingAfterLastStakeHeight(t *testing.T) {
 	addr := [common.AddressLength]byte{1, 2, 3}
 	acc := StakingAccount{
-		StakedBalance:    5,
-		Address:          addr,
-		LastStakeHeight:  99,
-		StakingDetails:   make(map[int64][]StakingDetail),
-		RandCommitHeight: 1234,
+		StakedBalance:   5,
+		Address:         addr,
+		LastStakeHeight: 99,
+		StakingDetails:  make(map[int64][]StakingDetail),
 	}
-	acc.RandCommit[0], acc.RandCommit[31] = 0xAB, 0xCD
-
+	b := acc.Marshal()
 	var restored StakingAccount
-	assert.NoError(t, restored.Unmarshal(acc.Marshal()))
-	assert.Equal(t, acc.RandCommit, restored.RandCommit)
-	assert.Equal(t, int64(1234), restored.RandCommitHeight)
+	assert.NoError(t, restored.Unmarshal(b))
 	assert.Equal(t, int64(99), restored.LastStakeHeight)
-
-	old := acc.Marshal()
-	old = old[:len(old)-common.HashLength-8]
-	var legacy StakingAccount
-	assert.NoError(t, legacy.Unmarshal(old))
-	assert.Equal(t, int64(99), legacy.LastStakeHeight)
-	assert.Equal(t, int64(0), legacy.RandCommitHeight)
+	// No locks: LastStakeHeight, then a zero lock-record count, end the entry.
+	assert.Equal(t, common.GetByteInt64(99), b[len(b)-16:len(b)-8])
+	assert.Equal(t, common.GetByteInt64(0), b[len(b)-8:])
 }
 
 // S4-10: the same staking entry always encodes to the same bytes.

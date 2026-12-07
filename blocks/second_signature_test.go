@@ -20,7 +20,7 @@ func pricedNonce(t *testing.T, k stageBKey, height, price int64) transactionsDef
 	tx.TxParam = transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1}
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
 	tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
-	k.sign(t, &tx)
+	k.signNonce(t, &tx)
 	return tx
 }
 
@@ -64,7 +64,7 @@ func signSecond(t *testing.T, k stageBKey, spare stageBKey, tx *transactionsDefi
 	if err := transactionsDefinition.SetNonceSecondSignature(tx, append([]byte{1}, raw...)); err != nil {
 		t.Fatal(err)
 	}
-	k.sign(t, tx)
+	k.signNonce(t, tx)
 }
 
 func TestDualSignedPriceCounts(t *testing.T) {
@@ -96,7 +96,7 @@ func TestNonCountingProofLeavesTheBlockValid(t *testing.T) {
 func TestValidatorWithoutAnEligibleSpareCountsSingleSigned(t *testing.T) {
 	k := primaryOnlyStageBKey(t)
 	spare := secondaryKey(t)
-	if err := registerPubKey(enclosed(t, spare, k.addr, false), 95, true); err != nil {
+	if err := registerPubKey(enclosed(t, spare, k.addr, false), 95, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	fund(k.addr)
@@ -112,7 +112,7 @@ func TestSubstitutedSpareKeyDoesNotCount(t *testing.T) {
 	k := registeredStageBKey(t) // the honest spare is eligible
 	fund(k.addr)
 	planted := secondaryKey(t)
-	if err := registerPubKey(enclosed(t, planted, k.addr, false), 98, true); err != nil {
+	if err := registerPubKey(enclosed(t, planted, k.addr, false), 98, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	parent := parentAt(t, 99)
@@ -133,7 +133,7 @@ func votedNonce(t *testing.T, k stageBKey, height int64, vote1 []byte, dual bool
 		tx.TxData.OptData = append(tx.TxData.OptData, common.BytesToLenAndBytes(nil)...)
 		signSecond(t, k, *k.spare, &tx)
 	} else {
-		k.sign(t, &tx)
+		k.signNonce(t, &tx)
 	}
 	return tx
 }
@@ -143,7 +143,7 @@ func TestVotesCountOnlyDualSigned(t *testing.T) {
 	fund(k.addr)
 	parent := parentAt(t, 99)
 	want := []byte("some-scheme-config")
-	counts := func(tx *transactionsDefinition.Transaction) bool { return proofCounts(tx, parent) }
+	counts := func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, parent) }
 	stake := func(int) int64 { return 1000 }
 	for _, c := range []struct {
 		dual bool
@@ -179,7 +179,7 @@ func TestSpareRegisteredOnAnotherKeysWordQualifiesAfterItsAge(t *testing.T) {
 	k := primaryOnlyStageBKey(t)
 	spare := secondaryKey(t)
 	pk := enclosed(t, spare, k.addr, false)
-	if err := registerPubKey(pk, 1000, true); err != nil {
+	if err := registerPubKey(pk, 1000, 1, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	n := len(pk.GetBytes())

@@ -27,15 +27,21 @@ import (
 // account's address may come from a key of one of them.
 var defaultRecoverySchemes = []string{common.SigName(), common.SigName2()}
 
-func pubaKeys(wl *wallet.Wallet, addr common.Address) (wallet.RegisteredKeys, error) {
-	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), addr.GetBytes()...))))
+// pubaKeys asks the node about identity addr and which of keyIDs are bound
+// to another identity (wallet.PUBAPayload).
+func pubaKeys(wl *wallet.Wallet, addr common.Address, keyIDs ...common.Address) (wallet.RegisteredKeys, error) {
+	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wallet.PUBAPayload(addr, keyIDs...)...))))
 }
 
 // planForMainWallet plans the loaded wallet's recovery under the chain's
 // current schemes.
 func planForMainWallet(wl *wallet.Wallet) (recoveryplan.Plan, error) {
 	SetCurrentEncryptions()
-	keys, err := pubaKeys(wl, wl.MainAddress)
+	// The wallet's key ids and identity keys too: a reveal into (or, for an
+	// address reveal, with) one bound elsewhere could never apply, and
+	// recoveryplan refuses it before the secret is public.
+	keys, err := pubaKeys(wl, wl.MainAddress, wl.Account1.PublicKey.Address, wl.Account2.PublicKey.Address,
+		wl.IdentityKeys[0], wl.IdentityKeys[1])
 	if err != nil {
 		return recoveryplan.Plan{}, fmt.Errorf("cannot ask the node about this identity: %v", err)
 	}
@@ -69,6 +75,9 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 	wl := currentWallet()
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 	resp := map[string]interface{}{
@@ -125,7 +134,7 @@ func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk 
 	if err := tx.CalcHashAndSet(); err != nil {
 		return "", err
 	}
-	if err := tx.Sign(signer, primary); err != nil {
+	if err := tx.SignTx(signer, primary); err != nil {
 		return "", err
 	}
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
@@ -152,6 +161,9 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	if !chainTagReady(w) {
+		return
+	}
 	var req struct {
 		PayerWallet   int    `json:"payerWallet"`
 		PayerPassword string `json:"payerPassword"`
@@ -170,6 +182,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payer := wl
+	payerNotice := ""
 	if uint8(req.PayerWallet) != wl.WalletNumber {
 		sigName, sigName2, err := SetCurrentEncryptions()
 		if err != nil {
@@ -182,6 +195,11 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer payer.Wipe()
+		// The paying wallet's file may predate identity addresses: this load
+		// moved it, and the bind is paid from its new address.
+		if m := payer.AddressMigration(); m != nil {
+			payerNotice = m.Notice()
+		}
 	}
 	if bytes.Equal(payer.MainAddress.GetBytes(), wl.MainAddress.GetBytes()) && payer != wl {
 		jsonError(w, "The paying wallet is this same identity; choose a wallet that can still send", http.StatusBadRequest)
@@ -189,13 +207,21 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	}
 	txHash, err := recoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, !common.IsPaused())
 	if err != nil {
-		jsonError(w, "The bind was refused: "+err.Error(), http.StatusBadGateway)
+		msg := "The bind was refused: " + err.Error()
+		if payerNotice != "" {
+			msg += "\n" + payerNotice
+		}
+		jsonError(w, msg, http.StatusBadGateway)
 		return
 	}
-	jsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"success": true, "txHash": txHash, "payer": payer.MainAddress.GetHex(),
 		"message": fmt.Sprintf("Bind sent. The reveal becomes possible %d blocks after it is included.", common.RecoveryBindDelayBlocks),
-	})
+	}
+	if payerNotice != "" {
+		resp["migrationNotice"] = payerNotice
+	}
+	jsonResponse(w, resp)
 }
 
 // RecoveryReveal sends phase 2 - the reveal - from the account itself,
@@ -208,6 +234,9 @@ func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	if !walletReady(wl) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
+		return
+	}
+	if !chainTagReady(w) {
 		return
 	}
 	p, err := planForMainWallet(wl)

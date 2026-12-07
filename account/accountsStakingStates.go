@@ -14,6 +14,22 @@ type StakingAccountsType struct {
 	// StakeChangedAt is the containing block timestamp of the change that most
 	// recently established this delegated account's current total stake.
 	StakeChangedAt int64 `json:"stake_changed_at,omitempty"`
+	// Operator is the account's operator (stage 2C, GOV-02; zero: none),
+	// PendingOperator the recorded change to it and PendingSince the height
+	// of the block that recorded it (0: nothing pending). The change takes
+	// effect for the blocks from PendingSince + OperatorChangeDelayBlocks on
+	// (account/operator.go, OperatorAt).
+	Operator        [common.AddressLength]byte `json:"operator"`
+	PendingOperator [common.AddressLength]byte `json:"pending_operator"`
+	PendingSince    int64                      `json:"pending_since,omitempty"`
+	// RandCommit is the RANDAO commitment made in the last block produced
+	// for this delegated account, at height RandCommitHeight (0: none). The
+	// account's next block must reveal the seed behind it (S4-06,
+	// blocks/randao.go). It is the account's, not its operator's (stage 2C,
+	// GOV-03), and a promotion of a new operator clears it: the new operator
+	// cannot open the old one's commitment.
+	RandCommit       [common.HashLength]byte `json:"rand_commit"`
+	RandCommitHeight int64                   `json:"rand_commit_height,omitempty"`
 }
 
 var StakingAccounts [256]StakingAccountsType
@@ -33,6 +49,11 @@ func (at StakingAccountsType) Marshal() []byte {
 		buffer.Write(common.BytesToLenAndBytes(accb)) // Marshal and write account
 	}
 	buffer.Write(common.GetByteInt64(at.StakeChangedAt))
+	buffer.Write(at.Operator[:])
+	buffer.Write(at.PendingOperator[:])
+	buffer.Write(common.GetByteInt64(at.PendingSince))
+	buffer.Write(at.RandCommit[:])
+	buffer.Write(common.GetByteInt64(at.RandCommitHeight))
 
 	return buffer.Bytes()
 }
@@ -83,6 +104,17 @@ func (at *StakingAccountsType) Unmarshal(data []byte) error {
 	}
 	if buffer.Len() >= 8 {
 		at.StakeChangedAt = common.GetInt64FromByte(buffer.Next(8))
+	}
+	// Stage 2C: the stored operator; an encoding without it has none.
+	if buffer.Len() >= 2*common.AddressLength+8 {
+		copy(at.Operator[:], buffer.Next(common.AddressLength))
+		copy(at.PendingOperator[:], buffer.Next(common.AddressLength))
+		at.PendingSince = common.GetInt64FromByte(buffer.Next(8))
+	}
+	// Stage 2C (GOV-03): the account's RANDAO commitment; none without it.
+	if buffer.Len() >= common.HashLength+8 {
+		copy(at.RandCommit[:], buffer.Next(common.HashLength))
+		at.RandCommitHeight = common.GetInt64FromByte(buffer.Next(8))
 	}
 
 	return nil
@@ -251,11 +283,12 @@ func GetStakedInAllDelegatedAccounts() int64 {
 
 const MaxActiveStakingNodes = 128
 
-// IsTop128StakingNode reports whether operator controls an eligible delegated
-// account in the current staking-state snapshot. Equal delegated totals are
-// ordered by the block time at which the current total was
-// established; equal seconds are finally ordered by delegated-account ID.
-func IsTop128StakingNode(delegatedAccount int, operator common.Address) bool {
+// IsTop128StakingNode reports whether operator operates an eligible delegated
+// account for the block at height (OperatorAt), in the current staking state.
+// Equal delegated totals are ordered by the block time at which the current
+// total was established; equal seconds are finally ordered by
+// delegated-account ID.
+func IsTop128StakingNode(delegatedAccount int, operator common.Address, height int64) bool {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
 
@@ -263,26 +296,26 @@ func IsTop128StakingNode(delegatedAccount int, operator common.Address) bool {
 		return false
 	}
 	totals := delegatedTotalsOf(&StakingAccounts)
-	selected, ok := eligibleOperatorOf(&StakingAccounts, &totals, delegatedAccount)
+	selected, ok := eligibleOperatorOf(&StakingAccounts, &totals, delegatedAccount, height)
 	return ok && bytes.Equal(selected[:], operator.GetBytes())
 }
 
-// GetStakedInEligibleDelegatedAccounts is the stake that can vote: the sum
-// over the delegated accounts IsTop128StakingNode admits (at least
-// MinStakingForNode, an operator, ranked in the top 128). Every consensus
-// threshold - price, scheme pause, replacement and un-pause - divides by it,
-// because only these accounts can sign nonces. Dividing by all staked coins
-// instead counted every coin staked below the node minimum or outside the top
-// 128 as a permanent vote against: with 40% of the stake there, two thirds
-// could never be reached, so a paused scheme could be neither replaced nor
-// un-paused.
-func GetStakedInEligibleDelegatedAccounts() int64 {
+// GetStakedInEligibleDelegatedAccounts is the stake that can vote in the
+// block at height: the sum over the delegated accounts IsTop128StakingNode
+// admits (at least MinStakingForNode, an operator, ranked in the top 128).
+// Every consensus threshold - price, scheme pause, replacement and un-pause -
+// divides by it, because only these accounts can sign nonces. Dividing by all
+// staked coins instead counted every coin staked below the node minimum or
+// outside the top 128 as a permanent vote against: with 40% of the stake
+// there, two thirds could never be reached, so a paused scheme could be
+// neither replaced nor un-paused.
+func GetStakedInEligibleDelegatedAccounts(height int64) int64 {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
 	totals := delegatedTotalsOf(&StakingAccounts)
 	sum := int64(0)
 	for id := 1; id < len(StakingAccounts); id++ {
-		if _, ok := eligibleOperatorOf(&StakingAccounts, &totals, id); ok {
+		if _, ok := eligibleOperatorOf(&StakingAccounts, &totals, id, height); ok {
 			sum += totals[id]
 		}
 	}
@@ -290,15 +323,15 @@ func GetStakedInEligibleDelegatedAccounts() int64 {
 }
 
 // IsEligibleDelegatedAccount reports whether delegated account id can vote
-// at all, whoever operates it.
-func IsEligibleDelegatedAccount(id int) bool {
+// in the block at height at all, whoever operates it.
+func IsEligibleDelegatedAccount(id int, height int64) bool {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
 	if id <= 0 || id >= len(StakingAccounts) {
 		return false
 	}
 	totals := delegatedTotalsOf(&StakingAccounts)
-	_, ok := eligibleOperatorOf(&StakingAccounts, &totals, id)
+	_, ok := eligibleOperatorOf(&StakingAccounts, &totals, id, height)
 	return ok
 }
 
@@ -314,19 +347,21 @@ func delegatedTotalsOf(s *[256]StakingAccountsType) [256]int64 {
 	return totals
 }
 
-// eligibleOperatorOf returns the operator selected for delegatedAccount in s
-// and whether the account is eligible to produce and vote. The caller passes
-// delegatedTotalsOf(s); for the live state it holds StakingRWMutex.
-func eligibleOperatorOf(s *[256]StakingAccountsType, totals *[256]int64, delegatedAccount int) ([common.AddressLength]byte, bool) {
-	var selectedOperator [common.AddressLength]byte
+// eligibleOperatorOf returns the operator of delegatedAccount for the block
+// at height (operatorAt) and whether the account is eligible to produce and
+// vote: at least MinStakingForNode, an operator, ranked in the top 128. The
+// caller passes delegatedTotalsOf(s); for the live state it holds
+// StakingRWMutex.
+func eligibleOperatorOf(s *[256]StakingAccountsType, totals *[256]int64, delegatedAccount int, height int64) ([common.AddressLength]byte, bool) {
+	var none [common.AddressLength]byte
 	targetStake := totals[delegatedAccount]
 	if targetStake < common.MinStakingForNode {
-		return selectedOperator, false
+		return none, false
 	}
 
-	selectedOperator, ok := selectOperatorOf(s, delegatedAccount)
-	if !ok {
-		return selectedOperator, false
+	selectedOperator := operatorAt(&s[delegatedAccount], height)
+	if selectedOperator == none {
+		return none, false
 	}
 
 	targetTime := s[delegatedAccount].StakeChangedAt
@@ -345,34 +380,11 @@ func eligibleOperatorOf(s *[256]StakingAccountsType, totals *[256]int64, delegat
 	return selectedOperator, rank <= MaxActiveStakingNodes
 }
 
-// selectOperatorOf returns the operator of delegatedAccount in s: the
-// operational staker with the largest stake, the earlier operational signal,
-// then the smaller address. For the live state the caller holds
-// StakingRWMutex.
-func selectOperatorOf(s *[256]StakingAccountsType, delegatedAccount int) ([common.AddressLength]byte, bool) {
-	var selectedOperator [common.AddressLength]byte
-	selectedStake := int64(-1)
-	selectedSince := int64(0)
-	for address, staking := range s[delegatedAccount].AllStakingAccounts {
-		if !staking.OperationalAccount {
-			continue
-		}
-		if staking.StakedBalance > selectedStake ||
-			(staking.StakedBalance == selectedStake &&
-				(staking.OperationalSince < selectedSince ||
-					(staking.OperationalSince == selectedSince && bytes.Compare(address[:], selectedOperator[:]) < 0))) {
-			selectedStake = staking.StakedBalance
-			selectedSince = staking.OperationalSince
-			selectedOperator = address
-		}
-	}
-	return selectedOperator, selectedStake >= 0
-}
-
 // IsAttester reports whether operator may attest for delegatedAccount in a
 // block at height (docs/SPEC_attestation_difficulty.md): it operates the
-// account, the account cannot produce (IsTop128StakingNode would admit it),
-// and it holds at least MinStakingForAttester, matured over
+// account for that block (OperatorAt - the same stored operator and delay as
+// producers), the account cannot produce (IsTop128StakingNode would admit
+// it), and it holds at least MinStakingForAttester, matured over
 // MinNumberOfBlocksInStake blocks - an account funded just before a payout
 // cannot attest in it. Read against the staking state of the block's parent.
 func IsAttester(delegatedAccount int, operator common.Address, height int64) bool {
@@ -382,25 +394,28 @@ func IsAttester(delegatedAccount int, operator common.Address, height int64) boo
 		return false
 	}
 	totals := delegatedTotalsOf(&StakingAccounts)
-	if _, validator := eligibleOperatorOf(&StakingAccounts, &totals, delegatedAccount); validator {
+	if _, validator := eligibleOperatorOf(&StakingAccounts, &totals, delegatedAccount, height); validator {
 		StakingRWMutex.RUnlock()
 		return false
 	}
-	selected, ok := selectOperatorOf(&StakingAccounts, delegatedAccount)
+	selected := operatorAt(&StakingAccounts[delegatedAccount], height)
+	var none [common.AddressLength]byte
 	enough := totals[delegatedAccount] >= common.MinStakingForAttester
 	StakingRWMutex.RUnlock()
-	if !ok || !enough || !bytes.Equal(selected[:], operator.GetBytes()) {
+	if selected == none || !enough || !bytes.Equal(selected[:], operator.GetBytes()) {
 		return false
 	}
 	return MaturedStakeInDelegatedAccount(delegatedAccount, height-1, common.MinNumberOfBlocksInStake) >= common.MinStakingForAttester
 }
 
-// OperatorOfLocked is the operator consensus selects for delegatedAccount
-// (selectOperatorOf), for readers such as RPC VALS. The caller holds
-// StakingRWMutex.
-func OperatorOfLocked(delegatedAccount int) ([common.AddressLength]byte, bool) {
+// OperatorOfLocked is the operator of delegatedAccount for the block at
+// height (OperatorAt), for readers such as RPC VALS; ok is false when it has
+// none. The caller holds StakingRWMutex.
+func OperatorOfLocked(delegatedAccount int, height int64) ([common.AddressLength]byte, bool) {
+	var none [common.AddressLength]byte
 	if delegatedAccount <= 0 || delegatedAccount >= len(StakingAccounts) {
-		return [common.AddressLength]byte{}, false
+		return none, false
 	}
-	return selectOperatorOf(&StakingAccounts, delegatedAccount)
+	op := operatorAt(&StakingAccounts[delegatedAccount], height)
+	return op, op != none
 }

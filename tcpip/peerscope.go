@@ -93,3 +93,29 @@ func DiscoveredPeerDialable(ip [4]byte) bool {
 	defer operatorPeersMutex.RUnlock()
 	return operatorPeers[ip]
 }
+
+// IsOperatorChosenSource reports whether source IP ip is one the operator
+// chose rather than one that reached us: a WHITELIST_IP address, a CLI peer
+// argument (AddOperatorPeer), or a peer this node holds an outbound
+// connection to on topic (stage 2C final, task 9 a). Their number is set by
+// the operator's configuration and by our own dialling, never by inbound
+// sources.
+func IsOperatorChosenSource(topic [2]byte, ip [4]byte) bool {
+	if isWhitelisted(ip) {
+		return true
+	}
+	operatorPeersMutex.RLock()
+	cli := operatorPeers[ip]
+	operatorPeersMutex.RUnlock()
+	if cli {
+		return true
+	}
+	PeersMutex.RLock()
+	defer PeersMutex.RUnlock()
+	for key := range outboundConns[topic] {
+		if key == ip || canonicalIP(key) == ip {
+			return true
+		}
+	}
+	return false
+}

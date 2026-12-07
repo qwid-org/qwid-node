@@ -23,7 +23,7 @@ func rewardsFixture(t *testing.T) (stageBKey, Block) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false, 0, 0); err != nil {
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := account.Reward(k.addr.GetBytes(), state02Rewards, 50, 1); err != nil {

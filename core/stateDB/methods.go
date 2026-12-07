@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 
@@ -18,6 +19,9 @@ type TokenInfo struct {
 	Name     string `json:"name"`
 	Symbols  string `json:"symbols"`
 	Decimals uint8  `json:"decimals"`
+	// RegHeight is the height of the block whose execution registered the
+	// token (stage 2D: part of the token's commitment).
+	RegHeight int64 `json:"reg_height"`
 }
 
 // tokenInfoJSON is TokenInfo's wire form. encoding/json turns the bytes of a
@@ -32,12 +36,13 @@ type tokenInfoJSON struct {
 	NameB64    *string `json:"name_b64,omitempty"`
 	SymbolsB64 *string `json:"symbols_b64,omitempty"`
 	Decimals   uint8   `json:"decimals"`
+	RegHeight  int64   `json:"reg_height"`
 }
 
 func (t TokenInfo) MarshalJSON() ([]byte, error) {
 	n := base64.StdEncoding.EncodeToString([]byte(t.Name))
 	s := base64.StdEncoding.EncodeToString([]byte(t.Symbols))
-	return json.Marshal(tokenInfoJSON{Name: t.Name, Symbols: t.Symbols, NameB64: &n, SymbolsB64: &s, Decimals: t.Decimals})
+	return json.Marshal(tokenInfoJSON{Name: t.Name, Symbols: t.Symbols, NameB64: &n, SymbolsB64: &s, Decimals: t.Decimals, RegHeight: t.RegHeight})
 }
 
 // UnmarshalJSON prefers the byte-exact keys and falls back to the legacy
@@ -47,7 +52,7 @@ func (t *TokenInfo) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &j); err != nil {
 		return err
 	}
-	t.Name, t.Symbols, t.Decimals = j.Name, j.Symbols, j.Decimals
+	t.Name, t.Symbols, t.Decimals, t.RegHeight = j.Name, j.Symbols, j.Decimals, j.RegHeight
 	if j.NameB64 != nil {
 		raw, err := base64.StdEncoding.DecodeString(*j.NameB64)
 		if err != nil {
@@ -65,127 +70,272 @@ func (t *TokenInfo) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// StateAccount is the EVM state behind vm.StateDB (stage 2D design sec. 4):
+// the per-key Store (overlay over the database) and the per-transaction
+// transient state. The caller serialises every call (in the node:
+// blocks.StateMutex, held exclusively - reads populate the overlay).
+//
+// Inside an EVM run vm.StateDB has no error return: a store error there is a
+// panic with a StorageError, which block application and the RPC view
+// recover and turn into a local fault.
 type StateAccount struct {
-	Accounts            map[[common.AddressLength]byte]account.Account                      `json:"accounts"`
-	Codes               map[[common.AddressLength]byte][]byte                               `json:"codes"`
-	CodeHashes          map[[common.AddressLength]byte]common.Hash                          `json:"codeHashes"`
-	StatesHashes        map[[common.AddressLength]byte]map[common.Hash]common.Hash          `json:"statesHashes"`
-	Nonces              map[[common.AddressLength]byte]uint64                               `json:"nonces"`
-	States              map[common.Hash][]byte                                              `json:"states"`
-	Balances            map[[common.AddressLength]byte]map[[common.AddressLength]byte]int64 `json:"balances"`
-	Tokens              map[[common.AddressLength]byte]TokenInfo                            `json:"tokens"`
-	SnapShotNum         int                                                                 `json:"snapShotNum"`
-	journal             []changeEntry
-	logs                []*types.Log                                        // transient
-	suicided            map[[common.AddressLength]byte]bool                 // transient
-	accessAddrs         map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
-	accessSlots         map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
-	refund              uint64                                              // transient
+	store       *Store
+	journal     []changeEntry
+	logs        []*types.Log                                        // transient
+	suicided    map[[common.AddressLength]byte]bool                 // transient
+	accessAddrs map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
+	accessSlots map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
+	refund      uint64                                              // transient
 	// originStorage holds each slot's value at the start of the transaction,
 	// recorded on its first write: GetCommittedState must answer it for the
 	// SSTORE gas rules of EIP-2200/3529 (S6-06).
 	originStorage map[[common.AddressLength]byte]map[common.Hash]common.Hash // transient
-	HeightToSnapShotNum map[int64]int                                       `json:"HeightToSnapShotNum"` // suppose int should be replaced by int64
-	ContractsByHeight   map[int64][][common.AddressLength]byte              `json:"contractsByHeight"`
-	// changedSinceStore is true when the persistable EVM state may have changed
-	// since the last successful Store/Load. It drives the store-on-change
-	// persistence model: a full state snapshot is written only for blocks that
-	// actually executed a contract/DEX/token transaction, so disk usage grows
-	// with contract activity instead of chain length. The invariant that makes
-	// the closest-at-or-below snapshot lookup exact is: every height at which
-	// the state changed has its own snapshot. Marking is conservative — a mark
-	// without a real change costs one redundant snapshot; a change without a
-	// mark corrupts every later rewind, so when in doubt, mark.
-	changedSinceStore bool // transient, guarded by blocks.StateMutex like the rest
+	// createdInTx holds the addresses CreateAccount created in this
+	// transaction; only those lose their state on SELFDESTRUCT (EIP-6780).
+	// Journalled with the create, so a revert of the create clears it.
+	createdInTx map[[common.AddressLength]byte]bool // transient
 }
 
+// OpenStateDB opens the EVM state over b (reads EM only).
+func OpenStateDB(b Backend) (StateAccount, error) {
+	st, err := OpenStore(b)
+	if err != nil {
+		return StateAccount{}, err
+	}
+	sa := StateAccount{store: st}
+	sa.ResetTransient()
+	return sa, nil
+}
+
+// CreateStateDB is an empty EVM state in memory, for tests and tools that
+// never touch the node's database.
 func CreateStateDB() StateAccount {
-	sa := StateAccount{}
-	sa.Accounts = map[[common.AddressLength]byte]account.Account{}
-	sa.Codes = map[[common.AddressLength]byte][]byte{}
-	sa.CodeHashes = map[[common.AddressLength]byte]common.Hash{}
-	sa.Nonces = map[[common.AddressLength]byte]uint64{}
-	sa.StatesHashes = map[[common.AddressLength]byte]map[common.Hash]common.Hash{}
-	sa.States = map[common.Hash][]byte{}
-	sa.Balances = map[[common.AddressLength]byte]map[[common.AddressLength]byte]int64{}
-	sa.Tokens = map[[common.AddressLength]byte]TokenInfo{}
-	sa.SnapShotNum = 0
-	sa.journal = nil
-	sa.suicided = map[[common.AddressLength]byte]bool{}
-	sa.accessAddrs = map[[common.AddressLength]byte]bool{}
-	sa.accessSlots = map[[common.AddressLength]byte]map[common.Hash]bool{}
-	sa.HeightToSnapShotNum = map[int64]int{}
-	sa.ContractsByHeight = map[int64][][common.AddressLength]byte{}
+	sa, err := OpenStateDB(NewMemBackend())
+	if err != nil {
+		panic(err) // an empty memory backend cannot fail
+	}
 	return sa
 }
 
-// MarkChanged records that the persistable EVM state may differ from the last
-// stored snapshot. Store and Load clear it on success.
-func (sa *StateAccount) MarkChanged() {
-	sa.changedSinceStore = true
+var errNoStore = fmt.Errorf("evm state: not opened")
+
+// st is the store; a state that was never opened is a storage fault.
+func (sa *StateAccount) st() (*Store, error) {
+	if sa.store == nil {
+		return nil, errNoStore
+	}
+	return sa.store, nil
 }
 
-// ChangedSinceStore reports whether the state may differ from the last
-// successful Store/Load.
-func (sa *StateAccount) ChangedSinceStore() bool {
-	return sa.changedSinceStore
-}
-
-func (sa *StateAccount) SetSnapShotNum(height int64, snapNum int) {
-	(*sa).HeightToSnapShotNum[height] = snapNum
-}
-
-func (sa *StateAccount) GetSnapShotNum(height int64) (int, bool) {
-	sn, ok := sa.HeightToSnapShotNum[height]
-	return sn, ok
-}
-
-func (sa *StateAccount) RecordContractCreation(height int64, addr [common.AddressLength]byte) {
-	sa.ContractsByHeight[height] = append(sa.ContractsByHeight[height], addr)
-}
-
-func (sa *StateAccount) CleanupContractsAfterHeight(height int64) {
-	for h, contracts := range sa.ContractsByHeight {
-		if h > height {
-			for _, addr := range contracts {
-				delete(sa.Nonces, addr)
-				delete(sa.Codes, addr)
-				delete(sa.CodeHashes, addr)
-			}
-			delete(sa.ContractsByHeight, h)
-		}
+// mustStore turns a store error inside an EVM run into the StorageError panic.
+func mustStore(err error) {
+	if err != nil {
+		panic(StorageError{Err: err})
 	}
 }
 
+// runStore is the store for a call from inside an EVM run.
+func (sa *StateAccount) runStore() *Store {
+	st, err := sa.st()
+	mustStore(err)
+	return st
+}
+
+// ---- the store, forwarded (all with the caller holding the state lock) ----
+
+// EVMRoot is the root of the contract tree (design sec. 2).
+func (sa *StateAccount) EVMRoot() (common.Hash, error) {
+	st, err := sa.st()
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return st.EVMRoot()
+}
+
+// Persist writes the persist point of height in one batch with extra.
+func (sa *StateAccount) Persist(height int64, extra []KV) error {
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.Persist(height, extra)
+}
+
+// Discard drops the transient state and the overlay: the state is E's.
+func (sa *StateAccount) Discard() error {
+	sa.ResetTransient()
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.Discard()
+}
+
+// DropCleanReads drops what the overlay holds only as a read cache.
+func (sa *StateAccount) DropCleanReads() error {
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.DropCleanReads()
+}
+
+// WriteChanges writes the overlay's changed slots and records (the state
+// dump; Store.WriteChanges).
+func (sa *StateAccount) WriteChanges(w io.Writer) error {
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.WriteChanges(w)
+}
+
+// Stats reports the overlay's size.
+func (sa *StateAccount) Stats() StoreStats {
+	if sa.store == nil {
+		return StoreStats{}
+	}
+	return sa.store.Stats()
+}
+
+// RootAt is the evmRoot at a persist point (journal headers only).
+func (sa *StateAccount) RootAt(height int64) (common.Hash, error) {
+	st, err := sa.st()
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return st.RootAt(height)
+}
+
+// CanRewind reports whether the stored state can be rewound to target.
+func (sa *StateAccount) CanRewind(target int64) error {
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.CanRewind(target)
+}
+
+// RewindTargets starts one walk of the journal chain that decides many
+// rewind targets (Store.RewindTargets).
+func (sa *StateAccount) RewindTargets() (*RewindTargets, error) {
+	st, err := sa.st()
+	if err != nil {
+		return nil, err
+	}
+	return st.RewindTargets()
+}
+
+// PrepareRewind drops the transient state and prepares the rewind to target
+// in memory (Store.PrepareRewind).
+func (sa *StateAccount) PrepareRewind(target int64) (common.Hash, []int64, error) {
+	sa.ResetTransient()
+	st, err := sa.st()
+	if err != nil {
+		return common.Hash{}, nil, err
+	}
+	return st.PrepareRewind(target)
+}
+
+// CommitRewind writes the prepared rewind (Store.CommitRewind).
+func (sa *StateAccount) CommitRewind(target int64, extraDeletes [][]byte) error {
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.CommitRewind(target, extraDeletes)
+}
+
+// Height is E, the height whose state the database holds (-1: none). On a
+// broken store it is memory's value: never decide on it then.
+func (sa *StateAccount) Height() int64 {
+	if sa.store == nil {
+		return -1
+	}
+	return sa.store.Height()
+}
+
+// JournalFloor is F (-1: nothing pruned). Same caveat as Height.
+func (sa *StateAccount) JournalFloor() int64 {
+	if sa.store == nil {
+		return -1
+	}
+	return sa.store.JournalFloor()
+}
+
+// ---- tokens ----
+
+func tokenInfoOf(t TokenRecord) TokenInfo {
+	return TokenInfo{Name: string(t.Name), Symbols: string(t.Symbol), Decimals: t.Decimals, RegHeight: t.RegHeight}
+}
+
+// RegisterNewToken registers a as a token, at the height of the block whose
+// execution registers it. It runs after the deployment finished and stays
+// outside the transaction journal.
+func (sa *StateAccount) RegisterNewToken(a common.Address, name string, symbol string, decimals uint8, height int64) error {
+	st, err := sa.st()
+	if err != nil {
+		return err
+	}
+	return st.SetToken(a.ByteValue, &TokenRecord{RegHeight: height, Decimals: decimals, Name: []byte(name), Symbol: []byte(symbol)})
+}
+
+// TokenOf is the token registration of a; ok is false for an address that is
+// not a registered token. The error is a local storage fault.
+func (sa *StateAccount) TokenOf(a common.Address) (TokenInfo, bool, error) {
+	st, err := sa.st()
+	if err != nil {
+		return TokenInfo{}, false, err
+	}
+	r, err := st.RecordOf(a.ByteValue)
+	if err != nil {
+		return TokenInfo{}, false, err
+	}
+	if r.Token == nil {
+		return TokenInfo{}, false, nil
+	}
+	return tokenInfoOf(*r.Token), true, nil
+}
+
+// GetAllRegisteredTokens returns every registered token. The error is a
+// local storage fault. A map: sort before any deterministic use.
+func (sa *StateAccount) GetAllRegisteredTokens() (map[[common.AddressLength]byte]TokenInfo, error) {
+	st, err := sa.st()
+	if err != nil {
+		return nil, err
+	}
+	ts, err := st.Tokens()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[[common.AddressLength]byte]TokenInfo, len(ts))
+	for a, t := range ts {
+		out[a] = tokenInfoOf(t)
+	}
+	return out, nil
+}
+
+// StorageError is the panic value of a state read that failed inside an EVM
+// run, where vm.StateDB has no error return. Block application and the RPC
+// view recover it and turn it into a local fault (blocks.ErrLocalStorage):
+// never a verdict about the block, the transaction or the peer.
+type StorageError struct{ Err error }
+
+func (e StorageError) Error() string { return "evm state storage: " + e.Err.Error() }
+
+func (e StorageError) Unwrap() error { return e.Err }
+
+// ---- vm.StateDB ----
+
+// CreateAccount writes nothing persistent (existence rule): an address has
+// EVM state only through a non-default record. It marks a as created in this
+// transaction (EIP-6780), journalled.
 func (sa *StateAccount) CreateAccount(a common.Address) {
-	addrb := [common.AddressLength]byte{}
-	copy(addrb[:], a.ByteValue[:])
-	acc := account.Account{
-		Balance:               0,
-		Address:               addrb,
-		TransactionDelay:      0,
-		MultiSignNumber:       0,
-		MultiSignAddresses:    make([][20]byte, 0),
-		TransactionsSender:    make([]common.Hash, 0),
-		TransactionsRecipient: make([]common.Hash, 0),
+	if sa.createdInTx == nil {
+		sa.createdInTx = map[[common.AddressLength]byte]bool{}
 	}
-	prev, existed := sa.Accounts[a.ByteValue]
-	sa.journal = append(sa.journal, createAccountChange{addr: a.ByteValue, prev: prev, existed: existed})
-	sa.SnapShotNum = len(sa.journal)
-	(*sa).Accounts[a.ByteValue] = acc
-}
-
-func (sa *StateAccount) GetAllRegisteredTokens() map[[common.AddressLength]byte]TokenInfo {
-	return sa.Tokens
-}
-
-func (sa *StateAccount) RegisterNewToken(a common.Address, name string, symbol string, decimals uint8) {
-	ti := TokenInfo{
-		Name:     name,
-		Symbols:  symbol,
-		Decimals: decimals,
-	}
-	(*sa).Tokens[a.ByteValue] = ti
+	sa.journal = append(sa.journal, createAccountChange{addr: a.ByteValue, prev: sa.createdInTx[a.ByteValue]})
+	sa.createdInTx[a.ByteValue] = true
 }
 
 // bigToBaseUnits converts an EVM *big.Int amount (base units, 1:1 with native
@@ -216,7 +366,6 @@ func (sa *StateAccount) AddBalance(a common.Address, amount *big.Int) {
 		return
 	}
 	sa.journal = append(sa.journal, balanceChange{addr: a.ByteValue, prev: prev})
-	sa.SnapShotNum = len(sa.journal)
 	account.SetBalance(a.ByteValue, next)
 }
 
@@ -239,41 +388,62 @@ func (sa *StateAccount) SubBalance(a common.Address, amount *big.Int) {
 		return
 	}
 	sa.journal = append(sa.journal, balanceChange{addr: a.ByteValue, prev: prev})
-	sa.SnapShotNum = len(sa.journal)
 	account.SetBalance(a.ByteValue, next)
 }
+
 func (sa *StateAccount) GetBalance(a common.Address) *big.Int {
 	return new(big.Int).SetInt64(account.GetBalance(a.ByteValue))
 }
 
-func (sa *StateAccount) GetNonce(a common.Address) uint64 {
-	return sa.Nonces[a.ByteValue]
-}
-func (sa *StateAccount) SetNonce(a common.Address, n uint64) {
-	prev, existed := sa.Nonces[a.ByteValue]
-	sa.journal = append(sa.journal, nonceChange{addr: a.ByteValue, prev: prev, existed: existed})
-	sa.SnapShotNum = len(sa.journal)
-	(*sa).Nonces[a.ByteValue] = n
+func (sa *StateAccount) record(a common.Address) Record {
+	r, err := sa.runStore().RecordOf(a.ByteValue)
+	mustStore(err)
+	return r
 }
 
-func (sa *StateAccount) GetCodeHash(a common.Address) common.Hash {
-	return sa.CodeHashes[a.ByteValue]
+func (sa *StateAccount) GetNonce(a common.Address) uint64 {
+	return sa.record(a).Nonce
 }
+
+func (sa *StateAccount) SetNonce(a common.Address, n uint64) {
+	prev := sa.GetNonce(a)
+	sa.journal = append(sa.journal, nonceChange{addr: a.ByteValue, prev: prev})
+	mustStore(sa.runStore().SetNonce(a.ByteValue, n))
+}
+
+// GetCodeHash is zero for an address without code, else Keccak-256 of the
+// code: the value the record commits to.
+// GetCodeHash follows the Merge rule (stage 2D ruling I3, consensus through
+// EXTCODEHASH): an address that does not exist in the EIP-161 sense (Empty)
+// answers zero; an existing one without code (a funded EOA, an account with a
+// nonce, a contract that deployed empty code) answers keccak256(""); one with
+// code its Keccak. The store keeps the zero hash for "no code" - the record
+// bytes and the root do not change.
+func (sa *StateAccount) GetCodeHash(a common.Address) common.Hash {
+	h := sa.record(a).CodeHash
+	if h == (common.Hash{}) && !sa.Empty(a) {
+		return emptyCodeHash
+	}
+	return h
+}
+
+// emptyCodeHash is keccak256 of no bytes.
+var emptyCodeHash = crypto.Keccak256Hash(nil)
 
 func (sa *StateAccount) GetCode(a common.Address) []byte {
-	return sa.Codes[a.ByteValue]
+	c, err := sa.runStore().Code(a.ByteValue)
+	mustStore(err)
+	return c
 }
 
 func (sa *StateAccount) SetCode(a common.Address, c []byte) {
-	prevCode, existed := sa.Codes[a.ByteValue]
-	sa.journal = append(sa.journal, codeChange{addr: a.ByteValue, prevCode: prevCode, prevHash: sa.CodeHashes[a.ByteValue], existed: existed})
-	sa.SnapShotNum = len(sa.journal)
-	(*sa).Codes[a.ByteValue] = c
-	(*sa).CodeHashes[a.ByteValue] = crypto.Keccak256Hash(c)
+	prev := sa.GetCode(a)
+	sa.journal = append(sa.journal, codeChange{addr: a.ByteValue, prevCode: prev})
+	mustStore(sa.runStore().SetCode(a.ByteValue, c))
 }
 
 func (sa *StateAccount) GetCodeSize(a common.Address) int {
-	return len(sa.Codes[a.ByteValue])
+	return len(sa.GetCode(a))
 }
 
 func (sa *StateAccount) AddRefund(gas uint64) {
@@ -301,20 +471,16 @@ func (sa *StateAccount) GetCommittedState(a common.Address, h common.Hash) commo
 	}
 	return sa.GetState(a, h)
 }
+
 func (sa *StateAccount) GetState(a common.Address, h common.Hash) common.Hash {
-	s, ok := sa.StatesHashes[a.ByteValue]
-	if ok {
-		return s[h]
-	}
-	return common.Hash{}
+	v, err := sa.runStore().Slot(a.ByteValue, h)
+	mustStore(err)
+	return v
 }
+
+// SetState sets a slot; zero deletes it (absent and zero are one state).
 func (sa *StateAccount) SetState(a common.Address, h common.Hash, h2 common.Hash) {
-	m, ok := sa.StatesHashes[a.ByteValue]
-	if !ok {
-		m = map[common.Hash]common.Hash{}
-		sa.StatesHashes[a.ByteValue] = m
-	}
-	prev, existed := m[h]
+	prev := sa.GetState(a, h)
 	if sa.originStorage == nil {
 		sa.originStorage = map[[common.AddressLength]byte]map[common.Hash]common.Hash{}
 	}
@@ -326,13 +492,14 @@ func (sa *StateAccount) SetState(a common.Address, h common.Hash, h2 common.Hash
 	if _, recorded := origin[h]; !recorded {
 		origin[h] = prev
 	}
-	sa.journal = append(sa.journal, slotChange{addr: a.ByteValue, key: h, prev: prev, existed: existed})
-	sa.SnapShotNum = len(sa.journal)
-	m[h] = h2
+	sa.journal = append(sa.journal, slotChange{addr: a.ByteValue, key: h, prev: prev})
+	mustStore(sa.runStore().SetSlot(a.ByteValue, h, h2))
 }
 
+// Suicide marks a self-destruct for this transaction (transient, journalled).
+// What it removes is decided at FinaliseTx (EIP-6780).
 func (sa *StateAccount) Suicide(a common.Address) bool {
-	if _, ok := sa.Accounts[a.ByteValue]; !ok {
+	if !sa.createdInTx[a.ByteValue] && !sa.Exist(a) {
 		return false
 	}
 	if sa.suicided == nil {
@@ -340,7 +507,6 @@ func (sa *StateAccount) Suicide(a common.Address) bool {
 	}
 	if !sa.suicided[a.ByteValue] {
 		sa.journal = append(sa.journal, suicideChange{addr: a.ByteValue})
-		sa.SnapShotNum = len(sa.journal)
 		sa.suicided[a.ByteValue] = true
 	}
 	return true
@@ -350,18 +516,20 @@ func (sa *StateAccount) HasSuicided(a common.Address) bool {
 	return sa.suicided[a.ByteValue]
 }
 
-// Exist reports whether the given account exists in state.
-// Notably this should also return true for suicided accounts.
+// Exist reports whether a has EVM state: its record is non-default (a nonce,
+// code, a token or a non-zero slot). A CALL to a precompile or a value
+// transfer to a fresh address leaves none.
 func (sa *StateAccount) Exist(a common.Address) bool {
-	_, ok := sa.Accounts[a.ByteValue]
+	ok, err := sa.runStore().HasState(a.ByteValue)
+	mustStore(err)
 	return ok
 }
 
 // Empty returns whether the given account is empty per EIP-161
 // (nonce == 0 && code == 0 && balance == 0).
 func (sa *StateAccount) Empty(a common.Address) bool {
-	return sa.Nonces[a.ByteValue] == 0 && len(sa.Codes[a.ByteValue]) == 0 &&
-		sa.GetBalance(a).Sign() == 0
+	r := sa.record(a)
+	return r.Nonce == 0 && r.CodeHash == (common.Hash{}) && sa.GetBalance(a).Sign() == 0
 }
 
 // PrepareAccessList resets the warm address/slot sets for a new transaction
@@ -419,7 +587,6 @@ func (sa *StateAccount) AddAddressToAccessList(addr common.Address) {
 	}
 	if !sa.accessAddrs[addr.ByteValue] {
 		sa.journal = append(sa.journal, accessAddrChange{addr: addr.ByteValue})
-		sa.SnapShotNum = len(sa.journal)
 		sa.accessAddrs[addr.ByteValue] = true
 	}
 }
@@ -434,11 +601,14 @@ func (sa *StateAccount) AddSlotToAccessList(addr common.Address, slot common.Has
 	m, ok := sa.accessSlots[addr.ByteValue]
 	if !ok || !m[slot] {
 		sa.journal = append(sa.journal, accessSlotChange{addr: addr.ByteValue, slot: slot})
-		sa.SnapShotNum = len(sa.journal)
 		sa.addSlotNoJournal(addr, slot)
 	}
 }
 
+// RevertToSnapshot undoes the journal down to sn, newest first. Every undo
+// writes the previous value back into the overlay through the store's
+// setters, so a change set and reverted leaves no trace in the root, the
+// existence of a record, the persist journal or the stored bytes.
 func (sa *StateAccount) RevertToSnapshot(sn int) {
 	if sn < 0 {
 		sn = 0
@@ -450,7 +620,6 @@ func (sa *StateAccount) RevertToSnapshot(sn int) {
 		sa.journal[i].revert(sa)
 	}
 	sa.journal = sa.journal[:sn]
-	sa.SnapShotNum = sn
 }
 
 func (sa *StateAccount) Snapshot() int {
@@ -459,7 +628,6 @@ func (sa *StateAccount) Snapshot() int {
 
 func (sa *StateAccount) AddLog(l *types.Log) {
 	sa.journal = append(sa.journal, logChange{})
-	sa.SnapShotNum = len(sa.journal)
 	sa.logs = append(sa.logs, l)
 }
 
@@ -479,73 +647,47 @@ func (sa *StateAccount) ClearAccessList() {
 	sa.accessSlots = map[[common.AddressLength]byte]map[common.Hash]bool{}
 }
 
-// ResetTransient clears all per-transaction execution state (journal, snapshot
-// counter, logs, suicides, access list). Call it before each top-level VM
-// invocation so transient state never leaks across transactions on the shared
-// singleton StateAccount.
+// ResetTransient clears all per-transaction execution state (journal, logs,
+// suicides, access list, refund, origin values, the created-in-transaction
+// set). Call it before each top-level VM invocation so transient state never
+// leaks across transactions on the shared singleton StateAccount. The
+// overlay is not touched.
 func (sa *StateAccount) ResetTransient() {
 	sa.journal = nil
-	sa.SnapShotNum = 0
 	sa.logs = nil
 	sa.suicided = map[[common.AddressLength]byte]bool{}
 	sa.accessAddrs = map[[common.AddressLength]byte]bool{}
 	sa.accessSlots = map[[common.AddressLength]byte]map[common.Hash]bool{}
 	sa.refund = 0
 	sa.originStorage = nil
+	sa.createdInTx = map[[common.AddressLength]byte]bool{}
 }
 
-// FinaliseTx applies what a successful transaction leaves for its end
-// (S6-06): an account that self-destructed loses its code, storage and nonce.
-// SELFDESTRUCT used to move the balance and nothing else, so the contract kept
-// running. Call it only after the transaction succeeded; a reverted one has
-// already unmarked its self-destructs through the journal.
+// FinaliseTx applies what a successful transaction leaves for its end:
+// SELFDESTRUCT under EIP-6780. An address that self-destructed and was
+// created in this same transaction loses its nonce, code and every slot this
+// transaction wrote for it - it had no state before (the collision check of
+// CREATE), so its record becomes the default again: no leaf, no key, no code
+// stored. Any other self-destruct keeps code, storage and nonce (its balance
+// already moved). Call it only after the transaction succeeded; a reverted
+// one has already unmarked its self-destructs through the journal.
 func (sa *StateAccount) FinaliseTx() {
 	for addr := range sa.suicided {
-		delete(sa.Codes, addr)
-		delete(sa.CodeHashes, addr)
-		delete(sa.StatesHashes, addr)
-		delete(sa.Nonces, addr)
-		delete(sa.Accounts, addr)
+		if !sa.createdInTx[addr] {
+			continue
+		}
+		st := sa.runStore()
+		for _, e := range sa.journal {
+			if c, ok := e.(slotChange); ok && c.addr == addr {
+				mustStore(st.SetSlot(addr, c.key, common.Hash{}))
+			}
+		}
+		mustStore(st.SetCode(addr, nil))
+		mustStore(st.SetNonce(addr, 0))
 	}
 	sa.suicided = map[[common.AddressLength]byte]bool{}
 }
-func (sa *StateAccount) AddPreimage(h common.Hash, b []byte) {
-	(*sa).States[h] = b
-}
 
-func (sa *StateAccount) GetCoinBalance(acc common.Address, coin common.Address) int64 {
-	_, ok := sa.Balances[acc.ByteValue]
-	if ok {
-		return sa.Balances[acc.ByteValue][coin.ByteValue]
-	} else {
-		return 0
-	}
-}
-
-func (sa *StateAccount) SetCoinBalance(acc common.Address, coin common.Address, value int64) {
-	_, ok := sa.Balances[acc.ByteValue]
-	if ok {
-		(*sa).Balances[acc.ByteValue][coin.ByteValue] = value
-	} else {
-		(*sa).Balances[acc.ByteValue] = map[[common.AddressLength]byte]int64{coin.ByteValue: value}
-	}
-}
-
-//func (sa *StateAccount) getStateObject(a common.Address) *stateObject {
-//
-//}
-
-func (sa *StateAccount) ForEachStorage(a common.Address, cb func(key common.Hash, value common.Hash) bool) error {
-
-	shs, ok := sa.StatesHashes[a.ByteValue]
-	if !ok {
-		return nil
-	}
-	for h, value := range shs {
-		if !cb(h, value) {
-			return nil
-		}
-	}
-
-	return nil
-}
+// AddPreimage keeps nothing: KECCAK256 preimages are not state (F-EVM-01),
+// and recording is off in every interpreter configuration.
+func (sa *StateAccount) AddPreimage(h common.Hash, b []byte) {}

@@ -22,9 +22,10 @@ func TestIsAttester(t *testing.T) {
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
 	op, delegator := attesterTestOperator(1), attesterTestOperator(2)
-	if err := Stake(op.GetBytes(), common.MinStakingForAttester, 100, 1, 200, true, 0, 0); err != nil {
+	if err := Stake(op.GetBytes(), common.MinStakingForAttester, 100, 1, 200, true); err != nil {
 		t.Fatal(err)
 	}
+	RecordTouchedOperatorCandidates(100)
 	matured := 100 + common.MinNumberOfBlocksInStake + 1
 	if !IsAttester(200, op, matured) {
 		t.Fatal("the operator of a matured account at the attester minimum is not an attester")
@@ -45,9 +46,10 @@ func TestBelowTheAttesterMinimumCannotAttest(t *testing.T) {
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
 	op := attesterTestOperator(3)
-	if err := Stake(op.GetBytes(), common.MinStakingForAttester-1, 100, 1, 200, true, 0, 0); err != nil {
+	if err := Stake(op.GetBytes(), common.MinStakingForAttester-1, 100, 1, 200, true); err != nil {
 		t.Fatal(err)
 	}
+	RecordTouchedOperatorCandidates(100)
 	if IsAttester(200, op, 100+common.MinNumberOfBlocksInStake+1) {
 		t.Fatal("an account below the attester minimum may attest")
 	}
@@ -59,10 +61,11 @@ func TestAValidatorIsNotAnAttester(t *testing.T) {
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
 	op := attesterTestOperator(4)
-	if err := Stake(op.GetBytes(), common.MinStakingForNode, 100, 1, 7, true, 0, 0); err != nil {
+	if err := Stake(op.GetBytes(), common.MinStakingForNode, 100, 1, 7, true); err != nil {
 		t.Fatal(err)
 	}
-	if !IsTop128StakingNode(7, op) {
+	RecordTouchedOperatorCandidates(100)
+	if !IsTop128StakingNode(7, op, 101) {
 		t.Fatal("setup: the account is not a validator")
 	}
 	if IsAttester(7, op, 100+common.MinNumberOfBlocksInStake+1) {

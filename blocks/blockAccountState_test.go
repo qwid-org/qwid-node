@@ -23,6 +23,7 @@ func initTestStaking() {
 			AllStakingAccounts: make(map[[20]byte]account.StakingAccount),
 		}
 	}
+	account.ResetOperatorTriggers()
 }
 
 func TestAddBalance(t *testing.T) {

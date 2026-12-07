@@ -191,9 +191,7 @@ func TestRevealMustBeSignedByTheRevealedKey(t *testing.T) {
 func TestCommitmentRegistrationNeedsALiveScheme(t *testing.T) {
 	owner := registeredStageBKey(t)
 	c, _ := common.RecoveryCommitment(recoverySecret(5))
-	reg := pureRegistration(t, owner.addr, enclosed(t, owner, owner.addr, true), owner, true)
-	reg.TxData.Recipient = c
-	signIn(t, &reg, owner, true)
+	reg := commitmentRegistration(t, owner, testAddress(0x77), &c, 1)
 	if !reg.Verify(common.SigName(), common.SigName2(), false, true) {
 		t.Fatal("live primary could not set a commitment")
 	}
@@ -238,36 +236,28 @@ func TestBindShape(t *testing.T) {
 	}
 }
 
-// The registration that opens an account points at its spare key's address
-// (Recipient) and carries the recovery commitment (OptData). Both apply at
-// once - there is nothing earlier to protect - and neither address gets an
-// account of its own.
+// The registration that opens an account names its spare key's address and
+// carries the recovery commitment (OptData). The spare - the partner the
+// address commits to - applies at once, the recovery commitment matures like
+// any change (stage 2B), and neither address gets an account of its own.
 func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
-	owner := registeredStageBKey(t)
-	fund(owner.addr)
-	spare := secondaryKey(t)
+	o := newOpeningIdentity(t)
 	c, _ := common.RecoveryCommitment(recoverySecret(5))
-	reg := commitmentRegistration(t, owner, spare.addr, &c, 31)
-	// The account is opened by this block: its keys were not public before.
-	for _, k := range []common.Address{owner.addr, owner.spare.addr} {
-		if err := pubkeys.StoreRegistrationHeight(k, 100); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before := balanceOf(t, owner.addr)
+	reg := o.opening(t, o.k1, true, o.k2.addr, &c, 31)
+	before := balanceOf(t, o.id)
 	if err := ProcessTransaction(reg, 100, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(owner.addr.GetBytes())
-	if acc.SpareCommit != spare.addr.ByteValue || acc.RecoveryCommit != c.ByteValue {
-		t.Fatalf("opening commitments not applied: spare %x recovery %x", acc.SpareCommit, acc.RecoveryCommit)
+	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	if acc.SpareCommit != o.k2.addr.ByteValue || acc.RecoveryPendingCommit != c.ByteValue || acc.RecoveryPendingHeight != 100 {
+		t.Fatalf("opening commitments not applied: spare %x recovery pending %x at %d", acc.SpareCommit, acc.RecoveryPendingCommit, acc.RecoveryPendingHeight)
 	}
-	for _, a := range []common.Address{spare.addr, c} {
+	for _, a := range []common.Address{o.k2.addr, c} {
 		if _, exists := account.GetAccountByAddressBytes(a.GetBytes()); exists {
 			t.Fatalf("an account was created for %s", a.GetHex())
 		}
 	}
-	if balanceOf(t, owner.addr) >= before {
+	if balanceOf(t, o.id) >= before {
 		t.Fatal("no fee charged")
 	}
 }
@@ -555,28 +545,59 @@ func TestCommittedSpareRegistersItselfUnderPause(t *testing.T) {
 	}
 }
 
-// Opening an account that never registered a key, by revealing the key its
-// address is the hash of - even when the chain no longer uses that key's
-// scheme. Bind first, then reveal with a new key of a current scheme; the old
-// key also signs, so knowing its public key (published elsewhere) is not
-// enough.
+// Opening an account that never registered a key, by revealing one of the two
+// keys its address commits to (common.IdentityAddress of the key ids) and the
+// other key's id - even when the chain no longer uses that key's scheme. Bind
+// first, then reveal with a new key of a current scheme; the old key also
+// signs, so knowing its public key (published elsewhere) is not enough.
 
 type addressOpening struct {
-	id     common.Address
-	old    stageBKey
-	newKey stageBKey
-	next   common.Address
-	spare  common.Address
+	id      common.Address
+	scheme  string    // the old key's scheme, one the chain retired
+	old     stageBKey // of scheme
+	partner stageBKey // the address's other key; only its id is revealed
+	newKey  stageBKey
+	next    common.Address
+	spare   common.Address
 }
 
 func newAddressOpening(t *testing.T) addressOpening {
 	t.Helper()
 	registeredStageBKey(t) // fresh registry; its own key plays no part
-	o := addressOpening{old: freshPrimaryKey(t), newKey: secondaryKey(t), spare: secondaryKey(t).addr}
-	o.id = o.old.addr
+	// The reveal is for addresses of keys of schemes the chain retired (final
+	// review C1): an in-force key opens with an opening registration.
+	if err := pubkeys.RecordRetiredScheme(0, retiredTestScheme); err != nil {
+		t.Fatal(err)
+	}
+	o := addressOpening{scheme: retiredTestScheme, old: retiredKey(t), partner: secondaryKey(t), newKey: secondaryKey(t), spare: secondaryKey(t).addr}
+	o.id = common.IdentityAddress(o.old.addr, o.partner.addr)
 	o.next, _ = common.RecoveryCommitment(recoverySecret(4))
 	fund(o.id)
 	return o
+}
+
+// retiredTestScheme stands for a scheme the chain used and replaced: plain
+// Falcon-512, which the defaults (Falcon-padded-512, MAYO-2) do not use.
+const retiredTestScheme = "Falcon-512"
+
+// retiredKey is a fresh key of retiredTestScheme.
+func retiredKey(t *testing.T) stageBKey {
+	t.Helper()
+	if retiredTestScheme == common.SigName() || retiredTestScheme == common.SigName2() {
+		t.Fatalf("setup: %s is in force here", retiredTestScheme)
+	}
+	var k stageBKey
+	if err := k.s.Init(retiredTestScheme, nil); err != nil {
+		t.Skipf("liboqs has no %s: %v", retiredTestScheme, err)
+	}
+	var err error
+	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
+		t.Fatal(err)
+	}
+	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+		t.Fatal(err)
+	}
+	return k
 }
 
 func (o addressOpening) oldSignature(t *testing.T, signer stageBKey) []byte {
@@ -603,12 +624,18 @@ func (o addressOpening) bind(t *testing.T, oldPub []byte, newKey common.Address,
 
 func (o addressOpening) reveal(t *testing.T, old stageBKey, oldSig []byte, newKey stageBKey) transactionsDefinition.Transaction {
 	t.Helper()
+	return o.revealWith(t, old, o.partner.addr, oldSig, newKey)
+}
+
+// revealWith is reveal naming partner as the old key's partner id.
+func (o addressOpening) revealWith(t *testing.T, old stageBKey, partner common.Address, oldSig []byte, newKey stageBKey) transactionsDefinition.Transaction {
+	t.Helper()
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: o.id, SendingTime: 1, Nonce: 41},
 		TxData: transactionsDefinition.TxData{
 			Recipient: common.RecoveryRevealAddress,
 			OptData: transactionsDefinition.BuildAddressRevealOptData(transactionsDefinition.AddressReveal{
-				Next: o.next, Spare: o.spare, OldScheme: common.SigName(), OldPub: old.pub, OldSig: oldSig,
+				Next: o.next, Spare: o.spare, Partner: partner, OldScheme: o.scheme, OldPub: old.pub, OldSig: oldSig,
 			}),
 			Pubkey: enclosed(t, newKey, o.id, false),
 		},
@@ -644,14 +671,64 @@ func TestAddressRevealOpensAnUnregisteredAccount(t *testing.T) {
 func TestAddressRevealNeedsTheOldKeysSignature(t *testing.T) {
 	o := newAddressOpening(t)
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
-	if verifyNow(o.reveal(t, o.old, o.oldSignature(t, freshPrimaryKey(t)), o.newKey)) {
+	if verifyNow(o.reveal(t, o.old, o.oldSignature(t, retiredKey(t)), o.newKey)) {
 		t.Fatal("an opening without the old key's signature was accepted")
+	}
+}
+
+// Stage 2B (design section 6): the address is the identity of two key ids, so
+// the reveal names the old key's partner and the pair must make the address -
+// in either order, the second key opening as well as the first.
+func TestAddressRevealNeedsThePartner(t *testing.T) {
+	o := newAddressOpening(t)
+	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
+	sig := o.oldSignature(t, o.old)
+	for name, partner := range map[string]common.Address{
+		"another key's id": secondaryKey(t).addr,
+		"zero":             {},
+		"the old key's id": o.old.addr,
+	} {
+		tx := o.revealWith(t, o.old, partner, sig, o.newKey)
+		if verifyNow(tx) {
+			t.Fatalf("an address reveal naming %s as the partner was accepted", name)
+		}
+		// The reveal lane and the pool's protection read reveals through
+		// RevealBindHeight: such a reveal can never apply.
+		if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); !transactionsDefinition.RevealCanNeverApply(err) {
+			t.Fatalf("the reveal lane did not refuse for good an address reveal naming %s as the partner: %v", name, err)
+		}
+	}
+	if !verifyNow(o.reveal(t, o.old, sig, o.newKey)) {
+		t.Fatal("the first key with its partner did not open the address")
+	}
+	// The address's second key opens it, naming the first as its partner.
+	second := newAddressOpening(t)
+	second.id = common.IdentityAddress(second.partner.addr, second.old.addr)
+	fund(second.id)
+	second.bind(t, second.old.pub, second.newKey.addr, common.RecoveryBindDelayBlocks)
+	if !verifyNow(second.reveal(t, second.old, second.oldSignature(t, second.old), second.newKey)) {
+		t.Fatal("the second key with its partner did not open the address")
+	}
+}
+
+// An address reveal installs its spare commitment at once; a zero spare would
+// open the account with no way out of a broken scheme.
+func TestAddressRevealWithZeroSpareIsRefused(t *testing.T) {
+	o := newAddressOpening(t)
+	o.spare = common.Address{}
+	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
+	tx := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
+	if verifyNow(tx) {
+		t.Fatal("an address reveal with a zero spare was accepted")
+	}
+	if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); !transactionsDefinition.RevealCanNeverApply(err) {
+		t.Fatalf("the reveal lane did not refuse for good an address reveal with a zero spare: %v", err)
 	}
 }
 
 func TestAddressRevealNeedsTheKeyBehindTheAddress(t *testing.T) {
 	o := newAddressOpening(t)
-	other := freshPrimaryKey(t)
+	other := retiredKey(t)
 	o.bind(t, other.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	if verifyNow(o.reveal(t, other, o.oldSignature(t, other), o.newKey)) {
 		t.Fatal("a key that does not hash to the address opened the account")
@@ -895,7 +972,7 @@ func openingWithScheme(t *testing.T, scheme string) transactionsDefinition.Trans
 	if old.addr, err = common.PubKeyToAddress(old.pub, true); err != nil {
 		t.Fatal(err)
 	}
-	o.old, o.id = old, old.addr
+	o.old, o.id = old, common.IdentityAddress(old.addr, o.partner.addr)
 	fund(o.id)
 	o.bind(t, old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := o.reveal(t, old, o.oldSignature(t, old), o.newKey)
