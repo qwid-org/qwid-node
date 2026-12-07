@@ -142,12 +142,17 @@ func TestEvidenceCountsAuthenticBonus(t *testing.T) {
 	bl := evidenceBlock(t, k, parent, 3)
 	bl.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent), genuineNonce(t, k, 202, parent)}
 	bl = resealTestBlock(t, k, bl)
-	before := EvidenceAuthenticationsForTest()
+	before, totalsBefore := EvidenceAuthenticationsForTest(), account.SnapshotTotalsComputedForTest()
 	if err := CheckLotteryEvidence(bl, parent, snap, evidenceParentHeight); err != nil {
 		t.Fatalf("three authentic, authorised attestations did not count: %v", err)
 	}
 	if got := EvidenceAuthenticationsForTest() - before; got != 3 {
 		t.Fatalf("%d signature checks, want 3", got)
+	}
+	// Fix round 1 (M-1): the snapshot's delegated totals are computed once
+	// per call, not once per account judged.
+	if got := account.SnapshotTotalsComputedForTest() - totalsBefore; got != 1 {
+		t.Fatalf("the snapshot's totals were computed %d times for one header, want 1", got)
 	}
 	// Authentic but not authorised: k is no attester of 205, and a nonce in
 	// OracleProofs for an attester-only account is no validator's.

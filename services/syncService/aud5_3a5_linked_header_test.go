@@ -72,6 +72,13 @@ func h2Attestation(t *testing.T, k *h2Key, id int16, height int64, parentHash co
 // producer - and rewrites our snapshots at heights.
 func stakeAttesters(t *testing.T, k *h2Key, ids []int, heights ...int64) {
 	t.Helper()
+	stakeOperatorOf(t, k, ids, common.MinStakingForAttester, heights...)
+}
+
+// stakeOperatorOf makes k the operator of accounts ids with amount staked at
+// height 1 and rewrites our snapshots at heights.
+func stakeOperatorOf(t *testing.T, k *h2Key, ids []int, amount int64, heights ...int64) {
+	t.Helper()
 	var op [common.AddressLength]byte
 	copy(op[:], k.op.GetBytes())
 	for _, id := range ids {
@@ -79,12 +86,12 @@ func stakeAttesters(t *testing.T, k *h2Key, ids []int, heights ...int64) {
 		delAddr := common.GetDelegatedAccountAddress(int16(id))
 		copy(del[:], delAddr.GetBytes())
 		account.StakingAccounts[id].AllStakingAccounts[op] = account.StakingAccount{
-			StakedBalance:      common.MinStakingForAttester,
+			StakedBalance:      amount,
 			DelegatedAccount:   del,
 			Address:            op,
 			OperationalAccount: true,
 			LastStakeHeight:    1,
-			StakingDetails:     map[int64][]account.StakingDetail{1: {{Amount: common.MinStakingForAttester, LastUpdated: 1}}},
+			StakingDetails:     map[int64][]account.StakingDetail{1: {{Amount: amount, LastUpdated: 1}}},
 		}
 		account.RecordOperatorCandidate(id, 1)
 	}
@@ -99,7 +106,13 @@ func stakeAttesters(t *testing.T, k *h2Key, ids []int, heights ...int64) {
 // the blocks above it is a real draw.
 func hardTip(t *testing.T, chain []blocks.Block) blocks.Block {
 	t.Helper()
-	tip := chain[60]
+	return hardBlock(t, chain, 60)
+}
+
+// hardBlock replaces our block h by one of difficulty 1000.
+func hardBlock(t *testing.T, chain []blocks.Block, h int64) blocks.Block {
+	t.Helper()
+	tip := chain[h]
 	tip.BaseBlock.BaseHeader.Difficulty = 1000
 	hash, err := tip.CalcBlockHash()
 	if err != nil {
@@ -109,8 +122,8 @@ func hardTip(t *testing.T, chain []blocks.Block) blocks.Block {
 	if err := tip.StoreBlock(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := blocks.LoadBlock(60); err != nil || got.GetHeader().Difficulty != 1000 {
-		t.Fatalf("setup: our block 60 was not replaced: %v", err)
+	if got, err := blocks.LoadBlock(h); err != nil || got.GetHeader().Difficulty != 1000 {
+		t.Fatalf("setup: our block %d was not replaced: %v", h, err)
 	}
 	return tip
 }
@@ -121,8 +134,27 @@ func hardTip(t *testing.T, chain []blocks.Block) blocks.Block {
 // block and its second. The block lists txs.
 func drawnH2Block(t *testing.T, k *h2Key, parent blocks.Block, from int64, atts [][]byte, txs []common.Hash) (blocks.Block, int64) {
 	t.Helper()
+	return drawnH2BlockWith(t, k, parent, from, atts, txs, func(b *blocks.Block, items [][]byte) { b.BaseBlock.Attestations = items })
+}
+
+// drawnH2BlockProofs is drawnH2Block with the items embedded as oracle
+// proofs (with the price data they back) instead of attestations.
+func drawnH2BlockProofs(t *testing.T, k *h2Key, parent blocks.Block, from int64, proofs [][]byte) (blocks.Block, int64) {
+	t.Helper()
+	return drawnH2BlockWith(t, k, parent, from, proofs, []common.Hash{}, func(b *blocks.Block, items [][]byte) {
+		b.BaseBlock.OracleProofs = items
+		data, err := blocks.OracleDataFromProofs(items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.BaseBlock.PriceOracleData = data
+	})
+}
+
+func drawnH2BlockWith(t *testing.T, k *h2Key, parent blocks.Block, from int64, atts [][]byte, txs []common.Hash, put func(*blocks.Block, [][]byte)) (blocks.Block, int64) {
+	t.Helper()
 	bl := h2BlockWithTxs(t, k, parent, 0, txs)
-	bl.BaseBlock.Attestations = atts
+	put(&bl, atts)
 	pts := parent.GetBlockTimeStamp()
 	h := bl.GetHeader().Height
 	stamp := func(b *blocks.Block, s int64) {
@@ -132,7 +164,7 @@ func drawnH2Block(t *testing.T, k *h2Key, parent blocks.Block, from int64, atts 
 	}
 	fewer := bl
 	if len(atts) > 0 {
-		fewer.BaseBlock.Attestations = atts[:len(atts)-1]
+		put(&fewer, atts[:len(atts)-1])
 	}
 	for s := from; s <= common.GetCurrentTimeStampInSecond(); s++ {
 		stamp(&bl, s)
@@ -183,6 +215,7 @@ func TestLinkedHeaderUsesEvidence(t *testing.T) {
 	withN01Node(t)
 	withFreshMissingTx(t)
 	withN01Clock(t)
+	charges := countSyncCharges(t)
 	n := int(common.SyncedTolerance) + 1
 
 	padded := paddedBatch(t, k, tip, true)
@@ -205,6 +238,9 @@ func TestLinkedHeaderUsesEvidence(t *testing.T) {
 	}
 	if common.IsSyncing.Load() {
 		t.Fatal("the padded batch set IsSyncing")
+	}
+	if *charges != 0 {
+		t.Fatalf("the padded batch charged %d time(s): its refusal is on our state", *charges)
 	}
 
 	genuine := paddedBatch(t, k, tip, false)
@@ -281,5 +317,88 @@ func TestLinkedHeaderEvidenceLocalFault(t *testing.T) {
 	}
 	if *charges != 0 {
 		t.Fatalf("%d charge(s) for our own storage fault", *charges)
+	}
+}
+
+// Fix round 1 (I-1, ruling R13): the fork gate's own block counts for its
+// lottery only the fresh nonces authorised on our snapshot. CheckBaseBlock
+// authenticates the signatures of the fresh nonces among its oracle proofs,
+// but their signers are authorised only in block application: one registered
+// key could sign a nonce for every delegated id and buy the full bonus - an
+// earlier winning second, and with it the equal-height order.
+func TestForkGateCountsOnlyAuthorisedFreshNonces(t *testing.T) {
+	withAttestationsOn(t, 3)
+	var stranger *h2Key
+	chain, k := withH2Chain(t, func() *h2Key {
+		stranger = newH2Key(t) // registered, operates nothing
+		return newH2Key(t)
+	})
+	stakeOperatorOf(t, k, []int{2, 3, 4}, common.MinStakingForNode, 58)
+	parent := hardBlock(t, chain, 58)
+	charges := countSyncCharges(t)
+	from := common.GetCurrentTimeStampInSecond() - 400_000
+	nonces := func(signer *h2Key) [][]byte {
+		return [][]byte{
+			h2Attestation(t, signer, 2, 59, parent.BlockHash, false),
+			h2Attestation(t, signer, 3, 59, parent.BlockHash, false),
+			h2Attestation(t, signer, 4, 59, parent.BlockHash, false),
+		}
+	}
+
+	padded, _ := drawnH2BlockProofs(t, k, parent, from, nonces(stranger))
+	if trie, err := blocks.CheckBaseBlock(padded, parent, false); err != nil {
+		t.Fatalf("setup: the padded fork block fails its stateless checks: %v", err)
+	} else {
+		trie.Destroy()
+	}
+	if v, err := competingBlockValidOn(padded, parent); v != forkRefused {
+		t.Fatalf("a fork block winning through a non-operator's fresh nonces gave verdict %d (%v), want forkRefused", v, err)
+	}
+	if v := verifyCompetingBlock(padded, 59); v != forkRefused {
+		t.Fatalf("verifyCompetingBlock gave %d, want forkRefused", v)
+	}
+
+	// Control: the same draw with the operators' own nonces.
+	genuine, _ := drawnH2BlockProofs(t, k, parent, from, nonces(k))
+	if v, err := competingBlockValidOn(genuine, parent); v != forkVerified {
+		t.Fatalf("a fork block winning through authorised fresh nonces gave verdict %d (%v), want forkVerified", v, err)
+	}
+	if *charges != 0 {
+		t.Fatalf("%d charge(s): a refusal on our snapshot charges nobody", *charges)
+	}
+}
+
+// Fix round 1 (M-2, ruling R14): a fork-branch header below our tip is judged
+// on our key registry as of its parent - what consensus reads - not as of our
+// tip, which holds our own branch's registrations above the fork point.
+func TestLinkedHeaderBelowTipReadsRegistryAsOfParent(t *testing.T) {
+	withAttestationsOn(t, 3)
+	var att *h2Key
+	chain, k := withH2Chain(t, func() *h2Key {
+		att = newH2Key(t)
+		return newH2Key(t)
+	})
+	stakeAttesters(t, att, []int{200, 201, 202}, 58)
+	parent := hardBlock(t, chain, 58)
+	atts := [][]byte{
+		h2Attestation(t, att, 200, 59, parent.BlockHash, false),
+		h2Attestation(t, att, 201, 59, parent.BlockHash, false),
+		h2Attestation(t, att, 202, 59, parent.BlockHash, false),
+	}
+	bl, _ := drawnH2Block(t, k, parent, common.GetCurrentTimeStampInSecond()-400_000, atts, []common.Hash{})
+	register := func(h int64) {
+		t.Helper()
+		if err := pubkeys.StoreRegistrationHeight(att.op, h); err != nil {
+			t.Fatal(err)
+		}
+		pubkeys.InvalidatePubKeyCache(att.op.GetBytes())
+	}
+	register(58)
+	if !linkedHeader(bl, 59, parent, stakeSnapshots{}) {
+		t.Fatal("setup: a header whose attester key the parent holds was not linked")
+	}
+	register(59) // registered on our branch above the fork point, below our tip 60
+	if linkedHeader(bl, 59, parent, stakeSnapshots{}) {
+		t.Fatal("a header below our tip counted an attester key its parent does not hold")
 	}
 }

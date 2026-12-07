@@ -43,10 +43,18 @@ func EvidenceAuthenticationsForTest() int64 { return evidenceAuthentications.Loa
 //     is authorised on s - an attestation by the account's attester
 //     (StakingSnapshot.IsAttester), a validator's oracle proof by an eligible
 //     operator of the account (StakingSnapshot.IsTop128StakingNode, the rule
-//     of AuthorizeOracleProofSigners) - and verifies as a nonce under the
-//     parent's schemes against our key registry as of asOf count towards the
-//     bonus. What cannot be judged on our state (no snapshot, the parent's
-//     schemes unreadable, a key we do not hold) counts 0.
+//     of AuthorizeOracleProofSigners) - and verifies as a nonce under bl's own
+//     scheme names and the parent's pause flags (as AuthenticateAttestations
+//     and AuthenticateOracleProofs verify them) against our key registry as
+//     of asOf count towards the bonus. What cannot be judged on our state (no
+//     snapshot, the block's scheme names unreadable, a key we do not hold)
+//     counts 0.
+//
+// Unlike AuthenticateAttestations it refuses nothing for more attestations
+// than slots, a repeated account or one for the producer's own account: only
+// authentic, authorised, distinct accounts other than the producer's count,
+// the bonus saturates at AttestationBonusDenominator, and such a block is
+// invalid in full validation anyway - padding of that kind buys no bonus here.
 //
 // A failed read of the key registry panics with a storage error, as every
 // registry reader does (AUD5-3A-2): callers run it under GuardLocalFault.
@@ -85,7 +93,7 @@ func authenticatedBonusWins(bl, parent Block, s *account.StakingSnapshot, asOf i
 	if !common.AttestationsEnabled() || s == nil {
 		return false
 	}
-	sigName, sigName2, _, _, err := parent.GetSigNames()
+	sigName, sigName2, _, _, err := bl.GetSigNames()
 	if err != nil {
 		return false
 	}
@@ -95,14 +103,15 @@ func authenticatedBonusWins(bl, parent Block, s *account.StakingSnapshot, asOf i
 		producer = -1
 	}
 	primaryPaused, isPaused2 := proofPauseFlags(parent)
+	view := s.View() // the delegated totals, once per call
 	judged := map[int]struct{}{}
 	n := int64(0)
 	lists := []struct {
 		items      [][]byte
 		authorised func(id int, sender common.Address) bool
 	}{
-		{bl.BaseBlock.Attestations, func(id int, sender common.Address) bool { return s.IsAttester(id, sender, h.Height) }},
-		{bl.BaseBlock.OracleProofs, func(id int, sender common.Address) bool { return s.IsTop128StakingNode(id, sender, h.Height) }},
+		{bl.BaseBlock.Attestations, func(id int, sender common.Address) bool { return view.IsAttester(id, sender, h.Height) }},
+		{bl.BaseBlock.OracleProofs, func(id int, sender common.Address) bool { return view.IsTop128StakingNode(id, sender, h.Height) }},
 	}
 	for _, list := range lists {
 		for _, pb := range list.items {
@@ -140,6 +149,10 @@ func verifyEvidenceNonce(tx *transactionsDefinition.Transaction, sigName, sigNam
 // the attester of the account it names, for the block at height. The fork
 // gate runs it on the snapshot of the competing block's parent.
 func AuthorizeAttestationSignersIn(s *account.StakingSnapshot, atts [][]byte, height int64) error {
+	if len(atts) == 0 {
+		return nil
+	}
+	view := s.View()
 	for i, pb := range atts {
 		tx, err := decodeProof(pb)
 		if err != nil {
@@ -149,7 +162,7 @@ func AuthorizeAttestationSignersIn(s *account.StakingSnapshot, atts [][]byte, he
 		if err != nil || id <= 0 || id > 255 {
 			return fmt.Errorf("attestation %d names no delegated account", i)
 		}
-		if !s.IsAttester(int(id), tx.GetSenderAddress(), height) {
+		if !view.IsAttester(int(id), tx.GetSenderAddress(), height) {
 			return fmt.Errorf("attestation %d is not signed by the attester of delegated account %d in our staking snapshot", i, id)
 		}
 	}
