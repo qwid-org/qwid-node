@@ -364,6 +364,30 @@ func OnMessage(addr [4]byte, m []byte) {
 					penalizePeer(addr)
 					return
 				}
+				// The producer and the header signature, judged before
+				// anything is applied (AUD5-3A-6, COORD-02): the lottery
+				// needs no stake, so anyone could otherwise make the node
+				// apply and reset for a block whose only fault is its
+				// producer. The live state is the parent's (the block builds
+				// on our tip, checked above), so the verdict is the one
+				// application would give, and a refusal is the block's own.
+				// A held block comes back through OnMessage at its second
+				// and is judged then, on the state it is applied on.
+				var refusal error
+				if fault := blocks.GuardLocalFault(func() {
+					refusal = blocks.LiveProducerRefusal(&newBlock, lastBlock)
+				}); fault != nil || errors.Is(refusal, blocks.ErrLocalStorage) {
+					if fault == nil {
+						fault = refusal
+					}
+					noteNonceLocalFault(fault)
+					return
+				}
+				if refusal != nil {
+					logger.GetLogger().Println("live block refused before application:", refusal)
+					penalizePeer(addr)
+					return
+				}
 				hashesMissing := blocks.IsAllTransactions(newBlock)
 				if len(hashesMissing) > 0 {
 					transactionServices.SendGT(addr, hashesMissing, "st")
@@ -597,6 +621,11 @@ func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinitio
 // test can inject a failure of this node's own storage.
 var liveBlockFunds = blocks.CheckBlockAndTransferFunds
 
+// resetToParent resets the state to the parent after a failed live block
+// (services.ResetAfterFailedBlockLocked); a variable only so a test can count
+// the resets.
+var resetToParent = services.ResetAfterFailedBlockLocked
+
 // applyLiveBlock applies a live block that passed CheckBaseBlock on
 // lastBlock (the tip at h) and makes it a persist point. On a failure it
 // resets to the parent and reports false; nothing here judges the block or
@@ -610,7 +639,7 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		// block's: nothing here marks it or penalises the peer. A refused
 		// reset after a state change stops the node (AUD5-3A-4).
 		logger.GetLogger().Println("check transfer transactions in block fails", err)
-		services.ResetAfterFailedBlockLocked(lastBlock.GetHeader().Height, err)
+		resetToParent(lastBlock.GetHeader().Height, err)
 		return false
 	}
 	// The production commit of a live block (shared with the wired test
@@ -620,7 +649,7 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		logger.GetLogger().Println(err)
 		logger.GetLogger().Println("cannot store block")
 		// The block was applied: always a state change.
-		services.ResetAfterFailedBlockLocked(lastBlock.GetHeader().Height, fmt.Errorf("committing the block: %w", err))
+		resetToParent(lastBlock.GetHeader().Height, fmt.Errorf("committing the block: %w", err))
 		return false
 	}
 	common.SetHeight(h + 1)

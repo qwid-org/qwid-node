@@ -95,18 +95,10 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	if err := AuthenticateAttestations(newBlock, lastBlock, asOf); err != nil {
 		return fmt.Errorf("attestation authentication fails: %w", err)
 	}
-	// Stage 2C: the header's operator must be the account's operator for
-	// this block (account.OperatorAt), read from the parent's state.
-	if blockHeight > 0 && !account.IsTop128StakingNode(
-		mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount),
-		newBlock.GetHeader().OperatorAccount,
-		blockHeight,
-	) {
-		return fmt.Errorf("block producer is not an eligible top-128 staking node")
-	}
-	if blockHeight > 0 && !ProducerStakeMatured(mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount), blockHeight) {
-		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
-			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
+	if blockHeight > 0 {
+		if err := producerEligibilityRefusal(newBlock); err != nil {
+			return err
+		}
 	}
 	if err := AuthorizeOracleProofSigners(newBlock.BaseBlock.OracleProofs, blockHeight); err != nil {
 		return fmt.Errorf("oracle proof authorization fails: %w", err)
@@ -141,6 +133,31 @@ func checkBlockProducer(newBlock, lastBlock Block) error {
 	if err := VerifyStakeDependent(newBlock, lastBlock); err != nil {
 		return err
 	}
+	return producerOperatorRefusal(newBlock)
+}
+
+// producerEligibilityRefusal is VerifyStakeDependent's producer rule, read
+// from the current staking state (the parent's): the header's operator
+// operates an eligible top-128 delegated account for this block (stage 2C:
+// account.OperatorAt) and the account's stake has matured.
+func producerEligibilityRefusal(newBlock Block) error {
+	head := newBlock.GetHeader()
+	id := mustDelegatedAccountID(head.DelegatedAccount)
+	if !account.IsTop128StakingNode(id, head.OperatorAccount, head.Height) {
+		return fmt.Errorf("block producer is not an eligible top-128 staking node")
+	}
+	if !ProducerStakeMatured(id, head.Height) {
+		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
+			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
+	}
+	return nil
+}
+
+// producerOperatorRefusal is checkBlockProducer's operator rule, read from
+// the current staking state (the parent's): a valid delegated account
+// holding the node minimum, whose operator for this block is the header's
+// (none is never a producer).
+func producerOperatorRefusal(newBlock Block) error {
 	n, err := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
 	if err != nil || n < 1 || n > 255 {
 		return fmt.Errorf("wrong delegated account")
@@ -151,6 +168,37 @@ func checkBlockProducer(newBlock, lastBlock Block) error {
 			sumStaked, common.MinStakingForNode, opAcc.Address[:5], opAccBlockAddr.GetBytes()[:5])
 	}
 	return nil
+}
+
+// LiveProducerRefusal judges, before a live block is applied, the facts of
+// its producer that block application judges (design section 5, AUD5-3A-6,
+// COORD-02): the producer is eligible for its delegated account at this
+// height with matured stake (producerEligibilityRefusal, VerifyStakeDependent's
+// rule), the delegated account is valid and its operator for this block is
+// the header's (producerOperatorRefusal, checkBlockProducer's rule), and the
+// header signature verifies as of the parent (verifyBlockHeaderSignature,
+// application's first check). The lottery does not name the operator and the
+// header is verified against the key of the operator it names, so without
+// the producer rules any registered key could sign a lottery-valid block.
+//
+// It must run on the live state of lastBlock - the node's tip, which the
+// live path checks - so its verdict is application's: a block refused here
+// is one application refuses, never the reverse. Nothing else of
+// VerifyStakeDependent runs here (ruling R5). A failed read of the key
+// registry raises the local-fault panic; the caller runs it under
+// GuardLocalFault. A parent whose scheme configuration cannot be read is
+// this node's state, not the block's: that error wraps ErrLocalStorage.
+func LiveProducerRefusal(newBlock *Block, lastBlock Block) error {
+	if _, _, _, _, err := lastBlock.GetSigNames(); err != nil {
+		return fmt.Errorf("%w: the tip's scheme configuration: %w", ErrLocalStorage, err)
+	}
+	if err := producerOperatorRefusal(*newBlock); err != nil {
+		return err
+	}
+	if err := producerEligibilityRefusal(*newBlock); err != nil {
+		return err
+	}
+	return verifyBlockHeaderSignature(newBlock, lastBlock)
 }
 
 // validateBlockTxHashes rejects a transaction-hash list that repeats a hash or

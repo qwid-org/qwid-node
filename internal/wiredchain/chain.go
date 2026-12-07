@@ -350,6 +350,12 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 // and block hash after its fields changed.
 func (c *Chain) Reseal(t testing.TB, bl *blocks.Block) {
 	t.Helper()
+	ResealBy(t, bl, c.Op)
+}
+
+// ResealBy is Reseal with the header signed by k instead of Op.
+func ResealBy(t testing.TB, bl *blocks.Block, k *Key) {
+	t.Helper()
 	body, err := bl.BaseBlock.CalcBodyHash()
 	if err != nil {
 		t.Fatal(err)
@@ -359,7 +365,7 @@ func (c *Chain) Reseal(t testing.TB, bl *blocks.Block) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bl.BaseBlock.BaseHeader.Signature = c.Op.sign(t, digest)
+	bl.BaseBlock.BaseHeader.Signature = k.sign(t, digest)
 	if bl.BaseBlock.BlockHeaderHash, err = bl.BaseBlock.BaseHeader.CalcHash(); err != nil {
 		t.Fatal(err)
 	}
