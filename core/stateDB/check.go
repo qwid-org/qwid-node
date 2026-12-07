@@ -89,7 +89,8 @@ type CheckResult struct {
 	// INCOMPLETE, and these are not findings about the store.
 	ReadErrors []error
 	// JournalReplay says what the replay did: "full", "newest N records",
-	// "skipped", or why it did not run.
+	// "skipped", why it did not run, or "incomplete: ..." after a read
+	// failure (ReadErrors not empty).
 	JournalReplay string
 }
 
@@ -110,6 +111,10 @@ func CheckStoreWith(b Backend, opts CheckOptions) CheckResult {
 		codeNamed: map[common.Hash][20]byte{}, badPaths: map[common.Hash]bool{},
 		replayMode: "not run: no journal (the store was never written or EM is unreadable)"}
 	c.run()
+	if c.aborted {
+		// Whatever mode the replay was in, it did not finish.
+		c.replayMode = "incomplete: the check stopped at a read failure"
+	}
 	return CheckResult{Findings: c.errs, ReadErrors: c.io, JournalReplay: c.replayMode}
 }
 
@@ -802,7 +807,9 @@ func (c *checker) journalPass() {
 		key := journalKey(h, 0)
 		j, chunks, err := s.readJournal(h)
 		if err != nil {
-			if !errors.Is(err, ErrRewindRefused) { // a backend failure
+			// A backend failure, or a chunk listed and then not found:
+			// a read failure, not a finding.
+			if !errors.Is(err, ErrRewindRefused) || errors.Is(err, errJournalChunkVanished) {
 				c.ioFail(key, "journal record of height %d: %v", h, err)
 				return
 			}

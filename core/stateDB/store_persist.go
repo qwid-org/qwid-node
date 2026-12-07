@@ -198,6 +198,12 @@ func (s *Store) journalChunkKeys(h int64) ([][]byte, error) {
 	return keys, nil
 }
 
+// errJournalChunkVanished: a chunk the listing returned was then not found -
+// the database changed under the read (beside a running node) or failed.
+// The node's rewind refuses it like any missing record; the offline checker
+// counts it as a read failure, not as corruption.
+var errJournalChunkVanished = errors.New("journal chunk listed, then not found")
+
 // readJournal reads and decodes the record at h; it also returns its
 // number of chunks. A missing or undecodable record wraps ErrRewindRefused;
 // a backend failure is returned as it is.
@@ -213,7 +219,7 @@ func (s *Store) readJournal(h int64) (journalRecord, int, error) {
 			return journalRecord{}, 0, fmt.Errorf("evm store: reading %x: %w", k, err)
 		}
 		if !found {
-			return journalRecord{}, 0, fmt.Errorf("%w: journal chunk %x vanished", ErrRewindRefused, k)
+			return journalRecord{}, 0, fmt.Errorf("%w: %w: journal chunk %x", ErrRewindRefused, errJournalChunkVanished, k)
 		}
 		// Canonical split: every chunk but the last is full, the last is
 		// not empty.
