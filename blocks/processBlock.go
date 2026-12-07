@@ -528,13 +528,28 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 // first can apply, and the others used to fail in the apply pass, after
 // ProcessBlockPubKey had registered the block's keys. Honest producers never
 // build such a block (FilterUnbuildableTransactions).
+//
+// It also refuses, walking the block in order, an address reveal whose sender
+// sent a commitment registration (an opening) earlier in the block (stage 3E,
+// KEYS-08 residual): the reveal is verified against the parent, where the
+// account is unopened, but applied after the opening it finds the account
+// opened and fails - a block the check accepted. The other order, reveal
+// first, applies and stays valid.
 func checkOneRevealPerIdentity(txs []transactionsDefinition.Transaction) error {
 	seen := map[[common.AddressLength]byte]bool{}
+	registrants := map[[common.AddressLength]byte]bool{}
 	for _, tx := range txs {
+		if tx.IsCommitmentRegistration() {
+			registrants[tx.GetSenderAddress().ByteValue] = true
+			continue
+		}
 		if !tx.IsRecoveryReveal() {
 			continue
 		}
 		s := tx.GetSenderAddress()
+		if tx.IsAddressReveal() && registrants[s.ByteValue] {
+			return fmt.Errorf("address reveal of %s after its commitment registration in the same block", s.GetHex())
+		}
 		if seen[s.ByteValue] {
 			return fmt.Errorf("block carries more than one recovery reveal of %s", s.GetHex())
 		}
