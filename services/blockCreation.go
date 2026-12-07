@@ -63,10 +63,27 @@ func ProducerMayTry(lastBlock blocks.Block, height int64) bool {
 	}
 	d, err := blocks.NextDifficulty(lastBlock, blocks.StoredTimes(lastBlock))
 	if err != nil {
+		noteProducerDifficultyFault(height, err)
 		return false
 	}
 	_, ok := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, q, d)
 	return ok
+}
+
+// lastProducerDifficultyLog is when noteProducerDifficultyFault last logged
+// (unix nanoseconds).
+var lastProducerDifficultyLog atomic.Int64
+
+// noteProducerDifficultyFault logs, at most once a minute, that the producer
+// does not try at height because the difficulty of its block cannot be
+// derived (a local storage fault, or a tip no longer our stored block).
+func noteProducerDifficultyFault(height int64, err error) {
+	now := time.Now().UnixNano()
+	last := lastProducerDifficultyLog.Load()
+	if now-last < int64(time.Minute) || !lastProducerDifficultyLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Printf("no block attempted at height %d: its difficulty cannot be derived: %v", height, err)
 }
 
 // CreateBlockFromNonceMessage builds this node's candidate block on lastBlock

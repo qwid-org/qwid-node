@@ -75,6 +75,23 @@ func ValidDifficulty(newD, parentD int32, parentTs, anchorTs, h int64) bool {
 	return newD == DifficultyAt(parentD, parentTs, anchorTs, h)
 }
 
+// DifficultyWithinOneStep reports whether d can follow parentD at height h
+// under the controller whatever the anchor's timestamp: within the global
+// bounds and one step of parentD - a fall of at most DifficultyMaxStep, a
+// rise of at most DifficultyGain*(T-1) (timestamps strictly increase, so a
+// span of w blocks is at least w seconds), capped at DifficultyMaxStep. It
+// bounds a header whose anchor is not known yet (a deferred header of a
+// deeper fork, stage 3E section 4.2); heights 1 and 2 keep the parent's.
+func DifficultyWithinOneStep(d, parentD int32, h int64) bool {
+	if h < 3 {
+		return d == parentD
+	}
+	rise := min(common.DifficultyMaxStep, common.DifficultyGain*(common.BlockTimeInterval-1))
+	lo := max(int64(common.MinDifficulty), int64(parentD)-common.DifficultyMaxStep)
+	hi := min(int64(common.MaxDifficulty), int64(parentD)+rise)
+	return int64(d) >= lo && int64(d) <= hi
+}
+
 // NextDifficulty is the difficulty of the block built on parent, its anchor
 // read from times. An error is the source's: ErrAnchorUnavailable, or a
 // local fault wrapping ErrLocalStorage.
@@ -91,20 +108,29 @@ func NextDifficulty(parent Block, times TimeSource) (int32, error) {
 	return DifficultyAt(parent.GetHeader().Difficulty, parent.GetBlockTimeStamp(), anchorTs, h), nil
 }
 
-// storedTimes answers from our stored chain, for a block built on parent -
-// only while parent is our stored block at its height, so the stored chain
-// below it is parent's ancestry.
+// storedTimes answers from our stored chain, for a block built on parent.
+// It reads parent's own ancestry: from parent down, each block by the hash
+// its child names (the BI record, never the height index BH), so whatever
+// another handler does to our chain meanwhile - a fork rewind, a kept-suffix
+// restore - no answer is a timestamp of another branch (stage 3E fix round
+// 1). A record missing on that walk means our chain moved (ErrAnchorUnavailable)
+// unless parent is still our stored block (then our storage failed).
 type storedTimes struct {
 	parent  Block
 	checked bool
+	// walked holds parent's ancestors read so far, from parent's height - 1
+	// down.
+	walked []Block
 }
 
 // StoredTimes is the time source of a block on parent read from our stored
 // chain: heights up to parent's. It refuses with ErrAnchorUnavailable while
 // the block stored at parent's height is not parent (the block does not
-// extend our stored chain); a failed read of our storage, or a block missing
-// below a stored parent, wraps ErrLocalStorage. Nothing is read until a
-// timestamp is asked for.
+// extend our stored chain) or parent's ancestry is no longer stored; a
+// failed read of our storage, or an ancestor missing below a parent still
+// stored, wraps ErrLocalStorage. The parent is checked at the first read
+// only; every ancestor is read by hash. Nothing is read until a timestamp is
+// asked for.
 func StoredTimes(parent Block) TimeSource {
 	return &storedTimes{parent: parent}
 }
@@ -121,17 +147,26 @@ func readStoredBlockHash(height int64) (hash []byte, found bool, err error) {
 	return hash, found, nil
 }
 
+// parentStored reports whether our chain stores parent at its height.
+func (s *storedTimes) parentStored() (bool, error) {
+	hash, found, err := readStoredBlockHash(s.parent.GetHeader().Height)
+	if err != nil {
+		return false, err
+	}
+	return found && bytes.Equal(hash, s.parent.BlockHash.GetBytes()), nil
+}
+
 func (s *storedTimes) TimestampAt(height int64) (int64, error) {
 	ph := s.parent.GetHeader().Height
 	if height < 0 || height > ph {
 		return 0, fmt.Errorf("%w: height %d is not below the parent %d", ErrAnchorUnavailable, height, ph)
 	}
 	if !s.checked {
-		hash, found, err := readStoredBlockHash(ph)
+		ours, err := s.parentStored()
 		if err != nil {
 			return 0, err
 		}
-		if !found || !bytes.Equal(hash, s.parent.BlockHash.GetBytes()) {
+		if !ours {
 			return 0, fmt.Errorf("%w: the parent at height %d is not our stored block", ErrAnchorUnavailable, ph)
 		}
 		s.checked = true
@@ -139,25 +174,38 @@ func (s *storedTimes) TimestampAt(height int64) (int64, error) {
 	if height == ph {
 		return s.parent.GetBlockTimeStamp(), nil
 	}
-	hash, found, err := readStoredBlockHash(height)
-	if err != nil {
-		return 0, err
+	for {
+		if i := ph - 1 - height; i < int64(len(s.walked)) {
+			return s.walked[i].GetBlockTimeStamp(), nil
+		}
+		child := s.parent
+		if n := len(s.walked); n > 0 {
+			child = s.walked[n-1]
+		}
+		want := child.GetHeader().Height - 1
+		raw, found, err := database.MainDB.GetOptional(append(common.BlocksDBPrefix[:], child.GetHeader().PreviousHash.GetBytes()...))
+		if err != nil {
+			return 0, fmt.Errorf("%w: reading the block at height %d: %v", ErrLocalStorage, want, err)
+		}
+		if !found {
+			ours, err := s.parentStored()
+			if err != nil {
+				return 0, err
+			}
+			if !ours {
+				return 0, fmt.Errorf("%w: the ancestor at height %d of the parent at %d is no longer stored", ErrAnchorUnavailable, want, ph)
+			}
+			return 0, fmt.Errorf("%w: no stored block at height %d below our block %d", ErrLocalStorage, want, ph)
+		}
+		bl, err := Block{}.GetFromBytes(raw)
+		if err != nil {
+			return 0, fmt.Errorf("%w: the stored block at height %d does not decode: %v", ErrLocalStorage, want, err)
+		}
+		if bl.GetHeader().Height != want {
+			return 0, fmt.Errorf("%w: the stored ancestor at height %d says height %d", ErrLocalStorage, want, bl.GetHeader().Height)
+		}
+		s.walked = append(s.walked, bl)
 	}
-	if !found {
-		return 0, fmt.Errorf("%w: no stored block at height %d below our block %d", ErrLocalStorage, height, ph)
-	}
-	raw, found, err := database.MainDB.GetOptional(append(common.BlocksDBPrefix[:], hash...))
-	if err != nil {
-		return 0, fmt.Errorf("%w: reading the block at height %d: %v", ErrLocalStorage, height, err)
-	}
-	if !found {
-		return 0, fmt.Errorf("%w: the block at height %d is indexed but not stored", ErrLocalStorage, height)
-	}
-	bl, err := Block{}.GetFromBytes(raw)
-	if err != nil {
-		return 0, fmt.Errorf("%w: the stored block at height %d does not decode: %v", ErrLocalStorage, height, err)
-	}
-	return bl.GetBlockTimeStamp(), nil
 }
 
 // chainTimes answers from a run of blocks, then from below.

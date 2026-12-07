@@ -122,10 +122,18 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 // (blocks.ErrLocalStorage, AUD5-3A-3), an attester not authorised on it, or
 // a lottery that fails on the evidence it authorises, is our state's (forkRefused, AUD-FINAL I1).
 func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
-	trie, err := blocks.CheckBaseBlock(block, parent, false)
+	trie, err := blocks.CheckBaseBlockWith(block, parent, false, checkTimes(parent))
 	trie.Destroy()
 	if errors.Is(err, blocks.ErrLocalStorage) {
 		noteSyncLocalFault(err)
+		return forkRefused, err
+	}
+	// The difficulty's anchors are no longer on our stored chain: another
+	// handler moved it (a fork rewind, a kept-suffix restore) after parent
+	// was loaded - our state, not the block's (stage 3E fix round 1). The
+	// stored source reads parent's ancestry by hash, so a difficulty it does
+	// derive is the one parent's own ancestry gives, whatever moved.
+	if errors.Is(err, blocks.ErrAnchorUnavailable) {
 		return forkRefused, err
 	}
 	if err != nil {
@@ -227,6 +235,12 @@ const (
 // chain unable to answer.
 var anchorTimes = blocks.StoredTimes
 
+// checkTimes is the stored source of the two full checks that run without
+// common.BlockMutex - the fork gate (competingBlockValidOn) and the batch
+// verify pass: blocks.StoredTimes; a variable so tests can move our chain
+// between the parent's load and the anchor read.
+var checkTimes = blocks.StoredTimes
+
 // linkedHeader reports whether block, at index on top of parent, extends an
 // authentic branch: authenticBatchHeader (hash, link, transaction list,
 // producer signature) plus the stateless lottery rules - a timestamp after the
@@ -263,6 +277,11 @@ func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps st
 		noteSyncLocalFault(err)
 		return notLinked
 	case errors.Is(err, blocks.ErrAnchorUnavailable):
+		// Without its anchor the difficulty is still one controller step
+		// from the parent's at most (fix round 1).
+		if !blocks.DifficultyWithinOneStep(block.GetHeader().Difficulty, parent.GetHeader().Difficulty, index) {
+			return notLinked
+		}
 		deferred = true
 	case err != nil:
 		return notLinked

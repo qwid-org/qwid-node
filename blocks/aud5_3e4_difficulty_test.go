@@ -422,12 +422,14 @@ func TestWinningSecondDifficultyIndependentOfSecond(t *testing.T) {
 	}
 }
 
-// storeWithAnchors stores *bl and, below it, placeholder blocks at the
-// heights bl.h-DifficultyWindow..bl.h-1 not stored yet, stamped
-// BlockTimeInterval apart below bl: the anchors a block on bl is judged with
-// on our stored chain (stage 3E section 4), for a test whose chain starts at
-// bl. A *bl without a signature gets a placeholder one (and its hash is
-// recomputed), so it decodes when it is read as an anchor itself.
+// storeWithAnchors stores *bl and, below it, its ancestry at the heights
+// bl.h-DifficultyWindow..bl.h-1 as far as it is not stored: placeholder
+// blocks stamped BlockTimeInterval apart below bl, each stored under the hash
+// its child names (the stored source walks a parent's ancestry by hash,
+// stage 3E fix round 1) - the anchors a block on bl is judged with on our
+// stored chain, for a test whose chain starts at bl. A *bl without a
+// signature gets a placeholder one (and its hash is recomputed), so it
+// decodes when it is read as an anchor itself.
 func storeWithAnchors(t *testing.T, bl *Block) {
 	t.Helper()
 	sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
@@ -444,23 +446,41 @@ func storeWithAnchors(t *testing.T, bl *Block) {
 		t.Fatal(err)
 	}
 	h := bl.GetHeader().Height
-	for a := max(0, h-common.DifficultyWindow); a < h; a++ {
-		if _, found, err := readStoredBlockHash(a); err != nil {
+	key := bl.GetHeader().PreviousHash
+	for a := h - 1; a >= max(0, h-common.DifficultyWindow); a-- {
+		raw, found, err := database.MainDB.GetOptional(append(common.BlocksDBPrefix[:], key.GetBytes()...))
+		if err != nil {
 			t.Fatal(err)
-		} else if found {
+		}
+		if found {
+			stored, err := Block{}.GetFromBytes(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key = stored.GetHeader().PreviousHash
 			continue
 		}
+		nb, err := common.CalcHashToByte([]byte(fmt.Sprintf("test anchor below %d", a)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := common.GetHashFromBytes(nb)
 		anchor := Block{BaseBlock: BaseBlock{
-			BaseHeader: BaseHeader{Height: a, Difficulty: bl.GetHeader().Difficulty, Encryption1: []byte{}, Encryption2: []byte{},
+			BaseHeader: BaseHeader{PreviousHash: next, Height: a, Difficulty: bl.GetHeader().Difficulty, Encryption1: []byte{}, Encryption2: []byte{},
 				SignatureMessage: []byte{1}, Signature: sig},
 			BlockTimeStamp: bl.GetBlockTimeStamp() - common.BlockTimeInterval*(h-a),
 			Supply:         bl.GetBlockSupply(), PriceOracleData: []byte{}, RandOracleData: []byte{},
 		}, TransactionsHashes: []common.Hash{}}
-		if anchor.BlockHash, err = anchor.CalcBlockHash(); err != nil {
+		if err := database.MainDB.Put(append(common.BlocksDBPrefix[:], key.GetBytes()...), anchor.GetBytes()); err != nil {
 			t.Fatal(err)
 		}
-		if err := anchor.StoreBlock(); err != nil {
+		if _, found, err := readStoredBlockHash(a); err != nil {
 			t.Fatal(err)
+		} else if !found {
+			if err := database.MainDB.Put(append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(a)...), key.GetBytes()); err != nil {
+				t.Fatal(err)
+			}
 		}
+		key = next
 	}
 }

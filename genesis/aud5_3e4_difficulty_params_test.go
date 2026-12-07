@@ -29,8 +29,10 @@ func TestGenesisRefusesDifficultyOutsideBounds(t *testing.T) {
 		{500, 10, ""},
 		{12800, 10, ""},
 		{12801, 10, "difficulty 12801 must be in 500..12800"},
-		{820, 0, "block_time_interval 0 must be at least 1 second"},
+		{820, 0, "block_time_interval 0 must be in 1..3600 seconds"},
 		{820, 1, ""},
+		{820, 3600, ""},
+		{820, 3601, "block_time_interval 3601 must be in 1..3600 seconds"},
 	} {
 		g := identityConfig(op)
 		g.Difficulty, g.BlockTimeInterval = tc.difficulty, tc.interval

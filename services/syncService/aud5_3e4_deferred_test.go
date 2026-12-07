@@ -117,9 +117,7 @@ func TestDeferredDifficultyNeverRewinds(t *testing.T) {
 	}
 
 	// The join directly: the carried evidence of the batch, joined with the
-	// answer on our block 57, stops at 60 - and a deferred header that is
-	// still undecidable there (no anchors below the answer) counts as failed
-	// as well: the tip is not raised past the carried anchor.
+	// answer on our block 57, stops at 60.
 	carried := evidenceFrom(branch[1:], heightsFrom(59, 5), 0, nil)
 	if carried.tip != 63 || len(carried.deferred) != 4 {
 		t.Fatalf("setup: the carried evidence reaches %d with %d deferred", carried.tip, len(carried.deferred))
@@ -128,10 +126,36 @@ func TestDeferredDifficultyNeverRewinds(t *testing.T) {
 	if tip, _ := branchTipFrom(join, heightsFrom(57, 4), 1, carried, storedTimesBelow(57)); tip != 60 {
 		t.Fatalf("the join with a failing deferred 61 reaches %d, want 60", tip)
 	}
-	blind := unreadableTimes{fmt.Errorf("%w: test", blocks.ErrAnchorUnavailable)}
-	if tip, _ := branchTipFrom(join, heightsFrom(57, 4), 1, carried, blind); tip > 59 {
-		t.Fatalf("the join with every deferred header undecidable reaches %d: undecidable must count as failed", tip)
+
+	// A carried deferred header that stays undecidable at the join counts
+	// as failed. An honest branch on 57: its carried anchor 59 and its
+	// deferred 60 are judged there (anchors 54 and 55), but our chain is
+	// made to answer nothing from 56 up, so 61 (anchor 56) cannot be judged
+	// - the branch counts up to 60, not to 63.
+	good := h2Branch(t, k, chain[57], 6, 0) // 58..63
+	goodCarried := evidenceFrom(good[1:], heightsFrom(59, 5), 0, nil)
+	goodJoin := append([]blocks.Block{chain[57]}, good[:3]...) // 57..60
+	if tip, _ := branchTipFrom(goodJoin, heightsFrom(57, 4), 1, goodCarried, storedTimesBelow(57)); tip != 63 {
+		t.Fatalf("setup: the honest join reaches %d, want 63", tip)
 	}
+	partial := upToTimes{src: storedTimesBelow(57), top: 55}
+	if tip, _ := branchTipFrom(goodJoin, heightsFrom(57, 4), 1, goodCarried, partial); tip != 60 {
+		t.Fatalf("the join with deferred 61 undecidable reaches %d, want 60: undecidable must count as failed", tip)
+	}
+}
+
+// upToTimes answers the heights up to top from src and refuses the others
+// as not available.
+type upToTimes struct {
+	src blocks.TimeSource
+	top int64
+}
+
+func (u upToTimes) TimestampAt(h int64) (int64, error) {
+	if h > u.top {
+		return 0, fmt.Errorf("%w: test, height %d", blocks.ErrAnchorUnavailable, h)
+	}
+	return u.src.TimestampAt(h)
 }
 
 // TestVerifiedAheadNeverDefers: verifiedAheadTop judges headers on our own
