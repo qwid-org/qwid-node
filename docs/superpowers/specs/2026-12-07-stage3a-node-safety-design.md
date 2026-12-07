@@ -273,7 +273,7 @@ Section 8: no idle close, no per-IP assembler cap, self-nonce by node id, no cha
 
 ## Changes during implementation
 
-Controller rulings R1-R22 (ledger `.superpowers/sdd/2026-12-07-stage3a-node-safety/progress.md`)
+Controller rulings R1-R24 and the final review's fix wave (ledger `.superpowers/sdd/2026-12-07-stage3a-node-safety/progress.md`)
 that change or complete the sections above; the code at the end of the branch is the authority.
 
 - **Section 1.** R12: a registry read fault that persists through the reset to the parent ends in the
@@ -282,7 +282,12 @@ that change or complete the sections above; the code at the end of the branch is
   evaluates `ProofCounts` before the replay slot is claimed, so a fault leaves neither hash nor slot.
   A record that exists and does not decode is an error too (`PR` not 8/9 bytes or mask outside 1..3,
   `PB` not a multiple of 9, a key list not a multiple of 21). The `bx` row of the table: a fault is
-  stored provisional (section 6).
+  stored provisional (section 6). Final review I-1: block application writes the registry before the
+  block and its persist point, so a fatal stop in between (a failed persist, `StateResetFatal`, the
+  rewind's stop of R12) left records of a block never stored, which no rewind removes when the tip is
+  consistent. Start-up now undoes every registry record above the height it continues from (every
+  outcome) in one sweep of the `PJ` journal (`services.undoRegistryAbove`), before anything reads the
+  registry, and stops (`errRegistryRollback`) if it cannot.
 - **Section 2.** R3: everything after `VerifyStateRoot` passes counts as "state changed"
   (`blocks.ErrNothingApplied` / `blocks.StateChanged`); the reset answers false only for a refusal
   before it touched anything.
@@ -295,7 +300,10 @@ that change or complete the sections above; the code at the end of the branch is
   reads the registry as of min(parent height, our height) and verifies under the judged block's own
   scheme names (with the parent's pause flags), as consensus does. A fresh nonce in `OracleProofs` is
   authorised by `IsTop128StakingNode` on the snapshot (the rule of `AuthorizeOracleProofSigners`), an
-  attestation by `IsAttester`; only the first fresh nonce per delegated account is judged.
+  attestation by `IsAttester`; only the first fresh nonce per delegated account is judged. R23 (final
+  review I-3): the gate refuses on A4 only when the staking snapshot it read is at the parent's height;
+  on an older one (up to `MinNumberOfBlocksInStake` below) the evidence rule judges alone - an attester
+  whose role changed in the gap made an honest competing block unadoptable for good.
 - **Section 5.** R5: the live precheck checks only the four facts named (eligibility, matured stake,
   operator, signature). R16: the header signature is checked FIRST and its failure is charged directly,
   with no state-root computation. R15: a producer refusal is charged only when the block's declared
@@ -326,10 +334,18 @@ that change or complete the sections above; the code at the end of the branch is
   handle without a registered connection first. NETWORK-04: R20 replaces "`BanIP` closes self-nonce
   connections too" - the node's own self-nonce link is never closed by `BanIP` and a banned source is
   admitted on that topic (blacklist and rate limit still apply), since every self-nonce link is provably
-  ours; the id check also runs on our own dial. NETWORK-05: the partial-frame deadline is the sender's
+  ours; the id check also runs on our own dial. Under a hairpin NAT that rewrites the source address the
+  link R20 protects carries nothing to us; `NODE_IP_SELF_NONCE=127.0.0.1` is still needed there. Final
+  review I-2: the self-nonce link is supervised - every 15 s, while no connection to `MyIPSelfNonce` is
+  registered and no lifecycle holds its dial, the same subscription a reconnect starts is started again
+  (`tcpip.SuperviseSelfNonceLink`), and a self-nonce message with no connection logs one line a minute;
+  an outbound loop reading under a key no longer its peer's closes its stream (pointer-checked, no
+  penalty). NETWORK-05: the partial-frame deadline is the sender's
   deadline plus max(64 s, half of it) (390 s for 16 MiB), the declared size clamped to the topic cap -
   the sender's bytes may sit in its kernel buffer past its own deadline. NETWORK-06: R9 - a `BanIP`
-  while a ban runs neither extends nor escalates it; decay counts from the END of the last ban.
+  while a ban runs neither extends nor escalates it; decay counts from the END of the last ban. R24
+  (final review I-4): the connection-RATE ban does not escalate (flat `BannedTimeSeconds`, history
+  untouched); every other ban does.
   NETWORK-02 residual: R21 - the cap is the message decoder's existing item cap (more than
   `MaxTransactionsPerBlock` items: dropped whole, sender charged once), not "answer the first 5,000";
   the handler cap stays as a backstop. LEDGER-08: R22 - only pooled and confirmed hashes are "known"; a

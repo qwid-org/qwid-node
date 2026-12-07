@@ -236,14 +236,23 @@ upgraded one at a time):
   starts again from its last saved state. If the same stop repeats, stop the
   node and run `go run ./cmd/checkEVMState`; exit 2 (corruption) means delete
   the blockchain database (never the wallets) and resync.
+- **Start-up cleans the key registry.** Keys and scheme marks written for a
+  block the node stopped before saving are undone when it starts again. If
+  it says `cannot undo the key registry above the start height`, the disk
+  could not be read: check it and start again; if it keeps failing, delete
+  the blockchain database (never the wallets) and resync.
 - **Bans grow with repetition.** A peer banned again is banned twice as long
   as the last time: 60 s, 2 min, 4 min, ... up to 1 hour; every hour without a
-  ban halves the next one. Peers you chose (`WHITELIST_IP`, peers given on the
-  command line, peers your node connected out to) keep a flat 60 s, and
-  `WHITELIST_IP` is never banned.
+  ban halves the next one. `WHITELIST_IP`, peers given on the command line and
+  any peer your node dialled keep a flat 60 s, and `WHITELIST_IP` is never
+  banned. A ban for opening connections too fast is always 60 s (two nodes
+  behind one address can trip it).
 - **Port 17023 (self-nonce) accepts only your own node.** Nothing to
-  configure. If the log says `self-nonce address ... is answered by another
-  node`, set `NODE_IP_SELF_NONCE=127.0.0.1` and restart.
+  configure. The node re-dials its own link every 15 s while it is down and
+  logs `no self-nonce link` at most once a minute. If the log says
+  `self-nonce address ... is answered by another node`, or the host sits
+  behind a NAT that cannot reach its own public address, set
+  `NODE_IP_SELF_NONCE=127.0.0.1` and restart.
 
 Ports TCP needed to be opened:
 
