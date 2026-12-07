@@ -173,3 +173,32 @@ func TestRewindFatalNamesThePreRewindE(t *testing.T) {
 	want := fmt.Sprintf("from E %d to %d", r.Tip(), r.P)
 	require.Contains(t, msg, want, "the fatal message does not name the pre-rewind E")
 }
+
+// Stage 2D final review m-6: the FATAL stops of a persist and of a rewind
+// carry the operator's next step for a stop that repeats (CLAUDE.md,
+// operator step (a)).
+func TestEVMStateFatalsCarryTheOperatorStep(t *testing.T) {
+	requireStep := func(msg string) {
+		t.Helper()
+		for _, want := range []string{"restart the node", "if the same stop repeats", "go run ./cmd/checkEVMState",
+			"exit 2", "delete the blockchain database (never the wallets) and resync"} {
+			require.Contains(t, msg, want)
+		}
+	}
+	r := newWiredRun(t, 4)
+	fatal := recordFatal(t)
+	ran := faultOnce(t, stateDB.RewindBatchTag, database.BatchFaultBeforeWrite)
+	ResetAccountsAndBlocksSync(r.P)
+	require.True(t, ran())
+	require.Len(t, *fatal, 1)
+	requireStep((*fatal)[0])
+
+	r = newWiredRun(t, 2)
+	fatal = recordFatal(t)
+	ran = faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
+	blocks.PersistEVMStateOrDie(r.Tip() + 1)
+	require.True(t, ran())
+	require.Len(t, *fatal, 1)
+	require.Contains(t, (*fatal)[0], "persisting the EVM state at height")
+	requireStep((*fatal)[0])
+}

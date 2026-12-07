@@ -36,6 +36,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
+	"github.com/qwid-org/qwid-node/logger"
 )
 
 const (
@@ -777,6 +778,10 @@ func (s *Store) SetNonce(addr [20]byte, n uint64) error {
 	return nil
 }
 
+// codeRefusalLog writes SetCode's refusal line; a variable only so a test
+// can read it.
+var codeRefusalLog = func(msg string) { logger.GetLogger().Println(msg) }
+
 // SetCode sets the code of addr; empty code is the zero code hash.
 //
 // An address whose PERSISTED code hash is non-zero refuses any other code,
@@ -801,6 +806,8 @@ func (s *Store) SetCode(addr [20]byte, code []byte) error {
 		return err
 	}
 	if e.base.codeHash != (common.Hash{}) && h != e.base.codeHash {
+		codeRefusalLog(fmt.Sprintf("EVM STORE: SetCode refused to replace the persisted code %x of contract %x - a caller bug (block execution never does this); it fails the block as a local storage fault",
+			e.base.codeHash, addr))
 		return fmt.Errorf("evm store: the persisted code %x of %x cannot be replaced", e.base.codeHash, addr)
 	}
 	s.stale[addr] = struct{}{}

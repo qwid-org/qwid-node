@@ -41,6 +41,11 @@ func storageErrorOf(r any) (stateDB.StorageError, bool) {
 // EVM state. Tests replace it.
 var EVMStateFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
 
+// EVMStateFatalStep is the operator's instruction that ends every FATAL
+// text of a failed persist or rewind (CLAUDE.md, operator step (a)).
+const EVMStateFatalStep = " - restart the node; if the same stop repeats, stop it and run `go run ./cmd/checkEVMState`: " +
+	"exit 2 (corruption) means delete the blockchain database (never the wallets) and resync"
+
 // PersistEVMState makes height a persist point (design sec. 5): holding
 // StateMutex exclusively it computes the state root of height and writes the
 // EVM store's batch with SC+height in it. It is the LAST write of a persist
@@ -62,7 +67,7 @@ func PersistEVMState(height int64) error {
 // has no SC and start-up falls back to the store's E.
 func PersistEVMStateOrDie(height int64) {
 	if err := PersistEVMState(height); err != nil {
-		EVMStateFatal(fmt.Sprintf("FATAL: persisting the EVM state at height %d failed: %v", height, err))
+		EVMStateFatal(fmt.Sprintf("FATAL: persisting the EVM state at height %d failed: %v", height, err) + EVMStateFatalStep)
 	}
 }
 

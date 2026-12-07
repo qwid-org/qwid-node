@@ -223,7 +223,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 	// From here on the state is touched: a failure is fatal (R1), the
 	// checks above having said every load will succeed.
 	fatal := func(what string, err error) {
-		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind to %d: %s after the checks passed: %v", height, what, err))
+		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind to %d: %s after the checks passed: %v", height, what, err) + blocks.EVMStateFatalStep)
 	}
 	if err := account.LoadAccounts(height); err != nil {
 		fatal("loading the accounts", err)
@@ -270,7 +270,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 		if errors.As(err, &re) {
 			from = fmt.Sprint(re.From)
 		}
-		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind of the EVM state from E %s to %d failed after the native loads: %v", from, height, err))
+		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind of the EVM state from E %s to %d failed after the native loads: %v", from, height, err) + blocks.EVMStateFatalStep)
 		return false
 	}
 

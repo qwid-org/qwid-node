@@ -85,3 +85,28 @@ func TestNonTokenShapedDeployIsNotRegistered(t *testing.T) {
 		t.Fatalf("the evmRoot %x is not the bare deployment's %x: block application left a token hash", got, bare)
 	}
 }
+
+// Stage 2D final review m-6 (documented in CLAUDE.md): a contract that
+// self-destructs naming ITSELF beneficiary keeps its balance, even when it
+// was created in the same transaction (Ethereum's EIP-6780 burns it there):
+// opSelfdestruct moves nothing for a self beneficiary and FinaliseTx clears
+// only the EVM record. Supply-neutral: the coins stay at the address.
+func TestSelfDestructToSelfInCreationKeepsBalance(t *testing.T) {
+	sender := evmTestSender(t)
+	before := GetSupplyInAccounts()
+	tx := evmDeployTx(sender, []byte{0x30, 0xff}, 1_000_000, 1) // ADDRESS SELFDESTRUCT
+	tx.TxData.Amount = 1000
+	_, _, addr, _, err := EvaluateSC(tx, Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := account.GetBalance(addr.ByteValue); got != 1000 {
+		t.Fatalf("the self-destructed contract holds %d, want 1000", got)
+	}
+	if State.GetNonce(addr) != 0 || len(State.GetCode(addr)) != 0 {
+		t.Fatal("the contract created and destroyed in one transaction kept its record")
+	}
+	if after := GetSupplyInAccounts(); after != before {
+		t.Fatalf("supply %d -> %d", before, after)
+	}
+}
