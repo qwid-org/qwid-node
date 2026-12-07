@@ -128,7 +128,7 @@ func closeAndRemovePeerTopic(topic [2]byte, ip [4]byte) [][]byte {
 
 func StartNewListener(topic [2]byte) {
 
-	conn, err := Listen([4]byte{0, 0, 0, 0}, Ports[topic])
+	conn, err := Listen([4]byte{0, 0, 0, 0}, portOf(topic))
 	if err != nil {
 		panic(err)
 	}
@@ -279,9 +279,10 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		default:
 		}
 	}()
-	ipport := fmt.Sprintf("%d.%d.%d.%d:%d", ip[0], ip[1], ip[2], ip[3], Ports[topic])
+	port := portOf(topic)
+	ipport := fmt.Sprintf("%d.%d.%d.%d:%d", ip[0], ip[1], ip[2], ip[3], port)
 	if bytes.Equal(ip[:], []byte{127, 0, 0, 1}) {
-		ipport = fmt.Sprintf(":%d", Ports[topic])
+		ipport = fmt.Sprintf(":%d", port)
 	}
 
 	tcpAddr, err := net.ResolveTCPAddr("tcp", ipport)
@@ -625,10 +626,13 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 
 			}
 			if handleNotOwnedBy(key, peerID) {
-				// Evicted: the connection is being (or was) closed, and the
+				// Evicted, or the entry taken over by another lifecycle: the
 				// handle may be another node's already - nothing read here
-				// may be tagged with it. The read error that follows the
-				// close re-dials (R8).
+				// may be tagged with it. Our stream is closed here (an
+				// eviction closed it already; a takeover did not, and the
+				// peer could keep it busy forever), without a penalty; the
+				// read error that follows re-dials (R8).
+				dropStaleOutboundStream(topic, key, conn)
 				continue
 			}
 			reconnectionTries = 0 // NP-M4: a real frame arrived — the connection is healthy, so reset the consecutive-error counter (was reset on a fixed iteration cadence)
@@ -678,6 +682,22 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 			}
 		}
 	}
+}
+
+// dropStaleOutboundStream closes conn, an outbound stream read under key
+// after key stopped being its peer's (Task 9 deferred (1)): its
+// registrations are removed by pointer, so whatever another node holds
+// under key stays, and its sender is stopped. Nobody is charged. Caller
+// holds no lock.
+func dropStaleOutboundStream(topic [2]byte, key [4]byte, conn net.Conn) {
+	PeersMutex.Lock()
+	CloseAndRemoveConnection(conn)
+	if c, ok := outboundConns[topic][key]; ok && c == conn {
+		delete(outboundConns[topic], key)
+	}
+	PeersMutex.Unlock()
+	conn.Close()
+	stopSender(conn)
 }
 
 // registerDialedOutbound registers a freshly dialed and authenticated

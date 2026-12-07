@@ -1,7 +1,6 @@
 package syncServices
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,17 +86,34 @@ func TestBatchAndKeptSuffixRefusedResetFatal(t *testing.T) {
 func TestEqualHeightWinnerNeverHolds(t *testing.T) {
 	chain, batch, k := withSyncedBatch(t)
 	ours := batch[4]
+	// The rival differs from ours only in its second, so the equal-height
+	// order decides on the first rule, the earlier second, whatever the
+	// random keys make the tickets and hashes: an earlier second wins, a
+	// later one loses (deterministic; a search over RANDAO seeds compared
+	// hashes against ours and found no winner in ~1 run of 100). Each is
+	// the first second of its side whose lottery the block wins.
+	parent := batch[3]
 	rival := func(wins bool) blocks.Block {
-		for s := byte(1); s < 200; s++ {
-			r := ours
-			seed := bytes.Repeat([]byte{s}, 32)
-			r.BaseBlock.RandCommit, r.BaseBlock.RandMix, r.BaseBlock.RandOracle = blocks.RandaoFields(batch[3], 65, nil, seed)
-			sealH2Block(t, k, &r)
-			if blocks.BetterAtEqualHeight(r, ours, batch[3]) == wins {
-				return r
-			}
+		step := int64(1)
+		if wins {
+			step = -1
 		}
-		t.Fatalf("no competing block with wins=%v", wins)
+		for d := int64(1); d < 10; d++ {
+			r := ours
+			s := ours.GetBlockTimeStamp() + step*d
+			r.BaseBlock.BlockTimeStamp = s
+			r.BaseBlock.BaseHeader.Difficulty = blocks.AdjustDifficulty(parent.GetHeader().Difficulty, s-parent.GetBlockTimeStamp())
+			r.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(s, r.GetHeader().DelegatedAccount, parent, 65)
+			if blocks.CheckLottery(r, parent) != nil {
+				continue
+			}
+			sealH2Block(t, k, &r)
+			if blocks.BetterAtEqualHeight(r, ours, parent) != wins {
+				t.Fatalf("a rival %d s from ours: BetterAtEqualHeight = %v", step*d, !wins)
+			}
+			return r
+		}
+		t.Fatalf("no second within 9 s of ours wins the lottery (wins=%v)", wins)
 		return blocks.Block{}
 	}
 	t.Cleanup(func() { services.RestoreKeptSuffixIfDue(time.Now()) })

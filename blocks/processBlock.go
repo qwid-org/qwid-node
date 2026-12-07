@@ -172,12 +172,12 @@ func producerOperatorRefusal(newBlock Block) error {
 
 // LiveProducerRefusal judges, before a live block is applied, the facts of
 // its producer that block application judges (design section 5, AUD5-3A-6,
-// COORD-02): the producer is eligible for its delegated account at this
-// height with matured stake (producerEligibilityRefusal, VerifyStakeDependent's
-// rule), the delegated account is valid and its operator for this block is
-// the header's (producerOperatorRefusal, checkBlockProducer's rule), and the
-// header signature verifies as of the parent (verifyBlockHeaderSignature,
-// application's first check). The lottery does not name the operator and the
+// COORD-02), in this order: the header signature verifies as of the parent
+// (verifyBlockHeaderSignature, application's first check), the delegated
+// account is valid and its operator for this block is the header's
+// (producerOperatorRefusal, checkBlockProducer's rule), and the producer is
+// eligible for its delegated account at this height with matured stake
+// (producerEligibilityRefusal, VerifyStakeDependent's rule). The lottery does not name the operator and the
 // header is verified against the key of the operator it names, so without
 // the producer rules any registered key could sign a lottery-valid block.
 //

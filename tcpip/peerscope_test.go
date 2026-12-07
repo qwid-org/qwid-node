@@ -30,6 +30,22 @@ func TestDiscoveredPeerScope(t *testing.T) {
 
 func TestDiscoveredPeerDialableOverrides(t *testing.T) {
 	priv := [4]byte{192, 168, 77, 5}
+	op := [4]byte{10, 9, 9, 9}
+	// Every global the test sets goes back, so it passes under -count>1.
+	savedAllow := AllowPrivatePeers
+	bannedIPMutex.Lock()
+	savedWhite := whiteListIPs
+	whiteListIPs = map[[4]byte]bool{}
+	bannedIPMutex.Unlock()
+	t.Cleanup(func() {
+		AllowPrivatePeers = savedAllow
+		bannedIPMutex.Lock()
+		whiteListIPs = savedWhite
+		bannedIPMutex.Unlock()
+		operatorPeersMutex.Lock()
+		delete(operatorPeers, op)
+		operatorPeersMutex.Unlock()
+	})
 	AllowPrivatePeers = false
 	if DiscoveredPeerDialable(priv) {
 		t.Fatal("private address dialled by default")
@@ -41,8 +57,9 @@ func TestDiscoveredPeerDialableOverrides(t *testing.T) {
 	if !DiscoveredPeerDialable(priv) {
 		t.Fatal("whitelisted address refused")
 	}
+	bannedIPMutex.Lock()
 	whiteListIPs = map[[4]byte]bool{}
-	op := [4]byte{10, 9, 9, 9}
+	bannedIPMutex.Unlock()
 	if DiscoveredPeerDialable(op) {
 		t.Fatal("unconfigured private address dialled")
 	}
@@ -51,7 +68,6 @@ func TestDiscoveredPeerDialableOverrides(t *testing.T) {
 		t.Fatal("operator-configured (CLI) peer on a private IP refused")
 	}
 	AllowPrivatePeers = true
-	defer func() { AllowPrivatePeers = false }()
 	if !DiscoveredPeerDialable([4]byte{127, 0, 0, 1}) || !DiscoveredPeerDialable([4]byte{240, 0, 0, 1}) {
 		t.Fatal("ALLOW_PRIVATE_PEERS did not lift the scope")
 	}

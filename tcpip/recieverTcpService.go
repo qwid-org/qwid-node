@@ -56,6 +56,19 @@ var Ports = map[[2]byte]int{
 	RPCTopic:         19009,
 }
 
+// portsMutex orders this package's reads of Ports against a test that
+// points a topic at its own listener (setPortForTest): a listener or dial
+// goroutine of an earlier test may still read it. Nothing in a node writes
+// Ports.
+var portsMutex sync.RWMutex
+
+// portOf is Ports[topic].
+func portOf(topic [2]byte) int {
+	portsMutex.RLock()
+	defer portsMutex.RUnlock()
+	return Ports[topic]
+}
+
 var MyIP [4]byte
 
 // Last inbound activity per (topic, ip), at second granularity. The receive

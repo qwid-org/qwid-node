@@ -122,9 +122,7 @@ func TestSelfNonceDialRefusesOtherNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	old := Ports[SelfNonceTopic]
-	Ports[SelfNonceTopic] = l.Addr().(*net.TCPAddr).Port
-	t.Cleanup(func() { Ports[SelfNonceTopic] = old })
+	setPortForTest(t, SelfNonceTopic, l.Addr().(*net.TCPAddr).Port)
 	other := newTestIdentity(t)
 	closed := make(chan error, 1)
 	go func() {
@@ -277,9 +275,7 @@ func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	old := Ports[SelfNonceTopic]
-	Ports[SelfNonceTopic] = l.Addr().(*net.TCPAddr).Port
-	t.Cleanup(func() { Ports[SelfNonceTopic] = old })
+	setPortForTest(t, SelfNonceTopic, l.Addr().(*net.TCPAddr).Port)
 	connRateMutex.Lock()
 	delete(connRate, [4]byte{127, 0, 0, 1})
 	connRateMutex.Unlock()

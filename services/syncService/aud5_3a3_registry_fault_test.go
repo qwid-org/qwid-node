@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/blocks"
@@ -60,10 +61,17 @@ func failSyncRegistryUnder(fn string, hits *int) func() {
 		if !registry || (fn != "" && !syncStackHas(fn)) {
 			return false
 		}
+		// Block application verifies transactions in parallel: the
+		// counter is shared by its goroutines.
+		syncFaultHitsMu.Lock()
 		*hits++
+		syncFaultHitsMu.Unlock()
 		return true
 	})
 }
+
+// syncFaultHitsMu guards the counters failSyncRegistryUnder increments.
+var syncFaultHitsMu sync.Mutex
 
 // opProofBlock is bl - the run's block above P - embedding the operator's
 // nonce for its height as an oracle proof, resealed: CheckBaseBlock reads

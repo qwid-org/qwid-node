@@ -667,8 +667,11 @@ var (
 	// MaxHashesPerBodyRequest caps the hashes one st or bt request may name,
 	// over all its fields (NETWORK-02 residual): an honest request names one
 	// live block's missing list (st) or a chunk of MaxNumberTransactionInChunk
-	// (bt). A longer one is answered for its first MaxHashesPerBodyRequest
-	// hashes and charges its peer once.
+	// (bt). A longer one never reaches a handler: the transaction-topic
+	// decoder drops a message of more than MaxTransactionsPerBlock items
+	// whole and its sender is charged once (ruling R21); the handlers'
+	// capBodyRequest, which answers the first MaxHashesPerBodyRequest
+	// hashes, is only a backstop.
 	MaxHashesPerBodyRequest = int(MaxTransactionsPerBlock)
 )
 

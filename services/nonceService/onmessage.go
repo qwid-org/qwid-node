@@ -370,8 +370,10 @@ func OnMessage(addr [4]byte, m []byte) {
 				// apply and reset for a block whose only fault is its
 				// producer. The live state is the parent's (the block builds
 				// on our tip, checked above), so the verdict is the one
-				// application would give. Who is charged depends on whether
-				// that state is the network's (liveRefusalCharges). A held
+				// application would give. Who is charged: a bad header
+				// signature always (ruling R16); a producer refusal only
+				// when the block commits to our state root (liveRefusalRoot,
+				// ruling R15). A held
 				// block comes back through OnMessage at its second and is
 				// judged then, on the state it is applied on.
 				var refusal error

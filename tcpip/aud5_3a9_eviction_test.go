@@ -185,9 +185,7 @@ func TestEvictionClosesConnections(t *testing.T) {
 // R8: a handle whose connections are still being closed is never handed out.
 func TestEvictedHandleNotReusedBeforeClose(t *testing.T) {
 	resetHandlesForEviction(t)
-	saved := handleSpace
-	handleSpace = 3
-	t.Cleanup(func() { handleSpace = saved })
+	setHandleSpaceForTest(t, 3)
 	h1 := HandleForPeer(nodeIDn(1), [4]byte{192, 0, 2, 1})
 	HandleForPeer(nodeIDn(2), [4]byte{192, 0, 2, 2})
 
@@ -199,7 +197,7 @@ func TestEvictedHandleNotReusedBeforeClose(t *testing.T) {
 		t.Fatalf("free handle while %v closes: %v, %v; want another one", h1, got, ok)
 	}
 
-	handleSpace = 2
+	setHandleSpace(2)
 	handleMutex.Lock()
 	got, ok = freeHandleLocked()
 	handleMutex.Unlock()
@@ -256,9 +254,7 @@ func TestEvictionStopsSenders(t *testing.T) {
 func TestGlobalEvictionClosesConnections(t *testing.T) {
 	resetHandlesForEviction(t)
 	isolateConnMaps(t)
-	saved := handleSpace
-	handleSpace = 3
-	t.Cleanup(func() { handleSpace = saved })
+	setHandleSpaceForTest(t, 3)
 	oldest := HandleForPeer(nodeIDn(1), [4]byte{192, 0, 2, 11})
 	h2 := HandleForPeer(nodeIDn(2), [4]byte{192, 0, 2, 12})
 	h3 := HandleForPeer(nodeIDn(3), [4]byte{192, 0, 2, 13})
@@ -369,9 +365,7 @@ func senderStopped(conn net.Conn) (exists, stopped bool) {
 func TestRedialAfterEvictionLeavesReusedHandleAlone(t *testing.T) {
 	resetHandlesForEviction(t)
 	isolateConnMaps(t)
-	saved := handleSpace
-	handleSpace = 2
-	t.Cleanup(func() { handleSpace = saved })
+	setHandleSpaceForTest(t, 2)
 	ipA, ipB, ipC := [4]byte{192, 0, 2, 41}, [4]byte{192, 0, 2, 42}, [4]byte{192, 0, 2, 43}
 	a, c := nodeIDn(41), nodeIDn(43)
 	h := HandleForPeer(a, ipA)
@@ -403,7 +397,7 @@ func TestRedialAfterEvictionLeavesReusedHandleAlone(t *testing.T) {
 		t.Fatal("re-dial registered A's stream under B's handle")
 	}
 	// A answers under its own new handle: B's entries stay.
-	handleSpace = 3
+	setHandleSpace(3)
 	hA2 := HandleForPeer(a, ipA)
 	if _, ok := registerRedialedOutbound(SyncTopic, h, hA2, a, oldA, freshA, true); !ok {
 		t.Fatal("A's re-dial under its own handle refused")
@@ -443,9 +437,7 @@ func TestEvictionPrefersIdleHandle(t *testing.T) {
 	}
 
 	resetHandlesForEviction(t)
-	saved := handleSpace
-	handleSpace = 3
-	t.Cleanup(func() { handleSpace = saved })
+	setHandleSpaceForTest(t, 3)
 	g1 := HandleForPeer(nodeIDn(1), [4]byte{192, 0, 2, 51})
 	g2 := HandleForPeer(nodeIDn(2), [4]byte{192, 0, 2, 52})
 	HandleForPeer(nodeIDn(3), [4]byte{192, 0, 2, 53})
