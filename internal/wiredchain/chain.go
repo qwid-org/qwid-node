@@ -167,10 +167,17 @@ func New(t *testing.T) *Chain {
 	supply := blocks.GetSupplyInAccounts() + staked + rewarded
 	now := common.GetCurrentTimeStampInSecond()
 	prev := common.EmptyHash()
+	// The blocks below the operator's first carry a placeholder signature:
+	// they are only stored, never verified.
+	placeholder, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var base blocks.Block
 	for h := int64(0); h <= Base; h++ {
 		base = blocks.Block{BaseBlock: blocks.BaseBlock{
-			BaseHeader:      blocks.BaseHeader{PreviousHash: prev, Height: h, Difficulty: 1, Encryption1: enc1, Encryption2: enc2},
+			BaseHeader: blocks.BaseHeader{PreviousHash: prev, Height: h, Difficulty: 1, Encryption1: enc1, Encryption2: enc2,
+				SignatureMessage: []byte{1}, Signature: placeholder},
 			Supply:          supply,
 			BlockTimeStamp:  now - 3000 - 10*(Base-h),
 			RandMix:         common.GetHashFromBytes([]byte(strings.Repeat("m", 32))),

@@ -1,15 +1,19 @@
 package syncServices
 
 import (
+	"sync/atomic"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/internal/wiredchain"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
 // Stage 2D, Task 7: rewinds at the sync cadence with REAL blocks - signed,
@@ -171,4 +175,59 @@ func TestFailedBlockInBatchDropsTheBatch(t *testing.T) {
 	syncAbove(t, r, 0, 21)
 	syncAbove(t, r, 21, 42)
 	r.CheckTip(t, "the batch synced again")
+}
+
+// TestCrashBeforePersistBatchSyncPath (T5, Review Focus 3), sync-batch path:
+// the persist batch at the end of the second batch fails before it is
+// written, after the batch's blocks and the native snapshots of its end
+// were stored; EVMStateFatal records the stop. The restart lands on the
+// previous batch end, whose marker verifies, and the batch synced again
+// reaches the root a node without the fault has.
+func TestCrashBeforePersistBatchSyncPath(t *testing.T) {
+	r := syncWiredRun(t, 42)
+	syncAbove(t, r, 0, 21)
+	var fatal []string
+	savedFatal := blocks.EVMStateFatal
+	blocks.EVMStateFatal = func(m string) { fatal = append(fatal, m) }
+	t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+	var hit atomic.Bool
+	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
+		if tag != stateDB.PersistBatchTag || hit.Load() {
+			return database.BatchFaultNone
+		}
+		hit.Store(true)
+		return database.BatchFaultBeforeWrite
+	})
+	t.Cleanup(restore)
+	r.C.Repool(t, r.Above[21:42]...)
+	syncBatch(t, r.Above[21:42])
+	restore()
+	end := r.P + 42
+	if !hit.Load() || len(fatal) != 1 {
+		t.Fatalf("the batch-end persist: hook ran %v, fatal %v", hit.Load(), fatal)
+	}
+	if !account.AccountsStoredAtHeight(end) || wiredchain.Stored(t, append(common.StateCommitDBPrefix[:], common.GetByteInt64(end)...)) {
+		t.Fatal("setup: the native snapshots of the batch end are stored, its marker is not")
+	}
+
+	// The restart: the EVM state reopened, the start-up chain check.
+	savedWallet := wallet.GetActiveWallet()
+	empty := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+	wallet.SetActiveWallet(&empty)
+	t.Cleanup(func() { wallet.SetActiveWallet(savedWallet) })
+	blocks.InitStateDB()
+	services.SetBlockHeightAfterCheck()
+	if h := common.GetHeight(); h != r.P+21 {
+		t.Fatalf("the restart landed on %d, want the previous batch end %d", h, r.P+21)
+	}
+	if err := blocks.VerifyStateCommit(r.P + 21); err != nil {
+		t.Fatal(err)
+	}
+	for h := r.P + 22; h <= end; h++ {
+		if _, err := blocks.LoadBlock(h); err == nil {
+			t.Fatalf("block %d of the failed batch survived the start-up", h)
+		}
+	}
+	syncAbove(t, r, 21, 42)
+	r.CheckTip(t, "the batch synced again after the crash")
 }
