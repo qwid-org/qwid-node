@@ -332,7 +332,7 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 			},
 			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
-			Supply:           parent.GetBlockSupply() + blocks.MintedReward(account.GetReward(parent.GetBlockSupply()), 0),
+			Supply:           parent.GetBlockSupply() + blocks.NoAttestationSettlement(parent).Minted,
 			PriceOracle:      parent.BaseBlock.PriceOracle,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},

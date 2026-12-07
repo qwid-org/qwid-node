@@ -227,8 +227,17 @@ func proofPauseFlags(lastBlock Block) (bool, bool) {
 //     price and its votes.
 //
 // A proof that does not count leaves its block valid; it is left out of the
-// price and the vote tally.
+// price and the vote tally - and, for an attestation, out of the bonus and
+// the pay (stage 3E section 1.2).
 func ProofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
+	return ProofCountsAsOf(tx, lastBlock, lastBlock.GetHeader().Height)
+}
+
+// ProofCountsAsOf is ProofCounts with the key registry read as of block asOf
+// instead of lastBlock's height: the lottery evidence, which judges headers
+// above our tip, reads it as of min(parent height, our height) (ruling R14).
+// The pause flags and scheme names are lastBlock's either way.
+func ProofCountsAsOf(tx *transactionsDefinition.Transaction, lastBlock Block, asOf int64) bool {
 	primaryPaused, _ := proofPauseFlags(lastBlock)
 	sig := tx.GetSignature().GetBytes()
 	if len(sig) == 0 {
@@ -245,7 +254,7 @@ func ProofCounts(tx *transactionsDefinition.Transaction, lastBlock Block) bool {
 	if err != nil {
 		return true // no known spare scheme: no second factor to require
 	}
-	eligible, err := pubkeys.SecondFactorKeysAsOf(tx.GetSenderAddress(), false, len2, lastBlock.GetHeader().Height)
+	eligible, err := pubkeys.SecondFactorKeysAsOf(tx.GetSenderAddress(), false, len2, asOf)
 	// A failed read decides nothing about the proof - it changes the price
 	// and the vote tallies: a local fault (AUD5-3A-2).
 	transactionsDefinition.RaiseRegistryFault(err)

@@ -79,10 +79,10 @@ func TestKeyLimitIsEnforcedBeforeApply(t *testing.T) {
 		t.Fatal("the registration filling the last slot does not verify")
 	}
 	last := parentAt(t, 99)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("the registration filling the last slot was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("two registrations for one free key slot passed the block check")
 	}
 	registerKey(t, a.TxData.Pubkey)
@@ -218,10 +218,10 @@ func TestHeldTransferIntoAFullPoolIsRefusedByTheCheck(t *testing.T) {
 
 	a := signedTx(t, k, testAddress(0x61), 5, 99, 1)
 	b := signedTx(t, k, testAddress(0x62), 5, 99, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a held transfer that fits was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("two held transfers for one free escrow slot passed the block check")
 	}
 	if err := ProcessTransaction(a, 100, 1); err != nil {

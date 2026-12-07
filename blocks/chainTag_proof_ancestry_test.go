@@ -3,6 +3,7 @@ package blocks
 import (
 	"bytes"
 	"errors"
+	"github.com/qwid-org/qwid-node/account"
 	"strings"
 	"testing"
 
@@ -264,10 +265,10 @@ func TestProducerLeavesOutPaddedAttestation(t *testing.T) {
 		t.Fatal(err)
 	}
 	padded.OutputLogs = []byte{1}
-	if got := AuthorizedAttestations([][]byte{padded.GetBytes()}, parent, 102, 1); len(got) != 0 {
+	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{padded.GetBytes()}, parent, 102, 1); len(got) != 0 {
 		t.Fatal("the producer filter kept an attestation carrying OutputLogs")
 	}
-	if got := AuthorizedAttestations([][]byte{clean}, parent, 102, 1); len(got) != 1 {
+	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{clean}, parent, 102, 1); len(got) != 1 {
 		t.Fatal("control: the producer filter dropped the clean attestation")
 	}
 	blk := h1Block(parent, v, nil, [][]byte{padded.GetBytes()})

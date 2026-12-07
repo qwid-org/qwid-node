@@ -8,20 +8,20 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 )
 
-func TestAttestationRewardSplit(t *testing.T) {
-	if p, s := AttestationRewardSplit(1_000_000); p != 1_000_000 || s != 0 {
-		t.Fatalf("with attestations off the split is %d/%d, want the whole reward to the producer", p, s)
+// Without attestations a block mints the producer's share with attestations
+// on, the whole reward with them off (stage 3E section 1.4).
+func TestNoAttestationSettlementMintsTheProducerShare(t *testing.T) {
+	parent := Block{BaseBlock: BaseBlock{Supply: 1_000_000_000_000}}
+	R := account.GetReward(parent.GetBlockSupply())
+	if s := NoAttestationSettlement(parent); s.Minted != R || s.Q != 0 || len(s.Payees) != 0 {
+		t.Fatalf("with attestations off: %+v, want the whole reward %d to the producer", s, R)
 	}
 	withAttestationsEnabled(t)
-	p, s := AttestationRewardSplit(1_000_000)
-	if p != 900_000 || s != 100_000/127 {
-		t.Fatalf("split = %d/%d, want 900000/%d", p, s, 100_000/127)
+	if s := NoAttestationSettlement(parent); s.Minted != R*900/1000 || s.Q != 0 || len(s.Payees) != 0 {
+		t.Fatalf("a block without attestations: %+v, want the producer share %d only", s, R*900/1000)
 	}
-	if MintedReward(1_000_000, 3) != p+3*s {
-		t.Fatal("minted reward is not the producer share plus one slot per attestation")
-	}
-	if MintedReward(1_000_000, 0) != p {
-		t.Fatal("a block without attestations mints more than the producer share")
+	if s := GenesisSettlement(12345); s.Minted != 12345 || len(s.Payees) != 0 {
+		t.Fatalf("genesis settlement %+v, want all of the reward to the producer", s)
 	}
 }
 
@@ -29,10 +29,10 @@ func stakedBalanceRewards(n int, a common.Address) int64 {
 	return account.GetStakingAccountByAddressBytes(a.GetBytes(), n).StakingRewards
 }
 
-// Each embedded attestation pays its account one slot, pro rata to that
+// Each counting attestation's pay goes into its account, pro rata to that
 // account's stakers (no operator fee, spec D-2); the producer's account gets
-// the producer share as before.
-func TestPayBlockRewardsPaysEveryAttestingAccountItsSlot(t *testing.T) {
+// the rest of what was minted.
+func TestPayBlockRewardsPaysEveryAttestingAccountItsShare(t *testing.T) {
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
@@ -47,34 +47,29 @@ func TestPayBlockRewardsPaysEveryAttestingAccountItsSlot(t *testing.T) {
 	if err := account.Stake(delegator.GetBytes(), 1_000_000_000, 100, 1, 5, false); err != nil {
 		t.Fatal(err)
 	}
-	const lastSupply = int64(1_000_000_000_000)
-	R := account.GetReward(lastSupply)
-	p, s := AttestationRewardSplit(R)
-	minted := MintedReward(R, 1)
-
+	const p, pay = int64(9_000_000), int64(400_000)
+	s := AttestationSettlement{Q: 3, Minted: p + pay, Payees: []AttestationPayee{{ID: 5, Signer: k.addr.ByteValue, Pay: pay}}}
 	bl := Block{BaseBlock: BaseBlock{
 		BaseHeader: BaseHeader{Height: 10, PreviousHash: common.Hash{0x11},
 			DelegatedAccount: common.GetDelegatedAccountAddress(1), OperatorAccount: producer},
 		RewardPercentage: 0,
-		Supply:           lastSupply + minted,
 	}}
-	bl.BaseBlock.Attestations = [][]byte{attestationFor(t, k, 5, 10, common.Hash{0x11})}
-
-	if err := payBlockRewards(bl, minted); err != nil {
+	if err := payBlockRewards(bl, s); err != nil {
 		t.Fatal(err)
 	}
 	if got := stakedBalanceRewards(1, producer); got != p {
 		t.Fatalf("producer got %d, want the producer share %d", got, p)
 	}
 	op, del := stakedBalanceRewards(5, k.addr), stakedBalanceRewards(5, delegator)
-	if op+del != s {
-		t.Fatalf("the attesting account got %d, want one slot %d", op+del, s)
+	if op+del != pay {
+		t.Fatalf("the attesting account got %d, want its pay %d", op+del, pay)
 	}
-	if del != s/4 {
-		t.Fatalf("the delegator got %d, want its quarter %d", del, s/4)
+	if del != pay/4 {
+		t.Fatalf("the delegator got %d, want its quarter %d", del, pay/4)
 	}
 }
 
+// A settlement that pays the attestations more than it mints is refused.
 func TestPayBlockRewardsRefusesAWrongMintedAmount(t *testing.T) {
 	logger.InitLogger()
 	withAttestationsEnabled(t)
@@ -87,17 +82,13 @@ func TestPayBlockRewardsRefusesAWrongMintedAmount(t *testing.T) {
 	if err := account.Stake(k.addr.GetBytes(), 3_000_000_000, 100, 1, 5, true); err != nil {
 		t.Fatal(err)
 	}
-	const lastSupply = int64(1_000_000_000_000)
-	R := account.GetReward(lastSupply)
-	minted := MintedReward(R, 1) + 1
+	s := AttestationSettlement{Minted: 100, Payees: []AttestationPayee{{ID: 5, Signer: k.addr.ByteValue, Pay: 101}}}
 	bl := Block{BaseBlock: BaseBlock{
 		BaseHeader: BaseHeader{Height: 10, PreviousHash: common.Hash{0x11},
 			DelegatedAccount: common.GetDelegatedAccountAddress(1), OperatorAccount: producer},
-		Supply: lastSupply + minted,
 	}}
-	bl.BaseBlock.Attestations = [][]byte{attestationFor(t, k, 5, 10, common.Hash{0x11})}
-	if err := payBlockRewards(bl, minted); err == nil {
-		t.Fatal("a reward that is not the producer share plus one slot per attestation was paid")
+	if err := payBlockRewards(bl, s); err == nil {
+		t.Fatal("a settlement paying more than it mints was paid")
 	}
 }
 
@@ -113,7 +104,7 @@ func TestPayBlockRewardsWithoutAttestationsPaysTheProducerAll(t *testing.T) {
 	}
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10,
 		DelegatedAccount: common.GetDelegatedAccountAddress(1), OperatorAccount: producer}}}
-	if err := payBlockRewards(bl, 12345); err != nil {
+	if err := payBlockRewards(bl, AttestationSettlement{Minted: 12345}); err != nil {
 		t.Fatal(err)
 	}
 	if got := stakedBalanceRewards(1, producer); got != 12345 {
@@ -121,35 +112,49 @@ func TestPayBlockRewardsWithoutAttestationsPaysTheProducerAll(t *testing.T) {
 	}
 }
 
-// The block's supply grows by the producer share plus one slot per embedded
-// attestation - not by the whole reward.
-func TestSupplyCheckCountsTheAttestationSlots(t *testing.T) {
+// The block's supply grows by what its settlement mints - the producer share
+// plus the counting attestation's pay - not by the whole reward.
+func TestSupplyCheckFollowsTheSettlement(t *testing.T) {
 	logger.InitLogger()
 	withAttestationsEnabled(t)
-	k := registeredStageBKey(t)
+	k := primaryOnlyStageBKey(t)
 	fund(k.addr)
+	initTestStaking()
+	operate(t, testAddress(0x51), 1, common.MinStakingForNode, 40)
+	operate(t, k.addr, 5, 3_000_000_000, 40)
+	operate(t, testAddress(0x53), 6, 3_000_000_000, 40) // an attester that does not attest
 	last := parentAt(t, 99)
+	last.BlockHash = common.Hash{0x11}
 	R := account.GetReward(last.GetBlockSupply())
 	blk := childOf(last)
-	blk.BaseBlock.Attestations = [][]byte{attestationFor(t, k, 5, 100, common.Hash{})}
-
-	blk.BaseBlock.Supply = last.GetBlockSupply() + MintedReward(R, 1)
-	minted, _, err := CheckBlockTransfers(blk, last, nil, true)
+	blk.BaseBlock.BaseHeader.PreviousHash = last.BlockHash
+	blk.BaseBlock.Attestations = [][]byte{attestationFor(t, k, 5, 100, last.BlockHash)}
+	s, err := SettleAttestations(account.LiveView(100), blk, last)
 	if err != nil {
-		t.Fatalf("a block minting the producer share and one slot was refused: %v", err)
+		t.Fatal(err)
 	}
-	if minted != MintedReward(R, 1) {
-		t.Fatalf("CheckBlockTransfers reports %d minted, want %d", minted, MintedReward(R, 1))
+	if len(s.Payees) != 1 || s.Minted >= R {
+		t.Fatalf("settlement %+v: want one payee and less than R = %d minted (half the attester stake attested)", s, R)
+	}
+
+	blk.BaseBlock.Supply = last.GetBlockSupply() + s.Minted
+	minted, _, err := CheckBlockTransfers(blk, last, nil, true, s)
+	if err != nil {
+		t.Fatalf("a block minting its settlement was refused: %v", err)
+	}
+	if minted != s.Minted {
+		t.Fatalf("CheckBlockTransfers reports %d minted, want %d", minted, s.Minted)
 	}
 	blk.BaseBlock.Supply = last.GetBlockSupply() + R
-	if _, _, err := CheckBlockTransfers(blk, last, nil, true); err == nil {
-		t.Fatal("a block minting the whole reward despite attestations was accepted")
+	if _, _, err := CheckBlockTransfers(blk, last, nil, true, s); err == nil {
+		t.Fatal("a block minting the whole reward despite its settlement was accepted")
 	}
 }
 
-// A slot whose account can no longer take it - its stake left in this very
-// block - goes to the producer, so the block pays out exactly what it minted.
-func TestAnUnpayableAttestationSlotGoesToTheProducer(t *testing.T) {
+// Pay an account can no longer take - its stake left in this very block -
+// goes to the producer, so the block pays out exactly what it minted
+// (ruling R5).
+func TestAnUnpayableAttestationShareGoesToTheProducer(t *testing.T) {
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
@@ -158,21 +163,17 @@ func TestAnUnpayableAttestationSlotGoesToTheProducer(t *testing.T) {
 	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	const lastSupply = int64(1_000_000_000_000)
-	R := account.GetReward(lastSupply)
-	p, s := AttestationRewardSplit(R)
-	minted := MintedReward(R, 1)
+	const p, pay = int64(9_000_000), int64(1_000_000)
+	s := AttestationSettlement{Minted: p + pay, Payees: []AttestationPayee{{ID: 5, Signer: k.addr.ByteValue, Pay: pay}}}
 	bl := Block{BaseBlock: BaseBlock{
 		BaseHeader: BaseHeader{Height: 10, PreviousHash: common.Hash{0x11},
 			DelegatedAccount: common.GetDelegatedAccountAddress(1), OperatorAccount: producer},
-		Supply: lastSupply + minted,
 	}}
 	// account 5 holds no stake at all any more
-	bl.BaseBlock.Attestations = [][]byte{attestationFor(t, k, 5, 10, common.Hash{0x11})}
-	if err := payBlockRewards(bl, minted); err != nil {
+	if err := payBlockRewards(bl, s); err != nil {
 		t.Fatal(err)
 	}
-	if got := stakedBalanceRewards(1, producer); got != p+s {
-		t.Fatalf("producer got %d, want its share plus the unpayable slot %d", got, p+s)
+	if got := stakedBalanceRewards(1, producer); got != p+pay {
+		t.Fatalf("producer got %d, want its share plus the unpayable pay %d", got, p+pay)
 	}
 }

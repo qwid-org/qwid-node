@@ -28,7 +28,7 @@ func operatorStakeTx(t *testing.T, k stageBKey, amount, nonce int64) transaction
 // on blk (parent unknown).
 func applyBlock(t *testing.T, blk Block) {
 	t.Helper()
-	if err := processBlockTransfers(blk, Block{}, 0, nil); err != nil {
+	if err := processBlockTransfers(blk, Block{}, AttestationSettlement{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	endOfBlockMaintenance(blk, Block{})
@@ -268,7 +268,7 @@ func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
 		}
 	}
 	blk := operatorBlock(h, a)
-	if err := processBlockTransfers(blk, Block{}, 0, nil); err != nil {
+	if err := processBlockTransfers(blk, Block{}, AttestationSettlement{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	endOfBlockMaintenance(blk, Block{})

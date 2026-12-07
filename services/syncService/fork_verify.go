@@ -110,8 +110,8 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 // and, in the staking snapshot of parent's height, the producer's eligibility,
 // the attesters' authorisation (rule A4, AUD5-3A-5; only when the snapshot
 // is at parent's height, ruling R23) and a lottery that holds
-// on the attestations and fresh nonces that snapshot authorises
-// (blocks.CheckLotteryEvidence).
+// on the attester stake that snapshot authorises - a bonus only on a
+// snapshot at parent's height (blocks.CheckLotteryEvidence, stage 3E).
 // A snapshot more than MinNumberOfBlocksInStake blocks below it is too far to
 // judge eligibility by, and the block is refused.
 //
@@ -150,12 +150,12 @@ func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 			return forkRefused, err
 		}
 	}
-	// The lottery CheckBaseBlock judged counts the fresh nonces among the
-	// oracle proofs by structure; their signers are authorised only in block
-	// application, so one registered key could buy the fork block the full
-	// bonus (AUD5-3A-5 fix round 1, ruling R13). Its lottery must also hold on
-	// the evidence our snapshot authorises - only the lottery: an honest block
-	// may carry an older proof whose signer no longer operates.
+	// The lottery CheckBaseBlock judged allows a block with attestations
+	// the full bonus (the precheck, stage 3E); the real bonus is the attested
+	// share of the eligible stake, settled only in block application, so
+	// unsigned or unauthorised attestations could buy the fork block an
+	// easier draw (AUD5-3A-5 fix round 1, ruling R13). Its lottery must also
+	// hold on the evidence our snapshot authorises - only the lottery.
 	if err, fault := judgeLotteryEvidence(block, parent, snap); fault != nil {
 		noteSyncLocalFault(fault)
 		return forkRefused, fault
@@ -201,8 +201,8 @@ func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
 // authentic branch: authenticBatchHeader (hash, link, transaction list,
 // producer signature) plus the stateless lottery rules - a timestamp after the
 // parent's and not ahead of our clock, the difficulty that follows from the
-// parent's, and a nonce that wins at it, counting only the attestations and
-// fresh nonces we authenticated (lotteryEvidenceHolds) - and a producer eligible in OUR
+// parent's, and a nonce that wins at it, counting only the attester stake we
+// authenticated (lotteryEvidenceHolds) - and a producer eligible in OUR
 // staking snapshot near index-1 (blocks.ProducerEligibleIn). Without that
 // last rule any registered key - Sybil keys over all 255 delegated ids - could
 // sign a long header chain above one eligible fork block. Our snapshot stands
@@ -227,10 +227,11 @@ func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps st
 	return lotteryEvidenceHolds(block, parent, snap)
 }
 
-// lotteryEvidenceHolds is blocks.CheckLotteryEvidence (AUD5-3A-5, DELTA-03):
-// the lottery counting only the attestations and fresh nonces authenticated
-// on our key registry and authorised on snap - never blocks.CheckLottery,
-// which counts them by structure and is sound only in full block validation.
+// lotteryEvidenceHolds is blocks.CheckLotteryEvidence (AUD5-3A-5, DELTA-03;
+// stage 3E): the lottery counting only the attester stake authenticated on
+// our key registry and authorised on snap, a bonus only when snap is at the
+// parent's height - never blocks.CheckLottery, the precheck, which allows
+// any block with attestations the full bonus.
 // A failed read of our registry links nothing and charges nobody (AUD5-3A-3).
 func lotteryEvidenceHolds(block, parent blocks.Block, snap *account.StakingSnapshot) bool {
 	err, fault := judgeLotteryEvidence(block, parent, snap)

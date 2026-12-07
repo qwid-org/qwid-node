@@ -35,7 +35,7 @@ func TestCheckBlockTransfersRejectsPoolBodyWithForeignHash(t *testing.T) {
 		BaseBlock:          BaseBlock{BaseHeader: BaseHeader{Height: 10}, Supply: last.GetBlockSupply() + account.GetReward(last.GetBlockSupply())},
 		TransactionsHashes: []common.Hash{committed},
 	}
-	if _, _, err := CheckBlockTransfers(blk, last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(blk, last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("CheckBlockTransfers accepted a block whose transaction body does not match its hash")
 	}
 }
@@ -71,7 +71,7 @@ func TestCheckBlockTransfersPurgesAllInvalidStakingTransactions(t *testing.T) {
 		txs = append(txs, signedTx(t, k, common.GetDelegatedAccountAddress(5), 0, 9, i))
 	}
 	hashes := pooled(t, txs...)
-	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a block of invalid staking transactions was accepted")
 	}
 	for i, h := range hashes {

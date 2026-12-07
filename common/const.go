@@ -49,20 +49,20 @@ var (
 	NumberWhenWillBan             = 100
 	MinStakingForNode       int64 = 100000000000000
 	MinStakingUser          int64 = 100000000000 // should be 100000000000
-	// Attestations (docs/SPEC_attestation_difficulty.md). Operators of delegated
+	// Attestations (stage 3E design section 1). Operators of delegated
 	// accounts that cannot produce (outside the top 128, below the node
 	// minimum) sign nonces; a block that embeds them gets an easier lottery
-	// threshold and pays them a share of its reward. AttestationSlots == 0
-	// switches the whole mechanism off - the default, so a genesis that does
-	// not set it keeps the former rules and block encoding.
+	// threshold, by the matured stake of the attesting accounts, and pays
+	// them a share of its reward pro rata to that stake. AttestationSlots ==
+	// 0 switches the whole mechanism off - the default, so a genesis that
+	// does not set it keeps the former rules and block encoding. With it on,
+	// it caps the attestations one block carries.
 	AttestationSlots int64 = 0
 	// AttestationProducerPerMille is the producer's share of the block
-	// reward; each embedded attestation is paid
-	// (reward - producer share) / AttestationSlots, the rest is not minted.
+	// reward; the rest is shared by the counting attestations pro rata to
+	// their accounts' matured stake over all attester stake, and what they
+	// do not take is not minted.
 	AttestationProducerPerMille int64 = 900
-	// AttestationBonusDenominator: with a embedded attestations the lottery
-	// threshold is multiplied by 1 + min(a, D)/D - twofold at most.
-	AttestationBonusDenominator int64 = 254
 	// MinStakingForAttester: what a delegated account must hold (matured for
 	// MinNumberOfBlocksInStake blocks) for its operator to attest. 10 QWD.
 	MinStakingForAttester int64 = 1_000_000_000
@@ -578,12 +578,18 @@ func WalletStakeMinimum(intendOperator bool) int64 {
 	return MinStakingUser
 }
 
+// AttestationBonusResolution is the unit of the attestation bonus q (stage
+// 3E section 1.3): q thousandths of the lottery threshold, 0..1000 - the
+// share of all eligible matured stake whose attestations count in the block.
+const AttestationBonusResolution int64 = 1000
+
 // ChainParamsBytes encodes, length-prefixed, the attestation parameters a
 // client needs to decode blocks: the node appends them to its ENCR answer.
+// 24 bytes: slots, producer per mille, attester minimum (stage 3E: the bonus
+// denominator is gone; clients and node ship together).
 func ChainParamsBytes() []byte {
 	b := GetByteInt64(AttestationSlots)
 	b = append(b, GetByteInt64(AttestationProducerPerMille)...)
-	b = append(b, GetByteInt64(AttestationBonusDenominator)...)
 	b = append(b, GetByteInt64(MinStakingForAttester)...)
 	return BytesToLenAndBytes(b)
 }
@@ -600,13 +606,12 @@ func ApplyChainParams(b []byte) error {
 	if err != nil {
 		return fmt.Errorf("chain parameters: %w", err)
 	}
-	if len(v) < 32 {
-		return fmt.Errorf("chain parameters: %d bytes, want 32", len(v))
+	if len(v) < 24 {
+		return fmt.Errorf("chain parameters: %d bytes, want 24", len(v))
 	}
 	AttestationSlots = GetInt64FromByte(v[0:8])
 	AttestationProducerPerMille = GetInt64FromByte(v[8:16])
-	AttestationBonusDenominator = GetInt64FromByte(v[16:24])
-	MinStakingForAttester = GetInt64FromByte(v[24:32])
+	MinStakingForAttester = GetInt64FromByte(v[16:24])
 	return nil
 }
 

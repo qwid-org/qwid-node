@@ -32,6 +32,9 @@ type DelegatedView struct {
 	attester  [256]bool
 	// eligibleStake is the sum of total over the validator ids.
 	eligibleStake int64
+	// eAll is the matured stake of the validators and attesters, eAtt that
+	// of the attesters alone (stage 3E section 1.1: E_all, E_att).
+	eAll, eAtt int64
 }
 
 // viewsBuilt counts NewDelegatedView calls, for the tests.
@@ -98,11 +101,16 @@ func NewDelegatedView(s *[256]StakingAccountsType, height int64) *DelegatedView 
 		v.validator[id] = v.total[id] >= common.MinStakingForNode && v.op[id] != none && rank <= MaxActiveStakingNodes
 		if v.validator[id] {
 			v.eligibleStake += v.total[id]
+			v.eAll += v.matured[id]
 			continue
 		}
 		v.attester[id] = v.op[id] != none &&
 			v.total[id] >= common.MinStakingForAttester &&
 			v.matured[id] >= common.MinStakingForAttester
+		if v.attester[id] {
+			v.eAll += v.matured[id]
+			v.eAtt += v.matured[id]
+		}
 	}
 	return v
 }
@@ -175,4 +183,23 @@ func (v *DelegatedView) EligibleStake() int64 {
 		return 0
 	}
 	return v.eligibleStake
+}
+
+// EAll is E_all of stage 3E section 1.1: the matured stake of every
+// validator and attester account, the producer's own included - the
+// denominator of the attestation bonus.
+func (v *DelegatedView) EAll() int64 {
+	if v == nil {
+		return 0
+	}
+	return v.eAll
+}
+
+// EAtt is E_att of stage 3E section 1.1: the matured stake of every attester
+// account - the denominator of the attestation pay.
+func (v *DelegatedView) EAtt() int64 {
+	if v == nil {
+		return 0
+	}
+	return v.eAtt
 }

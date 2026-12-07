@@ -52,20 +52,27 @@ func ProducerMayTry(lastBlock blocks.Block, height int64) bool {
 		return false
 	}
 	now := common.GetCurrentTimeStampInSecond()
-	// An upper bound of the attestations a candidate would embed - every
-	// stored nonce for this height, unfiltered: a node not winning even with
-	// all of them need not assemble anything. The candidate itself counts
-	// exactly (CreateBlockFromNonceMessage).
-	a := blocks.CandidateAttestationCount(lastBlock, height, common.GetDelegatedAccount(),
-		oracles.GenerateOracleProofs(height), oracles.GenerateAttestations(height))
-	_, _, ok := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, a)
+	// An upper bound of the bonus a candidate could have (ruling R2): the
+	// full bonus while any attestation for this height is stored, none
+	// otherwise - a node not winning even with it need not assemble
+	// anything. The candidate itself settles exactly
+	// (CreateBlockFromNonceMessage).
+	q := int64(0)
+	if common.AttestationsEnabled() && len(oracles.GenerateAttestations(height)) > 0 {
+		q = common.AttestationBonusResolution
+	}
+	_, _, ok := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(), height, now-producerLookbackSeconds, now, q)
 	return ok
 }
 
+// CreateBlockFromNonceMessage builds this node's candidate block on lastBlock
+// and returns it with its attestation settlement - the one block application
+// will compute for it (blocks.BindAttestations), which the caller's own
+// candidate check (CheckOwnCandidate) uses.
 func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	lastBlock blocks.Block,
 	merkleTrie *transactionsPool.MerkleTree,
-	txs []common.Hash) (blocks.Block, error) {
+	txs []common.Hash) (blocks.Block, blocks.AttestationSettlement, error) {
 
 	encryption1 := []byte{}
 	encryption2 := []byte{}
@@ -80,20 +87,20 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		if !bytes.Equal(hashLastBlocktransaction, lastBlock.GetBlockHash().GetBytes()) {
 			ha, err := blocks.LoadHashOfBlock(heightTransaction - 2)
 			if err != nil {
-				return blocks.Block{}, err
+				return blocks.Block{}, blocks.AttestationSettlement{}, err
 			}
-			return blocks.Block{}, fmt.Errorf("last block hash and nonce hash do not match %v %v", ha, hashLastBlocktransaction)
+			return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("last block hash and nonce hash do not match %v %v", ha, hashLastBlocktransaction)
 		}
 		if heightTransaction != heightLastBlocktransaction+1 {
-			return blocks.Block{}, fmt.Errorf("last block height and nonce height do not match")
+			return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("last block height and nonce height do not match")
 		}
 		encryption1, b, err = common.BytesWithLenToBytes(at.GetData().GetOptData()[56:])
 		if err != nil {
-			return blocks.Block{}, err
+			return blocks.Block{}, blocks.AttestationSettlement{}, err
 		}
 		encryption2, b, err = common.BytesWithLenToBytes(b[:])
 		if err != nil {
-			return blocks.Block{}, err
+			return blocks.Block{}, blocks.AttestationSettlement{}, err
 		}
 	}
 
@@ -105,27 +112,32 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// second after the parent's is the only kind offered (audit F3-04).
 	delID, derr := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
 	if derr != nil || !blocks.ProducerStakeMatured(delID, heightTransaction) {
-		return blocks.Block{}, blocks.ErrStakeNotMatured
+		return blocks.Block{}, blocks.AttestationSettlement{}, blocks.ErrStakeNotMatured
 	}
-	// The body's proofs and attestations are chosen first: how many fresh
-	// nonces the block embeds eases its lottery threshold
-	// (docs/SPEC_attestation_difficulty.md), so the winning second depends on
-	// them. Only proofs whose signers still operate their delegated accounts:
+	// The body's proofs and attestations are chosen first: the attester
+	// stake its counting attestations carry eases its lottery threshold
+	// (stage 3E section 1), so the winning second depends on them. Only proofs whose signers still operate their delegated accounts:
 	// a stale one would get every candidate rejected (AuthorizedOracleProofs).
 	// One view of the staking state (the tip's, the candidate's parent) for
 	// every staking question of this candidate (stage 3E section 2).
 	view := account.LiveView(heightTransaction)
 	oracleProofs := blocks.AuthorizedOracleProofsOn(view, oracles.GenerateOracleProofs(heightTransaction), lastBlock)
-	attestations := blocks.AuthorizedAttestationsOn(view, oracles.GenerateAttestations(heightTransaction), lastBlock, delID)
-	attested := blocks.CandidateAttestationCount(lastBlock, heightTransaction, common.GetDelegatedAccount(), oracleProofs, attestations)
+	// The attestations by matured stake, heaviest first, within the slots
+	// and the budget (stage 3E section 1.6), and the settlement validators
+	// will compute for them on the same parent state: the bonus the winning
+	// second is judged with and what the block mints.
+	attestations := blocks.AuthorizedAttestations(view, oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID)
+	settlement, err := blocks.CandidateSettlement(view, lastBlock, heightTransaction, common.GetDelegatedAccount(), attestations)
+	if err != nil {
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
+	}
 	now := common.GetCurrentTimeStampInSecond()
 	blockTimeStamp, diff, won := blocks.WinningSecond(lastBlock, common.GetDelegatedAccount(),
-		heightTransaction, now-producerLookbackSeconds, now, attested)
+		heightTransaction, now-producerLookbackSeconds, now, settlement.Q)
 	if !won {
-		return blocks.Block{}, blocks.ErrNoWinningSecond
+		return blocks.Block{}, blocks.AttestationSettlement{}, blocks.ErrNoWinningSecond
 	}
-	// The producer share plus one slot per embedded attestation.
-	supply := lastBlock.GetBlockSupply() + blocks.MintedReward(account.GetReward(lastBlock.GetBlockSupply()), len(attestations))
+	supply := lastBlock.GetBlockSupply() + settlement.Minted
 	nonceMessage := blocks.NonceMessage(blockTimeStamp, common.GetDelegatedAccount(), lastBlock, heightTransaction)
 	rootMerkleTrie := common.Hash{}
 	rootMerkleTrie.Set(merkleTrie.GetRootHash())
@@ -136,7 +148,7 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// recompute them.
 	priceOracleData, err := blocks.OracleDataFromProofs(oracleProofs)
 	if err != nil {
-		return blocks.Block{}, err
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	totalStaked := view.EligibleStake()
 	priceOracle, err := oracles.PriceFromData(priceOracleData, totalStaked)
@@ -153,7 +165,7 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		if errors.Is(err, ErrRandaoSeedUnavailable) && shouldLogRandaoSeedFailure() {
 			logger.GetLogger().Printf("no block produced at height %d: %v", heightTransaction, err)
 		}
-		return blocks.Block{}, err
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	bb := blocks.BaseBlock{
 		BlockTimeStamp:   blockTimeStamp,
@@ -170,14 +182,14 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	}
 	bodyHash, err := bb.CalcBodyHash()
 	if err != nil {
-		return blocks.Block{}, err
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	// S3-05: commit to the state this block is built on - ours after
 	// lastBlock. Under BlockMutex, so no block is half-applied while hashing.
 	common.BlockMutex.Lock()
 	if common.GetHeight() != lastBlock.GetHeader().Height {
 		common.BlockMutex.Unlock()
-		return blocks.Block{}, fmt.Errorf("height moved to %d while building on %d", common.GetHeight(), lastBlock.GetHeader().Height)
+		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("height moved to %d while building on %d", common.GetHeight(), lastBlock.GetHeader().Height)
 	}
 	stateRoot, err := blocks.ComputeStateRoot(lastBlock.GetHeader().Height)
 	// S4-05: our vote goes into the header only if the proofs in this very
@@ -196,11 +208,11 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		})
 	common.BlockMutex.Unlock()
 	if err != nil {
-		return blocks.Block{}, err
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	if voteFault != nil {
 		noteLocalSigningFault(voteFault)
-		return blocks.Block{}, fmt.Errorf("%w: %w", ErrSigningKeyUnreadable, voteFault)
+		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("%w: %w", ErrSigningKeyUnreadable, voteFault)
 	}
 	bh := blocks.BaseHeader{
 		PreviousHash:     lastBlock.GetBlockHash(),
@@ -225,19 +237,19 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	if serr != nil {
 		// This node's registry could not be read: nothing signed this round.
 		noteLocalSigningFault(serr)
-		return blocks.Block{}, serr
+		return blocks.Block{}, blocks.AttestationSettlement{}, serr
 	}
 	if !ok {
-		return blocks.Block{}, fmt.Errorf("not producing: this node holds no registered key of a live signature scheme")
+		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("not producing: this node holds no registered key of a live signature scheme")
 	}
 	sign, _, err := bh.Sign(signPrimary)
 	if err != nil {
-		return blocks.Block{}, err
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	bh.Signature = sign
 	bhHash, err := bh.CalcHash()
 	if err != nil {
-		return blocks.Block{}, err
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	bb.BaseHeader = bh
 	bb.BlockHeaderHash = bhHash
@@ -249,11 +261,24 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	}
 	hash, err := bl.CalcBlockHash()
 	if err != nil {
-		return blocks.Block{}, err
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	bl.BlockHash = hash
 
-	return bl, nil
+	return bl, settlement, nil
+}
+
+// CheckOwnCandidate is the producer's last check of its own candidate before
+// broadcasting it (stage 3E section 1.5): the exact lottery with the
+// candidate's settlement and the transfers with the supply it mints. nil
+// means validators applying the block on lastBlock's state reach the same
+// verdicts; an error wrapping blocks.ErrLocalStorage is this node's storage.
+func CheckOwnCandidate(bl, lastBlock blocks.Block, tree *transactionsPool.MerkleTree, s blocks.AttestationSettlement) error {
+	if err := blocks.CheckLotteryWeighted(bl, lastBlock, s.Q); err != nil {
+		return err
+	}
+	_, _, err := blocks.CheckBlockTransfers(bl, lastBlock, tree, false, s)
+	return err
 }
 
 func GenerateBlockMessage(bl blocks.Block) message.TransactionsMessage {

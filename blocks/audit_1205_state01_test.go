@@ -96,7 +96,7 @@ func TestRevealFirstBlockStillValid(t *testing.T) {
 	_, reveal, reg := openingPair(t)
 	freshMainPool(t)
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, reveal, reg)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, reveal, reg)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a block ordered reveal, then registration was refused: %v", err)
 	}
 	for _, tx := range []transactionsDefinition.Transaction{reveal, reg} {
@@ -125,7 +125,7 @@ func TestFailingCandidateTransactionDroppedAtOnce(t *testing.T) {
 		if own {
 			bl.BaseBlock.BaseHeader.OperatorAccount = op
 		}
-		if err := processBlockTransfers(bl, last, 0, nil); err == nil {
+		if err := processBlockTransfers(bl, last, AttestationSettlement{}, nil); err == nil {
 			t.Fatal("setup: the registration-first block applied")
 		}
 		readmitted := transactionsPool.PoolsTx.AddTransaction(reveal, reveal.Hash)

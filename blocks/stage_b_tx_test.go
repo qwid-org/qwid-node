@@ -250,7 +250,7 @@ func TestBlockRejectsTransactionOutsideHeightWindow(t *testing.T) {
 	last := parentAt(t, blockHeight-1)
 	check := func(txHeight int64) error {
 		tx := signedTx(t, k, testAddress(0x74), 5, txHeight, txHeight)
-		_, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true)
+		_, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last))
 		return err
 	}
 	if err := check(blockHeight - 1); err != nil {

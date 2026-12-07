@@ -8,40 +8,48 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
-// AUD5-3A-5 (DELTA-03): a header a node acts on before validating its block
-// - linked into a branch, arming the verified-ahead record - counts for its
-// lottery only the attestations and fresh nonces this node authenticated.
-// CheckLottery, consensus code, still counts them by structure.
+// AUD5-3A-5 (DELTA-03), stage 3E section 1.5: a header a node acts on before
+// validating its block - linked into a branch, arming the verified-ahead
+// record - counts for its lottery only the attester stake this node
+// authenticated on its staking snapshot at the parent. CheckLottery, the
+// precheck, allows a block with attestations the full bonus.
 
 const (
 	evidenceParentHeight = int64(200)
 	evidenceStakeHeight  = int64(100)
 	evidenceDifficulty   = int32(1000)
-	evidenceBonusD       = int64(3)
 )
 
-// evidenceSetup: k is registered, attests for accounts 200..204 and operates
-// validator accounts 2..4; the staking snapshot of the parent's height holds
-// that state. The parent is a block at evidenceParentHeight.
+// evidenceAttesterStake is each of the attester accounts 200..204's stake:
+// below the node minimum (so none is a validator), so that the validator
+// account 2 (the node minimum) and the five attesters give E_all = 6 x the
+// node minimum - 5 and a counting attestation about a sixth of the bonus.
+func evidenceAttesterStake() int64 { return common.MinStakingForNode - 1 }
+
+// evidenceSetup: k holds only its primary key (its attestations count),
+// attests for accounts 200..204 and operates validator account 2; the staking
+// snapshot of the parent's height holds that state. The parent is a block at
+// evidenceParentHeight with the current schemes.
 func evidenceSetup(t *testing.T) (stageBKey, Block, *account.StakingSnapshot) {
 	t.Helper()
 	logger.InitLogger()
 	withAttestationsEnabled(t)
-	withBonusDenominator(t, evidenceBonusD)
-	k, _ := headerTestSetup(t)
+	k := primaryOnlyStageBKey(t)
+	saved := transactionsPool.GlobalMerkleTree
+	transactionsPool.InitPermanentTrie()
+	t.Cleanup(func() { transactionsPool.GlobalMerkleTree = saved })
 	initTestStaking()
 	t.Cleanup(initTestStaking)
 	for id := 200; id <= 204; id++ {
-		if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, evidenceStakeHeight, 1, id, true); err != nil {
+		if err := account.Stake(k.addr.GetBytes(), evidenceAttesterStake(), evidenceStakeHeight, 1, id, true); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for id := 2; id <= 4; id++ {
-		if err := account.Stake(k.addr.GetBytes(), common.MinStakingForNode, evidenceStakeHeight, 1, id, true); err != nil {
-			t.Fatal(err)
-		}
+	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForNode, evidenceStakeHeight, 1, 2, true); err != nil {
+		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(evidenceStakeHeight)
 	if err := account.StoreStakingAccounts(evidenceParentHeight); err != nil {
@@ -51,7 +59,8 @@ func evidenceSetup(t *testing.T) (stageBKey, Block, *account.StakingSnapshot) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: evidenceParentHeight}, BlockTimeStamp: 1_700_000_000, Supply: 1_000_000_000_000}}
+	parent := parentAt(t, evidenceParentHeight)
+	parent.BaseBlock.BlockTimeStamp = 1_700_000_000
 	parent.BlockHash, _ = parent.CalcBlockHash()
 	resealParents[parent.BlockHash] = parent
 	if !snap.IsAttester(200, k.addr, evidenceParentHeight+1) || !snap.IsTop128StakingNode(2, k.addr, evidenceParentHeight+1) {
@@ -60,22 +69,32 @@ func evidenceSetup(t *testing.T) (stageBKey, Block, *account.StakingSnapshot) {
 	return k, parent, snap
 }
 
+// evidenceBonus is the bonus n counting attestations of the setup give.
+func evidenceBonus(snap *account.StakingSnapshot, n int64) int64 {
+	if n <= 0 {
+		return 0
+	}
+	return attestationBonus(n*evidenceAttesterStake(), snap.ViewAt(evidenceParentHeight+1).EAll())
+}
+
 // evidenceBlock is k's block on parent stamped with the first second whose
-// ticket wins with exactly need bonus items (with need-1 it loses).
-func evidenceBlock(t *testing.T, k stageBKey, parent Block, need int64) Block {
+// ticket wins with the bonus of exactly need counting attestations (with
+// need-1 it loses).
+func evidenceBlock(t *testing.T, k stageBKey, parent Block, snap *account.StakingSnapshot, need int64) Block {
 	t.Helper()
 	bl := signedTestBlock(t, k, evidenceParentHeight+1, parent, common.Hash{})
 	bl.BaseBlock.BaseHeader.Difficulty = evidenceDifficulty
 	del := bl.GetHeader().DelegatedAccount
+	with, less := evidenceBonus(snap, need), evidenceBonus(snap, need-1)
 	for s := parent.GetBlockTimeStamp() + 1; s < parent.GetBlockTimeStamp()+2_000_000; s++ {
 		ticket := lotteryHash(NonceMessage(s, del, parent, evidenceParentHeight+1))
-		if validProofWithAttestations(ticket, evidenceDifficulty, need) &&
-			(need == 0 || !validProofWithAttestations(ticket, evidenceDifficulty, need-1)) {
+		if validProofWithBonus(ticket, evidenceDifficulty, with) &&
+			(need == 0 || !validProofWithBonus(ticket, evidenceDifficulty, less)) {
 			bl.BaseBlock.BlockTimeStamp = s
 			return bl
 		}
 	}
-	t.Fatalf("no second whose ticket wins with exactly %d bonus items", need)
+	t.Fatalf("no second whose ticket wins with exactly %d counting attestations", need)
 	return bl
 }
 
@@ -106,7 +125,7 @@ func genuineNonce(t *testing.T, k stageBKey, id uint8, parent Block) []byte {
 
 func TestEvidenceIgnoresUnsignedAttestations(t *testing.T) {
 	k, parent, snap := evidenceSetup(t)
-	bl := evidenceBlock(t, k, parent, 3)
+	bl := evidenceBlock(t, k, parent, snap, 3)
 	bl.BaseBlock.Attestations = [][]byte{forgedNonce(t, k, 200, parent), forgedNonce(t, k, 201, parent), forgedNonce(t, k, 202, parent)}
 	bl = resealTestBlock(t, k, bl)
 	if err := CheckLottery(bl, parent); err != nil {
@@ -119,27 +138,26 @@ func TestEvidenceIgnoresUnsignedAttestations(t *testing.T) {
 
 func TestEvidenceIgnoresForgedFreshNonce(t *testing.T) {
 	k, parent, snap := evidenceSetup(t)
-	bl := evidenceBlock(t, k, parent, 3)
-	bl.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent)}
-	bl.BaseBlock.OracleProofs = [][]byte{forgedNonce(t, k, 2, parent)}
+	bl := evidenceBlock(t, k, parent, snap, 3)
+	bl.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent), forgedNonce(t, k, 202, parent)}
 	bl = resealTestBlock(t, k, bl)
 	if err := CheckLottery(bl, parent); err != nil {
 		t.Fatalf("setup: CheckLottery refuses: %v", err)
 	}
 	if err := CheckLotteryEvidence(bl, parent, snap, evidenceParentHeight); err == nil {
-		t.Fatal("a forged fresh nonce completed the bonus")
+		t.Fatal("a forged attestation completed the bonus")
 	}
-	// The same block with the validator's genuine nonce wins.
-	bl.BaseBlock.OracleProofs = [][]byte{genuineNonce(t, k, 2, parent)}
+	// The same block with the attester's genuine nonce wins.
+	bl.BaseBlock.Attestations[2] = genuineNonce(t, k, 202, parent)
 	bl = resealTestBlock(t, k, bl)
 	if err := CheckLotteryEvidence(bl, parent, snap, evidenceParentHeight); err != nil {
-		t.Fatalf("a genuine fresh nonce did not count: %v", err)
+		t.Fatalf("a genuine attestation did not count: %v", err)
 	}
 }
 
 func TestEvidenceCountsAuthenticBonus(t *testing.T) {
 	k, parent, snap := evidenceSetup(t)
-	bl := evidenceBlock(t, k, parent, 3)
+	bl := evidenceBlock(t, k, parent, snap, 3)
 	bl.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent), genuineNonce(t, k, 202, parent)}
 	bl = resealTestBlock(t, k, bl)
 	before, totalsBefore := EvidenceAuthenticationsForTest(), account.SnapshotTotalsComputedForTest()
@@ -154,8 +172,8 @@ func TestEvidenceCountsAuthenticBonus(t *testing.T) {
 	if got := account.SnapshotTotalsComputedForTest() - totalsBefore; got != 1 {
 		t.Fatalf("the snapshot's totals were computed %d times for one header, want 1", got)
 	}
-	// Authentic but not authorised: k is no attester of 205, and a nonce in
-	// OracleProofs for an attester-only account is no validator's.
+	// Authentic but not authorised: k is no attester of 205; and a nonce in
+	// OracleProofs counts for nothing.
 	bl.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent), genuineNonce(t, k, 205, parent)}
 	bl.BaseBlock.OracleProofs = [][]byte{genuineNonce(t, k, 203, parent)}
 	bl = resealTestBlock(t, k, bl)
@@ -177,7 +195,7 @@ func TestEvidenceCountsAuthenticBonus(t *testing.T) {
 
 func TestEvidenceWithoutBonusAuthenticatesNothing(t *testing.T) {
 	k, parent, snap := evidenceSetup(t)
-	bl := evidenceBlock(t, k, parent, 0)
+	bl := evidenceBlock(t, k, parent, snap, 0)
 	bl.BaseBlock.Attestations = [][]byte{
 		genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent), forgedNonce(t, k, 202, parent),
 		genuineNonce(t, k, 203, parent), forgedNonce(t, k, 204, parent),
@@ -194,7 +212,7 @@ func TestEvidenceWithoutBonusAuthenticatesNothing(t *testing.T) {
 
 func TestEvidenceRefusesAlteredBody(t *testing.T) {
 	k, parent, snap := evidenceSetup(t)
-	bl := evidenceBlock(t, k, parent, 3)
+	bl := evidenceBlock(t, k, parent, snap, 3)
 	bl.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent), genuineNonce(t, k, 202, parent)}
 	bl = resealTestBlock(t, k, bl)
 	if err := CheckLotteryEvidence(bl, parent, snap, evidenceParentHeight); err != nil {
@@ -206,7 +224,7 @@ func TestEvidenceRefusesAlteredBody(t *testing.T) {
 		t.Fatalf("an altered attestation list gave %v, want a body-hash refusal", err)
 	}
 	// Even a header that wins without the bonus is refused with an altered body.
-	plain := evidenceBlock(t, k, parent, 0)
+	plain := evidenceBlock(t, k, parent, snap, 0)
 	plain.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent)}
 	plain = resealTestBlock(t, k, plain)
 	plain.BaseBlock.Attestations = nil

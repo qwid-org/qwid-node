@@ -256,7 +256,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			return
 		}
 
-		newBlock, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{transaction},
+		newBlock, settlement, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{transaction},
 			lastBlock,
 			merkleTrie,
 			transactionsHashes)
@@ -273,18 +273,16 @@ func OnMessage(addr [4]byte, m []byte) {
 
 		}
 
-		if newBlock.CheckProofOfSynergy(lastBlock) {
-			_, _, err := blocks.CheckBlockTransfers(newBlock, lastBlock, merkleTrie, false)
-			if err == nil {
-				services.BroadcastBlock(newBlock)
-			} else if errors.Is(err, blocks.ErrLocalStorage) {
-				// Our own storage, not the candidate's transactions.
-				noteNonceLocalFault(err)
-			} else {
-				logger.GetLogger().Println("new block is not valid. Bad transactions included:", err)
-			}
+		// The exact lottery with the candidate's settlement and the
+		// transfers with the supply it mints (stage 3E section 1.5): what
+		// validators judge the block by on this parent.
+		if err := services.CheckOwnCandidate(newBlock, lastBlock, merkleTrie, settlement); err == nil {
+			services.BroadcastBlock(newBlock)
+		} else if errors.Is(err, blocks.ErrLocalStorage) {
+			// Our own storage, not the candidate's transactions.
+			noteNonceLocalFault(err)
 		} else {
-			//logger.GetLogger().Println("new block is not valid")
+			logger.GetLogger().Println("new block is not valid:", err)
 		}
 		return
 	case "rb": //reject block

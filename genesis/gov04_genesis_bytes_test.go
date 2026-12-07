@@ -11,10 +11,10 @@ import (
 )
 
 // internalTestsGenesisHeader is the unsigned genesis header hash and
-// block-0 encryption bytes of the shipped config/genesis.json.
+// block-0 encryption bytes of the genesis test fixture (fixture3E).
 func internalTestsGenesisHeader(t *testing.T) (string, string) {
 	t.Helper()
-	b, err := os.ReadFile("config/genesis.json")
+	b, err := os.ReadFile(fixture3E)
 	if err != nil {
 		t.Fatal(err)
 	}

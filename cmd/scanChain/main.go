@@ -82,7 +82,6 @@ func applyGenesis() (int64, error) {
 		MaxTotalSupply              int64 `json:"max_total_supply"`
 		AttestationSlots            int64 `json:"attestation_slots"`
 		AttestationProducerPerMille int64 `json:"attestation_producer_per_mille"`
-		AttestationBonusDenominator int64 `json:"attestation_bonus_denominator"`
 		MinStakingForAttester       int64 `json:"min_staking_for_attester"`
 	}
 	if err := json.Unmarshal(content, &g); err != nil {
@@ -96,9 +95,6 @@ func applyGenesis() (int64, error) {
 	common.AttestationSlots = g.AttestationSlots
 	if g.AttestationProducerPerMille != 0 {
 		common.AttestationProducerPerMille = g.AttestationProducerPerMille
-	}
-	if g.AttestationBonusDenominator != 0 {
-		common.AttestationBonusDenominator = g.AttestationBonusDenominator
 	}
 	if g.MinStakingForAttester != 0 {
 		common.MinStakingForAttester = g.MinStakingForAttester

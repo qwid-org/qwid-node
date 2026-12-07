@@ -14,7 +14,7 @@ import (
 func TestM10ProducerUsesTheReplacementAttestationAfterARewind(t *testing.T) {
 	logger.InitLogger()
 	withAttestationsEnabled(t)
-	k := registeredStageBKey(t)
+	k := primaryOnlyStageBKey(t) // its single-signed attestation counts (stage 3E)
 	initTestStaking()
 	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true); err != nil {
 		t.Fatal(err)
@@ -34,7 +34,7 @@ func TestM10ProducerUsesTheReplacementAttestationAfterARewind(t *testing.T) {
 	if err := oracles.SaveAttestation(a5, 100, attestationFor(t, k, 5, 100, parent.BlockHash)); err != nil {
 		t.Fatal(err)
 	}
-	if got := AuthorizedAttestations(oracles.GenerateAttestations(100), parent, 100, 1); len(got) != 1 {
+	if got := AuthorizedAttestations(account.LiveView(100), oracles.GenerateAttestations(100), parent, 100, 1); len(got) != 1 {
 		t.Fatalf("the producer embeds %d attestations, want the replacement", len(got))
 	}
 }

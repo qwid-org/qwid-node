@@ -143,12 +143,12 @@ func TestRegistryFaultAtEveryBlocksEntryPoint(t *testing.T) {
 			stop := failReadsFor(t, p)
 			require.NotPanics(t, func() {
 				require.Empty(t, AuthorizedOracleProofs([][]byte{proof.GetBytes()}, parent), "fault on %s", p)
-				require.Empty(t, AuthorizedAttestations([][]byte{att}, parent, 102, 1), "fault on %s", p)
+				require.Empty(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1), "fault on %s", p)
 			}, "a registry fault on %s escaped the producer's proof filters", p)
 			stop()
 		}
 		require.Len(t, AuthorizedOracleProofs([][]byte{proof.GetBytes()}, parent), 1, "control")
-		require.Len(t, AuthorizedAttestations([][]byte{att}, parent, 102, 1), 1, "control")
+		require.Len(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1), 1, "control")
 	})
 }
 
@@ -474,14 +474,14 @@ func TestRegistryFaultInsideTheTransactionPassMarksNothing(t *testing.T) {
 			hits.Add(1)
 			return true
 		})
-		_, _, err := CheckBlockTransfers(bl, c.parent, tree, true)
+		_, _, err := CheckBlockTransfers(bl, c.parent, tree, true, NoAttestationSettlement(c.parent))
 		restore()
 		require.NotZero(t, hits.Load(), "%s: the fault never fired (err %v)", at.what, err)
 		require.ErrorIs(t, err, ErrLocalStorage, at.what)
 		requireNothingMarked(at.what)
 	}
 
-	_, _, err = CheckBlockTransfers(bl, c.parent, tree, true)
+	_, _, err = CheckBlockTransfers(bl, c.parent, tree, true, NoAttestationSettlement(c.parent))
 	require.Error(t, err, "control: the block with an unpayable transfer passed")
 	require.False(t, errors.Is(err, ErrLocalStorage), "control: a local fault without one: %v", err)
 	require.True(t, transactionsDefinition.CheckFromDBPoolTx(common.BadTransactionDBPrefix[:], unpayable.Hash.GetBytes()),

@@ -231,7 +231,7 @@ func TestBlockRegisteringOneKeyTwiceIsRefused(t *testing.T) {
 		t.Fatal("each registration alone must verify against the parent")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, first, second)...), last, nil, true); err == nil ||
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, first, second)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 		!strings.Contains(err.Error(), "an earlier transaction") {
 		t.Fatalf("a block registering one key in two transactions was not refused for it: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestBlockRegisteringOneKeyTwiceIsRefused(t *testing.T) {
 	if len(kept) != 1 || kept[0].Hash != first.Hash {
 		t.Fatalf("the producer filter kept %d registrations of one key, want the first only", len(kept))
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, first.Hash), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, first.Hash), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a block registering the key once was refused: %v", err)
 	}
 }
@@ -258,7 +258,7 @@ func TestTwoOpeningsOfOneKeyInABlockAreRefused(t *testing.T) {
 		t.Fatal("each opening alone must verify against the parent")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, owners, forged)...), last, nil, true); err == nil ||
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, owners, forged)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 		!strings.Contains(err.Error(), "an earlier transaction") {
 		t.Fatalf("a block with two openings of one key was not refused for it: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestCommitmentChangeIsNoRegistration(t *testing.T) {
 		t.Fatal("a commitment change counts as a registration of its key")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, change(1), change(2))...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, change(1), change(2))...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("two commitment changes were refused as registrations of one key: %v", err)
 	}
 }
@@ -312,7 +312,7 @@ func TestCommittedSpareAndVouchedOfOneKeyInABlock(t *testing.T) {
 		t.Fatal("setup: each registration alone must verify against the parent")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, pure, vouched)...), last, nil, true); err == nil ||
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, pure, vouched)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 		!strings.Contains(err.Error(), "an earlier transaction") {
 		t.Fatalf("a block registering the committed spare twice was not refused for it: %v", err)
 	}

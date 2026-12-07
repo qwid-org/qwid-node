@@ -8,35 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestMinimalHashProof(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-
-	t.Run("difficulty zero gives max proof", func(t *testing.T) {
-		proof := minimalHashProof(0)
-		assert.Equal(t, 128.0, proof)
-	})
-
-	t.Run("proof decreases as difficulty increases", func(t *testing.T) {
-		proof1 := minimalHashProof(10)
-		proof2 := minimalHashProof(100)
-		assert.Greater(t, proof1, proof2)
-	})
-
-	t.Run("proof at max difficulty is less than 128", func(t *testing.T) {
-		proof := minimalHashProof(0xff00)
-		assert.Less(t, proof, 128.0)
-	})
-
-	t.Run("difficulty multiplier affects result", func(t *testing.T) {
-		// difficulty/10 / DifficultyMultiplier (10) = difficulty/100
-		// hashProof = 128 - difficulty/100
-		proof := minimalHashProof(1000)
-		expected := 128.0 - float64(1000/10)/float64(common.DifficultyMultiplier)
-		assert.Equal(t, expected, proof)
-	})
-}
-
 func TestAdjustDifficulty(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()

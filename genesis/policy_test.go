@@ -46,7 +46,7 @@ func TestGenesisPolicyMakesTheRecipientEscrowFromHeightZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer trie.Destroy()
-	if _, err := blocks.ProcessBlockTransfers(bl, bl, account.GetReward(common.InitSupply), trie); err != nil {
+	if _, err := blocks.ProcessBlockTransfers(bl, bl, blocks.GenesisSettlement(account.GetReward(common.InitSupply)), trie); err != nil {
 		t.Fatal(err)
 	}
 	acc, ok := account.GetAccountByAddressBytes(hot.GetBytes())

@@ -50,7 +50,7 @@ func TestSecondCancellationInALaterBlock(t *testing.T) {
 	}
 
 	last := parentAt(t, 100)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, second)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, second)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a block carrying a cancellation of a transfer no longer pending passed the check")
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{second}, 101); len(kept) != 0 {

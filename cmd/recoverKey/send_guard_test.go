@@ -146,7 +146,7 @@ func TestRecoverKeySendsNothingUntilTheNodeConfirmsTheFileTag(t *testing.T) {
 }
 
 // resolveChainTagFromFileForTest runs resolveChainTag as main does when no
-// node answers at start, with the shipped genesis.json.
+// node answers at start, with the genesis test fixture (shippedGenesis).
 func resolveChainTagFromFileForTest(t *testing.T) ([32]byte, error) {
 	t.Helper()
 	noNode := func() error { return errors.New("node unreachable") }

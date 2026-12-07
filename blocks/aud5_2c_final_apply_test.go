@@ -89,7 +89,7 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 			},
 			BlockTimeStamp:   parent.GetBlockTimeStamp() + 10,
 			RewardPercentage: 100,
-			Supply:           parent.GetBlockSupply() + MintedReward(account.GetReward(parent.GetBlockSupply()), 0),
+			Supply:           parent.GetBlockSupply() + NoAttestationSettlement(parent).Minted,
 			PriceOracle:      parent.BaseBlock.PriceOracle,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},

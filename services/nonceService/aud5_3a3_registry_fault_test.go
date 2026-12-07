@@ -404,7 +404,8 @@ func TestSigningFaultSignsNothing(t *testing.T) {
 	tip := c.stored[len(c.stored)-1]
 	nonce, _ := c.ownNonce()
 	create := func() (blocks.Block, error) {
-		return services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, tip, nil, nil)
+		bl, _, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, tip, nil, nil)
+		return bl, err
 	}
 	if bl, err := create(); err != nil || len(bl.GetHeader().Signature.GetBytes()) == 0 {
 		t.Fatalf("setup: without the fault no signed block was built: %v", err)

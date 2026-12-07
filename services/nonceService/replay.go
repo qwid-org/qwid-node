@@ -187,8 +187,8 @@ func nonceBuiltOn(optData, tipHash []byte) bool {
 // admitNonce decides, after a nonce's signature and its sender's role were
 // checked, whether to act on it. A nonce of another node built on a parent
 // other than our tip - validator or attester - is dropped first (AUD-M10):
-// it can never count in our next block (attestations and the fresh oracle
-// proofs of attestationCount must be on the block's parent), and claiming
+// it can never count in our next block (attestations and oracle proofs
+// must be on the block's parent), and claiming
 // its replay slots refused the same node's nonce on our tip for the same
 // height, and SaveOracleProof/SaveAttestation kept the stale one. The sender
 // is not penalised - honest nodes on a competing tip send these. Our own

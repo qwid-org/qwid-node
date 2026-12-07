@@ -88,6 +88,8 @@ type Genesis struct {
 	// absent attestation_slots leaves attestations off.
 	AttestationSlots            int64 `json:"attestation_slots,omitempty"`
 	AttestationProducerPerMille int64 `json:"attestation_producer_per_mille,omitempty"`
+	// No longer read (stage 3E: the bonus is stake-weighted); the field is
+	// removed with the other dead fields in Task 11 (ruling R1).
 	AttestationBonusDenominator int64 `json:"attestation_bonus_denominator,omitempty"`
 	MinStakingForAttester       int64 `json:"min_staking_for_attester,omitempty"`
 }
@@ -998,7 +1000,7 @@ func InitGenesis(processTransactions bool) {
 
 		}
 		reward := account.GetReward(common.InitSupply)
-		_, err = blocks.ProcessBlockTransfers(genesisBlock, genesisBlock, reward, merkleTrie)
+		_, err = blocks.ProcessBlockTransfers(genesisBlock, genesisBlock, blocks.GenesisSettlement(reward), merkleTrie)
 		if err != nil {
 			logger.GetLogger().Fatalf("cannot process transactions in genesis block %v", err)
 		}
@@ -1182,9 +1184,6 @@ func validateAttestationParams(g Genesis) error {
 	if g.AttestationProducerPerMille <= 0 || g.AttestationProducerPerMille > 1000 {
 		return fmt.Errorf("attestation_producer_per_mille %d must be in 1..1000", g.AttestationProducerPerMille)
 	}
-	if g.AttestationBonusDenominator <= 0 {
-		return fmt.Errorf("attestation_bonus_denominator %d must be positive", g.AttestationBonusDenominator)
-	}
 	if g.MinStakingForAttester <= 0 {
 		return fmt.Errorf("min_staking_for_attester %d must be positive", g.MinStakingForAttester)
 	}
@@ -1198,9 +1197,6 @@ func applyAttestationParams(g Genesis) {
 	common.AttestationSlots = g.AttestationSlots
 	if g.AttestationProducerPerMille != 0 {
 		common.AttestationProducerPerMille = g.AttestationProducerPerMille
-	}
-	if g.AttestationBonusDenominator != 0 {
-		common.AttestationBonusDenominator = g.AttestationBonusDenominator
 	}
 	if g.MinStakingForAttester != 0 {
 		common.MinStakingForAttester = g.MinStakingForAttester

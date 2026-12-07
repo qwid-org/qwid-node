@@ -23,7 +23,7 @@ func TestSpendThenMaxStakeCreatesNoCoins(t *testing.T) {
 	last := parentAt(t, 99)
 	spend := signedTx(t, k, testAddress(0x93), balance-100_000, 99, 1) // fee 100_000 leaves 0
 	stake := signedTx(t, k, common.GetDelegatedAccountAddress(1), math.MaxInt64, 99, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, spend, stake)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, spend, stake)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("the block check accepted a spend of the whole balance followed by a stake of MaxInt64")
 	}
 }
@@ -36,7 +36,7 @@ func TestMaxInt64TransferRefusedByBlockCheck(t *testing.T) {
 	fundWith(k.addr, 50_000)
 	last := parentAt(t, 99)
 	tx := signedTx(t, k, testAddress(0x94), math.MaxInt64, 99, 1) // fee 100_000
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("the block check accepted a transfer of MaxInt64 from a balance of 50_000")
 	}
 }
