@@ -37,8 +37,12 @@ var (
 const producerLookbackSeconds = 5
 
 // ProducerMayTry reports whether this node holds a winning ticket for height
-// now - the cheap check before a candidate block is assembled.
+// now - the cheap check before a candidate block is assembled. Never while a
+// fork rewind holds own production (ProductionHeld, AUD5-3A-4).
 func ProducerMayTry(lastBlock blocks.Block, height int64) bool {
+	if ProductionHeld(time.Now()) {
+		return false
+	}
 	w := wallet.GetActiveWallet()
 	if w == nil {
 		return false

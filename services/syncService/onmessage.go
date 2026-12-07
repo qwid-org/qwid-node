@@ -821,7 +821,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		if indices[len(indices)-1] == h && !forkAnswer && betterTipAtOurHeight(blcks[len(blcks)-1], h) {
 			logger.GetLogger().Printf("block %d from %s wins over ours at equal height - rewinding one block to take it",
 				h, tcpip.PeerLabel(addr))
-			services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes(), ForkHeight: h})
+			// A refused rewind touched nothing: the fork is abandoned, the
+			// node goes on at h (AUD5-3A-4, never a stop).
+			_ = services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes(), ForkHeight: h})
 			return
 		}
 		if indices[len(indices)-1] <= h && !forkAnswer {
@@ -898,7 +900,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				if err != nil {
 					services.AdjustShiftInPastInReset(hmax)
 					common.ShiftToPastMutex.RLock()
-					services.ResetAccountsAndBlocksSync(index - common.ShiftToPastInReset)
+					// Nothing was applied here: a refused rewind leaves the
+					// state intact and is never a stop (AUD5-3A-4).
+					_ = services.ResetAccountsAndBlocksSync(index - common.ShiftToPastInReset)
 					common.ShiftToPastMutex.RUnlock()
 					logger.GetLogger().Println("cannot load block hash at index", index, "- reset done")
 					return
@@ -929,7 +933,11 @@ func OnMessage(addr [4]byte, m []byte) {
 							tcpip.PeerLabel(addr), index, peerTip, h)
 						return
 					}
-					services.RewindForFork(index-1, adopt)
+					if !services.RewindForFork(index-1, adopt) {
+						// Refused before anything was touched: the state is
+						// intact, the fork abandoned (AUD5-3A-4).
+						return
+					}
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
 				case forkDeeper:
 					ev := evidenceFrom(blcks, indices, i, carried)
@@ -1349,12 +1357,15 @@ func OnMessage(addr [4]byte, m []byte) {
 					requestMissingTxs(addr, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.
-				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
+				// A refused reset after a state change stops the node
+				// (AUD5-3A-4); nothing of the batch is stored after it.
+				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fundsErr)
 				return
 			}
 			if storeErr != nil {
 				logger.GetLogger().Printf("ERROR: Failed to store block %d: %v", index, storeErr)
-				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
+				// The block was applied: always a state change.
+				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fmt.Errorf("storing the block: %w", storeErr))
 				return
 			}
 

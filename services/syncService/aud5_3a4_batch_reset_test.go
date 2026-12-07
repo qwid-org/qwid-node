@@ -1,0 +1,135 @@
+package syncServices
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/services"
+	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/transactionsPool"
+)
+
+// AUD5-3A-4 (design sections 2 and 3) on the sync path.
+
+// The batch half of TestBatchAndKeptSuffixRefusedResetFatal (the kept
+// suffix half is in services): a block of the batch whose application fails
+// after changing the state, with the reset to its parent refused, stops the
+// node and nothing of the batch is persisted; a failure before any state
+// change does not stop it.
+func TestBatchAndKeptSuffixRefusedResetFatal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		fatal bool
+	}{
+		{"after the state changed", fmt.Errorf("supply"), true},
+		{"before any state change", fmt.Errorf("%w: sig", blocks.ErrNothingApplied), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+			withN01Node(t)
+			withFreshMissingTx(t)
+			withN01Clock(t)
+			if statistics.GetStatsManager() == nil {
+				statistics.InitStatsManager()
+			}
+			var fatal []string
+			savedFatal := blocks.EVMStateFatal
+			blocks.EVMStateFatal = func(m string) { fatal = append(fatal, m) }
+			t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+
+			holder := [common.AddressLength]byte{1, 2, 3}
+			saved := applyBlockFunds
+			applyBlockFunds = func(bl *blocks.Block, _ blocks.Block, _ *transactionsPool.MerkleTree, _ bool) error {
+				if bl.GetHeader().Height != 63 {
+					return nil
+				}
+				if blocks.StateChanged(tc.err) {
+					account.SetBalance(holder, 0) // the block's partial effect
+				}
+				t.Cleanup(blocks.FailStateCommitReadForTest(func(int64) error { return errors.New("injected SC read fault") }))
+				return tc.err
+			}
+			t.Cleanup(func() { applyBlockFunds = saved })
+
+			batch := h2Branch(t, k, chain[60], 5, 0) // 61..65
+			recordHeaderRequest(requestedPeer, 60, 70)
+			OnMessage(requestedPeer, shMessage(heightsFrom(60, 6), append([]blocks.Block{chain[60]}, batch...)))
+
+			if tc.fatal {
+				if len(fatal) != 1 || !strings.HasPrefix(fatal[0], "FATAL: the state could not be reset to height 62 ") ||
+					!strings.Contains(fatal[0], "after a failed block: supply") || !strings.HasSuffix(fatal[0], blocks.EVMStateFatalStep) {
+					t.Fatalf("fatal stops: %q", fatal)
+				}
+			} else if len(fatal) != 0 {
+				t.Fatalf("a refused reset with the state intact stopped the node: %q", fatal)
+			}
+			for h := int64(61); h <= 65; h++ {
+				if batchSCStored(t, h) {
+					t.Fatalf("height %d of the failed batch is a persist point", h)
+				}
+			}
+		})
+	}
+}
+
+// Review Focus 3: the node whose tip wins the equal-height order receives
+// the losing block: it does not rewind and never holds its production; the
+// node that receives the winning block rewinds, holds, and the hold ends
+// when the adopted branch reaches the required height.
+func TestEqualHeightWinnerNeverHolds(t *testing.T) {
+	chain, batch, k := withSyncedBatch(t)
+	ours := batch[4]
+	rival := func(wins bool) blocks.Block {
+		for s := byte(1); s < 200; s++ {
+			r := ours
+			seed := bytes.Repeat([]byte{s}, 32)
+			r.BaseBlock.RandCommit, r.BaseBlock.RandMix, r.BaseBlock.RandOracle = blocks.RandaoFields(batch[3], 65, nil, seed)
+			sealH2Block(t, k, &r)
+			if blocks.BetterAtEqualHeight(r, ours, batch[3]) == wins {
+				return r
+			}
+		}
+		t.Fatalf("no competing block with wins=%v", wins)
+		return blocks.Block{}
+	}
+	t.Cleanup(func() { services.RestoreKeptSuffixIfDue(time.Now()) })
+
+	loser := rival(false)
+	recordHeaderRequest(requestedPeer, 65, 75)
+	OnMessage(requestedPeer, shMessage([]int64{65}, []blocks.Block{loser}))
+	if h := common.GetHeight(); h != 65 {
+		t.Fatalf("the winner moved to %d on a losing block", h)
+	}
+	if services.HasKeptSuffix() {
+		t.Fatal("the winner rewound for a losing block")
+	}
+	if services.ProductionHeld(time.Now()) {
+		t.Fatal("the winner of the equal-height order holds its production")
+	}
+
+	winner := rival(true)
+	recordHeaderRequest(requestedPeer, 65, 75)
+	OnMessage(requestedPeer, shMessage([]int64{65}, []blocks.Block{winner}))
+	if h := common.GetHeight(); h >= 65 {
+		t.Fatalf("the loser did not rewind (height %d)", h)
+	}
+	if !services.ProductionHeld(time.Now()) {
+		t.Fatal("the loser of the equal-height order produces while it adopts the branch")
+	}
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 6), []blocks.Block{chain[60], batch[0], batch[1], batch[2], batch[3], winner}))
+	if h := common.GetHeight(); h != 65 {
+		t.Fatalf("the branch with the winning tip: height %d, want 65", h)
+	}
+	if services.ProductionHeld(time.Now()) {
+		t.Fatal("the hold outlived the required height")
+	}
+}

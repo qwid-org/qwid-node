@@ -314,9 +314,14 @@ func canProduce() bool {
 // mayEmitNonce: a node that is behind, syncing, or neither a registered,
 // staked producer nor a registered attester must not emit nonces - neither in
 // the send loop nor as a reply (S2-09). An attester's nonce is an attestation
-// (docs/SPEC_attestation_difficulty.md).
+// (docs/SPEC_attestation_difficulty.md). Nor while a fork rewind holds own
+// production (services.ProductionHeld, AUD5-3A-4): no own nonce, attestations
+// included (ruling R4).
 func mayEmitNonce() bool {
 	if common.IsBehindNetwork() || common.IsSyncing.Load() {
+		return false
+	}
+	if services.ProductionHeld(time.Now()) {
 		return false
 	}
 	return canEmit()

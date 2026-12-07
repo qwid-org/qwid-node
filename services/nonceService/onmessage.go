@@ -3,6 +3,7 @@ package nonceServices
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -606,9 +607,10 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 	if err != nil {
 		// Locked variant: common.BlockMutex is held for this whole case.
 		// A local storage fault (blocks.ErrLocalStorage) is not the
-		// block's: nothing here marks it or penalises the peer.
-		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		// block's: nothing here marks it or penalises the peer. A refused
+		// reset after a state change stops the node (AUD5-3A-4).
 		logger.GetLogger().Println("check transfer transactions in block fails", err)
+		services.ResetAfterFailedBlockLocked(lastBlock.GetHeader().Height, err)
 		return false
 	}
 	// The production commit of a live block (shared with the wired test
@@ -617,7 +619,8 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 	if err := blocks.CommitLiveBlock(newBlock); err != nil {
 		logger.GetLogger().Println(err)
 		logger.GetLogger().Println("cannot store block")
-		services.ResetAccountsAndBlocksSyncLocked(lastBlock.GetHeader().Height)
+		// The block was applied: always a state change.
+		services.ResetAfterFailedBlockLocked(lastBlock.GetHeader().Height, fmt.Errorf("committing the block: %w", err))
 		return false
 	}
 	common.SetHeight(h + 1)

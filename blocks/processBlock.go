@@ -1253,7 +1253,19 @@ const slowApplyThreshold = 300 * time.Millisecond
 // token lookup that failed) is returned wrapped in ErrLocalStorage: the
 // caller resets to the parent like for any error, but must not treat the
 // block as invalid, ban-count its transactions or penalise its peer.
+//
+// An error from before the first state change - the header signature and
+// the state root, a local fault or a panic there included - wraps
+// ErrNothingApplied (AUD5-3A-4): the state is still the parent's
+// (StateChanged is false). Everything after the state root counts as
+// state-changing (conservative, ruling R3).
 func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) (err error) {
+	var mutating bool
+	defer func() {
+		if err != nil && !mutating {
+			err = markNothingApplied(err)
+		}
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			height := int64(-1)
@@ -1273,10 +1285,13 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 			err = fmt.Errorf("panic in block application at height %d: %v: CheckBlockAndTransferFunds", height, r)
 		}
 	}()
-	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync)
+	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync, &mutating)
 }
 
-func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) error {
+// checkBlockAndTransferFunds sets *mutating once it passes the last check
+// that changes nothing (the state root); from there on a failure may have
+// changed the state.
+func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool, mutating *bool) error {
 
 	applyStart := time.Now()
 	var tStakeDep, tTransfers, tSC, tSupply, tPubKeys, tHeader, tProcess, tTxStore time.Duration
@@ -1314,6 +1329,9 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := VerifyStateRoot(*newBlock); err != nil {
 		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
+	// The mutation mark (AUD5-3A-4): every failure from here on may leave
+	// the state half applied.
+	*mutating = true
 	tHeader = time.Since(phase)
 
 	// Stake-snapshot-dependent checks, run against the parent (height-1) state

@@ -148,16 +148,21 @@ func consistentRewindTarget(height int64) int64 {
 // block persist the rewound state under its own height, which desynchronises
 // balances from the fee ledger permanently. Callers that already hold
 // common.BlockMutex must use ResetAccountsAndBlocksSyncLocked instead.
-func ResetAccountsAndBlocksSync(height int64) {
+//
+// It reports false when the rewind was refused, which happens only before it
+// touched anything: the state is the one it was called on (AUD5-3A-4). A
+// rewind that fails past its checks stops the node itself (EVMStateFatal) -
+// with a test's hook that returns, true: that stop was already reported.
+func ResetAccountsAndBlocksSync(height int64) bool {
 	common.BlockMutex.Lock()
 	defer common.BlockMutex.Unlock()
-	ResetAccountsAndBlocksSyncLocked(height)
+	return ResetAccountsAndBlocksSyncLocked(height)
 }
 
 // ResetAccountsAndBlocksSyncLocked is ResetAccountsAndBlocksSync for callers that
 // already hold common.BlockMutex.
-func ResetAccountsAndBlocksSyncLocked(height int64) {
-	resetAccountsAndBlocksSyncLocked(height, nil)
+func ResetAccountsAndBlocksSyncLocked(height int64) bool {
+	return resetAccountsAndBlocksSyncLocked(height, nil) != resetRefused
 }
 
 // rewindAtStartup is ResetAccountsAndBlocksSync for start-up: it reports
@@ -167,19 +172,31 @@ func ResetAccountsAndBlocksSyncLocked(height int64) {
 func rewindAtStartup(height int64) (int64, bool) {
 	common.BlockMutex.Lock()
 	defer common.BlockMutex.Unlock()
-	if !resetAccountsAndBlocksSyncLocked(height, nil) {
+	if resetAccountsAndBlocksSyncLocked(height, nil) != resetDone {
 		return -1, false
 	}
 	return common.GetHeight(), true
 }
 
+// resetOutcome is how a rewind ended.
+type resetOutcome int
+
+const (
+	// resetDone: the node stands at the rewind's target.
+	resetDone resetOutcome = iota
+	// resetRefused: refused before anything was touched; the state is the
+	// one the rewind was called on.
+	resetRefused
+	// resetFatal: failed past its checks; EVMStateFatal was called (it
+	// returns only under a test's hook).
+	resetFatal
+)
+
 // resetAccountsAndBlocksSyncLocked is the rewind. adopt is set by a fork
 // rewind (RewindForFork): the removed blocks are kept until the adopted
 // branch passes the old height (forkSuffix.go). Every rewind below a kept
-// record's fork point extends the record first. It reports whether the
-// node now stands at the rewind's target (false: refused, or a fatal stop
-// that a test's EVMStateFatal returned from).
-func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
+// record's fork point extends the record first.
+func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOutcome {
 	logger.GetLogger().Println("reset to ", height)
 	if height < 0 {
 		logger.GetLogger().Println("try to reset from negative height")
@@ -194,7 +211,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 		logger.GetLogger().Println("no restorable accounts snapshot at or below height", height,
 			"- cannot rewind, staying in sync mode")
 		common.IsSyncing.Store(true)
-		return false
+		return resetRefused
 	}
 	if target != height {
 		logger.GetLogger().Println("no state snapshot at height", height, "- rewinding to", target, "instead")
@@ -209,7 +226,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 		logger.GetLogger().Println("cannot read the signature schemes of block", height, ":", err,
 			"- cannot rewind, staying in sync mode")
 		common.IsSyncing.Store(true)
-		return false
+		return resetRefused
 	}
 	// Stage 2D: every refusal before anything is touched - the native
 	// snapshots load and the EVM store reaches the target - was decided by
@@ -227,17 +244,17 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 	}
 	if err := account.LoadAccounts(height); err != nil {
 		fatal("loading the accounts", err)
-		return false
+		return resetFatal
 	}
 	if err := account.LoadStakingAccounts(height); err != nil {
 		fatal("loading the staking accounts", err)
-		return false
+		return resetFatal
 	}
 	// DEX state comes back with everything else; the loader falls back to
 	// the newest snapshot at or below the target (QWID-2026-12).
 	if err := account.LoadDexAccounts(height); err != nil {
 		fatal("loading the DEX accounts", err)
-		return false
+		return resetFatal
 	}
 
 	ha, err := account.LastHeightStoredInAccounts()
@@ -271,7 +288,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 			from = fmt.Sprint(re.From)
 		}
 		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind of the EVM state from E %s to %d failed after the native loads: %v", from, height, err) + blocks.EVMStateFatalStep)
-		return false
+		return resetFatal
 	}
 
 	for i := hb; i > height; i-- {
@@ -288,7 +305,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 	// fatal, as every failure of a rewind past its checks (AUD5-3A-1).
 	if err := blocks.UnregisterPubKeysAboveHeight(height, top); err != nil {
 		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind to %d failed after the native loads: cannot undo the key registrations above it: %v", height, err) + blocks.EVMStateFatalStep)
-		return false
+		return resetFatal
 	}
 	// The escrow and multisig pools come back to the target with the rest of
 	// the state (F3-07).
@@ -341,5 +358,5 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 
 	common.SetHeight(height)
 	logger.GetLogger().Println("reset to ", height, " is successful")
-	return true
+	return resetDone
 }
