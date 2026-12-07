@@ -145,30 +145,44 @@ func RewindEVMState(target int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	e := State.Height()
+	fail := func(err error) error { return &EVMRewindError{From: e, Target: target, err: err} }
 	evmRoot, undone, err := State.PrepareRewind(target)
 	if err != nil {
-		return fmt.Errorf("rewind of the EVM state from %d to %d: %w", e, target, err)
+		return fail(fmt.Errorf("rewind of the EVM state from %d to %d: %w", e, target, err))
 	}
 	root, err := computeStateRootLocked(target)
 	if err != nil {
 		_ = State.Discard()
-		return fmt.Errorf("rewind from %d to %d: %w", e, target, err)
+		return fail(fmt.Errorf("rewind from %d to %d: %w", e, target, err))
 	}
 	want, err := database.MainDB.Get(stateCommitKey(target))
 	if err != nil || !bytes.Equal(want, root.GetBytes()) {
 		_ = State.Discard()
-		return fmt.Errorf("rewind from %d to %d: state root %x (evmRoot %x) does not match SC %x (%v)",
-			e, target, root.GetBytes(), evmRoot.GetBytes(), want, err)
+		return fail(fmt.Errorf("rewind from %d to %d: state root %x (evmRoot %x) does not match SC %x (%v)",
+			e, target, root.GetBytes(), evmRoot.GetBytes(), want, err))
 	}
 	deletes := make([][]byte, 0, len(undone))
 	for _, h := range undone {
 		deletes = append(deletes, stateCommitKey(h))
 	}
 	if err := State.CommitRewind(target, deletes); err != nil {
-		return fmt.Errorf("rewind from %d to %d (evmRoot %x): %w", e, target, evmRoot.GetBytes(), err)
+		return fail(fmt.Errorf("rewind from %d to %d (evmRoot %x): %w", e, target, evmRoot.GetBytes(), err))
 	}
 	return nil
 }
+
+// EVMRewindError is every error of RewindEVMState. From is the store's E
+// read BEFORE the rewind, while the store was sound: after a failed
+// CommitRewind the store is broken and State.Height() may name a height the
+// database no longer holds (store contract 1), so a caller reporting the
+// failure takes E from here.
+type EVMRewindError struct {
+	From, Target int64
+	err          error
+}
+
+func (e *EVMRewindError) Error() string { return e.err.Error() }
+func (e *EVMRewindError) Unwrap() error { return e.err }
 
 // EVMRootAt is the evmRoot the store holds for the persist point height.
 func EVMRootAt(height int64) (common.Hash, error) {

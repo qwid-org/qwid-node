@@ -262,10 +262,15 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) bool {
 	// store goes back through its undo records and must reproduce SC+height
 	// over the native state just loaded.
 	if err := blocks.RewindEVMState(height); err != nil {
-		blocks.StateMutex.Lock()
-		e := blocks.State.Height()
-		blocks.StateMutex.Unlock()
-		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind of the EVM state to %d (E %d) failed after the native loads: %v", height, e, err))
+		// The pre-rewind E comes from the error: after a failed commit
+		// the store is broken and its Height() is not to be read (store
+		// contract 1, final review m-4).
+		from := "unknown"
+		var re *blocks.EVMRewindError
+		if errors.As(err, &re) {
+			from = fmt.Sprint(re.From)
+		}
+		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind of the EVM state from E %s to %d failed after the native loads: %v", from, height, err))
 		return false
 	}
 

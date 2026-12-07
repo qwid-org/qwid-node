@@ -2,12 +2,14 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/internal/wiredchain"
 	"github.com/qwid-org/qwid-node/logger"
@@ -151,4 +153,23 @@ func TestStartUpGenesisReadErrorStops(t *testing.T) {
 	h, err = checkMainChain()
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, h, int64(0))
+}
+
+// Stage 2D final review m-4: the rewind's FATAL message names the E the
+// store had BEFORE the rewind, taken from RewindEVMState's error
+// (blocks.EVMRewindError) - never State.Height() read after the store broke
+// (store contract 1). Here the rewind batch is written and its commit still
+// reports an error: the store is broken, the database is at the target.
+func TestRewindFatalNamesThePreRewindE(t *testing.T) {
+	r := newWiredRun(t, 4)
+	fatal := recordFatal(t)
+	ran := faultOnce(t, stateDB.RewindBatchTag, database.BatchFaultAfterWrite)
+
+	ResetAccountsAndBlocksSync(r.P)
+
+	require.True(t, ran(), "the rewind batch never reached the fault hook")
+	require.Len(t, *fatal, 1)
+	msg := (*fatal)[0]
+	want := fmt.Sprintf("from E %d to %d", r.Tip(), r.P)
+	require.Contains(t, msg, want, "the fatal message does not name the pre-rewind E")
 }
