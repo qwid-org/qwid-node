@@ -188,18 +188,28 @@ func producerOperatorRefusal(newBlock Block) error {
 // registry raises the local-fault panic; the caller runs it under
 // GuardLocalFault. A parent whose scheme configuration cannot be read is
 // this node's state, not the block's: that error wraps ErrLocalStorage.
+//
+// The header signature is checked FIRST and its failure wraps
+// ErrLiveHeaderSignature: it is judged against the key registry as of the
+// parent, not against staking state, so the caller charges it without a
+// state-root comparison (ruling R16). The producer rules come after it; their
+// refusals read our staking state.
 func LiveProducerRefusal(newBlock *Block, lastBlock Block) error {
 	if _, _, _, _, err := lastBlock.GetSigNames(); err != nil {
 		return fmt.Errorf("%w: the tip's scheme configuration: %w", ErrLocalStorage, err)
 	}
+	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
+		return fmt.Errorf("%w: %w", ErrLiveHeaderSignature, err)
+	}
 	if err := producerOperatorRefusal(*newBlock); err != nil {
 		return err
 	}
-	if err := producerEligibilityRefusal(*newBlock); err != nil {
-		return err
-	}
-	return verifyBlockHeaderSignature(newBlock, lastBlock)
+	return producerEligibilityRefusal(*newBlock)
 }
+
+// ErrLiveHeaderSignature marks LiveProducerRefusal's refusal of a header
+// signature that does not verify as of the parent.
+var ErrLiveHeaderSignature = errors.New("live block header signature")
 
 // validateBlockTxHashes rejects a transaction-hash list that repeats a hash or
 // exceeds the per-block maximum.

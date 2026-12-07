@@ -3,6 +3,7 @@ package nonceServices
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -134,25 +135,6 @@ func TestLiveOtherKeyNamingItselfOperatorRefused(t *testing.T) {
 	requireRefused(t, h, n, *charges, 1)
 }
 
-// TestLiveRefusalOnOtherStateRootNotCharged (fix round 1, ruling R15): the
-// same refusals for a block declaring another state root are judged on a
-// state the block does not commit to - our state may be the diverged one:
-// refused, nothing applied or reset, nobody charged.
-func TestLiveRefusalOnOtherStateRootNotCharged(t *testing.T) {
-	for name, forge := range map[string]func(*testing.T, *wiredchain.Chain, *blocks.Block){
-		"forged signature": forgedSignature, "other key as operator": otherKeyAsOperator,
-	} {
-		t.Run(name, func(t *testing.T) {
-			c, charges := wiredNode(t)
-			h := c.Tip.GetHeader().Height
-			bl := forgedLiveBlock(t, c, forge, true)
-			n := countLive(t)
-			OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
-			requireRefused(t, h, n, *charges, 0)
-		})
-	}
-}
-
 // TestLiveHonestProducerOnDivergedNodeNotCharged (fix round 1): our staking
 // state diverged after the genuine producer sealed its block on the
 // network's state - here it names another operator for delegated account 1 -
@@ -239,5 +221,84 @@ func TestLiveProducerRefusalUnreadableTipConfigIsLocal(t *testing.T) {
 	tip.BaseBlock.BaseHeader.Encryption1 = []byte{1}
 	if err := blocks.LiveProducerRefusal(&bl, tip); !errors.Is(err, blocks.ErrLocalStorage) {
 		t.Fatalf("unreadable tip configuration: %v, want a local fault", err)
+	}
+}
+
+// countRoots counts the state-root computations of the refusal step.
+func countRoots(t *testing.T) *int {
+	t.Helper()
+	n := 0
+	saved := verifyLiveStateRoot
+	verifyLiveStateRoot = func(b blocks.Block) error {
+		n++
+		return saved(b)
+	}
+	t.Cleanup(func() { verifyLiveStateRoot = saved })
+	return &n
+}
+
+// forgedOperatorSignature: the header names X (a registered key, not the
+// account's operator) but is signed by Op - the signature is invalid for the
+// operator it names, and that operator is not eligible.
+func forgedOperatorSignature(t *testing.T, c *wiredchain.Chain, bl *blocks.Block) {
+	t.Helper()
+	bl.BaseBlock.BaseHeader.OperatorAccount = c.X.Addr
+	c.Reseal(t, bl)
+}
+
+// TestLiveForgedSignatureChargedWithoutRoot (fix round 2, ruling R16): a
+// header signature failure is the block's own whatever root it declares -
+// the key registry as of the parent is not staking state - so the sender is
+// charged once and no state root is computed: a forger without a key or
+// stake cannot make the node compute a root or write a mismatch dump. The
+// signature is the precheck's first check, so a forged signature naming an
+// ineligible operator ends there too.
+func TestLiveForgedSignatureChargedWithoutRoot(t *testing.T) {
+	for name, forge := range map[string]func(*testing.T, *wiredchain.Chain, *blocks.Block){
+		"real operator":       forgedSignature,
+		"ineligible operator": forgedOperatorSignature,
+	} {
+		for _, otherRoot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/other root %v", name, otherRoot), func(t *testing.T) {
+				c, charges := wiredNode(t)
+				h := c.Tip.GetHeader().Height
+				bl := forgedLiveBlock(t, c, forge, otherRoot)
+				err := blocks.LiveProducerRefusal(&bl, c.Tip)
+				if !errors.Is(err, blocks.ErrLiveHeaderSignature) {
+					t.Errorf("the precheck's refusal %v is not the header signature's", err)
+				}
+				n := countLive(t)
+				roots := countRoots(t)
+				OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
+				requireRefused(t, h, n, *charges, 1)
+				if *roots != 0 {
+					t.Errorf("%d state root computation(s) for a forged signature", *roots)
+				}
+			})
+		}
+	}
+}
+
+// TestLiveProducerRefusalComparesRoot (fix round 2): a producer refusal (a
+// valid signature by X naming itself) is judged on our staking state, so the
+// root is computed once: matching -> charged, other -> not charged.
+func TestLiveProducerRefusalComparesRoot(t *testing.T) {
+	for _, otherRoot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("other root %v", otherRoot), func(t *testing.T) {
+			c, charges := wiredNode(t)
+			h := c.Tip.GetHeader().Height
+			bl := forgedLiveBlock(t, c, otherKeyAsOperator, otherRoot)
+			n := countLive(t)
+			roots := countRoots(t)
+			OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
+			want := 1
+			if otherRoot {
+				want = 0
+			}
+			requireRefused(t, h, n, *charges, want)
+			if *roots != 1 {
+				t.Errorf("%d state root computation(s), want 1", *roots)
+			}
+		})
 	}
 }

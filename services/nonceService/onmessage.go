@@ -384,14 +384,26 @@ func OnMessage(addr [4]byte, m []byte) {
 					noteNonceLocalFault(fault)
 					return
 				}
+				if errors.Is(refusal, blocks.ErrLiveHeaderSignature) {
+					// The header signature, checked first against the key
+					// registry as of the parent - the same blocks as our tip,
+					// not staking state: the block's own failure, charged
+					// once without a state-root computation (ruling R16), so
+					// a forger without key or stake cannot make the node
+					// compute a root.
+					logger.GetLogger().Println("live block refused before application:", refusal)
+					penalizePeer(addr)
+					return
+				}
 				if refusal != nil {
-					// The refusal read OUR staking state and registry. The
-					// block's fault only if it commits to exactly that state
-					// (ruling R15): a block declaring another state root may
-					// be an honest producer's on the network's state while
-					// ours diverged - charging it would ban the peers this
-					// node needs to resync. Which blocks are refused does not
-					// change; the root is computed for refused blocks only.
+					// A producer refusal (eligibility, matured stake,
+					// operator) read OUR staking state. The block's fault
+					// only if it commits to exactly that state (ruling R15):
+					// a block declaring another state root may be an honest
+					// producer's on the network's state while ours diverged -
+					// charging it would ban the peers this node needs to
+					// resync. Which blocks are refused does not change; the
+					// root is computed for producer refusals only.
 					rootErr, fault := liveRefusalRoot(newBlock)
 					switch {
 					case fault != nil:
@@ -443,7 +455,7 @@ var penalizePeer = tcpip.ReduceAndCheckIfBanIP
 // state and wraps blocks.ErrStateRootMismatch when it does not; any other
 // failure to compute our root, and a local-fault panic, is fault.
 func liveRefusalRoot(newBlock blocks.Block) (rootErr, fault error) {
-	if fault = blocks.GuardLocalFault(func() { rootErr = blocks.VerifyStateRoot(newBlock) }); fault != nil {
+	if fault = blocks.GuardLocalFault(func() { rootErr = verifyLiveStateRoot(newBlock) }); fault != nil {
 		return nil, fault
 	}
 	if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
@@ -451,6 +463,10 @@ func liveRefusalRoot(newBlock blocks.Block) (rootErr, fault error) {
 	}
 	return rootErr, nil
 }
+
+// verifyLiveStateRoot is liveRefusalRoot's root step (blocks.VerifyStateRoot);
+// a variable only so a test can count the root computations.
+var verifyLiveStateRoot = blocks.VerifyStateRoot
 
 // lastLiveRefusalOnOtherRootLog is when the refusal of a live block declaring
 // another state root was last logged (unix nanoseconds); one line a minute.

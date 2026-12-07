@@ -204,14 +204,14 @@ func writeNativeSections(w rootWriter, parentHeight int64) {
 
 }
 
-// VerifyStateRoot checks a block's StateRoot against this node's current
-// state, which must be the state after the block's parent. Height 0 has no
-// parent state and carries none.
 // ErrStateRootMismatch is VerifyStateRoot's answer for a block whose declared
 // state root is not the root of the state we hold; any other error of
 // VerifyStateRoot is a failure to compute ours.
 var ErrStateRootMismatch = errors.New("state root mismatch")
 
+// VerifyStateRoot checks a block's StateRoot against this node's current
+// state, which must be the state after the block's parent. Height 0 has no
+// parent state and carries none.
 func VerifyStateRoot(block Block) error {
 	if block.GetHeader().Height == 0 {
 		return nil
