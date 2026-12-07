@@ -1,12 +1,14 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"sync/atomic"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -86,6 +88,8 @@ func SupplyInvariantDelta(height int64) (int64, error) {
 // anything is touched (account.CheckSnapshotsLoadable, the EVM chain and
 // marker): the rewind relies on that and does not repeat them. The EVM
 // candidates are decided with ONE walk of the undo journal (stage 2D, M4).
+// Only a refusal (stateDB.ErrRewindRefused) moves the walk lower; a failed
+// read of the store or a marker returns -1 (no rewind), like start-up does.
 // The caller holds common.BlockMutex.
 func consistentRewindTarget(height int64) int64 {
 	floor := height - common.MaxStartupRewind
@@ -102,7 +106,15 @@ func consistentRewindTarget(height int64) int64 {
 		// reach - SC+h exists, h lies in [journal floor, E] and its undo
 		// chain is whole. Checked first: it is the cheap check now.
 		if _, err := targets.Check(h); err != nil {
-			continue
+			if errors.Is(err, stateDB.ErrRewindRefused) {
+				continue
+			}
+			// A read that failed (or a store that cannot be used) says
+			// nothing about h: a deeper rewind would drop blocks for a
+			// local fault (final review m-1). No target.
+			logger.GetLogger().Println("LOCAL STORAGE FAULT: cannot decide whether height", h,
+				"is a rewind target:", err, "- no rewind")
+			return -1
 		}
 		// A candidate whose native snapshots do not load (missing DEX
 		// snapshot at h, a corrupt shard) is skipped: the next persist

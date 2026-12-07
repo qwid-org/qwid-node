@@ -1,6 +1,8 @@
 package blocks
 
 import (
+	"sync/atomic"
+
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 )
@@ -31,4 +33,17 @@ func WrapEVMBackendForTest(wrap func(stateDB.Backend) stateDB.Backend) (restore 
 	saved := wrapEVMBackendForTest
 	wrapEVMBackendForTest = wrap
 	return func() { wrapEVMBackendForTest = saved }
+}
+
+// stateCommitReadFault, when set, is asked before each read of an SC marker
+// by stateCommitExists and fails it with its error (a test injecting a read
+// failure of a marker). Nil in a node.
+var stateCommitReadFault atomic.Pointer[func(height int64) error]
+
+// FailStateCommitReadForTest makes stateCommitExists ask fault(height)
+// before reading SC+height and fail with its non-nil error; restore undoes
+// it. For tests only.
+func FailStateCommitReadForTest(fault func(height int64) error) (restore func()) {
+	saved := stateCommitReadFault.Swap(&fault)
+	return func() { stateCommitReadFault.Store(saved) }
 }

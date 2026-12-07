@@ -85,6 +85,11 @@ func stateCommitExists(target int64) error {
 	if database.MainDB == nil {
 		return fmt.Errorf("rewind to %d: no database", target)
 	}
+	if f := stateCommitReadFault.Load(); f != nil {
+		if err := (*f)(target); err != nil {
+			return fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
+		}
+	}
 	v, found, err := database.MainDB.GetOptional(stateCommitKey(target))
 	if err != nil {
 		return fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
