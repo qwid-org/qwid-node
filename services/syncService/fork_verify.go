@@ -108,7 +108,8 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 // competingBlockValidOn is the H2 gate proper: the stateless block checks
 // against parent (which includes the lottery, now at the verified difficulty)
 // and, in the staking snapshot of parent's height, the producer's eligibility,
-// the attesters' authorisation (rule A4, AUD5-3A-5) and a lottery that holds
+// the attesters' authorisation (rule A4, AUD5-3A-5; only when the snapshot
+// is at parent's height, ruling R23) and a lottery that holds
 // on the attestations and fresh nonces that snapshot authorises
 // (blocks.CheckLotteryEvidence).
 // A snapshot more than MinNumberOfBlocksInStake blocks below it is too far to
@@ -139,9 +140,15 @@ func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 	// Rule A4 on the same snapshot (AUD5-3A-5, DELTA-03): CheckBaseBlock
 	// authenticated the attestations' signatures, but whether their signers
 	// attest for the accounts they name is a question of stake - judged on
-	// our snapshot, so a refusal on our state.
-	if err := blocks.AuthorizeAttestationSignersIn(snap, block.BaseBlock.Attestations, block.GetHeader().Height); err != nil {
-		return forkRefused, err
+	// our snapshot, so a refusal on our state. Only on a snapshot AT the
+	// parent's height (ruling R23, final review I-3): on an older one an
+	// attester whose role changed in the gap would refuse an honest block
+	// on every attempt; there the evidence rule below, which counts only
+	// the signers the snapshot authorises, judges the block alone.
+	if snap.Height == parent.GetHeader().Height {
+		if err := blocks.AuthorizeAttestationSignersIn(snap, block.BaseBlock.Attestations, block.GetHeader().Height); err != nil {
+			return forkRefused, err
+		}
 	}
 	// The lottery CheckBaseBlock judged counts the fresh nonces among the
 	// oracle proofs by structure; their signers are authorised only in block

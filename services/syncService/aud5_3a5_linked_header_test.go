@@ -1,6 +1,7 @@
 package syncServices
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -400,5 +401,61 @@ func TestLinkedHeaderBelowTipReadsRegistryAsOfParent(t *testing.T) {
 	register(59) // registered on our branch above the fork point, below our tip 60
 	if linkedHeader(bl, 59, parent, stakeSnapshots{}) {
 		t.Fatal("a header below our tip counted an attester key its parent does not hold")
+	}
+}
+
+// Final review I-3, ruling R23: rule A4 refuses only on a snapshot AT the
+// parent's height. On an older one (readStakingSnapshotNear may answer up to
+// MinNumberOfBlocksInStake below) an attester whose role changed in the gap
+// would make an honest competing block unadoptable for good; there the
+// block is judged by the evidence (CheckLotteryEvidence counts only
+// authorised signers) instead.
+func TestForkGateA4OnlyOnSnapshotAtParent(t *testing.T) {
+	withAttestationsOn(t, 3)
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	easyParent := chain[58]
+	// k is no attester of 200 in our staking state; a snapshot 5 blocks
+	// below the parent says so.
+	older := easyParent.GetHeader().Height - 5
+	if err := account.StoreStakingAccounts(older); err != nil {
+		t.Fatal(err)
+	}
+	saved := readStakingSnapshotNear
+	t.Cleanup(func() { readStakingSnapshotNear = saved })
+	readAt := func(h int64) {
+		readStakingSnapshotNear = func(int64, int64) (*account.StakingSnapshot, error) {
+			return account.ReadStakingSnapshotAt(h)
+		}
+	}
+	readAt(older)
+
+	// A block whose lottery holds without the attestation: not refused by
+	// A4 on the older snapshot.
+	easy := h2Block(t, k, easyParent, 0)
+	easy.BaseBlock.Attestations = [][]byte{h2Attestation(t, k, 200, 59, easyParent.BlockHash, false)}
+	sealH2Block(t, k, &easy)
+	if v, err := competingBlockValidOn(easy, easyParent); v != forkVerified {
+		t.Fatalf("an attester unauthorised on a snapshot 5 blocks below the parent gave verdict %d (%v), want forkVerified (A4 skipped)", v, err)
+	}
+
+	// A block that wins only with the attestation: judged by the evidence,
+	// which does not count the unauthorised attester.
+	hardParent := hardBlock(t, chain, 58)
+	from := common.GetCurrentTimeStampInSecond() - 400_000
+	needy, _ := drawnH2Block(t, k, hardParent, from,
+		[][]byte{h2Attestation(t, k, 200, 59, hardParent.BlockHash, false)}, []common.Hash{})
+	v, err := competingBlockValidOn(needy, hardParent)
+	if v != forkRefused || err == nil || !strings.Contains(err.Error(), "proof of synergy fails with the authenticated attestations") {
+		t.Fatalf("a block winning only through an attester unauthorised on the older snapshot gave verdict %d (%v), want forkRefused by the evidence", v, err)
+	}
+
+	// On a snapshot at the parent's height A4 refuses, as before.
+	if err := account.StoreStakingAccounts(easyParent.GetHeader().Height); err != nil {
+		t.Fatal(err)
+	}
+	readAt(easyParent.GetHeader().Height)
+	v, err = competingBlockValidOn(easy, easyParent)
+	if v != forkRefused || err == nil || !strings.Contains(err.Error(), "is not signed by the attester") {
+		t.Fatalf("on a snapshot at the parent the unauthorised attester gave verdict %d (%v), want forkRefused by A4", v, err)
 	}
 }
