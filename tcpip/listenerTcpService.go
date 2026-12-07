@@ -372,42 +372,14 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		return
 	}
 
-	// Register the outbound connection for receiving.
-	// If an accepted connection already exists in tcpConnections for this peer+topic,
-	// keep it for sending (the other node reads from the outbound end of that connection).
-	// This outbound connection will still be used for the receive loop below.
-	PeersMutex.Lock()
-	if retiredHandle(key) {
-		// Evicted since the handshake allocated it (R8): the handle may
-		// belong to another node already.
-		PeersMutex.Unlock()
+	outboundStoredInMap, registered := registerDialedOutbound(topic, key, ip, peerID, conn)
+	if !registered {
+		// The handle was evicted since the handshake allocated it (R8): it
+		// may belong to another node already.
 		logger.GetLogger().Printf("peer handle %v was evicted during the handshake with %s - connection closed", key, ipport)
 		conn.Close()
 		return
 	}
-	if _, ok := tcpConnections[topic]; !ok {
-		tcpConnections[topic] = make(map[[4]byte]net.Conn)
-	}
-	// Track whether we stored the outbound connection in tcpConnections.
-	// If an accepted connection already exists, we keep it for sending and
-	// only use this outbound connection for the receive loop.
-	outboundStoredInMap := false
-	if existingConn, exists := tcpConnections[topic][key]; exists {
-		_ = existingConn
-	} else {
-		tcpConnections[topic][key] = conn
-		outboundStoredInMap = true
-	}
-	var topicipBytes [6]byte
-	copy(topicipBytes[:], append(topic[:], key[:]...))
-	peersConnected[topicipBytes] = topic
-	validPeersConnected[ip] = common.ConnectionMaxTries
-	nodePeersConnected[ip] = common.ConnectionMaxTries
-	if _, ok := outboundConns[topic]; !ok {
-		outboundConns[topic] = make(map[[4]byte]net.Conn)
-	}
-	outboundConns[topic][key] = conn
-	PeersMutex.Unlock()
 
 	// key and conn are re-assigned on in-loop re-dials; the closure reads their
 	// final values, so it always unregisters the stream this loop last used.
@@ -504,7 +476,16 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						conn.Close()
 						stopSender(conn)
 					}
-					deletedIP := closeAndRemovePeerTopic(topic, key)
+					var deletedIP [][]byte
+					if handleNotOwnedBy(key, peerID) {
+						// key is a handle evicted and maybe reused: drop only
+						// our own stream, never what another node holds there.
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
+					} else {
+						deletedIP = closeAndRemovePeerTopic(topic, key)
+					}
 					receiveChan <- []byte("EXIT")
 					for _, d := range deletedIP {
 						select {
@@ -562,6 +543,10 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						PeersMutex.Lock()
 						CloseAndRemoveConnection(conn)
 						PeersMutex.Unlock()
+						// The self link was up before: ask for it again
+						// (cooldown in the discovery loop), or one transient
+						// misroute would leave it down until restart (M-3).
+						notifyReconnect()
 						receiveChan <- []byte("EXIT")
 						return
 					}
@@ -600,7 +585,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 							return
 						}
 						newKey := connKeyFor(rePeerID, ip)
-						stored, registered := registerRedialedOutbound(topic, key, newKey, conn, newConn, outboundStoredInMap)
+						stored, registered := registerRedialedOutbound(topic, key, newKey, rePeerID, conn, newConn, outboundStoredInMap)
 						if !registered {
 							// newKey was evicted since the handshake allocated
 							// it (R8): give the old registration up and let
@@ -613,6 +598,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						outboundStoredInMap = stored
 						conn = newConn
 						key = newKey
+						peerID = rePeerID
 					}
 					reconnectionTries = 0
 					lastData = time.Now() // fresh stream - restart the quiet clock
@@ -630,6 +616,13 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 				cleanupOutbound()
 				return
 
+			}
+			if handleNotOwnedBy(key, peerID) {
+				// Evicted: the connection is being (or was) closed, and the
+				// handle may be another node's already - nothing read here
+				// may be tagged with it. The read error that follows the
+				// close re-dials (R8).
+				continue
 			}
 			reconnectionTries = 0 // NP-M4: a real frame arrived — the connection is healthy, so reset the consecutive-error counter (was reset on a fixed iteration cadence)
 			//if bytes.Equal(r, []byte("WAIT")) {
@@ -680,18 +673,54 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	}
 }
 
+// registerDialedOutbound registers a freshly dialed and authenticated
+// outbound stream of peerID under key: always as the topic's outbound read
+// stream, and as its send path when none is registered (an accepted
+// connection already there keeps sending; the other node reads from the
+// outbound end of that connection). stored says whether conn is the send
+// path. registered is false, and nothing changes, when key is a handle no
+// longer assigned to peerID (R8, M-2). Caller holds no lock.
+func registerDialedOutbound(topic [2]byte, key, ip [4]byte, peerID common.Address, conn net.Conn) (stored, registered bool) {
+	PeersMutex.Lock()
+	defer PeersMutex.Unlock()
+	if handleNotOwnedBy(key, peerID) {
+		return false, false
+	}
+	if _, ok := tcpConnections[topic]; !ok {
+		tcpConnections[topic] = make(map[[4]byte]net.Conn)
+	}
+	if _, exists := tcpConnections[topic][key]; !exists {
+		tcpConnections[topic][key] = conn
+		stored = true
+	}
+	var topicipBytes [6]byte
+	copy(topicipBytes[:], append(topic[:], key[:]...))
+	peersConnected[topicipBytes] = topic
+	validPeersConnected[ip] = common.ConnectionMaxTries
+	nodePeersConnected[ip] = common.ConnectionMaxTries
+	if _, ok := outboundConns[topic]; !ok {
+		outboundConns[topic] = make(map[[4]byte]net.Conn)
+	}
+	outboundConns[topic][key] = conn
+	return stored, true
+}
+
 // registerRedialedOutbound moves the registration of an outbound stream that
 // was re-dialed (oldConn under oldKey) to the fresh stream newConn under
 // newKey - the key of whichever node answered the re-dial - and returns
 // whether newConn is now the send path under newKey. Every connection it
 // takes out of a send slot - oldConn itself, or an entry it overwrites - has
 // its sender stopped (NETWORK-03): those connections are not closed here.
-// registered is false, and nothing changes, when newKey is a handle evicted
-// since the handshake allocated it (R8). Caller holds no lock.
-func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, oldConn, newConn net.Conn, storedInMap bool) (stored, registered bool) {
+// registered is false, and nothing changes, when newKey is a handle no
+// longer assigned to newPeer (R8, M-2). Entries under oldKey are removed
+// only when they are oldConn itself: oldKey may be a handle evicted - its
+// connections closed, which is what made this loop re-dial - and handed to
+// another node since, whose registration is not ours to touch (I-1).
+// Caller holds no lock.
+func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, newPeer common.Address, oldConn, newConn net.Conn, storedInMap bool) (stored, registered bool) {
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
-	if retiredHandle(newKey) {
+	if handleNotOwnedBy(newKey, newPeer) {
 		return storedInMap, false
 	}
 	stopSender(oldConn)
@@ -701,16 +730,15 @@ func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, oldConn, ne
 	if newKey != oldKey {
 		// A different node answered this transport address
 		// (NAT remap); move the registration to its identity.
-		if storedInMap {
-			if removed, ok := tcpConnections[topic][oldKey]; ok && removed != newConn {
-				stopSender(removed)
-			}
+		if c, ok := tcpConnections[topic][oldKey]; ok && c == oldConn {
 			delete(tcpConnections[topic], oldKey)
 			var oldTopicIP [6]byte
 			copy(oldTopicIP[:], append(topic[:], oldKey[:]...))
 			delete(peersConnected, oldTopicIP)
 		}
-		delete(outboundConns[topic], oldKey)
+		if c, ok := outboundConns[topic][oldKey]; ok && c == oldConn {
+			delete(outboundConns[topic], oldKey)
+		}
 	}
 	// Take the send-path slot whenever it is free. A recycle
 	// may have emptied it since the original dial; trusting the

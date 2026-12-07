@@ -445,7 +445,7 @@ func TestSenderStopsOnEveryReplacementPath(t *testing.T) {
 			PeersMutex.Unlock()
 			fresh, freshRemote := net.Pipe()
 			t.Cleanup(func() { fresh.Close(); freshRemote.Close() })
-			publishAcceptedConn(topic, key, fresh)
+			publishAcceptedConn(topic, key, common.Address{}, fresh)
 			t.Cleanup(func() {
 				PeersMutex.Lock()
 				delete(tcpConnections[topic], key)
@@ -461,7 +461,7 @@ func TestSenderStopsOnEveryReplacementPath(t *testing.T) {
 			fresh, freshRemote := net.Pipe()
 			t.Cleanup(func() { fresh.Close(); freshRemote.Close() })
 			newKey := [4]byte{10, 88, 3, 2}
-			registerRedialedOutbound(topic, key, newKey, conn, fresh, true)
+			registerRedialedOutbound(topic, key, newKey, common.Address{}, conn, fresh, true)
 			t.Cleanup(func() {
 				PeersMutex.Lock()
 				delete(tcpConnections[topic], newKey)
@@ -515,7 +515,7 @@ func TestSenderStopsOnEveryReplacementPath(t *testing.T) {
 		out := idleWith(t, key)
 		fresh, freshRemote := net.Pipe()
 		t.Cleanup(func() { fresh.Close(); freshRemote.Close() })
-		publishAcceptedConn(topic, key, fresh)
+		publishAcceptedConn(topic, key, common.Address{}, fresh)
 		t.Cleanup(func() {
 			PeersMutex.Lock()
 			delete(acceptedConnections[topic], key)
@@ -536,7 +536,7 @@ func TestSenderStopsOnEveryReplacementPath(t *testing.T) {
 		}
 		fresh, freshRemote := net.Pipe()
 		t.Cleanup(func() { fresh.Close(); freshRemote.Close() })
-		registerRedialedOutbound(topic, key, otherKey, old, fresh, true)
+		registerRedialedOutbound(topic, key, otherKey, common.Address{}, old, fresh, true)
 		t.Cleanup(func() {
 			PeersMutex.Lock()
 			delete(tcpConnections[topic], otherKey)

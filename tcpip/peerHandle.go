@@ -82,9 +82,12 @@ func IsPeerHandle(ip [4]byte) bool {
 // allocating one on first sight, and records the transport IP currently behind
 // it (a peer may reconnect from a different address; the latest one wins).
 //
-// Allocating may evict a handle - the oldest of realIP's when it holds
-// maxHandlesPerIP, or the globally least recently used one when the whole
-// space is in use. An evicted handle's connections on every topic are closed
+// Allocating may evict a handle - one of realIP's when it holds
+// maxHandlesPerIP, or one of all when the whole space is in use; in either
+// set the least recently used handle holding no connection, and only when
+// every one holds a connection the least recently used of them (M-4: the
+// last use is the last handshake, so age alone made long-lived honest
+// handles the first victims). An evicted handle's connections on every topic are closed
 // (X-1): after handleMutex is released, under PeersMutex, so the order stays
 // PeersMutex -> handleMutex; until they are, the handle is in closingHandles
 // and is not reused (R8). Precondition: the caller does not hold PeersMutex
@@ -95,6 +98,12 @@ func HandleForPeer(nodeID common.Address, realIP [4]byte) [4]byte {
 	copy(key[:], nodeID.GetBytes())
 	for {
 		var evicted [][4]byte
+		// Which handles hold a connection, read before handleMutex (order
+		// PeersMutex -> handleMutex): an eviction picks an idle handle first
+		// (M-4). A handle that gains a connection after this snapshot may
+		// still be picked; its connection is then closed like any evicted
+		// one.
+		live := handlesWithConnections()
 		handleMutex.Lock()
 		handleUseClock++
 		if h, ok := handleByNodeID[key]; ok {
@@ -104,7 +113,7 @@ func HandleForPeer(nodeID common.Address, realIP [4]byte) [4]byte {
 			return h
 		}
 		if len(handlesByIP[realIP]) >= maxHandlesPerIP {
-			h := oldestHandleLocked(handlesByIP[realIP])
+			h := oldestHandleLocked(handlesByIP[realIP], live)
 			evictHandleLocked(h)
 			evicted = append(evicted, h)
 		}
@@ -113,7 +122,7 @@ func HandleForPeer(nodeID common.Address, realIP [4]byte) [4]byte {
 			// The whole space is in use: evict the globally least recently
 			// used handle. It is free only once its connections are closed,
 			// so the allocation is retried after that.
-			g := oldestAssignedHandleLocked()
+			g := oldestHandleLocked(nodeIDByHandle, live)
 			evictHandleLocked(g)
 			evicted = append(evicted, g)
 		}
@@ -149,7 +158,18 @@ func closeEvictedHandles(hs [][4]byte) {
 	if len(hs) == 0 {
 		return
 	}
+	closeHandleConnections(hs)
+	handleMutex.Lock()
+	defer handleMutex.Unlock()
+	for _, h := range hs {
+		delete(closingHandles, h)
+	}
+}
+
+// closeHandleConnections is closeEvictedHandles' part under PeersMutex.
+func closeHandleConnections(hs [][4]byte) {
 	PeersMutex.Lock()
+	defer PeersMutex.Unlock()
 	for _, h := range hs {
 		for topic, conns := range tcpConnections {
 			if c, ok := conns[h]; ok {
@@ -179,12 +199,25 @@ func closeEvictedHandles(hs [][4]byte) {
 			}
 		}
 	}
-	PeersMutex.Unlock()
-	handleMutex.Lock()
-	for _, h := range hs {
-		delete(closingHandles, h)
+}
+
+// handlesWithConnections returns the handle keys under which any connection
+// is registered, on any topic, in any of the three maps. The caller holds
+// neither PeersMutex nor handleMutex.
+func handlesWithConnections() map[[4]byte]bool {
+	live := map[[4]byte]bool{}
+	PeersMutex.RLock()
+	defer PeersMutex.RUnlock()
+	for _, m := range []map[[2]byte]map[[4]byte]net.Conn{tcpConnections, acceptedConnections, outboundConns} {
+		for _, conns := range m {
+			for k := range conns {
+				if k[0] == handlePrefix[0] && k[1] == handlePrefix[1] {
+					live[k] = true
+				}
+			}
+		}
 	}
-	handleMutex.Unlock()
+	return live
 }
 
 func setHandleIPLocked(h, realIP [4]byte) {
@@ -225,27 +258,25 @@ func freeHandleLocked() ([4]byte, bool) {
 	return [4]byte{}, false
 }
 
-func oldestHandleLocked(set map[[4]byte]struct{}) [4]byte {
-	var oldest [4]byte
-	best := int64(-1)
+// oldestHandleLocked is the least recently used handle of set that holds
+// no connection (live), or, when every one does, the least recently used of
+// all.
+func oldestHandleLocked[V any](set map[[4]byte]V, live map[[4]byte]bool) [4]byte {
+	var idle, any [4]byte
+	bestIdle, bestAny := int64(-1), int64(-1)
 	for h := range set {
-		if t := handleLastUse[h]; best < 0 || t < best {
-			oldest, best = h, t
+		t := handleLastUse[h]
+		if bestAny < 0 || t < bestAny {
+			any, bestAny = h, t
+		}
+		if !live[h] && (bestIdle < 0 || t < bestIdle) {
+			idle, bestIdle = h, t
 		}
 	}
-	return oldest
-}
-
-// oldestAssignedHandleLocked is the globally least recently used handle.
-func oldestAssignedHandleLocked() [4]byte {
-	var oldest [4]byte
-	best := int64(-1)
-	for h := range nodeIDByHandle {
-		if t := handleLastUse[h]; best < 0 || t < best {
-			oldest, best = h, t
-		}
+	if bestIdle >= 0 {
+		return idle
 	}
-	return oldest
+	return any
 }
 
 // evictHandleLocked unassigns h and records it in closingHandles with its
@@ -294,12 +325,19 @@ func RealIPForHandle(ip [4]byte) ([4]byte, bool) {
 	return ip, true
 }
 
-// retiredHandle reports whether key is a handle-range address that is no
-// longer assigned - evicted after a handshake allocated it. A connection is
-// never registered under such a key: the handle may be handed to another node
-// (R8). Callers hold PeersMutex (order PeersMutex -> handleMutex).
-func retiredHandle(key [4]byte) bool {
-	return key[0] == handlePrefix[0] && key[1] == handlePrefix[1] && !IsPeerHandle(key)
+// handleNotOwnedBy reports whether key is a handle-range address that is not
+// (any longer) assigned to peerID - evicted after the handshake allocated it,
+// and perhaps handed to another node since. A connection of peerID is never
+// registered under such a key (R8, M-2). Callers hold PeersMutex (order
+// PeersMutex -> handleMutex).
+func handleNotOwnedBy(key [4]byte, peerID common.Address) bool {
+	if key[0] != handlePrefix[0] || key[1] != handlePrefix[1] {
+		return false
+	}
+	handleMutex.Lock()
+	defer handleMutex.Unlock()
+	owner, ok := nodeIDByHandle[key]
+	return !ok || !bytes.Equal(owner.GetBytes(), peerID.GetBytes())
 }
 
 // canonicalIP maps a handle to its transport IP for the subsystems that work
@@ -433,8 +471,13 @@ type frameAssembler struct {
 // first write (bytes cannot arrive before they are sent) and after our own
 // handling of the read that carried them (noteClock), so an honest sender
 // within its bound is never cut.
+//
+// The slack is at least partialFrameSlack and at least half the sender's
+// deadline (M-5): the sender guarantees only an average rate into its kernel
+// over its deadline D, so a buffer B behind a frame of L bytes may take up to
+// B*D/(L-B) to drain - about 87 s for 4 MiB behind 16 MiB.
 const (
-	// partialFrameSlack: 4 MiB at 64 KiB/s.
+	// partialFrameSlack: 4 MiB at 64 KiB/s, the slack's floor.
 	partialFrameSlack = 64 * time.Second
 	// partialHeaderDeadline: an honest peer never splits a header (it comes
 	// whole in the frame's first record).
@@ -448,7 +491,8 @@ func frameDeadline(size int64, known bool) time.Duration {
 		return partialHeaderDeadline
 	}
 	encoded := size + frameHeaderLen
-	return 4*time.Second + time.Duration(encoded/(64*1024))*time.Second + partialFrameSlack
+	sender := 4*time.Second + time.Duration(encoded/(64*1024))*time.Second
+	return sender + max(partialFrameSlack, sender/2)
 }
 
 // inFrame reports whether a frame is partially received.
@@ -486,7 +530,12 @@ func (fa *frameAssembler) dueBy() (time.Time, bool) {
 	if !fa.inFrame() || fa.started.IsZero() {
 		return time.Time{}, false
 	}
-	return fa.started.Add(frameDeadline(fa.declaredSize())), true
+	size, known := fa.declaredSize()
+	// An over-long frame (skipped, never buffered) gets the deadline of the
+	// largest frame the topic accepts, not one sized by its declared length
+	// of up to 4 GiB (M-6).
+	size = min(size, int64(MaxMessageSizeForTopic(fa.topic)))
+	return fa.started.Add(frameDeadline(size, known)), true
 }
 
 // overdue reports whether a frame has started and now is past its deadline.
@@ -578,7 +627,7 @@ func (fa *frameAssembler) push(r []byte) (payloads [][]byte, violation bool) {
 // write errors handle genuinely dead sockets. The one exception is a frame
 // the peer STARTED and did not complete within frameDeadline (NETWORK-05):
 // the connection is closed, without a penalty.
-func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Conn) {
+func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID common.Address, conn net.Conn) {
 	handler := topicHandler(topic)
 	fa := frameAssembler{topic: topic}
 	// closeOverdue closes the connection whose partial frame missed its
@@ -625,6 +674,17 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, conn net.Co
 				return
 			}
 			continue
+		}
+		if handleNotOwnedBy(key, peerID) {
+			// key was evicted (R8): its connections are being closed and the
+			// handle may belong to another node already, so nothing read
+			// here is dispatched under it.
+			PeersMutex.Lock()
+			CloseAndRemoveConnection(conn)
+			PeersMutex.Unlock()
+			conn.Close()
+			stopSender(conn)
+			return
 		}
 		if time.Since(lastNote) >= time.Second {
 			NoteInbound(topic, key)

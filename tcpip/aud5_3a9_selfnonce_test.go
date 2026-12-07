@@ -1,11 +1,14 @@
 package tcpip
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // acceptOne listens on a loopback port, runs completeInboundHandshake on
@@ -161,26 +164,178 @@ func TestSelfNonceDialRefusesOtherNode(t *testing.T) {
 	}
 }
 
-// NETWORK-04: a ban severs the source's connections on the self-nonce topic
-// too.
-func TestBanIPClosesSelfNonceConnections(t *testing.T) {
+// R20: a ban never closes the node's own self-nonce link - behind a hairpin
+// NAT it is keyed by the router's address - and the other topics are severed
+// as before.
+func TestBanKeepsOwnSelfNonceLink(t *testing.T) {
 	resetHandlesForEviction(t)
 	isolateConnMaps(t)
-	ip := [4]byte{203, 0, 113, 92}
+	fakeBanClock(t, 9_000_000)
+	router := [4]byte{203, 0, 113, 99}
+	self := trackedPipe(t)
+	register(tcpConnections, SelfNonceTopic, router, self)
+	h := HandleForPeer(nodeIDn(9500), router)
+	other := trackedPipe(t)
+	register(tcpConnections, SyncTopic, h, other)
+	BanIP(router)
+	if self.closed.Load() || !HasConnection(SelfNonceTopic, router) {
+		t.Fatal("a ban of the router's address cut our own self-nonce link")
+	}
+	if !other.closed.Load() {
+		t.Fatal("the ban left the source's sync connection open")
+	}
+}
+
+// R20: a banned source address is admitted on the self-nonce topic when the
+// handshake proves the peer is this node; another node is still refused
+// there, and the ban holds on every other topic.
+func TestBannedSourceAdmittedForOwnSelfNonceLink(t *testing.T) {
+	withListenerWallet(t)
+	resetHandlesForEviction(t)
+	isolateConnMaps(t)
+	fakeBanClock(t, common.GetCurrentTimeStampInSecond())
+	src := [4]byte{127, 0, 0, 1}
+	// Loopback stands for a router's address here: never whitelisted.
+	bannedIPMutex.Lock()
+	wasWhite := whiteListIPs[src]
+	delete(whiteListIPs, src)
+	bannedIPMutex.Unlock()
 	t.Cleanup(func() {
 		bannedIPMutex.Lock()
-		delete(bannedIP, ip)
-		delete(banHistory, ip)
+		if wasWhite {
+			whiteListIPs[src] = true
+		}
 		bannedIPMutex.Unlock()
 	})
-	h := HandleForPeer(nodeIDn(9300), ip)
-	conn := trackedPipe(t)
-	register(tcpConnections, SelfNonceTopic, h, conn)
-	BanIP(ip)
-	if !conn.closed.Load() {
-		t.Fatal("ban left a self-nonce connection of the banned source open")
+	BanIP(src)
+	if !IsIPBanned(src) {
+		t.Fatal("setup: source not banned")
 	}
-	if HasConnection(SelfNonceTopic, h) {
-		t.Fatal("banned source's self-nonce connection still registered")
+	connRateMutex.Lock()
+	delete(connRate, src)
+	connRateMutex.Unlock()
+	self, err := activeWalletIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept := func(topic [2]byte, id HandshakeIdentity) error {
+		l, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		res := make(chan error, 1)
+		go func() { _, err := Accept(topic, l); res <- err }()
+		c, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := <-res; err != nil {
+			return err
+		}
+		_, _, err = HandshakeInitiator(c, id)
+		return err
+	}
+	if err := accept(SyncTopic, self); err == nil {
+		t.Fatal("a banned source was admitted on the sync topic")
+	}
+	if err := accept(SelfNonceTopic, self); err != nil {
+		t.Fatalf("our own self-nonce re-dial from a banned address refused: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !HasConnection(SelfNonceTopic, src) {
+		if time.Now().After(deadline) {
+			t.Fatal("our own self-nonce link from a banned address not published")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	PeersMutex.Lock()
+	CloseAndRemoveConnection(tcpConnections[SelfNonceTopic][src])
+	PeersMutex.Unlock()
+	_ = accept(SelfNonceTopic, newTestIdentity(t))
+	time.Sleep(300 * time.Millisecond)
+	if keys := selfNonceKeys(); len(keys) != 0 {
+		t.Fatalf("another node's self-nonce connection from a banned address published under %v", keys)
+	}
+}
+
+// M-3: when a RE-DIAL of our self-nonce link is answered by another node, the
+// link is refused and discovery is asked to establish it again (the
+// subscriber quits on EXIT; without the notification the self link stayed
+// down until restart).
+func TestSelfNonceRedialRefusalAsksReconnect(t *testing.T) {
+	withListenerWallet(t)
+	resetHandlesForEviction(t)
+	isolateConnMaps(t)
+	self, err := activeWalletIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	old := Ports[SelfNonceTopic]
+	Ports[SelfNonceTopic] = l.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() { Ports[SelfNonceTopic] = old })
+	connRateMutex.Lock()
+	delete(connRate, [4]byte{127, 0, 0, 1})
+	connRateMutex.Unlock()
+	for len(ChanPeer) > 0 {
+		<-ChanPeer
+	}
+	foreign := newTestIdentity(t)
+	go func() {
+		// First dial: answered by this node, then a stream of records that
+		// do not decrypt - read errors, which make the loop re-dial.
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		if _, _, err := HandshakeResponder(c, self); err != nil {
+			return
+		}
+		junk := make([]byte, 4+64)
+		junk[3] = 64
+		for i := 0; i < 3*common.ConnectionMaxTries; i++ {
+			if _, err := c.Write(junk); err != nil {
+				return
+			}
+		}
+		// The re-dial: answered by another node.
+		c2, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c2.Close()
+		HandshakeResponder(c2, foreign)
+		c2.SetReadDeadline(time.Now().Add(3 * time.Second))
+		c2.Read(make([]byte, 1))
+	}()
+	recv := make(chan []byte, 8)
+	done := make(chan struct{})
+	go func() { StartNewConnection([4]byte{127, 0, 0, 1}, recv, SelfNonceTopic); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("refused self-nonce re-dial did not end the loop")
+	}
+	want := append(SelfNonceTopic[:], 127, 0, 0, 1)
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case d := <-ChanPeer:
+			if bytes.Equal(d, want) {
+				if keys := selfNonceKeys(); len(keys) != 0 {
+					t.Fatalf("refused re-dial left a registration under %v", keys)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("refused self-nonce re-dial did not ask discovery to reconnect")
+		}
 	}
 }

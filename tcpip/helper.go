@@ -168,8 +168,12 @@ func BanIP(ip [4]byte) {
 	}
 	// Connection maps are keyed by peer handle where one exists, so match
 	// every key whose transport address is the banned IP - a ban is per
-	// source and must sever ALL nodes arriving from it.
-	for _, topic := range [][2]byte{NonceTopic, TransactionTopic, SyncTopic, SelfNonceTopic} {
+	// source and must sever ALL nodes arriving from it. Not the self-nonce
+	// topic (ruling R20): every connection there is provably this node's own
+	// (NETWORK-04), and behind a hairpin NAT it is keyed by the router's
+	// address, which a host behind our NAT can get banned - cutting it would
+	// take away the node's production trigger.
+	for _, topic := range [][2]byte{NonceTopic, TransactionTopic, SyncTopic} {
 		for key, tcpConn := range tcpConnections[topic] {
 			if canonicalIP(key) == ip {
 				CloseAndRemoveConnection(tcpConn)

@@ -3,6 +3,8 @@ package tcpip
 import (
 	"net"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // TestCloseAndRemovePeerTopicRemovesBothStreams is the regression test for the
@@ -28,7 +30,7 @@ func TestCloseAndRemovePeerTopicRemovesBothStreams(t *testing.T) {
 	}
 	tcpConnections[topic][ip] = outbound
 	PeersMutex.Unlock()
-	publishAcceptedConn(topic, ip, accepted)
+	publishAcceptedConn(topic, ip, common.Address{}, accepted)
 
 	deleted := closeAndRemovePeerTopic(topic, ip)
 	if len(deleted) == 0 {

@@ -35,10 +35,13 @@ func frameHeader(size uint32) []byte {
 // returns the far end and a channel closed when the loop returns.
 func runAccepted(t *testing.T, topic [2]byte) (net.Conn, net.Conn, <-chan struct{}) {
 	t.Helper()
+	resetHandlesForEviction(t)
+	src, id := [4]byte{203, 0, 113, 93}, nodeIDn(93)
+	key := HandleForPeer(id, src)
 	near, far := net.Pipe()
 	done := make(chan struct{})
 	go func() {
-		acceptedReceiveLoop(topic, [4]byte{240, 254, 9, 9}, [4]byte{203, 0, 113, 93}, near)
+		acceptedReceiveLoop(topic, key, src, id, near)
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -161,13 +164,38 @@ func TestPartialFrameClock(t *testing.T) {
 // NETWORK-05 against the sender: for every frame size, our read deadline is
 // at least the sender's overall write deadline for the same frame
 // (writeEncodedFrame: 4 s + encoded bytes / 64 KiB s) plus the slack for
-// bytes its kernel accepted before that deadline. An honest sender that
-// finishes within its own bound is never cut.
+// bytes its kernel accepted before that deadline: max(64 s, half the
+// sender's deadline) (M-5). An honest sender that finishes within its own
+// bound is never cut.
 func TestPartialFrameDeadlineCoversSender(t *testing.T) {
-	for _, size := range []int64{1, 1000, 64<<10 - frameHeaderLen, 64 << 10, 1 << 20, 3 << 20, int64(common.MaxMsgSizeSync)} {
+	for _, size := range []int64{1, 1000, 64<<10 - frameHeaderLen, 64 << 10, 1 << 20, 3 << 20, 16 << 20, int64(common.MaxMsgSizeSync)} {
 		sender := 4*time.Second + time.Duration((size+frameHeaderLen)/(64*1024))*time.Second
-		if got := frameDeadline(size, true); got < sender+partialFrameSlack {
-			t.Fatalf("size %d: read deadline %v below the sender's %v + slack %v", size, got, sender, partialFrameSlack)
+		slack := max(partialFrameSlack, sender/2)
+		if got := frameDeadline(size, true); got < sender+slack {
+			t.Fatalf("size %d: read deadline %v below the sender's %v + slack %v", size, got, sender, slack)
 		}
+	}
+	// 16 MiB: 4 s + 256 s, and half of that, 130 s, of slack (a 4 MiB buffer
+	// behind 16 MiB drains in up to ~87 s).
+	if got, want := frameDeadline(16<<20, true), 390*time.Second; got != want {
+		t.Fatalf("frameDeadline(16 MiB) = %v, want %v", got, want)
+	}
+}
+
+// M-6: an over-long frame - skipped, never buffered - has the deadline of the
+// largest frame its topic accepts, not one sized by its declared 4 GiB.
+func TestOverlongFrameDeadlineClamped(t *testing.T) {
+	t0 := time.Unix(4_000_000, 0)
+	fa := frameAssembler{topic: SyncTopic}
+	if _, violation := fa.push(append(frameHeader(0xFFFFFFFF), 1, 2, 3)); !violation {
+		t.Fatal("over-long frame not flagged")
+	}
+	fa.noteClock(t0)
+	due, ok := fa.dueBy()
+	if !ok {
+		t.Fatal("skipping frame has no deadline")
+	}
+	if got, want := due.Sub(t0), frameDeadline(int64(MaxMessageSizeForTopic(SyncTopic)), true); got != want {
+		t.Fatalf("skipped frame deadline %v, want the topic cap's %v", got, want)
 	}
 }

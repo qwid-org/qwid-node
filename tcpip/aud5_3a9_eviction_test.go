@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // closeTracker records whether its connection was closed.
@@ -76,6 +78,20 @@ func register(m map[[2]byte]map[[4]byte]net.Conn, topic [2]byte, key [4]byte, c 
 	PeersMutex.Unlock()
 }
 
+// keepLive gives each handle an outbound read stream on the transaction
+// topic, so an eviction does not prefer it as idle (M-4) and the sync
+// topic's per-source count is unaffected.
+func keepLive(t *testing.T, hs [][4]byte) []*closeTracker {
+	t.Helper()
+	var cs []*closeTracker
+	for _, h := range hs {
+		c := trackedPipe(t)
+		register(outboundConns, TransactionTopic, h, c)
+		cs = append(cs, c)
+	}
+	return cs
+}
+
 func inAnyMap(key [4]byte) bool {
 	PeersMutex.RLock()
 	defer PeersMutex.RUnlock()
@@ -124,6 +140,7 @@ func TestEvictionClosesConnections(t *testing.T) {
 		register(tcpConnections, SyncTopic, h, c)
 		others = append(others, c)
 	}
+	keepLive(t, handles[4:])
 	PeersMutex.Lock()
 	validPeersConnected[ip] = 3
 	PeersMutex.Unlock()
@@ -205,6 +222,7 @@ func TestEvictionStopsSenders(t *testing.T) {
 	}
 	conn := trackedPipe(t) // the far end never reads: the write blocks
 	register(tcpConnections, SyncTopic, handles[0], conn)
+	keepLive(t, handles[1:])
 	PeersMutex.Lock()
 	validPeersConnected[ip] = 3
 	PeersMutex.Unlock()
@@ -242,18 +260,28 @@ func TestGlobalEvictionClosesConnections(t *testing.T) {
 	handleSpace = 3
 	t.Cleanup(func() { handleSpace = saved })
 	oldest := HandleForPeer(nodeIDn(1), [4]byte{192, 0, 2, 11})
-	HandleForPeer(nodeIDn(2), [4]byte{192, 0, 2, 12})
-	HandleForPeer(nodeIDn(3), [4]byte{192, 0, 2, 13})
+	h2 := HandleForPeer(nodeIDn(2), [4]byte{192, 0, 2, 12})
+	h3 := HandleForPeer(nodeIDn(3), [4]byte{192, 0, 2, 13})
 	conn := trackedPipe(t)
 	register(tcpConnections, TransactionTopic, oldest, conn)
+	keepLive(t, [][4]byte{h2, h3})
 
 	h := HandleForPeer(nodeIDn(4), [4]byte{192, 0, 2, 14})
 
 	if !conn.closed.Load() {
 		t.Fatal("globally evicted handle's connection was not closed")
 	}
-	if inAnyMap(oldest) && h != oldest {
+	// The new node registered nothing yet: any entry under the evicted
+	// handle (reused or not) would be the old node's, left behind.
+	if inAnyMap(oldest) {
 		t.Fatal("evicted handle still keys a connection")
+	}
+	old := nodeIDn(1)
+	handleMutex.Lock()
+	_, oldStill := handleByNodeID[[common.AddressLength]byte(old.GetBytes())]
+	handleMutex.Unlock()
+	if oldStill {
+		t.Fatal("the evicted node still has a handle")
 	}
 	if !IsPeerHandle(h) {
 		t.Fatalf("new nodeID got %v, not a live handle", h)
@@ -270,9 +298,8 @@ func TestGlobalEvictionClosesConnections(t *testing.T) {
 	}
 }
 
-// R8 for publishing: a connection keyed by a handle that was evicted after
-// the handshake allocated it is refused, never registered under a handle
-// that may be handed to another node.
+// R8/M-2 for publishing: a connection is refused under a handle that is
+// unassigned, or assigned to another node than the handshake's peer.
 func TestPublishRefusesEvictedHandle(t *testing.T) {
 	resetHandlesForEviction(t)
 	isolateConnMaps(t)
@@ -282,10 +309,156 @@ func TestPublishRefusesEvictedHandle(t *testing.T) {
 	delete(closingHandles, h)
 	handleMutex.Unlock()
 	conn := trackedPipe(t)
-	if publishAcceptedConn(SyncTopic, h, conn) {
+	if publishAcceptedConn(SyncTopic, h, nodeIDn(7), conn) {
 		t.Fatal("connection published under an evicted handle")
 	}
 	if !conn.closed.Load() || inAnyMap(h) {
 		t.Fatal("refused connection left open or registered")
+	}
+	// Reassigned to node 8: node 7's connection is refused, node 8's taken.
+	if got := HandleForPeer(nodeIDn(8), [4]byte{192, 0, 2, 22}); got != h {
+		t.Skipf("handle not reused (%v); cannot build the case", got)
+	}
+	conn7, conn8 := trackedPipe(t), trackedPipe(t)
+	if publishAcceptedConn(SyncTopic, h, nodeIDn(7), conn7) || !conn7.closed.Load() {
+		t.Fatal("node 7's connection published under node 8's handle")
+	}
+	if !publishAcceptedConn(SyncTopic, h, nodeIDn(8), conn8) {
+		t.Fatal("node 8's own connection refused")
+	}
+}
+
+// R8/M-2 on the dial path: the dialed stream is never registered under a
+// handle that is not its peer's.
+func TestDialRefusesHandleOfAnotherNode(t *testing.T) {
+	resetHandlesForEviction(t)
+	isolateConnMaps(t)
+	ip := [4]byte{192, 0, 2, 31}
+	h := HandleForPeer(nodeIDn(31), ip)
+	conn := trackedPipe(t)
+	if _, ok := registerDialedOutbound(SyncTopic, h, ip, nodeIDn(32), conn); ok || inAnyMap(h) {
+		t.Fatal("dialed stream registered under another node's handle")
+	}
+	if stored, ok := registerDialedOutbound(SyncTopic, h, ip, nodeIDn(31), conn); !ok || !stored {
+		t.Fatalf("own dialed stream: stored %v, registered %v", stored, ok)
+	}
+	handleMutex.Lock()
+	evictHandleLocked(h)
+	delete(closingHandles, h)
+	handleMutex.Unlock()
+	other := trackedPipe(t)
+	if _, ok := registerDialedOutbound(NonceTopic, h, ip, nodeIDn(31), other); ok {
+		t.Fatal("dialed stream registered under an evicted handle")
+	}
+}
+
+func senderStopped(conn net.Conn) (exists, stopped bool) {
+	senderMutex.Lock()
+	defer senderMutex.Unlock()
+	s := senders[conn]
+	if s == nil {
+		return false, false
+	}
+	return true, s.stopped
+}
+
+// I-1: an evicted outbound stream's loop re-dials with its remembered key,
+// the evicted handle - which another node holds by now. The re-dial
+// registration leaves that node's send path, read stream and sender alone,
+// and refuses a new key that is not its own peer's.
+func TestRedialAfterEvictionLeavesReusedHandleAlone(t *testing.T) {
+	resetHandlesForEviction(t)
+	isolateConnMaps(t)
+	saved := handleSpace
+	handleSpace = 2
+	t.Cleanup(func() { handleSpace = saved })
+	ipA, ipB, ipC := [4]byte{192, 0, 2, 41}, [4]byte{192, 0, 2, 42}, [4]byte{192, 0, 2, 43}
+	a, c := nodeIDn(41), nodeIDn(43)
+	h := HandleForPeer(a, ipA)
+	oldA := trackedPipe(t)
+	register(tcpConnections, SyncTopic, h, oldA)
+	register(outboundConns, SyncTopic, h, oldA)
+	keepLive(t, [][4]byte{HandleForPeer(c, ipC)})
+	// Node B arrives: A's handle is evicted (A's stream closed) and reused.
+	if got := HandleForPeer(nodeIDn(42), ipB); got != h {
+		t.Fatalf("B got %v, want the reused handle %v", got, h)
+	}
+	if !oldA.closed.Load() {
+		t.Fatal("A's stream not closed by the eviction")
+	}
+	bSend, bRead := trackedPipe(t), trackedPipe(t)
+	register(tcpConnections, SyncTopic, h, bSend)
+	register(outboundConns, SyncTopic, h, bRead)
+	PeersMutex.Lock()
+	validPeersConnected[ipB] = 3
+	PeersMutex.Unlock()
+	if n := QueueFramesForTest(SyncTopic, h, 2, []byte("b-frame")); n != 2 {
+		t.Fatalf("queued %d frames for B", n)
+	}
+	t.Cleanup(func() { stopSender(bSend) })
+
+	// A's loop re-dials. A key of another node is refused outright.
+	freshA := trackedPipe(t)
+	if _, ok := registerRedialedOutbound(SyncTopic, h, h, a, oldA, freshA, true); ok {
+		t.Fatal("re-dial registered A's stream under B's handle")
+	}
+	// A answers under its own new handle: B's entries stay.
+	handleSpace = 3
+	hA2 := HandleForPeer(a, ipA)
+	if _, ok := registerRedialedOutbound(SyncTopic, h, hA2, a, oldA, freshA, true); !ok {
+		t.Fatal("A's re-dial under its own handle refused")
+	}
+	PeersMutex.RLock()
+	send, read := tcpConnections[SyncTopic][h], outboundConns[SyncTopic][h]
+	PeersMutex.RUnlock()
+	if send != net.Conn(bSend) || read != net.Conn(bRead) {
+		t.Fatal("A's re-dial removed B's registration under the reused handle")
+	}
+	if exists, stopped := senderStopped(bSend); !exists || stopped {
+		t.Fatalf("B's sender: exists %v, stopped %v", exists, stopped)
+	}
+	if bSend.closed.Load() || bRead.closed.Load() {
+		t.Fatal("B's connections closed")
+	}
+}
+
+// M-4: an eviction takes an idle handle before an older one holding a live
+// connection - per IP and globally.
+func TestEvictionPrefersIdleHandle(t *testing.T) {
+	resetHandlesForEviction(t)
+	isolateConnMaps(t)
+	ip := [4]byte{203, 0, 113, 98}
+	var handles [][4]byte
+	for i := uint32(0); i < maxHandlesPerIP; i++ {
+		handles = append(handles, HandleForPeer(nodeIDn(9400+i), ip))
+	}
+	live := trackedPipe(t)
+	register(tcpConnections, SyncTopic, handles[0], live)
+	HandleForPeer(nodeIDn(9499), ip)
+	if live.closed.Load() || !IsPeerHandle(handles[0]) {
+		t.Fatal("per IP: the oldest handle with a live connection was evicted before an idle one")
+	}
+	if IsPeerHandle(handles[1]) {
+		t.Fatal("per IP: the oldest idle handle was not the one evicted")
+	}
+
+	resetHandlesForEviction(t)
+	saved := handleSpace
+	handleSpace = 3
+	t.Cleanup(func() { handleSpace = saved })
+	g1 := HandleForPeer(nodeIDn(1), [4]byte{192, 0, 2, 51})
+	g2 := HandleForPeer(nodeIDn(2), [4]byte{192, 0, 2, 52})
+	HandleForPeer(nodeIDn(3), [4]byte{192, 0, 2, 53})
+	glive := trackedPipe(t)
+	register(tcpConnections, NonceTopic, g1, glive)
+	HandleForPeer(nodeIDn(4), [4]byte{192, 0, 2, 54})
+	if glive.closed.Load() {
+		t.Fatal("globally: the oldest handle with a live connection was evicted before an idle one")
+	}
+	handleMutex.Lock()
+	owner := nodeIDByHandle[g2]
+	handleMutex.Unlock()
+	if owner != nodeIDn(4) {
+		t.Fatal("globally: the oldest idle handle was not the one evicted and reused")
 	}
 }

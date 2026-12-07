@@ -285,7 +285,7 @@ func Accept(topic [2]byte, conn *net.TCPListener) (*net.TCPConn, error) {
 		tcpConn.Close()
 		return nil, fmt.Errorf("registration failed for connection: %w", err)
 	}
-	if !admitPeer(ip) {
+	if !admitInbound(topic, ip) {
 		tcpConn.Close()
 		return nil, fmt.Errorf("registration failed for connection")
 	}
@@ -392,7 +392,7 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 	// keeps them apart everywhere downstream (maps, claims, counters). Our own
 	// self-connection keeps the transport key (see connKeyFor).
 	key := connKeyFor(peerID, ip)
-	if !publishAcceptedConn(topic, key, ec) {
+	if !publishAcceptedConn(topic, key, peerID, ec) {
 		return fmt.Errorf("inbound connection from %v: its peer handle was evicted during the handshake", ip)
 	}
 	// Read the inbound stream too. A peer that cannot be dialed back (NAT)
@@ -400,7 +400,7 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 	// mute. Self-connections keep the historical single-reader model (the dial
 	// end reads), so no reader is spawned for them (key == transport IP then).
 	if IsPeerHandle(key) {
-		go acceptedReceiveLoop(topic, key, ip, ec)
+		go acceptedReceiveLoop(topic, key, ip, peerID, ec)
 	}
 	return nil
 }
@@ -642,14 +642,38 @@ func admitPeer(ip [4]byte) bool {
 	return true
 }
 
+// admitInbound is admitPeer for every topic but the self-nonce one, where
+// a temporarily banned source is admitted (ruling R20): only this node
+// itself passes the self-nonce handshake (NETWORK-04), and behind a hairpin
+// NAT our own link arrives from the router's address, which another host
+// behind the NAT can get banned. A BLACKLIST_IP address stays refused, and
+// the connection rate limit applies without a ban.
+func admitInbound(topic [2]byte, ip [4]byte) bool {
+	if topic != SelfNonceTopic {
+		return admitPeer(ip)
+	}
+	bannedIPMutex.RLock()
+	black := blackListIPs[ip]
+	bannedIPMutex.RUnlock()
+	if black {
+		logger.GetLogger().Println("IP is BLACKLISTED", ip)
+		return false
+	}
+	if !AllowConnectionFromIP(ip) {
+		logger.GetLogger().Println("connection rate limit exceeded for", ip)
+		return false
+	}
+	return true
+}
+
 // publishAcceptedConn registers an accepted connection for sending/tracking.
 // NP-C3: this MUST only be called AFTER the peer-auth handshake has succeeded
 // on tcpConn, because publishing into tcpConnections makes the connection a
 // live target for LoopSend — publishing before the handshake completes would
 // let ordinary topic traffic interleave on the wire with handshake frames.
-// It returns false, having closed tcpConn, when ip is a handle evicted since
-// the handshake allocated it.
-func publishAcceptedConn(topic [2]byte, ip [4]byte, tcpConn net.Conn) bool {
+// It returns false, having closed tcpConn, when ip is a handle no longer
+// assigned to peerID (evicted since the handshake allocated it, R8/M-2).
+func publishAcceptedConn(topic [2]byte, ip [4]byte, peerID common.Address, tcpConn net.Conn) bool {
 	var topicipBytes [6]byte
 	copy(topicipBytes[:], append(topic[:], ip[:]...))
 
@@ -658,7 +682,7 @@ func publishAcceptedConn(topic [2]byte, ip [4]byte, tcpConn net.Conn) bool {
 
 	// A handle evicted since the handshake allocated it may already belong
 	// to another node: never register under it (R8). The peer redials.
-	if retiredHandle(ip) {
+	if handleNotOwnedBy(ip, peerID) {
 		logger.GetLogger().Printf("peer handle %v was evicted during the handshake - connection closed", ip)
 		tcpConn.Close()
 		return false

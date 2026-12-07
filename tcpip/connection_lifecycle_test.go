@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 func resetConnectionLifecycleTestState(topic [2]byte, ip [4]byte) {
@@ -40,7 +42,7 @@ func TestPublishAcceptedConnDoesNotCloseOutboundReceiveStream(t *testing.T) {
 	PeersMutex.Lock()
 	tcpConnections[topic][ip] = outbound
 	PeersMutex.Unlock()
-	publishAcceptedConn(topic, ip, accepted)
+	publishAcceptedConn(topic, ip, common.Address{}, accepted)
 
 	// The outbound side remains the subscriber's receive stream even though the
 	// accepted side replaced it as the LoopSend target.
@@ -87,7 +89,7 @@ func TestRecycleClosesUnregisteredOutboundReceiveStream(t *testing.T) {
 	accepted, _ := net.Pipe()
 	defer outboundPeer.Close()
 
-	publishAcceptedConn(topic, ip, accepted)
+	publishAcceptedConn(topic, ip, common.Address{}, accepted)
 	PeersMutex.Lock()
 	if _, ok := outboundConns[topic]; !ok {
 		outboundConns[topic] = make(map[[4]byte]net.Conn)
