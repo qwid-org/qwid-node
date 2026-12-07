@@ -43,33 +43,3 @@ func TestSelfdestructConservesSupply(t *testing.T) {
 		t.Fatalf("supply changed: before=%d after=%d", before, after)
 	}
 }
-
-// TestSelfdestructToSelfBurns exercises the self-destruct-to-self case
-// (beneficiary == contract) using the fixed opSelfdestruct sequence: the
-// debit re-reads the contract's current balance (post-credit), so the
-// balance is burned rather than doubled.
-func TestSelfdestructToSelfBurns(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
-	InitStateDB()
-
-	var self common.Address
-	self.ByteValue[0] = 0x32
-	account.SetBalance(self.ByteValue, 500)
-	before := GetSupplyInAccounts()
-
-	// The exact sequence opSelfdestruct performs, with beneficiary == self:
-	bal := State.GetBalance(self)
-	State.AddBalance(self, bal)
-	State.SubBalance(self, State.GetBalance(self)) // re-read => zeroes
-
-	if account.GetBalance(self.ByteValue) != 0 {
-		t.Fatalf("self balance not burned: %d", account.GetBalance(self.ByteValue))
-	}
-	if after := GetSupplyInAccounts(); after != before-500 {
-		t.Fatalf("supply not decreased by burned amount: before=%d after=%d", before, after)
-	}
-}

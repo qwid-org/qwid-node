@@ -367,7 +367,19 @@ func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
 		markAbandonedFork(m.ForkBlock)
 	}
 	// Back to the fork point; a rewind that lands lower extends the record.
-	resetAccountsAndBlocksSyncLocked(m.ForkParent, nil)
+	if !resetAccountsAndBlocksSyncLocked(m.ForkParent, nil) {
+		// Refused before anything was touched (a failed read while choosing
+		// the target, no restorable snapshot): this node's fault, not the
+		// blocks'. The record is the only local copy of them, so it stays
+		// and the retry waits one window (final re-review, Minor 1).
+		if r, ok := loadKeptMeta(); ok {
+			r.ProgressAt, r.LocalFault = now.Unix(), true
+			saveKeptMeta(r)
+		}
+		logger.GetLogger().Printf("WARNING: the rewind to the kept blocks' parent %d was refused - keeping them, retrying in %v; check this node's disk and database",
+			m.ForkParent, ForkAdoptionWindow)
+		return false
+	}
 	m, ok := loadKeptMeta()
 	if !ok {
 		return false
