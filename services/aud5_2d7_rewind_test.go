@@ -3,11 +3,13 @@ package services
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/internal/wiredchain"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/wallet"
 	"github.com/stretchr/testify/require"
@@ -130,4 +132,96 @@ func TestRewindTargetNeverBelowTheFloor(t *testing.T) {
 	require.Equal(t, int64(30), common.GetHeight())
 	require.Equal(t, uint64(25), evmNonceAt(0xAA))
 	require.NoError(t, blocks.VerifyStateCommit(30))
+}
+
+// ---------------------------------------------------------------- T4 wired
+
+// newWiredRun is wiredchain.NewRun on a temporary database, with the
+// globals it moves restored.
+func newWiredRun(t *testing.T, m int) *wiredchain.Run {
+	t.Helper()
+	logger.InitLogger()
+	t.Cleanup(logger.CloseLogger)
+	withTempDB(t)
+	savedHeight, savedSyncing := common.GetHeight(), common.IsSyncing.Load()
+	t.Cleanup(func() {
+		common.SetHeight(savedHeight)
+		common.IsSyncing.Store(savedSyncing)
+	})
+	return wiredchain.NewRun(t, m)
+}
+
+// TestRewindEqualsNeverAppliedWired (T4, Review Focus 2 and 5): real signed
+// blocks P+1..P+m applied through CheckBlockAndTransferFunds - a token
+// registered, a contract created, one created and destroyed in a single
+// transaction, a slot zeroed and a storage tree emptied above P - then a
+// rewind to P through ResetAccountsAndBlocksSync: the state root and every
+// key of ES ER EC EN EA ET EM EU SC equal the database that stopped at P;
+// the blocks re-applied reach the original tip root. Two cadences here -
+// live (a persist point per block) and the kept-suffix re-application (one
+// per bucket of 20 and at the end); the sync-batch cadence (batches of 21)
+// is TestRewindEqualsNeverAppliedWiredSync in services/syncService, the
+// package of the batch handler.
+func TestRewindEqualsNeverAppliedWired(t *testing.T) {
+	const m = 42
+	t.Run("live", func(t *testing.T) {
+		r := newWiredRun(t, m)
+		require.Len(t, r.SCHeights(t), m, "live cadence: a persist point per block")
+		ResetAccountsAndBlocksSync(r.P)
+		r.CheckAtP(t, "live cadence")
+		r.ReapplyLive(t, "live cadence")
+	})
+	t.Run("kept suffix", func(t *testing.T) {
+		r := newWiredRun(t, m)
+		keptSuffixRound(t, r)
+		require.Equal(t, []int64{r.P + 20, r.P + 40, r.P + m}, r.SCHeights(t),
+			"kept-suffix cadence: a persist point per bucket of 20 and at the end")
+		ResetAccountsAndBlocksSync(r.P)
+		r.CheckAtP(t, "kept-suffix cadence")
+		r.ReapplyLive(t, "kept-suffix cadence")
+	})
+}
+
+// keptSuffixRound rewinds to P for a fork (RewindForFork keeps the removed
+// blocks; the rewind itself must equal the database at P), lets the adopted
+// branch stall past the adoption window and restores: the kept blocks are
+// re-applied, persisted per bucket, up to the original tip root.
+func keptSuffixRound(t *testing.T, r *wiredchain.Run) {
+	t.Helper()
+	RewindForFork(r.P, ForkAdoption{Required: r.Tip() + 1, ForkBlock: bytes.Repeat([]byte{0xF0}, 32), ForkHeight: r.P + 1})
+	t.Cleanup(clearKeptSuffix)
+	require.True(t, HasKeptSuffix())
+	r.CheckAtP(t, "after the fork rewind")
+	r.C.Repool(t, r.Above...)
+	require.True(t, RestoreKeptSuffixIfDue(time.Now().Add(ForkAdoptionWindow+time.Minute)), "the kept blocks were not re-applied")
+	require.False(t, HasKeptSuffix())
+	r.CheckTip(t, "the re-applied kept suffix")
+	last, err := blocks.LoadBlock(r.Tip())
+	require.NoError(t, err)
+	r.C.Tip = last
+}
+
+// TestForkRewindThroughRewindForFork: RewindForFork with EVM activity in the
+// removed suffix (token, contract creation, create-and-destroy, slot zeroed,
+// storage tree emptied), the branch abandoned, the suffix re-applied: the
+// tip root, the EVM root and the current EVM state are as before the fork
+// rewind.
+func TestForkRewindThroughRewindForFork(t *testing.T) {
+	r := newWiredRun(t, 25)
+	before := wiredchain.EVMDump(t)
+	keptSuffixRound(t, r)
+	after := wiredchain.EVMDump(t)
+	// The persist points differ (one per bucket of 20 and at the end, where
+	// the live path had one per block): the current state does not.
+	for _, d := range []map[string]string{before, after} {
+		for k := range d {
+			if p := k[:2]; p == string(common.EVMUndoDBPrefix[:]) || p == string(common.StateCommitDBPrefix[:]) ||
+				p == string(common.EVMMetaDBPrefix[:]) {
+				delete(d, k)
+			}
+		}
+	}
+	wiredchain.RequireSameEVMDump(t, before, after, "the re-applied suffix")
+	require.Equal(t, []int64{r.P + 20, r.P + 25}, r.SCHeights(t))
+	require.Equal(t, 1, wiredchain.Tokens(t))
 }
