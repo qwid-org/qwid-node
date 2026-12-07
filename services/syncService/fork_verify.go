@@ -107,15 +107,16 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 
 // competingBlockValidOn is the H2 gate proper: the stateless block checks
 // against parent (which includes the lottery, now at the verified difficulty)
-// and the producer's eligibility in the staking snapshot of parent's height.
+// and, in the staking snapshot of parent's height, the producer's eligibility
+// and the attesters' authorisation (rule A4, AUD5-3A-5).
 // A snapshot more than MinNumberOfBlocksInStake blocks below it is too far to
 // judge eligibility by, and the block is refused.
 //
 // On an error it also says which: a CheckBaseBlock failure is the block's own
 // (forkInvalid); a missing snapshot, eligibility judged on our nearest
 // older one, or our own storage failing CheckBaseBlock's reads
-// (blocks.ErrLocalStorage, AUD5-3A-3) is our state's (forkRefused, AUD-FINAL
-// I1).
+// (blocks.ErrLocalStorage, AUD5-3A-3), or an attester not authorised on it,
+// is our state's (forkRefused, AUD-FINAL I1).
 func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 	trie, err := blocks.CheckBaseBlock(block, parent, false)
 	trie.Destroy()
@@ -131,6 +132,13 @@ func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 		return forkRefused, err
 	}
 	if err := blocks.ProducerEligibleIn(snap, block); err != nil {
+		return forkRefused, err
+	}
+	// Rule A4 on the same snapshot (AUD5-3A-5, DELTA-03): CheckBaseBlock
+	// authenticated the attestations' signatures, but whether their signers
+	// attest for the accounts they name is a question of stake - judged on
+	// our snapshot, so a refusal on our state.
+	if err := blocks.AuthorizeAttestationSignersIn(snap, block.BaseBlock.Attestations, block.GetHeader().Height); err != nil {
 		return forkRefused, err
 	}
 	return forkVerified, nil
@@ -172,7 +180,8 @@ func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
 // authentic branch: authenticBatchHeader (hash, link, transaction list,
 // producer signature) plus the stateless lottery rules - a timestamp after the
 // parent's and not ahead of our clock, the difficulty that follows from the
-// parent's, and a nonce that wins at it - and a producer eligible in OUR
+// parent's, and a nonce that wins at it, counting only the attestations and
+// fresh nonces we authenticated (lotteryEvidenceHolds) - and a producer eligible in OUR
 // staking snapshot near index-1 (blocks.ProducerEligibleIn). Without that
 // last rule any registered key - Sybil keys over all 255 delegated ids - could
 // sign a long header chain above one eligible fork block. Our snapshot stands
@@ -194,7 +203,24 @@ func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps st
 	if !blocks.ValidDifficulty(block.GetHeader().Difficulty, parent.GetHeader().Difficulty, parent.GetBlockTimeStamp(), ts) {
 		return false
 	}
-	return blocks.CheckLottery(block, parent) == nil
+	return lotteryEvidenceHolds(block, parent, snap)
+}
+
+// lotteryEvidenceHolds is blocks.CheckLotteryEvidence (AUD5-3A-5, DELTA-03):
+// the lottery counting only the attestations and fresh nonces authenticated
+// on our key registry as of our height and authorised on snap - never
+// blocks.CheckLottery, which counts them by structure and is sound only in
+// full block validation. A failed read of our registry links nothing and
+// charges nobody (AUD5-3A-3).
+func lotteryEvidenceHolds(block, parent blocks.Block, snap *account.StakingSnapshot) bool {
+	var err error
+	if fault := blocks.GuardLocalFault(func() {
+		err = blocks.CheckLotteryEvidence(block, parent, snap, common.GetHeight())
+	}); fault != nil {
+		noteSyncLocalFault(fault)
+		return false
+	}
+	return err == nil
 }
 
 // verifiedAheadTop is the top of the run of headers in a sync batch that

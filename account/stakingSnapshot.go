@@ -77,3 +77,25 @@ func (s *StakingSnapshot) MaturedStakeInDelegatedAccount(n int, height, window i
 	}
 	return maturedStakeOf(s.accounts, n, height, window)
 }
+
+// IsAttester is account.IsAttester over the snapshot (AUD5-3A-5): operator
+// operates delegatedAccount for the block at height, the account cannot
+// produce, and it holds MinStakingForAttester matured over
+// MinNumberOfBlocksInStake blocks. Node-local readers (the fork gate, the
+// lottery evidence of linked headers) ask it; block validation keeps asking
+// the live account.IsAttester.
+func (s *StakingSnapshot) IsAttester(delegatedAccount int, operator common.Address, height int64) bool {
+	if s == nil || delegatedAccount <= 0 || delegatedAccount >= len(s.accounts) {
+		return false
+	}
+	totals := delegatedTotalsOf(s.accounts)
+	if _, validator := eligibleOperatorOf(s.accounts, &totals, delegatedAccount, height); validator {
+		return false
+	}
+	selected := operatorAt(&s.accounts[delegatedAccount], height)
+	var none [common.AddressLength]byte
+	if selected == none || totals[delegatedAccount] < common.MinStakingForAttester || !bytes.Equal(selected[:], operator.GetBytes()) {
+		return false
+	}
+	return maturedStakeOf(s.accounts, delegatedAccount, height-1, common.MinNumberOfBlocksInStake) >= common.MinStakingForAttester
+}
