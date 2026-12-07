@@ -356,6 +356,17 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 		tcpConn.Close()
 		return fmt.Errorf("handshake identity unavailable")
 	}
+	// TCP options go on the raw *net.TCPConn before the handshake and before
+	// it is wrapped in encryptedConn (net.Conn has no SetKeepAlive).
+	//
+	// The keepalive PERIOD matters as much as the flag: without it the OS
+	// default applies (2 hours on Linux), so when the remote peer restarted,
+	// this accepted socket stayed "alive" for hours while every write to it -
+	// bx answers above all - vanished into the kernel buffer with no error.
+	// The peer meanwhile starved on missing transactions with no clue why.
+	// 30s matches what the outbound dial path sets. The send buffer cap
+	// (stage 3B) is set here too, except on the self-nonce link.
+	tuneTCPConn(tcpConn, topic)
 	peerID, sKeys, hsErr := HandshakeResponder(tcpConn, self, topic)
 	if hsErr != nil {
 		tcpConn.Close()
@@ -386,18 +397,6 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 		logger.GetLogger().Println(err)
 		return err
 	}
-
-	// TCP-specific options must be set on the raw *net.TCPConn before it is
-	// wrapped in encryptedConn (net.Conn has no SetKeepAlive).
-	//
-	// The keepalive PERIOD matters as much as the flag: without it the OS
-	// default applies (2 hours on Linux), so when the remote peer restarted,
-	// this accepted socket stayed "alive" for hours while every write to it -
-	// bx answers above all - vanished into the kernel buffer with no error.
-	// The peer meanwhile starved on missing transactions with no clue why.
-	// 30s matches what the outbound dial path sets.
-	tcpConn.SetKeepAlive(true)
-	tcpConn.SetKeepAlivePeriod(30 * time.Second)
 
 	// Task 3: wrap the raw, now-authenticated stream in the AEAD record layer
 	// using the keys the handshake just derived. Use sKeys directly — routing

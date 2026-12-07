@@ -12,6 +12,40 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 )
 
+// peerSendBufferBytes is the send buffer (SO_SNDBUF) requested on every peer
+// socket but the self-nonce link (stage 3B, design section 5 item 1). Stage
+// 3A's minimum-rate rule (writeMinRate after writeRateGrace, sender.go) cuts
+// a peer that stops reading only once the kernel stops taking our bytes, and
+// with send autotuning that is up to 4 MiB (tcp_wmem's maximum) later: about
+// 250 s. Linux caps the request at net.core.wmem_max and doubles it (about
+// 416 KiB with the default 212992, 1 MiB with a larger wmem_max), and about
+// half of it is payload, so such a reader is cut after roughly 25-75 s. The
+// socket loses send autotuning: on a long path the rate is bounded by about
+// buffer / round-trip time, still above what a 12 MB answer needs within its
+// size-based deadline.
+const peerSendBufferBytes = 512 * 1024
+
+// tuneTCPConn sets the TCP options of a raw peer socket before its handshake:
+// keepalive with a 30 s period on every topic, and the send buffer cap on
+// every topic but SelfNonceTopic. The self-nonce link carries the node's own
+// nonces back to itself (the production trigger) and is recognised by its
+// topic, never by address: with NODE_IP_SELF_NONCE unset it dials the public
+// NODE_IP. A failure is logged and the connection goes on.
+func tuneTCPConn(c *net.TCPConn, topic [2]byte) {
+	if err := c.SetKeepAlive(true); err != nil {
+		logger.GetLogger().Printf("tcp keepalive on topic %c%c: %v", topic[0], topic[1], err)
+	}
+	if err := c.SetKeepAlivePeriod(30 * time.Second); err != nil {
+		logger.GetLogger().Printf("tcp keepalive period on topic %c%c: %v", topic[0], topic[1], err)
+	}
+	if topic == SelfNonceTopic {
+		return
+	}
+	if err := c.SetWriteBuffer(peerSendBufferBytes); err != nil {
+		logger.GetLogger().Printf("tcp send buffer on topic %c%c: %v", topic[0], topic[1], err)
+	}
+}
+
 var ChanPeer = make(chan []byte, 50)
 
 var (
@@ -319,9 +353,9 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		return
 	}
 	// Keepalive on the outbound stream too (the accepted path already sets it),
-	// so the kernel notices a vanished peer instead of buffering writes forever.
-	tcpConn.SetKeepAlive(true)
-	tcpConn.SetKeepAlivePeriod(30 * time.Second)
+	// so the kernel notices a vanished peer instead of buffering writes forever;
+	// and the send buffer cap (stage 3B), before the handshake.
+	tuneTCPConn(tcpConn, topic)
 	logger.GetLogger().Printf("Connection successful to %s topic %c%c", ipport, topic[0], topic[1])
 
 	// NP-C3: run the peer-auth handshake on the freshly dialed connection BEFORE
@@ -565,8 +599,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						receiveChan <- []byte("EXIT")
 						return
 					}
-					tcpConn.SetKeepAlive(true)
-					tcpConn.SetKeepAlivePeriod(30 * time.Second)
+					tuneTCPConn(tcpConn, topic)
 					// NP-C3: the re-dial produced a brand-new TCP stream, so it
 					// must be re-authenticated with a fresh handshake before the
 					// receive loop resumes reading from it — otherwise an
