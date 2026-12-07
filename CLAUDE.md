@@ -60,6 +60,7 @@ go run ./cmd/checkEVMState [-db <dir>] [-journal=false] [-journal-depth N]  # NO
 go test ./...
 go test ./account         # single package
 go test -v ./wallet       # verbose output
+QWID_HEAVY_TESTS=1 go test ./blocks -run RootCost   # heavy cases too (10^6-slot EVM store, ~7 s, ~1.2 GB); skipped otherwise and under -short
 ```
 
 ## Required System Dependencies

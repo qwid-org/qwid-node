@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"os"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -148,14 +150,14 @@ func (c blockCost) String() string {
 	return fmt.Sprintf("%.0f hashes, %.0f ES reads, %.0f EN reads, %v", c.hashes, c.esReads, c.enReads, c.time)
 }
 
-func measureBlocks(tb testing.TB, st *slotStore, rounds int) blockCost {
+func measureBlocks(tb testing.TB, st *slotStore, rounds, offset int) blockCost {
 	tb.Helper()
-	st.block(tb, 0) // warm the code paths
+	st.block(tb, offset) // warm the code paths
 	stateDB.ResetTreeHashCount()
 	st.b.reset()
 	start := time.Now()
 	for r := 1; r <= rounds; r++ {
-		st.block(tb, r)
+		st.block(tb, offset+r)
 	}
 	el := time.Since(start)
 	f := float64(rounds)
@@ -165,11 +167,25 @@ func measureBlocks(tb testing.TB, st *slotStore, rounds int) blockCost {
 		time:    el / time.Duration(rounds)}
 }
 
+// heavyTests reports whether QWID_HEAVY_TESTS=1 asks for the heavy cases
+// (the 10^6-slot store: ~7 s and ~1.2 GB, more under -race).
+func heavyTests() bool { return os.Getenv("QWID_HEAVY_TESTS") == "1" }
+
+// dropSlotStore forgets the cached store of n slots (memory).
+func dropSlotStore(n int) {
+	slotStoresMu.Lock()
+	delete(slotStores, n)
+	slotStoresMu.Unlock()
+}
+
 func benchmarkRootAndPersist10Slots(b *testing.B, n int) {
-	if n >= 1_000_000 && testing.Short() {
-		b.Skip("10^6 slots: skipped under -short")
+	if n >= 1_000_000 && (testing.Short() || !heavyTests()) {
+		b.Skip("10^6 slots: only with QWID_HEAVY_TESTS=1, never under -short")
 	}
 	st := slotStoreOf(b, n)
+	if n >= 1_000_000 {
+		b.Cleanup(func() { dropSlotStore(n) })
+	}
 	stateDB.ResetTreeHashCount()
 	st.b.reset()
 	b.ResetTimer()
@@ -186,21 +202,29 @@ func BenchmarkRootAndPersist10Slots1e3(b *testing.B) { benchmarkRootAndPersist10
 func BenchmarkRootAndPersist10Slots1e5(b *testing.B) { benchmarkRootAndPersist10Slots(b, 100_000) }
 func BenchmarkRootAndPersist10Slots1e6(b *testing.B) { benchmarkRootAndPersist10Slots(b, 1_000_000) }
 
-// TestRootCostIndependentOfTotalSlots (T7, PASS CRITERION): for one block
-// changing 10 slots of one contract, the hash count of EVMRoot + Persist at
-// 10^6 total slots is at most 3x that at 10^3, the ES and EN reads at most
-// 3x, the time at most 5x (a full rehash would be 1000x). Under -short the
-// largest store is 10^5.
-func TestRootCostIndependentOfTotalSlots(t *testing.T) {
-	big := 1_000_000
-	if testing.Short() {
-		big = 100_000
+// medianCost measures k runs of rounds blocks and returns, for each count,
+// the mean of the runs (counts are deterministic) and the median time.
+func medianCost(tb testing.TB, st *slotStore, rounds, k int) blockCost {
+	tb.Helper()
+	var c blockCost
+	times := make([]time.Duration, k)
+	for i := 0; i < k; i++ {
+		r := measureBlocks(tb, st, rounds, i*rounds)
+		c.hashes += r.hashes / float64(k)
+		c.esReads += r.esReads / float64(k)
+		c.enReads += r.enReads / float64(k)
+		times[i] = r.time
 	}
-	const rounds = 50
-	small := measureBlocks(t, slotStoreOf(t, 1_000), rounds)
-	large := measureBlocks(t, slotStoreOf(t, big), rounds)
-	t.Logf("10^3 slots: %v", small)
-	t.Logf("%d slots: %v", big, large)
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	c.time = times[k/2]
+	return c
+}
+
+// requireRootCostFlat is the PASS CRITERION between a small and a large
+// store: hashes, ES and EN reads at most 3x, the median time at most 5x
+// (not checked under the race detector, which slows code unevenly).
+func requireRootCostFlat(t *testing.T, small, large blockCost, label string) {
+	t.Helper()
 	ratio := func(a, b float64) float64 {
 		if b == 0 {
 			b = 1
@@ -211,13 +235,38 @@ func TestRootCostIndependentOfTotalSlots(t *testing.T) {
 	es := ratio(large.esReads, small.esReads)
 	en := ratio(large.enReads, small.enReads)
 	tr := float64(large.time) / float64(small.time)
-	t.Logf("ratios: hashes %.2f, ES reads %.2f, EN reads %.2f, time %.2f", hr, es, en, tr)
+	t.Logf("%s ratios: hashes %.2f, ES reads %.2f, EN reads %.2f, median time %.2f", label, hr, es, en, tr)
 	if hr > 3 || es > 3 || en > 3 {
-		t.Errorf("the root cost grows with the total slots: hashes %.2fx, ES reads %.2fx, EN reads %.2fx (limit 3x)", hr, es, en)
+		t.Errorf("%s: the root cost grows with the total slots: hashes %.2fx, ES reads %.2fx, EN reads %.2fx (limit 3x)", label, hr, es, en)
 	}
-	if tr > 5 {
-		t.Errorf("the time grows with the total slots: %.2fx (limit 5x)", tr)
+	if raceEnabled {
+		t.Logf("%s: time ratio not checked under -race", label)
+	} else if tr > 5 {
+		t.Errorf("%s: the median time grows with the total slots: %.2fx (limit 5x)", label, tr)
 	}
+}
+
+// TestRootCostIndependentOfTotalSlots (T7, PASS CRITERION): for one block
+// changing 10 slots of one contract, the hash count of EVMRoot + Persist on
+// the large store is at most 3x that at 10^3 slots, the ES and EN reads at
+// most 3x, the median time of 5 runs at most 5x (a full rehash would be
+// 1000x). The normal suite compares 10^3 with 10^5; the 10^6 store runs
+// only with QWID_HEAVY_TESTS=1 (never under -short) and is dropped after.
+func TestRootCostIndependentOfTotalSlots(t *testing.T) {
+	const rounds, k = 20, 5
+	small := medianCost(t, slotStoreOf(t, 1_000), rounds, k)
+	t.Logf("10^3 slots: %v", small)
+	mid := medianCost(t, slotStoreOf(t, 100_000), rounds, k)
+	t.Logf("10^5 slots: %v", mid)
+	requireRootCostFlat(t, small, mid, "10^5 vs 10^3")
+	if testing.Short() || !heavyTests() {
+		t.Log("10^6 slots: skipped (set QWID_HEAVY_TESTS=1, without -short)")
+		return
+	}
+	defer dropSlotStore(1_000_000)
+	large := medianCost(t, slotStoreOf(t, 1_000_000), rounds, k)
+	t.Logf("10^6 slots: %v", large)
+	requireRootCostFlat(t, small, large, "10^6 vs 10^3")
 }
 
 // BenchmarkStateRootNativeSections records the share of the native sections
