@@ -141,7 +141,7 @@ func TestBehindNetworkIgnoresHeightHint(t *testing.T) {
 		if common.IsBehindNetwork() {
 			t.Fatal("claims alone, corroborated or not, must not stop production (NETWORK-01)")
 		}
-		common.SetVerifiedAhead(520, time.Now().Add(time.Minute))
+		common.SetVerifiedAhead(common.VerifiedAheadNow(), 520, time.Now().Add(time.Minute))
 		if !common.IsBehindNetwork() {
 			t.Fatal("node with verified headers 20 blocks above its tip must count as behind the network")
 		}
@@ -266,7 +266,7 @@ func TestPeersTakeOverAboveHint(t *testing.T) {
 		if common.IsBehindNetwork() {
 			t.Fatal("claims above a spent hint must not stop production (NETWORK-01)")
 		}
-		common.SetVerifiedAhead(105020, time.Now().Add(time.Minute))
+		common.SetVerifiedAhead(common.VerifiedAheadNow(), 105020, time.Now().Add(time.Minute))
 		if !common.IsBehindNetwork() {
 			t.Fatal("node with verified headers 20 blocks above its tip must count as behind")
 		}

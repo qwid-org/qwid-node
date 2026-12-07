@@ -546,31 +546,54 @@ func makeRoomForHeaderRequestPeerLocked(now time.Time, connected map[[4]byte]boo
 // the request consumed was a fork-resolution one; when both kinds match, the
 // fork request is taken, since only it lets a batch below our tip through.
 func takeHeaderRequest(addr [4]byte, first, last int64) (matched, fork bool) {
-	matched, fork, _ = takeHeaderRequestWithEvidence(addr, first, last)
+	matched, fork, _, _ = takeHeaderRequestWithEvidence(addr, first, last)
 	return matched, fork
 }
 
+// headerRequestRank orders the records one answer matches: a fork request
+// first (only it lets a batch below our tip through), then a routine request
+// made inside a catch-up grace that waits for this peer (graceLive, from
+// graceStart on), then any other. Among equal ranks the oldest is taken.
+// The rank only chooses AMONG matching records - an answer that matches any
+// record is still taken - so nothing is refused that was accepted before.
+func headerRequestRank(r headerRequest, graceStart time.Time, graceLive bool) int {
+	switch {
+	case r.fork:
+		return 2
+	case graceLive && !r.at.Before(graceStart):
+		return 1
+	default:
+		return 0
+	}
+}
+
 // takeHeaderRequestWithEvidence is takeHeaderRequest that also returns the
-// branch evidence a consumed fork request carries.
-func takeHeaderRequestWithEvidence(addr [4]byte, first, last int64) (matched, fork bool, ev *branchEvidence) {
+// branch evidence a consumed fork request carries and when the consumed
+// request was made (for the catch-up grace, ruling R16). With several
+// records matching (requests are re-sent every 1 s / 15 s, often for the
+// same range), a fork record goes first, then one made inside a catch-up
+// grace waiting for addr, so an honest answer to the grace's own request is
+// not matched to an older twin and the grace ends at once.
+func takeHeaderRequestWithEvidence(addr [4]byte, first, last int64) (matched, fork bool, ev *branchEvidence, at time.Time) {
 	owner := tcpip.RefOf(addr).Owner // before the lock: takes handleMutex
+	graceStart, graceLive := common.CatchUpGraceStartFor(addr)
 	pendingHeaderRequestsMutex.Lock()
 	defer pendingHeaderRequestsMutex.Unlock()
 	dropOtherOwnersLocked(addr, owner)
 	now := time.Now()
-	pick := -1
+	pick, pickRank := -1, -1
 	for i, r := range pendingHeaderRequests[addr] {
 		if now.Sub(r.at) > headerRequestTTL || first < r.from || last > r.to {
 			continue
 		}
-		if pick < 0 || (r.fork && !pendingHeaderRequests[addr][pick].fork) {
-			pick = i
+		if rank := headerRequestRank(r, graceStart, graceLive); rank > pickRank {
+			pick, pickRank = i, rank
 		}
 	}
 	kept := make([]headerRequest, 0, len(pendingHeaderRequests[addr]))
 	for i, r := range pendingHeaderRequests[addr] {
 		if i == pick {
-			matched, fork, ev = true, r.fork, r.evidence
+			matched, fork, ev, at = true, r.fork, r.evidence, r.at
 			continue
 		}
 		if now.Sub(r.at) > headerRequestTTL {
@@ -583,7 +606,7 @@ func takeHeaderRequestWithEvidence(addr [4]byte, first, last int64) (matched, fo
 	} else {
 		pendingHeaderRequests[addr] = kept
 	}
-	return matched, fork, ev
+	return matched, fork, ev, at
 }
 
 // dropOtherOwnersLocked removes addr's records when they were made for
@@ -595,30 +618,39 @@ func dropOtherOwnersLocked(addr [4]byte, owner common.Address) {
 	}
 }
 
-// takeAnyHeaderRequest consumes addr's oldest live routine header request,
+// takeAnyHeaderRequest consumes one of addr's live routine header requests,
 // reporting whether there was one and when it was made: the match for an
 // answer that carries no heights (an empty sh), which takeHeaderRequest
-// cannot place. The caller judges the answer by that time
-// (common.EndCatchUpGraceAnswering).
+// cannot place. As there, a record made inside a catch-up grace waiting for
+// addr is preferred, else the oldest. The caller judges the answer by that
+// time (common.EndCatchUpGraceAnswering).
 func takeAnyHeaderRequest(addr [4]byte) (at time.Time, ok bool) {
 	owner := tcpip.RefOf(addr).Owner // before the lock: takes handleMutex
+	graceStart, graceLive := common.CatchUpGraceStartFor(addr)
 	pendingHeaderRequestsMutex.Lock()
 	defer pendingHeaderRequestsMutex.Unlock()
 	dropOtherOwnersLocked(addr, owner)
 	now := time.Now()
+	pick, pickRank := -1, -1
 	for i, r := range pendingHeaderRequests[addr] {
 		if r.fork || now.Sub(r.at) > headerRequestTTL {
 			continue
 		}
-		reqs := append(append([]headerRequest{}, pendingHeaderRequests[addr][:i]...), pendingHeaderRequests[addr][i+1:]...)
-		if len(reqs) == 0 {
-			delete(pendingHeaderRequests, addr)
-		} else {
-			pendingHeaderRequests[addr] = reqs
+		if rank := headerRequestRank(r, graceStart, graceLive); rank > pickRank {
+			pick, pickRank = i, rank
 		}
-		return r.at, true
 	}
-	return time.Time{}, false
+	if pick < 0 {
+		return time.Time{}, false
+	}
+	at = pendingHeaderRequests[addr][pick].at
+	reqs := append(append([]headerRequest{}, pendingHeaderRequests[addr][:pick]...), pendingHeaderRequests[addr][pick+1:]...)
+	if len(reqs) == 0 {
+		delete(pendingHeaderRequests, addr)
+	} else {
+		pendingHeaderRequests[addr] = reqs
+	}
+	return at, true
 }
 
 func Send(addr [4]byte, nb []byte) bool {

@@ -824,6 +824,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// carried: what this peer showed of its branch before we asked it for
 		// the headers that locate the fork point (audit 2026-12-04 H2).
 		var carried *branchEvidence
+		// requestAt: when the request this answer matched was made; only an
+		// answer to a request made since the catch-up grace opened may end
+		// it (stage 3B ruling R16).
+		var requestAt time.Time
 		if len(indices) > 0 && len(indices) == len(headerItems) {
 			first, last := indices[0], indices[0]
 			for _, i := range indices {
@@ -831,7 +835,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			// S2-01: act only on the answer to a request we sent this peer.
 			var ok bool
-			ok, forkAnswer, carried = takeHeaderRequestWithEvidence(addr, first, last)
+			ok, forkAnswer, carried, requestAt = takeHeaderRequestWithEvidence(addr, first, last)
 			if !ok {
 				logger.GetLogger().Printf("ignoring unsolicited sh from %s (heights %d..%d)", tcpip.PeerLabel(addr), first, last)
 				return
@@ -892,8 +896,10 @@ func OnMessage(addr [4]byte, m []byte) {
 			logger.GetLogger().Println("shorter other chain")
 			// Peer claimed higher but sent lower blocks - suspicious. If it is
 			// the peer the catch-up grace waits for, this answer to our request
-			// shows it has nothing above us: the catch-up is over (NETWORK-01).
-			common.EndCatchUpGraceFrom(addr)
+			// shows it has nothing above us: the catch-up is over (NETWORK-01)
+			// - if the request was made since the grace opened (ruling R16);
+			// a late answer to an earlier one leaves it running.
+			common.EndCatchUpGraceAnswering(addr, requestAt)
 			if !common.IsBehindNetwork() {
 				common.IsSyncing.Store(false)
 			}
@@ -1142,7 +1148,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
 		}
 		if top, bodies := aheadTop, aheadBodies; top > h {
-			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
+			common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 			if common.VerifiedAhead() > 0 {
 				common.IsSyncing.Store(true)
 				syncModeFromEvidence.Store(true)

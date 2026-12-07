@@ -12,7 +12,7 @@ func TestGraceEndsOnlyForRequestsAfterItsStart(t *testing.T) {
 	now := withRecordAt(t, 100)
 	peer, other := [4]byte{1}, [4]byte{2}
 
-	SetVerifiedAhead(120, now.Add(time.Minute))
+	SetVerifiedAhead(VerifiedAheadNow(), 120, now.Add(time.Minute))
 	SetHeight(120)
 	t0 := *now
 	if !StartCatchUpGrace(peer) {
@@ -38,13 +38,13 @@ func TestReArmedGraceIgnoresAnswersFromThePreviousGrace(t *testing.T) {
 	now := withRecordAt(t, 100)
 	peer := [4]byte{1}
 
-	SetVerifiedAhead(120, now.Add(time.Minute))
+	SetVerifiedAhead(VerifiedAheadNow(), 120, now.Add(time.Minute))
 	SetHeight(120)
 	StartCatchUpGrace(peer)
 	requestInFirstGrace := now.Add(time.Second)
 
 	*now = now.Add(3 * time.Second)
-	SetVerifiedAhead(140, now.Add(time.Minute)) // a new verified batch
+	SetVerifiedAhead(VerifiedAheadNow(), 140, now.Add(time.Minute)) // a new verified batch
 	SetHeight(140)
 	t1 := *now
 	if !StartCatchUpGrace(peer) {
@@ -62,10 +62,10 @@ func TestReArmedGraceIgnoresAnswersFromThePreviousGrace(t *testing.T) {
 func TestGraceStartClearedWithTheGrace(t *testing.T) {
 	now := withRecordAt(t, 100)
 	peer := [4]byte{1}
-	SetVerifiedAhead(120, now.Add(time.Minute))
+	SetVerifiedAhead(VerifiedAheadNow(), 120, now.Add(time.Minute))
 	SetHeight(120)
 	StartCatchUpGrace(peer)
-	SetVerifiedAhead(150, now.Add(time.Minute)) // re-arms the record, ends the grace
+	SetVerifiedAhead(VerifiedAheadNow(), 150, now.Add(time.Minute)) // re-arms the record, ends the grace
 	heightMutex.RLock()
 	start := catchUpGraceStart
 	heightMutex.RUnlock()
@@ -79,5 +79,26 @@ func TestGraceStartClearedWithTheGrace(t *testing.T) {
 	heightMutex.RUnlock()
 	if !start.IsZero() {
 		t.Fatal("ClearVerifiedAhead left the grace's start behind")
+	}
+}
+
+// Ruling R16: new verified headers end the grace (SetVerifiedAhead) only when
+// they answer a request made since it opened.
+func TestVerifiedHeadersEndGraceOnlyForRequestsAfterItsStart(t *testing.T) {
+	now := withRecordAt(t, 100)
+	peer := [4]byte{1}
+	SetVerifiedAhead(*now, 120, now.Add(time.Minute))
+	SetHeight(120)
+	t0 := *now
+	if !StartCatchUpGrace(peer) {
+		t.Fatal("the grace did not open")
+	}
+	SetVerifiedAhead(t0.Add(-time.Second), 122, now.Add(time.Minute)) // within SyncedTolerance
+	if !IsBehindNetwork() {
+		t.Fatal("headers answering a request from before the grace ended it")
+	}
+	SetVerifiedAhead(t0, 123, now.Add(time.Minute))
+	if IsBehindNetwork() {
+		t.Fatal("headers answering a request made when the grace opened did not end it")
 	}
 }

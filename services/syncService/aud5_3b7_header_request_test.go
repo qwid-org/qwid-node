@@ -18,11 +18,19 @@ import (
 // the test does not advance). The handler's own follow-up request is left in
 // place.
 func withGraceOpenedBy(t *testing.T) (start time.Time, out chan []byte) {
+	start, out, _, _ = withGraceAndChain(t)
+	return start, out
+}
+
+// withGraceAndChain is withGraceOpenedBy that also returns our blocks 60..65
+// (an honest "shorter other chain" answer: nothing above our height 66) and
+// the record clock.
+func withGraceAndChain(t *testing.T) (start time.Time, out chan []byte, below []blocks.Block, clock *n01Clock) {
 	t.Helper()
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	out = withN01Node(t)
 	withFreshMissingTx(t)
-	clock := withN01Clock(t)
+	clock = withN01Clock(t)
 	withAppliedFunds(t)
 	forgetHeaderRequests(requestedPeer)
 	t.Cleanup(func() { forgetHeaderRequests(requestedPeer) })
@@ -33,24 +41,22 @@ func withGraceOpenedBy(t *testing.T) (start time.Time, out chan []byte) {
 		t.Fatalf("height %d after the batch, want 66", h)
 	}
 	assertBehindAndSyncing(t, "after the batch opened the grace", true)
-	return clock.Now(), out
+	below = append([]blocks.Block{chain[60]}, b1[:5]...)
+	return clock.Now(), out, below, clock
 }
 
 func TestEmptyShAgainstPreGraceRecordKeepsGrace(t *testing.T) {
 	start, _ := withGraceOpenedBy(t)
 	clearHeaderRequests(requestedPeer)
 	addHeaderRequest(requestedPeer, headerRequest{from: 66, to: 86, at: start.Add(-5 * time.Second)})
-	addHeaderRequest(requestedPeer, headerRequest{from: 66, to: 86, at: start.Add(time.Second)})
 
 	OnMessage(requestedPeer, shMessage(nil, nil))
 	assertBehindAndSyncing(t, "after an empty answer matched to a request from before the grace", true)
-	pendingHeaderRequestsMutex.Lock()
-	left := append([]headerRequest{}, pendingHeaderRequests[requestedPeer]...)
-	pendingHeaderRequestsMutex.Unlock()
-	if len(left) != 1 || !left[0].at.Equal(start.Add(time.Second)) {
-		t.Fatalf("records left %v: the older record was not the one consumed", left)
+	if left := pendingAts(requestedPeer); len(left) != 0 {
+		t.Fatalf("records left %v: the pre-grace record was not consumed", left)
 	}
 
+	addHeaderRequest(requestedPeer, headerRequest{from: 66, to: 86, at: start.Add(time.Second)})
 	OnMessage(requestedPeer, shMessage(nil, nil))
 	assertBehindAndSyncing(t, "after an empty answer to a request made inside the grace", false)
 }
@@ -239,4 +245,94 @@ func TestThrottleOfEvictedHandleDoesNotDelayNewOwner(t *testing.T) {
 	if _, ok := allowForkHeaderRequest(staleHandle, 40); !ok {
 		t.Fatal("A's fork limiter delayed B's first fork request")
 	}
+}
+
+// Fix round 1, ruling R16: the honest grace end is a NON-empty answer with
+// nothing above our height ("shorter other chain"); it too ends the grace
+// only for a request made since the grace opened.
+
+func pendingAts(addr [4]byte) []time.Time {
+	pendingHeaderRequestsMutex.Lock()
+	defer pendingHeaderRequestsMutex.Unlock()
+	out := []time.Time{}
+	for _, r := range pendingHeaderRequests[addr] {
+		out = append(out, r.at)
+	}
+	return out
+}
+
+func TestShorterChainAnswerToPreGraceRecordKeepsGrace(t *testing.T) {
+	start, _, below, _ := withGraceAndChain(t)
+	clearHeaderRequests(requestedPeer)
+	addHeaderRequest(requestedPeer, headerRequest{from: 60, to: 80, at: start.Add(-5 * time.Second)})
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, len(below)), below))
+	assertBehindAndSyncing(t, "after a shorter-chain answer to a request from before the grace", true)
+	if left := pendingAts(requestedPeer); len(left) != 0 {
+		t.Fatalf("records left %v: the matched record was not consumed", left)
+	}
+}
+
+func TestShorterChainAnswerToInGraceRecordEndsGrace(t *testing.T) {
+	start, _, below, _ := withGraceAndChain(t)
+	clearHeaderRequests(requestedPeer)
+	addHeaderRequest(requestedPeer, headerRequest{from: 60, to: 80, at: start.Add(time.Second)})
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, len(below)), below))
+	assertBehindAndSyncing(t, "after a shorter-chain answer to a request made inside the grace", false)
+}
+
+// Requests are re-sent for the same range: with an older twin and the
+// grace's own request both matching, one honest answer ends the grace.
+func TestShorterChainAnswerPrefersTheInGraceTwin(t *testing.T) {
+	start, _, below, _ := withGraceAndChain(t)
+	clearHeaderRequests(requestedPeer)
+	older := start.Add(-5 * time.Second)
+	addHeaderRequest(requestedPeer, headerRequest{from: 60, to: 80, at: older})
+	addHeaderRequest(requestedPeer, headerRequest{from: 60, to: 80, at: start.Add(time.Second)})
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, len(below)), below))
+	assertBehindAndSyncing(t, "after one honest answer with an older twin pending", false)
+	if left := pendingAts(requestedPeer); len(left) != 1 || !left[0].Equal(older) {
+		t.Fatalf("records left %v, want the older twin only", left)
+	}
+}
+
+// The empty path shares the selection: with an older and an in-grace record,
+// the in-grace one is taken.
+func TestEmptyAnswerPrefersTheInGraceRecord(t *testing.T) {
+	start, _ := withGraceOpenedBy(t)
+	clearHeaderRequests(requestedPeer)
+	addHeaderRequest(requestedPeer, headerRequest{from: 66, to: 86, at: start.Add(-5 * time.Second)})
+	addHeaderRequest(requestedPeer, headerRequest{from: 66, to: 86, at: start.Add(time.Second)})
+
+	OnMessage(requestedPeer, shMessage(nil, nil))
+	assertBehindAndSyncing(t, "after an empty answer with an in-grace record pending", false)
+}
+
+// A re-armed grace has a new start: a shorter-chain answer to a request of
+// the previous grace does not end it; one to a request of the new grace does.
+func TestReArmedGraceNotEndedByAnswerToPreviousGrace(t *testing.T) {
+	start, _, below, clock := withGraceAndChain(t)
+	clearHeaderRequests(requestedPeer)
+	inFirst := start.Add(time.Second)
+	addHeaderRequest(requestedPeer, headerRequest{from: 60, to: 80, at: inFirst})
+
+	// A new verified batch re-arms and, once reached, opens a new grace.
+	clock.advance(3 * time.Second)
+	h := common.GetHeight()
+	common.SetVerifiedAhead(common.VerifiedAheadNow(), h+10, common.VerifiedAheadNow().Add(time.Minute))
+	common.SetHeight(h + 10)
+	if !common.StartCatchUpGrace(requestedPeer) {
+		t.Fatal("the second grace did not open")
+	}
+	common.SetHeight(h)
+	second := clock.Now()
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, len(below)), below))
+	assertBehindAndSyncing(t, "after an answer to a request of the previous grace", true)
+
+	addHeaderRequest(requestedPeer, headerRequest{from: 60, to: 80, at: second})
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, len(below)), below))
+	assertBehindAndSyncing(t, "after an answer to a request of the new grace", false)
 }

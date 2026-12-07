@@ -51,8 +51,9 @@ var verifiedAheadBodyCeiling time.Time
 // catchUpGraceUntil / catchUpGracePeer: after a verified batch brought our
 // height to the record's top, the node stays behind until catchUpGraceUntil
 // unless catchUpGracePeer, the peer that served the batch, answers a header
-// request with nothing above our height first (EndCatchUpGraceFrom,
-// EndCatchUpGraceAnswering), or a new verified batch re-arms the record.
+// request with nothing above our height first (EndCatchUpGraceAnswering), or
+// a new verified batch re-arms the record (SetVerifiedAhead) - in both cases
+// only for a request made since the grace opened.
 // catchUpGraceStart is when the grace opened: an EMPTY answer ends it only
 // for a request made at or after it (stage 3B design section 5 item 3), so a
 // stale or delayed empty answer to an earlier request cannot.
@@ -182,7 +183,12 @@ func SetSyncTarget(h int64) {
 //
 // bodies are the transaction hashes the verified headers list (at most
 // maxVerifiedAheadBodies are kept): the bodies whose arrival renews it.
-func SetVerifiedAhead(h int64, until time.Time, bodies ...Hash) {
+//
+// requestAt is when the request these headers answer was made: re-arming
+// the record ends a running catch-up grace only for a request made at or
+// after the grace opened (stage 3B ruling R16) - a late answer to an earlier
+// request may show a chain the network has since extended.
+func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	if h <= height {
@@ -201,8 +207,11 @@ func SetVerifiedAhead(h int64, until time.Time, bodies ...Hash) {
 		}
 		verifiedAheadBodies[b] = struct{}{}
 	}
-	// New verified headers are the answer the catch-up grace waited for.
-	catchUpGraceUntil, catchUpGraceStart = time.Time{}, time.Time{}
+	// New verified headers are the answer the catch-up grace waited for -
+	// when they answer a request made since it opened.
+	if !requestAt.Before(catchUpGraceStart) {
+		catchUpGraceUntil, catchUpGraceStart = time.Time{}, time.Time{}
+	}
 }
 
 // VerifiedAheadNow is the record's clock: callers compute SetVerifiedAhead's
@@ -289,27 +298,15 @@ func StartCatchUpGrace(peer [4]byte) bool {
 	return true
 }
 
-// EndCatchUpGraceFrom ends a live catch-up grace when peer is the one it
-// waits for, which has just answered a header request with nothing above our
-// height. Any other peer leaves it running. It reports whether it ended one.
-func EndCatchUpGraceFrom(peer [4]byte) bool {
-	heightMutex.Lock()
-	defer heightMutex.Unlock()
-	if !liveCatchUpGrace() || peer != catchUpGracePeer {
-		return false
-	}
-	catchUpGraceUntil, catchUpGraceStart = time.Time{}, time.Time{}
-	return true
-}
-
 // EndCatchUpGraceAnswering ends a live catch-up grace when peer is the one it
-// waits for and has answered, with nothing at all, a header request made at
-// requestAt - only if that request was made at or after the grace opened
-// (stage 3B design section 5 item 3). An empty answer matched to an earlier
-// request, made before the grace or during a previous one, may be stale or
-// delayed and leaves the grace running. Compared under heightMutex, so a
-// grace re-armed meanwhile is judged on its own start. It reports whether it
-// ended one.
+// waits for and has answered a header request made at requestAt with nothing
+// above our height (an empty sh, or headers that stop at or below it) - only
+// if that request was made at or after the grace opened (stage 3B design
+// section 5 item 3, ruling R16: every answer that ends the grace). An answer
+// matched to an earlier request, made before the grace or during a previous
+// one, may be stale or delayed and leaves the grace running. Compared under
+// heightMutex, so a grace re-armed meanwhile is judged on its own start. It
+// reports whether it ended one.
 func EndCatchUpGraceAnswering(peer [4]byte, requestAt time.Time) bool {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
@@ -318,6 +315,22 @@ func EndCatchUpGraceAnswering(peer [4]byte, requestAt time.Time) bool {
 	}
 	catchUpGraceUntil, catchUpGraceStart = time.Time{}, time.Time{}
 	return true
+}
+
+// CatchUpGraceStartFor returns the start of a live catch-up grace that waits
+// for peer, and whether there is one. It only guides which of peer's request
+// records an answer is matched to (a record made inside the grace is
+// preferred, so an honest answer to the grace's own request is not matched to
+// an older twin); whether the answer ends the grace is decided atomically by
+// EndCatchUpGraceAnswering / SetVerifiedAhead, so a grace re-armed after this
+// read is never ended by it.
+func CatchUpGraceStartFor(peer [4]byte) (time.Time, bool) {
+	heightMutex.RLock()
+	defer heightMutex.RUnlock()
+	if !liveCatchUpGrace() || peer != catchUpGracePeer {
+		return time.Time{}, false
+	}
+	return catchUpGraceStart, true
 }
 
 // liveCatchUpGrace reports a running catch-up grace; caller holds heightMutex.
