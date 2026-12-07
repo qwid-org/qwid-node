@@ -65,6 +65,13 @@ const maxHandlesPerIP = 32
 // handlePrefix is the first two bytes of every peer handle.
 var handlePrefix = [2]byte{240, 254}
 
+// InHandleRange reports whether a 4-byte address lies in the peer-handle
+// range, allocated or not. RealIPForHandle answers such an address itself
+// for a handle no node holds any more: no transport IP is known for it.
+func InHandleRange(ip [4]byte) bool {
+	return ip[0] == handlePrefix[0] && ip[1] == handlePrefix[1]
+}
+
 // IsPeerHandle reports whether a 4-byte address is a virtual peer handle
 // rather than a transport IP: in the handle range AND currently allocated, so
 // no transport address is ever mistaken for one (S1-11).

@@ -530,7 +530,8 @@ type ProvisionalOrigin struct {
 	// (ruling R17): a re-request after its signature failed avoids it.
 	Supplier [4]byte
 	// SourceIP is the bx frame's transport IP (tcpip.RealIPForHandle of its
-	// source; AUD5-3B-9). Once block application dropped a body of the hash
+	// source, the zero address for a handle with no known IP;
+	// AUD5-3B-9). Once block application dropped a body of the hash
 	// for its signature, a further copy that does not verify is not stored
 	// from that IP again. The zero address is an unknown source: never
 	// listed, never refused.

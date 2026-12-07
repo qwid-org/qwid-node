@@ -241,8 +241,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		// The frame's transport IP, as the provisional marks record their
 		// sources (AUD5-3B-9): every node id behind one IP is one source. A
 		// handle without a known IP gives the zero address - an unknown
-		// source, never listed.
-		sourceIP, _ := tcpip.RealIPForHandle(addr)
+		// source, never listed, never refused (bxSourceIP).
+		sourceIP := bxSourceIP(addr)
 		// charge: a body of this frame was bad by itself (ruling R7);
 		// intrinsicChecks bounds the signature work spent finding out.
 		charge := false
@@ -1257,4 +1257,18 @@ func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
 	}
 	logger.GetLogger().Printf("  tx %x not in the pool or confirmed DB", hs[:min(8, len(hs))])
 	return transactionsDefinition.Transaction{}, false
+}
+
+// bxSourceIP is the transport IP a bx frame from addr came from, or the zero
+// address when none is known. tcpip.RealIPForHandle answers a released
+// handle with the handle itself; a handle value is no source IP - listed as
+// one, it would make whoever arrives under that unresolved handle later a
+// "repeated bad supplier" - so it gives the zero address, as a handle held
+// without a recorded IP does.
+func bxSourceIP(addr [4]byte) [4]byte {
+	real, ok := tcpip.RealIPForHandle(addr)
+	if !ok || tcpip.InHandleRange(real) {
+		return [4]byte{}
+	}
+	return real
 }
