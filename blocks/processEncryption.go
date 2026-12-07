@@ -45,6 +45,10 @@ func ProcessBlockEncryption(block Block, lastBlock Block) error {
 	schemeChanged := !bytes.Equal(block.BaseBlock.BaseHeader.Encryption1[:], lastBlock.BaseBlock.BaseHeader.Encryption1[:]) ||
 		!bytes.Equal(block.BaseBlock.BaseHeader.Encryption2[:], lastBlock.BaseBlock.BaseHeader.Encryption2[:])
 	if schemeChanged {
+		if err := installedSchemesKnownAnswers(block, lastBlock); err != nil {
+			knownAnswerFatal(err)
+			return err
+		}
 		if n := transactionsPool.PoolsTx.Clear(); n > 0 {
 			logger.GetLogger().Printf("signature scheme changed at block %d: flushed %d pending transaction(s) verified under the previous scheme",
 				block.GetHeader().Height, n)
@@ -77,6 +81,38 @@ func ProcessBlockEncryption(block Block, lastBlock Block) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// schemeKnownAnswers and knownAnswerFatal are oqs.CheckKnownAnswers and
+// oqs.StopForLibrary; variables only so a test can fail the check and watch
+// the stop.
+var (
+	schemeKnownAnswers = oqs.CheckKnownAnswers
+	knownAnswerFatal   = oqs.StopForLibrary
+)
+
+// installedSchemesKnownAnswers checks the known answer of every scheme the
+// block installs in a slot (stage 3E section 6, CRYPTOIMPL-05) before the
+// process signs or verifies with it. Node-local: a failure says this liboqs
+// cannot be trusted with the scheme, nothing about the block, so the caller
+// stops the process. A slot whose config does not decode is left to the
+// install below, which reports it.
+func installedSchemesKnownAnswers(block, lastBlock Block) error {
+	var names []string
+	if !bytes.Equal(block.BaseBlock.BaseHeader.Encryption1[:], lastBlock.BaseBlock.BaseHeader.Encryption1[:]) {
+		if enc, err := FromBytesToEncryptionConfig(block.BaseBlock.BaseHeader.Encryption1[:], true); err == nil {
+			names = append(names, enc.SigName)
+		}
+	}
+	if !bytes.Equal(block.BaseBlock.BaseHeader.Encryption2[:], lastBlock.BaseBlock.BaseHeader.Encryption2[:]) {
+		if enc, err := FromBytesToEncryptionConfig(block.BaseBlock.BaseHeader.Encryption2[:], false); err == nil {
+			names = append(names, enc.SigName)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return schemeKnownAnswers(names...)
 }
 
 func SetVoteEncryption(enc []byte, primary bool) {

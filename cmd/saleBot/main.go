@@ -32,6 +32,7 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/wallet"
 	"golang.org/x/term"
@@ -72,6 +73,9 @@ func run(cfg config) error {
 		return fmt.Errorf("store %s: %w", cfg.Store, err)
 	}
 
+	// Stage 3E section 6: version and the defaults' known answers; the
+	// schemes the node's ENCR names are checked in RefreshEncryption.
+	oqs.RequireLibrary(oqs.DefaultSchemes()...)
 	// QWID side: the node's live schemes first (ENCR needs no wallet), so
 	// the wallet loads the keys of the schemes in force.
 	go clientrpc.ConnectRPC(cfg.Node)

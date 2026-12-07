@@ -17,6 +17,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -527,6 +528,9 @@ func (c *RPCClient) RefreshEncryption() error {
 	if err != nil {
 		return fmt.Errorf("ENCR secondary: %w", err)
 	}
+	// Stage 3E section 6: the node's schemes against their known answers
+	// before the bot verifies or signs with them.
+	oqs.RequireKnownAnswers(enc1.SigName, enc2.SigName)
 	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	if err := common.ApplyChainParams(left); err != nil {

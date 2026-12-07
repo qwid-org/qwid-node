@@ -25,6 +25,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
 	serverrpc "github.com/qwid-org/qwid-node/rpc/server"
 	nonceService "github.com/qwid-org/qwid-node/services/nonceService"
@@ -71,6 +72,10 @@ func main() {
 	}
 	logger.InitLogger()
 	defer logger.CloseLogger()
+	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
+	// pin and the known answers of the compiled defaults, before the wallet
+	// loads; start-up checks the tip's schemes once it installs them.
+	oqs.RequireLibrary(common.SigName(), common.SigName2())
 	// The net/http/pprof import registers its handlers on the default mux.
 	// Loopback-only, and opt-in with -pprof (S10-01): left always on, any
 	// local user - or a DNS-rebinding page in the operator's browser - could

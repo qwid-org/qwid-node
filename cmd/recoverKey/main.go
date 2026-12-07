@@ -23,6 +23,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/recoveryplan"
@@ -37,6 +38,9 @@ import (
 func main() {
 	logger.InitLogger()
 	defer logger.CloseLogger()
+	// Stage 3E section 6: version and the defaults' known answers; the
+	// schemes the node names are checked when its ENCR answer arrives.
+	oqs.RequireLibrary(oqs.DefaultSchemes()...)
 	if len(os.Args) < 2 {
 		usage()
 	}
@@ -139,6 +143,7 @@ func loadWallet(n uint8) *wallet.Wallet {
 	if err != nil {
 		logger.GetLogger().Fatal(err)
 	}
+	oqs.RequireKnownAnswers(enc1.SigName, enc2.SigName)
 	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	fmt.Printf("Password for wallet %d: ", n)

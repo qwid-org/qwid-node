@@ -7,6 +7,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/wallet"
@@ -56,6 +57,9 @@ func SetCurrentEncryptions() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	// Stage 3E section 6: the schemes in force are checked against their
+	// known answers before this process verifies with them.
+	oqs.RequireKnownAnswers(enc1.SigName, enc2.SigName)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	// The chain's attestation parameters follow: without them blocks of a
 	// chain with attestations on do not decode here.

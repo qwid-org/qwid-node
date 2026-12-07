@@ -16,6 +16,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/cmd/webui/handlers"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/tcpip"
@@ -41,6 +42,10 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
+	// Stage 3E section 6: version and the defaults' known answers (the node
+	// may be unreachable); the schemes the node names are checked when its
+	// ENCR answer arrives (SetCurrentEncryptions).
+	oqs.RequireLibrary(oqs.DefaultSchemes()...)
 	statistics.InitStatsManager()
 	go clientrpc.ConnectRPC(ip)
 	time.Sleep(time.Second)

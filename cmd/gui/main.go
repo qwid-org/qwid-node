@@ -9,6 +9,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/cmd/gui/qtwidgets"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/tcpip"
@@ -24,6 +25,10 @@ func main() {
 	} else {
 		ip = "127.0.0.1"
 	}
+	// Stage 3E section 6: version and the defaults' known answers (the node
+	// may be unreachable); the schemes the node names are checked when its
+	// ENCR answer arrives (SetCurrentEncryptions).
+	oqs.RequireLibrary(oqs.DefaultSchemes()...)
 	statistics.InitStatsManager()
 	go clientrpc.ConnectRPC(ip)
 	time.Sleep(time.Second)

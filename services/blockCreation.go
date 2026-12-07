@@ -11,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/message"
 	"github.com/qwid-org/qwid-node/oracles"
@@ -422,13 +423,49 @@ func randaoForBlockOf(w *wallet.Wallet, n int, lastBlock blocks.Block, height in
 // changes nothing is the spare's - a pause of the primary wins over a spare
 // replacement voted at the same time, and a spare replacement is never valid
 // next to any primary change anyway.
+//
+// A vote installing a scheme this build holds no known answer for (stage 3E
+// section 6: the OV variants) is not proposed - its liboqs implementation
+// could not be checked on any node - and the other slot's vote is tried.
 func ownSchemeVotes(lastBlock blocks.Block, vote1, vote2 []byte, adopt func(vote []byte, primary bool) []byte) (e1, e2 []byte) {
 	parent1, parent2 := lastBlock.GetHeader().Encryption1, lastBlock.GetHeader().Encryption2
+	vote1 = withoutUncheckedScheme(vote1, parent1, true)
+	vote2 = withoutUncheckedScheme(vote2, parent2, false)
 	e1 = adopt(vote1, true)
 	if !bytes.Equal(e1, parent1) {
 		return e1, parent2
 	}
 	return e1, adopt(vote2, false)
+}
+
+// withoutUncheckedScheme is vote, or nothing when vote names a scheme other
+// than the parent slot's that has no known answer (oqs.HasKnownAnswer). A
+// pause or un-pause of the scheme in force keeps its name and stays; a vote
+// that does not decode is left to the refusal in ownSchemeVote.
+func withoutUncheckedScheme(vote, parent []byte, primary bool) []byte {
+	if len(vote) == 0 {
+		return vote
+	}
+	cfg, err := oqs.FromBytesToEncryptionConfig(vote)
+	if err != nil || oqs.HasKnownAnswer(cfg.SigName) {
+		return vote
+	}
+	if was, err := oqs.FromBytesToEncryptionConfig(parent); err == nil && was.SigName == cfg.SigName {
+		return vote
+	}
+	if shouldLogUncheckedSchemeVote() {
+		logger.GetLogger().Printf("WARNING: own %s scheme vote for %s not proposed: this build holds no known answer of it, so no node can check its liboqs implementation",
+			map[bool]string{true: "primary", false: "secondary"}[primary], cfg.SigName)
+	}
+	return nil
+}
+
+var lastUncheckedSchemeVoteLog atomic.Int64
+
+func shouldLogUncheckedSchemeVote() bool {
+	now := time.Now().Unix()
+	last := lastUncheckedSchemeVoteLog.Load()
+	return now-last >= 60 && lastUncheckedSchemeVoteLog.CompareAndSwap(last, now)
 }
 
 // ownSchemeVote is the scheme config this producer puts in its header: its own
