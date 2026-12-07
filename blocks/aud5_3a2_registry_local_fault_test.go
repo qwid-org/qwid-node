@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,18 +343,18 @@ func TestSchemeBreakBlockUnderBreakRecordFaultIsLocalFault(t *testing.T) {
 
 	// Only the PB read of RecordSchemeBreak fails: every earlier check of
 	// the block reads the registry successfully.
-	hits := 0
+	var hits atomic.Int64 // the predicate may run on verification goroutines
 	restore := database.FailReadsWhereForTest(func(key []byte) bool {
 		if !bytes.HasPrefix(key, common.SchemeBreaksDBPrefix[:]) || !calledFrom("pubkeys.RecordSchemeBreak") {
 			return false
 		}
-		hits++
+		hits.Add(1)
 		return true
 	})
 	applied := pause
 	err = CheckBlockAndTransferFunds(&applied, c.parent, tree, true)
 	restore()
-	require.Equal(t, 1, hits, "the break's record was not read by RecordSchemeBreak (err %v)", err)
+	require.Equal(t, int64(1), hits.Load(), "the break's record was not read by RecordSchemeBreak (err %v)", err)
 	require.ErrorIs(t, err, ErrLocalStorage)
 
 	rewindTo(t, h, h)
@@ -464,17 +465,18 @@ func TestRegistryFaultInsideTheTransactionPassMarksNothing(t *testing.T) {
 		{"the per-transaction checks", "blocks.CheckBlockTransfers"},
 	} {
 		forgetKeys(c.op, c.x)
-		hits := 0
+		// The predicate runs on the parallel verification goroutines.
+		var hits atomic.Int64
 		restore := database.FailReadsWhereForTest(func(key []byte) bool {
 			if !isRegistryKey(key) || !calledFrom(at.fn) {
 				return false
 			}
-			hits++
+			hits.Add(1)
 			return true
 		})
 		_, _, err := CheckBlockTransfers(bl, c.parent, tree, true)
 		restore()
-		require.NotZero(t, hits, "%s: the fault never fired (err %v)", at.what, err)
+		require.NotZero(t, hits.Load(), "%s: the fault never fired (err %v)", at.what, err)
 		require.ErrorIs(t, err, ErrLocalStorage, at.what)
 		requireNothingMarked(at.what)
 	}

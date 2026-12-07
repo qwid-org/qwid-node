@@ -119,6 +119,15 @@ func senderRunning(conn net.Conn) bool {
 	return s != nil && s.running
 }
 
+// senderWriting: conn's sender runs and has taken its only frame off the
+// queue - its write is in flight (or about to start, past the stop check).
+func senderWriting(conn net.Conn) bool {
+	senderMutex.Lock()
+	defer senderMutex.Unlock()
+	s := senders[conn]
+	return s != nil && s.running && len(s.queue) == 0 && s.frames > 0
+}
+
 func broadcastMsg(body []byte) []byte {
 	return append([]byte{0, 0, 0, 0}, body...)
 }
@@ -393,8 +402,12 @@ func TestSenderStopsOnEveryReplacementPath(t *testing.T) {
 	stalledWith := func(t *testing.T) (net.Conn, net.Conn) {
 		local, remote := stalledPeer(t, topic, key)
 		dispatch(topic, unicastMsg(key, frame))
-		if !waitFor(time.Second, func() bool { return senderRunning(local) }) {
-			t.Fatal("no sender started")
+		// Wait for the write itself, not only for running: enqueue sets
+		// running before the goroutine starts, and a stopSender landing
+		// before the goroutine takes the frame lets it finish at once and
+		// drop the record - a later enqueue then makes a new one.
+		if !waitFor(time.Second, func() bool { return senderWriting(local) }) {
+			t.Fatal("no sender blocked in its write")
 		}
 		return local, remote
 	}
