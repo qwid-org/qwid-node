@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -305,4 +306,92 @@ func TestRetentionCoversForkRewinds(t *testing.T) {
 	if common.CheckRetentionCoversRewinds() == nil {
 		t.Fatal("a window below the fork depth was accepted")
 	}
+}
+
+// putRaw writes key=value straight into the backend (a stray or malformed
+// journal key the store never wrote).
+func putRaw(t *testing.T, b Backend, key, value []byte) {
+	t.Helper()
+	must(t, b.Write("test-raw", []KV{{Key: key, Value: value}}, nil))
+}
+
+// captureJournalWarnings replaces journalWarning by a recorder.
+func captureJournalWarnings(t *testing.T) *[]string {
+	t.Helper()
+	got := &[]string{}
+	saved := journalWarning
+	journalWarning = func(m string) { *got = append(*got, m) }
+	t.Cleanup(func() { journalWarning = saved })
+	return got
+}
+
+// TestPruningNeverLowersTheFloor (fix round 1, item 2): stray EU keys at or
+// below F - JournalPrunePerPersist of them, enough to fill a pruning call -
+// are skipped: F only moves up, the strays are left for the offline checker.
+func TestPruningNeverLowersTheFloor(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, env *storeEnv) {
+		withRetention(t, 10)
+		s := mustOpen(t, env.b)
+		for h := int64(0); h <= 110; h++ {
+			retentionStep(t, s, h)
+			mustPersist(t, s, h)
+		}
+		if s.JournalFloor() != 100 {
+			t.Fatalf("F = %d, want 100", s.JournalFloor())
+		}
+		for h := int64(0); h < JournalPrunePerPersist; h++ {
+			putRaw(t, env.b, journalKey(h, 0), []byte{0xBA, 0xD0})
+		}
+		retentionStep(t, s, 111)
+		mustPersist(t, s, 111)
+		if s.JournalFloor() != 101 {
+			t.Fatalf("after stray keys below F: F = %d, want 101", s.JournalFloor())
+		}
+		re := mustOpen(t, env.b)
+		if re.JournalFloor() != 101 {
+			t.Fatalf("stored F = %d, want 101", re.JournalFloor())
+		}
+		for h := int64(0); h < JournalPrunePerPersist; h++ {
+			if _, found, err := env.b.GetOptional(journalKey(h, 0)); err != nil || !found {
+				t.Fatalf("the stray key of %d was deleted (found %v, %v)", h, found, err)
+			}
+		}
+	})
+}
+
+// TestPruningSkipsAMalformedJournalKey (fix round 1, item 3): a key under
+// EU that is not height+chunk does not stop retention for good - it is not
+// a journal record, so skipping it keeps the chain whole; one WARNING names
+// it and sends the operator to checkEVMState; F passes it.
+func TestPruningSkipsAMalformedJournalKey(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, env *storeEnv) {
+		withRetention(t, 10)
+		warnings := captureJournalWarnings(t)
+		s := mustOpen(t, env.b)
+		for h := int64(0); h <= 20; h++ {
+			retentionStep(t, s, h)
+			mustPersist(t, s, h)
+		}
+		bad := append(journalKey(12, 0), 0x00)
+		putRaw(t, env.b, bad, []byte{1})
+		for h := int64(21); h <= 40; h++ {
+			retentionStep(t, s, h)
+			mustPersist(t, s, h)
+		}
+		if s.JournalFloor() != 30 {
+			t.Fatalf("F = %d, want 30: a malformed key stopped retention", s.JournalFloor())
+		}
+		if len(*warnings) != 1 {
+			t.Fatalf("warnings %q, want exactly one", *warnings)
+		}
+		w := (*warnings)[0]
+		for _, want := range []string{"WARNING:", fmt.Sprintf("%x", bad), "checkEVMState"} {
+			if !strings.Contains(w, want) {
+				t.Fatalf("the warning %q does not name %q", w, want)
+			}
+		}
+		if _, found, _ := env.b.GetOptional(bad); !found {
+			t.Fatal("the malformed key was deleted; it is left for the checker")
+		}
+	})
 }

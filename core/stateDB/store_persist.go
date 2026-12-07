@@ -25,6 +25,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/qwid-org/qwid-node/logger"
 	"io"
 	"sort"
 
@@ -392,6 +393,10 @@ func (s *Store) Persist(height int64, extra []KV) error {
 	return nil
 }
 
+// journalWarning logs a WARNING about the journal (a malformed EU key met
+// while pruning); a variable for tests.
+var journalWarning = func(msg string) { logger.GetLogger().Println(msg) }
+
 // prunableJournal lists the journal keys the persist point at height
 // deletes (retention, design sec. 5): the records at or below
 // height - common.SnapshotRetentionBlocks, oldest first (EU keys are
@@ -400,10 +405,15 @@ func (s *Store) Persist(height int64, extra []KV) error {
 // old F when nothing goes. The chain stays whole from E down to F: records
 // leave in chain order, so the lowest kept record names F as its previous
 // height. A rewind target inside the window keeps every record above it.
-// A key that is not a journal key stops the listing (the offline checker
-// reports it); reads only.
+//
+// F never moves down: the listing starts above the old F, so a stray key at
+// or below it is neither deleted nor counted. A key that is not height+chunk
+// is not a journal record: it is skipped (the chain does not run through
+// it, so skipping keeps the chain whole), left for the offline checker and
+// reported once per key with a WARNING. Reads only.
 func (s *Store) prunableJournal(height int64) ([][]byte, int64, error) {
-	floor := s.meta.floor
+	oldFloor := s.meta.floor
+	floor := oldFloor
 	threshold := height - common.SnapshotRetentionBlocks
 	if threshold <= floor {
 		return nil, floor, nil
@@ -411,6 +421,9 @@ func (s *Store) prunableJournal(height int64) ([][]byte, int64, error) {
 	prefix := common.EVMUndoDBPrefix[:]
 	var keys [][]byte
 	var after []byte
+	if oldFloor >= 0 {
+		after = journalKey(oldFloor, ^uint32(0))
+	}
 	records := 0
 	for {
 		page, err := s.b.KeysAfter(prefix, after, 256)
@@ -419,9 +432,13 @@ func (s *Store) prunableJournal(height int64) ([][]byte, int64, error) {
 		}
 		for _, k := range page {
 			if len(k) != 2+12 {
-				return keys, floor, nil
+				s.warnMalformedJournalKey(k)
+				continue
 			}
 			h := int64(binary.BigEndian.Uint64(k[2:10]))
+			if h <= oldFloor {
+				continue
+			}
 			if h > threshold || h > s.meta.height {
 				return keys, floor, nil
 			}
@@ -439,6 +456,20 @@ func (s *Store) prunableJournal(height int64) ([][]byte, int64, error) {
 		}
 		after = page[len(page)-1]
 	}
+}
+
+// warnMalformedJournalKey logs, once per key and store, that pruning met a
+// key under EU that is not a journal key.
+func (s *Store) warnMalformedJournalKey(k []byte) {
+	if s.warnedKeys == nil {
+		s.warnedKeys = map[string]struct{}{}
+	}
+	if _, done := s.warnedKeys[string(k)]; done {
+		return
+	}
+	s.warnedKeys[string(k)] = struct{}{}
+	journalWarning(fmt.Sprintf("WARNING: EVM undo journal: key %x is not a journal key (height+chunk); retention skips it. "+
+		"Stop the node and run `go run ./cmd/checkEVMState` to check the EVM store", k))
 }
 
 // WriteChanges writes the overlay's changes against E, one line each, in

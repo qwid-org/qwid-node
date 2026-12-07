@@ -151,6 +151,7 @@ type Store struct {
 	stale         map[[20]byte]struct{}  // addresses whose trees may be behind the overlay
 	rewind        *rewindPlan            // set by PrepareRewind until CommitRewind or Discard
 	broken        error                  // set by a failed backend Write; wraps ErrStoreBroken
+	warnedKeys    map[string]struct{}    // malformed EU keys already reported by pruning
 }
 
 // ErrStoreBroken is wrapped by every call on a store whose backend Write
