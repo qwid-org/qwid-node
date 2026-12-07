@@ -576,27 +576,45 @@ func StakeChangeRefusal(accb []byte, amount, height int64, n int) error {
 }
 
 // MaturedStakeInDelegatedAccount is what delegated account n holds staked,
-// minus the deposits made in the window blocks up to and including height.
-// Withdrawals count at once; only fresh money waits.
+// minus the deposits made in the window blocks up to and including height,
+// floored at zero PER STAKING ENTRY (AUD5-3E-1). Withdrawals count at once;
+// only fresh money waits.
 func MaturedStakeInDelegatedAccount(n int, height, window int64) int64 {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
 	return maturedStakeOf(&StakingAccounts, n, height, window)
 }
 
-// maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s.
+// maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s:
+// the sum over the entries e of max(0, StakedBalance_e - windowDeposits_e),
+// windowDeposits_e being what MaturityWindowDeposits commits for e.
+//
+// The floor is per entry because a third-party lock (StakeLockedFor) records
+// its deposit in the RECIPIENT's entry without moving the recipient's
+// LastStakeHeight (the pacing exemption: otherwise a lock every 36 blocks
+// would stop the owner from ever unstaking). The recipient may therefore
+// unstake it as soon as it is released, leaving a deposit in the window with
+// no balance behind it. Summed across entries that deposit used to lower the
+// whole delegated account's matured stake for the window, which on a
+// one-validator chain with no margin left no eligible producer for good. An
+// entry's own deposits are paced, so only such early-withdrawn third-party
+// deposits ever exceed an entry's balance, and they now count zero for that
+// entry alone.
 func maturedStakeOf(s *[256]StakingAccountsType, n int, height, window int64) int64 {
 	if n <= 0 || n >= len(s) {
 		return 0
 	}
 	total := int64(0)
 	for _, sa := range s[n].AllStakingAccounts {
-		total += sa.StakedBalance
+		matured := sa.StakedBalance
 		for h, details := range sa.StakingDetails {
 			if !inMaturityWindow(h, height, window) {
 				continue
 			}
-			total -= positiveDeposits(details)
+			matured -= positiveDeposits(details)
+		}
+		if matured > 0 {
+			total += matured
 		}
 	}
 	return total
