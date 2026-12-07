@@ -578,7 +578,7 @@ that the OS page cache is warm, and fails only when a class uses less than 99% o
 ## 11. Protocol constants in the genesis digest (DOCS-03, DOCS-01)
 
 Rule. `ProtocolConstantsDigest = H( LB("QWID-protocol-v1") || u32BE(n) || LB(line_1) || ... || LB(line_n) )`,
-`line_i = "<name>=<value>"` (ASCII), names sorted bytewise, values: integers in decimal, strings verbatim,
+`line_i = "<name>=<value>"` (ASCII), whole `name=value` lines sorted bytewise, values: integers in decimal, strings verbatim,
 lists comma-joined in sorted order, scheme configs as lowercase hex of their 33-byte encoding. Then
 
 `GenesisConfigDigest = H( LB("QWID-genesis-v2") || H(canonical JSON of the config, signature blanked) || ProtocolConstantsDigest )`
