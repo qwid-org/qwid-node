@@ -1,6 +1,8 @@
 package tcpip
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -41,11 +43,16 @@ import (
 //     this adds per topic: connections x senderQueueFrames x smallFrameBytes,
 //     70 x 64 x 16 KiB = 70 MiB (64 inbound + 6 outbound connections).
 //
-// A peer that stops reading is detected below the encryption: the frame's
-// socket writes are cut to writeSliceBytes and each must complete within
-// writeStallTimeout (stallConn), else the write fails and the connection is
-// closed as on any failed write. The size-based deadline stays the overall
-// bound, so a slow but steady uplink is still served.
+// A peer that stops or trickles is detected below the encryption (stallConn):
+// every raw write of a frame - in production a 4-byte record header or one
+// record of at most 16 KiB + 16 bytes, since maxRecordPayload is 16 KiB -
+// must complete within writeStallTimeout, which alone only guarantees one
+// record per 10 s (about 1.6 KiB/s). So, once writeRateGrace has passed since
+// the frame's first write, the frame must also have written at least
+// writeMinRate x elapsed bytes (ruling R19), else the write fails with
+// errWriteTooSlow. Either failure closes the connection as on any failed
+// write. The size-based deadline stays the overall bound, so a slow but
+// steady uplink (at least writeMinRate) is still served.
 //
 // A frame that does not fit is dropped for that peer only, counted, and
 // logged at most once a minute per connection. The sender goroutine runs only
@@ -63,30 +70,53 @@ const (
 	// smallFrameBytes: a frame of at most this many encoded bytes bypasses
 	// both byte bounds (ruling R18).
 	smallFrameBytes = 16 << 10
-	// writeSliceBytes: the socket writes of a frame are cut to this size.
-	writeSliceBytes = 64 << 10
+	// stallConn's own slices are at most writeSliceBytes (a variable, for
+	// tests); the encrypted connection's raw writes are always shorter.
 )
 
-// writeStallTimeout: each socket write slice (writeSliceBytes) must complete
-// within it - at least 6.4 KB/s of progress. A variable for tests.
-var writeStallTimeout = 10 * time.Second
+// Write-progress limits below the encryption (rulings R18, R19); variables
+// for tests.
+var (
+	// writeSliceBytes: stallConn cuts a write into slices of at most this.
+	writeSliceBytes = 64 << 10
+	// writeStallTimeout: every raw write (slice) must complete within it.
+	// With 16 KiB records this alone is a floor of one record per 10 s,
+	// about 1.6 KiB/s.
+	writeStallTimeout = 10 * time.Second
+	// writeRateGrace: how long a frame may write before writeMinRate applies.
+	writeRateGrace = 10 * time.Second
+	// writeMinRate (bytes per second): from writeRateGrace on, a frame must
+	// have written at least writeMinRate x elapsed bytes. 16 KiB/s is a
+	// quarter of the 64 KiB/s the size-based deadline assumes for mobile
+	// uplinks.
+	writeMinRate int64 = 16 << 10
+)
 
-// stallConn cuts every write to the connection below it into slices of
-// writeSliceBytes and gives each slice writeStallTimeout, never past the
-// overall write deadline set with SetWriteDeadline. It sits under the
-// encrypted connection (newEncryptedConn wraps the raw stream), so it sees
-// ciphertext: records, their boundaries and their counter are untouched, and
-// the byte stream is the same as one unsliced write.
+// errWriteTooSlow: a frame fell below writeMinRate after writeRateGrace.
+var errWriteTooSlow = errors.New("write too slow: below the minimum send rate")
+
+// stallConn sits under the encrypted connection (newEncryptedConn wraps the
+// raw stream), so it sees ciphertext: records, their boundaries and their
+// counter are untouched, and the byte stream is the same as one unsliced
+// write. It cuts a write into slices of at most writeSliceBytes and gives
+// each the earliest of: writeStallTimeout from now, the frame's overall
+// deadline (SetWriteDeadline) and, for the rate check, the moment the frame
+// would fall below writeMinRate if this slice wrote nothing. The per-frame
+// state is reset by SetWriteDeadline, which writeEncodedFrame calls once per
+// frame.
 type stallConn struct {
 	net.Conn
 	mu    sync.Mutex
 	total time.Time // the overall write deadline; zero: none
+	start time.Time // the frame's first raw write; zero: none yet
+	sent  int64     // bytes the frame has written
 }
 
-// SetWriteDeadline records the overall deadline and sets it below.
+// SetWriteDeadline records the overall deadline of a new frame and sets it
+// below.
 func (c *stallConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
-	c.total = t
+	c.total, c.start, c.sent = t, time.Time{}, 0
 	c.mu.Unlock()
 	return c.Conn.SetWriteDeadline(t)
 }
@@ -94,9 +124,19 @@ func (c *stallConn) SetWriteDeadline(t time.Time) error {
 // SetDeadline is SetWriteDeadline plus the read deadline.
 func (c *stallConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
-	c.total = t
+	c.total, c.start, c.sent = t, time.Time{}, 0
 	c.mu.Unlock()
 	return c.Conn.SetDeadline(t)
+}
+
+// rateDeadlineLocked is when the frame falls below writeMinRate if nothing
+// more is written: max(start + grace, start + sent/rate).
+func (c *stallConn) rateDeadlineLocked() time.Time {
+	behind := c.start.Add(time.Duration(float64(c.sent) / float64(writeMinRate) * float64(time.Second)))
+	if grace := c.start.Add(writeRateGrace); grace.After(behind) {
+		return grace
+	}
+	return behind
 }
 
 func (c *stallConn) Write(p []byte) (int, error) {
@@ -107,9 +147,22 @@ func (c *stallConn) Write(p []byte) (int, error) {
 			slice = slice[:writeSliceBytes]
 		}
 		c.mu.Lock()
-		dl := time.Now().Add(writeStallTimeout)
+		now := time.Now()
+		if c.start.IsZero() {
+			c.start = now
+		}
+		rateDL := c.rateDeadlineLocked()
+		if !now.Before(rateDL) {
+			sent, elapsed := c.sent, now.Sub(c.start)
+			c.mu.Unlock()
+			return written, fmt.Errorf("%w: %d bytes in %v", errWriteTooSlow, sent, elapsed.Truncate(time.Millisecond))
+		}
+		dl, byRate := now.Add(writeStallTimeout), false
 		if !c.total.IsZero() && c.total.Before(dl) {
 			dl = c.total
+		}
+		if rateDL.Before(dl) {
+			dl, byRate = rateDL, true
 		}
 		c.mu.Unlock()
 		if err := c.Conn.SetWriteDeadline(dl); err != nil {
@@ -117,7 +170,15 @@ func (c *stallConn) Write(p []byte) (int, error) {
 		}
 		n, err := c.Conn.Write(slice)
 		written += n
+		c.mu.Lock()
+		c.sent += int64(n)
+		sent, elapsed := c.sent, time.Since(c.start)
+		c.mu.Unlock()
 		if err != nil {
+			var ne net.Error
+			if byRate && errors.As(err, &ne) && ne.Timeout() {
+				return written, fmt.Errorf("%w: %d bytes in %v", errWriteTooSlow, sent, elapsed.Truncate(time.Millisecond))
+			}
 			return written, err
 		}
 		p = p[n:]

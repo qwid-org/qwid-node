@@ -95,8 +95,9 @@ func unslicedEncryptedConn(t *testing.T, raw net.Conn) net.Conn {
 }
 
 // TestSlicedWriteWireEquality: the bytes a peer receives for a large frame
-// through the sliced write path are those of the unsliced one, encrypted
-// (same records, same counters) and plain.
+// (over 40 records) through the sliced write path are those of the unsliced
+// one, encrypted (same records, same counters) and plain, with slices that
+// cut through records.
 func TestSlicedWriteWireEquality(t *testing.T) {
 	setWriteStallTimeout(t, 5*time.Second)
 	frame := make([]byte, 0, 700<<10)
@@ -117,6 +118,15 @@ func TestSlicedWriteWireEquality(t *testing.T) {
 	plainWrite := func(c net.Conn) error { _, err := c.Write(frame); return err }
 	sliced := func(c net.Conn) error { return writeEncodedFrame(c, frame) }
 
+	// Slices of 1000 bytes split every record (16 KiB + 20 on the wire) at
+	// a non-aligned place, so the comparison crosses slice and record
+	// boundaries alike.
+	savedSlice := writeSliceBytes
+	writeSliceBytes = 1000
+	t.Cleanup(func() { writeSliceBytes = savedSlice })
+	if len(frame) < 4*maxRecordPayload {
+		t.Fatalf("the frame spans fewer than 4 records")
+	}
 	refEnc := capture(t, func(raw net.Conn) net.Conn { return twice(unslicedEncryptedConn(t, raw), plainWrite) })
 	newEnc := capture(t, func(raw net.Conn) net.Conn {
 		ec, err := newEncryptedConn(raw, testKeys(t))
