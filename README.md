@@ -441,6 +441,78 @@ Encryption schemes summary:
     │ MAYO-5                    │ 5554  │ 964     │ 214,33    │ 4 666  │ 467,9   │
     └───────────────────────────┴───────┴─────────┴───────────┴────────┴─────────┘
 
+### Signature schemes a chain may use (from the next genesis)
+
+From the next genesis (audit 2026-12-05, stage 3E) only a signature scheme whose every signature has
+exactly one length may be a genesis default or be voted in as a replacement: the 54 schemes of
+`oqs.FixedLengthSignatureSchemes` (`crypto/oqs/fixedLength.go`, liboqs 0.13.0). Falcon-512 and
+Falcon-1024 are not among them (their signatures vary in length); their padded forms are. The list is
+part of the protocol - adding a scheme is a consensus change.
+
+Sizes in bytes. "Primary" says whether the scheme fits the primary slot: the node's primary key and
+signature travel in the P2P handshake, so a primary scheme needs a public key of at most 15,131 bytes
+and public key + signature of at most 15,251 bytes. The secondary (spare) slot has no such bound. A
+replacement is also refused when its public-key length equals that of the scheme it replaces or of a
+scheme the chain retired earlier (e.g. Dilithium2 -> ML-DSA-44, or one SPHINCS+ variant for another of
+the same level), and the two slots never run schemes of one public-key length.
+
+| Scheme | Public key | Signature | Primary |
+|---|---:|---:|:---:|
+| cross-rsdp-128-balanced | 77 | 13,152 | yes |
+| cross-rsdp-128-fast | 77 | 18,432 | no |
+| cross-rsdp-128-small | 77 | 12,432 | yes |
+| cross-rsdp-192-balanced | 115 | 29,853 | no |
+| cross-rsdp-192-fast | 115 | 41,406 | no |
+| cross-rsdp-192-small | 115 | 28,391 | no |
+| cross-rsdp-256-balanced | 153 | 53,527 | no |
+| cross-rsdp-256-fast | 153 | 74,590 | no |
+| cross-rsdp-256-small | 153 | 50,818 | no |
+| cross-rsdpg-128-balanced | 54 | 9,120 | yes |
+| cross-rsdpg-128-fast | 54 | 11,980 | yes |
+| cross-rsdpg-128-small | 54 | 8,960 | yes |
+| cross-rsdpg-192-balanced | 83 | 22,464 | no |
+| cross-rsdpg-192-fast | 83 | 26,772 | no |
+| cross-rsdpg-192-small | 83 | 20,452 | no |
+| cross-rsdpg-256-balanced | 106 | 40,100 | no |
+| cross-rsdpg-256-fast | 106 | 48,102 | no |
+| cross-rsdpg-256-small | 106 | 36,454 | no |
+| Dilithium2 | 1,312 | 2,420 | yes |
+| Dilithium3 | 1,952 | 3,293 | yes |
+| Dilithium5 | 2,592 | 4,595 | yes |
+| Falcon-padded-1024 | 1,793 | 1,280 | yes |
+| Falcon-padded-512 | 897 | 666 | yes |
+| MAYO-1 | 1,420 | 454 | yes |
+| MAYO-2 | 4,912 | 186 | yes |
+| MAYO-3 | 2,986 | 681 | yes |
+| MAYO-5 | 5,554 | 964 | yes |
+| ML-DSA-44 | 1,312 | 2,420 | yes |
+| ML-DSA-65 | 1,952 | 3,309 | yes |
+| ML-DSA-87 | 2,592 | 4,627 | yes |
+| OV-III | 1,225,440 | 200 | no |
+| OV-III-pkc | 189,232 | 200 | no |
+| OV-III-pkc-skc | 189,232 | 200 | no |
+| OV-Ip | 278,432 | 128 | no |
+| OV-Ip-pkc | 43,576 | 128 | no |
+| OV-Ip-pkc-skc | 43,576 | 128 | no |
+| OV-Is | 412,160 | 96 | no |
+| OV-Is-pkc | 66,576 | 96 | no |
+| OV-Is-pkc-skc | 66,576 | 96 | no |
+| OV-V | 2,869,440 | 260 | no |
+| OV-V-pkc | 446,992 | 260 | no |
+| OV-V-pkc-skc | 446,992 | 260 | no |
+| SPHINCS+-SHA2-128f-simple | 32 | 17,088 | no |
+| SPHINCS+-SHA2-128s-simple | 32 | 7,856 | yes |
+| SPHINCS+-SHA2-192f-simple | 48 | 35,664 | no |
+| SPHINCS+-SHA2-192s-simple | 48 | 16,224 | no |
+| SPHINCS+-SHA2-256f-simple | 64 | 49,856 | no |
+| SPHINCS+-SHA2-256s-simple | 64 | 29,792 | no |
+| SPHINCS+-SHAKE-128f-simple | 32 | 17,088 | no |
+| SPHINCS+-SHAKE-128s-simple | 32 | 7,856 | yes |
+| SPHINCS+-SHAKE-192f-simple | 48 | 35,664 | no |
+| SPHINCS+-SHAKE-192s-simple | 48 | 16,224 | no |
+| SPHINCS+-SHAKE-256f-simple | 64 | 49,856 | no |
+| SPHINCS+-SHAKE-256s-simple | 64 | 29,792 | no |
+
 ## Oracles in smart contracts
 
 Every QWID block seals two consensus oracle values: the price, a median of
