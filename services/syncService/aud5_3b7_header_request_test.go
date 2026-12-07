@@ -6,6 +6,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
 )
 
 // Stage 3B task 7 (design section 5 items 3 and 7): an empty sh ends the
@@ -27,6 +28,14 @@ func withGraceOpenedBy(t *testing.T) (start time.Time, out chan []byte) {
 // the record clock.
 func withGraceAndChain(t *testing.T) (start time.Time, out chan []byte, below []blocks.Block, clock *n01Clock) {
 	t.Helper()
+	start, out, below, clock, _ = withGraceChainAndKey(t)
+	return start, out, below, clock
+}
+
+// withGraceChainAndKey is withGraceAndChain that also returns the producer
+// key of the chain.
+func withGraceChainAndKey(t *testing.T) (start time.Time, out chan []byte, below []blocks.Block, clock *n01Clock, k *h2Key) {
+	t.Helper()
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	out = withN01Node(t)
 	withFreshMissingTx(t)
@@ -42,7 +51,7 @@ func withGraceAndChain(t *testing.T) (start time.Time, out chan []byte, below []
 	}
 	assertBehindAndSyncing(t, "after the batch opened the grace", true)
 	below = append([]blocks.Block{chain[60]}, b1[:5]...)
-	return clock.Now(), out, below, clock
+	return clock.Now(), out, below, clock, k
 }
 
 func TestEmptyShAgainstPreGraceRecordKeepsGrace(t *testing.T) {
@@ -335,4 +344,36 @@ func TestReArmedGraceNotEndedByAnswerToPreviousGrace(t *testing.T) {
 	addHeaderRequest(requestedPeer, headerRequest{from: 60, to: 80, at: second})
 	OnMessage(requestedPeer, shMessage(heightsFrom(60, len(below)), below))
 	assertBehindAndSyncing(t, "after an answer to a request of the new grace", false)
+}
+
+// Ruling R16, the other half (final review I2), at the handler: a verified
+// batch far above us answering a request made BEFORE the grace opened still
+// arms the record - the request time decides only whether it ends the grace
+// - and the record keeps the node behind once the grace has expired.
+func TestVerifiedBatchAgainstPreGraceRecordArmsRecord(t *testing.T) {
+	start, _, _, clock, k := withGraceChainAndKey(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	tip, err := blocks.LoadBlock(66)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 67..71, the first listing bodies we do not hold: verified, not applied.
+	batch, _ := bodyBatch(t, k, tip, 2, 0x51)
+	clearHeaderRequests(requestedPeer)
+	addHeaderRequest(requestedPeer, headerRequest{from: 66, to: 86, at: start.Add(-5 * time.Second)})
+
+	OnMessage(requestedPeer, shMessage(heightsFrom(67, len(batch)), batch))
+	if got := common.VerifiedAhead(); got != 71 {
+		t.Fatalf("VerifiedAhead() = %d, want 71: a batch answering a pre-grace request did not arm the record", got)
+	}
+	if s, ok := common.CatchUpGraceStartFor(requestedPeer); !ok || !s.Equal(start) {
+		t.Fatal("a batch answering a request from before the grace ended it")
+	}
+	clock.advance(common.CatchUpGrace + time.Second)
+	if _, ok := common.CatchUpGraceStartFor(requestedPeer); ok {
+		t.Fatal("setup: the grace did not expire")
+	}
+	releaseLapsedSyncMode()
+	assertBehindAndSyncing(t, "after the grace, with the record armed by the pre-grace answer", true)
 }

@@ -102,3 +102,33 @@ func TestVerifiedHeadersEndGraceOnlyForRequestsAfterItsStart(t *testing.T) {
 		t.Fatal("headers answering a request made when the grace opened did not end it")
 	}
 }
+
+// Ruling R16, the other half (final review I2): the request time decides
+// only whether new verified headers END the grace, never whether they ARM
+// the record. Headers far above us answering a request made before the
+// grace opened still arm it, the grace keeps running, and once it expires
+// the record alone keeps the node behind.
+func TestPreGraceRequestStillArmsTheRecord(t *testing.T) {
+	now := withRecordAt(t, 100)
+	peer := [4]byte{1}
+	SetVerifiedAhead(*now, 120, now.Add(time.Minute))
+	SetHeight(120)
+	t0 := *now
+	if !StartCatchUpGrace(peer) {
+		t.Fatal("the grace did not open")
+	}
+	SetVerifiedAhead(t0.Add(-time.Second), 120+100, now.Add(time.Minute))
+	if got := VerifiedAhead(); got != 220 {
+		t.Fatalf("VerifiedAhead() = %d, want 220: a pre-grace request did not arm the record", got)
+	}
+	if start, ok := CatchUpGraceStartFor(peer); !ok || !start.Equal(t0) {
+		t.Fatal("headers answering a request from before the grace ended it")
+	}
+	*now = now.Add(CatchUpGrace + time.Second)
+	if _, ok := CatchUpGraceStartFor(peer); ok {
+		t.Fatal("setup: the grace did not expire")
+	}
+	if !IsBehindNetwork() {
+		t.Fatal("after the grace the armed record does not keep the node behind")
+	}
+}
