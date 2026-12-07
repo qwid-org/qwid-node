@@ -669,7 +669,8 @@ MODEXP class (the shapes of Task 9 plus 16/1024/16 and 32/1024/32, odd and even 
 150M-gas block than the slowest non-MODEXP class on the same run. If a shape still is, the builder
 STOPS and reports the numbers - the constants above are then the owner's to change, not the builder's.
 Example: 8/1024/8 all-ones costs `16 * (16 * 992 + 255) = 258,032` gas (was 2,730).
-Not included: EIP-7823's 1,024-byte cap on the three lengths (large inputs are priced, not refused).
+Lengths: `Run` already refuses a base, exponent or modulus longer than 1,024 bytes (`MaxModExpLen`,
+an execution failure) and keeps doing so - the cap of EIP-7823 exists here already, unchanged.
 Sites: `core/evm/contracts.go` `bigModExp.RequiredGas` only - contracts pay through the EVM; no
 transaction floor depends on it. Guard tests: `TestModExpGasRule` (table incl. the example, the 500
 floor, `expLen` 32 and 33, `maxLen` 32 and 33, zero lengths, overflow) and the benchmark's acceptance.
