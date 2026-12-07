@@ -568,7 +568,12 @@ func undoPubKeyRegistration(derived common.Address, journalled []byte) error {
 // records already cut to target and the registrations undone before it
 // undone: a partly rewound registry. The caller, a rewind after its native
 // loads, stops the node on any such error (fatal, as every failure past a
-// rewind's checks), and start-up falls back to the last persist point.
+// rewind's checks). Start-up then continues from the last persist point and,
+// before anything reads the registry, calls this with target = top = that
+// height (services.undoRegistryAbove, final review I-1): the full-journal
+// branch below undoes every registration, scheme break and retired scheme
+// above it, also those of a block whose application stopped before it was
+// stored; it stops start-up if that fails.
 func UnregisterPubKeysAboveHeight(target, top int64) error {
 	// Both scheme records are read before either is written.
 	if err := pubkeys.SchemeRecordsReadable(); err != nil {
