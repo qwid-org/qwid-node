@@ -19,10 +19,16 @@ var (
 	dialing      = make(map[[6]byte]struct{})
 )
 
-func beginDial(topic [2]byte, ip [4]byte) bool {
+// dialKey is the dialing table's key of one (topic, address) lifecycle.
+func dialKey(topic [2]byte, ip [4]byte) [6]byte {
 	var key [6]byte
 	copy(key[:2], topic[:])
 	copy(key[2:], ip[:])
+	return key
+}
+
+func beginDial(topic [2]byte, ip [4]byte) bool {
+	key := dialKey(topic, ip)
 	dialingMutex.Lock()
 	defer dialingMutex.Unlock()
 	if _, exists := dialing[key]; exists {
@@ -33,9 +39,7 @@ func beginDial(topic [2]byte, ip [4]byte) bool {
 }
 
 func endDial(topic [2]byte, ip [4]byte) {
-	var key [6]byte
-	copy(key[:2], topic[:])
-	copy(key[2:], ip[:])
+	key := dialKey(topic, ip)
 	dialingMutex.Lock()
 	delete(dialing, key)
 	dialingMutex.Unlock()
@@ -228,6 +232,9 @@ func dispatch(topic [2]byte, s []byte) *sharedFrame {
 	PeersMutex.RUnlock()
 
 	if len(targets) == 0 {
+		if topic == SelfNonceTopic {
+			noSelfLinkLog()
+		}
 		return nil
 	}
 	f := newSharedFrame(s[4:])

@@ -257,6 +257,20 @@ func main() {
 	logger.GetLogger().Println("Initializing nonce service...")
 	nonceService.InitNonceService()
 	go nonceService.StartSubscribingNonceMsgSelf()
+	// Final review I-2: the self-nonce link is the production trigger; a
+	// lost reconnect notification must not leave it down until restart.
+	// Every 15 s the supervisor starts the same subscription again while no
+	// link and no lifecycle exist. Stopped when main returns (this defer
+	// runs before the shutdown stores registered above).
+	selfLinkTicker := time.NewTicker(tcpip.SelfNonceSuperviseInterval)
+	selfLinkDone := make(chan struct{})
+	defer func() {
+		close(selfLinkDone)
+		selfLinkTicker.Stop()
+	}()
+	go tcpip.SuperviseSelfNonceLink(selfLinkTicker.C, selfLinkDone, func() {
+		go nonceService.StartSubscribingNonceMsgSelf()
+	})
 	go nonceService.StartSubscribingNonceMsg(tcpip.MyIP)
 
 	go transactionServices.StartSubscribingTransactionMsg(tcpip.MyIP)
