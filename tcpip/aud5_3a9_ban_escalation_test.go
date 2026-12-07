@@ -167,3 +167,44 @@ func TestOperatorChosenSourceFlatBan(t *testing.T) {
 		t.Fatal("a WHITELIST_IP address was banned")
 	}
 }
+
+// rateBan drives admitPeer past the connection rate limit until it bans ip
+// and returns the ban's duration.
+func rateBan(t *testing.T, now *atomic.Int64, ip [4]byte) int64 {
+	t.Helper()
+	for i := 0; i < 10_000; i++ {
+		if !admitPeer(ip) {
+			exp, ok := banExpiry(ip)
+			if !ok {
+				t.Fatalf("admitPeer refused %v without a ban", ip)
+			}
+			return exp - now.Load()
+		}
+	}
+	t.Fatal("the connection rate limit never refused")
+	return 0
+}
+
+// Ruling R24 (final review I-4): the connection-RATE ban does not escalate -
+// two honest nodes behind one address re-dialling three topics exceed the
+// rate limit - it lasts the flat BannedTimeSeconds and leaves the escalation
+// history alone; a misbehaviour ban of the same address still escalates.
+func TestConnectionRateBanDoesNotEscalate(t *testing.T) {
+	now := fakeBanClock(t, 2_000_000)
+	ip := [4]byte{203, 0, 113, 95}
+	t.Cleanup(func() { pruneRateLimits(ip) })
+	for i := 0; i < 4; i++ {
+		if d := rateBan(t, now, ip); d != common.BannedTimeSeconds {
+			t.Fatalf("rate ban %d lasts %d s, want the flat %d", i+1, d, common.BannedTimeSeconds)
+		}
+		exp, _ := banExpiry(ip)
+		now.Store(exp)
+	}
+	for i, want := range []int64{60, 120} {
+		if d := banAt(t, now, ip); d != want {
+			t.Fatalf("misbehaviour ban %d after rate bans lasts %d s, want %d", i+1, d, want)
+		}
+		exp, _ := banExpiry(ip)
+		now.Store(exp)
+	}
+}

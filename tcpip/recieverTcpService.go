@@ -636,7 +636,7 @@ func admitPeer(ip [4]byte) bool {
 	}
 	if !AllowConnectionFromIP(ip) {
 		logger.GetLogger().Println("connection rate limit exceeded for", ip)
-		BanIP(ip)
+		banForConnectionRate(ip) // flat, never escalated (R24)
 		return false
 	}
 	return true

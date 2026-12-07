@@ -57,7 +57,9 @@ func isWhitelisted(ip [4]byte) bool {
 // operator-chosen source (IsOperatorChosenSource: WHITELIST_IP, a CLI peer, a
 // peer we hold an outbound connection to) keeps the flat BannedTimeSeconds
 // and gets no record - on a small network a doubled ban of the only sync
-// peer would stall the node; WHITELIST_IP is never banned at all.
+// peer would stall the node; WHITELIST_IP is never banned at all. The
+// connection-rate ban (banForConnectionRate, ruling R24) is flat too and
+// leaves the history alone.
 const (
 	// maxBanHistory bounds banHistory.
 	maxBanHistory = 4096
@@ -128,6 +130,20 @@ func IsIPBanned(ip [4]byte) bool {
 }
 
 func BanIP(ip [4]byte) {
+	banIP(ip, false)
+}
+
+// banForConnectionRate is the connection-rate ban (ruling R24, final review
+// I-4): the flat BannedTimeSeconds, the escalation history untouched. Two
+// honest nodes behind one address re-dialling three topics exceed the rate
+// limit; an escalating ban would lock them out for up to an hour.
+func banForConnectionRate(ip [4]byte) {
+	banIP(ip, true)
+}
+
+// banIP bans ip; flat bans last BannedTimeSeconds and neither read nor
+// advance the escalation history.
+func banIP(ip [4]byte, flat bool) {
 	ip = canonicalIP(ip) // bans are per transport source, tags may be handles
 	// internal IP should not be banned || bytes.Equal(ip[:2], InternalIP[:2])
 	if isWhitelisted(ip) {
@@ -150,7 +166,10 @@ func BanIP(ip [4]byte) {
 		// R9: a ban in force is neither extended nor escalated.
 		logger.GetLogger().Println("BANNING (ban already in force)", ip)
 	} else {
-		d := banDurationLocked(ip, nowTs, operatorChosen)
+		d := common.BannedTimeSeconds
+		if !flat {
+			d = banDurationLocked(ip, nowTs, operatorChosen)
+		}
 		logger.GetLogger().Printf("BANNING %v for %d s", ip, d)
 		bannedIP[ip] = nowTs + d
 	}
