@@ -1,7 +1,7 @@
 {
     "date": 1796611921,
     "chain_id": 23,
-    "difficulty": 10,
+    "difficulty": 500,
     "reward_ratio": 2e-8,
     "block_time_interval": 10,
     "max_total_supply": 230000000000000000,
