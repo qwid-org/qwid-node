@@ -332,7 +332,19 @@ func withSyncSendChannel(t *testing.T) chan []byte {
 	ch := make(chan []byte, 16)
 	services.SendChanSync = ch
 	services.SendMutexSync.Unlock()
+	// Header requests are queued synchronously (enqueueHeaderRequest); they
+	// arrive here in the format Send uses, addr || msg.
+	savedEnqueue := enqueueHeaderRequest
+	enqueueHeaderRequest = func(addr [4]byte, msg []byte) bool {
+		select {
+		case ch <- append(addr[:], msg...):
+			return true
+		default:
+			return false
+		}
+	}
 	t.Cleanup(func() {
+		enqueueHeaderRequest = savedEnqueue
 		services.SendMutexSync.Lock()
 		services.SendChanSync = saved
 		services.SendMutexSync.Unlock()

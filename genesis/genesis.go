@@ -506,7 +506,17 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	if err == nil {
 		bh.Signature = signature
 	}
-	if err != nil || !bh.Verify(genesisSigName(true), genesisSigName(false), false, false) {
+	headerOK := false
+	if err == nil {
+		var verr error
+		headerOK, verr = guardedVerify("the genesis header signature", func() bool {
+			return bh.Verify(genesisSigName(true), genesisSigName(false), false, false)
+		})
+		if verr != nil {
+			logger.GetLogger().Fatalf("genesis: %v - the node stops; check the disk and start it again", verr)
+		}
+	}
+	if !headerOK {
 		myWallet := wallet.GetActiveWallet()
 		if myWallet != nil && bytes.Equal(myWallet.MainAddress.GetBytes(), addressOp1.GetBytes()) {
 			// The genesis header signs the tagged message like every header
@@ -725,6 +735,18 @@ func validateGenesisPolicies(g Genesis) error {
 	return nil
 }
 
+// guardedVerify runs a signature check of genesis creation under
+// blocks.GuardLocalFault (AUD5-3B-9, design section 5 item 8): a failed read
+// of the key registry is an error naming it, never a raw panic and never a
+// verdict on the config.
+func guardedVerify(what string, verify func() bool) (bool, error) {
+	ok := false
+	if err := blocks.GuardLocalFault(func() { ok = verify() }); err != nil {
+		return false, fmt.Errorf("cannot read the key registry while verifying %s: %w", what, err)
+	}
+	return ok, nil
+}
+
 // GenesisTransaction rebuilds a genesis transaction from the config and
 // verifies its signature. It registers no key (stage 2B): the recipient of a
 // genesis transaction is a bare address its owner opens on chain.
@@ -743,7 +765,13 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 	}
 	t.Signature = signature
 
-	if t.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false) == false {
+	verified, verr := guardedVerify("a genesis transaction", func() bool {
+		return t.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false)
+	})
+	if verr != nil {
+		logger.GetLogger().Fatalf("genesis: %v - the node stops; check the disk and start it again", verr)
+	}
+	if !verified {
 		// As for the header: only the operator's own node prints the
 		// signature genesis.json needs (S9-06).
 		myWallet := wallet.GetActiveWallet()
@@ -873,7 +901,13 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 		if tx.Signature, err = common.GetSignatureFromString(genTx.Signature, op.address); err != nil {
 			return fmt.Errorf("transactions[%d]: signature: %w", i, err)
 		}
-		if !tx.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false) {
+		verified, verr := guardedVerify(fmt.Sprintf("transactions[%d]", i), func() bool {
+			return tx.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false)
+		})
+		if verr != nil {
+			return verr
+		}
+		if !verified {
 			return fmt.Errorf("transactions[%d] (account %s) does not verify as the node verifies it "+
 				"(is the recipient an ordinary address, not a delegated, reward or DEX account?)", i, genTx.Account)
 		}
@@ -894,7 +928,13 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 	if bh.Signature, err = common.GetSignatureFromString(g.Signature, op.address); err != nil {
 		return fmt.Errorf("header signature: %w", err)
 	}
-	if !bh.Verify(genesisSigName(true), genesisSigName(false), false, false) {
+	verified, verr := guardedVerify("the genesis header signature", func() bool {
+		return bh.Verify(genesisSigName(true), genesisSigName(false), false, false)
+	})
+	if verr != nil {
+		return verr
+	}
+	if !verified {
 		return fmt.Errorf("the genesis header signature does not verify as the node verifies it")
 	}
 	return nil

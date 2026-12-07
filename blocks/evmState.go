@@ -65,9 +65,21 @@ func PersistEVMState(height int64) error {
 // native snapshots of height are already written, and nothing of a later
 // height may be written ahead of the EVM state (R5). On restart the height
 // has no SC and start-up falls back to the store's E.
+//
+// After a successful persist it prunes the key-registry journal (PJ) up to
+// the EVM journal floor F, which the persist may have moved (AUD5-3B-8): no
+// rewind targets a height below F, so no entry at or below it is read
+// again. A pruning failure is only logged; the next persist point retries.
 func PersistEVMStateOrDie(height int64) {
 	if err := PersistEVMState(height); err != nil {
 		EVMStateFatal(fmt.Sprintf("FATAL: persisting the EVM state at height %d failed: %v", height, err) + EVMStateFatalStep)
+		return
+	}
+	StateMutex.Lock()
+	floor := State.JournalFloor()
+	StateMutex.Unlock()
+	if _, err := pruneJournalAtPersist(floor); err != nil {
+		logger.GetLogger().Printf("WARNING: pruning the key-registry journal up to height %d failed (retried at the next persist point): %v", floor, err)
 	}
 }
 

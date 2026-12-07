@@ -69,24 +69,35 @@ var (
 )
 
 // fallbackRequest throttles the body requests of one peer's fallback header.
+// owner is the node id the entry's key belonged to when the entry was made
+// (stage 3B, design section 5 item 4): once that handle is another node's, the
+// entry is ignored and removed - it must not throttle, count or recycle the
+// handle's new owner. Zero for a transport-IP key (never stale).
 type fallbackRequest struct {
 	header      common.Hash
+	owner       common.Address
 	missing     int
 	lastRequest time.Time
 	tries       int
 }
 
-// dueFallbackRequests returns the missing hashes of addr's fallback header
+// dueFallbackRequests returns the missing hashes of peer's fallback header
 // when their next request is due (missingTxRetryInterval since the last for
 // the same header), with the escalation and recycle signals of
-// dueMissingTxRequests. A different header from addr starts afresh.
-func dueFallbackRequests(addr [4]byte, header common.Hash, missing [][]byte, now time.Time) (due, escalate [][]byte, recycle bool) {
+// dueMissingTxRequests. A different header from peer, or another owner of
+// its handle, starts afresh; a ref whose handle changed owner since it was
+// captured makes no entry and nothing is due.
+func dueFallbackRequests(peer tcpip.PeerRef, header common.Hash, missing [][]byte, now time.Time) (due, escalate [][]byte, recycle bool) {
 	missingTxMutex.Lock()
 	defer missingTxMutex.Unlock()
 	pruneFallbackLocked()
+	addr := peer.Key
+	if peer.Stale() {
+		return nil, nil, false
+	}
 	r := fallbackMissing[addr]
-	if r.header != header {
-		r = fallbackRequest{header: header}
+	if r.header != header || r.owner.ByteValue != peer.Owner.ByteValue {
+		r = fallbackRequest{header: header, owner: peer.Owner}
 	}
 	r.missing = len(missing)
 	if !r.lastRequest.IsZero() && now.Sub(r.lastRequest) < missingTxRetryInterval {
@@ -198,17 +209,31 @@ func outstandingMissingTxCount() int {
 }
 
 // pruneFallbackLocked drops the fallback requests whose slot no longer
-// stands or serves their header. The caller holds missingTxMutex.
+// stands or serves their header, and those whose handle belongs to another
+// node than the one the request was made for (fallbackStaleLocked). The
+// caller holds missingTxMutex.
 func pruneFallbackLocked() {
 	for p, r := range fallbackMissing {
-		if !transactionServices.FallbackSlotHolds(p, r.header) {
+		if fallbackStaleLocked(p, r) {
 			delete(fallbackMissing, p)
 		}
 	}
 }
 
+// fallbackStaleLocked reports whether the fallback request r under p no
+// longer stands: its handle changed owner (the slot is per source IP, so
+// another node behind the same address can hold a slot serving the same
+// header - only the owner tells), or its slot no longer serves its header.
+// Takes the handle lock (tcpip) under missingTxMutex; tcpip never calls
+// back into this package.
+func fallbackStaleLocked(p [4]byte, r fallbackRequest) bool {
+	return tcpip.PeerRef{Key: p, Owner: r.owner}.Stale() ||
+		!transactionServices.FallbackSlotHolds(p, r.header)
+}
+
 // fallbackRequestPending reports whether addr's fallback header still waits
-// for bodies - a reason to throttle header requests to addr alone.
+// for bodies - a reason to throttle header requests to addr alone. A request
+// made for another owner of addr's handle is removed and throttles nothing.
 func fallbackRequestPending(addr [4]byte) bool {
 	missingTxMutex.Lock()
 	defer missingTxMutex.Unlock()
@@ -216,7 +241,7 @@ func fallbackRequestPending(addr [4]byte) bool {
 	if !ok {
 		return false
 	}
-	if !transactionServices.FallbackSlotHolds(addr, r.header) {
+	if fallbackStaleLocked(addr, r) {
 		delete(fallbackMissing, addr)
 		return false
 	}
@@ -296,14 +321,14 @@ func clearMissingTxFor(addr [4]byte, hashes [][]byte) {
 	transactionServices.ForgetExpectedTxBodies(hashes)
 }
 
-// requestMissingTxs sends bt requests for the hashes that are due to addr,
+// requestMissingTxs sends bt requests for the hashes that are due to peer,
 // spreading them over MaxNumberTransactionInChunk-sized chunks. Escalated
 // hashes additionally go to every live peer ahead of us and are called out in
 // the log - by hash - so the operator can grep the serving peer's log for what
 // happened to the answer. A variable so a test can see where a request goes.
-var requestMissingTxs = func(addr [4]byte, hashes [][]byte, height int64) (requested int) {
+var requestMissingTxs = func(peer tcpip.PeerRef, hashes [][]byte, height int64) (requested int) {
 	due, escalate, recycle := dueMissingTxRequests(hashes, time.Now())
-	return sendBodyRequests(addr, due, escalate, recycle, height)
+	return sendBodyRequests(peer, due, escalate, recycle, height)
 }
 
 // rearmMissingTx makes the hashes due for a request at once, keeping their
@@ -336,11 +361,13 @@ func rearmMissingTx(hashes [][]byte) {
 // peer: one other than addr (a supplier, when it is the only other), and
 // with none at all addr itself - the request is never lost. It returns the
 // hashes it asked for, which the caller leaves out of its own request to
-// addr.
-func reRequestProvisional(addr [4]byte, sigErr *blocks.TxSignatureError, height int64) [][]byte {
+// addr. server is addr with its owner as the sync handler captured it; the
+// peer picked here is captured (tcpip.RefOf) when it is picked.
+func reRequestProvisional(server tcpip.PeerRef, sigErr *blocks.TxSignatureError, height int64) [][]byte {
 	if sigErr == nil {
 		return nil
 	}
+	addr := server.Key
 	var hashes [][]byte
 	exclude := map[[4]byte]bool{addr: true}
 	for _, h := range sigErr.Hashes {
@@ -352,33 +379,38 @@ func reRequestProvisional(addr [4]byte, sigErr *blocks.TxSignatureError, height 
 	if len(hashes) == 0 {
 		return nil
 	}
-	peer, ok := otherSyncPeer(height, exclude)
+	other, ok := otherSyncPeer(height, exclude)
 	if !ok {
-		peer, ok = otherSyncPeer(height, map[[4]byte]bool{addr: true})
+		other, ok = otherSyncPeer(height, map[[4]byte]bool{addr: true})
 	}
-	if !ok {
-		peer = addr
+	peer := server
+	if ok {
+		peer = tcpip.RefOf(other)
 	}
 	rearmMissingTx(hashes)
 	transactionServices.ExpectTxBodies(hashes)
 	logger.GetLogger().Printf("%d transaction body(ies) of a failed block were provisional and failed their signature - dropped without a ban, asking %s again, first: %x",
-		len(hashes), tcpip.PeerLabel(peer), hashes[0][:8])
+		len(hashes), tcpip.PeerLabel(peer.Key), hashes[0][:8])
 	requestMissingTxs(peer, hashes, height)
 	return hashes
 }
 
-// requestFallbackTxs is requestMissingTxs for the missing bodies of addr's
+// requestFallbackTxs is requestMissingTxs for the missing bodies of peer's
 // fallback header, whose expectations its fallback slot holds.
-func requestFallbackTxs(addr [4]byte, header common.Hash, missing [][]byte, height int64) (requested int) {
-	due, escalate, recycle := dueFallbackRequests(addr, header, missing, time.Now())
-	return sendBodyRequests(addr, due, escalate, recycle, height)
+func requestFallbackTxs(peer tcpip.PeerRef, header common.Hash, missing [][]byte, height int64) (requested int) {
+	due, escalate, recycle := dueFallbackRequests(peer, header, missing, time.Now())
+	return sendBodyRequests(peer, due, escalate, recycle, height)
 }
 
-// sendBodyRequests sends the due bt requests (see requestMissingTxs).
-func sendBodyRequests(addr [4]byte, due, escalate [][]byte, recycle bool, height int64) (requested int) {
+// sendBodyRequests sends the due bt requests (see requestMissingTxs). peer is
+// the key the caller remembered with its owner then: a recycle it asks for
+// acts only while the key is still that node's (tcpip.RecycleTopicConnection);
+// the requests themselves name hashes, which any peer can serve.
+func sendBodyRequests(peer tcpip.PeerRef, due, escalate [][]byte, recycle bool, height int64) (requested int) {
 	if len(due) == 0 {
 		return 0
 	}
+	addr := peer.Key
 	// The batch server (known from the sync topic) does not necessarily hold a
 	// transaction-topic link with us - and a targeted send without a connection
 	// is silently dropped in LoopSend, so the request would evaporate and the
@@ -403,11 +435,12 @@ func sendBodyRequests(addr [4]byte, due, escalate [][]byte, recycle bool, height
 			// No TT link anywhere means nothing will ever answer these requests.
 			// Recycling a connection that does not exist just pushes a reconnect
 			// notification for (TT, addr), so discovery dials the batch server.
-			tcpip.RecycleTopicConnection(tcpip.TransactionTopic, addr)
+			tcpip.RecycleTopicConnection(tcpip.TransactionTopic, peer)
 			return 0
 		}
 		logger.GetLogger().Printf("batch server %s has no transaction-topic link - requesting %d missing transaction(s) from %s instead",
 			tcpip.PeerLabel(addr), len(due), tcpip.PeerLabel(fallback))
+		peer = tcpip.RefOf(fallback)
 		addr = fallback
 	}
 	logger.GetLogger().Printf("Sync incomplete - requesting %d missing transaction(s) from %s, first: %x",
@@ -473,7 +506,7 @@ func sendBodyRequests(addr [4]byte, due, escalate [][]byte, recycle bool, height
 				"a large answer is in flight, not recycling", tcpip.PeerLabel(addr), d.Truncate(time.Second))
 		} else {
 			logger.GetLogger().Printf("no bx answers from %s for ~1 minute - recycling the transaction-topic connection", tcpip.PeerLabel(addr))
-			tcpip.RecycleTopicConnection(tcpip.TransactionTopic, addr)
+			tcpip.RecycleTopicConnection(tcpip.TransactionTopic, peer)
 		}
 	}
 	return len(due)

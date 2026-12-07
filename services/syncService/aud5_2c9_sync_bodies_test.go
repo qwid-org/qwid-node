@@ -9,6 +9,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -485,15 +486,15 @@ func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
 		t.Fatal("slot refused")
 	}
 	missing := [][]byte{hs[0].GetBytes(), hs[1].GetBytes()}
-	if due, _, _ := dueFallbackRequests(x, header, missing, time.Now()); len(due) != 2 {
+	if due, _, _ := dueFallbackRequests(tcpip.RefOf(x), header, missing, time.Now()); len(due) != 2 {
 		t.Fatalf("%d due, want 2", len(due))
 	}
 	if n := outstandingMissingTxCount(); n != 0 {
 		t.Fatalf("the run count includes fallback requests: %d", n)
 	}
 	lastHeaderRequestMutex.Lock()
-	lastHeaderRequest[x] = time.Now().Add(-2 * headerRequestMinInterval)
-	lastHeaderRequest[y] = time.Now().Add(-2 * headerRequestMinInterval)
+	lastHeaderRequest[x] = headerRequestMark{at: time.Now().Add(-2 * headerRequestMinInterval)}
+	lastHeaderRequest[y] = headerRequestMark{at: time.Now().Add(-2 * headerRequestMinInterval)}
 	lastHeaderRequestMutex.Unlock()
 	t.Cleanup(func() {
 		lastHeaderRequestMutex.Lock()
@@ -501,10 +502,10 @@ func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
 		delete(lastHeaderRequest, y)
 		lastHeaderRequestMutex.Unlock()
 	})
-	if !allowHeaderRequest(y) {
+	if _, ok := allowHeaderRequest(y); !ok {
 		t.Fatal("another peer's fallback request throttled our header request to y")
 	}
-	if allowHeaderRequest(x) {
+	if _, ok := allowHeaderRequest(x); ok {
 		t.Fatal("x's own outstanding fallback request did not throttle requests to x")
 	}
 	// The slot takes the next header (our tip moved): x's request is gone.

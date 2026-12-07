@@ -226,8 +226,8 @@ this version; details and function names in CLAUDE.md):
   A policy in force never changes. Only a policy set in the genesis config is
   in force at once.
 
-Node safety (stage 3A: no new genesis and no wire change, so nodes can be
-upgraded one at a time):
+Node safety (stage 3A: no new genesis and no wire change; stage 3B below
+changes the handshake, so every node upgrades together):
 
 - **A new stop: `FATAL: the state could not be reset to height N after a
   failed block: ...`.** The node stops when a block failed after it had
@@ -248,11 +248,38 @@ upgraded one at a time):
   banned. A ban for opening connections too fast is always 60 s (two nodes
   behind one address can trip it).
 - **Port 17023 (self-nonce) accepts only your own node.** Nothing to
-  configure. The node re-dials its own link every 15 s while it is down and
-  logs `no self-nonce link` at most once a minute. If the log says
-  `self-nonce address ... is answered by another node`, or the host sits
-  behind a NAT that cannot reach its own public address, set
+  configure. It carries your node's own nonces and, since stage 3B, its own
+  blocks back to it: while the link is down the node neither receives its
+  own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
+  while it is down and logs `no self-nonce link` at most once a minute. If the log says
+  `self-nonce address ... is answered by another node`, or keeps saying
+  `outbound handshake failed with <your address>:17023 : EOF` (another
+  node of this version answers that address and refuses us), or the host
+  sits behind a NAT that cannot reach its own public address, set
   `NODE_IP_SELF_NONCE=127.0.0.1` and restart.
+
+P2P handshake v2 (stage 3B: no new genesis and no database change, but a
+new handshake on the wire - **a flag day: upgrade every node of a network
+together**):
+
+- **A node of this version and a node of an earlier version cannot
+  connect, in either direction.** Nobody is banned for it. Stop every node,
+  upgrade them all, start them again; the database stays (its first start
+  takes a little longer, once). Wallets, the web UI, the website, the
+  explorer and the saleBot need no change. Before upgrading a network, try
+  two upgraded nodes against each other (two hosts, two network namespaces
+  or the Docker 3-node harness with `ALLOW_PRIVATE_PEERS=true`).
+- `WARNING: inbound handshake from <ip> refused: handshake: peer speaks
+  another handshake version - upgrade it`: the node at that address runs
+  another version (your own dials to it fail with `outbound handshake failed
+  with <ip:port> : EOF`). Upgrade whichever side is behind.
+- `WARNING: inbound handshake from <ip> refused: handshake: peer is on
+  another network`: that node runs another genesis config (another chain
+  tag); compare its `genesis.json` with yours.
+- Each kind of refusal is logged at most once per address every 10 minutes.
+- A wallet action answered with `request was signed before this node
+  started - send it again` was signed just before the node restarted:
+  repeat it. Transactions are never refused or resent by this.
 
 Ports TCP needed to be opened:
 

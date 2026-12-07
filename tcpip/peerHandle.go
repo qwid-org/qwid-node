@@ -65,6 +65,13 @@ const maxHandlesPerIP = 32
 // handlePrefix is the first two bytes of every peer handle.
 var handlePrefix = [2]byte{240, 254}
 
+// InHandleRange reports whether a 4-byte address lies in the peer-handle
+// range, allocated or not. RealIPForHandle answers such an address itself
+// for a handle no node holds any more: no transport IP is known for it.
+func InHandleRange(ip [4]byte) bool {
+	return ip[0] == handlePrefix[0] && ip[1] == handlePrefix[1]
+}
+
 // IsPeerHandle reports whether a 4-byte address is a virtual peer handle
 // rather than a transport IP: in the handle range AND currently allocated, so
 // no transport address is ever mistaken for one (S1-11).
@@ -340,6 +347,88 @@ func handleNotOwnedBy(key [4]byte, peerID common.Address) bool {
 	return !ok || !bytes.Equal(owner.GetBytes(), peerID.GetBytes())
 }
 
+// PeerRef is a peer key remembered for later action, with the node id the
+// key belonged to when it was remembered (stage 3B, design section 5 item 4):
+// a handle may be evicted and handed to another node meanwhile, and what was
+// meant for the first node must not close or throttle the second. A
+// transport-IP key has no owner and is never stale.
+type PeerRef struct {
+	Key   [4]byte
+	Owner common.Address
+}
+
+// RefOf captures key with the node id it belongs to NOW: the handle's owner,
+// or the zero address for a transport-IP key or an unassigned handle (whose
+// ref is stale from the start - nothing of its later owner is ever acted on).
+func RefOf(key [4]byte) PeerRef {
+	ref := PeerRef{Key: key}
+	if key[0] != handlePrefix[0] || key[1] != handlePrefix[1] {
+		return ref
+	}
+	handleMutex.Lock()
+	ref.Owner = nodeIDByHandle[key]
+	handleMutex.Unlock()
+	return ref
+}
+
+// Stale reports whether r's key is a handle no longer assigned to the node it
+// was captured for. Takes handleMutex: a caller may hold PeersMutex.
+func (r PeerRef) Stale() bool {
+	return handleNotOwnedBy(r.Key, r.Owner)
+}
+
+// AssignHandleForTest gives handle h to nodeID behind realIP, as an
+// allocation (or an eviction and reuse) would, and returns a function that
+// puts back what h held before. For tests of other packages that remember
+// handles; never called by the node.
+func AssignHandleForTest(h [4]byte, nodeID common.Address, realIP [4]byte) (restore func()) {
+	handleMutex.Lock()
+	prevOwner, hadOwner := nodeIDByHandle[h]
+	prevIP, hadIP := realIPByHandle[h]
+	unassignHandleLocked(h)
+	assignHandleLocked(h, nodeID, realIP)
+	handleMutex.Unlock()
+	return func() {
+		handleMutex.Lock()
+		defer handleMutex.Unlock()
+		unassignHandleLocked(h)
+		if hadOwner {
+			assignHandleLocked(h, prevOwner, prevIP)
+		} else if hadIP {
+			setHandleIPLocked(h, prevIP)
+		}
+	}
+}
+
+func unassignHandleLocked(h [4]byte) {
+	if owner, ok := nodeIDByHandle[h]; ok {
+		var k [common.AddressLength]byte
+		copy(k[:], owner.GetBytes())
+		if handleByNodeID[k] == h {
+			delete(handleByNodeID, k)
+		}
+		delete(nodeIDByHandle, h)
+	}
+	if ip, ok := realIPByHandle[h]; ok {
+		delete(handlesByIP[ip], h)
+		if len(handlesByIP[ip]) == 0 {
+			delete(handlesByIP, ip)
+		}
+		delete(realIPByHandle, h)
+	}
+	delete(handleLastUse, h)
+}
+
+func assignHandleLocked(h [4]byte, nodeID common.Address, realIP [4]byte) {
+	var k [common.AddressLength]byte
+	copy(k[:], nodeID.GetBytes())
+	handleByNodeID[k] = h
+	nodeIDByHandle[h] = nodeID
+	setHandleIPLocked(h, realIP)
+	handleUseClock++
+	handleLastUse[h] = handleUseClock
+}
+
 // canonicalIP maps a handle to its transport IP for the subsystems that work
 // per SOURCE rather than per node: dialing, bans, trust and rate limits. A
 // handle with no known transport (should not happen) maps to itself, which is
@@ -354,7 +443,7 @@ func canonicalIP(ip [4]byte) [4]byte {
 // selfNodeID is the wallet identity handshakes present; a peer whose nodeID
 // equals ours is our own self-connection and never gets a handle.
 func selfNodeID() (common.Address, bool) {
-	id, err := activeWalletIdentity()
+	id, err := localHandshakeIdentity()
 	if err != nil {
 		return common.Address{}, false
 	}
@@ -698,7 +787,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 			NoteInbound(topic, key)
 			lastNote = time.Now()
 		}
-		if bytes.Equal(r, []byte("<-CLS->")) || bytes.Equal(r, []byte("<-ERR->")) {
+		if bytes.Equal(r, []byte("<-CLS->")) || bytes.Equal(r, []byte("<-ERR->")) || bytes.Equal(r, []byte("<-BAD->")) {
 			// The peer closed or the stream broke; unregister whatever is still
 			// stored under this key so LoopSend stops targeting a dead socket.
 			PeersMutex.Lock()
@@ -706,6 +795,14 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 				CloseAndRemoveConnection(conn)
 			}
 			PeersMutex.Unlock()
+			if bytes.Equal(r, []byte("<-BAD->")) {
+				// KEYS-06: a record failed authentication - the stream is
+				// broken for good. Close it also when another connection is
+				// stored under the key. Nobody is charged.
+				logger.GetLogger().Printf("record from %s on topic %c%c failed authentication - connection closed",
+					PeerLabel(key), topic[0], topic[1])
+				conn.Close()
+			}
 			stopSender(conn) // a broken stream is no send path either
 			return
 		}

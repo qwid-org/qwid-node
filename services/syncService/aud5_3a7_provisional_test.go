@@ -16,6 +16,7 @@ import (
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -43,8 +44,8 @@ func recordBodyRequests(t *testing.T) *[]bodyRequest {
 	t.Helper()
 	var calls []bodyRequest
 	saved := requestMissingTxs
-	requestMissingTxs = func(addr [4]byte, hashes [][]byte, height int64) int {
-		calls = append(calls, bodyRequest{peer: addr, hashes: append([][]byte(nil), hashes...)})
+	requestMissingTxs = func(peer tcpip.PeerRef, hashes [][]byte, height int64) int {
+		calls = append(calls, bodyRequest{peer: peer.Key, hashes: append([][]byte(nil), hashes...)})
 		return len(hashes)
 	}
 	t.Cleanup(func() { requestMissingTxs = saved })
@@ -460,15 +461,20 @@ func TestReRequestAvoidsTheSupplier(t *testing.T) {
 		t.Fatal("the hash was asked for from the supplier or the batch's server")
 	}
 
-	// Only the server and the supplier ahead: the request is not lost.
+	// Only the server and the supplier ahead: the request is not lost. The
+	// second bad copy comes from B: the first supplier's is not stored again
+	// (AUD5-3B-9, a source whose body of the hash was dropped).
 	*calls = nil
 	peerHeightClaimsMutex.Lock()
-	delete(peerHeightClaims, otherPeer)
+	delete(peerHeightClaims, provisionalSupplier)
 	peerHeightClaimsMutex.Unlock()
-	deliverBx(t, provisionalSupplier, true, badSignature(genuine))
+	deliverBx(t, otherPeer, true, badSignature(genuine))
+	if sup, ok := transactionsPool.PoolsTx.ProvisionalSupplier(h); !ok || sup != otherPeer {
+		t.Fatalf("supplier %v %v, want B's copy stored", sup, ok)
+	}
 	r.C.Repool(t, r.Above[0])
 	syncBatch(t, r.Above[:2])
-	if !requestedFrom(*calls, provisionalSupplier, h) {
+	if !requestedFrom(*calls, otherPeer, h) {
 		t.Fatalf("with no third peer the request was not sent to the only other peer: %v", *calls)
 	}
 	if *charges != 0 {

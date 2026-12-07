@@ -12,6 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 	"sort"
+	"sync/atomic"
 )
 
 func StoreAddress(mainAddress common.Address, pk common.PubKey) error {
@@ -451,6 +452,13 @@ func registerNew(pk common.PubKey, height int64, slots byte, replaced []byte, si
 	if err != nil {
 		return err
 	}
+	// PJ+TOP covers this height BEFORE anything of the registration is
+	// written (AUD5-3B-8): start-up scans the journal only up to TOP, so an
+	// entry above it would survive a stop before the block is stored. A
+	// failed raise writes nothing and is a registry fault (a local fault).
+	if err := raisePubKeyJournalTop(height); err != nil {
+		return err
+	}
 	if err := StorePubKey(pk); err != nil {
 		return err
 	}
@@ -569,13 +577,36 @@ func undoPubKeyRegistration(derived common.Address, journalled []byte) error {
 // undone: a partly rewound registry. The caller, a rewind after its native
 // loads, stops the node on any such error (fatal, as every failure past a
 // rewind's checks). Start-up then continues from the last persist point and,
-// before anything reads the registry, calls this with target = top = that
-// height (services.undoRegistryAbove, final review I-1): the full-journal
-// branch below undoes every registration, scheme break and retired scheme
-// above it, also those of a block whose application stopped before it was
-// stored; it stops start-up if that fails.
+// before anything reads the registry, calls UnregisterPubKeysAboveStart with
+// that height (services.undoRegistryAbove, final review I-1): it undoes every
+// registration, scheme break and retired scheme above it, also those of a
+// block whose application stopped before it was stored, reading the journal
+// only up to PJ+TOP (AUD5-3B-8); it stops start-up if that fails.
 func UnregisterPubKeysAboveHeight(target, top int64) error {
-	// Both scheme records are read before either is written.
+	if err := trimSchemeRecordsAbove(target); err != nil {
+		return err
+	}
+	// Registrations are undone from the top height down, the reverse of the
+	// order they were made in: a key registered, voided and registered again
+	// above target is first given back its earlier record (by the later
+	// registration's undo) and only then unregistered (by the earlier one's).
+	// Bottom up, the later undo restored a record for a key already gone.
+	if top > target && top-target <= journalPerHeightScanLimit {
+		for h := top; h > target; h-- {
+			if err := UnregisterPubKeysAtHeight(h); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return sweepJournalAbove(target)
+}
+
+// trimSchemeRecordsAbove drops the scheme breaks (PB) and retired schemes
+// (PS) recorded above target. Both records are read before either is
+// written; a failed read is returned (ErrRegistryRead) and writes nothing,
+// a failed write is logged.
+func trimSchemeRecordsAbove(target int64) error {
 	if err := pubkeys.SchemeRecordsReadable(); err != nil {
 		return err
 	}
@@ -593,19 +624,21 @@ func UnregisterPubKeysAboveHeight(target, top int64) error {
 		}
 		logger.GetLogger().Println("cannot drop retired schemes above", target, ":", err)
 	}
-	// Registrations are undone from the top height down, the reverse of the
-	// order they were made in: a key registered, voided and registered again
-	// above target is first given back its earlier record (by the later
-	// registration's undo) and only then unregistered (by the earlier one's).
-	// Bottom up, the later undo restored a record for a key already gone.
-	if top > target && top-target <= journalPerHeightScanLimit {
-		for h := top; h > target; h-- {
-			if err := UnregisterPubKeysAtHeight(h); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
+	return nil
+}
+
+// fullJournalSweeps counts the sweeps of the whole journal (tests).
+var fullJournalSweeps atomic.Int64
+
+// FullJournalSweeps is how many times the whole registration journal was
+// swept since the process started (tests of start-up, AUD5-3B-8).
+func FullJournalSweeps() int64 { return fullJournalSweeps.Load() }
+
+// sweepJournalAbove undoes, highest first, every journal entry above target
+// found by one scan of the whole journal. Keys of another length than an
+// entry's - the meta keys PJ+TOP and PJ+CUT among them - are skipped.
+func sweepJournalAbove(target int64) error {
+	fullJournalSweeps.Add(1)
 	keys, err := database.MainDB.LoadAllKeys(common.PubKeyRegistrationJournalDBPrefix[:])
 	if err != nil {
 		return fmt.Errorf("%w: pubkey journal sweep: %w", pubkeys.ErrRegistryRead, err)
@@ -682,3 +715,150 @@ func removeFromKeyList(derived, mainAddr common.Address) error {
 	}
 	return nil
 }
+
+// The journal's meta keys (AUD5-3B-8). Five bytes long, so never a journal
+// entry (pubKeyJournalKeyLen, 30 bytes), never under a height's 10-byte
+// prefix, and skipped by the whole-journal sweep, which takes only keys of
+// an entry's length. Each holds an 8-byte little-endian height
+// (common.GetByteInt64).
+var (
+	// pubKeyJournalTopKey: PJ+TOP, at least every height the journal holds
+	// an entry of. Raised before any write of a registration at a higher
+	// height; start-up scans the heights above it continues from up to TOP
+	// and then lowers TOP to that height.
+	pubKeyJournalTopKey = append(common.PubKeyRegistrationJournalDBPrefix[:], 'T', 'O', 'P')
+	// pubKeyJournalCutKey: PJ+CUT, the height up to which the journal's
+	// entries were pruned (absent: none).
+	pubKeyJournalCutKey = append(common.PubKeyRegistrationJournalDBPrefix[:], 'C', 'U', 'T')
+)
+
+// putJournalMeta writes a journal meta key (a test seam).
+var putJournalMeta = func(k, v []byte) error { return database.MainDB.Put(k, v) }
+
+// readJournalMeta reads a journal meta key. A failed read, or a value that
+// is not 8 bytes, is an error wrapping ErrRegistryRead - never "absent".
+func readJournalMeta(key []byte) (int64, bool, error) {
+	if database.MainDB == nil {
+		return 0, false, fmt.Errorf("%w: journal meta key %s: no database", pubkeys.ErrRegistryRead, key)
+	}
+	v, found, err := database.MainDB.GetOptional(key)
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: journal meta key %s: %w", pubkeys.ErrRegistryRead, key, err)
+	}
+	if !found {
+		return 0, false, nil
+	}
+	if len(v) != 8 {
+		return 0, false, fmt.Errorf("%w: journal meta key %s holds %d bytes, not 8", pubkeys.ErrRegistryRead, key, len(v))
+	}
+	return common.GetInt64FromByte(v), true, nil
+}
+
+// pubKeyJournalTop is PJ+TOP; found is false for a database written before
+// stage 3B. Read on every registration, never cached.
+func pubKeyJournalTop() (top int64, found bool, err error) {
+	return readJournalMeta(pubKeyJournalTopKey)
+}
+
+// raisePubKeyJournalTop makes PJ+TOP at least height: written when absent
+// or lower. A failed read or write is ErrRegistryRead, and the caller then
+// writes nothing of its registration.
+func raisePubKeyJournalTop(height int64) error {
+	top, found, err := pubKeyJournalTop()
+	if err != nil {
+		return fmt.Errorf("%w: raising the key-registry journal top to %d: %v", pubkeys.ErrRegistryRead, height, err)
+	}
+	if found && top >= height {
+		return nil
+	}
+	if err := putJournalMeta(pubKeyJournalTopKey, common.GetByteInt64(height)); err != nil {
+		return fmt.Errorf("%w: raising the key-registry journal top to %d: %v", pubkeys.ErrRegistryRead, height, err)
+	}
+	return nil
+}
+
+// UnregisterPubKeysAboveStart undoes, at start-up, every key-registry record
+// above the height h the node continues from (final review I-1): the scheme
+// breaks and retired schemes above h, then the journalled registrations
+// above h. Those lie at heights h+1..TOP, scanned height by height (highest
+// first); with TOP at or below h there is nothing to scan. A database
+// written before stage 3B has no TOP: the whole journal is swept once. A
+// TOP more than journalPerHeightScanLimit above h is swept whole too. After
+// a scan TOP is lowered to h, so the next start reads nothing. Any failure
+// is ErrRegistryRead-wrapped; start-up stops on it.
+func UnregisterPubKeysAboveStart(h int64) error {
+	if err := trimSchemeRecordsAbove(h); err != nil {
+		return err
+	}
+	top, found, err := pubKeyJournalTop()
+	if err != nil {
+		return err
+	}
+	switch {
+	case found && top <= h:
+		return nil
+	case found && top-h <= journalPerHeightScanLimit:
+		for ht := top; ht > h; ht-- {
+			if err := UnregisterPubKeysAtHeight(ht); err != nil {
+				return err
+			}
+		}
+	default:
+		if err := sweepJournalAbove(h); err != nil {
+			return err
+		}
+	}
+	if err := putJournalMeta(pubKeyJournalTopKey, common.GetByteInt64(h)); err != nil {
+		return fmt.Errorf("%w: lowering the key-registry journal top to %d: %v", pubkeys.ErrRegistryRead, h, err)
+	}
+	return nil
+}
+
+// pubKeyJournalPruneHeights is how many heights one PrunePubKeyJournal call
+// prunes at most.
+const pubKeyJournalPruneHeights = 64
+
+// PrunePubKeyJournal deletes the journal entries of the next heights above
+// PJ+CUT (absent: from height 0), at most pubKeyJournalPruneHeights of them,
+// never above floor - the EVM journal floor F: no rewind targets a height
+// below F and an undo touches only heights above its target, so no entry at
+// or below F is read again. The deletes and the new CUT are one batch. It
+// returns the CUT after the call (-1: nothing pruned yet). The registry's
+// records (PM, key lists, PR, PB, PS) are never touched.
+func PrunePubKeyJournal(floor int64) (cut int64, err error) {
+	if database.MainDB == nil {
+		return -1, nil
+	}
+	cut, found, err := readJournalMeta(pubKeyJournalCutKey)
+	if err != nil {
+		return -1, err
+	}
+	if !found {
+		cut = -1
+	}
+	from := cut + 1
+	to := min(cut+pubKeyJournalPruneHeights, floor)
+	if to < from {
+		return cut, nil
+	}
+	var doomed [][]byte
+	for h := from; h <= to; h++ {
+		keys, err := database.MainDB.LoadAllKeys(append(common.PubKeyRegistrationJournalDBPrefix[:], common.GetByteInt64(h)...))
+		if err != nil {
+			return cut, fmt.Errorf("%w: pubkey journal scan at height %d: %w", pubkeys.ErrRegistryRead, h, err)
+		}
+		doomed = append(doomed, keys...)
+	}
+	b := database.NewBatch()
+	for _, k := range doomed {
+		b.Delete(k)
+	}
+	b.Put(pubKeyJournalCutKey, common.GetByteInt64(to))
+	if err := database.MainDB.CommitBatch(b); err != nil {
+		return cut, fmt.Errorf("pruning the pubkey journal to %d: %w", to, err)
+	}
+	return to, nil
+}
+
+// pruneJournalAtPersist is PrunePubKeyJournal (a test seam).
+var pruneJournalAtPersist = PrunePubKeyJournal

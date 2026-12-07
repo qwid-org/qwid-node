@@ -2,6 +2,7 @@ package tcpip
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"testing"
 
@@ -55,9 +56,9 @@ func TestHandshakeMutualAuth(t *testing.T) {
 	var respErr error
 	var respKeys *SessionKeys
 	done := make(chan struct{})
-	go func() { respAddr, respKeys, respErr = HandshakeResponder(cb, b); close(done) }()
+	go func() { respAddr, respKeys, respErr = HandshakeResponder(cb, b, NonceTopic); close(done) }()
 
-	initAddr, initKeys, initErr := HandshakeInitiator(ca, a)
+	initAddr, initKeys, initErr := HandshakeInitiator(ca, a, NonceTopic)
 	<-done
 
 	if initErr != nil || respErr != nil {
@@ -95,8 +96,8 @@ func TestHandshakeAcrossSchemeChange(t *testing.T) {
 		var respAddr common.Address
 		var respErr error
 		done := make(chan struct{})
-		go func() { respAddr, _, respErr = HandshakeResponder(cb, dir.responder); close(done) }()
-		initAddr, _, initErr := HandshakeInitiator(ca, dir.initiator)
+		go func() { respAddr, _, respErr = HandshakeResponder(cb, dir.responder, NonceTopic); close(done) }()
+		initAddr, _, initErr := HandshakeInitiator(ca, dir.initiator, NonceTopic)
 		<-done
 		ca.Close()
 		cb.Close()
@@ -119,8 +120,8 @@ func TestHandshakeDerivesMatchingSessionKeys(t *testing.T) {
 	var rKeys *SessionKeys
 	var rErr error
 	done := make(chan struct{})
-	go func() { rAddr, rKeys, rErr = HandshakeResponder(cb, b); close(done) }()
-	iAddr, iKeys, iErr := HandshakeInitiator(ca, a)
+	go func() { rAddr, rKeys, rErr = HandshakeResponder(cb, b, NonceTopic); close(done) }()
+	iAddr, iKeys, iErr := HandshakeInitiator(ca, a, NonceTopic)
 	<-done
 	if iErr != nil || rErr != nil {
 		t.Fatalf("init=%v resp=%v", iErr, rErr)
@@ -154,81 +155,66 @@ func TestKEMAlgAvailable(t *testing.T) {
 
 func TestHandshakeRejectsTamperAndReplay(t *testing.T) {
 	a := newTestIdentity(t)
+	var peer common.Address
+	peer.ByteValue[0] = 0x42
 	nI := bytes.Repeat([]byte{1}, 32)
 	nR := bytes.Repeat([]byte{2}, 32)
 	dummyKemPub := bytes.Repeat([]byte{3}, 8)
 	dummyKemCt := bytes.Repeat([]byte{4}, 8)
-	tr := handshakeTranscript(nI, nR, dummyKemPub, dummyKemCt, a.Address)
-	sig, err := a.Sign(tr)
+	tr := handshakeTranscript(roleInitiator, NonceTopic, "ML-KEM-768", nI, nR, dummyKemPub, dummyKemCt, a.Address, peer)
+	sig, err := signTranscript(a, tr)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	verify := func(msg, s, pk []byte) bool {
-		return wallet.Verify(msg, s, pk, common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
-	}
-	if !verify(tr, sig, a.PubKey) {
+	if !verifyPeer(tr, sig, a.PubKey) {
 		t.Fatal("valid handshake signature must verify")
 	}
 	// Tampered signature must be rejected (THE security assertion).
 	bad := append([]byte(nil), sig...)
 	bad[len(bad)-1] ^= 0xFF
-	if verify(tr, bad, a.PubKey) {
+	if verifyPeer(tr, bad, a.PubKey) {
 		t.Fatal("tampered signature must NOT verify")
 	}
 	// Signature over a different session (different nonceR) must be rejected (replay/session binding).
-	trOther := handshakeTranscript(nI, bytes.Repeat([]byte{9}, 32), dummyKemPub, dummyKemCt, a.Address)
-	if verify(trOther, sig, a.PubKey) {
+	trOther := handshakeTranscript(roleInitiator, NonceTopic, "ML-KEM-768", nI, bytes.Repeat([]byte{9}, 32), dummyKemPub, dummyKemCt, a.Address, peer)
+	if verifyPeer(trOther, sig, a.PubKey) {
 		t.Fatal("signature must not verify against a different transcript (replay)")
+	}
+	// The bare transcript is never what is signed (stage 3B: the ChainTag
+	// enters through common.SigningMessage).
+	if wallet.Verify(tr, sig, a.PubKey, common.SigName(), common.SigName2(), false, false) {
+		t.Fatal("the signature verifies over the bare transcript")
 	}
 }
 
 // TestHandshakeTranscriptBindsKEMMaterial directly asserts the authenticated-KEM
 // property: the KEM public key and ciphertext are bound into the signed
 // handshake transcript, so a MITM that swaps either value breaks signature
-// verification. Nonces and addr are held constant; only kemCt, then only
+// verification. Everything else is held constant; only kemCt, then only
 // kemPubI, are mutated between verifications.
 func TestHandshakeTranscriptBindsKEMMaterial(t *testing.T) {
 	id := newTestIdentity(t)
+	var peer common.Address
+	peer.ByteValue[0] = 0x43
 	nI := bytes.Repeat([]byte{0xAA}, 32)
 	nR := bytes.Repeat([]byte{0xBB}, 32)
 	kemPubI := bytes.Repeat([]byte{0xCC}, 16)
 	kemCt := bytes.Repeat([]byte{0xDD}, 16)
-
-	tr := handshakeTranscript(nI, nR, kemPubI, kemCt, id.Address)
-	sig, err := id.Sign(tr)
+	tr := func(kp, kc []byte) []byte {
+		return handshakeTranscript(roleResponder, SyncTopic, "ML-KEM-768", nI, nR, kp, kc, peer, id.Address)
+	}
+	sig, err := signTranscript(id, tr(kemPubI, kemCt))
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-
-	// Baseline: correct transcript must verify.
-	if !verifyPeer(tr, sig, id.PubKey) {
+	if !verifyPeer(tr(kemPubI, kemCt), sig, id.PubKey) {
 		t.Fatal("valid transcript with correct KEM material must verify")
 	}
-
-	// Only kemCt changed (different byte slice, same length) -> must fail.
-	swappedCt := bytes.Repeat([]byte{0xEE}, 16)
-	trBadCt := handshakeTranscript(nI, nR, kemPubI, swappedCt, id.Address)
-	if verifyPeer(trBadCt, sig, id.PubKey) {
+	if verifyPeer(tr(kemPubI, bytes.Repeat([]byte{0xEE}, 16)), sig, id.PubKey) {
 		t.Fatal("signature must NOT verify when kemCt is swapped (MITM KEM-ciphertext substitution)")
 	}
-
-	// Only kemPubI changed -> must fail.
-	swappedPub := bytes.Repeat([]byte{0xFF}, 16)
-	trBadPub := handshakeTranscript(nI, nR, swappedPub, kemCt, id.Address)
-	if verifyPeer(trBadPub, sig, id.PubKey) {
+	if verifyPeer(tr(bytes.Repeat([]byte{0xFF}, 16), kemCt), sig, id.PubKey) {
 		t.Fatal("signature must NOT verify when kemPubI is swapped (MITM KEM-key substitution)")
-	}
-}
-
-func TestHandshakeTranscriptDomainSeparated(t *testing.T) {
-	dummyKemPub := bytes.Repeat([]byte{5}, 10)
-	dummyKemCt := bytes.Repeat([]byte{6}, 12)
-	tr := handshakeTranscript(bytes.Repeat([]byte{0}, 32), bytes.Repeat([]byte{0}, 32), dummyKemPub, dummyKemCt, common.Address{})
-	if !bytes.HasPrefix(tr, []byte("QWID-P2P-HS-v1")) {
-		t.Fatal("transcript must start with the domain tag QWID-P2P-HS-v1")
-	}
-	if len(tr) != len("QWID-P2P-HS-v1")+32+32+len(dummyKemPub)+len(dummyKemCt)+common.AddressLength {
-		t.Fatalf("transcript length = %d, want tag+32+32+kemPub+kemCt+%d", len(tr), common.AddressLength)
 	}
 }
 
@@ -242,7 +228,7 @@ func TestReadFrameRejectsOversize(t *testing.T) {
 		ca.Write(hdr)
 		ca.Close()
 	}()
-	if _, err := readFrame(cb, maxHandshakeFrame); err == nil {
-		t.Fatal("readFrame must reject an oversize length")
+	if _, err := readFrame(cb, maxHandshakeFrame); !errors.Is(err, ErrHandshakeFrameTooLarge) {
+		t.Fatalf("readFrame must reject an oversize length with ErrHandshakeFrameTooLarge, got %v", err)
 	}
 }

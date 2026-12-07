@@ -12,6 +12,40 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 )
 
+// peerSendBufferBytes is the send buffer (SO_SNDBUF) requested on every peer
+// socket but the self-nonce link (stage 3B, design section 5 item 1). Stage
+// 3A's minimum-rate rule (writeMinRate after writeRateGrace, sender.go) cuts
+// a peer that stops reading only once the kernel stops taking our bytes, and
+// with send autotuning that is up to 4 MiB (tcp_wmem's maximum) later: about
+// 250 s. Linux caps the request at net.core.wmem_max and doubles it (about
+// 416 KiB with the default 212992, 1 MiB with a larger wmem_max), and about
+// half of it is payload, so such a reader is cut after roughly 25-75 s. The
+// socket loses send autotuning: on a long path the rate is bounded by about
+// buffer / round-trip time, still above what a 12 MB answer needs within its
+// size-based deadline.
+const peerSendBufferBytes = 512 * 1024
+
+// tuneTCPConn sets the TCP options of a raw peer socket before its handshake:
+// keepalive with a 30 s period on every topic, and the send buffer cap on
+// every topic but SelfNonceTopic. The self-nonce link carries the node's own
+// nonces back to itself (the production trigger) and is recognised by its
+// topic, never by address: with NODE_IP_SELF_NONCE unset it dials the public
+// NODE_IP. A failure is logged and the connection goes on.
+func tuneTCPConn(c *net.TCPConn, topic [2]byte) {
+	if err := c.SetKeepAlive(true); err != nil {
+		logger.GetLogger().Printf("tcp keepalive on topic %c%c: %v", topic[0], topic[1], err)
+	}
+	if err := c.SetKeepAlivePeriod(30 * time.Second); err != nil {
+		logger.GetLogger().Printf("tcp keepalive period on topic %c%c: %v", topic[0], topic[1], err)
+	}
+	if topic == SelfNonceTopic {
+		return
+	}
+	if err := c.SetWriteBuffer(peerSendBufferBytes); err != nil {
+		logger.GetLogger().Printf("tcp send buffer on topic %c%c: %v", topic[0], topic[1], err)
+	}
+}
+
 var ChanPeer = make(chan []byte, 50)
 
 var (
@@ -56,19 +90,29 @@ func endDial(topic [2]byte, ip [4]byte) {
 // far more often than this (sync 'hi' each second, nonces each block).
 const quietConnTimeout = 3 * time.Minute
 
-// closeAndRemovePeerTopic closes and unregisters whatever connection is stored
-// for (topic, ip) - outbound or accepted. Used on quiet-death, where the whole
-// peer went silent: keeping a possibly-equally-dead accepted stream as the send
-// path would make the fresh dial reuse it and keep sending into the void.
-// RecycleTopicConnection tears down every connection to ip on topic and asks
-// discovery to re-establish it. This is the recovery of last resort for a
+// RecycleTopicConnection tears down every connection to ref's key on topic and
+// asks discovery to re-establish it. This is the recovery of last resort for a
 // half-dead link: the local receive loop may be perfectly healthy while the
 // PEER's send side points at a stale stream (e.g. left over from our earlier
 // restart), in which case its replies never arrive and nothing on our side
 // times out. A fresh dial forces the peer to register a new stream for us.
-func RecycleTopicConnection(topic [2]byte, ip [4]byte) {
+//
+// ref is the key as the caller remembered it, with the node id it belonged to
+// then (stage 3B, design section 5 item 4): a handle evicted and handed to
+// another node since is left alone - nothing closed, no re-dial asked, one log
+// line - checked and closed under one PeersMutex hold. A transport-IP key is
+// recycled as before.
+func RecycleTopicConnection(topic [2]byte, ref PeerRef) {
+	ip := ref.Key
+	PeersMutex.Lock()
+	if handleNotOwnedBy(ref.Key, ref.Owner) {
+		PeersMutex.Unlock()
+		logStaleHandle("recycle", topic, ref)
+		return
+	}
+	deletedIP := closeAndRemovePeerTopicLocked(topic, ip)
+	PeersMutex.Unlock()
 	logger.GetLogger().Printf("recycling connection to %s on topic %c%c", PeerLabel(ip), topic[0], topic[1])
-	deletedIP := closeAndRemovePeerTopic(topic, ip)
 	for _, d := range deletedIP {
 		select {
 		case ChanPeer <- d:
@@ -85,25 +129,54 @@ func RecycleTopicConnection(topic [2]byte, ip [4]byte) {
 	}
 }
 
-// DropTopicConnection closes and unregisters every connection to ip on topic and
-// - unlike RecycleTopicConnection - does NOT ask discovery to re-establish it.
+// DropTopicConnection closes and unregisters every connection to ref's key on
+// topic and - unlike RecycleTopicConnection - does NOT ask discovery to
+// re-establish it. Like the recycle it acts only while the key still belongs
+// to ref.Owner, checked and closed under one PeersMutex hold.
 //
 // This is for turning a peer away on purpose: one whose genesis block is not
 // ours has nothing we want, now or on retry. Recycling such a peer would dial it
 // straight back and spin.
-func DropTopicConnection(topic [2]byte, ip [4]byte) {
-	// Deliberately silent. The only caller drops a peer once per rejected
-	// message — roughly once a second for a peer that keeps reconnecting —
-	// while the line explaining WHY is throttled to once per ten minutes. That
-	// left the log full of unexplained drops and the explanation almost never
-	// visible: the noise was unthrottled and the signal was not. The caller now
-	// logs both together, under one throttle.
-	closeAndRemovePeerTopic(topic, ip)
+func DropTopicConnection(topic [2]byte, ref PeerRef) {
+	// Deliberately silent on success. The only caller drops a peer once per
+	// rejected message — roughly once a second for a peer that keeps
+	// reconnecting — while the line explaining WHY is throttled to once per
+	// ten minutes. That left the log full of unexplained drops and the
+	// explanation almost never visible: the noise was unthrottled and the
+	// signal was not. The caller now logs both together, under one throttle.
+	PeersMutex.Lock()
+	stale := handleNotOwnedBy(ref.Key, ref.Owner)
+	if !stale {
+		closeAndRemovePeerTopicLocked(topic, ref.Key)
+	}
+	PeersMutex.Unlock()
+	if stale {
+		logStaleHandle("drop", topic, ref)
+	}
 }
 
+// logStaleHandle reports a recycle or drop left undone because its handle
+// belongs to another node now: one line, nobody charged.
+func logStaleHandle(action string, topic [2]byte, ref PeerRef) {
+	logger.GetLogger().Printf("not doing the %s of %v on topic %c%c: the handle belongs to another node than %x now",
+		action, ref.Key, topic[0], topic[1], ref.Owner.GetBytes()[:6])
+}
+
+// closeAndRemovePeerTopic closes and unregisters whatever connection is stored
+// for (topic, ip) - outbound or accepted. See closeAndRemovePeerTopicLocked.
 func closeAndRemovePeerTopic(topic [2]byte, ip [4]byte) [][]byte {
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
+	return closeAndRemovePeerTopicLocked(topic, ip)
+}
+
+// closeAndRemovePeerTopicLocked is closeAndRemovePeerTopic for a caller that
+// holds PeersMutex (its owner check and the close under one hold). Used on
+// quiet-death too, where the whole peer went silent: keeping a
+// possibly-equally-dead accepted stream as the send path would make the fresh
+// dial reuse it and keep sending into the void. Closing a socket does not
+// block (as in every CloseAndRemoveConnection under PeersMutex).
+func closeAndRemovePeerTopicLocked(topic [2]byte, ip [4]byte) [][]byte {
 	deletedIP := [][]byte{}
 	if conn, ok := tcpConnections[topic][ip]; ok {
 		deletedIP = CloseAndRemoveConnection(conn)
@@ -222,12 +295,11 @@ func dispatch(topic [2]byte, s []byte) *sharedFrame {
 				logger.GetLogger().Println("when send to all, ignore connection", k)
 			}
 		}
-	} else {
-		if _, ok2 := validPeersConnected[canonicalIP(ipr)]; !ok2 {
-			logger.GetLogger().Println("ignore when send to ", ipr)
-		} else if tcpConn, ok := tcpConnections[topic][ipr]; ok {
-			targets = append(targets, connEntry{ipr, tcpConn})
-		}
+	} else if tcpConn, ok := unicastTargetLocked(topic, ipr); ok {
+		// One addressing rule for every unicast (EnqueueUnicast too).
+		targets = append(targets, connEntry{ipr, tcpConn})
+	} else if _, trusted := validPeersConnected[canonicalIP(ipr)]; !trusted {
+		logger.GetLogger().Println("ignore when send to ", ipr)
 	}
 	PeersMutex.RUnlock()
 
@@ -318,10 +390,11 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		logger.GetLogger().Printf("Failed to establish connection to %s after %d attempts: %v", ipport, maxRetries, err)
 		return
 	}
-	// Keepalive on the outbound stream too (the accepted path already sets it),
-	// so the kernel notices a vanished peer instead of buffering writes forever.
-	tcpConn.SetKeepAlive(true)
-	tcpConn.SetKeepAlivePeriod(30 * time.Second)
+	// The same TCP options as the accepted path and the in-loop re-dial
+	// (tuneTCPConn): keepalive, so the kernel notices a vanished peer instead
+	// of buffering writes forever, and the send buffer cap (stage 3B) except on
+	// the self-nonce link - set before the handshake.
+	tuneTCPConn(tcpConn, topic)
 	logger.GetLogger().Printf("Connection successful to %s topic %c%c", ipport, topic[0], topic[1])
 
 	// NP-C3: run the peer-auth handshake on the freshly dialed connection BEFORE
@@ -330,24 +403,29 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// it is not yet reachable by LoopSend (which sends to whatever is already in
 	// tcpConnections[topic]) or by any other receive loop — so there is no
 	// reader/writer racing the handshake frames on this stream.
-	self, idErr := activeWalletIdentity()
+	self, idErr := localHandshakeIdentity()
 	if idErr != nil {
 		logger.GetLogger().Println("handshake: cannot build identity:", idErr)
 		tcpConn.Close()
 		return
 	}
-	peerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self)
+	peerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self, topic)
 	if hsErr != nil {
-		logger.GetLogger().Println("outbound handshake failed with", ipport, ":", hsErr)
 		tcpConn.Close()
-		// Only authenticated protocol abuse is bannable. EOF, reset and timeout
-		// are ordinary transport failures and end this lifecycle without a ban.
-		if isHandshakeProtocolViolation(hsErr) {
+		if errors.Is(hsErr, ErrHandshakeNotSelf) {
+			logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node - link refused (set NODE_IP_SELF_NONCE=127.0.0.1 if this host cannot reach its own public address): %v", ipport, hsErr)
+			return
+		}
+		logger.GetLogger().Println("outbound handshake failed with", ipport, ":", hsErr)
+		// Only a signature that fails under the presented key and an
+		// oversized frame charge the peer (stage 3B, typed). EOF, reset,
+		// timeout and every other refusal end this lifecycle without a ban.
+		if handshakePenalised(hsErr) {
 			BanIP(ip)
 		}
 		return
 	}
-	storeVerifiedNodeID(topic, ip, peerID)
+	logPeerAuthenticated(topic, ip, peerID)
 	// NETWORK-04: our self-nonce link must reach this node itself, judged by
 	// the authenticated node id. Another node answering our self-nonce
 	// address (a NAT forwarding it elsewhere) is refused, without a ban.
@@ -480,20 +558,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 				if !IsSelfIP(ip) && time.Since(lastData) > quietConnTimeout {
 					logger.GetLogger().Printf("no data from %v on topic %c%c for %s - dropping dead connection and reconnecting",
 						ip, topic[0], topic[1], time.Since(lastData).Truncate(time.Second))
-					if conn != nil {
-						conn.Close()
-						stopSender(conn)
-					}
-					var deletedIP [][]byte
-					if handleNotOwnedBy(key, peerID) {
-						// key is a handle evicted and maybe reused: drop only
-						// our own stream, never what another node holds there.
-						PeersMutex.Lock()
-						CloseAndRemoveConnection(conn)
-						PeersMutex.Unlock()
-					} else {
-						deletedIP = closeAndRemovePeerTopic(topic, key)
-					}
+					deletedIP := closeQuietOutbound(topic, key, peerID, conn)
 					receiveChan <- []byte("EXIT")
 					for _, d := range deletedIP {
 						select {
@@ -515,6 +580,26 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 				}
 				continue
 			}
+			if bytes.Equal(r, []byte("<-BAD->")) {
+				// KEYS-06: a record failed authentication (or declared an
+				// invalid length); the stream is broken for good. End this
+				// lifecycle as "<-CLS->" does: the stream is unregistered by
+				// pointer and its sender stopped, and discovery re-dials
+				// through ChanPeer with its cooldown and admission checks -
+				// never an in-place re-dial a corrupter could drive at will.
+				// Nobody is charged: an on-path corrupter must not get an
+				// honest peer banned.
+				logger.GetLogger().Printf("record from %v on topic %c%c failed authentication - connection closed, re-dial through discovery",
+					ip, topic[0], topic[1])
+				receiveChan <- []byte("EXIT")
+				cleanupOutbound()
+				// Also when it was no longer registered (someone else
+				// removed it first): the stream is closed and its sender
+				// stopped either way.
+				conn.Close()
+				stopSender(conn)
+				return
+			}
 			// Throttled to once a second: this runs per 1KB fragment, and a
 			// 3MB message would otherwise take the shared lock ~3000 times.
 			if time.Since(lastData) >= time.Second {
@@ -529,6 +614,14 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					tcpConn, err = net.DialTCP("tcp", nil, tcpAddr)
 					if err != nil {
 						logger.GetLogger().Printf("Connection attempt to %s failed: %v", ipport, err.Error())
+						// The old stream is closed: unregister it by pointer
+						// (a newer connection another lifecycle registered
+						// under the key stays), or it stays the send path and,
+						// on the self-nonce topic, hides the dead link from
+						// the supervisor (selfNonceLinkNeedsDial).
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
 						// Reconnection failed — exit cleanly, but explicitly ask
 						// discovery to retry: this goroutine holds the dialing
 						// slot, so nobody else could have started a lifecycle.
@@ -536,17 +629,18 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						receiveChan <- []byte("EXIT")
 						return
 					}
-					tcpConn.SetKeepAlive(true)
-					tcpConn.SetKeepAlivePeriod(30 * time.Second)
+					tuneTCPConn(tcpConn, topic)
 					// NP-C3: the re-dial produced a brand-new TCP stream, so it
 					// must be re-authenticated with a fresh handshake before the
 					// receive loop resumes reading from it — otherwise an
 					// unauthenticated stream would be trusted just like the
 					// original, already-handshaken connection.
-					rePeerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self)
-					if hsErr == nil && topic == SelfNonceTopic && !bytes.Equal(rePeerID.GetBytes(), self.Address.GetBytes()) {
-						// NETWORK-04, as on the first dial.
-						logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused", ipport, rePeerID.GetBytes())
+					rePeerID, sKeys, hsErr := HandshakeInitiator(tcpConn, self, topic)
+					if errors.Is(hsErr, ErrHandshakeNotSelf) || hsErr == nil && topic == SelfNonceTopic && !bytes.Equal(rePeerID.GetBytes(), self.Address.GetBytes()) {
+						// NETWORK-04, as on the first dial (the handshake
+						// refuses another node itself since stage 3B; the
+						// id check stays as defence in depth).
+						logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused (%v)", ipport, rePeerID.GetBytes(), hsErr)
 						tcpConn.Close()
 						PeersMutex.Lock()
 						CloseAndRemoveConnection(conn)
@@ -561,7 +655,16 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					if hsErr != nil {
 						logger.GetLogger().Println("re-dial handshake failed with", ipport, ":", hsErr)
 						tcpConn.Close()
-						if isHandshakeProtocolViolation(hsErr) {
+						// The old stream is closed: unregister it, as the
+						// refusal above does. Since stage 3B a self-nonce
+						// address answered by another node ends here (that
+						// node refuses our key and closes); a stale entry
+						// would hide the missing link from the self-nonce
+						// supervisor (selfNonceLinkNeedsDial).
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
+						if handshakePenalised(hsErr) {
 							BanIP(ip)
 						} else {
 							// Transport-level failure, not abuse: retry later.
@@ -580,6 +683,9 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						if sKeys == nil {
 							logger.GetLogger().Println("re-dial handshake: no session keys derived for", ip)
 							tcpConn.Close()
+							PeersMutex.Lock()
+							CloseAndRemoveConnection(conn) // the old, closed stream, by pointer
+							PeersMutex.Unlock()
 							notifyReconnect()
 							receiveChan <- []byte("EXIT")
 							return
@@ -588,6 +694,9 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 						if wrapErr != nil {
 							logger.GetLogger().Println("re-dial handshake: failed to wrap connection:", wrapErr)
 							tcpConn.Close()
+							PeersMutex.Lock()
+							CloseAndRemoveConnection(conn) // the old, closed stream, by pointer
+							PeersMutex.Unlock()
 							notifyReconnect()
 							receiveChan <- []byte("EXIT")
 							return
@@ -682,6 +791,35 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 			}
 		}
 	}
+}
+
+// closeQuietOutbound ends an outbound stream of peerID under key whose peer
+// went quiet. While key still belongs to peerID, everything under it on topic
+// goes (closeAndRemovePeerTopicLocked; the removed send paths are returned for
+// the re-dial notifications); a handle evicted and maybe handed to another
+// node since loses only our own stream, by pointer - never what the other node
+// holds there. The ownership check and the removal are under ONE PeersMutex
+// hold (stage 3B, design section 5 item 4): an eviction and reuse between the
+// two used to let the removal close the new owner's connections. conn itself
+// is closed and its sender stopped after the lock. Caller holds no lock and
+// sends the ChanPeer notifications.
+func closeQuietOutbound(topic [2]byte, key [4]byte, peerID common.Address, conn net.Conn) [][]byte {
+	var deleted [][]byte
+	PeersMutex.Lock()
+	if handleNotOwnedBy(key, peerID) {
+		CloseAndRemoveConnection(conn)
+		if c, ok := outboundConns[topic][key]; ok && c == conn {
+			delete(outboundConns[topic], key)
+		}
+	} else {
+		deleted = closeAndRemovePeerTopicLocked(topic, key)
+	}
+	PeersMutex.Unlock()
+	if conn != nil {
+		conn.Close()
+		stopSender(conn)
+	}
+	return deleted
 }
 
 // dropStaleOutboundStream closes conn, an outbound stream read under key

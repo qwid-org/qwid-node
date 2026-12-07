@@ -313,14 +313,15 @@ func checkMainChain() (int64, error) {
 // its persist point are stored, so a fatal stop in between - a failed
 // persist, StateResetFatal, a rewind's fatal stop (R12) - leaves records of a
 // block this node never kept; with the tip consistent no rewind runs, and a
-// start-up rewind trims only up to the pre-rewind tip. The whole journal is
-// swept (target = top: the full-journal branch of
-// UnregisterPubKeysAboveHeight), once per start; with nothing above it
-// writes nothing. It runs before anything reads the registry (the tip's
-// schemes, the wallet, the pools, the services). A failure stops start-up:
-// the node never runs on a registry it could not clean.
+// start-up rewind trims only up to the pre-rewind tip. The journal is read
+// only at the heights above it up to PJ+TOP, the highest journalled height
+// (blocks.UnregisterPubKeysAboveStart, AUD5-3B-8): nothing when TOP is at or
+// below it, the whole journal once on a database written before stage 3B.
+// It runs before anything reads the registry (the tip's schemes, the
+// wallet, the pools, the services). A failure stops start-up: the node
+// never runs on a registry it could not clean.
 func undoRegistryAbove(height int64) error {
-	if err := blocks.UnregisterPubKeysAboveHeight(height, height); err != nil {
+	if err := blocks.UnregisterPubKeysAboveStart(height); err != nil {
 		return fmt.Errorf("%w %d: %v", errRegistryRollback, height, err)
 	}
 	return nil

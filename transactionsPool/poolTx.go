@@ -99,8 +99,9 @@ type TransactionPool struct {
 	// provisional holds the hashes whose D0 body is a sync body that did
 	// not verify when it arrived, with the origin of the mark (AUD5-3A-7,
 	// StoreProvisionalBody); provisionalSlots counts the marks of the slot
-	// share (FromSlot), the rest are the run's.
-	provisional      map[[common.HashLength]byte]ProvisionalOrigin
+	// share (FromSlot), the rest are the run's. A mark also lists the
+	// sources whose body of the hash block application dropped (AUD5-3B-9).
+	provisional      map[[common.HashLength]byte]provisionalMark
 	provisionalSlots int
 	rwmutex          sync.RWMutex
 }
@@ -170,7 +171,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		released:           make(map[[common.HashLength]byte]struct{}),
 		solicited:          make(map[[common.HashLength]byte]solicitedBody),
 		held:               make(map[[common.HashLength]byte]heldBody),
-		provisional:        make(map[[common.HashLength]byte]ProvisionalOrigin),
+		provisional:        make(map[[common.HashLength]byte]provisionalMark),
 		typePool:           typePool,
 		maxTransactions:    maxTransactions,
 	}

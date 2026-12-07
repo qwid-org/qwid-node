@@ -1,14 +1,16 @@
 package tcpip
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -18,30 +20,75 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-// isHandshakeProtocolViolation separates authenticated protocol abuse from
-// ordinary transport failures. EOF, reset, timeout and broken pipe are normal
-// network conditions and must never ban an otherwise valid peer.
-func isHandshakeProtocolViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "signature invalid") ||
-		strings.Contains(msg, "frame length") && strings.Contains(msg, "exceeds")
-}
-
-var handshakeDomainTag = []byte("QWID-P2P-HS-v1")
+// Handshake v2 (stage 3B, design section 1; KEYS-05, GENESIS-05). A 3B node
+// speaks only this version (flag day): a v1 hello begins with the uint32
+// length of a public key, never with handshakeMagic, and is refused before
+// any work and without a charge.
+//
+// msg1 (initiator -> responder), handshake v2:
+//
+//	"QWP2" ‖ version(1) ‖ topic(2) ‖ net(8) ‖ LB(kem) ‖ LB(pubI) ‖ nonceI(32) ‖ LB(kemPubI)
+//
+// msg2 (responder -> initiator): LB(pubR) ‖ nonceR(32) ‖ LB(kemCt) ‖ LB(sigR)
+// msg3 (initiator -> responder): LB(sigI)
+//
+// net is the first 8 bytes of the ChainTag. Each signature signs
+// common.SigningMessage(KindP2P, H(T)) of the transcript T with the signer's
+// role (handshakeTranscript), so it binds the ChainTag, the role, the topic,
+// the KEM name and material, and both node ids.
+var handshakeMagic = [4]byte{'Q', 'W', 'P', '2'}
 
 const (
+	handshakeVersion       byte = 2
+	handshakeTranscriptTag      = "QWID-P2P-HS-v2"
+	roleInitiator          byte = 'I'
+	roleResponder          byte = 'R'
+
 	handshakeNonceLen = 32
-	handshakeTimeout  = 10 * time.Second
-	maxHandshakeFrame = 16 * 1024 // a handshake message is <= ~6.6 KB; 16 KB is generous
+	maxHandshakeFrame = 16 * 1024 // msg1 with a MAYO-5 key is ~6.8 KB; 16 KB is generous
+
+	// helloPreludeLen is magic, version, topic and net.
+	helloPreludeLen = 4 + 1 + 2 + 8
 )
+
+// Handshake deadlines (KEYS-07, design section 1 "Deadlines"). The
+// responder waits at most handshakeHelloTimeout for msg1 and at most
+// handshakeFinishTimeout for msg3 after it wrote msg2, and the whole
+// exchange lasts at most handshakeTimeout; the initiator keeps
+// handshakeTimeout only. 5 s, not less: two lost segments on a mobile link
+// already take 3 s. They sit on the raw connection, before the encrypted
+// wrap, and are cleared on every exit. A deadline that expires is an
+// ordinary transport error: it charges nobody. Tests shorten them
+// (setHandshakeTimeoutsForTest); handshakeTimeoutsMu guards them because
+// listeners outlive a test.
+var (
+	handshakeTimeoutsMu    sync.RWMutex
+	handshakeHelloTimeout  = 5 * time.Second
+	handshakeFinishTimeout = 5 * time.Second
+	handshakeTimeout       = 10 * time.Second
+)
+
+// currentHandshakeTimeouts returns hello, finish and total.
+func currentHandshakeTimeouts() (hello, finish, total time.Duration) {
+	handshakeTimeoutsMu.RLock()
+	defer handshakeTimeoutsMu.RUnlock()
+	return handshakeHelloTimeout, handshakeFinishTimeout, handshakeTimeout
+}
+
+// earlier returns the earlier of two times.
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
 
 // kemAlg is the ephemeral KEM algorithm used to derive transport session keys.
 // Selected once at startup from whatever liboqs build this binary is linked
 // against; empty means no supported KEM is available and the handshake fails
-// closed (see HandshakeInitiator/HandshakeResponder).
+// closed (see HandshakeInitiator/HandshakeResponder). Its name travels in the
+// hello and in the transcript, so two builds that pick different algorithms
+// refuse each other at once instead of failing at the first record.
 var kemAlg = selectKEMAlg()
 
 func selectKEMAlg() string {
@@ -57,11 +104,32 @@ func selectKEMAlg() string {
 	return ""
 }
 
-var handshakeEncInfo = []byte("QWID-P2P-ENC-v1")
+var handshakeEncInfo = []byte("QWID-P2P-ENC-v2")
 
-// deriveSessionKeys turns the KEM shared secret into two directional AEAD keys.
-func deriveSessionKeys(ss, nonceI, nonceR []byte, initiator bool) (*SessionKeys, error) {
-	salt := append(append([]byte{}, nonceI...), nonceR...)
+// kemEncapsulations counts the responder's KEM encapsulations (tests show
+// that a refused hello cost none).
+var kemEncapsulations atomic.Int64
+
+// localHandshakeIdentity is this node's identity for a handshake; tests
+// replace it.
+var localHandshakeIdentity = activeWalletIdentity
+
+// networkTag is the network field of the hello: the first 8 bytes of the
+// ChainTag. ErrHandshakeNoChainTag while the tag is unset.
+func networkTag() ([8]byte, error) {
+	var n [8]byte
+	tag, err := common.ChainTag()
+	if err != nil {
+		return n, fmt.Errorf("handshake: %w: %v", ErrHandshakeNoChainTag, err)
+	}
+	copy(n[:], tag[:8])
+	return n, nil
+}
+
+// deriveSessionKeys turns the KEM shared secret into two directional AEAD
+// keys. salt is H(transcript with role 0): the keys depend on everything
+// both parties agreed on.
+func deriveSessionKeys(ss, salt []byte, initiator bool) (*SessionKeys, error) {
 	r := hkdf.New(sha256.New, ss, salt, handshakeEncInfo)
 	okm := make([]byte, 64)
 	if _, err := io.ReadFull(r, okm); err != nil {
@@ -81,28 +149,122 @@ type HandshakeIdentity struct {
 	Sign    func(data []byte) ([]byte, error) // returns scheme-flagged sig bytes wallet.Verify accepts
 }
 
-// handshakeTranscript builds the domain-separated, session-bound message signed
-// by `addr`'s owner: DomainTag || nonceI || nonceR || kemPubI || kemCt || addr.
-// Identical on both sides. Binding the KEM public key and ciphertext into the
-// signed transcript makes the KEM material authenticated: a MITM that swaps
-// either value under the peers' own identities causes signature verification
-// to fail on both sides.
+// encodeHello builds msg1.
+func encodeHello(topic [2]byte, netTag [8]byte, kem string, pub, nonceI, kemPubI []byte) []byte {
+	b := make([]byte, 0, helloPreludeLen+12+len(kem)+len(pub)+len(nonceI)+len(kemPubI))
+	b = append(b, handshakeMagic[:]...)
+	b = append(b, handshakeVersion)
+	b = append(b, topic[:]...)
+	b = append(b, netTag[:]...)
+	b = append(b, common.BytesToLenAndBytes([]byte(kem))...)
+	b = append(b, common.BytesToLenAndBytes(pub)...)
+	b = append(b, nonceI...)
+	b = append(b, common.BytesToLenAndBytes(kemPubI)...)
+	return b
+}
+
+// hello is a parsed msg1. through says how far parsing got, so the
+// responder can judge the prelude and the KEM name even of a hello whose
+// later fields are malformed (the checks run in the design's order).
+type hello struct {
+	topic   [2]byte
+	netTag  [8]byte
+	kem     string
+	pub     []byte
+	nonce   []byte
+	kemPub  []byte
+	through int
+}
+
+const (
+	helloParsedPrelude = 1
+	helloParsedKEM     = 2
+	helloParsedAll     = 3
+)
+
+// parseHello parses msg1: fewer than 5 bytes, another magic or another
+// version is ErrHandshakeVersion; a short or bad field after it
+// ErrHandshakeMalformed. Trailing bytes are ignored, as in every handshake
+// message.
+func parseHello(b []byte) (hello, error) {
+	var h hello
+	if len(b) < 5 || !bytes.Equal(b[:4], handshakeMagic[:]) || b[4] != handshakeVersion {
+		return h, fmt.Errorf("handshake: %w", ErrHandshakeVersion)
+	}
+	if len(b) < helloPreludeLen {
+		return h, fmt.Errorf("handshake: %w: hello prelude of %d bytes", ErrHandshakeMalformed, len(b))
+	}
+	copy(h.topic[:], b[5:7])
+	copy(h.netTag[:], b[7:15])
+	h.through = helloParsedPrelude
+	kem, rest, err := common.BytesWithLenToBytes(b[helloPreludeLen:])
+	if err != nil {
+		return h, fmt.Errorf("handshake: %w: hello kem name", ErrHandshakeMalformed)
+	}
+	h.kem = string(kem)
+	h.through = helloParsedKEM
+	pub, rest, err := common.BytesWithLenToBytes(rest)
+	if err != nil || len(rest) < handshakeNonceLen {
+		return h, fmt.Errorf("handshake: %w: hello key or nonce", ErrHandshakeMalformed)
+	}
+	kemPub, _, err := common.BytesWithLenToBytes(rest[handshakeNonceLen:])
+	if err != nil {
+		return h, fmt.Errorf("handshake: %w: hello kem key", ErrHandshakeMalformed)
+	}
+	h.pub, h.nonce, h.kemPub = pub, rest[:handshakeNonceLen], kemPub
+	h.through = helloParsedAll
+	return h, nil
+}
+
+// handshakeTranscript is what a signature covers, through H(T) and
+// common.SigningMessage(KindP2P, ·):
+//
+//	LB("QWID-P2P-HS-v2") ‖ role ‖ topic ‖ LB(kem) ‖ nonceI ‖ nonceR ‖ LB(kemPubI) ‖ LB(kemCt) ‖ idI(20) ‖ idR(20)
+//
+// role is the SIGNER's ('I' or 'R'; 0 for the key-derivation salt). With
+// both ids in both signatures and the role byte, a responder's signature
+// sent back to it as an initiator's (reflection, GENESIS-05) verifies
+// nowhere, and a relay cannot present another identity to one side
+// (KEYS-05 misbinding). Binding the KEM public key and ciphertext makes the
+// KEM material authenticated.
 //
 // What it does NOT give is peer pinning (S1-10): the dialer accepts any
 // validly signed identity at an address, so an active attacker on the path
-// can terminate both legs with its own key and relay. The channel therefore
-// protects against passive eavesdropping only. Integrity of what matters -
-// transactions, blocks, nonces - rests on their own signatures, verified
-// against the on-chain key registry whichever peer relayed them.
-func handshakeTranscript(nonceI, nonceR, kemPubI, kemCt []byte, addr common.Address) []byte {
-	b := make([]byte, 0, len(handshakeDomainTag)+2*handshakeNonceLen+len(kemPubI)+len(kemCt)+common.AddressLength)
-	b = append(b, handshakeDomainTag...)
+// can terminate both legs with its own key and relay. Integrity of what
+// matters - transactions, blocks, nonces - rests on their own signatures,
+// verified against the on-chain key registry whichever peer relayed them.
+func handshakeTranscript(role byte, topic [2]byte, kem string, nonceI, nonceR, kemPubI, kemCt []byte, idI, idR common.Address) []byte {
+	b := make([]byte, 0, 4+len(handshakeTranscriptTag)+3+4+len(kem)+len(nonceI)+len(nonceR)+8+len(kemPubI)+len(kemCt)+2*common.AddressLength)
+	b = append(b, common.BytesToLenAndBytes([]byte(handshakeTranscriptTag))...)
+	b = append(b, role)
+	b = append(b, topic[:]...)
+	b = append(b, common.BytesToLenAndBytes([]byte(kem))...)
 	b = append(b, nonceI...)
 	b = append(b, nonceR...)
-	b = append(b, kemPubI...)
-	b = append(b, kemCt...)
-	b = append(b, addr.GetBytes()...)
+	b = append(b, common.BytesToLenAndBytes(kemPubI)...)
+	b = append(b, common.BytesToLenAndBytes(kemCt)...)
+	b = append(b, idI.GetBytes()...)
+	b = append(b, idR.GetBytes()...)
 	return b
+}
+
+// sessionSalt is the HKDF salt: H(transcript with role 0).
+func sessionSalt(topic [2]byte, kem string, nonceI, nonceR, kemPubI, kemCt []byte, idI, idR common.Address) ([]byte, error) {
+	return common.CalcHashToByte(handshakeTranscript(0, topic, kem, nonceI, nonceR, kemPubI, kemCt, idI, idR))
+}
+
+// signTranscript signs common.SigningMessage(KindP2P, H(t)) - never the
+// bare transcript, which carries no ChainTag.
+func signTranscript(self HandshakeIdentity, t []byte) ([]byte, error) {
+	h, err := common.CalcHashToByte(t)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := common.SigningMessage(common.KindP2P, h)
+	if err != nil {
+		return nil, fmt.Errorf("handshake: %w: %v", ErrHandshakeNoChainTag, err)
+	}
+	return self.Sign(msg)
 }
 
 func writeFrame(c net.Conn, payload []byte) error {
@@ -122,7 +284,7 @@ func readFrame(c net.Conn, maxLen int) ([]byte, error) {
 	}
 	n := int(binary.BigEndian.Uint32(hdr[:]))
 	if n < 0 || n > maxLen {
-		return nil, fmt.Errorf("handshake: frame length %d exceeds max %d", n, maxLen)
+		return nil, fmt.Errorf("handshake: %w: length %d, max %d", ErrHandshakeFrameTooLarge, n, maxLen)
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(c, buf); err != nil {
@@ -137,21 +299,30 @@ func randNonce() ([]byte, error) {
 	return n, err
 }
 
-// verifyPeer authenticates the peer's transcript signature against the pubkey
-// it presented. The key is self-certifying here (open peering: the nodeID is
-// derived from the key, not looked up in a registry), so the signature is
-// judged under the scheme(s) matching the PRESENTED key rather than this
-// node's current chain configuration — two nodes on opposite sides of a voted
-// scheme change must still be able to connect, or the lagging node could never
-// sync the very blocks that would teach it the new scheme. Pause flags are a
+// verifyPeer authenticates the peer's signature over the transcript t
+// (common.SigningMessage(KindP2P, H(t))) against the pubkey it presented.
+// The key is self-certifying here (open peering: the nodeID is derived from
+// the key, not looked up in a registry), so the signature is judged under
+// the scheme(s) matching the PRESENTED key rather than this node's current
+// chain configuration — two nodes on opposite sides of a voted scheme change
+// must still be able to connect, or the lagging node could never sync the
+// very blocks that would teach it the new scheme. Pause flags are a
 // consensus policy and are deliberately not applied to transport
 // authentication.
-func verifyPeer(transcript, sig, peerPubKey []byte) bool {
+func verifyPeer(t, sig, peerPubKey []byte) bool {
 	if len(sig) < 1 {
 		return false
 	}
+	h, err := common.CalcHashToByte(t)
+	if err != nil {
+		return false
+	}
+	msg, err := common.SigningMessage(common.KindP2P, h)
+	if err != nil {
+		return false
+	}
 	// Fast path: the schemes this node currently runs.
-	if wallet.Verify(transcript, sig, peerPubKey, common.SigName(), common.SigName2(), false, false) {
+	if wallet.Verify(msg, sig, peerPubKey, common.SigName(), common.SigName2(), false, false) {
 		return true
 	}
 	// The peer may already (or still) be on the other side of a scheme change:
@@ -160,22 +331,53 @@ func verifyPeer(transcript, sig, peerPubKey []byte) bool {
 		if name == common.SigName() || name == common.SigName2() {
 			continue
 		}
-		if wallet.Verify(transcript, sig, peerPubKey, name, name, false, false) {
+		if wallet.Verify(msg, sig, peerPubKey, name, name, false, false) {
 			return true
 		}
 	}
 	return false
 }
 
-// HandshakeInitiator runs the dialing side, returns the peer's VERIFIED nodeID,
-// and derives the directional AEAD session keys from an ephemeral KEM exchange
-// whose public key and ciphertext are bound into the signed transcript.
-func HandshakeInitiator(c net.Conn, self HandshakeIdentity) (common.Address, *SessionKeys, error) {
-	_ = c.SetDeadline(time.Now().Add(handshakeTimeout))
-	defer c.SetDeadline(time.Time{}) // clear for the normal receive loop
-	if kemAlg == "" {
-		return common.Address{}, nil, fmt.Errorf("handshake: no KEM available")
+// peerIDOf is the node id of a presented key, refused (no charge) when the
+// key's length is that of no signature scheme this build knows.
+func peerIDOf(pub []byte) (common.Address, error) {
+	if len(oqs.SchemesForPubKeyLength(len(pub))) == 0 {
+		return common.Address{}, fmt.Errorf("handshake: %w: a key of %d bytes is of no known signature scheme", ErrHandshakeMalformed, len(pub))
 	}
+	id, err := common.PubKeyToAddress(pub, true)
+	if err != nil {
+		return common.Address{}, fmt.Errorf("handshake: %w: %v", ErrHandshakeMalformed, err)
+	}
+	return id, nil
+}
+
+// checkSelfRule: on the self-nonce topic the peer must be this node
+// (NETWORK-04), on every other topic it must not be.
+func checkSelfRule(topic [2]byte, peer, self common.Address) error {
+	isSelf := bytes.Equal(peer.GetBytes(), self.GetBytes())
+	if topic == SelfNonceTopic && !isSelf {
+		return fmt.Errorf("handshake: %w: peer %x", ErrHandshakeNotSelf, peer.GetBytes())
+	}
+	if topic != SelfNonceTopic && isSelf {
+		return fmt.Errorf("handshake: %w (topic %s)", ErrHandshakeSelf, string(topic[:]))
+	}
+	return nil
+}
+
+// HandshakeInitiator runs the dialing side on topic, returns the peer's
+// VERIFIED nodeID, and derives the directional AEAD session keys from an
+// ephemeral KEM exchange bound into the signed transcript.
+func HandshakeInitiator(c net.Conn, self HandshakeIdentity, topic [2]byte) (common.Address, *SessionKeys, error) {
+	netTag, err := networkTag()
+	if err != nil {
+		return common.Address{}, nil, err
+	}
+	if kemAlg == "" {
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: none available in this build", ErrHandshakeKEM)
+	}
+	_, _, total := currentHandshakeTimeouts()
+	_ = c.SetDeadline(time.Now().Add(total))
+	defer c.SetDeadline(time.Time{}) // clear for the normal receive loop
 
 	nonceI, err := randNonce()
 	if err != nil {
@@ -192,87 +394,123 @@ func HandshakeInitiator(c net.Conn, self HandshakeIdentity) (common.Address, *Se
 		return common.Address{}, nil, err
 	}
 
-	// msg1: pubkeyI || nonceI || kemPubI
-	m1 := append(common.BytesToLenAndBytes(self.PubKey), nonceI...)
-	m1 = append(m1, common.BytesToLenAndBytes(kemPubI)...)
-	if err := writeFrame(c, m1); err != nil {
+	if err := writeFrame(c, encodeHello(topic, netTag, kemAlg, self.PubKey, nonceI, kemPubI)); err != nil {
 		return common.Address{}, nil, err
 	}
 
-	// msg2: pubkeyR || nonceR || kemCt || sigR
+	// msg2: pubR || nonceR || kemCt || sigR
 	m2, err := readFrame(c, maxHandshakeFrame)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
 	peerPub, rest, err := common.BytesWithLenToBytes(m2)
 	if err != nil || len(rest) < handshakeNonceLen {
-		return common.Address{}, nil, fmt.Errorf("handshake: malformed responder hello")
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder hello", ErrHandshakeMalformed)
 	}
 	nonceR := rest[:handshakeNonceLen]
 	kemCt, rest2, err := common.BytesWithLenToBytes(rest[handshakeNonceLen:])
 	if err != nil {
-		return common.Address{}, nil, fmt.Errorf("handshake: malformed responder kem")
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder kem", ErrHandshakeMalformed)
 	}
 	sigR, _, err := common.BytesWithLenToBytes(rest2)
 	if err != nil {
-		return common.Address{}, nil, fmt.Errorf("handshake: malformed responder sig")
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder sig", ErrHandshakeMalformed)
 	}
-	addrR, err := common.PubKeyToAddress(peerPub, true)
+	idR, err := peerIDOf(peerPub)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	if !verifyPeer(handshakeTranscript(nonceI, nonceR, kemPubI, kemCt, addrR), sigR, peerPub) {
-		return common.Address{}, nil, fmt.Errorf("handshake: responder signature invalid")
+	if err := checkSelfRule(topic, idR, self.Address); err != nil {
+		return common.Address{}, nil, err
+	}
+	if !verifyPeer(handshakeTranscript(roleResponder, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR), sigR, peerPub) {
+		return common.Address{}, nil, fmt.Errorf("handshake: responder: %w", ErrHandshakeSignature)
 	}
 	// decapsulate -> shared secret; derive keys
 	ss, err := kem.DecapSecret(kemCt)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	keys, err := deriveSessionKeys(ss, nonceI, nonceR, true)
+	salt, err := sessionSalt(topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR)
+	if err != nil {
+		return common.Address{}, nil, err
+	}
+	keys, err := deriveSessionKeys(ss, salt, true)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
 
-	// msg3: sigI over transcript(self.Address)
-	sigI, err := self.Sign(handshakeTranscript(nonceI, nonceR, kemPubI, kemCt, self.Address))
+	// msg3: sigI
+	sigI, err := signTranscript(self, handshakeTranscript(roleInitiator, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR))
 	if err != nil {
 		return common.Address{}, nil, err
 	}
 	if err := writeFrame(c, common.BytesToLenAndBytes(sigI)); err != nil {
 		return common.Address{}, nil, err
 	}
-	return addrR, keys, nil
+	return idR, keys, nil
 }
 
-// HandshakeResponder runs the accepting side, returns the peer's VERIFIED
-// nodeID, and derives the directional AEAD session keys by encapsulating to
-// the initiator's ephemeral KEM public key (also bound into the signed
-// transcript).
-func HandshakeResponder(c net.Conn, self HandshakeIdentity) (common.Address, *SessionKeys, error) {
-	_ = c.SetDeadline(time.Now().Add(handshakeTimeout))
-	defer c.SetDeadline(time.Time{})
-	if kemAlg == "" {
-		return common.Address{}, nil, fmt.Errorf("handshake: no KEM available")
+// HandshakeResponder runs the accepting side of topic's listener, returns
+// the peer's VERIFIED nodeID, and derives the directional AEAD session keys
+// by encapsulating to the initiator's ephemeral KEM public key. Every check
+// of the hello - version, topic, network, KEM, key length, the self rule -
+// runs before the encapsulation and the signature, and none of them charges
+// the peer.
+func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (common.Address, *SessionKeys, error) {
+	netTag, err := networkTag()
+	if err != nil {
+		return common.Address{}, nil, err // nothing read, nothing signed
 	}
+	if kemAlg == "" {
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: none available in this build", ErrHandshakeKEM)
+	}
+	// Deadlines on the raw connection: msg1 within the hello timeout, the
+	// work and msg2 within the total, msg3 within the finish timeout after
+	// msg2 was written - never past the total.
+	helloWait, finishWait, totalWait := currentHandshakeTimeouts()
+	start := time.Now()
+	end := start.Add(totalWait)
+	_ = c.SetDeadline(earlier(start.Add(helloWait), end))
+	defer c.SetDeadline(time.Time{})
 
-	// msg1: pubkeyI || nonceI || kemPubI
 	m1, err := readFrame(c, maxHandshakeFrame)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	peerPub, rest, err := common.BytesWithLenToBytes(m1)
-	if err != nil || len(rest) < handshakeNonceLen {
-		return common.Address{}, nil, fmt.Errorf("handshake: malformed initiator hello")
+	_ = c.SetDeadline(end)
+	h, perr := parseHello(m1)
+	if errors.Is(perr, ErrHandshakeVersion) {
+		return common.Address{}, nil, perr
 	}
-	nonceI := rest[:handshakeNonceLen]
-	kemPubI, _, err := common.BytesWithLenToBytes(rest[handshakeNonceLen:])
-	if err != nil {
-		return common.Address{}, nil, fmt.Errorf("handshake: malformed initiator kem")
+	if h.through >= helloParsedPrelude {
+		if h.topic != topic {
+			return common.Address{}, nil, fmt.Errorf("handshake: %w: %q on the %q listener", ErrHandshakeTopic, h.topic[:], topic[:])
+		}
+		if h.netTag != netTag {
+			return common.Address{}, nil, fmt.Errorf("handshake: %w: network %x, ours %x", ErrHandshakeNetwork, h.netTag[:], netTag[:])
+		}
 	}
-	addrI, err := common.PubKeyToAddress(peerPub, true)
+	if h.through >= helloParsedKEM && h.kem != kemAlg {
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: %q, ours %q", ErrHandshakeKEM, h.kem, kemAlg)
+	}
+	if perr != nil {
+		return common.Address{}, nil, perr
+	}
+	idI, err := peerIDOf(h.pub)
 	if err != nil {
 		return common.Address{}, nil, err
+	}
+	if err := checkSelfRule(topic, idI, self.Address); err != nil {
+		return common.Address{}, nil, err
+	}
+	var kem oqs.KeyEncapsulation
+	if err := kem.Init(kemAlg, nil); err != nil {
+		return common.Address{}, nil, err
+	}
+	defer kem.Clean()
+	if len(h.kemPub) != kem.Details().LengthPublicKey {
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: kem key of %d bytes", ErrHandshakeMalformed, len(h.kemPub))
 	}
 
 	nonceR, err := randNonce()
@@ -280,31 +518,32 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity) (common.Address, *Se
 		return common.Address{}, nil, err
 	}
 	// encapsulate to the initiator's ephemeral KEM pubkey
-	var kem oqs.KeyEncapsulation
-	if err := kem.Init(kemAlg, nil); err != nil {
-		return common.Address{}, nil, err
-	}
-	defer kem.Clean()
-	kemCt, ss, err := kem.EncapSecret(kemPubI)
+	kemEncapsulations.Add(1)
+	kemCt, ss, err := kem.EncapSecret(h.kemPub)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	keys, err := deriveSessionKeys(ss, nonceI, nonceR, false)
+	salt, err := sessionSalt(topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address)
+	if err != nil {
+		return common.Address{}, nil, err
+	}
+	keys, err := deriveSessionKeys(ss, salt, false)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
 
-	sigR, err := self.Sign(handshakeTranscript(nonceI, nonceR, kemPubI, kemCt, self.Address))
+	sigR, err := signTranscript(self, handshakeTranscript(roleResponder, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address))
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	// msg2: pubkeyR || nonceR || kemCt || sigR
+	// msg2: pubR || nonceR || kemCt || sigR
 	m2 := append(common.BytesToLenAndBytes(self.PubKey), nonceR...)
 	m2 = append(m2, common.BytesToLenAndBytes(kemCt)...)
 	m2 = append(m2, common.BytesToLenAndBytes(sigR)...)
 	if err := writeFrame(c, m2); err != nil {
 		return common.Address{}, nil, err
 	}
+	_ = c.SetDeadline(earlier(time.Now().Add(finishWait), end))
 
 	// msg3: sigI
 	m3, err := readFrame(c, maxHandshakeFrame)
@@ -313,12 +552,12 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity) (common.Address, *Se
 	}
 	sigI, _, err := common.BytesWithLenToBytes(m3)
 	if err != nil {
-		return common.Address{}, nil, fmt.Errorf("handshake: malformed initiator confirm")
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: initiator confirm", ErrHandshakeMalformed)
 	}
-	if !verifyPeer(handshakeTranscript(nonceI, nonceR, kemPubI, kemCt, addrI), sigI, peerPub) {
-		return common.Address{}, nil, fmt.Errorf("handshake: initiator signature invalid")
+	if !verifyPeer(handshakeTranscript(roleInitiator, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address), sigI, h.pub) {
+		return common.Address{}, nil, fmt.Errorf("handshake: initiator: %w", ErrHandshakeSignature)
 	}
-	return addrI, keys, nil
+	return idI, keys, nil
 }
 
 // activeWalletIdentity builds this node's HandshakeIdentity from the active wallet.
@@ -358,22 +597,11 @@ func activeWalletIdentity() (HandshakeIdentity, error) {
 	}, nil
 }
 
-// verifiedNodeIDs stores the handshake-verified nodeID per (topic, ip) — a
-// foundation for a future nodeID-keyed ban/allowlist. It is store-and-log only;
-// no logic in this codebase currently gates on it (trust model stays OPEN
-// peering — any peer that completes the handshake with a valid signature is
-// accepted, regardless of which nodeID it presents).
-var (
-	verifiedNodeIDs      = map[[6]byte]common.Address{} // key = topic || ip
-	verifiedNodeIDsMutex sync.Mutex
-)
-
-func storeVerifiedNodeID(topic [2]byte, ip [4]byte, id common.Address) {
-	var k [6]byte
-	copy(k[:2], topic[:])
-	copy(k[2:], ip[:])
-	verifiedNodeIDsMutex.Lock()
-	verifiedNodeIDs[k] = id
-	verifiedNodeIDsMutex.Unlock()
+// logPeerAuthenticated logs the node id a handshake verified on topic from
+// ip. Nothing gates on it: peering stays open (any peer completing the
+// handshake with a valid signature is accepted); the per-(topic, ip) table of
+// verified ids it used to fill was never read and grew without bound
+// (AUD5-3B-10).
+func logPeerAuthenticated(topic [2]byte, ip [4]byte, id common.Address) {
 	logger.GetLogger().Printf("peer authenticated: topic=%s ip=%v nodeID=%x", string(topic[:]), ip, id.ByteValue)
 }

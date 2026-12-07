@@ -217,7 +217,7 @@ func TestReAskAfterLostRequestNotDelayedByTTL(t *testing.T) {
 	t.Cleanup(func() { clearHeaderRequests(peer) })
 	withFreshMissingTx(t)
 	lastHeaderRequestMutex.Lock()
-	lastHeaderRequest[peer] = time.Now().Add(-headerRequestMinInterval - 100*time.Millisecond)
+	lastHeaderRequest[peer] = headerRequestMark{at: time.Now().Add(-headerRequestMinInterval - 100*time.Millisecond)}
 	lastHeaderRequestMutex.Unlock()
 	t.Cleanup(func() {
 		lastHeaderRequestMutex.Lock()

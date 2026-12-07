@@ -235,6 +235,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		provisionalReplaced := 0
 		provisionalIgnored := 0
 		provisionalFull := 0
+		// Copies refused because this source IP supplied a body of the hash
+		// that block application dropped for its signature (AUD5-3B-9).
+		repeatedBadSupplier := 0
+		// The frame's transport IP, as the provisional marks record their
+		// sources (AUD5-3B-9): every node id behind one IP is one source. A
+		// handle without a known IP gives the zero address - an unknown
+		// source, never listed, never refused (bxSourceIP).
+		sourceIP := bxSourceIP(addr)
 		// charge: a body of this frame was bad by itself (ruling R7);
 		// intrinsicChecks bounds the signature work spent finding out.
 		charge := false
@@ -455,8 +463,20 @@ func OnMessage(addr [4]byte, m []byte) {
 						// fallback slots have separate shares, the run's
 						// reserved (fix round 1). The frame's source is
 						// recorded as the supplier (ruling R17).
-						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr}
+						// A source whose earlier body of this hash block
+						// application dropped for its signature is not stored
+						// again (AUD5-3B-9): the expectation goes back, so
+						// another source's copy is still taken; nobody is
+						// charged (the signature may fail on our state only).
+						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr, SourceIP: sourceIP}
 						stored, full, err := transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
+						if errors.Is(err, transactionsPool.ErrRepeatedBadSupplier) {
+							rearm()
+							resMutex.Lock()
+							repeatedBadSupplier++
+							resMutex.Unlock()
+							return
+						}
 						if err != nil {
 							resMutex.Lock()
 							storeFailures++
@@ -526,6 +546,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		if provisionalFull > 0 {
 			summary += fmt.Sprintf("; %d not stored: the provisional set is full (asked for again later)", provisionalFull)
+		}
+		if repeatedBadSupplier > 0 {
+			summary += fmt.Sprintf("; %d not stored: an earlier copy from this source failed its block's signature check (asked for again)", repeatedBadSupplier)
 		}
 		if unsolicited > 0 {
 			atomic.AddUint64(&unsolicitedBodies, uint64(unsolicited))
@@ -1234,4 +1257,18 @@ func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
 	}
 	logger.GetLogger().Printf("  tx %x not in the pool or confirmed DB", hs[:min(8, len(hs))])
 	return transactionsDefinition.Transaction{}, false
+}
+
+// bxSourceIP is the transport IP a bx frame from addr came from, or the zero
+// address when none is known. tcpip.RealIPForHandle answers a released
+// handle with the handle itself; a handle value is no source IP - listed as
+// one, it would make whoever arrives under that unresolved handle later a
+// "repeated bad supplier" - so it gives the zero address, as a handle held
+// without a recorded IP does.
+func bxSourceIP(addr [4]byte) [4]byte {
+	real, ok := tcpip.RealIPForHandle(addr)
+	if !ok || tcpip.InHandleRange(real) {
+		return [4]byte{}
+	}
+	return real
 }

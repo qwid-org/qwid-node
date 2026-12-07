@@ -596,6 +596,11 @@ func cleanupExpiredClaims() {
 func OnMessage(addr [4]byte, m []byte) {
 
 	h := common.GetHeight()
+	// The sender's key with the node id it belongs to now (stage 3B, design
+	// section 5 item 4): a drop, a recycle or a fallback request this message
+	// leads to acts only while the handle is still that node's, never on a
+	// node the handle was handed to meanwhile.
+	ref := tcpip.RefOf(addr)
 
 	//logger.GetLogger().Println("New message nonce from:", addr)
 	//common.BlockMutex.Lock()
@@ -642,7 +647,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("WARNING: dropping sync connection to %v: %s "+
 					"(further drops of this peer are not logged for %v)", addr, reason, genesisRejectionLogInterval)
 			}
-			tcpip.DropTopicConnection(tcpip.SyncTopic, addr)
+			tcpip.DropTopicConnection(tcpip.SyncTopic, ref)
 			return
 		}
 
@@ -819,6 +824,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// carried: what this peer showed of its branch before we asked it for
 		// the headers that locate the fork point (audit 2026-12-04 H2).
 		var carried *branchEvidence
+		// requestAt: when the request this answer matched was made; only an
+		// answer to a request made since the catch-up grace opened may end
+		// it (stage 3B ruling R16).
+		var requestAt time.Time
 		if len(indices) > 0 && len(indices) == len(headerItems) {
 			first, last := indices[0], indices[0]
 			for _, i := range indices {
@@ -826,7 +835,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			// S2-01: act only on the answer to a request we sent this peer.
 			var ok bool
-			ok, forkAnswer, carried = takeHeaderRequestWithEvidence(addr, first, last)
+			ok, forkAnswer, carried, requestAt = takeHeaderRequestWithEvidence(addr, first, last)
 			if !ok {
 				logger.GetLogger().Printf("ignoring unsolicited sh from %s (heights %d..%d)", tcpip.PeerLabel(addr), first, last)
 				return
@@ -836,9 +845,13 @@ func OnMessage(addr [4]byte, m []byte) {
 			logger.GetLogger().Println("empty blocks received from peer - possible fake height claim")
 			penalizePeer(addr)
 			// An empty answer to our request from the peer the catch-up
-			// grace waits for: it has nothing above us (NETWORK-01).
-			if takeAnyHeaderRequest(addr) {
-				common.EndCatchUpGraceFrom(addr)
+			// grace waits for: it has nothing above us (NETWORK-01) - but
+			// only for a request made since the grace opened (stage 3B
+			// design section 5 item 3). Matched to an older request the
+			// answer may be stale or delayed: the record is used up, the
+			// grace keeps running.
+			if at, ok := takeAnyHeaderRequest(addr); ok {
+				common.EndCatchUpGraceAnswering(addr, at)
 			}
 			// Exit sync if we have no progress
 			if !common.IsBehindNetwork() {
@@ -883,8 +896,10 @@ func OnMessage(addr [4]byte, m []byte) {
 			logger.GetLogger().Println("shorter other chain")
 			// Peer claimed higher but sent lower blocks - suspicious. If it is
 			// the peer the catch-up grace waits for, this answer to our request
-			// shows it has nothing above us: the catch-up is over (NETWORK-01).
-			common.EndCatchUpGraceFrom(addr)
+			// shows it has nothing above us: the catch-up is over (NETWORK-01)
+			// - if the request was made since the grace opened (ruling R16);
+			// a late answer to an earlier one leaves it running.
+			common.EndCatchUpGraceAnswering(addr, requestAt)
 			if !common.IsBehindNetwork() {
 				common.IsSyncing.Store(false)
 			}
@@ -1133,7 +1148,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
 		}
 		if top, bodies := aheadTop, aheadBodies; top > h {
-			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
+			common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 			if common.VerifiedAhead() > 0 {
 				common.IsSyncing.Store(true)
 				syncModeFromEvidence.Store(true)
@@ -1146,10 +1161,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// peers when the batch sender keeps not answering (missingtx.go).
 		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
 			if len(hashesMissingAll) > 0 {
-				requestMissingTxs(addr, hashesMissingAll, h)
+				requestMissingTxs(ref, hashesMissingAll, h)
 			}
 			if len(fallbackMissingHashes) > 0 {
-				requestFallbackTxs(addr, fallbackHeader, fallbackMissingHashes, h)
+				requestFallbackTxs(ref, fallbackHeader, fallbackMissingHashes, h)
 			}
 			if completeUpTo <= h {
 				logger.GetLogger().Println("Waiting for missing transactions before continuing sync")
@@ -1410,13 +1425,13 @@ func OnMessage(addr [4]byte, m []byte) {
 				var sigErr *blocks.TxSignatureError
 				var reRequested [][]byte
 				if errors.As(fundsErr, &sigErr) {
-					reRequested = reRequestProvisional(addr, sigErr, h)
+					reRequested = reRequestProvisional(ref, sigErr, h)
 				}
 				hashesMissing := withoutHashes(blocks.IsAllTransactions(block), reRequested)
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
 						len(hashesMissing), hashesMissing[0][:8])
-					requestMissingTxs(addr, hashesMissing, h)
+					requestMissingTxs(ref, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.
 				// A refused reset after a state change stops the node

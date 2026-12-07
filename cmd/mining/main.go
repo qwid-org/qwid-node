@@ -271,10 +271,13 @@ func main() {
 	go tcpip.SuperviseSelfNonceLink(selfLinkTicker.C, selfLinkDone, func() {
 		go nonceService.StartSubscribingNonceMsgSelf()
 	})
-	go nonceService.StartSubscribingNonceMsg(tcpip.MyIP)
-
-	go transactionServices.StartSubscribingTransactionMsg(tcpip.MyIP)
-	go syncServices.StartSubscribingSyncMsg(tcpip.MyIP)
+	// Stage 3B: no dials to tcpip.MyIP on the nonce, transaction and sync
+	// topics. Handshake v2 refuses this node's own key on every topic but
+	// the self-nonce one (ErrHandshakeSelf), and broadcasts skip our own
+	// address. What used to come back over the own nonce-topic dial - the
+	// block this node produces, which only the `bl` handler applies - now
+	// travels to this node over the self-nonce link (services.BroadcastBlock,
+	// ruling R18).
 
 	time.Sleep(time.Second)
 
@@ -305,8 +308,7 @@ func main() {
 	go tcpip.LookUpForNewPeersToConnect(tcpip.ChanPeer)
 	topic := [2]byte{}
 	ip := [4]byte{}
-	lastReconnect := make(map[[6]byte]time.Time)
-	reconnectCooldown := 10 * time.Second
+	reconnects := newReconnectGate(10 * time.Second)
 
 	logger.GetLogger().Println("Entering main loop...")
 QF:
@@ -318,11 +320,10 @@ QF:
 			copy(ip[:], topicip[2:])
 			var key [6]byte
 			copy(key[:], topicip[:6])
-			if time.Since(lastReconnect[key]) < reconnectCooldown {
+			if !reconnects.allow(key, time.Now()) {
 				logger.GetLogger().Printf("Reconnect cooldown for %c%c %v, skipping", topic[0], topic[1], ip)
 				continue
 			}
-			lastReconnect[key] = time.Now()
 			if topic[0] == 'T' {
 				go transactionServices.StartSubscribingTransactionMsg(ip)
 			}
@@ -552,9 +553,10 @@ func (d *dialer) connectToPeer(ip [4]byte) {
 // arrive — so once every connection drops, nothing reconnects on its own and the
 // command-line peers are the only route back.
 //
-// The self-connection does not count. It is present on the sync topic even on a
-// node that is completely alone, and counting it made this check answer "we are
-// connected" while the only chain data reaching us was our own.
+// There is no self-connection on the sync topic any more (stage 3B: the
+// handshake refuses this node's own key there); CountPeersOnTopic skips our
+// own addresses all the same, so a stray one could never make a node that is
+// alone answer "we are connected".
 func needsBootstrap() bool {
 	return tcpip.GetPeersCount() == 0 || tcpip.CountPeersOnTopic(tcpip.SyncTopic) == 0
 }

@@ -459,6 +459,27 @@ func QueueCongested(topic [2]byte, key [4]byte) bool {
 	return s.frames > senderQueueFrames/2 || s.bytes > connByteBound(topic)/2
 }
 
+// EnqueueUnicast queues msg for the one peer under key on topic, now, on the
+// caller's goroutine, and reports whether the frame entered that peer's queue
+// (stage 3B design section 5 item 7): the target is the one LoopSend's
+// dispatch picks for a unicast (unicastTargetLocked, snapshotted under
+// PeersMutex.RLock and released before queueing) and the bounds are
+// enqueue's - the frame bound, the connection's and the topic's byte bounds,
+// the small-frame bypass. False: no trusted connection under key, a full
+// queue or topic budget, or a stopped sender. It writes nothing itself; the
+// connection's sender goroutine does. For a caller that must know whether
+// it asked (header requests); every other sender keeps the asynchronous
+// channel.
+func EnqueueUnicast(topic [2]byte, key [4]byte, msg []byte) bool {
+	PeersMutex.RLock()
+	conn, ok := unicastTargetLocked(topic, key)
+	PeersMutex.RUnlock()
+	if !ok {
+		return false
+	}
+	return enqueue(topic, key, conn, newSharedFrame(msg))
+}
+
 // unicastTargetLocked is LoopSend's unicast addressing: the connection under
 // key, if its transport source is trusted. Caller holds PeersMutex.
 func unicastTargetLocked(topic [2]byte, key [4]byte) (net.Conn, bool) {
@@ -477,14 +498,18 @@ func SenderCountForTest() int {
 }
 
 // ConnectForTest registers conn as the send path under key on topic, its
-// source trusted, as an authenticated connection would be; remove closes and
-// unregisters it. For tests of other packages that read send queues.
+// source trusted and listed among the topic's peers (GetPeersConnected), as
+// an authenticated connection would be; remove closes and unregisters it.
+// For tests of other packages that read send queues.
 func ConnectForTest(topic [2]byte, key [4]byte, conn net.Conn) (remove func()) {
 	PeersMutex.Lock()
 	if tcpConnections[topic] == nil {
 		tcpConnections[topic] = map[[4]byte]net.Conn{}
 	}
 	tcpConnections[topic][key] = conn
+	var topicKey [6]byte
+	copy(topicKey[:], append(topic[:], key[:]...))
+	peersConnected[topicKey] = topic
 	validPeersConnected[canonicalIP(key)] = 3
 	PeersMutex.Unlock()
 	return func() {

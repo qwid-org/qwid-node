@@ -141,7 +141,7 @@ func TestBehindNetworkIgnoresHeightHint(t *testing.T) {
 		if common.IsBehindNetwork() {
 			t.Fatal("claims alone, corroborated or not, must not stop production (NETWORK-01)")
 		}
-		common.SetVerifiedAhead(520, time.Now().Add(time.Minute))
+		common.SetVerifiedAhead(common.VerifiedAheadNow(), 520, time.Now().Add(time.Minute))
 		if !common.IsBehindNetwork() {
 			t.Fatal("node with verified headers 20 blocks above its tip must count as behind the network")
 		}
@@ -266,7 +266,7 @@ func TestPeersTakeOverAboveHint(t *testing.T) {
 		if common.IsBehindNetwork() {
 			t.Fatal("claims above a spent hint must not stop production (NETWORK-01)")
 		}
-		common.SetVerifiedAhead(105020, time.Now().Add(time.Minute))
+		common.SetVerifiedAhead(common.VerifiedAheadNow(), 105020, time.Now().Add(time.Minute))
 		if !common.IsBehindNetwork() {
 			t.Fatal("node with verified headers 20 blocks above its tip must count as behind")
 		}
@@ -375,16 +375,16 @@ func TestAllowHeaderRequestThrottlesBursts(t *testing.T) {
 	delete(lastHeaderRequest, addr)
 	lastHeaderRequestMutex.Unlock()
 
-	if !allowHeaderRequest(addr) {
+	if _, ok := allowHeaderRequest(addr); !ok {
 		t.Fatal("first request must pass")
 	}
-	if allowHeaderRequest(addr) {
+	if _, ok := allowHeaderRequest(addr); ok {
 		t.Fatal("second request within the interval must be dropped")
 	}
 	lastHeaderRequestMutex.Lock()
-	lastHeaderRequest[addr] = time.Now().Add(-2 * headerRequestMinInterval)
+	lastHeaderRequest[addr] = headerRequestMark{at: time.Now().Add(-2 * headerRequestMinInterval)}
 	lastHeaderRequestMutex.Unlock()
-	if !allowHeaderRequest(addr) {
+	if _, ok := allowHeaderRequest(addr); !ok {
 		t.Fatal("request after the interval must pass")
 	}
 }

@@ -94,6 +94,10 @@ func ListenRPC() {
 		bindHost = "127.0.0.1"
 	}
 	var address = bindHost + ":" + strconv.Itoa(tcpip.Ports[tcpip.RPCTopic])
+	// GENESIS-06 remainder (stage 3B): signed requests from before this second
+	// are refused, so a request captured before a restart cannot be replayed
+	// against the memory-only replay cache after it.
+	markRPCStart(time.Now().Unix())
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		logger.GetLogger().Fatalf("Error resolving TCP address: %v", err)
@@ -584,7 +588,10 @@ func handleMINE(line []byte, reply *[]byte) {
 		started := startMiningOnce(func() {
 			nonceServices.InitNonceService()
 			go nonceServices.StartSubscribingNonceMsgSelf()
-			go nonceServices.StartSubscribingNonceMsg(tcpip.MyIP)
+			// Stage 3B: no nonce-topic dial to tcpip.MyIP - the
+			// handshake refuses this node's own key there. The node's
+			// own blocks come back to it over the self-nonce link
+			// (services.BroadcastBlock, ruling R18).
 		})
 		if bytes.Equal(ip[:], []byte{0, 0, 0, 0}) == false {
 			go nonceServices.StartSubscribingNonceMsg(ip)
@@ -1643,12 +1650,33 @@ var (
 	rpcGuardSeen = map[[common.RPCGuardLength]byte]int64{} // guard -> request time
 )
 
+// rpcStartSec is the second (unix time) the RPC listener started; 0 = not
+// recorded (tests and tools that never run ListenRPC), and then the rule below
+// is off. Stage 3B, GENESIS-06 remainder (design section 4).
+var rpcStartSec atomic.Int64
+
+// markRPCStart records the second the RPC listener starts.
+func markRPCStart(sec int64) { rpcStartSec.Store(sec) }
+
+// errRPCSignedBeforeStart refuses a signed request whose guard time is at or
+// before the RPC listener's start: the replay cache is memory-only, so a
+// request captured before a restart could otherwise be replayed after it. The
+// comparison is <= because guards carry whole seconds: a request of the start
+// second may have been signed before the restart. One legitimate request is
+// refused - signed and queued while the client reconnected across the restart -
+// and the user sends it again (a TRAN carries no guard and is never resent).
+var errRPCSignedBeforeStart = errors.New("request was signed before this node started - send it again")
+
 // acceptRPCGuard admits a signed request's guard once, and only while it is
-// fresh: within common.RPCGuardMaxAge seconds of now.
+// fresh: within common.RPCGuardMaxAge seconds of now and after the second the
+// RPC listener started.
 func acceptRPCGuard(guard []byte, now int64) error {
 	t := common.RPCGuardTime(guard)
 	if t < now-common.RPCGuardMaxAge || t > now+common.RPCGuardMaxAge {
 		return fmt.Errorf("request expired or from the future (check the clock)")
+	}
+	if s := rpcStartSec.Load(); s > 0 && t <= s {
+		return errRPCSignedBeforeStart
 	}
 	var k [common.RPCGuardLength]byte
 	copy(k[:], guard)
