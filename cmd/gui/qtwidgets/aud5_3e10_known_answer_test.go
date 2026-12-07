@@ -110,3 +110,20 @@ func TestKnownAnswerFailureRefusesSigningKeepsViews(t *testing.T) {
 		t.Fatalf("the later requests verified %d vectors again", got)
 	}
 }
+
+// Fix round 2 (minor 1): the Qt wallet load shows the operator step after a
+// known-answer failure, not "error with retrieving current encryption".
+func TestQtLoadShowsKnownAnswerRefusal(t *testing.T) {
+	oqs.ResetKnownAnswersForTest()
+	t.Cleanup(oqs.ResetKnownAnswersForTest)
+	if encryptionErrorText(nil) != "error with retrieving current encryption" {
+		t.Fatal("the generic text changed")
+	}
+	t.Cleanup(oqs.FailKnownAnswerForTest("ML-DSA-44"))
+	if err := oqs.EnsureSchemesInForce("ML-DSA-44"); err == nil {
+		t.Fatal("setup: the failing vector passed")
+	}
+	if got := encryptionErrorText(nil); !strings.Contains(got, "install liboqs 0.13.0 and restart") {
+		t.Fatalf("Qt load text %q", got)
+	}
+}

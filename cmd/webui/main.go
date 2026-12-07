@@ -83,7 +83,7 @@ func main() {
 	}
 	if sigName == "" && oqs.KnownAnswerRefusal() == nil {
 		// No node answered: this process works with the compiled defaults.
-		if err := oqs.CheckSchemes(os.Stdout, oqs.DefaultSchemes()...); err != nil {
+		if err := oqs.CheckProvisionalSchemes(os.Stdout, oqs.DefaultSchemes()...); err != nil {
 			fmt.Println("WARNING:", err, "- signing is refused")
 		}
 	}

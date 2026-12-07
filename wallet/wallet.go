@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1085,6 +1086,32 @@ func LoadJSONFromDir(walletDir string, walletNumber uint8, password string, sigN
 	return loadWalletFromStruct(&w, walletFile, walletDir, password, sigName, sigName2, nil)
 }
 
+// ErrSchemesUnknown: a wallet load was asked under an empty scheme name.
+var ErrSchemesUnknown = errors.New("the signature schemes in force are not known - no wallet is loaded")
+
+// StoredSchemesOfWallet is the pair of schemes wallet walletNumber's file was
+// stored under (its sig_name / sig_name_2), read without its password and
+// without loading it: what a front end loads it under when it cannot learn
+// the schemes in force, so the file is never rewritten for a scheme change.
+func StoredSchemesOfWallet(walletNumber uint8) (string, string, error) {
+	ew := EmptyWallet(walletNumber, "", "")
+	data, err := os.ReadFile(filepath.Join(ew.HomePath, "wallet"+strconv.Itoa(int(walletNumber))+".json"))
+	if err != nil {
+		return "", "", err
+	}
+	var stored struct {
+		SigName  string `json:"sig_name"`
+		SigName2 string `json:"sig_name_2"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return "", "", err
+	}
+	if stored.SigName == "" || stored.SigName2 == "" {
+		return "", "", fmt.Errorf("wallet %d names no signature schemes", walletNumber)
+	}
+	return stored.SigName, stored.SigName2, nil
+}
+
 // LoadJSON if height >= 0 current wallet will be replaced by latest but not larger than height
 func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*Wallet, error) {
 	if len(password) == 0 {
@@ -1115,6 +1142,14 @@ func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*W
 // without identity keys is moved to the identity of its two stored keys,
 // after a copy of srcFile is kept (stage 2B).
 func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigName2 string, fill func(*Wallet) error) (*Wallet, error) {
+	// An empty scheme name is no scheme (stage 3E section 6, fix round 2): a
+	// front end that does not know the schemes in force - its node silent,
+	// or its liboqs refused - must not load, or the scheme-change branch
+	// below would take "" for the chain's new scheme. Nothing is read or
+	// written.
+	if sigName == "" || sigName2 == "" {
+		return nil, ErrSchemesUnknown
+	}
 	// A file without a kdf_salt predates the Argon2id migration and may hold
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
@@ -1814,18 +1849,6 @@ func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isP
 	primary, _ := common.SignatureFlag(sig) // settled by SignatureEncodingRefusal
 	sig = sig[1:]
 	//logger.GetLogger().Println("Primary:", primary)
-	// Stage 3E section 6 (ruling R11): the scheme that verifies passes its
-	// known answer first, once per process (memoised) - also a scheme a sync
-	// batch's block k installs before block k+1 is prechecked under it. A
-	// failure is no verdict on the signature: the node stops
-	// (oqs.StopProcessOnKnownAnswerFailure), a wallet keeps its refusal.
-	scheme := sigName2
-	if primary {
-		scheme = sigName
-	}
-	if oqs.EnsureKnownAnswer(scheme) != nil {
-		return false
-	}
 	if primary && !isPaused {
 		//logger.GetLogger().Println("Primary sign")
 		err = verifier.Init(sigName, nil)

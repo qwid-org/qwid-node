@@ -85,11 +85,22 @@ func CheckLibraryVersion(out io.Writer) error {
 	return nil
 }
 
-// CheckSchemes checks the known answers of schemes through the memo
-// (EnsureKnownAnswer) and writes one line with the time it took to out.
+// CheckSchemes checks the known answers of the schemes this process runs
+// (EnsureSchemesInForce) and writes one line with the time it took to out.
 func CheckSchemes(out io.Writer, schemes ...string) error {
+	return checkSchemesWith(out, EnsureSchemesInForce, schemes)
+}
+
+// CheckProvisionalSchemes is CheckSchemes for schemes a wallet front end runs
+// only until its node names the schemes in force (EnsureProvisionalSchemes):
+// a failure refuses signing until then and never stops the process.
+func CheckProvisionalSchemes(out io.Writer, schemes ...string) error {
+	return checkSchemesWith(out, EnsureProvisionalSchemes, schemes)
+}
+
+func checkSchemesWith(out io.Writer, ensure func(...string) error, schemes []string) error {
 	start := time.Now()
-	if err := EnsureKnownAnswer(schemes...); err != nil {
+	if err := ensure(schemes...); err != nil {
 		return err
 	}
 	line := fmt.Sprintf("liboqs known answers of %v checked in %v", schemes, time.Since(start).Round(time.Microsecond))
@@ -116,8 +127,10 @@ func RequireLibraryVersion() {
 
 // RequireKnownAnswers checks schemes (CheckSchemes on standard error) and
 // stops the process with one FATAL line on a failure: for the node and the
-// CLI tools, never for a wallet front end, which keeps running on the sticky
-// refusal (KnownAnswerRefusal).
+// CLI tools that stop on a known-answer failure - cmd/mining, genesisTool,
+// recoverKey and saleBot (StopProcessOnKnownAnswerFailure) - never for a
+// wallet front end (webui, website, Qt, sendingTransaction), which keeps
+// running on the refusal (KnownAnswerRefusal).
 func RequireKnownAnswers(schemes ...string) {
 	if err := CheckSchemes(os.Stderr, schemes...); err != nil {
 		StopForLibrary(err)

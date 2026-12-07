@@ -52,7 +52,7 @@ func main() {
 		} else {
 			widgets.QMessageBox_Information(nil, "Warning", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 			// No node answer: this wallet works with the compiled defaults.
-			if kerr := oqs.CheckSchemes(os.Stdout, oqs.DefaultSchemes()...); kerr != nil {
+			if kerr := oqs.CheckProvisionalSchemes(os.Stdout, oqs.DefaultSchemes()...); kerr != nil {
 				widgets.QMessageBox_Information(nil, "Warning", kerr.Error(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 			}
 		}

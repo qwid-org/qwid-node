@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -195,6 +196,9 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if knownAnswerRefused(w) {
+		return
+	}
 
 	ip := getClientIP(r)
 	if !registerLimiter.allow(ip, 5, 10*time.Minute) {
@@ -331,6 +335,9 @@ func Register(w http.ResponseWriter, r *http.Request) {
 func Login(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if knownAnswerRefused(w) {
 		return
 	}
 
@@ -753,4 +760,17 @@ func submitWelcomeTransaction(username string, tx transactionsDefinition.Transac
 		return
 	}
 	logger.GetLogger().Println("sendWelcomeTransaction: outcome unknown (", err, "); claim kept for", username, "tx", tx.Hash.GetHex())
+}
+
+// knownAnswerRefused answers the known-answer refusal (stage 3E section 6,
+// fix round 2): after this process's liboqs failed a scheme's known answer,
+// logins and registrations - which load or create a wallet under the
+// schemes - are refused with the operator's step until the website restarts;
+// the open routes stay up.
+func knownAnswerRefused(w http.ResponseWriter) bool {
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		JsonError(w, err.Error(), http.StatusServiceUnavailable)
+		return true
+	}
+	return false
 }

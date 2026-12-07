@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -109,64 +110,137 @@ func (e *KnownAnswerError) Error() string {
 
 // The memo (controller ruling R11): each scheme's vector is verified at most
 // once per process and the result kept - pass, "no vector" (logged once) or
-// the failure - so a caller asking again never re-verifies, and a failure
-// stays the answer until the process restarts.
+// the failure - so a caller asking again never re-verifies.
+//
+// What a failure DOES depends on the caller (ruling R12): only a scheme the
+// process runs or installs (EnsureSchemesInForce) sets the refusal and runs
+// the stop hook; a scheme merely asked about (EnsureKnownAnswer, e.g. the
+// producer's vote filter) or named by a peer is never a reason to stop.
 var (
 	katMemo      sync.Map   // scheme -> error (nil: passed or no vector)
-	katMemoMu    sync.Mutex // serialises first verifications and the fields below
+	katMemoMu    sync.Mutex // serialises first verifications and the refusals
 	katOverride  map[string]knownAnswer
-	katRefusal   atomic.Pointer[error]
+	katRefusal   atomic.Pointer[error] // a scheme in force failed: until restart
+	katTentative atomic.Pointer[error] // provisional schemes failed: until schemes in force pass
 	katOnFailure atomic.Pointer[func(error)]
 
 	knownAnswerChecks        atomic.Int64
 	knownAnswerVerifications atomic.Int64
 )
 
-// KnownAnswerChecksForTest is how many times EnsureKnownAnswer was called.
+// KnownAnswerChecksForTest is how many times the check was asked
+// (EnsureKnownAnswer, EnsureSchemesInForce, EnsureProvisionalSchemes).
 func KnownAnswerChecksForTest() int64 { return knownAnswerChecks.Load() }
 
 // KnownAnswerVerificationsForTest is how many vectors were actually verified
 // (memo misses).
 func KnownAnswerVerificationsForTest() int64 { return knownAnswerVerifications.Load() }
 
-// EnsureKnownAnswer is the one entry to the known-answer check: per scheme,
-// the stored signature verifies at the scheme's exact lengths and, with one
-// bit flipped, does not. Memoised per process and scheme. A scheme without a
-// vector passes with one logged WARNING (producers do not propose it). The
-// first failure becomes the process's sticky refusal (KnownAnswerRefusal)
-// and, when a process asked for it (StopProcessOnKnownAnswerFailure), stops
-// the process.
+// EnsureKnownAnswer answers, through the memo, whether this liboqs passes the
+// known answer of each scheme: the stored signature verifies at the scheme's
+// exact lengths and, with one bit flipped, does not. A scheme without a
+// vector passes with one logged WARNING. It refuses nothing and stops
+// nothing: for a scheme the process runs, use EnsureSchemesInForce.
 func EnsureKnownAnswer(schemes ...string) error {
 	knownAnswerChecks.Add(1)
 	for _, s := range schemes {
-		if err := ensureOne(s); err != nil {
+		if err := ensureOne(s, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureOne(scheme string) error {
-	if r, ok := katMemo.Load(scheme); ok {
-		return memoErr(r)
-	}
-	katMemoMu.Lock()
-	if r, ok := katMemo.Load(scheme); ok {
-		katMemoMu.Unlock()
-		return memoErr(r)
-	}
-	err := verifyScheme(scheme)
-	katMemo.Store(scheme, err)
-	if err != nil {
-		katRefusal.CompareAndSwap(nil, &err)
-	}
-	katMemoMu.Unlock()
-	if err != nil {
-		if f := katOnFailure.Load(); f != nil {
-			(*f)(err)
+// EnsureSchemesInForce is the check of the schemes this process runs or is
+// about to install (the node's tip, a block's or a rewind's new scheme, the
+// schemes a wallet's node names). A failure is the process's refusal until
+// restart (KnownAnswerRefusal) and runs the stop hook
+// (StopProcessOnKnownAnswerFailure) on EVERY failing return: the first one
+// under the memo's lock, before the failure is stored, so no caller -
+// concurrent or later - sees the failed state before the hook ran. When all
+// pass, a provisional refusal (EnsureProvisionalSchemes) is lifted.
+func EnsureSchemesInForce(schemes ...string) error {
+	knownAnswerChecks.Add(1)
+	for _, s := range schemes {
+		if err := ensureOne(s, onFailureInForce); err != nil {
+			if f := katOnFailure.Load(); f != nil && !errors.Is(err, errHookRan) {
+				(*f)(err) // a memo hit: the hook runs for this return too
+			}
+			return unwrapHookRan(err)
 		}
 	}
+	katTentative.Store(nil)
+	return nil
+}
+
+// EnsureProvisionalSchemes is the check of schemes a process runs only until
+// it learns the schemes in force - a wallet front end's compiled defaults
+// while its node does not answer. A failure refuses signing until a later
+// EnsureSchemesInForce passes; it never stops the process.
+func EnsureProvisionalSchemes(schemes ...string) error {
+	knownAnswerChecks.Add(1)
+	for _, s := range schemes {
+		if err := ensureOne(s, nil); err != nil {
+			katTentative.CompareAndSwap(nil, &err)
+			return err
+		}
+	}
+	return nil
+}
+
+// errHookRan marks a failure whose hook already ran under the lock.
+var errHookRan = errors.New("known-answer stop hook ran")
+
+type hookRanError struct{ err error }
+
+func (e hookRanError) Error() string   { return e.err.Error() }
+func (e hookRanError) Unwrap() []error { return []error{e.err, errHookRan} }
+func unwrapHookRan(err error) error {
+	if h, ok := err.(hookRanError); ok {
+		return h.err
+	}
 	return err
+}
+
+// onFailureInForce runs under katMemoMu when a scheme in force fails for the
+// first time: the refusal is set and the stop hook runs before the failure
+// is stored and the lock released.
+func onFailureInForce(err error) error {
+	katRefusal.CompareAndSwap(nil, &err)
+	if f := katOnFailure.Load(); f != nil {
+		(*f)(err)
+		return hookRanError{err}
+	}
+	return err
+}
+
+// ensureOne answers one scheme from the memo, verifying it on a miss. On a
+// first failure, onFirstFailure (when set) runs under the lock before the
+// result is stored.
+func ensureOne(scheme string, onFirstFailure func(error) error) error {
+	if r, ok := katMemo.Load(scheme); ok {
+		err := memoErr(r)
+		if err != nil && onFirstFailure != nil {
+			katRefusal.CompareAndSwap(nil, &err)
+		}
+		return err
+	}
+	katMemoMu.Lock()
+	defer katMemoMu.Unlock()
+	if r, ok := katMemo.Load(scheme); ok {
+		err := memoErr(r)
+		if err != nil && onFirstFailure != nil {
+			katRefusal.CompareAndSwap(nil, &err)
+		}
+		return err
+	}
+	err := verifyScheme(scheme)
+	ret := err
+	if err != nil && onFirstFailure != nil {
+		ret = onFirstFailure(err)
+	}
+	katMemo.Store(scheme, err)
+	return ret
 }
 
 func memoErr(r any) error {
@@ -198,11 +272,15 @@ func verifyScheme(scheme string) error {
 	return nil
 }
 
-// KnownAnswerRefusal is the first known-answer failure of this process, nil
-// while there is none. Wallets refuse to sign and verify with it until
-// restarted (the process stays up for read-only views).
+// KnownAnswerRefusal is why this process signs nothing: the first failure of
+// a scheme in force (until restart), else a failure of provisional schemes
+// (until the schemes in force pass); nil while there is none. Wallets refuse
+// to sign with it; the process stays up for read-only views.
 func KnownAnswerRefusal() error {
 	if p := katRefusal.Load(); p != nil {
+		return *p
+	}
+	if p := katTentative.Load(); p != nil {
 		return *p
 	}
 	return nil
@@ -253,6 +331,7 @@ func ResetKnownAnswersForTest() {
 func resetMemoLocked() {
 	katMemo.Range(func(k, _ any) bool { katMemo.Delete(k); return true })
 	katRefusal.Store(nil)
+	katTentative.Store(nil)
 }
 
 // verifyKnownAnswer: the signature verifies under pub, and pub and sig have
@@ -277,4 +356,12 @@ func flipMiddleBit(sig []byte) []byte {
 		out[len(out)/2] ^= 1
 	}
 	return out
+}
+
+// SetKnownAnswerFailureHookForTest replaces the stop hook; restore puts the
+// previous one back. Tests only.
+func SetKnownAnswerFailureHookForTest(f func(error)) (restore func()) {
+	old := katOnFailure.Load()
+	katOnFailure.Store(&f)
+	return func() { katOnFailure.Store(old) }
 }

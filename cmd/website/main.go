@@ -93,7 +93,6 @@ func main() {
 	sigName, sigName2 := "", ""
 
 	for i := 0; i < 2; i++ {
-		var err error
 		sigName, sigName2, err = handlers.SetCurrentEncryptions()
 		if err == nil && sigName != "" && sigName2 != "" {
 			fmt.Printf("Encryption config loaded: %s (paused=%v), %s (paused=%v)\n",
@@ -107,11 +106,10 @@ func main() {
 		fmt.Printf("Waiting for node encryption config (attempt %d/15): %v\n", i+1, err)
 		time.Sleep(2 * time.Second)
 	}
-	if sigName == "" && oqs.KnownAnswerRefusal() == nil {
-		// No node answered: this process works with the compiled defaults.
-		if err := oqs.CheckSchemes(os.Stdout, oqs.DefaultSchemes()...); err != nil {
-			fmt.Println("WARNING:", err, "- signing is refused")
-		}
+	sigName, sigName2, err = nodeWalletSchemes(sigName, sigName2, uint8(walletNum))
+	if err != nil {
+		fmt.Println("Failed to load node wallet:", err)
+		os.Exit(1)
 	}
 
 	handlers.SigName = sigName
@@ -272,4 +270,33 @@ func staticSecurityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// nodeWalletSchemes decides, at start, the schemes the website loads its
+// paying wallet and its users' wallets under (stage 3E section 6, fix round
+// 2). With the node's schemes (nodeSig1, nodeSig2: checked and installed by
+// SetCurrentEncryptions) those. Without them - the node silent, or this
+// liboqs refused a scheme the node named - the schemes stored in the paying
+// wallet's own file: never empty names (the scheme-change branch of the
+// wallet load would stop the website), and never a scheme change, so no
+// wallet file is rewritten because of the node or the library. With the
+// node silent those schemes are checked provisionally; in the refusing state
+// the website stays up for its open routes, and every signing handler,
+// login and registration answer the operator text (oqs.KnownAnswerRefusal).
+func nodeWalletSchemes(nodeSig1, nodeSig2 string, walletNum uint8) (string, string, error) {
+	if nodeSig1 != "" && nodeSig2 != "" {
+		return nodeSig1, nodeSig2, nil
+	}
+	s1, s2, err := wallet.StoredSchemesOfWallet(walletNum)
+	if err != nil {
+		return "", "", err
+	}
+	if r := oqs.KnownAnswerRefusal(); r != nil {
+		fmt.Println("WARNING:", r, "- the website stays up; signing, login and registration are refused")
+		return s1, s2, nil
+	}
+	if err := oqs.CheckProvisionalSchemes(os.Stdout, s1, s2); err != nil {
+		fmt.Println("WARNING:", err, "- signing is refused until the node answers")
+	}
+	return s1, s2, nil
 }

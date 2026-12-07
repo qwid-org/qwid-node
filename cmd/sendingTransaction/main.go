@@ -57,6 +57,14 @@ func main() {
 	if err != nil {
 		widgets.QMessageBox_Information(nil, "Warning", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 	}
+	if sigName == "" || sigName2 == "" {
+		// The node silent, or this liboqs refused a scheme it named (stage
+		// 3E section 6): load under the wallet file's own schemes, never
+		// under empty names; nothing is signed while refused.
+		if s1, s2, serr := wallet.StoredSchemesOfWallet(0); serr == nil {
+			sigName, sigName2 = s1, s2
+		}
+	}
 	wallet.InitActiveWallet(0, string(password), sigName, sigName2)
 	MainWallet = wallet.GetActiveWallet()
 

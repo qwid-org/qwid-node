@@ -68,7 +68,7 @@ func SetCurrentEncryptions() (string, string, error) {
 	// (memoised) before either is installed. A failure installs nothing and
 	// leaves the sticky refusal (oqs.KnownAnswerRefusal): the process stays
 	// up for read-only views and signs nothing until restarted.
-	if err := oqs.EnsureKnownAnswer(enc1.SigName, enc2.SigName); err != nil {
+	if err := oqs.EnsureSchemesInForce(enc1.SigName, enc2.SigName); err != nil {
 		return "", "", err
 	}
 	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)

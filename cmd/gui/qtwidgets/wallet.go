@@ -144,7 +144,7 @@ func ShowWalletPage() *widgets.QTabWidget {
 		}
 		sigName, sigName2, err := SetCurrentEncryptions()
 		if err != nil {
-			widgets.QMessageBox_Information(nil, "Error", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			widgets.QMessageBox_Information(nil, "Error", encryptionErrorText(err), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 			return
 		}
 		//Later one needs reload wallet with proper height

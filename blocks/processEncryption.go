@@ -82,11 +82,11 @@ func ProcessBlockEncryption(block Block, lastBlock Block) error {
 	return errors.Join(errs...)
 }
 
-// schemeKnownAnswers and knownAnswerFatal are oqs.EnsureKnownAnswer and
+// schemeKnownAnswers and knownAnswerFatal are oqs.EnsureSchemesInForce and
 // oqs.StopForLibrary; variables only so a test can watch the check and the
 // stop.
 var (
-	schemeKnownAnswers = oqs.EnsureKnownAnswer
+	schemeKnownAnswers = oqs.EnsureSchemesInForce
 	knownAnswerFatal   = oqs.StopForLibrary
 )
 
@@ -104,6 +104,14 @@ func SetKnownAnswerFatalForTest(f func(error)) (restore func()) {
 // liboqs cannot be trusted with the scheme, nothing about any block, so it
 // stops the process (oqs.StopForLibrary) before anything is installed; the
 // error is returned for a stop that returns (tests).
+//
+// Only schemes the node runs or installs are checked (ruling R12): never one
+// a peer names, so no handshake or header can stop a node, and
+// wallet.Verify consults nothing. Residual: in a sync batch, block k+1 is
+// prechecked (CheckBaseBlock) under block k's new scheme before block k is
+// applied and that scheme checked here - a verdict on k+1 made by a liboqs
+// whose answer for the new scheme is not yet known; the check at block k's
+// application then stops the node before anything is stored.
 func EnsureSchemesKnownAnswers(schemes ...string) error {
 	if err := schemeKnownAnswers(schemes...); err != nil {
 		knownAnswerFatal(err)

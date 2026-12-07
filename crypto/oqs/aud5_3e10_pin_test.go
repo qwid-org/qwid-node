@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -170,32 +172,102 @@ func TestKnownAnswerMemoised(t *testing.T) {
 	restore := FailKnownAnswerForTest("ML-DSA-44")
 	t.Cleanup(restore)
 	var stops int
-	old := katOnFailure.Load()
-	f := func(error) { stops++ }
-	katOnFailure.Store(&f)
-	t.Cleanup(func() { katOnFailure.Store(old) })
+	t.Cleanup(SetKnownAnswerFailureHookForTest(func(error) { stops++ }))
 	before = KnownAnswerVerificationsForTest()
-	first := EnsureKnownAnswer("ML-DSA-44")
-	second := EnsureKnownAnswer("ML-DSA-44")
+	// Asked as a scheme NOT in force (EnsureKnownAnswer): the failure is the
+	// answer, but neither the refusal nor the stop.
+	if err := EnsureKnownAnswer("ML-DSA-44"); err == nil {
+		t.Fatal("a failing vector passed")
+	}
+	if KnownAnswerRefusal() != nil || stops != 0 {
+		t.Fatalf("a scheme not in force set the refusal (%v) or stopped (%d)", KnownAnswerRefusal(), stops)
+	}
+	// In force: refused and stopped on EVERY failing return, memo hits too.
+	first := EnsureSchemesInForce("ML-DSA-44")
+	second := EnsureSchemesInForce("ML-DSA-44")
 	if first == nil || second == nil || first.Error() != second.Error() {
 		t.Fatalf("a failure did not stay the answer: %v, %v", first, second)
 	}
 	if got := KnownAnswerVerificationsForTest() - before; got != 1 {
 		t.Fatalf("the failing vector was verified %d times, want once", got)
 	}
-	if stops != 1 {
-		t.Fatalf("the failure hook ran %d times, want once", stops)
+	if stops != 2 {
+		t.Fatalf("the failure hook ran %d times, want on each of the 2 failing returns", stops)
 	}
 	var kae *KnownAnswerError
 	if r := KnownAnswerRefusal(); !errors.As(r, &kae) || kae.Scheme != "ML-DSA-44" {
 		t.Fatalf("sticky refusal %v", r)
 	}
-	// Another scheme still passes, the refusal stays the first failure's.
-	if err := EnsureKnownAnswer("MAYO-2"); err != nil {
+	// Other schemes in force that pass do not lift a refusal of a scheme
+	// that failed in force.
+	if err := EnsureSchemesInForce("MAYO-2"); err != nil {
 		t.Fatal(err)
 	}
 	if !errors.As(KnownAnswerRefusal(), &kae) || kae.Scheme != "ML-DSA-44" {
 		t.Fatal("the refusal moved")
+	}
+}
+
+// Fix round 2 (R12, test c): concurrent callers of the in-force check on a
+// failing scheme - the stop hook has run before ANY of them returns the
+// failure, and once for every failing return.
+func TestKnownAnswerHookRunsBeforeAnyFailureReturns(t *testing.T) {
+	ResetKnownAnswersForTest()
+	t.Cleanup(ResetKnownAnswersForTest)
+	t.Cleanup(FailKnownAnswerForTest("ML-DSA-65"))
+	var stops atomic.Int64
+	t.Cleanup(SetKnownAnswerFailureHookForTest(func(error) { stops.Add(1) }))
+	const n = 32
+	var wg sync.WaitGroup
+	var early atomic.Int64
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := EnsureSchemesInForce("ML-DSA-65"); err == nil {
+				early.Add(1000)
+			} else if stops.Load() == 0 {
+				early.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if early.Load() != 0 {
+		t.Fatalf("%d callers returned before the stop hook ran (or passed)", early.Load())
+	}
+	if stops.Load() != n {
+		t.Fatalf("the stop hook ran %d times for %d failing returns", stops.Load(), n)
+	}
+}
+
+// Fix round 2 (minor 2): a failure of the compiled defaults a front end
+// checked while its node was unreachable is a PROVISIONAL refusal, lifted
+// once the node names schemes in force that pass; a refusal of a scheme in
+// force stays.
+func TestProvisionalRefusalLiftedBySchemesInForce(t *testing.T) {
+	ResetKnownAnswersForTest()
+	t.Cleanup(ResetKnownAnswersForTest)
+	t.Cleanup(FailKnownAnswerForTest("MAYO-1"))
+	if err := EnsureProvisionalSchemes("MAYO-1"); err == nil {
+		t.Fatal("a failing vector passed")
+	}
+	if KnownAnswerRefusal() == nil {
+		t.Fatal("no refusal while the failing defaults are what the process runs")
+	}
+	if err := EnsureSchemesInForce("ML-DSA-87", "MAYO-2"); err != nil {
+		t.Fatal(err)
+	}
+	if r := KnownAnswerRefusal(); r != nil {
+		t.Fatalf("the provisional refusal stayed once the node's schemes passed: %v", r)
+	}
+	if err := EnsureSchemesInForce("MAYO-1"); err == nil {
+		t.Fatal("a failing vector passed")
+	}
+	if err := EnsureSchemesInForce("ML-DSA-87"); err != nil {
+		t.Fatal(err)
+	}
+	if KnownAnswerRefusal() == nil {
+		t.Fatal("a refusal of a scheme in force was lifted")
 	}
 }
 

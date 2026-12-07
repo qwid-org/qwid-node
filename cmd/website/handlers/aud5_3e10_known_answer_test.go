@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -125,5 +126,25 @@ func TestKnownAnswerFailureRefusesSigningKeepsViews(t *testing.T) {
 	}
 	if got := oqs.KnownAnswerVerificationsForTest() - verified; got != 0 {
 		t.Fatalf("the later requests verified %d vectors again", got)
+	}
+}
+
+// Fix round 2 (I3): in the refusing state a user cannot log in or register -
+// both load or create a wallet under the schemes - and gets the operator
+// text; nothing is loaded or written.
+func TestLoginAndRegisterRefusedAfterKnownAnswerFailure(t *testing.T) {
+	oqs.ResetKnownAnswersForTest()
+	t.Cleanup(oqs.ResetKnownAnswersForTest)
+	t.Cleanup(oqs.FailKnownAnswerForTest("ML-DSA-44"))
+	if err := oqs.EnsureSchemesInForce("ML-DSA-44"); err == nil {
+		t.Fatal("setup: the failing vector passed")
+	}
+	want := "this liboqs does not implement ML-DSA-44 as the pinned release does - install liboqs 0.13.0 and restart"
+	for name, h := range map[string]func(http.ResponseWriter, *http.Request){"login": Login, "register": Register} {
+		rec := httptest.NewRecorder()
+		h(rec, httptest.NewRequest("POST", "/api/"+name, strings.NewReader(`{"username":"a@b.c","password":"longenough1"}`)))
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("%s in the refusing state: %d %s", name, rec.Code, rec.Body.String())
+		}
 	}
 }

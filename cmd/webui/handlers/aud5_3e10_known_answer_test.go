@@ -112,3 +112,33 @@ func TestKnownAnswerFailureRefusesSigningKeepsViews(t *testing.T) {
 		t.Fatalf("the later requests verified %d vectors again", got)
 	}
 }
+
+// Fix round 2 (minor 1): loading a wallet in the refusing state answers the
+// operator text, not "Error retrieving encryption".
+func TestLoadWalletAnswersKnownAnswerRefusal(t *testing.T) {
+	oqs.ResetKnownAnswersForTest()
+	t.Cleanup(oqs.ResetKnownAnswersForTest)
+	t.Cleanup(oqs.FailKnownAnswerForTest("ML-DSA-44"))
+	reply := encrReplyOf(t, "Falcon-padded-1024", "ML-DSA-44", true)
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-clientrpc.InRPC:
+				clientrpc.OutRPC <- reply
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+	saved := testCurrentWallet()
+	testInstallWallet(nil)
+	t.Cleanup(func() { testInstallWallet(saved) })
+	want := "this liboqs does not implement ML-DSA-44 as the pinned release does - install liboqs 0.13.0 and restart"
+	rec := httptest.NewRecorder()
+	LoadWallet(rec, httptest.NewRequest("POST", "/api/wallet/load", strings.NewReader(`{"walletNumber":9,"password":"longenough1"}`)))
+	if !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("wallet load in the refusing state: %d %s", rec.Code, rec.Body.String())
+	}
+}
