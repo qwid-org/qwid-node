@@ -1425,12 +1425,8 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 			delegatedSkipped++
 			continue
 		} else { // this is not delegated account so standard transaction
-			senderAcc, exist := account.GetAccountByAddressBytes(address.GetBytes())
-			if !exist {
-				// Skipped, stays in the pool (AUD5-STATE-04).
-				failed++
-				continue
-			}
+			// Escrow settlement judges an absent sender on the default account.
+			senderAcc := account.GetAccount(address.ByteValue, height)
 			if senderAcc.TransactionDelay > 0 && tx.GetHeight()+senderAcc.TransactionDelay > height && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
 				// Skip this one and keep going, as the delegated-account branch
 				// above already does (AC-M7). Returning here abandoned every

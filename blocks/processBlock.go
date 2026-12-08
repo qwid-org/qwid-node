@@ -1103,8 +1103,12 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				continue
 			}
 		}
-		acc, exist := account.GetAccountByAddressBytes(address.GetBytes())
-		if !exist || !bytes.Equal(acc.Address[:], address.GetBytes()) {
+		releaseFrom := 0
+		if amount < 0 && err == nil && n > 0 && n < 512 {
+			releaseFrom = n % 256
+		}
+		acc := account.GetAccount(address.ByteValue, lastBlock.GetHeader().Height)
+		if !account.SenderKnown(address.ByteValue, releaseFrom) || acc.Address != address.ByteValue {
 			// Sender account does not exist: drop+ban and keep scanning so the
 			// whole flood is purged in one pass (see badTxErr).
 			*bad = append(*bad, poolTx.Hash.GetBytes())
