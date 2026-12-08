@@ -74,6 +74,14 @@ func (m *maturityMirror) follow(t *testing.T, n int, a [common.AddressLength]byt
 	t.Helper()
 	d, e := m.entry(n, a)
 	today := StakingAccounts[n].AllStakingAccounts[a]
+	// the caller sets the entry's locks as the operation leaves them (a
+	// void's returned lock gone, a new lock added) before the stake change:
+	// EntryStakeChange refuses a stake of 0 under an unreleased lock
+	e.Locks = nil
+	for i := range today.LockedAmount {
+		e.Locks = append(e.Locks, Lock{Amount: today.LockedAmount[i], Release: today.ReleasePerBlock[i],
+			InitBlock: today.LockedInitBlock[i], Sender: today.LockSenderOf(i), Slots: today.LockSlotsOf(i)})
+	}
 	if err := EntryStakeChange(d, e, h, today.StakedBalance, deposit, returned); err != nil {
 		t.Fatalf("EntryStakeChange(%d, %x, h=%d, stake %d, deposit %d): %v", n, a[:2], h, today.StakedBalance, deposit, err)
 	}
@@ -83,11 +91,6 @@ func (m *maturityMirror) follow(t *testing.T, n int, a [common.AddressLength]byt
 	e.LastStakeHeight = today.LastStakeHeight
 	if e.Stake > 0 {
 		e.Operational, e.OperationalSince = today.OperationalAccount, today.OperationalSince
-		e.Locks = nil
-		for i := range today.LockedAmount {
-			e.Locks = append(e.Locks, Lock{Amount: today.LockedAmount[i], Release: today.ReleasePerBlock[i],
-				InitBlock: today.LockedInitBlock[i], Sender: today.LockSenderOf(i), Slots: today.LockSlotsOf(i)})
-		}
 	} else if e.Operational || e.OperationalSince != 0 || len(e.Locks) != 0 || len(e.Deposits) != 0 {
 		t.Fatalf("an entry at stake 0 kept operational fields, locks or deposits: %+v", e)
 	}
@@ -351,7 +354,7 @@ func TestStakeZeroDropsDeposits(t *testing.T) {
 }
 
 func TestGenesisDepositNotRecorded(t *testing.T) {
-	if got := AddDeposit(nil, 0, 12345); len(got) != 0 {
+	if got, err := AddDeposit(nil, 0, 12345); err != nil || len(got) != 0 {
 		t.Fatalf("AddDeposit at height 0 gives %v", got)
 	}
 	for p := int64(0); p <= 40; p++ {
@@ -411,14 +414,14 @@ func TestMaturityPrimitives(t *testing.T) {
 		t.Fatalf("CutBelow of everything: %v", got)
 	}
 	// AddDeposit sums at one height, keeps order, ignores height 0 and amount <= 0
-	got := AddDeposit(items, 30, 3)
+	got := mustAddDeposit(t, items, 30, 3)
 	if !reflect.DeepEqual(got, []HeightAmount{{10, 5}, {20, 6}, {30, 10}}) || items[2].Amount != 7 {
 		t.Fatalf("AddDeposit: %v (input %v)", got, items)
 	}
-	if got := AddDeposit(items, 40, 0); !reflect.DeepEqual(got, items) {
+	if got := mustAddDeposit(t, items, 40, 0); !reflect.DeepEqual(got, items) {
 		t.Fatalf("AddDeposit of 0: %v", got)
 	}
-	if got := AddDeposit(items, 40, 1); !reflect.DeepEqual(got, append(append([]HeightAmount(nil), items...), HeightAmount{40, 1})) {
+	if got := mustAddDeposit(t, items, 40, 1); !reflect.DeepEqual(got, append(append([]HeightAmount(nil), items...), HeightAmount{40, 1})) {
 		t.Fatalf("AddDeposit new height: %v", got)
 	}
 	// ReturnDeposit floors at 0 and drops the item at 0
@@ -484,7 +487,7 @@ func FuzzMaturity(f *testing.F) {
 			case 0:
 				dep = 1 + r.Int63n(1<<40)
 				newStake += dep
-				all[i] = AddDeposit(all[i], h, dep)
+				all[i] = mustAddDeposit(t, all[i], h, dep)
 			case 1:
 				if e.Stake > 0 {
 					newStake -= 1 + r.Int63n(e.Stake)
@@ -536,4 +539,76 @@ func FuzzMaturity(f *testing.F) {
 			}
 		}
 	})
+}
+
+func mustAddDeposit(t *testing.T, items []HeightAmount, h, amount int64) []HeightAmount {
+	t.Helper()
+	out, err := AddDeposit(items, h, amount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestAddDepositOverflowRefused (ruling R21 b): a deposit sum beyond int64 is
+// an error, never a saturated item; the input is not changed.
+func TestAddDepositOverflowRefused(t *testing.T) {
+	items := []HeightAmount{{5, math.MaxInt64 - 1}}
+	if got, err := AddDeposit(items, 5, 1); err != nil || got[0].Amount != math.MaxInt64 {
+		t.Fatalf("a sum of exactly MaxInt64: %v %v", got, err)
+	}
+	if got, err := AddDeposit(items, 5, 2); err == nil {
+		t.Fatalf("an overflowing deposit sum was accepted: %v", got)
+	}
+	if items[0].Amount != math.MaxInt64-1 {
+		t.Fatal("input changed")
+	}
+	// EntryStakeChange passes the refusal on and changes nothing
+	d, e := &Delegated{Total: 10, Stakers: 1}, &StakingEntry{Staker: [20]byte{4}, Stake: 10, Deposits: []HeightAmount{{5, math.MaxInt64 - 1}}}
+	d0, e0 := *d, *e
+	if err := EntryStakeChange(d, e, 5, 10, 2, nil); err == nil {
+		t.Fatal("EntryStakeChange accepted an overflowing deposit")
+	}
+	if !reflect.DeepEqual(*d, d0) || !reflect.DeepEqual(*e, e0) {
+		t.Fatal("a refused stake change changed the records")
+	}
+}
+
+// TestEntryStakeChangeRefusesUnreleasedLock (ruling R21 a): an entry whose
+// stake would reach 0 while a lock it holds still has a remainder at h is an
+// error (never an unreleased lock dropped); once every lock has released,
+// the stake goes to 0 and the locks go with it (R19). The remainder is
+// today's LockedRemainder.
+func TestEntryStakeChangeRefusesUnreleasedLock(t *testing.T) {
+	lock := Lock{Amount: 100, Release: 1, InitBlock: 10, Sender: [20]byte{7}, Slots: 1}
+	d := &Delegated{Total: 100, Stakers: 1}
+	e := &StakingEntry{Staker: [20]byte{6}, Stake: 100, Locks: []Lock{lock}}
+	d0, e0 := *d, *e
+	for _, h := range []int64{10, 11, 109} {
+		if err := EntryStakeChange(d, e, h, 0, 0, nil); err == nil {
+			t.Fatalf("h=%d: a stake of 0 under an unreleased lock was accepted", h)
+		}
+		if !reflect.DeepEqual(*d, d0) || !reflect.DeepEqual(*e, e0) {
+			t.Fatalf("h=%d: a refused change changed the records", h)
+		}
+	}
+	// a stake above 0 keeps its locks (the caller's)
+	if err := EntryStakeChange(d, e, 50, 60, 0, nil); err != nil || len(e.Locks) != 1 {
+		t.Fatalf("a partial unstake under a lock: %v %+v", err, e)
+	}
+	if err := EntryStakeChange(d, e, 110, 0, 0, nil); err != nil || len(e.Locks) != 0 || e.Stake != 0 {
+		t.Fatalf("an exit after the lock released: %v %+v", err, e)
+	}
+	// the remainder equals today's LockedRemainder over random locks and heights
+	r := rand.New(rand.NewSource(21))
+	for i := 0; i < 100000; i++ {
+		amount := 1 + r.Int63n(1<<uint(1+r.Intn(62)))
+		release := r.Int63n(amount + 1)
+		l := Lock{Amount: amount, Release: release, InitBlock: r.Int63n(1 << 30)}
+		h := l.InitBlock - 5 + r.Int63n(1<<uint(1+r.Intn(40)))
+		sa := StakingAccount{LockedAmount: []int64{amount}, ReleasePerBlock: []int64{release}, LockedInitBlock: []int64{l.InitBlock}}
+		if got, want := LockRemainder(l, h), sa.LockedRemainder(0, h); got != want {
+			t.Fatalf("LockRemainder(%+v, %d) = %d, today %d", l, h, got, want)
+		}
+	}
 }

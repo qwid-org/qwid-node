@@ -30,9 +30,11 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 )
 
-// addSat adds two non-negative amounts, saturating at math.MaxInt64. Within
-// MaxTotalSupply no sum of a list reaches it (at most 37 items, each below
-// 2^58); the saturation only keeps a corrupt input from wrapping.
+// addSat adds two non-negative amounts, saturating at math.MaxInt64. Used
+// only where saturation is exact or a view (ruling R21 b): EntrySteps' sums
+// u_j (max(0, S - u) is the same for every u >= S, and S <= MaxInt64) and
+// MaturedAt's unmatured sum (a view: floored at 0 anyway). A stored amount
+// is never saturated - AddDeposit refuses an overflow.
 func addSat(a, b int64) int64 {
 	if s, ok := common.AddInt64Checked(a, b); ok {
 		return s
@@ -57,21 +59,44 @@ func CutBelow(items []HeightAmount, h int64) []HeightAmount {
 // AddDeposit returns deposits with amount added at height (amounts at one
 // height summed, the list kept height-ascending). A height <= 0 or an amount
 // <= 0 adds nothing: genesis stake (height 0) has no deposit item (B3, ruling
-// R4). A new slice.
-func AddDeposit(deposits []HeightAmount, height, amount int64) []HeightAmount {
+// R4). A sum beyond int64 is an error (ruling R21 b; unreachable within
+// MaxTotalSupply < 2^58), the input unchanged. A new slice.
+func AddDeposit(deposits []HeightAmount, height, amount int64) ([]HeightAmount, error) {
 	out := append([]HeightAmount(nil), deposits...)
 	if height <= 0 || amount <= 0 {
-		return out
+		return out, nil
 	}
 	i := sort.Search(len(out), func(i int) bool { return out[i].Height >= height })
 	if i < len(out) && out[i].Height == height {
-		out[i].Amount = addSat(out[i].Amount, amount)
-		return out
+		sum, ok := common.AddInt64Checked(out[i].Amount, amount)
+		if !ok {
+			return nil, fmt.Errorf("the deposit at height %d leaves int64 (%d + %d)", height, out[i].Amount, amount)
+		}
+		out[i].Amount = sum
+		return out, nil
 	}
 	out = append(out, HeightAmount{})
 	copy(out[i+1:], out[i:])
 	out[i] = HeightAmount{Height: height, Amount: amount}
-	return out
+	return out, nil
+}
+
+// LockRemainder is what lock l still holds at height: today's
+// StakingAccount.LockedRemainder on the record's fields (Amount - age *
+// Release, 0 once the age reaches ceil(Amount / Release); everything for a
+// lock made at or after height, or without a release).
+func LockRemainder(l Lock, height int64) int64 {
+	if l.Amount <= 0 {
+		return 0
+	}
+	age := height - l.InitBlock
+	if age <= 0 || l.Release <= 0 {
+		return l.Amount
+	}
+	if age > (l.Amount-1)/l.Release {
+		return 0
+	}
+	return l.Amount - age*l.Release
 }
 
 // ReturnDeposit takes r back out of the deposit at initBlock (a voided
@@ -198,6 +223,13 @@ func MaturedAt(total int64, schedule []HeightAmount, p int64) int64 {
 // delta of e's steps into d's schedule, d.Total += dS, d.Stakers += the
 // change of [S_e > 0].
 //
+// e.Locks are the entry's locks as the operation leaves them (the caller
+// removes a voided lock and adds a new one before the call). An entry whose
+// stake would become 0 while one of them still holds a remainder at h
+// (LockRemainder > 0) is refused (ruling R21 a; unreachable - an unstake
+// cannot take locked stake, and a void returns the remainder and removes the
+// lock): an unreleased lock is never dropped silently.
+//
 // An entry whose stake becomes 0 is left in the canonical form of an entry
 // without stake (ruling R19, the value domain): no deposits, NO LOCKS, accPaid
 // 0, not operational, operationalSince 0 - its rewards and its pacing memory
@@ -213,6 +245,13 @@ func EntryStakeChange(d *Delegated, e *StakingEntry, h, newStake, deposit int64,
 	if newStake < 0 || deposit < 0 || h < 0 {
 		return fmt.Errorf("stake change at %d to %d with a deposit of %d", h, newStake, deposit)
 	}
+	if newStake == 0 {
+		for i, l := range e.Locks {
+			if r := LockRemainder(l, h); r > 0 {
+				return fmt.Errorf("stake change at %d to 0 under lock %d, which still holds %d", h, i, r)
+			}
+		}
+	}
 	nd, ne := *d, *e
 	if err := Settle(&nd, &ne); err != nil {
 		return err
@@ -225,7 +264,10 @@ func EntryStakeChange(d *Delegated, e *StakingEntry, h, newStake, deposit int64,
 		}
 	}
 	oldSteps := EntrySteps(e.Stake, oldDeposits)
-	deposits := AddDeposit(oldDeposits, h, deposit)
+	deposits, err := AddDeposit(oldDeposits, h, deposit)
+	if err != nil {
+		return err
+	}
 	for _, r := range returned {
 		deposits = ReturnDeposit(deposits, r.Height, r.Amount)
 	}

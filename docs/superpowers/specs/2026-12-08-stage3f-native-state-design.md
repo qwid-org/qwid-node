@@ -629,11 +629,18 @@ account drops to 0 while `rem` or `unsettled` is non-zero, they wait in the reco
 and the next reward; the amount (below `stakers`+1 base units in practice, section "Known limits") stays
 inside the supply through `unsettled`.
 
-Bounds. Every amount that reaches Distribute or credit is MINTED coin (`AttestationSettlement.Minted`
-and its parts; fees are never paid out, 5.2), so the sum of all D over the life of the chain is below
-`MaxTotalSupply` < 2^58; total_n >= 1 when Distribute runs, so acc < 2^58 x 2^64 = 2^122; rem < total_n x 2^64 + stakers x
-2^64 < 2^123; num < 2^123; S x (acc - accPaid) < 2^58 x 2^122 = 2^180. u128 holds `acc` and `rem`; the
-products need the wider type.
+Bounds (units: `acc` in 2^-64 base units per base unit of stake; `rem` and S x (acc - accPaid) in 2^-64
+base units; everything else in base units). Every amount that reaches Distribute or credit is MINTED coin
+(`AttestationSettlement.Minted` and its parts; fees are never paid out, 5.2), so the sum of all D over the
+life of the chain is below `MaxTotalSupply` < 2^58, and `unsettled` < 2^58. Right after a Distribute
+rem = num mod total_n < total_n < 2^58; a Settle adds r mod 2^64 < 2^64 only when S_e > 0 and
+accPaid_e < acc and then sets accPaid_e = acc, so between two Distributes each entry that held stake at the
+last one adds at most once: rem < total_b + stakers_b x 2^64 < 2^97 (total_b, stakers_b of the last
+Distribute; in value below stakers_b + 1 base units). num < 2^58 x 2^64 + 2^97 < 2^123. Each Distribute
+adds floor(num / total) <= D x 2^64 + 1 + 2^64 to acc (stakers_b <= total_b: every staker holds at least
+one base unit), so over B Distributes acc < 2^122 + B x (2^64 + 1) < 2^123 for B < 2^57 (one a block,
+~4.6 x 10^10 years). S x (acc - accPaid) < 2^58 x 2^123 = 2^181, its whole part at most `unsettled`.
+u128 holds `acc` and `rem`; the products need the wider type (`account.u192`).
 
 #### 5.2 Paying a block (`blocks.payBlockRewards`)
 
@@ -666,11 +673,36 @@ credit(e, x): rewards_e += x   (x = 0 is a no-op; x > 0 creates the entry if abs
 - The stake used is the stake AFTER the block's transactions, as today (`distributeReward` reads the
   post-transaction balances): rewards are paid at the end of `ProcessBlockTransfers`.
 
-What a staker receives against today, with K = paid blocks and J = settlements in the account over the
-period: at least today's amount minus 1 base unit per own settlement, at most today's plus K (today's
-per-block floors) plus the share of `rem`; the operator receives its cut exactly and no longer the
-per-block rounding remainder (below `stakers` base units a block). The parity simulation (Testing) pins
-these bounds.
+What a staker s receives against today (ruling R22). Over the Distributes b = 1..N of its account, with
+S_b the stake of s and T_b the total at Distribute b (both after the block's transactions, as today's
+`distributeReward` reads them) and rem_b the rem that Distribute b leaves (rem_b < T_b, rem_0 = 0), the
+3F amount new_s (settled + accrued + withdrawn, the operator's cuts not counted) and today's old_s satisfy
+
+```
+old_s - n_s - ceil((Drift_s + B_s) / 2^64)  <=  new_s  <=  old_s + K_s + ceil((F_s + Drift_s) / 2^64)
+
+n_s     = the intervals of constant stake > 0 of s closed by a Settle or by the read (each floors once)
+K_s     = the Distributes at which s held stake (today floors once per paid block)
+F_s     = sum_b S_b x F_b / T_b       F_b = the fractions (r mod 2^64) settlements put into rem since
+                                      Distribute b-1: the share of rem s receives (D9)
+Drift_s = sum_{b<N} rem_b x |S_{b+1}/T_{b+1} - S_b/T_b|    the drift of rem across a change of s's share
+B_s     = rem_N x S_N / T_N   (< S_N)                       what still waits in rem at the read
+```
+
+(F_s, Drift_s, B_s in 2^-64 base units.) Derivation: the 3F amount before its floors is exactly
+sum_b S_b x (acc_b - acc_{b-1}) = sum_b S_b x (D_b x 2^64 + rem_{b-1} + F_b - rem_b) / T_b
+= 2^64 x E_s + F_s + sum_{b<N} rem_b (S_{b+1}/T_{b+1} - S_b/T_b) - B_s, with E_s = sum_b D_b S_b / T_b
+the exact pro-rata share; today pays floor(D_b S_b / T_b) per block (old_s in (E_s - K_s, E_s]) and 3F
+floors once per interval (new_s in (real - n_s, real]). The drift term: each change of s's share
+between two consecutive Distributes moves s by less than |S_{b+1} T_b - S_b T_{b+1}| / (T_{b+1} x 2^64)
+<= T_b / 2^64 < 2^-6 base unit; when only the total moves (S_{b+1} = S_b = S) by less than
+S x |T_b - T_{b+1}| / (T_{b+1} x 2^64), which is below S / 2^64 unless the total falls to half or less.
+No precondition on the magnitudes. So: at least today's amount minus 1 base unit per own settlement
+(and the drift, below a base unit for fewer than 2^6 share changes), at most today's plus K (today's
+per-block floors) plus the share of `rem` plus the drift; the operator receives its cut exactly and no
+longer the per-block rounding remainder (below `stakers` base units a block). The sum minted is equal
+exactly. The parity simulation (Testing; `blocks.TestRewardParityWithPerBlockPayout`, small and
+realistic magnitudes, and `FuzzRewardParity`) pins this bound per staker after every check.
 
 #### 5.3 Withdrawal and the in-block check
 

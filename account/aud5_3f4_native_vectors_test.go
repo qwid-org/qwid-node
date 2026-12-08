@@ -223,7 +223,7 @@ type rawMat struct {
 }
 
 func maturityHistory() []rawMat {
-	return []rawMat{
+	h := []rawMat{
 		{"stake", 0, 0, 1000, 1000, 0, 0},  // genesis stake: no deposit item
 		{"stake", 1, 10, 500, 500, 0, 0},   // a deposit
 		{"stake", 1, 11, 800, 300, 0, 0},   // another, at the next height
@@ -236,6 +236,16 @@ func maturityHistory() []rawMat {
 		{"stake", 2, 60, 1300, 100, 0, 0}, // the cut at 60 drops the deposit at 12 (<= 60-1-36)
 		{"stake", 0, 100, 1101, 1, 0, 0},
 	}
+	// 40 consecutive stakes of entry 0 at heights 200..239 (deposit k+1 at
+	// 200+k): the schedule reaches the full maxMaturityItems = W+1 = 37
+	// items at 236 (heights 200..236); at 237 the cut drops 200 = h-1-W and
+	// keeps 201 = h-W, still 37 items; MaturedAt is recorded across it.
+	stake := int64(1101)
+	for k := int64(0); k < 40; k++ {
+		stake += k + 1
+		h = append(h, rawMat{"stake", 0, 200 + k, stake, k + 1, 0, 0})
+	}
+	return h
 }
 
 func applyMat(d *account.Delegated, es []account.StakingEntry, m rawMat) error {
@@ -291,6 +301,7 @@ func checkMaturitySection(t *testing.T, sec maturitySection) {
 	}
 	var d account.Delegated
 	es := matEntries()
+	full := 0
 	for i, st := range sec.Steps {
 		m := rawMat{op: st.Op, entry: st.Entry, h: parseI64(t, st.Height), newStake: parseI64(t, st.NewStake), deposit: parseI64(t, st.Deposit)}
 		if len(st.Returned) == 1 {
@@ -304,9 +315,28 @@ func checkMaturitySection(t *testing.T, sec maturitySection) {
 			t.Fatalf("maturity step %d differs from the file", i)
 		}
 		// the stored bytes decode to what was encoded
-		if _, err := account.DecodeDelegated(unhex(t, del)); err != nil && del != "" {
+		got, err := account.DecodeDelegated(unhex(t, del))
+		if err != nil {
 			t.Fatalf("maturity step %d: delegated does not decode: %v", i, err)
 		}
+		if len(got.Schedule) > int(common.MinNumberOfBlocksInStake)+1 {
+			t.Fatalf("maturity step %d: a schedule of %d items", i, len(got.Schedule))
+		}
+		// the full schedule and the cut at its edge
+		if m.h == 236 || m.h == 237 {
+			first := m.h - common.MinNumberOfBlocksInStake
+			if m.h == 236 {
+				first = 200
+			}
+			if len(got.Schedule) != int(common.MinNumberOfBlocksInStake)+1 || got.Schedule[0].Height != first ||
+				got.Schedule[len(got.Schedule)-1].Height != m.h {
+				t.Fatalf("maturity step at %d: schedule %v, want the 37 heights %d..%d", m.h, got.Schedule, first, m.h)
+			}
+			full++
+		}
+	}
+	if full != 2 {
+		t.Fatal("no step with the full 37-item schedule and its cut")
 	}
 }
 
@@ -514,7 +544,9 @@ func generateBreaksSection() breaksSection {
 	M := common.RecoveryCommitMaturityBlocks
 	sec := breaksSection{Comment: "design 7.1 (ruling R8): a pending policy and a pending commitment pair set at t are voided iff a break b " +
 		"with t <= b <= t + M - 1 exists, M = 60480 (VoidedByBreak); the account is then read normalised at read_height " +
-		"(voided groups dropped, a matured pair promoted): policy_pending and the commitments after it."}
+		"(voided groups dropped, a matured pair promoted): policy_pending and the commitments after it. " +
+		"Readers pass the breaks list as of the state they read (every break recorded up to that state's height); " +
+		"the predicate applies a break of the list whatever the read height - read_height only decides the promotion of a matured pair."}
 	tp := int64(1000)
 	lists := [][]int64{{}}
 	for _, o := range []int64{-1, 0, 1, M - 2, M - 1, M, M + 1} {

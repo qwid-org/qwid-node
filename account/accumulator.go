@@ -12,16 +12,30 @@ package account
 //
 // Invariant: unsettled*2^64 == sum over entries of S_e*(acc - accPaid_e) + rem.
 //
-// Bounds (no reachable state leaves them; design 5.1): every amount that
-// reaches Distribute or Credit is minted coin, so the sum of all D over the
-// life of the chain is below MaxTotalSupply < 2^58; total >= 1 when
-// Distribute runs, so acc < 2^58 * 2^64 = 2^122; rem < total + (settlements
-// since the last Distribute) * 2^64 < 2^123; num < 2^123; the product
-// S*(acc - accPaid) < 2^58 * 2^122 = 2^180 (a 192-bit intermediate, u192),
-// and its whole part is at most unsettled < 2^58. Every step range-checks its
-// result anyway and returns an error instead of wrapping (a block error that
-// no reachable state produces); a function that returns an error changes
-// nothing.
+// Bounds (no reachable state leaves them; design 5.1). Units: acc in
+// 2^-64 base units per base unit of stake, rem and S*(acc - accPaid) in
+// 2^-64 base units, every other amount in base units.
+//   - Every amount that reaches Distribute or Credit is minted coin, so the
+//     sum of all D over the life of the chain is below MaxTotalSupply < 2^58,
+//     and unsettled <= that sum < 2^58.
+//   - rem: right after a Distribute rem = num mod total < total < 2^58. A
+//     Settle adds r mod 2^64 < 2^64, and only when S_e > 0 and accPaid_e <
+//     acc, after which accPaid_e = acc: between two Distributes each entry
+//     that held stake at the last one adds at most once (an entry that joins
+//     later starts at accPaid = acc). So rem < total_b + stakers_b * 2^64
+//     <= 2^58 + 2^32 * 2^64 < 2^97 (total_b, stakers_b of the last
+//     Distribute; in value below stakers_b + 1 base units).
+//   - num = D*2^64 + rem < 2^58 * 2^64 + 2^97 < 2^123.
+//   - acc: each Distribute adds floor(num / total) <= D*2^64 + rem / total,
+//     and rem / total < 1 + stakers_b * 2^64 / total_b <= 1 + 2^64 (each
+//     staker holds at least one base unit: stakers_b <= total_b). Over B
+//     Distributes acc < 2^58 * 2^64 + B * (2^64 + 1) < 2^123 for B < 2^57
+//     (one a block: ~4.6e10 years at 10 s).
+//   - S*(acc - accPaid) < 2^58 * 2^123 = 2^181 (a 192-bit intermediate,
+//     u192); its whole part is at most unsettled < 2^58 (the invariant).
+// u128 holds acc and rem. Every step range-checks its result anyway and
+// returns an error instead of wrapping (a block error that no reachable
+// state produces); a function that returns an error changes nothing.
 
 import (
 	"errors"

@@ -225,37 +225,40 @@ func mulDivCeil128(a, b, c int64) (int64, bool) {
 // offered into pool p. Into an empty pool (no shares and no reserves) the
 // pool gets Z = isqrt(c*k) shares, of which the provider gets z = Z -
 // common.DexMinimumLiquidity (refused unless Z > DexMinimumLiquidity) and
-// takes c and k; the pool after is {c, k, z + DexMinimumLiquidity}. Into a
+// takes c and k; the pool's shares grow by zPool = z + DexMinimumLiquidity
+// (the locked units), so the pool after is {c, k, zPool}. Into a
 // pool with shares z = min(c*Z/C, k*Z/K) (refused unless z >= 1) and only
 // c' = ceil(z*C/Z) <= c coins and k' = ceil(z*K/Z) <= k tokens are taken;
-// the pool after is {C + c', K + k', Z + z}. ok is false - a skip of the
+// the pool after is {C + c', K + k', Z + zPool}, zPool = z. The caller
+// credits z to the provider and adds zPool to the pool's shares (ruling R21
+// c: both are returned, nobody re-derives the locked units). ok is false - a skip of the
 // order, never a block error and never a panic - for a side <= 0 (refused in
 // Verify from Task 20, ruling R9), a pool with shares but an empty side or
 // with reserves but no shares (no reachable state), and any result outside
 // int64.
-func mintShares(c, k int64, p account.Pool) (z, cTaken, kTaken int64, ok bool) {
+func mintShares(c, k int64, p account.Pool) (z, zPool, cTaken, kTaken int64, ok bool) {
 	if c <= 0 || k <= 0 || p.CoinPool < 0 || p.TokenPool < 0 || p.TotalShares < 0 {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	if p.TotalShares == 0 {
 		if p.CoinPool != 0 || p.TokenPool != 0 {
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, false
 		}
 		z0 := isqrt128(bits.Mul64(uint64(c), uint64(k))) // < 2^63: c, k < 2^63
 		if z0 <= uint64(common.DexMinimumLiquidity) {
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, false
 		}
-		return int64(z0) - common.DexMinimumLiquidity, c, k, true
+		return int64(z0) - common.DexMinimumLiquidity, int64(z0), c, k, true
 	}
 	C, K, Z := p.CoinPool, p.TokenPool, p.TotalShares
 	if C <= 0 || K <= 0 {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	z1, _, ok1 := mulDivFloor128(c, Z, C)
 	z2, _, ok2 := mulDivFloor128(k, Z, K)
 	switch {
 	case !ok1 && !ok2:
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	case !ok1:
 		z = z2
 	case !ok2:
@@ -264,23 +267,23 @@ func mintShares(c, k int64, p account.Pool) (z, cTaken, kTaken int64, ok bool) {
 		z = min(z1, z2)
 	}
 	if z < 1 {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	cTaken, okc := mulDivCeil128(z, C, Z)
 	kTaken, okk := mulDivCeil128(z, K, Z)
 	if !okc || !okk {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	if _, ok := common.AddInt64Checked(C, cTaken); !ok {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	if _, ok := common.AddInt64Checked(K, kTaken); !ok {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	if _, ok := common.AddInt64Checked(Z, z); !ok {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, false
 	}
-	return z, cTaken, kTaken, true
+	return z, z, cTaken, kTaken, true
 }
 
 // burnShares prices operation 5 (remove liquidity) of z shares from pool p:

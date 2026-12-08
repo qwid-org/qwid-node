@@ -4,7 +4,7 @@ package blocks
 // today's per-block payout. refDistributeReward is today's distributeReward
 // (processBlock.go) copied verbatim but for its four state accessors, which
 // read and write a plain map here. Over a seeded run of stakes, unstakes,
-// third-party stakes, operator percentages 0..500, attester payouts with
+// third-party stakes, exits, operator percentages, attester payouts with
 // perMille 0 and withdrawals, both payouts run side by side and:
 //
 //   - per delegated account and block, EXACTLY: sum of the 3F entries'
@@ -15,21 +15,31 @@ package blocks
 //     rest - sum(floor(rest * S_i / T)), which is < (stakers with stake);
 //   - per staker s, its stake-share of the rewards (everything but the
 //     operator credits), old_s today and new_s in 3F (settled + accrued +
-//     withdrawn), satisfies
-//         old_s - n_s  <=  new_s  <=  old_s + K_s + ceil(F_n / 2^64)
-//     where n_s = the intervals of constant stake s had with stake > 0 that
-//     a Settle or the final read closed (each floors once, design 5.1),
-//     K_s = the paid blocks during which s had stake (today floors once per
-//     block), F_n = the sum of the fractions (r mod 2^64) that settlements
-//     of s's account put into rem (the share of rem the design moves to the
-//     stakers). The bound holds when sum over paid blocks of S_s and of the
-//     account total stay below 2^64 (the drift of rem across a change of
-//     the total is then below one unit); the run asserts that precondition.
+//     withdrawn), satisfies design 5.2's bound (ruling R22)
+//         old_s - n_s - ceil((Drift_s + B_s) / 2^64)
+//             <=  new_s  <=  old_s + K_s + ceil((F_s + Drift_s) / 2^64)
+//     with, over the Distributes b = 1..N of s's account (stake S_b of s
+//     and total T_b at Distribute b, rem_b the rem it leaves, rem_b < T_b):
+//       n_s     the closures of an interval of s with stake > 0 (a Settle,
+//               or the final read: each floors once);
+//       K_s     the Distributes at which s held stake (today floors once per
+//               paid block);
+//       F_s     = sum_b S_b * F_b / T_b, F_b the fractions settlements put
+//               into rem since Distribute b-1 (the share of rem, D9);
+//       Drift_s = sum_{b<N} rem_b * |S_{b+1}/T_{b+1} - S_b/T_b|: the drift of
+//               rem across a change of s's share - each change moves s by
+//               less than T_b/2^64 base unit (< 2^-6), and by less than
+//               S*|T_b - T_{b+1}|/(T_{b+1} * 2^64) when only the total moved;
+//       B_s     = rem_N * S_N / T_N < S_N: what still waits in rem;
+//     F_s, Drift_s and B_s in 2^-64 base units, summed with ceilings (an
+//     over-estimate of at most one 2^-64 unit per term). No precondition on
+//     the magnitudes;
 //   - minted == sum over accounts of (rewards + unsettled) + withdrawn, on
 //     both sides, at every block (the supply equation's reward term).
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"math/rand"
 	"os"
@@ -108,11 +118,18 @@ func refDistributeReward(st *refState, amount int64, operator [common.AddressLen
 	return 0, pay(operator[:], rest)
 }
 
-// newAccount3F is the 3F state of one delegated account.
+// newAccount3F is the 3F state of one delegated account and the bound's
+// per-account history: remPrev = rem_b and totalPrev = T_b of the last
+// Distribute (rem_0 = 0, none yet: totalPrev 0).
 type newAccount3F struct {
-	d       account.Delegated
-	entries map[[common.AddressLength]byte]*account.StakingEntry
-	fracSum *big.Int // F_n: fractions settlements put into rem
+	d         account.Delegated
+	entries   map[[common.AddressLength]byte]*account.StakingEntry
+	remPrev   *big.Int
+	totalPrev int64
+}
+
+func newNewAccount3F() *newAccount3F {
+	return &newAccount3F{entries: map[[common.AddressLength]byte]*account.StakingEntry{}, remPrev: new(big.Int)}
 }
 
 func (a *newAccount3F) entry(s [common.AddressLength]byte) *account.StakingEntry {
@@ -124,19 +141,19 @@ func (a *newAccount3F) entry(s [common.AddressLength]byte) *account.StakingEntry
 	return e
 }
 
-// settleCounted runs Settle and adds the fraction it put into rem to F_n.
-func (a *newAccount3F) settleCounted(t testing.TB, e *account.StakingEntry) {
-	before := u128Big(a.d.Rem)
-	if err := account.Settle(&a.d, e); err != nil {
-		t.Fatal(err)
-	}
-	a.fracSum.Add(a.fracSum, new(big.Int).Sub(u128Big(a.d.Rem), before))
-}
-
 func u128Big(u account.U128) *big.Int {
 	b := new(big.Int).SetUint64(u.Hi)
 	b.Lsh(b, 64)
 	return b.Or(b, new(big.Int).SetUint64(u.Lo))
+}
+
+// ceilDivBig is ceil(a / b) for a >= 0, b > 0.
+func ceilDivBig(a, b *big.Int) *big.Int {
+	q, r := new(big.Int).QuoRem(a, b, new(big.Int))
+	if r.Sign() != 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	return q
 }
 
 // pay3F is design 5.2's pay(n, amount, operator, perMille).
@@ -165,40 +182,71 @@ type stakerTrack struct {
 	oldOp, newOp  int64 // operator credits (today: cut + remainder; 3F: cut)
 	withdrawnOld  int64
 	withdrawnNew  int64
-	intervals     int64 // n_s
-	paidWithStake int64 // K_s
-	stakeBlockSum *big.Int
-	stakedNow     bool
+	intervals     int64    // n_s without the final read
+	settles       int64    // every Settle of the entry (stake changes, withdrawals)
+	paidWithStake int64    // K_s
+	prevS         int64    // S_b at the account's last Distribute
+	frac          *big.Int // F_s, 2^-64 units
+	drift         *big.Int // Drift_s, 2^-64 units
 }
+
+// simConfig: the magnitudes of a parity run.
+type simConfig struct {
+	accounts, stakers int
+	opsMax            int                      // staking ops per block: 0..opsMax-1
+	stakeIn           func(r *rand.Rand) int64 // a fresh stake
+	reward            func(r *rand.Rand) int64 // minted per block
+	perMille          func(r *rand.Rand) int64 // the producer's percentage
+	maxTotal          int64                    // a staking op never takes an account above it
+}
+
+// smallConfig: the stakes, rewards and percentages of the original run.
+var smallConfig = simConfig{accounts: 3, stakers: 8, opsMax: 3,
+	stakeIn:  func(r *rand.Rand) int64 { return 1 + r.Int63n(1<<uint(1+r.Intn(30))) },
+	reward:   func(r *rand.Rand) int64 { return 1 + r.Int63n(5_000_000_000) },
+	perMille: func(r *rand.Rand) int64 { return r.Int63n(501) },
+	maxTotal: math.MaxInt64 / 4}
+
+// realisticConfig (ruling R22): stakes 2^40..2^56 base units, ~4.14e9
+// minted per block (41.4 QWD), the producer at per mille 200, two delegated
+// accounts within MaxTotalSupply.
+var realisticConfig = simConfig{accounts: 2, stakers: 6, opsMax: 5,
+	stakeIn:  func(r *rand.Rand) int64 { return 1<<40 + r.Int63n(1<<56-1<<40+1) },
+	reward:   func(r *rand.Rand) int64 { return 4_140_000_000 - 50_000 + r.Int63n(100_001) },
+	perMille: func(r *rand.Rand) int64 { return 200 },
+	maxTotal: common.MaxTotalSupply / 2}
 
 type paritySim struct {
 	t         testing.TB
 	r         *rand.Rand
+	cfg       simConfig
 	old       []*refState
 	new3F     []*newAccount3F
 	stakers   [][common.AddressLength]byte
 	operators [][common.AddressLength]byte // operator of account i (always staked)
 	track     []map[[common.AddressLength]byte]*stakerTrack
-	totalSum  []*big.Int // sum over paid blocks of T_n
 	minted    int64
 	withOld   int64
 	withNew   int64
 	h         int64
+	// observed: the largest deviation of a staker in each direction, and the
+	// allowance of that staker when it was seen
+	worstUp, worstDown           int64
+	worstUpAllow, worstDownAllow int64
 }
 
-func newParitySim(t testing.TB, seed int64, accounts, stakers int) *paritySim {
-	s := &paritySim{t: t, r: rand.New(rand.NewSource(seed))}
-	for i := 0; i < stakers; i++ {
+func newParitySim(t testing.TB, seed int64, cfg simConfig) *paritySim {
+	s := &paritySim{t: t, r: rand.New(rand.NewSource(seed)), cfg: cfg}
+	for i := 0; i < cfg.stakers; i++ {
 		s.stakers = append(s.stakers, [common.AddressLength]byte{0x7e, byte(i)})
 	}
-	for n := 0; n < accounts; n++ {
+	for n := 0; n < cfg.accounts; n++ {
 		s.old = append(s.old, &refState{stakes: map[[common.AddressLength]byte]int64{}, rewards: map[[common.AddressLength]byte]int64{}})
-		s.new3F = append(s.new3F, &newAccount3F{entries: map[[common.AddressLength]byte]*account.StakingEntry{}, fracSum: new(big.Int)})
+		s.new3F = append(s.new3F, newNewAccount3F())
 		s.track = append(s.track, map[[common.AddressLength]byte]*stakerTrack{})
-		s.totalSum = append(s.totalSum, new(big.Int))
-		op := s.stakers[n%stakers]
+		op := s.stakers[n%cfg.stakers]
 		s.operators = append(s.operators, op)
-		s.setStake(n, op, 1+s.r.Int63n(1<<30))
+		s.setStake(n, op, cfg.stakeIn(s.r))
 	}
 	return s
 }
@@ -206,7 +254,7 @@ func newParitySim(t testing.TB, seed int64, accounts, stakers int) *paritySim {
 func (s *paritySim) tr(n int, a [common.AddressLength]byte) *stakerTrack {
 	x := s.track[n][a]
 	if x == nil {
-		x = &stakerTrack{stakeBlockSum: new(big.Int)}
+		x = &stakerTrack{frac: new(big.Int), drift: new(big.Int)}
 		s.track[n][a] = x
 	}
 	return x
@@ -218,11 +266,17 @@ func (s *paritySim) setStake(n int, a [common.AddressLength]byte, newStake int64
 	s.h++
 	na := s.new3F[n]
 	e := na.entry(a)
+	if other := na.d.Total - e.Stake; newStake > s.cfg.maxTotal-other {
+		newStake = s.cfg.maxTotal - other
+	}
+	if newStake < 0 || (a == s.operators[n] && newStake < 1) {
+		return // the operator keeps stake
+	}
 	tr := s.tr(n, a)
 	if e.Stake > 0 {
 		tr.intervals++ // the Settle below closes an interval with stake
 	}
-	before := u128Big(na.d.Rem)
+	tr.settles++
 	dep := int64(0)
 	if newStake > e.Stake {
 		dep = newStake - e.Stake
@@ -230,9 +284,7 @@ func (s *paritySim) setStake(n int, a [common.AddressLength]byte, newStake int64
 	if err := account.EntryStakeChange(&na.d, e, s.h, newStake, dep, nil); err != nil {
 		s.t.Fatal(err)
 	}
-	na.fracSum.Add(na.fracSum, new(big.Int).Sub(u128Big(na.d.Rem), before))
 	s.old[n].stakes[a] = newStake
-	tr.stakedNow = newStake > 0
 }
 
 // withdraw takes x from a's rewards in account n on both sides.
@@ -247,34 +299,56 @@ func (s *paritySim) withdraw(n int, a [common.AddressLength]byte) {
 		return
 	}
 	x := 1 + s.r.Int63n(avail)
+	tr := s.tr(n, a)
 	if e.Stake > 0 {
-		s.tr(n, a).intervals++
+		tr.intervals++
 	}
-	before := u128Big(na.d.Rem)
+	tr.settles++
 	if err := account.WithdrawSettled(&na.d, e, x); err != nil {
 		s.t.Fatal(err)
 	}
-	na.fracSum.Add(na.fracSum, new(big.Int).Sub(u128Big(na.d.Rem), before))
 	st.rewards[a] -= x
-	s.tr(n, a).withdrawnOld += x
-	s.tr(n, a).withdrawnNew += x
+	tr.withdrawnOld += x
+	tr.withdrawnNew += x
 	s.withOld += x
 	s.withNew += x
 }
 
-// noteDistribute records K_s and the drift sums of a paid block of n.
+// noteDistribute records, before Distribute b of account n, K_s, F_s and
+// the drift of rem_{b-1} across the change of every staker's share.
 func (s *paritySim) noteDistribute(n int) {
-	s.totalSum[n].Add(s.totalSum[n], big.NewInt(s.new3F[n].d.Total))
-	for a, e := range s.new3F[n].entries {
+	na := s.new3F[n]
+	T := big.NewInt(na.d.Total)
+	fb := new(big.Int).Sub(u128Big(na.d.Rem), na.remPrev) // F_b: rem now - rem_{b-1}
+	if fb.Sign() < 0 {
+		s.t.Fatalf("account %d: rem fell between two Distributes", n)
+	}
+	for a, e := range na.entries {
+		tr := s.tr(n, a)
+		S := big.NewInt(e.Stake)
 		if e.Stake > 0 {
-			tr := s.tr(n, a)
 			tr.paidWithStake++
-			tr.stakeBlockSum.Add(tr.stakeBlockSum, big.NewInt(e.Stake))
+			tr.frac.Add(tr.frac, ceilDivBig(new(big.Int).Mul(S, fb), T))
 		}
+		if na.totalPrev > 0 && na.remPrev.Sign() > 0 {
+			// rem_{b-1} * |S_b/T_b - S_{b-1}/T_{b-1}|
+			tp := big.NewInt(na.totalPrev)
+			diff := new(big.Int).Sub(new(big.Int).Mul(S, tp), new(big.Int).Mul(big.NewInt(tr.prevS), T))
+			diff.Abs(diff)
+			tr.drift.Add(tr.drift, ceilDivBig(new(big.Int).Mul(na.remPrev, diff), new(big.Int).Mul(tp, T)))
+		}
+		tr.prevS = e.Stake
 	}
 }
 
-// payOld/payNew one amount into account n with operator op and perMille.
+// afterDistribute keeps rem_b and T_b.
+func (s *paritySim) afterDistribute(n int, total int64) {
+	na := s.new3F[n]
+	na.remPrev = u128Big(na.d.Rem)
+	na.totalPrev = total
+}
+
+// pay one amount into account n with operator op and perMille on both sides.
 func (s *paritySim) pay(n int, amount int64, op [common.AddressLength]byte, perMille int64, producer bool) (leftOld, leftNew int64) {
 	st := s.old[n]
 	before := map[[common.AddressLength]byte]int64{}
@@ -306,36 +380,42 @@ func (s *paritySim) pay(n int, amount int64, op [common.AddressLength]byte, perM
 		}
 		return leftOld, amount
 	}
+	total := na.d.Total
 	s.noteDistribute(n)
 	s.tr(n, op).newOp += pay3F(s.t, na, amount, op, perMille)
+	s.afterDistribute(n, total)
 	return leftOld, 0
 }
 
-// block runs one block: random staking operations and withdrawals, then
-// the attester payees (perMille 0, signer a staker of the account), then
-// the producer.
+// block runs one block: random staking operations, exits and withdrawals,
+// then the attester payees (perMille 0, signer a staker of the account),
+// then the producer.
 func (s *paritySim) block() {
 	r := s.r
-	for k := r.Intn(3); k > 0; k-- {
+	for k := r.Intn(s.cfg.opsMax); k > 0; k-- {
 		n := r.Intn(len(s.old))
 		a := s.stakers[r.Intn(len(s.stakers))]
 		cur := s.old[n].stakes[a]
-		switch op := r.Intn(4); {
+		min := int64(0) // the operator keeps stake
+		if a == s.operators[n] {
+			min = 1
+		}
+		switch op := r.Intn(5); {
 		case op == 0 || cur == 0: // stake, or a third party staking into a's entry
-			s.setStake(n, a, cur+1+r.Int63n(1<<uint(1+r.Intn(30))))
-		case op == 1: // unstake (the operator keeps one unit)
-			min := int64(0)
-			if a == s.operators[n] {
-				min = 1
-			}
+			s.setStake(n, a, cur+s.cfg.stakeIn(r))
+		case op == 1: // unstake part
 			if cur > min {
 				s.setStake(n, a, min+r.Int63n(cur-min))
 			}
+		case op == 2: // a new stake level (up or down)
+			s.setStake(n, a, max(min, s.cfg.stakeIn(r)))
+		case op == 3 && min == 0 && r.Intn(4) == 0: // an exit
+			s.setStake(n, a, 0)
 		default:
 			s.withdraw(n, a)
 		}
 	}
-	reward := 1 + r.Int63n(5_000_000_000)
+	reward := s.cfg.reward(r)
 	s.minted += reward
 	producerN := r.Intn(len(s.old))
 	producerAmountOld, producerAmountNew := reward, reward
@@ -365,7 +445,7 @@ func (s *paritySim) block() {
 		producerAmountOld += lo
 		producerAmountNew += ln
 	}
-	perMille := r.Int63n(501)
+	perMille := s.cfg.perMille(r)
 	lo, ln := s.pay(producerN, producerAmountNew, s.operators[producerN], perMille, true)
 	if lo != 0 || ln != 0 || producerAmountOld != producerAmountNew {
 		s.t.Fatalf("producer left %d / %d", lo, ln)
@@ -402,31 +482,61 @@ func (s *paritySim) checkBlock() {
 	}
 }
 
-// checkStakers: the per-staker bound and the operators' credits.
+// checkStakers: the per-staker bound of design 5.2 (ruling R22).
 func (s *paritySim) checkStakers() {
-	limit := new(big.Int).Lsh(big.NewInt(1), 64)
+	unit := new(big.Int).Lsh(big.NewInt(1), 64)
 	for n := range s.old {
-		if s.totalSum[n].Cmp(limit) >= 0 {
-			s.t.Fatalf("precondition: sum of totals over paid blocks %v >= 2^64", s.totalSum[n])
-		}
-		fracUnits := new(big.Int).Rsh(new(big.Int).Add(s.new3F[n].fracSum, new(big.Int).Sub(limit, big.NewInt(1))), 64).Int64()
+		na := s.new3F[n]
 		for a, tr := range s.track[n] {
-			if tr.stakeBlockSum.Cmp(limit) >= 0 {
-				s.t.Fatalf("precondition: sum of stakes over paid blocks %v >= 2^64", tr.stakeBlockSum)
-			}
-			e := s.new3F[n].entry(a)
+			e := na.entry(a)
 			oldS := s.old[n].rewards[a] + tr.withdrawnOld - tr.oldOp
-			newS := e.Rewards + account.Accrued(s.new3F[n].d, *e) + tr.withdrawnNew - tr.newOp
+			newS := e.Rewards + account.Accrued(na.d, *e) + tr.withdrawnNew - tr.newOp
 			nS := tr.intervals
 			if e.Stake > 0 {
 				nS++ // the read closes the current interval
 			}
-			if newS < oldS-nS || newS > oldS+tr.paidWithStake+fracUnits {
-				s.t.Fatalf("account %d staker %x: today %d, 3F %d; allowed [%d, %d] (n_s %d, K_s %d, F %d)",
-					n, a[:2], oldS, newS, oldS-nS, oldS+tr.paidWithStake+fracUnits, nS, tr.paidWithStake, fracUnits)
+			b := new(big.Int) // B_s = rem_N * S_N / T_N
+			if na.totalPrev > 0 {
+				b = ceilDivBig(new(big.Int).Mul(na.remPrev, big.NewInt(tr.prevS)), big.NewInt(na.totalPrev))
+			}
+			down := ceilDivBig(new(big.Int).Add(tr.drift, b), unit).Int64()
+			up := ceilDivBig(new(big.Int).Add(tr.frac, tr.drift), unit).Int64()
+			lo, hi := oldS-nS-down, oldS+tr.paidWithStake+up
+			if newS < lo || newS > hi {
+				s.t.Fatalf("account %d staker %x: today %d, 3F %d; allowed [%d, %d] (n_s %d, K_s %d, F %v, Drift %v, B %v)",
+					n, a[:2], oldS, newS, lo, hi, nS, tr.paidWithStake, tr.frac, tr.drift, b)
+			}
+			if d := newS - oldS; d > s.worstUp {
+				s.worstUp, s.worstUpAllow = d, hi-oldS
+			}
+			if d := oldS - newS; d > s.worstDown {
+				s.worstDown, s.worstDownAllow = d, oldS-lo
 			}
 		}
 	}
+}
+
+// settlementsPerStaker: the fewest and most settlements of one staker.
+func (s *paritySim) settlementsPerStaker() (least, most int64) {
+	least = math.MaxInt64
+	for n := range s.track {
+		for _, tr := range s.track[n] {
+			least, most = min(least, tr.settles), max(most, tr.settles)
+		}
+	}
+	return least, most
+}
+
+func runParity(t testing.TB, seed int64, cfg simConfig, blocks, checkEvery int) *paritySim {
+	s := newParitySim(t, seed, cfg)
+	for b := 0; b < blocks; b++ {
+		s.block()
+		if checkEvery > 0 && b%checkEvery == 0 {
+			s.checkStakers()
+		}
+	}
+	s.checkStakers()
+	return s
 }
 
 func TestRewardParityWithPerBlockPayout(t *testing.T) {
@@ -435,7 +545,7 @@ func TestRewardParityWithPerBlockPayout(t *testing.T) {
 	t.Run("worked example", func(t *testing.T) {
 		A, B, O := [common.AddressLength]byte{0xa}, [common.AddressLength]byte{0xb}, [common.AddressLength]byte{0xc}
 		st := &refState{stakes: map[[common.AddressLength]byte]int64{A: 3, B: 4, O: 0}, rewards: map[[common.AddressLength]byte]int64{}}
-		na := &newAccount3F{entries: map[[common.AddressLength]byte]*account.StakingEntry{}, fracSum: new(big.Int)}
+		na := newNewAccount3F()
 		for a, v := range map[[common.AddressLength]byte]int64{A: 3, B: 4} {
 			if err := account.EntryStakeChange(&na.d, na.entry(a), 1, v, v, nil); err != nil {
 				t.Fatal(err)
@@ -456,27 +566,46 @@ func TestRewardParityWithPerBlockPayout(t *testing.T) {
 			t.Fatalf("3F: %d / %d / %d, want 240 / 320 / 140", a, b, na.entry(O).Rewards)
 		}
 	})
-	blocks := 2000
-	if os.Getenv("QWID_HEAVY_TESTS") != "" {
-		blocks = 100000
-	}
-	for seed := int64(1); seed <= 4; seed++ {
-		s := newParitySim(t, seed, 3, 8)
-		for b := 0; b < blocks; b++ {
-			s.block()
-			if b%97 == 0 {
-				s.checkStakers()
+	heavy := os.Getenv("QWID_HEAVY_TESTS") != ""
+	for _, c := range []struct {
+		name          string
+		cfg           simConfig
+		blocks, heavy int
+	}{{"small", smallConfig, 2000, 100000}, {"realistic", realisticConfig, 10000, 100000}} {
+		t.Run(c.name, func(t *testing.T) {
+			blocks := c.blocks
+			if heavy {
+				blocks = c.heavy
 			}
-		}
-		s.checkStakers()
-		if testing.Verbose() {
-			moved := int64(0)
-			for n := range s.track {
-				for _, tr := range s.track[n] {
-					moved += tr.oldOp - tr.newOp
+			for seed := int64(1); seed <= 4; seed++ {
+				s := runParity(t, seed, c.cfg, blocks, 97)
+				if testing.Verbose() {
+					moved := int64(0)
+					for n := range s.track {
+						for _, tr := range s.track[n] {
+							moved += tr.oldOp - tr.newOp
+						}
+					}
+					least, most := s.settlementsPerStaker()
+					t.Logf("%s seed %d: %d blocks, minted %d, operators' remainders moved to stakers %d; settlements per staker %d..%d; "+
+						"worst staker deviation +%d (allowed +%d), -%d (allowed -%d)",
+						c.name, seed, blocks, s.minted, moved, least, most, s.worstUp, s.worstUpAllow, s.worstDown, s.worstDownAllow)
 				}
 			}
-			t.Logf("seed %d: %d blocks, minted %d, operators' remainders moved to stakers %d", seed, blocks, s.minted, moved)
-		}
+		})
 	}
+}
+
+// FuzzRewardParity: the parity generator under fuzzing, both magnitudes,
+// the bound checked after every block.
+func FuzzRewardParity(f *testing.F) {
+	f.Add(int64(1), uint16(50), false)
+	f.Add(int64(2), uint16(50), true)
+	f.Fuzz(func(t *testing.T, seed int64, blocks uint16, realistic bool) {
+		cfg := smallConfig
+		if realistic {
+			cfg = realisticConfig
+		}
+		runParity(t, seed, cfg, int(blocks%400), 1)
+	})
 }

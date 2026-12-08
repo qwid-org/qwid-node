@@ -69,6 +69,7 @@ type breakEvent struct {
 	op   int
 	a, b [common.AddressLength]byte
 	n    uint8
+	sent int64 // op 6: the height the held commitment change was sent at
 }
 
 func breakAddr(run, i int) [common.AddressLength]byte {
@@ -110,6 +111,8 @@ func lazyOp(acc Account, ev breakEvent) Account {
 		if acc.HasPendingPolicy() {
 			acc.clearPendingPolicy()
 		}
+	case 6: // a commitment change held by an escrow/multisig pool, settled now
+		acc.SetCommitments(ev.a, ev.b, ev.h, false)
 	}
 	return acc
 }
@@ -136,6 +139,10 @@ func eagerOp(t *testing.T, addr [common.AddressLength]byte, ev breakEvent) {
 		_ = SetPendingPolicy(addr, 0, 1+ev.n%2, [][common.AddressLength]byte{ev.a, ev.b}, ev.h)
 	case 5:
 		CancelPendingPolicy(addr)
+	case 6: // settleCommitment: SetAccountCommitments at the settlement height
+		if err := SetAccountCommitments(addr, ev.a, ev.b, ev.h, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -166,8 +173,12 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 	for i, a := range addrs {
 		_ = a
 		for k := 1 + r.Intn(3); k > 0; k-- {
-			evs = append(evs, breakEvent{h: 1 + r.Int63n(3*M), addr: i, op: r.Intn(6), a: commitOf(r), b: commitOf(r),
-				n: uint8(1 + r.Intn(200))})
+			ev := breakEvent{h: 1 + r.Int63n(3*M), addr: i, op: r.Intn(7), a: commitOf(r), b: commitOf(r),
+				n: uint8(1 + r.Intn(200))}
+			if ev.op == 6 { // held for the account's delay (escrow) or until approved (multisig)
+				ev.sent = max(1, ev.h-1-r.Int63n(M))
+			}
+			evs = append(evs, ev)
 		}
 	}
 	chosen := evs[r.Intn(len(evs))].h
@@ -276,6 +287,17 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 					t.Fatalf("run %d: HasCommitments differs at %d", run, h)
 				}
 				if has {
+					continue
+				}
+			}
+			if ev.op == 6 {
+				// a break while it was held voided it in the pool on both
+				// sides (P-04, voidHeldCommitmentRegistrations): no settlement
+				voided := false
+				for _, b := range breaks {
+					voided = voided || (ev.sent <= b && b < h)
+				}
+				if voided {
 					continue
 				}
 			}
