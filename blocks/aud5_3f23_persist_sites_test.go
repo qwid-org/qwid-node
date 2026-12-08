@@ -12,12 +12,14 @@ import (
 )
 
 type persistRecorder struct {
+	writes int
 	stateDB.Backend
 	commits [][]stateDB.KV
 	fail    bool
 }
 
 func (p *persistRecorder) Write(tag string, puts []stateDB.KV, deletes [][]byte) error {
+	p.writes++
 	if tag == stateDB.PersistBatchTag {
 		p.commits = append(p.commits, puts)
 		if p.fail {

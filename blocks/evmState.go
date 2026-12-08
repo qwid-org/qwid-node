@@ -184,6 +184,28 @@ func RewindState(target int64) error {
 	defer StateMutex.Unlock()
 	e := State.Height()
 	fail := func(err error) error { return &StateRewindError{From: e, Target: target, err: err} }
+	// A failed live block or an unfinished sync batch can leave dirty changes
+	// above E. The durable parent already holds both trees and its SC marker.
+	if account.UsesStore() && target == e {
+		evm, native, err := State.RootAt(e)
+		if err != nil {
+			return fail(err)
+		}
+		want, err := readStateCommit(e)
+		if err != nil {
+			return fail(err)
+		}
+		if want != StateRootOf(native, evm) {
+			return fail(fmt.Errorf("persisted roots at %d do not match its commit marker", e))
+		}
+		if err := State.Discard(); err != nil {
+			return fail(err)
+		}
+		if err := GuardLocalFault(account.ReloadMirrors); err != nil {
+			return fail(err)
+		}
+		return nil
+	}
 	evmRoot, nativeRoot, undone, err := State.PrepareRewind(target)
 	if err != nil {
 		return fail(fmt.Errorf("rewind of the state from %d to %d: %w", e, target, err))

@@ -60,3 +60,26 @@ func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
 		t.Fatalf("damaged marker accepted: %v", err)
 	}
 }
+
+func TestFailedLiveBlockDiscardsStateWithoutBatch(t *testing.T) {
+	withBalanceTestDB(t)
+	recorder := new(persistRecorder)
+	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { recorder.Backend = b; return recorder })()
+	InitStateDB()
+	defer account.UseStoreImplForTest(State.Native())()
+	provider := [20]byte{3}
+	account.SetBalance(provider, 31)
+	if err := PersistState(0); err != nil {
+		t.Fatal(err)
+	}
+	account.SetBalance(provider, 61)
+	account.SetShares([20]byte{15}, provider, 55)
+	account.SetStakingEntryForTest(7, account.StakingEntry{Staker: provider, Stake: 15})
+	writes := recorder.writes
+	if err := RewindState(0); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.writes != writes || account.GetBalance(provider) != 31 || account.GetDelegated(7).Total != 0 || account.GetShares([20]byte{15}, provider) != 0 {
+		t.Fatal("discard did not restore persisted state without a write")
+	}
+}
