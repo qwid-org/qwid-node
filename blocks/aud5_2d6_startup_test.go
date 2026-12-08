@@ -60,17 +60,17 @@ func evmContract(t *testing.T, marker byte, n int) common.Address {
 
 // TestStartUpReadsO1: with 10^5 slots persisted, opening the EVM state reads
 // at most 4 keys and lists none, and the EVM share of a start-up height
-// check (CanRewindEVMState, EVMRootAt, VerifyStateCommitWithEVMRoot at E)
+// check (CanRewindState, EVMRootAt, VerifyStateCommitWithEVMRoot at E)
 // reads no slot (ES) and no storage-tree node (EN).
 func TestStartUpReadsO1(t *testing.T) {
 	switchDB(t)
 	storeNative(t, 0)
-	if err := PersistEVMState(0); err != nil {
+	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}
 	evmContract(t, 1, 100_000)
 	storeNative(t, 1)
-	if err := PersistEVMState(1); err != nil {
+	if err := PersistState(1); err != nil {
 		t.Fatal(err)
 	}
 
@@ -87,7 +87,7 @@ func TestStartUpReadsO1(t *testing.T) {
 	}
 
 	cb.byPrefix = map[string]int{}
-	if err := CanRewindEVMState(1); err != nil {
+	if err := CanRewindState(1); err != nil {
 		t.Fatal(err)
 	}
 	root, err := EVMRootAt(1)
@@ -113,12 +113,12 @@ func TestStartUpReadsO1(t *testing.T) {
 func TestStateDumpListsChangedKeys(t *testing.T) {
 	switchDB(t)
 	storeNative(t, 0)
-	if err := PersistEVMState(0); err != nil {
+	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}
 	a := evmContract(t, 2, 50)
 	storeNative(t, 1)
-	if err := PersistEVMState(1); err != nil {
+	if err := PersistState(1); err != nil {
 		t.Fatal(err)
 	}
 	b := evmContract(t, 3, 0) // a new record: nonce 1, no slot

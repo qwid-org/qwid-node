@@ -33,13 +33,13 @@ func TestGenesisStoresDexSnapshotAtZero(t *testing.T) {
 	}
 
 	fatal := 0
-	saved := blocks.EVMStateFatal
-	blocks.EVMStateFatal = func(string) { fatal++ }
-	t.Cleanup(func() { blocks.EVMStateFatal = saved })
+	saved := blocks.StateFatal
+	blocks.StateFatal = func(string) { fatal++ }
+	t.Cleanup(func() { blocks.StateFatal = saved })
 	savedHeight := common.GetHeight()
 	t.Cleanup(func() { common.SetHeight(savedHeight) })
 	common.SetHeight(0)
-	if err := blocks.CanRewindEVMState(0); err != nil {
+	if err := blocks.CanRewindState(0); err != nil {
 		t.Fatalf("height 0 is no rewind target: %v", err)
 	}
 	services.ResetAccountsAndBlocksSync(0)

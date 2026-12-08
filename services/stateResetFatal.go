@@ -11,12 +11,12 @@ import (
 // (blocks.StateChanged; AUD5-3A-4, design section 2, X-4): the state in
 // memory is half applied and nothing could bring it back. It persists
 // nothing first - start-up falls back to the last persist point - and
-// stops as blocks.EVMStateFatal does (tests replace that hook).
+// stops as blocks.StateFatal does (tests replace that hook).
 //
 // Never for a refused reset after a failure that changed nothing, nor for
 // a refused fork rewind: the state is intact there and the caller goes on.
 func StateResetFatal(height int64, reason string) {
-	blocks.EVMStateFatal(fmt.Sprintf("FATAL: the state could not be reset to height %d after a failed block: %s", height, reason) + blocks.EVMStateFatalStep)
+	blocks.StateFatal(fmt.Sprintf("FATAL: the state could not be reset to height %d after a failed block: %s", height, reason) + blocks.StateFatalStep)
 }
 
 // ResetAfterFailedBlockLocked resets to parent after a failed block

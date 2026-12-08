@@ -34,7 +34,7 @@ func StorePersistPoint(h int64, nativeErr func(error)) {
 	if err := account.StoreDexAccounts(h); err != nil {
 		nativeErr(err)
 	}
-	PersistEVMStateOrDie(h)
+	PersistStateOrDie(h)
 }
 
 // CommitLiveBlock stores a block the live path applied (CheckBaseBlock and

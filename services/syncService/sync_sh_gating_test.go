@@ -41,7 +41,7 @@ func storeTestChain(t *testing.T, top int64) []blocks.Block {
 		if err := account.StoreDexAccounts(h); err != nil {
 			t.Fatal(err)
 		}
-		if err := blocks.PersistEVMState(h); err != nil {
+		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
 		bl := unsignedTestBlock(t, h, prev, supply, h*fee)

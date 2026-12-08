@@ -194,7 +194,7 @@ func newFaultChain(t *testing.T) *faultChain {
 		t.Fatal(err)
 	}
 	storeWithAnchors(t, &parent)
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
+	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistState} {
 		if err := store(base); err != nil {
 			t.Fatal(err)
 		}

@@ -44,7 +44,7 @@ func requireResetFatal(t *testing.T, msgs []string, height int64, reason string)
 	m := msgs[0]
 	require.True(t, strings.HasPrefix(m, fmt.Sprintf("FATAL: the state could not be reset to height %d ", height)), m)
 	require.Contains(t, m, "after a failed block: "+reason)
-	require.True(t, strings.HasSuffix(m, blocks.EVMStateFatalStep), m)
+	require.True(t, strings.HasSuffix(m, blocks.StateFatalStep), m)
 }
 
 func TestStateResetFatalMessage(t *testing.T) {

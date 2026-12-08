@@ -145,7 +145,7 @@ func isEVMExecutionError(err error) bool {
 
 // InitStateDB binds State to the EVM store over the node's database and
 // reads EM only (design sec. 7): no EM is the empty state before genesis.
-// Without a database it stops the node through EVMStateFatal - a node never
+// Without a database it stops the node through StateFatal - a node never
 // runs its EVM state in memory. Tests opt into a memory backend through
 // the test hook (evmStateTesthook.go), and only while no database
 // is open.
@@ -159,7 +159,7 @@ func InitStateDB() {
 	case testEVMBackend != nil:
 		b = testEVMBackend()
 	default:
-		EVMStateFatal("no database for the EVM state")
+		StateFatal("no database for the state")
 		return
 	}
 	if wrapEVMBackendForTest != nil {
@@ -167,7 +167,7 @@ func InitStateDB() {
 	}
 	st, err := stateDB.OpenStateDB(b)
 	if err != nil {
-		EVMStateFatal(fmt.Sprintf("cannot open the EVM state: %v", err))
+		StateFatal(fmt.Sprintf("cannot open the state: %v", err))
 		return
 	}
 	State = st

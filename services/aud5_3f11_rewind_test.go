@@ -28,7 +28,7 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
 		storeTestBlock(t, h, 0, 0)
-		require.NoError(t, blocks.PersistEVMState(h))
+		require.NoError(t, blocks.PersistState(h))
 	}
 	common.SetHeight(8)
 	ResetAccountsAndBlocksSync(5)

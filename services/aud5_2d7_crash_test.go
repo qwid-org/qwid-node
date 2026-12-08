@@ -41,13 +41,13 @@ func faultOnce(t *testing.T, tag string, f database.BatchFault) (ran func() bool
 	return hit.Load
 }
 
-// recordFatal replaces EVMStateFatal by a recorder.
+// recordFatal replaces StateFatal by a recorder.
 func recordFatal(t *testing.T) *[]string {
 	t.Helper()
 	msgs := &[]string{}
-	saved := blocks.EVMStateFatal
-	blocks.EVMStateFatal = func(m string) { *msgs = append(*msgs, m) }
-	t.Cleanup(func() { blocks.EVMStateFatal = saved })
+	saved := blocks.StateFatal
+	blocks.StateFatal = func(m string) { *msgs = append(*msgs, m) }
+	t.Cleanup(func() { blocks.StateFatal = saved })
 	return msgs
 }
 
@@ -87,7 +87,7 @@ func lastBlockOf(t *testing.T, h int64) blocks.Block {
 
 // TestCrashBeforePersistBatch (T5, Review Focus 3), live path: the persist
 // batch of h fails before it is written, after the native snapshots of h
-// were stored; EVMStateFatal records the stop. The restart lands on E = h-1,
+// were stored; StateFatal records the stop. The restart lands on E = h-1,
 // whose marker verifies, and re-applying h reaches the root a node without
 // the fault has. The sync-batch path is
 // TestCrashBeforePersistBatchSyncPath (services/syncService).
@@ -101,7 +101,7 @@ func TestCrashBeforePersistBatch(t *testing.T) {
 	}), "the failed persist did not stop the node")
 	require.True(t, ran(), "the persist batch never reached the fault hook")
 	require.Len(t, *fatal, 1)
-	require.Contains(t, (*fatal)[0], "persisting the EVM state at height")
+	require.Contains(t, (*fatal)[0], "persisting the state at height")
 	// The live site's ordering guard (blocks.CommitLiveBlock, the commit of
 	// nonceService.applyLiveBlock): the stop came after the snapshots.
 	wiredchain.RequireNativeFirst(t, h, "live block")
@@ -169,7 +169,7 @@ func TestCrashBeforeRewindBatch(t *testing.T) {
 	ResetAccountsAndBlocksSync(r.P)
 	require.True(t, ran(), "the rewind batch never reached the fault hook")
 	require.Len(t, *fatal, 1)
-	require.Contains(t, (*fatal)[0], "rewind of the EVM state")
+	require.Contains(t, (*fatal)[0], "rewind of the state")
 	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a failed rewind batch")
 
 	require.Equal(t, r.Tip(), restart(t))

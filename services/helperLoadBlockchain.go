@@ -29,7 +29,7 @@ import (
 // start-up tries (stage 2D, M4). An EVM error that is not a refusal (a read
 // failure, retried once by the walk; a broken store) wraps
 // errEVMStoreUnusable; a damaged journal wraps stateDB.ErrJournalStructure.
-func checkBlockConsistencyWith(height int64, targets *blocks.EVMRewindTargets) error {
+func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets) error {
 	if height <= 0 {
 		return nil
 	}
@@ -229,7 +229,7 @@ func checkMainChain() (int64, error) {
 		// genesis cannot be redone over the half-written state - the
 		// operator is asked to delete the database and start again.
 		if height == 0 {
-			if err := blocks.CanRewindEVMState(0); err != nil {
+			if err := blocks.CanRewindState(0); err != nil {
 				return 0, fmt.Errorf("the genesis block is stored but its state was never committed (a stop during genesis) - delete the blockchain database and start the node again: %w", err)
 			}
 			if err := undoRegistryAbove(0); err != nil {
@@ -252,7 +252,7 @@ func checkMainChain() (int64, error) {
 	if lowest < 1 {
 		lowest = 1
 	}
-	targets, err := blocks.NewEVMRewindTargets()
+	targets, err := blocks.NewStateRewindTargets()
 	if err != nil {
 		return -1, fmt.Errorf("%w: %v", errEVMStoreUnusable, err)
 	}

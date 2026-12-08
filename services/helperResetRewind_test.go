@@ -42,7 +42,7 @@ func storeSnapshotsUpTo(t *testing.T, height int64) {
 		require.NoError(t, account.StoreStakingAccounts(h))
 		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
-		require.NoError(t, blocks.PersistEVMState(h))
+		require.NoError(t, blocks.PersistState(h))
 		// A node holds the block of every height it has state for; a rewind
 		// reads the target's signature schemes from it.
 		storeTestBlock(t, h, 0, 0)
@@ -143,7 +143,7 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 		require.NoError(t, account.StoreStakingAccounts(h))
 		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
-		require.NoError(t, blocks.PersistEVMState(h))
+		require.NoError(t, blocks.PersistState(h))
 
 		storeTestBlock(t, h, supply, fees)
 	}

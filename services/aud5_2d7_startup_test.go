@@ -44,7 +44,7 @@ func startupBelowTip(t *testing.T, fails int64) (*wiredchain.Run, *atomic.Int64)
 	}
 	require.False(t, account.AccountsStoredAtHeight(r.Tip()))
 	n := &atomic.Int64{}
-	t.Cleanup(blocks.WrapEVMBackendForTest(func(b stateDB.Backend) stateDB.Backend { return failingJournalReads{Backend: b, n: n} }))
+	t.Cleanup(blocks.WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { return failingJournalReads{Backend: b, n: n} }))
 	savedWallet := wallet.GetActiveWallet()
 	empty := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	wallet.SetActiveWallet(&empty)
@@ -107,7 +107,7 @@ func TestStartUpDamagedJournalStops(t *testing.T) {
 func TestStartUpBrokenStoreIsItsOwnClass(t *testing.T) {
 	r := newWiredRun(t, 2)
 	ran := faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
-	require.Error(t, blocks.PersistEVMState(r.Tip()+1))
+	require.Error(t, blocks.PersistState(r.Tip()+1))
 	require.True(t, ran())
 	h, err := checkMainChain()
 	require.True(t, errors.Is(err, errEVMStoreUnusable), "error %v", err)

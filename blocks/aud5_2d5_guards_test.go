@@ -54,7 +54,7 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 	}
 	setBalance(addr, 5_000)
 	storeNative(t, 10)
-	if err := PersistEVMState(10); err != nil {
+	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
 	recBefore := storedValue(t, recordKeyOf(addr))
@@ -71,7 +71,7 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 		t.Fatal("the self-destructing contract kept its balance")
 	}
 	storeNative(t, 11)
-	if err := PersistEVMState(11); err != nil {
+	if err := PersistState(11); err != nil {
 		t.Fatal(err)
 	}
 	StateMutex.Lock()
@@ -107,7 +107,7 @@ func TestCreateAndDestroyInOneTransaction(t *testing.T) {
 		t.Fatalf("factory: %v", err)
 	}
 	storeNative(t, 10)
-	if err := PersistEVMState(10); err != nil {
+	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
 	StateMutex.Lock()
@@ -253,7 +253,7 @@ func TestStateOpsMatchReference(t *testing.T) {
 	check("set-zero-revert")
 	height++
 	storeNative(t, height)
-	if err := PersistEVMState(height); err != nil {
+	if err := PersistState(height); err != nil {
 		t.Fatal(err)
 	}
 	if len(keysWithPrefix(t, common.EVMSlotDBPrefix))+len(keysWithPrefix(t, common.EVMRecordDBPrefix)) != 0 {
@@ -323,7 +323,7 @@ func TestStateOpsMatchReference(t *testing.T) {
 			StateMutex.Unlock()
 			height++
 			storeNative(t, height)
-			if err := PersistEVMState(height); err != nil {
+			if err := PersistState(height); err != nil {
 				t.Fatal(err)
 			}
 			persisted = cur.clone()
@@ -420,7 +420,7 @@ func TestExtCodeHashMergeRule(t *testing.T) {
 	setBalance(funded, 100)
 	never := testAddress(0x78)
 	storeNative(t, 10)
-	if err := PersistEVMState(10); err != nil {
+	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
 	keccakEmpty := crypto.Keccak256Hash(nil)

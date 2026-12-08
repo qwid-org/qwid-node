@@ -241,7 +241,7 @@ func (w rootWriter) i64s(vs []int64) {
 
 // Crash consistency (S9-03, stage 2D). The state commit marker SC+height is
 // the root of the state after block height. It is written in the EVM persist
-// batch (PersistEVMState), the last write of a persist point, after the
+// batch (PersistState), the last write of a persist point, after the
 // accounts, staking and DEX snapshots; start-up accepts a height only if the
 // marker exists and the loaded state hashes to it.
 

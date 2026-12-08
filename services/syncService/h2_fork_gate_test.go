@@ -115,7 +115,7 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 		if err := account.StoreDexAccounts(h); err != nil {
 			t.Fatal(err)
 		}
-		if err := blocks.PersistEVMState(h); err != nil {
+		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
 		bl := unsignedTestBlock(t, h, prev, h2Supply, 0)

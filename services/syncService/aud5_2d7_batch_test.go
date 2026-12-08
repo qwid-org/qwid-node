@@ -179,7 +179,7 @@ func TestFailedBlockInBatchDropsTheBatch(t *testing.T) {
 // TestCrashBeforePersistBatchSyncPath (T5, Review Focus 3), sync-batch path:
 // the persist batch at the end of the second batch fails before it is
 // written, after the batch's blocks and the native snapshots of its end
-// were stored; EVMStateFatal records the stop. The restart lands on the
+// were stored; StateFatal records the stop. The restart lands on the
 // previous batch end, whose marker verifies, and the batch synced again
 // reaches the root a node without the fault has.
 func TestCrashBeforePersistBatchSyncPath(t *testing.T) {

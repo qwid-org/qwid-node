@@ -97,7 +97,7 @@ func SupplyInvariantDelta(height int64) (int64, error) {
 // The caller holds common.BlockMutex.
 func consistentRewindTarget(height int64) int64 {
 	floor := height - common.MaxStartupRewind
-	targets, err := blocks.NewEVMRewindTargets()
+	targets, err := blocks.NewStateRewindTargets()
 	if err != nil {
 		logger.GetLogger().Println("cannot read the EVM undo journal:", err)
 		return -1
@@ -162,7 +162,7 @@ func consistentRewindTarget(height int64) int64 {
 //
 // It reports false when the rewind was refused, which happens only before it
 // touched anything: the state is the one it was called on (AUD5-3A-4). A
-// rewind that fails past its checks stops the node itself (EVMStateFatal) -
+// rewind that fails past its checks stops the node itself (StateFatal) -
 // with a test's hook that returns, true: that stop was already reported.
 func ResetAccountsAndBlocksSync(height int64) bool {
 	common.BlockMutex.Lock()
@@ -198,7 +198,7 @@ const (
 	// resetRefused: refused before anything was touched; the state is the
 	// one the rewind was called on.
 	resetRefused
-	// resetFatal: failed past its checks; EVMStateFatal was called (it
+	// resetFatal: failed past its checks; StateFatal was called (it
 	// returns only under a test's hook).
 	resetFatal
 )
@@ -267,7 +267,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// From here on the state is touched: a failure is fatal (R1), the
 	// checks above having said every load will succeed.
 	fatal := func(what string, err error) {
-		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind to %d: %s after the checks passed: %v", height, what, err) + blocks.EVMStateFatalStep)
+		blocks.StateFatal(fmt.Sprintf("FATAL: rewind to %d: %s after the checks passed: %v", height, what, err) + blocks.StateFatalStep)
 	}
 	if err := account.LoadAccounts(height); err != nil {
 		fatal("loading the accounts", err)
@@ -305,16 +305,16 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// Stage 2D (design sec. 6): no transaction journal is replayed; the EVM
 	// store goes back through its undo records and must reproduce SC+height
 	// over the native state just loaded.
-	if err := blocks.RewindEVMState(height); err != nil {
+	if err := blocks.RewindState(height); err != nil {
 		// The pre-rewind E comes from the error: after a failed commit
 		// the store is broken and its Height() is not to be read (store
 		// contract 1, final review m-4).
 		from := "unknown"
-		var re *blocks.EVMRewindError
+		var re *blocks.StateRewindError
 		if errors.As(err, &re) {
 			from = fmt.Sprint(re.From)
 		}
-		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind of the EVM state from E %s to %d failed after the native loads: %v", from, height, err) + blocks.EVMStateFatalStep)
+		blocks.StateFatal(fmt.Sprintf("FATAL: rewind of the state from E %s to %d failed after the native loads: %v", from, height, err) + blocks.StateFatalStep)
 		return resetFatal
 	}
 
@@ -331,7 +331,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// A failed read of the key registry here comes after the native loads:
 	// fatal, as every failure of a rewind past its checks (AUD5-3A-1).
 	if err := blocks.UnregisterPubKeysAboveHeight(height, top); err != nil {
-		blocks.EVMStateFatal(fmt.Sprintf("FATAL: rewind to %d failed after the native loads: cannot undo the key registrations above it: %v", height, err) + blocks.EVMStateFatalStep)
+		blocks.StateFatal(fmt.Sprintf("FATAL: rewind to %d failed after the native loads: cannot undo the key registrations above it: %v", height, err) + blocks.StateFatalStep)
 		return resetFatal
 	}
 	// The escrow and multisig pools come back to the target with the rest of
@@ -350,7 +350,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 		}
 	}
 	if err := account.RemoveViewInputsAbove(height); err != nil {
-		blocks.EVMStateFatal(fmt.Sprintf("FATAL: deleting view inputs above %d: %v", height, err) + blocks.EVMStateFatalStep)
+		blocks.StateFatal(fmt.Sprintf("FATAL: deleting view inputs above %d: %v", height, err) + blocks.StateFatalStep)
 		return resetFatal
 	}
 	// The snapshots above height are gone; the recorded last-stored heights

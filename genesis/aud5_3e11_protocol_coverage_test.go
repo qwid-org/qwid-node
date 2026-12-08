@@ -84,8 +84,8 @@ func protocolExclusions() map[string]string {
 	add(why3FPending, "common", `DexMinimumLiquidity RewardAccumulatorScaleBits`)
 	// blocks
 	add(whyPolicy, "blocks", `MaxRevealsPerBlock`)
-	add(whyRuntime, "blocks", `State StateMutex VM EVMStateFatal`)
-	add(whyNodeLocal, "blocks", `EVMStateFatalStep`)
+	add(whyRuntime, "blocks", `State StateMutex VM StateFatal`)
+	add(whyNodeLocal, "blocks", `StateFatalStep`)
 	add(whyDerived, "blocks", `ZerosHash`)
 	add(why3FPending, "blocks", `StateRootNativeSection StateRootEVMSection`)
 	// account

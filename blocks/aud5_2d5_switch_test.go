@@ -101,13 +101,13 @@ func lockedEVMRoot(t *testing.T) common.Hash {
 	return r
 }
 
-// replaceFatal makes EVMStateFatal record its message instead of stopping.
+// replaceFatal makes StateFatal record its message instead of stopping.
 func replaceFatal(t *testing.T) *[]string {
 	t.Helper()
 	msgs := &[]string{}
-	saved := EVMStateFatal
-	EVMStateFatal = func(msg string) { *msgs = append(*msgs, msg) }
-	t.Cleanup(func() { EVMStateFatal = saved })
+	saved := StateFatal
+	StateFatal = func(msg string) { *msgs = append(*msgs, msg) }
+	t.Cleanup(func() { StateFatal = saved })
 	return msgs
 }
 
@@ -202,7 +202,7 @@ func (c *switchChain) sealParentAt(t *testing.T, timestamp int64) {
 	}
 	storeWithAnchors(t, &grand)
 	storeNative(t, c.p-2)
-	if err := PersistEVMState(c.p - 2); err != nil {
+	if err := PersistState(c.p - 2); err != nil {
 		t.Fatal(err)
 	}
 	c.parent = grand
@@ -311,7 +311,7 @@ func TestExistenceRule(t *testing.T) {
 		t.Fatalf("a CALL to a precompile or a fresh address changed the EVM root: %x -> %x", before, after)
 	}
 	storeNative(t, 11)
-	if err := PersistEVMState(11); err != nil {
+	if err := PersistState(11); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range []common.Address{precompile, fresh} {
@@ -325,7 +325,7 @@ func TestExistenceRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeNative(t, 12)
-	if err := PersistEVMState(12); err != nil {
+	if err := PersistState(12); err != nil {
 		t.Fatal(err)
 	}
 	StateMutex.Lock()
@@ -350,7 +350,7 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	State.ResetTransient()
 	StateMutex.Unlock()
 	storeNative(t, 3)
-	if err := PersistEVMState(3); err != nil {
+	if err := PersistState(3); err != nil {
 		t.Fatal(err)
 	}
 	sc, err := database.MainDB.Get(stateCommitKey(3))
@@ -377,13 +377,13 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	msgs := replaceFatal(t)
-	PersistEVMStateOrDie(4)
+	PersistStateOrDie(4)
 	restore()
 	if !hookRan {
 		t.Fatal("the fault hook never ran: the persist wrote no tagged batch")
 	}
 	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "4") {
-		t.Fatalf("a failed persist reached EVMStateFatal with %q, want one message naming height 4", *msgs)
+		t.Fatalf("a failed persist reached StateFatal with %q, want one message naming height 4", *msgs)
 	}
 	if stored(t, stateCommitKey(4)) {
 		t.Fatal("SC+4 exists after a failed persist")
@@ -404,13 +404,13 @@ func TestRewindOrder(t *testing.T) {
 	sender := evmTestSender(t)
 	initTestStaking()
 	storeNative(t, 2)
-	if err := PersistEVMState(2); err != nil {
+	if err := PersistState(2); err != nil {
 		t.Fatal(err)
 	}
 
 	// A refusal comes before the native loads and touches nothing.
 	beforeAcc := account.AccountsSnapshotBytesForTest()
-	if err := CanRewindEVMState(5); err == nil {
+	if err := CanRewindState(5); err == nil {
 		t.Fatal("a rewind to a height without SC was not refused")
 	}
 	if !bytes.Equal(account.AccountsSnapshotBytesForTest(), beforeAcc) {
@@ -437,10 +437,10 @@ func TestRewindOrder(t *testing.T) {
 	for _, acc := range account.AllAccountsForTest() {
 		want[acc.Address] = acc.Balance
 	}
-	if err := CanRewindEVMState(2); err != nil {
+	if err := CanRewindState(2); err != nil {
 		t.Fatal(err)
 	}
-	if err := RewindEVMState(2); err != nil {
+	if err := RewindState(2); err != nil {
 		t.Fatal(err)
 	}
 	for _, acc := range account.AllAccountsForTest() {
@@ -562,7 +562,7 @@ func TestInitStateDBNeedsADatabase(t *testing.T) {
 	msgs := replaceFatal(t)
 	InitStateDB()
 	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "no database") {
-		t.Fatalf("InitStateDB without a database: %q, want EVMStateFatal", *msgs)
+		t.Fatalf("InitStateDB without a database: %q, want StateFatal", *msgs)
 	}
 }
 

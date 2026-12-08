@@ -215,7 +215,7 @@ func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 			t.Fatal(err)
 		}
 		StoreSnapshots(t, h)
-		if err := blocks.PersistEVMState(h); err != nil {
+		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
 		prev = base.BlockHash

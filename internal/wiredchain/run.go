@@ -223,22 +223,22 @@ func DumpDiff(want, got map[string]string) string {
 	return strings.Join(diff, "\n")
 }
 
-// FatalStop is the panic value of StopOnFatal's EVMStateFatal.
+// FatalStop is the panic value of StopOnFatal's StateFatal.
 type FatalStop struct{ Msg string }
 
-// StopOnFatal replaces blocks.EVMStateFatal by one that records the message
+// StopOnFatal replaces blocks.StateFatal by one that records the message
 // and STOPS like the real one (it panics with FatalStop; the real one exits
 // the process): nothing after a fatal persist failure runs. Run the code
 // under test through RunUntilFatal.
 func StopOnFatal(t testing.TB) *[]string {
 	t.Helper()
 	msgs := &[]string{}
-	saved := blocks.EVMStateFatal
-	blocks.EVMStateFatal = func(m string) {
+	saved := blocks.StateFatal
+	blocks.StateFatal = func(m string) {
 		*msgs = append(*msgs, m)
 		panic(FatalStop{Msg: m})
 	}
-	t.Cleanup(func() { blocks.EVMStateFatal = saved })
+	t.Cleanup(func() { blocks.StateFatal = saved })
 	return msgs
 }
 

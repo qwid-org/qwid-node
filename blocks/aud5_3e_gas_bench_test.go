@@ -9,7 +9,7 @@ package blocks
 // Every class runs through the block path: its transactions are stored in
 // the pool DB (D0) and executed by EvaluateSCForBlock (EvaluateSC with
 // evmExecutionConfig, OutputLogs formatted and stored), then
-// PersistEVMState makes the height a persist point (state root + the EVM
+// PersistState makes the height a persist point (state root + the EVM
 // persist batch). The EVM state is the RocksDB-backed store on a temp
 // directory (QWID_BENCH_DB_DIR to place it elsewhere), pre-populated with
 // one contract holding 10^6 slots. Each transaction is a call into a loop
@@ -259,7 +259,7 @@ func (e *benchEnv) persist() {
 	StateMutex.Lock()
 	State.ResetTransient()
 	StateMutex.Unlock()
-	if err := PersistEVMState(e.height); err != nil {
+	if err := PersistState(e.height); err != nil {
 		e.t.Fatalf("persist at %d: %v", e.height, err)
 	}
 	e.height++
@@ -453,7 +453,7 @@ func (e *benchEnv) run(c benchClass, target int64) benchResult {
 		e.t.Fatalf("%s: the block failed", c.name)
 	}
 	start = time.Now()
-	if err := PersistEVMState(e.height); err != nil {
+	if err := PersistState(e.height); err != nil {
 		e.t.Fatalf("%s: persist: %v", c.name, err)
 	}
 	commit := time.Since(start)
@@ -872,7 +872,7 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 	fmt.Fprintf(&out, "machine: %s, %d cores, GOMAXPROCS %d, %s/%s, %s\n", cpuModel(), runtime.NumCPU(), runtime.GOMAXPROCS(0), runtime.GOOS, runtime.GOARCH, runtime.Version())
 	fmt.Fprintf(&out, "each class at %.4g%% of the block (%d gas), s/150M extrapolated linearly; every class through the block path\n",
 		100*fraction, target)
-	fmt.Fprintf(&out, "(EvaluateSCForBlock + PersistEVMState on RocksDB, 10^6-slot contract); exec = EVM, commit = state root + persist batch\n")
+	fmt.Fprintf(&out, "(EvaluateSCForBlock + PersistState on RocksDB, 10^6-slot contract); exec = EVM, commit = state root + persist batch\n")
 	fmt.Fprintf(&out, "%-20s %12s %7s %9s %9s %9s %8s %10s %8s %6s\n", "class", "gas used", "%", "exec s", "commit s", "total s", "Mgas/s", "s/150M", "1 call", "pc %")
 	for i, r := range results {
 		mark := ""

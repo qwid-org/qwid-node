@@ -86,7 +86,7 @@ func TestRefusedResetAfterMutationIsFatal(t *testing.T) {
 	}
 	m := (*fatal)[0]
 	if !strings.HasPrefix(m, fmt.Sprintf("FATAL: the state could not be reset to height %d ", h)) ||
-		!strings.Contains(m, "after a failed block: supply") || !strings.HasSuffix(m, blocks.EVMStateFatalStep) {
+		!strings.Contains(m, "after a failed block: supply") || !strings.HasSuffix(m, blocks.StateFatalStep) {
 		t.Fatalf("fatal message: %q", m)
 	}
 	if got := scMarkers(t); got != before {

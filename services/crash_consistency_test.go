@@ -3,7 +3,7 @@ package services
 // Crash consistency (AUDIT_PLAN_2026-09-25 Phase 2, S9-03). A live block apply
 // persists the state in SEPARATE writes: StoreBlock, then StoreAccounts,
 // StoreStakingAccounts, StoreDexAccounts, and LAST the EVM persist batch
-// carrying the state commit marker (blocks.PersistEVMStateOrDie, stage 2D).
+// carrying the state commit marker (blocks.PersistStateOrDie, stage 2D).
 // A crash between these writes leaves the block and some snapshots in the DB
 // but not the marker.
 //

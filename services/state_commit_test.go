@@ -44,7 +44,7 @@ func storeLinkedChain(t *testing.T, top int64, commit func(h int64) bool) {
 		// Stage 2D: SC is written in the EVM persist batch; a height
 		// without it was never a persist point.
 		if commit(h) {
-			require.NoError(t, blocks.PersistEVMState(h))
+			require.NoError(t, blocks.PersistState(h))
 		}
 	}
 }

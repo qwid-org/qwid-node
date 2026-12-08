@@ -1397,7 +1397,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			// point, every restorable rewind target is one. Its failure stops
 			// the node (R1/R5).
 			phase = time.Now()
-			blocks.PersistEVMStateOrDie(hNow)
+			blocks.PersistStateOrDie(hNow)
 			timing.evm += time.Since(phase)
 
 			logger.GetLogger().Println("sync batch timing:", timing.summary())

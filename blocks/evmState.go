@@ -35,23 +35,23 @@ func storageErrorOf(r any) (stateDB.StorageError, bool) {
 	return stateDB.StorageError{}, false
 }
 
-// EVMStateFatal stops the node on a failure of the EVM state that leaves the
+// StateFatal stops the node on a failure of the EVM state that leaves the
 // node unable to continue consistently (design R1/R5): a failed persist, a
 // rewind that fails after the native state was loaded, no database for the
 // EVM state. Tests replace it.
-var EVMStateFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
+var StateFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
 
-// EVMStateFatalStep is the operator's instruction that ends every FATAL
+// StateFatalStep is the operator's instruction that ends every FATAL
 // text of a failed persist or rewind (CLAUDE.md, operator step (a)).
-const EVMStateFatalStep = " - restart the node; if the same stop repeats, stop it and run `go run ./cmd/checkEVMState`: " +
+const StateFatalStep = " - restart the node; if the same stop repeats, stop it and run `go run ./cmd/checkEVMState`: " +
 	"exit 2 (corruption) means delete the blockchain database (never the wallets) and resync"
 
-// PersistEVMState makes height a persist point (design sec. 5): holding
+// PersistState makes height a persist point (design sec. 5): holding
 // StateMutex exclusively it computes the state root of height and writes the
 // EVM store's batch with SC+height in it. It is the LAST write of a persist
 // point, after the accounts, staking and DEX snapshots of height. Height must
 // lie above the store's E.
-func PersistEVMState(height int64) error {
+func PersistState(height int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	root, err := computeStateRootLocked()
@@ -61,7 +61,7 @@ func PersistEVMState(height int64) error {
 	return State.Persist(height, []stateDB.KV{{Key: stateCommitKey(height), Value: root.GetBytes()}}, nil)
 }
 
-// PersistEVMStateOrDie is PersistEVMState whose failure stops the node: the
+// PersistStateOrDie is PersistState whose failure stops the node: the
 // native snapshots of height are already written, and nothing of a later
 // height may be written ahead of the EVM state (R5). On restart the height
 // has no SC and start-up falls back to the store's E.
@@ -70,9 +70,9 @@ func PersistEVMState(height int64) error {
 // the EVM journal floor F, which the persist may have moved (AUD5-3B-8): no
 // rewind targets a height below F, so no entry at or below it is read
 // again. A pruning failure is only logged; the next persist point retries.
-func PersistEVMStateOrDie(height int64) {
-	if err := PersistEVMState(height); err != nil {
-		EVMStateFatal(fmt.Sprintf("FATAL: persisting the EVM state at height %d failed: %v", height, err) + EVMStateFatalStep)
+func PersistStateOrDie(height int64) {
+	if err := PersistState(height); err != nil {
+		StateFatal(fmt.Sprintf("FATAL: persisting the state at height %d failed: %v", height, err) + StateFatalStep)
 		return
 	}
 	StateMutex.Lock()
@@ -83,12 +83,12 @@ func PersistEVMStateOrDie(height int64) {
 	}
 }
 
-// CanRewindEVMState reports whether a rewind to target can be done; it
+// CanRewindState reports whether a rewind to target can be done; it
 // touches nothing and runs before the native loads. It refuses (store:
 // target above E or below the journal floor, a journal chain that does not
 // reach target, a record that does not decode) and when SC+target does not
-// exist. To decide many heights use EVMRewindTargets: one walk for all.
-func CanRewindEVMState(target int64) error {
+// exist. To decide many heights use StateRewindTargets: one walk for all.
+func CanRewindState(target int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	if err := State.CanRewind(target); err != nil {
@@ -117,28 +117,28 @@ func stateCommitExists(target int64) error {
 	return nil
 }
 
-// EVMRewindTargets decides many candidate rewind targets with ONE walk of
+// StateRewindTargets decides many candidate rewind targets with ONE walk of
 // the EVM undo journal (stage 2D, Task 7: the rewind-target search and the
 // start-up walk tried a walk per candidate, quadratic in the depth). It is
 // taken at the store's current E and refuses once the store has moved; the
 // caller holds common.BlockMutex across its use, so no block persists
 // meanwhile.
-type EVMRewindTargets struct{ w *stateDB.RewindTargets }
+type StateRewindTargets struct{ w *stateDB.RewindTargets }
 
-// NewEVMRewindTargets starts a walk at the store's E.
-func NewEVMRewindTargets() (*EVMRewindTargets, error) {
+// NewStateRewindTargets starts a walk at the store's E.
+func NewStateRewindTargets() (*StateRewindTargets, error) {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	w, err := State.RewindTargets()
 	if err != nil {
 		return nil, err
 	}
-	return &EVMRewindTargets{w: w}, nil
+	return &StateRewindTargets{w: w}, nil
 }
 
-// Check is CanRewindEVMState(target) and EVMRootAt(target) in one: the
+// Check is CanRewindState(target) and EVMRootAt(target) in one: the
 // refusals of both, and the evmRoot of target. Reads only.
-func (t *EVMRewindTargets) Check(target int64) (common.Hash, error) {
+func (t *StateRewindTargets) Check(target int64) (common.Hash, error) {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	root, _, err := t.w.Check(target)
@@ -151,21 +151,21 @@ func (t *EVMRewindTargets) Check(target int64) (common.Hash, error) {
 	return root, nil
 }
 
-// RewindEVMState rewinds the EVM state to target (design sec. 6, B). The
+// RewindState rewinds the EVM state to target (design sec. 6, B). The
 // caller has loaded the native state of target. No transaction journal is
 // replayed: the overlay is discarded and rebuilt from the undo records, the
 // recomputed state root over the loaded native state must equal SC+target,
 // and one batch writes the rewind, deleting the SC markers of the undone
 // heights. Every error leaves the database at the old E; the caller treats
 // it as fatal (R1).
-func RewindEVMState(target int64) error {
+func RewindState(target int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	e := State.Height()
-	fail := func(err error) error { return &EVMRewindError{From: e, Target: target, err: err} }
+	fail := func(err error) error { return &StateRewindError{From: e, Target: target, err: err} }
 	evmRoot, _, undone, err := State.PrepareRewind(target)
 	if err != nil {
-		return fail(fmt.Errorf("rewind of the EVM state from %d to %d: %w", e, target, err))
+		return fail(fmt.Errorf("rewind of the state from %d to %d: %w", e, target, err))
 	}
 	root, err := computeStateRootLocked()
 	if err != nil {
@@ -188,18 +188,18 @@ func RewindEVMState(target int64) error {
 	return nil
 }
 
-// EVMRewindError is every error of RewindEVMState. From is the store's E
+// StateRewindError is every error of RewindState. From is the store's E
 // read BEFORE the rewind, while the store was sound: after a failed
 // CommitRewind the store is broken and State.Height() may name a height the
 // database no longer holds (store contract 1), so a caller reporting the
 // failure takes E from here.
-type EVMRewindError struct {
+type StateRewindError struct {
 	From, Target int64
 	err          error
 }
 
-func (e *EVMRewindError) Error() string { return e.err.Error() }
-func (e *EVMRewindError) Unwrap() error { return e.err }
+func (e *StateRewindError) Error() string { return e.err.Error() }
+func (e *StateRewindError) Unwrap() error { return e.err }
 
 // EVMRootAt is the evmRoot the store holds for the persist point height.
 func EVMRootAt(height int64) (common.Hash, error) {

@@ -70,7 +70,7 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 		if err := parent.StoreBlock(); err != nil {
 			t.Fatal(err)
 		}
-		for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreViewInputs, account.StoreDexAccounts, blocks.PersistEVMState} {
+		for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreViewInputs, account.StoreDexAccounts, blocks.PersistState} {
 			if err := store(h); err != nil {
 				t.Fatal(err)
 			}

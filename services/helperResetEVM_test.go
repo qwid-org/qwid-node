@@ -56,7 +56,7 @@ func storeEVMChain(t *testing.T, top int64, persist func(int64) bool, changes ..
 		require.NoError(t, account.StoreDexAccounts(h))
 		storeTestBlock(t, h, 0, 0)
 		if persist(h) {
-			require.NoError(t, blocks.PersistEVMState(h))
+			require.NoError(t, blocks.PersistState(h))
 		}
 	}
 }
@@ -105,7 +105,7 @@ func TestRewindRefusedOnAHeightWithoutSC(t *testing.T) {
 	defer common.SetHeight(savedHeight)
 	common.SetHeight(10)
 
-	require.Error(t, blocks.CanRewindEVMState(5))
+	require.Error(t, blocks.CanRewindState(5))
 	ResetAccountsAndBlocksSync(5)
 	require.Equal(t, int64(4), common.GetHeight())
 	require.Equal(t, uint64(3), evmNonceAt(0xAA))
@@ -144,10 +144,10 @@ func TestStartUpWalksFromE(t *testing.T) {
 func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	savedFatal := blocks.EVMStateFatal
+	savedFatal := blocks.StateFatal
 	fatal := 0
-	blocks.EVMStateFatal = func(string) { fatal++ }
-	t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+	blocks.StateFatal = func(string) { fatal++ }
+	t.Cleanup(func() { blocks.StateFatal = savedFatal })
 	savedHeight, savedSyncing := common.GetHeight(), common.IsSyncing.Load()
 	t.Cleanup(func() {
 		common.SetHeight(savedHeight)
@@ -206,7 +206,7 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			blocks.StateMutex.Unlock()
 			resetAccountsAndBlocksSyncLocked(4, nil)
 
-			require.Equal(t, 0, fatal, "EVMStateFatal was called")
+			require.Equal(t, 0, fatal, "StateFatal was called")
 			require.Equal(t, int64(10), common.GetHeight())
 			require.True(t, common.IsSyncing.Load(), "the refusal report sets sync mode")
 			require.True(t, bytes.Equal(accs, account.AccountsSnapshotBytesForTest()), "accounts in memory changed")
@@ -261,10 +261,10 @@ func TestStartUpRefusesAnUncommittedGenesis(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withTempDB(t)
-	savedFatal := blocks.EVMStateFatal
+	savedFatal := blocks.StateFatal
 	fatal := 0
-	blocks.EVMStateFatal = func(string) { fatal++ }
-	t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+	blocks.StateFatal = func(string) { fatal++ }
+	t.Cleanup(func() { blocks.StateFatal = savedFatal })
 
 	hookRan := false
 	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
@@ -276,7 +276,7 @@ func TestStartUpRefusesAnUncommittedGenesis(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	storeEVMChain(t, 0, func(int64) bool { return false })
-	blocks.PersistEVMStateOrDie(0)
+	blocks.PersistStateOrDie(0)
 	restore()
 	require.True(t, hookRan, "the genesis persist wrote no tagged batch")
 	require.Equal(t, 1, fatal)

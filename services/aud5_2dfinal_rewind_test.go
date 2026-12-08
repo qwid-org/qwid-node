@@ -18,7 +18,7 @@ import (
 )
 
 // Stage 2D final review I-2: a rewind compares the state root recomputed
-// over the loaded native state with SC+target (blocks.RewindEVMState). The
+// over the loaded native state with SC+target (blocks.RewindState). The
 // check inside the EVM store (PrepareRewind) sees only the EVM state; this
 // one is what turns a rewind onto a native snapshot that does not belong to
 // the target into a stop. Here the accounts snapshot at the target decodes,
@@ -156,8 +156,8 @@ func TestStartUpGenesisReadErrorStops(t *testing.T) {
 }
 
 // Stage 2D final review m-4: the rewind's FATAL message names the E the
-// store had BEFORE the rewind, taken from RewindEVMState's error
-// (blocks.EVMRewindError) - never State.Height() read after the store broke
+// store had BEFORE the rewind, taken from RewindState's error
+// (blocks.StateRewindError) - never State.Height() read after the store broke
 // (store contract 1). Here the rewind batch is written and its commit still
 // reports an error: the store is broken, the database is at the target.
 func TestRewindFatalNamesThePreRewindE(t *testing.T) {
@@ -177,7 +177,7 @@ func TestRewindFatalNamesThePreRewindE(t *testing.T) {
 // Stage 2D final review m-6: the FATAL stops of a persist and of a rewind
 // carry the operator's next step for a stop that repeats (CLAUDE.md,
 // operator step (a)).
-func TestEVMStateFatalsCarryTheOperatorStep(t *testing.T) {
+func TestStateFatalsCarryTheOperatorStep(t *testing.T) {
 	requireStep := func(msg string) {
 		t.Helper()
 		for _, want := range []string{"restart the node", "if the same stop repeats", "go run ./cmd/checkEVMState",
@@ -196,9 +196,9 @@ func TestEVMStateFatalsCarryTheOperatorStep(t *testing.T) {
 	r = newWiredRun(t, 2)
 	fatal = recordFatal(t)
 	ran = faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
-	blocks.PersistEVMStateOrDie(r.Tip() + 1)
+	blocks.PersistStateOrDie(r.Tip() + 1)
 	require.True(t, ran())
 	require.Len(t, *fatal, 1)
-	require.Contains(t, (*fatal)[0], "persisting the EVM state at height")
+	require.Contains(t, (*fatal)[0], "persisting the state at height")
 	requireStep((*fatal)[0])
 }

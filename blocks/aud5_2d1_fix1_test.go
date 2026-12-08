@@ -97,7 +97,7 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeWithAnchors(t, &parent)
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
+	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistState} {
 		if err := store(p - 1); err != nil {
 			t.Fatal(err)
 		}

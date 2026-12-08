@@ -40,9 +40,9 @@ func TestBatchAndKeptSuffixRefusedResetFatal(t *testing.T) {
 				statistics.InitStatsManager()
 			}
 			var fatal []string
-			savedFatal := blocks.EVMStateFatal
-			blocks.EVMStateFatal = func(m string) { fatal = append(fatal, m) }
-			t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+			savedFatal := blocks.StateFatal
+			blocks.StateFatal = func(m string) { fatal = append(fatal, m) }
+			t.Cleanup(func() { blocks.StateFatal = savedFatal })
 
 			holder := [common.AddressLength]byte{1, 2, 3}
 			saved := applyBlockFunds
@@ -64,7 +64,7 @@ func TestBatchAndKeptSuffixRefusedResetFatal(t *testing.T) {
 
 			if tc.fatal {
 				if len(fatal) != 1 || !strings.HasPrefix(fatal[0], "FATAL: the state could not be reset to height 62 ") ||
-					!strings.Contains(fatal[0], "after a failed block: supply") || !strings.HasSuffix(fatal[0], blocks.EVMStateFatalStep) {
+					!strings.Contains(fatal[0], "after a failed block: supply") || !strings.HasSuffix(fatal[0], blocks.StateFatalStep) {
 					t.Fatalf("fatal stops: %q", fatal)
 				}
 			} else if len(fatal) != 0 {
