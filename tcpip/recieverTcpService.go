@@ -2,6 +2,7 @@ package tcpip
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,7 +42,7 @@ var (
 	// active or pending" while the topic has no send path at all.
 	outboundConns    = make(map[[2]byte]map[[4]byte]net.Conn)
 	PeersMutex       = &sync.RWMutex{}
-	Quit             chan os.Signal
+	Quit             <-chan struct{}
 	TransactionTopic = [2]byte{'T', 'T'}
 	NonceTopic       = [2]byte{'N', 'N'}
 	SelfNonceTopic   = [2]byte{'S', 'S'}
@@ -125,8 +126,13 @@ var MyIPSelfNonce [4]byte
 var InternalIP [4]byte
 
 func init() {
-	Quit = make(chan os.Signal)
-	signal.Notify(Quit, syscall.SIGTERM, syscall.SIGINT, os.Interrupt)
+	// All services and the main loop must observe the same termination signal.
+	shutdown, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	Quit = shutdown.Done()
+	go func() {
+		<-Quit
+		stop()
+	}()
 	MyIP = GetIp()
 	copy(InternalIP[:], MyIP[:])
 
