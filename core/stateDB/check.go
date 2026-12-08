@@ -65,6 +65,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -82,6 +83,8 @@ const checkPageKeys = 256
 // cost grows with the journal times the state. The zero value is the full
 // check.
 type CheckOptions struct {
+	// NewNativeChecker supplies the protocol-specific native record checks.
+	NewNativeChecker func(height int64, registered func([20]byte) bool) NativeChecker
 	// SkipJournalReplay: check the journal chain's structure only (every
 	// record from E to F present, canonical, linked, no stray key) without
 	// undoing the records.
@@ -129,10 +132,12 @@ func CheckStoreWith(b Backend, opts CheckOptions) CheckResult {
 }
 
 type checker struct {
-	b    Backend
-	opts CheckOptions
-	errs []error
-	io   []error // read failures: the check stopped (aborted)
+	tokens map[[20]byte]bool
+	typed  NativeChecker
+	b      Backend
+	opts   CheckOptions
+	errs   []error
+	io     []error // read failures: the check stopped (aborted)
 	// aborted: a read failed; nothing more is checked.
 	aborted    bool
 	replayMode string
@@ -229,6 +234,9 @@ func (c *checker) run() {
 	if c.stopped() {
 		return
 	}
+	if c.opts.NewNativeChecker != nil {
+		c.typed = c.opts.NewNativeChecker(m.height, func(a [20]byte) bool { return c.tokens[a] })
+	}
 	c.nativePass()
 	if c.stopped() {
 		return
@@ -246,7 +254,11 @@ var storePrefixes = [][2]byte{
 // checkNeverWritten: without EM the store was never written, so no key of
 // it may exist.
 func (c *checker) checkNeverWritten() {
-	for _, p := range storePrefixes {
+	prefixes := storePrefixes
+	if c.opts.NewNativeChecker != nil {
+		prefixes = append(slices.Clone(prefixes), common.NativeViewDBPrefix, common.StateCommitDBPrefix)
+	}
+	for _, p := range prefixes {
 		keys, err := c.b.KeysAfter(p[:], nil, 1)
 		if err != nil {
 			c.ioFail(p[:], "listing: %v", err)
@@ -472,6 +484,12 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 		c.blame(tk, "missing: the record of %x registers a token", a)
 	case f.token == nil && tokenIndexed:
 		c.blame(tk, "the record of %x registers no token", a)
+	}
+	if f.token != nil && c.opts.NewNativeChecker != nil {
+		if c.tokens == nil {
+			c.tokens = map[[20]byte]bool{}
+		}
+		c.tokens[a] = true
 	}
 	if f.codeHash != (common.Hash{}) {
 		if _, ok := c.codeNamed[f.codeHash]; !ok {
@@ -825,6 +843,12 @@ func (c *checker) nativePass() {
 			return
 		}
 		typ, key := h[2], h[3:]
+		if c.typed != nil {
+			if err := c.typed.CheckRecord(typ, key, v); err != nil {
+				c.blame(h, "%v", err)
+				return
+			}
+		}
 		if len(v) == 0 {
 			c.blame(h, "holds an empty native record value")
 			if committedType(typ) {
@@ -839,6 +863,23 @@ func (c *checker) nativePass() {
 	if k.err != nil {
 		c.ioFail(k.prefix, "listing: %v", k.err)
 		return
+	}
+	if c.typed != nil && c.faults == before {
+		if err := c.typed.Finish(); err != nil {
+			if keyed, ok := err.(interface {
+				RecordKey() []byte
+				Unwrap() error
+			}); ok {
+				c.blame(keyed.RecordKey(), "%v", keyed.Unwrap())
+			} else {
+				c.blame(metaKey(), "%v", err)
+			}
+			return
+		}
+		c.checkHeightKeys()
+		if c.stopped() || c.faults != before {
+			return
+		}
 	}
 	nodes := map[string][]byte{}
 	k = newCursor(c.b, common.NativeNodeDBPrefix)
@@ -866,6 +907,10 @@ func (c *checker) nativePass() {
 		known: func(p common.Hash) bool { _, ok := vals[p]; return ok },
 	}
 	w.walkRoot(c.meta.native, metaKey())
+	// A broken node can hide an entire subtree, so reachability below it is unknown.
+	if c.stopped() || c.faults != before {
+		return
+	}
 	w.unreached(func(yield func(common.Hash, []byte)) {
 		for p, v := range vals {
 			yield(p, v.key)

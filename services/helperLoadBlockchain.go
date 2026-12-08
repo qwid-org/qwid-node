@@ -139,12 +139,12 @@ var errEVMJournalDamaged = errors.New("the state undo journal is damaged")
 func startupStopMessage(err error) (msg string, ok bool) {
 	switch {
 	case errors.Is(err, errEVMJournalDamaged), errors.Is(err, blocks.ErrStateCommitMismatch):
-		return fmt.Sprint(err, " - the node stops. Run `go run ./cmd/checkEVMState` with the node stopped. ",
+		return fmt.Sprint(err, " - the node stops. Run `go run ./cmd/checkState` with the node stopped. ",
 			"If it reports it could not read the database, the storage is failing: fix the disk or restore the database, then start the node again. ",
 			"If it reports corruption, the EVM state cannot be trusted: delete the blockchain database (not the wallets) and resync, or restore a backup."), true
 	case errors.Is(err, errEVMStoreUnusable):
 		return fmt.Sprint(err, " - the node stops; the database may be sound, only unreadable right now. Check the disk and start the node again; ",
-			"if it keeps failing, run `go run ./cmd/checkEVMState` with the node stopped."), true
+			"if it keeps failing, run `go run ./cmd/checkState` with the node stopped."), true
 	case errors.Is(err, errChainHeightUnreadable):
 		// Neither the wipe prompt nor genesis initialisation: the database
 		// may be sound, only unreadable right now.

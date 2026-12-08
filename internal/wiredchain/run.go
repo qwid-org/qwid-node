@@ -90,11 +90,26 @@ func NewRun(t *testing.T, m int) *Run {
 // Tip is the height of the last block above P.
 func (r *Run) Tip() int64 { return r.P + int64(len(r.Above)) }
 
+// RequireNativeInvariants checks the still-open store at a verified checkpoint.
+func RequireNativeInvariants(t testing.TB) {
+	t.Helper()
+	blocks.StateMutex.Lock()
+	tokens, err := blocks.State.GetAllRegisteredTokens()
+	blocks.StateMutex.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := account.CheckInvariantsForTest(func(a [20]byte) bool { _, ok := tokens[a]; return ok }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // CheckAtP fails unless the node is at P with the state root of P and every
 // EVM and SC key byte-equal to the database that stopped at P; it moves the
 // fixture's tip back to P.
 func (r *Run) CheckAtP(t *testing.T, ctx string) {
 	t.Helper()
+	RequireNativeInvariants(t)
 	if h := common.GetHeight(); h != r.P {
 		t.Fatalf("%s: the node is at %d, want P = %d", ctx, h, r.P)
 	}
@@ -129,6 +144,7 @@ func (r *Run) ReapplyLive(t *testing.T, ctx string) {
 // and EVM root.
 func (r *Run) CheckTip(t *testing.T, ctx string) {
 	t.Helper()
+	RequireNativeInvariants(t)
 	if h := common.GetHeight(); h != r.Tip() {
 		t.Fatalf("%s: the node is at %d, want the tip %d", ctx, h, r.Tip())
 	}

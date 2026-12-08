@@ -216,6 +216,7 @@ func main() {
 func scanKept(top int64, page func([]byte, []byte, int) ([][]byte, error), eval func(int64) (snapshot, error), out io.Writer) error {
 	var after []byte
 	count := 0
+	last := int64(-1)
 	for {
 		keys, err := page(common.NativeViewDBPrefix[:], after, 256)
 		if err != nil {
@@ -232,6 +233,13 @@ func scanKept(top int64, page func([]byte, []byte, int) ([][]byte, error), eval 
 			if h > top {
 				return fmt.Errorf("NW height %d above last stored block %d", h, top)
 			}
+			if h <= last {
+				return fmt.Errorf("NW height %d out of order after %d", h, last)
+			}
+			if h > 0 && last < h-1 {
+				fmt.Fprintf(out, "heights %d..%d: totals not kept\n", last+1, h-1)
+			}
+			last = h
 			s, err := eval(h)
 			if err != nil {
 				return err
@@ -241,8 +249,12 @@ func scanKept(top int64, page func([]byte, []byte, int) ([][]byte, error), eval 
 				fmt.Fprintf(out, "first supply mismatch: %s\n", s)
 				return nil
 			}
+			fmt.Fprintln(out, s)
 		}
 		after = keys[len(keys)-1]
+	}
+	if last < top {
+		fmt.Fprintf(out, "heights %d..%d: totals not kept\n", last+1, top)
 	}
 	fmt.Fprintf(out, "checked %d retained heights through block %d\n", count, top)
 	return nil

@@ -270,7 +270,7 @@ func (c Change) removes() bool { return c.Delete || c.Value == EmptyRoot }
 // Node content read from the store is trusted except for one structural
 // check: a leaf child whose path does not lie under the position walked is
 // an error (a corrupted store). Nodes are not re-hashed against their
-// parent's reference (that would cost a hash per read); cmd/checkEVMState is
+// parent's reference (that would cost a hash per read); cmd/checkState is
 // the detector of corrupted node content.
 func UpdateTree(t TreeTags, ns NodeStore, root Ref, changes []Change) (Ref, error) {
 	if len(changes) == 0 {

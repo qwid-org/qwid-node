@@ -125,7 +125,7 @@ func TestRewindFatalNamesThePreRewindE(t *testing.T) {
 func TestStateFatalsCarryTheOperatorStep(t *testing.T) {
 	requireStep := func(msg string) {
 		t.Helper()
-		for _, want := range []string{"restart the node", "if the same stop repeats", "go run ./cmd/checkEVMState",
+		for _, want := range []string{"restart the node", "if the same stop repeats", "go run ./cmd/checkState",
 			"exit 2", "delete the blockchain database (never the wallets) and resync"} {
 			require.Contains(t, msg, want)
 		}

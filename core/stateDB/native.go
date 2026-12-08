@@ -309,6 +309,25 @@ func (n *NativeSpace) readBackend(k string) ([]byte, error) {
 	return v, nil
 }
 
+// ChangedRecords returns copied overlay changes in (type,key) order. Each
+// key includes the type byte. A nil value denotes deletion.
+func (n *NativeSpace) ChangedRecords() ([]KV, error) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if n.broken != nil {
+		return nil, n.broken
+	}
+	var changes []KV
+	n.index.ascend("", true, func(k string) bool {
+		e := n.entries[k]
+		if !equalValue(e.cur, e.base) {
+			changes = append(changes, KV{Key: []byte(k), Value: copyValue(e.cur)})
+		}
+		return true
+	})
+	return changes, nil
+}
+
 // ---- reads ----
 
 // get returns the current value of k (nil: absent), the caller's copy.

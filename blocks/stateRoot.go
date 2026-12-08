@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/qwid-org/qwid-node/account"
 	"hash"
 	"os"
 	"path/filepath"
@@ -121,19 +122,27 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	// slot and record keys (against the stored state of E), not every slot.
 	StateMutex.Lock()
 	evmRoot, err := State.EVMRoot()
-	if err == nil {
-		fmt.Fprintf(bw, "evmRoot %x\nevm changes since the stored height %d:\n", evmRoot.GetBytes(), State.Height())
-		err = State.WriteChanges(bw)
-	}
 	nativeRoot, nerr := State.NativeRoot()
-	StateMutex.Unlock()
-	if err != nil {
-		fmt.Fprintf(bw, "evm state unreadable: %v\n", err)
-		_ = bw.Flush()
-		return
+	if err == nil && nerr == nil {
+		totals := account.Totals()
+		fmt.Fprintf(bw, "evmRoot %x\nnativeRoot %x\ntotals balances=%d staked=%d rewards=%d\n", evmRoot.GetBytes(), nativeRoot.GetBytes(), totals.Balances, totals.Staked, totals.Rewards)
+		changes, changeErr := State.Native().ChangedRecords()
+		err = changeErr
+		for _, c := range changes {
+			if c.Value == nil {
+				fmt.Fprintf(bw, "%02x %x deleted\n", c.Key[0], c.Key[1:])
+			} else {
+				fmt.Fprintf(bw, "%02x %x = %x\n", c.Key[0], c.Key[1:], c.Value)
+			}
+		}
+		if err == nil {
+			fmt.Fprintf(bw, "evm changes since the stored height %d:\n", State.Height())
+			err = State.WriteChanges(bw)
+		}
 	}
-	if nerr != nil {
-		fmt.Fprintf(bw, "native root unavailable %v\n", nerr)
+	StateMutex.Unlock()
+	if err != nil || nerr != nil {
+		fmt.Fprintf(bw, "state dump incomplete: %v\n", errors.Join(err, nerr))
 		_ = bw.Flush()
 		return
 	}

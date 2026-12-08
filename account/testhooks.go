@@ -193,32 +193,14 @@ func AllStakingEntriesForTest(n int) []StakingEntry {
 	return ScanStakers(n, [20]byte{}, int(^uint(0)>>1))
 }
 
-// CheckInvariantsForTest: here, the totals walk agrees with the delegated
-// aggregates and every entry's five lock slices have one length. Task 26
-// replaces the body with the offline checker's invariants.
-func CheckInvariantsForTest() error {
-	stakingRWMutex.RLock()
-	defer stakingRWMutex.RUnlock()
-	for n := 1; n < 256; n++ {
-		var total int64
-		var count uint32
-		for key, b := range liveStaking.records(TypeStakingEntry, []byte{byte(n)}) {
-			addr := [20]byte([]byte(key[1:]))
-			e := decoded(DecodeStakingEntry(addr, b))
-			if err := entryRefusal(e); err != nil {
-				return err
-			}
-			total += e.Stake
-			if e.Stake > 0 {
-				count++
-			}
-		}
-		d := liveStaking.delegated[n]
-		if d.Total != total || d.Stakers != count {
-			return fmt.Errorf("inconsistent delegated record %d", n)
-		}
+// CheckInvariantsForTest audits the bound store after a converted test suite.
+func CheckInvariantsForTest(registered ...func([20]byte) bool) error {
+	var tokens func([20]byte) bool
+	if len(registered) > 0 {
+		tokens = registered[0]
 	}
-	return nil
+	dex := common.GetDexAccountAddress()
+	return CheckInvariants(nativeAccounts.kv, tokens, GetBalance(dex.ByteValue))
 }
 
 // PoolCountForTest is the number of stored DEX pools.

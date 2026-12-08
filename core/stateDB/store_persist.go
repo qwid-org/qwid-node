@@ -506,7 +506,7 @@ func (s *Store) warnMalformedJournalKey(k []byte) {
 	}
 	s.warnedKeys[string(k)] = struct{}{}
 	journalWarning(fmt.Sprintf("WARNING: EVM undo journal: key %x is not a journal key (height+chunk); retention skips it. "+
-		"Stop the node and run `go run ./cmd/checkEVMState` to check the EVM store", k))
+		"Stop the node and run `go run ./cmd/checkState` to check the EVM store", k))
 }
 
 // WriteChanges writes the overlay's changes against E, one line each, in

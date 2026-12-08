@@ -78,9 +78,6 @@ func TestHooksRoundTrip(t *testing.T) {
 	if got := GetPool(addrN(40)); got != (Pool{CoinPool: 1000, TokenPool: 2000}) {
 		t.Fatalf("provider balances changed the pool: %+v", got)
 	}
-	if err := CheckInvariantsForTest(); err != nil {
-		t.Fatal(err)
-	}
 	if got := AllAccountsForTest(); len(got) != 1 || got[0].Address != addrN(1) {
 		t.Fatal("AllAccountsForTest")
 	}
@@ -93,6 +90,12 @@ func TestHooksRoundTrip(t *testing.T) {
 	if GetAccount(addrN(1), 0).MultiSignAddresses[0] != addrN(6) {
 		t.Fatal("GetAccount returned the live slice")
 	}
+	SetAccountForTest(Account{Address: common.GetDexAccountAddress().ByteValue, Balance: 1000})
+	SetPoolForTest(addrN(40), Pool{CoinPool: 1000, TokenPool: 2000, TotalShares: 1055})
+	if err := CheckInvariantsForTest(); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 func TestSnapshotStateForTestRestores(t *testing.T) {

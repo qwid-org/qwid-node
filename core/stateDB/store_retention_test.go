@@ -362,7 +362,7 @@ func TestPruningNeverLowersTheFloor(t *testing.T) {
 // TestPruningSkipsAMalformedJournalKey (fix round 1, item 3): a key under
 // EU that is not height+chunk does not stop retention for good - it is not
 // a journal record, so skipping it keeps the chain whole; one WARNING names
-// it and sends the operator to checkEVMState; F passes it.
+// it and sends the operator to checkState; F passes it.
 func TestPruningSkipsAMalformedJournalKey(t *testing.T) {
 	forEachBackend(t, func(t *testing.T, env *storeEnv) {
 		withRetention(t, 10)
@@ -385,7 +385,7 @@ func TestPruningSkipsAMalformedJournalKey(t *testing.T) {
 			t.Fatalf("warnings %q, want exactly one", *warnings)
 		}
 		w := (*warnings)[0]
-		for _, want := range []string{"WARNING:", fmt.Sprintf("%x", bad), "checkEVMState"} {
+		for _, want := range []string{"WARNING:", fmt.Sprintf("%x", bad), "checkState"} {
 			if !strings.Contains(w, want) {
 				t.Fatalf("the warning %q does not name %q", w, want)
 			}

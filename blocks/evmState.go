@@ -46,7 +46,7 @@ var StateFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
 
 // StateFatalStep is the operator's instruction that ends every FATAL
 // text of a failed persist or rewind (CLAUDE.md, operator step (a)).
-const StateFatalStep = " - restart the node; if the same stop repeats, stop it and run `go run ./cmd/checkEVMState`: " +
+const StateFatalStep = " - restart the node; if the same stop repeats, stop it and run `go run ./cmd/checkState`: " +
 	"exit 2 (corruption) means delete the blockchain database (never the wallets) and resync"
 
 // PersistState atomically commits both trees, the historical view inputs and the final SC marker.

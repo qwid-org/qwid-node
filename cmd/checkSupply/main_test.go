@@ -104,6 +104,8 @@ func TestCheckSupplyOverViewInputs(t *testing.T) {
 	}
 	require.NoError(t, scanKept(20, page, eval, &out))
 	require.Contains(t, out.String(), "first supply mismatch: h=15")
+	require.Contains(t, out.String(), "heights 0..6: totals not kept")
+	require.Contains(t, out.String(), "heights 8..14: totals not kept")
 	out.Reset()
 	require.Zero(t, scanRange(6, 7, eval, &out))
 	require.Contains(t, out.String(), "not kept")

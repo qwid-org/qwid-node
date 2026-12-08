@@ -77,12 +77,12 @@ func TestStartUpReadErrorStopsInsteadOfRewindingDeeper(t *testing.T) {
 	require.NoError(t, loadErr, "start-up removed blocks")
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
-	require.Contains(t, msg, "checkEVMState")
+	require.Contains(t, msg, "checkState")
 	require.Contains(t, msg, "unreadable right now")
 }
 
 // A damaged journal record on the walk stops start-up with its own class
-// and a message sending the operator to checkEVMState, explaining both
+// and a message sending the operator to checkState, explaining both
 // outcomes.
 func TestStartUpDamagedJournalStops(t *testing.T) {
 	r, _ := startupBelowTip(t, 0)
@@ -95,7 +95,7 @@ func TestStartUpDamagedJournalStops(t *testing.T) {
 	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a start-up stopped by a damaged journal")
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
-	for _, want := range []string{"go run ./cmd/checkEVMState", "could not read", "corruption", "resync"} {
+	for _, want := range []string{"go run ./cmd/checkState", "could not read", "corruption", "resync"} {
 		require.Contains(t, msg, want)
 	}
 }
