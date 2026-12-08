@@ -97,6 +97,17 @@ var liveStaking stakingFamily
 // writeStake applies one position transition under the staking write lock.
 func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns []HeightAmount) error {
 	d := liveStaking.delegated[n]
+	if err := writeStakeEntry(n, sa, h, blockTime, deposit, returns, &d); err != nil {
+		return err
+	}
+	liveStaking.putDelegated(n, d)
+	return nil
+}
+
+// writeStakeEntry accumulates changes into one delegated record while the caller
+// holds the staking write lock. VoidLocks publishes that record after the group.
+func writeStakeEntry(n int, sa StakingAccount, h, blockTime, deposit int64, returns []HeightAmount, aggregate *Delegated) error {
+	d := *aggregate
 	e := liveStaking.entry(n, sa.Address)
 	oldStake := e.Stake
 	fields := entryFromOld(sa)
@@ -111,14 +122,14 @@ func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns [
 	if err := delegatedRefusal(d); err != nil {
 		return err
 	}
-	if err := addStakingSupply(d.Total-liveStaking.delegated[n].Total, 0); err != nil {
+	if err := addStakingSupply(d.Total-aggregate.Total, 0); err != nil {
 		return err
 	}
 	if h > 0 {
 		markOperatorTouched(n, sa.Address, oldStake)
 	}
 	liveStaking.putEntry(n, e)
-	liveStaking.putDelegated(n, d)
+	*aggregate = d
 	return nil
 }
 

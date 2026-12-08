@@ -370,6 +370,8 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 	defer stakingRWMutex.Unlock()
 	positions := liveStaking.youngPositions(height)
 	for n, all := range positions {
+		aggregate := liveStaking.delegated[n]
+		aggregateChanged := false
 		changed := false
 		for _, address := range sortedNativeAddresses(all) {
 			sa, _ := liveStaking.position(n, address)
@@ -416,9 +418,13 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 					sa.OperationalAccount = false
 					sa.OperationalSince = 0
 				}
-				if writeErr := writeStake(n, sa, height, blockTime, 0, returned); writeErr != nil {
+				if writeErr := writeStakeEntry(n, sa, height, blockTime, 0, returned, &aggregate); writeErr != nil {
+					if aggregateChanged {
+						liveStaking.putDelegated(n, aggregate)
+					}
 					return touched, writeErr
 				}
+				aggregateChanged = true
 			} else {
 				e := liveStaking.entry(n, address)
 				e.Locks = entryFromOld(sa).Locks
@@ -427,6 +433,9 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			for _, e := range events {
 				AppendStakingEvent(address, e)
 			}
+		}
+		if aggregateChanged {
+			liveStaking.putDelegated(n, aggregate)
 		}
 		if changed {
 			touched = append(touched, n)
