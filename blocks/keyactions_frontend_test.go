@@ -65,9 +65,9 @@ func registerWalletKey(t *testing.T, w *wallet.Wallet, primary bool, height int6
 }
 
 func policyAccount(w *wallet.Wallet) account.Account {
-	acc := account.Accounts.AllAccounts[w.MainAddress.ByteValue]
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	acc.TransactionDelay = 10
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	return acc
 }
 
@@ -111,7 +111,7 @@ func TestFrontEndRecoveryCommitmentOfAPartnerOnlyOpeningVerifies(t *testing.T) {
 	fund(w.MainAddress)
 	acc := policyAccount(w)
 	acc.SpareCommit = w.Account2.Address.ByteValue
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	registerWalletKey(t, w, true, 5)
 
 	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: w.Account2.Address,
@@ -137,9 +137,9 @@ func TestFrontEndCommittedSpareRegistrationIsNotVoidable(t *testing.T) {
 	freshKeyRegistry(t)
 	w := frontEndWallet(t)
 	fund(w.MainAddress)
-	acc := account.Accounts.AllAccounts[w.MainAddress.ByteValue]
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	acc.SpareCommit = w.Account2.Address.ByteValue
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	registerWalletKey(t, w, true, 5)
 
 	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: w.Account2.Address,

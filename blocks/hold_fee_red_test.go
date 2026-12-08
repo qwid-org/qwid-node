@@ -36,9 +36,9 @@ func TestUnderpaidEscrowTransferIsRefusedByTheCheck(t *testing.T) {
 	k := registeredStageBKey(t)
 	fund(k.addr)
 	withFreshHeldPools(t)
-	acc := account.Accounts.AllAccounts[k.addr.ByteValue]
+	acc := account.GetAccount(k.addr.ByteValue, 0)
 	acc.TransactionDelay = common.MaxTransactionDelay / 10
-	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	last := parentAt(t, 99)
 	cheap := signedTx(t, k, testAddress(0x71), 5, 99, 1) // fee 100 000 base units
 	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, cheap)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
@@ -51,10 +51,10 @@ func TestUnderpaidMultiSigTransactionIsRefusedByTheCheck(t *testing.T) {
 	signer := secondIdentity(t)
 	fund(owner.addr, signer.addr)
 	withFreshHeldPools(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.MultiSignNumber = 1
 	acc.MultiSignAddresses = [][common.AddressLength]byte{signer.addr.ByteValue}
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	last := parentAt(t, 99)
 	main := signedTx(t, owner, testAddress(0x72), 5, 99, 1)
 	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, main)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
@@ -67,10 +67,10 @@ func TestApprovalFromANonSignerIsRefusedByTheCheck(t *testing.T) {
 	stranger := secondIdentity(t)
 	fund(owner.addr, stranger.addr)
 	withFreshHeldPools(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.MultiSignNumber = 1
 	acc.MultiSignAddresses = [][common.AddressLength]byte{testAddress(0x99).ByteValue}
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	main := signedTx(t, owner, testAddress(0x73), 5, 99, 1)
 	if err := ProcessTransaction(main, 99, 1); err != nil { // the main is pending in the pool
 		t.Fatal(err)

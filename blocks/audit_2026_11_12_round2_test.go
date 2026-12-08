@@ -208,9 +208,9 @@ func unregisteredPrimary(t *testing.T) stageBKey {
 func TestHeldTransferIntoAFullPoolIsRefusedByTheCheck(t *testing.T) {
 	k := registeredStageBKey(t)
 	fund(k.addr)
-	acc := account.Accounts.AllAccounts[k.addr.ByteValue]
+	acc := account.GetAccount(k.addr.ByteValue, 0)
 	acc.TransactionDelay = 20
-	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	saved := transactionsPool.PoolTxEscrow
 	t.Cleanup(func() { transactionsPool.PoolTxEscrow = saved })
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(1, 1)

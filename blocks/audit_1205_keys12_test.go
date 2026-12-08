@@ -137,9 +137,9 @@ func TestRevealLaneOnlyForUsableReveals(t *testing.T) {
 	g.bindFor(t, g.secret, g.newKey.addr, common.RecoveryBindDelayBlocks)
 	dead := g.reveal(t, g.secret, g.newKey, g.newKey)
 	freshMainPool(t, dead)
-	acc := account.Accounts.AllAccounts[g.owner.addr.ByteValue]
+	acc := account.GetAccount(g.owner.addr.ByteValue, 0)
 	acc.RecoveryCommit = g.next.ByteValue // consumed by another reveal
-	account.Accounts.AllAccounts[g.owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	if got := AssembleCandidate([]transactionsDefinition.Transaction{dead}, common.GetHeight()+1); len(got) != 0 {
 		t.Fatal("a reveal of a consumed commitment was put in the candidate")
 	}

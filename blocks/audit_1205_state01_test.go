@@ -74,9 +74,9 @@ func TestFilterDropsStaleAddressReveal(t *testing.T) {
 			registerKey(t, enclosed(t, o.partner, o.id, false))
 		},
 		"commitments": func(t *testing.T, o addressOpening) {
-			acc := account.Accounts.AllAccounts[o.id.ByteValue]
+			acc := account.GetAccount(o.id.ByteValue, 0)
 			acc.RecoveryCommit = o.next.ByteValue
-			account.Accounts.AllAccounts[o.id.ByteValue] = acc
+			account.SetAccountForTest(acc)
 		},
 	}
 	for name, open := range opened {

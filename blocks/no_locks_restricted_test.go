@@ -38,7 +38,7 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 	} {
 		name, acc, a := c.name, c.acc, testAddress(c.addr)
 		acc.Address, acc.Balance = a.ByteValue, amount+1_000_000
-		account.Accounts.AllAccounts[a.ByteValue] = acc
+		account.SetAccountForTest(acc)
 		ok, err := ownLock(a, 2)
 		if ok {
 			t.Errorf("%s: the block check accepts a lock in the account's own stake", name)
@@ -51,7 +51,7 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 		}
 	}
 	plain := testAddress(44)
-	account.Accounts.AllAccounts[plain.ByteValue] = account.Account{Address: plain.ByteValue, Balance: amount + 1_000_000}
+	account.SetAccountForTest(account.Account{Address: plain.ByteValue, Balance: amount + 1_000_000})
 	if ok, err := ownLock(plain, 3); !ok || err != nil {
 		t.Fatalf("an ordinary account could not lock its own stake: check=%v apply=%v", ok, err)
 	}

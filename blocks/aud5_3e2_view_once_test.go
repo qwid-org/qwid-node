@@ -60,11 +60,9 @@ func TestViewBuiltOncePerBlock(t *testing.T) {
 	// A second validator, operating delegated account 2 with the node
 	// minimum, moved from Op's balance so the supply stays what it was.
 	v2 := wiredchain.NewKey(t)
-	account.AccountsRWMutex.Lock()
-	op := account.Accounts.AllAccounts[c.Op.Addr.ByteValue]
+	op := account.GetAccount(c.Op.Addr.ByteValue, 0)
 	op.Balance -= common.MinStakingForNode
-	account.Accounts.AllAccounts[c.Op.Addr.ByteValue] = op
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(op)
 	if err := account.Stake(v2.Addr.GetBytes(), common.MinStakingForNode, 40, 2, 2, true); err != nil {
 		t.Fatal(err)
 	}

@@ -50,9 +50,7 @@ func TestIsEVMExecutionError(t *testing.T) {
 func TestEvaluateSCRevertingCreateIsExecutionError(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 	InitStateDB()
 
 	var sender common.Address
@@ -90,9 +88,7 @@ func TestEvaluateSCRevertingCreateIsExecutionError(t *testing.T) {
 func TestEvaluateSCForBlockNotRejectedOnRevert(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 	InitStateDB()
 
 	var sender common.Address

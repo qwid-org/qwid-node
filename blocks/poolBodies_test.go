@@ -92,9 +92,7 @@ func TestDroppedHeldTransactionBodyIsSwept(t *testing.T) {
 	withPoolBodiesDB(t)
 	var sender common.Address
 	sender.ByteValue[0] = 8
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{Address: sender.ByteValue, Balance: 1_000_000, TransactionDelay: 20}
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000, TransactionDelay: 20})
 	tx := bodyTestTx(2, sender, 100)
 	h := pooledWithBody(t, tx)
 	if err := HeldTxRefusal(tx, nil); err == nil {

@@ -25,6 +25,10 @@ import (
 // and every DEX account, each as its own marshal. The map-iteration order of
 // the aggregate Marshal() is not deterministic (no post-state root is
 // committed), so we sort keys here to compare STATE, not wire bytes.
+//
+// 3F: stays on the maps - no hook enumerates the DEX accounts (pools and
+// provider balances) or the raw staking details, and the state it dumps is the
+// whole of what the replay tests compare. Replaced by a store walk in Task 23.
 func canonicalState() []byte {
 	var buf bytes.Buffer
 
@@ -91,22 +95,7 @@ func canonicalState() []byte {
 // escrow pool to a clean state, so a second replay starts from the same
 // baseline as the first.
 func resetConsensusState() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
-
-	account.DexRWMutex.Lock()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	account.DexRWMutex.Unlock()
-
-	account.StakingRWMutex.Lock()
-	account.StakingAccounts = [256]account.StakingAccountsType{}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
-	account.StakingRWMutex.Unlock()
+	account.ResetStateForTest()
 
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
 	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
@@ -149,12 +138,12 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 
 	sender1, sender2 := testAddress(1), testAddress(2)
 	recipient := testAddress(3)
-	account.Accounts.AllAccounts[sender1.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender1.ByteValue, Balance: 1_000_000_000,
-	}
-	account.Accounts.AllAccounts[sender2.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: sender2.ByteValue, Balance: 2_000_000_000,
-	}
+	})
 
 	// Mixed sequence: plain transfers, an escrow (delay=20), a staking-lock
 	// transfer to a delegated account, and a cancellation.
@@ -181,12 +170,12 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 	stateA := canonicalState()
 
 	resetConsensusState()
-	account.Accounts.AllAccounts[sender1.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender1.ByteValue, Balance: 1_000_000_000,
-	}
-	account.Accounts.AllAccounts[sender2.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: sender2.ByteValue, Balance: 2_000_000_000,
-	}
+	})
 	if err := run(); err != nil {
 		t.Fatalf("second replay failed: %v", err)
 	}

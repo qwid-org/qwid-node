@@ -15,11 +15,11 @@ func TestValidateEscrowCancellation(t *testing.T) {
 
 	var owner common.Address
 	owner.ByteValue[0] = 1
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address:          owner.ByteValue,
 		Balance:          1_000_000,
 		TransactionDelay: 20,
-	}
+	})
 
 	var targetHash common.Hash
 	targetBytes := make([]byte, common.HashLength)

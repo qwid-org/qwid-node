@@ -75,9 +75,9 @@ func TestTwoWithdrawalsWithinRewardsAccepted(t *testing.T) {
 func escrowCancellationFixture(t *testing.T, k stageBKey) (common.Hash, common.Hash) {
 	t.Helper()
 	fundWith(k.addr, 1_000_000_000)
-	acc := account.Accounts.AllAccounts[k.addr.ByteValue]
+	acc := account.GetAccount(k.addr.ByteValue, 0)
 	acc.TransactionDelay = 50
-	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	savedEscrow, savedMain := transactionsPool.PoolTxEscrow, transactionsPool.PoolsTx
 	t.Cleanup(func() { transactionsPool.PoolTxEscrow, transactionsPool.PoolsTx = savedEscrow, savedMain })
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)

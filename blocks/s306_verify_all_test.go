@@ -71,7 +71,10 @@ func fund(addrs ...common.Address) {
 	for _, a := range addrs {
 		all[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000_000}
 	}
-	account.Accounts = account.AccountsType{AllAccounts: all}
+	account.ResetStateForTest()
+	for _, a := range all {
+		account.SetAccountForTest(a)
+	}
 }
 
 // Every transaction of a block is verified when it is applied, whatever the
@@ -108,9 +111,8 @@ func TestApplyVerifiesEveryTransactionSignature(t *testing.T) {
 // banned from the pool.
 func TestForgedTransactionDoesNotGetHonestOneBanned(t *testing.T) {
 	k := registeredStageBKey(t)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		k.addr.ByteValue: {Address: k.addr.ByteValue, Balance: 1_000_000},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: k.addr.ByteValue, Balance: 1_000_000})
 	last := parentAt(t, 99)
 	forged := signedTx(t, k, testAddress(0x83), 1, 99, 1)
 	forged.TxData.Amount = 900_000

@@ -20,9 +20,8 @@ import (
 // (audit/2026-11-12/AUDIT_full_2026-11-12.md).
 
 func fundWith(addr common.Address, balance int64) {
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		addr.ByteValue: {Address: addr.ByteValue, Balance: balance},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: addr.ByteValue, Balance: balance})
 }
 
 // F-TX-03: a negative amount is an unstake or a reward withdrawal and nothing
@@ -125,7 +124,7 @@ func TestOrphanMultiSignApprovalDoesNotFailTheBlock(t *testing.T) {
 	initTestAccounts()
 	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
 	approver := testAddress(50)
-	account.Accounts.AllAccounts[approver.ByteValue] = account.Account{Address: approver.ByteValue, Balance: 1000}
+	account.SetAccountForTest(account.Account{Address: approver.ByteValue, Balance: 1000})
 	var missing common.Hash
 	missing[0] = 0xAB
 	tx := transferTx(t, approver, testAddress(51), 0, missing, 5)
@@ -146,9 +145,9 @@ func TestMultiSignSettlementWithoutFundsVoidsInsteadOfFailingTheBlock(t *testing
 	initTestAccounts()
 	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
 	owner, signer, recipient := testAddress(60), testAddress(61), testAddress(62)
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{Address: owner.ByteValue, Balance: 100,
-		MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{signer.ByteValue}}
-	account.Accounts.AllAccounts[signer.ByteValue] = account.Account{Address: signer.ByteValue, Balance: 1000}
+	account.SetAccountForTest(account.Account{Address: owner.ByteValue, Balance: 100,
+		MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{signer.ByteValue}})
+	account.SetAccountForTest(account.Account{Address: signer.ByteValue, Balance: 1000})
 	main := transferTx(t, owner, recipient, 5000, common.EmptyHash(), 1) // more than the owner holds
 	if err := ProcessTransaction(main, 100, 1); err != nil {
 		t.Fatal(err)
@@ -216,7 +215,7 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 	} {
 		victim, thief := testAddress(40), testAddress(41)
 		acc.Address, acc.Balance = victim.ByteValue, amount+1_000_000
-		account.Accounts.AllAccounts[victim.ByteValue] = acc
+		account.SetAccountForTest(acc)
 		tx := transferTx(t, victim, thief, amount, common.EmptyHash(), 2)
 		tx.TxData.LockedAmount = 1
 		tx.TxData.ReleasePerBlock = 1
@@ -234,7 +233,7 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 	}
 	// an ordinary account still can (S4-07)
 	payer, friend := testAddress(44), testAddress(45)
-	account.Accounts.AllAccounts[payer.ByteValue] = account.Account{Address: payer.ByteValue, Balance: 2 * amount}
+	account.SetAccountForTest(account.Account{Address: payer.ByteValue, Balance: 2 * amount})
 	tx := transferTx(t, payer, friend, amount, common.EmptyHash(), 3)
 	tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = amount, account.MinLockRelease(amount)
 	tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)

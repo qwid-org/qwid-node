@@ -11,9 +11,7 @@ import (
 )
 
 func initNativeAccountsBlocks() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 }
 
 func TestEvmTransferMovesValueAndCanTransfer(t *testing.T) {
@@ -52,7 +50,7 @@ func TestIsContractCallTxPredicate(t *testing.T) {
 		tx.TxData.Recipient = recipient
 		return tx
 	}
-	plain := account.Account{}                 // normal account
+	plain := account.Account{} // normal account
 	multi := account.Account{MultiSignNumber: 2}
 
 	// OptData present, normal account, non-delegated recipient => contract call.

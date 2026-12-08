@@ -102,9 +102,9 @@ func TestPlainTransferMovesBalanceImmediately(t *testing.T) {
 
 	sender, recipient := testAddress(1), testAddress(2)
 	const start, amount = int64(1_000_000_000), int64(100_000_000)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: start,
-	}
+	})
 
 	tx := transferTx(t, sender, recipient, amount, common.EmptyHash(), 1)
 	fee := feeOf(t, tx)
@@ -130,9 +130,9 @@ func TestEscrowChargesFeeAtInclusionAndAmountAtSettlement(t *testing.T) {
 
 	sender, recipient := testAddress(3), testAddress(4)
 	const start, amount, delay = int64(1_000_000_000), int64(100_000_000), int64(20)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: start, TransactionDelay: delay,
-	}
+	})
 
 	tx := transferTx(t, sender, recipient, amount, common.EmptyHash(), 3)
 	fee := feeOf(t, tx)
@@ -197,14 +197,14 @@ func TestMultiSignMovesBalanceOnlyWhenThresholdReached(t *testing.T) {
 	signerA, signerB := testAddress(7), testAddress(8)
 	const start, amount = int64(1_000_000_000), int64(100_000_000)
 
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: owner.ByteValue, Balance: start, MultiSignNumber: 2,
 		MultiSignAddresses: [][common.AddressLength]byte{signerA.ByteValue, signerB.ByteValue},
-	}
+	})
 	for _, s := range []common.Address{signerA, signerB} {
-		account.Accounts.AllAccounts[s.ByteValue] = account.Account{
+		account.SetAccountForTest(account.Account{
 			Address: s.ByteValue, Balance: start,
-		}
+		})
 	}
 
 	mainTx := transferTx(t, owner, recipient, amount, common.EmptyHash(), 5)
@@ -266,13 +266,13 @@ func TestMultiSignDuplicateApprovalDoesNotRelease(t *testing.T) {
 	signerA, signerB := testAddress(11), testAddress(12)
 	const start, amount = int64(1_000_000_000), int64(100_000_000)
 
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: owner.ByteValue, Balance: start, MultiSignNumber: 2,
 		MultiSignAddresses: [][common.AddressLength]byte{signerA.ByteValue, signerB.ByteValue},
-	}
-	account.Accounts.AllAccounts[signerA.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: signerA.ByteValue, Balance: start,
-	}
+	})
 
 	mainTx := transferTx(t, owner, recipient, amount, common.EmptyHash(), 9)
 	if err := ProcessTransaction(mainTx, 100, 1000); err != nil {

@@ -23,22 +23,21 @@ func rootNow(t *testing.T) common.Hash {
 
 func TestStateRootCoversRecoveryState(t *testing.T) {
 	a := testAddress(0x31)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		a.ByteValue: {Address: a.ByteValue, Balance: 1},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1})
 	r0 := rootNow(t)
 
-	acc := account.Accounts.AllAccounts[a.ByteValue]
+	acc := account.GetAccount(a.ByteValue, 0)
 	acc.RecoveryPendingCommit[0] = 1
-	account.Accounts.AllAccounts[a.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	r1 := rootNow(t)
 	if r1 == r0 {
 		t.Fatal("pending recovery commitment not in the state root")
 	}
 
-	acc = account.Accounts.AllAccounts[a.ByteValue]
+	acc = account.GetAccount(a.ByteValue, 0)
 	acc.SparePendingCommit[0] = 1
-	account.Accounts.AllAccounts[a.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	r2 := rootNow(t)
 	if r2 == r1 {
 		t.Fatal("pending spare commitment not in the state root")
@@ -87,9 +86,9 @@ func newRecoveryFixture(t *testing.T) recoveryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.RecoveryCommit = c.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	return f
 }
 
@@ -173,7 +172,7 @@ func TestMempoolCopyOfSecretCannotRedirectTheReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	// However long the attacker waits now, the secret opens nothing.
-	acc := account.Accounts.AllAccounts[f.owner.addr.ByteValue]
+	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 	if c, _ := common.RecoveryCommitment(f.secret); acc.EffectiveRecoveryCommit(1<<40) == c.ByteValue {
 		t.Fatal("the owner's reveal left the revealed commitment in force")
 	}
@@ -357,11 +356,10 @@ func TestMaintenanceVoidsPendingOnlyOnBreakage(t *testing.T) {
 	}
 	for _, c := range cases {
 		a := testAddress(0x51)
-		account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-			a.ByteValue: {Address: a.ByteValue, RecoveryPendingCommit: [common.AddressLength]byte{1}, RecoveryPendingHeight: 100},
-		}}
+		account.ResetStateForTest()
+		account.SetAccountForTest(account.Account{Address: a.ByteValue, RecoveryPendingCommit: [common.AddressLength]byte{1}, RecoveryPendingHeight: 100})
 		applyRecoveryMaintenance(blockWithEnc(101, c.next[0], c.next[1]), blockWithEnc(100, c.parent[0], c.parent[1]))
-		voided := account.Accounts.AllAccounts[a.ByteValue].RecoveryPendingCommit == ([common.AddressLength]byte{})
+		voided := account.GetAccount(a.ByteValue, 0).RecoveryPendingCommit == ([common.AddressLength]byte{})
 		if voided != c.voids {
 			t.Errorf("%s: voided=%v, want %v", c.name, voided, c.voids)
 		}
@@ -391,13 +389,13 @@ func commitmentRegistration(t *testing.T, owner stageBKey, spare common.Address,
 
 func withAccountPolicy(t *testing.T, a common.Address, delay int64, signers ...common.Address) {
 	t.Helper()
-	acc := account.Accounts.AllAccounts[a.ByteValue]
+	acc := account.GetAccount(a.ByteValue, 0)
 	acc.TransactionDelay = delay
 	for _, s := range signers {
 		acc.MultiSignAddresses = append(acc.MultiSignAddresses, s.ByteValue)
 	}
 	acc.MultiSignNumber = uint8(len(signers))
-	account.Accounts.AllAccounts[a.ByteValue] = acc
+	account.SetAccountForTest(acc)
 }
 
 func freshPolicyPools(t *testing.T) {
@@ -515,9 +513,9 @@ func TestSpareCommitmentReplacesTheSecondKey(t *testing.T) {
 		t.Fatal("an account with one key and no spare commitment sent a transfer")
 	}
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	if !verifyNow(transfer) {
 		t.Fatal("an account with a key and a spare commitment could not send")
 	}
@@ -530,9 +528,9 @@ func TestCommittedSpareRegistersItselfUnderPause(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	fund(owner.addr)
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 
 	reveal := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false)
 	if !reveal.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
@@ -832,10 +830,10 @@ func bindTx(t *testing.T, payer stageBKey, identity common.Address, tag, payload
 // no reveal at all.
 func TestFrontRunBindDoesNotBlockTheReveal(t *testing.T) {
 	f := newRecoveryFixture(t)
-	acc := account.Accounts.AllAccounts[f.owner.addr.ByteValue]
+	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 	payer := registeredStageBKey(t)
-	account.Accounts.AllAccounts[payer.addr.ByteValue] = account.Account{Address: payer.addr.ByteValue, Balance: 1_000_000_000}
-	account.Accounts.AllAccounts[f.owner.addr.ByteValue] = acc
+	account.SetAccountForTest(account.Account{Address: payer.addr.ByteValue, Balance: 1_000_000_000})
+	account.SetAccountForTest(acc)
 
 	tag, _ := common.RecoveryTag(f.secret)
 	payload, _ := common.RecoveryPayload(f.owner.addr, f.newKey.addr, f.next, f.secret)

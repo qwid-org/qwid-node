@@ -122,17 +122,13 @@ func TestUnpauseProducerMustHoldAKeyOfTheScheme(t *testing.T) {
 // nonces and must not lift an un-pause past two thirds.
 func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 	logger.InitLogger()
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	min := common.MinStakingForNode
 	stake := func(id int, op common.Address, amount int64) {
 		var a [20]byte
 		copy(a[:], op.GetBytes())
-		account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
-			StakedBalance: amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 		account.RecordOperatorCandidate(id, 0)
 	}
 	stake(1, testAddress(1), min)   // eligible, no key of the scheme

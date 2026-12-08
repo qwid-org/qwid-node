@@ -165,9 +165,9 @@ func TestPlannedRecoveryAppliesInABlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acc := account.Accounts.AllAccounts[w.MainAddress.ByteValue]
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	acc.RecoveryCommit = c0.ByteValue
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 
 	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, RecoveryCommit: c0}
 	p, err := recoveryplan.Make(w, keys, true, nil)

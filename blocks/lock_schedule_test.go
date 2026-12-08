@@ -65,7 +65,7 @@ func TestBlockCheckRefusesALockWithoutSchedule(t *testing.T) {
 	initTestStaking()
 	amount := 10 * common.MinStakingUser
 	payer := testAddress(0xA2)
-	account.Accounts.AllAccounts[payer.ByteValue] = account.Account{Address: payer.ByteValue, Balance: amount + 1_000_000}
+	account.SetAccountForTest(account.Account{Address: payer.ByteValue, Balance: amount + 1_000_000})
 	blk := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}
 	for i, release := range []int64{0, account.MinLockRelease(amount) - 1} {
 		tx := transferTx(t, payer, payer, amount, common.EmptyHash(), byte(i+2))
@@ -186,11 +186,9 @@ func TestStateRootCoversLockRecords(t *testing.T) {
 	}
 	base := root()
 	set := func(sender common.Address, slots byte) {
-		account.StakingRWMutex.Lock()
-		sa := account.StakingAccounts[1].AllStakingAccounts[owner.ByteValue]
-		sa.LockSender[0], sa.LockSlots[0] = sender, slots
-		account.StakingAccounts[1].AllStakingAccounts[owner.ByteValue] = sa
-		account.StakingRWMutex.Unlock()
+		e := account.GetStakingEntry(1, owner.ByteValue)
+		e.Locks[0].Sender, e.Locks[0].Slots = sender.ByteValue, slots
+		account.SetStakingEntryForTest(1, e)
 	}
 	set(payer, pubkeys.Slot2)
 	if root() == base {

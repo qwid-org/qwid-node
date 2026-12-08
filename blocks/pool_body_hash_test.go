@@ -16,10 +16,9 @@ func TestCheckBlockTransfersRejectsPoolBodyWithForeignHash(t *testing.T) {
 	withBalanceTestDB(t)
 	victim, attacker := testAddress(0x51), testAddress(0x52)
 	const start = int64(1_000_000_000)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		victim.ByteValue:   {Address: victim.ByteValue, Balance: start},
-		attacker.ByteValue: {Address: attacker.ByteValue},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: victim.ByteValue, Balance: start})
+	account.SetAccountForTest(account.Account{Address: attacker.ByteValue})
 	committed := common.GetHashFromBytes(bytes.Repeat([]byte{0x42}, 32))
 	forged := transferTx(t, victim, attacker, start-1000, common.Hash{}, 9)
 	forged.Hash = committed
@@ -58,12 +57,8 @@ func TestLoadFromDBPoolTxReturnsMatchingBody(t *testing.T) {
 // ones - otherwise a flood of them stalls production one block at a time.
 func TestCheckBlockTransfersPurgesAllInvalidStakingTransactions(t *testing.T) {
 	k := registeredStageBKey(t)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		k.addr.ByteValue: {Address: k.addr.ByteValue, Balance: 1_000_000},
-	}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: k.addr.ByteValue, Balance: 1_000_000})
 	last := parentAt(t, 9)
 	txs := []transactionsDefinition.Transaction{}
 	for i := int64(1); i <= 3; i++ {

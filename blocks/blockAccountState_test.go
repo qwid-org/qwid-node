@@ -12,16 +12,16 @@ import (
 )
 
 func initTestAccounts() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 }
 
 func initTestStaking() {
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: make(map[[20]byte]account.StakingAccount),
-		}
+	// The staking and DEX state start empty; the accounts the caller set up
+	// before stay (ResetStateForTest empties all three families).
+	accounts := account.AllAccountsForTest()
+	account.ResetStateForTest()
+	for _, a := range accounts {
+		account.SetAccountForTest(a)
 	}
 	account.ResetOperatorTriggers()
 }
@@ -41,9 +41,7 @@ func TestAddBalance(t *testing.T) {
 	t.Run("add balance to existing account", func(t *testing.T) {
 		initTestAccounts()
 		addr := [common.AddressLength]byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 500000}
-		account.AccountsRWMutex.Unlock()
+		account.SetAccountForTest(account.Account{Address: addr, Balance: 500000})
 
 		err := AddBalance(addr, 300000)
 		assert.NoError(t, err)
@@ -53,9 +51,7 @@ func TestAddBalance(t *testing.T) {
 	t.Run("add negative amount (deduct)", func(t *testing.T) {
 		initTestAccounts()
 		addr := [common.AddressLength]byte{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 1000000}
-		account.AccountsRWMutex.Unlock()
+		account.SetAccountForTest(account.Account{Address: addr, Balance: 1000000})
 
 		err := AddBalance(addr, -400000)
 		assert.NoError(t, err)
@@ -65,9 +61,7 @@ func TestAddBalance(t *testing.T) {
 	t.Run("insufficient funds returns error", func(t *testing.T) {
 		initTestAccounts()
 		addr := [common.AddressLength]byte{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 100}
-		account.AccountsRWMutex.Unlock()
+		account.SetAccountForTest(account.Account{Address: addr, Balance: 100})
 
 		err := AddBalance(addr, -500)
 		assert.Error(t, err)
@@ -78,9 +72,7 @@ func TestAddBalance(t *testing.T) {
 	t.Run("exact deduction to zero succeeds", func(t *testing.T) {
 		initTestAccounts()
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 1000}
-		account.AccountsRWMutex.Unlock()
+		account.SetAccountForTest(account.Account{Address: addr, Balance: 1000})
 
 		err := AddBalance(addr, -1000)
 		assert.NoError(t, err)
@@ -90,9 +82,7 @@ func TestAddBalance(t *testing.T) {
 	t.Run("add zero amount is no-op", func(t *testing.T) {
 		initTestAccounts()
 		addr := [common.AddressLength]byte{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 777}
-		account.AccountsRWMutex.Unlock()
+		account.SetAccountForTest(account.Account{Address: addr, Balance: 777})
 
 		err := AddBalance(addr, 0)
 		assert.NoError(t, err)
@@ -110,9 +100,7 @@ func TestAddBalanceConcurrentNoOverspend(t *testing.T) {
 	initTestAccounts()
 	addr := [common.AddressLength]byte{9, 9, 9}
 	const start = 100
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: start}
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(account.Account{Address: addr, Balance: start})
 
 	// 1000 goroutines each try to withdraw 1 unit; only `start` can succeed.
 	const workers = 1000
@@ -149,11 +137,9 @@ func TestGetSupplyInAccounts(t *testing.T) {
 		addr1 := [common.AddressLength]byte{10, 0}
 		addr2 := [common.AddressLength]byte{11, 0}
 		addr3 := [common.AddressLength]byte{12, 0}
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts[addr1] = account.Account{Address: addr1, Balance: 1000}
-		account.Accounts.AllAccounts[addr2] = account.Account{Address: addr2, Balance: 2000}
-		account.Accounts.AllAccounts[addr3] = account.Account{Address: addr3, Balance: 3000}
-		account.AccountsRWMutex.Unlock()
+		account.SetAccountForTest(account.Account{Address: addr1, Balance: 1000})
+		account.SetAccountForTest(account.Account{Address: addr2, Balance: 2000})
+		account.SetAccountForTest(account.Account{Address: addr3, Balance: 3000})
 
 		sum := GetSupplyInAccounts()
 		assert.Equal(t, int64(6000), sum)
@@ -162,9 +148,7 @@ func TestGetSupplyInAccounts(t *testing.T) {
 	t.Run("single account", func(t *testing.T) {
 		initTestAccounts()
 		addr := [common.AddressLength]byte{20, 0}
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 9999999}
-		account.AccountsRWMutex.Unlock()
+		account.SetAccountForTest(account.Account{Address: addr, Balance: 9999999})
 
 		sum := GetSupplyInAccounts()
 		assert.Equal(t, int64(9999999), sum)
@@ -187,16 +171,8 @@ func TestGetSupplyInStakedAccounts(t *testing.T) {
 		addr1 := [20]byte{1, 0}
 		addr2 := [20]byte{2, 0}
 
-		account.StakingRWMutex.Lock()
-		account.StakingAccounts[1].AllStakingAccounts[addr1] = account.StakingAccount{
-			StakedBalance:  1000000,
-			StakingRewards: 50000,
-		}
-		account.StakingAccounts[2].AllStakingAccounts[addr2] = account.StakingAccount{
-			StakedBalance:  2000000,
-			StakingRewards: 100000,
-		}
-		account.StakingRWMutex.Unlock()
+		account.SetStakingEntryForTest(1, account.StakingEntry{Staker: addr1, Stake: 1000000, Rewards: 50000})
+		account.SetStakingEntryForTest(2, account.StakingEntry{Staker: addr2, Stake: 2000000, Rewards: 100000})
 
 		staked, rewards := GetSupplyInStakedAccounts()
 		assert.Equal(t, int64(3000000), staked)

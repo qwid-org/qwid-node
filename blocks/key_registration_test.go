@@ -199,9 +199,9 @@ func TestVouchedRegistrationIsFeeOnly(t *testing.T) {
 	}
 
 	// Applied, it costs the fee and moves nothing.
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.TransactionDelay = 60480
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	t.Cleanup(func() { transactionsPool.PoolTxEscrow.Clear() })
 	heldBefore := transactionsPool.PoolTxEscrow.NumberOfTransactions()
 	before := balanceOf(t, owner.addr)
@@ -303,9 +303,9 @@ func TestCommittedSpareAndVouchedOfOneKeyInABlock(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	fund(owner.addr)
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	pure := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false)
 	vouched := vouch(t, owner, spare, false)
 	if !verifyNow(pure) || !verifyNow(vouched) {

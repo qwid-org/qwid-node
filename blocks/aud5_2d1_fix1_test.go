@@ -58,7 +58,6 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	const p = int64(100_000)
 	initTestAccounts()
 	initTestStaking()
-	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{}
 
 	// Two registered tokens in the parent's EVM state. Both accept empty
 	// calldata (the token call of an order that moves no tokens), so an order

@@ -35,9 +35,7 @@ func applyBlock(t *testing.T, blk Block) {
 }
 
 func storedOperators(n int) (op, pending [common.AddressLength]byte, since int64) {
-	account.StakingRWMutex.RLock()
-	defer account.StakingRWMutex.RUnlock()
-	s := account.StakingAccounts[n]
+	s := account.GetDelegated(n)
 	return s.Operator, s.PendingOperator, s.PendingSince
 }
 
@@ -225,21 +223,17 @@ func TestStateRootCoversTheStoredOperator(t *testing.T) {
 		return h
 	}
 	base := root()
-	for name, set := range map[string]func(s *account.StakingAccountsType){
-		"operator":         func(s *account.StakingAccountsType) { s.Operator = a.ByteValue },
-		"pending operator": func(s *account.StakingAccountsType) { s.PendingOperator = a.ByteValue },
-		"pending since":    func(s *account.StakingAccountsType) { s.PendingSince = 45 },
+	for name, set := range map[string]func(s *account.Delegated){
+		"operator":         func(s *account.Delegated) { s.Operator = a.ByteValue },
+		"pending operator": func(s *account.Delegated) { s.PendingOperator = a.ByteValue },
+		"pending since":    func(s *account.Delegated) { s.PendingSince = 45 },
 	} {
-		account.StakingRWMutex.Lock()
-		saved := account.StakingAccounts[1]
-		set(&account.StakingAccounts[1])
-		account.StakingRWMutex.Unlock()
+		saved := account.GetDelegated(1)
+		account.SetDelegatedForTest(1, set)
 		if root() == base {
 			t.Errorf("the state root does not cover the %s", name)
 		}
-		account.StakingRWMutex.Lock()
-		account.StakingAccounts[1] = saved
-		account.StakingRWMutex.Unlock()
+		account.SetDelegatedForTest(1, func(d *account.Delegated) { *d = saved })
 	}
 	if root() != base {
 		t.Fatal("the state root is not a function of the staking state")

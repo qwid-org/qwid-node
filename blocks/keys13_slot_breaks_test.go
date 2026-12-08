@@ -167,9 +167,9 @@ func TestVouchedCommittedSpareIsVoidable(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	fund(owner.addr)
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 
 	primary, spareCfg := liveCfg(t)
 	parent := blockWithEnc(99, primary, spareCfg)

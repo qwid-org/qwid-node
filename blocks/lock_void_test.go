@@ -89,9 +89,7 @@ func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
 	if len(sa.LockedAmount) != 1 || sa.LockSenderOf(0) != p.ByteValue || sa.LockSlotsOf(0) != 2 {
 		t.Fatalf("locks left %+v / %+v, want only p's slot-2 lock", sa.LockedAmount, sa.LockSlots)
 	}
-	account.StakingRWMutex.RLock()
-	changedAt := account.StakingAccounts[1].StakeChangedAt
-	account.StakingRWMutex.RUnlock()
+	changedAt := account.GetDelegated(1).StakeChangedAt
 	if got := changedAt; got != pause.GetBlockTimeStamp() {
 		t.Fatalf("StakeChangedAt %d, want the break block's time", got)
 	}

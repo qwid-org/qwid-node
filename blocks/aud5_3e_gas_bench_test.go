@@ -307,7 +307,6 @@ func openBenchStore(t *testing.T) string {
 	InitStateDB()
 	initNativeAccountsBlocks()
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	return dir
 }
 
@@ -749,9 +748,8 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 
 	dir := openBenchStore(t)
 	sender := testAddress(0x81)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		sender.ByteValue: {Address: sender.ByteValue, Balance: 1_000_000_000},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
 	e := &benchEnv{t: t, sender: sender, storage: benchAddr(0xBE, 0x5A, 1)}
 	setupStart := time.Now()
 	e.populateStorage(storageCode(t))
@@ -987,12 +985,10 @@ func balanceClass(t *testing.T) benchClass {
 	perTx := common.MaxGasUsage/2600 + 1
 	c.data = func(tx int) []byte { return calldata(uint64(int64(tx) * perTx)) }
 	c.prepare = func(e *benchEnv, txs int) {
-		account.AccountsRWMutex.Lock()
 		for i := 0; i <= txs*int(perTx); i++ {
 			a := benchAddr(0xC0, b1, uint32(i)+1)
-			account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1}
+			account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1})
 		}
-		account.AccountsRWMutex.Unlock()
 	}
 	return c
 }

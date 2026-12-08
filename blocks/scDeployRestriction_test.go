@@ -55,9 +55,9 @@ func TestDeploymentFromEscrowAccountIsRejected(t *testing.T) {
 	initTestAccounts()
 
 	sender := testAddress(40)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000_000, TransactionDelay: 20,
-	}
+	})
 
 	if err := ValidateContractDeployment(deployTx(t, sender, 40)); err == nil {
 		t.Fatal("a deployment from an escrow account was accepted; it cannot execute")
@@ -70,9 +70,9 @@ func TestDeploymentFromMultiSignAccountIsRejected(t *testing.T) {
 	initTestAccounts()
 
 	sender := testAddress(41)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000_000, MultiSignNumber: 2,
-	}
+	})
 
 	if err := ValidateContractDeployment(deployTx(t, sender, 41)); err == nil {
 		t.Fatal("a deployment from a multi-signature account was accepted")
@@ -85,9 +85,9 @@ func TestDeploymentFromOrdinaryAccountIsAllowed(t *testing.T) {
 	initTestAccounts()
 
 	sender := testAddress(42)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000_000,
-	}
+	})
 
 	if err := ValidateContractDeployment(deployTx(t, sender, 42)); err != nil {
 		t.Fatalf("an ordinary account was refused a deployment: %v", err)
@@ -103,9 +103,9 @@ func TestNonDeploymentsFromEscrowAreUntouched(t *testing.T) {
 	initTestAccounts()
 
 	sender := testAddress(43)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000_000, TransactionDelay: 20,
-	}
+	})
 
 	plain := deployTx(t, sender, 43)
 	plain.TxData.OptData = nil
@@ -146,9 +146,9 @@ func TestUnbuildableDeploymentIsDroppedFromThePool(t *testing.T) {
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
 
 	sender := testAddress(48)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000_000, TransactionDelay: 20,
-	}
+	})
 	tx := deployTx(t, sender, 48)
 	if !transactionsPool.PoolsTx.AddTransaction(tx, tx.Hash) {
 		t.Fatal("could not pool the transaction")
@@ -173,9 +173,9 @@ func TestOrdinaryDeploymentSurvivesAssemblyFiltering(t *testing.T) {
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
 
 	sender := testAddress(49)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000_000,
-	}
+	})
 	tx := deployTx(t, sender, 49)
 	if !transactionsPool.PoolsTx.AddTransaction(tx, tx.Hash) {
 		t.Fatal("could not pool the transaction")

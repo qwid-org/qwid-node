@@ -23,11 +23,8 @@ import (
 func spacingFixture(t *testing.T) common.Address {
 	t.Helper()
 	primaryOnlyStageBKey(t) // fresh registry
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	min := common.MinStakingForNode
 	small, big := keyedValidator(t, 1, pubkeys.Slot1), keyedValidator(t, 2, pubkeys.Slot1)
 	for id, s := range map[int]struct {
@@ -36,8 +33,7 @@ func spacingFixture(t *testing.T) common.Address {
 	}{1: {small, min}, 2: {big, 3 * min}} {
 		var a [20]byte
 		copy(a[:], s.op.GetBytes())
-		account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
-			StakedBalance: s.amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: s.amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 		account.RecordOperatorCandidate(id, 0)
 	}
 	return small

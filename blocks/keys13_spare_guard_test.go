@@ -150,16 +150,12 @@ func TestProducerSpareReplacementVoteRefusedWithoutSurvivingKey(t *testing.T) {
 func TestSpareReplacementQuorumUsesEligibleStake(t *testing.T) {
 	logger.InitLogger()
 	primaryOnlyStageBKey(t)
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	stake := func(id int, op common.Address, amount int64) {
 		var a [20]byte
 		copy(a[:], op.GetBytes())
-		account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
-			StakedBalance: amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 		account.RecordOperatorCandidate(id, 0)
 	}
 	min := common.MinStakingForNode
@@ -228,11 +224,8 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			logger.InitLogger()
 			primaryOnlyStageBKey(t)
-			saved := account.StakingAccounts
-			t.Cleanup(func() { account.StakingAccounts = saved })
-			for i := range account.StakingAccounts {
-				account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-			}
+			t.Cleanup(account.SnapshotStateForTest())
+			account.ResetStateForTest()
 			min := common.MinStakingForNode
 			small, big := keyedValidator(t, 1, pubkeys.Slot1), keyedValidator(t, 2, c.bigKeys)
 			for id, s := range map[int]struct {
@@ -241,8 +234,7 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 			}{1: {small, min}, 2: {big, 3 * min}} {
 				var a [20]byte
 				copy(a[:], s.op.GetBytes())
-				account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
-					StakedBalance: s.amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+				account.SetStakingEntryForTest(id, account.StakingEntry{Stake: s.amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 				account.RecordOperatorCandidate(id, 0)
 			}
 			primary, spare := liveCfg(t)
@@ -278,18 +270,14 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 	logger.InitLogger()
 	primaryOnlyStageBKey(t)
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	min := common.MinStakingForNode
 	ops := []common.Address{keyedValidator(t, 1, pubkeys.Slot2), keyedValidator(t, 2, pubkeys.Slot2)}
 	for i, op := range ops {
 		var a [20]byte
 		copy(a[:], op.GetBytes())
-		account.StakingAccounts[i+1].AllStakingAccounts[a] = account.StakingAccount{
-			StakedBalance: 2 * min, Address: a, OperationalAccount: true, OperationalSince: int64(i + 1)}
+		account.SetStakingEntryForTest(i+1, account.StakingEntry{Stake: 2 * min, Staker: a, Operational: true, OperationalSince: int64(i + 1)})
 		account.RecordOperatorCandidate(i+1, 0)
 	}
 	primary, spare := liveCfg(t)

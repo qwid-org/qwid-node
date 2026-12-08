@@ -51,9 +51,9 @@ func boundShapes() map[string]func(t *testing.T) boundShape {
 			owner := primaryOnlyStageBKey(t)
 			fund(owner.addr)
 			spare := secondaryKey(t)
-			acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+			acc := account.GetAccount(owner.addr.ByteValue, 0)
 			acc.SpareCommit = spare.addr.ByteValue
-			account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+			account.SetAccountForTest(acc)
 			return boundShape{owner: owner.addr, key: spare, keyPrimary: false,
 				tx:    pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false),
 				flags: [][2]bool{{false, false}, {primaryPaused, secondaryLive}}}

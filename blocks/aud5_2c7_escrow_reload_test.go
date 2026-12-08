@@ -157,12 +157,12 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		for _, h := range held[:4] {
 			fees += feeOf(t, h.tx)
 		}
-		account.Accounts.AllAccounts[poor.ByteValue] = account.Account{
+		account.SetAccountForTest(account.Account{
 			Address: poor.ByteValue, Balance: fees + 2*amount, TransactionDelay: delay,
-		}
-		account.Accounts.AllAccounts[rich.ByteValue] = account.Account{
+		})
+		account.SetAccountForTest(account.Account{
 			Address: rich.ByteValue, Balance: 10 * amount, TransactionDelay: delay,
-		}
+		})
 		holdAll(t, held)
 		if restart {
 			transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
@@ -241,12 +241,12 @@ func TestMultisigPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		withBalanceTestDB(t)
 		resetConsensusState()
 		transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
-		account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+		account.SetAccountForTest(account.Account{
 			Address: owner.ByteValue, Balance: 10 * amount, MultiSignNumber: 2,
 			MultiSignAddresses: [][common.AddressLength]byte{signerA.ByteValue, signerB.ByteValue},
-		}
+		})
 		for _, s := range []common.Address{signerA, signerB} {
-			account.Accounts.AllAccounts[s.ByteValue] = account.Account{Address: s.ByteValue, Balance: amount}
+			account.SetAccountForTest(account.Account{Address: s.ByteValue, Balance: amount})
 		}
 		mainTx := signedAt(t, transferTx(t, owner, recipient, amount, common.EmptyHash(), 80), 99)
 		approvalA := signedAt(t, transferTx(t, signerA, recipient, 0, mainTx.Hash, 82), 101)

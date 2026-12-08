@@ -63,11 +63,9 @@ func settlementChain(t *testing.T) *wiredchain.Chain {
 // balance so the supply stays the chain's.
 func stakeFromOperator(t *testing.T, c *wiredchain.Chain, k *wiredchain.Key, id int, amount int64) {
 	t.Helper()
-	account.AccountsRWMutex.Lock()
-	op := account.Accounts.AllAccounts[c.Op.Addr.ByteValue]
+	op := account.GetAccount(c.Op.Addr.ByteValue, 0)
 	op.Balance -= amount
-	account.Accounts.AllAccounts[c.Op.Addr.ByteValue] = op
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(op)
 	if err := account.Stake(k.Addr.GetBytes(), amount, 40, 1, id, true); err != nil {
 		t.Fatal(err)
 	}
@@ -78,15 +76,13 @@ func stakeFromOperator(t *testing.T, c *wiredchain.Chain, k *wiredchain.Key, id 
 // transacting gives k a balance (from the chain operator's) and a spare
 // commitment, so it may send any transaction (the spare rule).
 func transacting(c *wiredchain.Chain, k *wiredchain.Key, balance int64) {
-	account.AccountsRWMutex.Lock()
-	defer account.AccountsRWMutex.Unlock()
-	op := account.Accounts.AllAccounts[c.Op.Addr.ByteValue]
+	op := account.GetAccount(c.Op.Addr.ByteValue, 0)
 	op.Balance -= balance
-	account.Accounts.AllAccounts[c.Op.Addr.ByteValue] = op
-	acc := account.Accounts.AllAccounts[k.Addr.ByteValue]
+	account.SetAccountForTest(op)
+	acc := account.GetAccount(k.Addr.ByteValue, 0)
 	acc.Address, acc.Balance = k.Addr.ByteValue, acc.Balance+balance
 	acc.SpareCommit = [common.AddressLength]byte{0x5A, 0x5A}
-	account.Accounts.AllAccounts[k.Addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 }
 
 // withEligibleSpare registers a spare (slot 2) key for k's identity at

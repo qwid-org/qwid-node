@@ -21,7 +21,7 @@ func m9Setup(t *testing.T) {
 	InitStateDB()
 	saved := account.StakingAccounts
 	t.Cleanup(func() { account.StakingAccounts = saved })
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
+	account.ResetStateForTest()
 	account.StakingAccounts = [256]account.StakingAccountsType{}
 	for id := range account.StakingAccounts {
 		account.StakingAccounts[id].AllStakingAccounts = map[[common.AddressLength]byte]account.StakingAccount{}
@@ -34,7 +34,7 @@ func m9Setup(t *testing.T) {
 		StakedBalance:      common.MinStakingForNode,
 		OperationalAccount: true,
 		StakingDetails: map[int64][]account.StakingDetail{
-			0:                                            {{Amount: 5, Reward: 1, LastUpdated: 1}},
+			0: {{Amount: 5, Reward: 1, LastUpdated: 1}},
 			m9Parent - common.MinNumberOfBlocksInStake:     {{Amount: 7, LastUpdated: 2}}, // just outside
 			m9Parent - common.MinNumberOfBlocksInStake + 1: {{Amount: 11, LastUpdated: 3}},
 			m9Parent: {{Amount: 13, LastUpdated: 4}, {Amount: -2, LastUpdated: 4}, {Reward: 9, LastUpdated: 4}},

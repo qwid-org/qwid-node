@@ -226,10 +226,9 @@ func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 func TestEscrowDelayCountsFromInclusion(t *testing.T) {
 	withBalanceTestDB(t)
 	escrow, thief := testAddress(0x71), testAddress(0x72)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		escrow.ByteValue: {Address: escrow.ByteValue, Balance: 1_000_000, TransactionDelay: 60480},
-		thief.ByteValue:  {Address: thief.ByteValue},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: escrow.ByteValue, Balance: 1_000_000, TransactionDelay: 60480})
+	account.SetAccountForTest(account.Account{Address: thief.ByteValue})
 	t.Cleanup(func() { transactionsPool.PoolTxEscrow.Clear() })
 	backdated := transferTx(t, escrow, thief, 900_000, common.Hash{}, 2)
 	backdated.Height = 0

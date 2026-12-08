@@ -210,11 +210,8 @@ func TestFilterAuthorizedOracleProofs(t *testing.T) {
 // operator's proof stays authorised.
 func TestStakeChangingOperatorDropsItsProof(t *testing.T) {
 	logger.InitLogger()
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	oldOp, newOp := stakeOperator(1), stakeOperator(2)
 	min := common.MinStakingForNode
 	assert.NoError(t, account.Stake(oldOp.GetBytes(), min, 100, 1000, 1, true))

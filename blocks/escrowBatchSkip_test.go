@@ -34,12 +34,12 @@ func TestEscrowSettlesLaterEntriesAfterAnImmatureOne(t *testing.T) {
 	dueSender, dueRecipient := testAddress(22), testAddress(23)
 	const start, amount = int64(1_000_000_000), int64(100_000_000)
 
-	account.Accounts.AllAccounts[slowSender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: slowSender.ByteValue, Balance: start, TransactionDelay: 100,
-	}
-	account.Accounts.AllAccounts[dueSender.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: dueSender.ByteValue, Balance: start, TransactionDelay: 20,
-	}
+	})
 
 	// Pooled first, at the lower height, and due at 100+20 = 120.
 	dueTx := transferTx(t, dueSender, dueRecipient, amount, common.EmptyHash(), 22)

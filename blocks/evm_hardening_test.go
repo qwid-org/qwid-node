@@ -18,9 +18,8 @@ func evmTestSender(t *testing.T) common.Address {
 	withBalanceTestDB(t)
 	InitStateDB()
 	sender := testAddress(0x81)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		sender.ByteValue: {Address: sender.ByteValue, Balance: 1_000_000_000},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
 	return sender
 }
 

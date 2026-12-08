@@ -219,9 +219,8 @@ func ivPool(t *testing.T, tx *transactionsDefinition.Transaction) {
 // deployed address and the state root after it.
 func ivApplyFresh(t *testing.T, sender common.Address, initCode []byte) (bool, common.Address, common.Hash) {
 	t.Helper()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		sender.ByteValue: {Address: sender.ByteValue, Balance: 1_000_000_000},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
 	InitStateDB()
 	bl, _ := ivDeployBlock(t, sender, initCode, 5_000_000)
 	ok, _, addrs, _, _ := EvaluateSCForBlock(bl)
@@ -386,7 +385,6 @@ func TestFailedDecimalsNoLongerRegistersWithZero(t *testing.T) {
 // leaves nothing behind - a skipped order leaves the state root unchanged.
 func TestImplicitViewLeavesNoState(t *testing.T) {
 	sender := evmTestSender(t)
-	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{}
 	token := ivDeploy(t, sender, ivRuntime(ivTokenCases(ivRuns(common.SelectorBalanceOf, callPriceOracle))), 1)
 	StateMutex.Lock()
 	State.RegisterNewToken(token, "T", "T", 8, 0)
@@ -499,9 +497,7 @@ func TestDexOrderBalanceViewUsesItsBlock(t *testing.T) {
 	StateMutex.Lock()
 	State.RegisterNewToken(token, "T", "T", 0, 0)
 	StateMutex.Unlock()
-	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{
-		token.ByteValue: {CoinPool: 1_000_000_000, TokenPool: 1_000_000_000, TokenAddress: token},
-	}
+	account.SetPoolForTest(token.ByteValue, account.Pool{CoinPool: 1_000_000_000, TokenPool: 1_000_000_000})
 	dex := common.GetDexAccountAddress()
 	account.SetBalance(dex.ByteValue, 1_000_000_000)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 11}}}

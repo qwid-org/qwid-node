@@ -25,9 +25,9 @@ func stakeTx(t *testing.T, k stageBKey, n int16, amount, nonce int64) transactio
 
 // setBalance puts addr's liquid balance at balance, keeping other accounts.
 func setBalance(addr common.Address, balance int64) {
-	acc := account.Accounts.AllAccounts[addr.ByteValue]
+	acc := account.GetAccount(addr.ByteValue, 0)
 	acc.Address, acc.Balance = addr.ByteValue, balance
-	account.Accounts.AllAccounts[addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 }
 
 // stakingFixture: k funded with 5 x MinStakingUser, an empty staking state,

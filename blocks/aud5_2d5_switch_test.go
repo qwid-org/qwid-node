@@ -33,7 +33,6 @@ func switchDB(t *testing.T) {
 	InitStateDB()
 	initNativeAccountsBlocks()
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 }
 
 // storeNative stores the accounts, staking and DEX snapshots of h.
@@ -174,7 +173,6 @@ func newSwitchChain(t *testing.T) *switchChain {
 	withFreshHeldPools(t)
 	initTestAccounts()
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	setBalance(x.addr, 1_000_000_000_000)
 	if err := account.Stake(opA.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
@@ -285,7 +283,6 @@ func TestExistenceRule(t *testing.T) {
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	var precompile common.Address
 	precompile.ByteValue[common.AddressLength-2] = 0x01 // 0x...0100, the price oracle
 	fresh := testAddress(0x5A)
@@ -401,18 +398,24 @@ func TestRewindOrder(t *testing.T) {
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	storeNative(t, 2)
 	if err := PersistEVMState(2); err != nil {
 		t.Fatal(err)
 	}
 
 	// A refusal comes before the native loads and touches nothing.
-	beforeAcc := account.Accounts.Marshal()
+	accountsBytes := func() []byte {
+		var out []byte
+		for _, a := range account.AllAccountsForTest() {
+			out = append(out, a.Marshal()...)
+		}
+		return out
+	}
+	beforeAcc := accountsBytes()
 	if err := CanRewindEVMState(5); err == nil {
 		t.Fatal("a rewind to a height without SC was not refused")
 	}
-	if !bytes.Equal(account.Accounts.Marshal(), beforeAcc) {
+	if !bytes.Equal(accountsBytes(), beforeAcc) {
 		t.Fatal("a refused rewind check changed the accounts")
 	}
 
@@ -433,8 +436,8 @@ func TestRewindOrder(t *testing.T) {
 	// The rewind: native state of 2 loaded, then the EVM state.
 	loadNative(t, 2)
 	want := map[[common.AddressLength]byte]int64{}
-	for k, acc := range account.Accounts.AllAccounts {
-		want[k] = acc.Balance
+	for _, acc := range account.AllAccountsForTest() {
+		want[acc.Address] = acc.Balance
 	}
 	if err := CanRewindEVMState(2); err != nil {
 		t.Fatal(err)
@@ -442,7 +445,8 @@ func TestRewindOrder(t *testing.T) {
 	if err := RewindEVMState(2); err != nil {
 		t.Fatal(err)
 	}
-	for k, acc := range account.Accounts.AllAccounts {
+	for _, acc := range account.AllAccountsForTest() {
+		k := acc.Address
 		if acc.Balance != want[k] {
 			t.Fatalf("the rewind changed the loaded balance of %x: %d -> %d (a transaction journal was replayed)", k, want[k], acc.Balance)
 		}

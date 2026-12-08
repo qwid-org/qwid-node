@@ -69,21 +69,14 @@ func TestProcessTransactionsMultiSignRecoversMainFromDB(t *testing.T) {
 
 	// The multisig account: 2 required signatures, so a single recovered
 	// confirmation must NOT settle - just accumulate and let the block apply.
-	account.AccountsRWMutex.Lock()
-	savedAccounts := account.Accounts
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	var sender [common.AddressLength]byte
-	account.Accounts.AllAccounts[sender] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address:            sender,
 		Balance:            1000,
 		MultiSignNumber:    2,
 		MultiSignAddresses: [][common.AddressLength]byte{{1}, {2}},
-	}
-	account.AccountsRWMutex.Unlock()
-	t.Cleanup(func() {
-		account.AccountsRWMutex.Lock()
-		account.Accounts = savedAccounts
-		account.AccountsRWMutex.Unlock()
 	})
 
 	// The main tx lives ONLY in the confirmed DB - the pool is empty.

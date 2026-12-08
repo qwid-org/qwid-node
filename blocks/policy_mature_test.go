@@ -85,7 +85,7 @@ func accountNow(t *testing.T, a common.Address) account.Account {
 func TestPolicyTransactionIsPendingUntilItsWeekEnds(t *testing.T) {
 	policyState(t)
 	a := testAddress(0x71)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
 	const p = int64(100)
 	tx := policyTransfer(t, a, 17280, nil, 1)
 	if err := ProcessTransaction(tx, p, 1); err != nil {
@@ -114,7 +114,7 @@ func TestPolicyTransactionIsPendingUntilItsWeekEnds(t *testing.T) {
 func TestLastPolicyTransactionOfABlockWins(t *testing.T) {
 	policyState(t)
 	a, s := testAddress(0x72), testAddress(0x73)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
 	for _, tx := range []transactionsDefinition.Transaction{policyTransfer(t, a, 10, nil, 1), policyTransfer(t, a, 0, []common.Address{s}, 2)} {
 		if err := ProcessTransaction(tx, 100, 1); err != nil {
 			t.Fatalf("a second policy change in the block failed it: %v", err)
@@ -140,7 +140,7 @@ func TestLastPolicyTransactionOfABlockWins(t *testing.T) {
 func TestNewerPolicyRestartsTheWeek(t *testing.T) {
 	policyState(t)
 	a := testAddress(0x74)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
 	if err := ProcessTransaction(policyTransfer(t, a, 10, nil, 1), 100, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestNewerPolicyRestartsTheWeek(t *testing.T) {
 func TestPolicyCancelWithNothingPendingOnlyPaysTheFee(t *testing.T) {
 	policyState(t)
 	a := testAddress(0x75)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
 	tx := cancelTransfer(t, a, 1)
 	if err := ProcessTransaction(tx, 100, 1); err != nil {
 		t.Fatalf("a cancel with nothing pending failed: %v", err)
@@ -177,7 +177,7 @@ func TestPolicyCancelFromAnEscrowAccountIsHeldAndChangesNothing(t *testing.T) {
 	policyState(t)
 	freshPolicyPools(t)
 	a := testAddress(0x76)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
 	withAccountPolicy(t, a, 10)
 	tx := cancelTransfer(t, a, 1)
 	if err := ProcessTransaction(tx, 100, 1); err != nil {
@@ -199,7 +199,7 @@ func TestPolicyOverOneInForceIsHeldAndDoesNotFailTheBlock(t *testing.T) {
 	policyState(t)
 	freshPolicyPools(t)
 	a := testAddress(0x77)
-	account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
 	withAccountPolicy(t, a, 10)
 	tx := policyTransfer(t, a, 20, nil, 1)
 	if err := ProcessTransaction(tx, 100, 1); err != nil {
@@ -226,7 +226,7 @@ func TestReplacementAndCancelInTheLastWaitingBlockBeatItsPromotion(t *testing.T)
 	for _, cancel := range []bool{false, true} {
 		policyState(t)
 		a := testAddress(0x78)
-		account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000_000}
+		account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
 		if err := ProcessTransaction(policyTransfer(t, a, 10, nil, 1), p, 1); err != nil {
 			t.Fatal(err)
 		}
@@ -378,7 +378,7 @@ func policyAccounts(t *testing.T, brk int64) (due, young, inForce common.Address
 	policyState(t)
 	due, young, inForce = testAddress(0x91), testAddress(0x92), testAddress(0x93)
 	for _, a := range []common.Address{due, young, inForce} {
-		account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000}
+		account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000})
 	}
 	if err := account.SetPendingPolicy(due.ByteValue, 30, 0, nil, brk-policyWeek+1); err != nil {
 		t.Fatal(err)
@@ -398,7 +398,7 @@ func TestSchemeBreakVoidsEveryPendingPolicy(t *testing.T) {
 	const brk = int64(100_000)
 	due, young, inForce := policyAccounts(t, brk)
 	earlier := testAddress(0x98)
-	account.Accounts.AllAccounts[earlier.ByteValue] = account.Account{Address: earlier.ByteValue, Balance: 1_000}
+	account.SetAccountForTest(account.Account{Address: earlier.ByteValue, Balance: 1_000})
 	if err := account.SetPendingPolicy(earlier.ByteValue, 50, 0, nil, brk-policyWeek); err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestSchemeBreakBoundaryIsTheSameForCommitmentsPoliciesAndOperators(t *testi
 		policyState(t)
 		a, spare, c := testAddress(0xA1), testAddress(0xA2), testAddress(0xA3)
 		oldOp, newOp := testAddress(0xA4), testAddress(0xA5)
-		account.Accounts.AllAccounts[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: 1_000}
+		account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000})
 		shift := int64(0)
 		if earlier {
 			shift = 1
@@ -457,12 +457,12 @@ func TestSchemeBreakBoundaryIsTheSameForCommitmentsPoliciesAndOperators(t *testi
 		if err := account.SetPendingPolicy(a.ByteValue, 20, 0, nil, p); err != nil {
 			t.Fatal(err)
 		}
-		account.StakingRWMutex.Lock()
-		account.StakingAccounts[1].Operator = oldOp.ByteValue
-		account.StakingAccounts[1].PendingOperator = newOp.ByteValue
-		// Due at the end of block PendingSince + D - 1: brk, or brk-1.
-		account.StakingAccounts[1].PendingSince = brk - common.OperatorChangeDelayBlocks + 1 - shift
-		account.StakingRWMutex.Unlock()
+		account.SetDelegatedForTest(1, func(d *account.Delegated) {
+			d.Operator = oldOp.ByteValue
+			d.PendingOperator = newOp.ByteValue
+			// Due at the end of block PendingSince + D - 1: brk, or brk-1.
+			d.PendingSince = brk - common.OperatorChangeDelayBlocks + 1 - shift
+		})
 
 		endQuietBlock(t, brk-1)
 		pause, parent := pauseOf(t, brk)
@@ -471,9 +471,7 @@ func TestSchemeBreakBoundaryIsTheSameForCommitmentsPoliciesAndOperators(t *testi
 		acc := accountNow(t, a)
 		commitment := acc.EffectiveRecoveryCommit(brk+1) == c.ByteValue
 		policy := acc.TransactionDelay == 20
-		account.StakingRWMutex.RLock()
-		operator := account.StakingAccounts[1].Operator == newOp.ByteValue
-		account.StakingRWMutex.RUnlock()
+		operator := account.GetDelegated(1).Operator == newOp.ByteValue
 		if commitment != earlier || policy != earlier || operator != earlier {
 			t.Fatalf("recorded one block earlier %v: commitment in force %v, policy in force %v, operator changed %v; want all %v",
 				earlier, commitment, policy, operator, earlier)
@@ -539,7 +537,7 @@ func TestStateRootCoversThePendingPolicy(t *testing.T) {
 	base := account.Account{Address: a.ByteValue, Balance: 1_000}
 	rootWith := func(acc account.Account) common.Hash {
 		t.Helper()
-		account.Accounts.AllAccounts[a.ByteValue] = acc
+		account.SetAccountForTest(acc)
 		h, err := ComputeStateRoot(10)
 		if err != nil {
 			t.Fatal(err)
@@ -644,7 +642,7 @@ func TestPolicyTransactionOverAMaturedPolicyIsDropped(t *testing.T) {
 func TestGenesisTransactionPolicyAppliesToItsRecipientInForce(t *testing.T) {
 	policyState(t)
 	op, hot := testAddress(0x96), testAddress(0x97)
-	account.Accounts.AllAccounts[op.ByteValue] = account.Account{Address: op.ByteValue, Balance: 1_000_000}
+	account.SetAccountForTest(account.Account{Address: op.ByteValue, Balance: 1_000_000})
 	tx := transferTx(t, op, hot, 1000, common.EmptyHash(), 1)
 	tx.Height, tx.GasPrice, tx.GasUsage = 0, 0, 0
 	tx.TxData.EscrowTransactionsDelay = 17280

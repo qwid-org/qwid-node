@@ -161,7 +161,10 @@ func TestStateRootIsDeterministicAndSensitive(t *testing.T) {
 			}
 			m[x.ByteValue] = account.Account{Address: x.ByteValue, Balance: bal}
 		}
-		account.Accounts = account.AccountsType{AllAccounts: m}
+		account.ResetStateForTest()
+		for _, a := range m {
+			account.SetAccountForTest(a)
+		}
 	}
 	set([]common.Address{a, b}, 100)
 	r1, err := ComputeStateRoot(4)
@@ -184,7 +187,7 @@ func TestStateRootIsDeterministicAndSensitive(t *testing.T) {
 func TestVerifyStateRootRejectsMismatch(t *testing.T) {
 	withBalanceTestDB(t)
 	InitStateDB()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
+	account.ResetStateForTest()
 	ours, err := ComputeStateRoot(4)
 	if err != nil {
 		t.Fatal(err)

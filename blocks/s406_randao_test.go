@@ -34,17 +34,14 @@ func randaoParent(height int64) Block {
 // and the account a RANDAO commitment to seed made at commitHeight (0: none).
 func withOperatorCommit(t *testing.T, operator common.Address, seed []byte, commitHeight int64) {
 	t.Helper()
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	account.StakingAccounts = [256]account.StakingAccountsType{}
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	sa := account.StakingAccount{Address: operator.ByteValue, StakedBalance: 1, OperationalAccount: true}
-	account.StakingAccounts[1].AllStakingAccounts[operator.ByteValue] = sa
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
+	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: operator.ByteValue, Stake: 1, Operational: true})
 	if commitHeight > 0 {
-		copy(account.StakingAccounts[1].RandCommit[:], RandaoCommitment(seed).GetBytes())
-		account.StakingAccounts[1].RandCommitHeight = commitHeight
+		account.SetDelegatedForTest(1, func(d *account.Delegated) {
+			copy(d.RandCommit[:], RandaoCommitment(seed).GetBytes())
+			d.RandCommitHeight = commitHeight
+		})
 	}
 }
 

@@ -24,9 +24,9 @@ func TestQWID37_FailedBlockDoesNotSettleEscrow(t *testing.T) {
 
 	sender, recipient := testAddress(37), testAddress(38)
 	const start, amount, delay = int64(1_000_000_000), int64(100_000_000), int64(20)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: start, TransactionDelay: delay,
-	}
+	})
 	// Include the escrow at height 100 so it matures at 120.
 	esc := transferTx(t, sender, recipient, amount, common.EmptyHash(), 37)
 	if err := ProcessTransaction(esc, 100, 1000); err != nil {
