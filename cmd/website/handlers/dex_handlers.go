@@ -36,15 +36,15 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 	JsonResponse(w, map[string]interface{}{"tokens": tokens})
 }
 
-// tokenDecimalsFunc returns a DEX token's decimals from the node's registered
+// tokenDisplayFunc returns a DEX token's decimals and symbol from the node's registered
 // token list (LTKN). Token amounts are scaled by them, never by the coin's 8
 // decimals. A variable so tests can stand in for the node.
-var tokenDecimalsFunc = func(token common.Address) (uint8, error) {
+var tokenDisplayFunc = func(token common.Address) (uint8, string, error) {
 	reply := clientrpc.Call(SignMessage([]byte("LTKN")))
 	if bytes.Equal(reply, []byte("Timeout")) {
-		return 0, fmt.Errorf("the node did not answer the token list request")
+		return 0, "", fmt.Errorf("the node did not answer the token list request")
 	}
-	return transactionsDefinition.TokenDecimalsFromLTKN(reply, token)
+	return transactionsDefinition.TokenDisplayFromLTKN(reply, token)
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +76,7 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	// Token amounts are shown in the token's own decimals; when they are
 	// unknown (unregistered token, no node answer) no token amount is shown
 	// rather than one at the wrong scale.
-	decimals, decErr := tokenDecimalsFunc(coinAddr)
+	decimals, symbol, decErr := tokenDisplayFunc(coinAddr)
 
 	poolInfo := map[string]interface{}{}
 	dexAcc, decodeErr := account.DecodeDexView(reply)
@@ -95,7 +95,7 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	if decErr == nil {
 		holdings["providerToken"] = account.Int64toFloat64ByDecimals(dexAcc.ProviderToken, decimals)
 		holdings["shareToken"] = holdings["providerToken"]
-		holdings["shareLine"] = keyactions.PoolShareLine(dexAcc.ProviderShares, dexAcc.TotalShares, dexAcc.ProviderCoin, dexAcc.ProviderToken, "TOKEN", decimals)
+		holdings["shareLine"] = keyactions.PoolShareLine(dexAcc.ProviderShares, dexAcc.TotalShares, dexAcc.ProviderCoin, dexAcc.ProviderToken, symbol, decimals)
 	}
 
 	if decErr == nil && sess != nil && sess.Wallet != nil {
@@ -180,7 +180,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	decimals, err := tokenDecimalsFunc(coinAddr)
+	decimals, _, err := tokenDisplayFunc(coinAddr)
 	if err != nil {
 		JsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 		return
@@ -345,7 +345,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The token amount is in the token's own decimals, not the coin's.
-		decimals, err := tokenDecimalsFunc(coinAddr)
+		decimals, _, err := tokenDisplayFunc(coinAddr)
 		if err != nil {
 			JsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 			return

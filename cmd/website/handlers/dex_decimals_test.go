@@ -34,19 +34,25 @@ func stubDexNode(t *testing.T, dex account.DexView) chan struct{} {
 
 // DEX token amounts are shown in the token's own decimals.
 func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(common.Address) (uint8, error) { return 2, nil }
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(common.Address) (uint8, string, error) { return 2, "TEST", nil }
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 	stubDexNode(t, account.DexView{TokenPool: 12345, CoinPool: 300000000})
 
 	rec := httptest.NewRecorder()
 	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
 	var resp struct {
-		Pool          map[string]float64 `json:"pool"`
-		TokenDecimals uint8              `json:"tokenDecimals"`
+		Pool     map[string]float64 `json:"pool"`
+		Holdings struct {
+			ShareLine string `json:"shareLine"`
+		} `json:"holdings"`
+		TokenDecimals uint8 `json:"tokenDecimals"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("bad response %s: %v", rec.Body.String(), err)
+	}
+	if !strings.Contains(resp.Holdings.ShareLine, " TEST now") {
+		t.Fatalf("share valuation omitted the registered symbol: %q", resp.Holdings.ShareLine)
 	}
 	if resp.Pool["tokenPool"] != 123.45 || resp.Pool["coinPool"] != 3 || resp.TokenDecimals != 2 {
 		t.Fatalf("pool %v decimals %d, want tokenPool 123.45 coinPool 3 decimals 2", resp.Pool, resp.TokenDecimals)
@@ -56,11 +62,11 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 // A token whose decimals the node does not list is neither shown at a
 // guessed scale nor traded; the refusal comes before the account is opened.
 func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(common.Address) (uint8, error) {
-		return 0, errors.New("token is not registered for the DEX")
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(common.Address) (uint8, string, error) {
+		return 0, "", errors.New("token is not registered for the DEX")
 	}
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 	calls := stubDexNode(t, account.DexView{TokenPool: 12345, CoinPool: 300000000})
 
 	rec := httptest.NewRecorder()

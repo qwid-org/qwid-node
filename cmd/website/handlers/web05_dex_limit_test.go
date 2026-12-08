@@ -45,9 +45,9 @@ func dexInfoRequest(t *testing.T, username string) *http.Request {
 // contract view; one session gets dexViewsPerMinute of them a minute, parallel
 // requests included.
 func TestDexInfoRateLimitedPerSession(t *testing.T) {
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(common.Address) (uint8, error) { return 8, nil }
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(common.Address) (uint8, string, error) { return 8, "TEST", nil }
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 	stubViewNode(t, make([]byte, 32))
 	handler := DexViewRateLimit(GetDexInfo)
 
@@ -93,9 +93,9 @@ func TestDexInfoRateLimitedPerSession(t *testing.T) {
 
 // A refused view is shown as the node being busy, not as an empty balance.
 func TestDexInfoReportsBusyNode(t *testing.T) {
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(common.Address) (uint8, error) { return 8, nil }
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(common.Address) (uint8, string, error) { return 8, "TEST", nil }
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 	stubViewNode(t, []byte(common.RPCViewBusyReply))
 
 	rec := httptest.NewRecorder()

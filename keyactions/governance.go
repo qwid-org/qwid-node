@@ -360,6 +360,9 @@ func RewardsLine(settled, accrued int64) string {
 
 // PoolShareLine receives the quoted value of the provider's shares in both assets.
 func PoolShareLine(z, total, coin, token int64, symbol string, decimals uint8) string {
+	if symbol == "" {
+		symbol = "TOKEN"
+	}
 	var bp int64
 	if total > 0 {
 		p := new(big.Int).Mul(big.NewInt(z), big.NewInt(10000))

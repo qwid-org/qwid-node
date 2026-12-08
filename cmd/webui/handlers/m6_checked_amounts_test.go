@@ -45,9 +45,9 @@ func TestTradeDexRefusesBadAmounts(t *testing.T) {
 	}()
 	t.Cleanup(func() { close(stop) })
 
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(*wallet.Wallet, common.Address) (uint8, error) { return 8, nil }
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(*wallet.Wallet, common.Address) (uint8, string, error) { return 8, "TEST", nil }
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 	tok := "00000000000000000000000000000000000000aa"
 	cases := map[string]string{
 		"limit rounds to 0": `"amount":1,"limit":0.000000004`,

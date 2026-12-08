@@ -91,20 +91,27 @@ const maxDexTokenDecimals = 18
 // is not listed, or a reply that is not the token list, is an error: wallets
 // must not guess a token's scale.
 func TokenDecimalsFromLTKN(reply []byte, token common.Address) (uint8, error) {
+	decimals, _, err := TokenDisplayFromLTKN(reply, token)
+	return decimals, err
+}
+
+// TokenDisplayFromLTKN reads the scale and symbol from the same registered token.
+func TokenDisplayFromLTKN(reply []byte, token common.Address) (uint8, string, error) {
 	var tokens map[string]struct {
-		Decimals uint8 `json:"decimals"`
+		Decimals uint8  `json:"decimals"`
+		Symbol   string `json:"symbols"`
 	}
 	if err := json.Unmarshal(reply, &tokens); err != nil {
-		return 0, fmt.Errorf("could not read the node's token list")
+		return 0, "", fmt.Errorf("could not read the node's token list")
 	}
 	key := hex.EncodeToString(token.GetBytes())
 	for k, v := range tokens {
 		if strings.EqualFold(strings.TrimPrefix(k, "0x"), key) {
 			if v.Decimals > maxDexTokenDecimals {
-				return 0, fmt.Errorf("token declares %d decimals, more than %d", v.Decimals, maxDexTokenDecimals)
+				return 0, "", fmt.Errorf("token declares %d decimals, more than %d", v.Decimals, maxDexTokenDecimals)
 			}
-			return v.Decimals, nil
+			return v.Decimals, v.Symbol, nil
 		}
 	}
-	return 0, fmt.Errorf("token %s is not registered for the DEX", key)
+	return 0, "", fmt.Errorf("token %s is not registered for the DEX", key)
 }

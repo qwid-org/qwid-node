@@ -15,9 +15,9 @@ import (
 // Audit 2026-12-05 WEB-05: a token balance view the node refused as busy is
 // shown as such, not as an empty balance.
 func TestDexInfoReportsBusyNode(t *testing.T) {
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(*wallet.Wallet, common.Address) (uint8, error) { return 8, nil }
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(*wallet.Wallet, common.Address) (uint8, string, error) { return 8, "TEST", nil }
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 
 	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	w.SetPassword("web05-test-password")
