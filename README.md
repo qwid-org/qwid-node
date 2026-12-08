@@ -165,8 +165,11 @@ install go modules
     mkdir -p ~/.qwid/genesis/config
 
 To join the live public testnet, copy its genesis config, the only one in
-`genesis/config/`, and check its tag (with this version only once the owner has
-replaced it by the stage 3E config, see "Genesis" above):
+`genesis/config/`, and check its tag. **The file shipped now is the pre-3E
+testnet config and this version REFUSES it** (`genesisTool tag` and the node
+name the first removed key) until the owner regenerates and signs the stage 3E
+config (docs/genesis-procedure.md, "Stage 3E") and replaces it here; until then
+run the release that matches the live testnet:
 
     cp genesis/config/genesis.json ~/.qwid/genesis/config/genesis.json
     go run ./cmd/genesisTool tag -genesis ~/.qwid/genesis/config/genesis.json

@@ -202,13 +202,21 @@ an earlier run is another network.
      (Delete the moved directory once the new chain runs.)
    - The node, `genesisTool` and the wallets are built against liboqs 0.13.0,
      the release tag (README, "Install OQS library"): at start every one checks
-     the library's version and the known answers of the schemes it runs, and a
-     mismatch stops the node ("this liboqs does not implement <scheme> as the
-     pinned release does - install liboqs 0.13.0 and restart").
+     the library's version and the known answers of the schemes it runs. A
+     version that is not exactly the pinned release only WARNS (`WARNING:
+     liboqs <v> is not the pinned release 0.13.0 - the known answers of the
+     signature schemes decide`; a version older than the pin, or unreadable,
+     stops it). A failed known answer of a scheme in force - or of one the
+     chain retired - stops the node ("this liboqs does not implement <scheme>
+     as the pinned release does - install liboqs 0.13.0 and restart"); a
+     scheme without a vector only warns.
    - The node is started with `-log`, e.g. `go run cmd/mining/main.go -log
      <peer_ip>`: without it the `GENESIS KEYS` printout, the `chain tag` line,
      the operator warning below and the reason of a refused start are not
-     written anywhere.
+     written anywhere. It then asks for the password of wallet 0 on the
+     terminal (`Password:`, read without echo) before it loads anything else,
+     so start it in a terminal (or a `tmux`/`screen` session), not detached
+     with its standard input closed.
 1. Send the signed file to every operator. Each one installs it as
    `~/.qwid/genesis/config/genesis.json` and runs:
 
@@ -346,9 +354,13 @@ rebuild, is planned for the same genesis):
 2. **`difficulty`** is the difficulty controller's start value and must lie in
    500..12,800 (`MinDifficulty`..`MaxDifficulty`; a value outside is refused).
    The controller (CLAUDE.md, "Difficulty controller") moves it by at most +36
-   a block towards a 10 s mean; the steady value is about 820 + 240 x
-   log2(validators): start at **820** for one validator at launch (the testnet),
-   about 1,280 for 4, about 2,000 for 32. A lone validator at the floor of 500
+   a block towards a 10 s mean; the design's estimate of the steady value is
+   about 820 + 240 x log2(validators): start at **820** for one validator at
+   launch (the testnet), about 1,280 for 4, about 2,000 for 32. Observed in the
+   end-to-end run (`audit/AUD5_3E_E2E_EVIDENCE.md`): a mean difficulty of 903
+   with one validator (heights 1-38) and 1,045 with two (heights 82-1005), at
+   mean block times of 10.18 s and 9.98 s - the controller finds the level, the formula
+   only says where to start. A lone validator at the floor of 500
    would make a block about every 4.2 s until the controller raises it.
 3. **`block_time_interval`** is the controller's target in whole seconds, an
    integer in 1..3600: keep **10**.
