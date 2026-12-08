@@ -363,17 +363,17 @@ func TestVoidLocksLeaveMaturedStakeAsBeforeTheLock(t *testing.T) {
 	const L = int64(1000)
 	h := L + 10
 	window := common.MinNumberOfBlocksInStake
-	before := MaturedStakeInDelegatedAccount(9, h, window)
+	before := MaturedStakeInDelegatedAccount(9, h)
 	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, 1_000_000, 1_000_000, 1_000, L, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := VoidLocks(1, h, 5555); err != nil {
 		t.Fatal(err)
 	}
-	if got := MaturedStakeInDelegatedAccount(9, h, window); got != before {
+	if got := MaturedStakeInDelegatedAccount(9, h); got != before {
 		t.Fatalf("matured stake %d after the void, %d before the lock", got, before)
 	}
-	if got := MaturedStakeInDelegatedAccount(9, L+window, window); got != before+10_000 {
+	if got := MaturedStakeInDelegatedAccount(9, L+window); got != before+10_000 {
 		t.Fatalf("matured once the deposit leaves the window: %d, want %d (the released part)", got, before+10_000)
 	}
 }
@@ -385,15 +385,14 @@ func TestVoidLocksOfALockOutsideTheMaturityWindow(t *testing.T) {
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	h := L + 100
-	window := common.MinNumberOfBlocksInStake
-	before := MaturedStakeInDelegatedAccount(9, L-1, window)
+	before := MaturedStakeInDelegatedAccount(9, L-1)
 	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, 1_000_000, 1_000_000, 1_000, L, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := VoidLocks(1, h, 5555); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := MaturedStakeInDelegatedAccount(9, h, window), before+100_000; got != want {
+	if got, want := MaturedStakeInDelegatedAccount(9, h), before+100_000; got != want {
 		t.Fatalf("matured stake %d, want %d (before the lock plus the released part)", got, want)
 	}
 }

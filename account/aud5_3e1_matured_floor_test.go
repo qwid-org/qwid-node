@@ -27,7 +27,6 @@ func TestThirdPartyLockUnstakeDoesNotUnmatureAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	RecordTouchedOperatorCandidates(40)
-	window := common.MinNumberOfBlocksInStake
 	L := common.MinStakingUser
 	if err := StakeLockedFor(b.ByteValue, payer.ByteValue, id, L, L, L, 100, 2, 1); err != nil {
 		t.Fatal(err)
@@ -43,10 +42,10 @@ func TestThirdPartyLockUnstakeDoesNotUnmatureAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	for h := int64(101); h <= 137; h++ {
-		if got := MaturedStakeInDelegatedAccount(id, h, window); got != common.MinStakingForNode {
+		if got := MaturedStakeInDelegatedAccount(id, h); got != common.MinStakingForNode {
 			t.Fatalf("live matured stake at %d is %d, want %d", h, got, common.MinStakingForNode)
 		}
-		if got := snap.MaturedStakeInDelegatedAccount(id, h, window); got != common.MinStakingForNode {
+		if got := snap.MaturedStakeInDelegatedAccount(id, h); got != common.MinStakingForNode {
 			t.Fatalf("snapshot matured stake at %d is %d, want %d", h, got, common.MinStakingForNode)
 		}
 		if !IsTop128StakingNode(id, owner, h+1) || !snap.IsTop128StakingNode(id, owner, h+1) {

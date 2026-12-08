@@ -72,7 +72,7 @@ func TestGenesisStateFieldsPinned(t *testing.T) {
 	for id := 1; id <= 255; id++ {
 		d := account.GetDelegated(id)
 		for p := int64(0); p <= 40; p++ {
-			if got := account.MaturedStakeInDelegatedAccount(id, p, 36); got != d.Total {
+			if got := account.MaturedStakeInDelegatedAccount(id, p); got != d.Total {
 				t.Fatalf("id %d parent %d: matured %d, total %d", id, p, got, d.Total)
 			}
 		}

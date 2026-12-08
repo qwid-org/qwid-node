@@ -224,9 +224,9 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 		s := randomStakingState(r)
 		for _, h := range viewTestHeights {
 			ref := refAnswersOf(s, h)
-			compareViewToReference(t, "NewDelegatedView", s, ref, NewDelegatedView(s, h), h)
+			compareViewToReference(t, "NewDelegatedView", s, ref, viewFromStakingAccounts(s, h), h)
 
-			snap := &StakingSnapshot{Height: h - 1, accounts: s}
+			snap := decoded(snapshotFromShards(h-1, s))
 			compareViewToReference(t, "snapshot view", s, ref, snap.ViewAt(h), h)
 
 			stakingState = *s

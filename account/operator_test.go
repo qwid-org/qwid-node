@@ -309,16 +309,7 @@ func TestOperatorSnapshotBelowAPromotion(t *testing.T) {
 func snapshotOfLive(height int64) *StakingSnapshot {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	var cp [256]StakingAccountsType
-	for i := range stakingState {
-		cp[i] = stakingState[i]
-		m := make(map[[common.AddressLength]byte]StakingAccount, len(stakingState[i].AllStakingAccounts))
-		for k, v := range stakingState[i].AllStakingAccounts {
-			m[k] = v
-		}
-		cp[i].AllStakingAccounts = m
-	}
-	return &StakingSnapshot{Height: height, accounts: &cp}
+	return decoded(snapshotFromShards(height, &stakingState))
 }
 
 // The three fields are marshalled (snapshots, rewind) and an old encoding

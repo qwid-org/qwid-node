@@ -156,7 +156,7 @@ func BetterAtEqualHeight(a, b, parent Block) bool {
 // knows the RANDAO mix this block's lottery uses; without the delay it could
 // fund, in that very block, the delegated account whose ticket wins next.
 func ProducerStakeMatured(n int, height int64) bool {
-	return account.MaturedStakeInDelegatedAccount(n, height-1, common.MinNumberOfBlocksInStake) >= common.MinStakingForNode
+	return account.MaturedStakeInDelegatedAccount(n, height-1) >= common.MinStakingForNode
 }
 
 // ProducerEligibleIn applies the producer rules of VerifyStakeDependent -

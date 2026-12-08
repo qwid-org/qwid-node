@@ -237,12 +237,15 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	if len(accb) != common.AddressLength {
 		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
-	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
-	if !bytes.Equal(acc.Address[:], accb) {
-		copy(acc.Address[:], accb)
+	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
+	acc := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	if !bytes.Equal(acc.Address[:], accb) {
+		copy(acc.Address[:], accb)
+	}
 	defer BumpStakingGeneration()
 	if amount < 0 {
 		return fmt.Errorf("staked amount has to be larger or equal than 0")
@@ -583,10 +586,10 @@ func StakeChangeRefusal(staker [20]byte, n int, amount, height int64) error {
 // minus the deposits made in the window blocks up to and including height,
 // floored at zero PER STAKING ENTRY (AUD5-3E-1). Withdrawals count at once;
 // only fresh money waits.
-func MaturedStakeInDelegatedAccount(n int, height, window int64) int64 {
+func MaturedStakeInDelegatedAccount(n int, height int64) int64 {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return maturedStakeOf(&stakingState, n, height, window)
+	return maturedStakeOf(&stakingState, n, height, common.MinNumberOfBlocksInStake)
 }
 
 // maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s:
@@ -668,12 +671,15 @@ func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmo
 
 func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64) error {
 	accb := staker[:]
-	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
-	if !bytes.Equal(acc.Address[:], accb) {
-		return fmt.Errorf("no account present in unstaking account")
+	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
+	acc, present := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	if !present {
+		return fmt.Errorf("no account present in unstaking account")
+	}
 	defer BumpStakingGeneration()
 	if amount >= 0 {
 		return fmt.Errorf("unstaked amount has to be larger than 0")
@@ -725,12 +731,15 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 	if len(accb) != common.AddressLength {
 		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
-	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
-	if !bytes.Equal(acc.Address[:], accb) {
-		return fmt.Errorf("no account present in rewarding account")
+	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
+	acc, present := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	if !present {
+		return fmt.Errorf("no account present in rewarding account")
+	}
 	defer BumpStakingGeneration()
 	if reward < 0 {
 		return fmt.Errorf("reward has to be larger than 0")
@@ -758,12 +767,15 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 
 func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64) error {
 	accb := staker[:]
-	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
-	if !bytes.Equal(acc.Address[:], accb) {
-		return fmt.Errorf("no account present in withdraw rewarding")
+	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
+	acc, present := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	if !present {
+		return fmt.Errorf("no account present in withdraw rewarding")
+	}
 	defer BumpStakingGeneration()
 	if amount >= 0 {
 		return fmt.Errorf("withdraw amount has to be larger than 0")

@@ -58,15 +58,27 @@ func StakingGeneration() uint64 { return stakingGeneration.Load() }
 // fixtures) calls it after its write.
 func BumpStakingGeneration() { stakingGeneration.Add(1) }
 
-// NewDelegatedView builds the view of s for the block at height: totals and
-// matured stake (maturedStakeOf at height-1 over MinNumberOfBlocksInStake,
-// the per-entry floor of stage 3E section 0) in one pass, then the rank of
-// every account - all 256 totals, id 0 included, ordered by total
-// descending, then StakeChangedAt ascending, then id ascending, the order
-// the former eligibleOperatorOf compared in. For the live state the caller holds
-// stakingRWMutex (read).
-func NewDelegatedView(s *[256]StakingAccountsType, height int64) *DelegatedView {
-	viewsBuilt.Add(1)
+// NewDelegatedView builds eligibility for height from the delegated records.
+func NewDelegatedView(records *[256]Delegated, height int64) *DelegatedView {
+	v := &DelegatedView{height: height}
+	for id := range records {
+		d := &records[id]
+		v.total[id] = d.Total
+		v.changedAt[id] = d.StakeChangedAt
+		v.matured[id] = MaturedAt(d.Total, d.Schedule, height-1)
+		v.op[id] = d.operatorAt(height)
+	}
+	return v.rank()
+}
+
+func (d *Delegated) operatorAt(height int64) [common.AddressLength]byte {
+	if d.PendingSince > 0 && height >= d.PendingSince+common.OperatorChangeDelayBlocks {
+		return d.PendingOperator
+	}
+	return d.Operator
+}
+
+func viewFromStakingAccounts(s *[256]StakingAccountsType, height int64) *DelegatedView {
 	v := &DelegatedView{height: height}
 	for id := range s {
 		for _, staking := range s[id].AllStakingAccounts {
@@ -78,7 +90,12 @@ func NewDelegatedView(s *[256]StakingAccountsType, height int64) *DelegatedView 
 			v.matured[id] = maturedStakeOf(s, id, height-1, common.MinNumberOfBlocksInStake)
 		}
 	}
-	order := make([]int, len(s))
+	return v.rank()
+}
+
+func (v *DelegatedView) rank() *DelegatedView {
+	viewsBuilt.Add(1)
+	order := make([]int, len(v.total))
 	for i := range order {
 		order[i] = i
 	}
@@ -119,7 +136,7 @@ func NewDelegatedView(s *[256]StakingAccountsType, height int64) *DelegatedView 
 func LiveView(height int64) *DelegatedView {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return NewDelegatedView(&stakingState, height)
+	return viewFromStakingAccounts(&stakingState, height)
 }
 
 func inView(n int) bool { return n > 0 && n < 256 }

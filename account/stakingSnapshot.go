@@ -14,8 +14,8 @@ import (
 // eligibility questions block validation asks of the live state.
 type StakingSnapshot struct {
 	// Height is the height the checkpoint was stored at.
-	Height   int64
-	accounts *[256]StakingAccountsType
+	Height  int64
+	records [256]Delegated
 }
 
 // ReadStakingSnapshotNear reads the staking checkpoint stored at height, or the
@@ -47,7 +47,35 @@ func ReadStakingSnapshotAt(height int64) (*StakingSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &StakingSnapshot{Height: height, accounts: s}, nil
+	return snapshotFromShards(height, s)
+}
+
+// snapshotFromShards folds each entry's capped deposit steps once when reading
+// the checkpoint. Later views need only the delegated records.
+func snapshotFromShards(height int64, shards *[256]StakingAccountsType) (*StakingSnapshot, error) {
+	s := &StakingSnapshot{Height: height}
+	for id := range shards {
+		t := &shards[id]
+		d := Delegated{StakeChangedAt: t.StakeChangedAt, Operator: t.Operator, PendingOperator: t.PendingOperator, PendingSince: t.PendingSince, RandCommit: t.RandCommit, RandCommitHeight: t.RandCommitHeight}
+		for _, sa := range t.AllStakingAccounts {
+			sum, ok := common.AddInt64Checked(d.Total, sa.StakedBalance)
+			if !ok || sa.StakedBalance < 0 {
+				return nil, fmt.Errorf("invalid stake total for delegated account %d", id)
+			}
+			d.Total = sum
+			if sa.StakedBalance > 0 {
+				d.Stakers++
+				deposits := MaturityWindowDeposits(sa, height, common.MinNumberOfBlocksInStake)
+				var err error
+				d.Schedule, err = ApplyScheduleDelta(d.Schedule, nil, EntrySteps(sa.StakedBalance, deposits))
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		s.records[id] = d
+	}
+	return s, nil
 }
 
 // IsTop128StakingNode is account.IsTop128StakingNode over the snapshot, for
@@ -58,19 +86,20 @@ func (s *StakingSnapshot) IsTop128StakingNode(delegatedAccount int, operator com
 
 // OperatorAt is account.OperatorAt over the snapshot.
 func (s *StakingSnapshot) OperatorAt(delegatedAccount int, height int64) common.Address {
-	if s == nil || delegatedAccount <= 0 || delegatedAccount >= len(s.accounts) {
+	if s == nil || delegatedAccount <= 0 || delegatedAccount >= len(s.records) {
 		return common.Address{}
 	}
-	return common.Address{ByteValue: operatorAt(&s.accounts[delegatedAccount], height)}
+	return common.Address{ByteValue: s.records[delegatedAccount].operatorAt(height)}
 }
 
 // MaturedStakeInDelegatedAccount is account.MaturedStakeInDelegatedAccount over
 // the snapshot.
-func (s *StakingSnapshot) MaturedStakeInDelegatedAccount(n int, height, window int64) int64 {
-	if s == nil {
+func (s *StakingSnapshot) MaturedStakeInDelegatedAccount(n int, height int64) int64 {
+	if s == nil || !inView(n) {
 		return 0
 	}
-	return maturedStakeOf(s.accounts, n, height, window)
+	d := &s.records[n]
+	return MaturedAt(d.Total, d.Schedule, height)
 }
 
 // IsAttester is account.IsAttester over the snapshot (AUD5-3A-5): operator
@@ -101,5 +130,5 @@ func (s *StakingSnapshot) ViewAt(height int64) *DelegatedView {
 		return nil
 	}
 	snapshotTotalsComputed.Add(1)
-	return NewDelegatedView(s.accounts, height)
+	return NewDelegatedView(&s.records, height)
 }
