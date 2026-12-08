@@ -42,6 +42,8 @@ func countingAttester(t *testing.T) stageBKey {
 // operate stakes amount of k's into delegated account id at height and makes
 // k its operator.
 func operate(t *testing.T, k common.Address, id int, amount, height int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	if err := account.Stake(k.ByteValue, id, amount, height, 1, true); err != nil {
 		t.Fatal(err)
@@ -258,6 +260,8 @@ func TestNonCountingAttestationNeitherCountedNorPaid(t *testing.T) {
 // unstaked in the parent block does not, and a third-party lock unstaked in
 // the parent block leaves the account's weight as it was (section 0).
 func TestAttesterStakeChangedInParentBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestations3E(t)
 	primaryOnlyStageBKey(t)

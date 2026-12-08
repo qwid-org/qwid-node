@@ -15,6 +15,8 @@ import (
 // whichever staker the map hands out last. The explorer matches block
 // producers to validators by this address.
 func TestVALSNamesTheOperatorConsensusSelects(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	account.ResetStakingForTest()
 	big, small := [common.AddressLength]byte{0xB1}, [common.AddressLength]byte{0x51}

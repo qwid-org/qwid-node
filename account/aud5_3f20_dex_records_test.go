@@ -3,6 +3,8 @@ package account
 import "testing"
 
 func TestDexRecordScansAndNoOpWrites(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	a, b, c := [20]byte{1}, [20]byte{2}, [20]byte{3}

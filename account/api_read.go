@@ -35,10 +35,12 @@ func cloneAccount(a Account) Account {
 func GetAccount(addr [common.AddressLength]byte, height int64) Account {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	a := nativeAccounts.normalised(addr, height)
-	c := nativeAccounts.counters(addr)
-	a.SentCount, a.ReceivedCount = c.Sent, c.Received
-	return a
+	return generationRead(nativeAccounts.kv, func() Account {
+		a := nativeAccounts.normalised(addr, height)
+		c := nativeAccounts.counters(addr)
+		a.SentCount, a.ReceivedCount = c.Sent, c.Received
+		return a
+	})
 }
 
 // entryFromOld takes the fields used by the transitional staking operations.

@@ -8,6 +8,8 @@ import (
 )
 
 func TestViewWritesNoNativeRecord(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	initNativeAccounts()
 	sa := CreateStateDB()
@@ -38,6 +40,8 @@ func TestViewWritesNoNativeRecord(t *testing.T) {
 }
 
 func TestRevertRestoresExactBytes(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	initNativeAccounts()
 	sa := CreateStateDB()

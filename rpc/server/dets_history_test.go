@@ -17,6 +17,8 @@ import (
 // does - the regression here was a details view showing only the counters and
 // no individual transactions.
 func TestHandleDETSFillsTxHistory(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	db := &database.BlockchainDB{}
 	pdb, err := db.InitPermanent(filepath.Join(t.TempDir(), "blockchain"))
 	if err != nil {
@@ -81,6 +83,8 @@ func TestUnknownAddressIsZeroAccount(t *testing.T) {
 }
 
 func TestRepliesAreNormalised(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := m1RPCNewKey(t)
 	m1RPCState(t, owner)
 	h := max(common.GetHeight(), int64(1))

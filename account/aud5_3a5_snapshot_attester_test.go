@@ -18,6 +18,8 @@ func TestSnapshotIsAttesterMatchesLive(t *testing.T) {
 	initTestStakingAccounts()
 	attester, validator, under, young := attesterTestOperator(11), attesterTestOperator(12), attesterTestOperator(13), attesterTestOperator(14)
 	stake := func(op common.Address, amount, height int64, id int) {
+		defer TakeWriterForTest()()
+
 		t.Helper()
 		if err := Stake(op.ByteValue, id, amount, height, 1, true); err != nil {
 			t.Fatal(err)

@@ -19,13 +19,17 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	blocks.InitStateDB()
 	account.ResetStateForTest()
 	addr := [20]byte{51}
-	for h := int64(0); h <= 8; h++ {
-		account.AddTransactionsRecipient(addr, common.Hash{byte(h)})
-		account.AddTransactionsSender(addr, common.Hash{byte(h + 1)})
-		account.AppendStakingEvent(addr, account.StakingEvent{Kind: account.EventStake, ID: 2, Height: h, Amount: 10 + h})
-		storeTestBlock(t, h, 0, 0)
-		require.NoError(t, blocks.PersistState(h))
-	}
+	account.WithWriterForTest(func() {
+		defer account.TakeWriterForTest()()
+
+		for h := int64(0); h <= 8; h++ {
+			account.AddTransactionsRecipient(addr, common.Hash{byte(h)})
+			account.AddTransactionsSender(addr, common.Hash{byte(h + 1)})
+			account.AppendStakingEvent(addr, account.StakingEvent{Kind: account.EventStake, ID: 2, Height: h, Amount: 10 + h})
+			storeTestBlock(t, h, 0, 0)
+			require.NoError(t, blocks.PersistState(h))
+		}
+	})
 	common.SetHeight(8)
 	ResetAccountsAndBlocksSync(5)
 	require.Equal(t, int64(5), common.GetHeight())
@@ -37,7 +41,11 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	require.NoError(t, blocks.VerifyStateCommit(5))
 	_, _, count := account.HistoryCounters(addr)
 	require.Equal(t, int64(5), count)
-	account.AppendStakingEvent(addr, account.StakingEvent{Kind: account.EventUnstake, ID: 2, Height: 6, Amount: 17})
+	account.WithWriterForTest(func() {
+		defer account.TakeWriterForTest()()
+
+		account.AppendStakingEvent(addr, account.StakingEvent{Kind: account.EventUnstake, ID: 2, Height: 6, Amount: 17})
+	})
 	events, seqs, next, err := account.ReadStakingEvents(addr, 0, 2)
 	require.NoError(t, err)
 	require.Equal(t, []int64{5, 4}, seqs)

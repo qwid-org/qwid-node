@@ -87,6 +87,8 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 	}
 
 	run := func() error {
+		defer account.TakeWriterForTest()()
+
 		for _, tx := range seq {
 			if err := ProcessTransaction(tx, 100, 1700000000); err != nil {
 				return err

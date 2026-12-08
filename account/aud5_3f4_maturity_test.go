@@ -181,6 +181,8 @@ func maturityAddr(i int) common.Address {
 
 // runMaturityHistory runs one seeded history on today's maps and the mirror.
 func runMaturityHistory(t *testing.T, seed int64) {
+	defer TakeWriterForTest()()
+
 	r := rand.New(rand.NewSource(seed))
 	initTestStakingAccounts()
 	ResetOperatorTriggers()
@@ -308,6 +310,8 @@ func TestMaturityBytesIndependentOfReadHeight(t *testing.T) {
 }
 
 func TestStakeZeroDropsDeposits(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	defer SnapshotStateForTest()()

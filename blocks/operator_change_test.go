@@ -27,6 +27,8 @@ func operatorStakeTx(t *testing.T, k stageBKey, amount, nonce int64) transaction
 // applyBlock runs the transfer and end-of-block steps of block application
 // on blk (parent unknown).
 func applyBlock(t *testing.T, blk Block) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	if err := processBlockTransfers(blk, Block{}, AttestationSettlement{}, nil); err != nil {
 		t.Fatal(err)
@@ -52,6 +54,8 @@ func operatorBlock(height int64, operator common.Address, hashes ...common.Hash)
 // the empty block at P+D-1 promotes it, so the parent state of block P+D
 // names it.
 func TestBlockApplicationRecordsAndPromotesTheOperator(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	k := registeredStageBKey(t)
 	min := common.MinStakingForNode
@@ -90,6 +94,8 @@ func TestBlockApplicationRecordsAndPromotesTheOperator(t *testing.T) {
 // Recording precedes promotion: a change due at the end of a block in which
 // the current operator regains the lead is cleared, not promoted.
 func TestOperatorRecordingPrecedesPromotion(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	min := common.MinStakingForNode
@@ -120,6 +126,8 @@ func TestOperatorRecordingPrecedesPromotion(t *testing.T) {
 // change is pending: it takes its reward share, and the key quorums count
 // the account's stake under its keys.
 func TestZeroStakeOperatorIsRewardedAndCounted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	min := common.MinStakingForNode
@@ -164,6 +172,8 @@ func TestZeroStakeOperatorIsRewardedAndCounted(t *testing.T) {
 // (e) The fork gate reads a staking snapshot below a promotion through
 // OperatorAt: it admits the producer the block's own height has.
 func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestStaking()
@@ -207,6 +217,8 @@ func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
 // The state root commits to each non-empty delegated account's stored
 // operator, pending operator and the height it was recorded.
 func TestStateRootCoversTheStoredOperator(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	InitStateDB()
@@ -246,6 +258,8 @@ func TestStateRootCoversTheStoredOperator(t *testing.T) {
 // maintenance (scheme breaks; lock voids and clock restarts live there), so
 // an account that step touches is recorded in the same block.
 func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	min := common.MinStakingForNode
@@ -260,6 +274,8 @@ func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
 	idle := testAddress(0xC3).ByteValue
 	account.SetStakingEntryForTest(2, account.StakingEntry{Staker: idle, LastStakeHeight: h - common.MinNumberOfBlocksInStake})
 	recoveryMaintenance = func(newBlock, lastBlock Block) {
+		defer account.TakeWriterForTest()()
+
 		if account.GetStakingEntry(2, idle).LastStakeHeight == 0 {
 			t.Fatal("pacing expired before recovery")
 		}
@@ -301,6 +317,8 @@ func wantStoredOperators(t *testing.T, when string, op, pending common.Address, 
 // one the old operator made there, so the new operator's first block
 // reveals nothing - and may not.
 func TestBlockProducerAcrossAPromotion(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	min := common.MinStakingForNode
@@ -366,6 +384,8 @@ func TestBlockProducerAcrossAPromotion(t *testing.T) {
 // end of that block is not promoted. A rewind below it restores the old
 // clock; the same block without the break promotes.
 func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	InitStateDB()
@@ -412,6 +432,8 @@ func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 
 // The state root commits to the delegated account's RANDAO commitment.
 func TestStateRootCoversTheAccountsRandaoCommitment(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	InitStateDB()

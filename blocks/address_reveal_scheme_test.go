@@ -24,6 +24,8 @@ import (
 // the victim's address names K1 as the old key, signed - as a forger would -
 // with K1, registering the attacker's key x with the attacker's commitments.
 func squatThenAddressReveal(t *testing.T, squat bool) (transactionsDefinition.Transaction, common.Address) {
+	defer account.TakeWriterForTest()()
+
 	setRecoveryFixtureHeight(t)
 	t.Helper()
 	freshKeyRegistry(t)

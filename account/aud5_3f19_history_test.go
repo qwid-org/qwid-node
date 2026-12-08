@@ -8,6 +8,8 @@ import (
 )
 
 func TestStakingHistoryEvents(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	withStakingTestDB(t)
 	ResetStateForTest()
 	owner, payer := [20]byte{1}, [20]byte{2}

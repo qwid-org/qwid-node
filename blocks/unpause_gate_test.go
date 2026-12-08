@@ -126,6 +126,8 @@ func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 	account.ResetStateForTest()
 	min := common.MinStakingForNode
 	stake := func(id int, op common.Address, amount int64) {
+		defer account.TakeWriterForTest()()
+
 		var a [20]byte
 		copy(a[:], op.GetBytes())
 		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: amount, Staker: a, Operational: true, OperationalSince: int64(id)})

@@ -3,8 +3,8 @@ package account
 import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/internal/lockrank"
 	"github.com/qwid-org/qwid-node/logger"
-	"sync"
 )
 
 // AccountStored reports whether the parent state contains a native account.
@@ -29,6 +29,7 @@ func SenderKnown(sender [common.AddressLength]byte, unstakeOrWithdrawFrom int) b
 }
 
 func AddBalance(address [common.AddressLength]byte, addedAmount int64) error {
+	AssertWriterRole()
 	// AC-C1: hold the write lock across the entire read-check-write so two
 	// concurrent AddBalance calls cannot both pass the funds check against the
 	// same starting balance and overspend. The final write is done inline rather
@@ -48,6 +49,7 @@ func AddBalance(address [common.AddressLength]byte, addedAmount int64) error {
 // UpdateAccount edits a detached copy under the write lock. Returning an
 // error leaves both the stored account and its pending-policy index intact.
 func UpdateAccount(addr [common.AddressLength]byte, height int64, edit func(*Account) error) error {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	a := nativeAccounts.normalised(addr, height)
@@ -71,7 +73,7 @@ func HistoryCounters(addr [common.AddressLength]byte) (sent, received, stakeEven
 }
 
 var nativeAccounts accountFamily
-var accountsRWMutex sync.RWMutex
+var accountsRWMutex = lockrank.NewRWMutex(lockrank.Mirror)
 
 // AddTransactionsSender records hashTxn as the sender's next history entry.
 // The hash goes to the DB index at the account's current sequence number; the
@@ -79,6 +81,7 @@ var accountsRWMutex sync.RWMutex
 // counter moves only after the index write succeeded - on failure the entry is
 // re-written when the transaction is re-applied.
 func AddTransactionsSender(address [common.AddressLength]byte, hashTxn common.Hash) {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	c := nativeAccounts.counters(address)
@@ -91,6 +94,7 @@ func AddTransactionsSender(address [common.AddressLength]byte, hashTxn common.Ha
 }
 
 func AddTransactionsRecipient(address [20]byte, hashTxn common.Hash) {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	c := nativeAccounts.counters(address)
@@ -104,6 +108,7 @@ func AddTransactionsRecipient(address [20]byte, hashTxn common.Hash) {
 
 // error is not checked one should do the checking before
 func SetBalance(address [common.AddressLength]byte, balance int64) {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	acc, _ := nativeAccounts.account(address)

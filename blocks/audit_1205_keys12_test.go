@@ -39,6 +39,8 @@ func containsTx(txs []transactionsDefinition.Transaction, h common.Hash) bool {
 }
 
 func TestCandidateTakesRevealsBeforePricedTransactions(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	if !f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks) {
 		t.Fatal("setup: bind not stored")
@@ -183,6 +185,8 @@ func TestRevealLaneHoldsAtMostMaxRevealsPerBlock(t *testing.T) {
 // only one that produces - the identity's other pooled reveal leaves the
 // pool: it can never apply, and it must not hold a protected place.
 func TestDeadRevealsSweptOnEveryNode(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	copier := freshPrimaryKey(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks+40)
@@ -204,6 +208,8 @@ func TestDeadRevealsSweptOnEveryNode(t *testing.T) {
 // A lane reveal declaring more gas than its estimate, or past the lane's
 // share of the block gas, gets no priority; priced transactions still enter.
 func TestRevealLaneGasShare(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	heavy := f.reveal(t, f.secret, f.newKey, f.newKey)

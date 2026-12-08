@@ -104,6 +104,8 @@ func stakeAttesters(t *testing.T, k *h2Key, ids []int, heights ...int64) {
 // stakeOperatorOf makes k the operator of accounts ids with amount staked at
 // height 1 and rewrites our snapshots at heights.
 func stakeOperatorOf(t *testing.T, k *h2Key, ids []int, amount int64, heights ...int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	var op [common.AddressLength]byte
 	copy(op[:], k.op.GetBytes())

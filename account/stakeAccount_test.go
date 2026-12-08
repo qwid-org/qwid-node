@@ -106,6 +106,8 @@ func TestStake(t *testing.T) {
 	initTestStakingAccounts()
 
 	t.Run("stake with valid params", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 		err := Stake([20]byte(addr), 1, 1000000, 100, 100, true)
 		assert.NoError(t, err)
@@ -116,6 +118,8 @@ func TestStake(t *testing.T) {
 	})
 
 	t.Run("stake with locked amount", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
 		err := StakeLocked([20]byte(addr), 2, 1000000, 500000, 1000, 100, 100, false, 1)
 		assert.NoError(t, err)
@@ -127,18 +131,24 @@ func TestStake(t *testing.T) {
 	})
 
 	t.Run("stake with negative amount fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
 		err := Stake([20]byte(addr), 1, -100, 100, 100, false)
 		assert.Error(t, err)
 	})
 
 	t.Run("stake with locked amount greater than amount fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}
 		err := StakeLocked([20]byte(addr), 1, 1000, 2000, 100, 100, 100, false, 1)
 		assert.Error(t, err)
 	})
 
 	t.Run("stake with release greater than locked fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
 		err := StakeLocked([20]byte(addr), 1, 1000, 500, 600, 100, 100, false, 1)
 		assert.Error(t, err)
@@ -152,6 +162,8 @@ func TestStake(t *testing.T) {
 }
 
 func TestStakeChangesCutExpiredDeposits(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -174,6 +186,8 @@ func TestStakeChangesCutExpiredDeposits(t *testing.T) {
 // fully release at once, exactly those entries are removed and the remaining
 // parallel slices stay aligned.
 func TestUnstakeLockedRemovalIndices(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -209,6 +223,8 @@ func TestUnstake(t *testing.T) {
 	initTestStakingAccounts()
 
 	t.Run("unstake with valid params", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29}
 		// First stake
 		err := Stake([20]byte(addr), 5, 1000000, 100, 100, true)
@@ -223,6 +239,8 @@ func TestUnstake(t *testing.T) {
 	})
 
 	t.Run("unstake with positive amount fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30}
 		_ = Stake([20]byte(addr), 6, 1000000, 100, 100, true)
 
@@ -231,6 +249,8 @@ func TestUnstake(t *testing.T) {
 	})
 
 	t.Run("unstake more than balance fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}
 		_ = Stake([20]byte(addr), 7, 1000000, 100, 100, true)
 
@@ -239,6 +259,8 @@ func TestUnstake(t *testing.T) {
 	})
 
 	t.Run("unstake clears operational status when balance is zero", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32}
 		_ = Stake([20]byte(addr), 8, 1000000, 100, 100, true)
 
@@ -256,6 +278,8 @@ func TestReward(t *testing.T) {
 	initTestStakingAccounts()
 
 	t.Run("reward with valid params", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39}
 		_ = Stake([20]byte(addr), 10, 1000000, 100, 100, true)
 
@@ -267,6 +291,8 @@ func TestReward(t *testing.T) {
 	})
 
 	t.Run("reward with negative amount fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}
 		_ = Stake([20]byte(addr), 11, 1000000, 100, 100, true)
 
@@ -281,6 +307,8 @@ func TestWithdrawReward(t *testing.T) {
 	initTestStakingAccounts()
 
 	t.Run("withdraw with valid params", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49}
 		_ = Stake([20]byte(addr), 15, 1000000, 100, 100, true)
 		_ = CreditReward(15, [20]byte(addr), 100000, 150)
@@ -293,6 +321,8 @@ func TestWithdrawReward(t *testing.T) {
 	})
 
 	t.Run("withdraw with positive amount fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50}
 		_ = Stake([20]byte(addr), 16, 1000000, 100, 100, true)
 		_ = CreditReward(16, [20]byte(addr), 100000, 150)
@@ -302,6 +332,8 @@ func TestWithdrawReward(t *testing.T) {
 	})
 
 	t.Run("withdraw more than rewards fails", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51}
 		_ = Stake([20]byte(addr), 17, 1000000, 100, 100, true)
 		_ = CreditReward(17, [20]byte(addr), 50000, 150)
@@ -317,6 +349,8 @@ func TestGetLockedAmount(t *testing.T) {
 	initTestStakingAccounts()
 
 	t.Run("no locked amount", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59}
 		_ = Stake([20]byte(addr), 20, 1000000, 100, 100, true)
 
@@ -326,6 +360,8 @@ func TestGetLockedAmount(t *testing.T) {
 	})
 
 	t.Run("with locked amount before release", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := []byte{41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60}
 		_ = StakeLocked([20]byte(addr), 21, 1000000, 500000, 1000, 100, 100, true, 1)
 
@@ -355,6 +391,8 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 	})
 
 	t.Run("with staked accounts", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr1 := []byte{50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69}
 		addr2 := []byte{51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70}
 
@@ -370,6 +408,8 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 }
 
 func TestIsTop128StakingNode(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -398,6 +438,8 @@ func TestIsTop128StakingNode(t *testing.T) {
 }
 
 func TestOperatorTieUsesFirstSignal(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -422,6 +464,8 @@ func TestOperatorTieUsesFirstSignal(t *testing.T) {
 // no operator, or outside the top 128 cannot vote, and counting them made
 // two thirds unreachable as soon as they held more than a third.
 func TestEligibleStakeExcludesAccountsThatCannotVote(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -457,6 +501,8 @@ func TestEligibleStakeExcludesAccountsThatCannotVote(t *testing.T) {
 }
 
 func TestEligibleStakeExcludesRankBeyond128(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()

@@ -178,6 +178,8 @@ func TestModifyAccountToEscrow(t *testing.T) {
 	ResetStateForTest()
 
 	t.Run("modify to escrow with valid delay", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 		acc := Account{
 			Balance:          1000000,
@@ -235,6 +237,8 @@ func TestModifyAccountToMultiSign(t *testing.T) {
 	ResetStateForTest()
 
 	t.Run("modify to multisig with valid params", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
 		acc := Account{
 			Balance:         1000000,

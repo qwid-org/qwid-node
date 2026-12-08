@@ -143,6 +143,8 @@ type switchChain struct {
 }
 
 func newSwitchChain(t *testing.T) *switchChain {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	opA := registeredStageBKey(t) // opens the test database
@@ -272,6 +274,8 @@ func TestStateRootEVMSectionIsTheTreeRoot(t *testing.T) {
 }
 
 func TestExistenceRule(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()
@@ -387,6 +391,8 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 }
 
 func TestRewindOrder(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()

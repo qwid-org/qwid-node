@@ -42,6 +42,8 @@ func h1Precheck(blk, parent Block) error {
 // h1Validator is a validator operating delegated account 1 with the node
 // minimum staked since height 40, and the attester of account 5.
 func h1Validator(t *testing.T, k stageBKey) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	initTestStaking()
 	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {

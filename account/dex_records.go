@@ -1,6 +1,6 @@
 package account
 
-import "sync"
+import "github.com/qwid-org/qwid-node/internal/lockrank"
 
 type dexFamily struct {
 	recordStore
@@ -45,11 +45,13 @@ func GetShares(token, provider [20]byte) int64 {
 	return dexState.share(token, provider)
 }
 func SetPool(token [20]byte, p Pool) {
+	AssertWriterRole()
 	dexRWMutex.Lock()
 	defer dexRWMutex.Unlock()
 	dexState.put(TypeDexPool, token[:], EncodePool(p))
 }
 func SetShares(token, provider [20]byte, z int64) {
+	AssertWriterRole()
 	dexRWMutex.Lock()
 	defer dexRWMutex.Unlock()
 	dexState.put(TypeDexShare, KeyDexShare(token, provider), EncodeShares(z))
@@ -57,6 +59,7 @@ func SetShares(token, provider [20]byte, z int64) {
 
 // SetLiquidity commits both sides of a provider's mint or burn under one lock.
 func SetLiquidity(token, provider [20]byte, p Pool, z int64) {
+	AssertWriterRole()
 	b, s := EncodePool(p), EncodeShares(z)
 	dexRWMutex.Lock()
 	defer dexRWMutex.Unlock()
@@ -111,7 +114,7 @@ func ScanProviders(token, after [20]byte, limit int) []ProviderShare {
 }
 
 var dexState dexFamily
-var dexRWMutex sync.RWMutex
+var dexRWMutex = lockrank.NewRWMutex(lockrank.Mirror)
 
 func GetCoinLiquidityInDex() int64 {
 	// AC-M1: guard the map iteration with the DEX lock, like other accessors.

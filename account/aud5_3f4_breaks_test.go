@@ -119,6 +119,8 @@ func lazyOp(acc Account, ev breakEvent) Account {
 
 // eagerOp applies the same operation through today's functions.
 func eagerOp(t *testing.T, addr [common.AddressLength]byte, ev breakEvent) {
+	defer TakeWriterForTest()()
+
 	t.Helper()
 	switch ev.op {
 	case 0:
@@ -151,6 +153,8 @@ func eagerOp(t *testing.T, addr [common.AddressLength]byte, ev breakEvent) {
 // group, both sides compared at every boundary height of every group and of
 // every break.
 func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int, useBreakRecord bool) {
+	defer TakeWriterForTest()()
+
 	M := common.RecoveryCommitMaturityBlocks
 	addrs := make([][common.AddressLength]byte, nAccounts)
 	for i := range addrs {
@@ -225,6 +229,8 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int, useBre
 	// event: PromoteDuePolicies on both sides (equivalent to once at h,
 	// since the promotion of one account does not depend on another's).
 	catchUp := func(h int64) {
+		defer TakeWriterForTest()()
+
 		if h <= done {
 			return
 		}

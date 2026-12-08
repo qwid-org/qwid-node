@@ -11,6 +11,8 @@ import (
 // that account's stake/unstake delay - a deposit every 36 blocks used to keep
 // the owner from ever unstaking.
 func TestThirdPartyLockedStakeDoesNotDelayOwner(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStakingAccounts()
 	var owner [common.AddressLength]byte

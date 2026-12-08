@@ -52,6 +52,7 @@ func stakingEventKey(staker [20]byte, seq int64) []byte {
 }
 
 func AppendStakingEvent(staker [20]byte, e StakingEvent) {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	appendStakingEventLocked(staker, e)

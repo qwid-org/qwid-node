@@ -48,6 +48,8 @@ func TestIsEVMExecutionError(t *testing.T) {
 }
 
 func TestEvaluateSCRevertingCreateIsExecutionError(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	account.ResetStateForTest()
@@ -86,6 +88,8 @@ func TestEvaluateSCRevertingCreateIsExecutionError(t *testing.T) {
 // non-execution errors stay block-fatal). The always-running coverage is
 // TestIsEVMExecutionError + TestEvaluateSCRevertingCreateIsExecutionError.
 func TestEvaluateSCForBlockNotRejectedOnRevert(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	account.ResetStateForTest()

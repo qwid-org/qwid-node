@@ -15,11 +15,15 @@ import (
 // operational staker has none. The operator's self-locked genesis stake
 // counts in full.
 func TestGenesisOperatorIsTheAllocationsCandidate(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	min := common.MinStakingForNode
 	op, delegator, lone := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}, [common.AddressLength]byte{3}
 	put := func(n int, addr [common.AddressLength]byte, s GenesisStaking) {
+		defer account.TakeWriterForTest()()
+
 		t.Helper()
 		if err := account.SetGenesisStake(addr, n, s.Amount, s.LockedAmount, s.ReleasedPerBlock, 1000, s.OperationalAccount); err != nil {
 			t.Fatal(err)
@@ -46,6 +50,8 @@ func TestGenesisOperatorIsTheAllocationsCandidate(t *testing.T) {
 // beside it does not delay it at genesis), account 2 with stake but no
 // operational staker has none.
 func TestCreateBlockFromGenesisSetsOperators(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withTempRegistry(t)
 	transactionsPool.InitPermanentTrie()

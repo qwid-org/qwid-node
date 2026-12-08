@@ -33,6 +33,7 @@ func TestAccountHistoryLeavesStateRootUnchanged(t *testing.T) {
 		c.Next(t)
 	}
 	root := wiredchain.StateRootAt(t, c.Tip.GetHeader().Height)
+	defer account.TakeWriterForTest()()
 	account.AddTransactionsRecipient([20]byte{91}, common.Hash{1})
 	after, err := blocks.ComputeStateRoot()
 	if err != nil || after != root {

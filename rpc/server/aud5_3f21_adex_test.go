@@ -9,6 +9,8 @@ import (
 )
 
 func TestADEXFixedSize(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	ltknState(t)
 	account.ResetStateForTest()
 	t.Cleanup(account.ResetStateForTest)

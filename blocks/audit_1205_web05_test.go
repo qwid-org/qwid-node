@@ -217,6 +217,8 @@ func TestRPCViewRefusesWhenBusy(t *testing.T) {
 // the web UI offers; the website's differs only in its constants) fit the RPC
 // gas limit with a wide margin.
 func TestTokenTemplateViewsFitRPCGasLimit(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initNativeAccountsBlocks()

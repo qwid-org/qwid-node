@@ -1,6 +1,7 @@
 package common
 
 import (
+	"github.com/qwid-org/qwid-node/internal/lockrank"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -106,7 +107,7 @@ const MaxSolicitedBodyLifetime = 3 * SolicitedBodyWindow
 func maxVerifiedAheadBodies() int { return MaxBatchBodies() }
 
 var heightMutex sync.RWMutex
-var BlockMutex sync.Mutex
+var BlockMutex lockrank.BlockMutex
 var NonceMutex sync.Mutex
 var IsSyncing = atomic.Bool{}
 

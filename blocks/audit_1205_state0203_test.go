@@ -19,6 +19,8 @@ const state02Rewards = 1_000_000_000 // 10 QWD of staking rewards
 // rewardsFixture is a staker of delegated account 1 holding state02Rewards of
 // unwithdrawn rewards, with a parent at height 99.
 func rewardsFixture(t *testing.T) (stageBKey, Block) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	k := registeredStageBKey(t)
 	initTestStaking()
@@ -50,6 +52,8 @@ func TestTwoWithdrawalsOverdrawingRewardsRefusedByCheck(t *testing.T) {
 }
 
 func TestTwoWithdrawalsWithinRewardsAccepted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := rewardsFixture(t)
 	rewards := common.GetDelegatedAccountAddress(256 + 1)
 	a := signedTx(t, k, rewards, -state02Rewards/2, 99, 1)
@@ -132,6 +136,8 @@ func TestTwoCancellationsOfOneEscrowRefusedByCheck(t *testing.T) {
 }
 
 func TestCancellationsOfTwoEscrowsAccepted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	first, second := escrowCancellationFixture(t, k)
 	last := parentAt(t, 99)

@@ -32,6 +32,8 @@ func quietBlockAt(t *testing.T, height int64) (b, parent Block) {
 }
 
 func endQuietBlock(t *testing.T, height int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	b, parent := quietBlockAt(t, height)
 	endOfBlockMaintenance(b, parent)
@@ -85,6 +87,8 @@ func accountNow(t *testing.T, a common.Address) account.Account {
 }
 
 func TestPolicyTransactionIsPendingUntilItsWeekEnds(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	policyState(t)
 	a := testAddress(0x71)
 	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
@@ -114,6 +118,8 @@ func TestPolicyTransactionIsPendingUntilItsWeekEnds(t *testing.T) {
 // Two policy transactions, or a policy and a cancel, of one sender in one
 // block: the last one in block order wins (the check refuses neither).
 func TestLastPolicyTransactionOfABlockWins(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	policyState(t)
 	a, s := testAddress(0x72), testAddress(0x73)
 	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
@@ -140,6 +146,8 @@ func TestLastPolicyTransactionOfABlockWins(t *testing.T) {
 }
 
 func TestNewerPolicyRestartsTheWeek(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	policyState(t)
 	a := testAddress(0x74)
 	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
@@ -160,6 +168,8 @@ func TestNewerPolicyRestartsTheWeek(t *testing.T) {
 }
 
 func TestPolicyCancelWithNothingPendingOnlyPaysTheFee(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	policyState(t)
 	a := testAddress(0x75)
 	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1_000_000})
@@ -176,6 +186,8 @@ func TestPolicyCancelWithNothingPendingOnlyPaysTheFee(t *testing.T) {
 // From an account with a policy in force the cancel is an ordinary self
 // transfer of nothing: held like any transfer, clearing nothing.
 func TestPolicyCancelFromAnEscrowAccountIsHeldAndChangesNothing(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	policyState(t)
 	freshPolicyPools(t)
 	a := testAddress(0x76)
@@ -198,6 +210,8 @@ func TestPolicyCancelFromAnEscrowAccountIsHeldAndChangesNothing(t *testing.T) {
 // fail the block: held like any transfer of the account, fee paid
 // (fix round 1, M5).
 func TestPolicyOverOneInForceIsHeldAndDoesNotFailTheBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	policyState(t)
 	freshPolicyPools(t)
 	a := testAddress(0x77)
@@ -223,6 +237,8 @@ func TestPolicyOverOneInForceIsHeldAndDoesNotFailTheBlock(t *testing.T) {
 // before that block's promotion (transfers first, maintenance last): the
 // replacement restarts the week, the cancel leaves nothing (fix round 1, M5).
 func TestReplacementAndCancelInTheLastWaitingBlockBeatItsPromotion(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const p = int64(100)
 	last := p + policyWeek - 1
 	for _, cancel := range []bool{false, true} {
@@ -331,6 +347,8 @@ func TestPolicyVerifiesOnlyOnItsOwnTransaction(t *testing.T) {
 }
 
 func TestPolicyVerifiesOverAPendingOneNotOverOneInForce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	fund(k.addr)
 	if err := account.SetPendingPolicy(k.addr.ByteValue, 10, 0, nil, 50); err != nil {
@@ -376,6 +394,8 @@ func TestPolicyCancelVerifiesAsAnOrdinaryTransaction(t *testing.T) {
 // policyAccounts: due's policy has its last waiting block at brk (recorded
 // at brk-W+1), young's one block later, inForce has a policy in force.
 func policyAccounts(t *testing.T, brk int64) (due, young, inForce common.Address) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	policyState(t)
 	due, young, inForce = testAddress(0x91), testAddress(0x92), testAddress(0x93)
@@ -397,6 +417,8 @@ func policyAccounts(t *testing.T, brk int64) (due, young, inForce common.Address
 // the end of an earlier block) is untouched. The same block without the
 // break promotes the due one and voids nothing (fix round 1, I1).
 func TestSchemeBreakVoidsEveryPendingPolicy(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(100_000)
 	due, young, inForce := policyAccounts(t, brk)
 	earlier := testAddress(0x98)
@@ -442,6 +464,8 @@ func TestSchemeBreakVoidsEveryPendingPolicy(t *testing.T) {
 // the same three recorded one block earlier, in force or matured during the
 // break block, all survive it.
 func TestSchemeBreakBoundaryIsTheSameForCommitmentsPoliciesAndOperators(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(100_000)
 	for _, earlier := range []bool{false, true} {
 		policyState(t)
@@ -485,6 +509,8 @@ func TestSchemeBreakBoundaryIsTheSameForCommitmentsPoliciesAndOperators(t *testi
 // snapshot), re-applying gives the same state root, and the reloaded pending
 // policies are still promoted when due (the index is rebuilt).
 func TestPolicyVoidRewindsAndReapplies(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(100_000)
 	_, young, _ := policyAccounts(t, brk)
 	if err := PersistState(brk - 1); err != nil {
@@ -573,6 +599,8 @@ func TestStateRootCoversThePendingPolicy(t *testing.T) {
 // fee; from the next one it owes one, so pool admission refuses it, the
 // producer filter drops it and the block check refuses a block carrying it.
 func TestTransferPooledAcrossMaturityIsDropped(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	fund(k.addr)
 	initTestStaking()
@@ -636,6 +664,8 @@ func TestPolicyTransactionOverAMaturedPolicyIsDropped(t *testing.T) {
 
 // A genesis transaction's policy applies to its recipient, in force at once.
 func TestGenesisTransactionPolicyAppliesToItsRecipientInForce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	policyState(t)
 	op, hot := testAddress(0x96), testAddress(0x97)
 	account.SetAccountForTest(account.Account{Address: op.ByteValue, Balance: 1_000_000})
@@ -657,6 +687,8 @@ func TestGenesisTransactionPolicyAppliesToItsRecipientInForce(t *testing.T) {
 }
 
 func TestBreakBlockPromotesNoPolicy(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const h = int64(200_000)
 	due, young, _ := policyAccounts(t, h)
 	if err := account.SetPendingPolicy(young.ByteValue, 50, 0, nil, h); err != nil {

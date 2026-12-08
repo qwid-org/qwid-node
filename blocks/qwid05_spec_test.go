@@ -40,6 +40,8 @@ func policyTx(sender, recipient common.Address, escrowDelay int64, multisig uint
 }
 
 func TestQWID05_PolicyOnlyModifiesSendersOwnAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)

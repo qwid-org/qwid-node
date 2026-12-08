@@ -63,6 +63,8 @@ func TestUnderpaidMultiSigTransactionIsRefusedByTheCheck(t *testing.T) {
 }
 
 func TestApprovalFromANonSignerIsRefusedByTheCheck(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	stranger := secondIdentity(t)
 	fund(owner.addr, stranger.addr)

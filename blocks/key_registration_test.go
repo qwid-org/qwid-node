@@ -174,6 +174,8 @@ func TestProofOfPossessionIgnoresPause(t *testing.T) {
 }
 
 func TestVouchedRegistrationIsFeeOnly(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := primaryOnlyStageBKey(t) // no spare cover: only key registrations
 	fund(owner.addr)
 	x := secondaryKey(t)

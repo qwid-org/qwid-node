@@ -91,6 +91,8 @@ func TestNonTokenShapedDeployIsNotRegistered(t *testing.T) {
 // opSelfdestruct moves nothing for a self beneficiary and FinaliseTx clears
 // only the EVM record. Supply-neutral: the coins stay at the address.
 func TestSelfDestructToSelfInCreationKeepsBalance(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	before := account.Totals().Balances
 	tx := evmDeployTx(sender, []byte{0x30, 0xff}, 1_000_000, 1) // ADDRESS SELFDESTRUCT

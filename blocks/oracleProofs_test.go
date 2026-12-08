@@ -209,6 +209,8 @@ func TestFilterAuthorizedOracleProofs(t *testing.T) {
 // takes effect OperatorChangeDelayBlocks later: until then the old
 // operator's proof stays authorised.
 func TestStakeChangingOperatorDropsItsProof(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()

@@ -7,6 +7,8 @@ import (
 )
 
 func TestExpirePacingRemovesEntryAtWindowEnd(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	const h = int64(100)

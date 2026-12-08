@@ -70,6 +70,7 @@ func (i *orderedIndex) expiredKeys(last int64, limit int) []string {
 }
 
 func ExpirePacing(height int64) {
+	AssertWriterRole()
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	for _, k := range liveStaking.pacing.expiredKeys(height-common.MinNumberOfBlocksInStake, 0) {
@@ -81,6 +82,7 @@ func ExpirePacing(height int64) {
 }
 
 func CleanYoungLockIndex(height int64) int {
+	AssertWriterRole()
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	last := height - common.RecoveryCommitMaturityBlocks

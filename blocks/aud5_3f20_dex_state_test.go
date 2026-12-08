@@ -82,6 +82,8 @@ func TestDexLiquidityThroughBlocks(t *testing.T) {
 }
 
 func TestTradeTouchesOnlyPool(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	c := newSwitchChain(t)
 	c.sealParent(t)
 	r, apply, tx := deployDexTradeToken(t, c.opA, c.x, c.parent, nil, 1)

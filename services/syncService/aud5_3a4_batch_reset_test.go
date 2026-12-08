@@ -47,6 +47,8 @@ func TestBatchAndKeptSuffixRefusedResetFatal(t *testing.T) {
 			holder := [common.AddressLength]byte{1, 2, 3}
 			saved := applyBlockFunds
 			applyBlockFunds = func(bl *blocks.Block, _ blocks.Block, _ *transactionsPool.MerkleTree, _ bool) error {
+				defer account.TakeWriterForTest()()
+
 				if bl.GetHeader().Height != 63 {
 					return nil
 				}

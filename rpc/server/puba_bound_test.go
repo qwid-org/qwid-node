@@ -36,6 +36,8 @@ func TestPUBANamesKeysBoundElsewhere(t *testing.T) {
 }
 
 func TestPUBANormalised(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := m1RPCNewKey(t)
 	m1RPCState(t, owner)
 	t.Cleanup(account.SnapshotStateForTest())

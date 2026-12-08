@@ -24,6 +24,8 @@ import (
 // block, so nothing is lost, but a transfer can be held past the delay its
 // owner was promised for as long as newer entries keep arriving.
 func TestEscrowSettlesLaterEntriesAfterAnImmatureOne(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)

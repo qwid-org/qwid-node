@@ -191,6 +191,7 @@ func (t *StateRewindTargets) rewindLocked(target int64) error {
 	if err != nil {
 		return fail(err)
 	}
+	defer account.BeginStateRestore()()
 	// A failed live block or an unfinished sync batch can leave dirty changes
 	// above E. The durable parent already holds both trees and its SC marker.
 	if target == e {

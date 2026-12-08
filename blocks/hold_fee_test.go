@@ -50,6 +50,8 @@ func multisigSetup(t *testing.T) (owner, signer stageBKey, acc account.Account) 
 }
 
 func TestMultiSigApprovalRules(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner, signer, acc := multisigSetup(t)
 	last := parentAt(t, 99)
 	recipient := testAddress(0x74)
@@ -84,6 +86,8 @@ func TestMultiSigApprovalRules(t *testing.T) {
 // The multisig transaction paid for the whole window; settled early, it gets
 // the unused part back, taken from the fees the chain holds.
 func TestSettledMultiSigTransactionGetsTheUnusedHoldBack(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner, signer, acc := multisigSetup(t)
 	recipient := testAddress(0x75)
 	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc)

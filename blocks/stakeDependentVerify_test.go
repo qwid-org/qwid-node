@@ -35,11 +35,15 @@ func TestVerifyStakeDependent(t *testing.T) {
 
 	// 129 equally-staked delegated accounts: later staking times rank lower, so
 	// id 129 falls outside the top 128.
-	for id := 1; id <= 129; id++ {
-		op := stakeOperator(byte(id))
-		assert.NoError(t, account.Stake(op.ByteValue, id, common.MinStakingForNode, 100, int64(1000+id), true))
-	}
-	account.RecordTouchedOperatorCandidates(100)
+	account.WithWriterForTest(func() {
+		defer account.TakeWriterForTest()()
+
+		for id := 1; id <= 129; id++ {
+			op := stakeOperator(byte(id))
+			assert.NoError(t, account.Stake(op.ByteValue, id, common.MinStakingForNode, 100, int64(1000+id), true))
+		}
+		account.RecordTouchedOperatorCandidates(100)
+	})
 
 	t.Run("top-128 producer with empty oracle data passes", func(t *testing.T) {
 		assert.NoError(t, VerifyStakeDependent(stakeDependentBlock(128, 0), Block{}))

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/internal/wiredchain"
@@ -291,5 +292,24 @@ func TestBtLocalFaultServesNothing(t *testing.T) {
 	OnMessage(admissionPeer, req.GetBytes())
 	if n := countItems(sentAnswers(t, ch)); n != 1 {
 		t.Fatalf("without the fault the verifying body was not served (%d)", n)
+	}
+}
+
+func TestNativeFaultAtPoolAdmission(t *testing.T) {
+	c, charges := wiredPool(t)
+	tx := transfer(t, c, 1)
+	blocks.State.Native().SetCacheSizeForTest(0)
+	stop := database.FailReadsForTest(common.NativeValueDBPrefix)
+	defer stop()
+	if got := admitToPool(tx, nil); got != refusedLocalFault {
+		t.Fatalf("admitToPool = %v", got)
+	}
+	expectLiveBodies([][]byte{tx.Hash.GetBytes()})
+	defer clearLiveExpected()
+	if got := admitSolicited(tx); got != refusedLocalFault {
+		t.Fatalf("admitSolicited = %v", got)
+	}
+	if !liveExpected(tx.Hash.GetBytes()) || *charges != 0 || storedInD0(tx) || transactionsPool.PoolsTx.TransactionExists(tx.Hash.GetBytes()) {
+		t.Fatal("local read failure consumed the expected body, charged the peer or pooled the transaction")
 	}
 }

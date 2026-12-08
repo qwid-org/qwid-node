@@ -12,6 +12,8 @@ import (
 // opSelfdestruct performs (credit beneficiary, debit contract) and asserts total
 // supply is unchanged and the contract balance is zeroed.
 func TestSelfdestructConservesSupply(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	account.ResetStateForTest()

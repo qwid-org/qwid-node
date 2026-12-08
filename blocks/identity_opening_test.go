@@ -71,6 +71,8 @@ func (o openingIdentity) opening(t *testing.T, key stageBKey, primary bool, part
 
 // applyAt applies tx as block height applies it: keys first, then transfers.
 func applyAt(t *testing.T, tx transactionsDefinition.Transaction, height int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	applyRegistration(t, tx, height)
 	if err := ProcessTransaction(tx, height, 0); err != nil {

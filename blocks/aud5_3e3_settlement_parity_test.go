@@ -62,6 +62,8 @@ func settlementChain(t *testing.T) *wiredchain.Chain {
 // height 40, k its operator, the coins moved out of the chain operator's
 // balance so the supply stays the chain's.
 func stakeFromOperator(t *testing.T, c *wiredchain.Chain, k *wiredchain.Key, id int, amount int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	op := account.GetAccount(c.Op.Addr.ByteValue, 0)
 	op.Balance -= amount

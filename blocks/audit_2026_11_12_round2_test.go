@@ -97,6 +97,8 @@ func TestKeyLimitIsEnforcedBeforeApply(t *testing.T) {
 // where it is; the owner opens with its other identity key, which nobody can
 // have bound (it was unpublished), and transacts with that.
 func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	attacker := registeredStageBKey(t)
 	fund(attacker.addr)
 	victim := pairIdentity(t)
@@ -206,6 +208,8 @@ func unregisteredPrimary(t *testing.T) stageBKey {
 // F-POOL-01: a transfer that a block would hold in a full escrow pool is
 // refused by the block check; it used to be charged and then silently lost.
 func TestHeldTransferIntoAFullPoolIsRefusedByTheCheck(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	fund(k.addr)
 	acc := account.GetAccount(k.addr.ByteValue, 0)

@@ -56,6 +56,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/qwid-org/qwid-node/internal/lockrank"
 	"sync"
 	"sync/atomic"
 
@@ -90,7 +91,7 @@ type nativeCacheItem struct {
 type NativeSpace struct {
 	b Backend
 
-	mu         sync.RWMutex
+	mu         lockrank.RWMutex
 	broken     error  // the store's ErrStoreBroken error, once it broke
 	generation uint64 // moved by Discard, the persist fold and the rewind
 	// version moves with every change of the overlay (a write, clear, the
@@ -125,7 +126,7 @@ type NativeSpace struct {
 }
 
 func newNativeSpace(b Backend) *NativeSpace {
-	n := &NativeSpace{b: b, cacheSize: nativeCacheDefaultRecords}
+	n := &NativeSpace{mu: lockrank.NewRWMutex(lockrank.Native), b: b, cacheSize: nativeCacheDefaultRecords}
 	n.clear()
 	return n
 }

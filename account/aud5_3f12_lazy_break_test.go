@@ -7,6 +7,8 @@ import (
 )
 
 func TestVoidedGroupStaysInBytesUntilN2(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	addr := [20]byte{91}
@@ -37,6 +39,8 @@ func TestVoidedGroupStaysInBytesUntilN2(t *testing.T) {
 }
 
 func TestNormalisedAccountBytesAfterWrite(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	a := Account{Balance: 1, RecoveryPendingCommit: [20]byte{19}, RecoveryPendingHeight: 3}

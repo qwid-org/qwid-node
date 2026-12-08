@@ -36,13 +36,20 @@ func TestConcurrentRewardCreditsPreserveEveryAmount(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
 	addr := [20]byte{3}
-	if err := SetGenesisStake(addr, 1, common.MinStakingUser, 0, 0, 1, false); err != nil {
-		t.Fatal(err)
-	}
+	WithWriterForTest(func() {
+		defer TakeWriterForTest()()
+
+		if err := SetGenesisStake(addr, 1, common.MinStakingUser, 0, 0, 1, false); err != nil {
+			t.Fatal(err)
+		}
+	})
 	const count = 64
 	done := make(chan error, count)
 	for i := 0; i < count; i++ {
-		go func() { done <- CreditReward(1, addr, 1, 1) }()
+		go func() {
+			defer TakeWriterForTest()()
+			done <- CreditReward(1, addr, 1, 1)
+		}()
 	}
 	for i := 0; i < count; i++ {
 		if err := <-done; err != nil {
@@ -55,6 +62,8 @@ func TestConcurrentRewardCreditsPreserveEveryAmount(t *testing.T) {
 }
 
 func TestStakingFamilySnapshotsDetachValuesAndDeleteDefaultRecords(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	UseMemStoreForTest()
 	family := &liveStaking
 	addr := [20]byte{9}

@@ -16,6 +16,8 @@ func TestSetBalance(t *testing.T) {
 	ResetStateForTest()
 
 	t.Run("set balance for new account", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 
 		// Create account first
@@ -27,6 +29,8 @@ func TestSetBalance(t *testing.T) {
 	})
 
 	t.Run("update existing balance", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
 
 		SetAccountForTest(Account{Address: addr, Balance: 1000})
@@ -38,6 +42,8 @@ func TestSetBalance(t *testing.T) {
 }
 
 func TestSetBalanceSetsAddressForNewAccount(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
@@ -88,6 +94,8 @@ func TestAddTransactionsSender(t *testing.T) {
 	ResetStateForTest()
 
 	t.Run("add transaction to existing account", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
 		hash := common.EmptyHash()
 
@@ -106,6 +114,8 @@ func TestAddTransactionsSender(t *testing.T) {
 	})
 
 	t.Run("add multiple transactions", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}
 
 		SetAccountForTest(Account{
@@ -133,6 +143,8 @@ func TestAddTransactionsRecipient(t *testing.T) {
 	ResetStateForTest()
 
 	t.Run("add recipient transaction", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26}
 		hash := common.EmptyHash()
 
@@ -163,6 +175,8 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		// Multiple writers
 		for i := 0; i < 50; i++ {
 			go func(n int) {
+				defer TakeWriterForTest()()
+
 				addr := [common.AddressLength]byte{byte(n)}
 				accountsRWMutex.Lock()
 				if err := nativeAccounts.store(Account{Address: addr, Balance: int64(n)}); err != nil {

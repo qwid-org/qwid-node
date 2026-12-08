@@ -21,6 +21,8 @@ func (c *mirrorReads) Get(t byte, key []byte) ([]byte, bool, error) {
 }
 
 func TestReloadMirrorsReads257Keys(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	s, err := stateDB.OpenStore(stateDB.NewMemBackend())
 	if err != nil {
 		t.Fatal(err)

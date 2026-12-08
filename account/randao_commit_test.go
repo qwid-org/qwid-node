@@ -16,6 +16,8 @@ func testCommit(b byte) [common.HashLength]byte {
 }
 
 func TestRandCommitIsTheDelegatedAccounts(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	initTestStakingAccounts()
 	// No staking entry is needed: the commitment is the account's.
 	if err := SetRandCommit(9, testCommit(0xAB), 10); err != nil {
@@ -65,6 +67,8 @@ func TestRandCommitMarshalsWithTheDelegatedAccount(t *testing.T) {
 
 // A rewind restores the commitment with the rest of the account's state.
 func TestRandCommitRestoredByRewind(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	withStakingTestDB(t)
 	initTestStakingAccounts()
 	if err := SetRandCommit(9, testCommit(1), 50); err != nil {
@@ -84,6 +88,8 @@ func TestRandCommitRestoredByRewind(t *testing.T) {
 // change that would have been promoted in the breaking block is not, and
 // counts its day from the break.
 func TestRestartPendingOperatorChanges(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, b := opAddr(1), opAddr(2)
 	c.block(40, c.stake(a, big, true))

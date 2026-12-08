@@ -139,6 +139,7 @@ func TestProcessTransactionsMultiSignIgnoresApprovalOfNothing(t *testing.T) {
 }
 
 func TestAbsentMultisigSenderWaitsForExpiry(t *testing.T) {
+	defer account.TakeWriterForTest()()
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	t.Cleanup(account.SnapshotStateForTest())

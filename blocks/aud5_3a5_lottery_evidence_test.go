@@ -34,6 +34,8 @@ func evidenceAttesterStake() int64 { return common.MinStakingForNode - 1 }
 // snapshot of the parent's height holds that state. The parent is a block at
 // evidenceParentHeight with the current schemes.
 func evidenceSetup(t *testing.T) (stageBKey, Block, *account.DelegatedView) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	withAttestationsEnabled(t)

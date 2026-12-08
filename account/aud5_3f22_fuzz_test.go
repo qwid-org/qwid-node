@@ -11,6 +11,8 @@ import (
 func FuzzNativeTreeAgainstReference(f *testing.F) {
 	f.Add([]byte{1, 2, 7, 9, 1, 0, 9, 6})
 	f.Fuzz(func(t *testing.T, seq []byte) {
+		defer account.TakeWriterForTest()()
+
 		if len(seq) > 512 {
 			seq = seq[:512]
 		}

@@ -24,6 +24,8 @@ func TestAddBalance(t *testing.T) {
 	defer logger.CloseLogger()
 
 	t.Run("add balance to new account", func(t *testing.T) {
+		defer account.TakeWriterForTest()()
+
 		initTestAccounts()
 		addr := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 		err := AddBalance(addr, 1000000)
@@ -32,6 +34,8 @@ func TestAddBalance(t *testing.T) {
 	})
 
 	t.Run("add balance to existing account", func(t *testing.T) {
+		defer account.TakeWriterForTest()()
+
 		initTestAccounts()
 		addr := [common.AddressLength]byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: 500000})
@@ -42,6 +46,8 @@ func TestAddBalance(t *testing.T) {
 	})
 
 	t.Run("add negative amount (deduct)", func(t *testing.T) {
+		defer account.TakeWriterForTest()()
+
 		initTestAccounts()
 		addr := [common.AddressLength]byte{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: 1000000})
@@ -52,6 +58,7 @@ func TestAddBalance(t *testing.T) {
 	})
 
 	t.Run("insufficient funds returns error", func(t *testing.T) {
+		defer account.TakeWriterForTest()()
 		initTestAccounts()
 		addr := [common.AddressLength]byte{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: 100})
@@ -63,6 +70,8 @@ func TestAddBalance(t *testing.T) {
 	})
 
 	t.Run("exact deduction to zero succeeds", func(t *testing.T) {
+		defer account.TakeWriterForTest()()
+
 		initTestAccounts()
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: 1000})
@@ -73,6 +82,8 @@ func TestAddBalance(t *testing.T) {
 	})
 
 	t.Run("add zero amount is no-op", func(t *testing.T) {
+		defer account.TakeWriterForTest()()
+
 		initTestAccounts()
 		addr := [common.AddressLength]byte{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: 777})
@@ -102,6 +113,8 @@ func TestAddBalanceConcurrentNoOverspend(t *testing.T) {
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
+			defer account.TakeWriterForTest()()
+
 			defer wg.Done()
 			if err := AddBalance(addr, -1); err == nil {
 				atomic.AddInt64(&success, 1)

@@ -60,6 +60,7 @@ func ResetOperatorTriggers() {
 // account the block at height touched (RecordOperatorCandidate) and clears
 // the marks.
 func RecordTouchedOperatorCandidates(height int64) {
+	AssertWriterRole()
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
@@ -93,6 +94,7 @@ func RecordTouchedOperatorCandidates(height int64) {
 // operator taking it at once would command the delegators' matured stake -
 // reward share, proofs, vote weight - from the next block.
 func RecordOperatorCandidate(n int, height int64) {
+	AssertWriterRole()
 	if n <= 0 || n >= len(liveStaking.delegated) {
 		return
 	}
@@ -165,6 +167,7 @@ func recordLiveOperatorCandidate(n int, height int64, before *parentStakers) {
 // It returns the delegated accounts promoted (stage 2C hook: Task 4 clears
 // their RANDAO commitment here).
 func PromoteDueOperators(height int64) []int {
+	AssertWriterRole()
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
@@ -191,6 +194,7 @@ func PromoteDueOperators(height int64) []int {
 // been promoted at the end of this block is not (spec section 1, "Scheme
 // break").
 func RestartPendingOperatorChanges(height int64) int {
+	AssertWriterRole()
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()

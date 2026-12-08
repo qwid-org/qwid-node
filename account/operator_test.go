@@ -39,6 +39,8 @@ func newOpChain(t *testing.T) *opChain {
 // block applies ops at height, then the end-of-block step, and returns the
 // accounts promoted.
 func (c *opChain) block(height int64, ops ...func(h int64) error) []int {
+	defer TakeWriterForTest()()
+
 	c.t.Helper()
 	ResetOperatorTriggers()
 	for _, op := range ops {
@@ -52,18 +54,24 @@ func (c *opChain) block(height int64, ops ...func(h int64) error) []int {
 
 func (c *opChain) stake(a common.Address, amount int64, operational bool) func(int64) error {
 	return func(h int64) error {
+		defer TakeWriterForTest()()
+
 		return Stake(a.ByteValue, c.n, amount, h, 1000+h, operational)
 	}
 }
 
 func (c *opChain) unstake(a common.Address, amount int64) func(int64) error {
 	return func(h int64) error {
+		defer TakeWriterForTest()()
+
 		return Unstake(a.ByteValue, c.n, -amount, h, 1000+h)
 	}
 }
 
 func (c *opChain) lockFor(owner, payer common.Address, amount int64) func(int64) error {
 	return func(h int64) error {
+		defer TakeWriterForTest()()
+
 		return StakeLockedFor(owner.ByteValue, payer.ByteValue, c.n, amount, amount, MinLockRelease(amount), h, 1000+h, 1)
 	}
 }
@@ -101,6 +109,8 @@ func TestOperatorFirstOneAtOnce(t *testing.T) {
 // A delegator's stake (not operational) records nothing; a reward is no
 // trigger.
 func TestOperatorDelegatorsAndRewardsDoNotRecord(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, d := opAddr(1), opAddr(2)
 	c.block(40, c.stake(a, big, true))
@@ -349,6 +359,8 @@ func TestOperatorRewindAcrossAPromotion(t *testing.T) {
 // pending; recording at height 0 is always immediate, even over an operator
 // recorded before.
 func TestOperatorAtGenesisIsImmediate(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, b := opAddr(1), opAddr(2)
 	put := func(x common.Address, amount int64) {
@@ -390,6 +402,8 @@ func TestOperatorFirstOneWaitsWhenOthersHoldStake(t *testing.T) {
 // A genesis account with stake but no operational staker has no operator;
 // a later candidate waits the delay.
 func TestOperatorGenesisWithoutOperatorThenACandidate(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	d, a := opAddr(4), opAddr(1)
 	SetStakingEntryForTest(c.n, StakingEntry{Staker: d.ByteValue, Stake: 3 * big})
@@ -444,6 +458,8 @@ func TestOperatorDepartedRestakesThenCandidateChangeRestarts(t *testing.T) {
 
 // M-2: promotion catches up when the state is several blocks past due.
 func TestOperatorPromotionCatchesUp(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, b := opAddr(1), opAddr(2)
 	c.block(40, c.stake(a, big, true))

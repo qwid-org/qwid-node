@@ -33,9 +33,13 @@ func DecodeDexView(b []byte) (DexView, error) {
 func PoolAndShares(token [20]byte, provider *[20]byte) (Pool, int64) {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
-	p := dexState.pool(token)
 	if provider == nil {
-		return p, 0
+		return dexState.pool(token), 0
 	}
-	return p, dexState.share(token, *provider)
+	type holding struct {
+		pool   Pool
+		shares int64
+	}
+	result := generationRead(dexState.kv, func() holding { return holding{dexState.pool(token), dexState.share(token, *provider)} })
+	return result.pool, result.shares
 }

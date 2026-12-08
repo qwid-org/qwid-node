@@ -6,6 +6,8 @@ import (
 )
 
 func TestBindExpiryBoundaryPinned(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	key := [32]byte{1}
@@ -48,6 +50,8 @@ func TestCommitMaturityBoundaryPinned(t *testing.T) {
 }
 
 func TestPolicyPromotionBoundaryPinned(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	const start = 10
@@ -66,6 +70,8 @@ func TestPolicyPromotionBoundaryPinned(t *testing.T) {
 }
 
 func TestStakeChangedAtAndOperationalSincePinned(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	owner, payer := [20]byte{1}, common.Address{ByteValue: [20]byte{2}}

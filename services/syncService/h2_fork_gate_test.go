@@ -77,6 +77,8 @@ const h2OurDifficulty = int32(820)
 // apart (h2OurStamp) at difficulty h2OurDifficulty, with accounts and staking snapshots at every height in which producer
 // operates delegated account 1 with the node minimum, staked at height 1.
 func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	blocks.InitStateDB()
 	account.ResetStateForTest()

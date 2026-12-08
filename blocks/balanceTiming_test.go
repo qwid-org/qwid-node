@@ -96,6 +96,8 @@ func feeOf(t *testing.T, tx transactionsDefinition.Transaction) int64 {
 }
 
 func TestPlainTransferMovesBalanceImmediately(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)
@@ -123,6 +125,8 @@ func TestPlainTransferMovesBalanceImmediately(t *testing.T) {
 }
 
 func TestEscrowChargesFeeAtInclusionAndAmountAtSettlement(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)
@@ -188,6 +192,8 @@ func TestEscrowChargesFeeAtInclusionAndAmountAtSettlement(t *testing.T) {
 }
 
 func TestMultiSignMovesBalanceOnlyWhenThresholdReached(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)
@@ -257,6 +263,8 @@ func TestMultiSignMovesBalanceOnlyWhenThresholdReached(t *testing.T) {
 // Signing twice from the same authorised address must not reach a threshold of
 // two: the value must stay put.
 func TestMultiSignDuplicateApprovalDoesNotRelease(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)

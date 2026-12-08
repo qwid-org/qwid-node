@@ -16,6 +16,8 @@ import (
 )
 
 func TestQWID37_FailedBlockDoesNotSettleEscrow(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)

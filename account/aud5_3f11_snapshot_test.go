@@ -7,6 +7,8 @@ import (
 )
 
 func TestBindExpiryIndexMatchesBinds(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	baseline := common.RecoveryBindExpiryBlocks
@@ -41,6 +43,8 @@ func TestBindExpiryIndexMatchesBinds(t *testing.T) {
 }
 
 func TestPolicyDueIndexMatchesAccounts(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	for i := 0; i < 60; i++ {

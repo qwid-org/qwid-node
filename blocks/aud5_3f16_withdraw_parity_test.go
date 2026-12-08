@@ -9,6 +9,8 @@ import (
 )
 
 func TestWithdrawCheckApplyParity(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, parent := rewardsFixture(t)
 	restore := account.SnapshotStateForTest()
 	t.Cleanup(restore)

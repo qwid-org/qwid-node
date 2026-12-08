@@ -46,6 +46,8 @@ func stakingFixture(t *testing.T) (stageBKey, Block) {
 
 // applyAll applies txs in order as the block at height 100 does.
 func applyAll(t *testing.T, txs ...transactionsDefinition.Transaction) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	for _, tx := range txs {
 		if err := ProcessTransaction(tx, 100, 1); err != nil {
@@ -59,6 +61,8 @@ func applyAll(t *testing.T, txs ...transactionsDefinition.Transaction) {
 // account 1's entry: the "remainder" was 2 x min - 1.5 x min, below the
 // minimum and not 0, and the block was refused although both apply.
 func TestStakeAndUnstakeInTwoDelegatedAccountsInOneBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
 	if err := account.Stake(k.addr.ByteValue, 2, common.MinStakingUser*3/2, 40, 1, false); err != nil {
 		t.Fatal(err)
@@ -100,6 +104,8 @@ func TestStakesIntoTwoDelegatedAccountsInOneBlock(t *testing.T) {
 // it back (pooled, not evicted) instead of building a block the check
 // refuses.
 func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
 	a := stakeTx(t, k, 1, common.MinStakingUser, 1)
 	b := stakeTx(t, k, 1, common.MinStakingUser, 2)
@@ -126,6 +132,8 @@ func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
 // judged the remainder against the amount's minimum (MinStakingUser) and
 // refused a transaction application accepts.
 func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
 	saved := common.AttestationSlots
 	common.AttestationSlots = 127
@@ -163,6 +171,8 @@ func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
 // unstake after it: application sees it, so the check judges the remainder
 // on the same entry.
 func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	y, last := stakingFixture(t)
 	x := anotherRegisteredKey(t)
 	setBalance(x.addr, 5*common.MinStakingUser)
@@ -193,6 +203,8 @@ func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
 // The check compared the fee (and the rewards plus fee) with the STORED
 // balance and refused both.
 func TestReleaseWithNoLiquidBalancePaysItsOwnFee(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
 	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
@@ -266,6 +278,8 @@ func thirdPartyLock(t *testing.T, x stageBKey, y common.Address, amount, nonce i
 // The control: the same pair in the other order passes.
 func TestUnstakeBeforeTheThirdPartyLockIsRefused(t *testing.T) {
 	setup := func(t *testing.T) (stageBKey, stageBKey, Block) {
+		defer account.TakeWriterForTest()()
+
 		y, last := stakingFixture(t)
 		x := anotherRegisteredKey(t)
 		setBalance(x.addr, 5*common.MinStakingUser)

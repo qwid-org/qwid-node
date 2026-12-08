@@ -189,6 +189,8 @@ func TestSecondOpeningWithThePausedKeyLeavesThePool(t *testing.T) {
 // candidate holds back the victim's opening with K1; that opening must not
 // mark the identity as opened, so the victim's opening with K2 still goes in.
 func TestOpeningHeldBackByTheKeyRuleDoesNotBlockTheOther(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	o := newOpeningIdentity(t)
 	squatter := anotherRegisteredKey(t)
 	fund(squatter.addr)

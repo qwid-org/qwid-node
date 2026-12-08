@@ -108,6 +108,8 @@ func TestWinningSecondIsTheEarliestThatWins(t *testing.T) {
 // produce: the producer of the previous block knows the RANDAO mix and could
 // otherwise fund, just in time, the account whose ticket wins next.
 func TestFreshlyFundedAccountCannotProduce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	var staker [common.AddressLength]byte

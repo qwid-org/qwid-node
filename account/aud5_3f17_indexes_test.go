@@ -9,6 +9,8 @@ import (
 )
 
 func TestOperatorCandidateByIndexEqualsWalk(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	r := rand.New(rand.NewSource(317))
 	for trial := 0; trial < 300; trial++ {
 		UseMemStoreForTest()
@@ -33,6 +35,8 @@ func TestOperatorCandidateByIndexEqualsWalk(t *testing.T) {
 }
 
 func TestStakingIndexMatchesEntries(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	r := rand.New(rand.NewSource(3172000))
 	UseMemStoreForTest()
 	f := &liveStaking
@@ -86,6 +90,8 @@ func TestStakingIndexMatchesEntries(t *testing.T) {
 }
 
 func TestCleanYoungLockIndexOldestFirst(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	for i := 0; i < 70; i++ {
@@ -105,6 +111,8 @@ func TestCleanYoungLockIndexOldestFirst(t *testing.T) {
 }
 
 func TestVoidLocksByIndexEqualsWalk(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	r := rand.New(rand.NewSource(31703))
 	const h = int64(200000)

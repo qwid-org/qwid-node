@@ -138,6 +138,8 @@ func TestDexAccountUnmarshalRejectsTruncatedInput(t *testing.T) {
 // GetCoinLiquidityInDex feeds the supply invariant: coin sitting in DEX pools
 // has to be counted somewhere or the chain looks like it lost money.
 func TestCoinLiquiditySumsEveryPool(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	withFreshDex(t)
 
 	for i, amount := range map[byte]int64{1: 1_000, 2: 2_500, 3: 300} {
@@ -171,6 +173,8 @@ func TestUnknownTokenGivesAnEmptyDexAccount(t *testing.T) {
 }
 
 func TestSetDexAccountReplacesInPlace(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	withFreshDex(t)
 	addr := dexAddr(7)
 

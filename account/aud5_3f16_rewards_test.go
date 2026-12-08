@@ -3,6 +3,8 @@ package account
 import "testing"
 
 func TestLiveSettlementBeforeStakeChange(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	a, b := [20]byte{1}, [20]byte{2}

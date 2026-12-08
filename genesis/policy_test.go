@@ -21,6 +21,8 @@ func policyHot() common.Address {
 }
 
 func TestGenesisPolicyMakesTheRecipientEscrowFromHeightZero(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withTempRegistry(t)
 	transactionsPool.InitPermanentTrie()

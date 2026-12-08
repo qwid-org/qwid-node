@@ -489,6 +489,8 @@ func TestBalanceViewSeesAppliedBlock(t *testing.T) {
 // The DEX order passes its block to the balance views: a sell of exactly the
 // block number of tokens is covered by a balanceOf returning NUMBER.
 func TestDexOrderBalanceViewUsesItsBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	saved := common.GetHeight()
 	common.SetHeight(10) // no block 10 stored

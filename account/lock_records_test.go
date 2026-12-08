@@ -123,6 +123,8 @@ func TestOwnStakeLeavesOutThirdPartyLocks(t *testing.T) {
 // Every lock records its sender and slot mask; a third-party lock into an
 // address with no staking entry yet works.
 func TestLocksRecordSenderAndSlots(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	ResetStateForTest()
 	owner, payer := lockAddr(0x64), lockAddr(0x65)
@@ -153,6 +155,8 @@ func TestLocksRecordSenderAndSlots(t *testing.T) {
 
 // The apply pass refuses a lock without a schedule, as Verify does.
 func TestStakeRefusesLockWithoutSchedule(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	ResetStateForTest()
 	owner, payer := lockAddr(0x66), lockAddr(0x67)
@@ -166,6 +170,8 @@ func TestStakeRefusesLockWithoutSchedule(t *testing.T) {
 
 // Unstaking removes released locks from all five parallel slices together.
 func TestUnstakeKeepsLockRecordsParallel(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	ResetStateForTest()
 	owner, other := lockAddr(0x68), lockAddr(0x69)

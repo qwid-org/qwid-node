@@ -39,6 +39,8 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 	faults := 0
 	saved := applyBlockFunds
 	applyBlockFunds = func(bl *blocks.Block, _ blocks.Block, _ *transactionsPool.MerkleTree, _ bool) error {
+		defer account.TakeWriterForTest()()
+
 		if bl.GetHeader().Height == 63 && faults == 0 {
 			faults++
 			account.SetBalance(holder, 0) // the block's partial effect

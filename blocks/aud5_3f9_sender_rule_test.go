@@ -26,6 +26,8 @@ func TestSenderKnownIncludesReleaseFromOwnDelegatedAccount(t *testing.T) {
 }
 
 func TestEscrowAbsentSenderSettlesLikeZeroBalance(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	t.Cleanup(account.SnapshotStateForTest())
 	for _, amount := range []int64{0, 100} {

@@ -117,6 +117,8 @@ func TestCommitFieldsRoundTrip(t *testing.T) {
 }
 
 func TestFirstBindWins(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	ResetStateForTest()
 	k := [32]byte{1}
 	if !AddRecoveryBind(k, RecoveryBind{Identity: c(1), Payload: [32]byte{7}, Height: 10}) {
@@ -132,6 +134,8 @@ func TestFirstBindWins(t *testing.T) {
 }
 
 func TestPruneDropsExpiredBinds(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	ResetStateForTest()
 	AddRecoveryBind([32]byte{1}, RecoveryBind{Height: 100})
 	AddRecoveryBind([32]byte{2}, RecoveryBind{Height: 200})

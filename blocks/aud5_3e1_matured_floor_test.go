@@ -13,6 +13,8 @@ import (
 // fork gate side (ProducerEligibleIn, snapshot) both still find the delegated
 // account matured.
 func TestProducerStillMaturedAfterLockUnstake(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	k, _ := headerTestSetup(t)
 	initTestStaking()

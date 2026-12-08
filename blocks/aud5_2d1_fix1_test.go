@@ -45,6 +45,8 @@ func TestEmptyBalanceReturnIsAnError(t *testing.T) {
 // skipped, their fees paid, pools and balances unchanged; the block applies,
 // and applying it again after a rewind gives the same state root.
 func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	op := registeredStageBKey(t) // opens the test database
 	x := anotherRegisteredKey(t)

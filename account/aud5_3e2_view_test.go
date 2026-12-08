@@ -293,6 +293,8 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 // The generation moves with every change of the live staking state, so a
 // view memoised on (height, generation) is never stale.
 func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withStakingTestDB(t)
@@ -310,11 +312,23 @@ func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
 			t.Fatalf("%s did not move the staking generation", what)
 		}
 	}
-	grew("Stake", func() error { return Stake(a.ByteValue, id, common.MinStakingForNode, 100, 1, true) })
-	grew("operator recording", func() error { RecordTouchedOperatorCandidates(100); return nil })
-	grew("a larger Stake", func() error { return Stake(b.ByteValue, id, 2*common.MinStakingForNode, 200, 2, true) })
+	grew("Stake", func() error {
+		defer TakeWriterForTest()()
+		return Stake(a.ByteValue, id, common.MinStakingForNode, 100, 1, true)
+	})
+	grew("operator recording", func() error {
+		defer TakeWriterForTest()()
+		RecordTouchedOperatorCandidates(100)
+		return nil
+	})
+	grew("a larger Stake", func() error {
+		defer TakeWriterForTest()()
+		return Stake(b.ByteValue, id, 2*common.MinStakingForNode, 200, 2, true)
+	})
 	RecordTouchedOperatorCandidates(200)
 	grew("operator promotion", func() error {
+		defer TakeWriterForTest()()
+
 		due := 200 + common.OperatorChangeDelayBlocks - 1
 		if got := PromoteDueOperators(due); len(got) != 1 || got[0] != id {
 			t.Fatalf("PromoteDueOperators(%d) = %v, want [%d]", due, got, id)
@@ -322,9 +336,14 @@ func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
 		return nil
 	})
 	grew("StakeLockedFor", func() error {
+		defer TakeWriterForTest()()
+
 		return StakeLockedFor(a.ByteValue, payer.ByteValue, id, common.MinStakingUser, common.MinStakingUser, common.MinStakingUser, 300, 3, 1)
 	})
-	grew("Unstake", func() error { return Unstake(a.ByteValue, id, -common.MinStakingUser, 400, 4) })
+	grew("Unstake", func() error {
+		defer TakeWriterForTest()()
+		return Unstake(a.ByteValue, id, -common.MinStakingUser, 400, 4)
+	})
 	grew("ReloadMirrors", func() error { ReloadMirrors(); return nil })
 	grew("BumpStakingGeneration", func() error { BumpStakingGeneration(); return nil })
 }

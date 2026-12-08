@@ -69,6 +69,8 @@ func TestSecondStakeInOneBlockIsRefusedByTheCheck(t *testing.T) {
 }
 
 func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
@@ -101,6 +103,8 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 }
 
 func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
@@ -119,6 +123,8 @@ func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
 // F-TX-04: an approval that approves nothing, and a policy change that cannot
 // apply, cost their fee and do nothing - they no longer invalidate the block.
 func TestOrphanMultiSignApprovalDoesNotFailTheBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
@@ -140,6 +146,8 @@ func TestOrphanMultiSignApprovalDoesNotFailTheBlock(t *testing.T) {
 }
 
 func TestMultiSignSettlementWithoutFundsVoidsInsteadOfFailingTheBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
@@ -204,6 +212,8 @@ func TestDexOrderLeavesTheSendersOtherSpendCovered(t *testing.T) {
 // F-TX-01: an escrow or multisig account cannot move coins out through a
 // locked stake paid into another account.
 func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
@@ -245,6 +255,8 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 
 // F-SC-01: the token contracts refuse a negative amount.
 func negativeTransferReverts(t *testing.T, code []byte) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	initNativeAccountsBlocks()
 	InitStateDB()

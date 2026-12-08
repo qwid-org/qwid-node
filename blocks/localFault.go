@@ -18,17 +18,20 @@ import (
 // nobody is charged. Any other panic is re-raised unchanged. Nil when f
 // returns.
 func GuardLocalFault(f func()) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			se, ok := storageErrorOf(r)
-			if !ok {
-				panic(r)
-			}
-			err = fmt.Errorf("%w: %w", ErrLocalStorage, se.Err)
-		}
-	}()
+	defer recoverLocalFault(&err)
 	f()
 	return nil
+}
+
+// recoverLocalFault converts a storage panic at a public entry point.
+func recoverLocalFault(err *error) {
+	if r := recover(); r != nil {
+		se, ok := storageErrorOf(r)
+		if !ok {
+			panic(r)
+		}
+		*err = fmt.Errorf("%w: %w", ErrLocalStorage, se.Err)
+	}
 }
 
 // lastProducerFilterFaultLog is when a producer filter last logged items it

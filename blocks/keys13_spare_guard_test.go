@@ -153,6 +153,8 @@ func TestSpareReplacementQuorumUsesEligibleStake(t *testing.T) {
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	stake := func(id int, op common.Address, amount int64) {
+		defer account.TakeWriterForTest()()
+
 		var a [20]byte
 		copy(a[:], op.GetBytes())
 		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: amount, Staker: a, Operational: true, OperationalSince: int64(id)})
@@ -222,6 +224,8 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 		{"every key survives", pubkeys.Slot1, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			defer account.TakeWriterForTest()()
+
 			logger.InitLogger()
 			primaryOnlyStageBKey(t)
 			t.Cleanup(account.SnapshotStateForTest())
@@ -268,6 +272,8 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 // shape rule, the spare being live in the parent). The same
 // replacement a maturity period after the keys passes.
 func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	primaryOnlyStageBKey(t)
 	t.Cleanup(account.SnapshotStateForTest())

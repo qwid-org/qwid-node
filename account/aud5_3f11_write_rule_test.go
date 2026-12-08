@@ -8,6 +8,8 @@ import (
 )
 
 func TestTotalsBalancesFollowSetters(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	UseMemStoreForTest()
 	f := &nativeAccounts
 	rng := rand.New(rand.NewSource(311))
@@ -38,6 +40,8 @@ func TestTotalsBalancesFollowSetters(t *testing.T) {
 }
 
 func TestBalanceSetterPreservesOtherBytes(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	UseMemStoreForTest()
 	f := &nativeAccounts
 	a := Account{Address: [20]byte{41}, Balance: 20, RecoveryCommit: [20]byte{4}, SpareCommit: [20]byte{6}, PendingTransactionDelay: 12, PolicyPendingHeight: 19}
@@ -75,6 +79,8 @@ func TestBalanceSetterPreservesOtherBytes(t *testing.T) {
 }
 
 func TestNoOpSettersWriteNothing(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	addr := [20]byte{22}
@@ -85,7 +91,10 @@ func TestNoOpSettersWriteNothing(t *testing.T) {
 		if err := AddBalance(addr, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := UpdateAccount(addr, 2, func(*Account) error { return nil }); err != nil {
+		if err := UpdateAccount(addr, 2, func(*Account) error {
+			defer TakeWriterForTest()()
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if PromoteDuePolicies(200) != 0 || PruneRecoveryBinds(200) != 0 {
@@ -98,6 +107,8 @@ func TestNoOpSettersWriteNothing(t *testing.T) {
 }
 
 func TestDefaultAccountHasNoRecord(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	addr := [20]byte{18}

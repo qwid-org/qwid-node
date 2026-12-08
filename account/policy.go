@@ -98,6 +98,7 @@ func PolicyShapeRefusalWithin(delay int64, number uint8, signers [][common.Addre
 // week. Refused when the account is unknown, has a policy in force, or the
 // values are no policy (PolicyShapeRefusal).
 func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8, signers [][common.AddressLength]byte, height int64) error {
+	AssertWriterRole()
 	if err := PolicyShapeRefusal(delay, number, signers); err != nil {
 		return err
 	}
@@ -120,6 +121,7 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 // reports whether there was one. An account with a policy in force has none
 // pending.
 func CancelPendingPolicy(addr [common.AddressLength]byte, height int64) bool {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	acc := nativeAccounts.normalised(addr, height)
@@ -135,6 +137,7 @@ func CancelPendingPolicy(addr [common.AddressLength]byte, height int64) bool {
 // last waiting block is height (or earlier) takes force. Returns how many.
 // Walks only the accounts with a pending policy, in address order.
 func PromoteDuePolicies(height int64) int {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	return promoteDuePoliciesLocked(height)

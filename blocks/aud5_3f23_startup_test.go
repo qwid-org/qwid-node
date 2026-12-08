@@ -29,6 +29,8 @@ func (s *startupReads) KeysAfter(prefix, after []byte, limit int) ([][]byte, err
 }
 
 func TestStartupReadsBoundedKeySet(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	reads := new(startupReads)
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { reads.Backend = b; return reads })()

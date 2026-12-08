@@ -18,6 +18,8 @@ func UseMemStoreForTest() {
 
 // ResetStateForTest empties the bound test store and resets its mirrors.
 func ResetStateForTest() {
+	defer TakeWriterForTest()()
+
 	if kv := usableTestStore(); kv != nil {
 		restoreTestRows(kv, nil)
 		BindStore(kv)
@@ -29,6 +31,8 @@ func ResetStateForTest() {
 
 // ResetStakingForTest clears staking, including pending operator triggers.
 func ResetStakingForTest() {
+	defer TakeWriterForTest()()
+
 	if kv := usableTestStore(); kv != nil {
 		for _, typ := range []byte{TypeStakingEntry, TypeDelegated, TypeOperatorCandidateIndex, TypeYoungLockIndex, TypePacingExpiryIndex} {
 			removeTestRows(kv, typ)
@@ -69,6 +73,8 @@ func SnapshotStateForTest() (restore func()) {
 
 // SetAccountForTest stores a under a.Address.
 func SetAccountForTest(a Account) {
+	defer TakeWriterForTest()()
+
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	nativeAccounts.setCounters(a.Address, Counters{Sent: a.SentCount, Received: a.ReceivedCount})
@@ -94,6 +100,8 @@ func AccountsSnapshotBytesForTest() []byte {
 
 // SetStakingEntryForTest stores the entry and updates its totals and indexes.
 func SetStakingEntryForTest(n int, e StakingEntry) {
+	defer TakeWriterForTest()()
+
 	if n < 1 || n > 255 {
 		panic(fmt.Sprintf("SetStakingEntryForTest: delegated account %d out of 1..255", n))
 	}
@@ -126,6 +134,8 @@ func SetStakingEntryForTest(n int, e StakingEntry) {
 // and writes those six back. Total, Stakers and Schedule are derived: a change
 // of them is ignored.
 func SetDelegatedForTest(n int, f func(d *Delegated)) {
+	defer TakeWriterForTest()()
+
 	if n < 0 || n > 255 {
 		panic(fmt.Sprintf("SetDelegatedForTest: delegated account %d out of 0..255", n))
 	}
@@ -146,6 +156,8 @@ func SetDelegatedForTest(n int, f func(d *Delegated)) {
 
 // SetRecoveryBindForTest stores b under key.
 func SetRecoveryBindForTest(key [32]byte, b RecoveryBind) {
+	defer TakeWriterForTest()()
+
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	if old, ok := nativeAccounts.bind(key); ok {
@@ -155,9 +167,15 @@ func SetRecoveryBindForTest(key [32]byte, b RecoveryBind) {
 	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 }
 
-func SetPoolForTest(token [20]byte, p Pool)              { SetPool(token, p) }
-func SetSharesForTest(token, provider [20]byte, z int64) { SetShares(token, provider, z) }
-func SharesForTest(token, provider [20]byte) int64       { return GetShares(token, provider) }
+func SetPoolForTest(token [20]byte, p Pool) {
+	defer TakeWriterForTest()()
+	SetPool(token, p)
+}
+func SetSharesForTest(token, provider [20]byte, z int64) {
+	defer TakeWriterForTest()()
+	SetShares(token, provider, z)
+}
+func SharesForTest(token, provider [20]byte) int64 { return GetShares(token, provider) }
 func DexWritesForTest() (uint64, uint64) {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
@@ -371,3 +389,6 @@ func RemoveViewInputsAboveForTest(height int64) error {
 		}
 	}
 }
+
+// WithWriterForTest scopes the fixture writer role to setup between wired operations.
+func WithWriterForTest(f func()) { defer TakeWriterForTest()(); f() }

@@ -12,6 +12,8 @@ import (
 // AUD-M10: after a rewind the producer embeds the replacement attestation
 // for the height, not the abandoned branch's entry it would discard.
 func TestM10ProducerUsesTheReplacementAttestationAfterARewind(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := primaryOnlyStageBKey(t) // its single-signed attestation counts (stage 3E)

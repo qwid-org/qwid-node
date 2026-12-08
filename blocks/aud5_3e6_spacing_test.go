@@ -21,6 +21,8 @@ import (
 // vouched by the primary (a slot-2 break voids none), so a spare
 // replacement passes every quorum; returns the producer.
 func spacingFixture(t *testing.T) common.Address {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	primaryOnlyStageBKey(t) // fresh registry
 	t.Cleanup(account.SnapshotStateForTest())
@@ -169,6 +171,8 @@ func shapeOK(t *testing.T, want []byte, parent Block, primary bool, h int64) boo
 // writes one PC entry of the block's kind of change, and none for a block
 // that changes nothing.
 func TestSchemeChangeRecordedByMaintenance(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withTempRegistry(t)
 	InitStateDB()

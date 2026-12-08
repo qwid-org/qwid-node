@@ -5,6 +5,8 @@ package account
 // a key of that scheme, so only those that matured before the break survive
 // (promoted); the rest are dropped. Returns how many accounts lost some.
 func VoidPendingRecoveryCommits(height int64) int {
+	defer TakeWriterForTest()()
+
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	dropped := 0
@@ -35,6 +37,8 @@ func VoidPendingRecoveryCommits(height int64) int {
 // when it took force at the end of an earlier block. Returns how many were
 // dropped. height is the break block's (for the log; nothing is promoted).
 func VoidPendingPolicies(height int64) int {
+	defer TakeWriterForTest()()
+
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	n := 0

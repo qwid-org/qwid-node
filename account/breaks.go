@@ -56,6 +56,7 @@ func NormaliseAccount(a Account, breaks []int64, height int64) Account {
 
 // RecordSchemeBreak commits the height before end-of-block policy promotion.
 func RecordSchemeBreak(height int64) {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	i, found := slices.BinarySearch(nativeAccounts.breaks, height)

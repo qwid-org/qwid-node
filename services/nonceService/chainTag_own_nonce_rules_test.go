@@ -36,6 +36,8 @@ type ownNonceChain struct {
 }
 
 func withOwnNonceChain(t *testing.T) *ownNonceChain {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57, 'n', 'o', 'n', 'c', 'e'})

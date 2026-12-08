@@ -53,6 +53,8 @@ func TestEscrowSettlementOrderIndependentOfInsertion(t *testing.T) {
 	lo, hi := state04Pair(t, sender, amount)
 
 	run := func(order ...transactionsDefinition.Transaction) []byte {
+		defer account.TakeWriterForTest()()
+
 		state04Setup(t)
 		account.SetAccountForTest(account.Account{
 			Address: sender.ByteValue, Balance: amount, TransactionDelay: 20,
@@ -85,6 +87,8 @@ func TestEscrowSettlementOrderIndependentOfInsertion(t *testing.T) {
 // TestEscrowSettlementSkipsUnpayableAndContinues: the first due entry cannot
 // be paid, the second can. The second settles in the same block.
 func TestEscrowSettlementSkipsUnpayableAndContinues(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)
@@ -136,6 +140,8 @@ func TestEscrowSettlementSkipsUnpayableAndContinues(t *testing.T) {
 // escrow sender holding funds for one of them, where the EARLIER transfer has
 // the LARGER hash: the earlier one settles, whatever the hash order says.
 func TestEscrowSettlementOrderHeightBeforeHash(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)

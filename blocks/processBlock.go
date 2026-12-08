@@ -922,7 +922,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				}
 				continue
 			}
-			if err := HeldTxRefusal(poolTx, held); err != nil {
+			if err := heldTxRefusal(poolTx, held); err != nil {
 				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = err

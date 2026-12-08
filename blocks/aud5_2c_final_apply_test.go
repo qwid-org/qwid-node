@@ -24,6 +24,8 @@ import (
 // and the stores that follow a successful one. It returns the block as
 // applied and stored (application sets its BlockFee), the next one's parent.
 func applyRealBlock(t *testing.T, bl, parent Block) (Block, error) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	tree, err := CheckBaseBlock(bl, parent, true)
 	if err != nil {
@@ -155,6 +157,8 @@ func stateRootNow(t *testing.T, h int64) common.Hash {
 }
 
 func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	opA := registeredStageBKey(t) // opens the test database
 	opB := anotherRegisteredKey(t)

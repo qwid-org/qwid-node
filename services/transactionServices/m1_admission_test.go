@@ -222,6 +222,8 @@ func TestM1OpeningKeyRegistrationIsAdmitted(t *testing.T) {
 // yet: admission must verify it the way Verify does, not by the sender's
 // registered key.
 func TestM1RecoveryRevealIsAdmitted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	previousHeight := common.GetHeight()
 	common.SetHeight(max(previousHeight, common.RecoveryBindDelayBlocks))
 	t.Cleanup(func() { common.SetHeight(previousHeight) })
@@ -245,7 +247,10 @@ func TestM1RecoveryRevealIsAdmitted(t *testing.T) {
 	account.AddRecoveryBind(bindKey, account.RecoveryBind{
 		Identity: owner.addr.ByteValue, Payload: payload, Height: common.GetHeight() + 1 - common.RecoveryBindDelayBlocks,
 	})
-	t.Cleanup(func() { account.DeleteRecoveryBind(bindKey) })
+	t.Cleanup(func() {
+		defer account.TakeWriterForTest()()
+		account.DeleteRecoveryBind(bindKey)
+	})
 
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: owner.addr, SendingTime: 1, Nonce: 11},

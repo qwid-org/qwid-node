@@ -162,6 +162,8 @@ type faultChain struct {
 }
 
 func newFaultChain(t *testing.T) *faultChain {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	op := registeredStageBKey(t) // opens the test database
@@ -308,6 +310,8 @@ func TestBlockOfVoidedKeyIsLocalFaultUnderReadFault(t *testing.T) {
 // CheckBlockAndTransferFunds; after the reset the state is the parent's and
 // no break was recorded.
 func TestSchemeBreakBlockUnderBreakRecordFaultIsLocalFault(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	c := newFaultChain(t)
 	h := c.parent.GetHeader().Height
 	paused := encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true)

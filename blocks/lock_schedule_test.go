@@ -59,6 +59,8 @@ func TestVerifyRequiresALockSchedule(t *testing.T) {
 
 // The block check applies the rule itself, as the apply pass does.
 func TestBlockCheckRefusesALockWithoutSchedule(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
@@ -95,6 +97,8 @@ func lockOf(t *testing.T, owner common.Address, i int) (common.Address, byte) {
 // ProcessBlockPubKey reads it); a third-party lock into an address with no
 // staking entry records its payer.
 func TestLocksRecordSenderAndSignatureSlots(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	v := registeredStageBKey(t)
 	initTestStaking()
@@ -146,6 +150,8 @@ func TestLocksRecordSenderAndSignatureSlots(t *testing.T) {
 
 // A genesis lock (height 0) belongs to the staker itself and carries mask 0.
 func TestGenesisTransactionLockBelongsToTheStaker(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	v := registeredStageBKey(t)
 	initTestStaking()
@@ -168,6 +174,8 @@ func TestGenesisTransactionLockBelongsToTheStaker(t *testing.T) {
 
 // The state root commits to each lock's sender and mask.
 func TestStateRootCoversLockRecords(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	InitStateDB()

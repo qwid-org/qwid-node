@@ -13,6 +13,8 @@ import (
 // is rebuilt as soon as the staking state changes. Its verdicts are the
 // staking readers'.
 func TestNonceRoleViewMemoised(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	validator, attester := attesterSetup(t)
 	other := common.Address{ByteValue: [common.AddressLength]byte{0x73}}
 	h := int64(100 + common.MinNumberOfBlocksInStake + 1)

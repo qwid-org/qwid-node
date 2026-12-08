@@ -10,6 +10,8 @@ import (
 )
 
 func TestAccountBalanceAPIKeepsMapBehaviour(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	r := rand.New(rand.NewSource(39))
@@ -38,6 +40,8 @@ func TestAccountBalanceAPIKeepsMapBehaviour(t *testing.T) {
 }
 
 func TestUpdateAccountErrorLeavesStateUnchanged(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	addr := [20]byte{8}
@@ -48,7 +52,11 @@ func TestUpdateAccountErrorLeavesStateUnchanged(t *testing.T) {
 	}
 	a := Account{Address: addr, MultiSignAddresses: [][20]byte{{7}}, SentCount: 2, ReceivedCount: 3}
 	SetAccountForTest(a)
-	if err := UpdateAccount(addr, 2, func(a *Account) error { a.MultiSignAddresses[0][0] = 42; return stop }); err != stop {
+	if err := UpdateAccount(addr, 2, func(a *Account) error {
+		defer TakeWriterForTest()()
+		a.MultiSignAddresses[0][0] = 42
+		return stop
+	}); err != stop {
 		t.Fatal(err)
 	}
 	if got := GetAccount(addr, 2); got.MultiSignAddresses[0][0] != 7 {
@@ -103,6 +111,8 @@ func TestAPIWrappersEqualOldFunctions(t *testing.T) {
 		delegated Delegated
 	}
 	run := func(reference bool) []observation {
+		defer TakeWriterForTest()()
+
 		ResetStateForTest()
 		r := rand.New(rand.NewSource(903))
 		out := make([]observation, 500)

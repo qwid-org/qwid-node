@@ -141,6 +141,8 @@ func TestRandaoWithoutCommitmentTakesNoReveal(t *testing.T) {
 // Applying a block records its commitment; the operator's next block must
 // open exactly that one.
 func TestRandaoApplyRecordsTheNewCommitment(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	op := testAddress(0x96)
 	withOperatorCommit(t, op, seedOf(5), 5)
 	b10 := randaoBlock(randaoParent(9), 10, op, seedOf(5), seedOf(6))

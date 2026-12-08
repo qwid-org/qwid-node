@@ -63,11 +63,15 @@ func TestViewBuiltOncePerBlock(t *testing.T) {
 	op := account.GetAccount(c.Op.Addr.ByteValue, 0)
 	op.Balance -= common.MinStakingForNode
 	account.SetAccountForTest(op)
-	if err := account.Stake(v2.Addr.ByteValue, 2, common.MinStakingForNode, 40, 2, true); err != nil {
-		t.Fatal(err)
-	}
-	account.RecordTouchedOperatorCandidates(40)
-	account.ResetOperatorTriggers()
+	account.WithWriterForTest(func() {
+		defer account.TakeWriterForTest()()
+
+		if err := account.Stake(v2.Addr.ByteValue, 2, common.MinStakingForNode, 40, 2, true); err != nil {
+			t.Fatal(err)
+		}
+		account.RecordTouchedOperatorCandidates(40)
+		account.ResetOperatorTriggers()
+	})
 	h := parent.GetHeader().Height + 1
 	if !account.IsTop128StakingNode(2, v2.Addr, h) {
 		t.Fatal("setup: the second validator is not eligible")
@@ -92,6 +96,7 @@ func TestViewBuiltOncePerBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tree.Destroy()
+	defer account.TakeWriterForTest()()
 	before := account.ViewsBuiltForTest()
 	if err := blocks.CheckBlockAndTransferFunds(&bl, parent, tree, true); err != nil {
 		t.Fatalf("the block with two oracle proofs was refused: %v", err)

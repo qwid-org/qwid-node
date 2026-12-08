@@ -18,6 +18,8 @@ func attesterTestOperator(id byte) common.Address {
 // holding at least MinStakingForAttester, matured
 // (docs/SPEC_attestation_difficulty.md).
 func TestIsAttester(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -42,6 +44,8 @@ func TestIsAttester(t *testing.T) {
 }
 
 func TestBelowTheAttesterMinimumCannotAttest(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -57,6 +61,8 @@ func TestBelowTheAttesterMinimumCannotAttest(t *testing.T) {
 
 // A producer-eligible account is a validator, not an attester.
 func TestAValidatorIsNotAnAttester(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()

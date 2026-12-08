@@ -91,6 +91,7 @@ func (a *Account) SetOpeningSpare(spare common.Address) {
 // same spare - maturing after RecoveryCommitMaturityBlocks and voided by a
 // break before then, like every change.
 func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64) error {
+	AssertWriterRole()
 	return UpdateAccount(addr, height, func(acc *Account) error {
 		acc.SetOpeningSpare(common.Address{ByteValue: spare, Primary: true})
 		if c != zeroCommit {
@@ -111,6 +112,7 @@ func (a *Account) ConsumeRecoveryCommit(next [common.AddressLength]byte) {
 }
 
 func SetAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64, opening bool) error {
+	AssertWriterRole()
 	return UpdateAccount(addr, height, func(acc *Account) error {
 		acc.SetCommitments(spare, c, height, opening)
 		return nil
@@ -118,6 +120,7 @@ func SetAccountCommitments(addr, spare, c [common.AddressLength]byte, height int
 }
 
 func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte, height int64) error {
+	AssertWriterRole()
 	return UpdateAccount(addr, height, func(acc *Account) error {
 		acc.ConsumeRecoveryCommit(next)
 		return nil
@@ -149,6 +152,7 @@ func SortRecoveryBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 // AddRecoveryBind keeps the FIRST bind per key (identity, tag, payload):
 // repeating a bind neither refreshes its expiry nor makes it look younger.
 func AddRecoveryBind(key [32]byte, b RecoveryBind) bool {
+	AssertWriterRole()
 	if b.Height < 1 {
 		return false
 	}
@@ -170,6 +174,7 @@ func GetRecoveryBind(key [32]byte) (RecoveryBind, bool) {
 }
 
 func DeleteRecoveryBind(key [32]byte) {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	if b, ok := nativeAccounts.bind(key); ok {
@@ -180,6 +185,7 @@ func DeleteRecoveryBind(key [32]byte) {
 
 // PruneRecoveryBinds bounds the store: binds cost a fee, and expire.
 func PruneRecoveryBinds(height int64) int {
+	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	if height <= common.RecoveryBindExpiryBlocks {

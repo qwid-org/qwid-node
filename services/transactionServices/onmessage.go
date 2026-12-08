@@ -893,6 +893,9 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// The block check's rules for held transactions (F-POOL-01), so the pool
 	// holds nothing a block must refuse.
 	if err := blocks.HeldTxRefusal(t, nil); err != nil {
+		if errors.Is(err, blocks.ErrLocalStorage) {
+			return refusedLocalFault
+		}
 		logger.GetLogger().Println("pool admission:", err)
 		return refusedHeld
 	}

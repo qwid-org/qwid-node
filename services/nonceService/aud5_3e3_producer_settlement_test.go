@@ -85,6 +85,7 @@ func (k *attesterKey) attestation(t *testing.T, id int16, parent blocks.Block) [
 }
 
 func TestOwnCandidateCheckedWithItsSettlement(t *testing.T) {
+
 	saved := common.AttestationSlots
 	common.AttestationSlots = 254 // before the chain is stored: the encoding depends on it
 	t.Cleanup(func() { common.AttestationSlots = saved })
@@ -107,7 +108,10 @@ func TestOwnCandidateCheckedWithItsSettlement(t *testing.T) {
 		Staker:      op,
 		Operational: true,
 	})
-	account.RecordOperatorCandidate(2, 0)
+	account.WithWriterForTest(func() {
+		defer account.TakeWriterForTest()()
+		account.RecordOperatorCandidate(2, 0)
+	})
 	if !account.LiveView(h).IsAttester(2, att.addr) {
 		t.Fatal("setup: the key is not the attester of account 2")
 	}

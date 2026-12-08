@@ -89,6 +89,8 @@ func TestAttestationsAreRefusedWhileSwitchedOff(t *testing.T) {
 // The signer must be the attester of the account it names, in the parent's
 // staking state.
 func TestAuthorizeAttestationSigners(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)

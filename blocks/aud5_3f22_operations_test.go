@@ -14,6 +14,8 @@ import (
 var _ account.KV = (*stateDB.NativeSpace)(nil)
 
 func applyGeneratedChange(t *testing.T, r *rand.Rand, h int64) (int, string) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	n := 1 + r.Intn(3)
 	a := [20]byte{byte(1 + r.Intn(12))}
@@ -111,6 +113,8 @@ func TestStoredBytesAreFunctionOfOperations(t *testing.T) {
 	var checkpoints []checkpoint
 	for pass := 0; pass < 2; pass++ {
 		func() {
+			defer account.TakeWriterForTest()()
+
 			backend := stateDB.NewMemBackend()
 			store, err := stateDB.OpenStore(backend)
 			if err != nil {

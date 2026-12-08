@@ -267,7 +267,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			// block check, and the account's delay cannot change: evict it. An
 			// approval whose transaction is not pending yet waits in the pool.
 			if heldPoolOf(tx) != heldNone {
-				if err := HeldTxRefusal(tx, nil); err != nil {
+				if err := heldTxRefusal(tx, nil); err != nil {
 					if tx.IsApproval() {
 						if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, nil, false); !ok {
 							return
@@ -558,7 +558,12 @@ func pendingMultiSigMain(hash common.Hash, st *heldBlockState, admission bool) (
 //     multisig pool or earlier in this block - comes from one of that
 //     account's signers, repeats its recipient, and is that signer's first
 //     approval of it. Anyone could send approvals before, each a pool slot.
-func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) error {
+func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) (err error) {
+	defer recoverLocalFault(&err)
+	return heldTxRefusal(tx, st)
+}
+
+func heldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) error {
 	sender := tx.GetSenderAddress()
 	acc := account.GetAccount(sender.ByteValue, common.GetHeight())
 	if heldPoolOf(tx) == heldNone {

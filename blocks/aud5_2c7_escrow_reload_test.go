@@ -24,6 +24,8 @@ import (
 // effect (no fee, the void marker of the first kept), the block check refuses
 // a block carrying it, and the producer filter holds it back.
 func TestSecondCancellationInALaterBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	target, _ := escrowCancellationFixture(t, k)
 	first := signedCancellation(t, k, target, 1)
@@ -101,6 +103,8 @@ type heldTransfer struct {
 }
 
 func holdAll(t *testing.T, held []heldTransfer) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	for _, h := range held {
 		if err := h.tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
@@ -144,6 +148,8 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 	recipients := []common.Address{testAddress(72), testAddress(73), testAddress(74), testAddress(75), testAddress(76)}
 
 	run := func(t *testing.T, restart bool) escrowRun {
+		defer account.TakeWriterForTest()()
+
 		withBalanceTestDB(t)
 		resetConsensusState()
 		held := []heldTransfer{
@@ -238,6 +244,8 @@ func TestMultisigPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		state []byte
 	}
 	run := func(t *testing.T, restart bool) msRun {
+		defer account.TakeWriterForTest()()
+
 		withBalanceTestDB(t)
 		resetConsensusState()
 		transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)

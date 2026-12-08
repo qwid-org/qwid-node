@@ -33,6 +33,8 @@ func TestDexShapeRefusedInVerify(t *testing.T) {
 }
 
 func TestFullExitKeepsPacing(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	staker := testAddress(3).ByteValue
@@ -54,6 +56,8 @@ func TestFullExitKeepsPacing(t *testing.T) {
 }
 
 func TestRewardSplitAccumulator(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	op, other := testAddress(1).ByteValue, testAddress(2).ByteValue
@@ -312,6 +316,8 @@ func TestLockScheduleAndMinimumsPinned(t *testing.T) {
 }
 
 func TestAbsentVersusZeroToday(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	o := newOpeningIdentity(t)
 	opening := o.opening(t, o.k1, true, o.k2.addr, nil, 31)
 	account.ResetStateForTest()

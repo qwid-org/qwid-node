@@ -81,6 +81,8 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 	faults := 0
 	saved := liveBlockFunds
 	liveBlockFunds = func(*blocks.Block, blocks.Block, *transactionsPool.MerkleTree, bool) error {
+		defer account.TakeWriterForTest()()
+
 		if faults == 0 {
 			faults++
 			account.SetBalance(holder, 0)

@@ -9,6 +9,8 @@ import (
 )
 
 func attesterSetup(t *testing.T) (validator, attester common.Address) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	account.ResetStakingForTest()

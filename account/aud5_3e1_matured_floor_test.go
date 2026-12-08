@@ -14,6 +14,8 @@ import (
 // count zero for that entry and never lower another entry's contribution.
 
 func TestThirdPartyLockUnstakeDoesNotUnmatureAccount(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withStakingTestDB(t)

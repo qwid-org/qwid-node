@@ -225,6 +225,8 @@ func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 // S4-02: the escrow delay runs from the block that includes the transfer, not
 // from the Height its signer chose.
 func TestEscrowDelayCountsFromInclusion(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	escrow, thief := testAddress(0x71), testAddress(0x72)
 	account.ResetStateForTest()

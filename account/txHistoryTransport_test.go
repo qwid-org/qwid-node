@@ -18,6 +18,8 @@ import (
 // drift apart again.
 
 func TestWithTxHistoryFillsTransportSlices(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
@@ -54,6 +56,8 @@ func TestWithTxHistoryFillsTransportSlices(t *testing.T) {
 }
 
 func TestWithTxHistoryCapsToLastN(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
@@ -102,6 +106,8 @@ func TestWithTxHistoryLeavesUnknownAccountEmpty(t *testing.T) {
 // entry SentCount-len+i. A transaction applied between the snapshot and the
 // fill used to shift the list by one against the counter.
 func TestWithTxHistoryMatchesTheSnapshotCounters(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)

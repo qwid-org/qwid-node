@@ -49,6 +49,8 @@ var ecrecoverFlagRuntime = []byte{
 }
 
 func TestEcrecoverInBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	InitStateDB()
 	fund(k.addr)

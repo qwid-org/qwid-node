@@ -22,6 +22,8 @@ import (
 //
 // The commitment survives a restart or rewind as state (snapshot encoding).
 func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57, 'h'})
 	t.Cleanup(account.SnapshotStateForTest())
 	withTempDB(t)
@@ -37,6 +39,8 @@ func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
 		return s
 	}
 	commitOf := func(w *wallet.Wallet, h int64) {
+		defer account.TakeWriterForTest()()
+
 		t.Helper()
 		var c [common.HashLength]byte
 		copy(c[:], blocks.RandaoCommitment(seed(w, h)).GetBytes())

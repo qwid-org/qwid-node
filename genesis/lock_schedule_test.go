@@ -44,6 +44,8 @@ func TestGenesisRefusesLocksOutsideTheSchedule(t *testing.T) {
 // A genesis lock belongs to the staker itself, mask 0, and counts as its
 // own stake.
 func TestGenesisStakingLockBelongsToTheStaker(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	addr := [common.AddressLength]byte{0x71}
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()

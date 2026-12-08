@@ -9,6 +9,8 @@ import (
 )
 
 func TestOnlyStakeChangeCutsDeposits(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
 	addr := [20]byte{0x36}
@@ -62,6 +64,8 @@ func TestLiveViewReadsNoStakingEntries(t *testing.T) {
 }
 
 func TestSupplyTotalsPreserveEachComponent(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	a := [20]byte{0x52}
@@ -89,6 +93,8 @@ func TestSupplyTotalsPreserveEachComponent(t *testing.T) {
 }
 
 func TestDelegatedAggregatesAfterTwoThousandStakeChanges(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
 	const ids = 4
@@ -162,6 +168,8 @@ func TestDelegatedAggregatesAfterTwoThousandStakeChanges(t *testing.T) {
 }
 
 func TestScheduleAtMost37Items(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
 	for h := int64(1); h <= 60; h++ {

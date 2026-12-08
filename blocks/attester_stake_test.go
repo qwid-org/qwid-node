@@ -20,6 +20,8 @@ func TestOperatorStakeNeedsOnlyTheAttesterMinimum(t *testing.T) {
 	blk := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}
 	amount := common.MinStakingForAttester
 	stake := func(marker byte, operator bool) (bool, error) {
+		defer account.TakeWriterForTest()()
+
 		account.SetAccountForTest(account.Account{Address: k.addr.ByteValue, Balance: 100 * common.MinStakingUser})
 		initTestStaking()
 		tx := transferTx(t, k.addr, common.GetDelegatedAccountAddress(200), amount, common.EmptyHash(), marker)

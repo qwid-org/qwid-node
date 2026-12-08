@@ -67,6 +67,8 @@ func TestH3AuthenticateAttestationsRefusesMoreThanTheSlots(t *testing.T) {
 // The attester's attestations must count to be selected (stage 3E section
 // 1.6): its identity holds only its primary key.
 func TestH3ProducerSelectsOnlyTheSlots(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := primaryOnlyStageBKey(t)

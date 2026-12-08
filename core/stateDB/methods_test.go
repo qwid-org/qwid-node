@@ -215,6 +215,8 @@ func initNativeAccounts() {
 }
 
 func TestGetBalanceReadsNative(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x10)
@@ -229,6 +231,8 @@ func TestGetBalanceReadsNative(t *testing.T) {
 }
 
 func TestEmptyConsidersBalance(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x12)
@@ -244,6 +248,8 @@ func TestEmptyConsidersBalance(t *testing.T) {
 }
 
 func TestAddSubBalanceMutatesNativeAndReverts(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x20)
@@ -266,6 +272,8 @@ func TestAddSubBalanceMutatesNativeAndReverts(t *testing.T) {
 }
 
 func TestSubBalanceFloorsAtZero(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x21)
@@ -277,6 +285,8 @@ func TestSubBalanceFloorsAtZero(t *testing.T) {
 }
 
 func TestBalanceSaturates(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x22)

@@ -14,6 +14,8 @@ import (
 // Audit 2026-10-07 F1-01: SELFDESTRUCT naming the contract itself must not
 // destroy its balance (the block supply check would reject the block).
 func TestSelfDestructToSelfKeepsSupply(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	_, _, addr, _, err := EvaluateSC(evmDeployTx(sender, deployRuntime([]byte{0x30, 0xff}), 100000, 1), bl) // ADDRESS SELFDESTRUCT
@@ -76,6 +78,8 @@ func TestUnexecutableDexOrderDoesNotInvalidateBlock(t *testing.T) {
 // AddBalance, the effect of a VM bug like F1-01 - is reverted and fails as an
 // execution error, so the block carrying it stays valid.
 func TestSupplyChangingExecutionIsReverted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	other := testAddress(0x82)
 	StateMutex.Lock()
@@ -133,6 +137,8 @@ func TestBadTransactionLeavesThePool(t *testing.T) {
 // Audit 2026-10-07 F2-01: a constructor sees the value it was sent
 // (CALLVALUE), not 0.
 func TestConstructorSeesCallValue(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	deploy := evmDeployTx(sender, []byte{0x34, 0x60, 0x00, 0x55, 0x00}, 100000, 1) // CALLVALUE PUSH1 0 SSTORE STOP

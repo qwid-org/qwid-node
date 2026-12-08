@@ -42,6 +42,8 @@ func firstAccrued(amount, stake, total int64) int64 {
 // account's stakers (no operator fee, spec D-2); the producer's account gets
 // the rest of what was minted.
 func TestPayBlockRewardsPaysEveryAttestingAccountItsShare(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
@@ -80,6 +82,8 @@ func TestPayBlockRewardsPaysEveryAttestingAccountItsShare(t *testing.T) {
 
 // A settlement that pays the attestations more than it mints is refused.
 func TestPayBlockRewardsRefusesAWrongMintedAmount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
@@ -104,6 +108,8 @@ func TestPayBlockRewardsRefusesAWrongMintedAmount(t *testing.T) {
 // With attestations off the producer's account gets the whole reward, as
 // before.
 func TestPayBlockRewardsWithoutAttestationsPaysTheProducerAll(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestStaking()
@@ -164,6 +170,8 @@ func TestSupplyCheckFollowsTheSettlement(t *testing.T) {
 // goes to the producer, so the block pays out exactly what it minted
 // (ruling R5).
 func TestAnUnpayableAttestationShareGoesToTheProducer(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)

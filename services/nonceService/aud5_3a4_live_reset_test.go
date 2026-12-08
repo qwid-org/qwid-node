@@ -60,6 +60,8 @@ func failLiveFunds(t *testing.T, c *wiredchain.Chain, err error) {
 	t.Helper()
 	saved := liveBlockFunds
 	liveBlockFunds = func(*blocks.Block, blocks.Block, *transactionsPool.MerkleTree, bool) error {
+		defer account.TakeWriterForTest()()
+
 		if blocks.StateChanged(err) {
 			account.SetBalance(c.X.Addr.ByteValue, 1) // the block's partial effect
 		}

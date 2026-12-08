@@ -36,6 +36,8 @@ func replacementSpare(t *testing.T) []byte {
 // replaceSpareAt applies the maintenance of a block at height that replaces
 // the spare while the primary stays live.
 func replaceSpareAt(t *testing.T, height int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	primary, spare := liveCfg(t)
 	applyRecoveryMaintenance(blockWithEnc(height, primary, replacementSpare(t)), blockWithEnc(height-1, primary, spare))
@@ -121,6 +123,8 @@ func TestPauseVoidsOnlyPrimaryVouchedKeys(t *testing.T) {
 }
 
 func TestUnreadableConfigBreaksBothSlots(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	v := registeredStageBKey(t)
 	fund(v.addr)

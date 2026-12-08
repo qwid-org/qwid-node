@@ -17,6 +17,8 @@ const voidW = common.RecoveryCommitMaturityBlocks
 // lockVoidFixture: delegated account 9, owner o staking 2*big of its own,
 // payer p holding 1 coin, and the accounts map reset.
 func lockVoidFixture(t *testing.T) (o, p common.Address) {
+	defer TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	initTestStakingAccounts()
@@ -34,6 +36,8 @@ func stakingOf(a common.Address, n int) StakingAccount {
 }
 
 func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	locked, release := int64(1_000_000), int64(1_000)
@@ -79,6 +83,8 @@ func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
 }
 
 func TestVoidLocksUnlocksOwnLockInPlace(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	if err := StakeLocked(o.ByteValue, 9, big, big, MinLockRelease(big), L, 2000, false, 2); err != nil {
@@ -107,6 +113,8 @@ func TestVoidLocksUnlocksOwnLockInPlace(t *testing.T) {
 // The window is the one keys and commitments use (pubkeys.voidedBy): a lock
 // made at L is void at a break at h when L <= h < L + window.
 func TestVoidLocksWindowBoundary(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	for _, c := range []struct {
 		age  int64
 		void bool
@@ -126,6 +134,8 @@ func TestVoidLocksWindowBoundary(t *testing.T) {
 }
 
 func TestVoidLocksByMask(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	for _, c := range []struct {
 		mask, broken byte
 		void         bool
@@ -154,6 +164,8 @@ func TestVoidLocksByMask(t *testing.T) {
 // A voided lock that empties the staker's entry ends it as an unstake to
 // zero does: no longer operational.
 func TestVoidLocksEmptyingAnEntryClearsOperational(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	h := 40 + common.MinNumberOfBlocksInStake
 	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, big, big, MinLockRelease(big), h, 2000, 1); err != nil {
@@ -176,6 +188,8 @@ func TestVoidLocksEmptyingAnEntryClearsOperational(t *testing.T) {
 
 // The sender may have no account any more (or never had one): it is created.
 func TestVoidLocksCreatesTheSendersAccount(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, _ := lockVoidFixture(t)
 	gone := opAddr(0x43)
 	if err := StakeLockedFor(o.ByteValue, gone.ByteValue, 9, big, big, MinLockRelease(big), 1000, 2000, 1); err != nil {
@@ -192,6 +206,8 @@ func TestVoidLocksCreatesTheSendersAccount(t *testing.T) {
 // Total supply - balances plus stake plus rewards - is unchanged by a void
 // of several locks in several accounts, two of them paid by one sender.
 func TestVoidLocksConservesSupply(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	q, r := opAddr(0x44), opAddr(0x45)
 	if err := Stake(r.ByteValue, 7, big, 40, 1040, true); err != nil {
@@ -268,11 +284,15 @@ func TestVoidLocksRecordsTheCandidateAtTheBreak(t *testing.T) {
 	// b receives 5*big locked by payer and released over 10 blocks; the
 	// unlocked part is b's own stake (OwnStake).
 	c.block(60, func(h int64) error {
+		defer TakeWriterForTest()()
+
 		return StakeLockedFor(b.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, big/2, h, 1000+h, 1)
 	})
 	c.wantStored(a, noOp, 0)
 	brk := int64(68) // 4*big released: b's own stake 5*big > a's 2*big
 	promoted := c.block(brk, func(h int64) error {
+		defer TakeWriterForTest()()
+
 		_, err := VoidLocks(1, h, 1000+h)
 		return err
 	})
@@ -286,6 +306,8 @@ func TestVoidLocksRecordsTheCandidateAtTheBreak(t *testing.T) {
 // whose entry the void empties, so an account without operator does not get
 // its pending candidate at once.
 func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	x, cand, payer := opAddr(1), opAddr(2), opAddr(3)
 	brk := int64(60)
@@ -296,6 +318,8 @@ func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
 	// (TestVoidLocksAfterUnstakingTheReleasedPart); there the unstake marks
 	// first.
 	c.block(40, func(h int64) error {
+		defer TakeWriterForTest()()
+
 		return StakeLockedFor(x.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, MinLockRelease(5*big), h, 1040, 1)
 	})
 	c.block(50, c.stake(cand, big, true))
@@ -308,6 +332,8 @@ func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
 	SetStakingEntryForTest(c.n, e)
 	RestartPendingOperatorChanges(brk)
 	c.block(brk, func(h int64) error {
+		defer TakeWriterForTest()()
+
 		_, err := VoidLocks(1, h, 1000+h)
 		return err
 	})
@@ -318,6 +344,8 @@ func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
 }
 
 func TestVoidLocksNothingBroken(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, big, big, MinLockRelease(big), 1000, 2000, 3); err != nil {
 		t.Fatal(err)
@@ -334,9 +362,13 @@ func TestVoidLocksNothingBroken(t *testing.T) {
 // void empties its entry (moved = StakedBalance exactly). It held stake
 // before the block, so the account without operator keeps waiting.
 func TestVoidLocksAfterUnstakingTheReleasedPart(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	x, cand, payer := opAddr(1), opAddr(2), opAddr(3)
 	c.block(40, func(h int64) error {
+		defer TakeWriterForTest()()
+
 		return StakeLockedFor(x.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, big/100, h, 1000+h, 1)
 	})
 	c.block(45, c.stake(cand, big, true))
@@ -344,6 +376,8 @@ func TestVoidLocksAfterUnstakingTheReleasedPart(t *testing.T) {
 	brk := int64(50)
 	RestartPendingOperatorChanges(brk)
 	c.block(brk, c.unstake(x, big/10), func(h int64) error {
+		defer TakeWriterForTest()()
+
 		_, err := VoidLocks(1, h, 1000+h)
 		return err
 	})
@@ -361,6 +395,8 @@ func TestVoidLocksAfterUnstakingTheReleasedPart(t *testing.T) {
 // account's matured stake as it was before the lock - as if the returned
 // part had never been deposited.
 func TestVoidLocksLeaveMaturedStakeAsBeforeTheLock(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	h := L + 10
@@ -384,6 +420,8 @@ func TestVoidLocksLeaveMaturedStakeAsBeforeTheLock(t *testing.T) {
 // week: its deposit no longer counts against maturity; the account is left
 // matured by exactly what the staker keeps.
 func TestVoidLocksOfALockOutsideTheMaturityWindow(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	h := L + 100
@@ -401,6 +439,8 @@ func TestVoidLocksOfALockOutsideTheMaturityWindow(t *testing.T) {
 
 // A reward preserves the lock's deposit. A later void cuts expired deposits.
 func TestVoidLocksCutsAnExpiredDeposit(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, 100_000_000, 100_000_000, 1_000, L, 2000, 1); err != nil {

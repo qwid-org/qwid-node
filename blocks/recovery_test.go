@@ -22,6 +22,8 @@ func rootNow(t *testing.T) common.Hash {
 }
 
 func TestStateRootCoversRecoveryState(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	InitStateDB()
 	a := testAddress(0x31)
@@ -108,6 +110,8 @@ func newRecoveryFixture(t *testing.T) recoveryFixture {
 // bindFor records a bind of secret for newKey, `age` blocks old at the height
 // the next block is judged at.
 func (f recoveryFixture) bindFor(t *testing.T, secret []byte, newKey common.Address, age int64) bool {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	tag, _ := common.RecoveryTag(secret)
 	payload, _ := common.RecoveryPayload(f.owner.addr, newKey, f.next, secret)
@@ -171,6 +175,8 @@ func TestRevealRejectsExpiredBind(t *testing.T) {
 // revealed for RecoveryBindDelayBlocks, and the owner's reveal, whose bind
 // already matured, consumes the commitment first.
 func TestMempoolCopyOfSecretCannotRedirectTheReveal(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	attacker := freshPrimaryKey(t)
@@ -253,6 +259,8 @@ func TestBindShape(t *testing.T) {
 // address commits to - applies at once, the recovery commitment matures like
 // any change (stage 2B), and neither address gets an account of its own.
 func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	o := newOpeningIdentity(t)
 	c, _ := common.RecoveryCommitment(recoverySecret(5))
 	reg := o.opening(t, o.k1, true, o.k2.addr, &c, 31)
@@ -277,6 +285,8 @@ func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
 // Binds of one tag with different payloads sit side by side (P-03); repeating
 // a bind keeps the first, so its age cannot be reset.
 func TestBindApplyKeepsEachPayloadsFirst(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	payer := registeredStageBKey(t)
 	fund(payer.addr)
 	id := testAddress(0x77)
@@ -307,6 +317,8 @@ func TestBindApplyKeepsEachPayloadsFirst(t *testing.T) {
 }
 
 func TestRevealConsumesCommitmentAndBind(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := f.reveal(t, f.secret, f.newKey, f.newKey)
@@ -325,6 +337,8 @@ func TestRevealConsumesCommitmentAndBind(t *testing.T) {
 }
 
 func TestRevealFailsIfCommitmentChangedFirst(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := f.reveal(t, f.secret, f.newKey, f.newKey)
@@ -353,6 +367,8 @@ func TestRecoveryTransactionsAreNotContractCalls(t *testing.T) {
 // the live spare right after a break would be voided again by the very
 // changes that follow it (replace, un-pause), which can come blocks apart.
 func TestMaintenanceVoidsPendingOnlyOnBreakage(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	mlDSA44 := encCfg(t, "ML-DSA-44", 1312, 2560, 2420, true)
@@ -426,6 +442,8 @@ func spareCommitAt(a common.Address, h int64) [common.AddressLength]byte {
 }
 
 func TestEscrowCommitmentAppliesWhenTheDelayEnds(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -461,6 +479,8 @@ func TestEscrowCommitmentAppliesWhenTheDelayEnds(t *testing.T) {
 // Cancelling the escrow entry (what validateEscrowCancellation authorises
 // removes it from the pool) must leave the commitment unchanged.
 func TestCancelledEscrowCommitmentNeverApplies(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -478,6 +498,8 @@ func TestCancelledEscrowCommitmentNeverApplies(t *testing.T) {
 }
 
 func TestMultiSignCommitmentNeedsItsApprovals(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	signer := testAddress(0x61)
 	fund(owner.addr, signer)
@@ -628,6 +650,8 @@ func (o addressOpening) oldSignature(t *testing.T, signer stageBKey) []byte {
 }
 
 func (o addressOpening) bind(t *testing.T, oldPub []byte, newKey common.Address, age int64) bool {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	tag, _ := common.RecoveryTag(oldPub)
 	payload, _ := common.AddressOpenPayload(o.id, newKey, o.next, o.spare, oldPub)
@@ -660,6 +684,8 @@ func (o addressOpening) revealWith(t *testing.T, old stageBKey, partner common.A
 }
 
 func TestAddressRevealOpensAnUnregisteredAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	o := newAddressOpening(t)
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
@@ -798,6 +824,8 @@ func TestAddressRevealIsNotBlockedByAnEarlierBind(t *testing.T) {
 // forger of the not-yet-paused scheme would otherwise plant its own
 // commitments in force, where the break's voiding cannot reach them.
 func TestFirstCommitmentsOfAPublishedKeyMature(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t) // keys registered at height 0
 	fund(owner.addr)
 	spare := secondaryKey(t)
@@ -841,6 +869,8 @@ func bindTx(t *testing.T, payer stageBKey, identity common.Address, tag, payload
 // bind that carries ITS payload, and a payload made without the secret matches
 // no reveal at all.
 func TestFrontRunBindDoesNotBlockTheReveal(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 	payer := registeredStageBKey(t)
@@ -868,6 +898,8 @@ func TestFrontRunBindDoesNotBlockTheReveal(t *testing.T) {
 // signed with the scheme a break has just exposed. The break voids it too -
 // it used to settle afterwards and mature a week later.
 func TestBreakVoidsCommitmentHeldInEscrow(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -890,6 +922,8 @@ func TestBreakVoidsCommitmentHeldInEscrow(t *testing.T) {
 // Rewinding the break puts the held change back: the pools are consensus
 // state and return to the rewind target with everything else (F3-07).
 func TestRewindRestoresCommitmentVoidedInEscrow(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -907,6 +941,8 @@ func TestRewindRestoresCommitmentVoidedInEscrow(t *testing.T) {
 }
 
 func TestBreakVoidsCommitmentAwaitingApprovals(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	signer := testAddress(0x61)
 	fund(owner.addr, signer)
@@ -925,6 +961,8 @@ func TestBreakVoidsCommitmentAwaitingApprovals(t *testing.T) {
 
 // Held transfers are not commitments: the break leaves them alone.
 func TestBreakKeepsHeldTransfers(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -1002,6 +1040,8 @@ func openingWithScheme(t *testing.T, scheme string) transactionsDefinition.Trans
 // scheme used to be whatever liboqs scheme the revealer named. Only schemes
 // this chain has used count: the two in force and the ones it retired.
 func TestAddressRevealOnlyWithASchemeTheChainUsed(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	const foreign = "ML-DSA-44"
 	if verifyNow(openingWithScheme(t, foreign)) {

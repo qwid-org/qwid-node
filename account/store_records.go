@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"iter"
+	"sync/atomic"
 )
 
 // recordStore reads immutable canonical values. The family lock protects a
@@ -25,6 +26,7 @@ func (s recordStore) read(typ byte, key string) []byte {
 	return v
 }
 func (s recordStore) write(typ byte, key string, value []byte) bool {
+	AssertWriterRole()
 
 	if bytes.Equal(s.read(typ, key), value) {
 		return false
@@ -108,19 +110,34 @@ func (s recordStore) records(typ byte, prefix []byte) iter.Seq2[string, []byte] 
 		}
 	}
 }
+
+// A store rewind replaces records and then reloads the decoded mirrors. Mark
+// that whole interval so an RPC reader can detect it without waiting for hashing.
+var restoreRevision atomic.Uint64
+
+// BeginStateRestore is called under the block writer lock. Its returned
+// function ends the transition after the mirrors have been published.
+func BeginStateRestore() func() {
+	restoreRevision.Add(1)
+	return func() { restoreRevision.Add(1) }
+}
+
 func generationRead[T any](kv KV, read func() T) T {
 	if kv == nil {
 		return read()
 	}
-	gen := kv.Generation()
-	result := read()
-	if kv.Generation() == gen {
-		return result
+	for attempt := 0; attempt < 2; attempt++ {
+		revision := restoreRevision.Load()
+		if revision%2 == 1 {
+			continue
+		}
+		generation := kv.Generation()
+		result := read()
+		if kv.Generation() == generation && restoreRevision.Load() == revision {
+			return result
+		}
 	}
-	gen = kv.Generation()
-	result = read()
-	if kv.Generation() != gen {
-		raiseStorageFault(fmt.Errorf("native state moved during read"))
-	}
-	return result
+	raiseStorageFault(fmt.Errorf("native state moved during read"))
+	var zero T
+	return zero
 }

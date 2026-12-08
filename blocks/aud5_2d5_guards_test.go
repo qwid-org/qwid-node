@@ -1,5 +1,7 @@
 package blocks
 
+import "github.com/qwid-org/qwid-node/account"
+
 import (
 	"bytes"
 	"math/rand"
@@ -40,6 +42,8 @@ func keysWithPrefix(t *testing.T, p [2]byte) [][]byte {
 // EIP-6780: a contract from an earlier transaction that self-destructs keeps
 // its code, storage and nonce; only its balance moves.
 func TestSelfDestructKeepsOlderContract(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()

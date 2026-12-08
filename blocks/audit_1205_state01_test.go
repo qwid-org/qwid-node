@@ -97,6 +97,8 @@ func TestFilterDropsStaleAddressReveal(t *testing.T) {
 // The order a validator applies today: the reveal opens the account, the
 // registration then sets the commitments again. Such a block stays valid.
 func TestRevealFirstBlockStillValid(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	_, reveal, reg := openingPair(t)
 	freshMainPool(t)
 	last := parentAt(t, common.GetHeight())
@@ -114,6 +116,8 @@ func TestRevealFirstBlockStillValid(t *testing.T) {
 // blocked at once; in another producer's block it is only ban-counted, since
 // that producer chose the order.
 func TestFailingCandidateTransactionDroppedAtOnce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	op := testAddress(0x9A)
 	saved := wallet.GetActiveWallet()
 	t.Cleanup(func() { wallet.SetActiveWallet(saved) })

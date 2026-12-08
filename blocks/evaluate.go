@@ -11,15 +11,15 @@ import (
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/core/types"
 	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/internal/lockrank"
 	loggerMain "github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 	"math/big"
-	"sync"
 )
 
 var State stateDB.StateAccount
-var StateMutex sync.RWMutex
+var StateMutex = lockrank.NewRWMutex(lockrank.State)
 var VM *vm.EVM
 
 type PasiveFunction struct {

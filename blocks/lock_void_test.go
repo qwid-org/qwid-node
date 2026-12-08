@@ -31,6 +31,8 @@ func pauseOf(t *testing.T, height int64) (pause, parent Block) {
 // payers p and q lock into it (p twice: slot 1 and slot 2), o locks its own;
 // all at heights below brk within the window.
 func lockVoidChain(t *testing.T, brk int64) (o, p, q common.Address) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	withBalanceTestDB(t)
@@ -64,6 +66,8 @@ func supplyNow() int64 {
 }
 
 func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(1000)
 	o, p, q := lockVoidChain(t, brk)
 	before := supplyNow()
@@ -100,6 +104,8 @@ func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
 // re-applying the block gives the same state root (staking entries come back
 // from the snapshot in another map order: the void does not depend on it).
 func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(1000)
 	lockVoidChain(t, brk)
 	if err := PersistState(brk - 1); err != nil {
@@ -137,6 +143,8 @@ func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
 // next block on. A transfer spending them is refused in the breaking block
 // (its check reads the parent's state) and valid in the next.
 func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(1000)
 	k := registeredStageBKey(t)
 	initTestStaking()
@@ -177,6 +185,8 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 // change pending from that height - recorded after the clock restart, with
 // nothing promoted.
 func TestChangeRecordedInTheBreakingBlockPendsFromIt(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
@@ -202,6 +212,8 @@ func TestChangeRecordedInTheBreakingBlockPendsFromIt(t *testing.T) {
 // Task 4 coverage (g): an account whose operator left and was promoted to
 // "none" gives a later lone candidate the operator at once.
 func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	min := common.MinStakingForNode
@@ -238,6 +250,8 @@ func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
 // break - the void leaves its matured stake as if the returned part had
 // never been deposited.
 func TestLockVoidCannotUnmatureAnAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()

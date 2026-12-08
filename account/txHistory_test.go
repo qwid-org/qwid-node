@@ -75,6 +75,8 @@ func TestAccountReplyKeepsCountersAndHistoryWindow(t *testing.T) {
 }
 
 func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
@@ -110,6 +112,8 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 // transactions must overwrite the index tail in place, and readers must never
 // see past the counter.
 func TestHistoryRollbackByCounter(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
@@ -140,6 +144,8 @@ func TestHistoryRollbackByCounter(t *testing.T) {
 }
 
 func TestHistoryOnlyAddressSurvivesRewindWithoutAccount(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)

@@ -10,6 +10,8 @@ import (
 )
 
 func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
@@ -65,6 +67,8 @@ func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
 }
 
 func TestFailedLiveBlockDiscardsStateWithoutBatch(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	recorder := new(persistRecorder)
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { recorder.Backend = b; return recorder })()
@@ -88,6 +92,8 @@ func TestFailedLiveBlockDiscardsStateWithoutBatch(t *testing.T) {
 }
 
 func TestConflictingMarkerPreservesDirtyOverlay(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()

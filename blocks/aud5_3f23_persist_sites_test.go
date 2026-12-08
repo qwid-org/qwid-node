@@ -30,6 +30,8 @@ func (p *persistRecorder) Write(tag string, puts []stateDB.KV, deletes [][]byte)
 }
 
 func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	recorder := new(persistRecorder)
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { recorder.Backend = b; return recorder })()
@@ -75,6 +77,8 @@ func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
 }
 
 func TestStateRootIsTwoSections(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	InitStateDB()
 	account.SetBalance([20]byte{1}, 17)

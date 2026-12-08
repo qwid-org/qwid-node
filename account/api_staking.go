@@ -45,7 +45,7 @@ func PositionOf(n int, staker [20]byte) StakingPosition {
 	}
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return positionLocked(n, staker, common.GetHeight()+1)
+	return generationRead(liveStaking.kv, func() StakingPosition { return positionLocked(n, staker, common.GetHeight()+1) })
 }
 func positionLocked(n int, staker [20]byte, h int64) StakingPosition {
 	e := liveStaking.entry(n, staker)
@@ -70,6 +70,7 @@ func StakingOf(staker [20]byte) []StakingPosition {
 
 // DistributeReward adds minted coin to the delegated accumulator.
 func DistributeReward(n int, amount, height int64) error {
+	AssertWriterRole()
 	if !inView(n) {
 		return fmt.Errorf("invalid delegated account %d", n)
 	}
@@ -91,6 +92,7 @@ func DistributeReward(n int, amount, height int64) error {
 
 // CreditReward adds a direct payment, including to a zero-stake operator.
 func CreditReward(n int, staker [20]byte, amount, height int64) error {
+	AssertWriterRole()
 	if !inView(n) {
 		return fmt.Errorf("invalid delegated account %d", n)
 	}
@@ -122,6 +124,7 @@ func Withdrawable(n int, staker [20]byte) int64 {
 // WithdrawReward settles the position and transfers the amount to the liquid
 // balance under both family locks. A refused operation leaves both intact.
 func WithdrawReward(staker [20]byte, n int, amount, height int64) error {
+	AssertWriterRole()
 	if !inView(n) || amount >= 0 {
 		return fmt.Errorf("invalid reward withdrawal from delegated account %d", n)
 	}
@@ -158,6 +161,7 @@ func WithdrawReward(staker [20]byte, n int, amount, height int64) error {
 // SetGenesisStake installs the allocation at height zero. The height-zero
 // detail records the initial principal, which is already mature for block one.
 func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime int64, operational bool) error {
+	AssertWriterRole()
 	if n < 1 || n > 255 || amount < 0 || locked < 0 || locked > amount || release < 0 {
 		return fmt.Errorf("invalid genesis stake in delegated account %d", n)
 	}

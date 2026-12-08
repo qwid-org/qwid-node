@@ -21,6 +21,8 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 	amount := 10 * common.MinStakingUser
 	blk := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}
 	ownLock := func(a common.Address, marker byte) (bool, error) {
+		defer account.TakeWriterForTest()()
+
 		tx := transferTx(t, a, a, amount, common.EmptyHash(), marker)
 		tx.TxData.LockedAmount = amount
 		tx.TxData.ReleasePerBlock = account.MinLockRelease(amount)

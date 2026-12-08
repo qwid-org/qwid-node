@@ -208,19 +208,26 @@ func StakerPage(n int, after [20]byte, limit int) ([]StakerRow, bool) {
 	}
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	entries := scanStakersLocked(n, after, limit+1)
-	var rows []StakerRow
-	for _, e := range entries[:min(len(entries), limit)] {
-		row := StakerRow{Staker: e.Staker, Stake: e.Stake, Rewards: e.Rewards, Accrued: Accrued(liveStaking.delegated[n], e)}
-		if e.Operational {
-			row.Flags |= 1
-		}
-		if len(e.Locks) > 0 {
-			row.Flags |= 2
-		}
-		rows = append(rows, row)
+	type page struct {
+		rows []StakerRow
+		more bool
 	}
-	return rows, len(entries) > limit
+	result := generationRead(liveStaking.kv, func() page {
+		entries := scanStakersLocked(n, after, limit+1)
+		var rows []StakerRow
+		for _, e := range entries[:min(len(entries), limit)] {
+			row := StakerRow{Staker: e.Staker, Stake: e.Stake, Rewards: e.Rewards, Accrued: Accrued(liveStaking.delegated[n], e)}
+			if e.Operational {
+				row.Flags |= 1
+			}
+			if len(e.Locks) > 0 {
+				row.Flags |= 2
+			}
+			rows = append(rows, row)
+		}
+		return page{rows, len(entries) > limit}
+	})
+	return result.rows, result.more
 }
 func EncodeStakers(rows []StakerRow, more bool) []byte {
 	var w recWriter

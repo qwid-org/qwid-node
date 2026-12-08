@@ -33,6 +33,8 @@ func applyRegistration(t *testing.T, tx transactionsDefinition.Transaction, heig
 }
 
 func pausePrimaryAt(t *testing.T, height int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	applyRecoveryMaintenance(blockWithEnc(height, falcon512(t, true), mayo5(t)), blockWithEnc(height-1, falcon512(t, false), mayo5(t)))
 }

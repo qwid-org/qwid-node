@@ -159,12 +159,14 @@ func lastStakeBlock(accb StakingAccount) (hmax int64) {
 // signature: no path records a mask by default (stage 2C, Task 5 - a lock's
 // mask decides which scheme break voids it).
 func Stake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64, operational bool) error {
+	AssertWriterRole()
 	return StakeLocked(staker, delegatedAccount, amount, 0, 0, height, stakingTime, operational, 0)
 }
 
 // StakeLocked applies the owner's own stake into accb, recording a lock (if
 // any) as the owner's, with the slot mask slots.
 func StakeLocked(staker [20]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, operational bool, slots byte) error {
+	AssertWriterRole()
 	return stake(staker[:], amount, height, stakingTime, delegatedAccount, operational, lockedAmount, releasePerBlock, false, staker, slots)
 }
 
@@ -176,6 +178,7 @@ func StakeLocked(staker [20]byte, delegatedAccount int, amount, lockedAmount, re
 // third party can never make the owner operational. accb need not have a
 // staking entry yet.
 func StakeLockedFor(staker, sender [20]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, slots byte) error {
+	AssertWriterRole()
 	accb := staker[:]
 	return stake(accb, amount, height, stakingTime, delegatedAccount, false, lockedAmount, releasePerBlock, true, sender, slots)
 }
@@ -354,6 +357,7 @@ func lockYoungAt(initBlock, height int64) bool {
 // while every amount lies within MaxTotalSupply; it saturates and is
 // reported for the log.
 func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err error) {
+	AssertWriterRole()
 	if brokenSlots == 0 {
 		return nil, nil
 	}
@@ -500,6 +504,7 @@ type HeightAmount struct {
 }
 
 func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64) error {
+	AssertWriterRole()
 	accb := staker[:]
 	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
 		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
@@ -557,6 +562,7 @@ func GetRandCommit(n int) ([common.HashLength]byte, int64) {
 // SetRandCommit records the RANDAO commitment the block at height made for
 // delegated account n, replacing the one that block revealed.
 func SetRandCommit(n int, commit [common.HashLength]byte, height int64) error {
+	AssertWriterRole()
 	if n <= 0 || n >= len(liveStaking.delegated) {
 		return fmt.Errorf("no delegated account %d for a RANDAO commitment", n)
 	}
@@ -572,6 +578,7 @@ func SetRandCommit(n int, commit [common.HashLength]byte, height int64) error {
 // ClearRandCommit removes delegated account n's RANDAO commitment: its next
 // block reveals nothing. Called when a new operator is promoted.
 func ClearRandCommit(n int) {
+	AssertWriterRole()
 	if n <= 0 || n >= len(liveStaking.delegated) {
 		return
 	}

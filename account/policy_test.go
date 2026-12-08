@@ -38,6 +38,8 @@ func accountOf(t *testing.T, a [common.AddressLength]byte) Account {
 }
 
 func TestPolicyRecordedPendingAndPromotedAtTheEndOfItsLastWaitingBlock(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 17280, 0, nil, 100); err != nil {
@@ -69,6 +71,8 @@ func TestPolicyRecordedPendingAndPromotedAtTheEndOfItsLastWaitingBlock(t *testin
 }
 
 func TestMultiSignPolicyPromotedWithItsOwnSigners(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	signers := [][common.AddressLength]byte{policyAddr(8), policyAddr(9)}
@@ -87,6 +91,8 @@ func TestMultiSignPolicyPromotedWithItsOwnSigners(t *testing.T) {
 }
 
 func TestNewerPolicyReplacesThePendingOneAndRestartsTheWeek(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 0, 1, [][common.AddressLength]byte{policyAddr(8)}, 100); err != nil {
@@ -110,6 +116,8 @@ func TestNewerPolicyReplacesThePendingOneAndRestartsTheWeek(t *testing.T) {
 }
 
 func TestPolicyRefusedOverOneInForce(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	acc := accountOf(t, a)
@@ -128,6 +136,8 @@ func TestPolicyRefusedOverOneInForce(t *testing.T) {
 }
 
 func TestPendingPolicyLeavesTheAccountModifiable(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 20, 0, nil, 100); err != nil {
@@ -139,6 +149,8 @@ func TestPendingPolicyLeavesTheAccountModifiable(t *testing.T) {
 }
 
 func TestCancelClearsThePendingPolicy(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1, 2)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 20, 0, nil, 100); err != nil {
@@ -167,6 +179,8 @@ func TestCancelClearsThePendingPolicy(t *testing.T) {
 // the break block (recorded at brk-W+1), like a recovery commitment recorded
 // then - and touches no policy in force (stage 2C fix round 1, I1).
 func TestVoidDropsEveryPendingPolicy(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1, 2, 3)
 	const brk = int64(100_000)
 	last, young, inForce := policyAddr(1), policyAddr(2), policyAddr(3)
@@ -224,6 +238,8 @@ func TestPolicyFieldsReplyRoundTrip(t *testing.T) {
 // The index of accounts with a pending policy is derived: an account map
 // installed wholesale (a snapshot load, a reset) is indexed afresh.
 func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	withHistoryTempDB(t)
 	freshPolicyAccounts(1, 2)

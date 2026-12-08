@@ -12,6 +12,8 @@ func rewardBlock(id int, op [20]byte, h int64, pct int16) Block {
 }
 
 func TestRewardWritesOneDelegatedRecord(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	op := [20]byte{0xce, 0xfa}
@@ -40,6 +42,8 @@ func TestRewardWritesOneDelegatedRecord(t *testing.T) {
 }
 
 func TestAttestationPayeeRuleAndZeroProducerStake(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	op, attester, staker := [20]byte{1}, [20]byte{2}, [20]byte{3}
@@ -54,6 +58,8 @@ func TestAttestationPayeeRuleAndZeroProducerStake(t *testing.T) {
 }
 
 func TestRewardParityWithLiveBlockPayout(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	op, a, b := [20]byte{1}, [20]byte{2}, [20]byte{3}
