@@ -260,6 +260,9 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				}
 				return
 			}
+			if !account.SenderKnown(tx.TxParam.Sender.ByteValue, tx.StakeReleaseID()) {
+				return
+			}
 			// A held transaction that does not pay for its slot is refused by every
 			// block check, and the account's delay cannot change: evict it. An
 			// approval whose transaction is not pending yet waits in the pool.

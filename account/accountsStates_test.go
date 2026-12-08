@@ -24,7 +24,7 @@ func TestAccountsTypeMarshalUnmarshal(t *testing.T) {
 		var restored AccountsType
 		err := restored.Unmarshal(data)
 		assert.NoError(t, err)
-		assert.Equal(t, original.Height, restored.Height)
+		assert.Zero(t, restored.Height)
 		assert.Equal(t, 0, len(restored.AllAccounts))
 	})
 
@@ -50,7 +50,7 @@ func TestAccountsTypeMarshalUnmarshal(t *testing.T) {
 		var restored AccountsType
 		err := restored.Unmarshal(data)
 		assert.NoError(t, err)
-		assert.Equal(t, original.Height, restored.Height)
+		assert.Zero(t, restored.Height)
 		assert.Equal(t, 2, len(restored.AllAccounts))
 	})
 

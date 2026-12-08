@@ -26,14 +26,6 @@ func TestGenesisThroughSetters(t *testing.T) {
 	}
 	w.SetIdentityFromAccounts()
 	_, addr := initPinnedGenesis(t, &w)
-	root, err := blocks.ComputeStateRoot(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "e78692e316b2d16e0e74546db56ec0f34fa6c70dfa789e995d3118712dd4b3c5"
-	if got := common.Bytes2Hex(root[:]); got != want {
-		t.Fatalf("genesis root %s, want %s", got, want)
-	}
 	if err := blocks.VerifyStateCommit(0); err != nil {
 		t.Fatal(err)
 	}

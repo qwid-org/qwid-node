@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/account"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -194,6 +195,7 @@ func TestOpeningHeldBackByTheKeyRuleDoesNotBlockTheOther(t *testing.T) {
 	squat := vouchedBy(t, squatter.addr, o.k1, true, squatter, true)
 	withK1 := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
 	withK2 := o.opening(t, o.k2, false, o.k1.addr, nil, 2)
+	account.SetBalance(withK1.TxParam.Sender.ByteValue, 1_000_000_000)
 	for _, tx := range []transactionsDefinition.Transaction{squat, withK1, withK2} {
 		if !verifyNow(tx) {
 			t.Fatalf("setup: %x does not verify alone", tx.Hash.GetBytes()[:8])

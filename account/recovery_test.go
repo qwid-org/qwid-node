@@ -156,7 +156,7 @@ func TestBindsSurviveSnapshotRoundTrip(t *testing.T) {
 	if err := back.Unmarshal(at.Marshal()); err != nil {
 		t.Fatal(err)
 	}
-	if back.Height != 77 || back.RecoveryBinds[[32]byte{3}] != at.RecoveryBinds[[32]byte{3}] {
+	if back.RecoveryBinds[[32]byte{3}] != at.RecoveryBinds[[32]byte{3}] {
 		t.Fatalf("binds lost in snapshot: %+v", back)
 	}
 }

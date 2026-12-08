@@ -14,6 +14,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto/blake2b"
 	"github.com/qwid-org/qwid-node/database"
 )
@@ -80,43 +81,16 @@ func computeStateRootWithEVMRoot(parentHeight int64, evmRoot common.Hash, dump i
 
 // writeNativeSections writes the accounts, staking and DEX sections.
 func writeNativeSections(w rootWriter, parentHeight int64) {
-	w.section("accounts")
-	accs := account.RootAccounts()
-	w.i64(int64(len(accs)))
-	for _, a := range accs {
-		w.bytes(a.Address[:])
-		w.i64(a.Balance)
-		w.i64(a.TransactionDelay)
-		w.i64(int64(a.MultiSignNumber))
-		w.i64(int64(len(a.MultiSignAddresses)))
-		for _, m := range a.MultiSignAddresses {
-			w.bytes(m[:])
+	w.section("native-accounts")
+	account.WalkAccountRoot(func(n int) { w.i64(int64(n)) }, func(typ byte, key string, value []byte) {
+		v := stateDB.NativeLeafValue(typ, value)
+		w.h.Write([]byte{typ})
+		w.h.Write([]byte(key))
+		w.h.Write(v[:])
+		if w.dump != nil {
+			fmt.Fprintf(w.dump, "record %02x %x %x\n", typ, key, v[:])
 		}
-		w.bytes(a.RecoveryCommit[:])
-		w.bytes(a.RecoveryPendingCommit[:])
-		w.i64(a.RecoveryPendingHeight)
-		w.bytes(a.SpareCommit[:])
-		w.bytes(a.SparePendingCommit[:])
-		// Stage 2C: the pending policy, every field, the signers
-		// length-prefixed (all zero when nothing is pending).
-		w.i64(a.PendingTransactionDelay)
-		w.i64(int64(a.PendingMultiSignNumber))
-		w.i64(int64(len(a.PendingMultiSignAddresses)))
-		for _, m := range a.PendingMultiSignAddresses {
-			w.bytes(m[:])
-		}
-		w.i64(a.PolicyPendingHeight)
-	}
-	w.section("recovery-binds")
-	keys, binds := account.RootRecoveryBinds()
-	w.i64(int64(len(binds)))
-	for i, k := range keys {
-		b := binds[i]
-		w.bytes(k[:])
-		w.bytes(b.Identity[:])
-		w.bytes(b.Payload[:])
-		w.i64(b.Height)
-	}
+	})
 
 	w.section("staking")
 	groups := account.RootStaking()

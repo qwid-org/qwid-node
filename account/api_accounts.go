@@ -13,10 +13,17 @@ func AccountStored(addr [common.AddressLength]byte) bool {
 	return ok
 }
 
-// SenderKnown implements the current sender rule. Stage 3F adds the staking
-// entry alternative when default-valued accounts cease to be stored.
+// SenderKnown also permits release of a staker's position in the named
+// delegated account when the sender has no account record of its own.
 func SenderKnown(sender [common.AddressLength]byte, unstakeOrWithdrawFrom int) bool {
-	return AccountStored(sender)
+	if AccountStored(sender) {
+		return true
+	}
+	if unstakeOrWithdrawFrom < 1 || unstakeOrWithdrawFrom > 255 {
+		return false
+	}
+	e := GetStakingEntry(unstakeOrWithdrawFrom, sender)
+	return e.Stake != 0 || e.Rewards != 0 || e.LastStakeHeight != 0 || len(e.Locks) > 0
 }
 
 func AddBalance(address [common.AddressLength]byte, addedAmount int64) error {

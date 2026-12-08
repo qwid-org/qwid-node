@@ -7,19 +7,19 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
-func TestSenderKnownIsTodaysRule(t *testing.T) {
+func TestSenderKnownIncludesReleaseFromOwnDelegatedAccount(t *testing.T) {
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	for i := 1; i <= 100; i++ {
 		a := testAddress(byte(i))
 		if i%2 == 0 {
-			account.SetAccountForTest(account.Account{Address: a.ByteValue})
+			account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1})
 		}
 		if i%3 == 0 {
 			account.SetStakingEntryForTest(7, account.StakingEntry{Staker: a.ByteValue, Stake: 50})
 		}
 		stored := account.AccountStored(a.ByteValue)
-		if stored != (i%2 == 0) || account.SenderKnown(a.ByteValue, 0) != stored || account.SenderKnown(a.ByteValue, 7) != stored {
+		if stored != (i%2 == 0) || account.SenderKnown(a.ByteValue, 0) != stored || account.SenderKnown(a.ByteValue, 8) != stored || account.SenderKnown(a.ByteValue, 7) != (stored || i%3 == 0) {
 			t.Fatalf("address %d: stored %v", i, stored)
 		}
 	}

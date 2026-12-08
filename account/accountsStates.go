@@ -1,7 +1,6 @@
 package account
 
 import (
-	"bytes"
 	"fmt"
 	"github.com/qwid-org/qwid-node/logger"
 	"sync"
@@ -84,99 +83,74 @@ func GetBalance(address [common.AddressLength]byte) int64 {
 	return nativeAccounts.AllAccounts[address].Balance
 }
 
-// Marshal converts AccountsType to a binary format.
+// Marshal encodes the account family under the AC key for the snapshot height.
 func (at AccountsType) Marshal() []byte {
-	var buffer bytes.Buffer
-	// Number of accounts
-	accountCount := len(at.AllAccounts)
-	buffer.Write(common.GetByteInt64(int64(accountCount)))
-
-	// Iterate over map and marshal each account
-	for address, acc := range at.AllAccounts {
-		buffer.Write(address[:])                               // Write address
-		buffer.Write(common.BytesToLenAndBytes(acc.Marshal())) // Marshal and write account
-	}
-	keys := sortedBindKeys(at.RecoveryBinds)
-	buffer.Write(common.GetByteInt64(int64(len(keys))))
-	for _, k := range keys {
-		b := at.RecoveryBinds[k]
-		buffer.Write(k[:])
-		buffer.Write(b.Identity[:])
-		buffer.Write(b.Payload[:])
-		buffer.Write(common.GetByteInt64(b.Height))
-	}
-	buffer.Write(common.GetByteInt64(at.Height))
-	return buffer.Bytes()
+	return encodeFamilySnapshot(at.records(true))
 }
 
-// Unmarshal decodes AccountsType from a binary format.
+func (at AccountsType) records(includeHistory bool) familyRecords {
+	rows := familyRecords{}
+	var supply SupplyTotals
+	for addr, a := range at.AllAccounts {
+		rows.put(TypeAccount, string(addr[:]), EncodeAccount(a))
+		if includeHistory {
+			rows.put(TypeHistoryCounters, string(addr[:]), EncodeCounters(Counters{Sent: a.SentCount, Received: a.ReceivedCount}))
+		}
+		total, ok := common.AddInt64Checked(supply.Balances, a.Balance)
+		if !ok {
+			panic("account snapshot balance total overflow")
+		}
+		supply.Balances = total
+	}
+	for key, b := range at.RecoveryBinds {
+		rows.put(TypeRecoveryBind, string(key[:]), EncodeRecoveryBind(b))
+	}
+	rows.put(TypeSupplyTotals, "", EncodeSupplyTotals(supply))
+	return rows
+}
+
 func (at *AccountsType) Unmarshal(data []byte) error {
-	if len(data) < 16 {
-		return fmt.Errorf("not enough data to unmarshal accounts: need at least 16, have %d", len(data))
+	rows, err := decodeFamilySnapshot(data, validateAccountRecord)
+	if err != nil {
+		return err
 	}
-	// Number of accounts
-	accountCount := common.GetInt64FromByte(data[:8])
-	// Each account occupies at least an address (20 bytes) plus a length prefix,
-	// so a count larger than the remaining bytes / 20 is corrupt. Reject it
-	// (and any negative count) before it drives an allocation or a slice
-	// out-of-range panic (QWID-2026-14).
-	if accountCount < 0 || accountCount > int64(len(data)-8)/int64(common.AddressLength) {
-		return fmt.Errorf("invalid account count %d for %d bytes", accountCount, len(data))
+	restored := AccountsType{AllAccounts: make(map[[20]byte]Account), RecoveryBinds: make(map[[32]byte]RecoveryBind)}
+	var total int64
+	for key, value := range rows[TypeAccount] {
+		addr := [20]byte([]byte(key))
+		acc, _ := DecodeAccount(addr, value)
+		sum, ok := common.AddInt64Checked(total, acc.Balance)
+		if !ok {
+			return fmt.Errorf("account snapshot balance total overflow")
+		}
+		total = sum
+		restored.AllAccounts[addr] = acc
 	}
-
-	at.AllAccounts = make(map[[common.AddressLength]byte]Account, safeMapHint(accountCount))
-
-	data = data[8:]
-	// Read each account
-	for i := int64(0); i < accountCount; i++ {
-		var address [common.AddressLength]byte
-		var acc Account
-		if len(data) < common.AddressLength {
-			return fmt.Errorf("not enough data for account address at index %d", i)
-		}
-		copy(address[:], data[:20])
-		data = data[20:]
-
-		bs, leftBs, err := common.BytesWithLenToBytes(data)
-		if err != nil {
-			return err
-		}
-		data = leftBs[:]
-		if err := acc.Unmarshal(bs); err != nil {
-			return fmt.Errorf("failed to unmarshal account: %w", err)
-		}
-
-		at.AllAccounts[address] = acc
+	var supply SupplyTotals
+	if value := rows[TypeSupplyTotals][""]; value != nil {
+		supply, _ = DecodeSupplyTotals(value)
 	}
-	at.RecoveryBinds = map[[32]byte]RecoveryBind{}
-	if len(data) > 8 {
-		if len(data) < 16 {
-			return fmt.Errorf("error with unmarshal recovery binds")
-		}
-		n := common.GetInt64FromByte(data[:8])
-		data = data[8:]
-		const entry = 32 + common.AddressLength + 32 + 8
-		if n < 0 || n > int64((len(data)-8)/entry) {
-			return fmt.Errorf("invalid recovery bind count %d", n)
-		}
-		for i := int64(0); i < n; i++ {
-			var k [32]byte
-			var b RecoveryBind
-			copy(k[:], data[:32])
-			copy(b.Identity[:], data[32:32+common.AddressLength])
-			copy(b.Payload[:], data[32+common.AddressLength:64+common.AddressLength])
-			b.Height = common.GetInt64FromByte(data[64+common.AddressLength : entry])
-			if b.Height < 1 {
-				return fmt.Errorf("invalid recovery bind height %d", b.Height)
-			}
-			at.RecoveryBinds[k] = b
-			data = data[entry:]
-		}
+	if supply != (SupplyTotals{Balances: total}) {
+		return fmt.Errorf("account snapshot totals do not match balances")
 	}
-	if len(data) != 8 {
-		return fmt.Errorf("error with unmarshal account")
+	for key, value := range rows[TypeHistoryCounters] {
+		addr := [20]byte([]byte(key))
+		counters, _ := DecodeCounters(value)
+		if counters.StakeEvents != 0 {
+			return fmt.Errorf("unexpected stake event count")
+		}
+		a := restored.AllAccounts[addr]
+		a.Address = addr
+		a.SentCount = counters.Sent
+		a.ReceivedCount = counters.Received
+		restored.AllAccounts[addr] = a
 	}
-	at.Height = common.GetInt64FromByte(data)
+	for key, value := range rows[TypeRecoveryBind] {
+		b, _ := DecodeRecoveryBind(value)
+		restored.RecoveryBinds[[32]byte([]byte(key))] = b
+	}
+	restored.rebuildBindExpiry()
+	*at = restored
 	return nil
 }
 
@@ -233,12 +207,8 @@ func LoadAccounts(height int64) error {
 		logger.GetLogger().Println("cannot unmarshal accounts")
 		return err
 	}
-	restored.rebuildBindExpiry()
+	restored.Height = height
 	nativeAccounts = restored
-	// A pre-index snapshot carries the full per-account transaction history in
-	// its lists; move it to the DB index so the next store is slim. No-op for
-	// snapshots written after the index existed (their lists are empty).
-	migrateTxHistoryLocked()
 	// The pending-policy index is derived from the state (policy.go).
 	rebuildPendingPolicyIndexLocked()
 	return nil

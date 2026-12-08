@@ -80,29 +80,21 @@ func TestOldSnapshotDecodesWithDerivedCounts(t *testing.T) {
 	}
 }
 
-// TestMigrationMovesListsToIndex: loading a pre-index snapshot must move the
-// in-state history to the DB index, clear the lists, and leave the next stored
-// snapshot slim.
-func TestMigrationMovesListsToIndex(t *testing.T) {
+func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
 	withFreshAccounts(t)
-
-	addr := [common.AddressLength]byte{0xBB}
-	SetAccountForTest(Account{
-		Address:               addr,
-		Balance:               5,
-		TransactionsSender:    []common.Hash{hashOf(1), hashOf(2), hashOf(3)},
-		TransactionsRecipient: []common.Hash{hashOf(4)},
-		SentCount:             3,
-		ReceivedCount:         1,
-	})
-
-	// Store writes the lists (pre-index shape), then LoadAccounts migrates.
+	addr := [20]byte{0xBB}
+	SetBalance(addr, 5)
+	for i := byte(1); i <= 3; i++ {
+		AddTransactionsSender(addr, hashOf(i))
+	}
+	AddTransactionsRecipient(addr, hashOf(4))
 	if err := StoreAccounts(11); err != nil {
 		t.Fatalf("StoreAccounts: %v", err)
 	}
+	AddTransactionsSender(addr, hashOf(5))
 	if err := LoadAccounts(11); err != nil {
 		t.Fatalf("LoadAccounts: %v", err)
 	}

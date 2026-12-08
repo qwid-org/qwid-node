@@ -15,6 +15,19 @@ func sortedNativeAddresses[V any](records map[[20]byte]V) [][20]byte {
 	return keys
 }
 
+// WalkAccountRoot visits the committed account-family records in wire order.
+func WalkAccountRoot(count func(int), visit func(byte, string, []byte)) {
+	accountsRWMutex.RLock()
+	rows := nativeAccounts.records(false)
+	accountsRWMutex.RUnlock()
+	n := 0
+	for _, group := range rows {
+		n += len(group)
+	}
+	count(n)
+	rows.ordered(visit)
+}
+
 // RootAccounts snapshots accounts in the address order used by the legacy root.
 func RootAccounts() []Account {
 	accountsRWMutex.RLock()

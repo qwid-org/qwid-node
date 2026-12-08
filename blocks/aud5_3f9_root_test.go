@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestStateRootUnchangedByAPI(t *testing.T) {
+func TestAccountHistoryLeavesStateRootUnchanged(t *testing.T) {
 	logger.InitLogger()
 	db := new(database.BlockchainDB)
 	backend, err := db.InitPermanent(filepath.Join(t.TempDir(), "chain"))
@@ -28,7 +28,9 @@ func TestStateRootUnchangedByAPI(t *testing.T) {
 		c.Next(t)
 	}
 	root := wiredchain.StateRootAt(t, c.Tip.GetHeader().Height)
-	if got := common.Bytes2Hex(root.GetBytes()); got != "a21fe3b4700e55926e46e463434fd189cdc62da5a950cb2bfcd7378690a21dec" {
-		t.Fatalf("root %s", got)
+	account.AddTransactionsRecipient([20]byte{91}, common.Hash{1})
+	after, err := blocks.ComputeStateRoot(c.Tip.GetHeader().Height)
+	if err != nil || after != root {
+		t.Fatalf("history changed state root: got %x want %x, err %v", after, root, err)
 	}
 }
