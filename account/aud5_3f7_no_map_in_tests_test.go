@@ -9,3 +9,5 @@ import (
 func TestNoTestOutsideAccountTouchesStateMaps(t *testing.T) {
 	statemapguard.Check(t, "..", ".")
 }
+
+func TestNoStateMapOrMutexOutsideAccount(t *testing.T) { statemapguard.CheckProduction(t, "..") }

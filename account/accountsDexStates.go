@@ -14,8 +14,8 @@ type DexAccountsType struct {
 	AllDexAccounts map[[20]byte]DexAccount `json:"all_dex_accounts"`
 }
 
-var DexAccounts DexAccountsType
-var DexRWMutex sync.RWMutex
+var dexState DexAccountsType
+var dexRWMutex sync.RWMutex
 
 // Marshal converts DexAccountsType to a binary format.
 func (da DexAccountsType) Marshal() []byte {
@@ -96,10 +96,10 @@ func StoreDexAccounts(height int64) error {
 	if height < 0 {
 		height = common.GetHeight()
 	}
-	DexRWMutex.Lock()
-	defer DexRWMutex.Unlock()
+	dexRWMutex.Lock()
+	defer dexRWMutex.Unlock()
 
-	k := DexAccounts.Marshal()
+	k := dexState.Marshal()
 	hb := common.GetByteInt64(height)
 	prefix := append(common.DexAccountsDBPrefix[:], hb...)
 	err := database.MainDB.Put(prefix, k[:])
@@ -115,8 +115,8 @@ func StoreDexAccounts(height int64) error {
 
 func LoadDexAccounts(height int64) error {
 	var err error
-	DexRWMutex.Lock()
-	defer DexRWMutex.Unlock()
+	dexRWMutex.Lock()
+	defer dexRWMutex.Unlock()
 	if height < 0 {
 		height, err = LastHeightStoredInDexAccounts()
 		if err != nil {
@@ -159,7 +159,7 @@ func LoadDexAccounts(height int64) error {
 			return err
 		}
 	}
-	err = (&DexAccounts).Unmarshal(b)
+	err = (&dexState).Unmarshal(b)
 	if err != nil {
 		logger.GetLogger().Println("cannot unmarshal dex accounts", err)
 		return err
@@ -169,27 +169,27 @@ func LoadDexAccounts(height int64) error {
 }
 
 func GetDexAccountByAddressBytes(address []byte) DexAccount {
-	DexRWMutex.RLock()
-	defer DexRWMutex.RUnlock()
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
 	addrb := [common.AddressLength]byte{}
 	copy(addrb[:], address[:common.AddressLength])
-	return DexAccounts.AllDexAccounts[addrb]
+	return dexState.AllDexAccounts[addrb]
 }
 
 func SetDexAccountByAddressBytes(address []byte, acc DexAccount) {
-	DexRWMutex.Lock()
-	defer DexRWMutex.Unlock()
+	dexRWMutex.Lock()
+	defer dexRWMutex.Unlock()
 	addrb := [common.AddressLength]byte{}
 	copy(addrb[:], address[:common.AddressLength])
-	DexAccounts.AllDexAccounts[addrb] = acc
+	dexState.AllDexAccounts[addrb] = acc
 }
 
 func GetCoinLiquidityInDex() int64 {
 	// AC-M1: guard the map iteration with the DEX lock, like other accessors.
-	DexRWMutex.RLock()
-	defer DexRWMutex.RUnlock()
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
 	sum := int64(0)
-	for _, acc := range DexAccounts.AllDexAccounts {
+	for _, acc := range dexState.AllDexAccounts {
 		sum += acc.CoinPool
 	}
 	return sum

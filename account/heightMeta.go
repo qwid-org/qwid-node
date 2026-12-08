@@ -8,7 +8,7 @@ import (
 
 // Snapshot-height metadata.
 //
-// Accounts and staking snapshots used to exist at EVERY height, so the highest
+// nativeAccounts and staking snapshots used to exist at EVERY height, so the highest
 // stored height could be found with a contiguity-assuming binary search
 // (LastContiguousHeight). Since snapshots are written once per sync batch,
 // heights have gaps and that search stops at the first gap - a node restarted

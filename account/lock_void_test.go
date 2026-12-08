@@ -61,9 +61,9 @@ func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
 		t.Fatalf("sender balance %d, want 1 + the remainder 700000", got)
 	}
 	changedAt := GetDelegated(9).StakeChangedAt
-	StakingRWMutex.RLock()
+	stakingRWMutex.RLock()
 	marked := operatorTouched[9]
-	StakingRWMutex.RUnlock()
+	stakingRWMutex.RUnlock()
 	if changedAt != 5555 {
 		t.Fatalf("StakeChangedAt %d, want the break block's time", changedAt)
 	}

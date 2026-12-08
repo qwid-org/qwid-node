@@ -89,7 +89,6 @@ func protocolExclusions() map[string]string {
 	add(whyDerived, "blocks", `ZerosHash`)
 	add(why3FPending, "blocks", `StateRootNativeSection StateRootEVMSection`)
 	// account
-	add(whyRuntime, "account", `DexAccounts DexRWMutex StakingAccounts StakingRWMutex Accounts AccountsRWMutex`)
 	add(why3FPending, "account", `TypeAccount TypeRecoveryBind TypeDelegated TypeStakingEntry TypeDexPool TypeDexShare
 		TypeSupplyTotals TypeSchemeBreaks`)
 	add(whyNodeLocal, "account", `TypeHistoryCounters TypePolicyDueIndex TypeBindExpiryIndex TypeYoungLockIndex

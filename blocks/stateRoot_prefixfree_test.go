@@ -28,7 +28,7 @@ func leInt(b []byte) int64 {
 // length prefix of S3's address, and S2's following fields absorb S3's.
 func TestStateRootStakingLayoutsDoNotCollide(t *testing.T) {
 	m9Setup(t)
-	account.StakingAccounts[3] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
+	account.ReplaceLegacyStakersForTest(3, nil)
 	const changedAt = int64(5)
 	var addr3 [common.AddressLength]byte
 	for i := range addr3 {
@@ -50,14 +50,13 @@ func TestStateRootStakingLayoutsDoNotCollide(t *testing.T) {
 		LastStakeHeight: 4,
 	}
 
-	account.StakingAccounts[1].StakeChangedAt = 7
-	account.StakingAccounts[1].AllStakingAccounts[s1] = staker1
-	account.StakingAccounts[1].AllStakingAccounts[s2] = staker2
+	account.SetDelegatedForTest(1, func(d *account.Delegated) { d.StakeChangedAt = 7 })
+	account.ReplaceLegacyStakersForTest(1, []account.StakingAccount{staker1, staker2})
 	rootA := m9Root(t, m9Parent)
 
-	delete(account.StakingAccounts[1].AllStakingAccounts, s2)
-	account.StakingAccounts[20].StakeChangedAt = changedAt
-	account.StakingAccounts[20].AllStakingAccounts[addr3] = staker3
+	account.ReplaceLegacyStakersForTest(1, []account.StakingAccount{staker1})
+	account.SetDelegatedForTest(20, func(d *account.Delegated) { d.StakeChangedAt = changedAt })
+	account.ReplaceLegacyStakersForTest(20, []account.StakingAccount{staker3})
 	rootB := m9Root(t, m9Parent)
 
 	if rootA == rootB {

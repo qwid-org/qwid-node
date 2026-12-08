@@ -125,13 +125,13 @@ func tailFrom(count, lastN int64) int64 {
 
 // migrateTxHistoryLocked moves the in-state transaction-history lists of a
 // pre-index snapshot into the DB index and clears them, so the next snapshot
-// is slim. Callers hold AccountsRWMutex. Re-running on the same snapshot is
+// is slim. Callers hold accountsRWMutex. Re-running on the same snapshot is
 // harmless: entry writes are keyed by (address, sequence), so they overwrite
 // themselves, and restoring an OLDER snapshot correctly rolls the counters
 // back with re-applied transactions overwriting the tail.
 func migrateTxHistoryLocked() {
 	migratedAccounts, migratedHashes := 0, 0
-	for address, acc := range Accounts.AllAccounts {
+	for address, acc := range nativeAccounts.AllAccounts {
 		if len(acc.TransactionsSender) == 0 && len(acc.TransactionsRecipient) == 0 {
 			continue
 		}
@@ -156,7 +156,7 @@ func migrateTxHistoryLocked() {
 		acc.ReceivedCount = int64(len(acc.TransactionsRecipient))
 		acc.TransactionsSender = nil
 		acc.TransactionsRecipient = nil
-		Accounts.AllAccounts[address] = acc
+		nativeAccounts.AllAccounts[address] = acc
 		migratedAccounts++
 	}
 	if migratedAccounts > 0 {

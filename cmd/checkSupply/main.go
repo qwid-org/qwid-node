@@ -174,8 +174,8 @@ func balancesAt(height int64) (map[[common.AddressLength]byte]int64, error) {
 		return nil, fmt.Errorf("cannot load accounts %d: %w", height, err)
 	}
 	out := map[[common.AddressLength]byte]int64{}
-	for a, acc := range account.Accounts.AllAccounts {
-		out[a] = acc.Balance
+	for _, acc := range account.RootAccounts() {
+		out[acc.Address] = acc.Balance
 	}
 	return out, nil
 }

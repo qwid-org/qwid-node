@@ -16,7 +16,7 @@ import (
 )
 
 // testShares holds the DEX shares set through SetSharesForTest: the old maps
-// have no shares (Task 20 gives them a record). Guarded by DexRWMutex.
+// have no shares (Task 20 gives them a record). Guarded by dexRWMutex.
 var testShares map[[2][common.AddressLength]byte]int64
 
 // UseMemStoreForTest prepares an empty state for a test binary's TestMain. On
@@ -27,48 +27,34 @@ func UseMemStoreForTest() { ResetStateForTest() }
 // initialised), the DEX, the operator triggers and the pending-policy index,
 // and bumps the staking generation.
 func ResetStateForTest() {
-	AccountsRWMutex.Lock()
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
-	pendingPolicies.of, pendingPolicies.set = nil, nil
-	AccountsRWMutex.Unlock()
-
-	ResetStakingForTest()
-
-	DexRWMutex.Lock()
-	DexAccounts = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
+	InitEmptyNativeState()
+	dexRWMutex.Lock()
 	testShares = nil
-	DexRWMutex.Unlock()
+	dexRWMutex.Unlock()
 }
 
 // ResetStakingForTest clears staking, including pending operator triggers.
 func ResetStakingForTest() {
-	StakingRWMutex.Lock()
-	for i := range StakingAccounts {
-		StakingAccounts[i] = StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{}}
-	}
-	operatorTouched = [256]bool{}
-	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
-	BumpStakingGeneration()
-	StakingRWMutex.Unlock()
+	resetStaking()
 }
 
 // SnapshotStateForTest copies the whole native state and returns the function
 // that puts the copy back (a test that must leave the state as it found it).
 func SnapshotStateForTest() (restore func()) {
-	AccountsRWMutex.RLock()
-	acc := AccountsType{Height: Accounts.Height, AllAccounts: make(map[[common.AddressLength]byte]Account, len(Accounts.AllAccounts))}
-	for k, v := range Accounts.AllAccounts {
+	accountsRWMutex.RLock()
+	acc := AccountsType{Height: nativeAccounts.Height, AllAccounts: make(map[[common.AddressLength]byte]Account, len(nativeAccounts.AllAccounts))}
+	for k, v := range nativeAccounts.AllAccounts {
 		acc.AllAccounts[k] = cloneAccount(v)
 	}
-	if Accounts.RecoveryBinds != nil {
-		acc.RecoveryBinds = make(map[[32]byte]RecoveryBind, len(Accounts.RecoveryBinds))
-		for k, v := range Accounts.RecoveryBinds {
+	if nativeAccounts.RecoveryBinds != nil {
+		acc.RecoveryBinds = make(map[[32]byte]RecoveryBind, len(nativeAccounts.RecoveryBinds))
+		for k, v := range nativeAccounts.RecoveryBinds {
 			acc.RecoveryBinds[k] = v
 		}
 	}
-	AccountsRWMutex.RUnlock()
+	accountsRWMutex.RUnlock()
 
-	StakingRWMutex.RLock()
+	stakingRWMutex.RLock()
 	touched := operatorTouched
 	var before [256]map[[common.AddressLength]byte]bool
 	for i, stakers := range stakersBefore {
@@ -80,8 +66,8 @@ func SnapshotStateForTest() (restore func()) {
 		}
 	}
 	var stk [256]StakingAccountsType
-	for i := range StakingAccounts {
-		t := StakingAccounts[i]
+	for i := range stakingState {
+		t := stakingState[i]
 		m := make(map[[common.AddressLength]byte]StakingAccount, len(t.AllStakingAccounts))
 		for k, v := range t.AllStakingAccounts {
 			m[k] = cloneStakingAccount(v)
@@ -89,11 +75,11 @@ func SnapshotStateForTest() (restore func()) {
 		t.AllStakingAccounts = m
 		stk[i] = t
 	}
-	StakingRWMutex.RUnlock()
+	stakingRWMutex.RUnlock()
 
-	DexRWMutex.RLock()
-	dex := DexAccountsType{AllDexAccounts: make(map[[common.AddressLength]byte]DexAccount, len(DexAccounts.AllDexAccounts))}
-	for k, v := range DexAccounts.AllDexAccounts {
+	dexRWMutex.RLock()
+	dex := DexAccountsType{AllDexAccounts: make(map[[common.AddressLength]byte]DexAccount, len(dexState.AllDexAccounts))}
+	for k, v := range dexState.AllDexAccounts {
 		if v.Balances != nil {
 			b := make(map[[common.AddressLength]byte]CoinTokenDetails, len(v.Balances))
 			for p, d := range v.Balances {
@@ -107,22 +93,22 @@ func SnapshotStateForTest() (restore func()) {
 	for k, v := range testShares {
 		shares[k] = v
 	}
-	DexRWMutex.RUnlock()
+	dexRWMutex.RUnlock()
 
 	return func() {
-		AccountsRWMutex.Lock()
-		Accounts = acc
+		accountsRWMutex.Lock()
+		nativeAccounts = acc
 		pendingPolicies.of, pendingPolicies.set = nil, nil
-		AccountsRWMutex.Unlock()
-		StakingRWMutex.Lock()
-		StakingAccounts = stk
+		accountsRWMutex.Unlock()
+		stakingRWMutex.Lock()
+		stakingState = stk
 		operatorTouched, stakersBefore = touched, before
 		BumpStakingGeneration()
-		StakingRWMutex.Unlock()
-		DexRWMutex.Lock()
-		DexAccounts = dex
+		stakingRWMutex.Unlock()
+		dexRWMutex.Lock()
+		dexState = dex
 		testShares = shares
-		DexRWMutex.Unlock()
+		dexRWMutex.Unlock()
 	}
 }
 
@@ -148,12 +134,12 @@ func cloneStakingAccount(sa StakingAccount) StakingAccount {
 
 // SetAccountForTest stores a under a.Address.
 func SetAccountForTest(a Account) {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	if Accounts.AllAccounts == nil {
-		Accounts.AllAccounts = map[[common.AddressLength]byte]Account{}
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	if nativeAccounts.AllAccounts == nil {
+		nativeAccounts.AllAccounts = map[[common.AddressLength]byte]Account{}
 	}
-	Accounts.AllAccounts[a.Address] = cloneAccount(a)
+	nativeAccounts.AllAccounts[a.Address] = cloneAccount(a)
 	idx := pendingPolicyIndexLocked()
 	if a.HasPendingPolicy() {
 		idx[a.Address] = struct{}{}
@@ -165,9 +151,9 @@ func SetAccountForTest(a Account) {
 // AccountsSnapshotBytesForTest returns the complete in-memory snapshot encoding.
 // Tests comparing the bytes use a single account so map iteration is deterministic.
 func AccountsSnapshotBytesForTest() []byte {
-	AccountsRWMutex.RLock()
-	defer AccountsRWMutex.RUnlock()
-	return Accounts.Marshal()
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	return nativeAccounts.Marshal()
 }
 
 // SetStakingEntryForTest stores e in delegated account n under e.Staker. On
@@ -206,12 +192,12 @@ func SetStakingEntryForTest(n int, e StakingEntry) {
 		}
 		sa.StakingDetails[d.Height] = append(sa.StakingDetails[d.Height], StakingDetail{Amount: d.Amount})
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
-	if StakingAccounts[n].AllStakingAccounts == nil {
-		StakingAccounts[n].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	if stakingState[n].AllStakingAccounts == nil {
+		stakingState[n].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
 	}
-	StakingAccounts[n].AllStakingAccounts[e.Staker] = sa
+	stakingState[n].AllStakingAccounts[e.Staker] = sa
 	BumpStakingGeneration()
 }
 
@@ -223,11 +209,11 @@ func SetDelegatedForTest(n int, f func(d *Delegated)) {
 	if n < 0 || n > 255 {
 		panic(fmt.Sprintf("SetDelegatedForTest: delegated account %d out of 0..255", n))
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	d := delegatedLocked(n)
 	f(&d)
-	t := &StakingAccounts[n]
+	t := &stakingState[n]
 	if t.AllStakingAccounts == nil {
 		t.AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
 	}
@@ -242,12 +228,12 @@ func SetDelegatedForTest(n int, f func(d *Delegated)) {
 
 // SetRecoveryBindForTest stores b under key.
 func SetRecoveryBindForTest(key [32]byte, b RecoveryBind) {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	if Accounts.RecoveryBinds == nil {
-		Accounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	if nativeAccounts.RecoveryBinds == nil {
+		nativeAccounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
 	}
-	Accounts.RecoveryBinds[key] = b
+	nativeAccounts.RecoveryBinds[key] = b
 }
 
 // SetPoolForTest stores the pool of token, keeping its provider balances.
@@ -256,22 +242,22 @@ func SetPoolForTest(token [common.AddressLength]byte, p Pool) {
 	if p.TotalShares != 0 {
 		panic("SetPoolForTest: TotalShares must be 0 until Task 20")
 	}
-	DexRWMutex.Lock()
-	defer DexRWMutex.Unlock()
-	if DexAccounts.AllDexAccounts == nil {
-		DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]DexAccount{}
+	dexRWMutex.Lock()
+	defer dexRWMutex.Unlock()
+	if dexState.AllDexAccounts == nil {
+		dexState.AllDexAccounts = map[[common.AddressLength]byte]DexAccount{}
 	}
-	d := DexAccounts.AllDexAccounts[token]
+	d := dexState.AllDexAccounts[token]
 	d.CoinPool, d.TokenPool = p.CoinPool, p.TokenPool
 	d.TokenAddress = common.Address{ByteValue: token}
-	DexAccounts.AllDexAccounts[token] = d
+	dexState.AllDexAccounts[token] = d
 }
 
 // SetSharesForTest records z shares of provider in token's pool (a side table
 // until Task 20 gives shares a record).
 func SetSharesForTest(token, provider [common.AddressLength]byte, z int64) {
-	DexRWMutex.Lock()
-	defer DexRWMutex.Unlock()
+	dexRWMutex.Lock()
+	defer dexRWMutex.Unlock()
 	if testShares == nil {
 		testShares = map[[2][common.AddressLength]byte]int64{}
 	}
@@ -280,44 +266,44 @@ func SetSharesForTest(token, provider [common.AddressLength]byte, z int64) {
 
 // SharesForTest reads what SetSharesForTest stored (0 when none).
 func SharesForTest(token, provider [common.AddressLength]byte) int64 {
-	DexRWMutex.RLock()
-	defer DexRWMutex.RUnlock()
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
 	return testShares[[2][common.AddressLength]byte{token, provider}]
 }
 
 // SetDexProviderForTest (transitional, deleted in Task 20) sets today's
 // per-provider balances in token's DEX account.
 func SetDexProviderForTest(token, provider [common.AddressLength]byte, coin, tokens int64) {
-	DexRWMutex.Lock()
-	defer DexRWMutex.Unlock()
-	if DexAccounts.AllDexAccounts == nil {
-		DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]DexAccount{}
+	dexRWMutex.Lock()
+	defer dexRWMutex.Unlock()
+	if dexState.AllDexAccounts == nil {
+		dexState.AllDexAccounts = map[[common.AddressLength]byte]DexAccount{}
 	}
-	d := DexAccounts.AllDexAccounts[token]
+	d := dexState.AllDexAccounts[token]
 	if d.Balances == nil {
 		d.Balances = map[[common.AddressLength]byte]CoinTokenDetails{}
 	}
 	d.Balances[provider] = CoinTokenDetails{CoinBalance: coin, TokenBalance: tokens}
 	d.TokenAddress = common.Address{ByteValue: token}
-	DexAccounts.AllDexAccounts[token] = d
+	dexState.AllDexAccounts[token] = d
 }
 
 // DexProviderForTest (transitional, deleted in Task 20) reads them back.
 func DexProviderForTest(token, provider [common.AddressLength]byte) (coin, tokens int64) {
-	DexRWMutex.RLock()
-	defer DexRWMutex.RUnlock()
-	b := DexAccounts.AllDexAccounts[token].Balances[provider]
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
+	b := dexState.AllDexAccounts[token].Balances[provider]
 	return b.CoinBalance, b.TokenBalance
 }
 
 // AllAccountsForTest is every stored account, sorted by address.
 func AllAccountsForTest() []Account {
-	AccountsRWMutex.RLock()
-	out := make([]Account, 0, len(Accounts.AllAccounts))
-	for _, a := range Accounts.AllAccounts {
+	accountsRWMutex.RLock()
+	out := make([]Account, 0, len(nativeAccounts.AllAccounts))
+	for _, a := range nativeAccounts.AllAccounts {
 		out = append(out, cloneAccount(a))
 	}
-	AccountsRWMutex.RUnlock()
+	accountsRWMutex.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Address[:], out[j].Address[:]) < 0 })
 	return out
 }
@@ -325,16 +311,16 @@ func AllAccountsForTest() []Account {
 // AllStakingEntriesForTest is every entry of delegated account n, sorted by
 // staker.
 func AllStakingEntriesForTest(n int) []StakingEntry {
-	StakingRWMutex.RLock()
+	stakingRWMutex.RLock()
 	var out []StakingEntry
-	if n >= 0 && n < len(StakingAccounts) {
-		for k, sa := range StakingAccounts[n].AllStakingAccounts {
+	if n >= 0 && n < len(stakingState) {
+		for k, sa := range stakingState[n].AllStakingAccounts {
 			e := entryFromOld(sa)
 			e.Staker = k
 			out = append(out, e)
 		}
 	}
-	StakingRWMutex.RUnlock()
+	stakingRWMutex.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Staker[:], out[j].Staker[:]) < 0 })
 	return out
 }
@@ -343,11 +329,11 @@ func AllStakingEntriesForTest(n int) []StakingEntry {
 // aggregates and every entry's five lock slices have one length. Task 26
 // replaces the body with the offline checker's invariants.
 func CheckInvariantsForTest() error {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	var staked int64
-	for n := range StakingAccounts {
-		for k, sa := range StakingAccounts[n].AllStakingAccounts {
+	for n := range stakingState {
+		for k, sa := range stakingState[n].AllStakingAccounts {
 			l := len(sa.LockedAmount)
 			if len(sa.ReleasePerBlock) != l || len(sa.LockedInitBlock) != l || len(sa.LockSender) != l || len(sa.LockSlots) != l {
 				return fmt.Errorf("entry %x of delegated account %d: lock slices have lengths %d/%d/%d/%d/%d",
@@ -356,7 +342,7 @@ func CheckInvariantsForTest() error {
 		}
 		d := delegatedLocked(n)
 		var sum int64
-		for _, sa := range StakingAccounts[n].AllStakingAccounts {
+		for _, sa := range stakingState[n].AllStakingAccounts {
 			sum += sa.StakedBalance
 		}
 		if sum != d.Total {
@@ -365,8 +351,8 @@ func CheckInvariantsForTest() error {
 		staked += d.Total
 	}
 	var walk int64
-	for n := range StakingAccounts {
-		for _, sa := range StakingAccounts[n].AllStakingAccounts {
+	for n := range stakingState {
+		for _, sa := range stakingState[n].AllStakingAccounts {
 			walk += sa.StakedBalance
 		}
 	}
@@ -378,7 +364,20 @@ func CheckInvariantsForTest() error {
 
 // PoolCountForTest is the number of stored DEX pools.
 func PoolCountForTest() int {
-	DexRWMutex.RLock()
-	defer DexRWMutex.RUnlock()
-	return len(DexAccounts.AllDexAccounts)
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
+	return len(dexState.AllDexAccounts)
+}
+
+// ReplaceLegacyStakersForTest installs raw legacy staking details for tests of
+// the pre-record root encoding. Clone each entry to isolate the fixture.
+func ReplaceLegacyStakersForTest(n int, entries []StakingAccount) {
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	records := make(map[[20]byte]StakingAccount, len(entries))
+	for _, sa := range entries {
+		records[sa.Address] = cloneStakingAccount(sa)
+	}
+	stakingState[n].AllStakingAccounts = records
+	BumpStakingGeneration()
 }

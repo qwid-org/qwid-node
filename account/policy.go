@@ -104,9 +104,9 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 	if err := PolicyShapeRefusal(delay, number, signers); err != nil {
 		return err
 	}
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc := Accounts.AllAccounts[addr]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc := nativeAccounts.AllAccounts[addr]
 	acc.Address = addr
 	if acc.PolicyInForce() {
 		return fmt.Errorf("account %x already has a policy in force and cannot be modified", addr)
@@ -117,7 +117,7 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 		acc.PendingMultiSignAddresses = append([][common.AddressLength]byte(nil), signers...)
 	}
 	acc.PolicyPendingHeight = height
-	Accounts.AllAccounts[addr] = acc
+	nativeAccounts.AllAccounts[addr] = acc
 	pendingPolicyIndexLocked()[addr] = struct{}{}
 	return nil
 }
@@ -126,14 +126,14 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 // reports whether there was one. An account with a policy in force has none
 // pending.
 func CancelPendingPolicy(addr [common.AddressLength]byte) bool {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc, ok := nativeAccounts.AllAccounts[addr]
 	if !ok || !acc.HasPendingPolicy() {
 		return false
 	}
 	acc.clearPendingPolicy()
-	Accounts.AllAccounts[addr] = acc
+	nativeAccounts.AllAccounts[addr] = acc
 	delete(pendingPolicyIndexLocked(), addr)
 	return true
 }
@@ -142,8 +142,8 @@ func CancelPendingPolicy(addr [common.AddressLength]byte) bool {
 // last waiting block is height (or earlier) takes force. Returns how many.
 // Walks only the accounts with a pending policy, in address order.
 func PromoteDuePolicies(height int64) int {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
 	return promoteDuePoliciesLocked(height)
 }
 
@@ -151,7 +151,7 @@ func promoteDuePoliciesLocked(height int64) int {
 	idx := pendingPolicyIndexLocked()
 	n := 0
 	for _, addr := range sortedPolicyAddrs(idx) {
-		acc, ok := Accounts.AllAccounts[addr]
+		acc, ok := nativeAccounts.AllAccounts[addr]
 		if !ok || !acc.HasPendingPolicy() {
 			delete(idx, addr)
 			continue
@@ -160,7 +160,7 @@ func promoteDuePoliciesLocked(height int64) int {
 			continue
 		}
 		acc.promotePendingPolicy()
-		Accounts.AllAccounts[addr] = acc
+		nativeAccounts.AllAccounts[addr] = acc
 		delete(idx, addr)
 		n++
 	}
@@ -177,15 +177,15 @@ func promoteDuePoliciesLocked(height int64) int {
 // when it took force at the end of an earlier block. Returns how many were
 // dropped. height is the break block's (for the log; nothing is promoted).
 func VoidPendingPolicies(height int64) int {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
 	idx := pendingPolicyIndexLocked()
 	n := 0
 	for _, addr := range sortedPolicyAddrs(idx) {
-		acc, ok := Accounts.AllAccounts[addr]
+		acc, ok := nativeAccounts.AllAccounts[addr]
 		if ok && acc.HasPendingPolicy() {
 			acc.clearPendingPolicy()
-			Accounts.AllAccounts[addr] = acc
+			nativeAccounts.AllAccounts[addr] = acc
 			n++
 		}
 		delete(idx, addr)
@@ -196,22 +196,22 @@ func VoidPendingPolicies(height int64) int {
 // The index of accounts with a pending policy, so the per-block step does
 // not walk every account. It is derived, node-local and never part of the
 // state root: a superset of the accounts with a pending policy in
-// Accounts.AllAccounts, kept by the setters above and rebuilt from the state
+// nativeAccounts.AllAccounts, kept by the setters above and rebuilt from the state
 // whenever that map is replaced (a snapshot load, a rewind or reset, a map
 // installed at start-up or by a test) - detected by the map's identity, and
 // done explicitly in LoadAccounts. The index holds the map it was built
 // from, so that map cannot be freed and its address reused by a new one:
-// comparing the two maps' identities is exact. Guarded by AccountsRWMutex.
+// comparing the two maps' identities is exact. Guarded by accountsRWMutex.
 var pendingPolicies struct {
 	of  map[[common.AddressLength]byte]Account
 	set map[[common.AddressLength]byte]struct{}
 }
 
 // pendingPolicyIndexLocked returns the index for the current account map,
-// rebuilding it when the map was replaced. The caller holds AccountsRWMutex
+// rebuilding it when the map was replaced. The caller holds accountsRWMutex
 // for writing.
 func pendingPolicyIndexLocked() map[[common.AddressLength]byte]struct{} {
-	if pendingPolicies.set == nil || !sameMap(pendingPolicies.of, Accounts.AllAccounts) {
+	if pendingPolicies.set == nil || !sameMap(pendingPolicies.of, nativeAccounts.AllAccounts) {
 		rebuildPendingPolicyIndexLocked()
 	}
 	return pendingPolicies.set
@@ -219,13 +219,13 @@ func pendingPolicyIndexLocked() map[[common.AddressLength]byte]struct{} {
 
 func rebuildPendingPolicyIndexLocked() {
 	set := map[[common.AddressLength]byte]struct{}{}
-	for addr, acc := range Accounts.AllAccounts {
+	for addr, acc := range nativeAccounts.AllAccounts {
 		if acc.HasPendingPolicy() {
 			set[addr] = struct{}{}
 		}
 	}
 	pendingPolicies.set = set
-	pendingPolicies.of = Accounts.AllAccounts
+	pendingPolicies.of = nativeAccounts.AllAccounts
 }
 
 // sameMap reports whether a and b are the same map (not equal contents).

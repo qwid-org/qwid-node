@@ -50,7 +50,7 @@ type StakingDetail struct {
 // (MinNumberOfBlocksInStake blocks below the parent, far inside the
 // retention; maturedStakeOf, and the state root via MaturityWindowDeposits),
 // so folding them changes no validation, and the totals a wallet shows stay exact because amounts and
-// rewards are summed, never dropped. Callers hold StakingRWMutex.
+// rewards are summed, never dropped. Callers hold stakingRWMutex.
 func pruneStakingDetails(acc *StakingAccount, height int64) {
 	cutoff := height - common.StakingDetailsRetentionBlocks
 	if cutoff <= 0 || acc.StakingDetails == nil {
@@ -241,8 +241,8 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	if !bytes.Equal(acc.Address[:], accb) {
 		copy(acc.Address[:], accb)
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	if amount < 0 {
 		return fmt.Errorf("staked amount has to be larger or equal than 0")
@@ -297,8 +297,8 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	copy(acc.Address[:], accb[:])
 	// Marked before the write: the first mark reads the parent's stakers.
 	markOperatorTouched(delegatedAccount)
-	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
-	StakingAccounts[delegatedAccount].StakeChangedAt = stakingTime
+	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
+	stakingState[delegatedAccount].StakeChangedAt = stakingTime
 	return nil
 }
 
@@ -419,9 +419,9 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 		amount int64
 	}
 	var credits []credit
-	StakingRWMutex.Lock()
-	for n := 1; n < len(StakingAccounts); n++ {
-		all := StakingAccounts[n].AllStakingAccounts
+	stakingRWMutex.Lock()
+	for n := 1; n < len(stakingState); n++ {
+		all := stakingState[n].AllStakingAccounts
 		changed := false
 		for _, address := range sortedStakerAddresses(all) {
 			sa := all[address]
@@ -468,7 +468,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 					sa.OperationalAccount = false
 					sa.OperationalSince = 0
 				}
-				StakingAccounts[n].StakeChangedAt = blockTime
+				stakingState[n].StakeChangedAt = blockTime
 			}
 			all[address] = sa
 		}
@@ -477,12 +477,12 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 		}
 	}
 	BumpStakingGeneration()
-	StakingRWMutex.Unlock()
+	stakingRWMutex.Unlock()
 
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
 	for _, c := range credits {
-		acc, ok := Accounts.AllAccounts[c.to]
+		acc, ok := nativeAccounts.AllAccounts[c.to]
 		if !ok {
 			acc = Account{
 				Address:               c.to,
@@ -498,7 +498,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			err = fmt.Errorf("the balance of %x saturated returning a voided lock of %d", c.to, c.amount)
 		}
 		acc.Balance = balance
-		Accounts.AllAccounts[c.to] = acc
+		nativeAccounts.AllAccounts[c.to] = acc
 	}
 	return touched, err
 }
@@ -582,9 +582,9 @@ func StakeChangeRefusal(staker [20]byte, n int, amount, height int64) error {
 // floored at zero PER STAKING ENTRY (AUD5-3E-1). Withdrawals count at once;
 // only fresh money waits.
 func MaturedStakeInDelegatedAccount(n int, height, window int64) int64 {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	return maturedStakeOf(&StakingAccounts, n, height, window)
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	return maturedStakeOf(&stakingState, n, height, window)
 }
 
 // maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s:
@@ -649,7 +649,7 @@ type HeightAmount struct {
 // positive deposits per height in the window blocks up to and including
 // height, by ascending height, heights without a positive deposit left out.
 // The state root commits to it (audit 2026-12-04 M9). The caller holds
-// StakingRWMutex.
+// stakingRWMutex.
 func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmount {
 	var out []HeightAmount
 	for h, details := range sa.StakingDetails {
@@ -670,8 +670,8 @@ func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime 
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in unstaking account")
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	if amount >= 0 {
 		return fmt.Errorf("unstaked amount has to be larger than 0")
@@ -714,8 +714,8 @@ func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime 
 
 	// Marked before the write: the first mark reads the parent's stakers.
 	markOperatorTouched(delegatedAccount)
-	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
-	StakingAccounts[delegatedAccount].StakeChangedAt = stakingTime
+	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
+	stakingState[delegatedAccount].StakeChangedAt = stakingTime
 	return nil
 }
 
@@ -727,8 +727,8 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in rewarding account")
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	if reward < 0 {
 		return fmt.Errorf("reward has to be larger than 0")
@@ -750,7 +750,7 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 	}
 	acc.StakingDetails[height] = append(acc.StakingDetails[height], sd)
 	pruneStakingDetails(&acc, height)
-	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
+	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }
 
@@ -760,8 +760,8 @@ func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64)
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in withdraw rewarding")
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	if amount >= 0 {
 		return fmt.Errorf("withdraw amount has to be larger than 0")
@@ -787,7 +787,7 @@ func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64)
 	acc.StakingDetails[height] = append(acc.StakingDetails[height], sd)
 	pruneStakingDetails(&acc, height)
 
-	StakingAccounts[delegatedAccount].AllStakingAccounts[acc.Address] = acc
+	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }
 
@@ -969,39 +969,39 @@ func (sa *StakingAccount) unmarshalLockRecords(buffer *bytes.Buffer) error {
 // GetRandCommit returns the RANDAO commitment of delegated account n and the
 // height of the block that made it (0: none).
 func GetRandCommit(n int) ([common.HashLength]byte, int64) {
-	if n <= 0 || n >= len(StakingAccounts) {
+	if n <= 0 || n >= len(stakingState) {
 		return [common.HashLength]byte{}, 0
 	}
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	return StakingAccounts[n].RandCommit, StakingAccounts[n].RandCommitHeight
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	return stakingState[n].RandCommit, stakingState[n].RandCommitHeight
 }
 
 // SetRandCommit records the RANDAO commitment the block at height made for
 // delegated account n, replacing the one that block revealed.
 func SetRandCommit(n int, commit [common.HashLength]byte, height int64) error {
-	if n <= 0 || n >= len(StakingAccounts) {
+	if n <= 0 || n >= len(stakingState) {
 		return fmt.Errorf("no delegated account %d for a RANDAO commitment", n)
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
-	StakingAccounts[n].RandCommit = commit
-	StakingAccounts[n].RandCommitHeight = height
+	stakingState[n].RandCommit = commit
+	stakingState[n].RandCommitHeight = height
 	return nil
 }
 
 // ClearRandCommit removes delegated account n's RANDAO commitment: its next
 // block reveals nothing. Called when a new operator is promoted.
 func ClearRandCommit(n int) {
-	if n <= 0 || n >= len(StakingAccounts) {
+	if n <= 0 || n >= len(stakingState) {
 		return
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
-	StakingAccounts[n].RandCommit = [common.HashLength]byte{}
-	StakingAccounts[n].RandCommitHeight = 0
+	stakingState[n].RandCommit = [common.HashLength]byte{}
+	stakingState[n].RandCommitHeight = 0
 }
 
 // getStakedInDelegatedAccount returns the staking accounts of n, the total
@@ -1011,8 +1011,8 @@ func ClearRandCommit(n int) {
 // may be 0 - an operator that left keeps operating until its change takes
 // effect (stage 2C).
 func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account) {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	newAccount := func(address [common.AddressLength]byte, balance int64) Account {
 		return Account{
 			Balance:               balance,
@@ -1022,29 +1022,29 @@ func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 			TransactionsRecipient: make([]common.Hash, 0),
 		}
 	}
-	if n < 0 || n >= len(StakingAccounts) {
+	if n < 0 || n >= len(stakingState) {
 		return []Account{}, 0, newAccount([common.AddressLength]byte{}, 0)
 	}
-	op := operatorAt(&StakingAccounts[n], height)
+	op := operatorAt(&stakingState[n], height)
 	sum := int64(0)
 	accs := []Account{}
-	for _, sa := range StakingAccounts[n].AllStakingAccounts {
+	for _, sa := range stakingState[n].AllStakingAccounts {
 		sum += sa.StakedBalance
 		accs = append(accs, newAccount(sa.Address, sa.StakedBalance))
 	}
-	return accs, sum, newAccount(op, StakingAccounts[n].AllStakingAccounts[op].StakedBalance)
+	return accs, sum, newAccount(op, stakingState[n].AllStakingAccounts[op].StakedBalance)
 }
 
 // stakedInDelegatedAccount is the total staked in delegated account n, for
 // readers that weigh by stake and need no operator (price weight).
 func stakedInDelegatedAccount(n int) int64 {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	if n < 0 || n >= len(StakingAccounts) {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	if n < 0 || n >= len(stakingState) {
 		return 0
 	}
 	sum := int64(0)
-	for _, sa := range StakingAccounts[n].AllStakingAccounts {
+	for _, sa := range stakingState[n].AllStakingAccounts {
 		sum += sa.StakedBalance
 	}
 	return sum

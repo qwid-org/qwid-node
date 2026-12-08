@@ -92,9 +92,9 @@ func (a *Account) SetOpeningSpare(spare common.Address) {
 // same spare - maturing after RecoveryCommitMaturityBlocks and voided by a
 // break before then, like every change.
 func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64) error {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc, ok := nativeAccounts.AllAccounts[addr]
 	if !ok {
 		return fmt.Errorf("no account %x to open", addr)
 	}
@@ -102,7 +102,7 @@ func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height in
 	if c != zeroCommit {
 		acc.SetCommitments(spare, c, height, false)
 	}
-	Accounts.AllAccounts[addr] = acc
+	nativeAccounts.AllAccounts[addr] = acc
 	return nil
 }
 
@@ -117,26 +117,26 @@ func (a *Account) ConsumeRecoveryCommit(next [common.AddressLength]byte) {
 }
 
 func SetAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64, opening bool) error {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc, ok := nativeAccounts.AllAccounts[addr]
 	if !ok {
 		return fmt.Errorf("no account %x to set commitments on", addr)
 	}
 	acc.SetCommitments(spare, c, height, opening)
-	Accounts.AllAccounts[addr] = acc
+	nativeAccounts.AllAccounts[addr] = acc
 	return nil
 }
 
 func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte) error {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc, ok := nativeAccounts.AllAccounts[addr]
 	if !ok {
 		return fmt.Errorf("no account %x to consume a recovery commitment of", addr)
 	}
 	acc.ConsumeRecoveryCommit(next)
-	Accounts.AllAccounts[addr] = acc
+	nativeAccounts.AllAccounts[addr] = acc
 	return nil
 }
 
@@ -145,10 +145,10 @@ func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte) error {
 // a key of that scheme, so only those that matured before the break survive
 // (promoted); the rest are dropped. Returns how many accounts lost some.
 func VoidPendingRecoveryCommits(height int64) int {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
 	dropped := 0
-	for k, acc := range Accounts.AllAccounts {
+	for k, acc := range nativeAccounts.AllAccounts {
 		if acc.RecoveryPendingCommit == zeroCommit && acc.SparePendingCommit == zeroCommit {
 			continue
 		}
@@ -157,7 +157,7 @@ func VoidPendingRecoveryCommits(height int64) int {
 			dropped++
 			acc.RecoveryPendingCommit, acc.SparePendingCommit, acc.RecoveryPendingHeight = zeroCommit, zeroCommit, 0
 		}
-		Accounts.AllAccounts[k] = acc
+		nativeAccounts.AllAccounts[k] = acc
 	}
 	return dropped
 }
@@ -178,7 +178,7 @@ func sortedBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 }
 
 // SortRecoveryBindKeys is for the state root, which walks binds in a fixed
-// order while already holding AccountsRWMutex - so it takes no lock itself
+// order while already holding accountsRWMutex - so it takes no lock itself
 // (a nested RLock deadlocks behind a waiting writer).
 func SortRecoveryBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 	return sortedBindKeys(m)
@@ -187,39 +187,39 @@ func SortRecoveryBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 // AddRecoveryBind keeps the FIRST bind per key (identity, tag, payload):
 // repeating a bind neither refreshes its expiry nor makes it look younger.
 func AddRecoveryBind(key [32]byte, b RecoveryBind) bool {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	if Accounts.RecoveryBinds == nil {
-		Accounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	if nativeAccounts.RecoveryBinds == nil {
+		nativeAccounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
 	}
-	if _, exists := Accounts.RecoveryBinds[key]; exists {
+	if _, exists := nativeAccounts.RecoveryBinds[key]; exists {
 		return false
 	}
-	Accounts.RecoveryBinds[key] = b
+	nativeAccounts.RecoveryBinds[key] = b
 	return true
 }
 
 func GetRecoveryBind(key [32]byte) (RecoveryBind, bool) {
-	AccountsRWMutex.RLock()
-	defer AccountsRWMutex.RUnlock()
-	b, ok := Accounts.RecoveryBinds[key]
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	b, ok := nativeAccounts.RecoveryBinds[key]
 	return b, ok
 }
 
 func DeleteRecoveryBind(key [32]byte) {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	delete(Accounts.RecoveryBinds, key)
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	delete(nativeAccounts.RecoveryBinds, key)
 }
 
 // PruneRecoveryBinds bounds the store: binds cost a fee, and expire.
 func PruneRecoveryBinds(height int64) int {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
 	n := 0
-	for k, b := range Accounts.RecoveryBinds {
+	for k, b := range nativeAccounts.RecoveryBinds {
 		if height > b.Height+common.RecoveryBindExpiryBlocks {
-			delete(Accounts.RecoveryBinds, k)
+			delete(nativeAccounts.RecoveryBinds, k)
 			n++
 		}
 	}

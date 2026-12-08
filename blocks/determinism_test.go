@@ -11,7 +11,6 @@ package blocks
 import (
 	"bytes"
 	"reflect"
-	"sort"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -25,66 +24,26 @@ import (
 // and every DEX account, each as its own marshal. The map-iteration order of
 // the aggregate Marshal() is not deterministic (no post-state root is
 // committed), so we sort keys here to compare STATE, not wire bytes.
-//
-// 3F: stays on the maps - no hook enumerates the DEX accounts (pools and
-// provider balances) or the raw staking details, and the state it dumps is the
-// whole of what the replay tests compare. Replaced by a store walk in Task 23.
 func canonicalState() []byte {
 	var buf bytes.Buffer
-
-	// Accounts
-	account.AccountsRWMutex.RLock()
-	addrs := make([]string, 0, len(account.Accounts.AllAccounts))
-	accs := make(map[string]account.Account, len(account.Accounts.AllAccounts))
-	for a, acc := range account.Accounts.AllAccounts {
-		key := string(a[:])
-		addrs = append(addrs, key)
-		accs[key] = acc
-	}
-	account.AccountsRWMutex.RUnlock()
-	sort.Strings(addrs)
-	for _, key := range addrs {
-		buf.WriteString(key)
-		buf.Write(accs[key].Marshal())
+	for _, a := range account.RootAccounts() {
+		buf.Write(a.Address[:])
+		buf.Write(a.Marshal())
 		buf.WriteByte('|')
 	}
-
-	// Staking accounts
-	account.StakingRWMutex.RLock()
-	for id := range account.StakingAccounts {
-		stAddrs := make([]string, 0, len(account.StakingAccounts[id].AllStakingAccounts))
-		stMap := make(map[string]account.StakingAccount, len(account.StakingAccounts[id].AllStakingAccounts))
-		for a, sa := range account.StakingAccounts[id].AllStakingAccounts {
-			key := string(a[:])
-			stAddrs = append(stAddrs, key)
-			stMap[key] = sa
-		}
-		sort.Strings(stAddrs)
-		for _, key := range stAddrs {
+	for _, group := range account.RootStaking() {
+		for _, sa := range group.Entries {
 			buf.WriteByte('#')
-			buf.WriteByte(byte(id))
-			buf.WriteString(key)
-			buf.Write(stMap[key].Marshal())
+			buf.WriteByte(byte(group.ID))
+			buf.Write(sa.Address[:])
+			buf.Write(sa.Marshal())
 			buf.WriteByte('|')
 		}
 	}
-	account.StakingRWMutex.RUnlock()
-
-	// DEX accounts
-	account.DexRWMutex.RLock()
-	dAddrs := make([]string, 0, len(account.DexAccounts.AllDexAccounts))
-	dMap := make(map[string]account.DexAccount, len(account.DexAccounts.AllDexAccounts))
-	for a, da := range account.DexAccounts.AllDexAccounts {
-		key := string(a[:])
-		dAddrs = append(dAddrs, key)
-		dMap[key] = da
-	}
-	account.DexRWMutex.RUnlock()
-	sort.Strings(dAddrs)
-	for _, key := range dAddrs {
+	for _, d := range account.RootDex() {
 		buf.WriteByte('$')
-		buf.WriteString(key)
-		buf.Write(dMap[key].Marshal())
+		buf.Write(d.Token[:])
+		buf.Write(d.Pool.Marshal())
 		buf.WriteByte('|')
 	}
 

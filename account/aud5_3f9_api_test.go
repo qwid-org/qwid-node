@@ -3,6 +3,7 @@ package account
 import (
 	"errors"
 	"math/rand"
+	"reflect"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -90,5 +91,64 @@ func TestStakingOfLockedAtNextHeight(t *testing.T) {
 	positions := StakingOf(staker)
 	if len(positions) != 1 || positions[0].Locked != 15 {
 		t.Fatalf("at tip 12, want 15 locked at height 13, got %+v", positions)
+	}
+}
+
+func TestAPIWrappersEqualOldFunctions(t *testing.T) {
+	t.Cleanup(SnapshotStateForTest())
+	type observation struct {
+		err       string
+		accounts  []Account
+		entries   []StakingEntry
+		delegated Delegated
+	}
+	run := func(reference bool) []observation {
+		ResetStateForTest()
+		r := rand.New(rand.NewSource(903))
+		out := make([]observation, 500)
+		for i := range out {
+			owner := [20]byte{byte(1 + r.Intn(7))}
+			sender := [20]byte{byte(11 + r.Intn(7))}
+			amount := int64(r.Intn(1000) + 1)
+			height := int64(40 + i)
+			blockTime := 10 * height
+			kind := r.Intn(3)
+			operational := kind != 2 && r.Intn(2) == 0
+			locked, release := int64(0), int64(0)
+			payer := owner
+			mask := byte(0)
+			if kind != 0 {
+				locked = amount
+				release = amount
+				mask = byte(1 + r.Intn(3))
+			}
+			if kind == 2 {
+				payer = sender
+			}
+			var err error
+			switch {
+			case reference:
+				err = stake(owner[:], amount, height, blockTime, 1, operational, locked, release, kind == 2, payer, mask)
+			case kind == 0:
+				err = Stake(owner, 1, amount, height, blockTime, operational)
+			case kind == 1:
+				err = StakeLocked(owner, 1, amount, locked, release, height, blockTime, operational, mask)
+			default:
+				err = StakeLockedFor(owner, sender, 1, amount, locked, release, height, blockTime, mask)
+			}
+			if err != nil {
+				out[i].err = err.Error()
+			}
+			out[i].accounts = AllAccountsForTest()
+			out[i].entries = AllStakingEntriesForTest(1)
+			out[i].delegated = GetDelegated(1)
+		}
+		return out
+	}
+	want, got := run(true), run(false)
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Fatalf("step %d differs from legacy stake", i)
+		}
 	}
 }

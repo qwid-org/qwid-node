@@ -8,7 +8,7 @@ import (
 )
 
 // StakingSnapshot is a stored staking checkpoint read WITHOUT touching the live
-// state (StakingAccounts), so a node can judge a block on another branch
+// state (stakingState), so a node can judge a block on another branch
 // against the stake of that block's parent while its own chain stays where it
 // is (audit 2026-12-04 H2: the pre-rewind gate). It answers the producer
 // eligibility questions block validation asks of the live state.

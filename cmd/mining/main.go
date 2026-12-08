@@ -124,7 +124,7 @@ func main() {
 		// consensus state: ComputeStateRoot hashes every entry, zero or not,
 		// so each node's state after genesis depended on its own wallet and
 		// a second node rejected block 1 ("state root does not match").
-		account.Accounts = account.AccountsType{AllAccounts: map[[20]byte]account.Account{}}
+		account.InitEmptyNativeState()
 		err = account.StoreAccounts(0)
 		if err != nil {
 			logger.GetLogger().Fatal("Failed to store accounts:", err)
@@ -132,8 +132,6 @@ func main() {
 
 		// Initialize DEX accounts
 		logger.GetLogger().Println("Initializing DEX accounts...")
-		allDexAccounts := map[[20]byte]account.DexAccount{}
-		account.DexAccounts = account.DexAccountsType{AllDexAccounts: allDexAccounts}
 		err = account.StoreDexAccounts(0)
 		if err != nil {
 			logger.GetLogger().Fatal("Failed to store DEX accounts:", err)
@@ -141,10 +139,6 @@ func main() {
 
 		// Initialize staking accounts
 		logger.GetLogger().Println("Setting up staking accounts...")
-		for i := 1; i < 256; i++ {
-			account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-		}
-		account.BumpStakingGeneration()
 		err = account.StoreStakingAccounts(0)
 		if err != nil {
 			logger.GetLogger().Fatal("Failed to store staking accounts:", err)
@@ -410,10 +404,8 @@ func warnIfNotOperator() {
 		return
 	}
 	next := common.GetHeight() + 1
-	account.StakingRWMutex.RLock()
-	op, ok := account.OperatorOfLocked(n, next)
-	pending, from, hasPending := account.PendingOperatorOfLocked(n)
-	account.StakingRWMutex.RUnlock()
+	op, ok := account.OperatorOf(n, next)
+	pending, from, hasPending := account.PendingOperatorOf(n)
 	if msg := operatorMismatch(n, w.MainAddress.ByteValue, op, ok, common.GetHeight()); msg != "" {
 		logger.GetLogger().Println(msg)
 	}

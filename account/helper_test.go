@@ -130,8 +130,8 @@ func TestStakingRWMutex(t *testing.T) {
 		// Multiple readers
 		for i := 0; i < 10; i++ {
 			go func() {
-				StakingRWMutex.RLock()
-				StakingRWMutex.RUnlock()
+				stakingRWMutex.RLock()
+				stakingRWMutex.RUnlock()
 				done <- true
 			}()
 		}
@@ -139,8 +139,8 @@ func TestStakingRWMutex(t *testing.T) {
 		// Multiple writers
 		for i := 0; i < 10; i++ {
 			go func() {
-				StakingRWMutex.Lock()
-				StakingRWMutex.Unlock()
+				stakingRWMutex.Lock()
+				stakingRWMutex.Unlock()
 				done <- true
 			}()
 		}

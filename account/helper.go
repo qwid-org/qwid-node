@@ -17,7 +17,7 @@ func Int64toFloat64ByDecimals(value int64, decimals uint8) float64 {
 	return float64(value) * math.Pow10(-int(decimals))
 }
 
-var StakingRWMutex sync.RWMutex
+var stakingRWMutex sync.RWMutex
 
 func IntDelegatedAccountFromAddress(a common.Address) (int, error) {
 	n := binary.BigEndian.Uint16(a.GetBytes())

@@ -107,7 +107,7 @@ func TestStakingDelayStillEnforcedAfterStateReload(t *testing.T) {
 	assert.NoError(t, reloaded.Unmarshal(stored.Marshal()))
 	key := [common.AddressLength]byte{}
 	copy(key[:], addr)
-	StakingAccounts[delegated].AllStakingAccounts[key] = reloaded
+	stakingState[delegated].AllStakingAccounts[key] = reloaded
 
 	assert.Equal(t, stakeHeight, reloaded.LastStakeHeight,
 		"the reloaded account must remember when it last staked")

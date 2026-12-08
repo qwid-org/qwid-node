@@ -21,9 +21,9 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 	if n < 1 || n > 255 || limit <= 0 {
 		return nil
 	}
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	records := StakingAccounts[n].AllStakingAccounts
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	records := stakingState[n].AllStakingAccounts
 	var keys [][20]byte
 	for k := range records {
 		if after == ([20]byte{}) || bytes.Compare(k[:], after[:]) > 0 {
@@ -43,11 +43,11 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 // StakingOf reads every position at one height under the staking read lock.
 func StakingOf(staker [20]byte) []StakingPosition {
 	h := common.GetHeight() + 1
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	var out []StakingPosition
-	for n := 1; n < len(StakingAccounts); n++ {
-		if sa, ok := StakingAccounts[n].AllStakingAccounts[staker]; ok {
+	for n := 1; n < len(stakingState); n++ {
+		if sa, ok := stakingState[n].AllStakingAccounts[staker]; ok {
 			e := entryFromOld(sa)
 			e.Staker = staker
 			out = append(out, StakingPosition{ID: n, Entry: e, Locked: e.LockedTotal(h)})
@@ -68,6 +68,9 @@ func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime 
 	if n < 1 || n > 255 || amount < 0 || locked < 0 || locked > amount || release < 0 {
 		return fmt.Errorf("invalid genesis stake in delegated account %d", n)
 	}
+	if err := LockScheduleRefusal(locked, release); err != nil {
+		return err
+	}
 	sa := StakingAccount{
 		Address: staker, DelegatedAccount: common.GetDelegatedAccountAddress(int16(n)).ByteValue,
 		StakedBalance: amount, OperationalAccount: operational, OperationalSince: blockTime,
@@ -80,9 +83,9 @@ func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime 
 		sa.LockSender = []common.Address{{ByteValue: staker}}
 		sa.LockSlots = []byte{0}
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
-	record := &StakingAccounts[n]
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	record := &stakingState[n]
 	if record.AllStakingAccounts == nil {
 		record.AllStakingAccounts = make(map[[20]byte]StakingAccount)
 	}
@@ -90,4 +93,41 @@ func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime 
 	record.StakeChangedAt = blockTime
 	BumpStakingGeneration()
 	return nil
+}
+
+// DelegatedAccounts snapshots the validator aggregates for a single RPC reply.
+func DelegatedAccounts() [256]Delegated {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	var records [256]Delegated
+	for i := range records {
+		records[i] = delegatedLocked(i)
+	}
+	return records
+}
+
+// LegacyStakingReply produces the STAK or ACCS payload until the staking RPC
+// format changes. A negative id selects all entries with stake or rewards.
+func LegacyStakingReply(staker [20]byte, n int, height int64) []byte {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	payload := func(sa StakingAccount) []byte {
+		return append(sa.Marshal(), common.GetByteInt64(sa.lockedTotal(height))...)
+	}
+	if n >= 0 && n < len(stakingState) {
+		return payload(stakingState[n].AllStakingAccounts[staker])
+	}
+	if n != -1 {
+		return nil
+	}
+	var entries []byte
+	var count int32
+	for i := 1; i < len(stakingState); i++ {
+		sa := stakingState[i].AllStakingAccounts[staker]
+		if sa.StakedBalance > 0 || sa.StakingRewards > 0 {
+			entries = append(entries, common.BytesToLenAndBytes(payload(sa))...)
+			count++
+		}
+	}
+	return append(common.GetByteInt32(count), entries...)
 }

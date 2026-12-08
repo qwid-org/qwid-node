@@ -33,12 +33,12 @@ func cloneAccount(a Account) Account {
 // GetAccount is the stored account at addr with today's promoteMatured(height)
 // applied to the COPY; the default account with Address = addr if absent.
 func GetAccount(addr [common.AddressLength]byte, height int64) Account {
-	AccountsRWMutex.RLock()
-	a, ok := Accounts.AllAccounts[addr]
+	accountsRWMutex.RLock()
+	a, ok := nativeAccounts.AllAccounts[addr]
 	if ok {
 		a = cloneAccount(a)
 	}
-	AccountsRWMutex.RUnlock()
+	accountsRWMutex.RUnlock()
 	if !ok {
 		return Account{Address: addr}
 	}
@@ -92,12 +92,12 @@ const testDepositSpan = 37
 // GetStakingEntry is the entry of staker in delegated account n; the default
 // (Staker set) if absent.
 func GetStakingEntry(n int, staker [common.AddressLength]byte) StakingEntry {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	if n < 0 || n >= len(StakingAccounts) {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	if n < 0 || n >= len(stakingState) {
 		return StakingEntry{Staker: staker}
 	}
-	sa, ok := StakingAccounts[n].AllStakingAccounts[staker]
+	sa, ok := stakingState[n].AllStakingAccounts[staker]
 	if !ok {
 		return StakingEntry{Staker: staker}
 	}
@@ -108,16 +108,16 @@ func GetStakingEntry(n int, staker [common.AddressLength]byte) StakingEntry {
 // a walk of its entries (Stakers counts the entries holding stake), Schedule
 // empty until Task 15.
 func GetDelegated(n int) Delegated {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	return delegatedLocked(n)
 }
 
 func delegatedLocked(n int) Delegated {
-	if n < 0 || n >= len(StakingAccounts) {
+	if n < 0 || n >= len(stakingState) {
 		return Delegated{}
 	}
-	t := &StakingAccounts[n]
+	t := &stakingState[n]
 	d := Delegated{
 		StakeChangedAt:   t.StakeChangedAt,
 		Operator:         t.Operator,
@@ -139,27 +139,27 @@ func delegatedLocked(n int) Delegated {
 // account, the staked balances and the staking rewards.
 func Totals() SupplyTotals {
 	var s SupplyTotals
-	AccountsRWMutex.RLock()
-	for _, acc := range Accounts.AllAccounts {
+	accountsRWMutex.RLock()
+	for _, acc := range nativeAccounts.AllAccounts {
 		s.Balances += acc.Balance
 	}
-	AccountsRWMutex.RUnlock()
-	StakingRWMutex.RLock()
-	for i := range StakingAccounts {
-		for _, acc := range StakingAccounts[i].AllStakingAccounts {
+	accountsRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	for i := range stakingState {
+		for _, acc := range stakingState[i].AllStakingAccounts {
 			s.Staked += acc.StakedBalance
 			s.Rewards += acc.StakingRewards
 		}
 	}
-	StakingRWMutex.RUnlock()
+	stakingRWMutex.RUnlock()
 	return s
 }
 
 // GetPool is the DEX pool of token; TotalShares is 0 until Task 20.
 func GetPool(token [common.AddressLength]byte) Pool {
-	DexRWMutex.RLock()
-	defer DexRWMutex.RUnlock()
-	d := DexAccounts.AllDexAccounts[token]
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
+	d := dexState.AllDexAccounts[token]
 	return Pool{CoinPool: d.CoinPool, TokenPool: d.TokenPool}
 }
 

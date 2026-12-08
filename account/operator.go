@@ -16,7 +16,7 @@ import (
 // the block being applied changed - a stake, an unstake or a lock (own or
 // third-party). Only these are recorded at the end of the block
 // (RecordTouchedOperatorCandidates): between triggers the stored values
-// stand, so every node and every snapshot agree. Guarded by StakingRWMutex.
+// stand, so every node and every snapshot agree. Guarded by stakingRWMutex.
 var operatorTouched [256]bool
 
 // stakersBefore[n] is, for an account marked in the block being applied, the
@@ -25,10 +25,10 @@ var operatorTouched [256]bool
 // own" is judged on it (recordOperatorCandidate), so stake someone else puts
 // in during the same block - a front-run of the candidate's first stake -
 // cannot turn a fresh account's first operator into a day's wait. Guarded by
-// StakingRWMutex.
+// stakingRWMutex.
 var stakersBefore [256]map[[common.AddressLength]byte]bool
 
-// markOperatorTouched marks n. The caller holds StakingRWMutex for writing
+// markOperatorTouched marks n. The caller holds stakingRWMutex for writing
 // and calls it BEFORE writing its change to n's entries, and only once the
 // change can no longer fail: the first mark of n in a block takes the
 // parent's stakers from the entries as they still are.
@@ -38,7 +38,7 @@ func markOperatorTouched(n int) {
 	}
 	if !operatorTouched[n] {
 		before := map[[common.AddressLength]byte]bool{}
-		for address, staking := range StakingAccounts[n].AllStakingAccounts {
+		for address, staking := range stakingState[n].AllStakingAccounts {
 			if staking.StakedBalance != 0 {
 				before[address] = true
 			}
@@ -52,8 +52,8 @@ func markOperatorTouched(n int) {
 // calls it before the block's first transaction, so a block that failed
 // half-way leaves no mark behind.
 func ResetOperatorTriggers() {
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	operatorTouched = [256]bool{}
 	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
@@ -63,12 +63,12 @@ func ResetOperatorTriggers() {
 // account the block at height touched (RecordOperatorCandidate) and clears
 // the marks.
 func RecordTouchedOperatorCandidates(height int64) {
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	for n := 1; n < len(operatorTouched); n++ {
 		if operatorTouched[n] {
-			recordOperatorCandidate(&StakingAccounts[n], height, stakersBefore[n])
+			recordOperatorCandidate(&stakingState[n], height, stakersBefore[n])
 		}
 	}
 	operatorTouched = [256]bool{}
@@ -96,13 +96,13 @@ func RecordTouchedOperatorCandidates(height int64) {
 // operator taking it at once would command the delegators' matured stake -
 // reward share, proofs, vote weight - from the next block.
 func RecordOperatorCandidate(n int, height int64) {
-	if n <= 0 || n >= len(StakingAccounts) {
+	if n <= 0 || n >= len(stakingState) {
 		return
 	}
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
-	recordOperatorCandidate(&StakingAccounts[n], height, nil)
+	recordOperatorCandidate(&stakingState[n], height, nil)
 }
 
 // recordOperatorCandidate: before is the account's stakers before the block
@@ -159,13 +159,13 @@ func (t *StakingAccountsType) hasPendingOperator() bool {
 // It returns the delegated accounts promoted (stage 2C hook: Task 4 clears
 // their RANDAO commitment here).
 func PromoteDueOperators(height int64) []int {
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	var promoted []int
 	var none [common.AddressLength]byte
-	for n := 1; n < len(StakingAccounts); n++ {
-		t := &StakingAccounts[n]
+	for n := 1; n < len(stakingState); n++ {
+		t := &stakingState[n]
 		if !t.hasPendingOperator() || t.PendingSince+common.OperatorChangeDelayBlocks-1 > height {
 			continue
 		}
@@ -184,12 +184,12 @@ func PromoteDueOperators(height int64) []int {
 // been promoted at the end of this block is not (spec section 1, "Scheme
 // break").
 func RestartPendingOperatorChanges(height int64) int {
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	restarted := 0
-	for n := 1; n < len(StakingAccounts); n++ {
-		t := &StakingAccounts[n]
+	for n := 1; n < len(stakingState); n++ {
+		t := &stakingState[n]
 		if t.hasPendingOperator() {
 			t.PendingSince = height
 			restarted++
@@ -216,12 +216,12 @@ func RestartPendingOperatorChanges(height int64) int {
 // below the state's own are not history: the answer is the stored operator
 // (or the pending one, if already due by then), not who operated that block.
 func OperatorAt(n int, height int64) common.Address {
-	if n <= 0 || n >= len(StakingAccounts) {
+	if n <= 0 || n >= len(stakingState) {
 		return common.Address{}
 	}
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	return common.Address{ByteValue: operatorAt(&StakingAccounts[n], height)}
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	return common.Address{ByteValue: operatorAt(&stakingState[n], height)}
 }
 
 func operatorAt(t *StakingAccountsType, height int64) [common.AddressLength]byte {
@@ -231,15 +231,17 @@ func operatorAt(t *StakingAccountsType, height int64) [common.AddressLength]byte
 	return t.Operator
 }
 
-// PendingOperatorOfLocked is the recorded change of delegated account n - the
+// PendingOperatorOf is the recorded change of delegated account n - the
 // operator to be and the height of the first block it operates - for
 // display (RPC VALS). ok is false when nothing is pending. The caller holds
-// StakingRWMutex.
-func PendingOperatorOfLocked(n int) (pending [common.AddressLength]byte, effective int64, ok bool) {
-	if n <= 0 || n >= len(StakingAccounts) {
+// stakingRWMutex.
+func PendingOperatorOf(n int) (pending [common.AddressLength]byte, effective int64, ok bool) {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	if n <= 0 || n >= len(stakingState) {
 		return pending, 0, false
 	}
-	t := &StakingAccounts[n]
+	t := &stakingState[n]
 	if !t.hasPendingOperator() {
 		return pending, 0, false
 	}

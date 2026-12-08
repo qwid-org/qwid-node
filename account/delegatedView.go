@@ -44,8 +44,8 @@ var viewsBuilt atomic.Int64
 func ViewsBuiltForTest() int64 { return viewsBuilt.Load() }
 
 // stakingGeneration moves whenever the live staking state may have changed:
-// every mutation under StakingRWMutex's write lock (bumped before the lock is
-// released) and every wholesale replacement of StakingAccounts (snapshot
+// every mutation under stakingRWMutex's write lock (bumped before the lock is
+// released) and every wholesale replacement of stakingState (snapshot
 // load, rewind, start-up, genesis). A view memoised on (height, generation)
 // is current while the generation stands.
 var stakingGeneration atomic.Uint64
@@ -54,7 +54,7 @@ var stakingGeneration atomic.Uint64
 func StakingGeneration() uint64 { return stakingGeneration.Load() }
 
 // BumpStakingGeneration marks the live staking state as changed. Code that
-// writes StakingAccounts outside this package (genesis, start-up, test
+// writes stakingState outside this package (genesis, start-up, test
 // fixtures) calls it after its write.
 func BumpStakingGeneration() { stakingGeneration.Add(1) }
 
@@ -64,7 +64,7 @@ func BumpStakingGeneration() { stakingGeneration.Add(1) }
 // every account - all 256 totals, id 0 included, ordered by total
 // descending, then StakeChangedAt ascending, then id ascending, the order
 // the former eligibleOperatorOf compared in. For the live state the caller holds
-// StakingRWMutex (read).
+// stakingRWMutex (read).
 func NewDelegatedView(s *[256]StakingAccountsType, height int64) *DelegatedView {
 	viewsBuilt.Add(1)
 	v := &DelegatedView{height: height}
@@ -117,9 +117,9 @@ func NewDelegatedView(s *[256]StakingAccountsType, height int64) *DelegatedView 
 
 // LiveView is the view of the live staking state for the block at height.
 func LiveView(height int64) *DelegatedView {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	return NewDelegatedView(&StakingAccounts, height)
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	return NewDelegatedView(&stakingState, height)
 }
 
 func inView(n int) bool { return n > 0 && n < 256 }

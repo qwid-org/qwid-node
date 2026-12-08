@@ -18,14 +18,14 @@ func withStakingTestDB(t *testing.T) {
 		t.Skipf("RocksDB unavailable: %v", err)
 	}
 	savedDB := database.MainDB
-	savedStaking := StakingAccounts
+	savedStaking := stakingState
 	database.MainDB = pdb
 	t.Cleanup(func() {
 		pdb.Close()
 		database.MainDB = savedDB
-		StakingAccounts = savedStaking
+		stakingState = savedStaking
 	})
-	StakingAccounts = [256]StakingAccountsType{}
+	stakingState = [256]StakingAccountsType{}
 }
 
 func stakingSeedShards(seed byte) {
@@ -34,7 +34,7 @@ func stakingSeedShards(seed byte) {
 		for j := range addr {
 			addr[j] = seed + byte(i) + byte(j)
 		}
-		StakingAccounts[i] = StakingAccountsType{
+		stakingState[i] = StakingAccountsType{
 			AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{
 				addr: {StakedBalance: int64(1000 + i), DelegatedAccount: addr, Address: addr},
 			},
@@ -56,17 +56,17 @@ func TestQWID15_CompleteCheckpointRoundTrips(t *testing.T) {
 		t.Fatal("complete checkpoint should be reported stored")
 	}
 
-	StakingAccounts = [256]StakingAccountsType{}
+	stakingState = [256]StakingAccountsType{}
 	if err := LoadStakingAccounts(7); err != nil {
 		t.Fatalf("load of complete checkpoint failed: %v", err)
 	}
 	// Spot-check a few shards decoded with their data.
 	for _, i := range []int{0, 1, 128, 255} {
-		if StakingAccounts[i].StakeChangedAt != int64(i) {
-			t.Errorf("shard %d: StakeChangedAt=%d, want %d", i, StakingAccounts[i].StakeChangedAt, i)
+		if stakingState[i].StakeChangedAt != int64(i) {
+			t.Errorf("shard %d: StakeChangedAt=%d, want %d", i, stakingState[i].StakeChangedAt, i)
 		}
-		if len(StakingAccounts[i].AllStakingAccounts) != 1 {
-			t.Errorf("shard %d: expected 1 staking account, got %d", i, len(StakingAccounts[i].AllStakingAccounts))
+		if len(stakingState[i].AllStakingAccounts) != 1 {
+			t.Errorf("shard %d: expected 1 staking account, got %d", i, len(stakingState[i].AllStakingAccounts))
 		}
 	}
 }
@@ -83,7 +83,7 @@ func TestQWID15_PartialCheckpointNotReportedComplete(t *testing.T) {
 	hb := common.GetByteInt64(9)
 	prefix := append(common.StakingAccountsDBPrefix[:], hb...)
 	prefix = append(prefix, byte(1))
-	if err := database.MainDB.Put(prefix, StakingAccounts[1].Marshal()); err != nil {
+	if err := database.MainDB.Put(prefix, stakingState[1].Marshal()); err != nil {
 		t.Fatalf("seed shard put failed: %v", err)
 	}
 

@@ -17,8 +17,8 @@ type AccountsType struct {
 	Height        int64                     `json:"height"`
 }
 
-var Accounts AccountsType
-var AccountsRWMutex sync.RWMutex
+var nativeAccounts AccountsType
+var accountsRWMutex sync.RWMutex
 
 // AddTransactionsSender records hashTxn as the sender's next history entry.
 // The hash goes to the DB index at the account's current sequence number; the
@@ -26,9 +26,9 @@ var AccountsRWMutex sync.RWMutex
 // counter moves only after the index write succeeded - on failure the entry is
 // re-written when the transaction is re-applied.
 func AddTransactionsSender(address [common.AddressLength]byte, hashTxn common.Hash) {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, isOK := Accounts.AllAccounts[address]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc, isOK := nativeAccounts.AllAccounts[address]
 	if !isOK {
 		// Create new account
 		acc = Account{
@@ -42,14 +42,14 @@ func AddTransactionsSender(address [common.AddressLength]byte, hashTxn common.Ha
 	} else {
 		acc.SentCount++
 	}
-	Accounts.AllAccounts[address] = acc
+	nativeAccounts.AllAccounts[address] = acc
 }
 
 // AddTransactionsRecipient is AddTransactionsSender for the receiving side.
 func AddTransactionsRecipient(address [common.AddressLength]byte, hashTxn common.Hash) {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, isOK := Accounts.AllAccounts[address]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc, isOK := nativeAccounts.AllAccounts[address]
 	if !isOK {
 		// Create new account for recipient
 		acc = Account{
@@ -63,24 +63,24 @@ func AddTransactionsRecipient(address [common.AddressLength]byte, hashTxn common
 	} else {
 		acc.ReceivedCount++
 	}
-	Accounts.AllAccounts[address] = acc
+	nativeAccounts.AllAccounts[address] = acc
 }
 
 // error is not checked one should do the checking before
 func SetBalance(address [common.AddressLength]byte, balance int64) {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc := Accounts.AllAccounts[address]
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc := nativeAccounts.AllAccounts[address]
 	acc.Balance = balance
 	acc.Address = address
-	Accounts.AllAccounts[address] = acc
+	nativeAccounts.AllAccounts[address] = acc
 }
 
 // error is not checked one should do the checking before
 func GetBalance(address [common.AddressLength]byte) int64 {
-	AccountsRWMutex.RLock()
-	defer AccountsRWMutex.RUnlock()
-	return Accounts.AllAccounts[address].Balance
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	return nativeAccounts.AllAccounts[address].Balance
 }
 
 // Marshal converts AccountsType to a binary format.
@@ -180,9 +180,9 @@ func StoreAccounts(height int64) error {
 	if height < 0 {
 		height = common.GetHeight()
 	}
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	k := Accounts.Marshal()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	k := nativeAccounts.Marshal()
 	hb := common.GetByteInt64(height)
 	prefix := append(common.AccountsDBPrefix[:], hb...)
 	err := database.MainDB.Put(prefix, k[:])
@@ -207,8 +207,8 @@ func RemoveAccountsFromDB(height int64) error {
 
 func LoadAccounts(height int64) error {
 	var err error
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
 	if height < 0 {
 		height, err = LastHeightStoredInAccounts()
 		if err != nil {
@@ -223,7 +223,7 @@ func LoadAccounts(height int64) error {
 		logger.GetLogger().Println("cannot load accounts", err)
 		return err
 	}
-	err = (&Accounts).Unmarshal(b)
+	err = (&nativeAccounts).Unmarshal(b)
 	if err != nil {
 		logger.GetLogger().Println("cannot unmarshal accounts")
 		return err

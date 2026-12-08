@@ -186,9 +186,9 @@ func TestResetStateForTestEmptiesEverything(t *testing.T) {
 	SetRecoveryBindForTest([32]byte{1}, RecoveryBind{Height: 1})
 	SetPoolForTest(addrN(3), Pool{CoinPool: 1, TokenPool: 1})
 	SetSharesForTest(addrN(3), addrN(4), 1)
-	StakingRWMutex.Lock()
+	stakingRWMutex.Lock()
 	operatorTouched[2] = true
-	StakingRWMutex.Unlock()
+	stakingRWMutex.Unlock()
 	gen := StakingGeneration()
 	ResetStateForTest()
 	if StakingGeneration() == gen {
@@ -204,7 +204,7 @@ func TestResetStateForTestEmptiesEverything(t *testing.T) {
 		if len(AllStakingEntriesForTest(n)) != 0 || !reflect.DeepEqual(GetDelegated(n), Delegated{}) {
 			t.Fatalf("staking %d", n)
 		}
-		if StakingAccounts[n].AllStakingAccounts == nil {
+		if stakingState[n].AllStakingAccounts == nil {
 			t.Fatalf("staking map %d not initialised", n)
 		}
 	}

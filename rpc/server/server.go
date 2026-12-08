@@ -883,9 +883,7 @@ func handleDETS(line []byte, reply *[]byte) {
 	case common.AddressLength:
 		byt := [common.AddressLength]byte{}
 		copy(byt[:], line)
-		account.AccountsRWMutex.RLock()
-		acc := account.Accounts.AllAccounts[byt]
-		account.AccountsRWMutex.RUnlock()
+		acc := account.GetAccount(byt, common.GetHeight())
 		// Same as handleACCT: the state no longer carries the history lists,
 		// so fill the transport slices from the DB index - the address-details
 		// views (webui explorer, tx history) are built from this reply. The
@@ -959,9 +957,7 @@ func handleACCT(line []byte, reply *[]byte) {
 	}
 	byt := [common.AddressLength]byte{}
 	copy(byt[:], line[:common.AddressLength])
-	account.AccountsRWMutex.RLock()
-	acc := account.Accounts.AllAccounts[byt] // value copy
-	account.AccountsRWMutex.RUnlock()
+	acc := account.GetAccount(byt, common.GetHeight())
 	// The state no longer carries the history lists - fill the transport
 	// slices with the last 50 hashes from the DB index. SentCount and
 	// ReceivedCount travel alongside, so clients see the true totals even
@@ -983,18 +979,7 @@ func handleSTAK(line []byte, reply *[]byte) {
 	byt := [common.AddressLength]byte{}
 	copy(byt[:], line[:common.AddressLength])
 	n := int(line[common.AddressLength])
-	// StakingAccount is copied by value, but StakingDetails is a map. A value
-	// copy therefore still points at the live map and it must be marshalled while
-	// holding the read lock. Unlocking before Marshal allowed block processing to
-	// update StakingDetails concurrently, causing the runtime fatal error
-	// "concurrent map iteration and map write".
-	account.StakingRWMutex.RLock()
-	acc := account.StakingAccounts[n].AllStakingAccounts[byt]
-	am := acc.Marshal()
-	account.StakingRWMutex.RUnlock()
-	// GetLockedAmount acquires StakingRWMutex internally — must be called outside our lock
-	locked, _ := account.GetLockedAmount(byt[:], common.GetHeight(), n)
-	*reply = append(am, common.GetByteInt64(locked)...)
+	*reply = account.LegacyStakingReply(byt, n, common.GetHeight())
 }
 
 // handleACCS returns an address's staking accounts across ALL delegated accounts
@@ -1009,33 +994,7 @@ func handleACCS(line []byte, reply *[]byte) {
 	byt := [common.AddressLength]byte{}
 	copy(byt[:], line[:common.AddressLength])
 
-	// StakingDetails is a map, so Marshal must run under the read lock (see
-	// handleSTAK). GetLockedAmount takes the lock itself, so collect the marshaled
-	// accounts first and query locked amounts after releasing the lock.
-	type stakeEntry struct {
-		id        int
-		marshaled []byte
-	}
-	entries := []stakeEntry{}
-	account.StakingRWMutex.RLock()
-	for i := 1; i < 256; i++ {
-		acc := account.StakingAccounts[i].AllStakingAccounts[byt]
-		if acc.StakedBalance > 0 || acc.StakingRewards > 0 {
-			entries = append(entries, stakeEntry{id: i, marshaled: acc.Marshal()})
-		}
-	}
-	account.StakingRWMutex.RUnlock()
-
-	h := common.GetHeight()
-	out := common.GetByteInt32(int32(len(entries)))
-	for _, e := range entries {
-		locked, _ := account.GetLockedAmount(byt[:], h, e.id)
-		blob := make([]byte, 0, len(e.marshaled)+8)
-		blob = append(blob, e.marshaled...)
-		blob = append(blob, common.GetByteInt64(locked)...)
-		out = append(out, common.BytesToLenAndBytes(blob)...)
-	}
-	*reply = out
+	*reply = account.LegacyStakingReply(byt, -1, common.GetHeight())
 }
 
 // rejectUnacceptableTransactions returns the first reason a submitted batch
@@ -1589,29 +1548,22 @@ func handleVALS(line []byte, reply *[]byte) {
 		Validators  []ValidatorInfo `json:"validators"`
 	}
 
-	totalStaked := account.GetStakedInAllDelegatedAccounts()
+	records := account.DelegatedAccounts()
+	totalStaked := records[0].Total
 
 	validators := []ValidatorInfo{}
 	// The operator of the next block: what this node would accept now.
 	nextHeight := common.GetHeight() + 1
-	account.StakingRWMutex.RLock()
 	for i := 1; i < 256; i++ {
-		stakers := account.StakingAccounts[i].AllStakingAccounts
-		if len(stakers) == 0 {
-			continue
+		d := records[i]
+		totalStaked += d.Total
+		sum := d.Total
+		activeStakers := int(d.Stakers)
+		operatorAddr := d.Operator
+		effective := d.PendingSince + common.OperatorChangeDelayBlocks
+		if d.PendingSince > 0 && nextHeight >= effective {
+			operatorAddr = d.PendingOperator
 		}
-		sum := int64(0)
-		activeStakers := 0
-		for _, sa := range stakers {
-			if sa.StakedBalance > 0 {
-				sum += sa.StakedBalance
-				activeStakers++
-			}
-		}
-		// The operator consensus stores for the next block (stage 2C,
-		// account.OperatorAt): the explorer matches block producers to
-		// validators by this address.
-		operatorAddr, hasOperator := account.OperatorOfLocked(i, nextHeight)
 		if sum == 0 {
 			continue
 		}
@@ -1622,18 +1574,16 @@ func handleVALS(line []byte, reply *[]byte) {
 			OperatorAddress:  hex.EncodeToString(operatorAddr[:]),
 			TotalStaked:      account.Int64toFloat64(sum),
 			StakerCount:      activeStakers,
-			IsOperational:    hasOperator,
+			IsOperational:    operatorAddr != ([20]byte{}),
 		}
 		// A recorded change is never in force yet for the next block: it is
 		// promoted at the end of the block before it takes effect.
-		if pending, from, ok := account.PendingOperatorOfLocked(i); ok {
-			info.PendingOperatorAddress = hex.EncodeToString(pending[:])
-			info.PendingOperatorFrom = from
+		if d.PendingSince > 0 {
+			info.PendingOperatorAddress = hex.EncodeToString(d.PendingOperator[:])
+			info.PendingOperatorFrom = effective
 		}
 		validators = append(validators, info)
 	}
-	account.StakingRWMutex.RUnlock()
-	// Marshal outside the lock — JSON encoding can be slow for large data sets.
 
 	resp := VALSResponse{
 		TotalStaked: account.Int64toFloat64(totalStaked),

@@ -210,9 +210,9 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	nativeAccounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
+	accountsRWMutex.Unlock()
 
 	t.Run("concurrent read/write access", func(t *testing.T) {
 		done := make(chan bool, 100)
@@ -221,9 +221,9 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		for i := 0; i < 50; i++ {
 			go func(n int) {
 				addr := [common.AddressLength]byte{byte(n)}
-				AccountsRWMutex.Lock()
-				Accounts.AllAccounts[addr] = Account{Balance: int64(n)}
-				AccountsRWMutex.Unlock()
+				accountsRWMutex.Lock()
+				nativeAccounts.AllAccounts[addr] = Account{Balance: int64(n)}
+				accountsRWMutex.Unlock()
 				done <- true
 			}(i)
 		}
@@ -231,9 +231,9 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		// Multiple readers
 		for i := 0; i < 50; i++ {
 			go func() {
-				AccountsRWMutex.RLock()
-				_ = len(Accounts.AllAccounts)
-				AccountsRWMutex.RUnlock()
+				accountsRWMutex.RLock()
+				_ = len(nativeAccounts.AllAccounts)
+				accountsRWMutex.RUnlock()
 				done <- true
 			}()
 		}

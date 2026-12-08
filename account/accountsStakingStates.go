@@ -32,7 +32,7 @@ type StakingAccountsType struct {
 	RandCommitHeight int64                   `json:"rand_commit_height,omitempty"`
 }
 
-var StakingAccounts [256]StakingAccountsType
+var stakingState [256]StakingAccountsType
 
 // Marshal converts AccountsType to a binary format.
 func (at StakingAccountsType) Marshal() []byte {
@@ -131,11 +131,11 @@ func stakingCheckpointManifestKey(height int64) []byte {
 }
 
 func StoreStakingAccounts(height int64) error {
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	for i := 0; i < 256; i++ {
-		k := StakingAccounts[i].Marshal()
+		k := stakingState[i].Marshal()
 		hb := common.GetByteInt64(height)
 		prefix := append(common.StakingAccountsDBPrefix[:], hb...)
 		prefix = append(prefix, byte(i))
@@ -161,8 +161,8 @@ func StoreStakingAccounts(height int64) error {
 
 func LoadStakingAccounts(height int64) error {
 	var err error
-	StakingRWMutex.Lock()
-	defer StakingRWMutex.Unlock()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	if height < 0 {
 		height, err = LastHeightStoredInStakingAccounts()
@@ -175,7 +175,7 @@ func LoadStakingAccounts(height int64) error {
 	if err != nil {
 		return err
 	}
-	StakingAccounts = *loaded
+	stakingState = *loaded
 	return nil
 }
 
@@ -205,16 +205,16 @@ func readStakingShards(height int64) (*[256]StakingAccountsType, error) {
 }
 
 func getStakingAccountByAddressBytes(address []byte, delegatedAccount int) StakingAccount {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	// AC-M2: bounds-check the delegated account index (0..255) before indexing
 	// the fixed-size array, so an invalid index returns empty instead of panicking.
-	if delegatedAccount < 0 || delegatedAccount >= len(StakingAccounts) {
+	if delegatedAccount < 0 || delegatedAccount >= len(stakingState) {
 		return StakingAccount{}
 	}
 	addrb := [common.AddressLength]byte{}
 	copy(addrb[:], address[:common.AddressLength])
-	return StakingAccounts[delegatedAccount].AllStakingAccounts[addrb]
+	return stakingState[delegatedAccount].AllStakingAccounts[addrb]
 }
 
 func RemoveStakingAccountsFromDB(height int64) error {
@@ -269,12 +269,12 @@ func LastHeightStoredInStakingAccounts() (int64, error) {
 }
 
 func GetStakedInAllDelegatedAccounts() int64 {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 
 	totalStaked := int64(0)
 
-	for _, delegatedAccount := range StakingAccounts {
+	for _, delegatedAccount := range stakingState {
 		for _, sa := range delegatedAccount.AllStakingAccounts {
 			totalStaked += sa.StakedBalance
 		}
@@ -326,14 +326,16 @@ func IsAttester(delegatedAccount int, operator common.Address, height int64) boo
 	return LiveView(height).IsAttester(delegatedAccount, operator)
 }
 
-// OperatorOfLocked is the operator of delegatedAccount for the block at
+// OperatorOf is the operator of delegatedAccount for the block at
 // height (OperatorAt), for readers such as RPC VALS; ok is false when it has
-// none. The caller holds StakingRWMutex.
-func OperatorOfLocked(delegatedAccount int, height int64) ([common.AddressLength]byte, bool) {
+// none.
+func OperatorOf(delegatedAccount int, height int64) ([common.AddressLength]byte, bool) {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	var none [common.AddressLength]byte
-	if delegatedAccount <= 0 || delegatedAccount >= len(StakingAccounts) {
+	if delegatedAccount <= 0 || delegatedAccount >= len(stakingState) {
 		return none, false
 	}
-	op := operatorAt(&StakingAccounts[delegatedAccount], height)
+	op := operatorAt(&stakingState[delegatedAccount], height)
 	return op, op != none
 }

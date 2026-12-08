@@ -110,9 +110,9 @@ func TestOperatorDelegatorsAndRewardsDoNotRecord(t *testing.T) {
 	if err := rewardStaker(a.GetBytes(), 5, 60, c.n); err != nil {
 		t.Fatal(err)
 	}
-	StakingRWMutex.RLock()
+	stakingRWMutex.RLock()
 	touched := operatorTouched[c.n]
-	StakingRWMutex.RUnlock()
+	stakingRWMutex.RUnlock()
 	if touched {
 		t.Fatal("a reward triggers an operator recording")
 	}
@@ -307,13 +307,13 @@ func TestOperatorSnapshotBelowAPromotion(t *testing.T) {
 }
 
 func snapshotOfLive(height int64) *StakingSnapshot {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	var cp [256]StakingAccountsType
-	for i := range StakingAccounts {
-		cp[i] = StakingAccounts[i]
-		m := make(map[[common.AddressLength]byte]StakingAccount, len(StakingAccounts[i].AllStakingAccounts))
-		for k, v := range StakingAccounts[i].AllStakingAccounts {
+	for i := range stakingState {
+		cp[i] = stakingState[i]
+		m := make(map[[common.AddressLength]byte]StakingAccount, len(stakingState[i].AllStakingAccounts))
+		for k, v := range stakingState[i].AllStakingAccounts {
 			m[k] = v
 		}
 		cp[i].AllStakingAccounts = m

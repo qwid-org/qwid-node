@@ -63,11 +63,11 @@ type Account struct {
 }
 
 func getAccountByAddressBytes(address []byte) (Account, bool) {
-	AccountsRWMutex.RLock()
-	defer AccountsRWMutex.RUnlock()
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
 	addrb := [common.AddressLength]byte{}
 	copy(addrb[:], address[:common.AddressLength])
-	acc, ok := Accounts.AllAccounts[addrb]
+	acc, ok := nativeAccounts.AllAccounts[addrb]
 	return acc, ok
 }
 
@@ -97,9 +97,9 @@ func (a *Account) ModifyAccountToEscrow(transactionDelay int64) error {
 		return fmt.Errorf("transaction delay in escrow must be less than %v", common.MaxTransactionDelay)
 	}
 	a.TransactionDelay = transactionDelay
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts[a.Address] = *a
-	AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	nativeAccounts.AllAccounts[a.Address] = *a
+	accountsRWMutex.Unlock()
 	return nil
 }
 
@@ -123,9 +123,9 @@ func (a *Account) ModifyAccountToMultiSign(numApprovals uint8, addresses []commo
 		copy(addrs[i][:], a.GetBytes())
 	}
 	a.MultiSignAddresses = addrs
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts[a.Address] = *a
-	AccountsRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	nativeAccounts.AllAccounts[a.Address] = *a
+	accountsRWMutex.Unlock()
 	return nil
 }
 
@@ -143,9 +143,9 @@ func setAccountByAddressBytes(address []byte) Account {
 			TransactionsSender:    make([]common.Hash, 0),
 			TransactionsRecipient: make([]common.Hash, 0),
 		}
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addrb] = account
-		AccountsRWMutex.Unlock()
+		accountsRWMutex.Lock()
+		nativeAccounts.AllAccounts[addrb] = account
+		accountsRWMutex.Unlock()
 	}
 	if !bytes.Equal(account.Address[:], address) {
 		logger.GetLogger().Println("WARNING: account has wrong address set. Rewrite address")

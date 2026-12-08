@@ -17,11 +17,11 @@ func sortedNativeAddresses[V any](records map[[20]byte]V) [][20]byte {
 
 // RootAccounts snapshots accounts in the address order used by the legacy root.
 func RootAccounts() []Account {
-	AccountsRWMutex.RLock()
-	defer AccountsRWMutex.RUnlock()
-	out := make([]Account, 0, len(Accounts.AllAccounts))
-	for _, k := range sortedNativeAddresses(Accounts.AllAccounts) {
-		a := cloneAccount(Accounts.AllAccounts[k])
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	out := make([]Account, 0, len(nativeAccounts.AllAccounts))
+	for _, k := range sortedNativeAddresses(nativeAccounts.AllAccounts) {
+		a := cloneAccount(nativeAccounts.AllAccounts[k])
 		a.Address = k
 		out = append(out, a)
 	}
@@ -29,11 +29,11 @@ func RootAccounts() []Account {
 }
 
 func RootRecoveryBinds() (keys [][32]byte, binds []RecoveryBind) {
-	AccountsRWMutex.RLock()
-	defer AccountsRWMutex.RUnlock()
-	keys = SortRecoveryBindKeys(Accounts.RecoveryBinds)
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	keys = SortRecoveryBindKeys(nativeAccounts.RecoveryBinds)
 	for _, k := range keys {
-		binds = append(binds, Accounts.RecoveryBinds[k])
+		binds = append(binds, nativeAccounts.RecoveryBinds[k])
 	}
 	return
 }
@@ -45,11 +45,11 @@ type RootStakingID struct {
 }
 
 func RootStaking() []RootStakingID {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
 	var out []RootStakingID
-	for n := range StakingAccounts {
-		records := StakingAccounts[n].AllStakingAccounts
+	for n := range stakingState {
+		records := stakingState[n].AllStakingAccounts
 		if len(records) == 0 {
 			continue
 		}
@@ -70,9 +70,9 @@ type RootDexPool struct {
 }
 
 func RootDex() []RootDexPool {
-	DexRWMutex.RLock()
-	defer DexRWMutex.RUnlock()
-	records := DexAccounts.AllDexAccounts
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
+	records := dexState.AllDexAccounts
 	out := make([]RootDexPool, 0, len(records))
 	for _, k := range sortedNativeAddresses(records) {
 		d := records[k]

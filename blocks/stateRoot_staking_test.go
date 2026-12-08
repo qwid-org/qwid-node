@@ -23,8 +23,8 @@ func m9Setup(t *testing.T) {
 	account.ResetStateForTest()
 	a := testAddress(0x51)
 	b := testAddress(0x52)
-	account.StakingAccounts[3].StakeChangedAt = 1_700_000_000
-	account.StakingAccounts[3].AllStakingAccounts[a.ByteValue] = account.StakingAccount{
+	account.SetDelegatedForTest(3, func(d *account.Delegated) { d.StakeChangedAt = 1_700_000_000 })
+	first := account.StakingAccount{
 		Address:            a.ByteValue,
 		StakedBalance:      common.MinStakingForNode,
 		OperationalAccount: true,
@@ -35,13 +35,14 @@ func m9Setup(t *testing.T) {
 			m9Parent: {{Amount: 13, LastUpdated: 4}, {Amount: -2, LastUpdated: 4}, {Reward: 9, LastUpdated: 4}},
 		},
 	}
-	account.StakingAccounts[3].AllStakingAccounts[b.ByteValue] = account.StakingAccount{
+	second := account.StakingAccount{
 		Address:       b.ByteValue,
 		StakedBalance: 17,
 		StakingDetails: map[int64][]account.StakingDetail{
 			m9Parent - 3: {{Amount: 17, LastUpdated: 5}},
 		},
 	}
+	account.ReplaceLegacyStakersForTest(3, []account.StakingAccount{first, second})
 }
 
 func m9Root(t *testing.T, parent int64) common.Hash {
@@ -55,9 +56,9 @@ func m9Root(t *testing.T, parent int64) common.Hash {
 
 func m9Detail(id int, marker byte, h int64, f func(d []account.StakingDetail) []account.StakingDetail) {
 	addr := testAddress(marker).ByteValue
-	sa := account.StakingAccounts[id].AllStakingAccounts[addr]
-	sa.StakingDetails[h] = f(sa.StakingDetails[h])
-	account.StakingAccounts[id].AllStakingAccounts[addr] = sa
+	editLegacyStaker(id, addr, func(sa *account.StakingAccount) {
+		sa.StakingDetails[h] = f(sa.StakingDetails[h])
+	})
 }
 
 func TestStateRootCommitsStakeChangedAt(t *testing.T) {
@@ -103,10 +104,10 @@ func TestStateRootCommitsDepositsInsideMaturityWindow(t *testing.T) {
 	m9Setup(t)
 	r0 = m9Root(t, m9Parent)
 	addr := testAddress(0x52).ByteValue
-	sa := account.StakingAccounts[3].AllStakingAccounts[addr]
-	sa.StakingDetails[m9Parent-4] = sa.StakingDetails[m9Parent-3]
-	delete(sa.StakingDetails, m9Parent-3)
-	account.StakingAccounts[3].AllStakingAccounts[addr] = sa
+	editLegacyStaker(3, addr, func(sa *account.StakingAccount) {
+		sa.StakingDetails[m9Parent-4] = sa.StakingDetails[m9Parent-3]
+		delete(sa.StakingDetails, m9Parent-3)
+	})
 	if m9Root(t, m9Parent) == r0 {
 		t.Fatal("moving a deposit within the maturity window did not change the state root")
 	}
@@ -167,18 +168,8 @@ func TestStateRootStakingIndependentOfMapOrder(t *testing.T) {
 	m9Setup(t)
 	want := m9Root(t, m9Parent)
 	for i := 0; i < 200; i++ {
-		for id := range account.StakingAccounts {
-			old := account.StakingAccounts[id].AllStakingAccounts
-			fresh := make(map[[common.AddressLength]byte]account.StakingAccount, len(old))
-			for k, sa := range old {
-				details := make(map[int64][]account.StakingDetail, len(sa.StakingDetails))
-				for h, d := range sa.StakingDetails {
-					details[h] = d
-				}
-				sa.StakingDetails = details
-				fresh[k] = sa
-			}
-			account.StakingAccounts[id].AllStakingAccounts = fresh
+		for _, group := range account.RootStaking() {
+			account.ReplaceLegacyStakersForTest(group.ID, group.Entries)
 		}
 		if got := m9Root(t, m9Parent); got != want {
 			t.Fatalf("iteration %d: the state root depends on map order", i)
@@ -212,4 +203,20 @@ func TestMaturityWindowInsideStakingDetailsRetention(t *testing.T) {
 		t.Fatalf("StakingDetailsRetentionBlocks %d must exceed MinNumberOfBlocksInStake %d",
 			common.StakingDetailsRetentionBlocks, common.MinNumberOfBlocksInStake)
 	}
+}
+
+func editLegacyStaker(id int, address [20]byte, edit func(*account.StakingAccount)) {
+	for _, group := range account.RootStaking() {
+		if group.ID != id {
+			continue
+		}
+		for i := range group.Entries {
+			if group.Entries[i].Address == address {
+				edit(&group.Entries[i])
+				account.ReplaceLegacyStakersForTest(id, group.Entries)
+				return
+			}
+		}
+	}
+	panic("missing staking fixture")
 }
