@@ -187,7 +187,7 @@ func confirmerRefusal(ours, onChain ethcommon.Address) string {
 // takes force at.
 func hotAccountRefusal(hot common.Address, accBytes []byte, keys wallet.RegisteredKeys) string {
 	var acc account.Account
-	if err := acc.Unmarshal(accBytes); err != nil {
+	if err := acc.ReadReply(accBytes); err != nil {
 		return fmt.Sprintf("hot account %s: node reply unreadable: %v", hot.GetHex(), err)
 	}
 	if !bytes.Equal(acc.Address[:], hot.GetBytes()) {

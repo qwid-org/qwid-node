@@ -61,12 +61,12 @@ const (
 // escrow or multisig policy. An opening from such an account carries the
 // partner only (transactionsDefinition openingRefusal). No record, or one of
 // another address, has no policy.
-func PolicyAccount(acctReply []byte, sender common.Address) bool {
+func PolicyAccount(acctReply []byte, sender common.Address) (bool, error) {
 	var acc account.Account
-	if err := acc.Unmarshal(acctReply); err != nil || acc.Address != sender.ByteValue {
-		return false
+	if err := acc.ReadReply(acctReply); err != nil {
+		return false, err
 	}
-	return acc.TransactionDelay > 0 || acc.MultiSignNumber > 0
+	return acc.Address == sender.ByteValue && acc.PolicyInForce(), nil
 }
 
 // Action is one key registration, ready to be built.

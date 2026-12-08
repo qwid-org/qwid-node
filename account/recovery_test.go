@@ -107,7 +107,7 @@ func TestCommitFieldsRoundTrip(t *testing.T) {
 	a := Account{Address: c(5), Balance: 7, RecoveryCommit: c(1), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 42,
 		SpareCommit: c(3), SparePendingCommit: c(4)}
 	var b Account
-	if err := b.Unmarshal(a.Marshal()); err != nil {
+	if err := b.ReadReply(a.ReplyBytes()); err != nil {
 		t.Fatal(err)
 	}
 	if b.RecoveryCommit != a.RecoveryCommit || b.RecoveryPendingCommit != a.RecoveryPendingCommit || b.RecoveryPendingHeight != 42 ||
@@ -214,7 +214,7 @@ func TestOpeningSpareIsInForceAndRecoveryPending(t *testing.T) {
 
 	// The spare is plain account state: it round-trips through a snapshot.
 	var r Account
-	if err := r.Unmarshal(b.Marshal()); err != nil {
+	if err := r.ReadReply(b.ReplyBytes()); err != nil {
 		t.Fatal(err)
 	}
 	if r.SpareCommit != c(7) {

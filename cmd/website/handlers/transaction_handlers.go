@@ -119,7 +119,7 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 		})
 	case "AC":
 		var acc account.Account
-		if err := acc.Unmarshal(reply[2:]); err != nil {
+		if err := acc.ReadReply(reply[2:]); err != nil {
 			JsonError(w, "Failed to parse account", http.StatusInternalServerError)
 			return
 		}

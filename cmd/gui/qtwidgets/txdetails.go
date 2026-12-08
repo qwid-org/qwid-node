@@ -136,7 +136,7 @@ func GetDetails(h string) string {
 			TransactionsSender:    make([]common.Hash, 0),
 			TransactionsRecipient: make([]common.Hash, 0),
 		}
-		err = (&acc).Unmarshal(reply[2:])
+		err = (&acc).ReadReply(reply[2:])
 		if err != nil {
 			logger.GetLogger().Println(err)
 			return ""

@@ -420,7 +420,7 @@ func GetAccount(a common.Address) (account.Account, error) {
 	if string(reply) == "Timeout" {
 		return account.Account{}, fmt.Errorf("timeout")
 	}
-	err = acc.Unmarshal(re)
+	err = acc.ReadReply(re)
 	if err != nil {
 		logger.GetLogger().Println("cannot unmarshal account", err)
 		return account.Account{}, err

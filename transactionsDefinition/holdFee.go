@@ -147,8 +147,8 @@ func ApplyHoldFee(tx *Transaction, hold int64) error {
 // if it sends a commitment change from an escrow or multisig account this way.
 func ApplyHoldFeeFromAccount(tx *Transaction, acctReply []byte) error {
 	var acc account.Account
-	if err := acc.Unmarshal(acctReply); err != nil {
-		return nil
+	if err := acc.ReadReply(acctReply); err != nil {
+		return fmt.Errorf("invalid ACCT reply: %w", err)
 	}
 	if acc.Address != tx.TxParam.Sender.ByteValue {
 		return nil
@@ -168,8 +168,8 @@ func ApplyHoldFeeFromAccount(tx *Transaction, acctReply []byte) error {
 // the account record alone cannot tell.
 func ApplyHoldFeeFromAccountAndKeys(tx *Transaction, acctReply []byte, keys wallet.RegisteredKeys) error {
 	var acc account.Account
-	if err := acc.Unmarshal(acctReply); err != nil {
-		return nil
+	if err := acc.ReadReply(acctReply); err != nil {
+		return fmt.Errorf("invalid ACCT reply: %w", err)
 	}
 	if acc.Address != tx.TxParam.Sender.ByteValue {
 		return nil

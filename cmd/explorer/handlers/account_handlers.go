@@ -43,7 +43,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var acc account.Account
-	if err := acc.Unmarshal(reply[2:]); err != nil {
+	if err := acc.ReadReply(reply[2:]); err != nil {
 		jsonError(w, "Failed to parse account", http.StatusInternalServerError)
 		return
 	}

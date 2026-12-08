@@ -54,7 +54,7 @@ func TestWebUICancelPendingPolicy(t *testing.T) {
 	useWallet(t, wl)
 	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e9}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e9}.ReplyBytes()
 	node.mu.Unlock()
 
 	rec := call(CancelPendingPolicy, "POST", "/api/escrow/cancel-pending", `{}`)
@@ -67,7 +67,7 @@ func TestWebUICancelPendingPolicy(t *testing.T) {
 
 	node.mu.Lock()
 	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e9,
-		PendingTransactionDelay: 50, PolicyPendingHeight: 8}.Marshal()
+		PendingTransactionDelay: 50, PolicyPendingHeight: 8}.ReplyBytes()
 	node.mu.Unlock()
 	rec = call(CancelPendingPolicy, "POST", "/api/escrow/cancel-pending", `{}`)
 	if rec.Code != http.StatusOK {
@@ -101,7 +101,7 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 	}})
 	node.mu.Lock()
 	node.acct = account.Account{Address: wl.MainAddress.ByteValue, PendingMultiSignNumber: 1,
-		PendingMultiSignAddresses: [][common.AddressLength]byte{grantor}, PolicyPendingHeight: 4}.Marshal()
+		PendingMultiSignAddresses: [][common.AddressLength]byte{grantor}, PolicyPendingHeight: 4}.ReplyBytes()
 	node.accs = append(common.GetByteInt32(1), common.BytesToLenAndBytes(blob)...)
 	node.vals = vals
 	node.mu.Unlock()
@@ -164,7 +164,7 @@ func TestWebUIAccountServesTextsAndCachesNodeViews(t *testing.T) {
 	useWallet(t, wl)
 	node := startKeyNodeStub(t, `{}`)
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.ReplyBytes()
 	node.vals = []byte(`{"validators":[]}`)
 	node.mu.Unlock()
 	var resp struct {

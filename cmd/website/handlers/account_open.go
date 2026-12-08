@@ -105,7 +105,11 @@ func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 
 	SetCurrentEncryptions()
 	raw := accountRecord(wl)
-	act, err := keyactions.AccountOpening(wl, keys, keyactions.PolicyAccount(raw, wl.MainAddress), common.IsPaused(), common.IsPaused2())
+	policy, err := keyactions.PolicyAccount(raw, wl.MainAddress)
+	if err != nil {
+		return "", err
+	}
+	act, err := keyactions.AccountOpening(wl, keys, policy, common.IsPaused(), common.IsPaused2())
 	if err != nil {
 		return "", err
 	}
@@ -166,7 +170,12 @@ func RegisterKey(w http.ResponseWriter, r *http.Request) {
 	}
 	SetCurrentEncryptions()
 	raw := accountRecord(wl)
-	act, err := keyactions.RegisterKey(wl, keys, keyactions.PolicyAccount(raw, wl.MainAddress), common.IsPaused(), common.IsPaused2())
+	policy, err := keyactions.PolicyAccount(raw, wl.MainAddress)
+	if err != nil {
+		JsonError(w, "Invalid account reply: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	act, err := keyactions.RegisterKey(wl, keys, policy, common.IsPaused(), common.IsPaused2())
 	if err != nil {
 		JsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
 		return

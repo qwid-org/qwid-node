@@ -70,7 +70,7 @@ func UpdateAccountStats() {
 	if bytes.Equal(reply, []byte("Timeout")) {
 		return
 	}
-	err = acc.Unmarshal(re)
+	err = acc.ReadReply(re)
 	if err != nil {
 		logger.GetLogger().Println("cannot unmarshal account", err)
 		common.SetIsPaused(!common.IsPaused(), true)

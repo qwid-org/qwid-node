@@ -890,7 +890,7 @@ func handleDETS(line []byte, reply *[]byte) {
 		// lists end at THIS snapshot's counters (WithTxHistory), so a block
 		// applied meanwhile cannot shift them against SentCount.
 		acc = account.WithTxHistory(acc, byt, 50)
-		am := acc.Marshal()
+		am := account.EncodeAccountReply(byt, acc, acc.SentCount, acc.ReceivedCount)
 		*reply = append([]byte("AC"), am...)
 		break
 	case common.HashLength:
@@ -963,7 +963,7 @@ func handleACCT(line []byte, reply *[]byte) {
 	// ReceivedCount travel alongside, so clients see the true totals even
 	// though the lists are capped.
 	acc = account.WithTxHistory(acc, byt, 50)
-	am := acc.Marshal()
+	am := account.EncodeAccountReply(byt, acc, acc.SentCount, acc.ReceivedCount)
 
 	*reply = am
 }

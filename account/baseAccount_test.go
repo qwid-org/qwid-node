@@ -26,11 +26,11 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 			TransactionsRecipient: []common.Hash{},
 		}
 
-		data := original.Marshal()
+		data := original.ReplyBytes()
 		assert.NotEmpty(t, data)
 
 		var restored Account
-		err := restored.Unmarshal(data)
+		err := restored.ReadReply(data)
 		assert.NoError(t, err)
 		assert.Equal(t, original.Balance, restored.Balance)
 		assert.Equal(t, original.Address, restored.Address)
@@ -51,9 +51,9 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 			TransactionsRecipient: []common.Hash{},
 		}
 
-		data := original.Marshal()
+		data := original.ReplyBytes()
 		var restored Account
-		err := restored.Unmarshal(data)
+		err := restored.ReadReply(data)
 		assert.NoError(t, err)
 		assert.Equal(t, original.TransactionDelay, restored.TransactionDelay)
 	})
@@ -76,9 +76,9 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 			TransactionsRecipient: []common.Hash{},
 		}
 
-		data := original.Marshal()
+		data := original.ReplyBytes()
 		var restored Account
-		err := restored.Unmarshal(data)
+		err := restored.ReadReply(data)
 		assert.NoError(t, err)
 		assert.Equal(t, original.MultiSignNumber, restored.MultiSignNumber)
 		assert.Equal(t, len(original.MultiSignAddresses), len(restored.MultiSignAddresses))
@@ -86,7 +86,7 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 
 	t.Run("unmarshal with insufficient data", func(t *testing.T) {
 		var acc Account
-		err := acc.Unmarshal([]byte{1, 2, 3})
+		err := acc.ReadReply([]byte{1, 2, 3})
 		assert.Error(t, err)
 	})
 }

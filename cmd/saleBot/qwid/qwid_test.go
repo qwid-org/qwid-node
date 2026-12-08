@@ -182,7 +182,7 @@ func ownKeys(t *testing.T, w *wallet.Wallet, k wallet.RegisteredKeys) wallet.Reg
 var openKeys = wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: common.RecoveryBindAddress}
 
 func escrowAccount(w *wallet.Wallet) []byte {
-	return account.Account{Address: w.MainAddress.ByteValue, Balance: 1e12, TransactionDelay: 720}.Marshal()
+	return account.Account{Address: w.MainAddress.ByteValue, Balance: 1e12, TransactionDelay: 720}.ReplyBytes()
 }
 
 func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
@@ -253,7 +253,7 @@ func TestBuildDeliveryRefusals(t *testing.T) {
 	if _, _, err := BuildDelivery(w, to, 1, 1, []byte("junk")); err == nil {
 		t.Error("unreadable sender account accepted (hold fee would be skipped)")
 	}
-	other := account.Account{Address: [20]byte{9}, TransactionDelay: 720}.Marshal()
+	other := account.Account{Address: [20]byte{9}, TransactionDelay: 720}.ReplyBytes()
 	if _, _, err := BuildDelivery(w, to, 1, 1, other); err == nil {
 		t.Error("another account's bytes accepted")
 	}
@@ -281,7 +281,7 @@ func TestRPCClientReads(t *testing.T) {
 	tok := bytes.Repeat([]byte{0x77}, 20)
 	f := &fakeCall{replies: map[string][]byte{
 		"STAT": st,
-		"DETS": append([]byte("AC"), acc.Marshal()...),
+		"DETS": append([]byte("AC"), acc.ReplyBytes()...),
 		"LTKN": []byte(`{"` + strings.Repeat("77", 20) + `":{"name":"T"}}`),
 		"PEND": []byte(`[{"hash":"` + strings.Repeat("ab", 32) + `","sender":"` + strings.Repeat("01", 20) +
 			`","recipient":"` + strings.Repeat("02", 20) + `","amount":1.23456789,"height":5,"pool":"escrow","maturesAt":17285}]`),
@@ -646,7 +646,7 @@ func TestRPCClientSentHistory(t *testing.T) {
 	h1.Set(bytes.Repeat([]byte{0xa1}, 32))
 	h2.Set(bytes.Repeat([]byte{0xa2}, 32))
 	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000, SentCount: 2, TransactionsSender: []common.Hash{h1, h2}}
-	f := &fakeCall{replies: map[string][]byte{"DETS": append([]byte("AC"), acc.Marshal()...)}}
+	f := &fakeCall{replies: map[string][]byte{"DETS": append([]byte("AC"), acc.ReplyBytes()...)}}
 	c := &RPCClient{W: newTestWallet(t), call: f.call}
 	n, recent, err := c.SentHistory(addr(t, acc.Address[:]))
 	if err != nil || n != 2 || len(recent) != 2 || recent[0][0] != 0xa1 || recent[1][0] != 0xa2 {
@@ -658,26 +658,26 @@ func TestRPCClientSentHistory(t *testing.T) {
 		long[i].Set(bytes.Repeat([]byte{byte(i + 1)}, 32))
 	}
 	big := account.Account{Address: acc.Address, SentCount: 120, TransactionsSender: long}
-	f.replies["DETS"] = append([]byte("AC"), big.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), big.ReplyBytes()...)
 	if n, recent, err := c.SentHistory(addr(t, acc.Address[:])); err != nil || n != 120 || len(recent) != 50 || recent[49][0] != 50 {
 		t.Fatalf("long SentHistory = %d, %d hashes, %v", n, len(recent), err)
 	}
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	// More hashes than the count: a malformed answer, never trusted.
 	acc.SentCount = 1
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
 		t.Fatal("inconsistent history accepted")
 	}
 	// Fewer hashes than min(count, 50): a hole in the node's index, which
 	// would misalign the list with the counter.
 	acc.SentCount = 3
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
 		t.Fatal("short history list accepted")
 	}
 	acc.SentCount = 2
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err != nil {
 		t.Fatalf("complete history refused: %v", err)
 	}

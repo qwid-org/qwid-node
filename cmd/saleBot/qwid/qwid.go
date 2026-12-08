@@ -188,7 +188,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 		return hash, nil, fmt.Errorf("refused recipient %x: %s", to.GetBytes(), r)
 	}
 	var acc account.Account
-	if err := acc.Unmarshal(senderAccount); err != nil {
+	if err := acc.ReadReply(senderAccount); err != nil {
 		return hash, nil, fmt.Errorf("sender account unreadable: %w", err)
 	}
 	if !bytes.Equal(acc.Address[:], sender.GetBytes()) {
@@ -397,7 +397,7 @@ func (c *RPCClient) Balance(a common.Address) (int64, error) {
 		return 0, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
 	}
 	var acc account.Account
-	if err := acc.Unmarshal(reply[2:]); err != nil {
+	if err := acc.ReadReply(reply[2:]); err != nil {
 		return 0, fmt.Errorf("DETS account: %w", err)
 	}
 	return acc.Balance, nil
@@ -418,7 +418,7 @@ func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
 		return 0, nil, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
 	}
 	var acc account.Account
-	if err := acc.Unmarshal(reply[2:]); err != nil {
+	if err := acc.ReadReply(reply[2:]); err != nil {
 		return 0, nil, fmt.Errorf("DETS account: %w", err)
 	}
 	// The node lists the last 50 entries ending at SentCount. Fewer means a

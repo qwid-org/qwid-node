@@ -57,7 +57,7 @@ func TestApplyHoldFeeFromAccountReply(t *testing.T) {
 	acc := account.Account{Address: sender.ByteValue, TransactionDelay: common.MaxTransactionDelay}
 	tx := Transaction{TxParam: TxParam{Sender: sender}, TxData: TxData{Recipient: common.EmptyAddress(), Amount: 5}, GasPrice: 1}
 	tx.GasUsage = tx.GasUsageEstimate()
-	if err := ApplyHoldFeeFromAccount(&tx, acc.Marshal()); err != nil {
+	if err := ApplyHoldFeeFromAccount(&tx, acc.ReplyBytes()); err != nil {
 		t.Fatal(err)
 	}
 	if !PaysHoldFee(tx, common.HeldTxFeePerWeek) {
@@ -66,7 +66,7 @@ func TestApplyHoldFeeFromAccountReply(t *testing.T) {
 	plain := Transaction{TxParam: TxParam{Sender: sender}, TxData: TxData{Recipient: common.EmptyAddress(), Amount: 5}, GasPrice: 1}
 	plain.GasUsage = plain.GasUsageEstimate()
 	other := account.Account{Address: sender.ByteValue}
-	if err := ApplyHoldFeeFromAccount(&plain, other.Marshal()); err != nil || plain.GasPrice != 1 {
+	if err := ApplyHoldFeeFromAccount(&plain, other.ReplyBytes()); err != nil || plain.GasPrice != 1 {
 		t.Fatal("an ordinary account's transaction was charged a hold fee")
 	}
 }
@@ -90,7 +90,7 @@ func TestWalletHoldFeeForOpeningsAndVouchedRegistrations(t *testing.T) {
 	} {
 		for name, tx := range map[string]Transaction{"opening": opening, "vouched registration": vouched} {
 			tx.GasUsage = tx.GasUsageEstimate()
-			if err := ApplyHoldFeeFromAccount(&tx, acc.Marshal()); err != nil {
+			if err := ApplyHoldFeeFromAccount(&tx, acc.ReplyBytes()); err != nil {
 				t.Fatal(err)
 			}
 			if tx.GasPrice != 1 {
@@ -101,7 +101,7 @@ func TestWalletHoldFeeForOpeningsAndVouchedRegistrations(t *testing.T) {
 		withCommitments.SpareCommit[0] = 1
 		change := opening
 		change.GasUsage = change.GasUsageEstimate()
-		if err := ApplyHoldFeeFromAccount(&change, withCommitments.Marshal()); err != nil {
+		if err := ApplyHoldFeeFromAccount(&change, withCommitments.ReplyBytes()); err != nil {
 			t.Fatal(err)
 		}
 		if change.GasPrice == 1 {
@@ -132,7 +132,7 @@ func TestWalletHoldFeeForACommitmentChangeOfAKeyHolder(t *testing.T) {
 		tx := Transaction{TxParam: TxParam{Sender: sender}, TxData: TxData{Pubkey: pk}, GasPrice: 1}
 		tx.TxData.Recipient, tx.TxData.OptData = CommitmentRegistration(common.RecoveryBindAddress, nil)
 		tx.GasUsage = tx.GasUsageEstimate()
-		if err := ApplyHoldFeeFromAccountAndKeys(&tx, acc.Marshal(), c.keys); err != nil {
+		if err := ApplyHoldFeeFromAccountAndKeys(&tx, acc.ReplyBytes(), c.keys); err != nil {
 			t.Fatal(err)
 		}
 		if got := PaysHoldFee(tx, common.HeldTxFeePerWeek); got != c.wantHold {
@@ -145,5 +145,15 @@ func TestApprovalFromDefaultAccountIsHeldAsMultisig(t *testing.T) {
 	tx := Transaction{TxParam: TxParam{MultiSignTx: common.Hash{1}}, TxData: TxData{Recipient: common.EmptyAddress()}}
 	if got := HeldPoolOf(tx, account.Account{}); got != HeldMultiSig {
 		t.Fatalf("approval from default account routed to pool %d", got)
+	}
+}
+
+func TestHoldFeeFromNewReplyRejectsMalformedAccount(t *testing.T) {
+	tx := Transaction{}
+	if err := ApplyHoldFeeFromAccount(&tx, []byte("Timeout")); err == nil {
+		t.Fatal("wallet accepted malformed account reply")
+	}
+	if err := ApplyHoldFeeFromAccountAndKeys(&tx, nil, wallet.RegisteredKeys{}); err == nil {
+		t.Fatal("registration accepted malformed account reply")
 	}
 }

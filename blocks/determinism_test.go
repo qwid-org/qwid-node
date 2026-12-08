@@ -28,7 +28,7 @@ func canonicalState() []byte {
 	var buf bytes.Buffer
 	for _, a := range account.RootAccounts() {
 		buf.Write(a.Address[:])
-		buf.Write(a.Marshal())
+		buf.Write(a.ReplyBytes())
 		buf.WriteByte('|')
 	}
 	for _, group := range account.RootStaking() {

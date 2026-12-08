@@ -474,7 +474,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var acc account.Account
-	if err := acc.Unmarshal(re); err != nil {
+	if err := acc.ReadReply(re); err != nil {
 		jsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
 		return
 	}
@@ -1110,7 +1110,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var acc account.Account
-	if err := acc.Unmarshal(re); err != nil {
+	if err := acc.ReadReply(re); err != nil {
 		jsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
 		return
 	}
@@ -1239,7 +1239,7 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 		})
 	case "AC":
 		var acc account.Account
-		if err := acc.Unmarshal(reply[2:]); err != nil {
+		if err := acc.ReadReply(reply[2:]); err != nil {
 			jsonError(w, "Failed to parse account", http.StatusInternalServerError)
 			return
 		}
@@ -1413,7 +1413,11 @@ func planKeyAction(wl *wallet.Wallet, recovery bool) (keyPlan, error) {
 		}
 		act, err = keyactions.SetRecoveryCommitment(wl, keys, common.IsPaused(), common.IsPaused2())
 	} else {
-		act, err = keyactions.RegisterKey(wl, keys, keyactions.PolicyAccount(acct, wl.MainAddress), common.IsPaused(), common.IsPaused2())
+		policy, decodeErr := keyactions.PolicyAccount(acct, wl.MainAddress)
+		if decodeErr != nil {
+			return keyPlan{}, decodeErr
+		}
+		act, err = keyactions.RegisterKey(wl, keys, policy, common.IsPaused(), common.IsPaused2())
 	}
 	return keyPlan{act: act, keys: keys, acct: acct}, err
 }

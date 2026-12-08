@@ -26,7 +26,7 @@ func TestFetchAccountUsesThePublicLookup(t *testing.T) {
 		done <- msg
 		line, _, _ := common.BytesWithLenToBytes(msg)
 		if bytes.HasPrefix(line, []byte("DETS")) {
-			clientrpc.OutRPC <- append([]byte("AC"), want.Marshal()...)
+			clientrpc.OutRPC <- append([]byte("AC"), want.ReplyBytes()...)
 		} else {
 			clientrpc.OutRPC <- []byte("Invalid signature")
 		}
@@ -40,7 +40,7 @@ func TestFetchAccountUsesThePublicLookup(t *testing.T) {
 		t.Fatalf("fetchAccount = %+v, want %+v", got, want)
 	}
 	var again account.Account
-	if err := again.Unmarshal(raw); err != nil || again.Balance != want.Balance {
+	if err := again.ReadReply(raw); err != nil || again.Balance != want.Balance {
 		t.Fatalf("the raw reply is not the bare account encoding: %v", err)
 	}
 }

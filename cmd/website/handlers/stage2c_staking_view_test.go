@@ -35,7 +35,7 @@ func TestWebsiteStakingViewShowsLocksAndOperatorChange(t *testing.T) {
 		{"id": 2, "operatorAddress": hex.EncodeToString(grantor[:]), "pendingOperatorAddress": pend, "pendingOperatorFrom": 700},
 	}})
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 5}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 5}.ReplyBytes()
 	node.accs = append(common.GetByteInt32(1), common.BytesToLenAndBytes(blob)...)
 	node.vals = vals
 	node.mu.Unlock()
@@ -86,7 +86,7 @@ func TestWebsiteAccountViewCachesStatAndVals(t *testing.T) {
 	node := startKeyNode(t, `{}`)
 	vals, _ := json.Marshal(map[string]interface{}{"validators": []map[string]interface{}{}})
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.ReplyBytes()
 	node.vals = vals
 	node.mu.Unlock()
 	for i := 0; i < 10; i++ {

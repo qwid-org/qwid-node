@@ -193,14 +193,14 @@ func TestVoidDropsEveryPendingPolicy(t *testing.T) {
 	}
 }
 
-func TestPolicyFieldsRoundTripAndOldEncodingHasNothingPending(t *testing.T) {
+func TestPolicyFieldsReplyRoundTrip(t *testing.T) {
 	a := Account{Address: policyAddr(1), Balance: 5,
 		PendingTransactionDelay: 0, PendingMultiSignNumber: 2,
 		PendingMultiSignAddresses: [][common.AddressLength]byte{policyAddr(8), policyAddr(9)},
 		PolicyPendingHeight:       77}
 	a.SpareCommit = policyAddr(4)
 	var b Account
-	if err := b.Unmarshal(a.Marshal()); err != nil {
+	if err := b.ReadReply(a.ReplyBytes()); err != nil {
 		t.Fatal(err)
 	}
 	if b.PendingMultiSignNumber != 2 || len(b.PendingMultiSignAddresses) != 2 || b.PendingMultiSignAddresses[1] != policyAddr(9) ||
@@ -209,25 +209,15 @@ func TestPolicyFieldsRoundTripAndOldEncodingHasNothingPending(t *testing.T) {
 	}
 	e := Account{Address: policyAddr(1), PendingTransactionDelay: 99, PolicyPendingHeight: 3}
 	var f Account
-	if err := f.Unmarshal(e.Marshal()); err != nil || f.PendingTransactionDelay != 99 || f.PolicyPendingHeight != 3 {
+	if err := f.ReadReply(e.ReplyBytes()); err != nil || f.PendingTransactionDelay != 99 || f.PolicyPendingHeight != 3 {
 		t.Fatalf("escrow pending round trip: %+v %v", f, err)
 	}
-	// An encoding from before the pending fields ends after the spare
-	// commitments.
-	old := a.Marshal()
-	old = old[:len(old)-(8+1+1+2*common.AddressLength+8)]
-	var o Account
-	if err := o.Unmarshal(old); err != nil {
-		t.Fatal(err)
-	}
-	if o.HasPendingPolicy() || o.PolicyPendingHeight != 0 || o.SpareCommit != policyAddr(4) {
-		t.Fatalf("an old encoding decoded with something pending: %+v", o)
-	}
-	// A count beyond the bytes present is an error, not a panic.
-	bad := a.Marshal()
-	bad[len(bad)-8-2*common.AddressLength-1] = 200
-	if err := (&Account{}).Unmarshal(bad); err == nil {
-		t.Fatal("a pending signer count beyond the data decoded")
+	// Truncating a policy record must fail even when there are no history hashes.
+	blob := a.ReplyBytes()
+	for cut := 0; cut < len(blob); cut++ {
+		if err := (&Account{}).ReadReply(blob[:cut]); err == nil {
+			t.Fatalf("accepted truncation at %d", cut)
+		}
 	}
 }
 

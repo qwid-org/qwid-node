@@ -14,12 +14,12 @@ import (
 // while the node shows a policy pending.
 func TestQtPolicyCancelTransaction(t *testing.T) {
 	w := qtIdentityWallet(t)
-	plain := account.Account{Address: w.MainAddress.ByteValue}.Marshal()
+	plain := account.Account{Address: w.MainAddress.ByteValue}.ReplyBytes()
 	if _, _, err := policyCancelTransaction(w, fakeNodeWithAccount(t, `{}`, plain)); err == nil ||
 		!strings.Contains(err.Error(), "no pending policy") {
 		t.Fatalf("nothing pending: %v", err)
 	}
-	pending := account.Account{Address: w.MainAddress.ByteValue, PendingTransactionDelay: 9, PolicyPendingHeight: 3}.Marshal()
+	pending := account.Account{Address: w.MainAddress.ByteValue, PendingTransactionDelay: 9, PolicyPendingHeight: 3}.ReplyBytes()
 	tx, p, err := policyCancelTransaction(w, fakeNodeWithAccount(t, `{}`, pending))
 	if err != nil {
 		t.Fatal(err)

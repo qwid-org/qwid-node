@@ -104,6 +104,9 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 					n.mu.Unlock()
 				case "DETS":
 					n.mu.Lock()
+					if len(line) == 24 {
+						reply = append([]byte("AC"), account.Account{Address: [20]byte(line[4:])}.ReplyBytes()...)
+					}
 					if n.acct != nil {
 						reply = append([]byte("AC"), n.acct...)
 					}
@@ -239,7 +242,7 @@ func TestSendCarriesNoKey(t *testing.T) {
 		hex.EncodeToString(wl.Account2.Address.GetBytes()): false,
 	}, ""))
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e12}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e12}.ReplyBytes()
 	node.mu.Unlock()
 	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true,"usePrimaryEncryption":true}`
 	rec := postAs(wl, "/api/send", body, SendTransaction)

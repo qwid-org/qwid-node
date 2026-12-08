@@ -74,9 +74,9 @@ func TestQWID14_SnapshotDecodersNeverPanic(t *testing.T) {
 		SentCount:             2,
 		ReceivedCount:         1,
 	}
-	truncationSweep(t, "Account", acc.Marshal(), func(b []byte) error {
+	truncationSweep(t, "Account", acc.ReplyBytes(), func(b []byte) error {
 		var a Account
-		return a.Unmarshal(b)
+		return a.ReadReply(b)
 	})
 
 	// --- StakingAccount (inner) ---

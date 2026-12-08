@@ -40,10 +40,7 @@ func hashOf(b byte) common.Hash {
 	return h
 }
 
-// TestOldSnapshotDecodesWithDerivedCounts: a pre-index account blob ends right
-// after the history lists. Decoding it must fill the lists AND derive the
-// counters from their lengths, or migration would write a zero-length history.
-func TestOldSnapshotDecodesWithDerivedCounts(t *testing.T) {
+func TestAccountReplyKeepsCountersAndHistoryWindow(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
@@ -53,26 +50,23 @@ func TestOldSnapshotDecodesWithDerivedCounts(t *testing.T) {
 	a.TransactionsRecipient = []common.Hash{hashOf(3)}
 	a.SentCount, a.ReceivedCount = 2, 1
 
-	// The old format is exactly the new one minus the two trailing counters.
-	oldBlob := a.Marshal()
-	oldBlob = oldBlob[:len(oldBlob)-16]
-
+	blob := a.ReplyBytes()
 	decoded := Account{}
-	if err := decoded.Unmarshal(oldBlob); err != nil {
-		t.Fatalf("Unmarshal starego formatu: %v", err)
+	if err := decoded.ReadReply(blob); err != nil {
+		t.Fatalf("decode history reply: %v", err)
 	}
 	if decoded.SentCount != 2 || decoded.ReceivedCount != 1 {
-		t.Fatalf("counters = %d/%d, expected 2/1 (derived from the list lengths)",
+		t.Fatalf("counters = %d/%d, expected 2/1",
 			decoded.SentCount, decoded.ReceivedCount)
 	}
 	if len(decoded.TransactionsSender) != 2 || len(decoded.TransactionsRecipient) != 1 {
-		t.Fatal("the old-format lists were not read")
+		t.Fatal("incorrect history window")
 	}
 
 	// New-format round trip carries the counters explicitly.
 	slim := Account{Balance: 77, SentCount: 9, ReceivedCount: 4}
 	decoded2 := Account{}
-	if err := decoded2.Unmarshal(slim.Marshal()); err != nil {
+	if err := decoded2.ReadReply(slim.ReplyBytes()); err != nil {
 		t.Fatalf("Unmarshal nowego formatu: %v", err)
 	}
 	if decoded2.SentCount != 9 || decoded2.ReceivedCount != 4 {

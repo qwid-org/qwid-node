@@ -89,6 +89,9 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 				case "STAT":
 					reply = statBytes
 				case "ACCT", "ACCS", "VALS":
+					if op == "ACCT" && len(line) == 24 {
+						reply = account.Account{Address: [20]byte(line[4:])}.ReplyBytes()
+					}
 					n.mu.Lock()
 					if r := map[string][]byte{"ACCT": n.acct, "ACCS": n.accs, "VALS": n.vals}[op]; r != nil {
 						reply = r
@@ -300,7 +303,7 @@ func TestWebUIPolicyAccountOpensWithoutCAndSetsItAfterwards(t *testing.T) {
 	})
 	node := startKeyNodeStub(t, `{}`)
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.ReplyBytes()
 	node.mu.Unlock()
 	if rec := call(RegisterKey, "POST", "/api/register-key", "{}"); rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())

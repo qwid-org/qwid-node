@@ -210,7 +210,7 @@ func TestHotAccountRefusal(t *testing.T) {
 	open := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}
 	open.SpareCommit.Init(append([]byte{0x07}, make([]byte, 19)...))
 	escrow := func(delay int64) []byte {
-		return account.Account{Address: hot.ByteValue, Balance: 5, TransactionDelay: delay}.Marshal()
+		return account.Account{Address: hot.ByteValue, Balance: 5, TransactionDelay: delay}.ReplyBytes()
 	}
 
 	if r := hotAccountRefusal(hot, escrow(hotEscrowDelay), open); r != "" {
@@ -221,8 +221,8 @@ func TestHotAccountRefusal(t *testing.T) {
 		keys wallet.RegisteredKeys
 		want string
 	}{
-		"missing":       {account.Account{}.Marshal(), open, "does not exist"},
-		"other address": {account.Account{Address: [20]byte{9}, TransactionDelay: hotEscrowDelay}.Marshal(), open, "does not exist"},
+		"missing":       {account.Account{}.ReplyBytes(), open, "does not exist"},
+		"other address": {account.Account{Address: [20]byte{9}, TransactionDelay: hotEscrowDelay}.ReplyBytes(), open, "does not exist"},
 		"not escrow":    {escrow(0), open, "not an escrow"},
 		"short delay":   {escrow(360), open, "720"},
 		"long delay":    {escrow(60480), open, "720"},
@@ -231,13 +231,13 @@ func TestHotAccountRefusal(t *testing.T) {
 		// Stage 2C: an escrow policy still pending names the block it
 		// takes force at (500 + RecoveryCommitMaturityBlocks).
 		"pending escrow": {account.Account{Address: hot.ByteValue, Balance: 5, PendingTransactionDelay: hotEscrowDelay,
-			PolicyPendingHeight: 500}.Marshal(), open, "takes force at block 60980"},
+			PolicyPendingHeight: 500}.ReplyBytes(), open, "takes force at block 60980"},
 		// Fix round 1, M1: the kind is named, and a wrong pending delay is
 		// said to be refused once in force.
 		"pending wrong delay": {account.Account{Address: hot.ByteValue, Balance: 5, PendingTransactionDelay: 8640,
-			PolicyPendingHeight: 500}.Marshal(), open, "will be refused"},
+			PolicyPendingHeight: 500}.ReplyBytes(), open, "will be refused"},
 		"pending multisig": {account.Account{Address: hot.ByteValue, Balance: 5, PendingMultiSignNumber: 1,
-			PendingMultiSignAddresses: [][20]byte{{1}}, PolicyPendingHeight: 500}.Marshal(), open, "multisig"},
+			PendingMultiSignAddresses: [][20]byte{{1}}, PolicyPendingHeight: 500}.ReplyBytes(), open, "multisig"},
 	}
 	for name, c := range cases {
 		r := hotAccountRefusal(hot, c.acc, c.keys)

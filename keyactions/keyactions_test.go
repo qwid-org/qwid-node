@@ -110,7 +110,7 @@ func TestOpeningUsesTheLiveSlotsKeyAndThePartner(t *testing.T) {
 		if !common.ProvesIdentity(w.MainAddress, a.Key.Address, partnerOf(t, a.OptData)) {
 			t.Fatalf("%s: key and partner do not make the wallet's address", c.name)
 		}
-		tx, err := Build(w, a, keys, 7, nil)
+		tx, err := Build(w, a, keys, 7, account.Account{Address: w.MainAddress.ByteValue}.ReplyBytes())
 		if err != nil {
 			t.Fatalf("%s: build: %v", c.name, err)
 		}
@@ -131,11 +131,11 @@ func TestPolicyAccountReadsTheNodesRecord(t *testing.T) {
 		{account.Account{Address: w.MainAddress.ByteValue, MultiSignNumber: 2}, true},
 		{account.Account{Address: [common.AddressLength]byte{1}, TransactionDelay: 10}, false},
 	} {
-		if got := PolicyAccount(c.acc.Marshal(), w.MainAddress); got != c.want {
+		if got, err := PolicyAccount(c.acc.ReplyBytes(), w.MainAddress); err != nil || got != c.want {
 			t.Fatalf("account %+v: policy %v, want %v", c.acc, got, c.want)
 		}
 	}
-	if PolicyAccount([]byte("Timeout"), w.MainAddress) {
+	if _, err := PolicyAccount([]byte("Timeout"), w.MainAddress); err == nil {
 		t.Fatal("no record read as a policy account")
 	}
 }
@@ -163,7 +163,7 @@ func TestSetRecoveryCommitment(t *testing.T) {
 		t.Fatalf("kind %s, OptData %x", a.Kind, a.OptData)
 	}
 	acc := account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}
-	tx, err := Build(w, a, keys, 1, acc.Marshal())
+	tx, err := Build(w, a, keys, 1, acc.ReplyBytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestRegisterKeySendsAVouchedRegistration(t *testing.T) {
 		!bytes.Equal(a.Recipient.GetBytes(), common.KeyRegisterAddress.GetBytes()) {
 		t.Fatalf("kind %s, signs primary %v, recipient %s", a.Kind, a.SignPrimary, a.Recipient.GetHex())
 	}
-	tx, err := Build(w, a, keys, 3, nil)
+	tx, err := Build(w, a, keys, 3, account.Account{Address: w.MainAddress.ByteValue}.ReplyBytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestRegisterKeyAlwaysSendsTheCommittedSparesOwnRegistration(t *testing.T) {
 		if a.Kind != CommittedSpare || a.SignPrimary || a.Key.Primary || a.Recipient != w.MainAddress {
 			t.Fatalf("pauses %v: kind %s, signs primary %v", pauses, a.Kind, a.SignPrimary)
 		}
-		tx, err := Build(w, a, keys, 3, nil)
+		tx, err := Build(w, a, keys, 3, account.Account{Address: w.MainAddress.ByteValue}.ReplyBytes())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +356,7 @@ func TestBuildChargesTheHoldOnlyWhereTheNodeHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := Build(w, open, wallet.RegisteredKeys{}, 1, acc.Marshal())
+	tx, err := Build(w, open, wallet.RegisteredKeys{}, 1, acc.ReplyBytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestBuildChargesTheHoldOnlyWhereTheNodeHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err = Build(w, change, keys, 1, acc.Marshal())
+	tx, err = Build(w, change, keys, 1, acc.ReplyBytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestBuildChargesTheHoldOnlyWhereTheNodeHolds(t *testing.T) {
 		if err != nil || spare.Kind != CommittedSpare {
 			t.Fatalf("%s: kind %s err %v", name, spare.Kind, err)
 		}
-		tx, err = Build(w, spare, spareKeys, 1, policy.Marshal())
+		tx, err = Build(w, spare, spareKeys, 1, policy.ReplyBytes())
 		if err != nil {
 			t.Fatal(err)
 		}
