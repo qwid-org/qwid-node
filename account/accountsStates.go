@@ -10,6 +10,7 @@ import (
 )
 
 type AccountsType struct {
+	history     familyRecords
 	bindExpiry  dueIndex
 	AllAccounts map[[common.AddressLength]byte]Account `json:"all_accounts"`
 	// Phase-1 recovery binds keyed by common.RecoveryBindKey(identity, tag, payload).
@@ -28,42 +29,44 @@ var accountsRWMutex sync.RWMutex
 func AddTransactionsSender(address [common.AddressLength]byte, hashTxn common.Hash) {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc, isOK := nativeAccounts.AllAccounts[address]
-	if !isOK {
-		// Create new account
-		acc = Account{
-			Balance: 0,
-			Address: address,
-		}
-		logger.GetLogger().Println("AddTransactionsSender: created new account for", common.Bytes2Hex(address[:]))
-	}
-	if err := appendTxHistory(common.TxHistorySentDBPrefix, address, acc.SentCount, hashTxn); err != nil {
+	c := nativeAccounts.counters(address)
+	if err := appendTxHistory(common.TxHistorySentDBPrefix, address, c.Sent, hashTxn); err != nil {
 		logger.GetLogger().Println("cannot store sender tx history entry:", err)
-	} else {
-		acc.SentCount++
+		return
 	}
-	nativeAccounts.AllAccounts[address] = acc
+	c.Sent++
+	nativeAccounts.setCounters(address, c)
 }
 
-// AddTransactionsRecipient is AddTransactionsSender for the receiving side.
-func AddTransactionsRecipient(address [common.AddressLength]byte, hashTxn common.Hash) {
+func AddTransactionsRecipient(address [20]byte, hashTxn common.Hash) {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc, isOK := nativeAccounts.AllAccounts[address]
-	if !isOK {
-		// Create new account for recipient
-		acc = Account{
-			Balance: 0,
-			Address: address,
-		}
-		logger.GetLogger().Println("AddTransactionsRecipient: created new account for", common.Bytes2Hex(address[:]))
-	}
-	if err := appendTxHistory(common.TxHistoryReceivedDBPrefix, address, acc.ReceivedCount, hashTxn); err != nil {
+	c := nativeAccounts.counters(address)
+	if err := appendTxHistory(common.TxHistoryReceivedDBPrefix, address, c.Received, hashTxn); err != nil {
 		logger.GetLogger().Println("cannot store recipient tx history entry:", err)
-	} else {
-		acc.ReceivedCount++
+		return
 	}
-	nativeAccounts.AllAccounts[address] = acc
+	c.Received++
+	nativeAccounts.setCounters(address, c)
+}
+
+func (at *AccountsType) counters(addr [20]byte) Counters {
+	value := at.history[TypeHistoryCounters][string(addr[:])]
+	if value == nil {
+		return Counters{}
+	}
+	c, err := DecodeCounters(value)
+	if err != nil {
+		panic(common.StorageError{Err: err})
+	}
+	return c
+}
+
+func (at *AccountsType) setCounters(addr [20]byte, c Counters) {
+	if at.history == nil {
+		at.history = familyRecords{}
+	}
+	at.history.put(TypeHistoryCounters, string(addr[:]), EncodeCounters(c))
 }
 
 // error is not checked one should do the checking before
@@ -93,14 +96,14 @@ func (at AccountsType) records(includeHistory bool) familyRecords {
 	var supply SupplyTotals
 	for addr, a := range at.AllAccounts {
 		rows.put(TypeAccount, string(addr[:]), EncodeAccount(a))
-		if includeHistory {
-			rows.put(TypeHistoryCounters, string(addr[:]), EncodeCounters(Counters{Sent: a.SentCount, Received: a.ReceivedCount}))
-		}
 		total, ok := common.AddInt64Checked(supply.Balances, a.Balance)
 		if !ok {
 			panic("account snapshot balance total overflow")
 		}
 		supply.Balances = total
+	}
+	if includeHistory {
+		rows[TypeHistoryCounters] = at.history[TypeHistoryCounters]
 	}
 	for key, b := range at.RecoveryBinds {
 		rows.put(TypeRecoveryBind, string(key[:]), EncodeRecoveryBind(b))
@@ -133,18 +136,7 @@ func (at *AccountsType) Unmarshal(data []byte) error {
 	if supply != (SupplyTotals{Balances: total}) {
 		return fmt.Errorf("account snapshot totals do not match balances")
 	}
-	for key, value := range rows[TypeHistoryCounters] {
-		addr := [20]byte([]byte(key))
-		counters, _ := DecodeCounters(value)
-		if counters.StakeEvents != 0 {
-			return fmt.Errorf("unexpected stake event count")
-		}
-		a := restored.AllAccounts[addr]
-		a.Address = addr
-		a.SentCount = counters.Sent
-		a.ReceivedCount = counters.Received
-		restored.AllAccounts[addr] = a
-	}
+	restored.history = familyRecords{TypeHistoryCounters: rows[TypeHistoryCounters]}
 	for key, value := range rows[TypeRecoveryBind] {
 		b, _ := DecodeRecoveryBind(value)
 		restored.RecoveryBinds[[32]byte([]byte(key))] = b

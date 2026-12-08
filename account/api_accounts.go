@@ -79,8 +79,8 @@ func UpdateAccount(addr [common.AddressLength]byte, height int64, edit func(*Acc
 func HistoryCounters(addr [common.AddressLength]byte) (sent, received, stakeEvents int64) {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	a := nativeAccounts.AllAccounts[addr]
-	return a.SentCount, a.ReceivedCount, 0
+	c := nativeAccounts.counters(addr)
+	return c.Sent, c.Received, c.StakeEvents
 }
 
 // InitEmptyNativeState initializes the maps before writing a fresh genesis.

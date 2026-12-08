@@ -37,11 +37,12 @@ func GetAccount(addr [common.AddressLength]byte, height int64) Account {
 	a, ok := nativeAccounts.AllAccounts[addr]
 	if ok {
 		a = cloneAccount(a)
+	} else {
+		a = Account{Address: addr}
 	}
+	c := nativeAccounts.counters(addr)
+	a.SentCount, a.ReceivedCount = c.Sent, c.Received
 	accountsRWMutex.RUnlock()
-	if !ok {
-		return Account{Address: addr}
-	}
 	a.promoteMatured(height)
 	return a
 }

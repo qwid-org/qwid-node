@@ -62,29 +62,15 @@ func readTxHistory(prefix [2]byte, address [common.AddressLength]byte, from, to 
 // GetTxHistorySent returns the account's most recent lastN sent-transaction
 // hashes, oldest first (all of them when lastN <= 0).
 func GetTxHistorySent(address [common.AddressLength]byte, lastN int64) []common.Hash {
-	acc, ok := getAccountByAddressBytes(address[:])
-	if !ok {
-		return nil
-	}
-	from := int64(0)
-	if lastN > 0 && acc.SentCount > lastN {
-		from = acc.SentCount - lastN
-	}
-	return readTxHistory(common.TxHistorySentDBPrefix, address, from, acc.SentCount)
+	count, _, _ := HistoryCounters(address)
+	return readTxHistory(common.TxHistorySentDBPrefix, address, tailFrom(count, lastN), count)
 }
 
 // GetTxHistoryReceived returns the account's most recent lastN
 // received-transaction hashes, oldest first (all of them when lastN <= 0).
 func GetTxHistoryReceived(address [common.AddressLength]byte, lastN int64) []common.Hash {
-	acc, ok := getAccountByAddressBytes(address[:])
-	if !ok {
-		return nil
-	}
-	from := int64(0)
-	if lastN > 0 && acc.ReceivedCount > lastN {
-		from = acc.ReceivedCount - lastN
-	}
-	return readTxHistory(common.TxHistoryReceivedDBPrefix, address, from, acc.ReceivedCount)
+	_, count, _ := HistoryCounters(address)
+	return readTxHistory(common.TxHistoryReceivedDBPrefix, address, tailFrom(count, lastN), count)
 }
 
 // WithTxHistory returns acc with its transport slices filled from the history

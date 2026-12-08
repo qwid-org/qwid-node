@@ -43,6 +43,8 @@ func ResetStakingForTest() {
 func SnapshotStateForTest() (restore func()) {
 	accountsRWMutex.RLock()
 	acc := AccountsType{Height: nativeAccounts.Height, AllAccounts: make(map[[common.AddressLength]byte]Account, len(nativeAccounts.AllAccounts))}
+	acc.history = familyRecords{}
+	nativeAccounts.history.ordered(func(typ byte, key string, value []byte) { acc.history.put(typ, key, value) })
 	for k, v := range nativeAccounts.AllAccounts {
 		acc.AllAccounts[k] = cloneAccount(v)
 	}
@@ -140,6 +142,8 @@ func SetAccountForTest(a Account) {
 	if nativeAccounts.AllAccounts == nil {
 		nativeAccounts.AllAccounts = map[[common.AddressLength]byte]Account{}
 	}
+	nativeAccounts.setCounters(a.Address, Counters{Sent: a.SentCount, Received: a.ReceivedCount})
+	a.SentCount, a.ReceivedCount = 0, 0
 	storePolicyAccountLocked(a.Address, cloneAccount(a))
 }
 

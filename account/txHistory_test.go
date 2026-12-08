@@ -99,10 +99,7 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 		t.Fatalf("LoadAccounts: %v", err)
 	}
 
-	acc, ok := getAccountByAddressBytes(addr[:])
-	if !ok {
-		t.Fatal("the account disappeared after migration")
-	}
+	acc := GetAccount(addr, 0)
 	if len(acc.TransactionsSender) != 0 || len(acc.TransactionsRecipient) != 0 {
 		t.Fatal("the in-state lists were not cleared after migration")
 	}
@@ -124,7 +121,7 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	if err := LoadAccounts(12); err != nil {
 		t.Fatalf("LoadAccounts(12): %v", err)
 	}
-	acc, _ = getAccountByAddressBytes(addr[:])
+	acc = GetAccount(addr, 0)
 	if acc.SentCount != 3 || len(GetTxHistorySent(addr, 0)) != 3 {
 		t.Fatal("historia zgubiona po ponownym zapisie odchudzonego snapshotu")
 	}
@@ -194,5 +191,31 @@ func TestLastStoredHeightMetaSurvivesGaps(t *testing.T) {
 	}
 	if h, err := LastHeightStoredInAccounts(); err != nil || h != 98 {
 		t.Fatalf("after a further write, LastHeightStoredInAccounts = %d, %v; expected 98", h, err)
+	}
+}
+
+func TestHistoryOnlyAddressSurvivesRewindWithoutAccount(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withHistoryTempDB(t)
+	withFreshAccounts(t)
+	addr := [20]byte{0x71}
+	AddTransactionsRecipient(addr, hashOf(1))
+	if AccountStored(addr) {
+		t.Fatal("history entry created a sender account")
+	}
+	if err := StoreAccounts(41); err != nil {
+		t.Fatal(err)
+	}
+	AddTransactionsSender(addr, hashOf(2))
+	if err := LoadAccounts(41); err != nil {
+		t.Fatal(err)
+	}
+	sent, received, _ := HistoryCounters(addr)
+	if sent != 0 || received != 1 || AccountStored(addr) {
+		t.Fatalf("restored counters %d/%d, stored %v", sent, received, AccountStored(addr))
+	}
+	if hashes := GetTxHistoryReceived(addr, 0); len(hashes) != 1 || hashes[0] != hashOf(1) {
+		t.Fatalf("restored history %v", hashes)
 	}
 }
