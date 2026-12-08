@@ -233,7 +233,15 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// touched. A failure stops the node (oqs.StopForLibrary), as on the
 	// install path - never a refused rewind, which would leave it on the
 	// abandoned branch.
-	if err := blocks.EnsureSchemesKnownAnswers(enc1.SigName, enc2.SigName); err != nil {
+	// Ruling R16: with the schemes the chain retired by the target.
+	katNames, err := blocks.KnownAnswerSchemesAsOf(height, enc1.SigName, enc2.SigName)
+	if err != nil {
+		logger.GetLogger().Println("cannot read the retired signature schemes as of block", height, ":", err,
+			"- cannot rewind, staying in sync mode")
+		common.IsSyncing.Store(true)
+		return resetRefused
+	}
+	if err := blocks.EnsureSchemesKnownAnswers(katNames...); err != nil {
 		return resetFatal
 	}
 	// Stage 2D: every refusal before anything is touched - the native

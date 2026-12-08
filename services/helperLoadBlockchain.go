@@ -340,21 +340,31 @@ func undoRegistryAbove(height int64) error {
 // height, the one start-up continues from.
 //
 // Then it checks this liboqs against the known answers of both (stage 3E
-// section 6, CRYPTOIMPL-05): cmd/mining checked the compiled defaults before
-// the wallet loaded, and a chain may run other schemes.
+// section 6, CRYPTOIMPL-05) and of the schemes retired by height (ruling
+// R16): cmd/mining checked the compiled defaults before the wallet loaded,
+// and a chain may run other schemes.
 func installTipSchemes(height int64) error {
 	if err := blocks.SetEncryptionFromBlock(height); err != nil {
 		return fmt.Errorf("%w %d: %v", errTipSchemesUnreadable, height, err)
 	}
-	if err := tipKnownAnswers(common.SigName(), common.SigName2()); err != nil {
+	// Ruling R16: and of every scheme the chain retired by the tip (an
+	// address reveal and the fork gate verify under them). The registry is
+	// clean above height here (undoRegistryAbove ran first); a failed read
+	// stops start-up as the registry rollback's does.
+	names, err := blocks.KnownAnswerSchemesAsOf(height, common.SigName(), common.SigName2())
+	if err != nil {
+		return fmt.Errorf("%w %d: %v", errRegistryRollback, height, err)
+	}
+	if err := tipKnownAnswers(names...); err != nil {
 		return fmt.Errorf("%w %d: %v", errLiboqsKnownAnswer, height, err)
 	}
 	return nil
 }
 
-// tipKnownAnswers is oqs.EnsureSchemesInForce (memoised); a variable only so
-// a test can watch and fail it.
-var tipKnownAnswers = oqs.EnsureSchemesInForce
+// tipKnownAnswers is oqs.EnsureSchemesInForce (memoised) with one line
+// naming the schemes checked, as at genesis (oqs.CheckSchemes); a variable
+// only so a test can watch and fail it.
+var tipKnownAnswers = func(schemes ...string) error { return oqs.CheckSchemes(os.Stderr, schemes...) }
 
 func SetBlockHeightAfterCheck() {
 	height, err := checkMainChain()

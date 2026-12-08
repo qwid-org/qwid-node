@@ -7,6 +7,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 	"github.com/qwid-org/qwid-node/voting"
 	"sync"
@@ -105,9 +106,14 @@ func SetKnownAnswerFatalForTest(f func(error)) (restore func()) {
 // stops the process (oqs.StopForLibrary) before anything is installed; the
 // error is returned for a stop that returns (tests).
 //
-// Only schemes the node runs or installs are checked (ruling R12): never one
-// a peer names, so no handshake or header can stop a node, and
-// wallet.Verify consults nothing. Residual: in a sync batch, block k+1 is
+// Only schemes the node runs or installs, and those the chain retired
+// (ruling R16: an address reveal and the fork gate verify under them), are
+// checked (ruling R12): never one a peer names, so no handshake or header
+// can stop a node, and wallet.Verify consults nothing. Second residual: the
+// P2P handshake's fallback (tcpip.verifyPeer) verifies a peer's transcript
+// under any enabled scheme of the presented key's length, which this node
+// may never have checked - on a wrong liboqs that verdict can cost an honest
+// peer one BanIP (ErrHandshakeSignature). Residual: in a sync batch, block k+1 is
 // prechecked (CheckBaseBlock) under block k's new scheme before block k is
 // applied and that scheme checked here - a verdict on k+1 made by a liboqs
 // whose answer for the new scheme is not yet known; the check at block k's
@@ -130,22 +136,70 @@ func EnsureSchemesKnownAnswers(schemes ...string) error {
 // cannot be trusted with the scheme, nothing about the block, so the caller
 // stops the process. A slot whose config does not decode is left to the
 // install below, which reports it. A failure has stopped the process.
+//
+// Ruling R16: it also checks the schemes the chain retired by this block -
+// the ones it replaces (read from the parent's header) and every earlier
+// one (pubkeys.RetiredSchemeNamesAsOf): an address reveal verifies under a
+// retired scheme and the fork gate under the schemes of an older block, both
+// verdicts. Each was checked when it was in force or at start-up, so the
+// memo answers them; a failed read of the registry here (after the block's
+// commit) is only logged - the schemes this block installs and replaces are
+// still checked.
 func installedSchemesKnownAnswers(block, lastBlock Block) error {
-	var names []string
+	var names, replaced []string
 	if !bytes.Equal(block.BaseBlock.BaseHeader.Encryption1[:], lastBlock.BaseBlock.BaseHeader.Encryption1[:]) {
 		if enc, err := FromBytesToEncryptionConfig(block.BaseBlock.BaseHeader.Encryption1[:], true); err == nil {
 			names = append(names, enc.SigName)
+		}
+		if enc, err := FromBytesToEncryptionConfig(lastBlock.BaseBlock.BaseHeader.Encryption1[:], true); err == nil {
+			replaced = append(replaced, enc.SigName)
 		}
 	}
 	if !bytes.Equal(block.BaseBlock.BaseHeader.Encryption2[:], lastBlock.BaseBlock.BaseHeader.Encryption2[:]) {
 		if enc, err := FromBytesToEncryptionConfig(block.BaseBlock.BaseHeader.Encryption2[:], false); err == nil {
 			names = append(names, enc.SigName)
 		}
+		if enc, err := FromBytesToEncryptionConfig(lastBlock.BaseBlock.BaseHeader.Encryption2[:], false); err == nil {
+			replaced = append(replaced, enc.SigName)
+		}
 	}
 	if len(names) == 0 {
 		return nil
 	}
-	return EnsureSchemesKnownAnswers(names...)
+	names = append(names, replaced...)
+	all, err := KnownAnswerSchemesAsOf(block.GetHeader().Height, names...)
+	if err != nil {
+		logger.GetLogger().Printf("WARNING: cannot read the retired signature schemes at block %d: %v - their known answers are not checked now", block.GetHeader().Height, err)
+		all = dedupSchemes(names)
+	}
+	return EnsureSchemesKnownAnswers(all...)
+}
+
+// KnownAnswerSchemesAsOf lists, each once, the schemes whose known answers a
+// node checks when it runs the chain at height (ruling R16): first, then
+// every scheme the chain had retired by block height (pubkeys.
+// RetiredSchemeNamesAsOf). A scheme neither in first nor retired is never
+// listed (ruling R12). A failed or undecodable registry read is an error
+// wrapping pubkeys.ErrRegistryRead.
+func KnownAnswerSchemesAsOf(height int64, first ...string) ([]string, error) {
+	retired, err := pubkeys.RetiredSchemeNamesAsOf(height)
+	if err != nil {
+		return nil, err
+	}
+	return dedupSchemes(append(append([]string{}, first...), retired...)), nil
+}
+
+func dedupSchemes(names []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
 }
 
 func SetVoteEncryption(enc []byte, primary bool) {
