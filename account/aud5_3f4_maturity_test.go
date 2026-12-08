@@ -73,7 +73,7 @@ func (m *maturityMirror) entry(n int, a [common.AddressLength]byte) (*Delegated,
 func (m *maturityMirror) follow(t *testing.T, n int, a [common.AddressLength]byte, h, deposit int64, returned []HeightAmount) {
 	t.Helper()
 	d, e := m.entry(n, a)
-	today := stakingState[n].AllStakingAccounts[a]
+	today := liveStaking.group(n).AllStakingAccounts[a]
 	// the caller sets the entry's locks as the operation leaves them (a
 	// void's returned lock gone, a new lock added) before the stake change:
 	// EntryStakeChange refuses a stake of 0 under an unreleased lock
@@ -106,7 +106,8 @@ func (m *maturityMirror) check(t *testing.T, h int64, where string) {
 	W := common.MinNumberOfBlocksInStake
 	for n, d := range m.del {
 		total, stakers := int64(0), uint32(0)
-		for _, sa := range stakingState[n].AllStakingAccounts {
+		entries := liveStaking.group(n).AllStakingAccounts
+		for _, sa := range entries {
 			total += sa.StakedBalance
 			if sa.StakedBalance > 0 {
 				stakers++
@@ -119,7 +120,7 @@ func (m *maturityMirror) check(t *testing.T, h int64, where string) {
 			t.Fatalf("%s: id %d schedule of %d items", where, n, len(d.Schedule))
 		}
 		for p := h; p <= h+W; p++ {
-			got, want := MaturedAt(d.Total, d.Schedule, p), maturedStakeOf(&stakingState, n, p, W)
+			got, want := MaturedAt(d.Total, d.Schedule, p), naiveLiveMaturity(entries, p, W)
 			if got != want {
 				t.Fatalf("%s: id %d MaturedAt(p=%d) = %d, today's maturedStakeOf %d (schedule %v)", where, n, p, got, want, d.Schedule)
 			}
@@ -139,8 +140,8 @@ func (m *maturityMirror) check(t *testing.T, h int64, where string) {
 // from the entries before the void exactly as VoidLocks does.
 func voidReturns(brokenSlots byte, h int64) map[int]map[[common.AddressLength]byte][]HeightAmount {
 	out := map[int]map[[common.AddressLength]byte][]HeightAmount{}
-	for n := 1; n < len(stakingState); n++ {
-		for a, sa := range stakingState[n].AllStakingAccounts {
+	for n := 1; n < len(liveStaking.delegated); n++ {
+		for a, sa := range liveStaking.group(n).AllStakingAccounts {
 			moved := int64(0)
 			var ret []HeightAmount
 			touched := false
@@ -232,7 +233,7 @@ func runMaturityHistory(t *testing.T, seed int64) {
 				}
 				m.follow(t, n, a, h, amt, nil)
 			case op < 9: // unstake, all of it now and then
-				sa := stakingState[n].AllStakingAccounts[a]
+				sa := liveStaking.group(n).AllStakingAccounts[a]
 				if sa.StakedBalance <= 0 {
 					continue
 				}
@@ -606,4 +607,18 @@ func TestEntryStakeChangeRefusesUnreleasedLock(t *testing.T) {
 			t.Fatalf("LockRemainder(%+v, %d) = %d, today %d", l, h, got, want)
 		}
 	}
+}
+
+func naiveLiveMaturity(entries map[[20]byte]StakingAccount, p, w int64) int64 {
+	var sum int64
+	for _, sa := range entries {
+		mature := sa.StakedBalance
+		for _, v := range MaturityWindowDeposits(sa, p, w) {
+			mature -= v.Amount
+		}
+		if mature > 0 {
+			sum += mature
+		}
+	}
+	return sum
 }

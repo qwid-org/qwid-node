@@ -23,7 +23,7 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 	}
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	records := stakingState[n].AllStakingAccounts
+	records := liveStaking.stakers[n]
 	var keys [][20]byte
 	for k := range records {
 		if after == ([20]byte{}) || bytes.Compare(k[:], after[:]) > 0 {
@@ -45,7 +45,7 @@ func StakingOf(staker [20]byte) []StakingPosition {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
 	var out []StakingPosition
-	for n := 1; n < len(stakingState); n++ {
+	for n := 1; n < len(liveStaking.delegated); n++ {
 		if e := liveStaking.entry(n, staker); !entryIsDefault(e) {
 			out = append(out, StakingPosition{ID: n, Entry: e, Locked: e.LockedTotal(h)})
 		}
@@ -117,7 +117,7 @@ func LegacyStakingReply(staker [20]byte, n int, height int64) []byte {
 	}
 	var entries []byte
 	var count int32
-	for i := 1; i < len(stakingState); i++ {
+	for i := 1; i < len(liveStaking.delegated); i++ {
 		e := liveStaking.entry(i, staker)
 		if e.Stake > 0 || e.Rewards > 0 {
 			entries = append(entries, common.BytesToLenAndBytes(payload(i, e))...)

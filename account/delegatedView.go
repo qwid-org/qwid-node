@@ -78,21 +78,6 @@ func (d *Delegated) operatorAt(height int64) [common.AddressLength]byte {
 	return d.Operator
 }
 
-func viewFromStakingAccounts(s *[256]StakingAccountsType, height int64) *DelegatedView {
-	v := &DelegatedView{height: height}
-	for id := range s {
-		for _, staking := range s[id].AllStakingAccounts {
-			v.total[id] += staking.StakedBalance
-		}
-		v.changedAt[id] = s[id].StakeChangedAt
-		if id > 0 {
-			v.op[id] = operatorAt(&s[id], height)
-			v.matured[id] = maturedStakeOf(s, id, height-1, common.MinNumberOfBlocksInStake)
-		}
-	}
-	return v.rank()
-}
-
 func (v *DelegatedView) rank() *DelegatedView {
 	viewsBuilt.Add(1)
 	order := make([]int, len(v.total))

@@ -8,9 +8,7 @@ package account
 // functions here and never the tests. Today the hooks write the old maps.
 
 import (
-	"bytes"
 	"fmt"
-	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -58,16 +56,6 @@ func SnapshotStateForTest() (restore func()) {
 			}
 		}
 	}
-	var stk [256]StakingAccountsType
-	for i := range stakingState {
-		t := stakingState[i]
-		m := make(map[[common.AddressLength]byte]StakingAccount, len(t.AllStakingAccounts))
-		for k, v := range t.AllStakingAccounts {
-			m[k] = cloneStakingAccount(v)
-		}
-		t.AllStakingAccounts = m
-		stk[i] = t
-	}
 	stakingRWMutex.RUnlock()
 
 	dexRWMutex.RLock()
@@ -95,7 +83,6 @@ func SnapshotStateForTest() (restore func()) {
 		nativeAccounts.install(rows)
 		accountsRWMutex.Unlock()
 		stakingRWMutex.Lock()
-		stakingState = stk
 		liveStaking = *decoded(decodeStakingFamily(stakingDump))
 		operatorTouched, stakersBefore = touched, before
 		BumpStakingGeneration()
@@ -105,27 +92,6 @@ func SnapshotStateForTest() (restore func()) {
 		testShares = shares
 		dexRWMutex.Unlock()
 	}
-}
-
-func cloneStakingAccount(sa StakingAccount) StakingAccount {
-	sa.deposits = append([]HeightAmount(nil), sa.deposits...)
-	sa.LockedAmount = append([]int64(nil), sa.LockedAmount...)
-	sa.ReleasePerBlock = append([]int64(nil), sa.ReleasePerBlock...)
-	sa.LockedInitBlock = append([]int64(nil), sa.LockedInitBlock...)
-	if sa.LockSender != nil {
-		sa.LockSender = append([]common.Address(nil), sa.LockSender...)
-	}
-	if sa.LockSlots != nil {
-		sa.LockSlots = append([]byte(nil), sa.LockSlots...)
-	}
-	if sa.StakingDetails != nil {
-		m := make(map[int64][]StakingDetail, len(sa.StakingDetails))
-		for h, d := range sa.StakingDetails {
-			m[h] = append([]StakingDetail(nil), d...)
-		}
-		sa.StakingDetails = m
-	}
-	return sa
 }
 
 // SetAccountForTest stores a under a.Address.
@@ -157,21 +123,13 @@ func SetStakingEntryForTest(n int, e StakingEntry) {
 	if e.AccPaid != (U128{}) {
 		panic("SetStakingEntryForTest: AccPaid must be zero until Task 16")
 	}
-	sa := stakingAccountFromEntry(n, e)
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
-	if stakingState[n].AllStakingAccounts == nil {
-		stakingState[n].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
-	}
 	old := liveStaking.entry(n, e.Staker)
 	if err := addStakingSupply(e.Stake-old.Stake, e.Rewards-old.Rewards); err != nil {
 		panic(err)
 	}
-	if entryIsDefault(e) {
-		delete(stakingState[n].AllStakingAccounts, e.Staker)
-	} else {
-		stakingState[n].AllStakingAccounts[e.Staker] = sa
-	}
+	liveStaking.putEntry(n, e)
 	if len(old.Deposits)+len(e.Deposits) == 0 {
 		d := liveStaking.delegated[n]
 		d.Total += e.Stake - old.Stake
@@ -181,7 +139,6 @@ func SetStakingEntryForTest(n int, e StakingEntry) {
 		if old.Stake > 0 && e.Stake == 0 {
 			d.Stakers--
 		}
-		liveStaking.putEntry(n, e)
 		liveStaking.putDelegated(n, d)
 	} else {
 		rebuildStakingGroupForTest(n)
@@ -201,18 +158,10 @@ func SetDelegatedForTest(n int, f func(d *Delegated)) {
 	defer stakingRWMutex.Unlock()
 	d := delegatedLocked(n)
 	f(&d)
-	t := &stakingState[n]
-	if t.AllStakingAccounts == nil {
-		t.AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
-	}
-	t.StakeChangedAt = d.StakeChangedAt
-	t.Operator = d.Operator
-	t.PendingOperator = d.PendingOperator
-	t.PendingSince = d.PendingSince
-	t.RandCommit = d.RandCommit
-	t.RandCommitHeight = d.RandCommitHeight
-	if n != 0 {
-		syncDelegatedMetadata(n)
+	if inView(n) {
+		old := liveStaking.delegated[n]
+		d.Total, d.Stakers, d.Schedule = old.Total, old.Stakers, old.Schedule
+		liveStaking.putDelegated(n, d)
 	}
 	BumpStakingGeneration()
 }
@@ -296,18 +245,7 @@ func AllAccountsForTest() []Account {
 // AllStakingEntriesForTest is every entry of delegated account n, sorted by
 // staker.
 func AllStakingEntriesForTest(n int) []StakingEntry {
-	stakingRWMutex.RLock()
-	var out []StakingEntry
-	if n >= 0 && n < len(stakingState) {
-		for k, sa := range stakingState[n].AllStakingAccounts {
-			e := entryFromOld(sa)
-			e.Staker = k
-			out = append(out, e)
-		}
-	}
-	stakingRWMutex.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Staker[:], out[j].Staker[:]) < 0 })
-	return out
+	return ScanStakers(n, [20]byte{}, int(^uint(0)>>1))
 }
 
 // CheckInvariantsForTest: here, the totals walk agrees with the delegated
@@ -316,33 +254,23 @@ func AllStakingEntriesForTest(n int) []StakingEntry {
 func CheckInvariantsForTest() error {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	var staked int64
-	for n := range stakingState {
-		for k, sa := range stakingState[n].AllStakingAccounts {
-			l := len(sa.LockedAmount)
-			if len(sa.ReleasePerBlock) != l || len(sa.LockedInitBlock) != l || len(sa.LockSender) != l || len(sa.LockSlots) != l {
-				return fmt.Errorf("entry %x of delegated account %d: lock slices have lengths %d/%d/%d/%d/%d",
-					k, n, l, len(sa.ReleasePerBlock), len(sa.LockedInitBlock), len(sa.LockSender), len(sa.LockSlots))
+	for n := 1; n < 256; n++ {
+		var total int64
+		var count uint32
+		for addr := range liveStaking.stakers[n] {
+			e := liveStaking.entry(n, addr)
+			if err := entryRefusal(e); err != nil {
+				return err
+			}
+			total += e.Stake
+			if e.Stake > 0 {
+				count++
 			}
 		}
-		d := delegatedLocked(n)
-		var sum int64
-		for _, sa := range stakingState[n].AllStakingAccounts {
-			sum += sa.StakedBalance
+		d := liveStaking.delegated[n]
+		if d.Total != total || d.Stakers != count {
+			return fmt.Errorf("inconsistent delegated record %d", n)
 		}
-		if sum != d.Total {
-			return fmt.Errorf("delegated account %d: total %d, entries sum to %d", n, d.Total, sum)
-		}
-		staked += d.Total
-	}
-	var walk int64
-	for n := range stakingState {
-		for _, sa := range stakingState[n].AllStakingAccounts {
-			walk += sa.StakedBalance
-		}
-	}
-	if walk != staked {
-		return fmt.Errorf("staked totals disagree: %d and %d", walk, staked)
 	}
 	return nil
 }
@@ -354,32 +282,6 @@ func PoolCountForTest() int {
 	return len(dexState.AllDexAccounts)
 }
 
-// ReplaceLegacyStakersForTest installs raw legacy staking details for tests of
-// the pre-record root encoding. Clone each entry to isolate the fixture.
-func ReplaceLegacyStakersForTest(n int, entries []StakingAccount) {
-	stakingRWMutex.Lock()
-	defer stakingRWMutex.Unlock()
-	records := make(map[[20]byte]StakingAccount, len(entries))
-	for _, sa := range entries {
-		records[sa.Address] = cloneStakingAccount(sa)
-	}
-	var ds, dr int64
-	for _, sa := range records {
-		ds += sa.StakedBalance
-		dr += sa.StakingRewards
-	}
-	for _, sa := range stakingState[n].AllStakingAccounts {
-		ds -= sa.StakedBalance
-		dr -= sa.StakingRewards
-	}
-	if err := addStakingSupply(ds, dr); err != nil {
-		panic(err)
-	}
-	stakingState[n].AllStakingAccounts = records
-	rebuildStakingGroupForTest(n)
-	BumpStakingGeneration()
-}
-
 func EnableAssertsForTest() { assertBalances = true }
 func WritesForTest() uint64 {
 	accountsRWMutex.RLock()
@@ -388,19 +290,24 @@ func WritesForTest() uint64 {
 }
 
 func rebuildStakingGroupForTest(n int) {
-	var groups [256]StakingAccountsType
-	groups[n] = stakingState[n]
-	f := decoded(stakingFamilyFromGroups(&groups))
-	for key := range liveStaking.rows[TypeStakingEntry] {
-		if int(key[0]) == n {
-			liveStaking.rows.put(TypeStakingEntry, key, nil)
+	d := liveStaking.delegated[n]
+	d.Total, d.Stakers, d.Schedule = 0, 0, nil
+	var h int64
+	entries := make([]StakingEntry, 0, len(liveStaking.stakers[n]))
+	for addr := range liveStaking.stakers[n] {
+		e := liveStaking.entry(n, addr)
+		entries = append(entries, e)
+		d.Total += e.Stake
+		if e.Stake > 0 {
+			d.Stakers++
+		}
+		h = max(h, e.LastStakeHeight)
+		if len(e.Deposits) > 0 {
+			h = max(h, e.Deposits[len(e.Deposits)-1].Height)
 		}
 	}
-	for k, b := range f.rows[TypeStakingEntry] {
-		if liveStaking.rows == nil {
-			liveStaking.rows = familyRecords{}
-		}
-		liveStaking.rows.put(TypeStakingEntry, k, b)
+	for _, e := range entries {
+		d.Schedule = decoded(ApplyScheduleDelta(d.Schedule, nil, EntrySteps(e.Stake, CutBelow(e.Deposits, h))))
 	}
-	liveStaking.putDelegated(n, f.delegated[n])
+	liveStaking.putDelegated(n, d)
 }

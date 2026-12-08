@@ -204,7 +204,7 @@ func TestResetStateForTestEmptiesEverything(t *testing.T) {
 		if len(AllStakingEntriesForTest(n)) != 0 || !reflect.DeepEqual(GetDelegated(n), Delegated{}) {
 			t.Fatalf("staking %d", n)
 		}
-		if stakingState[n].AllStakingAccounts == nil {
+		if len(liveStaking.stakers[n]) != 0 {
 			t.Fatalf("staking map %d not initialised", n)
 		}
 	}

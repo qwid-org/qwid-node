@@ -2,7 +2,9 @@ package account
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
+	"sort"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -216,9 +218,8 @@ func compareViewToReference(t *testing.T, ctx string, s *[256]StakingAccountsTyp
 func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	saved := stakingState
 	savedFamily := liveStaking
-	t.Cleanup(func() { stakingState = saved; liveStaking = savedFamily; BumpStakingGeneration() })
+	t.Cleanup(func() { liveStaking = savedFamily; BumpStakingGeneration() })
 	r := rand.New(rand.NewSource(0x3E2))
 	validators, attesters, cut := 0, 0, 0
 	for i := 0; i < 300; i++ {
@@ -230,7 +231,6 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 			snap := decoded(snapshotFromShards(h-1, s))
 			compareViewToReference(t, "snapshot view", s, ref, snap.ViewAt(h), h)
 
-			stakingState = *s
 			liveStaking = stakingFamily{delegated: snap.records}
 			BumpStakingGeneration()
 			compareViewToReference(t, "live view", s, ref, LiveView(h), h)
@@ -333,4 +333,125 @@ func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
 	}
 	grew("LoadStakingAccounts", func() error { return LoadStakingAccounts(400) })
 	grew("BumpStakingGeneration", func() error { BumpStakingGeneration(); return nil })
+}
+
+// maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s:
+// the sum over the entries e of max(0, StakedBalance_e - windowDeposits_e),
+// windowDeposits_e being what MaturityWindowDeposits commits for e.
+//
+// The floor is per entry because a third-party lock (StakeLockedFor) records
+// its deposit in the RECIPIENT's entry without moving the recipient's
+// LastStakeHeight (the pacing exemption: otherwise a lock every 36 blocks
+// would stop the owner from ever unstaking). The recipient may therefore
+// unstake it as soon as it is released, leaving a deposit in the window with
+// no balance behind it. Summed across entries that deposit used to lower the
+// whole delegated account's matured stake for the window, which on a
+// one-validator chain with no margin left no eligible producer for good. An
+// entry's own deposits are paced, so only such early-withdrawn third-party
+// deposits ever exceed an entry's balance, and they now count zero for that
+// entry alone.
+func maturedStakeOf(s *[256]StakingAccountsType, n int, height, window int64) int64 {
+	if n <= 0 || n >= len(s) {
+		return 0
+	}
+	total := int64(0)
+	for _, sa := range s[n].AllStakingAccounts {
+		matured := sa.StakedBalance
+		for _, dep := range MaturityWindowDeposits(sa, height, window) {
+			matured -= dep.Amount
+		}
+
+		if matured > 0 {
+			total += matured
+		}
+	}
+	return total
+}
+
+// inMaturityWindow reports whether staking detail key h falls in the window
+// blocks up to and including height. Key 0 (genesis details and the
+// pruneStakingDetails aggregate) never does.
+func inMaturityWindow(h, height, window int64) bool {
+	return h > 0 && h > height-window && h <= height
+}
+
+func positiveDeposits(details []StakingDetail) int64 {
+	sum := int64(0)
+	for _, d := range details {
+		if d.Amount > 0 {
+			sum += d.Amount
+		}
+	}
+	return sum
+}
+
+// MaturityWindowDeposits is exactly what maturedStakeOf subtracts for sa: the
+// positive deposits per height in the window blocks up to and including
+// height, by ascending height, heights without a positive deposit left out.
+// The state root commits to it (audit 2026-12-04 M9). The caller holds
+// stakingRWMutex.
+func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmount {
+	if sa.StakingDetails == nil {
+		var out []HeightAmount
+		for _, d := range sa.deposits {
+			if inMaturityWindow(d.Height, height, window) {
+				out = append(out, d)
+			}
+		}
+		return out
+	}
+	var out []HeightAmount
+	for h, details := range sa.StakingDetails {
+		if !inMaturityWindow(h, height, window) {
+			continue
+		}
+		if amt := positiveDeposits(details); amt != 0 {
+			out = append(out, HeightAmount{Height: h, Amount: amt})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Height < out[j].Height })
+	return out
+}
+
+func viewFromStakingAccounts(s *[256]StakingAccountsType, height int64) *DelegatedView {
+	v := &DelegatedView{height: height}
+	for id := range s {
+		for _, staking := range s[id].AllStakingAccounts {
+			v.total[id] += staking.StakedBalance
+		}
+		v.changedAt[id] = s[id].StakeChangedAt
+		if id > 0 {
+			v.op[id] = operatorAt(&s[id], height)
+			v.matured[id] = maturedStakeOf(s, id, height-1, common.MinNumberOfBlocksInStake)
+		}
+	}
+	return v.rank()
+}
+
+// snapshotFromShards folds each entry's capped deposit steps once when reading
+// the checkpoint. Later views need only the delegated records.
+func snapshotFromShards(height int64, shards *[256]StakingAccountsType) (*StakingSnapshot, error) {
+	s := &StakingSnapshot{Height: height}
+	for id := range shards {
+		t := &shards[id]
+		d := Delegated{StakeChangedAt: t.StakeChangedAt, Operator: t.Operator, PendingOperator: t.PendingOperator, PendingSince: t.PendingSince, RandCommit: t.RandCommit, RandCommitHeight: t.RandCommitHeight}
+		for _, sa := range t.AllStakingAccounts {
+			sum, ok := common.AddInt64Checked(d.Total, sa.StakedBalance)
+			if !ok || sa.StakedBalance < 0 {
+				return nil, fmt.Errorf("invalid stake total for delegated account %d", id)
+			}
+			d.Total = sum
+			if sa.StakedBalance > 0 {
+				d.Stakers++
+				deposits := MaturityWindowDeposits(sa, height, common.MinNumberOfBlocksInStake)
+				var err error
+				d.Schedule, err = ApplyScheduleDelta(d.Schedule, nil, EntrySteps(sa.StakedBalance, deposits))
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		s.records[id] = d
+	}
+	return s, nil
 }

@@ -89,9 +89,6 @@ func resetStaking() {
 	nativeAccounts.put(TypeSupplyTotals, "", EncodeSupplyTotals(s))
 	accountsRWMutex.Unlock()
 	liveStaking = stakingFamily{}
-	for i := range stakingState {
-		stakingState[i] = StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{}}
-	}
 	operatorTouched = [256]bool{}
 	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
 	BumpStakingGeneration()

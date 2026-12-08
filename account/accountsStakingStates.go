@@ -31,8 +31,6 @@ type StakingAccountsType struct {
 	RandCommitHeight int64                   `json:"rand_commit_height,omitempty"`
 }
 
-var stakingState [256]StakingAccountsType
-
 // Marshal converts AccountsType to a binary format.
 func (at StakingAccountsType) Marshal() []byte {
 	var buffer bytes.Buffer
@@ -161,7 +159,7 @@ func LoadStakingAccounts(height int64) error {
 	if err != nil {
 		return err
 	}
-	stakingState = *f.accountGroups()
+
 	liveStaking = *f
 	BumpStakingGeneration()
 	return nil
@@ -172,12 +170,13 @@ func getStakingAccountByAddressBytes(address []byte, delegatedAccount int) Staki
 	defer stakingRWMutex.RUnlock()
 	// AC-M2: bounds-check the delegated account index (0..255) before indexing
 	// the fixed-size array, so an invalid index returns empty instead of panicking.
-	if delegatedAccount < 0 || delegatedAccount >= len(stakingState) {
+	if delegatedAccount < 0 || delegatedAccount >= len(liveStaking.delegated) {
 		return StakingAccount{}
 	}
 	addrb := [common.AddressLength]byte{}
 	copy(addrb[:], address[:common.AddressLength])
-	return stakingState[delegatedAccount].AllStakingAccounts[addrb]
+	sa, _ := liveStaking.position(delegatedAccount, addrb)
+	return sa
 }
 
 func RemoveStakingAccountsFromDB(height int64) error {
@@ -253,7 +252,7 @@ func OperatorOf(delegatedAccount int, height int64) ([common.AddressLength]byte,
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
 	var none [common.AddressLength]byte
-	if delegatedAccount <= 0 || delegatedAccount >= len(stakingState) {
+	if delegatedAccount <= 0 || delegatedAccount >= len(liveStaking.delegated) {
 		return none, false
 	}
 	op := liveStaking.delegated[delegatedAccount].operatorAt(height)

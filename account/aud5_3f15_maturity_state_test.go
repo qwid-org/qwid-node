@@ -2,6 +2,7 @@ package account
 
 import (
 	"bytes"
+	"math/rand"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -84,5 +85,93 @@ func TestSupplyTotalsPreserveEachComponent(t *testing.T) {
 	}
 	if !assertBalances && ScansForTest() != before {
 		t.Fatal("supply read scanned staking or account records")
+	}
+}
+
+func TestDelegatedAggregatesAfterTwoThousandStakeChanges(t *testing.T) {
+	t.Cleanup(SnapshotStateForTest())
+	ResetStakingForTest()
+	const ids = 4
+	const owners = 12
+	type position struct {
+		stake, lastOwner int64
+		deposits         []HeightAmount
+	}
+	var positions [ids][owners]position
+	r := rand.New(rand.NewSource(315))
+	payer := [20]byte{99}
+	for h := int64(100); h < 2100; h++ {
+		id, k := r.Intn(ids), r.Intn(owners)
+		a := [20]byte{byte(k + 1)}
+		pos := &positions[id][k]
+		amount := int64(1 + r.Intn(10000))
+		if pos.stake > 0 && h-pos.lastOwner >= common.MinNumberOfBlocksInStake && r.Intn(4) == 0 {
+			amount = min(amount, pos.stake)
+			if err := Unstake(a, id+1, -amount, h, h); err != nil {
+				t.Fatalf("height %d: %v", h, err)
+			}
+			pos.stake -= amount
+			pos.lastOwner = h
+			if pos.stake == 0 {
+				pos.deposits = nil
+			}
+		} else {
+			if err := StakeLockedFor(a, payer, id+1, amount, amount, amount, h, h, 1); err != nil {
+				t.Fatalf("height %d: %v", h, err)
+			}
+			pos.stake += amount
+			pos.deposits = append(pos.deposits, HeightAmount{Height: h, Amount: amount})
+		}
+		d := GetDelegated(id + 1)
+		var total int64
+		var stakers uint32
+		for _, p := range positions[id] {
+			total += p.stake
+			if p.stake > 0 {
+				stakers++
+			}
+		}
+		if total != d.Total || stakers != d.Stakers || len(d.Schedule) > 37 {
+			t.Fatalf("height %d aggregate %+v", h, d)
+		}
+		for p := h; p <= h+common.MinNumberOfBlocksInStake; p++ {
+			var want int64
+			for _, entry := range positions[id] {
+				mature := entry.stake
+				for _, dep := range entry.deposits {
+					if dep.Height > p-common.MinNumberOfBlocksInStake {
+						mature -= dep.Amount
+					}
+				}
+				want += max(0, mature)
+			}
+			if got := MaturedStakeInDelegatedAccount(id+1, p); got != want {
+				t.Fatalf("height %d parent %d: matured %d, want %d", h, p, got, want)
+			}
+		}
+		var supply int64
+		for _, group := range positions {
+			for _, entry := range group {
+				supply += entry.stake
+			}
+		}
+		if got := Totals().Staked; got != supply {
+			t.Fatalf("height %d staked %d, want %d", h, got, supply)
+		}
+	}
+}
+
+func TestScheduleAtMost37Items(t *testing.T) {
+	t.Cleanup(SnapshotStateForTest())
+	ResetStakingForTest()
+	for h := int64(1); h <= 60; h++ {
+		if err := StakeLockedFor([20]byte{1}, [20]byte{2}, 3, 100, 100, 100, h, h, 1); err != nil {
+			t.Fatal(err)
+		}
+		want := int(min(h, common.MinNumberOfBlocksInStake+1))
+		d, e := GetDelegated(3), GetStakingEntry(3, [20]byte{1})
+		if len(d.Schedule) != want || len(e.Deposits) != want {
+			t.Fatalf("height %d: schedule %d, deposits %d, want %d", h, len(d.Schedule), len(e.Deposits), want)
+		}
 	}
 }

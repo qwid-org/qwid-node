@@ -13,6 +13,7 @@ import (
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
 	rows      familyRecords
+	stakers   [256]map[[20]byte]struct{}
 	delegated [256]Delegated
 }
 
@@ -32,7 +33,19 @@ func (f *stakingFamily) putEntry(n int, e StakingEntry) {
 	if f.rows == nil {
 		f.rows = familyRecords{}
 	}
-	f.rows.put(TypeStakingEntry, string(KeyStakingEntry(n, e.Staker)), EncodeStakingEntry(e))
+	key := string(KeyStakingEntry(n, e.Staker))
+	value := EncodeStakingEntry(e)
+	if !f.rows.put(TypeStakingEntry, key, value) {
+		return
+	}
+	if value == nil {
+		delete(f.stakers[n], e.Staker)
+		return
+	}
+	if f.stakers[n] == nil {
+		f.stakers[n] = make(map[[20]byte]struct{})
+	}
+	f.stakers[n][e.Staker] = struct{}{}
 }
 
 var stakingEntryReads, nativeRecordScans atomic.Uint64
@@ -64,7 +77,13 @@ func decodeStakingFamily(b []byte) (*stakingFamily, error) {
 			}
 		case TypeStakingEntry:
 			if len(key) == 21 {
-				_, err := DecodeStakingEntry([20]byte(key[1:]), val)
+				addr := [20]byte(key[1:])
+				id := key[0]
+				if f.stakers[id] == nil {
+					f.stakers[id] = make(map[[20]byte]struct{})
+				}
+				f.stakers[id][addr] = struct{}{}
+				_, err := DecodeStakingEntry(addr, val)
 				return err
 			}
 		}
@@ -99,76 +118,27 @@ func stakingAccountFromEntry(n int, e StakingEntry) StakingAccount {
 	return sa
 }
 
-func (f *stakingFamily) accountGroups() *[256]StakingAccountsType {
-	var groups [256]StakingAccountsType
-	for n, d := range f.delegated {
-		groups[n] = StakingAccountsType{AllStakingAccounts: make(map[[20]byte]StakingAccount), StakeChangedAt: d.StakeChangedAt, Operator: d.Operator, PendingOperator: d.PendingOperator, PendingSince: d.PendingSince, RandCommit: d.RandCommit, RandCommitHeight: d.RandCommitHeight}
+func (f *stakingFamily) position(n int, addr [20]byte) (StakingAccount, bool) {
+	if !inView(n) {
+		return StakingAccount{}, false
 	}
-	for key, b := range f.rows[TypeStakingEntry] {
-		n := int(key[0])
-		addr := [20]byte([]byte(key[1:]))
-		groups[n].AllStakingAccounts[addr] = stakingAccountFromEntry(n, decoded(DecodeStakingEntry(addr, b)))
+	if _, ok := f.stakers[n][addr]; !ok {
+		return StakingAccount{}, false
 	}
-	return &groups
+	return stakingAccountFromEntry(n, f.entry(n, addr)), true
 }
 
-func stakingFamilyFromGroups(groups *[256]StakingAccountsType) (*stakingFamily, error) {
-	f := new(stakingFamily)
-	for n := 1; n < len(groups); n++ {
-		t := &groups[n]
-		d := Delegated{StakeChangedAt: t.StakeChangedAt, Operator: t.Operator, PendingOperator: t.PendingOperator, PendingSince: t.PendingSince, RandCommit: t.RandCommit, RandCommitHeight: t.RandCommitHeight}
-		var lastChange int64
-		for addr, sa := range t.AllStakingAccounts {
-			e := entryFromOld(sa)
-			e.Staker = addr
-			if e.Stake == 0 {
-				e.Deposits = nil
-			}
-			if err := entryRefusal(e); err != nil {
-				return nil, fmt.Errorf("staking entry %d/%x: %w", n, addr, err)
-			}
-			f.putEntry(n, e)
-			if e.Stake > 0 {
-				d.Stakers++
-			}
-			total, ok := common.AddInt64Checked(d.Total, e.Stake)
-			if !ok {
-				return nil, fmt.Errorf("staking total overflow for %d", n)
-			}
-			d.Total = total
-			lastChange = max(lastChange, e.LastStakeHeight)
-			if l := len(e.Deposits); l > 0 {
-				lastChange = max(lastChange, e.Deposits[l-1].Height)
-			}
-		}
-		for addr := range t.AllStakingAccounts {
-			e := f.entry(n, addr)
-			var err error
-			d.Schedule, err = ApplyScheduleDelta(d.Schedule, nil, EntrySteps(e.Stake, CutBelow(e.Deposits, lastChange)))
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err := delegatedRefusal(d); err != nil {
-			return nil, err
-		}
-		f.putDelegated(n, d)
+// The candidate search still examines each position in one delegated account.
+func (f *stakingFamily) group(n int) StakingAccountsType {
+	d := f.delegated[n]
+	g := StakingAccountsType{AllStakingAccounts: make(map[[20]byte]StakingAccount, len(f.stakers[n])), StakeChangedAt: d.StakeChangedAt, Operator: d.Operator, PendingOperator: d.PendingOperator, PendingSince: d.PendingSince, RandCommit: d.RandCommit, RandCommitHeight: d.RandCommitHeight}
+	for addr := range f.stakers[n] {
+		g.AllStakingAccounts[addr] = stakingAccountFromEntry(n, f.entry(n, addr))
 	}
-	return f, nil
+	return g
 }
 
 var liveStaking stakingFamily
-
-// syncDelegatedMetadata writes fields changed by an operator or RANDAO step.
-// Maturity and totals only change on position writes.
-func syncDelegatedMetadata(n int) {
-	t := &stakingState[n]
-	d := liveStaking.delegated[n]
-	d.Operator, d.PendingOperator, d.PendingSince = t.Operator, t.PendingOperator, t.PendingSince
-	d.RandCommit, d.RandCommitHeight = t.RandCommit, t.RandCommitHeight
-	d.StakeChangedAt = t.StakeChangedAt
-	liveStaking.putDelegated(n, d)
-}
 
 // writeStake applies one position transition under the staking write lock.
 func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns []HeightAmount) error {
@@ -189,18 +159,11 @@ func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns [
 	if err := addStakingSupply(d.Total-liveStaking.delegated[n].Total, 0); err != nil {
 		return err
 	}
+	if h > 0 {
+		markOperatorTouched(n)
+	}
 	liveStaking.putEntry(n, e)
 	liveStaking.putDelegated(n, d)
-	t := &stakingState[n]
-	if t.AllStakingAccounts == nil {
-		t.AllStakingAccounts = make(map[[20]byte]StakingAccount)
-	}
-	if entryIsDefault(e) {
-		delete(t.AllStakingAccounts, e.Staker)
-	} else {
-		t.AllStakingAccounts[e.Staker] = stakingAccountFromEntry(n, e)
-	}
-	t.StakeChangedAt = blockTime
 	return nil
 }
 

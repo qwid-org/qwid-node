@@ -192,12 +192,12 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	if len(accb) != common.AddressLength {
 		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
-	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
 		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
-	acc := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	acc, _ := liveStaking.position(delegatedAccount, [common.AddressLength]byte(accb))
 	if !bytes.Equal(acc.Address[:], accb) {
 		copy(acc.Address[:], accb)
 	}
@@ -238,8 +238,6 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	da := common.GetDelegatedAccountAddress(int16(delegatedAccount))
 	copy(acc.DelegatedAccount[:], da.GetBytes())
 	copy(acc.Address[:], accb[:])
-	// Marked before the write: the first mark reads the parent's stakers.
-	markOperatorTouched(delegatedAccount)
 	return writeStake(delegatedAccount, acc, height, stakingTime, amount, nil)
 }
 
@@ -361,11 +359,11 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 	}
 	var credits []credit
 	stakingRWMutex.Lock()
-	for n := 1; n < len(stakingState); n++ {
-		all := stakingState[n].AllStakingAccounts
+	for n := 1; n < len(liveStaking.delegated); n++ {
+		all := liveStaking.stakers[n]
 		changed := false
-		for _, address := range sortedStakerAddresses(all) {
-			sa := all[address]
+		for _, address := range sortedNativeAddresses(all) {
+			sa, _ := liveStaking.position(n, address)
 			remove := map[int]bool{}
 			moved := int64(0)
 			var returned []HeightAmount
@@ -412,7 +410,6 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				}
 			} else {
 				liveStaking.putEntry(n, entryFromOld(sa))
-				all[address] = sa
 			}
 		}
 		if changed {
@@ -446,16 +443,6 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 		}
 	}
 	return touched, err
-}
-
-// sortedStakerAddresses is the keys of all in ascending byte order.
-func sortedStakerAddresses(all map[[common.AddressLength]byte]StakingAccount) [][common.AddressLength]byte {
-	keys := make([][common.AddressLength]byte, 0, len(all))
-	for k := range all {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
-	return keys
 }
 
 // StakeChangeRefusal says why the owner's own stake (amount > 0) or unstake
@@ -495,98 +482,20 @@ func MaturedStakeInDelegatedAccount(n int, height int64) int64 {
 	return MaturedAt(d.Total, d.Schedule, height)
 }
 
-// maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s:
-// the sum over the entries e of max(0, StakedBalance_e - windowDeposits_e),
-// windowDeposits_e being what MaturityWindowDeposits commits for e.
-//
-// The floor is per entry because a third-party lock (StakeLockedFor) records
-// its deposit in the RECIPIENT's entry without moving the recipient's
-// LastStakeHeight (the pacing exemption: otherwise a lock every 36 blocks
-// would stop the owner from ever unstaking). The recipient may therefore
-// unstake it as soon as it is released, leaving a deposit in the window with
-// no balance behind it. Summed across entries that deposit used to lower the
-// whole delegated account's matured stake for the window, which on a
-// one-validator chain with no margin left no eligible producer for good. An
-// entry's own deposits are paced, so only such early-withdrawn third-party
-// deposits ever exceed an entry's balance, and they now count zero for that
-// entry alone.
-func maturedStakeOf(s *[256]StakingAccountsType, n int, height, window int64) int64 {
-	if n <= 0 || n >= len(s) {
-		return 0
-	}
-	total := int64(0)
-	for _, sa := range s[n].AllStakingAccounts {
-		matured := sa.StakedBalance
-		for _, dep := range MaturityWindowDeposits(sa, height, window) {
-			matured -= dep.Amount
-		}
-
-		if matured > 0 {
-			total += matured
-		}
-	}
-	return total
-}
-
-// inMaturityWindow reports whether staking detail key h falls in the window
-// blocks up to and including height. Key 0 (genesis details and the
-// pruneStakingDetails aggregate) never does.
-func inMaturityWindow(h, height, window int64) bool {
-	return h > 0 && h > height-window && h <= height
-}
-
-func positiveDeposits(details []StakingDetail) int64 {
-	sum := int64(0)
-	for _, d := range details {
-		if d.Amount > 0 {
-			sum += d.Amount
-		}
-	}
-	return sum
-}
-
 // HeightAmount is one height and an amount at it.
 type HeightAmount struct {
 	Height int64
 	Amount int64
 }
 
-// MaturityWindowDeposits is exactly what maturedStakeOf subtracts for sa: the
-// positive deposits per height in the window blocks up to and including
-// height, by ascending height, heights without a positive deposit left out.
-// The state root commits to it (audit 2026-12-04 M9). The caller holds
-// stakingRWMutex.
-func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmount {
-	if sa.StakingDetails == nil {
-		var out []HeightAmount
-		for _, d := range sa.deposits {
-			if inMaturityWindow(d.Height, height, window) {
-				out = append(out, d)
-			}
-		}
-		return out
-	}
-	var out []HeightAmount
-	for h, details := range sa.StakingDetails {
-		if !inMaturityWindow(h, height, window) {
-			continue
-		}
-		if amt := positiveDeposits(details); amt != 0 {
-			out = append(out, HeightAmount{Height: h, Amount: amt})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Height < out[j].Height })
-	return out
-}
-
 func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64) error {
 	accb := staker[:]
-	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
 		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
-	acc, present := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	acc, present := liveStaking.position(delegatedAccount, [common.AddressLength]byte(accb))
 	if !present {
 		return fmt.Errorf("no account present in unstaking account")
 	}
@@ -615,8 +524,6 @@ func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime 
 		acc.OperationalAccount = false
 		acc.OperationalSince = 0
 	}
-	// Marked before the write: the first mark reads the parent's stakers.
-	markOperatorTouched(delegatedAccount)
 	return writeStake(delegatedAccount, acc, height, stakingTime, 0, nil)
 }
 
@@ -624,12 +531,12 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 	if len(accb) != common.AddressLength {
 		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
-	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
 		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
-	acc, present := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	acc, present := liveStaking.position(delegatedAccount, [common.AddressLength]byte(accb))
 	if !present {
 		return fmt.Errorf("no account present in rewarding account")
 	}
@@ -646,18 +553,17 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 	}
 	acc.StakingRewards += reward
 	liveStaking.putEntry(delegatedAccount, entryFromOld(acc))
-	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }
 
 func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64) error {
 	accb := staker[:]
-	if delegatedAccount < 1 || delegatedAccount >= len(stakingState) {
+	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
 		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
-	acc, present := stakingState[delegatedAccount].AllStakingAccounts[[common.AddressLength]byte(accb)]
+	acc, present := liveStaking.position(delegatedAccount, [common.AddressLength]byte(accb))
 	if !present {
 		return fmt.Errorf("no account present in withdraw rewarding")
 	}
@@ -674,7 +580,6 @@ func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64)
 	}
 	acc.StakingRewards += amount
 	liveStaking.putEntry(delegatedAccount, entryFromOld(acc))
-	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }
 
@@ -856,7 +761,7 @@ func (sa *StakingAccount) unmarshalLockRecords(buffer *bytes.Buffer) error {
 // GetRandCommit returns the RANDAO commitment of delegated account n and the
 // height of the block that made it (0: none).
 func GetRandCommit(n int) ([common.HashLength]byte, int64) {
-	if n <= 0 || n >= len(stakingState) {
+	if n <= 0 || n >= len(liveStaking.delegated) {
 		return [common.HashLength]byte{}, 0
 	}
 	stakingRWMutex.RLock()
@@ -868,30 +773,30 @@ func GetRandCommit(n int) ([common.HashLength]byte, int64) {
 // SetRandCommit records the RANDAO commitment the block at height made for
 // delegated account n, replacing the one that block revealed.
 func SetRandCommit(n int, commit [common.HashLength]byte, height int64) error {
-	if n <= 0 || n >= len(stakingState) {
+	if n <= 0 || n >= len(liveStaking.delegated) {
 		return fmt.Errorf("no delegated account %d for a RANDAO commitment", n)
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
-	stakingState[n].RandCommit = commit
-	stakingState[n].RandCommitHeight = height
-	syncDelegatedMetadata(n)
+	d := liveStaking.delegated[n]
+	d.RandCommit, d.RandCommitHeight = commit, height
+	liveStaking.putDelegated(n, d)
 	return nil
 }
 
 // ClearRandCommit removes delegated account n's RANDAO commitment: its next
 // block reveals nothing. Called when a new operator is promoted.
 func ClearRandCommit(n int) {
-	if n <= 0 || n >= len(stakingState) {
+	if n <= 0 || n >= len(liveStaking.delegated) {
 		return
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
-	stakingState[n].RandCommit = [common.HashLength]byte{}
-	stakingState[n].RandCommitHeight = 0
-	syncDelegatedMetadata(n)
+	d := liveStaking.delegated[n]
+	d.RandCommit, d.RandCommitHeight = [common.HashLength]byte{}, 0
+	liveStaking.putDelegated(n, d)
 }
 
 // getStakedInDelegatedAccount returns the staking accounts of n, the total
@@ -912,17 +817,21 @@ func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 			TransactionsRecipient: make([]common.Hash, 0),
 		}
 	}
-	if n < 0 || n >= len(stakingState) {
+	if n < 0 || n >= len(liveStaking.delegated) {
 		return []Account{}, 0, newAccount([common.AddressLength]byte{}, 0)
 	}
-	op := operatorAt(&stakingState[n], height)
-	sum := int64(0)
-	accs := []Account{}
-	for _, sa := range stakingState[n].AllStakingAccounts {
-		sum += sa.StakedBalance
-		accs = append(accs, newAccount(sa.Address, sa.StakedBalance))
+	d := &liveStaking.delegated[n]
+	op := d.operatorAt(height)
+	var accs []Account
+	for addr := range liveStaking.stakers[n] {
+		e := liveStaking.entry(n, addr)
+		accs = append(accs, newAccount(addr, e.Stake))
 	}
-	return accs, sum, newAccount(op, stakingState[n].AllStakingAccounts[op].StakedBalance)
+	var operatorStake int64
+	if inView(n) {
+		operatorStake = liveStaking.entry(n, op).Stake
+	}
+	return accs, d.Total, newAccount(op, operatorStake)
 }
 
 // stakedInDelegatedAccount is the total staked in delegated account n, for
@@ -930,7 +839,7 @@ func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 func stakedInDelegatedAccount(n int) int64 {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	if n < 0 || n >= len(stakingState) {
+	if n < 0 || n >= len(liveStaking.delegated) {
 		return 0
 	}
 	return liveStaking.delegated[n].Total

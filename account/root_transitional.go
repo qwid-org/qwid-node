@@ -47,32 +47,6 @@ func RootAccounts() []Account {
 	return out
 }
 
-type RootStakingID struct {
-	ID      int
-	Record  Delegated
-	Entries []StakingAccount
-}
-
-func RootStaking() []RootStakingID {
-	stakingRWMutex.RLock()
-	defer stakingRWMutex.RUnlock()
-	var out []RootStakingID
-	for n := range stakingState {
-		records := stakingState[n].AllStakingAccounts
-		if len(records) == 0 {
-			continue
-		}
-		group := RootStakingID{ID: n, Record: delegatedLocked(n), Entries: make([]StakingAccount, 0, len(records))}
-		for _, k := range sortedNativeAddresses(records) {
-			sa := cloneStakingAccount(records[k])
-			sa.Address = k
-			group.Entries = append(group.Entries, sa)
-		}
-		out = append(out, group)
-	}
-	return out
-}
-
 type RootDexPool struct {
 	Token [20]byte
 	Pool  DexAccount

@@ -50,34 +50,6 @@ func ReadStakingSnapshotAt(height int64) (*StakingSnapshot, error) {
 	return &StakingSnapshot{Height: height, records: f.delegated}, nil
 }
 
-// snapshotFromShards folds each entry's capped deposit steps once when reading
-// the checkpoint. Later views need only the delegated records.
-func snapshotFromShards(height int64, shards *[256]StakingAccountsType) (*StakingSnapshot, error) {
-	s := &StakingSnapshot{Height: height}
-	for id := range shards {
-		t := &shards[id]
-		d := Delegated{StakeChangedAt: t.StakeChangedAt, Operator: t.Operator, PendingOperator: t.PendingOperator, PendingSince: t.PendingSince, RandCommit: t.RandCommit, RandCommitHeight: t.RandCommitHeight}
-		for _, sa := range t.AllStakingAccounts {
-			sum, ok := common.AddInt64Checked(d.Total, sa.StakedBalance)
-			if !ok || sa.StakedBalance < 0 {
-				return nil, fmt.Errorf("invalid stake total for delegated account %d", id)
-			}
-			d.Total = sum
-			if sa.StakedBalance > 0 {
-				d.Stakers++
-				deposits := MaturityWindowDeposits(sa, height, common.MinNumberOfBlocksInStake)
-				var err error
-				d.Schedule, err = ApplyScheduleDelta(d.Schedule, nil, EntrySteps(sa.StakedBalance, deposits))
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-		s.records[id] = d
-	}
-	return s, nil
-}
-
 // IsTop128StakingNode is account.IsTop128StakingNode over the snapshot, for
 // the block at height (any height above the snapshot's; see OperatorAt).
 func (s *StakingSnapshot) IsTop128StakingNode(delegatedAccount int, operator common.Address, height int64) bool {

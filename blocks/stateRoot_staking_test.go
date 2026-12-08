@@ -23,25 +23,8 @@ func m9Setup(t *testing.T) {
 	a := testAddress(0x51)
 	b := testAddress(0x52)
 	account.SetDelegatedForTest(3, func(d *account.Delegated) { d.StakeChangedAt = 1_700_000_000 })
-	first := account.StakingAccount{
-		Address:            a.ByteValue,
-		StakedBalance:      common.MinStakingForNode,
-		OperationalAccount: true,
-		StakingDetails: map[int64][]account.StakingDetail{
-			0: {{Amount: 5, Reward: 1, LastUpdated: 1}},
-			m9Parent - common.MinNumberOfBlocksInStake:     {{Amount: 7, LastUpdated: 2}}, // just outside
-			m9Parent - common.MinNumberOfBlocksInStake + 1: {{Amount: 11, LastUpdated: 3}},
-			m9Parent: {{Amount: 13, LastUpdated: 4}, {Amount: -2, LastUpdated: 4}, {Reward: 9, LastUpdated: 4}},
-		},
-	}
-	second := account.StakingAccount{
-		Address:       b.ByteValue,
-		StakedBalance: 17,
-		StakingDetails: map[int64][]account.StakingDetail{
-			m9Parent - 3: {{Amount: 17, LastUpdated: 5}},
-		},
-	}
-	account.ReplaceLegacyStakersForTest(3, []account.StakingAccount{first, second})
+	account.SetStakingEntryForTest(3, account.StakingEntry{Staker: a.ByteValue, Stake: common.MinStakingForNode, Operational: true, Deposits: []account.HeightAmount{{Height: m9Parent - common.MinNumberOfBlocksInStake, Amount: 7}, {Height: m9Parent - common.MinNumberOfBlocksInStake + 1, Amount: 11}, {Height: m9Parent, Amount: 13}}})
+	account.SetStakingEntryForTest(3, account.StakingEntry{Staker: b.ByteValue, Stake: 17, Deposits: []account.HeightAmount{{Height: m9Parent - 3, Amount: 17}}})
 }
 
 func m9Root(t *testing.T, parent int64) common.Hash {
@@ -51,13 +34,6 @@ func m9Root(t *testing.T, parent int64) common.Hash {
 		t.Fatal(err)
 	}
 	return r
-}
-
-func m9Detail(id int, marker byte, h int64, f func(d []account.StakingDetail) []account.StakingDetail) {
-	addr := testAddress(marker).ByteValue
-	editLegacyStaker(id, addr, func(sa *account.StakingAccount) {
-		sa.StakingDetails[h] = f(sa.StakingDetails[h])
-	})
 }
 
 func TestStateRootCommitsStakeChangedAt(t *testing.T) {
@@ -78,93 +54,33 @@ func TestStateRootCommitsNondefaultDelegatedRecord(t *testing.T) {
 	}
 }
 
-func TestStateRootCommitsDepositsInsideMaturityWindow(t *testing.T) {
-	for _, h := range []int64{m9Parent - common.MinNumberOfBlocksInStake + 1, m9Parent} {
-		m9Setup(t)
-		r0 := m9Root(t, m9Parent)
-		m9Detail(3, 0x51, h, func(d []account.StakingDetail) []account.StakingDetail {
-			d[0].Amount++
-			return d
-		})
-		if m9Root(t, m9Parent) == r0 {
-			t.Fatalf("a deposit at height %d inside the maturity window is not in the state root", h)
-		}
-	}
-	// A new deposit at a height that had none.
+func TestStateRootCommitsStoredDeposits(t *testing.T) {
 	m9Setup(t)
-	r0 := m9Root(t, m9Parent)
-	m9Detail(3, 0x52, m9Parent-1, func(d []account.StakingDetail) []account.StakingDetail {
-		return append(d, account.StakingDetail{Amount: 1})
-	})
-	if m9Root(t, m9Parent) == r0 {
-		t.Fatal("a new deposit inside the maturity window is not in the state root")
-	}
-	// The same deposit moved to another height inside the window.
-	m9Setup(t)
-	r0 = m9Root(t, m9Parent)
-	addr := testAddress(0x52).ByteValue
-	editLegacyStaker(3, addr, func(sa *account.StakingAccount) {
-		sa.StakingDetails[m9Parent-4] = sa.StakingDetails[m9Parent-3]
-		delete(sa.StakingDetails, m9Parent-3)
-	})
-	if m9Root(t, m9Parent) == r0 {
-		t.Fatal("moving a deposit within the maturity window did not change the state root")
-	}
-}
-
-func TestStateRootIgnoresNonEligibilityDetails(t *testing.T) {
-	cases := map[string]func(){
-		"folded aggregate at key 0": func() {
-			m9Detail(3, 0x51, 0, func(d []account.StakingDetail) []account.StakingDetail {
-				d[0].Amount++
-				d[0].Reward++
-				return d
-			})
-		},
-		"LastUpdated": func() {
-			m9Detail(3, 0x51, m9Parent, func(d []account.StakingDetail) []account.StakingDetail {
-				for i := range d {
-					d[i].LastUpdated += 1000
-				}
-				return d
-			})
-		},
-		"reward entry inside the window": func() {
-			m9Detail(3, 0x51, m9Parent, func(d []account.StakingDetail) []account.StakingDetail {
-				return append(d, account.StakingDetail{Reward: 5})
-			})
-		},
-		"withdrawal inside the window": func() {
-			m9Detail(3, 0x51, m9Parent, func(d []account.StakingDetail) []account.StakingDetail {
-				return append(d, account.StakingDetail{Amount: -5})
-			})
-		},
-	}
-	for name, mutate := range cases {
-		m9Setup(t)
-		r0 := m9Root(t, m9Parent)
-		mutate()
-		if m9Root(t, m9Parent) != r0 {
-			t.Fatalf("%s changed the state root", name)
+	e := account.GetStakingEntry(3, testAddress(0x51).ByteValue)
+	for i := range e.Deposits {
+		before := m9Root(t, m9Parent)
+		e.Deposits[i].Amount++
+		account.SetStakingEntryForTest(3, e)
+		if m9Root(t, m9Parent) == before {
+			t.Fatalf("missing deposit at height %d", e.Deposits[i].Height)
 		}
 	}
 }
 
-// Rebuilding the staking maps in a different insertion order, many times,
-// never changes the root.
-func TestStateRootStakingIndependentOfMapOrder(t *testing.T) {
+func TestStateRootStakingIndependentOfInsertionOrder(t *testing.T) {
 	m9Setup(t)
 	want := m9Root(t, m9Parent)
-	for i := 0; i < 200; i++ {
-		for _, group := range account.RootStaking() {
-			account.ReplaceLegacyStakersForTest(group.ID, group.Entries)
-		}
-		if got := m9Root(t, m9Parent); got != want {
-			t.Fatalf("iteration %d: the state root depends on map order", i)
-		}
+	entries := account.AllStakingEntriesForTest(3)
+	for _, e := range entries {
+		account.SetStakingEntryForTest(3, account.StakingEntry{Staker: e.Staker})
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		account.SetStakingEntryForTest(3, entries[i])
+	}
+	if m9Root(t, m9Parent) != want {
+		t.Fatal("staking root changed with insertion order")
 	}
 }
-
 func TestStateRootProducerAndValidatorAgree(t *testing.T) {
 	m9Setup(t)
 	before := common.GetHeight()
@@ -183,30 +99,4 @@ func TestStateRootProducerAndValidatorAgree(t *testing.T) {
 	if err := VerifyStateRoot(block); err != nil {
 		t.Fatalf("validator refused the producer's root: %v", err)
 	}
-}
-
-// The window never reaches folded data: pruneStakingDetails folds only keys
-// older than StakingDetailsRetentionBlocks below the folding operation's
-// height, which is at most the parent height.
-func TestMaturityWindowInsideStakingDetailsRetention(t *testing.T) {
-	if common.StakingDetailsRetentionBlocks <= common.MinNumberOfBlocksInStake {
-		t.Fatalf("StakingDetailsRetentionBlocks %d must exceed MinNumberOfBlocksInStake %d",
-			common.StakingDetailsRetentionBlocks, common.MinNumberOfBlocksInStake)
-	}
-}
-
-func editLegacyStaker(id int, address [20]byte, edit func(*account.StakingAccount)) {
-	for _, group := range account.RootStaking() {
-		if group.ID != id {
-			continue
-		}
-		for i := range group.Entries {
-			if group.Entries[i].Address == address {
-				edit(&group.Entries[i])
-				account.ReplaceLegacyStakersForTest(id, group.Entries)
-				return
-			}
-		}
-	}
-	panic("missing staking fixture")
 }

@@ -102,13 +102,11 @@ func TestStakingDelayStillEnforcedAfterStateReload(t *testing.T) {
 	assert.Error(t, err, "a second stake inside the delay window must be rejected")
 
 	// Simulate a restart: the account is rebuilt from its snapshot bytes.
-	stored := getStakingAccountByAddressBytes(addr, delegated)
-	var reloaded StakingAccount
-	assert.NoError(t, reloaded.Unmarshal(stored.Marshal()))
-	key := [common.AddressLength]byte{}
-	copy(key[:], addr)
-	stakingState[delegated].AllStakingAccounts[key] = reloaded
-
+	key := [20]byte(addr)
+	stored := GetStakingEntry(delegated, key)
+	reloaded, err := DecodeStakingEntry(key, EncodeStakingEntry(stored))
+	assert.NoError(t, err)
+	SetStakingEntryForTest(delegated, reloaded)
 	assert.Equal(t, stakeHeight, reloaded.LastStakeHeight,
 		"the reloaded account must remember when it last staked")
 

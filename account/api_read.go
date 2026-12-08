@@ -7,7 +7,6 @@ package account
 
 import (
 	"math"
-	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -41,9 +40,7 @@ func GetAccount(addr [common.AddressLength]byte, height int64) Account {
 	return a
 }
 
-// entryFromOld converts today's staking record to the Task 3 entry. Deposits
-// are the positive details at heights > 0 within the last
-// MaxScheduleItems heights of the entry's newest detail, summed per height.
+// entryFromOld takes the fields used by the transitional staking operations.
 func entryFromOld(sa StakingAccount) StakingEntry {
 	e := StakingEntry{
 		Staker:           sa.Address,
@@ -62,36 +59,9 @@ func entryFromOld(sa StakingAccount) StakingEntry {
 			Slots:     sa.LockSlotsOf(i),
 		})
 	}
-	e.Deposits = sa.entryDeposits()
+	e.Deposits = append([]HeightAmount(nil), sa.deposits...)
 	return e
 }
-
-func (sa *StakingAccount) entryDeposits() []HeightAmount {
-	if sa.StakingDetails == nil {
-		return append([]HeightAmount(nil), sa.deposits...)
-	}
-	var deposits []HeightAmount
-	newest := int64(0)
-	for h := range sa.StakingDetails {
-		if h > newest {
-			newest = h
-		}
-	}
-	for h, details := range sa.StakingDetails {
-		if h <= 0 || h <= newest-testDepositSpan {
-			continue
-		}
-		if amt := positiveDeposits(details); amt != 0 {
-			deposits = append(deposits, HeightAmount{Height: h, Amount: amt})
-		}
-	}
-	sort.Slice(deposits, func(i, j int) bool { return deposits[i].Height < deposits[j].Height })
-	return deposits
-}
-
-// testDepositSpan is the 37-height window of a record's deposits (design:
-// at most 37 schedule/deposit items).
-const testDepositSpan = 37
 
 // GetStakingEntry is the entry of staker in delegated account n; the default
 // (Staker set) if absent.
@@ -114,7 +84,7 @@ func GetDelegated(n int) Delegated {
 }
 
 func delegatedLocked(n int) Delegated {
-	if n < 0 || n >= len(stakingState) {
+	if n < 0 || n >= len(liveStaking.delegated) {
 		return Delegated{}
 	}
 	d := liveStaking.delegated[n]

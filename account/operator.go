@@ -38,8 +38,8 @@ func markOperatorTouched(n int) {
 	}
 	if !operatorTouched[n] {
 		before := map[[common.AddressLength]byte]bool{}
-		for address, staking := range stakingState[n].AllStakingAccounts {
-			if staking.StakedBalance != 0 {
+		for address := range liveStaking.stakers[n] {
+			if liveStaking.entry(n, address).Stake != 0 {
 				before[address] = true
 			}
 		}
@@ -68,8 +68,7 @@ func RecordTouchedOperatorCandidates(height int64) {
 	defer BumpStakingGeneration()
 	for n := 1; n < len(operatorTouched); n++ {
 		if operatorTouched[n] {
-			recordOperatorCandidate(&stakingState[n], height, stakersBefore[n])
-			syncDelegatedMetadata(n)
+			recordLiveOperatorCandidate(n, height, stakersBefore[n])
 		}
 	}
 	operatorTouched = [256]bool{}
@@ -97,14 +96,21 @@ func RecordTouchedOperatorCandidates(height int64) {
 // operator taking it at once would command the delegators' matured stake -
 // reward share, proofs, vote weight - from the next block.
 func RecordOperatorCandidate(n int, height int64) {
-	if n <= 0 || n >= len(stakingState) {
+	if n <= 0 || n >= len(liveStaking.delegated) {
 		return
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
-	recordOperatorCandidate(&stakingState[n], height, nil)
-	syncDelegatedMetadata(n)
+	recordLiveOperatorCandidate(n, height, nil)
+}
+
+func recordLiveOperatorCandidate(n int, height int64, before map[[20]byte]bool) {
+	g := liveStaking.group(n)
+	recordOperatorCandidate(&g, height, before)
+	d := liveStaking.delegated[n]
+	d.Operator, d.PendingOperator, d.PendingSince = g.Operator, g.PendingOperator, g.PendingSince
+	liveStaking.putDelegated(n, d)
 }
 
 // recordOperatorCandidate: before is the account's stakers before the block
@@ -166,14 +172,14 @@ func PromoteDueOperators(height int64) []int {
 	defer BumpStakingGeneration()
 	var promoted []int
 	var none [common.AddressLength]byte
-	for n := 1; n < len(stakingState); n++ {
-		t := &stakingState[n]
-		if !t.hasPendingOperator() || t.PendingSince+common.OperatorChangeDelayBlocks-1 > height {
+	for n := 1; n < len(liveStaking.delegated); n++ {
+		t := liveStaking.delegated[n]
+		if t.PendingSince == 0 || t.PendingSince+common.OperatorChangeDelayBlocks-1 > height {
 			continue
 		}
 		t.Operator = t.PendingOperator
 		t.PendingOperator, t.PendingSince = none, 0
-		syncDelegatedMetadata(n)
+		liveStaking.putDelegated(n, t)
 		promoted = append(promoted, n)
 	}
 	return promoted
@@ -191,11 +197,11 @@ func RestartPendingOperatorChanges(height int64) int {
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	restarted := 0
-	for n := 1; n < len(stakingState); n++ {
-		t := &stakingState[n]
-		if t.hasPendingOperator() {
+	for n := 1; n < len(liveStaking.delegated); n++ {
+		t := liveStaking.delegated[n]
+		if t.PendingSince != 0 {
 			t.PendingSince = height
-			syncDelegatedMetadata(n)
+			liveStaking.putDelegated(n, t)
 			restarted++
 		}
 	}
@@ -220,7 +226,7 @@ func RestartPendingOperatorChanges(height int64) int {
 // below the state's own are not history: the answer is the stored operator
 // (or the pending one, if already due by then), not who operated that block.
 func OperatorAt(n int, height int64) common.Address {
-	if n <= 0 || n >= len(stakingState) {
+	if n <= 0 || n >= len(liveStaking.delegated) {
 		return common.Address{}
 	}
 	stakingRWMutex.RLock()
@@ -242,11 +248,11 @@ func operatorAt(t *StakingAccountsType, height int64) [common.AddressLength]byte
 func PendingOperatorOf(n int) (pending [common.AddressLength]byte, effective int64, ok bool) {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	if n <= 0 || n >= len(stakingState) {
+	if n <= 0 || n >= len(liveStaking.delegated) {
 		return pending, 0, false
 	}
-	t := &stakingState[n]
-	if !t.hasPendingOperator() {
+	t := liveStaking.delegated[n]
+	if t.PendingSince == 0 {
 		return pending, 0, false
 	}
 	return t.PendingOperator, t.PendingSince + common.OperatorChangeDelayBlocks, true

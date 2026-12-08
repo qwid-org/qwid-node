@@ -309,7 +309,7 @@ func TestOperatorSnapshotBelowAPromotion(t *testing.T) {
 func snapshotOfLive(height int64) *StakingSnapshot {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return decoded(snapshotFromShards(height, &stakingState))
+	return &StakingSnapshot{Height: height, records: liveStaking.delegated}
 }
 
 // The three fields are marshalled (snapshots, rewind) and an old encoding
