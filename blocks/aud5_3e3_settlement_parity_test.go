@@ -149,9 +149,8 @@ func rewardsOf(k common.Address, id int) int64 {
 // bl: accounts + staked + rewarded + bl's BlockFee = bl's supply.
 func supplyInvariant(t *testing.T, bl blocks.Block) {
 	t.Helper()
-	staked, rewarded := blocks.GetSupplyInStakedAccounts()
-	if got := blocks.GetSupplyInAccounts() + staked + rewarded + bl.BlockFee; got != bl.GetBlockSupply() {
-		t.Fatalf("after block %d the state holds %d, the block's supply is %d", bl.GetHeader().Height, got, bl.GetBlockSupply())
+	if d := blocks.SupplyDeltaAfter(bl); d != 0 {
+		t.Fatalf("after block %d the state differs from the block's supply %d by %d", bl.GetHeader().Height, bl.GetBlockSupply(), d)
 	}
 }
 

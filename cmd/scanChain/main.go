@@ -30,7 +30,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +41,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/internal/chainparams"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -64,42 +64,6 @@ func loadTx(hash []byte) (transactionsDefinition.Transaction, error) {
 		return tx, nil
 	}
 	return transactionsDefinition.Transaction{}, lastErr
-}
-
-// applyGenesis sets, from genesis.json and without loading a wallet, the
-// parameters the scan needs: the total supply (check A) and the attestation
-// parameters, without which blocks of a chain with attestations do not decode.
-func applyGenesis() (int64, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return 0, err
-	}
-	content, err := os.ReadFile(filepath.Join(home, ".qwid", "genesis", "config", "genesis.json"))
-	if err != nil {
-		return 0, err
-	}
-	var g struct {
-		MaxTotalSupply              int64 `json:"max_total_supply"`
-		AttestationSlots            int64 `json:"attestation_slots"`
-		AttestationProducerPerMille int64 `json:"attestation_producer_per_mille"`
-		MinStakingForAttester       int64 `json:"min_staking_for_attester"`
-	}
-	if err := json.Unmarshal(content, &g); err != nil {
-		return 0, err
-	}
-	if g.MaxTotalSupply <= 0 {
-		return 0, fmt.Errorf("genesis.json has no positive max_total_supply")
-	}
-	common.MaxTotalSupply = g.MaxTotalSupply
-	// As genesis.applyAttestationParams.
-	common.AttestationSlots = g.AttestationSlots
-	if g.AttestationProducerPerMille != 0 {
-		common.AttestationProducerPerMille = g.AttestationProducerPerMille
-	}
-	if g.MinStakingForAttester != 0 {
-		common.MinStakingForAttester = g.MinStakingForAttester
-	}
-	return g.MaxTotalSupply, nil
 }
 
 // registeredBefore answers whether contract was a registered token in the
@@ -130,7 +94,7 @@ func registeredFor(tokens map[[20]byte]stateDB.TokenInfo, contract common.Addres
 func short(b []byte) string { return fmt.Sprintf("%x", b) }
 
 func main() {
-	supply, err := applyGenesis()
+	supply, err := chainparams.ApplyDefaultGenesis()
 	if err != nil {
 		fmt.Println("cannot read the chain parameters from genesis.json:", err)
 		os.Exit(1)

@@ -54,7 +54,7 @@ go run ./cmd/saleBot -eth-rpc <url> -contract 0x<QwidSale> -confirmer-key <file>
 go run ./cmd/scanChain [from to]          # history the 2026-12-05 audit rules judge differently
 go run ./cmd/checkSupply [from to]        # the per-height supply invariant
 go run ./cmd/checkEVMState [-db <dir>] [-journal=false] [-journal-depth N]  # NODE STOPPED (a running node is not detected): every EVM store key against the roots (stateDB.CheckStoreWith); the journal replay costs O(records x contracts) - limit or skip it on a large state
-# Exit status of scanChain and checkEVMState: 0 nothing found, 2 findings (corruption), 1 could not run or could not read part of the data (incomplete); checkSupply prints its verdict per height and exits 1 only when it cannot run
+# Exit status of scanChain and checkEVMState: 0 nothing found, 2 findings (corruption), 1 could not run or could not read part of the data (incomplete); checkSupply prints its verdict per height (a broken invariant included) and exits 1 only when it cannot run or could not read or decode a height (it applies genesis.json's chain parameters first, as scanChain does)
 
 # Run tests
 go test ./...
