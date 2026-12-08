@@ -228,10 +228,11 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 			ref := refAnswersOf(s, h)
 			compareViewToReference(t, "NewDelegatedView", s, ref, viewFromStakingAccounts(s, h), h)
 
-			snap := decoded(snapshotFromShards(h-1, s))
-			compareViewToReference(t, "snapshot view", s, ref, snap.ViewAt(h), h)
+			records := decoded(snapshotFromShards(h-1, s))
+			snap := NewDelegatedView(records, h)
+			compareViewToReference(t, "snapshot view", s, ref, snap, h)
 
-			liveStaking = stakingFamily{delegated: snap.records}
+			liveStaking = stakingFamily{delegated: *records}
 			BumpStakingGeneration()
 			compareViewToReference(t, "live view", s, ref, LiveView(h), h)
 			if got := GetStakedInEligibleDelegatedAccounts(h); got != ref.eligibleStake {
@@ -268,10 +269,10 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 				if got, want := IsAttester(id, op, h), ref.isAttester(id, op); got != want {
 					t.Fatalf("state %d at %d: IsAttester(%d) %v, reference %v", i, h, id, got, want)
 				}
-				if got, want := snap.IsTop128StakingNode(id, op, h), ref.isTop128(id, op); got != want {
+				if got, want := snap.IsTop128StakingNode(id, op), ref.isTop128(id, op); got != want {
 					t.Fatalf("state %d at %d: snapshot IsTop128StakingNode(%d) %v, reference %v", i, h, id, got, want)
 				}
-				if got, want := snap.IsAttester(id, op, h), ref.isAttester(id, op); got != want {
+				if got, want := snap.IsAttester(id, op), ref.isAttester(id, op); got != want {
 					t.Fatalf("state %d at %d: snapshot IsAttester(%d) %v, reference %v", i, h, id, got, want)
 				}
 			}
@@ -282,11 +283,7 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 	if validators == 0 || attesters == 0 || cut == 0 {
 		t.Fatalf("the random states made %d validators, %d attesters and %d top-128 cuts: all must occur", validators, attesters, cut)
 	}
-	var nilSnap *StakingSnapshot
 	var nilView *DelegatedView
-	if nilSnap.ViewAt(1) != nil {
-		t.Fatal("a nil snapshot gave a view")
-	}
 	if nilView.IsTop128StakingNode(1, common.Address{}) || nilView.IsAttester(1, common.Address{}) ||
 		nilView.IsEligible(1) || nilView.EligibleStake() != 0 || nilView.Total(1) != 0 || nilView.Matured(1) != 0 {
 		t.Fatal("a nil view answered something")
@@ -430,8 +427,8 @@ func viewFromStakingAccounts(s *[256]StakingAccountsType, height int64) *Delegat
 
 // snapshotFromShards folds each entry's capped deposit steps once when reading
 // the checkpoint. Later views need only the delegated records.
-func snapshotFromShards(height int64, shards *[256]StakingAccountsType) (*StakingSnapshot, error) {
-	s := &StakingSnapshot{Height: height}
+func snapshotFromShards(height int64, shards *[256]StakingAccountsType) (*[256]Delegated, error) {
+	s := new([256]Delegated)
 	for id := range shards {
 		t := &shards[id]
 		d := Delegated{StakeChangedAt: t.StakeChangedAt, Operator: t.Operator, PendingOperator: t.PendingOperator, PendingSince: t.PendingSince, RandCommit: t.RandCommit, RandCommitHeight: t.RandCommitHeight}
@@ -451,7 +448,7 @@ func snapshotFromShards(height int64, shards *[256]StakingAccountsType) (*Stakin
 				}
 			}
 		}
-		s.records[id] = d
+		s[id] = d
 	}
 	return s, nil
 }

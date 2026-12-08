@@ -228,7 +228,7 @@ func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 // StoreSnapshots stores the accounts, staking and DEX snapshots of h.
 func StoreSnapshots(t testing.TB, h int64) {
 	t.Helper()
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts} {
+	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreViewInputs, account.StoreDexAccounts} {
 		if err := store(h); err != nil {
 			t.Fatal(err)
 		}

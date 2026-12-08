@@ -52,6 +52,7 @@ func storeEVMChain(t *testing.T, top int64, persist func(int64) bool, changes ..
 		}
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
 		storeTestBlock(t, h, 0, 0)
 		if persist(h) {

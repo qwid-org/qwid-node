@@ -43,11 +43,11 @@ func TestI1AbandonedBranchRefusedWithoutPenalty(t *testing.T) {
 func TestI1MissingSnapshotRefusedWithoutPenalty(t *testing.T) {
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	calls := countForkPenalties(t)
-	saved := readStakingSnapshotNear
-	readStakingSnapshotNear = func(int64, int64) (*account.StakingSnapshot, error) {
-		return nil, errors.New("no staking snapshot")
+	saved := historicalView
+	historicalView = func(int64, int64) (*account.DelegatedView, int64, error) {
+		return nil, 0, errors.New("no staking snapshot")
 	}
-	t.Cleanup(func() { readStakingSnapshotNear = saved })
+	t.Cleanup(func() { historicalView = saved })
 	branch := h2Branch(t, k, chain[58], 3, 0)
 	recordHeaderRequest(requestedPeer, 50, 70)
 

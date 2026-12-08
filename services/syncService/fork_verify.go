@@ -38,8 +38,8 @@ const (
 
 // Variables so tests can reach the state-dependent refusals.
 var (
-	isAbandonedFork         = services.IsAbandonedFork
-	readStakingSnapshotNear = account.ReadStakingSnapshotNear
+	isAbandonedFork = services.IsAbandonedFork
+	historicalView  = account.HistoricalView
 )
 
 // verifyCompetingBlock judges a peer's block that differs from ours at index
@@ -56,7 +56,7 @@ var (
 // our block index-1, so the declared difficulty, timestamp, body hash, RANDAO
 // mix and the embedded proofs and attestations (against the key registry as
 // of index-1) - and its producer is eligible in the staking snapshot of
-// index-1, read without touching the live state (account.StakingSnapshot).
+// index-1, read without touching the live state (account.HistoricalView).
 // CheckLottery alone trusted the declared difficulty and an unverified
 // attestation count: any opened account could make every node rewind.
 // Whether the branch is worth adopting is the caller's question
@@ -139,7 +139,7 @@ func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 	if err != nil {
 		return forkInvalid, err
 	}
-	snap, err := readStakingSnapshotNear(parent.GetHeader().Height, common.MinNumberOfBlocksInStake)
+	snap, stateHeight, err := guardedHistoricalView(block.GetHeader().Height, common.MinNumberOfBlocksInStake)
 	if err != nil {
 		return forkRefused, err
 	}
@@ -154,7 +154,7 @@ func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 	// attester whose role changed in the gap would refuse an honest block
 	// on every attempt; there the evidence rule below, which counts only
 	// the signers the snapshot authorises, judges the block alone.
-	if snap.Height == parent.GetHeader().Height {
+	if stateHeight == parent.GetHeader().Height {
 		if err := blocks.AuthorizeAttestationSignersIn(snap, block.BaseBlock.Attestations, block.GetHeader().Height); err != nil {
 			return forkRefused, err
 		}
@@ -194,25 +194,24 @@ type branchEvidence struct {
 	deferred []blocks.Block
 }
 
-// stakeSnapshots caches our staking snapshots for one branch walk.
-type stakeSnapshots map[int64]*account.StakingSnapshot
+// A storage fault is a local refusal, independent of the peer serving the block.
+func guardedHistoricalView(height, gap int64) (v *account.DelegatedView, q int64, err error) {
+	if fault := blocks.GuardLocalFault(func() { v, q, err = historicalView(height, gap) }); fault != nil {
+		noteSyncLocalFault(fault)
+		return nil, 0, fault
+	}
+	return
+}
 
-// near returns our staking snapshot at or at most MinNumberOfBlocksInStake
-// below height, or nil.
-func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
-	at, ok := account.NearestStakingSnapshotHeight(height, common.MinNumberOfBlocksInStake)
-	if !ok {
-		return nil
+type stakeViews map[int64]*account.DelegatedView
+
+func (c stakeViews) near(height int64) *account.DelegatedView {
+	if v, ok := c[height]; ok {
+		return v
 	}
-	if s, ok := c[at]; ok {
-		return s
-	}
-	s, err := account.ReadStakingSnapshotAt(at)
-	if err != nil {
-		s = nil
-	}
-	c[at] = s
-	return s
+	v, _, _ := guardedHistoricalView(height, common.MinNumberOfBlocksInStake)
+	c[height] = v
+	return v
 }
 
 // linkState is linkedHeader's verdict.
@@ -258,11 +257,11 @@ var checkTimes = blocks.StoredTimes
 // A difficulty whose anchor times does not hold gives linkedDeferred (every
 // other check passed); a failed read of our own storage for it links
 // nothing and charges nobody.
-func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeSnapshots, times blocks.TimeSource) linkState {
+func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeViews, times blocks.TimeSource) linkState {
 	if !authenticBatchHeader(block, index, parent) {
 		return notLinked
 	}
-	snap := snaps.near(index - 1)
+	snap := snaps.near(index)
 	if snap == nil || blocks.ProducerEligibleIn(snap, block) != nil {
 		return notLinked
 	}
@@ -303,7 +302,7 @@ func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps st
 // parent's height - never blocks.CheckLottery, the precheck, which allows
 // any block with attestations the full bonus.
 // A failed read of our registry links nothing and charges nobody (AUD5-3A-3).
-func lotteryEvidenceHolds(block, parent blocks.Block, snap *account.StakingSnapshot) bool {
+func lotteryEvidenceHolds(block, parent blocks.Block, snap *account.DelegatedView) bool {
 	err, fault := judgeLotteryEvidence(block, parent, snap)
 	if fault != nil {
 		noteSyncLocalFault(fault)
@@ -318,7 +317,7 @@ func lotteryEvidenceHolds(block, parent blocks.Block, snap *account.StakingSnaps
 // as of min(parent height, our height) (ruling R14): as of the parent - what
 // consensus reads - for a fork-branch header at or below our tip, and as of
 // our tip, all we hold, for a header above it.
-func judgeLotteryEvidence(block, parent blocks.Block, snap *account.StakingSnapshot) (err, fault error) {
+func judgeLotteryEvidence(block, parent blocks.Block, snap *account.DelegatedView) (err, fault error) {
 	asOf := min(parent.GetHeader().Height, common.GetHeight())
 	fault = blocks.GuardLocalFault(func() {
 		err = blocks.CheckLotteryEvidence(block, parent, snap, asOf)
@@ -355,7 +354,7 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 		return h, nil
 	}
 	below := anchorTimes(parent)
-	snaps := stakeSnapshots{}
+	snaps := stakeViews{}
 	top = h
 	for i := start; i < len(blcks) && indices[i] == top+1; i++ {
 		if linkedHeader(blcks[i], indices[i], parent, snaps, blocks.ChainTimes(blcks[start:i], below)) != linked {
@@ -387,7 +386,7 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 // deeper one and it is among its own lowest headers (then it is deferred
 // again, with the new evidence).
 func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence, below blocks.TimeSource) (tip int64, deferred []blocks.Block) {
-	snaps := stakeSnapshots{}
+	snaps := stakeViews{}
 	deeper := below == nil
 	lowest := indices[from]
 	// accept judges b at height h on chain's last block, with the anchors

@@ -35,14 +35,14 @@ func TestEvidenceIgnoresOracleProofs(t *testing.T) {
 // only if it wins without one (controller decision 5).
 func TestEvidenceNoBonusOffParentSnapshot(t *testing.T) {
 	k, parent, _ := evidenceSetup(t)
-	if err := account.StoreStakingAccounts(evidenceParentHeight - 1); err != nil {
+	if err := account.StoreViewInputs(evidenceParentHeight - 1); err != nil {
 		t.Fatal(err)
 	}
-	older, err := account.ReadStakingSnapshotAt(evidenceParentHeight - 1)
+	older, _, err := account.HistoricalView(evidenceParentHeight, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := account.ReadStakingSnapshotAt(evidenceParentHeight)
+	snap, _, err := account.HistoricalView(evidenceParentHeight+1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

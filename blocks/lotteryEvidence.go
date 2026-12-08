@@ -63,7 +63,7 @@ func EvidenceAuthenticationsForTest() int64 { return evidenceAuthentications.Loa
 //
 // A failed read of the key registry panics with a storage error, as every
 // registry reader does (AUD5-3A-2): callers run it under GuardLocalFault.
-func CheckLotteryEvidence(bl, parent Block, s *account.StakingSnapshot, asOf int64) error {
+func CheckLotteryEvidence(bl, parent Block, s *account.DelegatedView, asOf int64) error {
 	body, err := bl.BaseBlock.CalcBodyHash()
 	if err != nil {
 		return fmt.Errorf("cannot hash the block body: %w", err)
@@ -94,8 +94,8 @@ func CheckLotteryEvidence(bl, parent Block, s *account.StakingSnapshot, asOf int
 // reports whether the ticket wins with the bonus they give. It stops as soon
 // as it does, and judges each account's first fresh attestation only (at most
 // one signature check per account).
-func authenticatedBonusWins(bl, parent Block, s *account.StakingSnapshot, asOf int64, ticket common.Hash) bool {
-	if !common.AttestationsEnabled() || s == nil || s.Height != parent.GetHeader().Height {
+func authenticatedBonusWins(bl, parent Block, s *account.DelegatedView, asOf int64, ticket common.Hash) bool {
+	if !common.AttestationsEnabled() || s == nil || s.StateHeight() != parent.GetHeader().Height || s.Height() != bl.GetHeader().Height {
 		return false
 	}
 	sigName, sigName2, _, _, err := bl.GetSigNames()
@@ -108,7 +108,7 @@ func authenticatedBonusWins(bl, parent Block, s *account.StakingSnapshot, asOf i
 		producer = -1
 	}
 	primaryPaused, isPaused2 := proofPauseFlags(parent)
-	view := s.ViewAt(h.Height) // the staking entries walked once per call
+	view := s
 	eAll := view.EAll()
 	judged := map[int]struct{}{}
 	a := int64(0)
@@ -148,11 +148,14 @@ func verifyEvidenceNonce(tx *transactionsDefinition.Transaction, sigName, sigNam
 // staking snapshot instead of the live state: every attestation is signed by
 // the attester of the account it names, for the block at height. The fork
 // gate runs it on the snapshot of the competing block's parent.
-func AuthorizeAttestationSignersIn(s *account.StakingSnapshot, atts [][]byte, height int64) error {
+func AuthorizeAttestationSignersIn(s *account.DelegatedView, atts [][]byte, height int64) error {
 	if len(atts) == 0 {
 		return nil
 	}
-	view := s.ViewAt(height)
+	view := s
+	if view == nil || view.Height() != height {
+		return fmt.Errorf("no delegated view for block %d", height)
+	}
 	for i, pb := range atts {
 		tx, err := decodeProof(pb)
 		if err != nil {

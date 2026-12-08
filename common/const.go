@@ -741,3 +741,7 @@ var (
 
 // GossipVerifyWindow is the period of GossipVerifyBudget (LEDGER-08).
 const GossipVerifyWindow = 10 * time.Second
+
+func NativeViewRetentionBlocks() int64 {
+	return MaxForkRewindDepth + MinNumberOfBlocksInStake + MaxBlocksBetweenPersistPoints()
+}

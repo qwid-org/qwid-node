@@ -33,7 +33,7 @@ func evidenceAttesterStake() int64 { return common.MinStakingForNode - 1 }
 // attests for accounts 200..204 and operates validator account 2; the staking
 // snapshot of the parent's height holds that state. The parent is a block at
 // evidenceParentHeight with the current schemes.
-func evidenceSetup(t *testing.T) (stageBKey, Block, *account.StakingSnapshot) {
+func evidenceSetup(t *testing.T) (stageBKey, Block, *account.DelegatedView) {
 	t.Helper()
 	logger.InitLogger()
 	withAttestationsEnabled(t)
@@ -52,10 +52,10 @@ func evidenceSetup(t *testing.T) (stageBKey, Block, *account.StakingSnapshot) {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(evidenceStakeHeight)
-	if err := account.StoreStakingAccounts(evidenceParentHeight); err != nil {
+	if err := account.StoreViewInputs(evidenceParentHeight); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := account.ReadStakingSnapshotAt(evidenceParentHeight)
+	snap, _, err := account.HistoricalView(evidenceParentHeight+1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,24 +63,24 @@ func evidenceSetup(t *testing.T) (stageBKey, Block, *account.StakingSnapshot) {
 	parent.BaseBlock.BlockTimeStamp = 1_700_000_000
 	parent.BlockHash, _ = parent.CalcBlockHash()
 	resealParents[parent.BlockHash] = parent
-	if !snap.IsAttester(200, k.addr, evidenceParentHeight+1) || !snap.IsTop128StakingNode(2, k.addr, evidenceParentHeight+1) {
+	if !snap.IsAttester(200, k.addr) || !snap.IsTop128StakingNode(2, k.addr) {
 		t.Fatal("setup: k is not the snapshot's attester of 200 and operator of 2")
 	}
 	return k, parent, snap
 }
 
 // evidenceBonus is the bonus n counting attestations of the setup give.
-func evidenceBonus(snap *account.StakingSnapshot, n int64) int64 {
+func evidenceBonus(snap *account.DelegatedView, n int64) int64 {
 	if n <= 0 {
 		return 0
 	}
-	return attestationBonus(n*evidenceAttesterStake(), snap.ViewAt(evidenceParentHeight+1).EAll())
+	return attestationBonus(n*evidenceAttesterStake(), snap.EAll())
 }
 
 // evidenceBlock is k's block on parent stamped with the first second whose
 // ticket wins with the bonus of exactly need counting attestations (with
 // need-1 it loses).
-func evidenceBlock(t *testing.T, k stageBKey, parent Block, snap *account.StakingSnapshot, need int64) Block {
+func evidenceBlock(t *testing.T, k stageBKey, parent Block, snap *account.DelegatedView, need int64) Block {
 	t.Helper()
 	bl := signedTestBlock(t, k, evidenceParentHeight+1, parent, common.Hash{})
 	bl.BaseBlock.BaseHeader.Difficulty = evidenceDifficulty
@@ -160,17 +160,16 @@ func TestEvidenceCountsAuthenticBonus(t *testing.T) {
 	bl := evidenceBlock(t, k, parent, snap, 3)
 	bl.BaseBlock.Attestations = [][]byte{genuineNonce(t, k, 200, parent), genuineNonce(t, k, 201, parent), genuineNonce(t, k, 202, parent)}
 	bl = resealTestBlock(t, k, bl)
-	before, totalsBefore := EvidenceAuthenticationsForTest(), account.SnapshotTotalsComputedForTest()
+	before, totalsBefore := EvidenceAuthenticationsForTest(), account.ViewsBuiltForTest()
 	if err := CheckLotteryEvidence(bl, parent, snap, evidenceParentHeight); err != nil {
 		t.Fatalf("three authentic, authorised attestations did not count: %v", err)
 	}
 	if got := EvidenceAuthenticationsForTest() - before; got != 3 {
 		t.Fatalf("%d signature checks, want 3", got)
 	}
-	// Fix round 1 (M-1): the snapshot's delegated totals are computed once
-	// per call, not once per account judged.
-	if got := account.SnapshotTotalsComputedForTest() - totalsBefore; got != 1 {
-		t.Fatalf("the snapshot's totals were computed %d times for one header, want 1", got)
+	// The historical view already holds the totals for this header.
+	if got := account.ViewsBuiltForTest() - totalsBefore; got != 0 {
+		t.Fatalf("the snapshot's totals were computed %d times for one header, want 0 (view already built)", got)
 	}
 	// Authentic but not authorised: k is no attester of 205; and a nonce in
 	// OracleProofs counts for nothing.

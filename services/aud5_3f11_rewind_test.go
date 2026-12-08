@@ -24,6 +24,7 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 		account.AddTransactionsSender(addr, common.Hash{byte(h + 1)})
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
 		storeTestBlock(t, h, 0, 0)
 		require.NoError(t, blocks.PersistEVMState(h))

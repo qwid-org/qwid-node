@@ -164,10 +164,12 @@ func ProducerStakeMatured(n int, height int64) bool {
 // staking snapshot read without touching the live state (audit 2026-12-04 H2).
 // It lets a node judge a block on another branch, against the stake of that
 // block's parent, before it rewinds anything.
-func ProducerEligibleIn(s *account.StakingSnapshot, newBlock Block) error {
+func ProducerEligibleIn(view *account.DelegatedView, newBlock Block) error {
 	h := newBlock.GetHeader()
 	id := mustDelegatedAccountID(h.DelegatedAccount)
-	view := s.ViewAt(h.Height)
+	if view == nil || view.Height() != h.Height {
+		return fmt.Errorf("no delegated view for block %d", h.Height)
+	}
 	if !view.IsTop128StakingNode(id, h.OperatorAccount) {
 		return fmt.Errorf("block producer is not an eligible top-128 staking node")
 	}

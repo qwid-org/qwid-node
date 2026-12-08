@@ -288,28 +288,23 @@ func TestOperatorSnapshotBelowAPromotion(t *testing.T) {
 	const p = int64(100)
 	c.block(p, c.stake(b, 3*big, true))
 	c.block(p + opD - 10)
-	snap := snapshotOfLive(p + opD - 10)
+	records := liveStaking.delegated
 	c.block(p + opD - 1)
 	for _, tc := range []struct {
 		h  int64
 		op common.Address
 	}{{p + opD - 1, a}, {p + opD, b}, {p + opD + 1, b}} {
-		if !snap.IsTop128StakingNode(c.n, tc.op, tc.h) {
-			t.Fatalf("snapshot at %d: %x does not operate at %d", snap.Height, tc.op.ByteValue[:2], tc.h)
+		snap := NewDelegatedView(&records, tc.h)
+		if !snap.IsTop128StakingNode(c.n, tc.op) {
+			t.Fatalf("snapshot at %d: %x does not operate at %d", p+opD-10, tc.op.ByteValue[:2], tc.h)
 		}
-		if got := snap.OperatorAt(c.n, tc.h); got != tc.op {
+		if got := snap.Operator(c.n); got.ByteValue != tc.op.ByteValue {
 			t.Fatalf("snapshot OperatorAt(%d) = %x", tc.h, got.ByteValue[:2])
 		}
 		if live := OperatorAt(c.n, tc.h); tc.h >= p+opD && live != tc.op {
 			t.Fatalf("live OperatorAt(%d) = %x", tc.h, live.ByteValue[:2])
 		}
 	}
-}
-
-func snapshotOfLive(height int64) *StakingSnapshot {
-	stakingRWMutex.RLock()
-	defer stakingRWMutex.RUnlock()
-	return &StakingSnapshot{Height: height, records: liveStaking.delegated}
 }
 
 // The three fields are marshalled (snapshots, rewind) and an old encoding

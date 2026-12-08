@@ -180,13 +180,10 @@ func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
 	applyOperatorChanges(100)
 	d := common.OperatorChangeDelayBlocks
 	snapAt := 100 + d - 20
-	if err := account.StoreStakingAccounts(snapAt); err != nil {
+	if err := account.StoreViewInputs(snapAt); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := account.ReadStakingSnapshotAt(snapAt)
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	for _, c := range []struct {
 		height int64
 		op     common.Address
@@ -196,6 +193,10 @@ func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
 		{100 + d, b, true}, {100 + d, a, false},
 		{100 + d + 1, b, true},
 	} {
+		snap, _, err := account.HistoricalView(c.height, common.MinNumberOfBlocksInStake)
+		if err != nil {
+			t.Fatal(err)
+		}
 		blk := operatorBlock(c.height, c.op)
 		if got := ProducerEligibleIn(snap, blk) == nil; got != c.ok {
 			t.Errorf("snapshot %d, block %d by %x: eligible %v, want %v", snapAt, c.height, c.op.ByteValue[19], got, c.ok)

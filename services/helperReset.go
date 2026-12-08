@@ -63,15 +63,19 @@ func restorableHeight(height int64) int64 {
 // It reads the stored snapshots into throwaway values and changes no live
 // state (stage 2D: the rewind's checks run before anything is touched).
 func SupplyInvariantDelta(height int64) (int64, error) {
+	var t account.SupplyTotals
+	var ok bool
+	if fault := blocks.GuardLocalFault(func() { t, ok = account.TotalsAt(height) }); fault != nil {
+		return 0, fault
+	}
+	if !ok {
+		return 0, account.ErrNoViewInputs
+	}
 	bl, err := blocks.LoadBlock(height)
 	if err != nil {
 		return 0, err
 	}
-	balances, staked, rewarded, err := account.SnapshotSupply(height)
-	if err != nil {
-		return 0, err
-	}
-	return balances + staked + rewarded + bl.BlockFee - bl.GetBlockSupply(), nil
+	return t.Balances + t.Staked + t.Rewards + bl.BlockFee - bl.GetBlockSupply(), nil
 }
 
 // consistentRewindTarget walks down from height to the closest height that is
@@ -123,12 +127,19 @@ func consistentRewindTarget(height int64) int64 {
 			logger.GetLogger().Println("the state snapshots of height", h, "do not load:", err, "- trying lower")
 			continue
 		}
+		delta, err := SupplyInvariantDelta(h)
+		if errors.Is(err, blocks.ErrLocalStorage) {
+			logger.GetLogger().Println("cannot read view inputs at", h, err)
+			return -1
+		}
+		if errors.Is(err, account.ErrNoViewInputs) {
+			continue
+		}
 		if h < floor {
 			logger.GetLogger().Println("no self-consistent state within", common.MaxStartupRewind,
 				"blocks below", height, "- rewinding to", h, "without the supply check")
 			return h
 		}
-		delta, err := SupplyInvariantDelta(h)
 		if err != nil {
 			// Cannot audit (no block stored at that height) - accept it.
 			return h
@@ -337,6 +348,10 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 		if err != nil {
 			logger.GetLogger().Println(err)
 		}
+	}
+	if err := account.RemoveViewInputsAbove(height); err != nil {
+		blocks.EVMStateFatal(fmt.Sprintf("FATAL: deleting view inputs above %d: %v", height, err) + blocks.EVMStateFatalStep)
+		return resetFatal
 	}
 	// The snapshots above height are gone; the recorded last-stored heights
 	// must follow, or the next lookup would point into the removed range.

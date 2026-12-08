@@ -197,7 +197,7 @@ func TestDeferredDifficultyIsBounded(t *testing.T) {
 		bl := h2Block(t, k, parent, 0)
 		bl.BaseBlock.BaseHeader.Difficulty = tc.d
 		redrawH2(t, k, &bl, parent)
-		if got := linkedHeader(bl, 58, parent, stakeSnapshots{}, blind); got != tc.want {
+		if got := linkedHeader(bl, 58, parent, stakeViews{}, blind); got != tc.want {
 			t.Errorf("a deferred header at d = %d (parent %d): %d, want %d", tc.d, pd, got, tc.want)
 		}
 	}

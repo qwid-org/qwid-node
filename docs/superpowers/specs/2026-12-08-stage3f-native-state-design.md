@@ -1045,7 +1045,7 @@ NW + height(8 BE):
 ```
 
 one item per delegated record that is not default, its schedule cut at the persist height. Size: 26
-bytes + per id 67 + 16 per schedule item, at most 255 x (67 + 37 x 16) = 168,045 bytes; 17 KB with 255
+bytes + per id 67 + 16 per schedule item, at most 26 + 255 x (67 + 37 x 16) = 168,071 bytes; 17 KB with 255
 active ids and empty schedules; under 300 bytes on a three-validator network. Independent of the number
 of stakers.
 

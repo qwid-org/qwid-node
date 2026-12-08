@@ -25,6 +25,7 @@ func storeLinkedChain(t *testing.T, top int64, commit func(h int64) bool) {
 		account.SetAccountForTest(account.Account{Address: addr, Balance: supply})
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
 		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 		require.NoError(t, err)

@@ -24,6 +24,11 @@ func StorePersistPoint(h int64, nativeErr func(error)) {
 	if err := account.StoreStakingAccounts(h); err != nil {
 		nativeErr(err)
 	}
+	if err := account.StoreViewInputs(h); err != nil {
+		nativeErr(err)
+	} else if err := account.PruneViewInputs(h); err != nil {
+		nativeErr(err)
+	}
 	// DEX pools and per-provider balances are consensus state read by
 	// later swaps; every persist point needs their snapshot (QWID-2026-12).
 	if err := account.StoreDexAccounts(h); err != nil {

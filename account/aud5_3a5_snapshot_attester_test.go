@@ -29,13 +29,10 @@ func TestSnapshotIsAttesterMatchesLive(t *testing.T) {
 	stake(under, common.MinStakingForAttester-1, 100, 201)
 	const at = int64(300)
 	stake(young, common.MinStakingForAttester, at-1, 202) // not matured at at+1
-	if err := StoreStakingAccounts(at); err != nil {
+	if err := StoreViewInputs(at); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := ReadStakingSnapshotAt(at)
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	cases := []struct {
 		name string
 		id   int
@@ -52,8 +49,12 @@ func TestSnapshotIsAttesterMatchesLive(t *testing.T) {
 	}
 	for _, tc := range cases {
 		for _, h := range []int64{at + 1, at + common.MinNumberOfBlocksInStake + 5} {
+			snap, _, err := HistoricalView(h, h-at)
+			if err != nil {
+				t.Fatal(err)
+			}
 			live := IsAttester(tc.id, tc.op, h)
-			if got := snap.IsAttester(tc.id, tc.op, h); got != live {
+			if got := snap.IsAttester(tc.id, tc.op); got != live {
 				t.Errorf("%s at %d: snapshot says %v, live %v", tc.name, h, got, live)
 			}
 			if h == at+1 && live != tc.want {
@@ -61,8 +62,8 @@ func TestSnapshotIsAttesterMatchesLive(t *testing.T) {
 			}
 		}
 	}
-	var nilSnap *StakingSnapshot
-	if nilSnap.IsAttester(200, attester, at+1) {
+	var nilSnap *DelegatedView
+	if nilSnap.IsAttester(200, attester) {
 		t.Error("a nil snapshot authorised an attester")
 	}
 }

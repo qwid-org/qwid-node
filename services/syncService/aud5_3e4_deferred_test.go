@@ -173,7 +173,7 @@ func TestVerifiedAheadNeverDefers(t *testing.T) {
 		return unreadableTimes{fmt.Errorf("%w: test", blocks.ErrAnchorUnavailable)}
 	}
 	t.Cleanup(func() { anchorTimes = saved })
-	if got := linkedHeader(ahead[0], 61, chain[60], stakeSnapshots{}, anchorTimes(chain[60])); got != linkedDeferred {
+	if got := linkedHeader(ahead[0], 61, chain[60], stakeViews{}, anchorTimes(chain[60])); got != linkedDeferred {
 		t.Fatalf("setup: linkedHeader without anchors = %d, want linkedDeferred", got)
 	}
 	if top, bodies := verifiedAheadTop(ahead, heightsFrom(61, 3), 60); top != 60 || len(bodies) != 0 {

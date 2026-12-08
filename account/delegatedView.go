@@ -22,7 +22,8 @@ import (
 // later changes of the staking state are not in it. A nil view answers
 // false/0 to everything; ids outside 1..255 answer false/0.
 type DelegatedView struct {
-	height int64
+	height      int64
+	stateHeight int64
 	// Per delegated id 0..255.
 	total     [256]int64
 	op        [256][common.AddressLength]byte
@@ -60,7 +61,7 @@ func BumpStakingGeneration() { stakingGeneration.Add(1) }
 
 // NewDelegatedView builds eligibility for height from the delegated records.
 func NewDelegatedView(records *[256]Delegated, height int64) *DelegatedView {
-	v := &DelegatedView{height: height}
+	v := &DelegatedView{height: height, stateHeight: height - 1}
 	for id := range records {
 		d := &records[id]
 		v.total[id] = d.Total
@@ -204,4 +205,12 @@ func (v *DelegatedView) EAtt() int64 {
 		return 0
 	}
 	return v.eAtt
+}
+
+// StateHeight is the height at which the inputs for the view were recorded.
+func (v *DelegatedView) StateHeight() int64 {
+	if v == nil {
+		return -1
+	}
+	return v.stateHeight
 }

@@ -34,24 +34,25 @@ func TestThirdPartyLockUnstakeDoesNotUnmatureAccount(t *testing.T) {
 	if err := Unstake(b.ByteValue, id, -L, 101, 3); err != nil {
 		t.Fatalf("the recipient could not unstake its released lock: %v", err)
 	}
-	if err := StoreStakingAccounts(101); err != nil {
+	if err := StoreViewInputs(101); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := ReadStakingSnapshotAt(101)
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	for h := int64(101); h <= 137; h++ {
+		snap, _, err := HistoricalView(h+1, 36)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if got := MaturedStakeInDelegatedAccount(id, h); got != common.MinStakingForNode {
 			t.Fatalf("live matured stake at %d is %d, want %d", h, got, common.MinStakingForNode)
 		}
-		if got := snap.MaturedStakeInDelegatedAccount(id, h); got != common.MinStakingForNode {
+		if got := snap.Matured(id); got != common.MinStakingForNode {
 			t.Fatalf("snapshot matured stake at %d is %d, want %d", h, got, common.MinStakingForNode)
 		}
-		if !IsTop128StakingNode(id, owner, h+1) || !snap.IsTop128StakingNode(id, owner, h+1) {
+		if !IsTop128StakingNode(id, owner, h+1) || !snap.IsTop128StakingNode(id, owner) {
 			t.Fatalf("the owner is not the eligible operator at %d", h+1)
 		}
-		if IsAttester(id, owner, h+1) || snap.IsAttester(id, owner, h+1) {
+		if IsAttester(id, owner, h+1) || snap.IsAttester(id, owner) {
 			t.Fatalf("a validator account became an attester at %d", h+1)
 		}
 	}

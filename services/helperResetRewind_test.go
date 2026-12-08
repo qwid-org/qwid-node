@@ -40,6 +40,7 @@ func storeSnapshotsUpTo(t *testing.T, height int64) {
 	for h := int64(0); h <= height; h++ {
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
 		require.NoError(t, blocks.PersistEVMState(h))
 		// A node holds the block of every height it has state for; a rewind
@@ -140,6 +141,7 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 		account.SetAccountForTest(account.Account{Address: addr, Balance: balance})
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
+		require.NoError(t, account.StoreViewInputs(h))
 		require.NoError(t, account.StoreDexAccounts(h))
 		require.NoError(t, blocks.PersistEVMState(h))
 
@@ -268,4 +270,23 @@ func TestResetFailsWhenTheTargetsSchemesCannotBeSet(t *testing.T) {
 	assert.True(t, common.IsSyncing.Load(), "a failed rewind leaves the node in sync mode")
 	_, err = blocks.LoadBlock(10)
 	assert.NoError(t, err, "a failed rewind removed blocks")
+}
+
+func TestSupplyInvariantDeltaFromViewInputs(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withTempDB(t)
+	blocks.InitStateDB()
+	storeChainWithBalances(t, 5, 150000, 1000000000, map[int64]bool{})
+	totals := account.Totals()
+	block, err := blocks.LoadBlock(5)
+	require.NoError(t, err)
+	want := totals.Balances + totals.Staked + totals.Rewards + block.BlockFee - block.GetBlockSupply()
+	delta, err := SupplyInvariantDelta(5)
+	require.NoError(t, err)
+	require.Equal(t, want, delta)
+	require.NoError(t, account.RemoveViewInputsAbove(4))
+	_, err = SupplyInvariantDelta(5)
+	require.ErrorIs(t, err, account.ErrNoViewInputs)
+	require.Equal(t, int64(4), consistentRewindTarget(5))
 }

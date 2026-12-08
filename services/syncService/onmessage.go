@@ -1379,6 +1379,11 @@ func OnMessage(addr [4]byte, m []byte) {
 			if err := account.StoreStakingAccounts(hNow); err != nil {
 				logger.GetLogger().Println(err)
 			}
+			if err := account.StoreViewInputs(hNow); err != nil {
+				logger.GetLogger().Println(err)
+			} else if err := account.PruneViewInputs(hNow); err != nil {
+				logger.GetLogger().Println(err)
+			}
 			timing.staking += time.Since(phase)
 
 			// Same cadence as accounts/staking/EVM: batch-end heights are the

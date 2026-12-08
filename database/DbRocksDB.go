@@ -610,3 +610,24 @@ func (db *BlockchainDB) Delete(key []byte) error {
 	defer wo.Destroy()
 	return db.db.Delete(wo, key)
 }
+
+// KeyAtOrBefore finds the last matching key at or below upper with one seek.
+func (db *BlockchainDB) KeyAtOrBefore(prefix, upper []byte) ([]byte, error) {
+	if db == nil {
+		return nil, errors.New("database is nil")
+	}
+	db.mutex.RLock()
+	defer db.mutex.RUnlock()
+	if db.db == nil {
+		return nil, errors.New("database is closed")
+	}
+	ro := gorocksdb.NewDefaultReadOptions()
+	defer ro.Destroy()
+	it := db.db.NewIterator(ro)
+	defer it.Close()
+	it.SeekForPrev(upper)
+	if !it.ValidForPrefix(prefix) {
+		return nil, it.Err()
+	}
+	return append([]byte(nil), it.Key().Data()...), it.Err()
+}

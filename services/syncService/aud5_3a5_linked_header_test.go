@@ -121,6 +121,9 @@ func stakeOperatorOf(t *testing.T, k *h2Key, ids []int, amount int64, heights ..
 		if err := account.StoreStakingAccounts(h); err != nil {
 			t.Fatal(err)
 		}
+		if err := account.StoreViewInputs(h); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -258,7 +261,7 @@ func TestLinkedHeaderUsesEvidence(t *testing.T) {
 	if err := blocks.CheckLottery(padded[0], tip); err != nil {
 		t.Fatalf("setup: the padded header loses even by structure: %v", err)
 	}
-	if linkedHeader(padded[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) == linked {
+	if linkedHeader(padded[0], 61, tip, stakeViews{}, blocks.StoredTimes(tip)) == linked {
 		t.Fatal("a header winning only through unsigned attestations was linked")
 	}
 	if top, bodies := verifiedAheadTop(padded, heightsFrom(61, n), 60); top != 60 || len(bodies) != 0 {
@@ -280,7 +283,7 @@ func TestLinkedHeaderUsesEvidence(t *testing.T) {
 	}
 
 	genuine := paddedBatch(t, k, tip, false)
-	if linkedHeader(genuine[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) != linked {
+	if linkedHeader(genuine[0], 61, tip, stakeViews{}, blocks.StoredTimes(tip)) != linked {
 		t.Fatal("a header winning through authentic attestations was not linked")
 	}
 	if top, _ := verifiedAheadTop(genuine, heightsFrom(61, n), 60); top != 60+int64(n) {
@@ -331,7 +334,7 @@ func TestLinkedHeaderEvidenceLocalFault(t *testing.T) {
 	tip := hardTip(t, chain)
 	charges := countSyncCharges(t)
 	genuine := paddedBatch(t, k, tip, false)
-	if linkedHeader(genuine[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) != linked {
+	if linkedHeader(genuine[0], 61, tip, stakeViews{}, blocks.StoredTimes(tip)) != linked {
 		t.Fatal("setup: the authentic header is not linked")
 	}
 	hits := 0
@@ -344,7 +347,7 @@ func TestLinkedHeaderEvidenceLocalFault(t *testing.T) {
 				t.Fatalf("a panic escaped linkedHeader: %v", p)
 			}
 		}()
-		if linkedHeader(genuine[0], 61, tip, stakeSnapshots{}, blocks.StoredTimes(tip)) == linked {
+		if linkedHeader(genuine[0], 61, tip, stakeViews{}, blocks.StoredTimes(tip)) == linked {
 			t.Error("a header was linked on evidence our registry could not read")
 		}
 	}()
@@ -446,39 +449,34 @@ func TestLinkedHeaderBelowTipReadsRegistryAsOfParent(t *testing.T) {
 		pubkeys.InvalidatePubKeyCache(att.op.GetBytes())
 	}
 	register(58)
-	if linkedHeader(bl, 59, parent, stakeSnapshots{}, blocks.StoredTimes(parent)) != linked {
+	if linkedHeader(bl, 59, parent, stakeViews{}, blocks.StoredTimes(parent)) != linked {
 		t.Fatal("setup: a header whose attester key the parent holds was not linked")
 	}
 	register(59) // registered on our branch above the fork point, below our tip 60
-	if linkedHeader(bl, 59, parent, stakeSnapshots{}, blocks.StoredTimes(parent)) == linked {
+	if linkedHeader(bl, 59, parent, stakeViews{}, blocks.StoredTimes(parent)) == linked {
 		t.Fatal("a header below our tip counted an attester key its parent does not hold")
 	}
 }
 
 // Final review I-3, ruling R23: rule A4 refuses only on a snapshot AT the
-// parent's height. On an older one (readStakingSnapshotNear may answer up to
+// parent's height. On an older one (historicalView may answer up to
 // MinNumberOfBlocksInStake below) an attester whose role changed in the gap
 // would make an honest competing block unadoptable for good; there the
 // block is judged by the evidence (CheckLotteryEvidence counts only
 // authorised signers) instead.
-func TestForkGateA4OnlyOnSnapshotAtParent(t *testing.T) {
+func TestForkGateA4OnlyOnViewAtParent(t *testing.T) {
 	withAttestationsOn(t)
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	easyParent := chain[58]
 	// k is no attester of 200 in our staking state; a snapshot 5 blocks
 	// below the parent says so.
 	older := easyParent.GetHeader().Height - 5
-	if err := account.StoreStakingAccounts(older); err != nil {
+	if err := account.StoreViewInputs(older); err != nil {
 		t.Fatal(err)
 	}
-	saved := readStakingSnapshotNear
-	t.Cleanup(func() { readStakingSnapshotNear = saved })
-	readAt := func(h int64) {
-		readStakingSnapshotNear = func(int64, int64) (*account.StakingSnapshot, error) {
-			return account.ReadStakingSnapshotAt(h)
-		}
+	if err := account.RemoveViewInputsAbove(older); err != nil {
+		t.Fatal(err)
 	}
-	readAt(older)
 
 	// A block whose lottery holds without the attestation: not refused by
 	// A4 on the older snapshot.
@@ -506,10 +504,10 @@ func TestForkGateA4OnlyOnSnapshotAtParent(t *testing.T) {
 	if err := easyParent.StoreBlock(); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StoreStakingAccounts(easyParent.GetHeader().Height); err != nil {
+	if err := account.StoreViewInputs(easyParent.GetHeader().Height); err != nil {
 		t.Fatal(err)
 	}
-	readAt(easyParent.GetHeader().Height)
+
 	v, err = competingBlockValidOn(easy, easyParent)
 	if v != forkRefused || err == nil || !strings.Contains(err.Error(), "is not signed by the attester") {
 		t.Fatalf("on a snapshot at the parent the unauthorised attester gave verdict %d (%v), want forkRefused by A4", v, err)
