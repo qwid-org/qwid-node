@@ -13,8 +13,9 @@ import (
 )
 
 type BlockchainDB struct {
-	db    *gorocksdb.DB
-	mutex sync.RWMutex
+	db       *gorocksdb.DB
+	mutex    sync.RWMutex
+	readOnly bool
 }
 
 func (db *BlockchainDB) GetLdb() *gorocksdb.DB {
@@ -90,6 +91,7 @@ func (db *BlockchainDB) InitPermanent(dbPath string) (*BlockchainDB, error) {
 		return nil, fmt.Errorf("failed to open database at %s (another node instance may be running on this data dir, or it is corrupt): %w", dbPath, err)
 	}
 
+	db.readOnly = false
 	return db, nil
 }
 
@@ -114,6 +116,7 @@ func (db *BlockchainDB) InitReadOnly(dbPath string, secondaryPath string) (*Bloc
 			sdb, serr := gorocksdb.OpenDbAsSecondary(opts, dbPath, secondaryPath)
 			if serr == nil {
 				db.db = sdb
+				db.readOnly = true
 				return db, nil
 			}
 			logger.GetLogger().Println("cannot open db as secondary, falling back to read-only:", serr)
@@ -125,6 +128,7 @@ func (db *BlockchainDB) InitReadOnly(dbPath string, secondaryPath string) (*Bloc
 		return nil, fmt.Errorf("failed to open database read-only at %s: %w", dbPath, err)
 	}
 	db.db = rdb
+	db.readOnly = true
 	return db, nil
 }
 
@@ -142,6 +146,7 @@ func (db *BlockchainDB) InitInMemory() (*BlockchainDB, error) {
 	if err != nil {
 		return nil, err
 	}
+	db.readOnly = false
 	return db, nil
 }
 
@@ -152,7 +157,7 @@ func (db *BlockchainDB) GetNode(hash commoneth.Hash) ([]byte, error) {
 	return db.Get(hash[:])
 }
 
-// Close flushes and closes the database atomically under the mutex. It blocks
+// Close flushes writable databases and closes the handle under the mutex. It blocks
 // until any in-flight operation releases its (R)lock, then closes — so no op can
 // ever race a nil-ing d.db (DB-H4). Idempotent.
 func (d *BlockchainDB) Close() {
@@ -161,13 +166,16 @@ func (d *BlockchainDB) Close() {
 	if d.db == nil {
 		return
 	}
-	fo := gorocksdb.NewDefaultFlushOptions()
-	defer fo.Destroy()
-	if err := d.db.Flush(fo); err != nil {
-		logger.GetLogger().Printf("Error flushing database on close: %v", err)
+	if !d.readOnly {
+		fo := gorocksdb.NewDefaultFlushOptions()
+		defer fo.Destroy()
+		if err := d.db.Flush(fo); err != nil {
+			logger.GetLogger().Printf("Error flushing database on close: %v", err)
+		}
 	}
 	d.db.Close()
 	d.db = nil
+	d.readOnly = false
 	logger.GetLogger().Println("Database closed")
 }
 
