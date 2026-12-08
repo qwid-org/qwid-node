@@ -116,7 +116,7 @@ func TestRewindTargetNeverBelowTheFloor(t *testing.T) {
 	common.SetHeight(40)
 
 	for h := int64(40); h >= 0; h-- {
-		got, err := consistentRewindTarget(h)
+		got, _, err := consistentRewindTarget(h)
 		require.NoError(t, err)
 		if h >= f {
 			require.Equal(t, h, got, "candidate %d", h)
@@ -207,20 +207,20 @@ func keptSuffixRound(t *testing.T, r *wiredchain.Run) {
 // rewind.
 func TestForkRewindThroughRewindForFork(t *testing.T) {
 	r := newWiredRun(t, 25)
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	keptSuffixRound(t, r)
-	after := wiredchain.EVMDump(t)
+	after := wiredchain.StateDump(t)
 	// The persist points differ (one per bucket of 20 and at the end, where
 	// the live path had one per block): the current state does not.
 	for _, d := range []map[string]string{before, after} {
 		for k := range d {
 			if p := k[:2]; p == string(common.EVMUndoDBPrefix[:]) || p == string(common.StateCommitDBPrefix[:]) ||
-				p == string(common.EVMMetaDBPrefix[:]) {
+				p == string(common.EVMMetaDBPrefix[:]) || p == string(common.NativeViewDBPrefix[:]) {
 				delete(d, k)
 			}
 		}
 	}
-	wiredchain.RequireSameEVMDump(t, before, after, "the re-applied suffix")
+	wiredchain.RequireSameStateDump(t, before, after, "the re-applied suffix")
 	require.Equal(t, []int64{r.P + 20, r.P + 25}, r.SCHeights(t))
 	require.Equal(t, 1, wiredchain.Tokens(t))
 }

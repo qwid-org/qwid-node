@@ -289,3 +289,17 @@ func TestStartUpReportsAnUnreadableChainHeight(t *testing.T) {
 	require.True(t, errors.Is(err, errChainHeightUnreadable), "error %v", err)
 	require.NotContains(t, err.Error(), "delete")
 }
+
+func TestGenesisMarkerReadFaultStopsStartup(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withTempDB(t)
+	storeEVMChain(t, 0, func(int64) bool { return true })
+	fault := errors.New("injected marker I/O error")
+	t.Cleanup(blocks.FailStateCommitReadForTest(func(int64) error { return fault }))
+	h, err := checkMainChain()
+	require.Equal(t, int64(-1), h)
+	require.ErrorIs(t, err, fault)
+	require.ErrorIs(t, err, errEVMStoreUnusable)
+	require.NotContains(t, err.Error(), "delete")
+}

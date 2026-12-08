@@ -1011,6 +1011,20 @@ func genesisMerkleRoot(hashes [][]byte) (common.Hash, error) {
 	return root, nil
 }
 
+func checkGenesisSupply(totals account.SupplyTotals, fee, expected int64) error {
+	actual := totals.Balances
+	for _, v := range []int64{totals.Staked, totals.Rewards, fee} {
+		var ok bool
+		if actual, ok = common.AddInt64Checked(actual, v); !ok {
+			return fmt.Errorf("genesis: state totals overflow")
+		}
+	}
+	if actual != expected {
+		return fmt.Errorf("genesis: the state totals %d differ from the supply %d", actual, expected)
+	}
+	return nil
+}
+
 // InitGenesis sets initial values written in genesis conf file
 func InitGenesis(processTransactions bool) {
 	pathhome, err := os.UserHomeDir()
@@ -1061,6 +1075,10 @@ func InitGenesis(processTransactions bool) {
 			logger.GetLogger().Fatalf("cannot process transactions in genesis block %v", err)
 		}
 		blocks.ApplyGenesisOperatorChanges()
+		if err := checkGenesisSupply(account.Totals(), genesisBlock.BlockFee, genesisBlock.GetBlockSupply()); err != nil {
+			logger.GetLogger().Fatal(err)
+			return
+		}
 		err = genesisBlock.StoreBlock()
 
 		if err != nil {

@@ -55,7 +55,7 @@ func NewRun(t *testing.T, m int) *Run {
 	}
 	r.ParentP = c.Next(t)
 	r.P = r.ParentP.GetHeader().Height
-	r.PDump = EVMDump(t)
+	r.PDump = StateDump(t)
 	r.PRoot = StateRootAt(t, r.P)
 
 	tok, token := c.Deploy(t, TokenInit("Wired", "WRD", 8))
@@ -101,7 +101,7 @@ func (r *Run) CheckAtP(t *testing.T, ctx string) {
 	if got := StateRootAt(t, r.P); got != r.PRoot {
 		t.Fatalf("%s: the state root %x, P's is %x", ctx, got, r.PRoot)
 	}
-	RequireSameEVMDump(t, r.PDump, EVMDump(t), ctx)
+	RequireSameStateDump(t, r.PDump, StateDump(t), ctx)
 	if err := blocks.VerifyStateCommit(r.P); err != nil {
 		t.Fatalf("%s: %v", ctx, err)
 	}
@@ -172,11 +172,11 @@ func StateRootAt(t testing.TB, h int64) common.Hash {
 	return r
 }
 
-// EVMDump is every key of EVMPrefixes with its value.
-func EVMDump(t testing.TB) map[string]string {
+// StateDump is every key of StatePrefixes with its value.
+func StateDump(t testing.TB) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	for _, p := range EVMPrefixes {
+	for _, p := range StatePrefixes {
 		keys, err := database.MainDB.LoadAllKeys(p[:])
 		if err != nil {
 			t.Fatal(err)
@@ -192,8 +192,8 @@ func EVMDump(t testing.TB) map[string]string {
 	return out
 }
 
-// RequireSameEVMDump fails naming the first keys that differ.
-func RequireSameEVMDump(t testing.TB, want, got map[string]string, ctx string) {
+// RequireSameStateDump fails naming the first keys that differ.
+func RequireSameStateDump(t testing.TB, want, got map[string]string, ctx string) {
 	t.Helper()
 	if d := DumpDiff(want, got); d != "" {
 		t.Fatalf("%s: the EVM and SC keys differ:\n%s", ctx, d)
@@ -258,8 +258,9 @@ func RunUntilFatal(f func()) (stopped bool) {
 }
 
 // RequireAtomicPersistFailure checks that neither marker was written.
-func RequireAtomicPersistFailure(t testing.TB, h int64, ctx string) {
+func RequireAtomicPersistFailure(t testing.TB, before map[string]string, h int64, ctx string) {
 	t.Helper()
+	RequireSameStateDump(t, before, StateDump(t), ctx)
 	for _, key := range [][]byte{account.ViewInputsKey(h), append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)} {
 		if Stored(t, key) {
 			t.Fatalf("%s: failed batch left key %x", ctx, key)

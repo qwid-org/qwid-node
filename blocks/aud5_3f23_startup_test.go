@@ -37,19 +37,19 @@ func TestStartupReadsBoundedKeySet(t *testing.T) {
 	a := [20]byte{1}
 	account.SetBalance(a, 75)
 	account.SetStakingEntryForTest(7, account.StakingEntry{Staker: a, Stake: 200})
+	count, stakers := 500, 50
+	if heavyTests() {
+		count, stakers = 50000, 5000
+	}
+	for i := 1; i <= count; i++ {
+		var address [20]byte
+		binary.BigEndian.PutUint64(address[12:], uint64(i))
+		account.SetBalance(address, 1)
+		if i <= stakers {
+			account.SetStakingEntryForTest(7, account.StakingEntry{Staker: address, Stake: 1})
+		}
+	}
 	if err := PersistState(0); err != nil {
-		t.Fatal(err)
-	}
-	// Fill an unrelated key range to detect a startup scan. Extra local
-	// histories have no effect on the committed roots or mirrors.
-	puts := make([]stateDB.KV, 50000)
-	for i := range puts {
-		var key [20]byte
-		binary.BigEndian.PutUint64(key[12:], uint64(i+1))
-		k := append(append(append([]byte{}, common.NativeValueDBPrefix[:]...), account.TypeHistoryCounters), key[:]...)
-		puts[i] = stateDB.KV{Key: k, Value: account.EncodeCounters(account.Counters{Sent: 1})}
-	}
-	if err := reads.Backend.Write("test local history", puts, nil); err != nil {
 		t.Fatal(err)
 	}
 	account.SetBalance(a, 99)
@@ -61,7 +61,7 @@ func TestStartupReadsBoundedKeySet(t *testing.T) {
 	if err := VerifyStateCommit(0); err != nil {
 		t.Fatal(err)
 	}
-	if account.Totals().Balances != 75 || account.GetDelegated(7).Total != 200 || account.GetBalance(a) != 75 {
+	if account.Totals().Balances != 75+int64(count) || account.GetDelegated(7).Total != 200+int64(stakers) || account.GetBalance(a) != 75 {
 		t.Fatal("startup did not reopen the committed tip")
 	}
 }

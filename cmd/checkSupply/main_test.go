@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/stretchr/testify/require"
 	"io"
 	"os"
 	"path/filepath"
@@ -77,4 +80,33 @@ func TestUnreadableHeightFailsTheRun(t *testing.T) {
 	if failed := scanRange(1, 3, ok, io.Discard); failed != 0 || exitStatus(failed) != 0 {
 		t.Fatal("a run that read every height (verdicts BAD) does not exit 0")
 	}
+}
+
+func TestCheckSupplyOverViewInputs(t *testing.T) {
+	var out bytes.Buffer
+	eval := func(h int64) (snapshot, error) {
+		switch h {
+		case 7:
+			return snapshot{height: h}, nil
+		case 15:
+			return snapshot{height: h, delta: 3}, nil
+		}
+		return snapshot{}, errNotKept
+	}
+	page := func(prefix, after []byte, limit int) ([][]byte, error) {
+		switch {
+		case after == nil:
+			return [][]byte{account.ViewInputsKey(7)}, nil
+		case bytes.Equal(after, account.ViewInputsKey(7)):
+			return [][]byte{account.ViewInputsKey(15)}, nil
+		}
+		return nil, nil
+	}
+	require.NoError(t, scanKept(20, page, eval, &out))
+	require.Contains(t, out.String(), "first supply mismatch: h=15")
+	out.Reset()
+	require.Zero(t, scanRange(6, 7, eval, &out))
+	require.Contains(t, out.String(), "not kept")
+	fault := errors.New("read error")
+	require.ErrorIs(t, scanKept(20, page, func(int64) (snapshot, error) { return snapshot{}, fault }, &out), fault)
 }

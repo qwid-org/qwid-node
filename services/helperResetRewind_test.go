@@ -261,7 +261,7 @@ func TestSupplyInvariantDeltaFromViewInputs(t *testing.T) {
 	require.NoError(t, account.RemoveViewInputsAboveForTest(4))
 	_, err = SupplyInvariantDelta(5)
 	require.ErrorIs(t, err, account.ErrNoViewInputs)
-	target, err := consistentRewindTarget(5)
+	target, _, err := consistentRewindTarget(5)
 	require.NoError(t, err)
 	require.Equal(t, int64(4), target)
 }

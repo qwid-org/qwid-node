@@ -1,7 +1,6 @@
 package blocks
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
@@ -122,7 +121,10 @@ func readStateCommit(target int64) (common.Hash, error) {
 // taken at the store's current E and refuses once the store has moved; the
 // caller holds common.BlockMutex across its use, so no block persists
 // meanwhile.
-type StateRewindTargets struct{ w *stateDB.RewindTargets }
+type StateRewindTargets struct {
+	w     *stateDB.RewindTargets
+	owner *stateDB.NativeSpace
+}
 
 // NewStateRewindTargets starts a walk at the store's E.
 func NewStateRewindTargets() (*StateRewindTargets, error) {
@@ -132,47 +134,66 @@ func NewStateRewindTargets() (*StateRewindTargets, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &StateRewindTargets{w: w}, nil
+	return &StateRewindTargets{w: w, owner: State.Native()}, nil
 }
 
 // Check verifies the journal roots against the commit marker without changing state.
 func (t *StateRewindTargets) Check(target int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
+	_, err := t.checkedRoot(target)
+	return err
+}
+
+func (t *StateRewindTargets) checkedRoot(target int64) (common.Hash, error) {
+	if t.owner != State.Native() {
+		return common.Hash{}, fmt.Errorf("%w: state store was reopened", stateDB.ErrRewindRefused)
+	}
 	evm, native, err := t.w.Check(target)
 	if err != nil {
-		return err
+		return common.Hash{}, err
 	}
 	want, err := readStateCommit(target)
 	if err != nil {
-		return err
+		return common.Hash{}, err
 	}
 	if root := StateRootOf(native, evm); want != root {
-		return fmt.Errorf("%w at height %d: SC %x, computed %x", ErrStateCommitMismatch, target, want, root)
+		return common.Hash{}, fmt.Errorf("%w at height %d: SC %x, computed %x", ErrStateCommitMismatch, target, want, root)
 	}
-	return nil
+	return want, nil
 }
 
 // RewindState restores both roots, verifies SC and reloads the mirrors. The caller holds BlockMutex.
 func RewindState(target int64) error {
 	StateMutex.Lock()
+	w, err := State.RewindTargets()
+	if err != nil {
+		from := State.Height()
+		StateMutex.Unlock()
+		return &StateRewindError{From: from, Target: target, err: err}
+	}
+	t := StateRewindTargets{w: w, owner: State.Native()}
 	defer StateMutex.Unlock()
+	return t.rewindLocked(target)
+}
+
+// Rewind reuses the journal walk that selected the target and checks its current marker.
+func (t *StateRewindTargets) Rewind(target int64) error {
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	return t.rewindLocked(target)
+}
+
+func (t *StateRewindTargets) rewindLocked(target int64) error {
 	e := State.Height()
 	fail := func(err error) error { return &StateRewindError{From: e, Target: target, err: err} }
+	want, err := t.checkedRoot(target)
+	if err != nil {
+		return fail(err)
+	}
 	// A failed live block or an unfinished sync batch can leave dirty changes
 	// above E. The durable parent already holds both trees and its SC marker.
 	if target == e {
-		evm, native, err := State.RootAt(e)
-		if err != nil {
-			return fail(err)
-		}
-		want, err := readStateCommit(e)
-		if err != nil {
-			return fail(err)
-		}
-		if want != StateRootOf(native, evm) {
-			return fail(fmt.Errorf("persisted roots at %d do not match its commit marker", e))
-		}
 		if err := State.Discard(); err != nil {
 			return fail(err)
 		}
@@ -186,11 +207,9 @@ func RewindState(target int64) error {
 		return fail(fmt.Errorf("rewind of the state from %d to %d: %w", e, target, err))
 	}
 	root := StateRootOf(nativeRoot, evmRoot)
-	want, err := database.MainDB.Get(stateCommitKey(target))
-	if err != nil || !bytes.Equal(want, root.GetBytes()) {
+	if root != want {
 		_ = State.Discard()
-		return fail(fmt.Errorf("rewind from %d to %d: state root %x (evmRoot %x) does not match SC %x (%v)",
-			e, target, root.GetBytes(), evmRoot.GetBytes(), want, err))
+		return fail(fmt.Errorf("%w at height %d: SC %x, reconstructed %x", ErrStateCommitMismatch, target, want, root))
 	}
 	deletes := make([][]byte, 0, len(undone))
 	for _, h := range undone {

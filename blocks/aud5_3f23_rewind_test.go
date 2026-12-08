@@ -86,3 +86,28 @@ func TestFailedLiveBlockDiscardsStateWithoutBatch(t *testing.T) {
 		t.Fatal("discard did not restore persisted state without a write")
 	}
 }
+
+func TestConflictingMarkerPreservesDirtyOverlay(t *testing.T) {
+	withBalanceTestDB(t)
+	InitStateDB()
+	defer account.BindStoreForTest(State.Native())()
+	a := [20]byte{1}
+	for h := int64(0); h <= 1; h++ {
+		account.SetBalance(a, h+7)
+		if err := PersistState(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	account.SetBalance(a, 33)
+	for _, h := range []int64{0, 1} {
+		if err := database.MainDB.Put(stateCommitKey(h), []byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := RewindState(h); !errors.Is(err, ErrStateCommitMismatch) {
+			t.Fatalf("rewind to %d: %v", h, err)
+		}
+		if State.Height() != 1 || account.GetBalance(a) != 33 {
+			t.Fatalf("rewind to %d changed the durable height or dirty balance", h)
+		}
+	}
+}

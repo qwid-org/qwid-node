@@ -570,12 +570,13 @@ func dispatcher(cases []struct{ sel, data []byte }) []byte {
 
 // ---------------------------------------------------------------- state
 
-// EVMPrefixes are the prefixes of the EVM store and the state commit
+// StatePrefixes are the prefixes of the EVM store and the state commit
 // markers: what a rewind must restore byte for byte.
-var EVMPrefixes = [][2]byte{
+var StatePrefixes = [][2]byte{
 	common.EVMSlotDBPrefix, common.EVMRecordDBPrefix, common.EVMCodeDBPrefix,
 	common.EVMStorageNodeDBPrefix, common.EVMContractNodeDBPrefix, common.EVMTokenIndexDBPrefix,
 	common.EVMMetaDBPrefix, common.EVMUndoDBPrefix, common.StateCommitDBPrefix,
+	common.NativeValueDBPrefix, common.NativeNodeDBPrefix, common.NativeViewDBPrefix,
 }
 
 // EVMRoot is the EVM state's root now.

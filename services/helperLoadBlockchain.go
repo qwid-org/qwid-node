@@ -32,6 +32,15 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	if height <= 0 {
 		return nil
 	}
+	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
+	// its undo chain); its evmRoot comes from EM or the journal record above
+	// it - O(1) reads, no EVM state is loaded.
+	if err := targets.Check(height); err != nil {
+		if !errors.Is(err, stateDB.ErrRewindRefused) {
+			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
+		}
+		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
+	}
 	bl, err := blocks.LoadBlock(height)
 	if err != nil {
 		return fmt.Errorf("cannot load block %d: %w", height, err)
@@ -67,16 +76,6 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	}
 	if delta != 0 {
 		return fmt.Errorf("stored state at height %d breaks the block-supply invariant by %d", height, delta)
-	}
-	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
-	// its undo chain); its evmRoot comes from EM or the journal record above
-	// it - O(1) reads, no EVM state is loaded.
-	err = targets.Check(height)
-	if err != nil {
-		if !errors.Is(err, stateDB.ErrRewindRefused) {
-			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
-		}
-		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
 	}
 	return nil
 }
@@ -213,15 +212,19 @@ func checkMainChain() (int64, error) {
 		// genesis cannot be redone over the half-written state - the
 		// operator is asked to delete the database and start again.
 		if height == 0 {
+			blocks.StateMutex.Lock()
+			e := blocks.State.Height()
+			blocks.StateMutex.Unlock()
+
 			if err := blocks.CanRewindState(0); err != nil {
 				if errors.Is(err, blocks.ErrStateCommitMismatch) {
 					return -1, err
 				}
+				if e >= 0 || !errors.Is(err, stateDB.ErrRewindRefused) {
+					return -1, fmt.Errorf("%w: %w", errEVMStoreUnusable, err)
+				}
 				return 0, fmt.Errorf("the genesis block is stored but its state was never committed (a stop during genesis) - delete the blockchain database and start the node again: %w", err)
 			}
-			blocks.StateMutex.Lock()
-			e := blocks.State.Height()
-			blocks.StateMutex.Unlock()
 			if e > 0 {
 				if landed, ok := rewindAtStartup(0); !ok || landed != 0 {
 					return -1, fmt.Errorf("%w: could not rewind from %d to genesis", errEVMStoreUnusable, e)

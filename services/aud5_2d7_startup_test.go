@@ -66,13 +66,13 @@ func TestStartUpRetriesATransientJournalRead(t *testing.T) {
 // the delete prompt.
 func TestStartUpReadErrorStopsInsteadOfRewindingDeeper(t *testing.T) {
 	r, _ := startupBelowTip(t, 1<<30)
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	h, err := checkMainChain()
 	require.True(t, errors.Is(err, errEVMStoreUnusable), "error %v", err)
 	require.False(t, errors.Is(err, errChainHeightUnreadable))
 	require.Equal(t, int64(-1), h)
 	require.Equal(t, r.Tip(), common.GetHeight(), "start-up moved the height")
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a start-up stopped by a read error")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a start-up stopped by a read error")
 	_, loadErr := blocks.LoadBlock(r.Tip())
 	require.NoError(t, loadErr, "start-up removed blocks")
 	msg, stop := startupStopMessage(err)
@@ -87,12 +87,12 @@ func TestStartUpReadErrorStopsInsteadOfRewindingDeeper(t *testing.T) {
 func TestStartUpDamagedJournalStops(t *testing.T) {
 	r, _ := startupBelowTip(t, 0)
 	require.NoError(t, database.MainDB.Delete(undoKey(r.Tip())))
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	h, err := checkMainChain()
 	require.True(t, errors.Is(err, errEVMJournalDamaged), "error %v", err)
 	require.Equal(t, int64(-1), h)
 	require.Equal(t, r.Tip(), common.GetHeight())
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a start-up stopped by a damaged journal")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a start-up stopped by a damaged journal")
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
 	for _, want := range []string{"go run ./cmd/checkEVMState", "could not read", "corruption", "resync"} {

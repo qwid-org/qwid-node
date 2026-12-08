@@ -132,6 +132,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "UNREADABLE tip state:", err)
 		os.Exit(1)
 	}
+	if evmState.Height() != top {
+		fmt.Fprintf(os.Stderr, "UNREADABLE tip state: durable height %d, last stored block %d\n", evmState.Height(), top)
+		os.Exit(1)
+	}
 	account.BindStore(evmState.Native())
 	if err := blocks.GuardLocalFault(account.ReloadMirrors); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -184,7 +188,12 @@ func main() {
 				deployedEarlier[tx.ContractAddress.ByteValue] = true
 			}
 
-			acc := account.GetAccount(sender.ByteValue, h)
+			var acc account.Account
+			if err := blocks.GuardLocalFault(func() { acc = account.GetAccount(sender.ByteValue, h) }); err != nil {
+				fmt.Printf("UNREADABLE sender %s of tx %s in block %d: %v\n", sender.GetHex(), short(hash.GetBytes()), h, err)
+				unread++
+				continue
+			}
 			if transactionsDefinition.HeldPoolOf(tx, acc) == transactionsDefinition.HeldEscrow && !tx.IsCommitmentRegistration() {
 				settlements = append(settlements, settlement{
 					Hash: hash, Sender: sender, Recipient: tx.TxData.Recipient,

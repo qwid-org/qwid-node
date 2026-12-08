@@ -70,12 +70,12 @@ func SupplyInvariantDelta(height int64) (int64, error) {
 // An absent marker can be skipped. A contradictory marker stops the walk with
 // an error. Read failures leave the node at its current height. Callers hold
 // common.BlockMutex while searching and performing the rewind.
-func consistentRewindTarget(height int64) (int64, error) {
+func consistentRewindTarget(height int64) (int64, *blocks.StateRewindTargets, error) {
 	floor := height - common.MaxStartupRewind
 	targets, err := blocks.NewStateRewindTargets()
 	if err != nil {
 		logger.GetLogger().Println("cannot read the EVM undo journal:", err)
-		return -1, nil
+		return -1, nil, nil
 	}
 	for h := height; h >= 0; h-- {
 		// Stage 2D: a rewind target is a persist point the EVM store can
@@ -83,7 +83,7 @@ func consistentRewindTarget(height int64) (int64, error) {
 		// chain is whole. Checked first: it is the cheap check now.
 		if err := targets.Check(h); err != nil {
 			if errors.Is(err, blocks.ErrStateCommitMismatch) {
-				return -1, err
+				return -1, nil, err
 			}
 			if errors.Is(err, stateDB.ErrRewindRefused) {
 				continue
@@ -93,12 +93,12 @@ func consistentRewindTarget(height int64) (int64, error) {
 			// local fault (final review m-1). No target.
 			logger.GetLogger().Println("LOCAL STORAGE FAULT: cannot decide whether height", h,
 				"is a rewind target:", err, "- no rewind")
-			return -1, nil
+			return -1, nil, nil
 		}
 		delta, err := SupplyInvariantDelta(h)
 		if errors.Is(err, blocks.ErrLocalStorage) {
 			logger.GetLogger().Println("cannot read view inputs at", h, err)
-			return -1, nil
+			return -1, nil, nil
 		}
 		if errors.Is(err, account.ErrNoViewInputs) {
 			continue
@@ -106,19 +106,19 @@ func consistentRewindTarget(height int64) (int64, error) {
 		if h < floor {
 			logger.GetLogger().Println("no self-consistent state within", common.MaxStartupRewind,
 				"blocks below", height, "- rewinding to", h, "without the supply check")
-			return h, nil
+			return h, targets, nil
 		}
 		if err != nil {
 			// Cannot audit (no block stored at that height) - accept it.
-			return h, nil
+			return h, targets, nil
 		}
 		if delta == 0 {
-			return h, nil
+			return h, targets, nil
 		}
 		logger.GetLogger().Println("stored state at height", h, "breaks the block-supply invariant by",
 			delta, "- rewinding further back")
 	}
-	return -1, nil
+	return -1, nil, nil
 }
 
 // ResetAccountsAndBlocksSync rewinds the node to `height`, taking the block lock
@@ -185,7 +185,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// Land on a height whose state we can restore. Aborting here instead would
 	// leave common.GetHeight() untouched, so the very next sync batch would
 	// rediscover the same fork and the node would never make progress.
-	target, err := consistentRewindTarget(height)
+	target, targets, err := consistentRewindTarget(height)
 	if err != nil {
 		blocks.StateFatal(fmt.Sprintf("FATAL: checking rewind to %d: %v", height, err) + blocks.StateFatalStep)
 		return resetFatal
@@ -247,7 +247,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// Stage 2D (design sec. 6): no transaction journal is replayed; the EVM
 	// store goes back through its undo records and must reproduce SC+height
 	// over the native state just loaded.
-	if err := blocks.RewindState(height); err != nil {
+	if err := targets.Rewind(height); err != nil {
 		// The pre-rewind E comes from the error: after a failed commit
 		// the store is broken and its Height() is not to be read (store
 		// contract 1, final review m-4).

@@ -62,3 +62,7 @@ Genesis takes the block mutex before processing transactions. The wired-chain fi
 | cmd/mining, cmd/checkSupply, cmd/scanChain | Task 23.5 removes startup and shutdown snapshots, reads historical totals from NW and uses the store for account reads. |
 
 A missing SC marker can be skipped during a candidate search. A present marker that conflicts with the journal roots stops the node before any block is removed. With durable height 86 and a conflicting marker at 85, the regression checks the fatal notification, the unchanged live root, durable height and stored tip. The old map implementation at 9777607 stopped at 86 under the same conditions.
+
+## Independent review of the completed switch
+
+The second independent review cleared the switch after regression tests for conflicting markers on startup and direct rewind, including a missing NW and dirty overlay. Genesis checks the final supply with checked addition before storing its block. Live, sync, kept-suffix and genesis fault tests compare all durable native and EVM keys before and after the refused atomic write. The heavy restart fixture contains 50,000 accounts and 5,000 staking entries and checks the 257 mirror reads. The full caller conversion is in 134954a.

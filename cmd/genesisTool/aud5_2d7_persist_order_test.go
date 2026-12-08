@@ -60,6 +60,7 @@ func TestGenesisPersistsNativeFirst(t *testing.T) {
 	wallet.SetActiveWallet(w0)
 	t.Cleanup(func() { wallet.SetActiveWallet(savedWallet) })
 
+	before := wiredchain.StateDump(t)
 	fatal := wiredchain.StopOnFatal(t)
 	var ran atomic.Bool
 	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
@@ -76,5 +77,5 @@ func TestGenesisPersistsNativeFirst(t *testing.T) {
 	if !ran.Load() || len(*fatal) != 1 {
 		t.Fatalf("the genesis persist batch: hook ran %v, fatal %q", ran.Load(), *fatal)
 	}
-	wiredchain.RequireAtomicPersistFailure(t, 0, "genesis")
+	wiredchain.RequireAtomicPersistFailure(t, before, 0, "genesis")
 }

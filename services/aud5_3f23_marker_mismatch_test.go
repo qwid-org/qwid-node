@@ -1,6 +1,8 @@
 package services
 
 import (
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/internal/wiredchain"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/blocks"
@@ -19,10 +21,12 @@ func TestRewindDoesNotDropBlocksForConflictingMarker(t *testing.T) {
 	require.NoError(t, err)
 	marker[0] ^= 1
 	require.NoError(t, database.MainDB.Put(key, marker))
+	before := wiredchain.StateDump(t)
 	fatal := recordFatal(t)
 	root, err := blocks.ComputeStateRoot()
 	require.NoError(t, err)
 	ResetAccountsAndBlocksSync(h)
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "conflicting marker")
 	require.Len(t, *fatal, 1)
 	require.Contains(t, (*fatal)[0], blocks.ErrStateCommitMismatch.Error())
 	after, err := blocks.ComputeStateRoot()
@@ -41,6 +45,7 @@ func TestStartupStopsForConflictingTipMarker(t *testing.T) {
 	marker, err := database.MainDB.Get(key)
 	require.NoError(t, err)
 	marker[0] ^= 1
+	require.NoError(t, database.MainDB.Delete(account.ViewInputsKey(h)))
 	for _, v := range [][]byte{marker, marker[:1]} {
 		require.NoError(t, database.MainDB.Put(key, v))
 		target, err := checkMainChain()

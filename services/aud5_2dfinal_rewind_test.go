@@ -30,7 +30,7 @@ func TestStartUpStopsWhenItsRewindIsRefused(t *testing.T) {
 		}
 		return nil
 	}))
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 
 	h, err := checkMainChain()
 
@@ -40,7 +40,7 @@ func TestStartUpStopsWhenItsRewindIsRefused(t *testing.T) {
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
 	require.Contains(t, msg, "unreadable right now")
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a start-up whose rewind was refused")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a start-up whose rewind was refused")
 	_, loadErr := blocks.LoadBlock(r.Tip())
 	require.NoError(t, loadErr, "start-up removed blocks")
 }
