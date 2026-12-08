@@ -70,43 +70,48 @@ func (s *Store) NativeRoot() (common.Hash, error) {
 }
 
 func (n *NativeSpace) rootHash() (common.Hash, error) {
-	n.mu.Lock()
+	n.mu.RLock()
 	if n.broken != nil {
 		err := n.broken
-		n.mu.Unlock()
+		n.mu.RUnlock()
 		return common.Hash{}, err
 	}
-	if n.hashing {
+	if !n.hashing.CompareAndSwap(false, true) {
 		// Two hashing calls would fill the node buffer together.
-		n.mu.Unlock()
+		n.mu.RUnlock()
 		return common.Hash{}, fmt.Errorf("%w: native tree: a NativeRoot is already computing (a second writer)", ErrNativeCallerBug)
 	}
-	n.hashing = true
-	var changes []Change
-	var keys []string
+	defer n.hashing.Store(false)
+	gen, version := n.generation, n.version
+
+	type recordChange struct {
+		key   string
+		value []byte
+	}
+	var records []recordChange
 	for k := range n.stale {
 		e := n.entries[k]
-		if equalValue(e.cur, e.tree) {
-			continue
+		if !equalValue(e.cur, e.tree) {
+			// A write replaces cur. Its backing bytes remain immutable.
+			records = append(records, recordChange{k, e.cur})
 		}
-		var v common.Hash // zero: the record is absent, no leaf
-		if e.cur != nil {
-			v = NativeLeafValue(k[0], e.cur)
-		}
-		changes = append(changes, Change{Path: NativePath(k[0], []byte(k[1:])), Value: v})
-		keys = append(keys, k)
 	}
 	root := n.root
-	gen, version := n.generation, n.version
-	// The node buffer is touched by the writer only; readers never see it.
 	ns := overlayNodes{b: n.b, nodes: n.nodes, key: nativeNodeKey, space: "native store"}
-	n.mu.Unlock()
+	n.mu.RUnlock()
+
+	changes := make([]Change, len(records))
+	for i, r := range records {
+		changes[i].Path = NativePath(r.key[0], []byte(r.key[1:]))
+		if r.value != nil {
+			changes[i].Value = NativeLeafValue(r.key[0], r.value)
+		}
+	}
 
 	ref, err := UpdateTree(NativeTreeTags, ns, root, changes)
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.hashing = false
 	n.nodeCount = len(n.nodes)
 	switch {
 	case n.generation != gen:
@@ -127,8 +132,8 @@ func (n *NativeSpace) rootHash() (common.Hash, error) {
 		return common.Hash{}, fmt.Errorf("%w: native tree: %w", ErrNativeReadFault, err)
 	}
 	n.root = ref
-	for _, k := range keys {
-		e := n.entries[k]
+	for _, record := range records {
+		e := n.entries[record.key]
 		e.tree = e.cur
 	}
 	n.stale = map[string]struct{}{}

@@ -57,6 +57,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -111,9 +112,9 @@ type NativeSpace struct {
 	// nodeCount is len(nodes) as of the last change made under mu: Stats
 	// reads it while UpdateTree may be filling nodes with no lock held.
 	nodeCount int
-	// hashing: a NativeRoot is computing (set and cleared under mu); a
+	// hashing: a NativeRoot is computing (one writer at a time); a
 	// second one is refused as a second writer.
-	hashing bool
+	hashing atomic.Bool
 
 	// The read cache: cache is read under mu (shared) and changed under mu
 	// (exclusive); the recency list is also moved by readers, under lruMu.

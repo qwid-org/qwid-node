@@ -129,11 +129,12 @@ func (s *Store) CanRewind(target int64) error {
 // the records. It is valid for the E it was taken at: after a persist or a
 // rewind it refuses. The caller serialises it with the store's other calls.
 type RewindTargets struct {
-	s       *Store
-	e       int64
-	reached int64                 // the lowest persist point the walk has verified
-	roots   map[int64]targetRoots // persist points reached -> their roots
-	stop    error                 // why the walk cannot go below reached (nil: not tried)
+	s        *Store
+	revision uint64
+	e        int64
+	reached  int64                 // the lowest persist point the walk has verified
+	roots    map[int64]targetRoots // persist points reached -> their roots
+	stop     error                 // why the walk cannot go below reached (nil: not tried)
 }
 
 // targetRoots are the roots of a persist point.
@@ -144,7 +145,7 @@ func (s *Store) RewindTargets() (*RewindTargets, error) {
 	if s.broken != nil {
 		return nil, s.broken
 	}
-	return &RewindTargets{s: s, e: s.meta.height, reached: s.meta.height,
+	return &RewindTargets{s: s, revision: s.revision, e: s.meta.height, reached: s.meta.height,
 		roots: map[int64]targetRoots{s.meta.height: {s.meta.root, s.meta.nativeRoot}}}, nil
 }
 
@@ -158,7 +159,7 @@ func (w *RewindTargets) Check(target int64) (evmRoot, nativeRoot common.Hash, er
 	if s.broken != nil {
 		return common.Hash{}, common.Hash{}, s.broken
 	}
-	if s.meta.height != w.e || s.rewind != nil {
+	if s.revision != w.revision || s.rewind != nil {
 		return common.Hash{}, common.Hash{}, fmt.Errorf("evm store: the rewind-target walk was taken at E = %d, the store has moved", w.e)
 	}
 	if err := s.checkTarget(target); err != nil {
@@ -359,6 +360,7 @@ func (s *Store) CommitRewind(target int64, extraDeletes [][]byte) error {
 		return s.breakWith(fmt.Errorf("rewind to %d: %w", target, err))
 	}
 	s.meta = meta
+	s.revision++
 	s.clearEVMOverlay()
 	if err := s.native.fold(nd); err != nil {
 		return s.breakWith(fmt.Errorf("rewind to %d: %w", target, err))

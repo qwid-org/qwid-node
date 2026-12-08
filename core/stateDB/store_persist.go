@@ -422,6 +422,7 @@ func (s *Store) Persist(height int64, extraPuts []KV, extraDeletes [][]byte) err
 		return s.breakWith(fmt.Errorf("persist at %d: %w", height, err))
 	}
 	s.meta = meta
+	s.revision++
 	s.clearEVMOverlay()
 	if err := s.native.fold(nd); err != nil {
 		return s.breakWith(fmt.Errorf("persist at %d: %w", height, err))

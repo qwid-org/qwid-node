@@ -138,6 +138,22 @@ func TestRewindTargetsRefuseAfterTheStoreMoved(t *testing.T) {
 	}
 }
 
+func TestRewindTargetsRefuseReplacedBranchAtSameHeight(t *testing.T) {
+	s := mustOpen(t, NewMemBackend())
+	buildChain(t, s, []int64{0, 1, 2})
+	w, err := s.RewindTargets()
+	must(t, err)
+	_, _, err = w.Check(1)
+	must(t, err)
+	_, _, _, err = s.PrepareRewind(0)
+	must(t, err)
+	must(t, s.CommitRewind(0, nil))
+	buildChain(t, s, []int64{1, 2})
+	if _, _, err := w.Check(1); err == nil {
+		t.Fatal("walker returned cached roots after branch replacement")
+	}
+}
+
 // flakyJournal fails the next fails reads of EU keys with a backend error.
 type flakyJournal struct {
 	Backend

@@ -149,7 +149,8 @@ type addrEntry struct {
 type Store struct {
 	b             Backend
 	meta          storeMeta
-	contract      Ref // contract-tree reference with every record at its tree value
+	revision      uint64 // incremented when a persist or rewind batch commits
+	contract      Ref    // contract-tree reference with every record at its tree value
 	contractNodes map[string]nodeEntry
 	addrs         map[[20]byte]*addrEntry
 	codes         map[common.Hash][]byte // code by hash: set in the overlay or read
