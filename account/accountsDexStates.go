@@ -97,7 +97,7 @@ func GetCoinLiquidityInDex() int64 {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
 	sum := int64(0)
-	for _, v := range dexState.rows[TypeDexPool] {
+	for _, v := range dexState.records(dexState.rows, TypeDexPool, nil) {
 		sum += decoded(DecodePool(v)).CoinPool
 	}
 	return sum

@@ -3,23 +3,25 @@ package account
 import "fmt"
 
 type dexFamily struct {
+	recordStore
 	rows                    familyRecords
 	pools, shares           orderedIndex
 	poolWrites, shareWrites uint64
 }
 
 func (f *dexFamily) put(typ byte, key, value []byte) {
-	if f.rows == nil {
-		f.rows = familyRecords{}
-	}
-	if !f.rows.put(typ, string(key), value) {
+	if !f.write(&f.rows, typ, string(key), value) {
 		return
 	}
 	if typ == TypeDexPool {
-		f.pools.set(key, value != nil)
+		if f.kv == nil {
+			f.pools.set(key, value != nil)
+		}
 		f.poolWrites++
 	} else {
-		f.shares.set(key, value != nil)
+		if f.kv == nil {
+			f.shares.set(key, value != nil)
+		}
 		f.shareWrites++
 	}
 }
@@ -48,13 +50,13 @@ func decodeDexFamily(b []byte) (dexFamily, error) {
 }
 
 func (f *dexFamily) pool(token [20]byte) Pool {
-	if b := f.rows[TypeDexPool][string(token[:])]; b != nil {
+	if b := f.read(f.rows, TypeDexPool, string(token[:])); b != nil {
 		return decoded(DecodePool(b))
 	}
 	return Pool{}
 }
 func (f *dexFamily) share(token, provider [20]byte) int64 {
-	if b := f.rows[TypeDexShare][string(KeyDexShare(token, provider))]; b != nil {
+	if b := f.read(f.rows, TypeDexShare, string(KeyDexShare(token, provider))); b != nil {
 		return decoded(DecodeShares(b))
 	}
 	return 0
@@ -106,6 +108,17 @@ func ScanPools(after [20]byte, limit int) []PoolOfToken {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
 	var out []PoolOfToken
+	if dexState.kv != nil {
+		var cursor []byte
+		if after != ([20]byte{}) {
+			cursor = after[:]
+		}
+		keys, values := dexState.page(TypeDexPool, nil, cursor, limit)
+		for i, key := range keys {
+			out = append(out, PoolOfToken{[20]byte(key), decoded(DecodePool(values[i]))})
+		}
+		return out
+	}
 	dexState.pools.from(string(after[:]), func(k string) bool {
 		a := [20]byte([]byte(k))
 		if after != ([20]byte{}) && a == after {
@@ -123,6 +136,17 @@ func ScanProviders(token, after [20]byte, limit int) []ProviderShare {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
 	var out []ProviderShare
+	if dexState.kv != nil {
+		var cursor []byte
+		if after != ([20]byte{}) {
+			cursor = KeyDexShare(token, after)
+		}
+		keys, values := dexState.page(TypeDexShare, token[:], cursor, limit)
+		for i, key := range keys {
+			out = append(out, ProviderShare{[20]byte(key[20:]), decoded(DecodeShares(values[i]))})
+		}
+		return out
+	}
 	dexState.shares.from(string(KeyDexShare(token, after)), func(k string) bool {
 		if k[:20] != string(token[:]) {
 			return false

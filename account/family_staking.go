@@ -12,6 +12,7 @@ import (
 // delegated record. The copy lets a view read every schedule without decoding
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
+	recordStore
 	positions, candidates, young, pacing orderedIndex
 	youngStart                           int64
 	delegatedWrites, entryWrites         uint64
@@ -23,10 +24,7 @@ type stakingFamily struct {
 func (f *stakingFamily) putDelegated(n int, d Delegated) {
 	key := string(KeyDelegated(n))
 	b := EncodeDelegated(d)
-	if f.rows == nil {
-		f.rows = familyRecords{}
-	}
-	if f.rows.put(TypeDelegated, key, b) {
+	if f.write(&f.rows, TypeDelegated, key, b) {
 		f.delegatedWrites++
 		d.Schedule = slices.Clone(d.Schedule)
 		f.delegated[n] = d
@@ -34,23 +32,23 @@ func (f *stakingFamily) putDelegated(n int, d Delegated) {
 }
 
 func (f *stakingFamily) putEntry(n int, e StakingEntry) {
-	if f.rows == nil {
-		f.rows = familyRecords{}
-	}
 	key := string(KeyStakingEntry(n, e.Staker))
 	value := EncodeStakingEntry(e)
-	previous := f.rows[TypeStakingEntry][key]
-	if !f.rows.put(TypeStakingEntry, key, value) {
+	previous := f.read(f.rows, TypeStakingEntry, key)
+	if !f.write(&f.rows, TypeStakingEntry, key, value) {
 		return
 	}
 	if previous != nil {
 		f.indexEntry(n, decoded(DecodeStakingEntry(e.Staker, previous)), false)
 	}
 	f.indexEntry(n, e, true)
+	f.entryWrites++
+	if f.kv != nil {
+		return
+	}
 	if (previous == nil) != (value == nil) {
 		f.positions.set([]byte(key), value != nil)
 	}
-	f.entryWrites++
 	if value == nil {
 		delete(f.stakers[n], e.Staker)
 		return
@@ -68,7 +66,7 @@ func ScansForTest() uint64      { return nativeRecordScans.Load() }
 
 func (f *stakingFamily) entry(n int, addr [20]byte) StakingEntry {
 	stakingEntryReads.Add(1)
-	b := f.rows[TypeStakingEntry][string(KeyStakingEntry(n, addr))]
+	b := f.read(f.rows, TypeStakingEntry, string(KeyStakingEntry(n, addr)))
 	if b == nil {
 		return StakingEntry{Staker: addr}
 	}
@@ -139,18 +137,20 @@ func (f *stakingFamily) position(n int, addr [20]byte) (StakingAccount, bool) {
 	if !inView(n) {
 		return StakingAccount{}, false
 	}
-	if _, ok := f.stakers[n][addr]; !ok {
+	e := f.entry(n, addr)
+	if entryIsDefault(e) {
 		return StakingAccount{}, false
 	}
-	return stakingAccountFromEntry(n, f.entry(n, addr)), true
+	return stakingAccountFromEntry(n, e), true
 }
 
 // The candidate search still examines each position in one delegated account.
 func (f *stakingFamily) group(n int) StakingAccountsType {
 	d := f.delegated[n]
 	g := StakingAccountsType{AllStakingAccounts: make(map[[20]byte]StakingAccount, len(f.stakers[n])), StakeChangedAt: d.StakeChangedAt, Operator: d.Operator, PendingOperator: d.PendingOperator, PendingSince: d.PendingSince, RandCommit: d.RandCommit, RandCommitHeight: d.RandCommitHeight}
-	for addr := range f.stakers[n] {
-		g.AllStakingAccounts[addr] = stakingAccountFromEntry(n, f.entry(n, addr))
+	for key, b := range f.records(f.rows, TypeStakingEntry, []byte{byte(n)}) {
+		addr := [20]byte([]byte(key[1:]))
+		g.AllStakingAccounts[addr] = stakingAccountFromEntry(n, decoded(DecodeStakingEntry(addr, b)))
 	}
 	return g
 }
@@ -199,7 +199,7 @@ func (f *stakingFamily) recount() (staked, rewards int64) {
 		rewards += d.Unsettled
 	}
 	nativeRecordScans.Add(1)
-	for key, b := range f.rows[TypeStakingEntry] {
+	for key, b := range f.records(f.rows, TypeStakingEntry, nil) {
 		e := decoded(DecodeStakingEntry([20]byte([]byte(key[1:])), b))
 		var ok bool
 		if staked, ok = common.AddInt64Checked(staked, e.Stake); !ok {

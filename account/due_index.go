@@ -5,6 +5,8 @@ import "container/heap"
 // dueIndex orders native index keys by their big-endian height prefix and
 // supports deletion when a pending record is replaced or cancelled.
 type dueIndex struct {
+	recordStore
+	typ       byte
 	keys      []string
 	positions map[string]int
 }
@@ -29,6 +31,10 @@ func (q *dueIndex) Pop() any {
 	return k
 }
 func (q *dueIndex) add(key []byte) {
+	if q.kv != nil {
+		q.write(nil, q.typ, string(key), IndexValue())
+		return
+	}
 	k := string(key)
 	if q.positions == nil {
 		q.positions = make(map[string]int)
@@ -38,11 +44,27 @@ func (q *dueIndex) add(key []byte) {
 	}
 }
 func (q *dueIndex) remove(key []byte) {
+	if q.kv != nil {
+		q.write(nil, q.typ, string(key), nil)
+		return
+	}
 	if i, ok := q.positions[string(key)]; ok {
 		heap.Remove(q, i)
 	}
 }
 func (q *dueIndex) popBefore(bound string) (string, bool) {
+	if q.kv != nil {
+		keys, _ := q.page(q.typ, nil, nil, 1)
+		if len(keys) == 0 {
+			return "", false
+		}
+		key := string(keys[0])
+		if key >= bound {
+			return "", false
+		}
+		q.remove(keys[0])
+		return key, true
+	}
 	if len(q.keys) == 0 || q.keys[0] >= bound {
 		return "", false
 	}

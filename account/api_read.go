@@ -33,10 +33,10 @@ func cloneAccount(a Account) Account {
 // applied to the COPY; the default account with Address = addr if absent.
 func GetAccount(addr [common.AddressLength]byte, height int64) Account {
 	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
 	a := nativeAccounts.normalised(addr, height)
 	c := nativeAccounts.counters(addr)
 	a.SentCount, a.ReceivedCount = c.Sent, c.Received
-	accountsRWMutex.RUnlock()
 	return a
 }
 

@@ -8,6 +8,8 @@ import (
 // accountFamily owns the canonical account-family records and their derived
 // indexes. Callers hold accountsRWMutex across every read or update.
 type accountFamily struct {
+	recordStore
+	totals     SupplyTotals
 	breaks     []int64
 	rows       familyRecords
 	bindExpiry dueIndex
@@ -16,10 +18,13 @@ type accountFamily struct {
 }
 
 func (f *accountFamily) put(typ byte, key string, value []byte) {
-	if f.rows == nil {
-		f.rows = familyRecords{}
-	}
-	if f.rows.put(typ, key, value) {
+	if f.write(&f.rows, typ, key, value) {
+		if f.kv != nil && typ == TypeSupplyTotals {
+			f.totals = SupplyTotals{}
+			if value != nil {
+				f.totals = decoded(DecodeSupplyTotals(value))
+			}
+		}
 		f.writes++
 	}
 }
@@ -30,13 +35,16 @@ func decoded[T any](v T, err error) T {
 	return v
 }
 func (f *accountFamily) account(addr [20]byte) (Account, bool) {
-	b := f.rows[TypeAccount][string(addr[:])]
+	b := f.read(f.rows, TypeAccount, string(addr[:]))
 	if b == nil {
 		return Account{Address: addr}, false
 	}
 	return decoded(DecodeAccount(addr, b)), true
 }
 func (f *accountFamily) supplyTotals() SupplyTotals {
+	if f.kv != nil {
+		return f.totals
+	}
 	b := f.rows[TypeSupplyTotals][""]
 	if b == nil {
 		return SupplyTotals{}
@@ -88,7 +96,7 @@ func (f *accountFamily) store(a Account) error {
 	return nil
 }
 func (f *accountFamily) counters(addr [20]byte) Counters {
-	b := f.rows[TypeHistoryCounters][string(addr[:])]
+	b := f.read(f.rows, TypeHistoryCounters, string(addr[:]))
 	if b == nil {
 		return Counters{}
 	}
@@ -98,7 +106,7 @@ func (f *accountFamily) setCounters(addr [20]byte, c Counters) {
 	f.put(TypeHistoryCounters, string(addr[:]), EncodeCounters(c))
 }
 func (f *accountFamily) bind(key [32]byte) (RecoveryBind, bool) {
-	b := f.rows[TypeRecoveryBind][string(key[:])]
+	b := f.read(f.rows, TypeRecoveryBind, string(key[:]))
 	if b == nil {
 		return RecoveryBind{}, false
 	}
@@ -131,7 +139,7 @@ func (f *accountFamily) checkedTotal() int64 {
 	if assertBalances {
 		nativeRecordScans.Add(1)
 		var sum int64
-		for key, b := range f.rows[TypeAccount] {
+		for key, b := range f.records(f.rows, TypeAccount, nil) {
 			a := decoded(DecodeAccount([20]byte([]byte(key)), b))
 			var ok bool
 			sum, ok = common.AddInt64Checked(sum, a.Balance)

@@ -39,7 +39,7 @@ func RootAccounts() []Account {
 	defer accountsRWMutex.RUnlock()
 	var out []Account
 	height := common.GetHeight()
-	for k := range nativeAccounts.rows[TypeAccount] {
+	for k := range nativeAccounts.records(nativeAccounts.rows, TypeAccount, nil) {
 		a := nativeAccounts.normalised([20]byte([]byte(k)), height)
 		out = append(out, a)
 	}

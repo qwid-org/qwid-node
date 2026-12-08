@@ -9,7 +9,7 @@ import (
 func AccountStored(addr [common.AddressLength]byte) bool {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	_, ok := nativeAccounts.rows[TypeAccount][string(addr[:])]
+	_, ok := nativeAccounts.account(addr)
 	return ok
 }
 

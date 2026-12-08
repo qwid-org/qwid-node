@@ -1,7 +1,6 @@
 package account
 
 import (
-	"container/heap"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -146,11 +145,14 @@ func promoteDuePoliciesLocked(height int64) int {
 		return 0
 	}
 	last := height - (common.RecoveryCommitMaturityBlocks - 1)
-	through := string(KeyPolicyDue(last, [20]byte{})[:8])
+	bound := string(KeyPolicyDue(last+1, [20]byte{})[:8])
 	idx := &nativeAccounts.policyDue
 	n := 0
-	for idx.Len() > 0 && idx.keys[0][:8] <= through {
-		k := heap.Pop(idx).(string)
+	for {
+		k, ok := idx.popBefore(bound)
+		if !ok {
+			break
+		}
 		addr := [20]byte([]byte(k[8:]))
 		acc := nativeAccounts.normalised(addr, height)
 		if acc.HasPendingPolicy() {

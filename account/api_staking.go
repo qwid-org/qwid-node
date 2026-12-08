@@ -21,11 +21,22 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 	}
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return scanStakersLocked(n, after, limit)
+	return generationRead(liveStaking.kv, func() []StakingEntry { return scanStakersLocked(n, after, limit) })
 }
 
 func scanStakersLocked(n int, after [20]byte, limit int) []StakingEntry {
 	var entries []StakingEntry
+	if liveStaking.kv != nil {
+		var cursor []byte
+		if after != ([20]byte{}) {
+			cursor = KeyStakingEntry(n, after)
+		}
+		keys, values := liveStaking.page(TypeStakingEntry, []byte{byte(n)}, cursor, limit)
+		for i, key := range keys {
+			entries = append(entries, decoded(DecodeStakingEntry([20]byte(key[1:]), values[i])))
+		}
+		return entries
+	}
 	start := string(KeyStakingEntry(n, after))
 	liveStaking.positions.from(start, func(k string) bool {
 		if int(k[0]) != n {
@@ -59,13 +70,15 @@ func StakingOf(staker [20]byte) []StakingPosition {
 	h := common.GetHeight() + 1
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	var out []StakingPosition
-	for n := 1; n < len(liveStaking.delegated); n++ {
-		if p := positionLocked(n, staker, h); !entryIsDefault(p.Entry) {
-			out = append(out, p)
+	return generationRead(liveStaking.kv, func() []StakingPosition {
+		var out []StakingPosition
+		for n := 1; n < len(liveStaking.delegated); n++ {
+			if p := positionLocked(n, staker, h); !entryIsDefault(p.Entry) {
+				out = append(out, p)
+			}
 		}
-	}
-	return out
+		return out
+	})
 }
 
 // DistributeReward adds minted coin to the delegated accumulator.

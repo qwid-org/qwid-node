@@ -7,9 +7,21 @@ import (
 )
 
 // orderedIndex holds the native index keys in canonical byte order.
-type orderedIndex struct{ tree *btree.BTreeG[string] }
+type orderedIndex struct {
+	recordStore
+	typ  byte
+	tree *btree.BTreeG[string]
+}
 
 func (i *orderedIndex) set(key []byte, present bool) {
+	if i.kv != nil {
+		var v []byte
+		if present {
+			v = IndexValue()
+		}
+		i.write(nil, i.typ, string(key), v)
+		return
+	}
 	if present {
 		if i.tree == nil {
 			i.tree = btree.NewOrderedG[string](16)
@@ -21,6 +33,22 @@ func (i *orderedIndex) set(key []byte, present bool) {
 }
 
 func (i *orderedIndex) from(start string, visit func(string) bool) {
+	if i.kv != nil {
+		// Range starts are prefixes shorter than the physical index keys.
+		cursor := []byte(start)
+		for {
+			keys, _ := i.page(i.typ, nil, cursor, 64)
+			for _, key := range keys {
+				if !visit(string(key)) {
+					return
+				}
+			}
+			if len(keys) < 64 {
+				return
+			}
+			cursor = keys[len(keys)-1]
+		}
+	}
 	if i.tree != nil {
 		i.tree.AscendGreaterOrEqual(start, visit)
 	}

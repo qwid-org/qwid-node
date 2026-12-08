@@ -10,7 +10,6 @@ package account
 import (
 	"fmt"
 	"maps"
-
 )
 
 // UseMemStoreForTest prepares an empty state for a test binary's TestMain. On
@@ -184,8 +183,9 @@ func CheckInvariantsForTest() error {
 	for n := 1; n < 256; n++ {
 		var total int64
 		var count uint32
-		for addr := range liveStaking.stakers[n] {
-			e := liveStaking.entry(n, addr)
+		for key, b := range liveStaking.records(liveStaking.rows, TypeStakingEntry, []byte{byte(n)}) {
+			addr := [20]byte([]byte(key[1:]))
+			e := decoded(DecodeStakingEntry(addr, b))
 			if err := entryRefusal(e); err != nil {
 				return err
 			}
@@ -221,8 +221,9 @@ func rebuildStakingGroupForTest(n int) {
 	d.Total, d.Stakers, d.Schedule = 0, 0, nil
 	var h int64
 	entries := make([]StakingEntry, 0, len(liveStaking.stakers[n]))
-	for addr := range liveStaking.stakers[n] {
-		e := liveStaking.entry(n, addr)
+	for key, b := range liveStaking.records(liveStaking.rows, TypeStakingEntry, []byte{byte(n)}) {
+		addr := [20]byte([]byte(key[1:]))
+		e := decoded(DecodeStakingEntry(addr, b))
 		entries = append(entries, e)
 		d.Total += e.Stake
 		if e.Stake > 0 {
@@ -243,4 +244,46 @@ func StakingWritesForTest() (delegated, entries uint64) {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
 	return liveStaking.delegatedWrites, liveStaking.entryWrites
+}
+
+func UseStoreImplForTest(kv KV) func() { return useStoreImplForTest(kv) }
+
+// NativeMapBytesForTest encodes the transitional reference implementation,
+// including its local indexes, to compare it with the native store.
+func NativeMapBytesForTest() []byte {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	dexRWMutex.RLock()
+	defer dexRWMutex.RUnlock()
+	rows := familyRecords{}
+	for _, group := range []familyRecords{nativeAccounts.rows, liveStaking.rows, dexState.rows} {
+		group.ordered(func(t byte, k string, v []byte) { rows.put(t, k, v) })
+	}
+	for _, idx := range []struct {
+		t byte
+		q *dueIndex
+	}{{TypePolicyDueIndex, &nativeAccounts.policyDue}, {TypeBindExpiryIndex, &nativeAccounts.bindExpiry}} {
+		for _, k := range idx.q.keys {
+			rows.put(idx.t, k, IndexValue())
+		}
+	}
+	for _, idx := range []struct {
+		t byte
+		q *orderedIndex
+	}{{TypeYoungLockIndex, &liveStaking.young}, {TypeOperatorCandidateIndex, &liveStaking.candidates}, {TypePacingExpiryIndex, &liveStaking.pacing}} {
+		idx.q.from("", func(k string) bool { rows.put(idx.t, k, IndexValue()); return true })
+	}
+	return encodeFamilySnapshot(rows)
+}
+func NativeStoreBytesForTest(kv KV) []byte {
+	rows := familyRecords{}
+	store := recordStore{kv: kv}
+	for _, typ := range []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex} {
+		for k, v := range store.records(nil, typ, nil) {
+			rows.put(typ, k, v)
+		}
+	}
+	return encodeFamilySnapshot(rows)
 }

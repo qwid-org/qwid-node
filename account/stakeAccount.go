@@ -370,6 +370,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 	}
 	var credits []credit
 	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
 	positions := liveStaking.youngPositions(height)
 	for n, all := range positions {
 		changed := false
@@ -419,7 +420,6 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 					sa.OperationalSince = 0
 				}
 				if writeErr := writeStake(n, sa, height, blockTime, 0, returned); writeErr != nil {
-					stakingRWMutex.Unlock()
 					return touched, writeErr
 				}
 			} else {
@@ -436,7 +436,6 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 		}
 	}
 	BumpStakingGeneration()
-	stakingRWMutex.Unlock()
 
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
@@ -615,8 +614,9 @@ func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 	d := &liveStaking.delegated[n]
 	op := d.operatorAt(height)
 	var accs []Account
-	for addr := range liveStaking.stakers[n] {
-		e := liveStaking.entry(n, addr)
+	for key, b := range liveStaking.records(liveStaking.rows, TypeStakingEntry, []byte{byte(n)}) {
+		addr := [20]byte([]byte(key[1:]))
+		e := decoded(DecodeStakingEntry(addr, b))
 		accs = append(accs, newAccount(addr, e.Stake))
 	}
 	var operatorStake int64
