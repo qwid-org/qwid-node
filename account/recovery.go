@@ -10,7 +10,7 @@ import (
 var zeroCommit [common.AddressLength]byte
 
 func matured(pendingHeight, height int64) bool {
-	return height >= pendingHeight+common.RecoveryCommitMaturityBlocks
+	return height >= pendingHeight && height-pendingHeight >= common.RecoveryCommitMaturityBlocks
 }
 
 // EffectiveRecoveryCommit is the recovery commitment a reveal at `height`
@@ -91,14 +91,13 @@ func (a *Account) SetOpeningSpare(spare common.Address) {
 // same spare - maturing after RecoveryCommitMaturityBlocks and voided by a
 // break before then, like every change.
 func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64) error {
-	accountsRWMutex.Lock()
-	defer accountsRWMutex.Unlock()
-	acc, _ := nativeAccounts.account(addr)
-	acc.SetOpeningSpare(common.Address{ByteValue: spare, Primary: true})
-	if c != zeroCommit {
-		acc.SetCommitments(spare, c, height, false)
-	}
-	return nativeAccounts.store(acc)
+	return UpdateAccount(addr, height, func(acc *Account) error {
+		acc.SetOpeningSpare(common.Address{ByteValue: spare, Primary: true})
+		if c != zeroCommit {
+			acc.SetCommitments(spare, c, height, false)
+		}
+		return nil
+	})
 }
 
 // ConsumeRecoveryCommit: a reveal is authorised by S itself, so its next
@@ -112,44 +111,17 @@ func (a *Account) ConsumeRecoveryCommit(next [common.AddressLength]byte) {
 }
 
 func SetAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64, opening bool) error {
-	accountsRWMutex.Lock()
-	defer accountsRWMutex.Unlock()
-	acc, _ := nativeAccounts.account(addr)
-	acc.SetCommitments(spare, c, height, opening)
-	return nativeAccounts.store(acc)
+	return UpdateAccount(addr, height, func(acc *Account) error {
+		acc.SetCommitments(spare, c, height, opening)
+		return nil
+	})
 }
 
-func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte) error {
-	accountsRWMutex.Lock()
-	defer accountsRWMutex.Unlock()
-	acc, _ := nativeAccounts.account(addr)
-	acc.ConsumeRecoveryCommit(next)
-	return nativeAccounts.store(acc)
-}
-
-// VoidPendingRecoveryCommits runs when a block marks a signature scheme as
-// broken (blocks.brokenSlots). Pending commitments may have been written with
-// a key of that scheme, so only those that matured before the break survive
-// (promoted); the rest are dropped. Returns how many accounts lost some.
-func VoidPendingRecoveryCommits(height int64) int {
-	accountsRWMutex.Lock()
-	defer accountsRWMutex.Unlock()
-	dropped := 0
-	for k := range nativeAccounts.rows[TypeAccount] {
-		acc, _ := nativeAccounts.account([20]byte([]byte(k)))
-		if acc.RecoveryPendingCommit == zeroCommit && acc.SparePendingCommit == zeroCommit {
-			continue
-		}
-		acc.promoteMatured(height)
-		if acc.RecoveryPendingCommit != zeroCommit || acc.SparePendingCommit != zeroCommit {
-			dropped++
-			acc.RecoveryPendingCommit, acc.SparePendingCommit, acc.RecoveryPendingHeight = zeroCommit, zeroCommit, 0
-		}
-		if err := nativeAccounts.store(acc); err != nil {
-			panic(err)
-		}
-	}
-	return dropped
+func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte, height int64) error {
+	return UpdateAccount(addr, height, func(acc *Account) error {
+		acc.ConsumeRecoveryCommit(next)
+		return nil
+	})
 }
 
 type RecoveryBind struct {

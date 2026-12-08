@@ -20,6 +20,7 @@ package account
 // One interval for both groups, M = common.RecoveryCommitMaturityBlocks.
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -30,7 +31,7 @@ import (
 // pendingHeight <= b <= pendingHeight + M - 1. One binary search.
 func VoidedByBreak(pendingHeight int64, breaks []int64) bool {
 	i := sort.Search(len(breaks), func(i int) bool { return breaks[i] >= pendingHeight })
-	return i < len(breaks) && breaks[i] <= pendingHeight+common.RecoveryCommitMaturityBlocks-1
+	return i < len(breaks) && breaks[i]-pendingHeight < common.RecoveryCommitMaturityBlocks
 }
 
 // NormaliseAccount is the stored account a as every reader at height sees
@@ -51,4 +52,28 @@ func NormaliseAccount(a Account, breaks []int64, height int64) Account {
 	}
 	a.promoteMatured(height)
 	return a
+}
+
+// RecordSchemeBreak commits the height before end-of-block policy promotion.
+func RecordSchemeBreak(height int64) {
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	i, found := slices.BinarySearch(nativeAccounts.breaks, height)
+	if found {
+		return
+	}
+	next := slices.Insert(slices.Clone(nativeAccounts.breaks), i, height)
+	nativeAccounts.put(TypeSchemeBreaks, "", EncodeSchemeBreaks(next))
+	nativeAccounts.breaks = next
+}
+
+func SchemeBreaks() []int64 {
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	return slices.Clone(nativeAccounts.breaks)
+}
+
+func (f *accountFamily) normalised(addr [20]byte, height int64) Account {
+	a, _ := f.account(addr)
+	return NormaliseAccount(a, f.breaks, height)
 }

@@ -11,6 +11,7 @@ import (
 
 type AccountsType struct {
 	history     familyRecords
+	breaks      []int64
 	AllAccounts map[[common.AddressLength]byte]Account `json:"all_accounts"`
 	// Phase-1 recovery binds keyed by common.RecoveryBindKey(identity, tag, payload).
 	RecoveryBinds map[[32]byte]RecoveryBind `json:"recovery_binds,omitempty"`
@@ -86,6 +87,7 @@ func (at AccountsType) records() familyRecords {
 		supply.Balances = total
 	}
 	rows[TypeHistoryCounters] = at.history[TypeHistoryCounters]
+	rows.put(TypeSchemeBreaks, "", EncodeSchemeBreaks(at.breaks))
 	for key, b := range at.RecoveryBinds {
 		rows.put(TypeRecoveryBind, string(key[:]), EncodeRecoveryBind(b))
 	}
@@ -126,6 +128,9 @@ func (at *AccountsType) Unmarshal(data []byte) error {
 	for key, value := range rows[TypeAccount] {
 		addr := [20]byte([]byte(key))
 		restored.AllAccounts[addr] = decoded(DecodeAccount(addr, value))
+	}
+	if v := rows[TypeSchemeBreaks][""]; v != nil {
+		restored.breaks = decoded(DecodeSchemeBreaks(v))
 	}
 	restored.history = familyRecords{TypeHistoryCounters: rows[TypeHistoryCounters]}
 	for key, value := range rows[TypeRecoveryBind] {

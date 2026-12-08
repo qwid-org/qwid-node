@@ -883,7 +883,7 @@ func handleDETS(line []byte, reply *[]byte) {
 	case common.AddressLength:
 		byt := [common.AddressLength]byte{}
 		copy(byt[:], line)
-		acc := account.GetAccount(byt, common.GetHeight())
+		acc := account.GetAccount(byt, common.GetHeight()+1)
 		// Same as handleACCT: the state no longer carries the history lists,
 		// so fill the transport slices from the DB index - the address-details
 		// views (webui explorer, tx history) are built from this reply. The
@@ -957,7 +957,7 @@ func handleACCT(line []byte, reply *[]byte) {
 	}
 	byt := [common.AddressLength]byte{}
 	copy(byt[:], line[:common.AddressLength])
-	acc := account.GetAccount(byt, common.GetHeight())
+	acc := account.GetAccount(byt, common.GetHeight()+1)
 	// The state no longer carries the history lists - fill the transport
 	// slices with the last 50 hashes from the DB index. SentCount and
 	// ReceivedCount travel alongside, so clients see the true totals even

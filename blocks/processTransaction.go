@@ -1162,7 +1162,7 @@ func applyAccountPolicy(tx transactionsDefinition.Transaction, height int64) {
 	if transactionsDefinition.IsPolicyCancel(tx) {
 		sender := tx.GetSenderAddress()
 		if !account.GetAccount(sender.ByteValue, height).PolicyInForce() &&
-			account.CancelPendingPolicy(sender.ByteValue) {
+			account.CancelPendingPolicy(sender.ByteValue, height) {
 			logger.GetLogger().Printf("transaction %x: pending account policy of %s cancelled", tx.Hash.GetBytes()[:8], sender.GetHex())
 		}
 		return

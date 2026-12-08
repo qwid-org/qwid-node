@@ -8,6 +8,7 @@ import (
 // accountFamily owns the canonical account-family records and their derived
 // indexes. Callers hold accountsRWMutex across every read or update.
 type accountFamily struct {
+	breaks     []int64
 	rows       familyRecords
 	bindExpiry dueIndex
 	policyDue  dueIndex
@@ -83,6 +84,9 @@ func (f *accountFamily) bind(key [32]byte) (RecoveryBind, bool) {
 }
 func (f *accountFamily) install(rows familyRecords) {
 	*f = accountFamily{rows: rows}
+	if v := rows[TypeSchemeBreaks][""]; v != nil {
+		f.breaks = decoded(DecodeSchemeBreaks(v))
+	}
 	for key, b := range rows[TypeRecoveryBind] {
 		bind := decoded(DecodeRecoveryBind(b))
 		f.bindExpiry.add(KeyBindExpiry(bind.Height, [32]byte([]byte(key))))

@@ -130,7 +130,7 @@ func eagerOp(t *testing.T, addr [common.AddressLength]byte, ev breakEvent) {
 			t.Fatal(err)
 		}
 	case 2:
-		if err := ConsumeAccountRecoveryCommit(addr, ev.a); err != nil {
+		if err := ConsumeAccountRecoveryCommit(addr, ev.a, ev.h); err != nil {
 			t.Fatal(err)
 		}
 	case 3:
@@ -138,7 +138,7 @@ func eagerOp(t *testing.T, addr [common.AddressLength]byte, ev breakEvent) {
 	case 4:
 		_ = SetPendingPolicy(addr, 0, 1+ev.n%2, [][common.AddressLength]byte{ev.a, ev.b}, ev.h)
 	case 5:
-		CancelPendingPolicy(addr)
+		CancelPendingPolicy(addr, ev.h)
 	case 6: // settleCommitment: SetAccountCommitments at the settlement height
 		if err := SetAccountCommitments(addr, ev.a, ev.b, ev.h, false); err != nil {
 			t.Fatal(err)
@@ -150,7 +150,7 @@ func eagerOp(t *testing.T, addr [common.AddressLength]byte, ev breakEvent) {
 // breaks at random heights and at every boundary of one chosen pending
 // group, both sides compared at every boundary height of every group and of
 // every break.
-func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
+func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int, useBreakRecord bool) {
 	M := common.RecoveryCommitMaturityBlocks
 	addrs := make([][common.AddressLength]byte, nAccounts)
 	for i := range addrs {
@@ -261,8 +261,13 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 				// end of a break block: the break is recorded first (2.5 6a),
 				// then today's walks instead of PromoteDuePolicies
 				breaks = append(breaks, h)
-				VoidPendingPolicies(h)
-				VoidPendingRecoveryCommits(h)
+				if useBreakRecord {
+					RecordSchemeBreak(h)
+					PromoteDuePolicies(h)
+				} else {
+					VoidPendingPolicies(h)
+					VoidPendingRecoveryCommits(h)
+				}
 				for a, s := range stored {
 					n := NormaliseAccount(s, breaks, h)
 					if s.HasPendingPolicy() && !n.HasPendingPolicy() && s.PolicyPendingHeight+M-1 <= h {
@@ -295,6 +300,12 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 					continue
 				}
 			}
+			if err := AddBalance(a, 1); err != nil {
+				t.Fatal(err)
+			}
+			s := stored[a]
+			s.Balance++
+			stored[a] = s
 			eagerOp(t, a, ev)
 			stored[a] = lazyOp(NormaliseAccount(stored[a], breaks, h), ev)
 		}
@@ -310,12 +321,14 @@ func TestLazyBreakVoidEqualsEagerWalk(t *testing.T) {
 	defer logger.CloseLogger()
 	restore := SnapshotStateForTest()
 	defer restore()
-	r := rand.New(rand.NewSource(8))
-	total := 0
-	for run := 0; total < 500; run++ {
-		n := 5 + r.Intn(6)
-		runBreakScenario(t, run, r, n)
-		total += n
+	for _, useBreakRecord := range []bool{false, true} {
+		r := rand.New(rand.NewSource(8))
+		total := 0
+		for run := 0; total < 500; run++ {
+			n := 5 + r.Intn(6)
+			runBreakScenario(t, run, r, n, useBreakRecord)
+			total += n
+		}
 	}
 }
 

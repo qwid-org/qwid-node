@@ -77,7 +77,7 @@ func TestPolicyDueIndexMatchesAccounts(t *testing.T) {
 			}
 		}
 		if i%3 == 0 {
-			CancelPendingPolicy(addr)
+			CancelPendingPolicy(addr, 12)
 		}
 	}
 	verify := func() {

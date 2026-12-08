@@ -1,7 +1,6 @@
 package account
 
 import (
-	"bytes"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -49,19 +48,13 @@ func AddBalance(address [common.AddressLength]byte, addedAmount int64) error {
 func UpdateAccount(addr [common.AddressLength]byte, height int64, edit func(*Account) error) error {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	a, _ := nativeAccounts.account(addr)
-	a.Address = addr
-	a.promoteMatured(height)
-	before := EncodeAccount(a)
+	a := nativeAccounts.normalised(addr, height)
 	if err := edit(&a); err != nil {
 		return err
 	}
 	a.Address = addr
 	if err := accountRefusal(a); err != nil {
 		return err
-	}
-	if bytes.Equal(before, EncodeAccount(a)) {
-		return nil
 	}
 	return nativeAccounts.store(a)
 }

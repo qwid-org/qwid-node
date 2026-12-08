@@ -107,6 +107,11 @@ func validateAccountRecord(typ byte, key, value []byte) error {
 			_, err := DecodeRecoveryBind(value)
 			return err
 		}
+	case TypeSchemeBreaks:
+		if len(key) == 0 {
+			_, err := DecodeSchemeBreaks(value)
+			return err
+		}
 	case TypeSupplyTotals:
 		if len(key) == 0 {
 			_, err := DecodeSupplyTotals(value)

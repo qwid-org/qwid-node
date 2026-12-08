@@ -2,6 +2,7 @@ package account
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/common"
 	"maps"
 	"sort"
 )
@@ -37,8 +38,9 @@ func RootAccounts() []Account {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
 	var out []Account
+	height := common.GetHeight()
 	for k := range nativeAccounts.rows[TypeAccount] {
-		a, _ := nativeAccounts.account([20]byte([]byte(k)))
+		a := nativeAccounts.normalised([20]byte([]byte(k)), height)
 		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Address[:], out[j].Address[:]) < 0 })

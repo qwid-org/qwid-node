@@ -327,7 +327,7 @@ func TestRevealFailsIfCommitmentChangedFirst(t *testing.T) {
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := f.reveal(t, f.secret, f.newKey, f.newKey)
 	other, _ := common.RecoveryCommitment(recoverySecret(9))
-	if err := account.ConsumeAccountRecoveryCommit(f.owner.addr.ByteValue, other.ByteValue); err != nil {
+	if err := account.ConsumeAccountRecoveryCommit(f.owner.addr.ByteValue, other.ByteValue, common.GetHeight()+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := ProcessTransaction(tx, common.GetHeight()+1, 0); err == nil {
@@ -813,9 +813,7 @@ func TestFirstCommitmentsOfAPublishedKeyMature(t *testing.T) {
 	if acc.EffectiveSpareCommit(at) != spare.addr.ByteValue || acc.EffectiveRecoveryCommit(at) != c.ByteValue {
 		t.Fatal("the commitments did not mature")
 	}
-	if n := account.VoidPendingRecoveryCommits(101); n != 1 {
-		t.Fatalf("a scheme break voided %d accounts' commitments, want 1", n)
-	}
+	account.RecordSchemeBreak(101)
 	acc = account.GetAccount(owner.addr.ByteValue, 0)
 	if acc.HasCommitments() {
 		t.Fatal("commitments set before a scheme break survived it")

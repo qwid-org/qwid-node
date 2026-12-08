@@ -144,7 +144,7 @@ func TestCancelClearsThePendingPolicy(t *testing.T) {
 	if err := SetPendingPolicy(a, 20, 0, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	if !CancelPendingPolicy(a) {
+	if !CancelPendingPolicy(a, 100) {
 		t.Fatal("cancel reported nothing cleared")
 	}
 	acc := accountOf(t, a)
@@ -155,10 +155,10 @@ func TestCancelClearsThePendingPolicy(t *testing.T) {
 	if accountOf(t, a).PolicyInForce() {
 		t.Fatal("a cancelled policy took force")
 	}
-	if CancelPendingPolicy(policyAddr(2)) {
+	if CancelPendingPolicy(policyAddr(2), 100) {
 		t.Fatal("cancel without anything pending reported a change")
 	}
-	if CancelPendingPolicy(policyAddr(3)) {
+	if CancelPendingPolicy(policyAddr(3), 100) {
 		t.Fatal("cancel of an unknown account reported a change")
 	}
 }
@@ -247,7 +247,7 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	// After the snapshot the policy is cancelled and another account
 	// records one; loading the snapshot must forget the latter and find
 	// the former.
-	CancelPendingPolicy(a)
+	CancelPendingPolicy(a, 100)
 	if err := SetPendingPolicy(policyAddr(2), 30, 0, nil, 101); err != nil {
 		t.Fatal(err)
 	}

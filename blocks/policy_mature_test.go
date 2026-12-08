@@ -660,3 +660,23 @@ func TestGenesisTransactionPolicyAppliesToItsRecipientInForce(t *testing.T) {
 		t.Fatal("the genesis policy landed on the sender")
 	}
 }
+
+func TestBreakBlockPromotesNoPolicy(t *testing.T) {
+	const h = int64(200_000)
+	due, young, _ := policyAccounts(t, h)
+	if err := account.SetPendingPolicy(young.ByteValue, 50, 0, nil, h); err != nil {
+		t.Fatal(err)
+	}
+	pause, parent := pauseOf(t, h)
+	endOfBlockMaintenance(pause, parent)
+	for _, addr := range []common.Address{due, young} {
+		a := account.GetAccount(addr.ByteValue, h+1)
+		if a.HasPendingPolicy() || a.PolicyInForce() {
+			t.Fatalf("break retained policy for %x", addr.ByteValue)
+		}
+	}
+	breaks := account.SchemeBreaks()
+	if len(breaks) != 1 || breaks[0] != h {
+		t.Fatalf("recorded breaks %v", breaks)
+	}
+}

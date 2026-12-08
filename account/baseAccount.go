@@ -73,8 +73,7 @@ func getAccountByAddressBytes(address []byte) (Account, bool) {
 // account: it exists and has no policy IN FORCE. A pending policy does not
 // count - a newer one replaces it (stage 2C).
 func CanBeModifiedAccount(address []byte) bool {
-	acc, _ := getAccountByAddressBytes(address)
-	return !acc.PolicyInForce()
+	return !GetAccount([20]byte(address), common.GetHeight()).PolicyInForce()
 }
 
 func (a *Account) ModifyAccountToEscrow(transactionDelay int64) error {

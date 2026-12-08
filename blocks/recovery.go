@@ -82,7 +82,7 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 			return true, err
 		}
 		account.AddTransactionsSender(sender.ByteValue, tx.GetHash())
-		if err := account.ConsumeAccountRecoveryCommit(sender.ByteValue, next.ByteValue); err != nil {
+		if err := account.ConsumeAccountRecoveryCommit(sender.ByteValue, next.ByteValue, height); err != nil {
 			return true, err
 		}
 		account.DeleteRecoveryBind(common.RecoveryBindKey(sender, tag, payload))
@@ -174,21 +174,20 @@ func settleCommitment(tx transactionsDefinition.Transaction, height int64) error
 // of a broken slot - either may have been written with a key of that scheme.
 func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 	h := newBlock.GetHeader().Height
+	slots := brokenSlots(newBlock, lastBlock)
+	if slots != 0 {
+		account.RecordSchemeBreak(h)
+	}
+	account.PromoteDuePolicies(h)
 	account.PruneRecoveryBinds(h)
 	recordRetiredSchemes(newBlock, lastBlock)
 	recordSchemeChange(newBlock, lastBlock)
-	if slots := brokenSlots(newBlock, lastBlock); slots != 0 {
+	if slots != 0 {
 		// Keys that joined an identity on a signature of a broken slot within
 		// the same period are void from this block on (P-01, KEYS-13).
 		if err := pubkeys.RecordSchemeBreak(h, slots); err != nil {
 			raiseRegistryWriterFault(err)
 			logger.GetLogger().Printf("ERROR: cannot record the scheme break at block %d: %v", h, err)
-		}
-		// Commitments do not record the slot that signed them: any break
-		// voids the unmatured ones (conservative; nobody halts on a voided
-		// commitment).
-		if n := account.VoidPendingRecoveryCommits(h); n > 0 {
-			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d unmatured recovery commitment(s)", h, n)
 		}
 		if n := voidHeldCommitmentRegistrations(h); n > 0 {
 			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d commitment change(s) held in escrow or awaiting approvals", h, n)
@@ -213,29 +212,6 @@ func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 		if n := account.RestartPendingOperatorChanges(h); n > 0 {
 			logger.GetLogger().Printf("signature scheme marked broken at block %d: restarted %d pending operator change(s)", h, n)
 		}
-	}
-}
-
-// applyPolicyMaintenance is the end-of-block step for account policies
-// (stage 2C, spec section 4). In a normal block the pending policies whose
-// last waiting block this is (recorded RecoveryCommitMaturityBlocks - 1
-// blocks before it, or earlier) take force. A block that marks a scheme as
-// broken promotes NONE: every policy still pending is voided, also one whose
-// last waiting block is the break block - the boundary of recovery
-// commitments and pending operator changes (fix round 1, I1). A pending
-// policy may have been signed with a key of the broken scheme; the account
-// stays a plain account. A policy in force - promoted at the end of an
-// earlier block - is never touched. Nothing here is journalled: the policies
-// live in the account state, which a rewind restores from its snapshot. It
-// never fails the block.
-func applyPolicyMaintenance(newBlock, lastBlock Block) {
-	h := newBlock.GetHeader().Height
-	if brokenSlots(newBlock, lastBlock) == 0 {
-		account.PromoteDuePolicies(h)
-		return
-	}
-	if n := account.VoidPendingPolicies(h); n > 0 {
-		logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d pending account policy(ies)", h, n)
 	}
 }
 

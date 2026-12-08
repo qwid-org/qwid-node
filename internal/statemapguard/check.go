@@ -76,7 +76,7 @@ func checkFiles(t *testing.T, root, dir string, tests bool) {
 			if !ok || id.Obj != nil || id.Name != accountName {
 				return true
 			}
-			if forbiddenStateMapNames[sel.Sel.Name] || (!tests && (sel.Sel.Name == "GetAccountByAddressBytes" || sel.Sel.Name == "GetStakingAccountByAddressBytes")) {
+			if forbiddenStateMapNames[sel.Sel.Name] || (!tests && (sel.Sel.Name == "DecodeAccount" || sel.Sel.Name == "GetAccountByAddressBytes" || sel.Sel.Name == "GetStakingAccountByAddressBytes")) {
 				found = append(found, fset.Position(sel.Pos()).String()+": "+sel.Sel.Name)
 			}
 			return true

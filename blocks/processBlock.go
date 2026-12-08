@@ -1285,7 +1285,6 @@ var recoveryMaintenance = applyRecoveryMaintenance
 // seen before promotion. It returns the delegated accounts promoted.
 func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
 	expireAbsentMultisigSenders(newBlock.GetHeader().Height)
-	applyPolicyMaintenance(newBlock, lastBlock)
 	recoveryMaintenance(newBlock, lastBlock)
 	return applyOperatorChanges(newBlock.GetHeader().Height)
 }
