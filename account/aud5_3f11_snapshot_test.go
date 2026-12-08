@@ -6,29 +6,6 @@ import (
 	"testing"
 )
 
-func TestAccountFamilySnapshot(t *testing.T) {
-	var a, b [20]byte
-	a[0], b[0] = 1, 2
-	rows := familyRecords{}
-	rows.put(TypeAccount, string(b[:]), EncodeAccount(Account{Balance: 21}))
-	rows.put(TypeHistoryCounters, string(a[:]), EncodeCounters(Counters{Sent: 4}))
-	rows.put(TypeAccount, string(a[:]), EncodeAccount(Account{Balance: 7}))
-	rows.put(TypeSupplyTotals, "", EncodeSupplyTotals(SupplyTotals{Balances: 28}))
-	encoded := encodeFamilySnapshot(rows)
-	loaded, err := decodeFamilySnapshot(encoded, validateAccountRecord)
-	if err != nil || !bytes.Equal(encodeFamilySnapshot(loaded), encoded) {
-		t.Fatalf("round trip: %v", err)
-	}
-	for cut := 0; cut < len(encoded); cut++ {
-		if _, err := decodeFamilySnapshot(encoded[:cut], validateAccountRecord); err == nil {
-			t.Fatalf("accepted truncation at %d", cut)
-		}
-	}
-	if _, err := decodeFamilySnapshot(append(bytes.Clone(encoded), 0), validateAccountRecord); err == nil {
-		t.Fatal("accepted trailing byte")
-	}
-}
-
 func TestBindExpiryIndexMatchesBinds(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
@@ -86,7 +63,7 @@ func TestPolicyDueIndexMatchesAccounts(t *testing.T) {
 		defer accountsRWMutex.Unlock()
 		idx := &nativeAccounts.policyDue
 		n := 0
-		for key := range nativeAccounts.rows[TypeAccount] {
+		for key := range nativeAccounts.records(TypeAccount, nil) {
 			addr := [20]byte([]byte(key))
 			a, _ := nativeAccounts.account(addr)
 			if !a.HasPendingPolicy() {
@@ -94,13 +71,13 @@ func TestPolicyDueIndexMatchesAccounts(t *testing.T) {
 			}
 			n++
 			k := string(KeyPolicyDue(a.PolicyPendingHeight, addr))
-			pos, ok := idx.positions[k]
-			if !ok || idx.keys[pos] != k {
+			if raw := idx.read(TypePolicyDueIndex, k); !bytes.Equal(raw, IndexValue()) {
 				t.Fatalf("missing policy key %x", k)
 			}
 		}
-		if n != idx.Len() {
-			t.Fatalf("%d pending policies, %d index keys", n, idx.Len())
+		keys, _ := idx.page(TypePolicyDueIndex, nil, nil, 100)
+		if n != len(keys) {
+			t.Fatalf("%d pending policies, %d index keys", n, len(keys))
 		}
 	}
 	restore := SnapshotStateForTest()

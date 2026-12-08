@@ -231,9 +231,7 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	if err := SetPendingPolicy(a, 20, 0, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := StoreAccounts(100); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent := SnapshotStateForTest()
 	// After the snapshot the policy is cancelled and another account
 	// records one; loading the snapshot must forget the latter and find
 	// the former.
@@ -241,9 +239,7 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	if err := SetPendingPolicy(policyAddr(2), 30, 0, nil, 101); err != nil {
 		t.Fatal(err)
 	}
-	if err := LoadAccounts(100); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent()
 	if n := PromoteDuePolicies(101 + W); n != 1 {
 		t.Fatalf("%d promoted after the load, want 1 (the snapshot's)", n)
 	}
@@ -253,16 +249,5 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	if accountOf(t, policyAddr(2)).PolicyInForce() {
 		t.Fatal("a policy from after the snapshot took force")
 	}
-	// A map assigned directly (tests, start-up) is indexed too. This section
-	// stays on the map: it tests the index's detection of a replaced map.
-	freshPolicyAccounts(5)
-	acc := accountOf(t, policyAddr(5))
-	acc.PendingTransactionDelay, acc.PolicyPendingHeight = 7, 9
-	rows := familyRecords{}
-	addr := policyAddr(5)
-	rows.put(TypeAccount, string(addr[:]), EncodeAccount(acc))
-	nativeAccounts.install(rows)
-	if n := PromoteDuePolicies(9 + W - 1); n != 1 {
-		t.Fatalf("%d promoted from a directly installed map, want 1", n)
-	}
+
 }

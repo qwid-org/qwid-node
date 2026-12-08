@@ -537,11 +537,6 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		}
 	}
 	initGenesisOperators()
-	if !account.UsesStore() {
-		if err = account.StoreStakingAccounts(0); err != nil {
-			logger.GetLogger().Fatalln("cannot store staking accounts")
-		}
-	}
 	genesisMerkleTrie, err := transactionsPool.BuildMerkleTree(0, blockTransactionsHashesBytes, transactionsPool.GlobalMerkleTree.DB)
 	if err != nil {
 		logger.GetLogger().Fatalf("cannot generate genesis merkleTrie %v", err)
@@ -1075,7 +1070,7 @@ func InitGenesis(processTransactions bool) {
 		// staking and its own DEX snapshot AT 0 (a rewind to 0 needs no
 		// fallback), then the EVM persist batch with SC+0, last; any
 		// failure is fatal.
-		blocks.StorePersistPoint(genesisBlock.GetHeader().Height, func(err error) { logger.GetLogger().Fatal(err) })
+		blocks.StorePersistPoint(genesisBlock.GetHeader().Height)
 	}
 }
 

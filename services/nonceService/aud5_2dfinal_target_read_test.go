@@ -47,10 +47,8 @@ func TestTargetReadFaultDoesNotDropTheTip(t *testing.T) {
 		if err := parent.StoreBlock(); err != nil {
 			t.Fatal(err)
 		}
-		for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreViewInputs, account.StoreDexAccounts, blocks.PersistState} {
-			if err := store(h); err != nil {
-				t.Fatal(err)
-			}
+		if err := blocks.PersistState(h); err != nil {
+			t.Fatal(err)
 		}
 		prev = parent.BlockHash
 	}
@@ -82,8 +80,8 @@ func TestTargetReadFaultDoesNotDropTheTip(t *testing.T) {
 	if _, err := blocks.LoadBlock(5); err != nil {
 		t.Fatalf("block 5 was dropped for a local read fault: %v", err)
 	}
-	if !account.AccountsStoredAtHeight(5) {
-		t.Fatal("the accounts snapshot of 5 was removed")
+	if _, kept := account.TotalsAt(5); !kept {
+		t.Fatal("the NW record of 5 was removed")
 	}
 	if h := common.GetHeight(); h != 5 {
 		t.Fatalf("height %d, want 5", h)

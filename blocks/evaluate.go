@@ -170,12 +170,10 @@ func InitStateDB() {
 		StateFatal(fmt.Sprintf("cannot open the state: %v", err))
 		return
 	}
-	if account.UsesStore() {
-		account.BindStore(st.Native())
-		if err := GuardLocalFault(account.ReloadMirrors); err != nil {
-			StateFatal(fmt.Sprintf("cannot load native state at height %d: %v", st.Height(), err))
-			return
-		}
+	account.BindStore(st.Native())
+	if err := GuardLocalFault(account.ReloadMirrors); err != nil {
+		StateFatal(fmt.Sprintf("cannot load native state at height %d: %v", st.Height(), err))
+		return
 	}
 	State = st
 }

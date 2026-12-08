@@ -8,7 +8,8 @@ import (
 )
 
 func TestTotalsBalancesFollowSetters(t *testing.T) {
-	var f accountFamily
+	UseMemStoreForTest()
+	f := &nativeAccounts
 	rng := rand.New(rand.NewSource(311))
 	balances := map[[20]byte]int64{}
 	for range 2000 {
@@ -27,22 +28,23 @@ func TestTotalsBalancesFollowSetters(t *testing.T) {
 			t.Fatalf("sum %d, want %d", got, sum)
 		}
 	}
-	before := encodeFamilySnapshot(f.rows)
+	before := encodeFamilySnapshot(testRecords(f.kv))
 	if err := f.store(Account{Address: [20]byte{255}, Balance: math.MaxInt64}); err == nil {
 		t.Fatal("balance total overflow accepted")
 	}
-	if !bytes.Equal(before, encodeFamilySnapshot(f.rows)) {
+	if !bytes.Equal(before, encodeFamilySnapshot(testRecords(f.kv))) {
 		t.Fatal("overflow changed account records")
 	}
 }
 
 func TestBalanceSetterPreservesOtherBytes(t *testing.T) {
-	var f accountFamily
+	UseMemStoreForTest()
+	f := &nativeAccounts
 	a := Account{Address: [20]byte{41}, Balance: 20, RecoveryCommit: [20]byte{4}, SpareCommit: [20]byte{6}, PendingTransactionDelay: 12, PolicyPendingHeight: 19}
 	if err := f.store(a); err != nil {
 		t.Fatal(err)
 	}
-	before := encodeFamilySnapshot(f.rows)
+	before := encodeFamilySnapshot(testRecords(f.kv))
 	writes := f.writes
 	if err := f.store(a); err != nil || f.writes != writes {
 		t.Fatalf("identical record produced writes %d, err %v", f.writes-writes, err)
@@ -58,7 +60,7 @@ func TestBalanceSetterPreservesOtherBytes(t *testing.T) {
 	if err := f.store(a); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(before, encodeFamilySnapshot(f.rows)) {
+	if !bytes.Equal(before, encodeFamilySnapshot(testRecords(f.kv))) {
 		t.Fatal("balance round trip changed record bytes")
 	}
 	addr := [20]byte{11}
@@ -67,7 +69,7 @@ func TestBalanceSetterPreservesOtherBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !bytes.Equal(before, encodeFamilySnapshot(f.rows)) {
+	if !bytes.Equal(before, encodeFamilySnapshot(testRecords(f.kv))) {
 		t.Fatal("balance round trip left a default account")
 	}
 }

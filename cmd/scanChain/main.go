@@ -126,21 +126,15 @@ func main() {
 	}
 	fmt.Printf("scanning heights %d..%d (last stored block %d), total supply %d\n", from, to, top, supply)
 
-	// Escrow delays as of the newest account snapshot (check B).
-	accountsLoaded := false
-	if ah, err := account.LastHeightStoredInAccounts(); err == nil && ah >= 0 {
-		if err := account.LoadAccounts(ah); err == nil {
-			accountsLoaded = true
-		}
-	}
-	if !accountsLoaded {
-		fmt.Println("WARNING: no account snapshot could be loaded - check B (escrow settlements) is skipped")
-	}
-
 	// The token registry of the tip, read once (checks C and D).
 	evmState, err := stateDB.OpenStateDB(stateDB.NewDBBackend(database.MainDB))
 	if err != nil {
-		fmt.Println("UNREADABLE EVM state:", err)
+		fmt.Fprintln(os.Stderr, "UNREADABLE tip state:", err)
+		os.Exit(1)
+	}
+	account.BindStore(evmState.Native())
+	if err := blocks.GuardLocalFault(account.ReloadMirrors); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	tokens, err := evmState.GetAllRegisteredTokens()
@@ -190,14 +184,12 @@ func main() {
 				deployedEarlier[tx.ContractAddress.ByteValue] = true
 			}
 
-			if accountsLoaded {
-				acc := account.GetAccount(sender.ByteValue, h)
-				if transactionsDefinition.HeldPoolOf(tx, acc) == transactionsDefinition.HeldEscrow && !tx.IsCommitmentRegistration() {
-					settlements = append(settlements, settlement{
-						Hash: hash, Sender: sender, Recipient: tx.TxData.Recipient,
-						TxHeight: tx.GetHeight(), Due: tx.GetHeight() + acc.TransactionDelay,
-					})
-				}
+			acc := account.GetAccount(sender.ByteValue, h)
+			if transactionsDefinition.HeldPoolOf(tx, acc) == transactionsDefinition.HeldEscrow && !tx.IsCommitmentRegistration() {
+				settlements = append(settlements, settlement{
+					Hash: hash, Sender: sender, Recipient: tx.TxData.Recipient,
+					TxHeight: tx.GetHeight(), Due: tx.GetHeight() + acc.TransactionDelay,
+				})
 			}
 		}
 		if (h-from+1)%10000 == 0 {

@@ -171,6 +171,7 @@ func shapeOK(t *testing.T, want []byte, parent Block, primary bool, h int64) boo
 func TestSchemeChangeRecordedByMaintenance(t *testing.T) {
 	logger.InitLogger()
 	withTempRegistry(t)
+	InitStateDB()
 	primary, spare := liveCfg(t)
 	paused := encCfg(t, common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true)
 	for _, c := range []struct {

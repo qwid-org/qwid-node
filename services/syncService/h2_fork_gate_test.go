@@ -78,6 +78,7 @@ const h2OurDifficulty = int32(820)
 // operates delegated account 1 with the node minimum, staked at height 1.
 func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 	t.Helper()
+	blocks.InitStateDB()
 	account.ResetStateForTest()
 	staked := int64(0)
 	if producer != nil {
@@ -97,24 +98,10 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 	}
 	holder := [common.AddressLength]byte{1, 2, 3}
 	account.SetAccountForTest(account.Account{Address: holder, Balance: h2Supply - staked})
-	blocks.InitStateDB()
 
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
-		if err := account.StoreAccounts(h); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.StoreStakingAccounts(h); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.StoreViewInputs(h); err != nil {
-			t.Fatal(err)
-		}
-		// Stage 2D: every height a persist point.
-		if err := account.StoreDexAccounts(h); err != nil {
-			t.Fatal(err)
-		}
 		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}

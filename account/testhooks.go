@@ -1,72 +1,69 @@
 package account
 
-// Stage 3F Task 5: test hooks. A NON-test file because tests of other
-// packages call it; every exported name ends in ForTest and no production
-// file may reference one (TestNoProductionCallsTestHooks). Tests set up and
-// read the native state only through these hooks and the read API
-// (api_read.go), so the later task that moves the storage changes the
-// functions here and never the tests. Today the hooks write the old maps.
+// Test fixtures use the native record API and can bind an isolated memory store.
 
 import (
 	"fmt"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
 	"maps"
+	"strings"
 )
 
-// UseMemStoreForTest prepares an empty state for a test binary's TestMain. On
-// the maps it is ResetStateForTest; Task 23 makes it bind a memory KV.
-func UseMemStoreForTest() { ResetStateForTest() }
+// UseMemStoreForTest binds an empty memory store and publishes its mirrors.
+func UseMemStoreForTest() {
+	BindStore(&memoryKV{rows: familyRecords{}})
+	ReloadMirrors()
+}
 
-// ResetStateForTest empties accounts, binds, staking 0..255 (maps
-// initialised), the DEX, the operator triggers and the pending-policy index,
-// and bumps the staking generation.
+// ResetStateForTest empties the bound test store and resets its mirrors.
 func ResetStateForTest() {
-	InitEmptyNativeState()
-
+	if kv := usableTestStore(); kv != nil {
+		restoreTestRows(kv, nil)
+		BindStore(kv)
+		ReloadMirrors()
+		return
+	}
+	UseMemStoreForTest()
 }
 
 // ResetStakingForTest clears staking, including pending operator triggers.
 func ResetStakingForTest() {
-	resetStaking()
+	if kv := usableTestStore(); kv != nil {
+		for _, typ := range []byte{TypeStakingEntry, TypeDelegated, TypeOperatorCandidateIndex, TypeYoungLockIndex, TypePacingExpiryIndex} {
+			removeTestRows(kv, typ)
+		}
+		accountsRWMutex.Lock()
+		totals := nativeAccounts.supplyTotals()
+		totals.Staked, totals.Rewards = 0, 0
+		nativeAccounts.put(TypeSupplyTotals, "", EncodeSupplyTotals(totals))
+		accountsRWMutex.Unlock()
+		ReloadMirrors()
+		return
+	}
+	UseMemStoreForTest()
 }
 
 // SnapshotStateForTest copies the whole native state and returns the function
 // that puts the copy back (a test that must leave the state as it found it).
 func SnapshotStateForTest() (restore func()) {
-	accountsRWMutex.RLock()
-	acc := familyRecords{}
-	nativeAccounts.rows.ordered(func(typ byte, k string, v []byte) { acc.put(typ, k, v) })
-	accountsRWMutex.RUnlock()
-
-	stakingRWMutex.RLock()
-	stakingDump := encodeFamilySnapshot(liveStaking.rows)
-	touched := operatorTouched
-	cloneBefore := func(src [256]parentStakers) [256]parentStakers {
-		for i := range src {
-			src[i].held = maps.Clone(src[i].held)
-		}
-		return src
+	kv := usableTestStore()
+	if kv == nil {
+		UseMemStoreForTest()
+		kv = nativeAccounts.kv
 	}
-	before := cloneBefore(stakersBefore)
-	stakingRWMutex.RUnlock()
-
-	dexRWMutex.RLock()
-	dexDump := encodeFamilySnapshot(dexState.rows)
-	dexRWMutex.RUnlock()
-
+	rows := testRecords(kv)
+	touched, before := operatorTouched, stakersBefore
+	for i := range before {
+		before[i].held = maps.Clone(before[i].held)
+	}
 	return func() {
-		accountsRWMutex.Lock()
-		rows := familyRecords{}
-		acc.ordered(func(typ byte, k string, v []byte) { rows.put(typ, k, v) })
-		nativeAccounts.install(rows)
-		accountsRWMutex.Unlock()
+		restoreTestRows(kv, rows)
+		BindStore(kv)
+		ReloadMirrors()
 		stakingRWMutex.Lock()
-		liveStaking = *decoded(decodeStakingFamily(stakingDump))
-		operatorTouched, stakersBefore = touched, cloneBefore(before)
-		BumpStakingGeneration()
+		operatorTouched, stakersBefore = touched, before
 		stakingRWMutex.Unlock()
-		dexRWMutex.Lock()
-		dexState = decoded(decodeDexFamily(dexDump))
-		dexRWMutex.Unlock()
 	}
 }
 
@@ -81,17 +78,21 @@ func SetAccountForTest(a Account) {
 	}
 }
 
-// AccountsSnapshotBytesForTest returns the complete in-memory snapshot encoding.
-// Tests comparing the bytes use a single account so map iteration is deterministic.
+// AccountsSnapshotBytesForTest returns the account records ordered by type and key.
 func AccountsSnapshotBytesForTest() []byte {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	return encodeFamilySnapshot(nativeAccounts.rows)
+
+	rows := familyRecords{}
+	for _, typ := range []byte{TypeAccount, TypeRecoveryBind, TypeHistoryCounters, TypeSupplyTotals, TypeSchemeBreaks} {
+		for k, v := range nativeAccounts.records(typ, nil) {
+			rows.put(typ, k, v)
+		}
+	}
+	return encodeFamilySnapshot(rows)
 }
 
-// SetStakingEntryForTest stores e in delegated account n under e.Staker. On
-// the old struct: Deposits become positive StakingDetails at their heights,
-// Locks the five parallel slices; AccPaid must be zero until Task 16.
+// SetStakingEntryForTest stores the entry and updates its totals and indexes.
 func SetStakingEntryForTest(n int, e StakingEntry) {
 	if n < 1 || n > 255 {
 		panic(fmt.Sprintf("SetStakingEntryForTest: delegated account %d out of 1..255", n))
@@ -183,7 +184,7 @@ func CheckInvariantsForTest() error {
 	for n := 1; n < 256; n++ {
 		var total int64
 		var count uint32
-		for key, b := range liveStaking.records(liveStaking.rows, TypeStakingEntry, []byte{byte(n)}) {
+		for key, b := range liveStaking.records(TypeStakingEntry, []byte{byte(n)}) {
 			addr := [20]byte([]byte(key[1:]))
 			e := decoded(DecodeStakingEntry(addr, b))
 			if err := entryRefusal(e); err != nil {
@@ -206,7 +207,11 @@ func CheckInvariantsForTest() error {
 func PoolCountForTest() int {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
-	return len(dexState.rows[TypeDexPool])
+	n := 0
+	for range dexState.records(TypeDexPool, nil) {
+		n++
+	}
+	return n
 }
 
 func EnableAssertsForTest() { assertBalances = true }
@@ -220,8 +225,8 @@ func rebuildStakingGroupForTest(n int) {
 	d := liveStaking.delegated[n]
 	d.Total, d.Stakers, d.Schedule = 0, 0, nil
 	var h int64
-	entries := make([]StakingEntry, 0, len(liveStaking.stakers[n]))
-	for key, b := range liveStaking.records(liveStaking.rows, TypeStakingEntry, []byte{byte(n)}) {
+	entries := make([]StakingEntry, 0, 0)
+	for key, b := range liveStaking.records(TypeStakingEntry, []byte{byte(n)}) {
 		addr := [20]byte([]byte(key[1:]))
 		e := decoded(DecodeStakingEntry(addr, b))
 		entries = append(entries, e)
@@ -246,44 +251,123 @@ func StakingWritesForTest() (delegated, entries uint64) {
 	return liveStaking.delegatedWrites, liveStaking.entryWrites
 }
 
-func UseStoreImplForTest(kv KV) func() { return useStoreImplForTest(kv) }
-
-// NativeMapBytesForTest encodes the transitional reference implementation,
-// including its local indexes, to compare it with the native store.
-func NativeMapBytesForTest() []byte {
-	stakingRWMutex.RLock()
-	defer stakingRWMutex.RUnlock()
-	accountsRWMutex.RLock()
-	defer accountsRWMutex.RUnlock()
-	dexRWMutex.RLock()
-	defer dexRWMutex.RUnlock()
-	rows := familyRecords{}
-	for _, group := range []familyRecords{nativeAccounts.rows, liveStaking.rows, dexState.rows} {
-		group.ordered(func(t byte, k string, v []byte) { rows.put(t, k, v) })
+func BindStoreForTest(kv KV) func() {
+	if kv == nil {
+		panic("native store missing")
 	}
-	for _, idx := range []struct {
-		t byte
-		q *dueIndex
-	}{{TypePolicyDueIndex, &nativeAccounts.policyDue}, {TypeBindExpiryIndex, &nativeAccounts.bindExpiry}} {
-		for _, k := range idx.q.keys {
-			rows.put(idx.t, k, IndexValue())
+	stakingRWMutex.Lock()
+	accountsRWMutex.Lock()
+	dexRWMutex.Lock()
+	a, s, d := nativeAccounts, liveStaking, dexState
+	touched, before := operatorTouched, stakersBefore
+	setStoreLocked(kv)
+	dexRWMutex.Unlock()
+	accountsRWMutex.Unlock()
+	stakingRWMutex.Unlock()
+	restore := func() {
+		stakingRWMutex.Lock()
+		accountsRWMutex.Lock()
+		dexRWMutex.Lock()
+		nativeAccounts, liveStaking, dexState = a, s, d
+		operatorTouched, stakersBefore = touched, before
+		BumpStakingGeneration()
+		dexRWMutex.Unlock()
+		accountsRWMutex.Unlock()
+		stakingRWMutex.Unlock()
+	}
+	defer func() {
+		if fault := recover(); fault != nil {
+			restore()
+			panic(fault)
 		}
-	}
-	for _, idx := range []struct {
-		t byte
-		q *orderedIndex
-	}{{TypeYoungLockIndex, &liveStaking.young}, {TypeOperatorCandidateIndex, &liveStaking.candidates}, {TypePacingExpiryIndex, &liveStaking.pacing}} {
-		idx.q.from("", func(k string) bool { rows.put(idx.t, k, IndexValue()); return true })
-	}
-	return encodeFamilySnapshot(rows)
+	}()
+	ReloadMirrors()
+	return restore
 }
-func NativeStoreBytesForTest(kv KV) []byte {
+
+var testRecordTypes = []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex}
+
+func usableTestStore() KV {
+	kv := nativeAccounts.kv
+	if kv == nil {
+		return nil
+	}
+	// A fixture can finish by closing its temporary RocksDB. The following
+	// isolated fixture starts with a fresh memory store in that case.
+	_, _, err := kv.Scan(TypeAccount, nil, nil, 1)
+	if err != nil && (strings.Contains(err.Error(), "database is closed") || strings.Contains(err.Error(), "broken by a failed write")) {
+		return nil
+	}
+	if err != nil {
+		raiseStorageFault(err)
+	}
+	return kv
+}
+
+// NativeRecordsForTest returns a deterministic dump of all native records.
+func NativeRecordsForTest() []byte {
+	return encodeFamilySnapshot(testRecords(nativeAccounts.kv))
+}
+
+func testRecords(kv KV) familyRecords {
 	rows := familyRecords{}
-	store := recordStore{kv: kv}
-	for _, typ := range []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex} {
-		for k, v := range store.records(nil, typ, nil) {
+	for _, typ := range testRecordTypes {
+		for k, v := range (recordStore{kv: kv}).records(typ, nil) {
 			rows.put(typ, k, v)
 		}
 	}
-	return encodeFamilySnapshot(rows)
+	return rows
+}
+func removeTestRows(kv KV, typ byte) {
+	for k := range (recordStore{kv: kv}).records(typ, nil) {
+		if err := kv.Delete(typ, []byte(k)); err != nil {
+			raiseStorageFault(err)
+		}
+	}
+}
+func restoreTestRows(kv KV, rows familyRecords) {
+	for _, typ := range testRecordTypes {
+		removeTestRows(kv, typ)
+	}
+	rows.ordered(func(t byte, k string, v []byte) {
+		if err := kv.Put(t, []byte(k), v); err != nil {
+			raiseStorageFault(err)
+		}
+	})
+}
+
+func StoreViewInputsForTest(height int64) error { return database.MainDB.Put(ViewInputsPut(height)) }
+
+func deleteViewKeys(keys [][]byte) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	batch := database.NewBatch()
+	for _, k := range keys {
+		batch.Delete(k)
+	}
+	return database.MainDB.CommitBatch(batch)
+}
+
+func PruneViewInputsForTest(height int64) error {
+	keys, err := ViewInputsPrune(height, 64)
+	if err != nil {
+		return err
+	}
+	return deleteViewKeys(keys)
+}
+
+func RemoveViewInputsAboveForTest(height int64) error {
+	for {
+		keys, err := database.MainDB.KeysAfter(common.NativeViewDBPrefix[:], ViewInputsKey(height), 64)
+		if err != nil {
+			return err
+		}
+		if err = deleteViewKeys(keys); err != nil {
+			return err
+		}
+		if len(keys) < 64 {
+			return nil
+		}
+	}
 }

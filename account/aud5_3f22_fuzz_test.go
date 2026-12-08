@@ -18,7 +18,7 @@ func FuzzNativeTreeAgainstReference(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer account.UseStoreImplForTest(s.Native())()
+		defer account.BindStoreForTest(s.Native())()
 		want := map[common.Hash]common.Hash{}
 		var token [20]byte
 		for i := 1; i < len(seq); i += 2 {

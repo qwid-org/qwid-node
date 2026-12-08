@@ -64,12 +64,12 @@ func evmContract(t *testing.T, marker byte, n int) common.Address {
 // reads no slot (ES) and no storage-tree node (EN).
 func TestStartUpReadsO1(t *testing.T) {
 	switchDB(t)
-	storeNative(t, 0)
+
 	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}
 	evmContract(t, 1, 100_000)
-	storeNative(t, 1)
+
 	if err := PersistState(1); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +79,8 @@ func TestStartUpReadsO1(t *testing.T) {
 	database.MainDB, testEVMBackend = nil, func() stateDB.Backend { return cb }
 	InitStateDB()
 	database.MainDB, testEVMBackend = savedDB, savedHook
-	if cb.gets > 4 || cb.lists != 0 {
-		t.Fatalf("InitStateDB: %d reads, %d listings (%v), want at most 4 and none", cb.gets, cb.lists, cb.byPrefix)
+	if cb.gets > 261 || cb.lists != 0 {
+		t.Fatalf("InitStateDB: %d reads, %d listings (%v), want at most 261 and none", cb.gets, cb.lists, cb.byPrefix)
 	}
 	if State.Height() != 1 {
 		t.Fatalf("E = %d, want 1", State.Height())
@@ -90,11 +90,11 @@ func TestStartUpReadsO1(t *testing.T) {
 	if err := CanRewindState(1); err != nil {
 		t.Fatal(err)
 	}
-	root, err := EVMRootAt(1)
+	_, err := StateRootAt(1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyStateCommitWithEVMRoot(1, root); err != nil {
+	if err := VerifyStateCommit(1); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range [][2]byte{common.EVMSlotDBPrefix, common.EVMStorageNodeDBPrefix} {
@@ -112,12 +112,12 @@ func TestStartUpReadsO1(t *testing.T) {
 // every slot.
 func TestStateDumpListsChangedKeys(t *testing.T) {
 	switchDB(t)
-	storeNative(t, 0)
+
 	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}
 	a := evmContract(t, 2, 50)
-	storeNative(t, 1)
+
 	if err := PersistState(1); err != nil {
 		t.Fatal(err)
 	}

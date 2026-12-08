@@ -16,7 +16,7 @@ func TestNativeOpsMatchReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	kv := s.Native()
-	defer account.UseStoreImplForTest(kv)()
+	defer account.BindStoreForTest(kv)()
 	check := func() {
 		t.Helper()
 		pairs := map[common.Hash]common.Hash{}
@@ -38,27 +38,7 @@ func TestNativeOpsMatchReference(t *testing.T) {
 	r := rand.New(rand.NewSource(3222))
 	height := int64(0)
 	for i := 1; i <= 10000; i++ {
-		a := [20]byte{byte(1 + r.Intn(32))}
-		n := 1 + r.Intn(8)
-		z := int64(r.Intn(1000))
-		switch r.Intn(6) {
-		case 0:
-			account.SetBalance(a, z)
-		case 1:
-			account.SetStakingEntryForTest(n, account.StakingEntry{Staker: a, Stake: z})
-		case 2:
-			if err := account.SetRandCommit(n, [32]byte{a[0]}, int64(i)); err != nil {
-				t.Fatal(err)
-			}
-		case 3:
-			account.SetPool(a, account.Pool{CoinPool: z, TokenPool: z, TotalShares: z})
-		case 4:
-			account.SetShares([20]byte{byte(n)}, a, z)
-		case 5:
-			if err := account.CreditReward(n, a, z, int64(i)); err != nil {
-				t.Fatal(err)
-			}
-		}
+		applyGeneratedChange(t, r, int64(i))
 		if r.Intn(197) == 0 {
 			check()
 		}

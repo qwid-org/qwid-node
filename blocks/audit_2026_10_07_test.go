@@ -55,8 +55,8 @@ func TestPrecompileErrorsAreExecutionErrors(t *testing.T) {
 // paid); the block stays valid.
 func TestUnexecutableDexOrderDoesNotInvalidateBlock(t *testing.T) {
 	k := registeredStageBKey(t)
-	fund(k.addr)
 	InitStateDB()
+	fund(k.addr)
 	last := parentAt(t, 99)
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: 1},

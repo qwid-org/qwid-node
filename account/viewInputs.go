@@ -83,8 +83,6 @@ func ViewInputsPut(height int64) (key, value []byte) {
 	return ViewInputsKey(height), EncodeViewInputs(nativeAccounts.supplyTotals(), &liveStaking.delegated, height)
 }
 
-func StoreViewInputs(height int64) error { return database.MainDB.Put(ViewInputsPut(height)) }
-
 func ViewInputsPrune(height int64, limit int) ([][]byte, error) {
 	floor := height - common.NativeViewRetentionBlocks()
 	if floor <= 0 || limit <= 0 {
@@ -103,40 +101,6 @@ func ViewInputsPrune(height int64, limit int) ([][]byte, error) {
 		}
 	}
 	return keys, nil
-}
-
-func deleteViewKeys(keys [][]byte) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	batch := database.NewBatch()
-	for _, k := range keys {
-		batch.Delete(k)
-	}
-	return database.MainDB.CommitBatch(batch)
-}
-
-func PruneViewInputs(height int64) error {
-	keys, err := ViewInputsPrune(height, 64)
-	if err != nil {
-		return err
-	}
-	return deleteViewKeys(keys)
-}
-
-func RemoveViewInputsAbove(height int64) error {
-	for {
-		keys, err := database.MainDB.KeysAfter(common.NativeViewDBPrefix[:], ViewInputsKey(height), 64)
-		if err != nil {
-			return err
-		}
-		if err = deleteViewKeys(keys); err != nil {
-			return err
-		}
-		if len(keys) < 64 {
-			return nil
-		}
-	}
 }
 
 func readViewInputs(key []byte) (SupplyTotals, *[256]Delegated, bool) {

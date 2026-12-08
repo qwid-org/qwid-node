@@ -55,7 +55,8 @@ func TestConcurrentRewardCreditsPreserveEveryAmount(t *testing.T) {
 }
 
 func TestStakingFamilySnapshotsDetachValuesAndDeleteDefaultRecords(t *testing.T) {
-	var family stakingFamily
+	UseMemStoreForTest()
+	family := &liveStaking
 	addr := [20]byte{9}
 	d := Delegated{Total: 7, Stakers: 1, Schedule: []HeightAmount{{Height: 10, Amount: 7}}}
 	e := StakingEntry{Stake: 7, Staker: addr, Deposits: []HeightAmount{{Height: 10, Amount: 7}}}
@@ -66,23 +67,18 @@ func TestStakingFamilySnapshotsDetachValuesAndDeleteDefaultRecords(t *testing.T)
 	if family.delegated[2].Schedule[0].Amount != 7 || family.entry(2, addr).Deposits[0].Amount != 7 {
 		t.Fatal("staking records retain caller-owned slices")
 	}
-	b := encodeFamilySnapshot(family.rows)
-	restored, err := decodeStakingFamily(b)
-	if err != nil {
-		t.Fatal(err)
-	}
+	BindStore(family.kv)
+	ReloadMirrors()
+	restored := &liveStaking
 	if got := NewDelegatedView(&restored.delegated, 50).Matured(2); got != 7 {
 		t.Fatalf("matured stake after restore %d", got)
 	}
 	if got := restored.entry(2, addr); got.Staker != addr || got.Stake != 7 || got.Deposits[0].Amount != 7 {
 		t.Fatalf("restored entry %+v", got)
 	}
-	if _, err := decodeStakingFamily(b[:len(b)-1]); err == nil {
-		t.Fatal("accepted a truncated staking snapshot")
-	}
 	restored.putDelegated(2, Delegated{})
 	restored.putEntry(2, StakingEntry{Staker: addr})
-	if len(restored.rows) != 0 || restored.delegated[2].Total != 0 || restored.entry(2, addr).Stake != 0 {
+	if len(testRecords(restored.kv)) != 0 || restored.delegated[2].Total != 0 || restored.entry(2, addr).Stake != 0 {
 		t.Fatal("default staking records survived deletion")
 	}
 }

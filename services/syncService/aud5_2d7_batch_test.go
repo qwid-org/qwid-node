@@ -205,7 +205,7 @@ func TestCrashBeforePersistBatchSyncPath(t *testing.T) {
 	// The sync site's ordering guard: the fatal stop (the handler's recover
 	// ends the message like the process exit would) came after the native
 	// snapshots of the batch end.
-	wiredchain.RequireNativeFirst(t, end, "sync batch end")
+	wiredchain.RequireAtomicPersistFailure(t, end, "sync batch end")
 
 	// The restart: the EVM state reopened, the start-up chain check.
 	savedWallet := wallet.GetActiveWallet()

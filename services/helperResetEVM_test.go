@@ -50,10 +50,6 @@ func storeEVMChain(t *testing.T, top int64, persist func(int64) bool, changes ..
 				setEVMNonce(0xAA, uint64(h))
 			}
 		}
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreViewInputs(h))
-		require.NoError(t, account.StoreDexAccounts(h))
 		storeTestBlock(t, h, 0, 0)
 		if persist(h) {
 			require.NoError(t, blocks.PersistState(h))
@@ -135,13 +131,14 @@ func TestStartUpWalksFromE(t *testing.T) {
 	for above := int64(6); above <= 8; above++ {
 		_, err := blocks.LoadBlock(above)
 		require.Error(t, err, "block %d above E survived the start-up", above)
-		require.False(t, account.AccountsStoredAtHeight(above))
+		_, kept := account.TotalsAt(above)
+		require.False(t, kept)
 	}
 }
 
 // Ruling 2: a native snapshot the target needs that cannot be loaded refuses
 // the rewind before anything is touched; nothing is fatal.
-func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
+func TestRewindRefusedWithoutReadableViewInputs(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	savedFatal := blocks.StateFatal
@@ -173,17 +170,17 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 		name string
 		do   func(t *testing.T)
 	}{
-		{"the DEX snapshot deleted", func(t *testing.T) {
+		{"missing view inputs", func(t *testing.T) {
 			// No DEX snapshot at or below 4: every one from 0 to 4 gone.
 			for h := int64(0); h <= 4; h++ {
-				require.NoError(t, database.MainDB.Delete(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(h)...)))
+				require.NoError(t, database.MainDB.Delete(account.ViewInputsKey(h)))
 			}
 		}},
-		{"the staking snapshot corrupted", func(t *testing.T) {
+		{"corrupt view inputs", func(t *testing.T) {
 			// At every candidate from 0 to 4 (fix round 1, M3: a single
 			// unloadable candidate is skipped for the next one below).
 			for h := int64(0); h <= 4; h++ {
-				key := append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(h)...)
+				key := account.ViewInputsKey(h)
 				require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
 			}
 		}},
@@ -221,37 +218,18 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 	}
 }
 
-// Fix round 1, M2/M3: a candidate whose DEX snapshot is not at exactly its
-// height, or whose staking snapshot is corrupt, is skipped: the rewind lands
-// on the next persist point below, never loads a lower DEX snapshot.
-func TestRewindSkipsACandidateWhoseSnapshotsDoNotLoad(t *testing.T) {
+func TestRewindSkipsCandidateWithoutViewInputs(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	savedHeight := common.GetHeight()
 	defer common.SetHeight(savedHeight)
-	for _, c := range []struct {
-		name    string
-		corrupt func(t *testing.T)
-	}{
-		{"no DEX snapshot at the target", func(t *testing.T) {
-			require.NoError(t, database.MainDB.Delete(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(5)...)))
-		}},
-		{"a corrupt staking shard at the target", func(t *testing.T) {
-			key := append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(5)...)
-			require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			withTempDB(t)
-			storeEVMChain(t, 10, func(int64) bool { return true }, 3, 7)
-			common.SetHeight(10)
-			c.corrupt(t)
-			require.Error(t, account.CheckSnapshotsLoadable(5))
-			ResetAccountsAndBlocksSync(5)
-			require.Equal(t, int64(4), common.GetHeight())
-			require.NoError(t, blocks.VerifyStateCommit(4))
-		})
-	}
+	withTempDB(t)
+	storeEVMChain(t, 10, func(int64) bool { return true }, 3, 7)
+	common.SetHeight(10)
+	require.NoError(t, database.MainDB.Delete(account.ViewInputsKey(5)))
+	ResetAccountsAndBlocksSync(5)
+	require.Equal(t, int64(4), common.GetHeight())
+	require.NoError(t, blocks.VerifyStateCommit(4))
 }
 
 // Fix round 1, M1: a stop between storing block 0 and the genesis persist

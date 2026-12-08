@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -14,22 +15,33 @@ import (
 // DEX snapshot AT 0 and the EVM persist batch with SC+0, so a rewind to 0
 // needs neither the DEX fallback nor cmd/mining's fresh-database writes
 // (openNodeState does not make them).
-func TestGenesisStoresDexSnapshotAtZero(t *testing.T) {
+func TestGenesisPersistsSC0AndNW0(t *testing.T) {
 	TestGenesisProcedureEndToEnd(t) // block 0 created by InitGenesis on a temp database
 
 	for _, k := range [][]byte{
-		append(common.DexAccountsDBPrefix[:], common.GetByteInt64(0)...),
+		account.ViewInputsKey(0),
 		append(common.StateCommitDBPrefix[:], common.GetByteInt64(0)...),
 	} {
 		if _, found, err := database.MainDB.GetOptional(k); err != nil || !found {
 			t.Fatalf("genesis did not store %x (%v)", k[:2], err)
 		}
 	}
-	if err := account.LoadDexAccounts(0); err != nil {
-		t.Fatal(err)
-	}
 	if err := blocks.VerifyStateCommit(0); err != nil {
 		t.Fatal(err)
+	}
+
+	stored, err := database.MainDB.Get(account.ViewInputsKey(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals, _, err := account.DecodeViewInputs(stored)
+	_, expected := account.ViewInputsPut(0)
+	if err != nil || totals != account.Totals() || !bytes.Equal(stored, expected) {
+		t.Fatalf("genesis view inputs differ from live genesis: totals %+v, error %v", totals, err)
+	}
+	block, err := blocks.LoadBlock(0)
+	if err != nil || totals.Balances+totals.Staked+totals.Rewards+block.BlockFee != block.GetBlockSupply() {
+		t.Fatalf("genesis supply differs from view inputs: totals %+v, error %v", totals, err)
 	}
 
 	fatal := 0

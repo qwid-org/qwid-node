@@ -34,6 +34,7 @@ func lockVoidChain(t *testing.T, brk int64) (o, p, q common.Address) {
 	t.Helper()
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestAccounts()
 	initTestStaking()
 	o, p, q = testAddress(0xD1), testAddress(0xD2), testAddress(0xD3)
@@ -101,10 +102,7 @@ func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
 func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
 	const brk = int64(1000)
 	lockVoidChain(t, brk)
-	if err := account.StoreAccounts(brk - 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreStakingAccounts(brk - 1); err != nil {
+	if err := PersistState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
 	root := func() common.Hash {
@@ -122,10 +120,7 @@ func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
 	if broken == unbroken {
 		t.Fatal("setup: the break changed nothing")
 	}
-	if err := account.LoadAccounts(brk - 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.LoadStakingAccounts(brk - 1); err != nil {
+	if err := RewindState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
 	if root() != unbroken {

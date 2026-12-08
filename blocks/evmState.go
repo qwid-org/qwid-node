@@ -22,6 +22,9 @@ import (
 // back. Test with errors.Is.
 var ErrLocalStorage = errors.New("local storage fault")
 
+// ErrStateCommitMismatch means the stored marker conflicts with the journal roots.
+var ErrStateCommitMismatch = errors.New("state commit marker disagrees with durable roots")
+
 // storageErrorOf reports whether a recovered panic value is a failed state
 // read (stateDB.StorageError).
 func storageErrorOf(r any) (stateDB.StorageError, bool) {
@@ -47,11 +50,7 @@ var StateFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
 const StateFatalStep = " - restart the node; if the same stop repeats, stop it and run `go run ./cmd/checkEVMState`: " +
 	"exit 2 (corruption) means delete the blockchain database (never the wallets) and resync"
 
-// PersistState makes height a persist point (design sec. 5): holding
-// StateMutex exclusively it computes the state root of height and writes the
-// EVM store's batch with SC+height in it. It is the LAST write of a persist
-// point, after the accounts, staking and DEX snapshots of height. Height must
-// lie above the store's E.
+// PersistState atomically commits both trees, the historical view inputs and the final SC marker.
 func PersistState(height int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
@@ -60,9 +59,6 @@ func PersistState(height int64) error {
 		return fmt.Errorf("state root of %d: %w", height, err)
 	}
 	commit := stateDB.KV{Key: stateCommitKey(height), Value: root.GetBytes()}
-	if !account.UsesStore() {
-		return State.Persist(height, []stateDB.KV{commit}, nil)
-	}
 	k, v := account.ViewInputsPut(height)
 	deletes, err := account.ViewInputsPrune(height, 64)
 	if err != nil {
@@ -71,15 +67,7 @@ func PersistState(height int64) error {
 	return State.Persist(height, []stateDB.KV{{Key: k, Value: v}, commit}, deletes)
 }
 
-// PersistStateOrDie is PersistState whose failure stops the node: the
-// native snapshots of height are already written, and nothing of a later
-// height may be written ahead of the EVM state (R5). On restart the height
-// has no SC and start-up falls back to the store's E.
-//
-// After a successful persist it prunes the key-registry journal (PJ) up to
-// the EVM journal floor F, which the persist may have moved (AUD5-3B-8): no
-// rewind targets a height below F, so no entry at or below it is read
-// again. A pruning failure is only logged; the next persist point retries.
+// PersistStateOrDie stops the node if the state batch fails.
 func PersistStateOrDie(height int64) {
 	if err := PersistState(height); err != nil {
 		StateFatal(fmt.Sprintf("FATAL: persisting the state at height %d failed: %v", height, err) + StateFatalStep)
@@ -99,27 +87,13 @@ func PersistStateOrDie(height int64) {
 // reach target, a record that does not decode) and when SC+target does not
 // exist. To decide many heights use StateRewindTargets: one walk for all.
 func CanRewindState(target int64) error {
-	if account.UsesStore() {
-		w, err := NewStateRewindTargets()
-		if err != nil {
-			return err
-		}
-		_, err = w.Check(target)
+	w, err := NewStateRewindTargets()
+	if err != nil {
 		return err
 	}
-	StateMutex.Lock()
-	defer StateMutex.Unlock()
-	if err := State.CanRewind(target); err != nil {
-		return err
-	}
-	return stateCommitExists(target)
+	return w.Check(target)
 }
 
-// stateCommitExists refuses a target without its SC marker.
-func stateCommitExists(target int64) error {
-	_, err := readStateCommit(target)
-	return err
-}
 func readStateCommit(target int64) (common.Hash, error) {
 	if database.MainDB == nil {
 		return common.Hash{}, fmt.Errorf("rewind to %d: no database", target)
@@ -133,8 +107,11 @@ func readStateCommit(target int64) (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
 	}
-	if !found || len(v) != common.HashLength {
+	if !found {
 		return common.Hash{}, fmt.Errorf("%w: height %d has no state commit marker", stateDB.ErrRewindRefused, target)
+	}
+	if len(v) != common.HashLength {
+		return common.Hash{}, fmt.Errorf("%w at height %d: marker has %d bytes", ErrStateCommitMismatch, target, len(v))
 	}
 	return common.GetHashFromBytes(v), nil
 }
@@ -158,35 +135,25 @@ func NewStateRewindTargets() (*StateRewindTargets, error) {
 	return &StateRewindTargets{w: w}, nil
 }
 
-// Check is CanRewindState(target) and EVMRootAt(target) in one: the
-// refusals of both, and the evmRoot of target. Reads only.
-func (t *StateRewindTargets) Check(target int64) (common.Hash, error) {
+// Check verifies the journal roots against the commit marker without changing state.
+func (t *StateRewindTargets) Check(target int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	root, native, err := t.w.Check(target)
+	evm, native, err := t.w.Check(target)
 	if err != nil {
-		return common.Hash{}, err
+		return err
 	}
 	want, err := readStateCommit(target)
 	if err != nil {
-		return common.Hash{}, err
+		return err
 	}
-	if account.UsesStore() {
-		root = StateRootOf(native, root)
-		if want != root {
-			return common.Hash{}, fmt.Errorf("%w: state root differs from SC at height %d", stateDB.ErrRewindRefused, target)
-		}
+	if root := StateRootOf(native, evm); want != root {
+		return fmt.Errorf("%w at height %d: SC %x, computed %x", ErrStateCommitMismatch, target, want, root)
 	}
-	return root, nil
+	return nil
 }
 
-// RewindState rewinds the EVM state to target (design sec. 6, B). The
-// caller has loaded the native state of target. No transaction journal is
-// replayed: the overlay is discarded and rebuilt from the undo records, the
-// recomputed state root over the loaded native state must equal SC+target,
-// and one batch writes the rewind, deleting the SC markers of the undone
-// heights. Every error leaves the database at the old E; the caller treats
-// it as fatal (R1).
+// RewindState restores both roots, verifies SC and reloads the mirrors. The caller holds BlockMutex.
 func RewindState(target int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
@@ -194,7 +161,7 @@ func RewindState(target int64) error {
 	fail := func(err error) error { return &StateRewindError{From: e, Target: target, err: err} }
 	// A failed live block or an unfinished sync batch can leave dirty changes
 	// above E. The durable parent already holds both trees and its SC marker.
-	if account.UsesStore() && target == e {
+	if target == e {
 		evm, native, err := State.RootAt(e)
 		if err != nil {
 			return fail(err)
@@ -219,13 +186,6 @@ func RewindState(target int64) error {
 		return fail(fmt.Errorf("rewind of the state from %d to %d: %w", e, target, err))
 	}
 	root := StateRootOf(nativeRoot, evmRoot)
-	if !account.UsesStore() {
-		root, err = computeStateRootLocked()
-	}
-	if err != nil {
-		_ = State.Discard()
-		return fail(fmt.Errorf("rewind from %d to %d: %w", e, target, err))
-	}
 	want, err := database.MainDB.Get(stateCommitKey(target))
 	if err != nil || !bytes.Equal(want, root.GetBytes()) {
 		_ = State.Discard()
@@ -235,17 +195,13 @@ func RewindState(target int64) error {
 	deletes := make([][]byte, 0, len(undone))
 	for _, h := range undone {
 		deletes = append(deletes, stateCommitKey(h))
-		if account.UsesStore() {
-			deletes = append(deletes, account.ViewInputsKey(h))
-		}
+		deletes = append(deletes, account.ViewInputsKey(h))
 	}
 	if err := State.CommitRewind(target, deletes); err != nil {
 		return fail(fmt.Errorf("rewind from %d to %d (evmRoot %x): %w", e, target, evmRoot.GetBytes(), err))
 	}
-	if account.UsesStore() {
-		if err := GuardLocalFault(account.ReloadMirrors); err != nil {
-			return fail(err)
-		}
+	if err := GuardLocalFault(account.ReloadMirrors); err != nil {
+		return fail(err)
 	}
 	return nil
 }
@@ -262,14 +218,6 @@ type StateRewindError struct {
 
 func (e *StateRewindError) Error() string { return e.err.Error() }
 func (e *StateRewindError) Unwrap() error { return e.err }
-
-// EVMRootAt is the evmRoot the store holds for the persist point height.
-func EVMRootAt(height int64) (common.Hash, error) {
-	StateMutex.Lock()
-	defer StateMutex.Unlock()
-	root, _, err := State.RootAt(height)
-	return root, err
-}
 
 // StateRootAt returns the committed state root at a persist point.
 func StateRootAt(h int64) (common.Hash, error) {

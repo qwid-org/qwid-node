@@ -41,6 +41,7 @@ func policyState(t *testing.T) {
 	t.Helper()
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestAccounts()
 	initTestStaking()
 }
@@ -486,10 +487,7 @@ func TestSchemeBreakBoundaryIsTheSameForCommitmentsPoliciesAndOperators(t *testi
 func TestPolicyVoidRewindsAndReapplies(t *testing.T) {
 	const brk = int64(100_000)
 	_, young, _ := policyAccounts(t, brk)
-	if err := account.StoreAccounts(brk - 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreStakingAccounts(brk - 1); err != nil {
+	if err := PersistState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
 	root := func() common.Hash {
@@ -508,10 +506,7 @@ func TestPolicyVoidRewindsAndReapplies(t *testing.T) {
 		t.Fatal("setup: the break changed nothing")
 	}
 	for _, again := range []bool{false, true} {
-		if err := account.LoadAccounts(brk - 1); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.LoadStakingAccounts(brk - 1); err != nil {
+		if err := RewindState(brk - 1); err != nil {
 			t.Fatal(err)
 		}
 		if root() != before {

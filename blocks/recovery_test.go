@@ -22,6 +22,8 @@ func rootNow(t *testing.T) common.Hash {
 }
 
 func TestStateRootCoversRecoveryState(t *testing.T) {
+	withBalanceTestDB(t)
+	InitStateDB()
 	a := testAddress(0x31)
 	account.ResetStateForTest()
 	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1})

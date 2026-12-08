@@ -180,7 +180,7 @@ func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
 	applyOperatorChanges(100)
 	d := common.OperatorChangeDelayBlocks
 	snapAt := 100 + d - 20
-	if err := account.StoreViewInputs(snapAt); err != nil {
+	if err := account.StoreViewInputsForTest(snapAt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -209,6 +209,7 @@ func TestForkGateSnapshotBelowAPromotion(t *testing.T) {
 func TestStateRootCoversTheStoredOperator(t *testing.T) {
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestAccounts()
 	initTestStaking()
 	a := testAddress(0xC1)
@@ -367,6 +368,7 @@ func TestBlockProducerAcrossAPromotion(t *testing.T) {
 func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
@@ -381,7 +383,7 @@ func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 	}
 	applyOperatorChanges(r)
 	brk := r + common.OperatorChangeDelayBlocks - 1
-	if err := account.StoreStakingAccounts(brk - 1); err != nil {
+	if err := PersistState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
 	primary, spare := liveCfg(t)
@@ -398,7 +400,7 @@ func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 		t.Fatal("the old operator does not operate the block after the break")
 	}
 
-	if err := account.LoadStakingAccounts(brk - 1); err != nil {
+	if err := RewindState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
 	wantStoredOperators(t, "after the rewind", a, b, r)
@@ -412,6 +414,7 @@ func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 func TestStateRootCoversTheAccountsRandaoCommitment(t *testing.T) {
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestAccounts()
 	initTestStaking()
 	staker := testAddress(0xC1)

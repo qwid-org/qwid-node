@@ -30,15 +30,8 @@ type StakingAccount struct {
 	// OperationalSince is the containing block's timestamp (Unix seconds) of
 	// the first operator signal. It is consensus data used to resolve equal
 	// operator stakes according to the whitepaper's "fastest signal" rule.
-	OperationalSince int64                     `json:"operational_since,omitempty"`
-	LastStakeHeight  int64                     `json:"last_stake_height,omitempty"`
-	StakingDetails   map[int64][]StakingDetail `json:"staking_details,omitempty"` // block number as key of map
-}
-
-type StakingDetail struct {
-	Amount      int64 `json:"amount"`
-	Reward      int64 `json:"reward"`
-	LastUpdated int64 `json:"last_updated"`
+	OperationalSince int64 `json:"operational_since,omitempty"`
+	LastStakeHeight  int64 `json:"last_stake_height,omitempty"`
 }
 
 func GetLockedAmount(accb []byte, height int64, delegatedAccount int) (int64, error) {
@@ -614,7 +607,7 @@ func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 	d := &liveStaking.delegated[n]
 	op := d.operatorAt(height)
 	var accs []Account
-	for key, b := range liveStaking.records(liveStaking.rows, TypeStakingEntry, []byte{byte(n)}) {
+	for key, b := range liveStaking.records(TypeStakingEntry, []byte{byte(n)}) {
 		addr := [20]byte([]byte(key[1:]))
 		e := decoded(DecodeStakingEntry(addr, b))
 		accs = append(accs, newAccount(addr, e.Stake))

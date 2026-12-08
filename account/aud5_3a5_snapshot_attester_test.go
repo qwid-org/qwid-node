@@ -29,7 +29,7 @@ func TestSnapshotIsAttesterMatchesLive(t *testing.T) {
 	stake(under, common.MinStakingForAttester-1, 100, 201)
 	const at = int64(300)
 	stake(young, common.MinStakingForAttester, at-1, 202) // not matured at at+1
-	if err := StoreViewInputs(at); err != nil {
+	if err := StoreViewInputsForTest(at); err != nil {
 		t.Fatal(err)
 	}
 

@@ -26,28 +26,15 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 
 func scanStakersLocked(n int, after [20]byte, limit int) []StakingEntry {
 	var entries []StakingEntry
-	if liveStaking.kv != nil {
-		var cursor []byte
-		if after != ([20]byte{}) {
-			cursor = KeyStakingEntry(n, after)
-		}
-		keys, values := liveStaking.page(TypeStakingEntry, []byte{byte(n)}, cursor, limit)
-		for i, key := range keys {
-			entries = append(entries, decoded(DecodeStakingEntry([20]byte(key[1:]), values[i])))
-		}
-		return entries
+
+	var cursor []byte
+	if after != ([20]byte{}) {
+		cursor = KeyStakingEntry(n, after)
 	}
-	start := string(KeyStakingEntry(n, after))
-	liveStaking.positions.from(start, func(k string) bool {
-		if int(k[0]) != n {
-			return false
-		}
-		if k == start && after != ([20]byte{}) {
-			return true
-		}
-		entries = append(entries, liveStaking.entry(n, [20]byte([]byte(k[1:]))))
-		return len(entries) < limit
-	})
+	keys, values := liveStaking.page(TypeStakingEntry, []byte{byte(n)}, cursor, limit)
+	for i, key := range keys {
+		entries = append(entries, decoded(DecodeStakingEntry([20]byte(key[1:]), values[i])))
+	}
 	return entries
 }
 
@@ -203,4 +190,79 @@ func DelegatedAccounts() [256]Delegated {
 		records[i] = delegatedLocked(i)
 	}
 	return records
+}
+
+func getStakingAccountByAddressBytes(address []byte, delegatedAccount int) StakingAccount {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	// AC-M2: bounds-check the delegated account index (0..255) before indexing
+	// the fixed-size array, so an invalid index returns empty instead of panicking.
+	if delegatedAccount < 0 || delegatedAccount >= len(liveStaking.delegated) {
+		return StakingAccount{}
+	}
+	addrb := [common.AddressLength]byte{}
+	copy(addrb[:], address[:common.AddressLength])
+	sa, _ := liveStaking.position(delegatedAccount, addrb)
+	return sa
+}
+
+func GetStakedInAllDelegatedAccounts() int64 {
+	return Totals().Staked
+}
+
+const MaxActiveStakingNodes = 128
+
+// IsTop128StakingNode reports whether operator operates an eligible delegated
+// account for the block at height (OperatorAt), in the current staking state:
+// at least MinStakingForNode, an operator, ranked in the top 128. Equal
+// delegated totals are ordered by the block time at which the current total
+// was established; equal seconds are finally ordered by delegated-account ID
+// (DelegatedView). A reader asking more than one question of one height
+// builds a LiveView once instead.
+func IsTop128StakingNode(delegatedAccount int, operator common.Address, height int64) bool {
+	return LiveView(height).IsTop128StakingNode(delegatedAccount, operator)
+}
+
+// GetStakedInEligibleDelegatedAccounts is the stake that can vote in the
+// block at height: the sum over the delegated accounts IsTop128StakingNode
+// admits (at least MinStakingForNode, an operator, ranked in the top 128).
+// Every consensus threshold - price, scheme pause, replacement and un-pause -
+// divides by it, because only these accounts can sign nonces. Dividing by all
+// staked coins instead counted every coin staked below the node minimum or
+// outside the top 128 as a permanent vote against: with 40% of the stake
+// there, two thirds could never be reached, so a paused scheme could be
+// neither replaced nor un-paused.
+func GetStakedInEligibleDelegatedAccounts(height int64) int64 {
+	return LiveView(height).EligibleStake()
+}
+
+// IsEligibleDelegatedAccount reports whether delegated account id can vote
+// in the block at height at all, whoever operates it.
+func IsEligibleDelegatedAccount(id int, height int64) bool {
+	return LiveView(height).IsEligible(id)
+}
+
+// IsAttester reports whether operator may attest for delegatedAccount in a
+// block at height (docs/SPEC_attestation_difficulty.md): it operates the
+// account for that block (OperatorAt - the same stored operator and delay as
+// producers), the account cannot produce (IsTop128StakingNode would admit
+// it), and it holds at least MinStakingForAttester, matured over
+// MinNumberOfBlocksInStake blocks - an account funded just before a payout
+// cannot attest in it. Read against the staking state of the block's parent.
+func IsAttester(delegatedAccount int, operator common.Address, height int64) bool {
+	return LiveView(height).IsAttester(delegatedAccount, operator)
+}
+
+// OperatorOf is the operator of delegatedAccount for the block at
+// height (OperatorAt), for readers such as RPC VALS; ok is false when it has
+// none.
+func OperatorOf(delegatedAccount int, height int64) ([common.AddressLength]byte, bool) {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	var none [common.AddressLength]byte
+	if delegatedAccount <= 0 || delegatedAccount >= len(liveStaking.delegated) {
+		return none, false
+	}
+	op := liveStaking.delegated[delegatedAccount].operatorAt(height)
+	return op, op != none
 }

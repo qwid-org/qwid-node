@@ -16,8 +16,8 @@ import (
 // contract that is not a registered token; execution would skip it.
 func TestDexOrderForUnregisteredContractRefusedAtAdmission(t *testing.T) {
 	sender := admitAddr(0x51)
-	withAdmissionState(t, map[common.Address]int64{sender: 1_000_000_000_000})
 	blocks.InitStateDB()
+	withAdmissionState(t, map[common.Address]int64{sender: 1_000_000_000_000})
 	token := admitAddr(0x52)
 	order := func(nonce int64) transactionsDefinition.Transaction {
 		tx := transactionsDefinition.Transaction{

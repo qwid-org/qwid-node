@@ -33,7 +33,7 @@ func TestStartupReadsBoundedKeySet(t *testing.T) {
 	reads := new(startupReads)
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { reads.Backend = b; return reads })()
 	InitStateDB()
-	defer account.UseStoreImplForTest(State.Native())()
+	defer account.BindStoreForTest(State.Native())()
 	a := [20]byte{1}
 	account.SetBalance(a, 75)
 	account.SetStakingEntryForTest(7, account.StakingEntry{Staker: a, Stake: 200})

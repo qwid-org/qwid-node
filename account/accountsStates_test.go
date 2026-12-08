@@ -8,61 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestAccountsTypeMarshalUnmarshal(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-
-	t.Run("marshal and unmarshal empty accounts", func(t *testing.T) {
-		original := AccountsType{
-			AllAccounts: make(map[[common.AddressLength]byte]Account),
-			Height:      100,
-		}
-
-		data := original.Marshal()
-		assert.NotEmpty(t, data)
-
-		var restored AccountsType
-		err := restored.Unmarshal(data)
-		assert.NoError(t, err)
-		assert.Zero(t, restored.Height)
-		assert.Equal(t, 0, len(restored.AllAccounts))
-	})
-
-	t.Run("marshal and unmarshal with accounts", func(t *testing.T) {
-		addr1 := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
-		addr2 := [common.AddressLength]byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
-
-		original := AccountsType{
-			AllAccounts: map[[common.AddressLength]byte]Account{
-				addr1: {
-					Balance: 1000000,
-					Address: addr1,
-				},
-				addr2: {
-					Balance: 2000000,
-					Address: addr2,
-				},
-			},
-			Height: 200,
-		}
-
-		data := original.Marshal()
-		var restored AccountsType
-		err := restored.Unmarshal(data)
-		assert.NoError(t, err)
-		assert.Zero(t, restored.Height)
-		assert.Equal(t, 2, len(restored.AllAccounts))
-	})
-
-	t.Run("unmarshal with insufficient data", func(t *testing.T) {
-		var at AccountsType
-		err := at.Unmarshal([]byte{1, 2, 3})
-		// Should handle gracefully (might panic or error depending on implementation)
-		// Just check it doesn't crash for very short data
-		assert.True(t, err != nil || len(at.AllAccounts) == 0)
-	})
-}
-
 func TestSetBalance(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
@@ -210,9 +155,7 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize
-	accountsRWMutex.Lock()
-	nativeAccounts = accountFamily{}
-	accountsRWMutex.Unlock()
+	UseMemStoreForTest()
 
 	t.Run("concurrent read/write access", func(t *testing.T) {
 		done := make(chan bool, 100)
@@ -234,7 +177,7 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		for i := 0; i < 50; i++ {
 			go func() {
 				accountsRWMutex.RLock()
-				_ = len(nativeAccounts.rows[TypeAccount])
+				_, _ = nativeAccounts.account([20]byte{1})
 				accountsRWMutex.RUnlock()
 				done <- true
 			}()

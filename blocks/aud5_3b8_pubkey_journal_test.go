@@ -423,7 +423,7 @@ func TestPersistPointPrunesJournal(t *testing.T) {
 	}
 	t.Cleanup(func() { pruneJournalAtPersist = saved })
 	msgs := replaceFatal(t)
-	storeNative(t, 3)
+
 	PersistStateOrDie(3)
 	if len(*msgs) != 0 {
 		t.Fatalf("a pruning error stopped the node: %q", *msgs)
@@ -432,7 +432,7 @@ func TestPersistPointPrunesJournal(t *testing.T) {
 		t.Fatalf("prune calls %v, want one with the floor %d", calls, State.JournalFloor())
 	}
 	// A failed persist prunes nothing.
-	storeNative(t, 4)
+
 	restore := database.SetBatchFaultForTest(func(string) database.BatchFault { return database.BatchFaultBeforeWrite })
 	PersistStateOrDie(4)
 	restore()

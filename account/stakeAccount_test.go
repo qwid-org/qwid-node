@@ -20,7 +20,7 @@ func TestStakingAccountMarshalUnmarshal(t *testing.T) {
 		addr := [common.AddressLength]byte{}
 		copy(addr[:], []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
 
-		original := StakingAccount{
+		original := legacyStakingAccount{StakingAccount: StakingAccount{
 			StakedBalance:      1000000,
 			StakingRewards:     50000,
 			LockedAmount:       []int64{},
@@ -28,14 +28,14 @@ func TestStakingAccountMarshalUnmarshal(t *testing.T) {
 			LockedInitBlock:    []int64{},
 			DelegatedAccount:   addr,
 			Address:            addr,
-			OperationalAccount: true,
-			StakingDetails:     make(map[int64][]StakingDetail),
+			OperationalAccount: true},
+			StakingDetails: make(map[int64][]StakingDetail),
 		}
 
 		data := original.Marshal()
 		assert.NotEmpty(t, data)
 
-		var restored StakingAccount
+		var restored legacyStakingAccount
 		err := restored.Unmarshal(data)
 		assert.NoError(t, err)
 		assert.Equal(t, original.StakedBalance, restored.StakedBalance)
@@ -47,7 +47,7 @@ func TestStakingAccountMarshalUnmarshal(t *testing.T) {
 		addr := [common.AddressLength]byte{}
 		copy(addr[:], []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
 
-		original := StakingAccount{
+		original := legacyStakingAccount{StakingAccount: StakingAccount{
 			StakedBalance:      2000000,
 			StakingRewards:     100000,
 			LockedAmount:       []int64{500000, 300000},
@@ -55,12 +55,12 @@ func TestStakingAccountMarshalUnmarshal(t *testing.T) {
 			LockedInitBlock:    []int64{100, 200},
 			DelegatedAccount:   addr,
 			Address:            addr,
-			OperationalAccount: false,
-			StakingDetails:     make(map[int64][]StakingDetail),
+			OperationalAccount: false},
+			StakingDetails: make(map[int64][]StakingDetail),
 		}
 
 		data := original.Marshal()
-		var restored StakingAccount
+		var restored legacyStakingAccount
 		err := restored.Unmarshal(data)
 		assert.NoError(t, err)
 		assert.Equal(t, len(original.LockedAmount), len(restored.LockedAmount))
@@ -69,7 +69,7 @@ func TestStakingAccountMarshalUnmarshal(t *testing.T) {
 
 	t.Run("marshal and unmarshal with staking details", func(t *testing.T) {
 		addr := [common.AddressLength]byte{}
-		original := StakingAccount{
+		original := legacyStakingAccount{StakingAccount: StakingAccount{
 			StakedBalance:      1000000,
 			StakingRewards:     0,
 			LockedAmount:       []int64{},
@@ -77,7 +77,7 @@ func TestStakingAccountMarshalUnmarshal(t *testing.T) {
 			LockedInitBlock:    []int64{},
 			DelegatedAccount:   addr,
 			Address:            addr,
-			OperationalAccount: true,
+			OperationalAccount: true},
 			StakingDetails: map[int64][]StakingDetail{
 				100: {
 					{Amount: 500000, Reward: 0, LastUpdated: 1234567890},
@@ -87,14 +87,14 @@ func TestStakingAccountMarshalUnmarshal(t *testing.T) {
 		}
 
 		data := original.Marshal()
-		var restored StakingAccount
+		var restored legacyStakingAccount
 		err := restored.Unmarshal(data)
 		assert.NoError(t, err)
 		assert.Equal(t, len(original.StakingDetails), len(restored.StakingDetails))
 	})
 
 	t.Run("unmarshal with insufficient data", func(t *testing.T) {
-		var sa StakingAccount
+		var sa legacyStakingAccount
 		err := sa.Unmarshal([]byte{1, 2, 3})
 		assert.Error(t, err)
 	})

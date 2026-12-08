@@ -19,26 +19,9 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
-// canonicalState returns a deterministic byte string describing the current
-// consensus state: every account (sorted by address), every staking account,
-// and every DEX account, each as its own marshal. The map-iteration order of
-// the aggregate Marshal() is not deterministic (no post-state root is
-// committed), so we sort keys here to compare STATE, not wire bytes.
+// canonicalState includes the ordered native records and derived indexes.
 func canonicalState() []byte {
-	var buf bytes.Buffer
-	for _, a := range account.RootAccounts() {
-		buf.Write(a.Address[:])
-		buf.Write(a.ReplyBytes())
-		buf.WriteByte('|')
-	}
-	account.WalkStakingRoot(func(int) {}, func(typ byte, key string, value []byte) {
-		buf.WriteByte(typ)
-		buf.WriteString(key)
-		buf.Write(value)
-	})
-	account.WalkDexRoot(func(n int) { buf.Write(common.GetByteInt64(int64(n))) }, func(typ byte, k string, v []byte) { buf.WriteByte(typ); buf.WriteString(k); buf.Write(v) })
-
-	return buf.Bytes()
+	return account.NativeRecordsForTest()
 }
 
 // resetConsensusState resets the singleton account/DEX/staking maps and the

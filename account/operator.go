@@ -157,9 +157,6 @@ func recordLiveOperatorCandidate(n int, height int64, before *parentStakers) {
 
 // hasPendingOperator: a change is recorded. A change is never recorded at
 // height 0 (genesis is immediate), so PendingSince 0 means none.
-func (t *StakingAccountsType) hasPendingOperator() bool {
-	return t.PendingSince > 0
-}
 
 // PromoteDueOperators runs at the end of the block at height, after
 // RecordTouchedOperatorCandidates: every change recorded at PendingSince with
@@ -235,13 +232,6 @@ func OperatorAt(n int, height int64) common.Address {
 	return common.Address{ByteValue: liveStaking.delegated[n].operatorAt(height)}
 }
 
-func operatorAt(t *StakingAccountsType, height int64) [common.AddressLength]byte {
-	if t.hasPendingOperator() && height >= t.PendingSince+common.OperatorChangeDelayBlocks {
-		return t.PendingOperator
-	}
-	return t.Operator
-}
-
 // PendingOperatorOf is the recorded change of delegated account n - the
 // operator to be and the height of the first block it operates - for
 // display (RPC VALS). ok is false when nothing is pending. The caller holds
@@ -257,39 +247,4 @@ func PendingOperatorOf(n int) (pending [common.AddressLength]byte, effective int
 		return pending, 0, false
 	}
 	return t.PendingOperator, t.PendingSince + common.OperatorChangeDelayBlocks, true
-}
-
-// operatorCandidateOf is the candidate of t at height: the operational staker
-// with the largest OWN stake (StakingAccount.OwnStake: stake locked by a
-// third party does not count), then the earlier OperationalSince, then the
-// smaller address. ok is false when no operational staker holds own stake.
-func operatorCandidateOf(t *StakingAccountsType, height int64) ([common.AddressLength]byte, bool) {
-	var selected [common.AddressLength]byte
-	selectedStake := int64(0)
-	selectedSince := int64(0)
-	for address, staking := range t.AllStakingAccounts {
-		if !staking.OperationalAccount {
-			continue
-		}
-		own := staking.OwnStake(height)
-		if own <= 0 {
-			continue
-		}
-		if own > selectedStake ||
-			(own == selectedStake &&
-				(staking.OperationalSince < selectedSince ||
-					(staking.OperationalSince == selectedSince && bytes.Compare(address[:], selected[:]) < 0))) {
-			selectedStake = own
-			selectedSince = staking.OperationalSince
-			selected = address
-		}
-	}
-	return selected, selectedStake > 0
-}
-
-// holdsOperationalStake: address has an entry in t flagged operational with
-// own stake at height.
-func holdsOperationalStake(t *StakingAccountsType, address [common.AddressLength]byte, height int64) bool {
-	sa, ok := t.AllStakingAccounts[address]
-	return ok && sa.OperationalAccount && sa.OwnStake(height) > 0
 }

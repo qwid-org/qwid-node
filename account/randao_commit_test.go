@@ -40,7 +40,7 @@ func TestRandCommitIsTheDelegatedAccounts(t *testing.T) {
 // the operator fields; an encoding without it decodes with none.
 func TestRandCommitMarshalsWithTheDelegatedAccount(t *testing.T) {
 	at := StakingAccountsType{
-		AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{},
+		AllStakingAccounts: map[[common.AddressLength]byte]legacyStakingAccount{},
 		Operator:           opAddr(1).ByteValue,
 		PendingSince:       77,
 		RandCommit:         testCommit(0xCD),
@@ -70,15 +70,11 @@ func TestRandCommitRestoredByRewind(t *testing.T) {
 	if err := SetRandCommit(9, testCommit(1), 50); err != nil {
 		t.Fatal(err)
 	}
-	if err := StoreStakingAccounts(50); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent := SnapshotStateForTest()
 	if err := SetRandCommit(9, testCommit(2), 51); err != nil {
 		t.Fatal(err)
 	}
-	if err := LoadStakingAccounts(50); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent()
 	if c, h := GetRandCommit(9); c != testCommit(1) || h != 50 {
 		t.Fatalf("after the rewind: %x at %d", c[:1], h)
 	}

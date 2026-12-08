@@ -1,7 +1,6 @@
 package account
 
 import (
-	"fmt"
 	"slices"
 	"sync/atomic"
 
@@ -13,18 +12,17 @@ import (
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
 	recordStore
-	positions, candidates, young, pacing orderedIndex
-	youngStart                           int64
-	delegatedWrites, entryWrites         uint64
-	rows                                 familyRecords
-	stakers                              [256]map[[20]byte]struct{}
-	delegated                            [256]Delegated
+	candidates, young, pacing    orderedIndex
+	youngStart                   int64
+	delegatedWrites, entryWrites uint64
+
+	delegated [256]Delegated
 }
 
 func (f *stakingFamily) putDelegated(n int, d Delegated) {
 	key := string(KeyDelegated(n))
 	b := EncodeDelegated(d)
-	if f.write(&f.rows, TypeDelegated, key, b) {
+	if f.write(TypeDelegated, key, b) {
 		f.delegatedWrites++
 		d.Schedule = slices.Clone(d.Schedule)
 		f.delegated[n] = d
@@ -34,8 +32,8 @@ func (f *stakingFamily) putDelegated(n int, d Delegated) {
 func (f *stakingFamily) putEntry(n int, e StakingEntry) {
 	key := string(KeyStakingEntry(n, e.Staker))
 	value := EncodeStakingEntry(e)
-	previous := f.read(f.rows, TypeStakingEntry, key)
-	if !f.write(&f.rows, TypeStakingEntry, key, value) {
+	previous := f.read(TypeStakingEntry, key)
+	if !f.write(TypeStakingEntry, key, value) {
 		return
 	}
 	if previous != nil {
@@ -43,20 +41,7 @@ func (f *stakingFamily) putEntry(n int, e StakingEntry) {
 	}
 	f.indexEntry(n, e, true)
 	f.entryWrites++
-	if f.kv != nil {
-		return
-	}
-	if (previous == nil) != (value == nil) {
-		f.positions.set([]byte(key), value != nil)
-	}
-	if value == nil {
-		delete(f.stakers[n], e.Staker)
-		return
-	}
-	if f.stakers[n] == nil {
-		f.stakers[n] = make(map[[20]byte]struct{})
-	}
-	f.stakers[n][e.Staker] = struct{}{}
+
 }
 
 var stakingEntryReads, nativeRecordScans atomic.Uint64
@@ -66,49 +51,11 @@ func ScansForTest() uint64      { return nativeRecordScans.Load() }
 
 func (f *stakingFamily) entry(n int, addr [20]byte) StakingEntry {
 	stakingEntryReads.Add(1)
-	b := f.read(f.rows, TypeStakingEntry, string(KeyStakingEntry(n, addr)))
+	b := f.read(TypeStakingEntry, string(KeyStakingEntry(n, addr)))
 	if b == nil {
 		return StakingEntry{Staker: addr}
 	}
 	return decoded(DecodeStakingEntry(addr, b))
-}
-
-func decodeStakingFamily(b []byte) (*stakingFamily, error) {
-	f := new(stakingFamily)
-	rows, err := decodeFamilySnapshot(b, func(typ byte, key, val []byte) error {
-		if len(key) == 0 || key[0] == 0 {
-			return fmt.Errorf("missing delegated account id")
-		}
-		switch typ {
-		case TypeDelegated:
-			if len(key) == 1 {
-				d, err := DecodeDelegated(val)
-				f.delegated[key[0]] = d
-				return err
-			}
-		case TypeStakingEntry:
-			if len(key) == 21 {
-				addr := [20]byte(key[1:])
-				id := key[0]
-				if f.stakers[id] == nil {
-					f.stakers[id] = make(map[[20]byte]struct{})
-				}
-				f.stakers[id][addr] = struct{}{}
-				f.positions.set(key, true)
-				e, err := DecodeStakingEntry(addr, val)
-				if err == nil {
-					f.indexEntry(int(id), e, true)
-				}
-				return err
-			}
-		}
-		return fmt.Errorf("invalid staking record type %02x or key length %d", typ, len(key))
-	})
-	if err != nil {
-		return nil, err
-	}
-	f.rows = rows
-	return f, nil
 }
 
 func stakingAccountFromEntry(n int, e StakingEntry) StakingAccount {
@@ -145,16 +92,6 @@ func (f *stakingFamily) position(n int, addr [20]byte) (StakingAccount, bool) {
 }
 
 // The candidate search still examines each position in one delegated account.
-func (f *stakingFamily) group(n int) StakingAccountsType {
-	d := f.delegated[n]
-	g := StakingAccountsType{AllStakingAccounts: make(map[[20]byte]StakingAccount, len(f.stakers[n])), StakeChangedAt: d.StakeChangedAt, Operator: d.Operator, PendingOperator: d.PendingOperator, PendingSince: d.PendingSince, RandCommit: d.RandCommit, RandCommitHeight: d.RandCommitHeight}
-	for key, b := range f.records(f.rows, TypeStakingEntry, []byte{byte(n)}) {
-		addr := [20]byte([]byte(key[1:]))
-		g.AllStakingAccounts[addr] = stakingAccountFromEntry(n, decoded(DecodeStakingEntry(addr, b)))
-	}
-	return g
-}
-
 var liveStaking stakingFamily
 
 // writeStake applies one position transition under the staking write lock.
@@ -186,20 +123,13 @@ func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns [
 }
 
 // WalkStakingRoot visits the committed staking records in type and key order.
-func WalkStakingRoot(count func(int), visit func(byte, string, []byte)) {
-	stakingRWMutex.RLock()
-	defer stakingRWMutex.RUnlock()
-	f := &liveStaking
-	count(len(f.rows[TypeStakingEntry]) + len(f.rows[TypeDelegated]))
-	f.rows.ordered(visit)
-}
 
 func (f *stakingFamily) recount() (staked, rewards int64) {
 	for _, d := range f.delegated {
 		rewards += d.Unsettled
 	}
 	nativeRecordScans.Add(1)
-	for key, b := range f.records(f.rows, TypeStakingEntry, nil) {
+	for key, b := range f.records(TypeStakingEntry, nil) {
 		e := decoded(DecodeStakingEntry([20]byte([]byte(key[1:])), b))
 		var ok bool
 		if staked, ok = common.AddInt64Checked(staked, e.Stake); !ok {

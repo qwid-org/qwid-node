@@ -146,21 +146,6 @@ func TestPruneDropsExpiredBinds(t *testing.T) {
 	}
 }
 
-func TestBindsSurviveSnapshotRoundTrip(t *testing.T) {
-	at := AccountsType{
-		AllAccounts:   map[[common.AddressLength]byte]Account{c(1): {Address: c(1), Balance: 5}},
-		RecoveryBinds: map[[32]byte]RecoveryBind{{3}: {Identity: c(1), Payload: [32]byte{4}, Height: 9}},
-		Height:        77,
-	}
-	var back AccountsType
-	if err := back.Unmarshal(at.Marshal()); err != nil {
-		t.Fatal(err)
-	}
-	if back.RecoveryBinds[[32]byte{3}] != at.RecoveryBinds[[32]byte{3}] {
-		t.Fatalf("binds lost in snapshot: %+v", back)
-	}
-}
-
 // P-02: an account that is not being opened - a key of it was already public -
 // gets no immediate commitments, even its first: they mature, and a scheme
 // break before then voids them.

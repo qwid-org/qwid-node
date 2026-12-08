@@ -1,10 +1,8 @@
-package account_test
+package blocks
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"math/rand"
-	"os"
 	"reflect"
 	"testing"
 
@@ -14,14 +12,6 @@ import (
 )
 
 var _ account.KV = (*stateDB.NativeSpace)(nil)
-
-type observedState struct {
-	bytes                   [32]byte
-	totals                  account.SupplyTotals
-	total, mature, eligible int64
-	operator                common.Address
-	outcome                 string
-}
 
 func applyGeneratedChange(t *testing.T, r *rand.Rand, h int64) (int, string) {
 	t.Helper()
@@ -113,43 +103,6 @@ func applyGeneratedChange(t *testing.T, r *rand.Rand, h int64) (int, string) {
 	return n, fmt.Sprint(result, err)
 }
 
-func TestStoreAndMapImplementationsAgree(t *testing.T) {
-	t.Cleanup(account.SnapshotStateForTest())
-	account.ResetStateForTest()
-	count := 2000
-	if os.Getenv("QWID_HEAVY_TESTS") == "1" {
-		count = 10000
-	}
-	expected := make([]observedState, count)
-	for pass := 0; pass < 2; pass++ {
-		var kv account.KV
-		if pass == 1 {
-			store, err := stateDB.OpenStore(stateDB.NewMemBackend())
-			if err != nil {
-				t.Fatal(err)
-			}
-			kv = store.Native()
-			defer account.UseStoreImplForTest(kv)()
-		}
-		r := rand.New(rand.NewSource(322))
-		for i := range expected {
-			h := int64(i + 1)
-			n, outcome := applyGeneratedChange(t, r, h)
-			view := account.LiveView(h + 1)
-			got := observedState{totals: account.Totals(), total: view.Total(n), mature: view.Matured(n), eligible: view.EligibleStake(), operator: view.Operator(n), outcome: outcome}
-			if pass == 0 {
-				got.bytes = sha256.Sum256(account.NativeMapBytesForTest())
-				expected[i] = got
-				continue
-			}
-			got.bytes = sha256.Sum256(account.NativeStoreBytesForTest(kv))
-			if got != expected[i] {
-				t.Fatalf("height %d: store %+v, map %+v", h, got, expected[i])
-			}
-		}
-	}
-}
-
 func TestStoredBytesAreFunctionOfOperations(t *testing.T) {
 	type checkpoint struct {
 		root common.Hash
@@ -163,7 +116,7 @@ func TestStoredBytesAreFunctionOfOperations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer account.UseStoreImplForTest(store.Native())()
+			defer account.BindStoreForTest(store.Native())()
 			r := rand.New(rand.NewSource(3220))
 			for h := int64(1); h <= 300; h++ {
 				n, _ := applyGeneratedChange(t, r, h)

@@ -57,15 +57,15 @@ type StatsResponse struct {
 }
 
 type AccountResponse struct {
-	Address         string          `json:"address"`
-	Balance         float64         `json:"balance"`
-	StakedAmount    float64         `json:"stakedAmount"`
-	LockedAmount    float64         `json:"lockedAmount"`
-	RewardsAmount   float64         `json:"rewardsAmount"`
-	TotalHoldings   float64         `json:"totalHoldings"`
-	StakingDetails  []StakingDetail `json:"stakingDetails"`
-	EscrowDelay     int64           `json:"escrowDelay"`
-	MultiSignNumber uint8           `json:"multiSignNumber"`
+	Address          string          `json:"address"`
+	Balance          float64         `json:"balance"`
+	StakedAmount     float64         `json:"stakedAmount"`
+	LockedAmount     float64         `json:"lockedAmount"`
+	RewardsAmount    float64         `json:"rewardsAmount"`
+	TotalHoldings    float64         `json:"totalHoldings"`
+	StakingPositions []StakingDetail `json:"stakingDetails"`
+	EscrowDelay      int64           `json:"escrowDelay"`
+	MultiSignNumber  uint8           `json:"multiSignNumber"`
 	// Which addresses may co-sign. Without this the threshold alone is
 	// unactionable: an owner whose transfer sits unapproved cannot tell
 	// whether the address that signed is authorised at all.
@@ -498,7 +498,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		LockedAmount:       locks,
 		RewardsAmount:      rewards,
 		TotalHoldings:      conf + stake + rewards,
-		StakingDetails:     stakingDetails,
+		StakingPositions:   stakingDetails,
 		EscrowDelay:        acc.TransactionDelay,
 		MultiSignNumber:    acc.MultiSignNumber,
 		MultiSignAddresses: signers,

@@ -170,6 +170,7 @@ func TestGenesisTransactionLockBelongsToTheStaker(t *testing.T) {
 func TestStateRootCoversLockRecords(t *testing.T) {
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestAccounts()
 	initTestStaking()
 	owner, payer := testAddress(0xA7), testAddress(0xA8)

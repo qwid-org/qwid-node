@@ -257,21 +257,12 @@ func RunUntilFatal(f func()) (stopped bool) {
 	return false
 }
 
-// RequireNativeFirst is the ordering guard of a persist point whose EVM
-// persist batch failed (stage 2D: the native snapshots BEFORE the EVM batch
-// with SC): the accounts, staking and DEX snapshots of h are stored, SC+h
-// is not. Run after StopOnFatal stopped the persist of h - with the order
-// reversed the stop comes before any native snapshot is written.
-func RequireNativeFirst(t testing.TB, h int64, ctx string) {
+// RequireAtomicPersistFailure checks that neither marker was written.
+func RequireAtomicPersistFailure(t testing.TB, h int64, ctx string) {
 	t.Helper()
-	switch {
-	case !account.AccountsStoredAtHeight(h):
-		t.Fatalf("%s: the EVM persist batch of %d ran before the accounts snapshot", ctx, h)
-	case !account.StakingAccountsStoredAtHeight(h):
-		t.Fatalf("%s: the EVM persist batch of %d ran before the staking snapshot", ctx, h)
-	case !Stored(t, append(common.DexAccountsDBPrefix[:], common.GetByteInt64(h)...)):
-		t.Fatalf("%s: the EVM persist batch of %d ran before the DEX snapshot", ctx, h)
-	case Stored(t, append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)):
-		t.Fatalf("%s: SC+%d is stored although its EVM persist batch failed", ctx, h)
+	for _, key := range [][]byte{account.ViewInputsKey(h), append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)} {
+		if Stored(t, key) {
+			t.Fatalf("%s: failed batch left key %x", ctx, key)
+		}
 	}
 }

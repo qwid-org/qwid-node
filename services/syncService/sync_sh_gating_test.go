@@ -28,19 +28,7 @@ func storeTestChain(t *testing.T, top int64) []blocks.Block {
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
 		account.SetAccountForTest(account.Account{Address: holder, Balance: supply - h*fee})
-		if err := account.StoreAccounts(h); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.StoreStakingAccounts(h); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.StoreViewInputs(h); err != nil {
-			t.Fatal(err)
-		}
 		// Stage 2D: every height a persist point.
-		if err := account.StoreDexAccounts(h); err != nil {
-			t.Fatal(err)
-		}
 		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}

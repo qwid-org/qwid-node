@@ -85,13 +85,9 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 		AddTransactionsSender(addr, hashOf(i))
 	}
 	AddTransactionsRecipient(addr, hashOf(4))
-	if err := StoreAccounts(11); err != nil {
-		t.Fatalf("StoreAccounts: %v", err)
-	}
+	restoreParent := SnapshotStateForTest()
 	AddTransactionsSender(addr, hashOf(5))
-	if err := LoadAccounts(11); err != nil {
-		t.Fatalf("LoadAccounts: %v", err)
-	}
+	restoreParent()
 
 	acc := GetAccount(addr, 0)
 	if len(acc.TransactionsSender) != 0 || len(acc.TransactionsRecipient) != 0 {
@@ -108,17 +104,6 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 		t.Fatalf("indeks odebranych po migracji = %v", recv)
 	}
 
-	// The next snapshot no longer carries the history.
-	if err := StoreAccounts(12); err != nil {
-		t.Fatalf("StoreAccounts(12): %v", err)
-	}
-	if err := LoadAccounts(12); err != nil {
-		t.Fatalf("LoadAccounts(12): %v", err)
-	}
-	acc = GetAccount(addr, 0)
-	if acc.SentCount != 3 || len(GetTxHistorySent(addr, 0)) != 3 {
-		t.Fatal("historia zgubiona po ponownym zapisie odchudzonego snapshotu")
-	}
 }
 
 // TestHistoryRollbackByCounter: a rewind restores an older counter; re-applied
@@ -154,40 +139,6 @@ func TestHistoryRollbackByCounter(t *testing.T) {
 	}
 }
 
-// TestLastStoredHeightMetaSurvivesGaps: snapshots stored once per batch leave
-// height gaps; the meta key must report the true maximum, and the rewind's
-// lowering must take effect. The contiguity-searching fallback broke exactly
-// here - after the first gap it reported the last pre-gap height and a
-// restarted node loaded stale balances.
-func TestLastStoredHeightMetaSurvivesGaps(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-	withHistoryTempDB(t)
-	withFreshAccounts(t)
-
-	for _, h := range []int64{0, 1, 2, 34, 66} { // contiguous run, then batch gaps
-		if err := StoreAccounts(h); err != nil {
-			t.Fatalf("StoreAccounts(%d): %v", h, err)
-		}
-	}
-	if h, err := LastHeightStoredInAccounts(); err != nil || h != 66 {
-		t.Fatalf("LastHeightStoredInAccounts = %d, %v; expected 66 despite the gaps", h, err)
-	}
-
-	// The rewind removed everything above 34 and lowered the record.
-	SetLastStoredSnapshotHeights(34)
-	if h, err := LastHeightStoredInAccounts(); err != nil || h != 34 {
-		t.Fatalf("after lowering, LastHeightStoredInAccounts = %d, %v; expected 34", h, err)
-	}
-	// A later store raises it again.
-	if err := StoreAccounts(98); err != nil {
-		t.Fatalf("StoreAccounts(98): %v", err)
-	}
-	if h, err := LastHeightStoredInAccounts(); err != nil || h != 98 {
-		t.Fatalf("after a further write, LastHeightStoredInAccounts = %d, %v; expected 98", h, err)
-	}
-}
-
 func TestHistoryOnlyAddressSurvivesRewindWithoutAccount(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
@@ -198,13 +149,9 @@ func TestHistoryOnlyAddressSurvivesRewindWithoutAccount(t *testing.T) {
 	if AccountStored(addr) {
 		t.Fatal("history entry created a sender account")
 	}
-	if err := StoreAccounts(41); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent := SnapshotStateForTest()
 	AddTransactionsSender(addr, hashOf(2))
-	if err := LoadAccounts(41); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent()
 	sent, received, _ := HistoryCounters(addr)
 	if sent != 0 || received != 1 || AccountStored(addr) {
 		t.Fatalf("restored counters %d/%d, stored %v", sent, received, AccountStored(addr))

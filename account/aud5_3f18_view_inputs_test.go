@@ -27,7 +27,7 @@ func TestHistoricalViewEqualsLiveViewAtItsHeight(t *testing.T) {
 		SetStakingEntryForTest(id, e)
 		SetDelegatedForTest(id, func(d *Delegated) { d.Operator = addr })
 		want := LiveView(q + 1)
-		if err := StoreViewInputs(q); err != nil {
+		if err := StoreViewInputsForTest(q); err != nil {
 			t.Fatal(err)
 		}
 		got, at, err := HistoricalView(q+1, 0)
@@ -44,7 +44,7 @@ func TestHistoricalViewStaleUpToW(t *testing.T) {
 	withStakingTestDB(t)
 	for q := int64(42); q <= 126; q += 21 {
 		SetStakingEntryForTest(7, StakingEntry{Staker: [20]byte{31}, Stake: 1000, Deposits: []HeightAmount{{Height: q, Amount: 600}}})
-		if err := StoreViewInputs(q); err != nil {
+		if err := StoreViewInputsForTest(q); err != nil {
 			t.Fatal(err)
 		}
 		for g := int64(0); g <= 36; g++ {
@@ -96,7 +96,7 @@ func TestViewRecordSizeBound(t *testing.T) {
 func TestViewRecordsPruned(t *testing.T) {
 	withStakingTestDB(t)
 	for h := int64(0); h < 400; h++ {
-		if err := StoreViewInputs(h); err != nil {
+		if err := StoreViewInputsForTest(h); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -105,11 +105,11 @@ func TestViewRecordsPruned(t *testing.T) {
 		if err != nil || len(keys) != want {
 			t.Fatalf("page %d: %d / %v", i, len(keys), err)
 		}
-		if err := PruneViewInputs(399); err != nil {
+		if err := PruneViewInputsForTest(399); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := RemoveViewInputsAbove(260); err != nil {
+	if err := RemoveViewInputsAboveForTest(260); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := database.MainDB.KeysAfter(common.NativeViewDBPrefix[:], nil, 1000)

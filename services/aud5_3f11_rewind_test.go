@@ -23,10 +23,6 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 		account.AddTransactionsRecipient(addr, common.Hash{byte(h)})
 		account.AddTransactionsSender(addr, common.Hash{byte(h + 1)})
 		account.AppendStakingEvent(addr, account.StakingEvent{Kind: account.EventStake, ID: 2, Height: h, Amount: 10 + h})
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreViewInputs(h))
-		require.NoError(t, account.StoreDexAccounts(h))
 		storeTestBlock(t, h, 0, 0)
 		require.NoError(t, blocks.PersistState(h))
 	}

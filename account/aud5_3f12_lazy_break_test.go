@@ -12,7 +12,7 @@ func TestVoidedGroupStaysInBytesUntilN2(t *testing.T) {
 	addr := [20]byte{91}
 	a := Account{Address: addr, Balance: 9, RecoveryPendingCommit: [20]byte{42}, RecoveryPendingHeight: 12, PendingTransactionDelay: 7, PolicyPendingHeight: 12}
 	SetAccountForTest(a)
-	before := bytes.Clone(nativeAccounts.rows[TypeAccount][string(addr[:])])
+	before := bytes.Clone(nativeAccounts.read(TypeAccount, string(addr[:])))
 	RecordSchemeBreak(20)
 	writes := WritesForTest()
 	RecordSchemeBreak(20)
@@ -24,7 +24,7 @@ func TestVoidedGroupStaysInBytesUntilN2(t *testing.T) {
 	}
 	SetBalance(addr, 15)
 	SetBalance(addr, 9)
-	if !bytes.Equal(before, nativeAccounts.rows[TypeAccount][string(addr[:])]) {
+	if !bytes.Equal(before, nativeAccounts.read(TypeAccount, string(addr[:]))) {
 		t.Fatal("balance write discarded voided groups")
 	}
 	if PromoteDuePolicies(12+common.RecoveryCommitMaturityBlocks-1) != 0 {
@@ -45,7 +45,7 @@ func TestNormalisedAccountBytesAfterWrite(t *testing.T) {
 		SetAccountForTest(a)
 	}
 	RecordSchemeBreak(4)
-	before := AccountsSnapshotBytesForTest()
+	restore := SnapshotStateForTest()
 	if err := SetAccountCommitments([20]byte{1}, [20]byte{}, [20]byte{}, 5, true); err != nil {
 		t.Fatal(err)
 	}
@@ -53,16 +53,11 @@ func TestNormalisedAccountBytesAfterWrite(t *testing.T) {
 	if !bytes.Equal(EncodeAccount(GetAccount(x, 5)), EncodeAccount(GetAccount(y, 5))) {
 		t.Fatal("normalised accounts differ after commitment operation")
 	}
-	if bytes.Equal(nativeAccounts.rows[TypeAccount][string(x[:])], nativeAccounts.rows[TypeAccount][string(y[:])]) {
+	if bytes.Equal(nativeAccounts.read(TypeAccount, string(x[:])), nativeAccounts.read(TypeAccount, string(y[:]))) {
 		t.Fatal("commitment operation retained voided group")
 	}
-	rows, err := decodeAccountSnapshot(before)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var restored accountFamily
-	restored.install(rows)
-	if restored.normalised(x, 5).HasCommitments() {
+	restore()
+	if GetAccount(x, 5).HasCommitments() {
 		t.Fatal("snapshot lost scheme break")
 	}
 }

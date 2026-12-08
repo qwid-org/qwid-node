@@ -37,15 +37,6 @@ func applyRealBlock(t *testing.T, bl, parent Block) (Block, error) {
 	if err := bl.StoreBlock(); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StoreAccounts(h); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreStakingAccounts(h); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreDexAccounts(h); err != nil {
-		t.Fatal(err)
-	}
 	if err := PersistState(h); err != nil {
 		t.Fatal(err)
 	}
@@ -136,15 +127,6 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 // removed.
 func rewindTo(t *testing.T, height, top int64) {
 	t.Helper()
-	if err := account.LoadAccounts(height); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.LoadStakingAccounts(height); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.LoadDexAccounts(height); err != nil {
-		t.Fatal(err)
-	}
 	if err := CanRewindState(height); err != nil {
 		t.Fatal(err)
 	}
@@ -158,19 +140,9 @@ func rewindTo(t *testing.T, height, top int64) {
 		if err := transactionsPool.RemoveMerkleTrieFromDB(i); err != nil {
 			t.Fatal(err)
 		}
-		if err := account.RemoveAccountsFromDB(i); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.RemoveStakingAccountsFromDB(i); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.RemoveDexAccountsFromDB(i); err != nil {
-			t.Fatal(err)
-		}
 	}
 	UnregisterPubKeysAboveHeight(height, top)
 	transactionsPool.UndoPendingPoolsAbove(height)
-	account.SetLastStoredSnapshotHeights(height)
 }
 
 func stateRootNow(t *testing.T, h int64) common.Hash {
@@ -237,10 +209,8 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeWithAnchors(t, &grand)
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistState} {
-		if err := store(p - 2); err != nil {
-			t.Fatal(err)
-		}
+	if err := PersistState(p - 2); err != nil {
+		t.Fatal(err)
 	}
 
 	// P-1: A's, committing to seed 1.

@@ -38,10 +38,6 @@ func storeSnapshotsUpTo(t *testing.T, height int64) {
 
 	account.ResetStateForTest()
 	for h := int64(0); h <= height; h++ {
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreViewInputs(h))
-		require.NoError(t, account.StoreDexAccounts(h))
 		require.NoError(t, blocks.PersistState(h))
 		// A node holds the block of every height it has state for; a rewind
 		// reads the target's signature schemes from it.
@@ -75,25 +71,6 @@ func storeTestBlock(t *testing.T, h, supply, fees int64) {
 	}
 	bl.BlockHash = common.GetHashFromBytes([]byte{byte(h), byte(h >> 8), 0xbe, 0xef})
 	require.NoError(t, bl.StoreBlock())
-}
-
-func TestRestorableHeight(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-	withTempDB(t)
-	storeSnapshotsUpTo(t, 10)
-
-	assert.Equal(t, int64(10), restorableHeight(10), "exact height with snapshots")
-	assert.Equal(t, int64(10), restorableHeight(15), "walks down to the deepest stored snapshot")
-	assert.Equal(t, int64(3), restorableHeight(3), "height below the tip is returned as-is")
-}
-
-func TestRestorableHeightWithoutSnapshots(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-	withTempDB(t)
-
-	assert.Equal(t, int64(-1), restorableHeight(5), "no snapshots at all is reported as unrestorable")
 }
 
 // TestResetRewindsHeightWhenSnapshotMissing is the regression test for the silent
@@ -139,10 +116,6 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 			balance += 2 * feePerBlock
 		}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: balance})
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreViewInputs(h))
-		require.NoError(t, account.StoreDexAccounts(h))
 		require.NoError(t, blocks.PersistState(h))
 
 		storeTestBlock(t, h, supply, fees)
@@ -285,8 +258,10 @@ func TestSupplyInvariantDeltaFromViewInputs(t *testing.T) {
 	delta, err := SupplyInvariantDelta(5)
 	require.NoError(t, err)
 	require.Equal(t, want, delta)
-	require.NoError(t, account.RemoveViewInputsAbove(4))
+	require.NoError(t, account.RemoveViewInputsAboveForTest(4))
 	_, err = SupplyInvariantDelta(5)
 	require.ErrorIs(t, err, account.ErrNoViewInputs)
-	require.Equal(t, int64(4), consistentRewindTarget(5))
+	target, err := consistentRewindTarget(5)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), target)
 }

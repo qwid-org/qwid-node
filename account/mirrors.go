@@ -15,16 +15,16 @@ func reloadMirrorsLocked() {
 	}
 	var delegated [256]Delegated
 	for n := 1; n < 256; n++ {
-		if b := liveStaking.read(nil, TypeDelegated, string(KeyDelegated(n))); b != nil {
+		if b := liveStaking.read(TypeDelegated, string(KeyDelegated(n))); b != nil {
 			delegated[n] = decoded(DecodeDelegated(b))
 		}
 	}
 	var totals SupplyTotals
-	if b := nativeAccounts.read(nil, TypeSupplyTotals, ""); b != nil {
+	if b := nativeAccounts.read(TypeSupplyTotals, ""); b != nil {
 		totals = decoded(DecodeSupplyTotals(b))
 	}
 	var breaks []int64
-	if b := nativeAccounts.read(nil, TypeSchemeBreaks, ""); b != nil {
+	if b := nativeAccounts.read(TypeSchemeBreaks, ""); b != nil {
 		breaks = decoded(DecodeSchemeBreaks(b))
 	}
 	liveStaking.delegated = delegated
@@ -33,47 +33,6 @@ func reloadMirrorsLocked() {
 	operatorTouched, stakersBefore = [256]bool{}, [256]parentStakers{}
 	BumpStakingGeneration()
 }
-func useStoreImplForTest(kv KV) func() {
-	if kv == nil {
-		panic("native store missing")
-	}
-	stakingRWMutex.Lock()
-	accountsRWMutex.Lock()
-	dexRWMutex.Lock()
-	a, s, d := nativeAccounts, liveStaking, dexState
-	touched, before := operatorTouched, stakersBefore
-	setStoreLocked(kv)
-	dexRWMutex.Unlock()
-	accountsRWMutex.Unlock()
-	stakingRWMutex.Unlock()
-	restore := func() {
-		stakingRWMutex.Lock()
-		accountsRWMutex.Lock()
-		dexRWMutex.Lock()
-		nativeAccounts, liveStaking, dexState = a, s, d
-		operatorTouched, stakersBefore = touched, before
-		BumpStakingGeneration()
-		dexRWMutex.Unlock()
-		accountsRWMutex.Unlock()
-		stakingRWMutex.Unlock()
-	}
-	defer func() {
-		if fault := recover(); fault != nil {
-			restore()
-			panic(fault)
-		}
-	}()
-	ReloadMirrors()
-	return restore
-}
-
-// UsesStore selects the native persist path during the rollout.
-func UsesStore() bool {
-	accountsRWMutex.RLock()
-	defer accountsRWMutex.RUnlock()
-	return nativeAccounts.kv != nil
-}
-
 func setStoreLocked(kv KV) {
 	r := recordStore{kv: kv}
 	nativeAccounts = accountFamily{recordStore: r, policyDue: dueIndex{recordStore: r, typ: TypePolicyDueIndex}, bindExpiry: dueIndex{recordStore: r, typ: TypeBindExpiryIndex}}

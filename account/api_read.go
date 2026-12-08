@@ -6,6 +6,7 @@ package account
 // implementation, not the signatures.
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -159,4 +160,31 @@ func (e StakingEntry) OwnStake(height int64) int64 {
 		return 0
 	}
 	return e.Stake - foreign
+}
+
+// BalancesFromStore enumerates the accounts of an offline view at its chosen height.
+func BalancesFromStore(kv KV) (map[[20]byte]int64, error) {
+	out := map[[20]byte]int64{}
+	var after []byte
+	for {
+		keys, vals, err := kv.Scan(TypeAccount, nil, after, 256)
+		if err != nil {
+			return nil, err
+		}
+		for i, key := range keys {
+			if len(key) != 20 {
+				return nil, fmt.Errorf("invalid account key %x", key)
+			}
+			a, err := DecodeAccount([20]byte(key), vals[i])
+			if err != nil {
+				return nil, err
+			}
+			out[a.Address] = a.Balance
+		}
+		if len(keys) < 256 {
+			break
+		}
+		after = keys[len(keys)-1]
+	}
+	return out, nil
 }

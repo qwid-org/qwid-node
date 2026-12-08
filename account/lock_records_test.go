@@ -32,8 +32,8 @@ func TestLockedRemainderSaturates(t *testing.T) {
 		LockedAmount:    []int64{1e15},
 		ReleasePerBlock: []int64{1e15},
 		LockedInitBlock: []int64{0},
-		StakingDetails:  map[int64][]StakingDetail{},
-		Address:         owner,
+
+		Address: owner,
 	}
 	if got := sa.LockedRemainder(0, 1e4); got != 0 {
 		t.Fatalf("LockedRemainder(age 1e4) = %d, want 0", got)
@@ -189,7 +189,7 @@ func TestUnstakeKeepsLockRecordsParallel(t *testing.T) {
 
 func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 	owner, other := lockAddr(0x6A), lockAddr(0x6B)
-	sa := StakingAccount{
+	sa := legacyStakingAccount{StakingAccount: StakingAccount{
 		StakedBalance:    5000,
 		LockedAmount:     []int64{100, 200},
 		ReleasePerBlock:  []int64{1, 2},
@@ -197,11 +197,11 @@ func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 		LockSender:       []common.Address{addrOf(owner), addrOf(other)},
 		LockSlots:        []byte{0, 3},
 		Address:          owner,
-		DelegatedAccount: owner,
-		StakingDetails:   map[int64][]StakingDetail{},
+		DelegatedAccount: owner},
+		StakingDetails: map[int64][]StakingDetail{},
 	}
 	b := sa.Marshal()
-	var got StakingAccount
+	var got legacyStakingAccount
 	if err := got.Unmarshal(b); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 	// The previous format (no lock-record section) still decodes: each lock
 	// belongs to the staker, mask 0.
 	legacy := b[:len(b)-(8+2*(common.AddressLength+1))]
-	var old StakingAccount
+	var old legacyStakingAccount
 	if err := old.Unmarshal(legacy); err != nil {
 		t.Fatalf("previous format: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 	// A section whose count disagrees with the locks is refused.
 	bad := append([]byte(nil), b...)
 	copy(bad[len(legacy):len(legacy)+8], common.GetByteInt64(1))
-	if err := new(StakingAccount).Unmarshal(bad); err == nil {
+	if err := new(legacyStakingAccount).Unmarshal(bad); err == nil {
 		t.Fatal("a lock-record count unlike the lock count decoded")
 	}
 }

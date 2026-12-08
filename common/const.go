@@ -327,11 +327,10 @@ var (
 	TransactionPoolHashesDBPrefix    = [2]byte{'D', '0'}
 	TransactionToSendHashesDBPrefix  = [2]byte{'E', '0'}
 	TransactionSyncingHashesDBPrefix = [2]byte{'S', '0'}
-	AccountsDBPrefix                 = [2]byte{'A', 'C'}
-	StakingAccountsDBPrefix          = [2]byte{'S', 'A'}
-	OutputLogsHashesDBPrefix         = [2]byte{'O', '0'}
-	OutputLogDBPrefix                = [2]byte{'Z', '0'}
-	OutputAddressesHashesDBPrefix    = [2]byte{'C', '0'}
+
+	OutputLogsHashesDBPrefix      = [2]byte{'O', '0'}
+	OutputLogDBPrefix             = [2]byte{'Z', '0'}
+	OutputAddressesHashesDBPrefix = [2]byte{'C', '0'}
 	// Stage 2D EVM store (core/stateDB/store*.go; design sec. 3); the old
 	// EV snapshots are gone (new genesis, no migration).
 	//   ES address(20)+slot key(32) -> 32-byte value, never zero
@@ -351,7 +350,7 @@ var (
 	EVMUndoDBPrefix         = [2]byte{'E', 'U'}
 	EVMMetaDBPrefix         = [2]byte{'E', 'M'}
 	TokenDetailsDBPrefix    = [2]byte{'T', 'D'}
-	DexAccountsDBPrefix     = [2]byte{'D', 'A'}
+
 	// StateCommitDBPrefix + height holds the state root after that block,
 	// written LAST after all of its snapshots (S9-03): its presence commits
 	// the height, its value lets startup verify the stored state.

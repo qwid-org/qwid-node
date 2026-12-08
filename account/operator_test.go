@@ -311,7 +311,7 @@ func TestOperatorSnapshotBelowAPromotion(t *testing.T) {
 // decodes with no operator.
 func TestOperatorFieldsMarshal(t *testing.T) {
 	at := StakingAccountsType{
-		AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{},
+		AllStakingAccounts: map[[common.AddressLength]byte]legacyStakingAccount{},
 		StakeChangedAt:     7,
 		Operator:           opAddr(1).ByteValue,
 		PendingOperator:    opAddr(2).ByteValue,
@@ -335,14 +335,10 @@ func TestOperatorRewindAcrossAPromotion(t *testing.T) {
 	c.block(40, c.stake(a, 2*big, true))
 	const p = int64(100)
 	c.block(p, c.stake(b, 3*big, true))
-	if err := StoreStakingAccounts(p + opD - 2); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent := SnapshotStateForTest()
 	c.block(p + opD - 1)
 	c.wantStored(b, noOp, 0)
-	if err := LoadStakingAccounts(p + opD - 2); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent()
 	c.wantStored(a, b, p)
 	c.wantAt(p+opD-1, a)
 	c.block(p + opD - 1)
@@ -463,7 +459,7 @@ func TestOperatorPromotionCatchesUp(t *testing.T) {
 // and keeps StakeChangedAt.
 func TestOperatorFieldsAbsentInAnOldEncoding(t *testing.T) {
 	at := StakingAccountsType{
-		AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{opAddr(1).ByteValue: {StakedBalance: 5, Address: opAddr(1).ByteValue}},
+		AllStakingAccounts: map[[common.AddressLength]byte]legacyStakingAccount{opAddr(1).ByteValue: {StakingAccount: StakingAccount{StakedBalance: 5, Address: opAddr(1).ByteValue}}},
 		StakeChangedAt:     7,
 		Operator:           opAddr(1).ByteValue,
 		PendingOperator:    opAddr(2).ByteValue,

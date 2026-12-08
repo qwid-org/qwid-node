@@ -504,5 +504,5 @@ func reapplyKept(base, top int64) (applied int, localFault bool) {
 // the native snapshots, then the EVM persist batch carrying the state
 // commit marker, LAST; its failure stops the node (stage 2D, R1/R5).
 func storeStateSnapshots(h int64) {
-	blocks.StorePersistPoint(h, nil)
+	blocks.StorePersistPoint(h)
 }

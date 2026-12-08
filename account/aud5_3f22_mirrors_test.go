@@ -26,7 +26,7 @@ func TestReloadMirrorsReads257Keys(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &mirrorReads{KV: s.Native()}
-	defer account.UseStoreImplForTest(c)()
+	defer account.BindStoreForTest(c)()
 	if c.gets != 257 {
 		t.Fatalf("binding read %d keys", c.gets)
 	}
@@ -68,7 +68,7 @@ func TestCorruptValueIsLocalFault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer account.UseStoreImplForTest(s.Native())()
+	defer account.BindStoreForTest(s.Native())()
 	a := [20]byte{2}
 	if err = s.Native().Put(account.TypeAccount, a[:], []byte{0xff}); err != nil {
 		t.Fatal(err)

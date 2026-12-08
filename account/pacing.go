@@ -2,55 +2,40 @@ package account
 
 import (
 	"encoding/binary"
-	"github.com/google/btree"
 	"github.com/qwid-org/qwid-node/common"
 )
 
 // orderedIndex holds the native index keys in canonical byte order.
 type orderedIndex struct {
 	recordStore
-	typ  byte
-	tree *btree.BTreeG[string]
+	typ byte
 }
 
 func (i *orderedIndex) set(key []byte, present bool) {
-	if i.kv != nil {
-		var v []byte
-		if present {
-			v = IndexValue()
-		}
-		i.write(nil, i.typ, string(key), v)
-		return
-	}
+
+	var v []byte
 	if present {
-		if i.tree == nil {
-			i.tree = btree.NewOrderedG[string](16)
-		}
-		i.tree.ReplaceOrInsert(string(key))
-	} else if i.tree != nil {
-		i.tree.Delete(string(key))
+		v = IndexValue()
 	}
+	i.write(i.typ, string(key), v)
+	return
 }
 
 func (i *orderedIndex) from(start string, visit func(string) bool) {
-	if i.kv != nil {
-		// Range starts are prefixes shorter than the physical index keys.
-		cursor := []byte(start)
-		for {
-			keys, _ := i.page(i.typ, nil, cursor, 64)
-			for _, key := range keys {
-				if !visit(string(key)) {
-					return
-				}
-			}
-			if len(keys) < 64 {
+
+	// Range starts are prefixes shorter than the physical index keys.
+	cursor := []byte(start)
+	for {
+		keys, _ := i.page(i.typ, nil, cursor, 64)
+		for _, key := range keys {
+			if !visit(string(key)) {
 				return
 			}
-			cursor = keys[len(keys)-1]
 		}
-	}
-	if i.tree != nil {
-		i.tree.AscendGreaterOrEqual(start, visit)
+		if len(keys) < 64 {
+			return
+		}
+		cursor = keys[len(keys)-1]
 	}
 }
 

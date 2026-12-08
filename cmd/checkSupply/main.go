@@ -34,6 +34,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/internal/chainparams"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -99,30 +100,19 @@ func at(height int64) (snapshot, error) {
 	if err != nil {
 		return s, fmt.Errorf("cannot load block %d: %w", height, err)
 	}
-	// The supply invariant compares the state AT a height against the block AT
-	// that height, so a nearby snapshot is not a substitute — it would compare
-	// mismatched data and report a bogus delta. Snapshot retention means an
-	// arbitrary height may no longer have one, so say which height does.
-	if !account.AccountsStoredAtHeight(height) || !account.StakingAccountsStoredAtHeight(height) {
-		nearest, nerr := account.ClosestStoredSnapshotHeight(common.AccountsDBPrefix, height)
-		if nerr != nil || nearest < 0 {
-			return s, fmt.Errorf("no state snapshot at or below height %d", height)
-		}
-		return s, fmt.Errorf("height %d has no state snapshot (pruned); "+
-			"the nearest one at or below is %d — re-run against that height", height, nearest)
+	var totals account.SupplyTotals
+	var kept bool
+	if err := blocks.GuardLocalFault(func() { totals, kept = account.TotalsAt(height) }); err != nil {
+		return s, err
 	}
-	if err := account.LoadAccounts(height); err != nil {
-		return s, fmt.Errorf("cannot load accounts %d: %w", height, err)
+	if !kept {
+		return s, fmt.Errorf("height %d: totals not kept", height)
 	}
-	if err := account.LoadStakingAccounts(height); err != nil {
-		return s, fmt.Errorf("cannot load staking accounts %d: %w", height, err)
-	}
-	totals := account.Totals()
 	s.accounts = totals.Balances
 	s.staked, s.rewarded = totals.Staked, totals.Rewards
 	s.blockFee = block.BlockFee
 	s.supply = block.GetBlockSupply()
-	s.delta = blocks.SupplyDeltaAfter(block)
+	s.delta = s.accounts + s.staked + s.rewarded + s.blockFee - s.supply
 	return s, nil
 }
 
@@ -171,14 +161,14 @@ func dumpBlock(height int64) {
 
 // balancesAt returns a copy of the account balances stored for a height.
 func balancesAt(height int64) (map[[common.AddressLength]byte]int64, error) {
-	if err := account.LoadAccounts(height); err != nil {
-		return nil, fmt.Errorf("cannot load accounts %d: %w", height, err)
+	store, err := stateDB.OpenStore(stateDB.NewDBBackend(database.MainDB))
+	if err != nil {
+		return nil, err
 	}
-	out := map[[common.AddressLength]byte]int64{}
-	for _, acc := range account.RootAccounts() {
-		out[acc.Address] = acc.Balance
+	if _, _, _, err := store.PrepareRewind(height); err != nil {
+		return nil, fmt.Errorf("balances at height %d are unavailable: %w", height, err)
 	}
-	return out, nil
+	return account.BalancesFromStore(store.Native())
 }
 
 // diffHeights prints every account whose balance differs between two snapshots.

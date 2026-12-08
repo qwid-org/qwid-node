@@ -25,16 +25,16 @@ type WalletInfoResponse struct {
 }
 
 type AccountResponse struct {
-	Address        string          `json:"address"`
-	Balance        float64         `json:"balance"`
-	StakedAmount   float64         `json:"stakedAmount"`
-	LockedAmount   float64         `json:"lockedAmount"`
-	RewardsAmount  float64         `json:"rewardsAmount"`
-	TotalHoldings  float64         `json:"totalHoldings"`
-	StakingDetails []StakingDetail `json:"stakingDetails"`
-	EscrowDelay    int64           `json:"escrowDelay"`
-	SentCount      int             `json:"sentCount"`
-	ReceivedCount  int             `json:"receivedCount"`
+	Address          string          `json:"address"`
+	Balance          float64         `json:"balance"`
+	StakedAmount     float64         `json:"stakedAmount"`
+	LockedAmount     float64         `json:"lockedAmount"`
+	RewardsAmount    float64         `json:"rewardsAmount"`
+	TotalHoldings    float64         `json:"totalHoldings"`
+	StakingPositions []StakingDetail `json:"stakingDetails"`
+	EscrowDelay      int64           `json:"escrowDelay"`
+	SentCount        int             `json:"sentCount"`
+	ReceivedCount    int             `json:"receivedCount"`
 }
 
 // StakingDetail is one staking position: per delegated account, never per
@@ -138,16 +138,16 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := AccountResponse{
-		Address:        me.GetHex(),
-		Balance:        conf,
-		StakedAmount:   stake,
-		LockedAmount:   locks,
-		RewardsAmount:  rewards,
-		TotalHoldings:  conf + stake + rewards,
-		StakingDetails: stakingDetails,
-		EscrowDelay:    acc.TransactionDelay,
-		SentCount:      int(acc.SentCount),
-		ReceivedCount:  int(acc.ReceivedCount),
+		Address:          me.GetHex(),
+		Balance:          conf,
+		StakedAmount:     stake,
+		LockedAmount:     locks,
+		RewardsAmount:    rewards,
+		TotalHoldings:    conf + stake + rewards,
+		StakingPositions: stakingDetails,
+		EscrowDelay:      acc.TransactionDelay,
+		SentCount:        int(acc.SentCount),
+		ReceivedCount:    int(acc.ReceivedCount),
 	}
 	JsonResponse(w, resp)
 }

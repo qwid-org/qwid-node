@@ -10,10 +10,8 @@ import (
 // complete mutation, including its derived index and aggregate changes.
 type recordStore struct{ kv KV }
 
-func (s recordStore) read(rows familyRecords, typ byte, key string) []byte {
-	if s.kv == nil {
-		return rows[typ][key]
-	}
+func (s recordStore) read(typ byte, key string) []byte {
+
 	v, found, err := s.kv.Get(typ, []byte(key))
 	if err != nil {
 		raiseStorageFault(err)
@@ -26,14 +24,9 @@ func (s recordStore) read(rows familyRecords, typ byte, key string) []byte {
 	}
 	return v
 }
-func (s recordStore) write(rows *familyRecords, typ byte, key string, value []byte) bool {
-	if s.kv == nil {
-		if *rows == nil {
-			*rows = familyRecords{}
-		}
-		return (*rows).put(typ, key, value)
-	}
-	if bytes.Equal(s.read(nil, typ, key), value) {
+func (s recordStore) write(typ byte, key string, value []byte) bool {
+
+	if bytes.Equal(s.read(typ, key), value) {
 		return false
 	}
 	var err error
@@ -97,16 +90,9 @@ func validateIndex(typ byte, key, value []byte) {
 }
 
 // records enumerates one family for explicit listing and assertion recounts.
-func (s recordStore) records(rows familyRecords, typ byte, prefix []byte) iter.Seq2[string, []byte] {
+func (s recordStore) records(typ byte, prefix []byte) iter.Seq2[string, []byte] {
 	return func(yield func(string, []byte) bool) {
-		if s.kv == nil {
-			for k, v := range rows[typ] {
-				if bytes.HasPrefix([]byte(k), prefix) && !yield(k, v) {
-					return
-				}
-			}
-			return
-		}
+
 		var cursor []byte
 		for {
 			keys, values := s.page(typ, prefix, cursor, 256)

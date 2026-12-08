@@ -31,7 +31,7 @@ func TestProducerStillMaturedAfterLockUnstake(t *testing.T) {
 	if err := account.Unstake(b.ByteValue, id, -L, 101, 3); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StoreViewInputs(101); err != nil {
+	if err := account.StoreViewInputsForTest(101); err != nil {
 		t.Fatal(err)
 	}
 	snap, _, err := account.HistoricalView(102, 0)

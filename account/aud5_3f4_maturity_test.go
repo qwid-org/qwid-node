@@ -609,7 +609,7 @@ func TestEntryStakeChangeRefusesUnreleasedLock(t *testing.T) {
 	}
 }
 
-func naiveLiveMaturity(entries map[[20]byte]StakingAccount, p, w int64) int64 {
+func naiveLiveMaturity(entries map[[20]byte]legacyStakingAccount, p, w int64) int64 {
 	var sum int64
 	for _, sa := range entries {
 		mature := sa.StakedBalance

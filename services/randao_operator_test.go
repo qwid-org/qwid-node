@@ -24,7 +24,8 @@ import (
 func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57, 'h'})
 	t.Cleanup(account.SnapshotStateForTest())
-	account.ResetStakingForTest()
+	withTempDB(t)
+	blocks.InitStateDB()
 	oldOp := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{1}, 64), nil)
 	newOp := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{2}, 64), nil)
 	seed := func(w *wallet.Wallet, h int64) []byte {
@@ -56,14 +57,10 @@ func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
 	}
 	// Restart: the commitment is state; the decoded account gives the same.
 
-	withTempDB(t)
-	if err := account.StoreStakingAccounts(99); err != nil {
+	if err := blocks.PersistState(99); err != nil {
 		t.Fatal(err)
 	}
-	account.ResetStakingForTest()
-	if err := account.LoadStakingAccounts(99); err != nil {
-		t.Fatal(err)
-	}
+	blocks.InitStateDB()
 	if again, _, _, _, err := randaoForBlockOf(oldOp, 1, parent, 100); err != nil || !bytes.Equal(again, reveal) {
 		t.Fatalf("after a restart: reveal %x err %v", again, err)
 	}

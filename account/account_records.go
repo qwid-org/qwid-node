@@ -9,17 +9,17 @@ import (
 // indexes. Callers hold accountsRWMutex across every read or update.
 type accountFamily struct {
 	recordStore
-	totals     SupplyTotals
-	breaks     []int64
-	rows       familyRecords
+	totals SupplyTotals
+	breaks []int64
+
 	bindExpiry dueIndex
 	policyDue  dueIndex
 	writes     uint64
 }
 
 func (f *accountFamily) put(typ byte, key string, value []byte) {
-	if f.write(&f.rows, typ, key, value) {
-		if f.kv != nil && typ == TypeSupplyTotals {
+	if f.write(typ, key, value) {
+		if typ == TypeSupplyTotals {
 			f.totals = SupplyTotals{}
 			if value != nil {
 				f.totals = decoded(DecodeSupplyTotals(value))
@@ -35,22 +35,13 @@ func decoded[T any](v T, err error) T {
 	return v
 }
 func (f *accountFamily) account(addr [20]byte) (Account, bool) {
-	b := f.read(f.rows, TypeAccount, string(addr[:]))
+	b := f.read(TypeAccount, string(addr[:]))
 	if b == nil {
 		return Account{Address: addr}, false
 	}
 	return decoded(DecodeAccount(addr, b)), true
 }
-func (f *accountFamily) supplyTotals() SupplyTotals {
-	if f.kv != nil {
-		return f.totals
-	}
-	b := f.rows[TypeSupplyTotals][""]
-	if b == nil {
-		return SupplyTotals{}
-	}
-	return decoded(DecodeSupplyTotals(b))
-}
+func (f *accountFamily) supplyTotals() SupplyTotals { return f.totals }
 
 // The staking write lock is held by the caller. Supply updates use the
 // account lock so concurrent balance changes preserve the staking fields.
@@ -96,7 +87,7 @@ func (f *accountFamily) store(a Account) error {
 	return nil
 }
 func (f *accountFamily) counters(addr [20]byte) Counters {
-	b := f.read(f.rows, TypeHistoryCounters, string(addr[:]))
+	b := f.read(TypeHistoryCounters, string(addr[:]))
 	if b == nil {
 		return Counters{}
 	}
@@ -106,28 +97,11 @@ func (f *accountFamily) setCounters(addr [20]byte, c Counters) {
 	f.put(TypeHistoryCounters, string(addr[:]), EncodeCounters(c))
 }
 func (f *accountFamily) bind(key [32]byte) (RecoveryBind, bool) {
-	b := f.read(f.rows, TypeRecoveryBind, string(key[:]))
+	b := f.read(TypeRecoveryBind, string(key[:]))
 	if b == nil {
 		return RecoveryBind{}, false
 	}
 	return decoded(DecodeRecoveryBind(b)), true
-}
-func (f *accountFamily) install(rows familyRecords) {
-	*f = accountFamily{rows: rows}
-	if v := rows[TypeSchemeBreaks][""]; v != nil {
-		f.breaks = decoded(DecodeSchemeBreaks(v))
-	}
-	for key, b := range rows[TypeRecoveryBind] {
-		bind := decoded(DecodeRecoveryBind(b))
-		f.bindExpiry.add(KeyBindExpiry(bind.Height, [32]byte([]byte(key))))
-	}
-	for key, b := range rows[TypeAccount] {
-		addr := [20]byte([]byte(key))
-		a := decoded(DecodeAccount(addr, b))
-		if a.HasPendingPolicy() {
-			f.policyDue.add(KeyPolicyDue(a.PolicyPendingHeight, addr))
-		}
-	}
 }
 
 var assertBalances bool
@@ -139,7 +113,7 @@ func (f *accountFamily) checkedTotal() int64 {
 	if assertBalances {
 		nativeRecordScans.Add(1)
 		var sum int64
-		for key, b := range f.records(f.rows, TypeAccount, nil) {
+		for key, b := range f.records(TypeAccount, nil) {
 			a := decoded(DecodeAccount([20]byte([]byte(key)), b))
 			var ok bool
 			sum, ok = common.AddInt64Checked(sum, a.Balance)

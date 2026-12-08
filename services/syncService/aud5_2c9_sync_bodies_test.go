@@ -102,10 +102,7 @@ func withIneligibleSnapshotAt60(t *testing.T) {
 	defer account.SnapshotStateForTest()()
 	account.ResetStakingForTest()
 
-	if err := account.StoreViewInputs(60); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreStakingAccounts(60); err != nil {
+	if err := account.StoreViewInputsForTest(60); err != nil {
 		t.Fatal(err)
 	}
 }

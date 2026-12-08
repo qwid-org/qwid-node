@@ -200,9 +200,6 @@ func TestResetStateForTestEmptiesEverything(t *testing.T) {
 		if len(AllStakingEntriesForTest(n)) != 0 || !reflect.DeepEqual(GetDelegated(n), Delegated{}) {
 			t.Fatalf("staking %d", n)
 		}
-		if len(liveStaking.stakers[n]) != 0 {
-			t.Fatalf("staking map %d not initialised", n)
-		}
 	}
 	if GetPool(addrN(3)) != (Pool{}) || SharesForTest(addrN(3), addrN(4)) != 0 {
 		t.Fatal("dex")
@@ -210,7 +207,7 @@ func TestResetStateForTestEmptiesEverything(t *testing.T) {
 	if operatorTouched[2] {
 		t.Fatal("operator triggers")
 	}
-	if nativeAccounts.policyDue.Len() != 0 {
+	if keys, _ := nativeAccounts.page(TypePolicyDueIndex, nil, nil, 1); len(keys) != 0 {
 		t.Fatal("pending policy index")
 	}
 	if Totals() != (SupplyTotals{}) {

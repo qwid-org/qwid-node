@@ -3,6 +3,8 @@ package account
 import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
+	"sync"
 )
 
 // AccountStored reports whether the parent state contains a native account.
@@ -68,29 +70,54 @@ func HistoryCounters(addr [common.AddressLength]byte) (sent, received, stakeEven
 	return c.Sent, c.Received, c.StakeEvents
 }
 
-// InitEmptyNativeState initializes the maps before writing a fresh genesis.
-func InitEmptyNativeState() {
+var nativeAccounts accountFamily
+var accountsRWMutex sync.RWMutex
+
+// AddTransactionsSender records hashTxn as the sender's next history entry.
+// The hash goes to the DB index at the account's current sequence number; the
+// state keeps only the counter, so snapshots stay O(number of accounts). The
+// counter moves only after the index write succeeded - on failure the entry is
+// re-written when the transaction is re-applied.
+func AddTransactionsSender(address [common.AddressLength]byte, hashTxn common.Hash) {
 	accountsRWMutex.Lock()
-	nativeAccounts = accountFamily{}
-	accountsRWMutex.Unlock()
-
-	resetStaking()
-
-	dexRWMutex.Lock()
-	dexState = dexFamily{}
-	dexRWMutex.Unlock()
+	defer accountsRWMutex.Unlock()
+	c := nativeAccounts.counters(address)
+	if err := appendTxHistory(common.TxHistorySentDBPrefix, address, c.Sent, hashTxn); err != nil {
+		logger.GetLogger().Println("cannot store sender tx history entry:", err)
+		return
+	}
+	c.Sent++
+	nativeAccounts.setCounters(address, c)
 }
 
-func resetStaking() {
-	stakingRWMutex.Lock()
+func AddTransactionsRecipient(address [20]byte, hashTxn common.Hash) {
 	accountsRWMutex.Lock()
-	s := nativeAccounts.supplyTotals()
-	s.Staked, s.Rewards = 0, 0
-	nativeAccounts.put(TypeSupplyTotals, "", EncodeSupplyTotals(s))
-	accountsRWMutex.Unlock()
-	liveStaking = stakingFamily{}
-	operatorTouched = [256]bool{}
-	stakersBefore = [256]parentStakers{}
-	BumpStakingGeneration()
-	stakingRWMutex.Unlock()
+	defer accountsRWMutex.Unlock()
+	c := nativeAccounts.counters(address)
+	if err := appendTxHistory(common.TxHistoryReceivedDBPrefix, address, c.Received, hashTxn); err != nil {
+		logger.GetLogger().Println("cannot store recipient tx history entry:", err)
+		return
+	}
+	c.Received++
+	nativeAccounts.setCounters(address, c)
+}
+
+// error is not checked one should do the checking before
+func SetBalance(address [common.AddressLength]byte, balance int64) {
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	acc, _ := nativeAccounts.account(address)
+	acc.Balance = balance
+	acc.Address = address
+	if err := nativeAccounts.store(acc); err != nil {
+		panic(err)
+	}
+}
+
+// error is not checked one should do the checking before
+func GetBalance(address [common.AddressLength]byte) int64 {
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	a, _ := nativeAccounts.account(address)
+	return a.Balance
 }

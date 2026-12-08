@@ -13,12 +13,12 @@ import (
 // withdraw and re-stake it anyway, and must already be flagged operational.
 func TestReleasedPartOfAThirdPartyLockCountsAsOwnStake(t *testing.T) {
 	a, b, payer := lockAddr(0x71), lockAddr(0x72), lockAddr(0x73)
-	acct := StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{
-		a: {Address: a, StakedBalance: 5000, OperationalAccount: true, OperationalSince: 1},
+	acct := StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]legacyStakingAccount{
+		a: {StakingAccount: StakingAccount{Address: a, StakedBalance: 5000, OperationalAccount: true, OperationalSince: 1}},
 		// 1000 of b's own, 6000 locked by payer at height 10, 1000 a block.
-		b: {Address: b, StakedBalance: 7000, OperationalAccount: true, OperationalSince: 1,
+		b: {StakingAccount: StakingAccount{Address: b, StakedBalance: 7000, OperationalAccount: true, OperationalSince: 1,
 			LockedAmount: []int64{6000}, ReleasePerBlock: []int64{1000}, LockedInitBlock: []int64{10},
-			LockSender: []common.Address{addrOf(payer)}, LockSlots: []byte{1}},
+			LockSender: []common.Address{addrOf(payer)}, LockSlots: []byte{1}}},
 	}}
 	sb := acct.AllStakingAccounts[b]
 	for _, c := range []struct {

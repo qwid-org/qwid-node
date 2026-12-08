@@ -12,7 +12,7 @@ import (
 func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
 	withBalanceTestDB(t)
 	InitStateDB()
-	defer account.UseStoreImplForTest(State.Native())()
+	defer account.BindStoreForTest(State.Native())()
 	a, token := [20]byte{7}, [20]byte{3}
 	for h := int64(0); h < 4; h++ {
 		account.SetBalance(a, h+1)
@@ -27,7 +27,10 @@ func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := walk.Check(1)
+	if err := walk.Check(1); err != nil {
+		t.Fatal(err)
+	}
+	want, err := StateRootAt(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +59,7 @@ func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = walk.Check(2); !errors.Is(err, stateDB.ErrRewindRefused) {
+	if err = walk.Check(2); !errors.Is(err, ErrStateCommitMismatch) {
 		t.Fatalf("damaged marker accepted: %v", err)
 	}
 }
@@ -66,7 +69,7 @@ func TestFailedLiveBlockDiscardsStateWithoutBatch(t *testing.T) {
 	recorder := new(persistRecorder)
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { recorder.Backend = b; return recorder })()
 	InitStateDB()
-	defer account.UseStoreImplForTest(State.Native())()
+	defer account.BindStoreForTest(State.Native())()
 	provider := [20]byte{3}
 	account.SetBalance(provider, 31)
 	if err := PersistState(0); err != nil {

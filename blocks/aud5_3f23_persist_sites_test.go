@@ -34,14 +34,14 @@ func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
 	recorder := new(persistRecorder)
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { recorder.Backend = b; return recorder })()
 	InitStateDB()
-	defer account.UseStoreImplForTest(State.Native())()
+	defer account.BindStoreForTest(State.Native())()
 	a := [20]byte{8}
 	account.SetBalance(a, 17)
 	want, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	StorePersistPoint(0, func(err error) { t.Fatal(err) })
+	StorePersistPoint(0)
 	if len(recorder.commits) != 1 {
 		t.Fatalf("%d commits", len(recorder.commits))
 	}
@@ -52,7 +52,7 @@ func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
 	if totals, ok := account.TotalsAt(0); !ok || totals.Balances != 17 {
 		t.Fatalf("NW totals %+v, found %t", totals, ok)
 	}
-	for _, prefix := range [][2]byte{common.AccountsDBPrefix, common.StakingAccountsDBPrefix, common.DexAccountsDBPrefix} {
+	for _, prefix := range [][2]byte{{'A', 'C'}, {'S', 'A'}, {'D', 'A'}} {
 		keys, err := database.MainDB.LoadAllKeys(prefix[:])
 		if err != nil || len(keys) > 0 {
 			t.Fatalf("snapshot %s: %x %v", prefix, keys, err)
@@ -71,5 +71,23 @@ func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
 	}
 	if raw, ok, err := recorder.GetOptional(append(append(append([]byte{}, common.NativeValueDBPrefix[:]...), account.TypeAccount), a[:]...)); err != nil || !ok || !bytes.Equal(raw, account.EncodeAccount(account.Account{Address: a, Balance: 17})) {
 		t.Fatalf("durable balance changed: %x %v", raw, err)
+	}
+}
+
+func TestStateRootIsTwoSections(t *testing.T) {
+	withBalanceTestDB(t)
+	InitStateDB()
+	account.SetBalance([20]byte{1}, 17)
+	evm, err := State.EVMRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := State.NativeRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ComputeStateRoot()
+	if err != nil || got != StateRootOf(native, evm) {
+		t.Fatalf("state root %x, expected %x: %v", got, StateRootOf(native, evm), err)
 	}
 }

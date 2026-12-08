@@ -76,5 +76,5 @@ func TestGenesisPersistsNativeFirst(t *testing.T) {
 	if !ran.Load() || len(*fatal) != 1 {
 		t.Fatalf("the genesis persist batch: hook ran %v, fatal %q", ran.Load(), *fatal)
 	}
-	wiredchain.RequireNativeFirst(t, 0, "genesis")
+	wiredchain.RequireAtomicPersistFailure(t, 0, "genesis")
 }

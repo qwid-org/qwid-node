@@ -53,7 +53,7 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 		t.Fatalf("deploy: %v", err)
 	}
 	setBalance(addr, 5_000)
-	storeNative(t, 10)
+
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 	if balanceOf(t, addr) != 0 {
 		t.Fatal("the self-destructing contract kept its balance")
 	}
-	storeNative(t, 11)
+
 	if err := PersistState(11); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestCreateAndDestroyInOneTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}
-	storeNative(t, 10)
+
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestStateOpsMatchReference(t *testing.T) {
 	StateMutex.Unlock()
 	check("set-zero-revert")
 	height++
-	storeNative(t, height)
+
 	if err := PersistState(height); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func TestStateOpsMatchReference(t *testing.T) {
 			snaps = map[int]refModel{}
 			StateMutex.Unlock()
 			height++
-			storeNative(t, height)
+
 			if err := PersistState(height); err != nil {
 				t.Fatal(err)
 			}
@@ -419,7 +419,7 @@ func TestExtCodeHashMergeRule(t *testing.T) {
 	funded := testAddress(0x77)
 	setBalance(funded, 100)
 	never := testAddress(0x78)
-	storeNative(t, 10)
+
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}

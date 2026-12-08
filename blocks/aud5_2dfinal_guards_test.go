@@ -52,9 +52,9 @@ func TestNonTokenShapedDeployIsNotRegistered(t *testing.T) {
 
 	// Reference: the bare deployment (EvaluateSC alone runs no view and
 	// registers nothing) on a fresh state.
+	InitStateDB()
 	account.ResetStateForTest()
 	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
-	InitStateDB()
 	bl, tx := ivDeployBlock(t, sender, initCode, 5_000_000)
 	if _, _, _, _, err := EvaluateSC(tx, bl); err != nil {
 		t.Fatalf("setup: the bare deployment failed: %v", err)

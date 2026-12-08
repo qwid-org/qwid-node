@@ -52,7 +52,7 @@ func evidenceSetup(t *testing.T) (stageBKey, Block, *account.DelegatedView) {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(evidenceStakeHeight)
-	if err := account.StoreViewInputs(evidenceParentHeight); err != nil {
+	if err := account.StoreViewInputsForTest(evidenceParentHeight); err != nil {
 		t.Fatal(err)
 	}
 	snap, _, err := account.HistoricalView(evidenceParentHeight+1, 0)

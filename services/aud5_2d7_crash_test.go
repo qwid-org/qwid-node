@@ -104,13 +104,14 @@ func TestCrashBeforePersistBatch(t *testing.T) {
 	require.Contains(t, (*fatal)[0], "persisting the state at height")
 	// The live site's ordering guard (blocks.CommitLiveBlock, the commit of
 	// nonceService.applyLiveBlock): the stop came after the snapshots.
-	wiredchain.RequireNativeFirst(t, h, "live block")
+	wiredchain.RequireAtomicPersistFailure(t, h, "live block")
 
 	require.Equal(t, h-1, restart(t), "the restart did not land on E = h-1")
 	require.NoError(t, blocks.VerifyStateCommit(h-1))
 	_, err := blocks.LoadBlock(h)
 	require.Error(t, err, "block h survived the start-up")
-	require.False(t, account.AccountsStoredAtHeight(h))
+	_, kept := account.TotalsAt(h)
+	require.False(t, kept)
 
 	r.C.Repool(t, r.Above[len(r.Above)-1])
 	_, err = wiredchain.ApplyLive(t, r.Above[len(r.Above)-1], lastBlockOf(t, h-1))
@@ -136,7 +137,7 @@ func TestKeptSuffixPersistsNativeFirst(t *testing.T) {
 	require.True(t, ran())
 	require.Len(t, *fatal, 1)
 	require.Contains(t, (*fatal)[0], fmt.Sprintf("at height %d", r.P+20))
-	wiredchain.RequireNativeFirst(t, r.P+20, "kept-suffix bucket end")
+	wiredchain.RequireAtomicPersistFailure(t, r.P+20, "kept-suffix bucket end")
 }
 
 // TestCrashAfterPersistBatch (T5): the persist batch of h is written but its
@@ -190,7 +191,9 @@ func TestCrashAfterRewindBatch(t *testing.T) {
 	for h := r.P + 1; h <= r.Tip(); h++ {
 		_, err := blocks.LoadBlock(h)
 		require.NoError(t, err, "setup: block %d is still stored", h)
-		require.True(t, account.AccountsStoredAtHeight(h), "setup: the snapshot of %d is still stored", h)
+		_, kept := account.TotalsAt(h)
+		require.False(t, kept)
+		require.False(t, scStored(t, h))
 	}
 
 	require.Equal(t, r.P, restart(t))
@@ -198,7 +201,8 @@ func TestCrashAfterRewindBatch(t *testing.T) {
 	for h := r.P + 1; h <= r.Tip(); h++ {
 		_, err := blocks.LoadBlock(h)
 		require.Error(t, err, "block %d survived the start-up", h)
-		require.False(t, account.AccountsStoredAtHeight(h))
+		_, kept := account.TotalsAt(h)
+		require.False(t, kept)
 	}
 	r.ReapplyLive(t, "after the restart")
 }
@@ -249,25 +253,8 @@ func TestRewindRefusalTouchesNothing(t *testing.T) {
 				require.NoError(t, database.MainDB.Delete(snapshotKey(common.StateCommitDBPrefix, h)))
 			}
 		}},
-		{"accounts snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
-			for h := f; h <= target; h++ {
-				keys, err := database.MainDB.LoadAllKeys(snapshotKey(common.AccountsDBPrefix, h))
-				require.NoError(t, err)
-				require.NotEmpty(t, keys)
-				for _, k := range keys {
-					require.NoError(t, database.MainDB.Put(k, []byte{0xff, 0xfe}))
-				}
-			}
-		}},
-		{"staking snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
-			for h := f; h <= target; h++ {
-				require.NoError(t, database.MainDB.Put(snapshotKey(common.StakingAccountsDBPrefix, h), []byte{0xff, 0xff, 0xff}))
-			}
-		}},
-		{"DEX snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
-			for h := f; h <= target; h++ {
-				require.NoError(t, database.MainDB.Delete(snapshotKey(common.DexAccountsDBPrefix, h)))
-			}
+		{"unreadable view inputs", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
+			require.NoError(t, database.MainDB.Put(account.ViewInputsKey(target), []byte{0xff}))
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

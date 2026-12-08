@@ -118,10 +118,7 @@ func stakeOperatorOf(t *testing.T, k *h2Key, ids []int, amount int64, heights ..
 		account.RecordOperatorCandidate(id, 1)
 	}
 	for _, h := range heights {
-		if err := account.StoreStakingAccounts(h); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.StoreViewInputs(h); err != nil {
+		if err := account.StoreViewInputsForTest(h); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -471,10 +468,10 @@ func TestForkGateA4OnlyOnViewAtParent(t *testing.T) {
 	// k is no attester of 200 in our staking state; a snapshot 5 blocks
 	// below the parent says so.
 	older := easyParent.GetHeader().Height - 5
-	if err := account.StoreViewInputs(older); err != nil {
+	if err := account.StoreViewInputsForTest(older); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.RemoveViewInputsAbove(older); err != nil {
+	if err := account.RemoveViewInputsAboveForTest(older); err != nil {
 		t.Fatal(err)
 	}
 
@@ -504,7 +501,7 @@ func TestForkGateA4OnlyOnViewAtParent(t *testing.T) {
 	if err := easyParent.StoreBlock(); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StoreViewInputs(easyParent.GetHeader().Height); err != nil {
+	if err := account.StoreViewInputsForTest(easyParent.GetHeader().Height); err != nil {
 		t.Fatal(err)
 	}
 

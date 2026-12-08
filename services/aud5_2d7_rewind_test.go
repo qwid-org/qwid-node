@@ -80,10 +80,9 @@ func TestStartUpWalksTheJournalOnce(t *testing.T) {
 	empty := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	wallet.SetActiveWallet(&empty)
 	t.Cleanup(func() { wallet.SetActiveWallet(savedWallet) })
-	// Every marker from 73 up names another state: those heights fail
-	// VerifyStateCommit after their EVM check passed.
+	// Missing markers require a candidate walk down to the last usable point.
 	for h := int64(73); h <= 200; h++ {
-		require.NoError(t, database.MainDB.Put(append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...), bytes.Repeat([]byte{0xEE}, 32)))
+		require.NoError(t, database.MainDB.Delete(append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)))
 	}
 	c := countJournalReads(t)
 
@@ -117,7 +116,8 @@ func TestRewindTargetNeverBelowTheFloor(t *testing.T) {
 	common.SetHeight(40)
 
 	for h := int64(40); h >= 0; h-- {
-		got := consistentRewindTarget(h)
+		got, err := consistentRewindTarget(h)
+		require.NoError(t, err)
 		if h >= f {
 			require.Equal(t, h, got, "candidate %d", h)
 		} else {

@@ -50,8 +50,8 @@ var ecrecoverFlagRuntime = []byte{
 
 func TestEcrecoverInBlock(t *testing.T) {
 	k := registeredStageBKey(t)
-	fund(k.addr)
 	InitStateDB()
+	fund(k.addr)
 	in := validEcrecoverInput(t)
 
 	deployBlock := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}

@@ -144,6 +144,8 @@ func NewSeeded(t *testing.T) *Chain {
 
 func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 	t.Helper()
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
 	if _, err := common.ChainTag(); err != nil {
 		common.SetChainTagForTest(t, [32]byte{0x3D, 0x7E, 'w', 'i', 'r', 'e', 'd'})
 	}
@@ -214,7 +216,6 @@ func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 		if err := base.StoreBlock(); err != nil {
 			t.Fatal(err)
 		}
-		StoreSnapshots(t, h)
 		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
@@ -223,16 +224,6 @@ func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 	common.SetHeight(Base)
 	c.Tip = base
 	return c
-}
-
-// StoreSnapshots stores the accounts, staking and DEX snapshots of h.
-func StoreSnapshots(t testing.TB, h int64) {
-	t.Helper()
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreViewInputs, account.StoreDexAccounts} {
-		if err := store(h); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 // Tx is a transaction of X to recipient carrying data, signed, at the tip's
@@ -305,6 +296,8 @@ func (c *Chain) Repool(t testing.TB, bls ...blocks.Block) {
 // the RANDAO fields; it is signed and hashed. It applies nothing.
 func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefinition.Transaction) blocks.Block {
 	t.Helper()
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
 	h := parent.GetHeader().Height + 1
 	hashes := c.Pool(t, txs...)
 	raw := make([][]byte, 0, len(hashes))
@@ -438,6 +431,8 @@ func ResealBy(t testing.TB, bl *blocks.Block, k *Key) {
 // may be partly applied - the caller rewinds, as the node does.
 func ApplyLive(t testing.TB, bl, parent blocks.Block) (blocks.Block, error) {
 	t.Helper()
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
 	tree, err := blocks.CheckBaseBlock(bl, parent, true)
 	defer tree.Destroy()
 	if err != nil {

@@ -35,6 +35,7 @@ func registeredStageBKey(t *testing.T) stageBKey {
 func primaryOnlyStageBKey(t *testing.T) stageBKey {
 	t.Helper()
 	withBalanceTestDB(t)
+	InitStateDB()
 	saved := pubkeys.GlobalMerkleTree
 	pubkeys.InitPermanentTrie()
 	t.Cleanup(func() { pubkeys.GlobalMerkleTree = saved })

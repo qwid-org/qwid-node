@@ -9,7 +9,7 @@ import (
 )
 
 // Marshal converts StakingAccount to a binary format.
-func (sa StakingAccount) Marshal() []byte {
+func (sa legacyStakingAccount) Marshal() []byte {
 
 	var buffer bytes.Buffer
 
@@ -69,7 +69,7 @@ func (sa StakingAccount) Marshal() []byte {
 }
 
 // Unmarshal decodes StakingAccount from a binary format.
-func (sa *StakingAccount) Unmarshal(data []byte) error {
+func (sa *legacyStakingAccount) Unmarshal(data []byte) error {
 
 	buffer := bytes.NewBuffer(data)
 	// Ensure there's enough data for StakedBalance and StakingRewards
@@ -158,7 +158,7 @@ func (sa *StakingAccount) Unmarshal(data []byte) error {
 
 // unmarshalLockRecords reads the lock-record section Marshal appends last.
 // Data written before it has none: its locks are the staker's own, mask 0.
-func (sa *StakingAccount) unmarshalLockRecords(buffer *bytes.Buffer) error {
+func (sa *legacyStakingAccount) unmarshalLockRecords(buffer *bytes.Buffer) error {
 	sa.LockSender, sa.LockSlots = nil, nil
 	if buffer.Len() == 0 {
 		sa.fillLockRecords()
@@ -222,12 +222,12 @@ func (at *StakingAccountsType) Unmarshal(data []byte) error {
 		return fmt.Errorf("invalid staking account count %d for %d bytes", accountCount, buffer.Len())
 	}
 
-	at.AllStakingAccounts = make(map[[common.AddressLength]byte]StakingAccount, safeMapHint(accountCount))
+	at.AllStakingAccounts = make(map[[common.AddressLength]byte]legacyStakingAccount, safeMapHint(accountCount))
 
 	// Read each account
 	for i := int64(0); i < accountCount; i++ {
 		var address [common.AddressLength]byte
-		var acc StakingAccount
+		var acc legacyStakingAccount
 
 		// Read address
 		if n, err := buffer.Read(address[:]); err != nil || n != common.AddressLength {
@@ -267,4 +267,121 @@ func (at *StakingAccountsType) Unmarshal(data []byte) error {
 	}
 
 	return nil
+}
+
+// snapshotDecode.go holds shared helpers for the state-snapshot decoders
+// (QWID-2026-14). The snapshot format is fully attacker-controlled once an
+// adversary can write the node's blockchain database or a storage/upgrade fault
+// corrupts it, so every decoder must return a recoverable error rather than
+// panic. These helpers bound the counts read from a snapshot before they are
+// used to size allocations.
+
+// maxSnapshotMapHint caps the preallocation hint passed to make() for a decoded
+// map. A decoder still validates the count against the bytes actually present
+// (a count larger than the remaining data is rejected), but the hint is capped
+// independently so that even a count which passes the byte bound on a very large
+// buffer cannot request an enormous single allocation up front. The loop that
+// follows grows the map as needed, so a capped hint never loses data.
+const maxSnapshotMapHint = 1 << 16
+
+// safeMapHint converts a decoded (already non-negative) count into a bounded
+// make() size hint. Callers reject negative counts as integrity errors before
+// calling this; the extra guard here keeps a stray negative from ever reaching
+// make(), which panics on a negative size.
+func safeMapHint(count int64) int {
+	if count <= 0 {
+		return 0
+	}
+	if count > maxSnapshotMapHint {
+		return maxSnapshotMapHint
+	}
+	return int(count)
+}
+
+type StakingDetail struct {
+	Amount      int64 `json:"amount"`
+	Reward      int64 `json:"reward"`
+	LastUpdated int64 `json:"last_updated"`
+}
+
+type legacyStakingAccount struct {
+	StakingAccount
+	StakingDetails map[int64][]StakingDetail
+}
+type StakingAccountsType struct {
+	AllStakingAccounts map[[20]byte]legacyStakingAccount `json:"all_staking_accounts"`
+	// StakeChangedAt is the containing block timestamp of the change that most
+	// recently established this delegated account's current total stake.
+	StakeChangedAt int64 `json:"stake_changed_at,omitempty"`
+	// Operator is the account's operator (stage 2C, GOV-02; zero: none),
+	// PendingOperator the recorded change to it and PendingSince the height
+	// of the block that recorded it (0: nothing pending). The change takes
+	// effect for the blocks from PendingSince + OperatorChangeDelayBlocks on
+	// (account/operator.go, OperatorAt).
+	Operator        [common.AddressLength]byte `json:"operator"`
+	PendingOperator [common.AddressLength]byte `json:"pending_operator"`
+	PendingSince    int64                      `json:"pending_since,omitempty"`
+	// RandCommit is the RANDAO commitment made in the last block produced
+	// for this delegated account, at height RandCommitHeight (0: none). The
+	// account's next block must reveal the seed behind it (S4-06,
+	// blocks/randao.go). It is the account's, not its operator's (stage 2C,
+	// GOV-03), and a promotion of a new operator clears it: the new operator
+	// cannot open the old one's commitment.
+	RandCommit       [common.HashLength]byte `json:"rand_commit"`
+	RandCommitHeight int64                   `json:"rand_commit_height,omitempty"`
+}
+
+func (f *stakingFamily) group(n int) StakingAccountsType {
+	d := f.delegated[n]
+	g := StakingAccountsType{AllStakingAccounts: make(map[[20]byte]legacyStakingAccount), StakeChangedAt: d.StakeChangedAt, Operator: d.Operator, PendingOperator: d.PendingOperator, PendingSince: d.PendingSince, RandCommit: d.RandCommit, RandCommitHeight: d.RandCommitHeight}
+	for key, b := range f.records(TypeStakingEntry, []byte{byte(n)}) {
+		addr := [20]byte([]byte(key[1:]))
+		g.AllStakingAccounts[addr] = legacyStakingAccount{StakingAccount: stakingAccountFromEntry(n, decoded(DecodeStakingEntry(addr, b)))}
+	}
+	return g
+}
+
+func (t *StakingAccountsType) hasPendingOperator() bool {
+	return t.PendingSince > 0
+}
+func operatorAt(t *StakingAccountsType, height int64) [common.AddressLength]byte {
+	if t.hasPendingOperator() && height >= t.PendingSince+common.OperatorChangeDelayBlocks {
+		return t.PendingOperator
+	}
+	return t.Operator
+}
+
+// operatorCandidateOf is the candidate of t at height: the operational staker
+// with the largest OWN stake (StakingAccount.OwnStake: stake locked by a
+// third party does not count), then the earlier OperationalSince, then the
+// smaller address. ok is false when no operational staker holds own stake.
+func operatorCandidateOf(t *StakingAccountsType, height int64) ([common.AddressLength]byte, bool) {
+	var selected [common.AddressLength]byte
+	selectedStake := int64(0)
+	selectedSince := int64(0)
+	for address, staking := range t.AllStakingAccounts {
+		if !staking.OperationalAccount {
+			continue
+		}
+		own := staking.OwnStake(height)
+		if own <= 0 {
+			continue
+		}
+		if own > selectedStake ||
+			(own == selectedStake &&
+				(staking.OperationalSince < selectedSince ||
+					(staking.OperationalSince == selectedSince && bytes.Compare(address[:], selected[:]) < 0))) {
+			selectedStake = own
+			selectedSince = staking.OperationalSince
+			selected = address
+		}
+	}
+	return selected, selectedStake > 0
+}
+
+// holdsOperationalStake: address has an entry in t flagged operational with
+// own stake at height.
+func holdsOperationalStake(t *StakingAccountsType, address [common.AddressLength]byte, height int64) bool {
+	sa, ok := t.AllStakingAccounts[address]
+	return ok && sa.OperationalAccount && sa.OwnStake(height) > 0
 }

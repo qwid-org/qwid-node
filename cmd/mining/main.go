@@ -34,32 +34,6 @@ import (
 	"github.com/qwid-org/qwid-node/tcpip"
 )
 
-// shutdownLockWait bounds how long a shutdown store waits for the block lock.
-const shutdownLockWait = 3 * time.Second
-
-// lockBlocksForShutdown takes common.BlockMutex for a shutdown store, but only
-// if it becomes free quickly. The lock matters because Store*(-1) writes the
-// live state under common.GetHeight(): running it while a block is being applied
-// would persist a half-applied state as that height's snapshot, and the node
-// would then reject every following block on the supply invariant. Waiting for
-// it unconditionally is just as wrong - a sync batch holds the lock for its
-// whole run, so Ctrl-C would appear to hang. Skipping the store is safe: every
-// applied block already wrote its own snapshot.
-func lockBlocksForShutdown(what string) bool {
-	deadline := time.Now().Add(shutdownLockWait)
-	for {
-		if common.BlockMutex.TryLock() {
-			return true
-		}
-		if time.Now().After(deadline) {
-			logger.GetLogger().Println("a block is still being applied - skipping the shutdown store of",
-				what, "; the snapshot of the last applied block stands")
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 func main() {
 	var err error
 	// Check for -log flag to enable logging
@@ -119,86 +93,6 @@ func main() {
 	// Initialize state database
 	logger.GetLogger().Println("Initializing state database...")
 	blocks.InitStateDB()
-
-	if !account.UsesStore() {
-		err = account.LoadAccounts(-1)
-		if err != nil {
-			// A brand-new database starts from EMPTY state. It used to be seeded
-			// with this node's wallet address - a zero-balance account plus a
-			// zero staking entry in every delegated account - but that is
-			// consensus state: ComputeStateRoot hashes every entry, zero or not,
-			// so each node's state after genesis depended on its own wallet and
-			// a second node rejected block 1 ("state root does not match").
-			account.InitEmptyNativeState()
-			err = account.StoreAccounts(0)
-			if err != nil {
-				logger.GetLogger().Fatal("Failed to store accounts:", err)
-			}
-
-			// Initialize DEX accounts
-			logger.GetLogger().Println("Initializing DEX accounts...")
-			err = account.StoreDexAccounts(0)
-			if err != nil {
-				logger.GetLogger().Fatal("Failed to store DEX accounts:", err)
-			}
-
-			// Initialize staking accounts
-			logger.GetLogger().Println("Setting up staking accounts...")
-			err = account.StoreStakingAccounts(0)
-			if err != nil {
-				logger.GetLogger().Fatal("Failed to store staking accounts:", err)
-			}
-		}
-
-		// Load accounts
-		logger.GetLogger().Println("Loading accounts...")
-		err = account.LoadAccounts(-1)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to load accounts:", err)
-		}
-		defer func() {
-			common.IsSyncing.Store(true)
-			logger.GetLogger().Println("Storing accounts...")
-			if !lockBlocksForShutdown("accounts") {
-				return
-			}
-			defer common.BlockMutex.Unlock()
-			account.StoreAccounts(-1)
-		}()
-
-		// Load DEX accounts
-		logger.GetLogger().Println("Loading DEX accounts...")
-		err = account.LoadDexAccounts(-1)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to load DEX accounts:", err)
-		}
-		defer func() {
-			common.IsSyncing.Store(true)
-			logger.GetLogger().Println("Storing DEX accounts...")
-			if !lockBlocksForShutdown("DEX accounts") {
-				return
-			}
-			defer common.BlockMutex.Unlock()
-			account.StoreDexAccounts(-1)
-		}()
-
-		// Load staking accounts
-		logger.GetLogger().Println("Loading staking accounts...")
-		err = account.LoadStakingAccounts(-1)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to load staking accounts:", err)
-		}
-		defer func() {
-			common.IsSyncing.Store(true)
-			logger.GetLogger().Println("Storing staking accounts...")
-			if !lockBlocksForShutdown("staking accounts") {
-				return
-			}
-			defer common.BlockMutex.Unlock()
-			account.StoreStakingAccounts(-1)
-		}()
-
-	}
 
 	// Initialize transaction pool and merkle tree
 	logger.GetLogger().Println("Initializing transaction pool and merkle tree...")

@@ -219,9 +219,9 @@ func ivPool(t *testing.T, tx *transactionsDefinition.Transaction) {
 // deployed address and the state root after it.
 func ivApplyFresh(t *testing.T, sender common.Address, initCode []byte) (bool, common.Address, common.Hash) {
 	t.Helper()
+	InitStateDB()
 	account.ResetStateForTest()
 	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
-	InitStateDB()
 	bl, _ := ivDeployBlock(t, sender, initCode, 5_000_000)
 	ok, _, addrs, _, _ := EvaluateSCForBlock(bl)
 	var addr common.Address

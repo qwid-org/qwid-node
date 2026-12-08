@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
@@ -54,18 +53,15 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	if !bytes.Equal(hash.GetBytes(), bl.BlockHash.GetBytes()) {
 		return fmt.Errorf("stored hash of block %d does not match its content", height)
 	}
-	if !account.UsesStore() && !account.AccountsStoredAtHeight(height) {
-		return fmt.Errorf("no accounts snapshot for height %d", height)
-	}
-	if !account.UsesStore() && !account.StakingAccountsStoredAtHeight(height) {
-		return fmt.Errorf("no staking snapshot for height %d", height)
-	}
 	// The snapshot can exist and still be unusable: if it was written while the
 	// state had been rewound under an in-flight block application, balances no
 	// longer add up to the supply the block declares, and every following block
 	// is rejected on that invariant with no way out. Detect it here so startup
 	// rewinds to the last height that does add up.
 	delta, err := SupplyInvariantDelta(height)
+	if errors.Is(err, blocks.ErrLocalStorage) {
+		return fmt.Errorf("%w: reading view inputs at %d: %w", errEVMStoreUnusable, height, err)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot check supply invariant at height %d: %w", height, err)
 	}
@@ -75,29 +71,14 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
 	// its undo chain); its evmRoot comes from EM or the journal record above
 	// it - O(1) reads, no EVM state is loaded.
-	evmRoot, err := targets.Check(height)
+	err = targets.Check(height)
 	if err != nil {
 		if !errors.Is(err, stateDB.ErrRewindRefused) {
 			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
 		}
 		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
 	}
-	if account.UsesStore() {
-		return nil
-	}
-	// Loading the native snapshots is a side effect the caller relies on -
-	// see checkMainChain. S9-03: the commit marker is written only after
-	// every snapshot of the height landed.
-	if err := account.LoadAccounts(height); err != nil {
-		return fmt.Errorf("cannot load the accounts of height %d: %w", height, err)
-	}
-	if err := account.LoadStakingAccounts(height); err != nil {
-		return fmt.Errorf("cannot load the staking accounts of height %d: %w", height, err)
-	}
-	if err := account.LoadDexAccounts(height); err != nil {
-		return fmt.Errorf("no DEX snapshot for height %d: %w", height, err)
-	}
-	return blocks.VerifyStateCommitWithEVMRoot(height, evmRoot)
+	return nil
 }
 
 // activateWalletFromBlock selects the wallet matching the signature schemes the
@@ -146,19 +127,19 @@ var errChainHeightUnreadable = errors.New("cannot read the chain height")
 // round 1) - or start-up's own rewind was refused or failed (final review
 // m-2), which leaves no height the state belongs to. Like errChainHeightUnreadable it says nothing about the chain:
 // no rewind is proposed and the database is never offered for deletion.
-var errEVMStoreUnusable = errors.New("cannot use the EVM state store")
+var errEVMStoreUnusable = errors.New("cannot use the state store")
 
 // errEVMJournalDamaged: the start-up walk met a damaged EVM undo journal
 // record between E and F. No height below it can be reached, so no deeper
 // rewind is tried; the operator runs the offline checker.
-var errEVMJournalDamaged = errors.New("the EVM undo journal is damaged")
+var errEVMJournalDamaged = errors.New("the state undo journal is damaged")
 
 // startupStopMessage is the operator message for an error that stops
 // start-up without the delete-the-database prompt; ok is false for every
 // other error.
 func startupStopMessage(err error) (msg string, ok bool) {
 	switch {
-	case errors.Is(err, errEVMJournalDamaged):
+	case errors.Is(err, errEVMJournalDamaged), errors.Is(err, blocks.ErrStateCommitMismatch):
 		return fmt.Sprint(err, " - the node stops. Run `go run ./cmd/checkEVMState` with the node stopped. ",
 			"If it reports it could not read the database, the storage is failing: fix the disk or restore the database, then start the node again. ",
 			"If it reports corruption, the EVM state cannot be trusted: delete the blockchain database (not the wallets) and resync, or restore a backup."), true
@@ -233,7 +214,18 @@ func checkMainChain() (int64, error) {
 		// operator is asked to delete the database and start again.
 		if height == 0 {
 			if err := blocks.CanRewindState(0); err != nil {
+				if errors.Is(err, blocks.ErrStateCommitMismatch) {
+					return -1, err
+				}
 				return 0, fmt.Errorf("the genesis block is stored but its state was never committed (a stop during genesis) - delete the blockchain database and start the node again: %w", err)
+			}
+			blocks.StateMutex.Lock()
+			e := blocks.State.Height()
+			blocks.StateMutex.Unlock()
+			if e > 0 {
+				if landed, ok := rewindAtStartup(0); !ok || landed != 0 {
+					return -1, fmt.Errorf("%w: could not rewind from %d to genesis", errEVMStoreUnusable, e)
+				}
 			}
 			if err := undoRegistryAbove(0); err != nil {
 				return 0, err

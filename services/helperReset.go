@@ -38,18 +38,6 @@ func AdjustShiftInPastInReset(height int64) {
 	}
 }
 
-// restorableHeight walks down from height to the closest height whose accounts
-// and staking snapshots are both present, so a rewind lands on a height whose
-// state can actually be restored. Returns -1 when nothing is restorable.
-func restorableHeight(height int64) int64 {
-	for h := height; h >= 0; h-- {
-		if account.AccountsStoredAtHeight(h) && account.StakingAccountsStoredAtHeight(h) {
-			return h
-		}
-	}
-	return -1
-}
-
 // SupplyInvariantDelta reports how far the stored state at `height` deviates
 // from the supply the block at that height declares:
 //
@@ -78,38 +66,25 @@ func SupplyInvariantDelta(height int64) (int64, error) {
 	return t.Balances + t.Staked + t.Rewards + bl.BlockFee - bl.GetBlockSupply(), nil
 }
 
-// consistentRewindTarget walks down from height to the closest height that is
-// both restorable (native snapshots that load, and an EVM persist point with
-// its SC marker and a whole undo chain) and internally consistent, so a
-// rewind cannot land on a snapshot that is guaranteed to reject every
-// following block. Heights whose block is missing are accepted as-is: an
-// unauditable height must not make the rewind impossible. The audit stops
-// common.MaxStartupRewind blocks below the requested height, so a corruption
-// older than that degrades to the previous behaviour instead of rewinding the
-// node back towards genesis.
-//
-// A height it returns has passed every check the rewind makes before
-// anything is touched (account.CheckSnapshotsLoadable, the EVM chain and
-// marker): the rewind relies on that and does not repeat them. The EVM
-// candidates are decided with ONE walk of the undo journal (stage 2D, M4).
-// Only a refusal (stateDB.ErrRewindRefused) moves the walk lower; a failed
-// read of the store or a marker returns -1 (no rewind), like start-up does.
-// The caller holds common.BlockMutex.
-func consistentRewindTarget(height int64) int64 {
+// consistentRewindTarget checks the candidate roots, NW totals and block supply.
+// An absent marker can be skipped. A contradictory marker stops the walk with
+// an error. Read failures leave the node at its current height. Callers hold
+// common.BlockMutex while searching and performing the rewind.
+func consistentRewindTarget(height int64) (int64, error) {
 	floor := height - common.MaxStartupRewind
 	targets, err := blocks.NewStateRewindTargets()
 	if err != nil {
 		logger.GetLogger().Println("cannot read the EVM undo journal:", err)
-		return -1
+		return -1, nil
 	}
 	for h := height; h >= 0; h-- {
-		if !account.UsesStore() && (!account.AccountsStoredAtHeight(h) || !account.StakingAccountsStoredAtHeight(h)) {
-			continue
-		}
 		// Stage 2D: a rewind target is a persist point the EVM store can
 		// reach - SC+h exists, h lies in [journal floor, E] and its undo
 		// chain is whole. Checked first: it is the cheap check now.
-		if _, err := targets.Check(h); err != nil {
+		if err := targets.Check(h); err != nil {
+			if errors.Is(err, blocks.ErrStateCommitMismatch) {
+				return -1, err
+			}
 			if errors.Is(err, stateDB.ErrRewindRefused) {
 				continue
 			}
@@ -118,21 +93,12 @@ func consistentRewindTarget(height int64) int64 {
 			// local fault (final review m-1). No target.
 			logger.GetLogger().Println("LOCAL STORAGE FAULT: cannot decide whether height", h,
 				"is a rewind target:", err, "- no rewind")
-			return -1
-		}
-		// A candidate whose native snapshots do not load (missing DEX
-		// snapshot at h, a corrupt shard) is skipped: the next persist
-		// point below is tried instead of refusing the whole rewind.
-		if !account.UsesStore() {
-			if err := account.CheckSnapshotsLoadable(h); err != nil {
-				logger.GetLogger().Println("the state snapshots of height", h, "do not load:", err, "- trying lower")
-				continue
-			}
+			return -1, nil
 		}
 		delta, err := SupplyInvariantDelta(h)
 		if errors.Is(err, blocks.ErrLocalStorage) {
 			logger.GetLogger().Println("cannot read view inputs at", h, err)
-			return -1
+			return -1, nil
 		}
 		if errors.Is(err, account.ErrNoViewInputs) {
 			continue
@@ -140,19 +106,19 @@ func consistentRewindTarget(height int64) int64 {
 		if h < floor {
 			logger.GetLogger().Println("no self-consistent state within", common.MaxStartupRewind,
 				"blocks below", height, "- rewinding to", h, "without the supply check")
-			return h
+			return h, nil
 		}
 		if err != nil {
 			// Cannot audit (no block stored at that height) - accept it.
-			return h
+			return h, nil
 		}
 		if delta == 0 {
-			return h
+			return h, nil
 		}
 		logger.GetLogger().Println("stored state at height", h, "breaks the block-supply invariant by",
 			delta, "- rewinding further back")
 	}
-	return -1
+	return -1, nil
 }
 
 // ResetAccountsAndBlocksSync rewinds the node to `height`, taking the block lock
@@ -219,15 +185,19 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// Land on a height whose state we can restore. Aborting here instead would
 	// leave common.GetHeight() untouched, so the very next sync batch would
 	// rediscover the same fork and the node would never make progress.
-	target := consistentRewindTarget(height)
+	target, err := consistentRewindTarget(height)
+	if err != nil {
+		blocks.StateFatal(fmt.Sprintf("FATAL: checking rewind to %d: %v", height, err) + blocks.StateFatalStep)
+		return resetFatal
+	}
 	if target < 0 {
-		logger.GetLogger().Println("no restorable accounts snapshot at or below height", height,
+		logger.GetLogger().Println("no restorable state at or below height", height,
 			"- cannot rewind, staying in sync mode")
 		common.IsSyncing.Store(true)
 		return resetRefused
 	}
 	if target != height {
-		logger.GetLogger().Println("no state snapshot at height", height, "- rewinding to", target, "instead")
+		logger.GetLogger().Println("no usable persist point at height", height, "- rewinding to", target, "instead")
 		height = target
 	}
 	// The target's signature schemes, read before any state changes (GOV-04
@@ -268,39 +238,6 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 
 	// From here on the state is touched: a failure is fatal (R1), the
 	// checks above having said every load will succeed.
-	fatal := func(what string, err error) {
-		blocks.StateFatal(fmt.Sprintf("FATAL: rewind to %d: %s after the checks passed: %v", height, what, err) + blocks.StateFatalStep)
-	}
-	var ha, hsa, hd int64
-	if !account.UsesStore() {
-		if err := account.LoadAccounts(height); err != nil {
-			fatal("loading the accounts", err)
-			return resetFatal
-		}
-		if err := account.LoadStakingAccounts(height); err != nil {
-			fatal("loading the staking accounts", err)
-			return resetFatal
-		}
-		// DEX state comes back with everything else; the loader falls back to
-		// the newest snapshot at or below the target (QWID-2026-12).
-		if err := account.LoadDexAccounts(height); err != nil {
-			fatal("loading the DEX accounts", err)
-			return resetFatal
-		}
-
-		ha, err = account.LastHeightStoredInAccounts()
-		if err != nil {
-			logger.GetLogger().Println(err)
-		}
-		hsa, err = account.LastHeightStoredInStakingAccounts()
-		if err != nil {
-			logger.GetLogger().Println(err)
-		}
-		hd, err = account.LastHeightStoredInDexAccounts()
-		if err != nil {
-			logger.GetLogger().Println(err)
-		}
-	}
 	hb, err := blocks.LastHeightStoredInBlocks()
 	if err != nil {
 		logger.GetLogger().Println(err)
@@ -332,7 +269,7 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// Undo public-key registrations above the rewind target in a single journal
 	// sweep, instead of one RocksDB iterator per removed block (QWID-2026-07
 	// annex; sync-perf optimization).
-	top := max(hb, ha, hsa, common.GetHeight())
+	top := max(hb, common.GetHeight())
 	// A failed read of the key registry here comes after the native loads:
 	// fatal, as every failure of a rewind past its checks (AUD5-3A-1).
 	if err := blocks.UnregisterPubKeysAboveHeight(height, top); err != nil {
@@ -342,34 +279,6 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// The escrow and multisig pools come back to the target with the rest of
 	// the state (F3-07).
 	transactionsPool.UndoPendingPoolsAbove(height)
-	if !account.UsesStore() {
-		for i := ha; i > height; i-- {
-			err := account.RemoveAccountsFromDB(i)
-			if err != nil {
-				logger.GetLogger().Println(err)
-			}
-		}
-		for i := hsa; i > height; i-- {
-			err := account.RemoveStakingAccountsFromDB(i)
-			if err != nil {
-				logger.GetLogger().Println(err)
-			}
-		}
-		if err := account.RemoveViewInputsAbove(height); err != nil {
-			blocks.StateFatal(fmt.Sprintf("FATAL: deleting view inputs above %d: %v", height, err) + blocks.StateFatalStep)
-			return resetFatal
-		}
-		// The snapshots above height are gone; the recorded last-stored heights
-		// must follow, or the next lookup would point into the removed range.
-		account.SetLastStoredSnapshotHeights(height)
-		for i := hd; i > height; i-- {
-			err := account.RemoveDexAccountsFromDB(i)
-			if err != nil {
-				logger.GetLogger().Println(err)
-			}
-		}
-
-	}
 	hm, err := transactionsPool.LastHeightStoredInMerleTrie()
 	if err != nil {
 		logger.GetLogger().Println(err)

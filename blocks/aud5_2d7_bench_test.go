@@ -288,7 +288,7 @@ func BenchmarkStateRootNativeSections(b *testing.B) {
 		t0 := time.Now()
 		st.block(b, 5000+i)
 		t1 := time.Now()
-		if _, err := computeStateRootWithEVMRoot(common.Hash{}, nil); err != nil {
+		if _, err := State.NativeRoot(); err != nil {
 			b.Fatal(err)
 		}
 		native += time.Since(t1)

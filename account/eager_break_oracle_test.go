@@ -1,7 +1,5 @@
 package account
 
-import "container/heap"
-
 // VoidPendingRecoveryCommits runs when a block marks a signature scheme as
 // broken (blocks.brokenSlots). Pending commitments may have been written with
 // a key of that scheme, so only those that matured before the break survive
@@ -10,7 +8,7 @@ func VoidPendingRecoveryCommits(height int64) int {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	dropped := 0
-	for k := range nativeAccounts.rows[TypeAccount] {
+	for k := range nativeAccounts.records(TypeAccount, nil) {
 		acc, _ := nativeAccounts.account([20]byte([]byte(k)))
 		if acc.RecoveryPendingCommit == zeroCommit && acc.SparePendingCommit == zeroCommit {
 			continue
@@ -39,12 +37,13 @@ func VoidPendingRecoveryCommits(height int64) int {
 func VoidPendingPolicies(height int64) int {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	idx := &nativeAccounts.policyDue
-	n := idx.Len()
-	for idx.Len() > 0 {
-		k := heap.Pop(idx).(string)
-		addr := [20]byte([]byte(k[8:]))
-		acc, _ := nativeAccounts.account(addr)
+	n := 0
+	for key := range nativeAccounts.records(TypeAccount, nil) {
+		acc, _ := nativeAccounts.account([20]byte([]byte(key)))
+		if !acc.HasPendingPolicy() {
+			continue
+		}
+		n++
 		acc.clearPendingPolicy()
 		if err := nativeAccounts.store(acc); err != nil {
 			panic(err)

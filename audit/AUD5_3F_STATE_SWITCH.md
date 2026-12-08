@@ -50,4 +50,15 @@ The live commit and kept-suffix writer enter through `blocks.StorePersistPoint`.
 
 Live block application in `services/nonceService/onmessage.go` and the sync batch in `services/syncService/onmessage.go` take `common.BlockMutex`. The fork-suffix and reset entry points take the same lock before replay and rewind. The producer holds it around its candidate root in `services/blockCreation.go`. Native writes in block evaluation and EVM balance bridging run inside these calls.
 
-Genesis initialization in `cmd/mining/main.go` runs before block processing starts and currently calls `genesis.InitGenesis(true)` without taking that lock. The wired-chain fixture also constructs state in a single goroutine. These paths need explicit writer ownership for the assertion build.
+Genesis takes the block mutex before processing transactions. The wired-chain fixture takes it while constructing the initial state, sealing candidates and applying live blocks.
+
+## Conversion of the callers listed above
+
+| Caller | Conversion |
+| --- | --- |
+| blocks/persistPoint.go, sync batch end, kept-suffix persist, genesis persist, wiredchain persist | 33c4fe7 added the atomic persist. Task 23.5 removes the snapshot calls. |
+| services/helperReset.go, including pruning above the target | 37900f1 switched rewind to the journal. 4169e51 handles a reset to the current durable height. |
+| services/helperLoadBlockchain.go and blocks.InitStateDB | 9777607 binds the reopened store and reads the mirrors. Task 23.5 enables that path unconditionally. |
+| cmd/mining, cmd/checkSupply, cmd/scanChain | Task 23.5 removes startup and shutdown snapshots, reads historical totals from NW and uses the store for account reads. |
+
+A missing SC marker can be skipped during a candidate search. A present marker that conflicts with the journal roots stops the node before any block is removed. With durable height 86 and a conflicting marker at 85, the regression checks the fatal notification, the unchanged live root, durable height and stored tip. The old map implementation at 9777607 stopped at 86 under the same conditions.

@@ -11,7 +11,8 @@ import (
 func TestOperatorCandidateByIndexEqualsWalk(t *testing.T) {
 	r := rand.New(rand.NewSource(317))
 	for trial := 0; trial < 300; trial++ {
-		f := new(stakingFamily)
+		UseMemStoreForTest()
+		f := &liveStaking
 		for i := 1; i <= 32; i++ {
 			e := StakingEntry{Staker: [20]byte{byte(i)}, Stake: int64(1 + r.Intn(5)), Operational: r.Intn(5) > 0, OperationalSince: int64(r.Intn(3))}
 			if trial%3 != 0 && r.Intn(2) == 0 {
@@ -33,7 +34,8 @@ func TestOperatorCandidateByIndexEqualsWalk(t *testing.T) {
 
 func TestStakingIndexMatchesEntries(t *testing.T) {
 	r := rand.New(rand.NewSource(3172000))
-	f := new(stakingFamily)
+	UseMemStoreForTest()
+	f := &liveStaking
 	for i := 0; i < 2000; i++ {
 		n := 1 + r.Intn(3)
 		e := StakingEntry{Staker: [20]byte{byte(r.Intn(20))}, LastStakeHeight: int64(r.Intn(50))}
@@ -52,10 +54,11 @@ func TestStakingIndexMatchesEntries(t *testing.T) {
 		}
 		f.putEntry(n, e)
 		if i%100 == 99 {
-			f = decoded(decodeStakingFamily(encodeFamilySnapshot(f.rows)))
+			BindStore(f.kv)
+			ReloadMirrors()
 		}
 		var want [3][]string
-		for key, b := range f.rows[TypeStakingEntry] {
+		for key, b := range f.records(TypeStakingEntry, nil) {
 			id := int(key[0])
 			addr := [20]byte([]byte(key[1:]))
 			v := decoded(DecodeStakingEntry(addr, b))
@@ -129,8 +132,7 @@ func TestVoidLocksByIndexEqualsWalk(t *testing.T) {
 		}
 		var states []expected
 		for n := 1; n <= 3; n++ {
-			for addr := range liveStaking.stakers[n] {
-				e := GetStakingEntry(n, addr)
+			for _, e := range ScanStakers(n, [20]byte{}, 1000) {
 				var kept []Lock
 				for j, l := range e.Locks {
 					if l.Slots&mask == 0 || h-l.InitBlock >= common.RecoveryCommitMaturityBlocks {

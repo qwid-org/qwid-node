@@ -6,17 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"io"
 	"os"
 	"path/filepath"
 
 	"sync"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
-	"github.com/qwid-org/qwid-node/core/stateDB"
+
 	"github.com/qwid-org/qwid-node/crypto/blake2b"
-	"github.com/qwid-org/qwid-node/database"
 )
 
 // ComputeStateRoot hashes the consensus state - accounts, staking, DEX and
@@ -40,52 +37,11 @@ func computeStateRootLocked() (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("%w: EVM root: %v", ErrLocalStorage, err)
 	}
-	if account.UsesStore() {
-		native, err := State.NativeRoot()
-		if err != nil {
-			return common.Hash{}, fmt.Errorf("%w: native root: %v", ErrLocalStorage, err)
-		}
-		return StateRootOf(native, evmRoot), nil
-	}
-	return computeStateRootWithEVMRoot(evmRoot, nil)
-}
-
-// computeStateRootWithEVMRoot is the one root body (stage 2D): the native
-// sections, then the EVM section, which is the contract-tree root of the EVM
-// store (bytes("evm") || u64(32) || evmRoot). It takes no StateMutex. With
-// dump set it also writes every hashed field, one per line - the same walk,
-// so a dump always shows exactly what the root covers.
-func computeStateRootWithEVMRoot(evmRoot common.Hash, dump io.Writer) (common.Hash, error) {
-	h, err := blake2b.New256(nil)
+	native, err := State.NativeRoot()
 	if err != nil {
-		return common.Hash{}, err
+		return common.Hash{}, fmt.Errorf("%w: native root: %v", ErrLocalStorage, err)
 	}
-	w := rootWriter{h: h, dump: dump}
-	writeNativeSections(w)
-	w.section("evm")
-	w.bytes(evmRoot[:])
-	return common.GetHashFromBytes(h.Sum(nil)), nil
-}
-
-// writeNativeSections writes the accounts, staking and DEX sections.
-func writeNativeSections(w rootWriter) {
-	count := func(n int) { w.i64(int64(n)) }
-	record := func(typ byte, key string, value []byte) {
-		v := stateDB.NativeLeafValue(typ, value)
-		w.h.Write([]byte{typ})
-		w.h.Write([]byte(key))
-		w.h.Write(v[:])
-		if w.dump != nil {
-			fmt.Fprintf(w.dump, "record %02x %x %x\n", typ, key, v[:])
-		}
-	}
-	w.section("native-accounts")
-	account.WalkAccountRoot(count, record)
-	w.section("native-staking")
-	account.WalkStakingRoot(count, record)
-
-	w.section("native-dex")
-	account.WalkDexRoot(count, record)
+	return StateRootOf(native, evmRoot), nil
 }
 
 // ErrStateRootMismatch is VerifyStateRoot's answer for a block whose declared
@@ -169,13 +125,20 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 		fmt.Fprintf(bw, "evmRoot %x\nevm changes since the stored height %d:\n", evmRoot.GetBytes(), State.Height())
 		err = State.WriteChanges(bw)
 	}
+	nativeRoot, nerr := State.NativeRoot()
 	StateMutex.Unlock()
 	if err != nil {
 		fmt.Fprintf(bw, "evm state unreadable: %v\n", err)
 		_ = bw.Flush()
 		return
 	}
-	root, _ := computeStateRootWithEVMRoot(evmRoot, bw)
+	if nerr != nil {
+		fmt.Fprintf(bw, "native root unavailable %v\n", nerr)
+		_ = bw.Flush()
+		return
+	}
+	fmt.Fprintf(bw, "section native\n%x\nsection evm\n%x\n", nativeRoot, evmRoot)
+	root := StateRootOf(nativeRoot, evmRoot)
 	fmt.Fprintf(bw, "root %x\n", root.GetBytes())
 	_ = bw.Flush()
 }
@@ -204,91 +167,24 @@ func StateRootOf(nativeRoot, evmRoot common.Hash) common.Hash {
 	return out
 }
 
-// rootWriter writes length-delimited fields, and every variable-length list is
-// preceded by its count (AUD-FINAL M1), so the encoding is prefix-free: two
-// different states can never produce the same byte stream. With dump set it also writes
-// each field as a text line.
-type rootWriter struct {
-	h    hash.Hash
-	dump io.Writer
-}
+type rootWriter struct{ h hash.Hash }
 
 func (w rootWriter) bytes(b []byte) {
 	w.h.Write(common.GetByteInt64(int64(len(b))))
 	w.h.Write(b)
-	if w.dump != nil {
-		fmt.Fprintf(w.dump, "b %x\n", b)
-	}
 }
-func (w rootWriter) i64(v int64) {
-	w.h.Write(common.GetByteInt64(v))
-	if w.dump != nil {
-		fmt.Fprintf(w.dump, "i %d\n", v)
-	}
-}
-func (w rootWriter) section(s string) {
-	if w.dump != nil {
-		fmt.Fprintf(w.dump, "## %s\n", s)
-	}
-	w.bytes([]byte(s))
-}
-func (w rootWriter) bool(v bool) {
-	if v {
-		w.i64(1)
-	} else {
-		w.i64(0)
-	}
-}
-func (w rootWriter) i64s(vs []int64) {
-	w.i64(int64(len(vs)))
-	for _, v := range vs {
-		w.i64(v)
-	}
-}
-
-// Crash consistency (S9-03, stage 2D). The state commit marker SC+height is
-// the root of the state after block height. It is written in the EVM persist
-// batch (PersistState), the last write of a persist point, after the
-// accounts, staking and DEX snapshots; start-up accepts a height only if the
-// marker exists and the loaded state hashes to it.
 
 // VerifyStateCommit checks the live state against SC+height.
 func VerifyStateCommit(height int64) error {
-	if account.UsesStore() {
-		got, err := ComputeStateRoot()
-		if err != nil {
-			return err
-		}
-		want, err := readStateCommit(height)
-		if err != nil {
-			return err
-		}
-		if got != want {
-			return fmt.Errorf("stored state at height %d does not match its commit marker", height)
-		}
-		return nil
-	}
-	StateMutex.Lock()
-	evmRoot, err := State.EVMRoot()
-	StateMutex.Unlock()
-	if err != nil {
-		return fmt.Errorf("%w: EVM root: %v", ErrLocalStorage, err)
-	}
-	return VerifyStateCommitWithEVMRoot(height, evmRoot)
-}
-
-// VerifyStateCommitWithEVMRoot checks the loaded native state of height with
-// evmRoot as its EVM section against SC+height.
-func VerifyStateCommitWithEVMRoot(height int64, evmRoot common.Hash) error {
-	want, err := database.MainDB.Get(stateCommitKey(height))
-	if err != nil || len(want) != common.HashLength {
-		return fmt.Errorf("height %d was never committed (no state commit marker)", height)
-	}
-	root, err := computeStateRootWithEVMRoot(evmRoot, nil)
+	got, err := ComputeStateRoot()
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(root.GetBytes(), want) {
+	want, err := readStateCommit(height)
+	if err != nil {
+		return err
+	}
+	if got != want {
 		return fmt.Errorf("stored state at height %d does not match its commit marker", height)
 	}
 	return nil

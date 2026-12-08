@@ -33,8 +33,8 @@ func initcodeDeploy(t *testing.T, k stageBKey, n int, delta, nonce int64) transa
 
 func TestDeploymentAtInitcodeLimitAndFloor(t *testing.T) {
 	k := registeredStageBKey(t)
-	fund(k.addr)
 	InitStateDB()
+	fund(k.addr)
 
 	at := initcodeDeploy(t, k, params.MaxInitCodeSize, 0, 1)
 	if want := int64(30_000 + params.MaxInitCodeSize*100 + 2*params.MaxInitCodeSize/32); at.GasUsage != want {

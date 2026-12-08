@@ -130,14 +130,14 @@ func randomStakingState(r *rand.Rand) *[256]StakingAccountsType {
 	}
 	crowd := r.Intn(4) == 0 // many validators: the top-128 cut binds
 	for id := range s {
-		s[id].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
+		s[id].AllStakingAccounts = map[[common.AddressLength]byte]legacyStakingAccount{}
 		if !crowd && r.Intn(3) == 0 {
 			continue
 		}
 		entries := 1 + r.Intn(3)
 		for e := 0; e < entries; e++ {
 			addr := viewTestAddr(byte(r.Intn(8)))
-			sa := StakingAccount{Address: addr, StakedBalance: amounts[r.Intn(len(amounts))], StakingDetails: map[int64][]StakingDetail{}}
+			sa := legacyStakingAccount{StakingAccount: StakingAccount{Address: addr, StakedBalance: amounts[r.Intn(len(amounts))]}, StakingDetails: map[int64][]StakingDetail{}}
 			if crowd && e == 0 {
 				sa.StakedBalance = common.MinStakingForNode * int64(1+r.Intn(3))
 			}
@@ -325,10 +325,7 @@ func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
 		return StakeLockedFor(a.ByteValue, payer.ByteValue, id, common.MinStakingUser, common.MinStakingUser, common.MinStakingUser, 300, 3, 1)
 	})
 	grew("Unstake", func() error { return Unstake(a.ByteValue, id, -common.MinStakingUser, 400, 4) })
-	if err := StoreStakingAccounts(400); err != nil {
-		t.Fatal(err)
-	}
-	grew("LoadStakingAccounts", func() error { return LoadStakingAccounts(400) })
+	grew("ReloadMirrors", func() error { ReloadMirrors(); return nil })
 	grew("BumpStakingGeneration", func() error { BumpStakingGeneration(); return nil })
 }
 
@@ -387,7 +384,7 @@ func positiveDeposits(details []StakingDetail) int64 {
 // height, by ascending height, heights without a positive deposit left out.
 // The state root commits to it (audit 2026-12-04 M9). The caller holds
 // stakingRWMutex.
-func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmount {
+func MaturityWindowDeposits(sa legacyStakingAccount, height, window int64) []HeightAmount {
 	if sa.StakingDetails == nil {
 		var out []HeightAmount
 		for _, d := range sa.deposits {

@@ -34,7 +34,7 @@ func TestThirdPartyLockUnstakeDoesNotUnmatureAccount(t *testing.T) {
 	if err := Unstake(b.ByteValue, id, -L, 101, 3); err != nil {
 		t.Fatalf("the recipient could not unstake its released lock: %v", err)
 	}
-	if err := StoreViewInputs(101); err != nil {
+	if err := StoreViewInputsForTest(101); err != nil {
 		t.Fatal(err)
 	}
 
@@ -63,8 +63,8 @@ func TestMaturedStakePerEntryFloor(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	const window = int64(36)
-	entry := func(balance int64, deposits map[int64][]int64) StakingAccount {
-		sa := StakingAccount{StakedBalance: balance, StakingDetails: map[int64][]StakingDetail{}}
+	entry := func(balance int64, deposits map[int64][]int64) legacyStakingAccount {
+		sa := legacyStakingAccount{StakingAccount: StakingAccount{StakedBalance: balance}, StakingDetails: map[int64][]StakingDetail{}}
 		for h, amts := range deposits {
 			for _, a := range amts {
 				sa.StakingDetails[h] = append(sa.StakingDetails[h], StakingDetail{Amount: a})
@@ -74,9 +74,11 @@ func TestMaturedStakePerEntryFloor(t *testing.T) {
 	}
 	var s [256]StakingAccountsType
 	for i := range s {
-		s[i].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
+		s[i].AllStakingAccounts = map[[common.AddressLength]byte]legacyStakingAccount{}
 	}
-	put := func(n int, id byte, sa StakingAccount) { s[n].AllStakingAccounts[[common.AddressLength]byte{id}] = sa }
+	put := func(n int, id byte, sa legacyStakingAccount) {
+		s[n].AllStakingAccounts[[common.AddressLength]byte{id}] = sa
+	}
 
 	// own deposit in the window counts against its own entry only
 	put(1, 1, entry(1000, map[int64][]int64{95: {300}}))
@@ -107,7 +109,7 @@ func TestMaturedStakePerEntryFloor(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
 	for iter := 0; iter < 200; iter++ {
 		var st [256]StakingAccountsType
-		st[7].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
+		st[7].AllStakingAccounts = map[[common.AddressLength]byte]legacyStakingAccount{}
 		height := int64(rng.Intn(300))
 		for e := 0; e < 1+rng.Intn(6); e++ {
 			dep := map[int64][]int64{}

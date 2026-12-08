@@ -12,6 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/internal/wiredchain"
+	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/wallet"
 	"github.com/stretchr/testify/require"
 )
@@ -37,12 +38,9 @@ func (f failingJournalReads) GetOptional(key []byte) ([]byte, bool, error) {
 func startupBelowTip(t *testing.T, fails int64) (*wiredchain.Run, *atomic.Int64) {
 	t.Helper()
 	r := newWiredRun(t, 4)
-	keys, err := database.MainDB.LoadAllKeys(append(common.AccountsDBPrefix[:], common.GetByteInt64(r.Tip())...))
-	require.NoError(t, err)
-	for _, k := range keys {
-		require.NoError(t, database.MainDB.Delete(k))
-	}
-	require.False(t, account.AccountsStoredAtHeight(r.Tip()))
+	require.NoError(t, database.MainDB.Delete(account.ViewInputsKey(r.Tip())))
+	_, kept := account.TotalsAt(r.Tip())
+	require.False(t, kept)
 	n := &atomic.Int64{}
 	t.Cleanup(blocks.WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { return failingJournalReads{Backend: b, n: n} }))
 	savedWallet := wallet.GetActiveWallet()
@@ -116,4 +114,35 @@ func TestStartUpBrokenStoreIsItsOwnClass(t *testing.T) {
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
 	require.NotContains(t, msg, "cannot read the chain height")
+}
+
+func TestStartupUnreadableViewKeepsTip(t *testing.T) {
+	r := newWiredRun(t, 3)
+	require.NoError(t, database.MainDB.Put(account.ViewInputsKey(r.Tip()), []byte{0xff}))
+	h, err := checkMainChain()
+	require.ErrorIs(t, err, errEVMStoreUnusable)
+	require.Equal(t, int64(-1), h)
+	require.Equal(t, r.Tip(), blocks.State.Height())
+	_, err = blocks.LoadBlock(r.Tip())
+	require.NoError(t, err)
+}
+
+func TestStartupGenesisOnlyRewindsBothTrees(t *testing.T) {
+	logger.InitLogger()
+	t.Cleanup(logger.CloseLogger)
+	savedHeight := common.GetHeight()
+	t.Cleanup(func() { common.SetHeight(savedHeight) })
+	withTempDB(t)
+	storeChainWithBalances(t, 1, 1, 100, nil)
+	require.NoError(t, database.MainDB.Delete(append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(1)...)))
+	blocks.InitStateDB()
+	require.Equal(t, int64(99), account.Totals().Balances)
+	h, err := checkMainChain()
+	require.NoError(t, err)
+	require.Zero(t, h)
+	require.Zero(t, blocks.State.Height())
+	require.Equal(t, int64(100), account.Totals().Balances)
+	require.NoError(t, blocks.VerifyStateCommit(0))
+	_, kept := account.TotalsAt(1)
+	require.False(t, kept)
 }
