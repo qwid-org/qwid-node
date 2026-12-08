@@ -223,11 +223,11 @@ func (c *dataCopy) Run(in []byte) ([]byte, error) {
 	return out, nil
 }
 
-// MaxModExpLen bounds each MODEXP operand length. On this chain gas is not
-// charged (DB-C4), so the EIP-2565 gas formula does not bound operand size;
-// this explicit ceiling prevents an OOM/DoS from attacker-controlled lengths.
-// 1024 bytes = 8192-bit operands, far above any realistic crypto (RSA-4096 is
-// 512 bytes), so no legitimate contract is affected. DB-M10.
+// MaxModExpLen bounds each MODEXP operand length: the chain's length cap
+// (DB-M10, EIP-7823-like), enforced in Run before any operand is allocated,
+// beside the stage 3E price (RequiredGas, design section 13). 1024 bytes =
+// 8192-bit operands, far above any realistic crypto (RSA-4096 is 512 bytes),
+// so no legitimate contract is affected.
 const MaxModExpLen = 1024
 
 var ErrModExpOperandTooLarge = errors.New("modexp operand length exceeds maximum")
@@ -238,7 +238,6 @@ type bigModExp struct{}
 
 var (
 	big0  = big.NewInt(0)
-	big1  = big.NewInt(1)
 	big2  = big.NewInt(2)
 	big7  = big.NewInt(7)
 	big8  = big.NewInt(8)
@@ -316,7 +315,7 @@ func (c *bigModExp) Run(input []byte) ([]byte, error) {
 		modLen  = new(big.Int).SetBytes(getData(input, 64, 32)).Uint64()
 	)
 	if baseLen > MaxModExpLen || expLen > MaxModExpLen || modLen > MaxModExpLen {
-		return nil, ErrModExpOperandTooLarge // DB-M10: bound operand size (gas does not bind on this chain — DB-C4)
+		return nil, ErrModExpOperandTooLarge // DB-M10: the chain's length cap, before any allocation
 	}
 	if len(input) > 96 {
 		input = input[96:]
