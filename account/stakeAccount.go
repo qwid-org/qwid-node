@@ -482,7 +482,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	for _, c := range credits {
-		acc, ok := nativeAccounts.AllAccounts[c.to]
+		acc, ok := nativeAccounts.account(c.to)
 		if !ok {
 			acc = Account{
 				Address:               c.to,
@@ -498,7 +498,9 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			err = fmt.Errorf("the balance of %x saturated returning a voided lock of %d", c.to, c.amount)
 		}
 		acc.Balance = balance
-		nativeAccounts.AllAccounts[c.to] = acc
+		if writeErr := nativeAccounts.store(acc); writeErr != nil {
+			return touched, writeErr
+		}
 	}
 	return touched, err
 }

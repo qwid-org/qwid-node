@@ -2,7 +2,6 @@ package account
 
 import (
 	"bytes"
-	"fmt"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -94,16 +93,12 @@ func (a *Account) SetOpeningSpare(spare common.Address) {
 func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64) error {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc, ok := nativeAccounts.AllAccounts[addr]
-	if !ok {
-		return fmt.Errorf("no account %x to open", addr)
-	}
+	acc, _ := nativeAccounts.account(addr)
 	acc.SetOpeningSpare(common.Address{ByteValue: spare, Primary: true})
 	if c != zeroCommit {
 		acc.SetCommitments(spare, c, height, false)
 	}
-	nativeAccounts.AllAccounts[addr] = acc
-	return nil
+	return nativeAccounts.store(acc)
 }
 
 // ConsumeRecoveryCommit: a reveal is authorised by S itself, so its next
@@ -119,25 +114,17 @@ func (a *Account) ConsumeRecoveryCommit(next [common.AddressLength]byte) {
 func SetAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64, opening bool) error {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc, ok := nativeAccounts.AllAccounts[addr]
-	if !ok {
-		return fmt.Errorf("no account %x to set commitments on", addr)
-	}
+	acc, _ := nativeAccounts.account(addr)
 	acc.SetCommitments(spare, c, height, opening)
-	nativeAccounts.AllAccounts[addr] = acc
-	return nil
+	return nativeAccounts.store(acc)
 }
 
 func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte) error {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc, ok := nativeAccounts.AllAccounts[addr]
-	if !ok {
-		return fmt.Errorf("no account %x to consume a recovery commitment of", addr)
-	}
+	acc, _ := nativeAccounts.account(addr)
 	acc.ConsumeRecoveryCommit(next)
-	nativeAccounts.AllAccounts[addr] = acc
-	return nil
+	return nativeAccounts.store(acc)
 }
 
 // VoidPendingRecoveryCommits runs when a block marks a signature scheme as
@@ -148,7 +135,8 @@ func VoidPendingRecoveryCommits(height int64) int {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	dropped := 0
-	for k, acc := range nativeAccounts.AllAccounts {
+	for k := range nativeAccounts.rows[TypeAccount] {
+		acc, _ := nativeAccounts.account([20]byte([]byte(k)))
 		if acc.RecoveryPendingCommit == zeroCommit && acc.SparePendingCommit == zeroCommit {
 			continue
 		}
@@ -157,7 +145,9 @@ func VoidPendingRecoveryCommits(height int64) int {
 			dropped++
 			acc.RecoveryPendingCommit, acc.SparePendingCommit, acc.RecoveryPendingHeight = zeroCommit, zeroCommit, 0
 		}
-		nativeAccounts.AllAccounts[k] = acc
+		if err := nativeAccounts.store(acc); err != nil {
+			panic(err)
+		}
 	}
 	return dropped
 }
@@ -192,13 +182,10 @@ func AddRecoveryBind(key [32]byte, b RecoveryBind) bool {
 	}
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	if nativeAccounts.RecoveryBinds == nil {
-		nativeAccounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
-	}
-	if _, exists := nativeAccounts.RecoveryBinds[key]; exists {
+	if _, exists := nativeAccounts.bind(key); exists {
 		return false
 	}
-	nativeAccounts.RecoveryBinds[key] = b
+	nativeAccounts.put(TypeRecoveryBind, string(key[:]), EncodeRecoveryBind(b))
 	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 	return true
 }
@@ -206,16 +193,16 @@ func AddRecoveryBind(key [32]byte, b RecoveryBind) bool {
 func GetRecoveryBind(key [32]byte) (RecoveryBind, bool) {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	b, ok := nativeAccounts.RecoveryBinds[key]
+	b, ok := nativeAccounts.bind(key)
 	return b, ok
 }
 
 func DeleteRecoveryBind(key [32]byte) {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	if b, ok := nativeAccounts.RecoveryBinds[key]; ok {
+	if b, ok := nativeAccounts.bind(key); ok {
 		nativeAccounts.bindExpiry.remove(KeyBindExpiry(b.Height, key))
-		delete(nativeAccounts.RecoveryBinds, key)
+		nativeAccounts.put(TypeRecoveryBind, string(key[:]), nil)
 	}
 }
 
@@ -232,13 +219,6 @@ func PruneRecoveryBinds(height int64) int {
 		if !ok {
 			return count
 		}
-		delete(nativeAccounts.RecoveryBinds, [32]byte([]byte(k[8:])))
-	}
-}
-
-func (at *AccountsType) rebuildBindExpiry() {
-	at.bindExpiry = dueIndex{}
-	for key, b := range at.RecoveryBinds {
-		at.bindExpiry.add(KeyBindExpiry(b.Height, key))
+		nativeAccounts.put(TypeRecoveryBind, k[8:], nil)
 	}
 }

@@ -42,18 +42,8 @@ func ResetStakingForTest() {
 // that puts the copy back (a test that must leave the state as it found it).
 func SnapshotStateForTest() (restore func()) {
 	accountsRWMutex.RLock()
-	acc := AccountsType{Height: nativeAccounts.Height, AllAccounts: make(map[[common.AddressLength]byte]Account, len(nativeAccounts.AllAccounts))}
-	acc.history = familyRecords{}
-	nativeAccounts.history.ordered(func(typ byte, key string, value []byte) { acc.history.put(typ, key, value) })
-	for k, v := range nativeAccounts.AllAccounts {
-		acc.AllAccounts[k] = cloneAccount(v)
-	}
-	if nativeAccounts.RecoveryBinds != nil {
-		acc.RecoveryBinds = make(map[[32]byte]RecoveryBind, len(nativeAccounts.RecoveryBinds))
-		for k, v := range nativeAccounts.RecoveryBinds {
-			acc.RecoveryBinds[k] = v
-		}
-	}
+	acc := familyRecords{}
+	nativeAccounts.rows.ordered(func(typ byte, k string, v []byte) { acc.put(typ, k, v) })
 	accountsRWMutex.RUnlock()
 
 	stakingRWMutex.RLock()
@@ -99,9 +89,9 @@ func SnapshotStateForTest() (restore func()) {
 
 	return func() {
 		accountsRWMutex.Lock()
-		nativeAccounts = acc
-		nativeAccounts.rebuildBindExpiry()
-		pendingPolicies.of, pendingPolicies.set = nil, nil
+		rows := familyRecords{}
+		acc.ordered(func(typ byte, k string, v []byte) { rows.put(typ, k, v) })
+		nativeAccounts.install(rows)
 		accountsRWMutex.Unlock()
 		stakingRWMutex.Lock()
 		stakingState = stk
@@ -139,12 +129,11 @@ func cloneStakingAccount(sa StakingAccount) StakingAccount {
 func SetAccountForTest(a Account) {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	if nativeAccounts.AllAccounts == nil {
-		nativeAccounts.AllAccounts = map[[common.AddressLength]byte]Account{}
-	}
 	nativeAccounts.setCounters(a.Address, Counters{Sent: a.SentCount, Received: a.ReceivedCount})
 	a.SentCount, a.ReceivedCount = 0, 0
-	storePolicyAccountLocked(a.Address, cloneAccount(a))
+	if err := nativeAccounts.store(a); err != nil {
+		panic(err)
+	}
 }
 
 // AccountsSnapshotBytesForTest returns the complete in-memory snapshot encoding.
@@ -152,7 +141,7 @@ func SetAccountForTest(a Account) {
 func AccountsSnapshotBytesForTest() []byte {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	return nativeAccounts.Marshal()
+	return encodeFamilySnapshot(nativeAccounts.rows)
 }
 
 // SetStakingEntryForTest stores e in delegated account n under e.Staker. On
@@ -229,13 +218,10 @@ func SetDelegatedForTest(n int, f func(d *Delegated)) {
 func SetRecoveryBindForTest(key [32]byte, b RecoveryBind) {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	if nativeAccounts.RecoveryBinds == nil {
-		nativeAccounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
-	}
-	if old, ok := nativeAccounts.RecoveryBinds[key]; ok {
+	if old, ok := nativeAccounts.bind(key); ok {
 		nativeAccounts.bindExpiry.remove(KeyBindExpiry(old.Height, key))
 	}
-	nativeAccounts.RecoveryBinds[key] = b
+	nativeAccounts.put(TypeRecoveryBind, string(key[:]), EncodeRecoveryBind(b))
 	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 }
 
@@ -301,14 +287,7 @@ func DexProviderForTest(token, provider [common.AddressLength]byte) (coin, token
 
 // AllAccountsForTest is every stored account, sorted by address.
 func AllAccountsForTest() []Account {
-	accountsRWMutex.RLock()
-	out := make([]Account, 0, len(nativeAccounts.AllAccounts))
-	for _, a := range nativeAccounts.AllAccounts {
-		out = append(out, cloneAccount(a))
-	}
-	accountsRWMutex.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Address[:], out[j].Address[:]) < 0 })
-	return out
+	return RootAccounts()
 }
 
 // AllStakingEntriesForTest is every entry of delegated account n, sorted by
@@ -383,4 +362,11 @@ func ReplaceLegacyStakersForTest(n int, entries []StakingAccount) {
 	}
 	stakingState[n].AllStakingAccounts = records
 	BumpStakingGeneration()
+}
+
+func EnableAssertsForTest() { assertBalances = true }
+func WritesForTest() uint64 {
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	return nativeAccounts.writes
 }

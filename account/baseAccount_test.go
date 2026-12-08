@@ -299,13 +299,13 @@ func TestSetAccountByAddressBytes(t *testing.T) {
 	// Initialize accounts map
 	ResetStateForTest()
 
-	t.Run("create new account", func(t *testing.T) {
+	t.Run("read absent account", func(t *testing.T) {
 		addr := []byte{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29}
 		acc := setAccountByAddressBytes(addr)
 
 		assert.Equal(t, int64(0), acc.Balance)
-		assert.NotNil(t, acc.TransactionsSender)
-		assert.NotNil(t, acc.TransactionsRecipient)
+		assert.Equal(t, [20]byte(addr), acc.Address)
+		assert.False(t, AccountStored(acc.Address))
 	})
 
 	t.Run("get existing account", func(t *testing.T) {

@@ -16,7 +16,7 @@ func TestAccountBalanceAPIKeepsMapBehaviour(t *testing.T) {
 	balances := map[[20]byte]int64{}
 	for i := 0; i < 500; i++ {
 		addr := [20]byte{byte(r.Intn(100))}
-		_, stored := balances[addr]
+		stored := balances[addr] != 0
 		if AccountStored(addr) != stored || SenderKnown(addr, 0) != stored || SenderKnown(addr, 7) != stored {
 			t.Fatalf("step %d: unexpected sender existence", i)
 		}
@@ -31,7 +31,7 @@ func TestAccountBalanceAPIKeepsMapBehaviour(t *testing.T) {
 			want = balance
 		}
 		balances[addr] = want
-		if got := GetAccount(addr, 0); got.Balance != want || got.Address != addr || !AccountStored(addr) {
+		if got := GetAccount(addr, 0); got.Balance != want || got.Address != addr || AccountStored(addr) != (want != 0) {
 			t.Fatalf("step %d: account %v, want balance %d", i, got, want)
 		}
 	}

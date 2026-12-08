@@ -1,11 +1,9 @@
 package account
 
 import (
-	"bytes"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/common/hexutil"
-	"github.com/qwid-org/qwid-node/logger"
 	"math"
 	"strconv"
 )
@@ -67,7 +65,7 @@ func getAccountByAddressBytes(address []byte) (Account, bool) {
 	defer accountsRWMutex.RUnlock()
 	addrb := [common.AddressLength]byte{}
 	copy(addrb[:], address[:common.AddressLength])
-	acc, ok := nativeAccounts.AllAccounts[addrb]
+	acc, ok := nativeAccounts.account(addrb)
 	return acc, ok
 }
 
@@ -75,12 +73,8 @@ func getAccountByAddressBytes(address []byte) (Account, bool) {
 // account: it exists and has no policy IN FORCE. A pending policy does not
 // count - a newer one replaces it (stage 2C).
 func CanBeModifiedAccount(address []byte) bool {
-	acc, exist := getAccountByAddressBytes(address)
-	if exist {
-		return !acc.PolicyInForce()
-	} else {
-		return false
-	}
+	acc, _ := getAccountByAddressBytes(address)
+	return !acc.PolicyInForce()
 }
 
 func (a *Account) ModifyAccountToEscrow(transactionDelay int64) error {
@@ -98,9 +92,8 @@ func (a *Account) ModifyAccountToEscrow(transactionDelay int64) error {
 	}
 	a.TransactionDelay = transactionDelay
 	accountsRWMutex.Lock()
-	nativeAccounts.AllAccounts[a.Address] = *a
-	accountsRWMutex.Unlock()
-	return nil
+	defer accountsRWMutex.Unlock()
+	return nativeAccounts.store(*a)
 }
 
 func (a *Account) ModifyAccountToMultiSign(numApprovals uint8, addresses []common.Address) error {
@@ -124,34 +117,12 @@ func (a *Account) ModifyAccountToMultiSign(numApprovals uint8, addresses []commo
 	}
 	a.MultiSignAddresses = addrs
 	accountsRWMutex.Lock()
-	nativeAccounts.AllAccounts[a.Address] = *a
-	accountsRWMutex.Unlock()
-	return nil
+	defer accountsRWMutex.Unlock()
+	return nativeAccounts.store(*a)
 }
 
 func setAccountByAddressBytes(address []byte) Account {
-	account, exist := getAccountByAddressBytes(address)
-	if !exist {
-		logger.GetLogger().Println("no account found, will be created")
-		addrb := [common.AddressLength]byte{}
-		copy(addrb[:], address[:common.AddressLength])
-		account = Account{
-			Balance:               0,
-			Address:               addrb,
-			TransactionDelay:      0,
-			MultiSignNumber:       0,
-			TransactionsSender:    make([]common.Hash, 0),
-			TransactionsRecipient: make([]common.Hash, 0),
-		}
-		accountsRWMutex.Lock()
-		nativeAccounts.AllAccounts[addrb] = account
-		accountsRWMutex.Unlock()
-	}
-	if !bytes.Equal(account.Address[:], address) {
-		logger.GetLogger().Println("WARNING: account has wrong address set. Rewrite address")
-		copy(account.Address[:], address)
-	}
-	return account
+	return GetAccount([20]byte(address), 0)
 }
 
 // GetBalanceConfirmedFloat get amount of confirmed KURA in human-readable format

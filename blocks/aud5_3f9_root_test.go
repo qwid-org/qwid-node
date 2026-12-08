@@ -11,7 +11,8 @@ import (
 	"testing"
 )
 
-func TestAccountHistoryLeavesStateRootUnchanged(t *testing.T) {
+func newAccountParityChain(t *testing.T) *wiredchain.Chain {
+	t.Helper()
 	logger.InitLogger()
 	db := new(database.BlockchainDB)
 	backend, err := db.InitPermanent(filepath.Join(t.TempDir(), "chain"))
@@ -23,7 +24,11 @@ func TestAccountHistoryLeavesStateRootUnchanged(t *testing.T) {
 	t.Cleanup(func() { backend.Close(); database.MainDB = prev; common.SetHeight(h); blocks.InitStateDB() })
 	database.MainDB = backend
 	withAttestations3EWired(t)
-	c := wiredchain.NewSeeded(t)
+	return wiredchain.NewSeeded(t)
+}
+
+func TestAccountHistoryLeavesStateRootUnchanged(t *testing.T) {
+	c := newAccountParityChain(t)
 	for i := 0; i < 30; i++ {
 		c.Next(t)
 	}

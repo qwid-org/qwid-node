@@ -211,7 +211,7 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 
 	// Initialize
 	accountsRWMutex.Lock()
-	nativeAccounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
+	nativeAccounts = accountFamily{}
 	accountsRWMutex.Unlock()
 
 	t.Run("concurrent read/write access", func(t *testing.T) {
@@ -222,7 +222,9 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 			go func(n int) {
 				addr := [common.AddressLength]byte{byte(n)}
 				accountsRWMutex.Lock()
-				nativeAccounts.AllAccounts[addr] = Account{Balance: int64(n)}
+				if err := nativeAccounts.store(Account{Address: addr, Balance: int64(n)}); err != nil {
+					t.Error(err)
+				}
 				accountsRWMutex.Unlock()
 				done <- true
 			}(i)
@@ -232,7 +234,7 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		for i := 0; i < 50; i++ {
 			go func() {
 				accountsRWMutex.RLock()
-				_ = len(nativeAccounts.AllAccounts)
+				_ = len(nativeAccounts.rows[TypeAccount])
 				accountsRWMutex.RUnlock()
 				done <- true
 			}()

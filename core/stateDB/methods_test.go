@@ -288,6 +288,8 @@ func TestBalanceSaturates(t *testing.T) {
 	}
 
 	// An amount larger than int64 range must saturate, not wrap.
+	initNativeAccounts()
+	sa = CreateStateDB()
 	b := addr(0x23)
 	account.SetBalance(b.ByteValue, 10)
 	huge := new(big.Int).Lsh(big.NewInt(1), 70) // 2^70, far beyond int64

@@ -169,9 +169,12 @@ func TestFeesNotPaidToProducerToday(t *testing.T) {
 	}
 }
 
-func TestZeroBalanceAccountCanUnstakeToday(t *testing.T) {
+func TestZeroBalanceStakerCanUnstakeAndWithdraw(t *testing.T) {
 	k, parent := stakingFixture(t)
-	setBalance(k.addr, 0)
+	account.SetAccountForTest(account.Account{Address: k.addr.ByteValue})
+	if account.AccountStored(k.addr.ByteValue) {
+		t.Fatal("staker retained a native account")
+	}
 	const reward = int64(1_000_000)
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: k.addr.ByteValue, Stake: common.MinStakingUser, Rewards: reward})
 	unstake := signedTx(t, k, common.GetDelegatedAccountAddress(1), -common.MinStakingUser, 99, 1)
@@ -346,7 +349,7 @@ func TestAbsentVersusZeroToday(t *testing.T) {
 	if _, err := applyRealBlock(t, realBlock(t, c.opA, tx.Height+1, c.parent, nil, seedOf(1), tx), c.parent); err != nil {
 		t.Fatal(err)
 	}
-	if got := balanceOf(t, fresh); got != 0 {
+	if got := balanceOf(t, fresh); got != 0 || account.AccountStored(fresh.ByteValue) {
 		t.Fatalf("recipient balance %d", got)
 	}
 }

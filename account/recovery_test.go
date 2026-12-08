@@ -89,9 +89,9 @@ func TestConsumeIsImmediate(t *testing.T) {
 func TestVoidDropsOnlyUnmatured(t *testing.T) {
 	young, old := c(0x10), c(0x20)
 	ResetStateForTest()
-	SetAccountForTest(Account{Address: young, SparePendingCommit: c(3), RecoveryPendingCommit: c(1), RecoveryPendingHeight: 1000})
-	SetAccountForTest(Account{Address: old, SparePendingCommit: c(4), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 1000 - D})
-	if n := VoidPendingRecoveryCommits(1000); n != 1 {
+	SetAccountForTest(Account{Address: young, SparePendingCommit: c(3), RecoveryPendingCommit: c(1), RecoveryPendingHeight: 1000 + D})
+	SetAccountForTest(Account{Address: old, SparePendingCommit: c(4), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 1000})
+	if n := VoidPendingRecoveryCommits(1000 + D); n != 1 {
 		t.Fatalf("voided %d, want 1", n)
 	}
 	y := GetAccount(young, 0)

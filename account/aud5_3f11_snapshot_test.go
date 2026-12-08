@@ -84,9 +84,11 @@ func TestPolicyDueIndexMatchesAccounts(t *testing.T) {
 		t.Helper()
 		accountsRWMutex.Lock()
 		defer accountsRWMutex.Unlock()
-		idx := pendingPolicyIndexLocked()
+		idx := &nativeAccounts.policyDue
 		n := 0
-		for addr, a := range nativeAccounts.AllAccounts {
+		for key := range nativeAccounts.rows[TypeAccount] {
+			addr := [20]byte([]byte(key))
+			a, _ := nativeAccounts.account(addr)
 			if !a.HasPendingPolicy() {
 				continue
 			}

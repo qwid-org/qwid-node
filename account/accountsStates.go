@@ -11,14 +11,13 @@ import (
 
 type AccountsType struct {
 	history     familyRecords
-	bindExpiry  dueIndex
 	AllAccounts map[[common.AddressLength]byte]Account `json:"all_accounts"`
 	// Phase-1 recovery binds keyed by common.RecoveryBindKey(identity, tag, payload).
 	RecoveryBinds map[[32]byte]RecoveryBind `json:"recovery_binds,omitempty"`
 	Height        int64                     `json:"height"`
 }
 
-var nativeAccounts AccountsType
+var nativeAccounts accountFamily
 var accountsRWMutex sync.RWMutex
 
 // AddTransactionsSender records hashTxn as the sender's next history entry.
@@ -50,48 +49,32 @@ func AddTransactionsRecipient(address [20]byte, hashTxn common.Hash) {
 	nativeAccounts.setCounters(address, c)
 }
 
-func (at *AccountsType) counters(addr [20]byte) Counters {
-	value := at.history[TypeHistoryCounters][string(addr[:])]
-	if value == nil {
-		return Counters{}
-	}
-	c, err := DecodeCounters(value)
-	if err != nil {
-		panic(common.StorageError{Err: err})
-	}
-	return c
-}
-
-func (at *AccountsType) setCounters(addr [20]byte, c Counters) {
-	if at.history == nil {
-		at.history = familyRecords{}
-	}
-	at.history.put(TypeHistoryCounters, string(addr[:]), EncodeCounters(c))
-}
-
 // error is not checked one should do the checking before
 func SetBalance(address [common.AddressLength]byte, balance int64) {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc := nativeAccounts.AllAccounts[address]
+	acc, _ := nativeAccounts.account(address)
 	acc.Balance = balance
 	acc.Address = address
-	nativeAccounts.AllAccounts[address] = acc
+	if err := nativeAccounts.store(acc); err != nil {
+		panic(err)
+	}
 }
 
 // error is not checked one should do the checking before
 func GetBalance(address [common.AddressLength]byte) int64 {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	return nativeAccounts.AllAccounts[address].Balance
+	a, _ := nativeAccounts.account(address)
+	return a.Balance
 }
 
 // Marshal encodes the account family under the AC key for the snapshot height.
 func (at AccountsType) Marshal() []byte {
-	return encodeFamilySnapshot(at.records(true))
+	return encodeFamilySnapshot(at.records())
 }
 
-func (at AccountsType) records(includeHistory bool) familyRecords {
+func (at AccountsType) records() familyRecords {
 	rows := familyRecords{}
 	var supply SupplyTotals
 	for addr, a := range at.AllAccounts {
@@ -102,9 +85,7 @@ func (at AccountsType) records(includeHistory bool) familyRecords {
 		}
 		supply.Balances = total
 	}
-	if includeHistory {
-		rows[TypeHistoryCounters] = at.history[TypeHistoryCounters]
-	}
+	rows[TypeHistoryCounters] = at.history[TypeHistoryCounters]
 	for key, b := range at.RecoveryBinds {
 		rows.put(TypeRecoveryBind, string(key[:]), EncodeRecoveryBind(b))
 	}
@@ -112,36 +93,46 @@ func (at AccountsType) records(includeHistory bool) familyRecords {
 	return rows
 }
 
-func (at *AccountsType) Unmarshal(data []byte) error {
+func decodeAccountSnapshot(data []byte) (familyRecords, error) {
 	rows, err := decodeFamilySnapshot(data, validateAccountRecord)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	restored := AccountsType{AllAccounts: make(map[[20]byte]Account), RecoveryBinds: make(map[[32]byte]RecoveryBind)}
 	var total int64
 	for key, value := range rows[TypeAccount] {
-		addr := [20]byte([]byte(key))
-		acc, _ := DecodeAccount(addr, value)
-		sum, ok := common.AddInt64Checked(total, acc.Balance)
+		a := decoded(DecodeAccount([20]byte([]byte(key)), value))
+		var ok bool
+		total, ok = common.AddInt64Checked(total, a.Balance)
 		if !ok {
-			return fmt.Errorf("account snapshot balance total overflow")
+			return nil, fmt.Errorf("account snapshot balance total overflow")
 		}
-		total = sum
-		restored.AllAccounts[addr] = acc
 	}
 	var supply SupplyTotals
 	if value := rows[TypeSupplyTotals][""]; value != nil {
-		supply, _ = DecodeSupplyTotals(value)
+		supply = decoded(DecodeSupplyTotals(value))
 	}
 	if supply != (SupplyTotals{Balances: total}) {
-		return fmt.Errorf("account snapshot totals do not match balances")
+		return nil, fmt.Errorf("account snapshot totals do not match balances")
+	}
+	return rows, nil
+}
+
+func (at *AccountsType) Unmarshal(data []byte) error {
+	rows, err := decodeAccountSnapshot(data)
+	if err != nil {
+		return err
+	}
+	restored := AccountsType{AllAccounts: map[[20]byte]Account{}, RecoveryBinds: map[[32]byte]RecoveryBind{}}
+	for key, value := range rows[TypeAccount] {
+		addr := [20]byte([]byte(key))
+		restored.AllAccounts[addr] = decoded(DecodeAccount(addr, value))
 	}
 	restored.history = familyRecords{TypeHistoryCounters: rows[TypeHistoryCounters]}
 	for key, value := range rows[TypeRecoveryBind] {
 		b, _ := DecodeRecoveryBind(value)
 		restored.RecoveryBinds[[32]byte([]byte(key))] = b
 	}
-	restored.rebuildBindExpiry()
+
 	*at = restored
 	return nil
 }
@@ -152,7 +143,7 @@ func StoreAccounts(height int64) error {
 	}
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	k := nativeAccounts.Marshal()
+	k := encodeFamilySnapshot(nativeAccounts.rows)
 	hb := common.GetByteInt64(height)
 	prefix := append(common.AccountsDBPrefix[:], hb...)
 	err := database.MainDB.Put(prefix, k[:])
@@ -189,20 +180,19 @@ func LoadAccounts(height int64) error {
 	hb := common.GetByteInt64(height)
 	prefix := append(common.AccountsDBPrefix[:], hb...)
 	b, err := database.MainDB.Get(prefix)
-	if err != nil || b == nil {
+	if err != nil {
 		logger.GetLogger().Println("cannot load accounts", err)
 		return err
 	}
-	var restored AccountsType
-	err = restored.Unmarshal(b)
+	if b == nil {
+		return fmt.Errorf("no accounts snapshot at height %d", height)
+	}
+	rows, err := decodeAccountSnapshot(b)
 	if err != nil {
 		logger.GetLogger().Println("cannot unmarshal accounts")
 		return err
 	}
-	restored.Height = height
-	nativeAccounts = restored
-	// The pending-policy index is derived from the state (policy.go).
-	rebuildPendingPolicyIndexLocked()
+	nativeAccounts.install(rows)
 	return nil
 }
 

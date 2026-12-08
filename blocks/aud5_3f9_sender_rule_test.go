@@ -34,7 +34,7 @@ func TestEscrowAbsentSenderSettlesLikeZeroBalance(t *testing.T) {
 			account.ResetStateForTest()
 			sender := testAddress(40)
 			if stored {
-				account.SetAccountForTest(account.Account{Address: sender.ByteValue})
+				account.SetAccountForTest(account.Account{Address: sender.ByteValue, RecoveryCommit: [20]byte{1}})
 			}
 			tx, _ := state04Pair(t, sender, amount)
 			if !transactionsPool.AddEscrowTransaction(tx) {
@@ -46,7 +46,7 @@ func TestEscrowAbsentSenderSettlesLikeZeroBalance(t *testing.T) {
 			if transactionsPool.PoolTxEscrow.TransactionExists(tx.Hash.GetBytes()) || account.GetBalance(tx.TxData.Recipient.ByteValue) != 0 {
 				t.Fatalf("amount %d, stored %v: queue or balance differs", amount, stored)
 			}
-			if got := account.AccountStored(tx.TxData.Recipient.ByteValue); got != (amount == 0) {
+			if got := account.AccountStored(tx.TxData.Recipient.ByteValue); got {
 				t.Fatalf("amount %d, stored %v: recipient exists %v", amount, stored, got)
 			}
 		}

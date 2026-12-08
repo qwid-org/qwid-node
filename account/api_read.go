@@ -34,12 +34,7 @@ func cloneAccount(a Account) Account {
 // applied to the COPY; the default account with Address = addr if absent.
 func GetAccount(addr [common.AddressLength]byte, height int64) Account {
 	accountsRWMutex.RLock()
-	a, ok := nativeAccounts.AllAccounts[addr]
-	if ok {
-		a = cloneAccount(a)
-	} else {
-		a = Account{Address: addr}
-	}
+	a, _ := nativeAccounts.account(addr)
 	c := nativeAccounts.counters(addr)
 	a.SentCount, a.ReceivedCount = c.Sent, c.Received
 	accountsRWMutex.RUnlock()
@@ -141,9 +136,7 @@ func delegatedLocked(n int) Delegated {
 func Totals() SupplyTotals {
 	var s SupplyTotals
 	accountsRWMutex.RLock()
-	for _, acc := range nativeAccounts.AllAccounts {
-		s.Balances += acc.Balance
-	}
+	s.Balances = nativeAccounts.checkedTotal()
 	accountsRWMutex.RUnlock()
 	stakingRWMutex.RLock()
 	for i := range stakingState {

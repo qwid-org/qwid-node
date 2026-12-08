@@ -1,6 +1,7 @@
 package account
 
 import (
+	"bytes"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -9,7 +10,7 @@ import (
 func AccountStored(addr [common.AddressLength]byte) bool {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	_, ok := nativeAccounts.AllAccounts[addr]
+	_, ok := nativeAccounts.rows[TypeAccount][string(addr[:])]
 	return ok
 }
 
@@ -34,25 +35,13 @@ func AddBalance(address [common.AddressLength]byte, addedAmount int64) error {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 
-	acc, ok := nativeAccounts.AllAccounts[address]
-	if !ok {
-		acc = Account{
-			Balance:               0,
-			Address:               address,
-			TransactionDelay:      0,
-			MultiSignNumber:       0,
-			MultiSignAddresses:    make([][20]byte, 0),
-			TransactionsSender:    make([]common.Hash, 0),
-			TransactionsRecipient: make([]common.Hash, 0),
-		}
-		nativeAccounts.AllAccounts[address] = acc
+	acc, _ := nativeAccounts.account(address)
+	next, ok := common.AddInt64Checked(acc.Balance, addedAmount)
+	if !ok || next < 0 {
+		return fmt.Errorf("insufficient funds or balance overflow")
 	}
-	if acc.Balance+addedAmount < 0 {
-		return fmt.Errorf("Not enough funds on account")
-	}
-	acc.Balance += addedAmount
-	nativeAccounts.AllAccounts[address] = acc
-	return nil
+	acc.Balance = next
+	return nativeAccounts.store(acc)
 }
 
 // UpdateAccount edits a detached copy under the write lock. Returning an
@@ -60,18 +49,21 @@ func AddBalance(address [common.AddressLength]byte, addedAmount int64) error {
 func UpdateAccount(addr [common.AddressLength]byte, height int64, edit func(*Account) error) error {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	a := cloneAccount(nativeAccounts.AllAccounts[addr])
+	a, _ := nativeAccounts.account(addr)
 	a.Address = addr
 	a.promoteMatured(height)
+	before := EncodeAccount(a)
 	if err := edit(&a); err != nil {
 		return err
 	}
 	a.Address = addr
-	if nativeAccounts.AllAccounts == nil {
-		nativeAccounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
+	if err := accountRefusal(a); err != nil {
+		return err
 	}
-	storePolicyAccountLocked(addr, cloneAccount(a))
-	return nil
+	if bytes.Equal(before, EncodeAccount(a)) {
+		return nil
+	}
+	return nativeAccounts.store(a)
 }
 
 // HistoryCounters returns the two transaction counters. The staking event
@@ -86,8 +78,7 @@ func HistoryCounters(addr [common.AddressLength]byte) (sent, received, stakeEven
 // InitEmptyNativeState initializes the maps before writing a fresh genesis.
 func InitEmptyNativeState() {
 	accountsRWMutex.Lock()
-	nativeAccounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
-	pendingPolicies.of, pendingPolicies.set = nil, nil
+	nativeAccounts = accountFamily{}
 	accountsRWMutex.Unlock()
 
 	resetStaking()

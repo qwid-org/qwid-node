@@ -18,8 +18,13 @@ func sortedNativeAddresses[V any](records map[[20]byte]V) [][20]byte {
 // WalkAccountRoot visits the committed account-family records in wire order.
 func WalkAccountRoot(count func(int), visit func(byte, string, []byte)) {
 	accountsRWMutex.RLock()
-	rows := nativeAccounts.records(false)
-	accountsRWMutex.RUnlock()
+	defer accountsRWMutex.RUnlock()
+	rows := familyRecords{}
+	for typ, records := range nativeAccounts.rows {
+		if typ != TypeHistoryCounters {
+			rows[typ] = records
+		}
+	}
 	n := 0
 	for _, group := range rows {
 		n += len(group)
@@ -28,27 +33,16 @@ func WalkAccountRoot(count func(int), visit func(byte, string, []byte)) {
 	rows.ordered(visit)
 }
 
-// RootAccounts snapshots accounts in the address order used by the legacy root.
 func RootAccounts() []Account {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	out := make([]Account, 0, len(nativeAccounts.AllAccounts))
-	for _, k := range sortedNativeAddresses(nativeAccounts.AllAccounts) {
-		a := cloneAccount(nativeAccounts.AllAccounts[k])
-		a.Address = k
+	var out []Account
+	for k := range nativeAccounts.rows[TypeAccount] {
+		a, _ := nativeAccounts.account([20]byte([]byte(k)))
 		out = append(out, a)
 	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Address[:], out[j].Address[:]) < 0 })
 	return out
-}
-
-func RootRecoveryBinds() (keys [][32]byte, binds []RecoveryBind) {
-	accountsRWMutex.RLock()
-	defer accountsRWMutex.RUnlock()
-	keys = SortRecoveryBindKeys(nativeAccounts.RecoveryBinds)
-	for _, k := range keys {
-		binds = append(binds, nativeAccounts.RecoveryBinds[k])
-	}
-	return
 }
 
 type RootStakingID struct {

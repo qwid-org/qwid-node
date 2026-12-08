@@ -214,7 +214,7 @@ func TestResetStateForTestEmptiesEverything(t *testing.T) {
 	if operatorTouched[2] {
 		t.Fatal("operator triggers")
 	}
-	if pendingPolicies.set != nil {
+	if nativeAccounts.policyDue.Len() != 0 {
 		t.Fatal("pending policy index")
 	}
 	if Totals() != (SupplyTotals{}) {

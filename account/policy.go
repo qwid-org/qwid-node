@@ -3,7 +3,6 @@ package account
 import (
 	"container/heap"
 	"fmt"
-	"reflect"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -105,7 +104,7 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 	}
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc := nativeAccounts.AllAccounts[addr]
+	acc, _ := nativeAccounts.account(addr)
 	acc.Address = addr
 	if acc.PolicyInForce() {
 		return fmt.Errorf("account %x already has a policy in force and cannot be modified", addr)
@@ -116,8 +115,7 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 		acc.PendingMultiSignAddresses = append([][common.AddressLength]byte(nil), signers...)
 	}
 	acc.PolicyPendingHeight = height
-	storePolicyAccountLocked(addr, acc)
-	return nil
+	return nativeAccounts.store(acc)
 }
 
 // CancelPendingPolicy clears the pending policy of the account at addr and
@@ -126,12 +124,14 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 func CancelPendingPolicy(addr [common.AddressLength]byte) bool {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	acc, ok := nativeAccounts.AllAccounts[addr]
+	acc, ok := nativeAccounts.account(addr)
 	if !ok || !acc.HasPendingPolicy() {
 		return false
 	}
 	acc.clearPendingPolicy()
-	storePolicyAccountLocked(addr, acc)
+	if err := nativeAccounts.store(acc); err != nil {
+		panic(err)
+	}
 	return true
 }
 
@@ -150,14 +150,16 @@ func promoteDuePoliciesLocked(height int64) int {
 	}
 	last := height - (common.RecoveryCommitMaturityBlocks - 1)
 	through := string(KeyPolicyDue(last, [20]byte{})[:8])
-	idx := pendingPolicyIndexLocked()
+	idx := &nativeAccounts.policyDue
 	n := 0
 	for idx.Len() > 0 && idx.keys[0][:8] <= through {
 		k := heap.Pop(idx).(string)
 		addr := [20]byte([]byte(k[8:]))
-		acc := nativeAccounts.AllAccounts[addr]
+		acc, _ := nativeAccounts.account(addr)
 		acc.promotePendingPolicy()
-		nativeAccounts.AllAccounts[addr] = acc
+		if err := nativeAccounts.store(acc); err != nil {
+			panic(err)
+		}
 		n++
 	}
 	return n
@@ -175,60 +177,16 @@ func promoteDuePoliciesLocked(height int64) int {
 func VoidPendingPolicies(height int64) int {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	idx := pendingPolicyIndexLocked()
+	idx := &nativeAccounts.policyDue
 	n := idx.Len()
 	for idx.Len() > 0 {
 		k := heap.Pop(idx).(string)
 		addr := [20]byte([]byte(k[8:]))
-		acc := nativeAccounts.AllAccounts[addr]
+		acc, _ := nativeAccounts.account(addr)
 		acc.clearPendingPolicy()
-		nativeAccounts.AllAccounts[addr] = acc
-	}
-	return n
-}
-
-// The index belongs to the currently installed snapshot. Loads and rewinds
-// replace the map and rebuild the index from stored pending policies.
-var pendingPolicies struct {
-	of  map[[20]byte]Account
-	set *dueIndex
-}
-
-func pendingPolicyIndexLocked() *dueIndex {
-	if pendingPolicies.set == nil || !sameMap(pendingPolicies.of, nativeAccounts.AllAccounts) {
-		rebuildPendingPolicyIndexLocked()
-	}
-	return pendingPolicies.set
-}
-func rebuildPendingPolicyIndexLocked() {
-	idx := new(dueIndex)
-	for addr, acc := range nativeAccounts.AllAccounts {
-		if acc.HasPendingPolicy() {
-			idx.add(KeyPolicyDue(acc.PolicyPendingHeight, addr))
+		if err := nativeAccounts.store(acc); err != nil {
+			panic(err)
 		}
 	}
-	pendingPolicies.set = idx
-	pendingPolicies.of = nativeAccounts.AllAccounts
-}
-
-func storePolicyAccountLocked(addr [20]byte, acc Account) {
-	idx := pendingPolicyIndexLocked()
-	old := nativeAccounts.AllAccounts[addr]
-	if old.HasPendingPolicy() && (!acc.HasPendingPolicy() || old.PolicyPendingHeight != acc.PolicyPendingHeight) {
-		idx.remove(KeyPolicyDue(old.PolicyPendingHeight, addr))
-	}
-	if acc.HasPendingPolicy() && (!old.HasPendingPolicy() || old.PolicyPendingHeight != acc.PolicyPendingHeight) {
-		idx.add(KeyPolicyDue(acc.PolicyPendingHeight, addr))
-	}
-	nativeAccounts.AllAccounts[addr] = acc
-}
-
-// sameMap reports whether a and b are the same map (not equal contents).
-// a is kept alive by the index, so a different live map cannot share its
-// address.
-func sameMap(a, b map[[common.AddressLength]byte]Account) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
+	return n
 }

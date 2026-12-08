@@ -268,8 +268,10 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	freshPolicyAccounts(5)
 	acc := accountOf(t, policyAddr(5))
 	acc.PendingTransactionDelay, acc.PolicyPendingHeight = 7, 9
-	nativeAccounts.AllAccounts[policyAddr(5)] = acc
-	nativeAccounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{policyAddr(5): acc}}
+	rows := familyRecords{}
+	addr := policyAddr(5)
+	rows.put(TypeAccount, string(addr[:]), EncodeAccount(acc))
+	nativeAccounts.install(rows)
 	if n := PromoteDuePolicies(9 + W - 1); n != 1 {
 		t.Fatalf("%d promoted from a directly installed map, want 1", n)
 	}
