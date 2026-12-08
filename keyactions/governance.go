@@ -7,10 +7,14 @@ package keyactions
 // already carry.
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"math/rand"
+	"strconv"
+	"strings"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -237,6 +241,7 @@ type StakePosition struct {
 	DelegatedAddress    string
 	Staked              int64
 	Rewards             int64
+	Settled, Accrued    int64
 	Locked              int64 // what the node says is still locked
 	Locks               []LockInfo
 	Operator            string // "" when the account has none
@@ -250,17 +255,22 @@ type StakePosition struct {
 // from ops (ParseVALS; may be nil), the account's operator. An unreadable
 // reply gives none.
 func StakePositions(accsReply []byte, staker [20]byte, height int64, ops map[int]OperatorInfo) []StakePosition {
+	out, _ := ReadStakePositions(accsReply, staker, height, ops)
+	return out
+}
+
+func ReadStakePositions(accsReply []byte, staker [20]byte, height int64, ops map[int]OperatorInfo) ([]StakePosition, error) {
 	var out []StakePosition
 	positions, err := account.DecodePositions(accsReply)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for _, pos := range positions {
 		e := pos.Entry
 		e.Staker = staker
 		n := pos.ID
 		da := common.GetDelegatedAccountAddress(int16(n))
-		p := StakePosition{DelegatedAccount: n, DelegatedAddress: da.GetHex(), Staked: e.Stake, Rewards: e.Rewards + pos.Accrued, Locked: pos.Locked, Locks: lockInfos(e, height)}
+		p := StakePosition{DelegatedAccount: n, DelegatedAddress: da.GetHex(), Staked: e.Stake, Rewards: e.Rewards + pos.Accrued, Settled: e.Rewards, Accrued: pos.Accrued, Locked: pos.Locked, Locks: lockInfos(e, height)}
 		// Only what the node said: VALS omits an account without stake.
 		if op, ok := ops[n]; ok {
 			p.Operator, p.PendingOperator, p.PendingOperatorFrom = op.Operator, op.PendingOperator, op.PendingFrom
@@ -268,7 +278,7 @@ func StakePositions(accsReply []byte, staker [20]byte, height int64, ops map[int
 		}
 		out = append(out, p)
 	}
-	return out
+	return out, nil
 }
 
 func lockInfos(e account.StakingEntry, height int64) []LockInfo {
@@ -320,4 +330,91 @@ func operatorNote(op OperatorInfo) string {
 		note += fmt.Sprintf(" Changes to %s from block %d.", next, op.PendingFrom)
 	}
 	return note
+}
+
+const AddLiquidityNote = "taken in the pool's current ratio; the rest stays in your account"
+const FirstDepositNote = "the first deposit sets the price; 1,000 share units stay locked in the pool"
+
+// displayUnits formats integer base units without losing digits to float conversion.
+func displayUnits(value int64, decimals uint8) string {
+	s := strconv.FormatInt(value, 10)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign = "-"
+		s = s[1:]
+	}
+	if decimals == 0 {
+		return sign + s
+	}
+	width := int(decimals)
+	if len(s) <= width {
+		s = strings.Repeat("0", width+1-len(s)) + s
+	}
+	point := len(s) - width
+	return sign + s[:point] + "." + s[point:]
+}
+
+func RewardsLine(settled, accrued int64) string {
+	return fmt.Sprintf("Rewards: %s QWD settled + %s QWD accrued = %s QWD withdrawable", displayUnits(settled, 8), displayUnits(accrued, 8), displayUnits(settled+accrued, 8))
+}
+
+// PoolShareLine receives the quoted value of the provider's shares in both assets.
+func PoolShareLine(z, total, coin, token int64, symbol string, decimals uint8) string {
+	var bp int64
+	if total > 0 {
+		p := new(big.Int).Mul(big.NewInt(z), big.NewInt(10000))
+		bp = p.Quo(p, big.NewInt(total)).Int64()
+	}
+	return fmt.Sprintf("Your pool share: %d of %d (%s%%), worth %s QWD + %s %s now", z, total, displayUnits(bp, 2), displayUnits(coin, 8), displayUnits(token, decimals), symbol)
+}
+
+func StakingEventText(e account.StakingEvent) string {
+	switch e.Kind {
+	case account.EventStake:
+		return "Staked"
+	case account.EventUnstake:
+		return "Unstaked"
+	case account.EventLockReceived:
+		return "Lock received"
+	case account.EventLockPaid:
+		return "Lock paid for another staker"
+	case account.EventRewardWithdrawal:
+		return "Rewards withdrawn"
+	case account.EventLockReturned:
+		return "Locked funds returned"
+	case account.EventLockUnlocked:
+		return "Lock released"
+	default:
+		return "Unknown staking event"
+	}
+}
+
+type StakingHistoryRow struct {
+	Sequence     int64  `json:"sequence,string"`
+	Height       int64  `json:"height"`
+	Delegated    uint8  `json:"delegated"`
+	Action       string `json:"action"`
+	Amount       string `json:"amount"`
+	Counterparty string `json:"counterparty,omitempty"`
+}
+
+func StakingHistoryPage(addr [20]byte, before int64, call func([]byte) []byte) ([]StakingHistoryRow, int64, error) {
+	if before < 0 {
+		return nil, 0, fmt.Errorf("negative history cursor")
+	}
+	req := append([]byte("SHIS"), addr[:]...)
+	req = binary.LittleEndian.AppendUint64(req, uint64(before))
+	req = binary.LittleEndian.AppendUint16(req, 100)
+	events, seqs, next, err := account.DecodeStakingEvents(call(req))
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := make([]StakingHistoryRow, len(events))
+	for i, e := range events {
+		rows[i] = StakingHistoryRow{Sequence: seqs[i], Height: e.Height, Delegated: e.ID, Action: StakingEventText(e), Amount: displayUnits(e.Amount, 8)}
+		if e.Counterparty != ([20]byte{}) {
+			rows[i].Counterparty = hex.EncodeToString(e.Counterparty[:])
+		}
+	}
+	return rows, next, nil
 }

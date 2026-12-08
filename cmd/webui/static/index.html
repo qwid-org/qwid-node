@@ -560,7 +560,10 @@
             </div>
 
             <div class="card">
-                <h3>Transaction History</h3>
+                <h3>Staking History</h3>
+                    <div id="staking-history"></div>
+                    <button id="older-staking" hidden>Older staking events</button>
+                    <h3>Transaction History</h3>
                 <button class="btn-primary" onclick="refreshHistory()" style="margin-bottom:15px;">Refresh History</button>
                 <div id="historyList">
                     <p style="color:#666;">Click Refresh to load transactions</p>
@@ -889,7 +892,7 @@ contract Coin {
                     <input type="text" id="dex-shares" placeholder="1000 or 25%">
                 </div>
                 <div class="form-group">
-                    <label>Token Amount</label>
+                    <label for="dexTokenAmount">Token amount (maximum for adding liquidity)</label>
                     <input type="number" id="dexTokenAmount" placeholder="0.00000000" step="0.00000001" min="0">
                 </div>
 
@@ -899,7 +902,7 @@ contract Coin {
                 </div>
 
                 <div class="form-group">
-                    <label>QWD Amount</label>
+                    <label for="dexQwdAmount">QWD amount (maximum for adding liquidity)</label>
                     <input type="number" id="dexQwdAmount" placeholder="0.00000000" step="0.00000001" min="0">
                 </div>
 
@@ -1381,7 +1384,7 @@ contract Coin {
                         res.stakingDetails.forEach(s => {
                             html += '<div class="staking-row">';
                             html += '<span>Delegated: ' + s.delegatedAddress.substring(0, 16) + '...</span>';
-                            html += '<span>Staked: ' + s.staked.toFixed(4) + ' | Rewards: ' + s.rewards.toFixed(4) + '</span>';
+                            html += '<span>Staked: ' + s.staked.toFixed(4) + ' | ' + escapeHtml(s.rewardsLine) + '</span>';
                             html += '</div>';
                             // Stage 2C: the operator and a recorded change, and whose each lock is.
                             if (s.operatorNote) {
@@ -1793,14 +1796,25 @@ contract Coin {
         }
 
         // History
-        async function refreshHistory() {
+        async function refreshHistory(before = '0') {
             try {
-                const res = await api('/api/history');
+                const res = await api('/api/history?before=' + encodeURIComponent(before));
                 if (res.error) {
                     showMessage(res.error, 'error');
                     return;
                 }
 
+                const stakingHistory = document.getElementById('staking-history');
+                if (before === '0') stakingHistory.replaceChildren();
+                for (const row of res.history) {
+                    const line = document.createElement('p');
+                    line.textContent = 'Block ' + row.height + ' · ' + row.action + ' · ' + row.amount + ' QWD · delegated ' + row.delegated + (row.counterparty ? ' · ' + row.counterparty : '');
+                    stakingHistory.appendChild(line);
+                }
+                if (!stakingHistory.childElementCount) stakingHistory.textContent = 'No staking events';
+                const older = document.getElementById('older-staking');
+                older.hidden = res.next === '0';
+                older.onclick = () => refreshHistory(res.next);
                 const historyList = document.getElementById('historyList');
                 if (!res.transactions || res.transactions.length === 0) {
                     historyList.innerHTML = '<p style="color:#666;">No transactions found</p>';
@@ -2235,14 +2249,16 @@ contract Coin {
 
             try {
                 const res = await api('/api/dex/info?token=' + encodeURIComponent(tokenAddr));
+                if (res.error) throw new Error(res.error);
                 if (res.holdings) {
-                    document.getElementById('dexHoldings').innerHTML = '<pre>' + JSON.stringify(res.holdings, null, 2) + '</pre>';
+                    document.getElementById('dexHoldings').textContent = [res.holdings.shareLine, res.holdings.tokenBalanceError || (res.holdings.tokenBalance === undefined ? '' : 'Token balance: ' + res.holdings.tokenBalance), res.addLiquidityNote, res.firstDepositNote].filter(Boolean).join(' · ');
                 }
                 if (res.pool) {
                     document.getElementById('dexPoolInfo').innerHTML = '<pre>' + JSON.stringify(res.pool, null, 2) + '</pre>';
                 }
             } catch (e) {
-                console.error('Failed to get DEX info:', e);
+                document.getElementById('dexHoldings').textContent = e.message;
+                document.getElementById('dexPoolInfo').textContent = '';
             }
         }
 

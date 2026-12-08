@@ -54,6 +54,7 @@ func TestAccountNeedsOpening(t *testing.T) {
 // keyNode is a node for the key handlers: PUBA answers puba, STAT a height,
 // DETS nothing (no account record), TRAN is decoded and recorded.
 type keyNode struct {
+	shis []byte
 	mu   sync.Mutex
 	puba string
 	acct []byte // DETS answer for an account ("AC" + record), none when nil
@@ -93,6 +94,10 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 				case "PUBA":
 					n.mu.Lock()
 					reply = []byte(n.puba)
+					n.mu.Unlock()
+				case "SHIS":
+					n.mu.Lock()
+					reply = n.shis
 					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes

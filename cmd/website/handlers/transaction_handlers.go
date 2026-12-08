@@ -12,6 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -430,9 +431,24 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var before int64
+	if raw := r.URL.Query().Get("before"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			JsonError(w, "Invalid history cursor", http.StatusBadRequest)
+			return
+		}
+		before = n
+	}
+	history, next, err := keyactions.StakingHistoryPage(me.ByteValue, before, func(req []byte) []byte { return clientrpc.Call(SignMessage(req)) })
+	if err != nil {
+		JsonError(w, "Invalid staking history: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 	JsonResponse(w, map[string]interface{}{
 		"transactions": transactions,
-		"address":      me.GetHex(),
+		"history":      history, "next": strconv.FormatInt(next, 10),
+		"address": me.GetHex(),
 	})
 }
 

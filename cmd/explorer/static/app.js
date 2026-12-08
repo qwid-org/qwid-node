@@ -307,7 +307,7 @@ async function renderAccount(addr) {
                             <tr>
                                 <td class="mono"><a href="#/account/${esc(s.delegatedAddress)}">${esc(truncHash(s.delegatedAddress, 8))}</a></td>
                                 <td>${formatAmount(s.staked)} QWD</td>
-                                <td>${formatAmount(s.rewards)} QWD</td>
+                                <td>${esc(s.rewardsLine)}</td>
                             </tr>
                         `).join('')}
                     </table>
@@ -363,6 +363,16 @@ async function renderAccount(addr) {
     }
 }
 
+async function renderValidatorStakers(id, after) {
+    const c = document.getElementById('content');
+    try {
+        const page = await api('/api/validators/stakers?id=' + encodeURIComponent(id) + '&after=' + encodeURIComponent(after));
+        const rows = page.stakers.map(row => `<tr><td><a href="#/account/${esc(row.address)}">${esc(row.address)}</a></td><td>${formatAmount(row.stake)} QWD</td><td>${esc(row.rewardsLine)}</td></tr>`).join('');
+        c.innerHTML = `<h3>Stakers of delegated account ${esc(id)}</h3><table><tr><th>Address</th><th>Stake</th><th>Rewards</th></tr>${rows}</table>` +
+            (page.next ? `<a href="#/validators/${esc(id)}/${esc(page.next)}">Next 200 stakers</a>` : '');
+    } catch (e) { c.textContent = e.message; }
+}
+
 async function renderValidators() {
     const c = document.getElementById('content');
     c.innerHTML = '<div class="loading">Loading validators…</div>';
@@ -413,7 +423,7 @@ async function renderValidators() {
                             <td>${esc(v.id)}</td>
                             <td class="mono"><a class="truncate" href="#/account/${esc(v.operatorAddress)}">${esc(truncHash(v.operatorAddress, 8))}</a></td>
                             <td>${formatAmount(v.totalStaked)} QWD</td>
-                            <td>${esc(v.stakerCount)}</td>
+                            <td><a href="#/validators/${esc(v.id)}">${esc(v.stakerCount)}</a></td>
                             <td>${esc(v.blocksProduced)}</td>
                             <td>${v.lastBlockTime ? timeAgo(v.lastBlockTime) : '-'}</td>
                             <td><span class="badge ${v.isOperational ? 'badge-confirmed' : 'badge-pool'}">${v.isOperational ? 'Active' : 'Inactive'}</span></td>
@@ -472,7 +482,8 @@ function route() {
         renderBlocks();
     } else if (path === '#' && parts[1] === 'validators') {
         setActiveNav('nav-validators');
-        renderValidators();
+        if (parts[2]) renderValidatorStakers(parts[2], parts[3] || "");
+        else renderValidators();
     } else if (path === '#' && parts[1] === 'block') {
         setActiveNav('');
         renderBlock(parts[2]);

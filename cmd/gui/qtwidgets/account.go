@@ -100,8 +100,13 @@ func UpdateAccountStats() {
 	if verr != nil {
 		ops = nil
 	}
-	positions := keyactions.StakePositions(re, MainWallet.MainAddress.ByteValue, st.Height, ops)
+	positions, err := keyactions.ReadStakePositions(re, MainWallet.MainAddress.ByteValue, st.Height, ops)
+	if err != nil {
+		AddNewHistoryItem("Invalid staking positions: " + err.Error())
+		return
+	}
 	for _, p := range positions {
+		txt += fmt.Sprintf("Delegated %d — %s\n", p.DelegatedAccount, keyactions.RewardsLine(p.Settled, p.Accrued))
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)
@@ -122,28 +127,6 @@ func UpdateAccountStats() {
 	txt += fmt.Sprintf("\nStaking details:\n")
 	txt += stakingDetailsText(positions)
 	StatsLabel.SetText(txt)
-	//txt2 := ""
-	//if lastSt.Heights == 0 {
-	//	lastSt = st
-	//	lastSt.Heights = 1
-	//}
-	//histState := acc.GetHistoryState(lastSt.Heights, st.Heights)
-	//histRewards := acc.GetHistoryUnconfirmedRewards(lastSt.Heights, st.Heights)
-	//histConfirmed := acc.GetHistoryConfirmedTransaction(lastSt.Heights, st.Heights)
-	//
-	//histStake := acc.GetHistoryStake(lastSt.Heights, st.Heights)
-	//for i := st.Heights - 1; i >= lastSt.Heights; i-- {
-	//	txt2 += fmt.Sprintln(i, "/", st.Heights, ":")
-	//	txt2 += fmt.Sprintln("Balance:", account.Int64toFloat64(histState[i]))
-	//	txt2 += fmt.Sprintln("Staked:", account.Int64toFloat64(histStake[i]))
-	//	txt2 += fmt.Sprintln("Unconfirmed reward:", account.Int64toFloat64(histRewards[i]))
-	//
-	//	for k, v := range histConfirmed[i] {
-	//		if v != 0 {
-	//			txt2 += fmt.Sprintln("Confirmed", k, account.Int64toFloat64(v))
-	//		}
-	//	}
-	//}
 	AddNewHistoryItem(txt)
 	//lastSt = st
 }

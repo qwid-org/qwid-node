@@ -40,6 +40,10 @@ type AccountResponse struct {
 // StakingDetail is one staking position: per delegated account, never per
 // deposit height (the node's per-height deposit records are not shown).
 type StakingDetail struct {
+	Settled          float64 `json:"settled"`
+	Accrued          float64 `json:"accrued"`
+	Withdrawable     float64 `json:"withdrawable"`
+	RewardsLine      string  `json:"rewardsLine"`
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
@@ -122,7 +126,12 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		ops = nil
 	}
 	accs := clientrpc.Call(SignMessage(append([]byte("ACCS"), me.GetBytes()...)))
-	for _, p := range keyactions.StakePositions(accs, me.ByteValue, height, ops) {
+	positions, err := keyactions.ReadStakePositions(accs, me.ByteValue, height, ops)
+	if err != nil {
+		JsonError(w, "Invalid staking positions: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	for _, p := range positions {
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)
@@ -130,6 +139,10 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 			DelegatedAddress:    p.DelegatedAddress,
 			Staked:              account.Int64toFloat64(p.Staked),
 			Rewards:             account.Int64toFloat64(p.Rewards),
+			Settled:             account.Int64toFloat64(p.Settled),
+			Accrued:             account.Int64toFloat64(p.Accrued),
+			Withdrawable:        account.Int64toFloat64(p.Rewards),
+			RewardsLine:         keyactions.RewardsLine(p.Settled, p.Accrued),
 			Locked:              account.Int64toFloat64(p.Locked),
 			Locks:               p.Locks,
 			PendingOperatorFrom: p.PendingOperatorFrom,

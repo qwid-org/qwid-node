@@ -8,6 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -29,7 +30,7 @@ var amountQAD *widgets.QLineEdit
 var amountTokens *widgets.QLineEdit
 var priceToken *widgets.QLineEdit
 var poolPriceToken *widgets.QLineEdit
-var humanReadable, humanReadableQAD, price, priceBid, priceAsk float64
+var humanReadable, price, priceBid, priceAsk float64
 var symbol string
 var poolCoin, poolToken float64
 var removePoolButton *widgets.QRadioButton
@@ -109,9 +110,12 @@ func ShowDexPage() *widgets.QTabWidget {
 
 	addPoolButton := widgets.NewQRadioButton2("Add liquidity", nil)
 
+	addPoolButton.SetToolTip(keyactions.AddLiquidityNote + ". " + keyactions.FirstDepositNote)
 	widget.Layout().AddWidget(addPoolButton)
 	addPoolButton.ConnectClicked(func(bool) {
 		poolTokensButton.SetText("Add liquidity to Pool")
+		amountTokens.SetPlaceholderText("Maximum token amount")
+		amountQAD.SetPlaceholderText("Maximum QWD amount")
 		amountTokens.SetEnabled(true)
 		amountQAD.SetEnabled(true)
 		qad := amountQAD.Text()
@@ -136,12 +140,13 @@ func ShowDexPage() *widgets.QTabWidget {
 	removePoolButton.ConnectClicked(func(bool) {
 		poolTokensButton.SetText("Withdraw shares")
 		amountTokens.SetEnabled(true)
-		amountTokens.SetPlaceholderText("Whole share units")
+		amountTokens.SetPlaceholderText("Whole shares or a percentage, e.g. 25%")
 		amountQAD.SetEnabled(false)
 	})
 	tradeButton = widgets.NewQRadioButton2("BUY/SELL", nil)
 	widget.Layout().AddWidget(tradeButton)
 	tradeButton.ConnectClicked(func(bool) {
+		amountTokens.SetPlaceholderText("Token amount to trade")
 		amountTokens.SetEnabled(true)
 		amountQAD.SetEnabled(false)
 		amount := amountTokens.Text()
@@ -351,7 +356,7 @@ func GetBalance(addr common.Address, coin common.Address) (int64, error) {
 	return 0, errors.New("token balance unavailable")
 }
 
-func GetAccountDex(coin common.Address) account.DexView {
+func GetAccountDex(coin common.Address) (account.DexView, error) {
 	m := append([]byte("ADEX"), coin.GetBytes()...)
 	if MainWallet.Check() {
 		m = append(m, MainWallet.MainAddress.GetBytes()...)
@@ -361,7 +366,7 @@ func GetAccountDex(coin common.Address) account.DexView {
 	if err != nil {
 		widgets.QMessageBox_Information(nil, "DEX pool", err.Error(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 	}
-	return v
+	return v, err
 }
 
 func GetAccount(a common.Address) (account.Account, error) {
@@ -388,7 +393,11 @@ func GetAllPoolsInfo() string {
 	for addr, info := range ti {
 		a := common.Address{}
 		a.Init(common.Hex2Bytes(addr))
-		accDex := GetAccountDex(a)
+		accDex, err := GetAccountDex(a)
+		if err != nil {
+			txt += fmt.Sprintf("%s: %v\n", addr, err)
+			continue
+		}
 
 		tokenPoolFloat := account.Int64toFloat64ByDecimals(accDex.TokenPool, info.Decimals)
 		coinPoolFloat := account.Int64toFloat64ByDecimals(accDex.CoinPool, common.Decimals)
@@ -442,15 +451,15 @@ func GetAllTokensAccountInfo(a common.Address, symbolAddr common.Address) string
 	for addr, info := range ti {
 		a := common.Address{}
 		a.Init(common.Hex2Bytes(addr))
-		accDex := GetAccountDex(a)
+		accDex, err := GetAccountDex(a)
+		if err != nil {
+			txt += fmt.Sprintf("%s: %v\n", addr, err)
+			continue
+		}
 		symb := strings.Trim(info.Symbols, string(byte(0)))
 
 		if accDex.ProviderShares > 0 {
-			txt += fmt.Sprintf("%d of %d shares\n", accDex.ProviderShares, accDex.TotalShares)
-			humanReadable = account.Int64toFloat64ByDecimals(accDex.ProviderToken, info.Decimals)
-			txt += fmt.Sprintln(addr, " = ", humanReadable, " ", symb)
-			humanReadableQAD = account.Int64toFloat64ByDecimals(accDex.ProviderCoin, common.Decimals)
-			txt += fmt.Sprintln(addr, " = ", humanReadableQAD, " QWD")
+			txt += keyactions.PoolShareLine(accDex.ProviderShares, accDex.TotalShares, accDex.ProviderCoin, accDex.ProviderToken, symb, info.Decimals) + "\n"
 		}
 	}
 	AmountLabelData.SetPlainText(txt)
@@ -478,7 +487,23 @@ func MakeTransaction(sender, coinAddr common.Address, primary bool) {
 		operation := 2
 		if removePoolButton.IsChecked() {
 			operation = 5
-			am, err = strconv.ParseInt(amountTokens.Text(), 10, 64)
+			input := strings.TrimSpace(amountTokens.Text())
+			if strings.HasSuffix(input, "%") {
+				var pct int64
+				pct, err = strconv.ParseInt(strings.TrimSuffix(input, "%"), 10, 64)
+				if err != nil || pct <= 0 || pct > 100 {
+					*info = "Enter a percentage from 1 to 100"
+					return
+				}
+				view, readErr := GetAccountDex(coinAddr)
+				if readErr != nil {
+					*info = readErr.Error()
+					return
+				}
+				am = (view.ProviderShares/100)*pct + (view.ProviderShares%100)*pct/100
+			} else {
+				am, err = strconv.ParseInt(input, 10, 64)
+			}
 		} else {
 			var af, qwd float64
 			af, err = strconv.ParseFloat(amountTokens.Text(), 64)

@@ -82,6 +82,7 @@ func TestWebsiteAccountViewCachesStatAndVals(t *testing.T) {
 	vals, _ := json.Marshal(map[string]interface{}{"validators": []map[string]interface{}{}})
 	node.mu.Lock()
 	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.ReplyBytes()
+	node.accs = account.EncodePositions(nil)
 	node.vals = vals
 	node.mu.Unlock()
 	for i := 0; i < 10; i++ {

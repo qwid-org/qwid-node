@@ -7,11 +7,16 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 type StakingDetail struct {
+	Settled          float64 `json:"settled"`
+	Accrued          float64 `json:"accrued"`
+	Withdrawable     float64 `json:"withdrawable"`
+	RewardsLine      string  `json:"rewardsLine"`
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
@@ -51,8 +56,13 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	// Fetch staking info
 	// One ACCS call covers delegated accounts 1..255; the page used to ask
 	// about 1-4 only, hiding every stake (an attester's above all) above them.
-	stake, rewards, locks, stakingDetails := stakingFromACCS(
+	stake, rewards, locks, stakingDetails, err := stakingFromACCS(
 		clientrpc.Call(SignMessage(append([]byte("ACCS"), addrBytes...))))
+
+	if err != nil {
+		jsonError(w, "Invalid staking positions: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 
 	// Fetch recent transactions (last 20 sent + 20 received)
 	transactions := []map[string]interface{}{}
@@ -129,7 +139,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // stakingFromACCS totals the positions on the account page.
-func stakingFromACCS(re []byte) (stake, rewards, locks float64, details []StakingDetail) {
+func stakingFromACCS(re []byte) (stake, rewards, locks float64, details []StakingDetail, err error) {
 	details = []StakingDetail{}
 	positions, err := account.DecodePositions(re)
 	if err != nil {
@@ -142,7 +152,11 @@ func stakingFromACCS(re []byte) (stake, rewards, locks float64, details []Stakin
 		rewards += rew
 		locks += account.Int64toFloat64(p.Locked)
 		da := common.GetDelegatedAccountAddress(int16(p.ID))
-		details = append(details, StakingDetail{DelegatedAddress: da.GetHex(), Staked: staked, Rewards: rew})
+		details = append(details, StakingDetail{DelegatedAddress: da.GetHex(), Staked: staked, Rewards: rew,
+			Withdrawable: rew,
+			Settled:      account.Int64toFloat64(p.Entry.Rewards),
+			Accrued:      account.Int64toFloat64(p.Accrued),
+			RewardsLine:  keyactions.RewardsLine(p.Entry.Rewards, p.Accrued)})
 	}
 	return
 }

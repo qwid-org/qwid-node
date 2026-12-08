@@ -1,6 +1,8 @@
 package qtwidgets
 
 import (
+	"fmt"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/therecipe/qt/widgets"
 	"strings"
 )
@@ -37,6 +39,38 @@ func ShowHistoryPage() *widgets.QTabWidget {
 		cursor.MovePosition(11, 0, 0)
 	})
 	widget.Layout().AddWidget(UpdateTextButton)
+	var before int64
+	var owner [20]byte
+	staking := widgets.NewQPushButton2("Load staking history", nil)
+	staking.ConnectClicked(func(bool) {
+		if MainWallet == nil || !MainWallet.Check() {
+			return
+		}
+		if owner != MainWallet.MainAddress.ByteValue {
+			before = 0
+			owner = MainWallet.MainAddress.ByteValue
+		}
+		rows, next, err := keyactions.StakingHistoryPage(owner, before, nodeCall)
+		if err != nil {
+			WebHistory.SetPlainText(err.Error())
+			return
+		}
+		var page strings.Builder
+		for _, row := range rows {
+			fmt.Fprintf(&page, "Block %d · %s · %s QWD · delegated %d\n", row.Height, row.Action, row.Amount, row.Delegated)
+		}
+		if len(rows) == 0 {
+			page.WriteString("No staking history")
+		}
+		WebHistory.SetPlainText(page.String())
+		before = next
+		if next != 0 {
+			staking.SetText("Older staking events")
+		} else {
+			staking.SetText("Refresh staking history")
+		}
+	})
+	widget.Layout().AddWidget(staking)
 
 	WebHistory = widgets.NewQTextEdit(nil)
 	widget.Layout().AddWidget(WebHistory)

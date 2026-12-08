@@ -82,6 +82,10 @@ type AccountResponse struct {
 // StakingDetail is one staking position: per delegated account, never per
 // deposit height (the node's per-height deposit records are not shown).
 type StakingDetail struct {
+	Settled          float64 `json:"settled"`
+	Accrued          float64 `json:"accrued"`
+	Withdrawable     float64 `json:"withdrawable"`
+	RewardsLine      string  `json:"rewardsLine"`
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
@@ -109,7 +113,7 @@ var (
 // stakingDetailsOf reads the staker's positions (ACCS) with their locks as of
 // the node's height (STAT) and the operators (VALS); a reply the node does
 // not give leaves its part out.
-func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, rewards, locks float64) {
+func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, rewards, locks float64, readErr error) {
 	height := int64(0)
 	var st statistics.Stats
 	if err := common.Unmarshal(accountViewStat.Get(func() []byte { return clientrpc.Call(SignMessage(wl, []byte("STAT"))) }),
@@ -122,7 +126,11 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 	}
 	accs := clientrpc.Call(SignMessage(wl, append([]byte("ACCS"), wl.MainAddress.GetBytes()...)))
 	details = []StakingDetail{}
-	for _, p := range keyactions.StakePositions(accs, wl.MainAddress.ByteValue, height, ops) {
+	positions, err := keyactions.ReadStakePositions(accs, wl.MainAddress.ByteValue, height, ops)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	for _, p := range positions {
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)
@@ -130,6 +138,10 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 			DelegatedAddress:    p.DelegatedAddress,
 			Staked:              account.Int64toFloat64(p.Staked),
 			Rewards:             account.Int64toFloat64(p.Rewards),
+			Settled:             account.Int64toFloat64(p.Settled),
+			Accrued:             account.Int64toFloat64(p.Accrued),
+			Withdrawable:        account.Int64toFloat64(p.Rewards),
+			RewardsLine:         keyactions.RewardsLine(p.Settled, p.Accrued),
 			Locked:              account.Int64toFloat64(p.Locked),
 			Locks:               p.Locks,
 			Operator:            p.Operator,
@@ -138,7 +150,7 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 			OperatorNote:        p.OperatorNote,
 		})
 	}
-	return details, stake, rewards, locks
+	return details, stake, rewards, locks, nil
 }
 
 type WalletInfoResponse struct {
@@ -481,7 +493,11 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 
 	conf := acc.GetBalanceConfirmedFloat()
 	// One ACCS call returns the stake across all delegated accounts at once.
-	stakingDetails, stake, rewards, locks := stakingDetailsOf(wl)
+	stakingDetails, stake, rewards, locks, err := stakingDetailsOf(wl)
+	if err != nil {
+		jsonError(w, "Invalid staking positions: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 
 	signers := make([]string, 0, len(acc.MultiSignAddresses))
 	for _, a := range acc.MultiSignAddresses {
@@ -1176,9 +1192,24 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var before int64
+	if raw := r.URL.Query().Get("before"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			jsonError(w, "Invalid history cursor", http.StatusBadRequest)
+			return
+		}
+		before = n
+	}
+	history, next, err := keyactions.StakingHistoryPage(wl.MainAddress.ByteValue, before, func(req []byte) []byte { return clientrpc.Call(SignMessage(wl, req)) })
+	if err != nil {
+		jsonError(w, "Invalid staking history: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 	jsonResponse(w, map[string]interface{}{
 		"transactions": transactions,
-		"address":      wl.MainAddress.GetHex(),
+		"history":      history, "next": strconv.FormatInt(next, 10),
+		"address": wl.MainAddress.GetHex(),
 	})
 }
 
@@ -2141,9 +2172,11 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 		poolInfo["coinPool"] = account.Int64toFloat64(dexAcc.CoinPool)
 	}
 
-	holdings := map[string]interface{}{"providerShares": fmt.Sprint(dexAcc.ProviderShares), "totalShares": fmt.Sprint(dexAcc.TotalShares), "providerCoin": account.Int64toFloat64(dexAcc.ProviderCoin)}
+	holdings := map[string]interface{}{"shares": fmt.Sprint(dexAcc.ProviderShares), "shareCoin": account.Int64toFloat64(dexAcc.ProviderCoin), "providerShares": fmt.Sprint(dexAcc.ProviderShares), "totalShares": fmt.Sprint(dexAcc.TotalShares), "providerCoin": account.Int64toFloat64(dexAcc.ProviderCoin)}
 	if decErr == nil {
 		holdings["providerToken"] = account.Int64toFloat64ByDecimals(dexAcc.ProviderToken, decimals)
+		holdings["shareToken"] = holdings["providerToken"]
+		holdings["shareLine"] = keyactions.PoolShareLine(dexAcc.ProviderShares, dexAcc.TotalShares, dexAcc.ProviderCoin, dexAcc.ProviderToken, "TOKEN", decimals)
 	}
 	// S8-01: this endpoint needs no session, so any web page can reach it with
 	// a referrer-less GET. The balance lookup runs a view on a contract the
@@ -2166,6 +2199,7 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]interface{}{
+		"addLiquidityNote": keyactions.AddLiquidityNote, "firstDepositNote": keyactions.FirstDepositNote,
 		"pool":     poolInfo,
 		"holdings": holdings,
 	}

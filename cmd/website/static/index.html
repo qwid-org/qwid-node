@@ -351,6 +351,9 @@
             <!-- History -->
             <div id="panel-history" class="panel">
                 <div class="card">
+                    <h3>Staking History</h3>
+                    <div id="staking-history"></div>
+                    <button id="older-staking" hidden>Older staking events</button>
                     <h3>Transaction History</h3>
                     <button class="btn-secondary" onclick="loadHistory()" style="margin-bottom:15px">Refresh</button>
                     <div id="history-loading" class="hidden">Loading...</div>
@@ -422,11 +425,11 @@
                         <input type="text" id="dex-shares" placeholder="1000 or 25%">
                     </div>
                     <div class="form-group">
-                        <label>Token Amount</label>
+                        <label for="dex-liq-token">Token amount (maximum for adding liquidity)</label>
                         <input type="number" id="dex-liq-token" placeholder="0.00" step="0.00000001" min="0">
                     </div>
                     <div class="form-group">
-                        <label>QWD Amount</label>
+                        <label for="dex-liq-qwd">QWD amount (maximum for adding liquidity)</label>
                         <input type="number" id="dex-liq-qwd" placeholder="0.00" step="0.00000001" min="0">
                     </div>
                     <button class="btn-primary" onclick="executeDex()">Execute</button>
@@ -796,7 +799,7 @@ async function loadAccount() {
         details.innerHTML = '';
         if (data.stakingDetails && data.stakingDetails.length > 0) {
             data.stakingDetails.forEach(d => {
-                details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>Rewards: ${d.rewards.toFixed(8)}</span></div>`;
+                details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>${escapeHtml(d.rewardsLine)}</span></div>`;
                 // Stage 2C: the operator with a recorded change, and whose each lock is.
                 if (d.operatorNote) {
                     details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
@@ -878,14 +881,25 @@ async function executeStaking() {
 }
 
 // --- History ---
-async function loadHistory() {
+async function loadHistory(before = '0') {
     const body = document.getElementById('history-body');
     const loading = document.getElementById('history-loading');
     body.innerHTML = '';
     loading.classList.remove('hidden');
     try {
-        const data = await api('/api/history');
-        loading.classList.add('hidden');
+        const data = await api('/api/history?before=' + encodeURIComponent(before));
+        const stakingHistory = document.getElementById('staking-history');
+                if (before === '0') stakingHistory.replaceChildren();
+                for (const row of data.history) {
+                    const line = document.createElement('p');
+                    line.textContent = 'Block ' + row.height + ' · ' + row.action + ' · ' + row.amount + ' QWD · delegated ' + row.delegated + (row.counterparty ? ' · ' + row.counterparty : '');
+                    stakingHistory.appendChild(line);
+                }
+                if (!stakingHistory.childElementCount) stakingHistory.textContent = 'No staking events';
+                const older = document.getElementById('older-staking');
+                older.hidden = data.next === '0';
+                older.onclick = () => loadHistory(data.next);
+                loading.classList.add('hidden');
         if (!data.transactions || data.transactions.length === 0) {
             body.innerHTML = '<tr><td colspan="5" style="color:#888;text-align:center">No transactions</td></tr>';
             return;
@@ -958,6 +972,8 @@ async function loadDexInfo() {
             html += `<div class="stat-item"><div class="stat-label">Token Pool</div><div class="stat-value">${tp.toFixed(8)}</div></div>`;
             html += `<div class="stat-item"><div class="stat-label">QWD Pool</div><div class="stat-value">${cp.toFixed(8)}</div></div>`;
         }
+        if (data.holdings && data.holdings.shareLine) html += '<p>' + escapeHtml(data.holdings.shareLine) + '</p>';
+        html += '<p>' + escapeHtml(data.addLiquidityNote) + '. ' + escapeHtml(data.firstDepositNote) + '.</p>';
         if (data.holdings && data.holdings.tokenBalance !== undefined) {
             html += `<div class="stat-item"><div class="stat-label">Your Token Balance</div><div class="stat-value highlight">${(data.holdings.tokenBalance || 0).toFixed(8)}</div></div>`;
         } else if (data.holdings && data.holdings.tokenBalanceError) {

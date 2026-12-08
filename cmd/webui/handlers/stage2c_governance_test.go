@@ -160,6 +160,7 @@ func TestWebUIAccountServesTextsAndCachesNodeViews(t *testing.T) {
 	node := startKeyNodeStub(t, `{}`)
 	node.mu.Lock()
 	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.ReplyBytes()
+	node.accs = account.EncodePositions(nil)
 	node.vals = []byte(`{"validators":[]}`)
 	node.mu.Unlock()
 	var resp struct {
