@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 )
 
 type StakingAccount struct {
+	deposits        []HeightAmount
 	StakedBalance   int64   `json:"staked_balance"`
 	StakingRewards  int64   `json:"staking_rewards"`
 	LockedAmount    []int64 `json:"locked_amount"`
@@ -40,51 +40,6 @@ type StakingDetail struct {
 	Amount      int64 `json:"amount"`
 	Reward      int64 `json:"reward"`
 	LastUpdated int64 `json:"last_updated"`
-}
-
-// pruneStakingDetails folds detail entries older than
-// common.StakingDetailsRetentionBlocks below height into a single aggregate
-// entry at key 0. Rewards append an entry EVERY block, so without this the
-// map grows one entry per block forever and the staking snapshot marshals
-// O(chain history). Consensus reads details only inside the maturity window
-// (MinNumberOfBlocksInStake blocks below the parent, far inside the
-// retention; maturedStakeOf, and the state root via MaturityWindowDeposits),
-// so folding them changes no validation, and the totals a wallet shows stay exact because amounts and
-// rewards are summed, never dropped. Callers hold stakingRWMutex.
-func pruneStakingDetails(acc *StakingAccount, height int64) {
-	cutoff := height - common.StakingDetailsRetentionBlocks
-	if cutoff <= 0 || acc.StakingDetails == nil {
-		return
-	}
-	agg := StakingDetail{}
-	if existing, ok := acc.StakingDetails[0]; ok && len(existing) > 0 {
-		// Previous aggregate (or genesis-height details) - keep folding into it.
-		for _, d := range existing {
-			agg.Amount += d.Amount
-			agg.Reward += d.Reward
-			if d.LastUpdated > agg.LastUpdated {
-				agg.LastUpdated = d.LastUpdated
-			}
-		}
-	}
-	folded := false
-	for h, details := range acc.StakingDetails {
-		if h == 0 || h >= cutoff {
-			continue
-		}
-		for _, d := range details {
-			agg.Amount += d.Amount
-			agg.Reward += d.Reward
-			if d.LastUpdated > agg.LastUpdated {
-				agg.LastUpdated = d.LastUpdated
-			}
-		}
-		delete(acc.StakingDetails, h)
-		folded = true
-	}
-	if folded {
-		acc.StakingDetails[0] = []StakingDetail{agg}
-	}
 }
 
 func GetLockedAmount(accb []byte, height int64, delegatedAccount int) (int64, error) {
@@ -280,21 +235,11 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 		acc.LockSender = append(acc.LockSender, common.Address{ByteValue: sender})
 		acc.LockSlots = append(acc.LockSlots, slots)
 	}
-	sd := StakingDetail{
-		Amount:      amount,
-		Reward:      0,
-		LastUpdated: stakingTime,
+	deposits, err := AddDeposit(CutBelow(acc.entryDeposits(), height), height, amount)
+	if err != nil {
+		return err
 	}
-	// AC-C3: only lazily initialize the map when nil; never replace it, which
-	// would erase the staking history recorded at all other heights.
-	if acc.StakingDetails == nil {
-		acc.StakingDetails = map[int64][]StakingDetail{}
-	}
-	if _, ok := acc.StakingDetails[height]; !ok {
-		acc.StakingDetails[height] = []StakingDetail{}
-	}
-	acc.StakingDetails[height] = append(acc.StakingDetails[height], sd)
-	pruneStakingDetails(&acc, height)
+	acc.deposits, acc.StakingDetails = deposits, nil
 	da := common.GetDelegatedAccountAddress(int16(delegatedAccount))
 	copy(acc.DelegatedAccount[:], da.GetBytes())
 	copy(acc.Address[:], accb[:])
@@ -461,8 +406,15 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				markOperatorTouched(n)
 				changed = true
 			}
-			for _, ret := range returned {
-				returnDeposit(&sa, ret[0], ret[1])
+			if moved > 0 {
+				sa.deposits = CutBelow(sa.entryDeposits(), height)
+				sa.StakingDetails = nil
+				for _, ret := range returned {
+					sa.deposits = ReturnDeposit(sa.deposits, ret[0], ret[1])
+				}
+				if sa.StakedBalance == moved {
+					sa.deposits = nil
+				}
 			}
 			sa.removeLocks(remove)
 			if moved > 0 {
@@ -506,47 +458,6 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 		}
 	}
 	return touched, err
-}
-
-// returnDeposit takes r, the part of the lock made at initBlock that a void
-// returns, back out of the lock's deposit in sa's staking details: from the
-// positive deposits at initBlock (never below zero) - the record
-// maturedStakeOf and MaturityWindowDeposits read - and what they do not
-// cover (the deposit was folded by pruneStakingDetails) from the key-0
-// aggregate, which no maturity window includes. The details keep summing to
-// the staked balance. No negative entry is written.
-func returnDeposit(sa *StakingAccount, initBlock, r int64) {
-	if sa.StakingDetails == nil {
-		return
-	}
-	if initBlock != 0 {
-		if ds, ok := sa.StakingDetails[initBlock]; ok {
-			ds = append([]StakingDetail(nil), ds...)
-			for j := range ds {
-				if r == 0 {
-					break
-				}
-				if ds[j].Amount <= 0 {
-					continue
-				}
-				take := ds[j].Amount
-				if take > r {
-					take = r
-				}
-				ds[j].Amount -= take
-				r -= take
-			}
-			sa.StakingDetails[initBlock] = ds
-		}
-	}
-	if r == 0 {
-		return
-	}
-	if agg, ok := sa.StakingDetails[0]; ok && len(agg) > 0 {
-		agg = append([]StakingDetail(nil), agg...)
-		agg[0].Amount -= r
-		sa.StakingDetails[0] = agg
-	}
 }
 
 // sortedStakerAddresses is the keys of all in ascending byte order.
@@ -614,12 +525,10 @@ func maturedStakeOf(s *[256]StakingAccountsType, n int, height, window int64) in
 	total := int64(0)
 	for _, sa := range s[n].AllStakingAccounts {
 		matured := sa.StakedBalance
-		for h, details := range sa.StakingDetails {
-			if !inMaturityWindow(h, height, window) {
-				continue
-			}
-			matured -= positiveDeposits(details)
+		for _, dep := range MaturityWindowDeposits(sa, height, window) {
+			matured -= dep.Amount
 		}
+
 		if matured > 0 {
 			total += matured
 		}
@@ -656,6 +565,15 @@ type HeightAmount struct {
 // The state root commits to it (audit 2026-12-04 M9). The caller holds
 // stakingRWMutex.
 func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmount {
+	if sa.StakingDetails == nil {
+		var out []HeightAmount
+		for _, d := range sa.deposits {
+			if inMaturityWindow(d.Height, height, window) {
+				out = append(out, d)
+			}
+		}
+		return out
+	}
 	var out []HeightAmount
 	for h, details := range sa.StakingDetails {
 		if !inMaturityWindow(h, height, window) {
@@ -705,20 +623,12 @@ func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime 
 		acc.OperationalAccount = false
 		acc.OperationalSince = 0
 	}
-	sd := StakingDetail{
-		Amount:      amount,
-		LastUpdated: stakingTime,
+	if acc.StakedBalance > 0 {
+		acc.deposits = CutBelow(acc.entryDeposits(), height)
+	} else {
+		acc.deposits = nil
 	}
-	// AC-C3: only lazily initialize the map when nil; never replace it, which
-	// would erase the staking history recorded at all other heights.
-	if acc.StakingDetails == nil {
-		acc.StakingDetails = map[int64][]StakingDetail{}
-	}
-	if _, ok := acc.StakingDetails[height]; !ok {
-		acc.StakingDetails[height] = []StakingDetail{}
-	}
-	acc.StakingDetails[height] = append(acc.StakingDetails[height], sd)
-	pruneStakingDetails(&acc, height)
+	acc.StakingDetails = nil
 
 	// Marked before the write: the first mark reads the parent's stakers.
 	markOperatorTouched(delegatedAccount)
@@ -746,21 +656,6 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 	}
 
 	acc.StakingRewards += reward
-	sd := StakingDetail{
-		Amount:      0,
-		Reward:      reward,
-		LastUpdated: time.Now().Unix(),
-	}
-	// AC-C3: only lazily initialize the map when nil; never replace it, which
-	// would erase the staking history recorded at all other heights.
-	if acc.StakingDetails == nil {
-		acc.StakingDetails = map[int64][]StakingDetail{}
-	}
-	if _, ok := acc.StakingDetails[height]; !ok {
-		acc.StakingDetails[height] = []StakingDetail{}
-	}
-	acc.StakingDetails[height] = append(acc.StakingDetails[height], sd)
-	pruneStakingDetails(&acc, height)
 	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }
@@ -785,22 +680,6 @@ func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64)
 		return fmt.Errorf("insufficient rewards balance to withdraw")
 	}
 	acc.StakingRewards += amount
-	sd := StakingDetail{
-		Amount:      0,
-		Reward:      amount,
-		LastUpdated: time.Now().Unix(),
-	}
-	// AC-C3: only lazily initialize the map when nil; never replace it, which
-	// would erase the staking history recorded at all other heights.
-	if acc.StakingDetails == nil {
-		acc.StakingDetails = map[int64][]StakingDetail{}
-	}
-	if _, ok := acc.StakingDetails[height]; !ok {
-		acc.StakingDetails[height] = []StakingDetail{}
-	}
-	acc.StakingDetails[height] = append(acc.StakingDetails[height], sd)
-	pruneStakingDetails(&acc, height)
-
 	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }

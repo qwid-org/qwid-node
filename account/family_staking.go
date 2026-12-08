@@ -88,15 +88,7 @@ func stakingAccountFromEntry(n int, e StakingEntry) StakingAccount {
 		sa.LockSender = append(sa.LockSender, common.Address{ByteValue: l.Sender})
 		sa.LockSlots = append(sa.LockSlots, l.Slots)
 	}
-	for _, d := range e.Deposits {
-		if d.Amount <= 0 || d.Height <= 0 {
-			panic("invalid staking deposit")
-		}
-		if sa.StakingDetails == nil {
-			sa.StakingDetails = map[int64][]StakingDetail{}
-		}
-		sa.StakingDetails[d.Height] = append(sa.StakingDetails[d.Height], StakingDetail{Amount: d.Amount})
-	}
+	sa.deposits = slices.Clone(e.Deposits)
 	return sa
 }
 

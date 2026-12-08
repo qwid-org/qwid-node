@@ -70,12 +70,8 @@ func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
 	if !marked {
 		t.Fatal("the void does not trigger the operator recording")
 	}
-	if d := sa.StakingDetails[h]; len(d) != 0 {
-		t.Fatalf("the void wrote staking details at the break: %+v", d)
-	}
-	// (c) the lock's deposit D = 1e6 at L becomes D - r = 300000.
-	if d := sa.StakingDetails[L]; len(d) != 1 || d[0].Amount != 300_000 {
-		t.Fatalf("the lock's deposit %+v, want 300000 (D - r)", d)
+	if len(GetStakingEntry(9, o.ByteValue).Deposits) != 0 {
+		t.Fatal("the void retained deposits outside the maturity window")
 	}
 	if sa.LastStakeHeight != 40 {
 		t.Fatalf("the void moved the owner's pacing to %d", sa.LastStakeHeight)
@@ -397,32 +393,25 @@ func TestVoidLocksOfALockOutsideTheMaturityWindow(t *testing.T) {
 	}
 }
 
-// The deposit of a lock folded into the key-0 aggregate (older than the
-// detail retention) is reduced there: the details keep summing to the stake.
-func TestVoidLocksReducesAFoldedDeposit(t *testing.T) {
+// A reward preserves the lock's deposit. A later void cuts expired deposits.
+func TestVoidLocksCutsAnExpiredDeposit(t *testing.T) {
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, 100_000_000, 100_000_000, 1_000, L, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
-	h := L + common.StakingDetailsRetentionBlocks + 10
-	if err := rewardStaker(o.GetBytes(), 1, h, 9); err != nil { // folds the deposit at L
+	h := L + common.MinNumberOfBlocksInStake + 10
+	if err := rewardStaker(o.GetBytes(), 1, h, 9); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := stakingOf(o, 9).StakingDetails[L]; ok {
-		t.Fatal("setup: the deposit was not folded")
+	if ds := GetStakingEntry(9, o.ByteValue).Deposits; len(ds) != 1 || ds[0].Height != L {
+		t.Fatalf("reward changed deposit: %+v", ds)
 	}
 	if _, err := VoidLocks(1, h, 5555); err != nil {
 		t.Fatal(err)
 	}
-	sa := stakingOf(o, 9)
-	sum := int64(0)
-	for _, ds := range sa.StakingDetails {
-		for _, d := range ds {
-			sum += d.Amount
-		}
-	}
-	if sum != sa.StakedBalance {
-		t.Fatalf("details sum to %d, staked %d", sum, sa.StakedBalance)
+	e := GetStakingEntry(9, o.ByteValue)
+	if len(e.Deposits) != 0 || e.Stake != 2*big+(h-L)*1000 {
+		t.Fatalf("after lock void: %+v", e)
 	}
 }

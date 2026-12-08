@@ -106,6 +106,7 @@ func SnapshotStateForTest() (restore func()) {
 }
 
 func cloneStakingAccount(sa StakingAccount) StakingAccount {
+	sa.deposits = append([]HeightAmount(nil), sa.deposits...)
 	sa.LockedAmount = append([]int64(nil), sa.LockedAmount...)
 	sa.ReleasePerBlock = append([]int64(nil), sa.ReleasePerBlock...)
 	sa.LockedInitBlock = append([]int64(nil), sa.LockedInitBlock...)

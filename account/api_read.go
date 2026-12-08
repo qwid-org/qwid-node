@@ -62,6 +62,15 @@ func entryFromOld(sa StakingAccount) StakingEntry {
 			Slots:     sa.LockSlotsOf(i),
 		})
 	}
+	e.Deposits = sa.entryDeposits()
+	return e
+}
+
+func (sa *StakingAccount) entryDeposits() []HeightAmount {
+	if sa.StakingDetails == nil {
+		return append([]HeightAmount(nil), sa.deposits...)
+	}
+	var deposits []HeightAmount
 	newest := int64(0)
 	for h := range sa.StakingDetails {
 		if h > newest {
@@ -73,11 +82,11 @@ func entryFromOld(sa StakingAccount) StakingEntry {
 			continue
 		}
 		if amt := positiveDeposits(details); amt != 0 {
-			e.Deposits = append(e.Deposits, HeightAmount{Height: h, Amount: amt})
+			deposits = append(deposits, HeightAmount{Height: h, Amount: amt})
 		}
 	}
-	sort.Slice(e.Deposits, func(i, j int) bool { return e.Deposits[i].Height < e.Deposits[j].Height })
-	return e
+	sort.Slice(deposits, func(i, j int) bool { return deposits[i].Height < deposits[j].Height })
+	return deposits
 }
 
 // testDepositSpan is the 37-height window of a record's deposits (design:

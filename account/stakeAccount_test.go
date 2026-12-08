@@ -151,9 +151,7 @@ func TestStake(t *testing.T) {
 	})
 }
 
-// TestStakingDetailsHistoryPreserved verifies AC-C3: staking at successive
-// heights accumulates history instead of erasing the map on each new height.
-func TestStakingDetailsHistoryPreserved(t *testing.T) {
+func TestStakeChangesCutExpiredDeposits(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
@@ -167,11 +165,9 @@ func TestStakingDetailsHistoryPreserved(t *testing.T) {
 	assert.NoError(t, Stake([20]byte(addr), 20, 1000, h2, h2, true))
 	assert.NoError(t, Stake([20]byte(addr), 20, 1000, h3, h3, true))
 
-	sa := getStakingAccountByAddressBytes(addr, 20)
-	assert.Equal(t, 3, len(sa.StakingDetails), "all three heights must be retained")
-	assert.Contains(t, sa.StakingDetails, h1)
-	assert.Contains(t, sa.StakingDetails, h2)
-	assert.Contains(t, sa.StakingDetails, h3)
+	e := GetStakingEntry(20, [20]byte(addr))
+	assert.Equal(t, int64(3000), e.Stake)
+	assert.Equal(t, []HeightAmount{{Height: h3, Amount: 1000}}, e.Deposits)
 }
 
 // TestUnstakeLockedRemovalIndices verifies AC-H1: when several locked entries

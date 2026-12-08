@@ -74,7 +74,6 @@ func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime 
 	sa := StakingAccount{
 		Address: staker, DelegatedAccount: common.GetDelegatedAccountAddress(int16(n)).ByteValue,
 		StakedBalance: amount, OperationalAccount: operational, OperationalSince: blockTime,
-		StakingDetails: map[int64][]StakingDetail{0: {{Amount: amount, LastUpdated: blockTime}}},
 	}
 	if locked > 0 {
 		sa.LockedAmount = []int64{locked}
