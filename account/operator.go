@@ -2,6 +2,8 @@ package account
 
 import (
 	"bytes"
+	"encoding/binary"
+	"math"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -19,33 +21,28 @@ import (
 // stand, so every node and every snapshot agree. Guarded by stakingRWMutex.
 var operatorTouched [256]bool
 
-// stakersBefore[n] is, for an account marked in the block being applied, the
-// set of addresses that held stake in it before the block's first change to
-// it - the parent's stakers. "The account holds no stake but the candidate's
-// own" is judged on it (recordOperatorCandidate), so stake someone else puts
-// in during the same block - a front-run of the candidate's first stake -
-// cannot turn a fresh account's first operator into a day's wait. Guarded by
-// stakingRWMutex.
-var stakersBefore [256]map[[common.AddressLength]byte]bool
+// A touched position retains its parent stake until the block's operator step.
+type parentStakers struct {
+	count uint32
+	held  map[[20]byte]bool
+}
 
-// markOperatorTouched marks n. The caller holds stakingRWMutex for writing
-// and calls it BEFORE writing its change to n's entries, and only once the
-// change can no longer fail: the first mark of n in a block takes the
-// parent's stakers from the entries as they still are.
-func markOperatorTouched(n int) {
-	if n <= 0 || n >= len(operatorTouched) {
-		return
-	}
+var stakersBefore [256]parentStakers
+
+func markOperatorTouched(n int, addr [20]byte, previousStake int64) {
 	if !operatorTouched[n] {
-		before := map[[common.AddressLength]byte]bool{}
-		for address := range liveStaking.stakers[n] {
-			if liveStaking.entry(n, address).Stake != 0 {
-				before[address] = true
-			}
-		}
-		stakersBefore[n] = before
+		stakersBefore[n] = parentStakers{count: liveStaking.delegated[n].Stakers}
+		operatorTouched[n] = true
 	}
-	operatorTouched[n] = true
+	before := &stakersBefore[n]
+	if before.count == 1 {
+		if before.held == nil {
+			before.held = make(map[[20]byte]bool)
+		}
+		if _, ok := before.held[addr]; !ok {
+			before.held[addr] = previousStake > 0
+		}
+	}
 }
 
 // ResetOperatorTriggers forgets the accounts marked so far. Block application
@@ -56,7 +53,7 @@ func ResetOperatorTriggers() {
 	defer stakingRWMutex.Unlock()
 	defer BumpStakingGeneration()
 	operatorTouched = [256]bool{}
-	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
+	stakersBefore = [256]parentStakers{}
 }
 
 // RecordTouchedOperatorCandidates records the candidate of every delegated
@@ -68,11 +65,11 @@ func RecordTouchedOperatorCandidates(height int64) {
 	defer BumpStakingGeneration()
 	for n := 1; n < len(operatorTouched); n++ {
 		if operatorTouched[n] {
-			recordLiveOperatorCandidate(n, height, stakersBefore[n])
+			recordLiveOperatorCandidate(n, height, &stakersBefore[n])
 		}
 	}
 	operatorTouched = [256]bool{}
-	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
+	stakersBefore = [256]parentStakers{}
 }
 
 // RecordOperatorCandidate records, at the end of the block at height, the
@@ -105,53 +102,57 @@ func RecordOperatorCandidate(n int, height int64) {
 	recordLiveOperatorCandidate(n, height, nil)
 }
 
-func recordLiveOperatorCandidate(n int, height int64, before map[[20]byte]bool) {
-	g := liveStaking.group(n)
-	recordOperatorCandidate(&g, height, before)
-	d := liveStaking.delegated[n]
-	d.Operator, d.PendingOperator, d.PendingSince = g.Operator, g.PendingOperator, g.PendingSince
-	liveStaking.putDelegated(n, d)
-}
-
-// recordOperatorCandidate: before is the account's stakers before the block
-// (stakersBefore); nil when the block did not change its stake, so the
-// current entries are the parent's.
-func recordOperatorCandidate(t *StakingAccountsType, height int64, before map[[common.AddressLength]byte]bool) {
-	candidate, _ := operatorCandidateOf(t, height)
-	var none [common.AddressLength]byte
-	switch {
-	case candidate == t.Operator:
-		t.PendingOperator, t.PendingSince = none, 0
-	case height == 0 || (t.Operator == none && onlyStakeIsOwn(t, before, candidate)):
-		t.Operator = candidate
-		t.PendingOperator, t.PendingSince = none, 0
-	case !t.hasPendingOperator():
-		t.PendingOperator, t.PendingSince = candidate, height
-	case candidate != t.PendingOperator:
-		t.PendingOperator = candidate
-		if t.Operator != none && holdsOperationalStake(t, t.Operator, height) {
-			t.PendingSince = height
-		}
-	}
-}
-
-// onlyStakeIsOwn: no address but candidate held stake in t before the block
-// (before, the parent's stakers; nil: t's entries are the parent's).
-func onlyStakeIsOwn(t *StakingAccountsType, before map[[common.AddressLength]byte]bool, candidate [common.AddressLength]byte) bool {
-	if before != nil {
-		for address := range before {
-			if address != candidate {
-				return false
-			}
-		}
-		return true
-	}
-	for address, staking := range t.AllStakingAccounts {
-		if address != candidate && staking.StakedBalance != 0 {
+func (f *stakingFamily) candidate(n int, height int64) (best [20]byte) {
+	var ownBest, sinceBest int64
+	f.candidates.from(string([]byte{byte(n)}), func(k string) bool {
+		if int(k[0]) != n {
 			return false
 		}
+		stake := math.MaxInt64 - int64(binary.BigEndian.Uint64([]byte(k[1:9])))
+		if stake < ownBest {
+			return false
+		}
+		addr := [20]byte([]byte(k[17:]))
+		e := f.entry(n, addr)
+		own := e.OwnStake(height)
+		if own > 0 && (own > ownBest || (own == ownBest && (e.OperationalSince < sinceBest || (e.OperationalSince == sinceBest && bytes.Compare(addr[:], best[:]) < 0)))) {
+			best, ownBest, sinceBest = addr, own, e.OperationalSince
+		}
+		// With the full key stake eligible, no later key can improve the tie breaks.
+		return own != stake
+	})
+	return best
+}
+
+func recordLiveOperatorCandidate(n int, height int64, before *parentStakers) {
+	d := liveStaking.delegated[n]
+	candidate := liveStaking.candidate(n, height)
+	var none [20]byte
+	count, held := d.Stakers, candidate != none
+	if before != nil {
+		count = before.count
+		if was, ok := before.held[candidate]; ok {
+			held = was
+		}
 	}
-	return true
+	switch {
+	case candidate == d.Operator:
+		d.PendingOperator, d.PendingSince = none, 0
+	case height == 0 || (d.Operator == none && (count == 0 || (count == 1 && held))):
+		d.Operator = candidate
+		d.PendingOperator, d.PendingSince = none, 0
+	case d.PendingSince == 0:
+		d.PendingOperator, d.PendingSince = candidate, height
+	case candidate != d.PendingOperator:
+		d.PendingOperator = candidate
+		if d.Operator != none {
+			sa, ok := liveStaking.position(n, d.Operator)
+			if ok && sa.OperationalAccount && sa.OwnStake(height) > 0 {
+				d.PendingSince = height
+			}
+		}
+	}
+	liveStaking.putDelegated(n, d)
 }
 
 // hasPendingOperator: a change is recorded. A change is never recorded at

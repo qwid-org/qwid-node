@@ -359,8 +359,8 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 	}
 	var credits []credit
 	stakingRWMutex.Lock()
-	for n := 1; n < len(liveStaking.delegated); n++ {
-		all := liveStaking.stakers[n]
+	positions := liveStaking.youngPositions(height)
+	for n, all := range positions {
 		changed := false
 		for _, address := range sortedNativeAddresses(all) {
 			sa, _ := liveStaking.position(n, address)
@@ -394,7 +394,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			if !changed {
 				// Before the first change to n: the mark reads the
 				// stakers before the block (Task 4's parent-judged rule).
-				markOperatorTouched(n)
+				markOperatorTouched(n, address, sa.StakedBalance)
 				changed = true
 			}
 			sa.removeLocks(remove)

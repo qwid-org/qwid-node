@@ -90,7 +90,7 @@ func resetStaking() {
 	accountsRWMutex.Unlock()
 	liveStaking = stakingFamily{}
 	operatorTouched = [256]bool{}
-	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
+	stakersBefore = [256]parentStakers{}
 	BumpStakingGeneration()
 	stakingRWMutex.Unlock()
 }

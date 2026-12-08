@@ -1286,7 +1286,11 @@ var recoveryMaintenance = applyRecoveryMaintenance
 func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
 	expireAbsentMultisigSenders(newBlock.GetHeader().Height)
 	recoveryMaintenance(newBlock, lastBlock)
-	return applyOperatorChanges(newBlock.GetHeader().Height)
+	height := newBlock.GetHeader().Height
+	promoted := applyOperatorChanges(height)
+	account.ExpirePacing(height)
+	account.CleanYoungLockIndex(height)
+	return promoted
 }
 
 // ApplyGenesisOperatorChanges is the operator step for the genesis block,

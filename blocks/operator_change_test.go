@@ -255,7 +255,12 @@ func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
 	saved := recoveryMaintenance
 	t.Cleanup(func() { recoveryMaintenance = saved })
 	const h = int64(100)
+	idle := testAddress(0xC3).ByteValue
+	account.SetStakingEntryForTest(2, account.StakingEntry{Staker: idle, LastStakeHeight: h - common.MinNumberOfBlocksInStake})
 	recoveryMaintenance = func(newBlock, lastBlock Block) {
+		if account.GetStakingEntry(2, idle).LastStakeHeight == 0 {
+			t.Fatal("pacing expired before recovery")
+		}
 		// Stand-in for a maintenance step that changes stake in account 1.
 		if err := account.Stake(b.ByteValue, 1, 2*min, newBlock.GetHeader().Height, 2, true); err != nil {
 			t.Fatal(err)
@@ -266,6 +271,9 @@ func TestOperatorStepRunsAfterRecoveryMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	endOfBlockMaintenance(blk, Block{})
+	if account.GetStakingEntry(2, idle).LastStakeHeight != 0 {
+		t.Fatal("pacing survived end of block")
+	}
 	if op, pending, since := storedOperators(1); op != a.ByteValue || pending != b.ByteValue || since != h {
 		t.Fatalf("operator %02x pending %02x since %d: the maintenance's stake was not recorded in its block", op[19], pending[19], since)
 	}

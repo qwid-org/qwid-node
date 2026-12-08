@@ -12,6 +12,8 @@ import (
 // delegated record. The copy lets a view read every schedule without decoding
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
+	candidates, young, pacing    stakingIndex
+	youngStart                   int64
 	delegatedWrites, entryWrites uint64
 	rows                         familyRecords
 	stakers                      [256]map[[20]byte]struct{}
@@ -37,9 +39,14 @@ func (f *stakingFamily) putEntry(n int, e StakingEntry) {
 	}
 	key := string(KeyStakingEntry(n, e.Staker))
 	value := EncodeStakingEntry(e)
+	previous := f.rows[TypeStakingEntry][key]
 	if !f.rows.put(TypeStakingEntry, key, value) {
 		return
 	}
+	if previous != nil {
+		f.indexEntry(n, decoded(DecodeStakingEntry(e.Staker, previous)), false)
+	}
+	f.indexEntry(n, e, true)
 	f.entryWrites++
 	if value == nil {
 		delete(f.stakers[n], e.Staker)
@@ -86,7 +93,10 @@ func decodeStakingFamily(b []byte) (*stakingFamily, error) {
 					f.stakers[id] = make(map[[20]byte]struct{})
 				}
 				f.stakers[id][addr] = struct{}{}
-				_, err := DecodeStakingEntry(addr, val)
+				e, err := DecodeStakingEntry(addr, val)
+				if err == nil {
+					f.indexEntry(int(id), e, true)
+				}
 				return err
 			}
 		}
@@ -147,6 +157,7 @@ var liveStaking stakingFamily
 func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns []HeightAmount) error {
 	d := liveStaking.delegated[n]
 	e := liveStaking.entry(n, sa.Address)
+	oldStake := e.Stake
 	fields := entryFromOld(sa)
 	e.Locks, e.LastStakeHeight, e.Operational, e.OperationalSince = fields.Locks, fields.LastStakeHeight, fields.Operational, fields.OperationalSince
 	if err := EntryStakeChange(&d, &e, h, sa.StakedBalance, deposit, returns); err != nil {
@@ -163,7 +174,7 @@ func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns [
 		return err
 	}
 	if h > 0 {
-		markOperatorTouched(n)
+		markOperatorTouched(n, sa.Address, oldStake)
 	}
 	liveStaking.putEntry(n, e)
 	liveStaking.putDelegated(n, d)

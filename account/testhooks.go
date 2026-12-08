@@ -9,6 +9,7 @@ package account
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -47,15 +48,13 @@ func SnapshotStateForTest() (restore func()) {
 	stakingRWMutex.RLock()
 	stakingDump := encodeFamilySnapshot(liveStaking.rows)
 	touched := operatorTouched
-	var before [256]map[[common.AddressLength]byte]bool
-	for i, stakers := range stakersBefore {
-		if stakers != nil {
-			before[i] = make(map[[common.AddressLength]byte]bool, len(stakers))
-			for addr, active := range stakers {
-				before[i][addr] = active
-			}
+	cloneBefore := func(src [256]parentStakers) [256]parentStakers {
+		for i := range src {
+			src[i].held = maps.Clone(src[i].held)
 		}
+		return src
 	}
+	before := cloneBefore(stakersBefore)
 	stakingRWMutex.RUnlock()
 
 	dexRWMutex.RLock()
@@ -84,7 +83,7 @@ func SnapshotStateForTest() (restore func()) {
 		accountsRWMutex.Unlock()
 		stakingRWMutex.Lock()
 		liveStaking = *decoded(decodeStakingFamily(stakingDump))
-		operatorTouched, stakersBefore = touched, before
+		operatorTouched, stakersBefore = touched, cloneBefore(before)
 		BumpStakingGeneration()
 		stakingRWMutex.Unlock()
 		dexRWMutex.Lock()
