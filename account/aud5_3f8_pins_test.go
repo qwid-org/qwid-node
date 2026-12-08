@@ -76,12 +76,12 @@ func TestStakeChangedAtAndOperationalSincePinned(t *testing.T) {
 			t.Fatalf("stake changed %d, operator since %d, last stake %d, operational %v", d.StakeChangedAt, e.OperationalSince, e.LastStakeHeight, e.Operational)
 		}
 	}
-	if err := Stake(owner[:], common.MinStakingUser, 100, 1000, 1, true); err != nil {
+	if err := Stake(owner, 1, common.MinStakingUser, 100, 1000, true); err != nil {
 		t.Fatal(err)
 	}
 	check(1000, 1000, 100, true)
 	const lock = 1000
-	if err := StakeLockedFor(owner[:], lock, 101, 1010, 1, lock, MinLockRelease(lock), payer, 1); err != nil {
+	if err := StakeLockedFor(owner, payer.ByteValue, 1, lock, lock, MinLockRelease(lock), 101, 1010, 1); err != nil {
 		t.Fatal(err)
 	}
 	check(1010, 1000, 100, true)
@@ -89,15 +89,15 @@ func TestStakeChangedAtAndOperationalSincePinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(1011, 1000, 100, true)
-	if err := Reward(owner[:], 20, 102, 1); err != nil {
+	if err := rewardStaker(owner[:], 20, 102, 1); err != nil {
 		t.Fatal(err)
 	}
 	check(1011, 1000, 100, true)
-	if err := WithdrawReward(owner[:], -20, 103, 1); err != nil {
+	if err := WithdrawReward(owner, 1, -20, 103); err != nil {
 		t.Fatal(err)
 	}
 	check(1011, 1000, 100, true)
-	if err := Unstake(owner[:], -common.MinStakingUser, 136, 1360, 1); err != nil {
+	if err := Unstake(owner, 1, -common.MinStakingUser, 136, 1360); err != nil {
 		t.Fatal(err)
 	}
 	check(1360, 0, 136, false)

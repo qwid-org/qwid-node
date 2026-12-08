@@ -59,15 +59,15 @@ func TestFullExitKeepsPacing(t *testing.T) {
 	staker := testAddress(3).ByteValue
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: staker, Stake: common.MinStakingUser, Rewards: 7})
 	const height = 100
-	if err := account.Unstake(staker[:], -common.MinStakingUser, height, 1000, 1); err != nil {
+	if err := account.Unstake(staker, 1, -common.MinStakingUser, height, 1000); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.WithdrawReward(staker[:], -7, height, 1); err != nil {
+	if err := account.WithdrawReward(staker, 1, -7, height); err != nil {
 		t.Fatal(err)
 	}
 	window := common.MinNumberOfBlocksInStake
 	for _, offset := range []int64{1, window - 1, window} {
-		err := account.StakeChangeRefusal(staker[:], common.MinStakingUser, height+offset, 1)
+		err := account.StakeChangeRefusal(staker, 1, common.MinStakingUser, height+offset)
 		if offset == window && err != nil || offset < window && (err == nil || !strings.Contains(err.Error(), "staking must be delayed")) {
 			t.Fatalf("stake at exit + %d: %v", offset, err)
 		}
@@ -336,7 +336,7 @@ func TestAbsentVersusZeroToday(t *testing.T) {
 	if transactionsDefinition.HeldPoolOf(opening, account.Account{}, false) != transactionsDefinition.HeldNone || !transactionsDefinition.OpensAccount(opening, 99) {
 		t.Fatal("opening an absent identity must be unheld")
 	}
-	if account.Unstake(o.id.GetBytes(), -1, 100, 1000, 1) == nil || account.WithdrawReward(o.id.GetBytes(), -1, 100, 1) == nil {
+	if account.Unstake(o.id.ByteValue, 1, -1, 100, 1000) == nil || account.WithdrawReward(o.id.ByteValue, 1, -1, 100) == nil {
 		t.Fatal("released value from a missing staking entry")
 	}
 	c := newSwitchChain(t)

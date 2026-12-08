@@ -66,7 +66,7 @@ func stakeFromOperator(t *testing.T, c *wiredchain.Chain, k *wiredchain.Key, id 
 	op := account.GetAccount(c.Op.Addr.ByteValue, 0)
 	op.Balance -= amount
 	account.SetAccountForTest(op)
-	if err := account.Stake(k.Addr.GetBytes(), amount, 40, 1, id, true); err != nil {
+	if err := account.Stake(k.Addr.ByteValue, id, amount, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)

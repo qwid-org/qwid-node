@@ -44,10 +44,10 @@ func h1Precheck(blk, parent Block) error {
 func h1Validator(t *testing.T, k stageBKey) {
 	t.Helper()
 	initTestStaking()
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 5, common.MinStakingForAttester, 40, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)

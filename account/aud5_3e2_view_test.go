@@ -311,9 +311,9 @@ func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
 			t.Fatalf("%s did not move the staking generation", what)
 		}
 	}
-	grew("Stake", func() error { return Stake(a.GetBytes(), common.MinStakingForNode, 100, 1, id, true) })
+	grew("Stake", func() error { return Stake(a.ByteValue, id, common.MinStakingForNode, 100, 1, true) })
 	grew("operator recording", func() error { RecordTouchedOperatorCandidates(100); return nil })
-	grew("a larger Stake", func() error { return Stake(b.GetBytes(), 2*common.MinStakingForNode, 200, 2, id, true) })
+	grew("a larger Stake", func() error { return Stake(b.ByteValue, id, 2*common.MinStakingForNode, 200, 2, true) })
 	RecordTouchedOperatorCandidates(200)
 	grew("operator promotion", func() error {
 		due := 200 + common.OperatorChangeDelayBlocks - 1
@@ -323,9 +323,9 @@ func TestViewGenerationBumpsOnRewindAndLoad(t *testing.T) {
 		return nil
 	})
 	grew("StakeLockedFor", func() error {
-		return StakeLockedFor(a.GetBytes(), common.MinStakingUser, 300, 3, id, common.MinStakingUser, common.MinStakingUser, payer, 1)
+		return StakeLockedFor(a.ByteValue, payer.ByteValue, id, common.MinStakingUser, common.MinStakingUser, common.MinStakingUser, 300, 3, 1)
 	})
-	grew("Unstake", func() error { return Unstake(a.GetBytes(), -common.MinStakingUser, 400, 4, id) })
+	grew("Unstake", func() error { return Unstake(a.ByteValue, id, -common.MinStakingUser, 400, 4) })
 	if err := StoreStakingAccounts(400); err != nil {
 		t.Fatal(err)
 	}

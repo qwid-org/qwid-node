@@ -214,10 +214,10 @@ func runMaturityHistory(t *testing.T, seed int64) {
 					locked = amt / int64(1+r.Intn(3))
 					release = 1 + r.Int63n(locked)
 				}
-				if StakeChangeRefusal(a[:], amt, h, n) != nil {
+				if StakeChangeRefusal(a, n, amt, h) != nil {
 					continue
 				}
-				if err := StakeLocked(a[:], amt, h, 1000+h, n, r.Intn(2) == 0, locked, release, byte(r.Intn(4))); err != nil {
+				if err := StakeLocked(a, n, amt, locked, release, h, 1000+h, r.Intn(2) == 0, byte(r.Intn(4))); err != nil {
 					t.Fatal(err)
 				}
 				m.follow(t, n, a, h, amt, nil)
@@ -226,7 +226,7 @@ func runMaturityHistory(t *testing.T, seed int64) {
 				locked := amt - r.Int63n(amt)
 				release := 1 + r.Int63n(locked)
 				p := payers[r.Intn(len(payers))]
-				if err := StakeLockedFor(a[:], amt, h, 1000+h, n, locked, release, p, byte(1+r.Intn(3))); err != nil {
+				if err := StakeLockedFor(a, p.ByteValue, n, amt, locked, release, h, 1000+h, byte(1+r.Intn(3))); err != nil {
 					t.Fatal(err)
 				}
 				m.follow(t, n, a, h, amt, nil)
@@ -239,10 +239,10 @@ func runMaturityHistory(t *testing.T, seed int64) {
 				if r.Intn(3) == 0 {
 					amt = -sa.StakedBalance
 				}
-				if StakeChangeRefusal(a[:], amt, h, n) != nil {
+				if StakeChangeRefusal(a, n, amt, h) != nil {
 					continue
 				}
-				if err := Unstake(a[:], amt, h, 1000+h, n); err != nil {
+				if err := Unstake(a, n, amt, h, 1000+h); err != nil {
 					t.Fatal(err)
 				}
 				m.follow(t, n, a, h, 0, nil)
@@ -314,20 +314,20 @@ func TestStakeZeroDropsDeposits(t *testing.T) {
 	m := newMaturityMirror()
 	a, b := maturityAddr(1), maturityAddr(2)
 	const n = 7
-	if err := Stake(a.GetBytes(), 1000, 40, 1, n, true); err != nil {
+	if err := Stake(a.ByteValue, n, 1000, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	m.follow(t, n, a.ByteValue, 40, 1000, nil)
-	if err := StakeLockedFor(b.GetBytes(), 300, 41, 2, n, 300, 300, a, 1); err != nil {
+	if err := StakeLockedFor(b.ByteValue, a.ByteValue, n, 300, 300, 300, 41, 2, 1); err != nil {
 		t.Fatal(err)
 	}
 	m.follow(t, n, b.ByteValue, 41, 300, nil)
-	if err := StakeLockedFor(b.GetBytes(), 200, 43, 3, n, 0, 0, a, 0); err != nil {
+	if err := StakeLockedFor(b.ByteValue, a.ByteValue, n, 200, 0, 0, 43, 3, 0); err != nil {
 		t.Fatal(err)
 	}
 	m.follow(t, n, b.ByteValue, 43, 200, nil)
 	m.check(t, 43, "before the exit")
-	if err := Unstake(b.GetBytes(), -500, 44, 4, n); err != nil {
+	if err := Unstake(b.ByteValue, n, -500, 44, 4); err != nil {
 		t.Fatal(err)
 	}
 	m.follow(t, n, b.ByteValue, 44, 0, nil)
@@ -340,7 +340,7 @@ func TestStakeZeroDropsDeposits(t *testing.T) {
 	}
 	m.check(t, 44, "after the exit")
 	// a later deposit within the window of the dropped ones
-	if err := StakeLockedFor(b.GetBytes(), 50, 46, 5, n, 0, 0, a, 0); err != nil {
+	if err := StakeLockedFor(b.ByteValue, a.ByteValue, n, 50, 0, 0, 46, 5, 0); err != nil {
 		t.Fatal(err)
 	}
 	m.follow(t, n, b.ByteValue, 46, 50, nil)

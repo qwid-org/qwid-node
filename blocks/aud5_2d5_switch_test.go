@@ -174,7 +174,7 @@ func newSwitchChain(t *testing.T) *switchChain {
 	initTestAccounts()
 	initTestStaking()
 	setBalance(x.addr, 1_000_000_000_000)
-	if err := account.Stake(opA.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(opA.addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)

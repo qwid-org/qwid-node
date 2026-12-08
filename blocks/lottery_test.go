@@ -112,7 +112,7 @@ func TestFreshlyFundedAccountCannotProduce(t *testing.T) {
 	initTestStaking()
 	var staker [common.AddressLength]byte
 	staker[0] = 0x31
-	if err := account.Stake(staker[:], common.MinStakingForNode, 100, 1, 3, false); err != nil {
+	if err := account.Stake(staker, 3, common.MinStakingForNode, 100, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if ProducerStakeMatured(3, 101) {

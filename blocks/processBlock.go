@@ -1057,8 +1057,8 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			running := int64(0)
 			if a, ok := accounts[address.ByteValue]; ok {
 				running = a.Balance
-			} else if a, ok := account.GetAccountByAddressBytes(address.GetBytes()); ok {
-				running = a.Balance
+			} else {
+				running = account.GetAccount(address.ByteValue, lastBlock.GetHeader().Height).Balance
 			}
 			var entry senderAndDelegated
 			staked := int64(0)
@@ -1070,7 +1070,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				}
 				var seen bool
 				if staked, seen = stakedInBlock[entry]; !seen {
-					staked = account.GetStakingAccountByAddressBytes(entry.sender[:], n).StakedBalance
+					staked = account.GetStakingEntry(n, entry.sender).Stake
 				}
 			}
 			if !CheckStakingTransaction(poolTx, staked, running, block) {
@@ -1286,6 +1286,7 @@ var recoveryMaintenance = applyRecoveryMaintenance
 // maintenance makes is recorded in the same block and a clock it restarts is
 // seen before promotion. It returns the delegated accounts promoted.
 func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
+	expireAbsentMultisigSenders(newBlock.GetHeader().Height)
 	applyPolicyMaintenance(newBlock, lastBlock)
 	recoveryMaintenance(newBlock, lastBlock)
 	return applyOperatorChanges(newBlock.GetHeader().Height)
@@ -1787,7 +1788,7 @@ func distributeReward(n int, amount int64, operator [common.AddressLength]byte, 
 		if r == 0 && !recordZero {
 			return nil
 		}
-		return account.Reward(a, r, height, n)
+		return account.RewardStakerTransitional(a, r, height, n)
 	}
 	rewardOper := amount * perMille / 1000
 	if err := pay(operator[:], rewardOper); err != nil {

@@ -207,12 +207,12 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	setBalance(x.addr, 1_000_000_000_000)
 	trader := anotherRegisteredKey(t) // trades on the DEX after P+1 (fix round 1, I2)
 	setBalance(trader.addr, 1_000_000_000_000)
-	if err := account.Stake(opA.addr.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(opA.addr.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(opB.addr.GetBytes(), 2*min, p-d+1, 2, 1, true); err != nil {
+	if err := account.Stake(opB.addr.ByteValue, 1, 2*min, p-d+1, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(p - d + 1)

@@ -107,7 +107,7 @@ func TestStake(t *testing.T) {
 
 	t.Run("stake with valid params", func(t *testing.T) {
 		addr := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
-		err := Stake(addr, 1000000, 100, 100, 1, true)
+		err := Stake([20]byte(addr), 1, 1000000, 100, 100, true)
 		assert.NoError(t, err)
 
 		sa := GetStakingAccountByAddressBytes(addr, 1)
@@ -117,7 +117,7 @@ func TestStake(t *testing.T) {
 
 	t.Run("stake with locked amount", func(t *testing.T) {
 		addr := []byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
-		err := StakeLocked(addr, 1000000, 100, 100, 2, false, 500000, 1000, 1)
+		err := StakeLocked([20]byte(addr), 2, 1000000, 500000, 1000, 100, 100, false, 1)
 		assert.NoError(t, err)
 
 		sa := GetStakingAccountByAddressBytes(addr, 2)
@@ -128,25 +128,25 @@ func TestStake(t *testing.T) {
 
 	t.Run("stake with negative amount fails", func(t *testing.T) {
 		addr := []byte{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
-		err := Stake(addr, -100, 100, 100, 1, false)
+		err := Stake([20]byte(addr), 1, -100, 100, 100, false)
 		assert.Error(t, err)
 	})
 
 	t.Run("stake with locked amount greater than amount fails", func(t *testing.T) {
 		addr := []byte{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}
-		err := StakeLocked(addr, 1000, 100, 100, 1, false, 2000, 100, 1)
+		err := StakeLocked([20]byte(addr), 1, 1000, 2000, 100, 100, 100, false, 1)
 		assert.Error(t, err)
 	})
 
 	t.Run("stake with release greater than locked fails", func(t *testing.T) {
 		addr := []byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
-		err := StakeLocked(addr, 1000, 100, 100, 1, false, 500, 600, 1)
+		err := StakeLocked([20]byte(addr), 1, 1000, 500, 600, 100, 100, false, 1)
 		assert.Error(t, err)
 	})
 
 	t.Run("stake with wrong address length fails", func(t *testing.T) {
 		addr := []byte{1, 2, 3} // Too short
-		err := Stake(addr, 1000, 100, 100, 1, false)
+		err := stake(addr, 1000, 100, 100, 1, false, 0, 0, false, [20]byte{}, 0)
 		assert.Error(t, err)
 	})
 }
@@ -163,9 +163,9 @@ func TestStakingDetailsHistoryPreserved(t *testing.T) {
 	h1 := int64(100)
 	h2 := h1 + common.MinNumberOfBlocksInStake + 1
 	h3 := h2 + common.MinNumberOfBlocksInStake + 1
-	assert.NoError(t, Stake(addr, 1000, h1, h1, 20, true))
-	assert.NoError(t, Stake(addr, 1000, h2, h2, 20, true))
-	assert.NoError(t, Stake(addr, 1000, h3, h3, 20, true))
+	assert.NoError(t, Stake([20]byte(addr), 20, 1000, h1, h1, true))
+	assert.NoError(t, Stake([20]byte(addr), 20, 1000, h2, h2, true))
+	assert.NoError(t, Stake([20]byte(addr), 20, 1000, h3, h3, true))
 
 	sa := GetStakingAccountByAddressBytes(addr, 20)
 	assert.Equal(t, 3, len(sa.StakingDetails), "all three heights must be retained")
@@ -196,7 +196,7 @@ func TestUnstakeLockedRemovalIndices(t *testing.T) {
 
 	// At height 5, entries 0 and 1 have fully released (10 - 5*10 <= 0); entry 2
 	// still locks 900 - 5*1 = 895.
-	err := Unstake(addr[:], -10, common.MinNumberOfBlocksInStake+5, common.MinNumberOfBlocksInStake+5, 21)
+	err := Unstake(addr, 21, -10, common.MinNumberOfBlocksInStake+5, common.MinNumberOfBlocksInStake+5)
 	assert.NoError(t, err)
 
 	res := GetStakingAccountByAddressBytes(addr[:], 21)
@@ -215,11 +215,11 @@ func TestUnstake(t *testing.T) {
 	t.Run("unstake with valid params", func(t *testing.T) {
 		addr := []byte{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29}
 		// First stake
-		err := Stake(addr, 1000000, 100, 100, 5, true)
+		err := Stake([20]byte(addr), 5, 1000000, 100, 100, true)
 		assert.NoError(t, err)
 
 		// Then unstake (negative amount)
-		err = Unstake(addr, -500000, 150, 150, 5)
+		err = Unstake([20]byte(addr), 5, -500000, 150, 150)
 		assert.NoError(t, err)
 
 		sa := GetStakingAccountByAddressBytes(addr, 5)
@@ -228,25 +228,25 @@ func TestUnstake(t *testing.T) {
 
 	t.Run("unstake with positive amount fails", func(t *testing.T) {
 		addr := []byte{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30}
-		_ = Stake(addr, 1000000, 100, 100, 6, true)
+		_ = Stake([20]byte(addr), 6, 1000000, 100, 100, true)
 
-		err := Unstake(addr, 500000, 150, 150, 6)
+		err := Unstake([20]byte(addr), 6, 500000, 150, 150)
 		assert.Error(t, err)
 	})
 
 	t.Run("unstake more than balance fails", func(t *testing.T) {
 		addr := []byte{12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}
-		_ = Stake(addr, 1000000, 100, 100, 7, true)
+		_ = Stake([20]byte(addr), 7, 1000000, 100, 100, true)
 
-		err := Unstake(addr, -2000000, 150, 150, 7)
+		err := Unstake([20]byte(addr), 7, -2000000, 150, 150)
 		assert.Error(t, err)
 	})
 
 	t.Run("unstake clears operational status when balance is zero", func(t *testing.T) {
 		addr := []byte{13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32}
-		_ = Stake(addr, 1000000, 100, 100, 8, true)
+		_ = Stake([20]byte(addr), 8, 1000000, 100, 100, true)
 
-		err := Unstake(addr, -1000000, 150, 150, 8)
+		err := Unstake([20]byte(addr), 8, -1000000, 150, 150)
 		assert.NoError(t, err)
 
 		sa := GetStakingAccountByAddressBytes(addr, 8)
@@ -261,9 +261,9 @@ func TestReward(t *testing.T) {
 
 	t.Run("reward with valid params", func(t *testing.T) {
 		addr := []byte{20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39}
-		_ = Stake(addr, 1000000, 100, 100, 10, true)
+		_ = Stake([20]byte(addr), 10, 1000000, 100, 100, true)
 
-		err := Reward(addr, 50000, 150, 10)
+		err := rewardStaker(addr, 50000, 150, 10)
 		assert.NoError(t, err)
 
 		sa := GetStakingAccountByAddressBytes(addr, 10)
@@ -272,9 +272,9 @@ func TestReward(t *testing.T) {
 
 	t.Run("reward with negative amount fails", func(t *testing.T) {
 		addr := []byte{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}
-		_ = Stake(addr, 1000000, 100, 100, 11, true)
+		_ = Stake([20]byte(addr), 11, 1000000, 100, 100, true)
 
-		err := Reward(addr, -1000, 150, 11)
+		err := rewardStaker(addr, -1000, 150, 11)
 		assert.Error(t, err)
 	})
 }
@@ -286,10 +286,10 @@ func TestWithdrawReward(t *testing.T) {
 
 	t.Run("withdraw with valid params", func(t *testing.T) {
 		addr := []byte{30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49}
-		_ = Stake(addr, 1000000, 100, 100, 15, true)
-		_ = Reward(addr, 100000, 150, 15)
+		_ = Stake([20]byte(addr), 15, 1000000, 100, 100, true)
+		_ = rewardStaker(addr, 100000, 150, 15)
 
-		err := WithdrawReward(addr, -50000, 200, 15)
+		err := WithdrawReward([20]byte(addr), 15, -50000, 200)
 		assert.NoError(t, err)
 
 		sa := GetStakingAccountByAddressBytes(addr, 15)
@@ -298,19 +298,19 @@ func TestWithdrawReward(t *testing.T) {
 
 	t.Run("withdraw with positive amount fails", func(t *testing.T) {
 		addr := []byte{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50}
-		_ = Stake(addr, 1000000, 100, 100, 16, true)
-		_ = Reward(addr, 100000, 150, 16)
+		_ = Stake([20]byte(addr), 16, 1000000, 100, 100, true)
+		_ = rewardStaker(addr, 100000, 150, 16)
 
-		err := WithdrawReward(addr, 50000, 200, 16)
+		err := WithdrawReward([20]byte(addr), 16, 50000, 200)
 		assert.Error(t, err)
 	})
 
 	t.Run("withdraw more than rewards fails", func(t *testing.T) {
 		addr := []byte{32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51}
-		_ = Stake(addr, 1000000, 100, 100, 17, true)
-		_ = Reward(addr, 50000, 150, 17)
+		_ = Stake([20]byte(addr), 17, 1000000, 100, 100, true)
+		_ = rewardStaker(addr, 50000, 150, 17)
 
-		err := WithdrawReward(addr, -100000, 200, 17)
+		err := WithdrawReward([20]byte(addr), 17, -100000, 200)
 		assert.Error(t, err)
 	})
 }
@@ -322,7 +322,7 @@ func TestGetLockedAmount(t *testing.T) {
 
 	t.Run("no locked amount", func(t *testing.T) {
 		addr := []byte{40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59}
-		_ = Stake(addr, 1000000, 100, 100, 20, true)
+		_ = Stake([20]byte(addr), 20, 1000000, 100, 100, true)
 
 		locked, err := GetLockedAmount(addr, 150, 20)
 		assert.NoError(t, err)
@@ -331,7 +331,7 @@ func TestGetLockedAmount(t *testing.T) {
 
 	t.Run("with locked amount before release", func(t *testing.T) {
 		addr := []byte{41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60}
-		_ = StakeLocked(addr, 1000000, 100, 100, 21, true, 500000, 1000, 1)
+		_ = StakeLocked([20]byte(addr), 21, 1000000, 500000, 1000, 100, 100, true, 1)
 
 		locked, err := GetLockedAmount(addr, 110, 21)
 		assert.NoError(t, err)
@@ -362,9 +362,9 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 		addr1 := []byte{50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69}
 		addr2 := []byte{51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70}
 
-		_ = Stake(addr1, 1000000, 100, 100, 51, true)
+		_ = Stake([20]byte(addr1), 51, 1000000, 100, 100, true)
 		RecordTouchedOperatorCandidates(100)
-		_ = Stake(addr2, 2000000, 100, 100, 51, false)
+		_ = Stake([20]byte(addr2), 51, 2000000, 100, 100, false)
 		RecordTouchedOperatorCandidates(100)
 		accs, sum, opAcc := GetStakedInDelegatedAccount(51, 101)
 		assert.Equal(t, 2, len(accs))
@@ -388,7 +388,7 @@ func TestIsTop128StakingNode(t *testing.T) {
 	// timestamps win; the last one must therefore be outside the top 128.
 	for id := 1; id <= 129; id++ {
 		address := operator(byte(id))
-		assert.NoError(t, Stake(address.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true))
+		assert.NoError(t, Stake(address.ByteValue, id, common.MinStakingForNode, 100, int64(1000+id), true))
 	}
 	RecordTouchedOperatorCandidates(100)
 	assert.True(t, IsTop128StakingNode(128, operator(128), 101))
@@ -411,8 +411,8 @@ func TestOperatorTieUsesFirstSignal(t *testing.T) {
 	var early, late common.Address
 	early.ByteValue[0] = 2
 	late.ByteValue[0] = 1
-	assert.NoError(t, Stake(late.GetBytes(), common.MinStakingForNode, 100, 2000, 1, true))
-	assert.NoError(t, Stake(early.GetBytes(), common.MinStakingForNode, 100, 1000, 1, true))
+	assert.NoError(t, Stake(late.ByteValue, 1, common.MinStakingForNode, 100, 2000, true))
+	assert.NoError(t, Stake(early.ByteValue, 1, common.MinStakingForNode, 100, 1000, true))
 	RecordTouchedOperatorCandidates(100)
 
 	// Both hold stake, so the first operator is a recorded change.
@@ -437,12 +437,12 @@ func TestEligibleStakeExcludesAccountsThatCannotVote(t *testing.T) {
 	}
 	min := common.MinStakingForNode
 	// Two eligible validators.
-	assert.NoError(t, Stake(addrb(1), 3*min, 100, 1001, 1, true))
-	assert.NoError(t, Stake(addrb(2), 3*min, 100, 1002, 2, true))
+	assert.NoError(t, Stake([20]byte(addrb(1)), 1, 3*min, 100, 1001, true))
+	assert.NoError(t, Stake([20]byte(addrb(2)), 2, 3*min, 100, 1002, true))
 	// Below the node minimum, with an operator.
-	assert.NoError(t, Stake(addrb(3), min-1, 100, 1003, 3, true))
+	assert.NoError(t, Stake([20]byte(addrb(3)), 3, min-1, 100, 1003, true))
 	// Plenty of stake but no operator.
-	assert.NoError(t, Stake(addrb(4), 4*min, 100, 1004, 4, false))
+	assert.NoError(t, Stake([20]byte(addrb(4)), 4, 4*min, 100, 1004, false))
 	RecordTouchedOperatorCandidates(100)
 
 	assert.Equal(t, int64(11*min-1), GetStakedInAllDelegatedAccounts())
@@ -468,7 +468,7 @@ func TestEligibleStakeExcludesRankBeyond128(t *testing.T) {
 	for id := 1; id <= 129; id++ {
 		var a [20]byte
 		a[0] = byte(id)
-		assert.NoError(t, Stake(a[:], common.MinStakingForNode, 100, int64(1000+id), id, true))
+		assert.NoError(t, Stake(a, id, common.MinStakingForNode, 100, int64(1000+id), true))
 	}
 	RecordTouchedOperatorCandidates(100)
 	assert.Equal(t, 128*common.MinStakingForNode, GetStakedInEligibleDelegatedAccounts(101))

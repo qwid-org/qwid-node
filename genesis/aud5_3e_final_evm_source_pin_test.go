@@ -29,7 +29,7 @@ var updateEVMSourcePin = flag.Bool("update-evm-source-pin", false,
 // The EVMRules value the source pin was taken for, and the pin.
 const (
 	pinnedEVMRulesForSources = "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails"
-	pinnedEVMSourceHash      = "666dd2f5ccc5191539f98695a3e3cf4766915c70935b6e2d53a51c13ff6b52a3"
+	pinnedEVMSourceHash      = "b3cac15e1a3fea63220cc30ba73c63694a5e5f810fe2e93cfbd8004ddfdd9ef9"
 )
 
 // evmSourceHash is SHA-256 over every non-test .go file of core/evm and

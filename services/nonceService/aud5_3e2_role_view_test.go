@@ -62,7 +62,7 @@ func TestNonceRoleViewMemoised(t *testing.T) {
 	}
 
 	// A stake moves the generation: the next roles are judged on one new view.
-	if err := account.Stake(other.GetBytes(), common.MinStakingForAttester, 100, 1, 201, true); err != nil {
+	if err := account.Stake(other.ByteValue, 201, common.MinStakingForAttester, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(100)

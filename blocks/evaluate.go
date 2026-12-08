@@ -1,7 +1,6 @@
 package blocks
 
 import (
-	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -256,12 +255,12 @@ func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, re
 		return nil, common.Address{}, 0, 0, 0, err
 	}
 
-	senderAccount, exist := account.GetAccountByAddressBytes(tx.TxParam.Sender.GetBytes())
-	if !exist || !bytes.Equal(senderAccount.Address[:], tx.TxParam.Sender.GetBytes()) {
+	senderAccount := account.GetAccount(sender.ByteValue, bl.GetHeader().Height-1)
+	if !account.SenderKnown(sender.ByteValue, 0) || senderAccount.Address != sender.ByteValue {
 		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("no account found in dex transfer")
 	}
 
-	dexAccount := account.SetAccountByAddressBytes(dex.GetBytes())
+	dexAccount := account.GetAccount(dex.ByteValue, bl.GetHeader().Height-1)
 
 	if dexAccount.Balance-amountCoinInt64 < 0 {
 		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough coins in dex account")
@@ -432,11 +431,11 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 			}
 		}
 
-		senderAcc, exist := account.GetAccountByAddressBytes(t.TxParam.Sender.GetBytes())
-		if !exist {
+		if !account.SenderKnown(t.TxParam.Sender.ByteValue, 0) {
 			loggerMain.GetLogger().Println("no account exist with this address")
 			continue
 		}
+		senderAcc := account.GetAccount(t.TxParam.Sender.ByteValue, bl.GetHeader().Height-1)
 		if senderAcc.TransactionDelay > 0 { // held in escrow at inclusion (S4-02)
 			//TODO escrow does not execute SC
 			continue

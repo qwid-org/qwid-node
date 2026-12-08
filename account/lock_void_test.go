@@ -23,7 +23,7 @@ func lockVoidFixture(t *testing.T) (o, p common.Address) {
 	ResetOperatorTriggers()
 	o, p = opAddr(0x41), opAddr(0x42)
 	SetAccountForTest(Account{Address: p.ByteValue, Balance: 1})
-	if err := Stake(o.GetBytes(), 2*big, 40, 1040, 9, true); err != nil {
+	if err := Stake(o.ByteValue, 9, 2*big, 40, 1040, true); err != nil {
 		t.Fatal(err)
 	}
 	return o, p
@@ -37,7 +37,7 @@ func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
 	locked, release := int64(1_000_000), int64(1_000)
-	if err := StakeLockedFor(o.GetBytes(), locked, L, 2000, 9, locked, release, p, 1); err != nil {
+	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, locked, locked, release, L, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
 	h := L + 300 // 300_000 released, 700_000 still locked
@@ -85,7 +85,7 @@ func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
 func TestVoidLocksUnlocksOwnLockInPlace(t *testing.T) {
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
-	if err := StakeLocked(o.GetBytes(), big, L, 2000, 9, false, big, MinLockRelease(big), 2); err != nil {
+	if err := StakeLocked(o.ByteValue, 9, big, big, MinLockRelease(big), L, 2000, false, 2); err != nil {
 		t.Fatal(err)
 	}
 	SetDelegatedForTest(9, func(d *Delegated) { d.StakeChangedAt = 7 })
@@ -117,7 +117,7 @@ func TestVoidLocksWindowBoundary(t *testing.T) {
 	}{{voidW - 1, true}, {voidW, false}, {voidW + 1, false}, {0, true}} {
 		o, p := lockVoidFixture(t)
 		const L = int64(1000)
-		if err := StakeLockedFor(o.GetBytes(), big, L, 2000, 9, big, MinLockRelease(big), p, 1); err != nil {
+		if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, big, big, MinLockRelease(big), L, 2000, 1); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := VoidLocks(1, L+c.age, 5555); err != nil {
@@ -139,7 +139,7 @@ func TestVoidLocksByMask(t *testing.T) {
 		{0, 3, false}, // a genesis lock is never voided
 	} {
 		o, p := lockVoidFixture(t)
-		if err := StakeLockedFor(o.GetBytes(), big, 1000, 2000, 9, big, MinLockRelease(big), p, c.mask); err != nil {
+		if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, big, big, MinLockRelease(big), 1000, 2000, c.mask); err != nil {
 			t.Fatal(err)
 		}
 		touched, err := VoidLocks(c.broken, 1001, 5555)
@@ -160,10 +160,10 @@ func TestVoidLocksByMask(t *testing.T) {
 func TestVoidLocksEmptyingAnEntryClearsOperational(t *testing.T) {
 	o, p := lockVoidFixture(t)
 	h := 40 + common.MinNumberOfBlocksInStake
-	if err := StakeLockedFor(o.GetBytes(), big, h, 2000, 9, big, MinLockRelease(big), p, 1); err != nil {
+	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, big, big, MinLockRelease(big), h, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := Unstake(o.GetBytes(), -2*big, h, 3000, 9); err != nil {
+	if err := Unstake(o.ByteValue, 9, -2*big, h, 3000); err != nil {
 		t.Fatal(err)
 	}
 	if !stakingOf(o, 9).OperationalAccount {
@@ -182,7 +182,7 @@ func TestVoidLocksEmptyingAnEntryClearsOperational(t *testing.T) {
 func TestVoidLocksCreatesTheSendersAccount(t *testing.T) {
 	o, _ := lockVoidFixture(t)
 	gone := opAddr(0x43)
-	if err := StakeLockedFor(o.GetBytes(), big, 1000, 2000, 9, big, MinLockRelease(big), gone, 1); err != nil {
+	if err := StakeLockedFor(o.ByteValue, gone.ByteValue, 9, big, big, MinLockRelease(big), 1000, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := VoidLocks(1, 1000, 5555); err != nil {
@@ -198,7 +198,7 @@ func TestVoidLocksCreatesTheSendersAccount(t *testing.T) {
 func TestVoidLocksConservesSupply(t *testing.T) {
 	o, p := lockVoidFixture(t)
 	q, r := opAddr(0x44), opAddr(0x45)
-	if err := Stake(r.GetBytes(), big, 40, 1040, 7, true); err != nil {
+	if err := Stake(r.ByteValue, 7, big, 40, 1040, true); err != nil {
 		t.Fatal(err)
 	}
 	locks := []struct {
@@ -216,9 +216,9 @@ func TestVoidLocksConservesSupply(t *testing.T) {
 	for i, l := range locks {
 		var err error
 		if l.owner == l.sender {
-			err = StakeLocked(l.owner.GetBytes(), l.amount, 1000+int64(i), 2000, l.n, false, l.amount, l.rel, l.slots)
+			err = StakeLocked(l.owner.ByteValue, l.n, l.amount, l.amount, l.rel, 1000+int64(i), 2000, false, l.slots)
 		} else {
-			err = StakeLockedFor(l.owner.GetBytes(), l.amount, 1000+int64(i), 2000, l.n, l.amount, l.rel, l.sender, l.slots)
+			err = StakeLockedFor(l.owner.ByteValue, l.sender.ByteValue, l.n, l.amount, l.amount, l.rel, 1000+int64(i), 2000, l.slots)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -272,7 +272,7 @@ func TestVoidLocksRecordsTheCandidateAtTheBreak(t *testing.T) {
 	// b receives 5*big locked by payer and released over 10 blocks; the
 	// unlocked part is b's own stake (OwnStake).
 	c.block(60, func(h int64) error {
-		return StakeLockedFor(b.GetBytes(), 5*big, h, 1000+h, c.n, 5*big, big/2, payer, 1)
+		return StakeLockedFor(b.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, big/2, h, 1000+h, 1)
 	})
 	c.wantStored(a, noOp, 0)
 	brk := int64(68) // 4*big released: b's own stake 5*big > a's 2*big
@@ -300,7 +300,7 @@ func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
 	// (TestVoidLocksAfterUnstakingTheReleasedPart); there the unstake marks
 	// first.
 	c.block(40, func(int64) error {
-		return StakeLockedFor(x.GetBytes(), 5*big, brk, 1040, c.n, 5*big, MinLockRelease(5*big), payer, 1)
+		return StakeLockedFor(x.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, MinLockRelease(5*big), brk, 1040, 1)
 	})
 	c.block(50, c.stake(cand, big, true))
 	c.wantStored(noOp, cand, 50)
@@ -317,7 +317,7 @@ func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
 
 func TestVoidLocksNothingBroken(t *testing.T) {
 	o, p := lockVoidFixture(t)
-	if err := StakeLockedFor(o.GetBytes(), big, 1000, 2000, 9, big, MinLockRelease(big), p, 3); err != nil {
+	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, big, big, MinLockRelease(big), 1000, 2000, 3); err != nil {
 		t.Fatal(err)
 	}
 	if touched, err := VoidLocks(0, 1000, 5555); err != nil || len(touched) != 0 {
@@ -335,7 +335,7 @@ func TestVoidLocksAfterUnstakingTheReleasedPart(t *testing.T) {
 	c := newOpChain(t)
 	x, cand, payer := opAddr(1), opAddr(2), opAddr(3)
 	c.block(40, func(h int64) error {
-		return StakeLockedFor(x.GetBytes(), 5*big, h, 1000+h, c.n, 5*big, big/100, payer, 1)
+		return StakeLockedFor(x.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, big/100, h, 1000+h, 1)
 	})
 	c.block(45, c.stake(cand, big, true))
 	c.wantStored(noOp, cand, 45)
@@ -364,7 +364,7 @@ func TestVoidLocksLeaveMaturedStakeAsBeforeTheLock(t *testing.T) {
 	h := L + 10
 	window := common.MinNumberOfBlocksInStake
 	before := MaturedStakeInDelegatedAccount(9, h, window)
-	if err := StakeLockedFor(o.GetBytes(), 1_000_000, L, 2000, 9, 1_000_000, 1_000, p, 1); err != nil {
+	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, 1_000_000, 1_000_000, 1_000, L, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := VoidLocks(1, h, 5555); err != nil {
@@ -387,7 +387,7 @@ func TestVoidLocksOfALockOutsideTheMaturityWindow(t *testing.T) {
 	h := L + 100
 	window := common.MinNumberOfBlocksInStake
 	before := MaturedStakeInDelegatedAccount(9, L-1, window)
-	if err := StakeLockedFor(o.GetBytes(), 1_000_000, L, 2000, 9, 1_000_000, 1_000, p, 1); err != nil {
+	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, 1_000_000, 1_000_000, 1_000, L, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := VoidLocks(1, h, 5555); err != nil {
@@ -403,11 +403,11 @@ func TestVoidLocksOfALockOutsideTheMaturityWindow(t *testing.T) {
 func TestVoidLocksReducesAFoldedDeposit(t *testing.T) {
 	o, p := lockVoidFixture(t)
 	const L = int64(1000)
-	if err := StakeLockedFor(o.GetBytes(), 100_000_000, L, 2000, 9, 100_000_000, 1_000, p, 1); err != nil {
+	if err := StakeLockedFor(o.ByteValue, p.ByteValue, 9, 100_000_000, 100_000_000, 1_000, L, 2000, 1); err != nil {
 		t.Fatal(err)
 	}
 	h := L + common.StakingDetailsRetentionBlocks + 10
-	if err := Reward(o.GetBytes(), 1, h, 9); err != nil { // folds the deposit at L
+	if err := rewardStaker(o.GetBytes(), 1, h, 9); err != nil { // folds the deposit at L
 		t.Fatal(err)
 	}
 	if _, ok := stakingOf(o, 9).StakingDetails[L]; ok {

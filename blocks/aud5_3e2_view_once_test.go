@@ -63,7 +63,7 @@ func TestViewBuiltOncePerBlock(t *testing.T) {
 	op := account.GetAccount(c.Op.Addr.ByteValue, 0)
 	op.Balance -= common.MinStakingForNode
 	account.SetAccountForTest(op)
-	if err := account.Stake(v2.Addr.GetBytes(), common.MinStakingForNode, 40, 2, 2, true); err != nil {
+	if err := account.Stake(v2.Addr.ByteValue, 2, common.MinStakingForNode, 40, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)

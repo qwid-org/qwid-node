@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math/rand"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 func TestAccountBalanceAPIKeepsMapBehaviour(t *testing.T) {
@@ -53,5 +55,40 @@ func TestUpdateAccountErrorLeavesStateUnchanged(t *testing.T) {
 	}
 	if sent, received, events := HistoryCounters(addr); sent != 2 || received != 3 || events != 0 {
 		t.Fatal("unexpected history counters")
+	}
+}
+
+func TestStakingPagesAndPositions(t *testing.T) {
+	t.Cleanup(SnapshotStateForTest())
+	ResetStateForTest()
+	for _, v := range []byte{5, 1, 7, 3} {
+		SetStakingEntryForTest(7, StakingEntry{Staker: [20]byte{v}, Stake: int64(v)})
+	}
+	a := ScanStakers(7, [20]byte{}, 2)
+	if len(a) != 2 || a[0].Stake != 1 || a[1].Stake != 3 {
+		t.Fatalf("first page %+v", a)
+	}
+	b := ScanStakers(7, a[1].Staker, 8)
+	if len(b) != 2 || b[0].Stake != 5 || b[1].Stake != 7 {
+		t.Fatalf("second page %+v", b)
+	}
+	SetStakingEntryForTest(2, StakingEntry{Staker: a[0].Staker, Rewards: 1})
+	pos := StakingOf(a[0].Staker)
+	if len(pos) != 2 || pos[0].ID != 2 || pos[0].Entry.Rewards != 1 || pos[1].ID != 7 || pos[1].Entry.Stake != 1 {
+		t.Fatalf("positions %+v", pos)
+	}
+}
+
+func TestStakingOfLockedAtNextHeight(t *testing.T) {
+	t.Cleanup(SnapshotStateForTest())
+	ResetStateForTest()
+	tip := common.GetHeight()
+	t.Cleanup(func() { common.SetHeight(tip) })
+	common.SetHeight(12)
+	staker := [20]byte{4}
+	SetStakingEntryForTest(7, StakingEntry{Staker: staker, Stake: 30, Locks: []Lock{{Amount: 30, Release: 5, InitBlock: 10, Sender: staker}}})
+	positions := StakingOf(staker)
+	if len(positions) != 1 || positions[0].Locked != 15 {
+		t.Fatalf("at tip 12, want 15 locked at height 13, got %+v", positions)
 	}
 }

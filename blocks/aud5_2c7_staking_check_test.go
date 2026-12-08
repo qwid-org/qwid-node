@@ -60,7 +60,7 @@ func applyAll(t *testing.T, txs ...transactionsDefinition.Transaction) {
 // minimum and not 0, and the block was refused although both apply.
 func TestStakeAndUnstakeInTwoDelegatedAccountsInOneBlock(t *testing.T) {
 	k, last := stakingFixture(t)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser*3/2, 40, 1, 2, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 2, common.MinStakingUser*3/2, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	stake := stakeTx(t, k, 1, 2*common.MinStakingUser, 1)
@@ -133,7 +133,7 @@ func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
 	if common.MinStakingForAttester >= common.MinStakingUser {
 		t.Skip("needs MinStakingForAttester below MinStakingUser")
 	}
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	// With attestations on, a block mints the producer share (no
@@ -150,7 +150,7 @@ func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
 	applyAll(t, unstake)
 	// Below the attester minimum and not zero: refused by the check.
 	k2, last2 := stakingFixture(t)
-	if err := account.Stake(k2.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, true); err != nil {
+	if err := account.Stake(k2.addr.ByteValue, 1, common.MinStakingUser, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	tooMuch := stakeTx(t, k2, 1, -(common.MinStakingUser - common.MinStakingForAttester + 1), 2)
@@ -166,7 +166,7 @@ func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
 	y, last := stakingFixture(t)
 	x := anotherRegisteredKey(t)
 	setBalance(x.addr, 5*common.MinStakingUser)
-	if err := account.Stake(y.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+	if err := account.Stake(y.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	lockAmount := common.MinStakingUser
@@ -194,10 +194,10 @@ func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
 // balance and refused both.
 func TestReleaseWithNoLiquidBalancePaysItsOwnFee(t *testing.T) {
 	k, last := stakingFixture(t)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Reward(k.addr.GetBytes(), state02Rewards, 50, 1); err != nil {
+	if err := account.RewardStakerTransitional(k.addr.GetBytes(), state02Rewards, 50, 1); err != nil {
 		t.Fatal(err)
 	}
 	setBalance(k.addr, 0)
@@ -269,7 +269,7 @@ func TestUnstakeBeforeTheThirdPartyLockIsRefused(t *testing.T) {
 		y, last := stakingFixture(t)
 		x := anotherRegisteredKey(t)
 		setBalance(x.addr, 5*common.MinStakingUser)
-		if err := account.Stake(y.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+		if err := account.Stake(y.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 			t.Fatal(err)
 		}
 		return x, y, last

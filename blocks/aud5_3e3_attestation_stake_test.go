@@ -43,7 +43,7 @@ func countingAttester(t *testing.T) stageBKey {
 // k its operator.
 func operate(t *testing.T, k common.Address, id int, amount, height int64) {
 	t.Helper()
-	if err := account.Stake(k.GetBytes(), amount, height, 1, id, true); err != nil {
+	if err := account.Stake(k.ByteValue, id, amount, height, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(height)
@@ -270,28 +270,28 @@ func TestAttesterStakeChangedInParentBlock(t *testing.T) {
 	operate(t, testAddress(0x51), 1, common.MinStakingForNode, 40)
 	// account 5: 3 units, one of them unstaked in the parent block
 	operate(t, k.addr, 5, 3*unit, 40)
-	if err := account.Unstake(k.addr.GetBytes(), -unit, h-1, 1, 5); err != nil {
+	if err := account.Unstake(k.addr.ByteValue, 5, -unit, h-1, 1); err != nil {
 		t.Fatal(err)
 	}
 	// and a third-party lock into account 5, released after one block and
 	// unstaked by its recipient in the parent block
 	L := common.MinStakingUser
-	if err := account.StakeLockedFor(b.GetBytes(), L, h-2, 2, 5, L, L, payer, 1); err != nil {
+	if err := account.StakeLockedFor(b.ByteValue, payer.ByteValue, 5, L, L, L, h-2, 2, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Unstake(b.GetBytes(), -L, h-1, 3, 5); err != nil {
+	if err := account.Unstake(b.ByteValue, 5, -L, h-1, 3); err != nil {
 		t.Fatal(err)
 	}
 	// account 6: 2 units, and 3 more whose deposit leaves the window exactly
 	// at the parent
 	operate(t, k.addr, 6, 2*unit, 40)
-	if err := account.Stake(k.addr.GetBytes(), 3*unit, h-1-window, 1, 6, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 6, 3*unit, h-1-window, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	// account 7: 2 units, and 4 more deposited one block later - still in
 	// the window
 	operate(t, k.addr, 7, 2*unit, 40)
-	if err := account.Stake(k.addr.GetBytes(), 4*unit, h-window, 1, 7, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 7, 4*unit, h-window, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	view := account.LiveView(h)

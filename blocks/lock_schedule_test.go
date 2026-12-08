@@ -173,7 +173,7 @@ func TestStateRootCoversLockRecords(t *testing.T) {
 	initTestAccounts()
 	initTestStaking()
 	owner, payer := testAddress(0xA7), testAddress(0xA8)
-	if err := account.StakeLockedFor(owner.GetBytes(), 1000, 5, 1, 1, 1000, 1000, payer, pubkeys.Slot1); err != nil {
+	if err := account.StakeLockedFor(owner.ByteValue, payer.ByteValue, 1, 1000, 1000, 1000, 5, 1, pubkeys.Slot1); err != nil {
 		t.Fatal(err)
 	}
 	root := func() common.Hash {

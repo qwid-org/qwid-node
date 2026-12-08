@@ -36,13 +36,21 @@ type Key struct {
 
 // NewKey generates a primary-scheme key and registers it for its own
 // address (height 0).
-func NewKey(t testing.TB) *Key {
+func NewKey(t testing.TB) *Key { return newKey(t, nil) }
+
+func newKey(t testing.TB, seed []byte) *Key {
 	t.Helper()
 	k := &Key{}
 	if err := k.s.Init(common.SigName(), nil); err != nil {
 		t.Skipf("liboqs unavailable: %v", err)
 	}
-	pub, err := k.s.GenerateKeyPair()
+	var pub []byte
+	var err error
+	if seed == nil {
+		pub, err = k.s.GenerateKeyPair()
+	} else {
+		pub, _, err = k.s.GenerateKeyPairFromSeed(seed)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +135,14 @@ type Chain struct {
 // the database, the operator's stake and the sender's balance, and the
 // blocks 0..Base stored, each with every snapshot and its persist point. The
 // globals it replaces are restored by t.Cleanup.
-func New(t *testing.T) *Chain {
+func New(t *testing.T) *Chain { return newChain(t, nil, nil) }
+
+// NewSeeded fixes both account addresses for state-root regression vectors.
+func NewSeeded(t *testing.T) *Chain {
+	return newChain(t, bytes.Repeat([]byte{1}, 64), bytes.Repeat([]byte{2}, 64))
+}
+
+func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 	t.Helper()
 	if _, err := common.ChainTag(); err != nil {
 		common.SetChainTagForTest(t, [32]byte{0x3D, 0x7E, 'w', 'i', 'r', 'e', 'd'})
@@ -147,13 +162,13 @@ func New(t *testing.T) *Chain {
 	})
 	blocks.InitStateDB()
 
-	c := &Chain{Op: NewKey(t), X: NewKey(t), txs: map[common.Hash]transactionsDefinition.Transaction{}}
+	c := &Chain{Op: newKey(t, operatorSeed), X: newKey(t, senderSeed), txs: map[common.Hash]transactionsDefinition.Transaction{}}
 	account.ResetStateForTest()
 	account.SetAccountForTest(account.Account{Address: c.X.Addr.ByteValue, Balance: 1_000_000_000_000,
 		SpareCommit: [common.AddressLength]byte{0x5A, 0x5A}})
 	account.SetAccountForTest(account.Account{Address: c.Op.Addr.ByteValue, Balance: 2 * common.MinStakingForNode})
 	account.ResetOperatorTriggers()
-	if err := account.Stake(c.Op.Addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(c.Op.Addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)

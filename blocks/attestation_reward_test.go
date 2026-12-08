@@ -38,13 +38,13 @@ func TestPayBlockRewardsPaysEveryAttestingAccountItsShare(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	producer, delegator := testAddress(0x51), testAddress(0x52)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
+	if err := account.Stake(producer.ByteValue, 1, common.MinStakingForNode, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(k.addr.GetBytes(), 3_000_000_000, 100, 1, 5, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 5, 3_000_000_000, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(delegator.GetBytes(), 1_000_000_000, 100, 1, 5, false); err != nil {
+	if err := account.Stake(delegator.ByteValue, 5, 1_000_000_000, 100, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	const p, pay = int64(9_000_000), int64(400_000)
@@ -76,10 +76,10 @@ func TestPayBlockRewardsRefusesAWrongMintedAmount(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	producer := testAddress(0x51)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
+	if err := account.Stake(producer.ByteValue, 1, common.MinStakingForNode, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(k.addr.GetBytes(), 3_000_000_000, 100, 1, 5, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 5, 3_000_000_000, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	s := AttestationSettlement{Minted: 100, Payees: []AttestationPayee{{ID: 5, Signer: k.addr.ByteValue, Pay: 101}}}
@@ -99,7 +99,7 @@ func TestPayBlockRewardsWithoutAttestationsPaysTheProducerAll(t *testing.T) {
 	withBalanceTestDB(t)
 	initTestStaking()
 	producer := testAddress(0x51)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
+	if err := account.Stake(producer.ByteValue, 1, common.MinStakingForNode, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10,
@@ -160,7 +160,7 @@ func TestAnUnpayableAttestationShareGoesToTheProducer(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	producer := testAddress(0x51)
-	if err := account.Stake(producer.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
+	if err := account.Stake(producer.ByteValue, 1, common.MinStakingForNode, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	const p, pay = int64(9_000_000), int64(1_000_000)

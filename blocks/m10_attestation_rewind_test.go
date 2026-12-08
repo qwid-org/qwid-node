@@ -16,7 +16,7 @@ func TestM10ProducerUsesTheReplacementAttestationAfterARewind(t *testing.T) {
 	withAttestationsEnabled(t)
 	k := primaryOnlyStageBKey(t) // its single-signed attestation counts (stage 3E)
 	initTestStaking()
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 40, 2, 5, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 5, common.MinStakingForAttester, 40, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)

@@ -38,19 +38,19 @@ func lockVoidChain(t *testing.T, brk int64) (o, p, q common.Address) {
 	initTestStaking()
 	o, p, q = testAddress(0xD1), testAddress(0xD2), testAddress(0xD3)
 	min := common.MinStakingForNode
-	if err := account.Stake(o.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(o.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLockedFor(o.GetBytes(), 6_000_000, brk-10, 2, 1, 6_000_000, 100_000, p, 1); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, p.ByteValue, 1, 6_000_000, 6_000_000, 100_000, brk-10, 2, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLockedFor(o.GetBytes(), 4_000_000, brk-9, 2, 1, 4_000_000, 4_000, p, 2); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, p.ByteValue, 1, 4_000_000, 4_000_000, 4_000, brk-9, 2, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLockedFor(o.GetBytes(), 9_000_000, brk-8, 2, 1, 9_000_000, 9_000, q, 3); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, q.ByteValue, 1, 9_000_000, 9_000_000, 9_000, brk-8, 2, 3); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLocked(o.GetBytes(), min, brk-5, 2, 1, false, min, account.MinLockRelease(min), 1); err != nil {
+	if err := account.StakeLocked(o.ByteValue, 1, min, min, account.MinLockRelease(min), brk-5, 2, false, 1); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
@@ -147,11 +147,11 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 	initTestStaking()
 	o := testAddress(0xD1)
 	fundWith(k.addr, 1_000_000) // the fee, not the amount
-	if err := account.Stake(o.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(o.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	const locked = int64(50_000_000_000)
-	if err := account.StakeLockedFor(o.GetBytes(), locked, brk-1, 2, 1, locked, account.MinLockRelease(locked), k.addr, 1); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, k.addr.ByteValue, 1, locked, locked, account.MinLockRelease(locked), brk-1, 2, 1); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
@@ -188,13 +188,13 @@ func TestChangeRecordedInTheBreakingBlockPendsFromIt(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(a.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	const brk = int64(500)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), 2*min, brk, 2, 1, true); err != nil {
+	if err := account.Stake(b.ByteValue, 1, 2*min, brk, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	pause, parent := pauseOf(t, brk)
@@ -211,13 +211,13 @@ func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(a.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	const r = int64(100)
 	account.ResetOperatorTriggers()
-	if err := account.Unstake(a.GetBytes(), -min, r, 2, 1); err != nil {
+	if err := account.Unstake(a.ByteValue, 1, -min, r, 2); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(r)
@@ -228,7 +228,7 @@ func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
 	wantStoredOperators(t, "after the promotion", common.Address{}, common.Address{}, 0)
 	h := r + common.OperatorChangeDelayBlocks + 10
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), min, h, 3, 1, true); err != nil {
+	if err := account.Stake(b.ByteValue, 1, min, h, 3, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(h)
@@ -249,11 +249,11 @@ func TestLockVoidCannotUnmatureAnAccount(t *testing.T) {
 	initTestStaking()
 	const brk = int64(1000)
 	o, attacker := testAddress(0xD1), testAddress(0xD5)
-	if err := account.Stake(o.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(o.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	const locked = int64(50_000_000_000)
-	if err := account.StakeLockedFor(o.GetBytes(), locked, brk-5, 2, 1, locked, locked/100, attacker, 1); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, attacker.ByteValue, 1, locked, locked, locked/100, brk-5, 2, 1); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)

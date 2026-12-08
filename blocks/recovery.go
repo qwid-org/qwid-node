@@ -37,8 +37,8 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 		if err != nil {
 			return true, err
 		}
-		acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-		if !ok || acc.HasCommitments() {
+		acc := account.GetAccount(sender.ByteValue, height)
+		if acc.HasCommitments() {
 			return true, fmt.Errorf("%s was opened before its address reveal applied", sender.GetHex())
 		}
 		tag, err := common.RecoveryTag(r.OldPub)
@@ -63,14 +63,14 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 		if err != nil {
 			return true, err
 		}
-		acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+		acc := account.GetAccount(sender.ByteValue, height)
 		c, err := common.RecoveryCommitment(secret)
 		if err != nil {
 			return true, err
 		}
 		// Verified against the parent; re-check against the state this block
 		// has built so far.
-		if !ok || c.ByteValue != acc.EffectiveRecoveryCommit(height) {
+		if c.ByteValue != acc.EffectiveRecoveryCommit(height) {
 			return true, fmt.Errorf("recovery commitment of %s changed before its reveal applied", sender.GetHex())
 		}
 		tag, err := common.RecoveryTag(secret)
@@ -106,10 +106,7 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 		// maturity then counts from settlement (settleCommitment), not from
 		// inclusion. The fee is paid up front, as for every escrow and
 		// multisig transaction.
-		acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-		if !ok {
-			return true, fmt.Errorf("no account %s for a recovery commitment", sender.GetHex())
-		}
+		acc := account.GetAccount(sender.ByteValue, height)
 		account.AddTransactionsSender(sender.ByteValue, tx.GetHash())
 		switch {
 		case opensAccount(sender, height):

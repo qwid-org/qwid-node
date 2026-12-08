@@ -44,11 +44,11 @@ func evidenceSetup(t *testing.T) (stageBKey, Block, *account.StakingSnapshot) {
 	initTestStaking()
 	t.Cleanup(initTestStaking)
 	for id := 200; id <= 204; id++ {
-		if err := account.Stake(k.addr.GetBytes(), evidenceAttesterStake(), evidenceStakeHeight, 1, id, true); err != nil {
+		if err := account.Stake(k.addr.ByteValue, id, evidenceAttesterStake(), evidenceStakeHeight, 1, true); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForNode, evidenceStakeHeight, 1, 2, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 2, common.MinStakingForNode, evidenceStakeHeight, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(evidenceStakeHeight)

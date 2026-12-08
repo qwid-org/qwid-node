@@ -20,15 +20,15 @@ func TestProducerStillMaturedAfterLockUnstake(t *testing.T) {
 	const id = 5
 	var b, payer common.Address
 	b.ByteValue[0], payer.ByteValue[0] = 0x62, 0x63
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForNode, 40, 1, id, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, id, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)
 	L := common.MinStakingUser
-	if err := account.StakeLockedFor(b.GetBytes(), L, 100, 2, id, L, L, payer, 1); err != nil {
+	if err := account.StakeLockedFor(b.ByteValue, payer.ByteValue, id, L, L, L, 100, 2, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Unstake(b.GetBytes(), -L, 101, 3, id); err != nil {
+	if err := account.Unstake(b.ByteValue, id, -L, 101, 3); err != nil {
 		t.Fatal(err)
 	}
 	if err := account.StoreStakingAccounts(101); err != nil {

@@ -82,7 +82,7 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	dex := common.GetDexAccountAddress()
 	setBalance(dex, 2_000_000_000)
 	setBalance(x.addr, 1_000_000_000_000)
-	if err := account.Stake(op.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(op.addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)

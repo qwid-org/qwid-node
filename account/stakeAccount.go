@@ -211,16 +211,14 @@ func lastStakeBlock(accb StakingAccount) (hmax int64) {
 // through StakeLocked or StakeLockedFor, which record the slot mask of its
 // signature: no path records a mask by default (stage 2C, Task 5 - a lock's
 // mask decides which scheme break voids it).
-func Stake(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int, operational bool) error {
-	return StakeLocked(accb, amount, height, stakingTime, delegatedAccount, operational, 0, 0, 0)
+func Stake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64, operational bool) error {
+	return StakeLocked(staker, delegatedAccount, amount, 0, 0, height, stakingTime, operational, 0)
 }
 
 // StakeLocked applies the owner's own stake into accb, recording a lock (if
 // any) as the owner's, with the slot mask slots.
-func StakeLocked(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int, operational bool, lockedAmount int64, releasePerBlock int64, slots byte) error {
-	var owner [common.AddressLength]byte
-	copy(owner[:], accb)
-	return stake(accb, amount, height, stakingTime, delegatedAccount, operational, lockedAmount, releasePerBlock, false, owner, slots)
+func StakeLocked(staker [20]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, operational bool, slots byte) error {
+	return stake(staker[:], amount, height, stakingTime, delegatedAccount, operational, lockedAmount, releasePerBlock, false, staker, slots)
 }
 
 // StakeLockedFor applies a locked stake paid by sender into accb, recording
@@ -230,8 +228,9 @@ func StakeLocked(accb []byte, amount int64, height int64, stakingTime int64, del
 // allowed a deposit every 36 blocks to stop the owner from ever unstaking. A
 // third party can never make the owner operational. accb need not have a
 // staking entry yet.
-func StakeLockedFor(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int, lockedAmount int64, releasePerBlock int64, sender common.Address, slots byte) error {
-	return stake(accb, amount, height, stakingTime, delegatedAccount, false, lockedAmount, releasePerBlock, true, sender.ByteValue, slots)
+func StakeLockedFor(staker, sender [20]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, slots byte) error {
+	accb := staker[:]
+	return stake(accb, amount, height, stakingTime, delegatedAccount, false, lockedAmount, releasePerBlock, true, sender, slots)
 }
 
 func stake(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int, operational bool, lockedAmount int64, releasePerBlock int64, thirdParty bool, sender [common.AddressLength]byte, slots byte) error {
@@ -562,7 +561,8 @@ func sortedStakerAddresses(all map[[common.AddressLength]byte]StakingAccount) []
 // failing when applied invalidates a block every node has already received
 // (audit 2026-11-12 F-TX-04). A locked stake paid into someone else's account
 // (StakeLockedFor) is not paced and is not judged here.
-func StakeChangeRefusal(accb []byte, amount, height int64, n int) error {
+func StakeChangeRefusal(staker [20]byte, n int, amount, height int64) error {
+	accb := staker[:]
 	if amount == 0 {
 		return fmt.Errorf("a staking transaction needs an amount")
 	}
@@ -664,10 +664,8 @@ func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmo
 	return out
 }
 
-func Unstake(accb []byte, amount int64, height int64, stakingTime int64, delegatedAccount int) error {
-	if len(accb) != common.AddressLength {
-		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
-	}
+func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64) error {
+	accb := staker[:]
 	acc := GetStakingAccountByAddressBytes(accb, delegatedAccount)
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in unstaking account")
@@ -721,7 +719,7 @@ func Unstake(accb []byte, amount int64, height int64, stakingTime int64, delegat
 	return nil
 }
 
-func Reward(accb []byte, reward int64, height int64, delegatedAccount int) error {
+func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int) error {
 	if len(accb) != common.AddressLength {
 		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
@@ -756,10 +754,8 @@ func Reward(accb []byte, reward int64, height int64, delegatedAccount int) error
 	return nil
 }
 
-func WithdrawReward(accb []byte, amount int64, height int64, delegatedAccount int) error {
-	if len(accb) != common.AddressLength {
-		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
-	}
+func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64) error {
+	accb := staker[:]
 	acc := GetStakingAccountByAddressBytes(accb, delegatedAccount)
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in withdraw rewarding")

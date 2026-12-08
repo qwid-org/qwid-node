@@ -22,7 +22,7 @@ func TestIsAttester(t *testing.T) {
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
 	op, delegator := attesterTestOperator(1), attesterTestOperator(2)
-	if err := Stake(op.GetBytes(), common.MinStakingForAttester, 100, 1, 200, true); err != nil {
+	if err := Stake(op.ByteValue, 200, common.MinStakingForAttester, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	RecordTouchedOperatorCandidates(100)
@@ -46,7 +46,7 @@ func TestBelowTheAttesterMinimumCannotAttest(t *testing.T) {
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
 	op := attesterTestOperator(3)
-	if err := Stake(op.GetBytes(), common.MinStakingForAttester-1, 100, 1, 200, true); err != nil {
+	if err := Stake(op.ByteValue, 200, common.MinStakingForAttester-1, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	RecordTouchedOperatorCandidates(100)
@@ -61,7 +61,7 @@ func TestAValidatorIsNotAnAttester(t *testing.T) {
 	defer logger.CloseLogger()
 	initTestStakingAccounts()
 	op := attesterTestOperator(4)
-	if err := Stake(op.GetBytes(), common.MinStakingForNode, 100, 1, 7, true); err != nil {
+	if err := Stake(op.ByteValue, 7, common.MinStakingForNode, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	RecordTouchedOperatorCandidates(100)

@@ -52,19 +52,19 @@ func (c *opChain) block(height int64, ops ...func(h int64) error) []int {
 
 func (c *opChain) stake(a common.Address, amount int64, operational bool) func(int64) error {
 	return func(h int64) error {
-		return Stake(a.GetBytes(), amount, h, 1000+h, c.n, operational)
+		return Stake(a.ByteValue, c.n, amount, h, 1000+h, operational)
 	}
 }
 
 func (c *opChain) unstake(a common.Address, amount int64) func(int64) error {
 	return func(h int64) error {
-		return Unstake(a.GetBytes(), -amount, h, 1000+h, c.n)
+		return Unstake(a.ByteValue, c.n, -amount, h, 1000+h)
 	}
 }
 
 func (c *opChain) lockFor(owner, payer common.Address, amount int64) func(int64) error {
 	return func(h int64) error {
-		return StakeLockedFor(owner.GetBytes(), amount, h, 1000+h, c.n, amount, MinLockRelease(amount), payer, 1)
+		return StakeLockedFor(owner.ByteValue, payer.ByteValue, c.n, amount, amount, MinLockRelease(amount), h, 1000+h, 1)
 	}
 }
 
@@ -107,7 +107,7 @@ func TestOperatorDelegatorsAndRewardsDoNotRecord(t *testing.T) {
 	c.block(50, c.stake(d, 3*big, false))
 	c.wantStored(a, noOp, 0)
 	ResetOperatorTriggers()
-	if err := Reward(a.GetBytes(), 5, 60, c.n); err != nil {
+	if err := rewardStaker(a.GetBytes(), 5, 60, c.n); err != nil {
 		t.Fatal(err)
 	}
 	StakingRWMutex.RLock()

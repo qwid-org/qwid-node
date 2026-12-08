@@ -23,16 +23,16 @@ func TestThirdPartyLockUnstakeDoesNotUnmatureAccount(t *testing.T) {
 	owner := attesterTestOperator(21)
 	b := attesterTestOperator(22)
 	payer := attesterTestOperator(23)
-	if err := Stake(owner.GetBytes(), common.MinStakingForNode, 40, 1, id, true); err != nil {
+	if err := Stake(owner.ByteValue, id, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	RecordTouchedOperatorCandidates(40)
 	window := common.MinNumberOfBlocksInStake
 	L := common.MinStakingUser
-	if err := StakeLockedFor(b.GetBytes(), L, 100, 2, id, L, L, payer, 1); err != nil {
+	if err := StakeLockedFor(b.ByteValue, payer.ByteValue, id, L, L, L, 100, 2, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := Unstake(b.GetBytes(), -L, 101, 3, id); err != nil {
+	if err := Unstake(b.ByteValue, id, -L, 101, 3); err != nil {
 		t.Fatalf("the recipient could not unstake its released lock: %v", err)
 	}
 	if err := StoreStakingAccounts(101); err != nil {

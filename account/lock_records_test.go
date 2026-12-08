@@ -44,7 +44,7 @@ func TestLockedRemainderSaturates(t *testing.T) {
 	if err != nil || locked != 0 {
 		t.Fatalf("GetLockedAmount at age 1e4 = %d, %v; want 0", locked, err)
 	}
-	if err := StakeChangeRefusal(owner[:], -1e15, 1e4, 3); err != nil {
+	if err := StakeChangeRefusal(owner, 3, -1e15, 1e4); err != nil {
 		t.Fatalf("a fully released lock still refuses the unstake: %v", err)
 	}
 }
@@ -127,10 +127,10 @@ func TestLocksRecordSenderAndSlots(t *testing.T) {
 	ResetStateForTest()
 	owner, payer := lockAddr(0x64), lockAddr(0x65)
 	amount := common.MinStakingUser
-	if err := StakeLockedFor(owner[:], amount, 120, 2, 4, amount, amount, addrOf(payer), 2); err != nil {
+	if err := StakeLockedFor(owner, addrOf(payer).ByteValue, 4, amount, amount, amount, 120, 2, 2); err != nil {
 		t.Fatalf("third-party lock into a fresh address: %v", err)
 	}
-	if err := StakeLocked(owner[:], amount, 130, 3, 4, false, amount, amount, 1); err != nil {
+	if err := StakeLocked(owner, 4, amount, amount, amount, 130, 3, false, 1); err != nil {
 		t.Fatalf("own lock: %v", err)
 	}
 	acc := GetStakingAccountByAddressBytes(owner[:], 4)
@@ -156,10 +156,10 @@ func TestStakeRefusesLockWithoutSchedule(t *testing.T) {
 	logger.InitLogger()
 	ResetStateForTest()
 	owner, payer := lockAddr(0x66), lockAddr(0x67)
-	if err := StakeLockedFor(owner[:], 1000, 120, 2, 4, 1000, 0, addrOf(payer), 1); err == nil {
+	if err := StakeLockedFor(owner, addrOf(payer).ByteValue, 4, 1000, 1000, 0, 120, 2, 1); err == nil {
 		t.Fatal("a lock that never releases applied")
 	}
-	if err := StakeLocked(owner[:], common.MaxLockBlocks*10, 120, 2, 4, false, common.MaxLockBlocks*10, 9, 1); err == nil {
+	if err := StakeLocked(owner, 4, common.MaxLockBlocks*10, common.MaxLockBlocks*10, 9, 120, 2, false, 1); err == nil {
 		t.Fatal("a lock longer than MaxLockBlocks applied")
 	}
 }
@@ -175,7 +175,7 @@ func TestUnstakeKeepsLockRecordsParallel(t *testing.T) {
 		{Amount: 10, Release: 10, InitBlock: 0, Sender: owner, Slots: 3},
 	}})
 	h := common.MinNumberOfBlocksInStake + 5
-	if err := Unstake(owner[:], -10, h, h, 22); err != nil {
+	if err := Unstake(owner, 22, -10, h, h); err != nil {
 		t.Fatal(err)
 	}
 	res := GetStakingAccountByAddressBytes(owner[:], 22)

@@ -75,7 +75,7 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	del := common.GetDelegatedAccountAddress(1)
 	amount := common.MinStakingUser
 	// staked at 90 with everything locked for a long time
-	if err := account.Stake(k.addr.GetBytes(), 2*amount, 90, 1, 1, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, 2*amount, 90, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	early := signedTx(t, k, del, -amount, 99, 1)
@@ -85,7 +85,7 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	}
 	// A slow lock (stage 2C: every lock releases within MaxLockBlocks), still
 	// almost all locked at the heights below.
-	if err := account.StakeLockedFor(k.addr.GetBytes(), amount, 91, 1, 1, amount, account.MinLockRelease(amount), testAddress(0x9C), pubkeys.Slot1); err != nil {
+	if err := account.StakeLockedFor(k.addr.ByteValue, testAddress(0x9C).ByteValue, 1, amount, amount, account.MinLockRelease(amount), 91, 1, pubkeys.Slot1); err != nil {
 		t.Fatal(err)
 	}
 	late := parentAt(t, 90+common.MinNumberOfBlocksInStake+10)
@@ -104,7 +104,7 @@ func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	last := parentAt(t, 99)

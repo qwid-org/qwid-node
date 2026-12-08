@@ -1,6 +1,7 @@
 package transactionsPool
 
 import (
+	"bytes"
 	"encoding/binary"
 	"sort"
 	"sync"
@@ -143,7 +144,7 @@ func undoJournalKeys(keys [][]byte, undo func(height int64) bool) {
 		if err == nil && len(v) > 2 {
 			mt := &transactionsDefinition.Transaction{}
 			if tx, _, derr := mt.GetFromBytes(v[2:]); derr == nil {
-				undoPendingChange(v[0], v[1], tx)
+				undoPendingChange(v[0], v[1], tx, int64(binary.BigEndian.Uint64(k[2:10])))
 				undone++
 			} else {
 				logger.GetLogger().Println("undecodable pending-pool journal entry dropped:", derr)
@@ -154,7 +155,7 @@ func undoJournalKeys(keys [][]byte, undo func(height int64) bool) {
 	logger.GetLogger().Printf("pending pools: undid %d journalled change(s)", undone)
 }
 
-func undoPendingChange(pool, kind byte, tx transactionsDefinition.Transaction) {
+func undoPendingChange(pool, kind byte, tx transactionsDefinition.Transaction, height int64) {
 	hash := tx.GetHash().GetBytes()
 	switch {
 	case pool == journalEscrow && kind == journalAdded:
@@ -165,5 +166,11 @@ func undoPendingChange(pool, kind byte, tx transactionsDefinition.Transaction) {
 		RemoveMultiSignTransaction(hash)
 	case pool == journalMultiSig && kind == journalRemoved:
 		AddMultiSignTransaction(tx)
+		key := append(common.VoidedTxDBPrefix[:], hash...)
+		if marker, err := database.MainDB.Get(key); err == nil && bytes.Equal(marker, common.VoidedRecord(height, common.VoidedExpired)) {
+			if err := database.MainDB.Delete(key); err != nil {
+				logger.GetLogger().Println("could not restore multisig transaction status on rewind:", err)
+			}
+		}
 	}
 }
