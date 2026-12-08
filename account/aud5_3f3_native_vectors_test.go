@@ -20,10 +20,14 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"math/big"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -44,6 +48,16 @@ type nativeVectorFile struct {
 	Records    []nativeRecordVector `json:"records"`
 	Trees      []nativeTreeVector   `json:"trees"`
 	StateRoots []stateRootVector    `json:"state_roots"`
+	Refused    []refusedVector      `json:"refused"`
+}
+
+// refusedVector: a value that must NOT decode as a record of Type (one per
+// refusal class of the value domain and canonical form).
+type refusedVector struct {
+	Name  string `json:"name"`
+	Type  byte   `json:"type"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
 }
 
 // nativeRecordVector: Record is the decoded value (recordView: the encoded
@@ -101,29 +115,53 @@ func decodeRecord(typ byte, key, value []byte) (any, []byte, error) {
 	case account.TypeAccount:
 		copy(k20[:], key)
 		v, err := account.DecodeAccount(k20, value)
-		return v, account.EncodeAccount(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodeAccount(v), nil
 	case account.TypeRecoveryBind:
 		v, err := account.DecodeRecoveryBind(value)
-		return v, account.EncodeRecoveryBind(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodeRecoveryBind(v), nil
 	case account.TypeDelegated:
 		v, err := account.DecodeDelegated(value)
-		return v, account.EncodeDelegated(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodeDelegated(v), nil
 	case account.TypeStakingEntry:
 		copy(k20[:], key[1:])
 		v, err := account.DecodeStakingEntry(k20, value)
-		return v, account.EncodeStakingEntry(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodeStakingEntry(v), nil
 	case account.TypeDexPool:
 		v, err := account.DecodePool(value)
-		return v, account.EncodePool(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodePool(v), nil
 	case account.TypeDexShare:
 		v, err := account.DecodeShares(value)
-		return v, account.EncodeShares(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodeShares(v), nil
 	case account.TypeSupplyTotals:
 		v, err := account.DecodeSupplyTotals(value)
-		return v, account.EncodeSupplyTotals(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodeSupplyTotals(v), nil
 	case account.TypeSchemeBreaks:
 		v, err := account.DecodeSchemeBreaks(value)
-		return v, account.EncodeSchemeBreaks(v), err
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, account.EncodeSchemeBreaks(v), nil
 	}
 	return nil, nil, fmt.Errorf("type %#x is not committed", typ)
 }
@@ -164,10 +202,26 @@ func signerList(n int, seed byte) [][20]byte {
 var notEncoded = map[string]bool{"Address": true, "Staker": true, "TransactionsSender": true,
 	"TransactionsRecipient": true, "SentCount": true, "ReceivedCount": true}
 
+var u128Type = reflect.TypeOf(account.U128{})
+
+func u128Big(u account.U128) *big.Int {
+	b := new(big.Int).SetUint64(u.Hi)
+	return b.Lsh(b, 64).Or(b, new(big.Int).SetUint64(u.Lo))
+}
+
 // recordView is the JSON form of a record in the vector file: structs as
-// objects of their encoded fields, byte arrays as hex, lists as arrays.
+// objects of their encoded fields, byte arrays as hex, lists as arrays,
+// every i64 / u64 / u128 as a DECIMAL STRING (JSON numbers lose precision
+// above 2^53 in many implementations), u8 / u32 / bool as JSON values.
 func recordView(v reflect.Value) any {
+	if v.Type() == u128Type {
+		return u128Big(v.Interface().(account.U128)).String()
+	}
 	switch v.Kind() {
+	case reflect.Int64:
+		return strconv.FormatInt(v.Int(), 10)
+	case reflect.Uint64:
+		return strconv.FormatUint(v.Uint(), 10)
 	case reflect.Array:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			b := make([]byte, v.Len())
@@ -190,6 +244,185 @@ func recordView(v reflect.Value) any {
 		return out
 	}
 	return v.Interface()
+}
+
+var (
+	signedDecimal   = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
+	unsignedDecimal = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+)
+
+// parseDecimal parses a decimal string strictly: no leading zeros, no plus
+// sign, no "-0", no sign at all for an unsigned field, within bits.
+func parseDecimal(s string, signed bool, bits int) (*big.Int, error) {
+	re := unsignedDecimal
+	if signed {
+		re = signedDecimal
+	}
+	if !re.MatchString(s) {
+		return nil, fmt.Errorf("%q is not a canonical decimal", s)
+	}
+	n, _ := new(big.Int).SetString(s, 10)
+	lo, hi := new(big.Int), new(big.Int).Lsh(big.NewInt(1), uint(bits))
+	if signed {
+		hi.Rsh(hi, 1)
+		lo.Neg(hi)
+	}
+	if n.Cmp(lo) < 0 || n.Cmp(hi) >= 0 {
+		return nil, fmt.Errorf("%s outside %d bits", s, bits)
+	}
+	return n, nil
+}
+
+// recordFromView fills v (settable) from its JSON view, strictly: decimal
+// strings for i64 / u64 / u128, lowercase hex of the exact length for byte
+// arrays, objects with exactly the encoded fields.
+func recordFromView(view any, v reflect.Value) error {
+	if v.Type() == u128Type {
+		s, ok := view.(string)
+		if !ok {
+			return fmt.Errorf("u128 is %T, want a decimal string", view)
+		}
+		n, err := parseDecimal(s, false, 128)
+		if err != nil {
+			return err
+		}
+		lo := new(big.Int).And(n, new(big.Int).SetUint64(math.MaxUint64))
+		v.Set(reflect.ValueOf(account.U128{Hi: new(big.Int).Rsh(n, 64).Uint64(), Lo: lo.Uint64()}))
+		return nil
+	}
+	switch v.Kind() {
+	case reflect.Int64, reflect.Uint64:
+		s, ok := view.(string)
+		if !ok {
+			return fmt.Errorf("%s is %T, want a decimal string", v.Kind(), view)
+		}
+		n, err := parseDecimal(s, v.Kind() == reflect.Int64, 64)
+		if err != nil {
+			return err
+		}
+		if v.Kind() == reflect.Int64 {
+			v.SetInt(n.Int64())
+		} else {
+			v.SetUint(n.Uint64())
+		}
+	case reflect.Uint8, reflect.Uint32:
+		num, ok := view.(json.Number)
+		if !ok {
+			return fmt.Errorf("%s is %T, want a number", v.Kind(), view)
+		}
+		n, err := parseDecimal(num.String(), false, v.Type().Bits())
+		if err != nil {
+			return err
+		}
+		v.SetUint(n.Uint64())
+	case reflect.Bool:
+		b, ok := view.(bool)
+		if !ok {
+			return fmt.Errorf("bool is %T", view)
+		}
+		v.SetBool(b)
+	case reflect.Array:
+		s, ok := view.(string)
+		if !ok || s != strings.ToLower(s) || len(s) != 2*v.Len() {
+			return fmt.Errorf("byte array %v, want %d bytes of lowercase hex", view, v.Len())
+		}
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			return err
+		}
+		reflect.Copy(v, reflect.ValueOf(b))
+	case reflect.Slice:
+		items, ok := view.([]any)
+		if !ok {
+			return fmt.Errorf("list is %T", view)
+		}
+		if len(items) == 0 {
+			v.Set(reflect.Zero(v.Type())) // the decoders give nil for an empty list
+			return nil
+		}
+		out := reflect.MakeSlice(v.Type(), len(items), len(items))
+		for i, it := range items {
+			if err := recordFromView(it, out.Index(i)); err != nil {
+				return err
+			}
+		}
+		v.Set(out)
+	case reflect.Struct:
+		obj, ok := view.(map[string]any)
+		if !ok {
+			return fmt.Errorf("struct is %T", view)
+		}
+		want := 0
+		for i := 0; i < v.NumField(); i++ {
+			f := v.Type().Field(i)
+			if notEncoded[f.Name] {
+				continue
+			}
+			want++
+			fv, ok := obj[f.Name]
+			if !ok {
+				return fmt.Errorf("field %s missing", f.Name)
+			}
+			if err := recordFromView(fv, v.Field(i)); err != nil {
+				return fmt.Errorf("%s: %w", f.Name, err)
+			}
+		}
+		if len(obj) != want {
+			return fmt.Errorf("%d fields, want %d", len(obj), want)
+		}
+	default:
+		return fmt.Errorf("unexpected kind %s", v.Kind())
+	}
+	return nil
+}
+
+// parseRecordJSON reads a record's JSON view into a value of rec's type, the
+// key fields (not in the view) copied from rec.
+func parseRecordJSON(raw []byte, rec any) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var view any
+	if err := dec.Decode(&view); err != nil {
+		return nil, err
+	}
+	out := reflect.New(reflect.TypeOf(rec)).Elem()
+	if err := recordFromView(view, out); err != nil {
+		return nil, err
+	}
+	if out.Kind() == reflect.Struct {
+		src := reflect.ValueOf(rec)
+		for i := 0; i < out.NumField(); i++ {
+			if notEncoded[out.Type().Field(i).Name] {
+				out.Field(i).Set(src.Field(i))
+			}
+		}
+	}
+	return out.Interface(), nil
+}
+
+func TestStrictDecimal(t *testing.T) {
+	for _, c := range []struct {
+		s      string
+		signed bool
+		bits   int
+		ok     bool
+	}{
+		{"0", false, 64, true}, {"18446744073709551615", false, 64, true}, {"18446744073709551616", false, 64, false},
+		{"9223372036854775807", true, 64, true}, {"9223372036854775808", true, 64, false}, {"-1", true, 64, true},
+		{"-1", false, 64, false}, {"01", false, 64, false}, {"+1", true, 64, false}, {"-0", true, 64, false},
+		{" 1", false, 64, false}, {"1.0", false, 64, false}, {"1e3", false, 64, false}, {"", false, 64, false},
+		{"340282366920938463463374607431768211455", false, 128, true}, {"340282366920938463463374607431768211456", false, 128, false},
+	} {
+		if _, err := parseDecimal(c.s, c.signed, c.bits); (err == nil) != c.ok {
+			t.Errorf("parseDecimal(%q, %v, %d): %v", c.s, c.signed, c.bits, err)
+		}
+	}
+	if _, err := parseRecordJSON([]byte(`{"CoinPool":1,"TokenPool":"0","TotalShares":"1"}`), account.Pool{}); err == nil {
+		t.Error("an i64 as a JSON number was accepted")
+	}
+	if _, err := parseRecordJSON([]byte(`{"CoinPool":"01","TokenPool":"0","TotalShares":"1"}`), account.Pool{}); err == nil {
+		t.Error("a leading zero was accepted")
+	}
 }
 
 func recordJSON(rec any) []byte {
@@ -300,6 +533,100 @@ func generateRecordVectors() []nativeRecordVector {
 	}
 	br("breaks one hundred", many)
 	br("breaks boundary", []int64{1, math.MaxInt64})
+	return out
+}
+
+// patchI64 returns b with the i64 at off replaced by v.
+func patchI64(b []byte, off int, v int64) []byte {
+	out := append([]byte(nil), b...)
+	binary.LittleEndian.PutUint64(out[off:], uint64(v))
+	return out
+}
+
+// generateRefusedVectors: per committed type, values that must not decode -
+// one per refusal class of the value domain (R18/R19: a negative i64, a bind
+// height 0, a lock release above its amount, stake 0 with a lock) and of the
+// canonical form (an encoded default, a trailing byte).
+func generateRefusedVectors() []refusedVector {
+	var out []refusedVector
+	add := func(name string, typ byte, key, value []byte) {
+		out = append(out, refusedVector{Name: name, Type: typ, Key: hx(key), Value: hx(value)})
+	}
+	a := addrOf(1)
+	// account: mask(1) balance(8); policy group at 9: delay(8) ms(1) n(1);
+	// pending pair at 9: rec(20) spare(20) height(8); pending policy at 9:
+	// delay(8) ms(1) n(1) height(8)
+	plain := account.EncodeAccount(account.Account{Balance: 5})
+	add("account negative balance", account.TypeAccount, a[:], patchI64(plain, 1, -5))
+	add("account negative policy delay", account.TypeAccount, a[:],
+		patchI64(account.EncodeAccount(account.Account{Balance: 1, TransactionDelay: 5}), 9, -5))
+	add("account negative recovery pending height", account.TypeAccount, a[:],
+		patchI64(account.EncodeAccount(account.Account{Balance: 1, RecoveryPendingCommit: addrOf(2), RecoveryPendingHeight: 5}), 49, -5))
+	pp := account.EncodeAccount(account.Account{Balance: 1, PendingTransactionDelay: 5, PolicyPendingHeight: 7})
+	add("account negative pending delay", account.TypeAccount, a[:], patchI64(pp, 9, -5))
+	add("account negative policy pending height", account.TypeAccount, a[:], patchI64(pp, 19, -7))
+	add("account encoded default", account.TypeAccount, a[:], make([]byte, 9))
+	add("account trailing byte", account.TypeAccount, a[:], append(append([]byte(nil), plain...), 0))
+
+	bk := [32]byte{1}
+	bind := account.EncodeRecoveryBind(account.RecoveryBind{Identity: a, Height: 9})
+	add("bind height 0", account.TypeRecoveryBind, bk[:], patchI64(bind, 52, 0))
+	add("bind negative height", account.TypeRecoveryBind, bk[:], patchI64(bind, 52, -9))
+	add("bind trailing byte", account.TypeRecoveryBind, bk[:], append(append([]byte(nil), bind...), 0))
+
+	// delegated: total 0, stakers 8, stakeChangedAt 12, pendingSince 60,
+	// randCommitHeight 100, acc 108, rem 124, unsettled 140, n 148
+	d := account.EncodeDelegated(account.Delegated{Total: 9, Stakers: 1, StakeChangedAt: 9, PendingSince: 9, RandCommitHeight: 9, Unsettled: 9})
+	dk := account.KeyDelegated(1)
+	add("delegated negative total", account.TypeDelegated, dk, patchI64(d, 0, -9))
+	add("delegated negative stakeChangedAt", account.TypeDelegated, dk, patchI64(d, 12, -9))
+	add("delegated negative pendingSince", account.TypeDelegated, dk, patchI64(d, 60, -9))
+	add("delegated negative randCommitHeight", account.TypeDelegated, dk, patchI64(d, 100, -9))
+	add("delegated negative unsettled", account.TypeDelegated, dk, patchI64(d, 140, -9))
+	add("delegated schedule amount 0", account.TypeDelegated, dk,
+		patchI64(account.EncodeDelegated(account.Delegated{Total: 1, Schedule: seqItems(1, 3)}), 158, 0))
+	add("delegated encoded default", account.TypeDelegated, dk, make([]byte, 150))
+
+	// entry: stake 0, rewards 8, accPaid 16, lastStakeHeight 32, flags 40,
+	// operationalSince 41, nLocks 49; lock 0 at 53: amount, release 61,
+	// initBlock 69, sender 77, slots 97; nDeposits 98
+	ek := account.KeyStakingEntry(1, addrOf(3))
+	e := account.EncodeStakingEntry(account.StakingEntry{Stake: 9, Rewards: 9, LastStakeHeight: 9, Operational: true,
+		OperationalSince: 9, Locks: []account.Lock{{Amount: 5, Release: 2, InitBlock: 9, Sender: addrOf(4), Slots: 1}}})
+	add("entry negative stake", account.TypeStakingEntry, ek, patchI64(e, 0, -9))
+	add("entry negative rewards", account.TypeStakingEntry, ek, patchI64(e, 8, -9))
+	add("entry negative lastStakeHeight", account.TypeStakingEntry, ek, patchI64(e, 32, -9))
+	add("entry negative operationalSince", account.TypeStakingEntry, ek, patchI64(e, 41, -9))
+	add("entry lock release above amount", account.TypeStakingEntry, ek, patchI64(e, 61, 6))
+	add("entry negative lock release", account.TypeStakingEntry, ek, patchI64(e, 61, -1))
+	add("entry negative lock initBlock", account.TypeStakingEntry, ek, patchI64(e, 69, -9))
+	add("entry lock amount 0", account.TypeStakingEntry, ek, patchI64(patchI64(e, 61, 0), 53, 0))
+	e0 := account.EncodeStakingEntry(account.StakingEntry{Stake: 9, Rewards: 1, Locks: []account.Lock{{Amount: 5, Release: 5}}})
+	add("entry stake 0 with a lock", account.TypeStakingEntry, ek, patchI64(e0, 0, 0))
+	add("entry encoded default", account.TypeStakingEntry, ek, make([]byte, 55))
+
+	pk := addrOf(5)
+	pool := account.EncodePool(account.Pool{CoinPool: 9, TokenPool: 9, TotalShares: 9})
+	add("pool negative coin pool", account.TypeDexPool, pk[:], patchI64(pool, 0, -9))
+	add("pool negative token pool", account.TypeDexPool, pk[:], patchI64(pool, 8, -9))
+	add("pool negative total shares", account.TypeDexPool, pk[:], patchI64(pool, 16, -9))
+	add("pool encoded default", account.TypeDexPool, pk[:], make([]byte, 24))
+
+	sk := account.KeyDexShare(pk, addrOf(6))
+	add("share 0", account.TypeDexShare, sk, make([]byte, 8))
+	add("share negative", account.TypeDexShare, sk, patchI64(make([]byte, 8), 0, -1))
+
+	tot := account.EncodeSupplyTotals(account.SupplyTotals{Balances: 9, Staked: 9, Rewards: 9})
+	add("totals negative balances", account.TypeSupplyTotals, nil, patchI64(tot, 0, -9))
+	add("totals negative staked", account.TypeSupplyTotals, nil, patchI64(tot, 8, -9))
+	add("totals negative rewards", account.TypeSupplyTotals, nil, patchI64(tot, 16, -9))
+	add("totals encoded default", account.TypeSupplyTotals, nil, make([]byte, 24))
+
+	br := account.EncodeSchemeBreaks([]int64{5, 9})
+	add("breaks height 0", account.TypeSchemeBreaks, nil, patchI64(br, 4, 0))
+	add("breaks negative height", account.TypeSchemeBreaks, nil, patchI64(br, 4, -5))
+	add("breaks not ascending", account.TypeSchemeBreaks, nil, patchI64(br, 12, 5))
+	add("breaks encoded default", account.TypeSchemeBreaks, nil, make([]byte, 4))
 	return out
 }
 
@@ -453,6 +780,7 @@ func generateNativeVectors() nativeVectorFile {
 			"records: value = the record bytes of design 2.2, path = H(type || key), v = H(0x08 || type || value). " +
 			"trees: nativeRoot over the set (leaf tag 0x06, inner 0x07). state_roots: H(u64le(6) || \"native\" || u64le(32) || nativeRoot || u64le(3) || \"evm\" || u64le(32) || evmRoot).",
 		Records:    generateRecordVectors(),
+		Refused:    generateRefusedVectors(),
 		Trees:      trees,
 		StateRoots: generateStateRootVectors(trees),
 	}
@@ -548,6 +876,13 @@ func TestNativeVectors(t *testing.T) {
 		if js := recordJSON(rec); !bytes.Equal(js, fileJS.Bytes()) {
 			t.Fatalf("%s: decodes to %s, file says %s", v.Name, js, fileJS.Bytes())
 		}
+		parsed, err := parseRecordJSON(v.Record, rec)
+		if err != nil {
+			t.Fatalf("%s: record JSON: %v", v.Name, err)
+		}
+		if !reflect.DeepEqual(parsed, rec) {
+			t.Fatalf("%s: record JSON parses to %+v, value decodes to %+v", v.Name, parsed, rec)
+		}
 		p, lv := stateDB.NativePath(v.Type, key), stateDB.NativeLeafValue(v.Type, value)
 		if hx(p[:]) != v.Path || hx(lv[:]) != v.V {
 			t.Fatalf("%s: path/V differ", v.Name)
@@ -557,6 +892,33 @@ func TestNativeVectors(t *testing.T) {
 	for typ := range account.NativeTypeNames() {
 		if perType[typ] < 4 {
 			t.Errorf("type %#x has %d record vectors, want at least 4", typ, perType[typ])
+		}
+	}
+
+	// Committed types lie below the engine's local range, local ones in it.
+	for typ := range account.NativeTypeNames() {
+		if typ == 0 || typ >= stateDB.NativeLocalTypeMin {
+			t.Errorf("committed type %#x outside 0x01..NativeLocalTypeMin-1", typ)
+		}
+	}
+	for _, typ := range []byte{account.TypeHistoryCounters, account.TypePolicyDueIndex, account.TypeBindExpiryIndex,
+		account.TypeYoungLockIndex, account.TypeOperatorCandidateIndex, account.TypePacingExpiryIndex} {
+		if typ < stateDB.NativeLocalTypeMin {
+			t.Errorf("local type %#x below NativeLocalTypeMin", typ)
+		}
+	}
+
+	// Refused values: none decodes; every committed type has some.
+	refusedPerType := map[byte]int{}
+	for _, v := range f.Refused {
+		if _, _, err := decodeRecord(v.Type, unhex(t, v.Key), unhex(t, v.Value)); err == nil {
+			t.Errorf("refused vector %q decodes", v.Name)
+		}
+		refusedPerType[v.Type]++
+	}
+	for typ := range account.NativeTypeNames() {
+		if refusedPerType[typ] == 0 {
+			t.Errorf("type %#x has no refused vector", typ)
 		}
 	}
 

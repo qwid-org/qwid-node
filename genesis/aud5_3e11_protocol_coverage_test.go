@@ -92,7 +92,7 @@ func protocolExclusions() map[string]string {
 	add(why3FPending, "account", `TypeAccount TypeRecoveryBind TypeDelegated TypeStakingEntry TypeDexPool TypeDexShare
 		TypeSupplyTotals TypeSchemeBreaks`)
 	add(whyNodeLocal, "account", `TypeHistoryCounters TypePolicyDueIndex TypeBindExpiryIndex TypeYoungLockIndex
-		TypeOperatorCandidateIndex TypePacingExpiryIndex IndexValue`)
+		TypeOperatorCandidateIndex TypePacingExpiryIndex`)
 	// transactionsDefinition
 	add(whyFormat, "transactionsDefinition", `HeldNone HeldEscrow HeldMultiSig`)
 	// pubkeys

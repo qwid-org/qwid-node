@@ -8,12 +8,15 @@ package account
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"math"
 	"math/rand"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // ---- seeded generators of valid, non-default records ----
@@ -23,6 +26,7 @@ func randAddr(r *rand.Rand) (a [20]byte) {
 	return a
 }
 
+// randI64: a value of the codec's domain (every i64 field is >= 0, R18).
 func randI64(r *rand.Rand) int64 {
 	switch r.Intn(6) {
 	case 0:
@@ -30,7 +34,7 @@ func randI64(r *rand.Rand) int64 {
 	case 1:
 		return math.MaxInt64
 	case 2:
-		return -r.Int63()
+		return r.Int63n(1000)
 	default:
 		return r.Int63()
 	}
@@ -99,7 +103,7 @@ func randAccount(r *rand.Rand) Account {
 }
 
 func randBind(r *rand.Rand) RecoveryBind {
-	b := RecoveryBind{Identity: randAddr(r), Height: randI64(r)}
+	b := RecoveryBind{Identity: randAddr(r), Height: randPos(r)}
 	r.Read(b.Payload[:])
 	return b
 }
@@ -152,10 +156,11 @@ func randStakingEntry(r *rand.Rand) StakingEntry {
 			e.OperationalSince = randI64(r)
 			e.Deposits = randHeightAmounts(r, maxMaturityItems)
 		}
-		if n := r.Intn(4); n > 0 {
+		if n := r.Intn(4); n > 0 && e.Stake > 0 {
 			e.Locks = make([]Lock, n)
 			for i := range e.Locks {
-				e.Locks[i] = Lock{Amount: randPos(r), Release: randI64(r), InitBlock: randI64(r),
+				amount := randPos(r)
+				e.Locks[i] = Lock{Amount: amount, Release: r.Int63n(amount + 1), InitBlock: randI64(r),
 					Sender: randAddr(r), Slots: uint8(r.Intn(4))}
 			}
 		}
@@ -261,9 +266,9 @@ func TestCodecRoundTrip(t *testing.T) {
 			t.Errorf("default %s encoded to %x, want nil", name, b)
 		}
 	}
-	// A bind is never default (2.3): even the zero bind has its 60 bytes.
-	if b := EncodeRecoveryBind(RecoveryBind{}); len(b) != 60 {
-		t.Errorf("zero bind encoded to %d bytes, want 60", len(b))
+	// A bind is never default (2.3): the smallest bind has its 60 bytes.
+	if b := EncodeRecoveryBind(RecoveryBind{Height: 1}); len(b) != 60 {
+		t.Errorf("bind encoded to %d bytes, want 60", len(b))
 	}
 	// The decoder sets the key fields and nothing outside the record.
 	a, err := DecodeAccount([20]byte{7}, EncodeAccount(Account{Balance: 1, SentCount: 3}))
@@ -344,11 +349,44 @@ func TestCodecRejectsNonCanonical(t *testing.T) {
 	lock := func(amount int64, slots uint8) []byte {
 		return entryHead(10, 0, 0, 0).u32(1).i64(amount).i64(1).i64(1).addr(3).u8(slots).u16(0).bytes()
 	}
+	lockWith := func(stake, amount, release, initBlock int64) []byte {
+		return entryHead(stake, 0, 0, 0).u32(1).i64(amount).i64(release).i64(initBlock).addr(3).u8(1).u16(0).bytes()
+	}
+	delegatedWith := func(total, changedAt, pendingSince, randHeight, unsettled int64) []byte {
+		return bb().i64(total).u32(1).i64(changedAt).addr(0).addr(0).i64(pendingSince).zeros(32).i64(randHeight).
+			u128(0, 0).u128(0, 0).i64(unsettled).u16(0).bytes()
+	}
 	cases := []struct {
 		name string
 		dec  func([]byte) error
 		b    []byte
 	}{
+		// the value domain (R18): every i64 >= 0, bind height >= 1,
+		// 0 <= release <= amount, stake 0 => no lock (R19)
+		{"account negative balance", decAcc, bb().u8(0).i64(-1).bytes()},
+		{"account negative delay", decAcc, bb().u8(0x01).i64(1).i64(-1).u8(0).u8(0).bytes()},
+		{"account negative pending height", decAcc, bb().u8(0x08).i64(1).addr(1).addr(0).i64(-1).bytes()},
+		{"account negative pending delay", decAcc, bb().u8(0x10).i64(1).i64(-1).u8(0).u8(0).i64(1).bytes()},
+		{"account negative policy pending height", decAcc, bb().u8(0x10).i64(1).i64(1).u8(0).u8(0).i64(-1).bytes()},
+		{"bind height 0", decBind, bb().addr(1).zeros(32).i64(0).bytes()},
+		{"bind negative height", decBind, bb().addr(1).zeros(32).i64(-1).bytes()},
+		{"delegated negative total", decDel, delegatedWith(-1, 0, 0, 0, 0)},
+		{"delegated negative stakeChangedAt", decDel, delegatedWith(1, -1, 0, 0, 0)},
+		{"delegated negative pendingSince", decDel, delegatedWith(1, 0, -1, 0, 0)},
+		{"delegated negative randCommitHeight", decDel, delegatedWith(1, 0, 0, -1, 0)},
+		{"delegated negative unsettled", decDel, delegatedWith(1, 0, 0, 0, -1)},
+		{"entry negative stake", decEntry, entryHead(-1, 0, 0, 0).u32(0).u16(0).bytes()},
+		{"entry negative rewards", decEntry, bb().i64(10).i64(-1).u128(0, 0).i64(0).u8(0).i64(0).u32(0).u16(0).bytes()},
+		{"entry negative lastStakeHeight", decEntry, bb().i64(10).i64(0).u128(0, 0).i64(-1).u8(0).i64(0).u32(0).u16(0).bytes()},
+		{"entry negative operationalSince", decEntry, entryHead(10, 0, 0, -1).u32(0).u16(0).bytes()},
+		{"entry stake 0 with a lock", decEntry, lockWith(0, 5, 1, 1)},
+		{"entry release above amount", decEntry, lockWith(10, 5, 6, 1)},
+		{"entry negative release", decEntry, lockWith(10, 5, -1, 1)},
+		{"entry negative lock initBlock", decEntry, lockWith(10, 5, 1, -1)},
+		{"pool negative coin", decPool, bb().i64(-1).i64(1).i64(1).bytes()},
+		{"pool negative shares", decPool, bb().i64(1).i64(1).i64(-1).bytes()},
+		{"totals negative", decTotals, bb().i64(1).i64(-1).i64(0).bytes()},
+		{"counters negative", decCounters, bb().i64(0).i64(0).i64(-1).bytes()},
 		// account
 		{"account empty", decAcc, nil},
 		{"account short", decAcc, plain[:8]},
@@ -432,8 +470,10 @@ func TestCodecRejectsNonCanonical(t *testing.T) {
 	}
 	// The hand-built heads are valid where nothing is wrong (the table tests
 	// one fault at a time).
-	for name, b := range map[string][]byte{"plain": plain, "sched": sched([2]int64{1, 1}), "deps": deps([2]int64{1, 1}), "lock": lock(5, 3)} {
-		dec := map[string]func([]byte) error{"plain": decAcc, "sched": decDel, "deps": decEntry, "lock": decEntry}[name]
+	for name, b := range map[string][]byte{"plain": plain, "sched": sched([2]int64{1, 1}), "deps": deps([2]int64{1, 1}),
+		"lock": lock(5, 3), "lockWith": lockWith(10, 5, 5, 0), "delegatedWith": delegatedWith(1, 0, 0, 0, 0)} {
+		dec := map[string]func([]byte) error{"plain": decAcc, "sched": decDel, "deps": decEntry, "lock": decEntry,
+			"lockWith": decEntry, "delegatedWith": decDel}[name]
 		if err := dec(b); err != nil {
 			t.Errorf("valid %s refused: %v", name, err)
 		}
@@ -460,22 +500,59 @@ func TestEncodeRefusesInvalidValue(t *testing.T) {
 	}
 	signers := make([][20]byte, 256)
 	for name, f := range map[string]func(){
-		"shares negative":          func() { EncodeShares(-1) },
-		"entry stake 0 accPaid":    func() { EncodeStakingEntry(StakingEntry{Rewards: 1, AccPaid: U128{Lo: 1}}) },
-		"entry lock amount 0":      func() { EncodeStakingEntry(StakingEntry{Stake: 1, Locks: []Lock{{}}}) },
-		"entry 38 deposits":        func() { EncodeStakingEntry(StakingEntry{Stake: 1, Deposits: many}) },
-		"delegated schedule order": func() { EncodeDelegated(Delegated{Schedule: []HeightAmount{{2, 1}, {1, 1}}}) },
-		"breaks unsorted":          func() { EncodeSchemeBreaks([]int64{3, 2}) },
-		"account 256 signers":      func() { EncodeAccount(Account{MultiSignNumber: 1, MultiSignAddresses: signers}) },
+		"account negative balance":        func() { EncodeAccount(Account{Balance: -1}) },
+		"account negative delay":          func() { EncodeAccount(Account{Balance: 1, TransactionDelay: -1}) },
+		"account negative pending height": func() { EncodeAccount(Account{RecoveryPendingCommit: [20]byte{1}, RecoveryPendingHeight: -1}) },
+		"account negative policy height":  func() { EncodeAccount(Account{PendingTransactionDelay: 1, PolicyPendingHeight: -1}) },
+		"bind height 0":                   func() { EncodeRecoveryBind(RecoveryBind{}) },
+		"bind negative height":            func() { EncodeRecoveryBind(RecoveryBind{Height: -1}) },
+		"delegated negative total":        func() { EncodeDelegated(Delegated{Total: -1}) },
+		"delegated negative changedAt":    func() { EncodeDelegated(Delegated{Total: 1, StakeChangedAt: -1}) },
+		"delegated negative unsettled":    func() { EncodeDelegated(Delegated{Unsettled: -1}) },
+		"delegated negative randHeight":   func() { EncodeDelegated(Delegated{RandCommitHeight: -1}) },
+		"delegated negative pendingSince": func() { EncodeDelegated(Delegated{PendingSince: -1}) },
+		"entry negative stake":            func() { EncodeStakingEntry(StakingEntry{Stake: -1}) },
+		"entry negative rewards":          func() { EncodeStakingEntry(StakingEntry{Rewards: -1}) },
+		"entry negative lastStake":        func() { EncodeStakingEntry(StakingEntry{Stake: 1, LastStakeHeight: -1}) },
+		"entry negative opSince":          func() { EncodeStakingEntry(StakingEntry{Stake: 1, OperationalSince: -1}) },
+		"entry stake 0 with a lock":       func() { EncodeStakingEntry(StakingEntry{Rewards: 1, Locks: []Lock{{Amount: 1}}}) },
+		"entry release above amount":      func() { EncodeStakingEntry(StakingEntry{Stake: 9, Locks: []Lock{{Amount: 1, Release: 2}}}) },
+		"entry negative release":          func() { EncodeStakingEntry(StakingEntry{Stake: 9, Locks: []Lock{{Amount: 1, Release: -1}}}) },
+		"entry negative initBlock":        func() { EncodeStakingEntry(StakingEntry{Stake: 9, Locks: []Lock{{Amount: 1, InitBlock: -1}}}) },
+		"pool negative":                   func() { EncodePool(Pool{CoinPool: -1}) },
+		"totals negative":                 func() { EncodeSupplyTotals(SupplyTotals{Rewards: -1}) },
+		"counters negative":               func() { EncodeCounters(Counters{Sent: -1}) },
+		"shares negative":                 func() { EncodeShares(-1) },
+		"entry stake 0 accPaid":           func() { EncodeStakingEntry(StakingEntry{Rewards: 1, AccPaid: U128{Lo: 1}}) },
+		"entry lock amount 0":             func() { EncodeStakingEntry(StakingEntry{Stake: 1, Locks: []Lock{{}}}) },
+		"entry 38 deposits":               func() { EncodeStakingEntry(StakingEntry{Stake: 1, Deposits: many}) },
+		"delegated schedule order":        func() { EncodeDelegated(Delegated{Schedule: []HeightAmount{{2, 1}, {1, 1}}}) },
+		"breaks unsorted":                 func() { EncodeSchemeBreaks([]int64{3, 2}) },
+		"account 256 signers":             func() { EncodeAccount(Account{MultiSignNumber: 1, MultiSignAddresses: signers}) },
 	} {
 		func() {
 			defer func() {
-				if recover() == nil {
-					t.Errorf("%s: encoded without a panic", name)
+				r := recover()
+				bug, ok := r.(EncodeBug)
+				if !ok {
+					t.Errorf("%s: recovered %#v, want an EncodeBug", name, r)
+					return
+				}
+				if bug.Record == "" || bug.Err == nil || !strings.Contains(bug.Error(), bug.Record) ||
+					errors.Unwrap(bug) != bug.Err {
+					t.Errorf("%s: EncodeBug %+v", name, bug)
 				}
 			}()
 			f()
 		}()
+	}
+}
+
+// TestMaxMaturityItemsIsWindowPlusOne pins the derivation of the list bound
+// (design 4.2: the heights h-W..h of the last cut).
+func TestMaxMaturityItemsIsWindowPlusOne(t *testing.T) {
+	if maxMaturityItems != int(common.MinNumberOfBlocksInStake)+1 || maxMaturityItems != 37 {
+		t.Fatalf("maxMaturityItems %d, W %d", maxMaturityItems, common.MinNumberOfBlocksInStake)
 	}
 }
 
@@ -553,8 +630,13 @@ func TestKeyBuildersAreInjectiveAndSorted(t *testing.T) {
 	if !reflect.DeepEqual(lengths, want) {
 		t.Fatalf("key lengths %v, want %v", lengths, want)
 	}
-	if !bytes.Equal(KeyDelegated(255), []byte{255}) || !bytes.Equal(IndexValue, []byte{1}) {
+	if !bytes.Equal(KeyDelegated(255), []byte{255}) || !bytes.Equal(IndexValue(), []byte{1}) {
 		t.Fatal("KeyDelegated(255) or IndexValue")
+	}
+	iv := IndexValue()
+	iv[0] = 9
+	if IndexValue()[0] != 1 {
+		t.Fatal("IndexValue is shared and mutable")
 	}
 	if k := KeyStakingEntry(7, [20]byte{1, 2}); k[0] != 7 || k[1] != 1 || k[2] != 2 {
 		t.Fatalf("KeyStakingEntry layout %x", k)

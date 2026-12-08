@@ -49,8 +49,9 @@ const (
 	TypePacingExpiryIndex      byte = 0x84 // key lastStakeHeight(u64be) + id(1) + staker(20)
 )
 
-// IndexValue is the value of every index record (types 0x80..0x84).
-var IndexValue = []byte{0x01}
+// IndexValue is the value of every index record (types 0x80..0x84): a fresh
+// slice each call, so no caller can change it for another.
+func IndexValue() []byte { return []byte{0x01} }
 
 // NativeTypeNames names the committed record types (for the protocol
 // constants list).
@@ -69,8 +70,8 @@ func NativeTypeNames() map[byte]string {
 
 // maxMaturityItems bounds the deposit list of an entry and the unmaturing
 // schedule of a delegated record: the heights h-W..h of the last maturity cut,
-// W = common.MinNumberOfBlocksInStake = 36 (design 4.2).
-const maxMaturityItems = 37
+// W = common.MinNumberOfBlocksInStake = 36, so 37 (design 4.2).
+var maxMaturityItems = int(common.MinNumberOfBlocksInStake) + 1
 
 // Account record mask bits (design 2.2); bits 5-7 are zero.
 const (
@@ -138,6 +139,20 @@ type SupplyTotals struct{ Balances, Staked, Rewards int64 }
 
 // Counters is the node-local record 0x40 of an address.
 type Counters struct{ Sent, Received, StakeEvents int64 }
+
+// EncodeBug is the panic value of an encoder given a value its decoder would
+// refuse: a caller bug (no rule may produce the value), never a storage fault
+// and never written.
+type EncodeBug struct {
+	Record string // the record kind
+	Err    error  // the refusal
+}
+
+func (e EncodeBug) Error() string {
+	return fmt.Sprintf("encoding an invalid native %s record (a caller bug): %v", e.Record, e.Err)
+}
+
+func (e EncodeBug) Unwrap() error { return e.Err }
 
 // ---- writer ----
 
@@ -277,7 +292,20 @@ func decodeError(what string, err error) error {
 }
 
 func encodePanic(what string, err error) {
-	panic(fmt.Sprintf("encoding an invalid native %s record (a caller bug): %v", what, err))
+	panic(EncodeBug{Record: what, Err: err})
+}
+
+// nonNegative refuses the first negative of the named i64 fields: every i64
+// field of a native record is >= 0 (the value domain, ruling R18), so a
+// corrupt value surfaces as a decode error, never as a negative reaching a
+// rule or a key builder.
+func nonNegative(fields ...any) error {
+	for i := 0; i+1 < len(fields); i += 2 {
+		if v := fields[i+1].(int64); v < 0 {
+			return fmt.Errorf("%s is %d (fields are >= 0)", fields[i].(string), v)
+		}
+	}
+	return nil
 }
 
 // ---- shared rules ----
@@ -329,6 +357,16 @@ func accountMask(a Account) byte {
 	return m
 }
 
+// accountRefusal: the value domain of a non-default account.
+func accountRefusal(a Account) error {
+	if len(a.MultiSignAddresses) > math.MaxUint8 || len(a.PendingMultiSignAddresses) > math.MaxUint8 {
+		return errors.New("more than 255 multisig signers")
+	}
+	return nonNegative("balance", a.Balance, "transaction delay", a.TransactionDelay,
+		"recovery pending height", a.RecoveryPendingHeight, "pending transaction delay", a.PendingTransactionDelay,
+		"policy pending height", a.PolicyPendingHeight)
+}
+
 // EncodeAccount encodes record 0x01 (design 2.2): mask u8 || balance i64,
 // then the groups of the set bits in bit order. Address (the key), the
 // transport slices and the history counters are not encoded. nil for the
@@ -338,8 +376,8 @@ func EncodeAccount(a Account) []byte {
 	if m == 0 && a.Balance == 0 {
 		return nil
 	}
-	if len(a.MultiSignAddresses) > math.MaxUint8 || len(a.PendingMultiSignAddresses) > math.MaxUint8 {
-		encodePanic("account", fmt.Errorf("more than 255 multisig signers"))
+	if err := accountRefusal(a); err != nil {
+		encodePanic("account", err)
 	}
 	w := recWriter{b: make([]byte, 0, 9)}
 	w.u8(m)
@@ -415,15 +453,21 @@ func DecodeAccount(addr [common.AddressLength]byte, b []byte) (Account, error) {
 	if m == 0 && a.Balance == 0 {
 		return Account{}, decodeError("account", errors.New("the default account is stored"))
 	}
+	if err := accountRefusal(a); err != nil {
+		return Account{}, decodeError("account", err)
+	}
 	return a, nil
 }
 
 // ---- 0x02 recovery bind ----
 
 // EncodeRecoveryBind encodes record 0x02: identity addr || payload(32) ||
-// height i64 (60 bytes). A bind is never default (2.3): it exists from its
-// bind transaction to its reveal or expiry.
+// height i64 (60 bytes), height >= 1. A bind is never default (2.3): it
+// exists from its bind transaction to its reveal or expiry.
 func EncodeRecoveryBind(b RecoveryBind) []byte {
+	if err := bindRefusal(b); err != nil {
+		encodePanic("recovery bind", err)
+	}
 	w := recWriter{b: make([]byte, 0, 60)}
 	w.raw(b.Identity[:])
 	w.raw(b.Payload[:])
@@ -431,11 +475,21 @@ func EncodeRecoveryBind(b RecoveryBind) []byte {
 	return w.b
 }
 
+func bindRefusal(b RecoveryBind) error {
+	if b.Height < 1 {
+		return fmt.Errorf("bind height %d (a bind is made in a block >= 1)", b.Height)
+	}
+	return nil
+}
+
 // DecodeRecoveryBind decodes record 0x02.
 func DecodeRecoveryBind(b []byte) (RecoveryBind, error) {
 	r := recReader{b: b}
 	v := RecoveryBind{Identity: r.addr(), Payload: r.hash32(), Height: r.i64()}
 	if err := r.done(); err != nil {
+		return RecoveryBind{}, decodeError("recovery bind", err)
+	}
+	if err := bindRefusal(v); err != nil {
 		return RecoveryBind{}, decodeError("recovery bind", err)
 	}
 	return v, nil
@@ -449,14 +503,26 @@ func delegatedIsDefault(d Delegated) bool {
 		d.RandCommitHeight == 0 && d.Acc.IsZero() && d.Rem.IsZero() && d.Unsettled == 0 && len(d.Schedule) == 0
 }
 
+// delegatedRefusal: the value domain of a non-default delegated record.
+func delegatedRefusal(d Delegated) error {
+	if err := nonNegative("total", d.Total, "stakeChangedAt", d.StakeChangedAt, "pendingSince", d.PendingSince,
+		"randCommitHeight", d.RandCommitHeight, "unsettled", d.Unsettled); err != nil {
+		return err
+	}
+	if err := heightAmountsRefusal(d.Schedule); err != nil {
+		return fmt.Errorf("schedule: %w", err)
+	}
+	return nil
+}
+
 // EncodeDelegated encodes record 0x03 (150 bytes + 16 per schedule item); nil
 // for the default record.
 func EncodeDelegated(d Delegated) []byte {
 	if delegatedIsDefault(d) {
 		return nil
 	}
-	if err := heightAmountsRefusal(d.Schedule); err != nil {
-		encodePanic("delegated", fmt.Errorf("schedule: %w", err))
+	if err := delegatedRefusal(d); err != nil {
+		encodePanic("delegated", err)
 	}
 	w := recWriter{b: make([]byte, 0, 150+heightAmountLen*len(d.Schedule))}
 	w.i64(d.Total)
@@ -493,11 +559,11 @@ func DecodeDelegated(b []byte) (Delegated, error) {
 	if err := r.done(); err != nil {
 		return Delegated{}, decodeError("delegated", err)
 	}
-	if err := heightAmountsRefusal(d.Schedule); err != nil {
-		return Delegated{}, decodeError("delegated", fmt.Errorf("schedule: %w", err))
-	}
 	if delegatedIsDefault(d) {
 		return Delegated{}, decodeError("delegated", errors.New("the default record is stored"))
+	}
+	if err := delegatedRefusal(d); err != nil {
+		return Delegated{}, decodeError("delegated", err)
 	}
 	return d, nil
 }
@@ -511,8 +577,13 @@ func entryIsDefault(e StakingEntry) bool {
 
 // entryRefusal: the canonical form of a non-default entry.
 func entryRefusal(e StakingEntry) error {
-	if e.Stake == 0 && (!e.AccPaid.IsZero() || e.Operational || e.OperationalSince != 0 || len(e.Deposits) > 0) {
-		return errors.New("an entry without stake has accPaid, the operational flag, operationalSince or deposits")
+	if err := nonNegative("stake", e.Stake, "rewards", e.Rewards, "lastStakeHeight", e.LastStakeHeight,
+		"operationalSince", e.OperationalSince); err != nil {
+		return err
+	}
+	if e.Stake == 0 && (!e.AccPaid.IsZero() || e.Operational || e.OperationalSince != 0 || len(e.Deposits) > 0 ||
+		len(e.Locks) > 0) {
+		return errors.New("an entry without stake has accPaid, the operational flag, operationalSince, locks or deposits")
 	}
 	if uint64(len(e.Locks)) > math.MaxUint32 {
 		return fmt.Errorf("%d locks", len(e.Locks))
@@ -520,6 +591,12 @@ func entryRefusal(e StakingEntry) error {
 	for i, l := range e.Locks {
 		if l.Amount <= 0 {
 			return fmt.Errorf("lock %d has amount %d (amounts are > 0)", i, l.Amount)
+		}
+		if l.Release < 0 || l.Release > l.Amount {
+			return fmt.Errorf("lock %d releases %d of %d a block (0 <= release <= amount)", i, l.Release, l.Amount)
+		}
+		if l.InitBlock < 0 {
+			return fmt.Errorf("lock %d made at height %d", i, l.InitBlock)
 		}
 		if l.Slots&^lockSlotBits != 0 {
 			return fmt.Errorf("lock %d has slot mask %#x", i, l.Slots)
@@ -598,9 +675,12 @@ func DecodeStakingEntry(staker [common.AddressLength]byte, b []byte) (StakingEnt
 
 // ---- fixed-size records: 0x05 pool, 0x06 share, 0x07 totals, 0x40 counters ----
 
-func encodeThree(a, b, c int64) []byte {
+func encodeThree(what string, a, b, c int64) []byte {
 	if a == 0 && b == 0 && c == 0 {
 		return nil
+	}
+	if a < 0 || b < 0 || c < 0 {
+		encodePanic(what, fmt.Errorf("a negative field (%d, %d, %d; fields are >= 0)", a, b, c))
 	}
 	w := recWriter{b: make([]byte, 0, 24)}
 	w.i64(a)
@@ -618,12 +698,17 @@ func decodeThree(what string, b []byte) (x, y, z int64, err error) {
 	if x == 0 && y == 0 && z == 0 {
 		return 0, 0, 0, decodeError(what, errors.New("the default record is stored"))
 	}
+	if x < 0 || y < 0 || z < 0 {
+		return 0, 0, 0, decodeError(what, fmt.Errorf("a negative field (%d, %d, %d; fields are >= 0)", x, y, z))
+	}
 	return x, y, z, nil
 }
 
 // EncodePool encodes record 0x05: coinPool i64 || tokenPool i64 ||
-// totalShares i64; nil when all are zero.
-func EncodePool(p Pool) []byte { return encodeThree(p.CoinPool, p.TokenPool, p.TotalShares) }
+// totalShares i64, each >= 0; nil when all are zero.
+func EncodePool(p Pool) []byte {
+	return encodeThree("dex pool", p.CoinPool, p.TokenPool, p.TotalShares)
+}
 
 // DecodePool decodes record 0x05.
 func DecodePool(b []byte) (Pool, error) {
@@ -657,7 +742,9 @@ func DecodeShares(b []byte) (int64, error) {
 
 // EncodeSupplyTotals encodes record 0x07: balances i64 || staked i64 ||
 // rewards i64; nil when all are zero.
-func EncodeSupplyTotals(s SupplyTotals) []byte { return encodeThree(s.Balances, s.Staked, s.Rewards) }
+func EncodeSupplyTotals(s SupplyTotals) []byte {
+	return encodeThree("supply totals", s.Balances, s.Staked, s.Rewards)
+}
 
 // DecodeSupplyTotals decodes record 0x07.
 func DecodeSupplyTotals(b []byte) (SupplyTotals, error) {
@@ -667,7 +754,9 @@ func DecodeSupplyTotals(b []byte) (SupplyTotals, error) {
 
 // EncodeCounters encodes the node-local record 0x40: sent i64 || received
 // i64 || stakeEvents i64; nil when all are zero.
-func EncodeCounters(c Counters) []byte { return encodeThree(c.Sent, c.Received, c.StakeEvents) }
+func EncodeCounters(c Counters) []byte {
+	return encodeThree("history counters", c.Sent, c.Received, c.StakeEvents)
+}
 
 // DecodeCounters decodes record 0x40.
 func DecodeCounters(b []byte) (Counters, error) {
