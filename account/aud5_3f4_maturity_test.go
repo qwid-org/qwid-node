@@ -183,9 +183,6 @@ func runMaturityHistory(t *testing.T, seed int64) {
 	r := rand.New(rand.NewSource(seed))
 	initTestStakingAccounts()
 	ResetOperatorTriggers()
-	AccountsRWMutex.Lock()
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
-	AccountsRWMutex.Unlock()
 	m := newMaturityMirror()
 	ids := []int{1 + r.Intn(3), 4 + r.Intn(3)}
 	stakers := make([]common.Address, 4)
@@ -273,8 +270,7 @@ func runMaturityHistory(t *testing.T, seed int64) {
 func TestMaturedScheduleEqualsWindowDeposits(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	saved, savedAcc := StakingAccounts, Accounts
-	defer func() { StakingAccounts, Accounts = saved, savedAcc }()
+	defer SnapshotStateForTest()()
 	for seed := int64(1); seed <= 300; seed++ {
 		runMaturityHistory(t, seed)
 	}
@@ -312,11 +308,9 @@ func TestMaturityBytesIndependentOfReadHeight(t *testing.T) {
 func TestStakeZeroDropsDeposits(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	saved, savedAcc := StakingAccounts, Accounts
-	defer func() { StakingAccounts, Accounts = saved, savedAcc }()
+	defer SnapshotStateForTest()()
 	initTestStakingAccounts()
 	ResetOperatorTriggers()
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
 	m := newMaturityMirror()
 	a, b := maturityAddr(1), maturityAddr(2)
 	const n = 7

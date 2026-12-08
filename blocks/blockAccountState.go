@@ -36,28 +36,12 @@ func AddBalance(address [common.AddressLength]byte, addedAmount int64) error {
 }
 
 func GetSupplyInAccounts() int64 {
-	sum := int64(0)
-	account.AccountsRWMutex.RLock()
-	defer account.AccountsRWMutex.RUnlock()
-	for _, acc := range account.Accounts.AllAccounts {
-		sum += acc.Balance
-	}
-	return sum
+	return account.Totals().Balances
 }
 
 func GetSupplyInStakedAccounts() (int64, int64) {
-	sumStaked := int64(0)
-	sumRewards := int64(0)
-	account.StakingRWMutex.RLock()
-	defer account.StakingRWMutex.RUnlock()
-
-	for _, delAcc := range account.StakingAccounts {
-		for _, acc := range delAcc.AllStakingAccounts {
-			sumStaked += acc.StakedBalance
-			sumRewards += acc.StakingRewards
-		}
-	}
-	return sumStaked, sumRewards
+	t := account.Totals()
+	return t.Staked, t.Rewards
 }
 
 // SupplyDeltaAfter is the per-height supply invariant on the live state after

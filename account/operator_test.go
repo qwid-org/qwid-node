@@ -70,9 +70,7 @@ func (c *opChain) lockFor(owner, payer common.Address, amount int64) func(int64)
 
 func (c *opChain) wantStored(op, pending common.Address, since int64) {
 	c.t.Helper()
-	StakingRWMutex.RLock()
-	got := StakingAccounts[c.n]
-	StakingRWMutex.RUnlock()
+	got := GetDelegated(c.n)
 	if got.Operator != op.ByteValue || got.PendingOperator != pending.ByteValue || got.PendingSince != since {
 		c.t.Fatalf("stored operator %x pending %x since %d, want %x pending %x since %d",
 			got.Operator[:2], got.PendingOperator[:2], got.PendingSince, op.ByteValue[:2], pending.ByteValue[:2], since)
@@ -372,9 +370,7 @@ func TestOperatorAtGenesisIsImmediate(t *testing.T) {
 	c := newOpChain(t)
 	a, b := opAddr(1), opAddr(2)
 	put := func(x common.Address, amount int64) {
-		StakingAccounts[c.n].AllStakingAccounts[x.ByteValue] = StakingAccount{
-			StakedBalance: amount, OperationalAccount: true, Address: x.ByteValue,
-		}
+		SetStakingEntryForTest(c.n, StakingEntry{Staker: x.ByteValue, Stake: amount, Operational: true})
 	}
 	put(a, big)
 	RecordOperatorCandidate(c.n, 0)
@@ -414,7 +410,7 @@ func TestOperatorFirstOneWaitsWhenOthersHoldStake(t *testing.T) {
 func TestOperatorGenesisWithoutOperatorThenACandidate(t *testing.T) {
 	c := newOpChain(t)
 	d, a := opAddr(4), opAddr(1)
-	StakingAccounts[c.n].AllStakingAccounts[d.ByteValue] = StakingAccount{StakedBalance: 3 * big, Address: d.ByteValue}
+	SetStakingEntryForTest(c.n, StakingEntry{Staker: d.ByteValue, Stake: 3 * big})
 	RecordOperatorCandidate(c.n, 0)
 	c.wantStored(noOp, noOp, 0)
 	c.block(100, c.stake(a, big, true))

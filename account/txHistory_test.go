@@ -29,15 +29,9 @@ func withHistoryTempDB(t *testing.T) {
 // withFreshAccounts swaps the global account map and restores it afterwards.
 func withFreshAccounts(t *testing.T) {
 	t.Helper()
-	AccountsRWMutex.Lock()
-	saved := Accounts
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
-	AccountsRWMutex.Unlock()
-	t.Cleanup(func() {
-		AccountsRWMutex.Lock()
-		Accounts = saved
-		AccountsRWMutex.Unlock()
-	})
+	restore := SnapshotStateForTest()
+	ResetStateForTest()
+	t.Cleanup(restore)
 }
 
 func hashOf(b byte) common.Hash {
@@ -96,16 +90,14 @@ func TestMigrationMovesListsToIndex(t *testing.T) {
 	withFreshAccounts(t)
 
 	addr := [common.AddressLength]byte{0xBB}
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts[addr] = Account{
+	SetAccountForTest(Account{
 		Address:               addr,
 		Balance:               5,
 		TransactionsSender:    []common.Hash{hashOf(1), hashOf(2), hashOf(3)},
 		TransactionsRecipient: []common.Hash{hashOf(4)},
 		SentCount:             3,
 		ReceivedCount:         1,
-	}
-	AccountsRWMutex.Unlock()
+	})
 
 	// Store writes the lists (pre-index shape), then LoadAccounts migrates.
 	if err := StoreAccounts(11); err != nil {
@@ -156,20 +148,16 @@ func TestHistoryRollbackByCounter(t *testing.T) {
 	withFreshAccounts(t)
 
 	addr := [common.AddressLength]byte{0xCC}
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts[addr] = Account{Address: addr}
-	AccountsRWMutex.Unlock()
+	SetAccountForTest(Account{Address: addr})
 
 	AddTransactionsSender(addr, hashOf(1))
 	AddTransactionsSender(addr, hashOf(2))
 	AddTransactionsSender(addr, hashOf(3))
 
 	// Rewind: the snapshot restored a counter of 1.
-	AccountsRWMutex.Lock()
-	acc := Accounts.AllAccounts[addr]
+	acc := GetAccount(addr, 0)
 	acc.SentCount = 1
-	Accounts.AllAccounts[addr] = acc
-	AccountsRWMutex.Unlock()
+	SetAccountForTest(acc)
 
 	if got := GetTxHistorySent(addr, 0); len(got) != 1 || got[0] != hashOf(1) {
 		t.Fatalf("after the rewind the visible history = %v, expected entry 1 only", got)

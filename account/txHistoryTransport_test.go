@@ -29,9 +29,7 @@ func TestWithTxHistoryFillsTransportSlices(t *testing.T) {
 	AddTransactionsSender(addr, hashOf(2))
 	AddTransactionsRecipient(addr, hashOf(3))
 
-	AccountsRWMutex.RLock()
-	acc := Accounts.AllAccounts[addr]
-	AccountsRWMutex.RUnlock()
+	acc := GetAccount(addr, 0)
 
 	// Straight out of the state map the lists are empty: the history is in the
 	// index, not in the account.
@@ -67,9 +65,7 @@ func TestWithTxHistoryCapsToLastN(t *testing.T) {
 		AddTransactionsSender(addr, hashOf(i))
 	}
 
-	AccountsRWMutex.RLock()
-	acc := Accounts.AllAccounts[addr]
-	AccountsRWMutex.RUnlock()
+	acc := GetAccount(addr, 0)
 
 	filled := WithTxHistory(acc, addr, 2)
 
@@ -117,9 +113,7 @@ func TestWithTxHistoryMatchesTheSnapshotCounters(t *testing.T) {
 		AddTransactionsSender(addr, hashOf(i))
 		AddTransactionsRecipient(addr, hashOf(i+100))
 	}
-	AccountsRWMutex.RLock()
-	snapshot := Accounts.AllAccounts[addr]
-	AccountsRWMutex.RUnlock()
+	snapshot := GetAccount(addr, 0)
 
 	// A block applied after the snapshot was taken.
 	AddTransactionsSender(addr, hashOf(4))

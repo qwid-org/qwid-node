@@ -13,15 +13,9 @@ import (
 
 func withFreshDex(t *testing.T) {
 	t.Helper()
-	DexRWMutex.Lock()
-	saved := DexAccounts
-	DexAccounts = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
-	DexRWMutex.Unlock()
-	t.Cleanup(func() {
-		DexRWMutex.Lock()
-		DexAccounts = saved
-		DexRWMutex.Unlock()
-	})
+	restore := SnapshotStateForTest()
+	ResetStateForTest()
+	t.Cleanup(restore)
 }
 
 func dexAddr(marker byte) common.Address {

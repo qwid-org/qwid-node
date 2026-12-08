@@ -21,12 +21,11 @@ func policyAddr(b byte) [common.AddressLength]byte {
 // freshPolicyAccounts installs a new account map holding plain accounts
 // for the given markers.
 func freshPolicyAccounts(markers ...byte) {
-	all := map[[common.AddressLength]byte]Account{}
+	ResetStateForTest()
 	for _, m := range markers {
 		a := policyAddr(m)
-		all[a] = Account{Address: a, Balance: 1000}
+		SetAccountForTest(Account{Address: a, Balance: 1000})
 	}
-	Accounts = AccountsType{AllAccounts: all}
 }
 
 func accountOf(t *testing.T, a [common.AddressLength]byte) Account {
@@ -264,7 +263,8 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	if accountOf(t, policyAddr(2)).PolicyInForce() {
 		t.Fatal("a policy from after the snapshot took force")
 	}
-	// A map assigned directly (tests, start-up) is indexed too.
+	// A map assigned directly (tests, start-up) is indexed too. This section
+	// stays on the map: it tests the index's detection of a replaced map.
 	freshPolicyAccounts(5)
 	acc := accountOf(t, policyAddr(5))
 	acc.PendingTransactionDelay, acc.PolicyPendingHeight = 7, 9

@@ -175,11 +175,7 @@ func TestModifyAccountToEscrow(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize accounts map
-	AccountsRWMutex.Lock()
-	if Accounts.AllAccounts == nil {
-		Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	}
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("modify to escrow with valid delay", func(t *testing.T) {
 		addr := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
@@ -236,11 +232,7 @@ func TestModifyAccountToMultiSign(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize accounts map
-	AccountsRWMutex.Lock()
-	if Accounts.AllAccounts == nil {
-		Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	}
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("modify to multisig with valid params", func(t *testing.T) {
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
@@ -305,9 +297,7 @@ func TestSetAccountByAddressBytes(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize accounts map
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("create new account", func(t *testing.T) {
 		addr := []byte{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29}
@@ -322,12 +312,10 @@ func TestSetAccountByAddressBytes(t *testing.T) {
 		addr := [common.AddressLength]byte{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30}
 
 		// Create account first
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Balance: 5000,
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
 		acc := SetAccountByAddressBytes(addr[:])
 		assert.Equal(t, int64(5000), acc.Balance)

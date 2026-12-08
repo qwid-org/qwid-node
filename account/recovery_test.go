@@ -88,18 +88,17 @@ func TestConsumeIsImmediate(t *testing.T) {
 
 func TestVoidDropsOnlyUnmatured(t *testing.T) {
 	young, old := c(0x10), c(0x20)
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{
-		young: {Address: young, SparePendingCommit: c(3), RecoveryPendingCommit: c(1), RecoveryPendingHeight: 1000},
-		old:   {Address: old, SparePendingCommit: c(4), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 1000 - D},
-	}}
+	ResetStateForTest()
+	SetAccountForTest(Account{Address: young, SparePendingCommit: c(3), RecoveryPendingCommit: c(1), RecoveryPendingHeight: 1000})
+	SetAccountForTest(Account{Address: old, SparePendingCommit: c(4), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 1000 - D})
 	if n := VoidPendingRecoveryCommits(1000); n != 1 {
 		t.Fatalf("voided %d, want 1", n)
 	}
-	y := Accounts.AllAccounts[young]
+	y := GetAccount(young, 0)
 	if y.EffectiveSpareCommit(1000+D) != z() || y.EffectiveRecoveryCommit(1000+D) != z() {
 		t.Fatal("unmatured commitments survived a scheme break")
 	}
-	if Accounts.AllAccounts[old].SpareCommit != c(4) || Accounts.AllAccounts[old].RecoveryCommit != c(2) {
+	if GetAccount(old, 0).SpareCommit != c(4) || GetAccount(old, 0).RecoveryCommit != c(2) {
 		t.Fatal("matured commitments were not promoted")
 	}
 }
@@ -118,7 +117,7 @@ func TestCommitFieldsRoundTrip(t *testing.T) {
 }
 
 func TestFirstBindWins(t *testing.T) {
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
+	ResetStateForTest()
 	k := [32]byte{1}
 	if !AddRecoveryBind(k, RecoveryBind{Identity: c(1), Payload: [32]byte{7}, Height: 10}) {
 		t.Fatal("first bind refused")
@@ -133,7 +132,7 @@ func TestFirstBindWins(t *testing.T) {
 }
 
 func TestPruneDropsExpiredBinds(t *testing.T) {
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
+	ResetStateForTest()
 	AddRecoveryBind([32]byte{1}, RecoveryBind{Height: 100})
 	AddRecoveryBind([32]byte{2}, RecoveryBind{Height: 200})
 	if n := PruneRecoveryBinds(100 + common.RecoveryBindExpiryBlocks + 1); n != 1 {
@@ -196,11 +195,12 @@ func TestOpeningSpareIsInForceAndRecoveryPending(t *testing.T) {
 	// A break before maturity voids C, never the spare.
 	addr := c(0x30)
 	a.Address = addr
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{addr: a}}
+	ResetStateForTest()
+	SetAccountForTest(a)
 	if n := VoidPendingRecoveryCommits(100 + 5); n != 1 {
 		t.Fatalf("voided %d, want 1", n)
 	}
-	b := Accounts.AllAccounts[addr]
+	b := GetAccount(addr, 0)
 	if b.SpareCommit != c(7) || b.EffectiveSpareCommit(100+D) != c(7) || b.EffectiveRecoveryCommit(100+D) != z() {
 		t.Fatalf("after the break: spare %x recovery %x", b.EffectiveSpareCommit(100+D), b.EffectiveRecoveryCommit(100+D))
 	}

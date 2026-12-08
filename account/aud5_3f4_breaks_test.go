@@ -156,12 +156,10 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 	for i := range addrs {
 		addrs[i] = breakAddr(run, i)
 	}
-	AccountsRWMutex.Lock()
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
+	ResetStateForTest()
 	for _, a := range addrs {
-		Accounts.AllAccounts[a] = Account{Address: a, Balance: 1}
+		SetAccountForTest(Account{Address: a, Balance: 1})
 	}
-	AccountsRWMutex.Unlock()
 	stored := map[[common.AddressLength]byte]Account{}
 	for _, a := range addrs {
 		stored[a] = Account{Address: a, Balance: 1}
@@ -243,10 +241,8 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 		done = h
 	}
 	compare := func(h int64, where string) {
-		AccountsRWMutex.RLock()
-		defer AccountsRWMutex.RUnlock()
 		for _, a := range addrs {
-			eager := snapshotOf(Accounts.AllAccounts[a], h+1)
+			eager := snapshotOf(GetAccount(a, 0), h+1)
 			lazy := snapshotOf(NormaliseAccount(stored[a], breaks, h+1), h+1)
 			if !reflect.DeepEqual(eager, lazy) {
 				t.Fatalf("run %d, %s after block %d (breaks %v): account %x\n eager %+v\n lazy  %+v\n stored %+v",
@@ -280,9 +276,7 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 			if ev.op == 1 {
 				// an opening needs an identity without commitments as of
 				// the parent (OpensAccount): never applied otherwise
-				AccountsRWMutex.RLock()
-				has := Accounts.AllAccounts[a].HasCommitments()
-				AccountsRWMutex.RUnlock()
+				has := GetAccount(a, 0).HasCommitments()
 				if has != NormaliseAccount(stored[a], breaks, h).HasCommitments() {
 					t.Fatalf("run %d: HasCommitments differs at %d", run, h)
 				}
@@ -314,12 +308,8 @@ func runBreakScenario(t *testing.T, run int, r *rand.Rand, nAccounts int) {
 func TestLazyBreakVoidEqualsEagerWalk(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	saved := Accounts
-	defer func() {
-		AccountsRWMutex.Lock()
-		Accounts = saved
-		AccountsRWMutex.Unlock()
-	}()
+	restore := SnapshotStateForTest()
+	defer restore()
 	r := rand.New(rand.NewSource(8))
 	total := 0
 	for run := 0; total < 500; run++ {

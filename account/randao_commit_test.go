@@ -105,9 +105,7 @@ func TestRestartPendingOperatorChanges(t *testing.T) {
 	c.wantAt(brk+1, a)
 	c.wantAt(brk+opD, b)
 	// An account without a pending change is left alone.
-	StakingRWMutex.RLock()
-	other := StakingAccounts[c.n+1]
-	StakingRWMutex.RUnlock()
+	other := GetDelegated(c.n + 1)
 	if other.PendingSince != 0 {
 		t.Fatal("a pending change appeared in an account that had none")
 	}
@@ -130,9 +128,7 @@ func TestOperatorFirstOneAtOnceJudgedOnTheParent(t *testing.T) {
 	} {
 		c := newOpChain(t)
 		c.block(100, order(c)...)
-		StakingRWMutex.RLock()
-		got := StakingAccounts[c.n]
-		StakingRWMutex.RUnlock()
+		got := GetDelegated(c.n)
 		if got.Operator != a.ByteValue || got.PendingSince != 0 {
 			t.Fatalf("%s: operator %x pending since %d, want the candidate at once", name, got.Operator[:1], got.PendingSince)
 		}

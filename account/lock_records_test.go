@@ -25,7 +25,7 @@ func addrOf(a [common.AddressLength]byte) common.Address {
 // overflowed int64 for a large fast lock and read as locked again.
 func TestLockedRemainderSaturates(t *testing.T) {
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner := lockAddr(0x61)
 	sa := StakingAccount{
 		StakedBalance:   1e15,
@@ -38,9 +38,8 @@ func TestLockedRemainderSaturates(t *testing.T) {
 	if got := sa.LockedRemainder(0, 1e4); got != 0 {
 		t.Fatalf("LockedRemainder(age 1e4) = %d, want 0", got)
 	}
-	StakingRWMutex.Lock()
-	StakingAccounts[3].AllStakingAccounts[owner] = sa
-	StakingRWMutex.Unlock()
+	SetStakingEntryForTest(3, StakingEntry{Staker: owner, Stake: 1e15,
+		Locks: []Lock{{Amount: 1e15, Release: 1e15, InitBlock: 0, Sender: owner}}})
 	locked, err := GetLockedAmount(owner[:], 1e4, 3)
 	if err != nil || locked != 0 {
 		t.Fatalf("GetLockedAmount at age 1e4 = %d, %v; want 0", locked, err)
@@ -125,7 +124,7 @@ func TestOwnStakeLeavesOutThirdPartyLocks(t *testing.T) {
 // address with no staking entry yet works.
 func TestLocksRecordSenderAndSlots(t *testing.T) {
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner, payer := lockAddr(0x64), lockAddr(0x65)
 	amount := common.MinStakingUser
 	if err := StakeLockedFor(owner[:], amount, 120, 2, 4, amount, amount, addrOf(payer), 2); err != nil {
@@ -155,7 +154,7 @@ func TestLocksRecordSenderAndSlots(t *testing.T) {
 // The apply pass refuses a lock without a schedule, as Verify does.
 func TestStakeRefusesLockWithoutSchedule(t *testing.T) {
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner, payer := lockAddr(0x66), lockAddr(0x67)
 	if err := StakeLockedFor(owner[:], 1000, 120, 2, 4, 1000, 0, addrOf(payer), 1); err == nil {
 		t.Fatal("a lock that never releases applied")
@@ -168,21 +167,13 @@ func TestStakeRefusesLockWithoutSchedule(t *testing.T) {
 // Unstaking removes released locks from all five parallel slices together.
 func TestUnstakeKeepsLockRecordsParallel(t *testing.T) {
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner, other := lockAddr(0x68), lockAddr(0x69)
-	sa := StakingAccount{
-		StakedBalance:   1000,
-		LockedAmount:    []int64{10, 900, 10},
-		ReleasePerBlock: []int64{10, 1, 10},
-		LockedInitBlock: []int64{0, 0, 0},
-		LockSender:      []common.Address{addrOf(owner), addrOf(other), addrOf(owner)},
-		LockSlots:       []byte{1, 2, 3},
-		StakingDetails:  map[int64][]StakingDetail{},
-		Address:         owner,
-	}
-	StakingRWMutex.Lock()
-	StakingAccounts[22].AllStakingAccounts[owner] = sa
-	StakingRWMutex.Unlock()
+	SetStakingEntryForTest(22, StakingEntry{Staker: owner, Stake: 1000, Locks: []Lock{
+		{Amount: 10, Release: 10, InitBlock: 0, Sender: owner, Slots: 1},
+		{Amount: 900, Release: 1, InitBlock: 0, Sender: other, Slots: 2},
+		{Amount: 10, Release: 10, InitBlock: 0, Sender: owner, Slots: 3},
+	}})
 	h := common.MinNumberOfBlocksInStake + 5
 	if err := Unstake(owner[:], -10, h, h, 22); err != nil {
 		t.Fatal(err)

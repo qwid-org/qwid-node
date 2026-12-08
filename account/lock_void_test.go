@@ -22,11 +22,7 @@ func lockVoidFixture(t *testing.T) (o, p common.Address) {
 	initTestStakingAccounts()
 	ResetOperatorTriggers()
 	o, p = opAddr(0x41), opAddr(0x42)
-	AccountsRWMutex.Lock()
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{
-		p.ByteValue: {Address: p.ByteValue, Balance: 1},
-	}}
-	AccountsRWMutex.Unlock()
+	SetAccountForTest(Account{Address: p.ByteValue, Balance: 1})
 	if err := Stake(o.GetBytes(), 2*big, 40, 1040, 9, true); err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +60,8 @@ func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
 	if got := GetBalance(p.ByteValue); got != 1+700_000 {
 		t.Fatalf("sender balance %d, want 1 + the remainder 700000", got)
 	}
+	changedAt := GetDelegated(9).StakeChangedAt
 	StakingRWMutex.RLock()
-	changedAt := StakingAccounts[9].StakeChangedAt
 	marked := operatorTouched[9]
 	StakingRWMutex.RUnlock()
 	if changedAt != 5555 {
@@ -92,9 +88,7 @@ func TestVoidLocksUnlocksOwnLockInPlace(t *testing.T) {
 	if err := StakeLocked(o.GetBytes(), big, L, 2000, 9, false, big, MinLockRelease(big), 2); err != nil {
 		t.Fatal(err)
 	}
-	StakingRWMutex.Lock()
-	StakingAccounts[9].StakeChangedAt = 7
-	StakingRWMutex.Unlock()
+	SetDelegatedForTest(9, func(d *Delegated) { d.StakeChangedAt = 7 })
 	if _, err := VoidLocks(2, L+10, 5555); err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +102,7 @@ func TestVoidLocksUnlocksOwnLockInPlace(t *testing.T) {
 	if got := GetBalance(o.ByteValue); got != 0 {
 		t.Fatalf("an own lock's void paid %d out of the stake", got)
 	}
-	StakingRWMutex.RLock()
-	changedAt := StakingAccounts[9].StakeChangedAt
-	StakingRWMutex.RUnlock()
+	changedAt := GetDelegated(9).StakeChangedAt
 	if changedAt != 7 {
 		t.Fatalf("an own lock's void changed no total but moved StakeChangedAt to %d", changedAt)
 	}
@@ -254,32 +246,18 @@ func TestVoidLocksConservesSupply(t *testing.T) {
 	if n := len(stakingOf(r, 7).LockedAmount); n != 1 {
 		t.Fatalf("r keeps %d locks, want the slot-2 one", n)
 	}
-	StakingRWMutex.RLock()
 	sum := int64(0)
-	for _, sa := range StakingAccounts[9].AllStakingAccounts {
-		sum += sa.StakedBalance
+	for _, e := range AllStakingEntriesForTest(9) {
+		sum += e.Stake
 	}
-	StakingRWMutex.RUnlock()
 	if got := StakedInDelegatedAccount(9); got != sum {
 		t.Fatalf("account total %d, entries %d", got, sum)
 	}
 }
 
 func supplyHeld() int64 {
-	total := int64(0)
-	AccountsRWMutex.RLock()
-	for _, a := range Accounts.AllAccounts {
-		total += a.Balance
-	}
-	AccountsRWMutex.RUnlock()
-	StakingRWMutex.RLock()
-	for n := range StakingAccounts {
-		for _, sa := range StakingAccounts[n].AllStakingAccounts {
-			total += sa.StakedBalance + sa.StakingRewards
-		}
-	}
-	StakingRWMutex.RUnlock()
-	return total
+	t := Totals()
+	return t.Balances + t.Staked + t.Rewards
 }
 
 // The void is a trigger for the operator recording (spec section 1): a

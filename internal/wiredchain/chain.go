@@ -148,19 +148,11 @@ func New(t *testing.T) *Chain {
 	blocks.InitStateDB()
 
 	c := &Chain{Op: NewKey(t), X: NewKey(t), txs: map[common.Hash]transactionsDefinition.Transaction{}}
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = map[[common.AddressLength]byte]account.Account{
-		c.X.Addr.ByteValue: {Address: c.X.Addr.ByteValue, Balance: 1_000_000_000_000,
-			SpareCommit: [common.AddressLength]byte{0x5A, 0x5A}},
-		c.Op.Addr.ByteValue: {Address: c.Op.Addr.ByteValue, Balance: 2 * common.MinStakingForNode},
-	}
-	account.AccountsRWMutex.Unlock()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.BumpStakingGeneration()
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: c.X.Addr.ByteValue, Balance: 1_000_000_000_000,
+		SpareCommit: [common.AddressLength]byte{0x5A, 0x5A}})
+	account.SetAccountForTest(account.Account{Address: c.Op.Addr.ByteValue, Balance: 2 * common.MinStakingForNode})
 	account.ResetOperatorTriggers()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	if err := account.Stake(c.Op.Addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
 		t.Fatal(err)
 	}

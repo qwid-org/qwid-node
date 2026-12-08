@@ -68,17 +68,13 @@ func TestSetBalance(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("set balance for new account", func(t *testing.T) {
 		addr := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 
 		// Create account first
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{Address: addr}
-		AccountsRWMutex.Unlock()
+		SetAccountForTest(Account{Address: addr})
 
 		SetBalance(addr, 5000000)
 		balance := GetBalance(addr)
@@ -88,9 +84,7 @@ func TestSetBalance(t *testing.T) {
 	t.Run("update existing balance", func(t *testing.T) {
 		addr := [common.AddressLength]byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{Address: addr, Balance: 1000}
-		AccountsRWMutex.Unlock()
+		SetAccountForTest(Account{Address: addr, Balance: 1000})
 
 		SetBalance(addr, 10000000)
 		balance := GetBalance(addr)
@@ -103,9 +97,7 @@ func TestSetBalanceSetsAddressForNewAccount(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Reset the map
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	var a [common.AddressLength]byte
 	a[0] = 0x77
@@ -114,9 +106,7 @@ func TestSetBalanceSetsAddressForNewAccount(t *testing.T) {
 
 	assert.Equal(t, int64(123), GetBalance(a))
 
-	AccountsRWMutex.RLock()
-	storedAddr := Accounts.AllAccounts[a].Address
-	AccountsRWMutex.RUnlock()
+	storedAddr := GetAccount(a, 0).Address
 
 	assert.Equal(t, a, storedAddr)
 }
@@ -126,16 +116,12 @@ func TestGetBalance(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("get balance for existing account", func(t *testing.T) {
 		addr := [common.AddressLength]byte{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{Address: addr, Balance: 7500000}
-		AccountsRWMutex.Unlock()
+		SetAccountForTest(Account{Address: addr, Balance: 7500000})
 
 		balance := GetBalance(addr)
 		assert.Equal(t, int64(7500000), balance)
@@ -154,25 +140,19 @@ func TestAddTransactionsSender(t *testing.T) {
 	withHistoryTempDB(t)
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("add transaction to existing account", func(t *testing.T) {
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
 		hash := common.EmptyHash()
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
 		AddTransactionsSender(addr, hash)
 
-		AccountsRWMutex.RLock()
-		acc := Accounts.AllAccounts[addr]
-		AccountsRWMutex.RUnlock()
+		acc := GetAccount(addr, 0)
 
 		// The state carries only the counter; the hash lives in the DB index.
 		assert.Equal(t, int64(1), acc.SentCount)
@@ -183,19 +163,15 @@ func TestAddTransactionsSender(t *testing.T) {
 	t.Run("add multiple transactions", func(t *testing.T) {
 		addr := [common.AddressLength]byte{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
 		for i := 0; i < 5; i++ {
 			AddTransactionsSender(addr, common.EmptyHash())
 		}
 
-		AccountsRWMutex.RLock()
-		acc := Accounts.AllAccounts[addr]
-		AccountsRWMutex.RUnlock()
+		acc := GetAccount(addr, 0)
 
 		assert.Equal(t, int64(5), acc.SentCount)
 		assert.Equal(t, 5, len(GetTxHistorySent(addr, 0)))
@@ -209,25 +185,19 @@ func TestAddTransactionsRecipient(t *testing.T) {
 	withHistoryTempDB(t)
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("add recipient transaction", func(t *testing.T) {
 		addr := [common.AddressLength]byte{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26}
 		hash := common.EmptyHash()
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
 		AddTransactionsRecipient(addr, hash)
 
-		AccountsRWMutex.RLock()
-		acc := Accounts.AllAccounts[addr]
-		AccountsRWMutex.RUnlock()
+		acc := GetAccount(addr, 0)
 
 		assert.Equal(t, int64(1), acc.ReceivedCount)
 		assert.Equal(t, 0, len(acc.TransactionsRecipient))

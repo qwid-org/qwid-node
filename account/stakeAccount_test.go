@@ -9,11 +9,7 @@ import (
 )
 
 func initTestStakingAccounts() {
-	for i := 0; i < 256; i++ {
-		StakingAccounts[i] = StakingAccountsType{
-			AllStakingAccounts: make(map[[20]byte]StakingAccount),
-		}
-	}
+	ResetStateForTest()
 }
 
 func TestStakingAccountMarshalUnmarshal(t *testing.T) {
@@ -188,17 +184,15 @@ func TestUnstakeLockedRemovalIndices(t *testing.T) {
 
 	addr := [20]byte{41, 1, 2, 3}
 	// Three locked entries: two release quickly, one large/slow entry survives.
-	sa := StakingAccount{
-		StakedBalance:   1000,
-		LockedAmount:    []int64{10, 10, 900},
-		ReleasePerBlock: []int64{10, 10, 1},
-		LockedInitBlock: []int64{0, 0, 0},
-		StakingDetails:  map[int64][]StakingDetail{},
-	}
-	copy(sa.Address[:], addr[:])
-	StakingRWMutex.Lock()
-	StakingAccounts[21].AllStakingAccounts[addr] = sa
-	StakingRWMutex.Unlock()
+	SetStakingEntryForTest(21, StakingEntry{
+		Staker: addr,
+		Stake:  1000,
+		Locks: []Lock{
+			{Amount: 10, Release: 10, InitBlock: 0, Sender: addr},
+			{Amount: 10, Release: 10, InitBlock: 0, Sender: addr},
+			{Amount: 900, Release: 1, InitBlock: 0, Sender: addr},
+		},
+	})
 
 	// At height 5, entries 0 and 1 have fully released (10 - 5*10 <= 0); entry 2
 	// still locks 900 - 5*1 = 895.
@@ -402,7 +396,7 @@ func TestIsTop128StakingNode(t *testing.T) {
 
 	// Moving account 129's current stake timestamp earlier puts it ahead of
 	// account 128. This directly exercises the "first wins" tie rule.
-	StakingAccounts[129].StakeChangedAt = 1000
+	SetDelegatedForTest(129, func(d *Delegated) { d.StakeChangedAt = 1000 })
 	assert.True(t, IsTop128StakingNode(129, operator(129), 101))
 	assert.False(t, IsTop128StakingNode(128, operator(128), 101))
 }
