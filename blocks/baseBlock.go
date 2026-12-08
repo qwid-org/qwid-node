@@ -215,9 +215,13 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 		return false
 	}
 	a := bh.OperatorAccount
-	var primary bool
-	sig := bh.Signature.GetBytes()
-	primary = sig[0] == 0
+	// The slot flag is exactly 0 or 1 (stage 3E section 5); wallet.Verify
+	// refuses any other too, but the key is chosen by it first.
+	primary, flagOK := common.SignatureFlag(bh.Signature.GetBytes())
+	if !flagOK {
+		logger.GetLogger().Println("header verify: the signature has no valid slot flag")
+		return false
+	}
 	//logger.GetLogger().Println("a:", a, "primary:", primary)
 	// Select the operator key matching the scheme this header is verified
 	// under: after a scheme change the account carries keys of both the old and

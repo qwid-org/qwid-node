@@ -125,6 +125,13 @@ const (
 
 	MaxCodeSize = 24576 // Maximum bytecode to permit for a contract
 
+	// EIP-3860, a consensus rule of this chain from height 0 and NOT behind
+	// IsShanghai (stage 3E, EVM-09): initcode - a deployment transaction's
+	// OptData, CREATE's and CREATE2's memory slice - is at most
+	// MaxInitCodeSize bytes and costs InitCodeWordGas per 32-byte word.
+	MaxInitCodeSize        = 2 * MaxCodeSize // 49,152
+	InitCodeWordGas uint64 = 2
+
 	// Precompiled contract gas prices
 
 	EcrecoverGas        uint64 = 3000 // Elliptic curve sender recovery gas price
@@ -134,6 +141,16 @@ const (
 	Ripemd160PerWordGas uint64 = 120  // Per-word price for a RIPEMD160 operation
 	IdentityBaseGas     uint64 = 15   // Base price for a data copy operation
 	IdentityPerWordGas  uint64 = 3    // Per-work price for a data copy operation
+
+	// MODEXP (0x05), a consensus rule of this chain from height 0 in every
+	// instruction set (stage 3E, design section 13; modelled on EIP-7883):
+	// gas = max(ModExpMinGas, mc * max(1, adj)), mc = ModExpSmallComplexity
+	// when max(baseLen, modLen) <= 32, else 2 * ceil(maxLen/8)^2; adj =
+	// msb(expHead), plus ModExpLongExponentMultiplier * (expLen - 32) when
+	// expLen > 32. No divisor.
+	ModExpMinGas                 uint64 = 500
+	ModExpSmallComplexity        uint64 = 16
+	ModExpLongExponentMultiplier uint64 = 16
 
 	Bn256AddGasByzantium             uint64 = 500    // Byzantium gas needed for an elliptic curve addition
 	Bn256AddGasIstanbul              uint64 = 150    // Gas needed for an elliptic curve addition

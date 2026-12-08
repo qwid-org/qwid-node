@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -54,7 +55,19 @@ func main() {
 	}
 	sigName, sigName2, err := qtwidgets.SetCurrentEncryptions()
 	if err != nil {
-		widgets.QMessageBox_Information(nil, "Warning", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		text := "error with retrieving current encryption"
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			text = r.Error() // the operator's step (stage 3E section 6)
+		}
+		widgets.QMessageBox_Information(nil, "Warning", text, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+	}
+	if sigName == "" || sigName2 == "" {
+		// The node silent, or this liboqs refused a scheme it named (stage
+		// 3E section 6): load under the wallet file's own schemes, never
+		// under empty names; nothing is signed while refused.
+		if s1, s2, serr := wallet.StoredSchemesOfWallet(0); serr == nil {
+			sigName, sigName2 = s1, s2
+		}
 	}
 	wallet.InitActiveWallet(0, string(password), sigName, sigName2)
 	MainWallet = wallet.GetActiveWallet()
@@ -181,6 +194,12 @@ func sendTransactions(w *wallet.Wallet, total int64) {
 		// everything it signs would be rejected.
 		if _, _, err := qtwidgets.SetCurrentEncryptions(); err != nil {
 			logger.GetLogger().Println("could not refresh encryption config:", err)
+		}
+		// Stage 3E section 6: after a known-answer failure of this liboqs
+		// nothing is signed (wallet.Sign refuses); the tool keeps waiting.
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			logger.GetLogger().Println("not signing:", r)
+			continue
 		}
 		skip, stop := cycleNetworkCheck(clientrpc.EnsureChainTag)
 		if stop != nil {

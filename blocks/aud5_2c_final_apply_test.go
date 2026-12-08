@@ -74,11 +74,18 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The controller's difficulty and the first second from parent's + 10
+	// that wins at it (stage 3E section 4).
+	d, err := NextDifficulty(parent, testTimesFor(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := minedSecond(t, parent, common.GetDelegatedAccountAddress(1), h, parent.GetBlockTimeStamp()+10, d)
 	bl := Block{
 		BaseBlock: BaseBlock{
 			BaseHeader: BaseHeader{
 				PreviousHash:     parent.BlockHash,
-				Difficulty:       1,
+				Difficulty:       d,
 				Height:           h,
 				DelegatedAccount: common.GetDelegatedAccountAddress(1),
 				OperatorAccount:  k.addr,
@@ -87,9 +94,9 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 				Encryption2:      parent.GetHeader().Encryption2,
 				StateRoot:        stateRoot,
 			},
-			BlockTimeStamp:   parent.GetBlockTimeStamp() + 10,
+			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
-			Supply:           parent.GetBlockSupply() + MintedReward(account.GetReward(parent.GetBlockSupply()), 0),
+			Supply:           parent.GetBlockSupply() + NoAttestationSettlement(parent).Minted,
 			PriceOracle:      parent.BaseBlock.PriceOracle,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},
@@ -221,7 +228,7 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	staked, rewarded := GetSupplyInStakedAccounts()
 	grand := parentAt(t, p-2)
 	grand.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	grand.BaseBlock.BaseHeader.Difficulty = 1
+	grand.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	grand.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	grand.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
 	grand.BaseBlock.PriceOracleData, grand.BaseBlock.RandOracleData = []byte{}, []byte{}
@@ -229,9 +236,7 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	if grand.BlockHash, err = grand.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := grand.StoreBlock(); err != nil {
-		t.Fatal(err)
-	}
+	storeWithAnchors(t, &grand)
 	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
 		if err := store(p - 2); err != nil {
 			t.Fatal(err)

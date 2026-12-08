@@ -10,18 +10,19 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
-// Lottery evidence (AUD5-3A-5, DELTA-03) - NODE-LOCAL, never block validity.
+// Lottery evidence (AUD5-3A-5, DELTA-03; stage 3E section 1.5) - NODE-LOCAL,
+// never block validity.
 //
-// CheckLottery counts a block's attestations and fresh validator nonces by
-// structure alone (attestationCount): sound in block validation, where the
-// block is invalid unless every one of them also verifies and is authorised.
-// A node acting on a HEADER before full validation - linking it into a
-// branch, arming the verified-ahead record that stops its own production -
-// has run none of those checks, so an eligible producer could pad unsigned
-// attestations for an up to twofold easier lottery. CheckLotteryEvidence is
-// the judgement for those paths: it counts only what it authenticated on our
-// own registry and staking snapshot. CheckLottery and attestationCount are not
-// touched.
+// CheckLottery, the precheck, allows a block with attestations the largest
+// bonus (q = 1000) without reading anything; block application judges the
+// lottery with the block's settlement. A node acting on a HEADER before full
+// validation - linking it into a branch, arming the verified-ahead record that
+// stops its own production - has run neither, so an eligible producer could
+// pad unsigned attestations for a twofold easier lottery. CheckLotteryEvidence
+// is the judgement for those paths: it counts only the attester stake it
+// authenticated on our own registry and on our staking snapshot AT the
+// block's parent, so it never counts more than the binding rule on the same
+// parent state. CheckLottery is not touched.
 
 // evidenceAuthentications counts the signature checks of CheckLotteryEvidence
 // (step 3), for the tests.
@@ -37,24 +38,28 @@ func EvidenceAuthenticationsForTest() int64 { return evidenceAuthentications.Loa
 //  1. the body must hash to the header's BodyHash - a relay cannot alter the
 //     lists the bonus is read from;
 //  2. the header must carry the block nonce, and if the ticket wins with no
-//     bonus the header is accepted with nothing authenticated;
-//  3. otherwise only the distinct non-producer delegated accounts whose fresh
-//     nonce (attestationCount's filter, the paused-primary rule included)
-//     is authorised on s - an attestation by the account's attester
-//     (StakingSnapshot.IsAttester), a validator's oracle proof by an eligible
-//     operator of the account (StakingSnapshot.IsTop128StakingNode, the rule
-//     of AuthorizeOracleProofSigners) - and verifies as a nonce under bl's own
-//     scheme names and the parent's pause flags (as AuthenticateAttestations
-//     and AuthenticateOracleProofs verify them) against our key registry as
-//     of asOf count towards the bonus. What cannot be judged on our state (no
-//     snapshot, the block's scheme names unreadable, a key we do not hold)
-//     counts 0.
+//     bonus (q = 0) the header is accepted with nothing authenticated;
+//  3. otherwise a bonus counts ONLY when s is our staking snapshot at the
+//     parent's height (controller decision 5: on an older snapshot - the
+//     nearest within MinNumberOfBlocksInStake below, ruling R23 - the header
+//     links only if it wins without bonus). Then, over the ATTESTATIONS only
+//     (validators' oracle proofs no longer count, owner decision 1), the
+//     matured stake (view.Matured) of each distinct non-producer delegated
+//     account whose first fresh nonce is signed by the account's attester on
+//     s (view.IsAttester), verifies under bl's own scheme names and the
+//     parent's pause flags against our key registry as of asOf, and counts
+//     (ProofCountsAsOf, the registry as of asOf) is added to A; the bonus is
+//     attestationBonus(A, E_all of the snapshot), and the judgement stops as
+//     soon as the ticket wins. What cannot be judged on our state (no
+//     snapshot or another one, the block's scheme names unreadable, a key we
+//     do not hold) counts 0.
 //
 // Unlike AuthenticateAttestations it refuses nothing for more attestations
 // than slots, a repeated account or one for the producer's own account: only
-// authentic, authorised, distinct accounts other than the producer's count,
-// the bonus saturates at AttestationBonusDenominator, and such a block is
-// invalid in full validation anyway - padding of that kind buys no bonus here.
+// authentic, authorised, counting, distinct accounts other than the
+// producer's count, so on the parent's snapshot the bonus is at most the
+// settlement's - padding of that kind buys nothing here, and such a block is
+// invalid in full validation anyway.
 //
 // A failed read of the key registry panics with a storage error, as every
 // registry reader does (AUD5-3A-2): callers run it under GuardLocalFault.
@@ -75,7 +80,7 @@ func CheckLotteryEvidence(bl, parent Block, s *account.StakingSnapshot, asOf int
 		return fmt.Errorf("the header does not carry the block nonce")
 	}
 	ticket := lotteryHash(nonce)
-	if validProofWithAttestations(ticket, h.Difficulty, 0) {
+	if validProofWithBonus(ticket, h.Difficulty, 0) {
 		return nil
 	}
 	if authenticatedBonusWins(bl, parent, s, asOf, ticket) {
@@ -84,13 +89,13 @@ func CheckLotteryEvidence(bl, parent Block, s *account.StakingSnapshot, asOf int
 	return fmt.Errorf("proof of synergy fails with the authenticated attestations")
 }
 
-// authenticatedBonusWins counts, one delegated account at a time, the
-// authenticated fresh nonces of bl and reports whether the ticket wins with
-// them. It stops as soon as it does, and judges each account's first fresh
-// nonce only (at most one signature check per account, as attestationCount
-// counts each account once).
+// authenticatedBonusWins accumulates, one delegated account at a time, the
+// matured stake of bl's authenticated, authorised, counting attestations and
+// reports whether the ticket wins with the bonus they give. It stops as soon
+// as it does, and judges each account's first fresh attestation only (at most
+// one signature check per account).
 func authenticatedBonusWins(bl, parent Block, s *account.StakingSnapshot, asOf int64, ticket common.Hash) bool {
-	if !common.AttestationsEnabled() || s == nil {
+	if !common.AttestationsEnabled() || s == nil || s.Height != parent.GetHeader().Height {
 		return false
 	}
 	sigName, sigName2, _, _, err := bl.GetSigNames()
@@ -103,37 +108,32 @@ func authenticatedBonusWins(bl, parent Block, s *account.StakingSnapshot, asOf i
 		producer = -1
 	}
 	primaryPaused, isPaused2 := proofPauseFlags(parent)
-	view := s.View() // the delegated totals, once per call
+	view := s.ViewAt(h.Height) // the staking entries walked once per call
+	eAll := view.EAll()
 	judged := map[int]struct{}{}
-	n := int64(0)
-	lists := []struct {
-		items      [][]byte
-		authorised func(id int, sender common.Address) bool
-	}{
-		{bl.BaseBlock.Attestations, func(id int, sender common.Address) bool { return view.IsAttester(id, sender, h.Height) }},
-		{bl.BaseBlock.OracleProofs, func(id int, sender common.Address) bool { return view.IsTop128StakingNode(id, sender, h.Height) }},
-	}
-	for _, list := range lists {
-		for _, pb := range list.items {
-			tx, err := decodeProof(pb)
-			if err != nil || (primaryPaused && primarySigned(tx)) {
-				continue
-			}
-			id, ok := freshNonceAccountOf(tx, h.Height, h.PreviousHash)
-			if !ok || id == int(producer) {
-				continue
-			}
-			if _, done := judged[id]; done {
-				continue
-			}
-			judged[id] = struct{}{}
-			if !list.authorised(id, tx.GetSenderAddress()) || !verifyEvidenceNonce(tx, sigName, sigName2, primaryPaused, isPaused2, asOf) {
-				continue
-			}
-			n++
-			if validProofWithAttestations(ticket, h.Difficulty, n) {
-				return true
-			}
+	a := int64(0)
+	for _, pb := range bl.BaseBlock.Attestations {
+		tx, err := decodeProof(pb)
+		if err != nil || (primaryPaused && primarySigned(tx)) {
+			continue
+		}
+		id, ok := freshNonceAccountOf(tx, h.Height, h.PreviousHash)
+		if !ok || id == int(producer) {
+			continue
+		}
+		if _, done := judged[id]; done {
+			continue
+		}
+		judged[id] = struct{}{}
+		if !view.IsAttester(id, tx.GetSenderAddress()) || !verifyEvidenceNonce(tx, sigName, sigName2, primaryPaused, isPaused2, asOf) {
+			continue
+		}
+		if !ProofCountsAsOf(tx, parent, asOf) {
+			continue
+		}
+		a += view.Matured(id)
+		if validProofWithBonus(ticket, h.Difficulty, attestationBonus(a, eAll)) {
+			return true
 		}
 	}
 	return false
@@ -152,7 +152,7 @@ func AuthorizeAttestationSignersIn(s *account.StakingSnapshot, atts [][]byte, he
 	if len(atts) == 0 {
 		return nil
 	}
-	view := s.View()
+	view := s.ViewAt(height)
 	for i, pb := range atts {
 		tx, err := decodeProof(pb)
 		if err != nil {
@@ -162,7 +162,7 @@ func AuthorizeAttestationSignersIn(s *account.StakingSnapshot, atts [][]byte, he
 		if err != nil || id <= 0 || id > 255 {
 			return fmt.Errorf("attestation %d names no delegated account", i)
 		}
-		if !view.IsAttester(int(id), tx.GetSenderAddress(), height) {
+		if !view.IsAttester(int(id), tx.GetSenderAddress()) {
 			return fmt.Errorf("attestation %d is not signed by the attester of delegated account %d in our staking snapshot", i, id)
 		}
 	}

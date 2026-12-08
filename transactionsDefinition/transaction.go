@@ -12,6 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/params"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -90,10 +91,40 @@ func (mt *Transaction) GetParam() TxParam {
 	return mt.TxParam
 }
 
+// IsContractDeployment reports whether tx creates a contract: no recipient,
+// and code (the initcode) in OptData. The one predicate of the deployment
+// floor, Verify's initcode limit and EvaluateSC's routing to VM.Create.
+func IsContractDeployment(tx Transaction) bool {
+	return tx.TxData.Recipient == common.EmptyAddress() && len(tx.TxData.OptData) > 0
+}
+
+// InitCodeSizeRefusal refuses a deployment whose initcode is longer than
+// params.MaxInitCodeSize (EIP-3860, stage 3E EVM-09, a validity rule from
+// genesis): wrong in the transaction's own bytes, so Verify refuses it - pool
+// admission, the block check and the producer alike - and gossip and sync
+// bodies charge their source for it (an intrinsic failure).
+func InitCodeSizeRefusal(tx Transaction) error {
+	if IsContractDeployment(tx) && len(tx.TxData.OptData) > params.MaxInitCodeSize {
+		return fmt.Errorf("deployment initcode of %d bytes exceeds the limit of %d bytes",
+			len(tx.TxData.OptData), params.MaxInitCodeSize)
+	}
+	return nil
+}
+
+// initCodeWordGas is EIP-3860's word gas of a deployment's initcode,
+// params.InitCodeWordGas per 32-byte word; 0 for anything else.
+func (mt *Transaction) initCodeWordGas() int64 {
+	if !IsContractDeployment(*mt) {
+		return 0
+	}
+	return int64(params.InitCodeWordGas) * ((int64(len(mt.TxData.OptData)) + 31) / 32)
+}
+
 // MinGasUsage is the least gas a transaction may declare: size-based, plus
-// the token call a DEX operation executes (S6-03), plus the gas of the
-// implicit views block execution makes for it (ImplicitViewReserve, stage
-// 2D EVM-02).
+// the token call a DEX operation executes (S6-03), plus a deployment's
+// initcode word gas (EIP-3860, stage 3E: in the floor only, not taken from
+// the constructor's budget), plus the gas of the implicit views block
+// execution makes for it (ImplicitViewReserve, stage 2D EVM-02).
 func (mt *Transaction) MinGasUsage() int64 {
 	gas := int64(len(mt.TxData.OptData)) * 100
 	gas += int64(len(mt.TxData.Pubkey.GetBytes())) * 100
@@ -101,6 +132,7 @@ func (mt *Transaction) MinGasUsage() int64 {
 	if isDexOperation(mt.TxData.Recipient) {
 		gas += common.DexTokenCallGas
 	}
+	gas += mt.initCodeWordGas()
 	return gas + mt.ImplicitViewReserve()
 }
 
@@ -526,6 +558,11 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			return false
 		}
 	}
+	// EIP-3860 (stage 3E): initcode beyond the limit, whatever the kind.
+	if err := InitCodeSizeRefusal(*tx); err != nil {
+		logger.GetLogger().Println("Verify:", err)
+		return false
+	}
 	// AC-H3: reject transactions carrying a foreign chain ID to prevent
 	// cross-chain replay (e.g. testnet txs replayed on mainnet). No exemption:
 	// genesis transactions carry the chain id too.
@@ -702,7 +739,12 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		return true
 	}
 	signature := tx.GetSignature()
-	primary := signature.GetBytes()[0] == 0
+	// The slot flag is exactly 0 or 1 (stage 3E section 5); any other, or no
+	// signature, verifies nowhere.
+	primary, flagOK := common.SignatureFlag(signature.GetBytes())
+	if !flagOK {
+		return false
+	}
 
 	pk := tx.TxData.GetPubKey()
 	pkb := pk.GetBytes()
@@ -1193,13 +1235,14 @@ func (tx *Transaction) VoucherKeyAsOf(sigName, sigName2 string, asOf int64) (com
 }
 
 // SignatureSlot is the slot of the transaction's signature: 1 for the
-// primary, 2 for the secondary (the signature's first byte), 0 without one.
+// primary, 2 for the secondary (the signature's flag byte), 0 without one or
+// under a flag other than 0 or 1 (common.SignatureFlag).
 func (tx *Transaction) SignatureSlot() byte {
-	sig := tx.GetSignature().GetBytes()
-	if len(sig) == 0 {
+	primary, ok := common.SignatureFlag(tx.GetSignature().GetBytes())
+	if !ok {
 		return 0
 	}
-	if sig[0] == 0 {
+	if primary {
 		return 1
 	}
 	return 2

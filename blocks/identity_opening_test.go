@@ -232,7 +232,7 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 			}
 		}
 		last := parentAt(t, common.GetHeight())
-		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil ||
+		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 			!strings.Contains(err.Error(), "opening") {
 			t.Fatalf("a block with two openings of one identity was not refused for it: %v", err)
 		}
@@ -244,7 +244,7 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 		if !pooledNow(b) {
 			t.Fatal("the second opening of the identity was dropped before the first was known to land")
 		}
-		if _, _, err := CheckBlockTransfers(childOf(last, a.Hash), last, nil, true); err != nil {
+		if _, _, err := CheckBlockTransfers(childOf(last, a.Hash), last, nil, true, NoAttestationSettlement(last)); err != nil {
 			t.Fatalf("a block with one opening was refused: %v", err)
 		}
 		applyAt(t, a, 100)

@@ -19,17 +19,17 @@ func TestWalletStakeMinimum(t *testing.T) {
 // encryption configs of its ENCR answer. Without them a client reads every
 // block of a chain with attestations on as malformed.
 func TestChainParamsRoundTrip(t *testing.T) {
-	saved := [4]int64{AttestationSlots, AttestationProducerPerMille, AttestationBonusDenominator, MinStakingForAttester}
+	saved := [3]int64{AttestationSlots, AttestationProducerPerMille, MinStakingForAttester}
 	t.Cleanup(func() {
-		AttestationSlots, AttestationProducerPerMille, AttestationBonusDenominator, MinStakingForAttester = saved[0], saved[1], saved[2], saved[3]
+		AttestationSlots, AttestationProducerPerMille, MinStakingForAttester = saved[0], saved[1], saved[2]
 	})
-	AttestationSlots, AttestationProducerPerMille, AttestationBonusDenominator, MinStakingForAttester = 127, 900, 254, 7
+	AttestationSlots, AttestationProducerPerMille, MinStakingForAttester = 127, 900, 7
 	b := ChainParamsBytes()
-	AttestationSlots, AttestationProducerPerMille, AttestationBonusDenominator, MinStakingForAttester = 0, 1, 2, 3
+	AttestationSlots, AttestationProducerPerMille, MinStakingForAttester = 0, 1, 3
 	if err := ApplyChainParams(b); err != nil {
 		t.Fatal(err)
 	}
-	if AttestationSlots != 127 || AttestationProducerPerMille != 900 || AttestationBonusDenominator != 254 || MinStakingForAttester != 7 {
+	if AttestationSlots != 127 || AttestationProducerPerMille != 900 || MinStakingForAttester != 7 {
 		t.Fatal("chain parameters did not survive the round trip")
 	}
 	// An older node sends nothing after the encryption configs: attestations off.
@@ -39,5 +39,38 @@ func TestChainParamsRoundTrip(t *testing.T) {
 	}
 	if err := ApplyChainParams([]byte{0, 0, 0, 3, 1, 2, 3}); err == nil {
 		t.Fatal("truncated chain parameters were accepted")
+	}
+}
+
+// Stage 3E: the chain parameters are 24 bytes - slots, producer per mille,
+// attester minimum (the bonus denominator is gone) - and any other length is
+// refused: fewer, and the 32-byte answer of a pre-3E node, whose fields would
+// be misread (final wave D1).
+func TestChainParams24Bytes(t *testing.T) {
+	saved := [3]int64{AttestationSlots, AttestationProducerPerMille, MinStakingForAttester}
+	t.Cleanup(func() {
+		AttestationSlots, AttestationProducerPerMille, MinStakingForAttester = saved[0], saved[1], saved[2]
+	})
+	AttestationSlots, AttestationProducerPerMille, MinStakingForAttester = 254, 900, 100_000_000_000
+	v, rest, err := BytesWithLenToBytes(ChainParamsBytes())
+	if err != nil || len(rest) != 0 {
+		t.Fatalf("decode: %v, %d trailing bytes", err, len(rest))
+	}
+	if len(v) != 24 {
+		t.Fatalf("chain parameters are %d bytes, want 24", len(v))
+	}
+	if GetInt64FromByte(v[0:8]) != 254 || GetInt64FromByte(v[8:16]) != 900 || GetInt64FromByte(v[16:24]) != 100_000_000_000 {
+		t.Fatal("chain parameters are not slots, per mille, attester minimum")
+	}
+	if err := ApplyChainParams(BytesToLenAndBytes(v[:23])); err == nil {
+		t.Fatal("23 bytes of chain parameters were accepted")
+	}
+	old := append(append([]byte{}, v...), GetByteInt64(1_000_000)...) // a pre-3E node's 32 bytes
+	AttestationSlots, AttestationProducerPerMille, MinStakingForAttester = 1, 2, 3
+	if err := ApplyChainParams(BytesToLenAndBytes(old)); err == nil {
+		t.Fatal("32 bytes of chain parameters were accepted")
+	}
+	if AttestationSlots != 1 || AttestationProducerPerMille != 2 || MinStakingForAttester != 3 {
+		t.Fatal("a refused answer changed the chain parameters")
 	}
 }

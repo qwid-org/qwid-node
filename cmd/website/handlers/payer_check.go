@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
@@ -105,6 +106,11 @@ func CheckPayingWallet() {
 func checkPayer() (missing []string, known bool) {
 	wl := NodeWallet
 	if wl == nil {
+		// Stage 3E section 6: after a known-answer refusal the website runs
+		// without its paying wallet; payments are deferred, never attempted.
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			return []string{"the paying wallet, not loaded: " + r.Error()}, true
+		}
 		return nil, true
 	}
 	keys, err := nodeKeys(wl)

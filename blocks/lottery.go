@@ -81,9 +81,28 @@ func lotteryValue(h common.Hash) *big.Int {
 	return new(big.Int).SetBytes(and)
 }
 
-// CheckLottery verifies that newBlock carries its block nonce and that the
-// nonce wins at the block's difficulty. Genesis has no parent and no lottery.
+// CheckLottery is the lottery's PRECHECK (stage 3E section 1.5), run by
+// CheckBaseBlock without the staking state - in batched sync block k+1 is
+// judged before block k is stored. It verifies that newBlock carries its
+// block nonce and that the nonce wins at the block's difficulty with the
+// largest bonus the block could have: q = 0 for a block without
+// attestations (C is empty), q = AttestationBonusResolution for one with
+// them. The binding judgement, with the q of the block's settlement, is
+// CheckLotteryWeighted in block application; whatever it accepts the
+// precheck accepts. Genesis has no parent and no lottery.
 func CheckLottery(newBlock, parent Block) error {
+	q := int64(0)
+	if len(newBlock.BaseBlock.Attestations) > 0 {
+		q = common.AttestationBonusResolution
+	}
+	return CheckLotteryWeighted(newBlock, parent, q)
+}
+
+// CheckLotteryWeighted verifies that newBlock carries its block nonce and
+// that the nonce wins at the block's difficulty with the attestation bonus q
+// (validProofWithBonus). Block application passes the q of the block's
+// settlement (BindAttestations), the producer that of its candidate.
+func CheckLotteryWeighted(newBlock, parent Block, q int64) error {
 	if newBlock.GetHeader().Height == 0 {
 		return nil
 	}
@@ -91,31 +110,31 @@ func CheckLottery(newBlock, parent Block) error {
 	if !bytes.Equal(nonce, newBlock.GetHeader().SignatureMessage) {
 		return fmt.Errorf("the header does not carry the block nonce")
 	}
-	// Each embedded attestation eases the threshold
-	// (docs/SPEC_attestation_difficulty.md); the ticket itself is fixed.
-	if !validProofWithAttestations(lotteryHash(nonce), newBlock.GetHeader().Difficulty, attestationCount(newBlock, parent)) {
+	// The counting attestations' stake eases the threshold; the ticket
+	// itself is fixed.
+	if !validProofWithBonus(lotteryHash(nonce), newBlock.GetHeader().Difficulty, q) {
 		return fmt.Errorf("proof of synergy fails of block")
 	}
 	return nil
 }
 
 // WinningSecond returns the earliest second in [from, to] - after the parent's
-// - in which delegated wins the lottery at height, with the difficulty that
-// second implies, counting the attestations its block would embed
-// (attestationCount of the block it builds).
-func WinningSecond(parent Block, delegated common.Address, height, from, to, attestations int64) (int64, int32, bool) {
+// - in which delegated wins the lottery at height at difficulty d, under the
+// attestation bonus q of the block it would build (its candidate
+// settlement's Q; an upper bound in ProducerMayTry). d is the block's one
+// difficulty (NextDifficulty, stage 3E section 4): it does not depend on
+// the second stamped.
+func WinningSecond(parent Block, delegated common.Address, height, from, to, q int64, d int32) (int64, bool) {
 	pts := parent.GetBlockTimeStamp()
 	if from <= pts {
 		from = pts + 1
 	}
-	pd := parent.GetHeader().Difficulty
 	for s := from; s <= to; s++ {
-		d := AdjustDifficulty(pd, s-pts)
-		if validProofWithAttestations(lotteryHash(NonceMessage(s, delegated, parent, height)), d, attestations) {
-			return s, d, true
+		if validProofWithBonus(lotteryHash(NonceMessage(s, delegated, parent, height)), d, q) {
+			return s, true
 		}
 	}
-	return 0, 0, false
+	return 0, false
 }
 
 // BetterAtEqualHeight orders two blocks of the same height on the same parent:
@@ -148,10 +167,11 @@ func ProducerStakeMatured(n int, height int64) bool {
 func ProducerEligibleIn(s *account.StakingSnapshot, newBlock Block) error {
 	h := newBlock.GetHeader()
 	id := mustDelegatedAccountID(h.DelegatedAccount)
-	if !s.IsTop128StakingNode(id, h.OperatorAccount, h.Height) {
+	view := s.ViewAt(h.Height)
+	if !view.IsTop128StakingNode(id, h.OperatorAccount) {
 		return fmt.Errorf("block producer is not an eligible top-128 staking node")
 	}
-	if s.MaturedStakeInDelegatedAccount(id, h.Height-1, common.MinNumberOfBlocksInStake) < common.MinStakingForNode {
+	if view.Matured(id) < common.MinStakingForNode {
 		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
 			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
 	}

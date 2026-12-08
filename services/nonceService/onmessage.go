@@ -107,7 +107,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			// ban; banning on a missing pubkey would ban our own sync source.
 			sender := transaction.GetSenderAddress()
 			sigb := transaction.GetSignature().GetBytes()
-			primary := len(sigb) > 0 && sigb[0] == 0
+			// A flag other than 0 or 1 is read as an empty signature is: no
+			// primary key (common.SignatureFlag, stage 3E section 5).
+			primary, _ := common.SignatureFlag(sigb)
 			if _, perr := pubkeys.LoadPubKeyWithPrimary(sender, primary); perr != nil {
 				if errors.Is(perr, pubkeys.ErrRegistryRead) {
 					noteNonceLocalFault(perr)
@@ -256,7 +258,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			return
 		}
 
-		newBlock, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{transaction},
+		newBlock, settlement, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{transaction},
 			lastBlock,
 			merkleTrie,
 			transactionsHashes)
@@ -273,18 +275,16 @@ func OnMessage(addr [4]byte, m []byte) {
 
 		}
 
-		if newBlock.CheckProofOfSynergy(lastBlock) {
-			_, _, err := blocks.CheckBlockTransfers(newBlock, lastBlock, merkleTrie, false)
-			if err == nil {
-				services.BroadcastBlock(newBlock)
-			} else if errors.Is(err, blocks.ErrLocalStorage) {
-				// Our own storage, not the candidate's transactions.
-				noteNonceLocalFault(err)
-			} else {
-				logger.GetLogger().Println("new block is not valid. Bad transactions included:", err)
-			}
+		// The exact lottery with the candidate's settlement and the
+		// transfers with the supply it mints (stage 3E section 1.5): what
+		// validators judge the block by on this parent.
+		if err := services.CheckOwnCandidate(newBlock, lastBlock, merkleTrie, settlement); err == nil {
+			services.BroadcastBlock(newBlock)
+		} else if errors.Is(err, blocks.ErrLocalStorage) {
+			// Our own storage, not the candidate's transactions.
+			noteNonceLocalFault(err)
 		} else {
-			//logger.GetLogger().Println("new block is not valid")
+			logger.GetLogger().Println("new block is not valid:", err)
 		}
 		return
 	case "rb": //reject block

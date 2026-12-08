@@ -8,6 +8,11 @@ import (
 
 const randaoSeedDomain = "QWID-RANDAO-seed-v1"
 
+// HashDomains are the domains of the per-network secrets derived in wallet:
+// the RANDAO seed and the recovery secret (they enter
+// genesis.ProtocolConstants, line SigningDomains).
+func HashDomains() []string { return []string{randaoSeedDomain, recoverySecretDomain} }
+
 // RandaoSeed returns the RANDAO seed this wallet commits to in the block it
 // produces at height (S4-06, blocks/randao.go). Seeds are derived, not
 // stored: the chain records only the commitment and its height, and the

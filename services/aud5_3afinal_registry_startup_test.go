@@ -15,17 +15,17 @@ import (
 
 // registryPrefixes are the key registry's records: key records, key lists
 // and their tries, registration records, the registration journal, scheme
-// breaks and retired schemes.
+// breaks, retired schemes and scheme changes.
 var registryPrefixes = [][2]byte{
 	common.PubKeyDBPrefix, common.PubKeyMarshalDBPrefix,
 	common.PubKeyMerkleTrieDBPrefix, common.PubKeyRootHashMerkleTreeDBPrefix,
 	common.PubKeyBytesMerkleTrieDBPrefix,
 	common.PubKeyRegistrationJournalDBPrefix, common.PubKeyRegistrationHeightDBPrefix,
-	common.SchemeBreaksDBPrefix, common.RetiredSchemesDBPrefix,
+	common.SchemeBreaksDBPrefix, common.RetiredSchemesDBPrefix, common.SchemeChangesDBPrefix,
 }
 
-// registryDump is every registry record, key -> value. An EMPTY scheme-break
-// or retired-scheme record reads as none (a rewind trimming every entry
+// registryDump is every registry record, key -> value. An EMPTY scheme-break,
+// retired-scheme or scheme-change record reads as none (a rewind trimming every entry
 // leaves one), so it is left out: it equals an absent record. The journal's
 // meta keys PJ+TOP and PJ+CUT (AUD5-3B-8) are scan bounds, no registry
 // answer, and are left out too; tests check them by value.
@@ -41,7 +41,7 @@ func registryDump(t *testing.T) map[string][]byte {
 			}
 			v, err := database.MainDB.Get(k)
 			require.NoError(t, err)
-			if len(v) == 0 && (p == common.SchemeBreaksDBPrefix || p == common.RetiredSchemesDBPrefix) {
+			if len(v) == 0 && (p == common.SchemeBreaksDBPrefix || p == common.RetiredSchemesDBPrefix || p == common.SchemeChangesDBPrefix) {
 				continue
 			}
 			out[string(k)] = append([]byte{}, v...)
@@ -107,6 +107,7 @@ func TestStartupUndoesRegistryOfUnstoredBlock(t *testing.T) {
 	require.NoError(t, blocks.ProcessBlockPubKey(next, parent))
 	require.NoError(t, pubkeys.RecordSchemeBreak(h+1, 1))
 	require.NoError(t, pubkeys.RecordRetiredScheme(h+1, "retired-at-h+1"))
+	require.NoError(t, pubkeys.RecordSchemeChange(h+1, pubkeys.SchemeChangePausePrimary))
 	_, err = pubkeys.LoadPubKey(pk.Address.GetBytes())
 	require.NoError(t, err, "the fixture did not register the key")
 	// The stop: nothing of h+1 is stored.

@@ -228,6 +228,22 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 		common.IsSyncing.Store(true)
 		return resetRefused
 	}
+	// Stage 3E section 6: the target's schemes are installed below; this
+	// liboqs must pass their known answers (memoised) before anything is
+	// touched. A failure stops the node (oqs.StopForLibrary), as on the
+	// install path - never a refused rewind, which would leave it on the
+	// abandoned branch.
+	// Ruling R16: with the schemes the chain retired by the target.
+	katNames, err := blocks.KnownAnswerSchemesAsOf(height, enc1.SigName, enc2.SigName)
+	if err != nil {
+		logger.GetLogger().Println("cannot read the retired signature schemes as of block", height, ":", err,
+			"- cannot rewind, staying in sync mode")
+		common.IsSyncing.Store(true)
+		return resetRefused
+	}
+	if err := blocks.EnsureSchemesKnownAnswers(katNames...); err != nil {
+		return resetFatal
+	}
 	// Stage 2D: every refusal before anything is touched - the native
 	// snapshots load and the EVM store reaches the target - was decided by
 	// consistentRewindTarget for exactly this height, under the BlockMutex

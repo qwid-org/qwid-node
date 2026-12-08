@@ -252,6 +252,10 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 
 	sigName, sigName2, err := SetCurrentEncryptions()
 	if err != nil {
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			jsonError(w, r.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		jsonError(w, "Error retrieving encryption", http.StatusInternalServerError)
 		return
 	}

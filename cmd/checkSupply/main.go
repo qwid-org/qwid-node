@@ -16,10 +16,17 @@
 // It opens the database read-only (RocksDB secondary instance), so it is safe to
 // run while a node is up - though a running node may have unflushed writes the
 // secondary cannot see yet, so prefer running it with the node stopped.
+//
+// It first applies the chain parameters of ~/.qwid/genesis/config/genesis.json
+// (the total supply and the attestation parameters, internal/chainparams):
+// without them no block of a chain with attestations decodes. Exit status: 1
+// when the tool cannot run or could not read or decode a height (the run is
+// incomplete); otherwise 0, whatever verdict it printed per height.
 package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,8 +35,47 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/internal/chainparams"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
+
+// loadChainParams applies the chain parameters of the genesis config at path.
+func loadChainParams(path string) error {
+	_, err := chainparams.ApplyGenesisFile(path)
+	return err
+}
+
+// exitStatus is the tool's exit status after failed heights could not be
+// read or decoded: any is an incomplete run.
+func exitStatus(failed int) int {
+	if failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+// scanRange evaluates every height of [from, to] with eval, printing a verdict
+// per height (OK or BAD) or the reason it could not be read, and returns how
+// many heights could not be read.
+func scanRange(from, to int64, eval func(int64) (snapshot, error), out io.Writer) int {
+	failed := 0
+	prev := int64(0)
+	for h := from; h <= to; h++ {
+		s, err := eval(h)
+		if err != nil {
+			fmt.Fprintln(out, err)
+			failed++
+			continue
+		}
+		mark := "OK "
+		if s.delta != 0 {
+			mark = "BAD"
+		}
+		fmt.Fprintf(out, "%s %s (change vs previous: %+d)\n", mark, s, s.delta-prev)
+		prev = s.delta
+	}
+	return failed
+}
 
 type snapshot struct {
 	height   int64
@@ -75,7 +121,7 @@ func at(height int64) (snapshot, error) {
 	s.staked, s.rewarded = blocks.GetSupplyInStakedAccounts()
 	s.blockFee = block.BlockFee
 	s.supply = block.GetBlockSupply()
-	s.delta = s.accounts + s.staked + s.rewarded + s.blockFee - s.supply
+	s.delta = blocks.SupplyDeltaAfter(block)
 	return s, nil
 }
 
@@ -171,6 +217,15 @@ func diffHeights(h1, h2 int64) {
 }
 
 func main() {
+	path, err := chainparams.DefaultGenesisPath()
+	if err == nil {
+		err = loadChainParams(path)
+	}
+	if err != nil {
+		fmt.Println("cannot read the chain parameters from genesis.json:", err)
+		os.Exit(1)
+	}
+
 	secondary := filepath.Join(os.TempDir(), "qwid-checksupply-secondary")
 	if err := database.InitDBReadOnly(secondary); err != nil {
 		fmt.Println("cannot open database:", err)
@@ -208,19 +263,10 @@ func main() {
 		if to > top {
 			to = top
 		}
-		prev := int64(0)
-		for h := from; h <= to; h++ {
-			s, err := at(h)
-			if err != nil {
-				fmt.Println(err)
-				continue
-			}
-			mark := "OK "
-			if s.delta != 0 {
-				mark = "BAD"
-			}
-			fmt.Printf("%s %s (change vs previous: %+d)\n", mark, s, s.delta-prev)
-			prev = s.delta
+		if failed := scanRange(from, to, at, os.Stdout); failed > 0 {
+			fmt.Printf("%d height(s) could not be read or decoded: the scan is incomplete\n", failed)
+			database.CloseDB()
+			os.Exit(exitStatus(failed))
 		}
 		return
 	}
@@ -249,12 +295,14 @@ func main() {
 		return
 	}
 
+	failed := 0
 	l, h := int64(0), top
 	for h-l > 1 {
 		mid := l + (h-l)/2
 		s, err := at(mid)
 		if err != nil {
 			fmt.Println(err)
+			failed++
 			// Unreadable height: probe upwards so the search can continue.
 			l = mid
 			continue
@@ -275,6 +323,7 @@ func main() {
 		s, err := at(x)
 		if err != nil {
 			fmt.Println(err)
+			failed++
 			continue
 		}
 		mark := "OK "
@@ -285,4 +334,9 @@ func main() {
 	}
 	fmt.Printf("\ntransactions of block %d (the block that broke it):\n", h)
 	dumpBlock(h)
+	if failed > 0 {
+		fmt.Printf("%d height(s) could not be read or decoded: the search is incomplete\n", failed)
+		database.CloseDB()
+		os.Exit(exitStatus(failed))
+	}
 }

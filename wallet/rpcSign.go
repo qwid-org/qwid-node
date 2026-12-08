@@ -34,7 +34,7 @@ func SignRPCRequest(w *Wallet, line []byte) []byte {
 		logger.GetLogger().Println("RPC request not signed:", err)
 		return line
 	}
-	sign, err := w.Sign(signed, !common.IsPaused())
+	sign, err := w.sign(signed, !common.IsPaused()) // not refused on a known-answer failure: node-local
 	if err != nil {
 		logger.GetLogger().Println(err)
 		return msg

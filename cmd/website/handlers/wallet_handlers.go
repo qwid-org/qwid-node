@@ -165,6 +165,11 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// It re-encrypts the wallet file: refused, like login and registration,
+	// while this process's liboqs failed a known answer (final wave D2).
+	if knownAnswerRefused(w) {
+		return
+	}
 
 	sess := GetSession(r.Context())
 	if sess == nil || sess.Wallet == nil {

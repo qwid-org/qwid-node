@@ -163,6 +163,13 @@ func encodeHello(topic [2]byte, netTag [8]byte, kem string, pub, nonceI, kemPubI
 	return b
 }
 
+// encodeResponse builds msg2: LB(pubR) || nonceR || LB(kemCt) || LB(sigR).
+func encodeResponse(pub, nonceR, kemCt, sig []byte) []byte {
+	m2 := append(common.BytesToLenAndBytes(pub), nonceR...)
+	m2 = append(m2, common.BytesToLenAndBytes(kemCt)...)
+	return append(m2, common.BytesToLenAndBytes(sig)...)
+}
+
 // hello is a parsed msg1. through says how far parsing got, so the
 // responder can judge the prelude and the KEM name even of a hello whose
 // later fields are malformed (the checks run in the design's order).
@@ -536,11 +543,7 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	// msg2: pubR || nonceR || kemCt || sigR
-	m2 := append(common.BytesToLenAndBytes(self.PubKey), nonceR...)
-	m2 = append(m2, common.BytesToLenAndBytes(kemCt)...)
-	m2 = append(m2, common.BytesToLenAndBytes(sigR)...)
-	if err := writeFrame(c, m2); err != nil {
+	if err := writeFrame(c, encodeResponse(self.PubKey, nonceR, kemCt, sigR)); err != nil {
 		return common.Address{}, nil, err
 	}
 	_ = c.SetDeadline(earlier(time.Now().Add(finishWait), end))

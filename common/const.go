@@ -21,48 +21,54 @@ var (
 	RewardRatio          = 2e-8
 	// RewardRatioPerE10 is RewardRatio in units of 1e-10, the exact integer
 	// form GetReward uses (S9-02); set from genesis reward_ratio.
-	RewardRatioPerE10        int64   = 200
-	ValidationTag                    = "validationTag"
-	DifficultyMultiplier     int32   = 10
-	BlockTimeInterval        float32 = 10 // 10 sec.
-	MaxBlockTimeInterval     int64   = 2000
-	MinNumberOfBlocksInStake int64   = 36 // should be 36 but for testnet is released this number
-	MaxBlockForwardInTime    int64   = 15
-	DifficultyChange         float32 = 10
-	MaxGasUsage              int64   = 13700000 // per-transaction / per-EVM-call gas ceiling
-	// MaxGasUsagePerBlock caps the SUM of every transaction's declared GasUsage in
-	// one block. It must accommodate a full block of minimum-gas transfers, each
-	// of which declares GasUsageEstimate()'s 30000 floor, so it is sized as
-	// MaxTransactionsPerBlock * 30000. Using the per-call MaxGasUsage (13.7M) as
-	// the block sum cap instead limited a block to 13.7M/30000 ~= 456 transfers
-	// (QWID-2026-38 regression): MaxGasUsage bounds a SINGLE transaction / EVM
-	// call, not the whole block's fee-basis gas total.
-	MaxGasUsagePerBlock     int64 = int64(MaxTransactionsPerBlock) * 30000
-	MaxGasPrice             int64 = 100000
-	MaxTransactionsPerBlock int16 = 5000 // on average 500 TPS
-	MaxTransactionInPool          = 50000
-	MaxPeersConnected       int   = 6
-	MaxPeersSharedInHi      int   = 3 // NP-M14: cap peer IPs shared per 'hi' message (topology-leak reduction)
-	NumberOfHashesInBucket  int64 = 20
-	NumberOfBlocksInBucket  int64 = 20
-	MaxNumberOfTxBans       int   = 50 // number of bans
-	NumberWhenWillBan             = 100
-	MinStakingForNode       int64 = 100000000000000
-	MinStakingUser          int64 = 100000000000 // should be 100000000000
-	// Attestations (docs/SPEC_attestation_difficulty.md). Operators of delegated
+	RewardRatioPerE10 int64 = 200
+	ValidationTag           = "validationTag"
+	// BlockTimeInterval is the target block time in seconds (genesis
+	// block_time_interval, >= 1); the difficulty controller steers the mean
+	// block time to it (stage 3E section 4).
+	BlockTimeInterval        int64 = 10
+	MaxBlockTimeInterval     int64 = 2000
+	MinNumberOfBlocksInStake int64 = 36 // should be 36 but for testnet is released this number
+	MaxBlockForwardInTime    int64 = 15
+	// The difficulty controller (stage 3E section 4.1, DEVNET-05): from
+	// height 3 a block's difficulty is its parent's plus DifficultyGain x
+	// (BlockTimeInterval x w - span) / w, w = min(DifficultyWindow, h-2) and
+	// span the time of the parent's last w intervals; the step is clamped to
+	// +-DifficultyMaxStep and the difficulty to MinDifficulty..MaxDifficulty.
+	// Protocol constants (compiled).
+	DifficultyWindow  int64 = 4
+	DifficultyGain    int64 = 4
+	DifficultyMaxStep int64 = 120
+	// MinDifficulty: an account wins about 24% of its seconds at 500, so
+	// "every account wins every second" cannot be reached.
+	MinDifficulty int32 = 500
+	// MaxDifficulty: the largest difficulty whose lottery threshold
+	// exponent 1280 - d/10 is not negative.
+	MaxDifficulty          int32 = 12800
+	MaxGasUsage            int64 = 13700000 // per-transaction / per-EVM-call gas ceiling
+	MaxGasPrice            int64 = 100000
+	MaxPeersConnected      int   = 6
+	MaxPeersSharedInHi     int   = 3 // NP-M14: cap peer IPs shared per 'hi' message (topology-leak reduction)
+	NumberOfHashesInBucket int64 = 20
+	NumberOfBlocksInBucket int64 = 20
+	MaxNumberOfTxBans      int   = 50 // number of bans
+	NumberWhenWillBan            = 100
+	MinStakingForNode      int64 = 100000000000000
+	MinStakingUser         int64 = 100000000000 // should be 100000000000
+	// Attestations (stage 3E design section 1). Operators of delegated
 	// accounts that cannot produce (outside the top 128, below the node
 	// minimum) sign nonces; a block that embeds them gets an easier lottery
-	// threshold and pays them a share of its reward. AttestationSlots == 0
-	// switches the whole mechanism off - the default, so a genesis that does
-	// not set it keeps the former rules and block encoding.
+	// threshold, by the matured stake of the attesting accounts, and pays
+	// them a share of its reward pro rata to that stake. AttestationSlots ==
+	// 0 switches the whole mechanism off - the default, so a genesis that
+	// does not set it keeps the former rules and block encoding. With it on,
+	// it caps the attestations one block carries.
 	AttestationSlots int64 = 0
 	// AttestationProducerPerMille is the producer's share of the block
-	// reward; each embedded attestation is paid
-	// (reward - producer share) / AttestationSlots, the rest is not minted.
+	// reward; the rest is shared by the counting attestations pro rata to
+	// their accounts' matured stake over all attester stake, and what they
+	// do not take is not minted.
 	AttestationProducerPerMille int64 = 900
-	// AttestationBonusDenominator: with a embedded attestations the lottery
-	// threshold is multiplied by 1 + min(a, D)/D - twofold at most.
-	AttestationBonusDenominator int64 = 254
 	// MinStakingForAttester: what a delegated account must hold (matured for
 	// MinNumberOfBlocksInStake blocks) for its operator to attest. 10 QWD.
 	MinStakingForAttester int64 = 1_000_000_000
@@ -216,6 +222,25 @@ var (
 	MaxConcurrentRPCConnections   int = 64 // NP-H6: cap concurrent RPC conns (HTTP servers hold ~1 persistent conn each) to bound fd exhaustion
 )
 
+// The block, pool and block-gas sizes are compiled protocol constants (stage
+// 3E section 11, DOCS-01): genesis no longer sets them, so every size derived
+// from them at package init (MaxMsgSizeNonce, GossipVerifyBudget,
+// MaxHashesPerBodyRequest, RevealLaneGasShare, the escrow/multisig pool
+// capacity) agrees on every binary, and a change is a protocol-digest change.
+const (
+	MaxTransactionsPerBlock int16 = 5000 // on average 500 TPS
+	MaxTransactionInPool    int   = 50000
+	// MaxGasUsagePerBlock caps the SUM of every transaction's declared GasUsage in
+	// one block. It must accommodate a full block of minimum-gas transfers, each
+	// of which declares GasUsageEstimate()'s 30000 floor: 150,000,000 is
+	// MaxTransactionsPerBlock x 30,000, now a value of its own (stage 3E section
+	// 11). Using the per-call MaxGasUsage (13.7M) as the block sum cap instead
+	// limited a block to 13.7M/30000 ~= 456 transfers (QWID-2026-38 regression):
+	// MaxGasUsage bounds a SINGLE transaction / EVM call, not the whole block's
+	// fee-basis gas total.
+	MaxGasUsagePerBlock int64 = 150_000_000
+)
+
 // db prefixes
 var (
 	BlocksDBPrefix        = [2]byte{'B', 'I'}
@@ -289,6 +314,15 @@ var (
 	// (pubkeys.SchemeRetiredAsOf, P-08): an address opening accepts a key of
 	// a scheme in force or retired, and of no other. Trimmed on rewind.
 	RetiredSchemesDBPrefix = [2]byte{'P', 'S'}
+	// SchemeChangesDBPrefix (one record) lists every block that changed a
+	// signature-scheme slot (stage 3E section 7), 9-byte entries ascending
+	// by height: height(8) ‖ kind (pubkeys.SchemeChange*: 1 a pause of the
+	// live primary, 2 a replacement of the primary, 3 an un-pause of the
+	// primary, 4 a replacement of the spare). A spare replacement is spaced
+	// SchemeChangeSpacingBlocks after the latest of them
+	// (pubkeys.LastSchemeChangeAsOf). Built like PB and PS: no journal entry,
+	// trimmed on rewind and by start-up's registry rollback.
+	SchemeChangesDBPrefix = [2]byte{'P', 'C'}
 	//StakingDBPrefix                    = [2]byte{'S', 'S'}
 	TransactionPoolHashesDBPrefix    = [2]byte{'D', '0'}
 	TransactionToSendHashesDBPrefix  = [2]byte{'E', '0'}
@@ -578,17 +612,24 @@ func WalletStakeMinimum(intendOperator bool) int64 {
 	return MinStakingUser
 }
 
+// AttestationBonusResolution is the unit of the attestation bonus q (stage
+// 3E section 1.3): q thousandths of the lottery threshold, 0..1000 - the
+// share of all eligible matured stake whose attestations count in the block.
+const AttestationBonusResolution int64 = 1000
+
 // ChainParamsBytes encodes, length-prefixed, the attestation parameters a
 // client needs to decode blocks: the node appends them to its ENCR answer.
+// 24 bytes: slots, producer per mille, attester minimum (stage 3E: the bonus
+// denominator is gone; clients and node ship together).
 func ChainParamsBytes() []byte {
 	b := GetByteInt64(AttestationSlots)
 	b = append(b, GetByteInt64(AttestationProducerPerMille)...)
-	b = append(b, GetByteInt64(AttestationBonusDenominator)...)
 	b = append(b, GetByteInt64(MinStakingForAttester)...)
 	return BytesToLenAndBytes(b)
 }
 
-// ApplyChainParams sets the parameters ChainParamsBytes encoded. An empty
+// ApplyChainParams sets the parameters ChainParamsBytes encoded (exactly 24
+// bytes; any other length is refused and changes nothing). An empty
 // input - a node from before attestations, which sends nothing there - means
 // attestations are off.
 func ApplyChainParams(b []byte) error {
@@ -600,13 +641,14 @@ func ApplyChainParams(b []byte) error {
 	if err != nil {
 		return fmt.Errorf("chain parameters: %w", err)
 	}
-	if len(v) < 32 {
-		return fmt.Errorf("chain parameters: %d bytes, want 32", len(v))
+	// Exactly what ChainParamsBytes writes: a pre-3E node's longer answer
+	// (it carried the bonus denominator) is refused, never misread.
+	if len(v) != 24 {
+		return fmt.Errorf("chain parameters: %d bytes, want 24 - the node runs another version", len(v))
 	}
 	AttestationSlots = GetInt64FromByte(v[0:8])
 	AttestationProducerPerMille = GetInt64FromByte(v[8:16])
-	AttestationBonusDenominator = GetInt64FromByte(v[16:24])
-	MinStakingForAttester = GetInt64FromByte(v[24:32])
+	MinStakingForAttester = GetInt64FromByte(v[16:24])
 	return nil
 }
 

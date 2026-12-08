@@ -14,30 +14,27 @@ import (
 )
 
 // pinnedGenesis is a small fixed config. Its digest and tag are pinned below:
-// a field added to Genesis without omitempty changes the digest of every
-// network's config, and this test is where that shows.
+// a field added to Genesis without omitempty, or a protocol constant of
+// another value (stage 3E section 11), changes the digest of every network's
+// config, and this test is where that shows.
 func pinnedGenesis() Genesis {
 	return Genesis{
-		Timestamp:               1700000000,
-		ChainID:                 23,
-		Difficulty:              100,
-		RewardRatio:             2e-08,
-		BlockTimeInterval:       10,
-		MaxTotalSupply:          2300000000000000000,
-		InitSupply:              1000000000000000000,
-		DifficultyMultiplier:    10,
-		DifficultyChange:        0.1,
-		MaxGasUsage:             13700000,
-		MaxGasPrice:             100000,
-		MaxTransactionsPerBlock: 5000,
-		MaxTransactionInPool:    50000,
-		MaxPeersConnected:       6,
-		NumberOfHashesInBucket:  100,
-		NumberOfBlocksInBucket:  100,
-		MinStakingForNode:       100000000000000,
-		MinStakingUser:          100000000000,
-		OraclesHeightDistance:   6,
-		VotingHeightDistance:    60,
+		Timestamp:              1700000000,
+		ChainID:                23,
+		Difficulty:             100,
+		RewardRatio:            2e-08,
+		BlockTimeInterval:      10,
+		MaxTotalSupply:         2300000000000000000,
+		InitSupply:             1000000000000000000,
+		MaxGasUsage:            13700000,
+		MaxGasPrice:            100000,
+		MaxPeersConnected:      6,
+		NumberOfHashesInBucket: 100,
+		NumberOfBlocksInBucket: 100,
+		MinStakingForNode:      100000000000000,
+		MinStakingUser:         100000000000,
+		OraclesHeightDistance:  6,
+		VotingHeightDistance:   60,
 		StakedBalances: []GenesisStaking{{
 			Account: "aa", Amount: 5, DelegatedAccount: 1, OperationalAccount: true, PubKey: "bb",
 		}},
@@ -54,8 +51,8 @@ func pinnedGenesis() Genesis {
 }
 
 const (
-	pinnedDigestHex   = "cedeb26a457429411e961ea0377f5dce15ee822d7dae236d3e738a05b0753f77"
-	pinnedChainTagHex = "7070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6"
+	pinnedDigestHex   = "cda6e97b243f4a0aa6da9461938a0e130d769ddc1c1f3d87de9aab746878ff20"
+	pinnedChainTagHex = "bd0a7ae138c4b713e63ba0cdc8b86f832ba7b9fc6b24f24f52f4ea15948a2dce"
 )
 
 func TestChainTagOfPinnedConfig(t *testing.T) {
@@ -66,7 +63,9 @@ func TestChainTagOfPinnedConfig(t *testing.T) {
 	}
 	if got := hex.EncodeToString(d.GetBytes()); got != pinnedDigestHex {
 		t.Fatalf("digest of the pinned config = %s, want %s\n"+
-			"(a Genesis field without omitempty changes every network's digest and ChainTag)", got, pinnedDigestHex)
+			"(a Genesis field without omitempty, or a changed protocol constant, changes every network's digest "+
+			"and ChainTag: regenerate with go test ./genesis -run TestChainTagVectorsDocumentMatchesCode "+
+			"-update-chain-tag-vectors -v)", got, pinnedDigestHex)
 	}
 	tag, err := ChainTagOf(g)
 	if err != nil {
@@ -108,8 +107,8 @@ func TestChainTagFromFileMatchesChainTagOf(t *testing.T) {
 	if fromFile != of {
 		t.Fatalf("file %x, struct %x", fromFile, of)
 	}
-	// The shipped config decodes and gives a tag, with no wallet loaded.
-	if _, err := ChainTagFromFile("config/genesis.json"); err != nil {
+	// The genesis fixture decodes and gives a tag, with no wallet loaded.
+	if _, err := ChainTagFromFile(fixture3E); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ChainTagFromFile(filepath.Join(t.TempDir(), "missing.json")); err == nil {

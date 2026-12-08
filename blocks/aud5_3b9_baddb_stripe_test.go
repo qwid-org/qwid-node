@@ -74,7 +74,7 @@ func TestBadDBPathHoldsBodyStripe(t *testing.T) {
 			t.Error("setup: mark refused")
 		}
 	})
-	if _, _, err := CheckBlockTransfers(blk, last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(blk, last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a block whose body the bad-transaction DB recovers was refused: %v", err)
 	}
 	if !called {
@@ -114,7 +114,7 @@ func TestProvisionalStoreWaitsForBadDBPath(t *testing.T) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	})
-	if _, _, err := CheckBlockTransfers(blk, last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(blk, last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a block whose body the bad-transaction DB recovers was refused: %v", err)
 	}
 	select {

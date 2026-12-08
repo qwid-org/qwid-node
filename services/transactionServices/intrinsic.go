@@ -32,8 +32,9 @@ const penaltyKeySettleBlocks int64 = 360
 const maxIntrinsicChecksPerFrame = 8
 
 // intrinsicVerifyFailure reports, for a transaction that failed Verify,
-// whether the failure is intrinsic: its hash does not match its body, its
-// signature is empty, or its signature verifies against none of the keys it
+// whether the failure is intrinsic: its hash does not match its body, it
+// deploys initcode beyond EIP-3860's limit (stage 3E), its signature is
+// empty, or its signature verifies against none of the keys it
 // could be signed with - the key it encloses and the sender's newest
 // registered key of the signature's slot and scheme - while the sender's key
 // set is settled. Pause flags are ignored: a pause is state. A registry this
@@ -53,14 +54,24 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if !t.HashMatchesBody() {
 		return true
 	}
+	// Initcode beyond EIP-3860's limit is wrong in the transaction's own
+	// bytes, as an oversized field is (stage 3E, EVM-09).
+	if transactionsDefinition.InitCodeSizeRefusal(t) != nil {
+		return true
+	}
 	sig := t.GetSignature().GetBytes()
 	if len(sig) < 2 {
+		return true
+	}
+	// A slot flag other than 0 or 1 is wrong in the transaction's own bytes
+	// (stage 3E section 5), as an empty signature is.
+	primary, flagOK := common.SignatureFlag(sig)
+	if !flagOK {
 		return true
 	}
 	if badKeyPossession(t) {
 		return true
 	}
-	primary := sig[0] == 0
 	scheme := common.SigName()
 	if !primary {
 		scheme = common.SigName2()
@@ -96,6 +107,13 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	}
 	if len(candidates) == 0 {
 		return false // a key this node does not know: state
+	}
+	// A body not of the exact length of the scheme of a key we hold for the
+	// sender is wrong in its own bytes (stage 3E section 5). Judged only here,
+	// after a key of that scheme was found: a node behind a scheme change does
+	// not know the scheme the signature was made under.
+	if wallet.SignatureEncodingRefusal(sig, common.SigName(), common.SigName2()) != nil {
+		return true
 	}
 	// The message Verify checks (stage 2A): on the bare hash every honest
 	// transaction would look intrinsically broken. Without a tag nothing can
@@ -149,7 +167,8 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 // (AUD5-3A-7, design section 6: bad by itself means "hash or shape"): only
 // what the body's own bytes decide - its hash does not match it, its
 // signature is too short to name a slot, or it is a key registration whose
-// proof of possession is missing or does not verify. It does not judge the
+// proof of possession is missing or does not verify, or it deploys initcode
+// beyond EIP-3860's limit (stage 3E). It does not judge the
 // signature against the sender's keys, as gossip does: a syncing node's
 // registry may lag the block by any number of blocks, so a key settled here
 // (penaltyKeySettleBlocks) says nothing about the block's parent - the
@@ -161,7 +180,10 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 // either. A registry this node cannot read makes nothing intrinsic.
 func intrinsicBodyFailure(t transactionsDefinition.Transaction) (intrinsic bool) {
 	if fault := blocks.GuardLocalFault(func() {
-		intrinsic = !t.HashMatchesBody() || len(t.GetSignature().GetBytes()) < 2 || badKeyPossession(t)
+		sig := t.GetSignature().GetBytes()
+		_, flagOK := common.SignatureFlag(sig)
+		intrinsic = !t.HashMatchesBody() || len(sig) < 2 || !flagOK || badKeyPossession(t) ||
+			transactionsDefinition.InitCodeSizeRefusal(t) != nil
 	}); fault != nil {
 		noteTxLocalFault(fault)
 		return false

@@ -602,10 +602,10 @@ func UnregisterPubKeysAboveHeight(target, top int64) error {
 	return sweepJournalAbove(target)
 }
 
-// trimSchemeRecordsAbove drops the scheme breaks (PB) and retired schemes
-// (PS) recorded above target. Both records are read before either is
-// written; a failed read is returned (ErrRegistryRead) and writes nothing,
-// a failed write is logged.
+// trimSchemeRecordsAbove drops the scheme breaks (PB), retired schemes (PS)
+// and scheme changes (PC, stage 3E section 7) recorded above target. All
+// three records are read before any is written; a failed read is returned
+// (ErrRegistryRead) and writes nothing, a failed write is logged.
 func trimSchemeRecordsAbove(target int64) error {
 	if err := pubkeys.SchemeRecordsReadable(); err != nil {
 		return err
@@ -623,6 +623,13 @@ func trimSchemeRecordsAbove(target int64) error {
 			return err
 		}
 		logger.GetLogger().Println("cannot drop retired schemes above", target, ":", err)
+	}
+	// The spacing of spare replacements counts from the changes that stay.
+	if err := pubkeys.DropSchemeChangesAbove(target); err != nil {
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return err
+		}
+		logger.GetLogger().Println("cannot drop scheme changes above", target, ":", err)
 	}
 	return nil
 }

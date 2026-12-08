@@ -86,7 +86,8 @@ func TestGasFloorsWithReserve(t *testing.T) {
 	code := tokenShapedCode(tokenSelectorList())
 	deploy := Transaction{TxData: TxData{Recipient: common.EmptyAddress(), OptData: code}}
 	floor := deploy.MinGasUsage()
-	if floor != 30_000+int64(len(code))*100+150_000 {
+	// Plus EIP-3860's initcode word gas, 2 per 32-byte word (stage 3E).
+	if floor != 30_000+int64(len(code))*100+2*((int64(len(code))+31)/32)+150_000 {
 		t.Fatalf("token-shaped deploy floor = %d", floor)
 	}
 	if want := 150_000 + common.EVMGasEstimateHeadroom*(floor-150_000); deploy.GasUsageEstimate() != want {
@@ -97,9 +98,9 @@ func TestGasFloorsWithReserve(t *testing.T) {
 		t.Fatalf("estimate above the cap = %d, want MaxGasUsage", big.GasUsageEstimate())
 	}
 
-	// A plain deploy keeps its old floor and estimate.
+	// A plain deploy: no reserve, its floor carries the word gas (3 words).
 	plain := Transaction{TxData: TxData{Recipient: common.EmptyAddress(), OptData: make([]byte, 68)}}
-	if plain.MinGasUsage() != 30_000+68*100 || plain.GasUsageEstimate() != 10*(30_000+68*100) {
+	if plain.MinGasUsage() != 30_000+68*100+2*3 || plain.GasUsageEstimate() != 10*(30_000+68*100+2*3) {
 		t.Fatalf("plain deploy: floor %d, estimate %d", plain.MinGasUsage(), plain.GasUsageEstimate())
 	}
 }

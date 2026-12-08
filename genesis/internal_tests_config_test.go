@@ -6,10 +6,17 @@ import (
 	"testing"
 )
 
-// The shipped genesis config switches attestations on with parameters
-// the node accepts (docs/SPEC_attestation_difficulty.md).
+// fixture3E is the unsigned genesis test fixture of the stage-3E shape
+// (testnet values, the shipped config's keys and allocations, empty
+// signatures). The shipped config/genesis.json is the owner's SIGNED testnet
+// config and is not read by the tests: it keeps the shape before stage 3E
+// until the owner regenerates it (docs/genesis-procedure.md).
+const fixture3E = "testdata/genesis-3e.json"
+
+// The genesis fixture switches attestations on with parameters the node
+// accepts.
 func TestInternalTestsGenesisHasValidAttestationParams(t *testing.T) {
-	b, err := os.ReadFile("config/genesis.json")
+	b, err := os.ReadFile(fixture3E)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,17 +25,18 @@ func TestInternalTestsGenesisHasValidAttestationParams(t *testing.T) {
 		t.Fatal(err)
 	}
 	if g.AttestationSlots == 0 {
-		t.Fatal("config/genesis.json leaves attestations off")
+		t.Fatal("the genesis fixture leaves attestations off")
 	}
 	if err := validateAttestationParams(g); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// Audit 2026-12-04 H3: 255 slots, so that at most 254 non-producer delegated
-// ids can never mint more than the block reward.
+// Audit 2026-12-04 H3, stage 3E: the testnet's 254 slots - one for every
+// delegated id besides the producer's. Pay is pro rata to stake, so no slot
+// count makes a block mint more than its reward.
 func TestInternalTestsGenesisHasAllAttestationSlots(t *testing.T) {
-	b, err := os.ReadFile("config/genesis.json")
+	b, err := os.ReadFile(fixture3E)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +44,39 @@ func TestInternalTestsGenesisHasAllAttestationSlots(t *testing.T) {
 	if err := json.Unmarshal(b, &g); err != nil {
 		t.Fatal(err)
 	}
-	if g.AttestationSlots != 255 {
-		t.Fatalf("attestation_slots = %d, want 255", g.AttestationSlots)
+	if g.AttestationSlots != 254 {
+		t.Fatalf("attestation_slots = %d, want 254", g.AttestationSlots)
+	}
+}
+
+// The fixture is of the stage-3E shape: it decodes, its attestation
+// parameters validate, 254 slots, 900 per mille, an attester minimum of
+// 1,000 QWD, difficulty 820, and it carries no attestation_bonus_denominator
+// (the bonus is stake-weighted, its resolution fixed).
+func TestFixtureIs3EShape(t *testing.T) {
+	b, err := os.ReadFile(fixture3E)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g Genesis
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAttestationParams(g); err != nil {
+		t.Fatal(err)
+	}
+	if g.AttestationSlots != 254 || g.AttestationProducerPerMille != 900 || g.MinStakingForAttester != 100_000_000_000 || g.Difficulty != 820 || g.BlockTimeInterval != 10 {
+		t.Fatalf("fixture: slots %d, per mille %d, attester minimum %d, difficulty %d, interval %v",
+			g.AttestationSlots, g.AttestationProducerPerMille, g.MinStakingForAttester, g.Difficulty, g.BlockTimeInterval)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["attestation_bonus_denominator"]; ok {
+		t.Fatal("the fixture carries attestation_bonus_denominator")
+	}
+	if string(raw["signature"]) != `""` {
+		t.Fatal("the fixture is signed")
 	}
 }

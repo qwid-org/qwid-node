@@ -25,6 +25,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
 	serverrpc "github.com/qwid-org/qwid-node/rpc/server"
 	nonceService "github.com/qwid-org/qwid-node/services/nonceService"
@@ -71,6 +72,14 @@ func main() {
 	}
 	logger.InitLogger()
 	defer logger.CloseLogger()
+	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
+	// pin, before anything else. The known answers checked are those of the
+	// schemes in force at the tip (installTipSchemes) and of every scheme a
+	// block or a rewind installs - the compiled defaults only without a
+	// chain (genesis below); a scheme only verified (a peer's key, a vote) is
+	// never checked (ruling R12). Any known-answer failure stops the node.
+	oqs.RequireLibraryVersion()
+	oqs.StopProcessOnKnownAnswerFailure()
 	// The net/http/pprof import registers its handlers on the default mux.
 	// Loopback-only, and opt-in with -pprof (S10-01): left always on, any
 	// local user - or a DNS-rebinding page in the operator's browser - could
@@ -135,6 +144,7 @@ func main() {
 		for i := 1; i < 256; i++ {
 			account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
 		}
+		account.BumpStakingGeneration()
 		err = account.StoreStakingAccounts(0)
 		if err != nil {
 			logger.GetLogger().Fatal("Failed to store staking accounts:", err)
@@ -213,6 +223,8 @@ func main() {
 	if common.GetHeight() < 0 {
 		// Initialize genesis block
 		logger.GetLogger().Println("Initializing genesis block with processing transactions...")
+		// No chain yet: the genesis runs the compiled defaults.
+		oqs.RequireKnownAnswers(oqs.DefaultSchemes()...)
 		genesis.InitGenesis(true)
 	}
 

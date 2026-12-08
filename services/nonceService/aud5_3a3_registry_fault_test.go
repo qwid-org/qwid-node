@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
@@ -98,17 +99,14 @@ func nonceMsg(tx transactionsDefinition.Transaction) []byte {
 	}.GetBytes()
 }
 
-// liveNext is the operator's next block on the tip, stamped now: the live
-// handler processes it at once.
+// liveNext is the operator's next block on the tip, stamped at a recent
+// winning second (wiredchain.LiveSecond): the live handler processes it at
+// once.
 func liveNext(t *testing.T, c *wiredchain.Chain) blocks.Block {
 	t.Helper()
 	bl := c.Seal(t, c.Tip)
 	parent := c.Tip
-	ts := common.GetCurrentTimeStampInSecond()
-	bl.BaseBlock.BlockTimeStamp = ts
-	bl.BaseBlock.BaseHeader.Difficulty = blocks.AdjustDifficulty(parent.GetHeader().Difficulty, ts-parent.GetBlockTimeStamp())
-	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, bl.GetHeader().DelegatedAccount, parent, bl.GetHeader().Height)
-	c.Reseal(t, &bl)
+	c.Restamp(t, &bl, parent, wiredchain.LiveSecond(t, parent, bl.GetHeader().DelegatedAccount, bl.GetHeader().Height, bl.GetHeader().Difficulty))
 	return bl
 }
 
@@ -392,6 +390,27 @@ func TestNonceRefusedBeforeProofCounts(t *testing.T) {
 	}
 }
 
+// untilWinning runs create until it answers anything but
+// blocks.ErrNoWinningSecond. A block's difficulty is one value (stage 3E
+// section 4) and the producer looks for a winning second among the last
+// five: at the floor about a quarter of all seconds win, so a window
+// without one is followed by a winning second within a few seconds.
+// t.Fatal after two minutes.
+func untilWinning[T any](t *testing.T, create func() (T, error)) (T, error) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		v, err := create()
+		if !errors.Is(err, blocks.ErrNoWinningSecond) {
+			return v, err
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the producer held no winning second for two minutes")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // TestSigningFaultSignsNothing (fix round 1): with this node's key registry
 // unreadable, nonce creation sends no nonce and block creation builds no
 // signed block - both answer services.ErrSigningKeyUnreadable - and with the
@@ -404,7 +423,10 @@ func TestSigningFaultSignsNothing(t *testing.T) {
 	tip := c.stored[len(c.stored)-1]
 	nonce, _ := c.ownNonce()
 	create := func() (blocks.Block, error) {
-		return services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, tip, nil, nil)
+		return untilWinning(t, func() (blocks.Block, error) {
+			bl, _, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, tip, nil, nil)
+			return bl, err
+		})
 	}
 	if bl, err := create(); err != nil || len(bl.GetHeader().Signature.GetBytes()) == 0 {
 		t.Fatalf("setup: without the fault no signed block was built: %v", err)

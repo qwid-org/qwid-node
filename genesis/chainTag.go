@@ -1,7 +1,6 @@
 package genesis
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -40,14 +39,16 @@ func ChainTagOf(g Genesis) ([32]byte, error) {
 }
 
 // ChainTagFromFile computes the ChainTag from a genesis.json alone, for
-// offline tools: no wallet (Load would open one) and no database.
+// offline tools: no wallet (Load would open one) and no database. Decoded as
+// the node decodes it (DecodeConfig: a removed field is refused). The tag
+// depends on this binary's protocol constants as well as on the file.
 func ChainTagFromFile(path string) ([32]byte, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return [32]byte{}, err
 	}
-	var g Genesis
-	if err := json.Unmarshal(content, &g); err != nil {
+	g, err := DecodeConfig(content)
+	if err != nil {
 		return [32]byte{}, fmt.Errorf("cannot decode genesis config %s: %w", path, err)
 	}
 	return ChainTagOf(g)
@@ -94,10 +95,12 @@ func chainTagAtStart(g Genesis, stored func() (common.Hash, bool, error)) ([32]b
 		return ChainTagFromDigest(fileDigest)
 	}
 	if storedDigest != fileDigest {
+		pd := ProtocolConstantsDigest()
 		return [32]byte{}, fmt.Errorf("genesis.json does not match the stored chain: its config digest is %x, "+
-			"block 0 of the database was made from config digest %x. Restore the genesis.json the chain "+
-			"was started with, or start from an empty database for the new config",
-			fileDigest.GetBytes(), storedDigest.GetBytes())
+			"block 0 of the database was made from config digest %x - the binary's protocol constants or the "+
+			"genesis.json differ (protocol digest %x). Run the release binary the chain was started with and "+
+			"restore the genesis.json it was started with, or start from an empty database for the new config",
+			fileDigest.GetBytes(), storedDigest.GetBytes(), pd[:])
 	}
 	return ChainTagFromDigest(storedDigest)
 }
@@ -118,6 +121,26 @@ func validateOraclesHeightDistance(g Genesis) error {
 	if g.OraclesHeightDistance < 1 || g.OraclesHeightDistance > common.MaxOraclesHeightDistance {
 		return fmt.Errorf("oracles_height_distance %d must be in 1..%d",
 			g.OraclesHeightDistance, common.MaxOraclesHeightDistance)
+	}
+	return nil
+}
+
+// maxBlockTimeInterval (an hour) bounds the genesis block time: the
+// controller's T*w stays small and a config cannot declare an absurd one
+// (stage 3E fix round 1).
+const maxBlockTimeInterval = 3600
+
+// validateDifficultyParams refuses a start difficulty outside the
+// controller's bounds and a target block time below one second (stage 3E
+// section 4.1, Q13) or above maxBlockTimeInterval: block 1 and 2 keep the genesis difficulty, so a start
+// value outside common.MinDifficulty..MaxDifficulty would be a difficulty no
+// later block can have.
+func validateDifficultyParams(g Genesis) error {
+	if g.Difficulty < common.MinDifficulty || g.Difficulty > common.MaxDifficulty {
+		return fmt.Errorf("difficulty %d must be in %d..%d", g.Difficulty, common.MinDifficulty, common.MaxDifficulty)
+	}
+	if g.BlockTimeInterval < 1 || g.BlockTimeInterval > maxBlockTimeInterval {
+		return fmt.Errorf("block_time_interval %d must be in 1..%d seconds", g.BlockTimeInterval, maxBlockTimeInterval)
 	}
 	return nil
 }

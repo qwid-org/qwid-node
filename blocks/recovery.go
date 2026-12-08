@@ -179,6 +179,7 @@ func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 	h := newBlock.GetHeader().Height
 	account.PruneRecoveryBinds(h)
 	recordRetiredSchemes(newBlock, lastBlock)
+	recordSchemeChange(newBlock, lastBlock)
 	if slots := brokenSlots(newBlock, lastBlock); slots != 0 {
 		// Keys that joined an identity on a signature of a broken slot within
 		// the same period are void from this block on (P-01, KEYS-13).
@@ -294,6 +295,57 @@ func recordRetiredSchemes(newBlock, lastBlock Block) {
 			logger.GetLogger().Printf("ERROR: cannot record the retired scheme %q at block %d: %v", cur.SigName, nh.Height, err)
 		}
 	}
+}
+
+// recordSchemeChange notes the slot change of newBlock, if any, in the PC
+// record (stage 3E section 7): a spare replacement is spaced after it. A
+// block changes at most one slot (checkEncryptionSlotChanges); a slot whose
+// config cannot be read records nothing (such a block is refused by the
+// shape rule before it is applied).
+func recordSchemeChange(newBlock, lastBlock Block) {
+	nh, lh := newBlock.GetHeader(), lastBlock.GetHeader()
+	for _, primary := range []bool{true, false} {
+		curB, nextB := lh.Encryption1, nh.Encryption1
+		if !primary {
+			curB, nextB = lh.Encryption2, nh.Encryption2
+		}
+		if bytes.Equal(curB, nextB) {
+			continue
+		}
+		cur, cerr := oqs.FromBytesToEncryptionConfig(curB)
+		next, nerr := oqs.FromBytesToEncryptionConfig(nextB)
+		if cerr != nil || nerr != nil {
+			continue
+		}
+		kind := schemeChangeKind(cur, next, primary)
+		if kind == 0 {
+			continue
+		}
+		if err := pubkeys.RecordSchemeChange(nh.Height, kind); err != nil {
+			raiseRegistryWriterFault(err)
+			logger.GetLogger().Printf("ERROR: cannot record the scheme change at block %d: %v", nh.Height, err)
+		}
+	}
+}
+
+// schemeChangeKind classifies one slot's change from cur to next
+// (pubkeys.SchemeChange*), 0 when it is none of them. The secondary's pause
+// flag is derived from the primary's, so the spare changes only by a
+// replacement.
+func schemeChangeKind(cur, next oqs.ConfigEnc, primary bool) byte {
+	switch {
+	case !primary && next.SigName != cur.SigName:
+		return pubkeys.SchemeChangeReplaceSpare
+	case !primary:
+		return 0
+	case next.SigName != cur.SigName:
+		return pubkeys.SchemeChangeReplacePrimary
+	case next.IsPaused && !cur.IsPaused:
+		return pubkeys.SchemeChangePausePrimary
+	case !next.IsPaused && cur.IsPaused:
+		return pubkeys.SchemeChangeUnpausePrimary
+	}
+	return 0
 }
 
 // schemeBroken reports whether newBlock marks a scheme as broken

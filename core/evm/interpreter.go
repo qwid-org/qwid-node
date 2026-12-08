@@ -17,6 +17,7 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
 	"hash"
 
@@ -226,6 +227,11 @@ func (in *EVMInterpreter) Run(contract *Contract, input []byte, readOnly bool) (
 			dynamicCost, err = operation.dynamicGas(in.evm, contract, stack, mem, memorySize)
 			cost += dynamicCost // for tracing
 			if err != nil || !contract.UseGas(dynamicCost) {
+				// EIP-3860's initcode limit keeps its own error (an
+				// exceptional halt like out of gas, all gas consumed).
+				if errors.Is(err, ErrMaxInitCodeSizeExceeded) {
+					return nil, err
+				}
 				return nil, ErrOutOfGas
 			}
 			// Do tracing before memory expansion

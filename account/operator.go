@@ -54,6 +54,7 @@ func markOperatorTouched(n int) {
 func ResetOperatorTriggers() {
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	operatorTouched = [256]bool{}
 	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
 }
@@ -64,6 +65,7 @@ func ResetOperatorTriggers() {
 func RecordTouchedOperatorCandidates(height int64) {
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	for n := 1; n < len(operatorTouched); n++ {
 		if operatorTouched[n] {
 			recordOperatorCandidate(&StakingAccounts[n], height, stakersBefore[n])
@@ -99,6 +101,7 @@ func RecordOperatorCandidate(n int, height int64) {
 	}
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	recordOperatorCandidate(&StakingAccounts[n], height, nil)
 }
 
@@ -158,6 +161,7 @@ func (t *StakingAccountsType) hasPendingOperator() bool {
 func PromoteDueOperators(height int64) []int {
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	var promoted []int
 	var none [common.AddressLength]byte
 	for n := 1; n < len(StakingAccounts); n++ {
@@ -182,6 +186,7 @@ func PromoteDueOperators(height int64) []int {
 func RestartPendingOperatorChanges(height int64) int {
 	StakingRWMutex.Lock()
 	defer StakingRWMutex.Unlock()
+	defer BumpStakingGeneration()
 	restarted := 0
 	for n := 1; n < len(StakingAccounts); n++ {
 		t := &StakingAccounts[n]

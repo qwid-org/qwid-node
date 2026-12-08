@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -25,6 +26,11 @@ func SignMessage(line []byte) []byte {
 // ChainTag of its node's network (stage 2A): not fetched yet (node
 // unreachable) or the node now serves another network is an error to show.
 func signTxForNode(tx *transactionsDefinition.Transaction, primary bool) error {
+	// Stage 3E section 6: nothing is signed after a known-answer failure of
+	// this process's liboqs, until it is restarted (wallet.Sign refuses too).
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		return err
+	}
 	if err := clientrpc.EnsureChainTag(); err != nil {
 		return err
 	}
@@ -81,11 +87,18 @@ func SetCurrentEncryptions() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	enc2, err := blocks.FromBytesToEncryptionConfig(enc2b, false)
 	if err != nil {
 		return "", "", err
 	}
+	// Stage 3E section 6: the node's schemes pass their known answers
+	// (memoised) before either is installed. A failure installs nothing and
+	// leaves the sticky refusal (oqs.KnownAnswerRefusal): the process stays
+	// up for read-only views and signs nothing until restarted.
+	if err := oqs.EnsureSchemesInForce(enc1.SigName, enc2.SigName); err != nil {
+		return "", "", err
+	}
+	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	// The chain's attestation parameters follow: without them blocks of a
 	// chain with attestations on do not decode here.
@@ -106,4 +119,14 @@ func sendRefusalGUI(tx *transactionsDefinition.Transaction, signPrimary bool) st
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
 		tx.CommitmentOptData(), wallet.CommittedSpareRegistration(keys, tx.TxData.Pubkey, tx.IsPureRegistration()), tx.WalletShape())
+}
+
+// encryptionErrorText is what the wallet shows when it cannot take the
+// node's schemes: the known-answer refusal's operator step (stage 3E section
+// 6) when that is why, else the generic text.
+func encryptionErrorText(err error) string {
+	if r := oqs.KnownAnswerRefusal(); r != nil {
+		return r.Error()
+	}
+	return "error with retrieving current encryption"
 }

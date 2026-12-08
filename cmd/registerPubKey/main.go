@@ -210,12 +210,12 @@ func describeHeader(heightStr string) {
 	operator := bh.OperatorAccount
 	sig := bh.Signature.GetBytes()
 	slot := "unknown (empty signature)"
-	if len(sig) > 0 {
-		if sig[0] == 0 {
-			slot = "primary"
-		} else {
-			slot = "secondary"
-		}
+	if primary, ok := common.SignatureFlag(sig); ok && primary {
+		slot = "primary"
+	} else if ok {
+		slot = "secondary"
+	} else if len(sig) > 0 {
+		slot = fmt.Sprintf("invalid (slot flag %d)", sig[0])
 	}
 	fmt.Printf("block %d\n", height)
 	fmt.Printf("  operator (main) address: %s\n", hex.EncodeToString(operator.GetBytes()))

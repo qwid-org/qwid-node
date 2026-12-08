@@ -360,10 +360,12 @@ func OnMessage(addr [4]byte, m []byte) {
 						// as such a body is, provisional, nobody charged.
 						sigBytes := t.GetSignature().GetBytes()
 						verified := false
-						if len(sigBytes) > 0 {
+						// A flag other than 0 or 1 (stage 3E section 5) verifies
+						// nowhere: no key probe, not verified.
+						if sigPrimary, flagOK := common.SignatureFlag(sigBytes); flagOK {
 							canVerify := len(t.TxData.GetPubKey().GetBytes()) > 0
 							if !canVerify {
-								if _, perr := pubkeys.LoadPubKeyWithPrimary(t.GetSenderAddress(), sigBytes[0] == 0); perr == nil {
+								if _, perr := pubkeys.LoadPubKeyWithPrimary(t.GetSenderAddress(), sigPrimary); perr == nil {
 									canVerify = true
 								}
 							}

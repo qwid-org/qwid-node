@@ -98,11 +98,18 @@ func TestEqualHeightWinnerNeverHolds(t *testing.T) {
 		if wins {
 			step = -1
 		}
-		for d := int64(1); d < 10; d++ {
+		// Stage 3E section 4: the difficulty is the block's whatever its
+		// second, so any second after the parent's that wins will do; ours
+		// is the first winner from its fixture second on (h2Stamp), the
+		// winning rival lies between the parent's second and it.
+		for d := int64(1); d < 120; d++ {
 			r := ours
 			s := ours.GetBlockTimeStamp() + step*d
+			if s <= parent.GetBlockTimeStamp() {
+				break
+			}
+			// The difficulty is the block's, whatever its second.
 			r.BaseBlock.BlockTimeStamp = s
-			r.BaseBlock.BaseHeader.Difficulty = blocks.AdjustDifficulty(parent.GetHeader().Difficulty, s-parent.GetBlockTimeStamp())
 			r.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(s, r.GetHeader().DelegatedAccount, parent, 65)
 			if blocks.CheckLottery(r, parent) != nil {
 				continue
@@ -113,7 +120,7 @@ func TestEqualHeightWinnerNeverHolds(t *testing.T) {
 			}
 			return r
 		}
-		t.Fatalf("no second within 9 s of ours wins the lottery (wins=%v)", wins)
+		t.Fatalf("no second within 120 s of ours wins the lottery (wins=%v)", wins)
 		return blocks.Block{}
 	}
 	t.Cleanup(func() { services.RestoreKeptSuffixIfDue(time.Now()) })

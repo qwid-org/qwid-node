@@ -46,7 +46,7 @@ func TestNegativeAmountToDexIsRefused(t *testing.T) {
 		t.Fatal("a DEX transaction with a negative amount verifies")
 	}
 	unpayable := signedTx(t, k, testAddress(0x92), 3_000_000_000, 99, 3)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, dex, unpayable)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, dex, unpayable)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("the block check accepted a transfer of 3_000_000_000 from a balance of 1_000_000_000")
 	}
 }
@@ -61,10 +61,10 @@ func TestSecondStakeInOneBlockIsRefusedByTheCheck(t *testing.T) {
 	del := common.GetDelegatedAccountAddress(1)
 	a := signedTx(t, k, del, common.MinStakingUser, 99, 1)
 	b := signedTx(t, k, del, common.MinStakingUser, 99, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a single stake was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("two stakes of one sender in one block passed the check; the second fails when applied")
 	}
 }
@@ -81,7 +81,7 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	}
 	early := signedTx(t, k, del, -amount, 99, 1)
 	last := parentAt(t, 99)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, early)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, early)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatalf("an unstake %d blocks after the stake passed the check", 100-90)
 	}
 	// A slow lock (stage 2C: every lock releases within MaxLockBlocks), still
@@ -92,11 +92,11 @@ func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
 	late := parentAt(t, 90+common.MinNumberOfBlocksInStake+10)
 	h := late.GetHeader().Height
 	ok := signedTx(t, k, del, -2*amount, h, 2)
-	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, ok)...), late, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, ok)...), late, nil, true, NoAttestationSettlement(late)); err != nil {
 		t.Fatalf("unstaking the free part was refused: %v", err)
 	}
 	locked := signedTx(t, k, del, -3*amount, h, 3)
-	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, locked)...), late, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, locked)...), late, nil, true, NoAttestationSettlement(late)); err == nil {
 		t.Fatal("unstaking locked coins passed the check")
 	}
 }
@@ -111,7 +111,7 @@ func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
 	last := parentAt(t, 99)
 	for _, id := range []int16{1, 257} {
 		tx := signedTx(t, k, common.GetDelegatedAccountAddress(id), 0, 99, int64(id))
-		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true); err == nil {
+		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 			t.Fatalf("a zero-amount transaction to delegated account %d passed the check; ProcessTransaction refuses it", id)
 		}
 	}

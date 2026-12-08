@@ -994,7 +994,11 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				switch verifyCompetingBlock(block, index) {
 				case forkVerified:
-					peerTip := branchTipFrom(blcks, indices, i, carried)
+					// The walk's difficulty anchors below the fork block
+					// are ours: it sits on our block index-1. Nothing is
+					// deferred here, so the tip rests on judged difficulty
+					// only (stage 3E section 4.2).
+					peerTip, _ := branchTipFrom(blcks, indices, i, carried, storedTimesBelow(index-1))
 					adopt, stronger := strongerBranch(block, index, peerTip, h)
 					if !stronger {
 						logger.GetLogger().Printf("competing branch from %s at %d reaches only %d, not stronger than ours at %d - not rewinding",
@@ -1181,6 +1185,12 @@ func OnMessage(addr [4]byte, m []byte) {
 			clearMissingTxFor(addr, listedAll)
 		}
 
+		// The run of batch blocks verified so far starts at batchRunStart,
+		// on our stored block below it (batchBelow).
+		var (
+			batchRunStart int
+			batchBelow    blocks.TimeSource
+		)
 		for i := 0; i < len(blcks); i++ {
 			header := blcks[i].GetHeader()
 			index := indices[i]
@@ -1205,6 +1215,12 @@ func OnMessage(addr [4]byte, m []byte) {
 					return
 				}
 				was = true
+				// The batch's difficulty anchors: its own blocks above
+				// our stored block index-1, then our stored chain (stage
+				// 3E section 4.2) - block k+1 is judged before block k is
+				// stored.
+				batchRunStart = i
+				batchBelow = checkTimes(oldBlock)
 			}
 
 			// Special logging for second block
@@ -1256,17 +1272,26 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 
 			verifyStart := time.Now()
-			merkleTrie, err := blocks.CheckBaseBlock(block, oldBlock, false)
+			merkleTrie, err := blocks.CheckBaseBlockWith(block, oldBlock, false, blocks.ChainTimes(blcks[batchRunStart:i], batchBelow))
 			timing.verify += time.Since(verifyStart)
-			if errors.Is(err, blocks.ErrLocalStorage) {
-				// This node could not read its own storage (AUD5-3A-3): the
-				// block is left unjudged - nobody charged, no fork request -
-				// and the batch stops here; the verified prefix applies and
-				// the next round judges this block again.
+			// This node could not read its own storage (AUD5-3A-3), or its
+			// stored chain moved under the batch (another handler's fork
+			// rewind or kept-suffix restore, ErrAnchorUnavailable from the
+			// stored source; stage 3E fix round 1): the block is left
+			// unjudged - nobody charged, no fork request - and the batch
+			// stops here; the verified prefix applies and the next round
+			// judges this block again.
+			if errors.Is(err, blocks.ErrLocalStorage) || errors.Is(err, blocks.ErrAnchorUnavailable) {
 				merkleTrie.Destroy()
-				noteSyncLocalFault(err)
+				why := "local storage fault"
+				if errors.Is(err, blocks.ErrLocalStorage) {
+					noteSyncLocalFault(err)
+				} else {
+					why = "our stored chain moved"
+					logger.GetLogger().Printf("block %d: our stored chain moved under the batch (%v) - judged again in the next round", index, err)
+				}
 				if verifiedUpTo > h {
-					logger.GetLogger().Printf("stopping batch at block %d (local storage fault) - applying verified blocks up to %d first", index, verifiedUpTo)
+					logger.GetLogger().Printf("stopping batch at block %d (%s) - applying verified blocks up to %d first", index, why, verifiedUpTo)
 					break
 				}
 				return

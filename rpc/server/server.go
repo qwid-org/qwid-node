@@ -397,7 +397,12 @@ func (l *Listener) Send(lineBeg []byte, reply *[]byte) error {
 			*reply = []byte("Invalid signature: " + err.Error())
 			return nil
 		}
-		primary := signatureBytes[0] == 0
+		// The slot flag is exactly 0 or 1 (stage 3E section 5).
+		primary, flagOK := common.SignatureFlag(signatureBytes)
+		if !flagOK {
+			*reply = []byte("Invalid signature")
+			return nil
+		}
 		signed := false
 		for _, pubKey := range candidateVerificationKeys(operation, byt, primary) {
 			if len(pubKey) == 0 {

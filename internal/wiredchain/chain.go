@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -157,6 +158,7 @@ func New(t *testing.T) *Chain {
 	for i := 0; i < 256; i++ {
 		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
 	}
+	account.BumpStakingGeneration()
 	account.ResetOperatorTriggers()
 	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	if err := account.Stake(c.Op.Addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
@@ -192,7 +194,7 @@ func New(t *testing.T) *Chain {
 	var base blocks.Block
 	for h := int64(0); h <= Base; h++ {
 		base = blocks.Block{BaseBlock: blocks.BaseBlock{
-			BaseHeader: blocks.BaseHeader{PreviousHash: prev, Height: h, Difficulty: 1, Encryption1: enc1, Encryption2: enc2,
+			BaseHeader: blocks.BaseHeader{PreviousHash: prev, Height: h, Difficulty: common.MinDifficulty, Encryption1: enc1, Encryption2: enc2,
 				SignatureMessage: []byte{1}, Signature: placeholder},
 			Supply:          supply,
 			BlockTimeStamp:  now - 3000 - 10*(Base-h),
@@ -315,14 +317,25 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	reveal := c.reveal
 	c.seed++
 	next := bytes.Repeat([]byte{c.seed}, 32)
-	ts := parent.GetBlockTimeStamp() + 10
+	// The difficulty controller's value on parent (stage 3E section 4) and
+	// the first second after parent's that wins at it - no lottery hook: at
+	// the floor 500 about a quarter of all seconds win.
+	d, err := blocks.NextDifficulty(parent, blocks.StoredTimes(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegated := common.GetDelegatedAccountAddress(1)
+	ts, won := blocks.WinningSecond(parent, delegated, h, parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+1_000_000, 0, d)
+	if !won {
+		t.Fatalf("no winning second within 10^6 seconds after block %d at difficulty %d", h-1, d)
+	}
 	bl := blocks.Block{
 		BaseBlock: blocks.BaseBlock{
 			BaseHeader: blocks.BaseHeader{
 				PreviousHash:     parent.BlockHash,
-				Difficulty:       blocks.AdjustDifficulty(parent.GetHeader().Difficulty, ts-parent.GetBlockTimeStamp()),
+				Difficulty:       d,
 				Height:           h,
-				DelegatedAccount: common.GetDelegatedAccountAddress(1),
+				DelegatedAccount: delegated,
 				OperatorAccount:  c.Op.Addr,
 				RootMerkleTree:   root,
 				Encryption1:      parent.GetHeader().Encryption1,
@@ -331,7 +344,7 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 			},
 			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
-			Supply:           parent.GetBlockSupply() + blocks.MintedReward(account.GetReward(parent.GetBlockSupply()), 0),
+			Supply:           parent.GetBlockSupply() + blocks.NoAttestationSettlement(parent).Minted,
 			PriceOracle:      parent.BaseBlock.PriceOracle,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},
@@ -344,6 +357,39 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	c.Reseal(t, &bl)
 	c.reveal = next
 	return bl
+}
+
+// LiveSecond is a second in which delegated wins the lottery for the block
+// at height on parent at difficulty d (no bonus), recent enough for the live
+// handler to apply a block stamped with it at once (not more than 10 s ago,
+// not in the future: nonceService.liveAdoption). The difficulty is one value
+// per block (stage 3E section 4), so when no second of the last ten wins it
+// waits for the clock's next ones - about a quarter of all seconds win at
+// the floor; t.Fatal after two minutes.
+func LiveSecond(t testing.TB, parent blocks.Block, delegated common.Address, height int64, d int32) int64 {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		now := common.GetCurrentTimeStampInSecond()
+		for s := now; s >= now-10 && s > parent.GetBlockTimeStamp(); s-- {
+			if at, ok := blocks.WinningSecond(parent, delegated, height, s, s, 0, d); ok {
+				return at
+			}
+		}
+		time.Sleep(time.Until(time.Unix(now+1, 0)))
+	}
+	t.Fatalf("no winning second for block %d at difficulty %d within two minutes", height, d)
+	return 0
+}
+
+// Restamp moves bl, built on parent, to second ts (its nonce message
+// follows) and reseals it by Op; the difficulty does not depend on the
+// second.
+func (c *Chain) Restamp(t testing.TB, bl *blocks.Block, parent blocks.Block, ts int64) {
+	t.Helper()
+	bl.BaseBlock.BlockTimeStamp = ts
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, bl.GetHeader().DelegatedAccount, parent, bl.GetHeader().Height)
+	c.Reseal(t, bl)
 }
 
 // Reseal recomputes bl's body hash, header signature (by Op), header hash

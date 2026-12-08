@@ -27,10 +27,10 @@ func liveCfg(t *testing.T) (primary, spare []byte) {
 // arriving paused as a replacement must.
 func replacementSpare(t *testing.T) []byte {
 	t.Helper()
-	if common.SigName() == "Falcon-1024" || common.SigName2() == "Falcon-1024" {
-		t.Skip("the test network already runs Falcon-1024")
+	if common.SigName() == "Falcon-padded-1024" || common.SigName2() == "Falcon-padded-1024" {
+		t.Skip("the test network already runs Falcon-padded-1024")
 	}
-	return falcon1024(t, true)
+	return falconPadded1024(t, true)
 }
 
 // replaceSpareAt applies the maintenance of a block at height that replaces
@@ -148,9 +148,9 @@ func TestBrokenSlotsOfEachChange(t *testing.T) {
 		want        byte
 	}{
 		{"pause of the live primary", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, true), mayo5(t)), pubkeys.Slot1},
-		{"replacement of the spare", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, false), falcon1024(t, true)), pubkeys.Slot2},
-		{"replacement of a paused primary", blockWithEnc(1, falcon512(t, true), mayo5(t)), blockWithEnc(2, falcon1024(t, true), mayo5(t)), 0},
-		{"un-pause", blockWithEnc(1, falcon1024(t, true), mayo5(t)), blockWithEnc(2, falcon1024(t, false), mayo5(t)), 0},
+		{"replacement of the spare", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, false), falconPadded1024(t, true)), pubkeys.Slot2},
+		{"replacement of a paused primary", blockWithEnc(1, falcon512(t, true), mayo5(t)), blockWithEnc(2, falconPadded1024(t, true), mayo5(t)), 0},
+		{"un-pause", blockWithEnc(1, falconPadded1024(t, true), mayo5(t)), blockWithEnc(2, falconPadded1024(t, false), mayo5(t)), 0},
 		{"no change", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, false), mayo5(t)), 0},
 	}
 	for _, c := range cases {

@@ -97,10 +97,10 @@ func TestAuthorizeAttestationSigners(t *testing.T) {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(50)
-	if err := AuthorizeAttestationSigners([][]byte{attestationFor(t, k, 5, 100, common.Hash{0x11})}, 100); err != nil {
+	if err := AuthorizeAttestationSigners(account.LiveView(100), [][]byte{attestationFor(t, k, 5, 100, common.Hash{0x11})}); err != nil {
 		t.Fatalf("the attester of account 5 was refused: %v", err)
 	}
-	if err := AuthorizeAttestationSigners([][]byte{attestationFor(t, k, 6, 100, common.Hash{0x11})}, 100); err == nil {
+	if err := AuthorizeAttestationSigners(account.LiveView(100), [][]byte{attestationFor(t, k, 6, 100, common.Hash{0x11})}); err == nil {
 		t.Fatal("an attestation for an account the signer does not operate was accepted")
 	}
 }

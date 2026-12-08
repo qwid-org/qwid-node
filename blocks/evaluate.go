@@ -118,6 +118,7 @@ func isEVMExecutionError(err error) bool {
 		errors.Is(err, vm.ErrInsufficientBalance),
 		errors.Is(err, vm.ErrContractAddressCollision),
 		errors.Is(err, vm.ErrMaxCodeSizeExceeded),
+		errors.Is(err, vm.ErrMaxInitCodeSizeExceeded),
 		errors.Is(err, vm.ErrInvalidJump),
 		errors.Is(err, vm.ErrWriteProtection),
 		errors.Is(err, vm.ErrReturnDataOutOfBounds),
@@ -775,7 +776,7 @@ func EvaluateSC(tx transactionsDefinition.Transaction, bl Block) (logs string, r
 	rules := VM.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)
 	State.PrepareAccessList(tx.TxParam.Sender, accessDest, vm.ActivePrecompiles(rules), nil)
 
-	if tx.TxData.Recipient == common.EmptyAddress() {
+	if transactionsDefinition.IsContractDeployment(tx) {
 		ret, address, leftOverGas, err = VM.Create(vm.AccountRef(origin), code, deployGasBudget(tx), big.NewInt(tx.TxData.Amount), nonce)
 
 		if err != nil {

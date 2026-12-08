@@ -591,7 +591,7 @@ func TestTransferPooledAcrossMaturityIsDropped(t *testing.T) {
 	hashes := pooled(t, tx)
 
 	parent := parentAt(t, last-1)
-	if _, _, err := CheckBlockTransfers(childOf(parent, hashes...), parent, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(parent, hashes...), parent, nil, true, NoAttestationSettlement(parent)); err != nil {
 		t.Fatalf("block P+W-1 refused the transfer under the plain rules: %v", err)
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{tx}, last); len(kept) != 1 {
@@ -615,7 +615,7 @@ func TestTransferPooledAcrossMaturityIsDropped(t *testing.T) {
 		t.Fatal("the filter left the dead transfer in the pool")
 	}
 	parent = parentAt(t, last)
-	if _, _, err := CheckBlockTransfers(childOf(parent, hashes...), parent, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(parent, hashes...), parent, nil, true, NoAttestationSettlement(parent)); err == nil {
 		t.Fatal("block P+W took the transfer without a hold fee")
 	}
 }

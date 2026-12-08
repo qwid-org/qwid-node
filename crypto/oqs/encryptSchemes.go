@@ -19,6 +19,11 @@ const (
 	totalLength           int = sigNameLength + pubKeyLengthBytes + privateKeyLengthBytes + signatureLengthBytes + isPausedByte
 )
 
+// SchemeNameFieldBytes is the length of a block header's scheme-name field
+// (sigNameLength): a scheme with a longer name can never be in force (it
+// enters genesis.ProtocolConstants).
+func SchemeNameFieldBytes() int { return sigNameLength }
+
 // Config holds the configurable parameters for your application.
 type ConfigEnc struct {
 	PubKeyLength     int    `json:"pubKeyLength"`

@@ -162,7 +162,9 @@ func TestSyncLocalFaultChargesNobody(t *testing.T) {
 	// stops, nobody charged, no fork request.
 	hits := 0
 	forget()
-	restore := failSyncRegistryUnder("blocks.CheckBaseBlock", &hits)
+	// The batch judges through CheckBaseBlockWith (its difficulty anchors
+	// from the batch, stage 3E section 4.2).
+	restore := failSyncRegistryUnder("blocks.CheckBaseBlockWith", &hits)
 	noPanic("verify pass", func() { syncBatch(t, []blocks.Block{proofBlock}) })
 	restore()
 	if hits == 0 {

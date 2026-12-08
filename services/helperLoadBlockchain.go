@@ -11,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -123,6 +124,11 @@ func activateWalletFromBlock(height int64) {
 // stops the node instead.
 var errTipSchemesUnreadable = errors.New("cannot install the signature schemes of the tip block")
 
+// errLiboqsKnownAnswer: this liboqs does not verify the known answer of a
+// scheme the tip runs (stage 3E section 6). The database is sound; the
+// library is not the pinned release.
+var errLiboqsKnownAnswer = errors.New("the known answers of the tip block's signature schemes failed at height")
+
 // errRegistryRollback: start-up could not undo the key-registry records of
 // blocks above the height it continues from (final review I-1).
 var errRegistryRollback = errors.New("cannot undo the key registry above the start height")
@@ -165,6 +171,9 @@ func startupStopMessage(err error) (msg string, ok bool) {
 		// node does not have: never run on it.
 		return fmt.Sprint(err, " - the node stops; the key registry could not be read or cleaned. Check the disk and start the node again; ",
 			"if it keeps failing, delete the blockchain database (not the wallets) and resync."), true
+	case errors.Is(err, errLiboqsKnownAnswer):
+		// Never the wipe prompt: the chain is fine, the library is not.
+		return fmt.Sprint(err, " - the node stops."), true
 	case errors.Is(err, errTipSchemesUnreadable):
 		// Not the wipe prompt below: the database may be sound and the
 		// block only unreadable to this build.
@@ -329,12 +338,33 @@ func undoRegistryAbove(height int64) error {
 
 // installTipSchemes installs the signature schemes of the stored block at
 // height, the one start-up continues from.
+//
+// Then it checks this liboqs against the known answers of both (stage 3E
+// section 6, CRYPTOIMPL-05) and of the schemes retired by height (ruling
+// R16): cmd/mining checked the compiled defaults before the wallet loaded,
+// and a chain may run other schemes.
 func installTipSchemes(height int64) error {
 	if err := blocks.SetEncryptionFromBlock(height); err != nil {
 		return fmt.Errorf("%w %d: %v", errTipSchemesUnreadable, height, err)
 	}
+	// Ruling R16: and of every scheme the chain retired by the tip (an
+	// address reveal and the fork gate verify under them). The registry is
+	// clean above height here (undoRegistryAbove ran first); a failed read
+	// stops start-up as the registry rollback's does.
+	names, err := blocks.KnownAnswerSchemesAsOf(height, common.SigName(), common.SigName2())
+	if err != nil {
+		return fmt.Errorf("%w %d: %v", errRegistryRollback, height, err)
+	}
+	if err := tipKnownAnswers(names...); err != nil {
+		return fmt.Errorf("%w %d: %v", errLiboqsKnownAnswer, height, err)
+	}
 	return nil
 }
+
+// tipKnownAnswers is oqs.EnsureSchemesInForce (memoised) with one line
+// naming the schemes checked, as at genesis (oqs.CheckSchemes); a variable
+// only so a test can watch and fail it.
+var tipKnownAnswers = func(schemes ...string) error { return oqs.CheckSchemes(os.Stderr, schemes...) }
 
 func SetBlockHeightAfterCheck() {
 	height, err := checkMainChain()

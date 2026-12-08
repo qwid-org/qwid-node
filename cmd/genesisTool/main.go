@@ -12,8 +12,9 @@
 //	    the network's ChainTag.
 //
 //	go run ./cmd/genesisTool tag -genesis file
-//	    Prints the ChainTag of a config: every operator's copy must give the
-//	    same one.
+//	    Prints the ChainTag of a config and this binary's protocol digest:
+//	    every operator's copy must give the same tag with the same release
+//	    binary (the tag covers the binary's protocol constants too).
 //
 // No node and no database: keys and sign read the wallet file under
 // ~/.qwid/wallet and ask for its password.
@@ -26,10 +27,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -60,6 +63,13 @@ func main() {
 		usage()
 	}
 	var err error
+	if os.Args[1] == "keys" || os.Args[1] == "sign" {
+		// Stage 3E section 6: the keys and signatures of a genesis are of the
+		// compiled defaults; this liboqs must be the pinned one for them.
+		oqs.RequireLibraryVersion()
+		oqs.StopProcessOnKnownAnswerFailure()
+		oqs.RequireKnownAnswers(oqs.DefaultSchemes()...)
+	}
 	switch os.Args[1] {
 	case "keys":
 		err = runKeys(uint8(*walletNum), *out)
@@ -75,10 +85,7 @@ func main() {
 	case "tag":
 		switch {
 		case *genesisPath != "" && *nodeIP == "":
-			var tag [32]byte
-			if tag, err = genesis.ChainTagFromFile(*genesisPath); err == nil {
-				fmt.Printf("chain tag: %x\n", tag)
-			}
+			err = printFileTag(os.Stdout, *genesisPath)
 		case *nodeIP != "" && *genesisPath == "":
 			var tag [32]byte
 			if tag, err = nodeChainTag(*nodeIP); err == nil {
@@ -161,8 +168,8 @@ func signFile(in, out string, w *wallet.Wallet) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	var g genesis.Genesis
-	if err := json.Unmarshal(raw, &g); err != nil {
+	g, err := genesis.DecodeConfig(raw)
+	if err != nil {
 		return [32]byte{}, fmt.Errorf("cannot decode %s: %w", in, err)
 	}
 	tag, err := genesis.SignConfig(&g, w)
@@ -188,11 +195,24 @@ func signFile(in, out string, w *wallet.Wallet) ([32]byte, error) {
 // chainTagOfBytes is the ChainTag of a config file's contents, decoded as
 // the node decodes genesis.json.
 func chainTagOfBytes(b []byte) ([32]byte, error) {
-	var g genesis.Genesis
-	if err := json.Unmarshal(b, &g); err != nil {
+	g, err := genesis.DecodeConfig(b)
+	if err != nil {
 		return [32]byte{}, err
 	}
 	return genesis.ChainTagOf(g)
+}
+
+// printFileTag prints the ChainTag of the config at path and the protocol
+// digest of this binary (stage 3E section 11): a different tag between two
+// operators means a different file or a different build.
+func printFileTag(w io.Writer, path string) error {
+	tag, err := genesis.ChainTagFromFile(path)
+	if err != nil {
+		return err
+	}
+	pd := genesis.ProtocolConstantsDigest()
+	_, err = fmt.Fprintf(w, "chain tag: %x\nprotocol digest: %x\n", tag, pd)
+	return err
 }
 
 func writeFileAtomic(path string, b []byte) error {

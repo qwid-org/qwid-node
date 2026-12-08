@@ -11,7 +11,7 @@ import (
 
 // BlockInterval is how long a cached node view (STAT, VALS) is served: one
 // block, common.BlockTimeInterval.
-var BlockInterval = time.Duration(common.BlockTimeInterval * float32(time.Second))
+var BlockInterval = time.Duration(common.BlockTimeInterval) * time.Second
 
 // ReplyCache keeps one node reply for a window (task 10 fix round 1: the
 // account views read STAT and VALS on every refresh; VALS walks every

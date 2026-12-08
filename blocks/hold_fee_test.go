@@ -31,7 +31,7 @@ func TestPaidEscrowTransferPassesTheCheck(t *testing.T) {
 	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
 	last := parentAt(t, 99)
 	tx := paidTx(t, k, testAddress(0x71), 5, 1, common.HoldFee(acc.TransactionDelay), common.Hash{})
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a paid escrow transfer was refused: %v", err)
 	}
 }
@@ -57,26 +57,26 @@ func TestMultiSigApprovalRules(t *testing.T) {
 	main := paidTx(t, owner, recipient, 5, 1, hold, common.Hash{})
 	approval := paidTx(t, signer, recipient, 0, 2, 0, main.Hash)
 
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("an approval of a transaction that is not pending passed the check")
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, main, approval)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, main, approval)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a paid multisig transaction with its approval later in the block was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval, main)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval, main)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("an approval placed before its transaction passed the check; it would approve nothing when applied")
 	}
 	if err := ProcessTransaction(main, 99, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("an approval of a pending transaction was refused: %v", err)
 	}
 	if err := ProcessTransaction(approval, 99, 1); err != nil {
 		t.Fatal(err)
 	}
 	again := paidTx(t, signer, recipient, 0, 3, 0, main.Hash)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, again)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, again)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a second approval by the same signer passed the check")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1085,6 +1086,32 @@ func LoadJSONFromDir(walletDir string, walletNumber uint8, password string, sigN
 	return loadWalletFromStruct(&w, walletFile, walletDir, password, sigName, sigName2, nil)
 }
 
+// ErrSchemesUnknown: a wallet load was asked under an empty scheme name.
+var ErrSchemesUnknown = errors.New("the signature schemes in force are not known - no wallet is loaded")
+
+// StoredSchemesOfWallet is the pair of schemes wallet walletNumber's file was
+// stored under (its sig_name / sig_name_2), read without its password and
+// without loading it: what a front end loads it under when it cannot learn
+// the schemes in force, so the file is never rewritten for a scheme change.
+func StoredSchemesOfWallet(walletNumber uint8) (string, string, error) {
+	ew := EmptyWallet(walletNumber, "", "")
+	data, err := os.ReadFile(filepath.Join(ew.HomePath, "wallet"+strconv.Itoa(int(walletNumber))+".json"))
+	if err != nil {
+		return "", "", err
+	}
+	var stored struct {
+		SigName  string `json:"sig_name"`
+		SigName2 string `json:"sig_name_2"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return "", "", err
+	}
+	if stored.SigName == "" || stored.SigName2 == "" {
+		return "", "", fmt.Errorf("wallet %d names no signature schemes", walletNumber)
+	}
+	return stored.SigName, stored.SigName2, nil
+}
+
 // LoadJSON if height >= 0 current wallet will be replaced by latest but not larger than height
 func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*Wallet, error) {
 	if len(password) == 0 {
@@ -1115,6 +1142,14 @@ func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*W
 // without identity keys is moved to the identity of its two stored keys,
 // after a copy of srcFile is kept (stage 2B).
 func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigName2 string, fill func(*Wallet) error) (*Wallet, error) {
+	// An empty scheme name is no scheme (stage 3E section 6, fix round 2): a
+	// front end that does not know the schemes in force - its node silent,
+	// or its liboqs refused - must not load, or the scheme-change branch
+	// below would take "" for the chain's new scheme. Nothing is read or
+	// written.
+	if sigName == "" || sigName2 == "" {
+		return nil, ErrSchemesUnknown
+	}
 	// A file without a kdf_salt predates the Argon2id migration and may hold
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
@@ -1705,7 +1740,20 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	return nil
 }
 
+// Sign signs a chain message (a transaction, a nonce, a header, a key's proof
+// of possession, ...). After a known-answer failure of this process's liboqs
+// (oqs.KnownAnswerRefusal, stage 3E section 6) it signs nothing until the
+// process restarts: a wallet front end stays up for read-only views, but no
+// signature this library makes can be trusted. The node's RPC request
+// signature (SignRPCRequest), local to this host, is not refused.
 func (w *Wallet) Sign(data []byte, primary bool) (*common.Signature, error) {
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		return nil, err
+	}
+	return w.sign(data, primary)
+}
+
+func (w *Wallet) sign(data []byte, primary bool) (*common.Signature, error) {
 	// Read-lock the live signer against a concurrent Wipe (website re-login) or
 	// scheme-change rewrite (AddNewEncryptionToActiveWallet during block apply),
 	// either of which would otherwise free or replace the CGO signer context
@@ -1753,10 +1801,41 @@ func (w *Wallet) Sign(data []byte, primary bool) (*common.Signature, error) {
 	return nil, fmt.Errorf("input data are empty")
 }
 
+// SignatureEncodingRefusal says why sig is not the canonical encoding of a
+// QWID signature under the slot schemes sigName (primary) and sigName2
+// (secondary), or nil when it is (stage 3E section 5, CRYPTOIMPL-02): the flag
+// byte exactly 0 or 1 (common.SignatureFlag) and the body exactly the signature
+// length of the flagged slot's scheme (oqs.SignatureLengthOf - only schemes of
+// the fixed-length list have one). liboqs alone accepted a Falcon-padded
+// signature with its trailing zeros removed and read every non-zero flag as
+// the secondary slot, so one signature had many accepted encodings.
+func SignatureEncodingRefusal(sig []byte, sigName, sigName2 string) error {
+	primary, ok := common.SignatureFlag(sig)
+	if !ok {
+		if len(sig) == 0 {
+			return fmt.Errorf("empty signature")
+		}
+		return fmt.Errorf("signature flag %d is neither 0 (primary) nor 1 (secondary)", sig[0])
+	}
+	scheme := sigName
+	if !primary {
+		scheme = sigName2
+	}
+	want, err := oqs.SignatureLengthOf(scheme)
+	if err != nil {
+		return fmt.Errorf("signature of the %s slot: %w", map[bool]string{true: "primary", false: "secondary"}[primary], err)
+	}
+	if len(sig)-1 != want {
+		return fmt.Errorf("signature body is %d bytes, %s signatures are exactly %d", len(sig)-1, scheme, want)
+	}
+	return nil
+}
+
 func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isPaused, isPaused2 bool) bool {
-	// CW-M1: reject empty signature before indexing; this path is reachable
-	// from untrusted network input and must not panic.
-	if len(sig) < 1 {
+	// One encoding per signature (stage 3E section 5): the flag and the exact
+	// length first. It also rejects an empty signature before any indexing
+	// (CW-M1: reachable from untrusted network input, must not panic).
+	if SignatureEncodingRefusal(sig, sigName, sigName2) != nil {
 		return false
 	}
 	if len(msg) < 1 { // CW-M1: empty message would panic the underlying oqs Verify
@@ -1767,7 +1846,7 @@ func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isP
 	// tolerate a never-initialized (nil) context, so an unconditional defer is safe.
 	defer verifier.Clean()
 	var err error
-	primary := sig[0] == 0
+	primary, _ := common.SignatureFlag(sig) // settled by SignatureEncodingRefusal
 	sig = sig[1:]
 	//logger.GetLogger().Println("Primary:", primary)
 	if primary && !isPaused {

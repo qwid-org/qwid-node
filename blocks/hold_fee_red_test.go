@@ -41,7 +41,7 @@ func TestUnderpaidEscrowTransferIsRefusedByTheCheck(t *testing.T) {
 	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
 	last := parentAt(t, 99)
 	cheap := signedTx(t, k, testAddress(0x71), 5, 99, 1) // fee 100 000 base units
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, cheap)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, cheap)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("an escrow transfer held for a tenth of a week paid only the minimum fee and passed the check")
 	}
 }
@@ -57,7 +57,7 @@ func TestUnderpaidMultiSigTransactionIsRefusedByTheCheck(t *testing.T) {
 	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
 	last := parentAt(t, 99)
 	main := signedTx(t, owner, testAddress(0x72), 5, 99, 1)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, main)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, main)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a multisig transaction held up to a week paid only the minimum fee and passed the check")
 	}
 }
@@ -82,7 +82,7 @@ func TestApprovalFromANonSignerIsRefusedByTheCheck(t *testing.T) {
 	}
 	stranger.sign(t, &approval)
 	last := parentAt(t, 99)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("an approval from an address that is no signer of the account passed the check")
 	}
 }

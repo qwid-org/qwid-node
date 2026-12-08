@@ -20,7 +20,7 @@ import (
 // BlocksText is a block count with its approximate time: "8640 blocks
 // (~1 day)".
 func BlocksText(n int64) string {
-	return fmt.Sprintf("%d blocks (~%s)", n, approxDuration(n*int64(common.BlockTimeInterval)))
+	return fmt.Sprintf("%d blocks (~%s)", n, approxDuration(n*common.BlockTimeInterval))
 }
 
 func approxDuration(seconds int64) string {

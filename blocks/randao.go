@@ -51,6 +51,13 @@ const (
 	randaoSeedLength   = common.HashLength
 )
 
+// HashDomains are the domains of the consensus hashes defined in blocks: the
+// block nonce of the lottery and the RANDAO mix, commitment and RAND (they
+// enter genesis.ProtocolConstants, line SigningDomains).
+func HashDomains() []string {
+	return []string{nonceDomain, randaoMixDomain, randaoCommitDomain, randaoRandDomain}
+}
+
 func domainHash(domain string, parts ...[]byte) common.Hash {
 	b := append([]byte{}, common.BytesToLenAndBytes([]byte(domain))...)
 	for _, p := range parts {

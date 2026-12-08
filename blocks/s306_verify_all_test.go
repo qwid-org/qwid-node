@@ -83,7 +83,7 @@ func TestApplyVerifiesEveryTransactionSignature(t *testing.T) {
 	last := parentAt(t, 99)
 
 	honest := signedTx(t, k, testAddress(0x81), 5, 99, 1)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, honest)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, honest)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("an honestly signed transaction was rejected: %v", err)
 	}
 
@@ -95,7 +95,7 @@ func TestApplyVerifiesEveryTransactionSignature(t *testing.T) {
 		if err := forged.CalcHashAndSet(); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := CheckBlockTransfers(childOf(last, pooled(t, forged)...), last, nil, true)
+		_, _, err := CheckBlockTransfers(childOf(last, pooled(t, forged)...), last, nil, true, NoAttestationSettlement(last))
 		common.IsSyncing.Store(saved)
 		if err == nil {
 			t.Fatalf("syncing=%v: a transaction whose signature does not cover its body was accepted", syncing)
@@ -118,7 +118,7 @@ func TestForgedTransactionDoesNotGetHonestOneBanned(t *testing.T) {
 		t.Fatal(err)
 	}
 	honest := signedTx(t, k, testAddress(0x84), 500_000, 99, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, forged, honest)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, forged, honest)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a block with a forged transaction was accepted")
 	}
 	if !transactionsPool.PoolsTx.HasTransaction(honest.Hash.GetBytes()) {
@@ -140,12 +140,12 @@ func TestApplyUsesRegistryAsOfParent(t *testing.T) {
 	tx := signedTx(t, k, testAddress(0x85), 5, 100, 1)
 
 	at100 := parentAt(t, 99)
-	if _, _, err := CheckBlockTransfers(childOf(at100, pooled(t, tx)...), at100, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(at100, pooled(t, tx)...), at100, nil, true, NoAttestationSettlement(at100)); err == nil {
 		t.Fatal("a key registered in block 100 verified a transaction of block 100")
 	}
 	tx2 := signedTx(t, k, testAddress(0x85), 5, 100, 2)
 	at101 := parentAt(t, 100)
-	if _, _, err := CheckBlockTransfers(childOf(at101, pooled(t, tx2)...), at101, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(at101, pooled(t, tx2)...), at101, nil, true, NoAttestationSettlement(at101)); err != nil {
 		t.Fatalf("a key registered in block 100 must verify in block 101: %v", err)
 	}
 }

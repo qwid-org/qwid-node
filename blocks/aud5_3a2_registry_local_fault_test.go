@@ -143,12 +143,12 @@ func TestRegistryFaultAtEveryBlocksEntryPoint(t *testing.T) {
 			stop := failReadsFor(t, p)
 			require.NotPanics(t, func() {
 				require.Empty(t, AuthorizedOracleProofs([][]byte{proof.GetBytes()}, parent), "fault on %s", p)
-				require.Empty(t, AuthorizedAttestations([][]byte{att}, parent, 102, 1), "fault on %s", p)
+				require.Empty(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1), "fault on %s", p)
 			}, "a registry fault on %s escaped the producer's proof filters", p)
 			stop()
 		}
 		require.Len(t, AuthorizedOracleProofs([][]byte{proof.GetBytes()}, parent), 1, "control")
-		require.Len(t, AuthorizedAttestations([][]byte{att}, parent, 102, 1), 1, "control")
+		require.Len(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1), 1, "control")
 	})
 }
 
@@ -185,7 +185,7 @@ func newFaultChain(t *testing.T) *faultChain {
 	staked, rewarded := GetSupplyInStakedAccounts()
 	parent := parentAt(t, base)
 	parent.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	parent.BaseBlock.BaseHeader.Difficulty = 1
+	parent.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	parent.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	parent.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
 	parent.BaseBlock.PriceOracleData, parent.BaseBlock.RandOracleData = []byte{}, []byte{}
@@ -193,9 +193,7 @@ func newFaultChain(t *testing.T) *faultChain {
 	if parent.BlockHash, err = parent.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := parent.StoreBlock(); err != nil {
-		t.Fatal(err)
-	}
+	storeWithAnchors(t, &parent)
 	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
 		if err := store(base); err != nil {
 			t.Fatal(err)
@@ -474,14 +472,14 @@ func TestRegistryFaultInsideTheTransactionPassMarksNothing(t *testing.T) {
 			hits.Add(1)
 			return true
 		})
-		_, _, err := CheckBlockTransfers(bl, c.parent, tree, true)
+		_, _, err := CheckBlockTransfers(bl, c.parent, tree, true, NoAttestationSettlement(c.parent))
 		restore()
 		require.NotZero(t, hits.Load(), "%s: the fault never fired (err %v)", at.what, err)
 		require.ErrorIs(t, err, ErrLocalStorage, at.what)
 		requireNothingMarked(at.what)
 	}
 
-	_, _, err = CheckBlockTransfers(bl, c.parent, tree, true)
+	_, _, err = CheckBlockTransfers(bl, c.parent, tree, true, NoAttestationSettlement(c.parent))
 	require.Error(t, err, "control: the block with an unpayable transfer passed")
 	require.False(t, errors.Is(err, ErrLocalStorage), "control: a local fault without one: %v", err)
 	require.True(t, transactionsDefinition.CheckFromDBPoolTx(common.BadTransactionDBPrefix[:], unpayable.Hash.GetBytes()),

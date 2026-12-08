@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/recoveryplan"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -186,6 +187,10 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	if uint8(req.PayerWallet) != wl.WalletNumber {
 		sigName, sigName2, err := SetCurrentEncryptions()
 		if err != nil {
+			if r := oqs.KnownAnswerRefusal(); r != nil {
+				jsonError(w, r.Error(), http.StatusServiceUnavailable)
+				return
+			}
 			jsonError(w, "Cannot read the chain's signature schemes", http.StatusInternalServerError)
 			return
 		}

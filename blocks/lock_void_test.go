@@ -161,7 +161,7 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 	hashes := pooled(t, spend)
 
 	last := parentAt(t, brk-1)
-	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true); err == nil || !strings.Contains(err.Error(), "not enough funds") {
+	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true, NoAttestationSettlement(last)); err == nil || !strings.Contains(err.Error(), "not enough funds") {
 		t.Fatalf("the breaking block's check must refuse, for want of funds, coins the break only returns at its end: %v", err)
 	}
 	pause, parent := pauseOf(t, brk)
@@ -175,7 +175,7 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 	// pause of the primary, the holder spends through a key of the live
 	// scheme (its spare) - the coins are the same.
 	next := parentAt(t, brk)
-	if _, _, err := CheckBlockTransfers(childOf(next, hashes...), next, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(next, hashes...), next, nil, true, NoAttestationSettlement(next)); err != nil {
 		t.Fatalf("the block after the break refused coins the void returned: %v", err)
 	}
 }
