@@ -77,7 +77,7 @@ func InitEmptyNativeState() {
 	resetStaking()
 
 	dexRWMutex.Lock()
-	dexState = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
+	dexState = dexFamily{}
 	dexRWMutex.Unlock()
 }
 

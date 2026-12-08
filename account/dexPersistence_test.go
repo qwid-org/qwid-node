@@ -21,7 +21,7 @@ func withDexTestDB(t *testing.T) {
 		pdb.Close()
 		database.MainDB, dexState = savedDB, savedDex
 	})
-	dexState = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
+	dexState = dexFamily{}
 }
 
 func dexPersistAddr(seed byte) [common.AddressLength]byte {
@@ -47,17 +47,18 @@ func TestDexStateSurvivesTheStoreLoadCycle(t *testing.T) {
 
 	// DEX activity at height 41.
 	a := dexPersistAddr(0x11)
-	dexState.AllDexAccounts[a] = DexAccount{TokenAddress: common.Address{ByteValue: a}, TokenPool: 777, CoinPool: 999}
+	SetPool(a, Pool{TokenPool: 777, CoinPool: 999})
 	if err := StoreDexAccounts(41); err != nil {
 		t.Fatalf("store at height failed: %v", err)
 	}
 
 	// "Restart": wipe memory, load like startup does (-1 = newest stored).
-	dexState = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
+	dexState = dexFamily{}
 	if err := LoadDexAccounts(-1); err != nil {
 		t.Fatalf("startup load failed: %v", err)
 	}
-	got, ok := dexState.AllDexAccounts[a]
+	got := GetPool(a)
+	ok := got != (Pool{})
 	if !ok || got.TokenPool != 777 || got.CoinPool != 999 {
 		t.Fatalf("restart lost the DEX state: got %+v ok=%v — the node would resume from genesis pools", got, ok)
 	}
@@ -73,21 +74,21 @@ func TestDexLoadFallsBackDownwardsOnly(t *testing.T) {
 	if err := StoreDexAccounts(0); err != nil {
 		t.Fatal(err)
 	}
-	dexState.AllDexAccounts[a] = DexAccount{TokenAddress: common.Address{ByteValue: a}, TokenPool: 5}
+	SetPool(a, Pool{TokenPool: 5})
 	if err := StoreDexAccounts(20); err != nil {
 		t.Fatal(err)
 	}
-	dexState.AllDexAccounts[a] = DexAccount{TokenAddress: common.Address{ByteValue: a}, TokenPool: 6}
+	SetPool(a, Pool{TokenPool: 6})
 	if err := StoreDexAccounts(40); err != nil {
 		t.Fatal(err)
 	}
 
 	// Rewind to 25: nothing stored there; 20 is the right answer, 40 is not.
-	dexState = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
+	dexState = dexFamily{}
 	if err := LoadDexAccounts(25); err != nil {
 		t.Fatalf("load at a gap height failed: %v", err)
 	}
-	if got := dexState.AllDexAccounts[a].TokenPool; got != 5 {
+	if got := GetPool(a).TokenPool; got != 5 {
 		t.Fatalf("gap load returned pool %d, expected the height-20 snapshot (5)", got)
 	}
 }
@@ -101,16 +102,16 @@ func TestDexStoreNormalizesNegativeHeight(t *testing.T) {
 	t.Cleanup(func() { common.SetHeight(savedH) })
 
 	a := dexPersistAddr(0x33)
-	dexState.AllDexAccounts[a] = DexAccount{TokenAddress: common.Address{ByteValue: a}, CoinPool: 12}
+	SetPool(a, Pool{CoinPool: 12})
 	if err := StoreDexAccounts(-1); err != nil {
 		t.Fatalf("shutdown-style store failed: %v", err)
 	}
 
-	dexState = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
+	dexState = dexFamily{}
 	if err := LoadDexAccounts(73); err != nil {
 		t.Fatalf("load at the current height failed: %v", err)
 	}
-	if dexState.AllDexAccounts[a].CoinPool != 12 {
+	if GetPool(a).CoinPool != 12 {
 		t.Fatal("the shutdown snapshot did not land at the current height")
 	}
 }

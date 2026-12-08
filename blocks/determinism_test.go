@@ -36,12 +36,7 @@ func canonicalState() []byte {
 		buf.WriteString(key)
 		buf.Write(value)
 	})
-	for _, d := range account.RootDex() {
-		buf.WriteByte('$')
-		buf.Write(d.Token[:])
-		buf.Write(d.Pool.Marshal())
-		buf.WriteByte('|')
-	}
+	account.WalkDexRoot(func(n int) { buf.Write(common.GetByteInt64(int64(n))) }, func(typ byte, k string, v []byte) { buf.WriteByte(typ); buf.WriteString(k); buf.Write(v) })
 
 	return buf.Bytes()
 }

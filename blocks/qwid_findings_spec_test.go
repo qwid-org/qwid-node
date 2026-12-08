@@ -5,6 +5,7 @@ package blocks
 // See SECURITY_AUDIT_2026-09-05.md.
 
 import (
+	"github.com/qwid-org/qwid-node/account"
 	"math"
 	"testing"
 
@@ -123,21 +124,14 @@ func TestQWID38_BlockGasSumIsOverflowSafe(t *testing.T) {
 	}
 }
 
-// QWID-2026-24: DEX LP-rebalance arithmetic must never inject garbage into
-// consensus state. It is done in whole base units now (dexShareDelta): a share
-// over an empty pool side is zero, and one that does not fit in int64 is
-// reported (ok=false) and skipped - there is no float left to turn NaN/Inf
-// into implementation-defined int64 values that fork amd64 from arm64.
+// An impossible pool cannot mint or burn a provider's shares.
 func TestQWID24_DexRebalanceArithmeticIsSafe(t *testing.T) {
-	for _, pool := range []int64{0, -7} {
-		if d, ok := dexShareDelta(1000, 100, pool); !ok || d != 0 {
-			t.Fatalf("share over the empty pool side %d = %d (%v), want 0 (QWID-2026-24)", pool, d, ok)
+	for _, p := range []account.Pool{{CoinPool: 1, TotalShares: 1001}, {TokenPool: 1, TotalShares: 1001}} {
+		if _, _, ok := burnShares(1, p); ok {
+			t.Fatal("burn on an empty pool side")
 		}
-	}
-	if d, ok := dexShareDelta(1000, -50, 200); !ok || d != -250 {
-		t.Fatalf("normal share = %d (%v), want -250", d, ok)
-	}
-	if _, ok := dexShareDelta(math.MaxInt64, math.MaxInt64, 1); ok {
-		t.Fatal("a share beyond int64 was reported as fitting (QWID-2026-24)")
+		if _, _, _, _, ok := mintShares(math.MaxInt64, 1, p); ok {
+			t.Fatal("mint on an empty pool side")
+		}
 	}
 }

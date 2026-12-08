@@ -6,10 +6,10 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 )
 
-// stakingIndex holds the native index keys in canonical byte order.
-type stakingIndex struct{ tree *btree.BTreeG[string] }
+// orderedIndex holds the native index keys in canonical byte order.
+type orderedIndex struct{ tree *btree.BTreeG[string] }
 
-func (i *stakingIndex) set(key []byte, present bool) {
+func (i *orderedIndex) set(key []byte, present bool) {
 	if present {
 		if i.tree == nil {
 			i.tree = btree.NewOrderedG[string](16)
@@ -20,7 +20,7 @@ func (i *stakingIndex) set(key []byte, present bool) {
 	}
 }
 
-func (i *stakingIndex) from(start string, visit func(string) bool) {
+func (i *orderedIndex) from(start string, visit func(string) bool) {
 	if i.tree != nil {
 		i.tree.AscendGreaterOrEqual(start, visit)
 	}
@@ -41,7 +41,7 @@ func (f *stakingFamily) indexEntry(n int, e StakingEntry, present bool) {
 }
 
 // expiredKeys copies keys before mutation. The zero limit requests the whole prefix.
-func (i *stakingIndex) expiredKeys(last int64, limit int) []string {
+func (i *orderedIndex) expiredKeys(last int64, limit int) []string {
 	if last < 0 {
 		return nil
 	}

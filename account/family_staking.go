@@ -12,7 +12,7 @@ import (
 // delegated record. The copy lets a view read every schedule without decoding
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
-	positions, candidates, young, pacing stakingIndex
+	positions, candidates, young, pacing orderedIndex
 	youngStart                           int64
 	delegatedWrites, entryWrites         uint64
 	rows                                 familyRecords

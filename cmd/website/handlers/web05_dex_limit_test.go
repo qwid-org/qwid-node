@@ -25,7 +25,7 @@ func stubViewNode(t *testing.T, gtbl []byte) {
 				if bytes.Contains(m, []byte("GTBL")) {
 					clientrpc.OutRPC <- gtbl
 				} else {
-					clientrpc.OutRPC <- account.DexAccount{}.Marshal()
+					clientrpc.OutRPC <- account.EncodeDexView(account.DexView{})
 				}
 			case <-stop:
 				return

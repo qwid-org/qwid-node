@@ -3,7 +3,7 @@ package account
 import (
 	"bytes"
 	"github.com/qwid-org/qwid-node/common"
-	"maps"
+
 	"sort"
 )
 
@@ -44,23 +44,5 @@ func RootAccounts() []Account {
 		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Address[:], out[j].Address[:]) < 0 })
-	return out
-}
-
-type RootDexPool struct {
-	Token [20]byte
-	Pool  DexAccount
-}
-
-func RootDex() []RootDexPool {
-	dexRWMutex.RLock()
-	defer dexRWMutex.RUnlock()
-	records := dexState.AllDexAccounts
-	out := make([]RootDexPool, 0, len(records))
-	for _, k := range sortedNativeAddresses(records) {
-		d := records[k]
-		d.Balances = maps.Clone(d.Balances)
-		out = append(out, RootDexPool{k, d})
-	}
 	return out
 }

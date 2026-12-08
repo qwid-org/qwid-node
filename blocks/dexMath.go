@@ -47,36 +47,6 @@ func dexMulDiv(a, b, c int64, roundUp bool) (int64, bool) {
 	return q.Int64(), true
 }
 
-// dexTokenPrice is the price the DEX account stores: coin base units per ONE
-// WHOLE token, i.e. price * 10^common.Decimals, for coin base units exchanged
-// against token base units of a token with tokenDecimals. It does not depend
-// on the token's decimals beyond that, so it ranges up to ~9.2e10 QWD per
-// token for every token. A price that does not fit is stored as MaxInt64, an
-// undefined one (no tokens) as 0. The value is informational: trades are
-// computed from the pools, never from it.
-func dexTokenPrice(coin, token int64, tokenDecimals uint8) int64 {
-	if coin <= 0 || token <= 0 {
-		return 0
-	}
-	num := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(tokenDecimals)), nil)
-	num.Mul(num, big.NewInt(coin))
-	num.Quo(num, big.NewInt(token))
-	if !num.IsInt64() {
-		return int64(^uint64(0) >> 1)
-	}
-	return num.Int64()
-}
-
-// dexShareDelta is balance*amount/pool, towards zero: what a liquidity
-// provider's balance moves by when amount enters (or leaves) a pool side
-// holding pool. An empty pool side moves nothing.
-func dexShareDelta(balance, amount, pool int64) (int64, bool) {
-	if pool <= 0 {
-		return 0, true
-	}
-	return dexMulDiv(balance, amount, pool, false)
-}
-
 // tokenDecimalsFromWord reads a token's decimals() return word. ok is false
 // when it is not a number in 0..MaxTokenDecimals.
 func tokenDecimalsFromWord(word []byte) (uint8, bool) {
@@ -87,11 +57,8 @@ func tokenDecimalsFromWord(word []byte) (uint8, bool) {
 	return uint8(v), true
 }
 
-// dexOrderAmounts prices one DEX order against a pool. coins is the
-// transaction's Amount and tokens the token amount of its data, both in base
-// units. amountCoin and amountToken are what the SENDER receives (negative:
-// pays). Operations: 2 add liquidity, 3 buy, 4 sell, 5 withdraw tokens,
-// 6 withdraw coins.
+// dexOrderAmounts prices a buy (3) or sell (4) in base units. Its signed
+// amounts are the changes to the trader’s balances.
 //
 // Trades are exact constant product (x*y=k), rounded in the pool's favour:
 //
@@ -103,29 +70,6 @@ func tokenDecimalsFromWord(word []byte) (uint8, bool) {
 // error, and the caller skips the order.
 func dexOrderAmounts(operation int, coins, tokens, coinPool, tokenPool int64, tokenDecimals uint8) (amountCoin, amountToken, price int64, err error) {
 	switch operation {
-	case 2:
-		if tokens == 0 {
-			return 0, 0, 0, fmt.Errorf("dex add liquidity: no tokens")
-		}
-		return -coins, -tokens, dexTokenPrice(coins, tokens, tokenDecimals), nil
-	case 5:
-		if coinPool <= 0 || tokenPool <= 0 {
-			return 0, 0, 0, nil
-		}
-		c, ok := dexMulDiv(coinPool, tokens, tokenPool, false)
-		if !ok {
-			return 0, 0, 0, fmt.Errorf("dex withdraw token: amount does not fit in int64")
-		}
-		return c, tokens, dexTokenPrice(coinPool, tokenPool, tokenDecimals), nil
-	case 6:
-		if coinPool <= 0 || tokenPool <= 0 {
-			return 0, 0, 0, nil
-		}
-		t, ok := dexMulDiv(tokenPool, coins, coinPool, false)
-		if !ok {
-			return 0, 0, 0, fmt.Errorf("dex withdraw coin: amount does not fit in int64")
-		}
-		return coins, t, dexTokenPrice(coinPool, tokenPool, tokenDecimals), nil
 	case 3, 4:
 		// A negative amount turns the order round, as it always did: a buy
 		// of -d is a sell of d.
@@ -146,7 +90,7 @@ func dexOrderAmounts(operation int, coins, tokens, coinPool, tokenPool int64, to
 			if !ok {
 				return 0, 0, 0, fmt.Errorf("dex trade: amount does not fit in int64")
 			}
-			return -cost, tokens, dexTokenPrice(cost, tokens, tokenDecimals), nil
+			return -cost, tokens, dexSpotPrice(account.Pool{CoinPool: cost, TokenPool: tokens}, tokenDecimals), nil
 		}
 		if tokens == 0 {
 			return 0, 0, 0, fmt.Errorf("dex trade: no tokens")
@@ -158,7 +102,7 @@ func dexOrderAmounts(operation int, coins, tokens, coinPool, tokenPool int64, to
 		if !payout.IsInt64() || !sold.IsInt64() {
 			return 0, 0, 0, fmt.Errorf("dex trade: amount does not fit in int64")
 		}
-		return payout.Int64(), tokens, dexTokenPrice(payout.Int64(), sold.Int64(), tokenDecimals), nil
+		return payout.Int64(), tokens, dexSpotPrice(account.Pool{CoinPool: payout.Int64(), TokenPool: sold.Int64()}, tokenDecimals), nil
 	}
 	return 0, 0, 0, fmt.Errorf("wrong operation on dex")
 }
@@ -305,9 +249,41 @@ func burnShares(z int64, p account.Pool) (c, k int64, ok bool) {
 	return c, k, true
 }
 
-// dexSpotPrice is the informational price of a pool, coin base units per one
-// whole token: today's dexTokenPrice on the RECORDED reserves (stage 3F does
-// not store it; replies compute it).
+// dexSpotPrice gives coin base units per whole token at the recorded reserves.
 func dexSpotPrice(p account.Pool, tokenDecimals uint8) int64 {
-	return dexTokenPrice(p.CoinPool, p.TokenPool, tokenDecimals)
+	coin, token := p.CoinPool, p.TokenPool
+	if coin <= 0 || token <= 0 {
+		return 0
+	}
+	num := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(tokenDecimals)), nil)
+	num.Mul(num, big.NewInt(coin))
+	num.Quo(num, big.NewInt(token))
+	if !num.IsInt64() {
+		return int64(^uint64(0) >> 1)
+	}
+	return num.Int64()
+}
+
+// DexViewOf reads the registered token decimals and the pool's recorded
+// reserves. An anonymous request carries no provider balances.
+func DexViewOf(token common.Address, provider *[20]byte) (account.DexView, error) {
+	StateMutex.Lock()
+	ti, ok, err := State.TokenOf(token)
+	if cleanupErr := State.DropCleanReads(); err == nil {
+		err = cleanupErr
+	}
+	StateMutex.Unlock()
+	if err != nil || !ok {
+		return account.DexView{}, err
+	}
+	p, z := account.PoolAndShares(token.ByteValue, provider)
+	v := account.DexView{CoinPool: p.CoinPool, TokenPool: p.TokenPool, TotalShares: p.TotalShares, ProviderShares: z, SpotPrice: dexSpotPrice(p, ti.Decimals)}
+	if z > 0 {
+		if p.TotalShares <= 0 || z > p.TotalShares {
+			return account.DexView{}, fmt.Errorf("invalid provider shares")
+		}
+		v.ProviderCoin, _, _ = mulDivFloor128(z, p.CoinPool, p.TotalShares)
+		v.ProviderToken, _, _ = mulDivFloor128(z, p.TokenPool, p.TotalShares)
+	}
+	return v, nil
 }

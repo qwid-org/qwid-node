@@ -75,10 +75,6 @@ func TestHooksRoundTrip(t *testing.T) {
 	if SharesForTest(addrN(40), addrN(41)) != 55 {
 		t.Fatal("shares")
 	}
-	SetDexProviderForTest(addrN(40), addrN(41), 6, 7)
-	if c, k := DexProviderForTest(addrN(40), addrN(41)); c != 6 || k != 7 {
-		t.Fatal("provider balances")
-	}
 	if got := GetPool(addrN(40)); got != (Pool{CoinPool: 1000, TokenPool: 2000}) {
 		t.Fatalf("provider balances changed the pool: %+v", got)
 	}

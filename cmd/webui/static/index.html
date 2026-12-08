@@ -870,24 +870,24 @@ contract Coin {
                     <label>Operation</label>
                     <div style="display:flex;gap:15px;flex-wrap:wrap;margin-bottom:15px;">
                         <label style="display:flex;align-items:center;cursor:pointer;">
-                            <input type="radio" name="dexOperation" value="addLiquidity" checked style="width:auto;margin-right:8px;">
+                            <input type="radio" onchange="setLiquidityInputs(this.value)" name="dexOperation" value="addLiquidity" checked style="width:auto;margin-right:8px;">
                             Add Liquidity
                         </label>
                         <label style="display:flex;align-items:center;cursor:pointer;">
-                            <input type="radio" name="dexOperation" value="withdrawToken" style="width:auto;margin-right:8px;">
-                            Withdraw Token
+                            <input type="radio" onchange="setLiquidityInputs(this.value)" name="dexOperation" value="withdrawShares" style="width:auto;margin-right:8px;">
+                            Withdraw Pool Shares
                         </label>
                         <label style="display:flex;align-items:center;cursor:pointer;">
-                            <input type="radio" name="dexOperation" value="withdrawQWD" style="width:auto;margin-right:8px;">
-                            Withdraw QWD
-                        </label>
-                        <label style="display:flex;align-items:center;cursor:pointer;">
-                            <input type="radio" name="dexOperation" value="trade" style="width:auto;margin-right:8px;">
+                            <input type="radio" onchange="setLiquidityInputs(this.value)" name="dexOperation" value="trade" style="width:auto;margin-right:8px;">
                             Trade
                         </label>
                     </div>
                 </div>
 
+                <div class="form-group" id="dex-share-fields" hidden>
+                    <label for="dex-shares">Pool shares or percentage to withdraw</label>
+                    <input type="text" id="dex-shares" placeholder="1000 or 25%">
+                </div>
                 <div class="form-group">
                     <label>Token Amount</label>
                     <input type="number" id="dexTokenAmount" placeholder="0.00000000" step="0.00000001" min="0">
@@ -2246,6 +2246,20 @@ contract Coin {
             }
         }
 
+        async function liquidityShares(token, text) {
+    const value = text.trim();
+    if (/^[1-9][0-9]*$/.test(value)) return value;
+    if (!/^(100|[1-9][0-9]?)%$/.test(value)) throw new Error('Enter whole shares or a percentage from 1% to 100%.');
+    const info = await api('/api/dex/info?token=' + encodeURIComponent(token));
+    const burn = BigInt(info.holdings.providerShares) * BigInt(value.slice(0, -1)) / 100n;
+    if (burn === 0n) throw new Error('That percentage rounds to zero shares.');
+    return burn.toString();
+}
+function setLiquidityInputs(op) {
+            const withdrawing = op === 'withdrawShares';
+            document.getElementById('dex-share-fields').hidden = !withdrawing;
+            for (const id of ['dexTokenAmount', 'dexQwdAmount']) document.getElementById(id).disabled = withdrawing;
+        }
         async function executeDexOperation() {
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const operation = document.querySelector('input[name="dexOperation"]:checked').value;
@@ -2258,12 +2272,10 @@ contract Coin {
             }
 
             try {
-                const res = await api('/api/dex/execute', 'POST', {
-                    tokenAddress: tokenAddr,
-                    operation,
-                    tokenAmount,
-                    qwdAmount
-                });
+                const args = operation === 'withdrawShares'
+                    ? { shares: await liquidityShares(tokenAddr, document.getElementById('dex-shares').value) }
+                    : { tokenAmount, qwdAmount };
+                const res = await api('/api/dex/execute', 'POST', { tokenAddress: tokenAddr, operation, ...args });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -2276,6 +2288,7 @@ contract Coin {
 
         async function buyToken() {
             document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
+            setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
 
@@ -2303,6 +2316,7 @@ contract Coin {
 
         async function sellToken() {
             document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
+            setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
 

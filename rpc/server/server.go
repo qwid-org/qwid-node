@@ -781,14 +781,20 @@ func buildLTKN() ([]byte, uint64, error) {
 }
 
 func handleADEX(byt []byte, reply *[]byte) {
-	// NP-H8: validate length before slicing (unauthenticated, network-reachable).
-	if len(byt) < common.AddressLength {
+	if len(byt) != 20 && len(byt) != 40 {
 		*reply = []byte("invalid ADEX request length")
 		return
 	}
-	dexAcc := account.GetDexAccountByAddressBytes(byt[:common.AddressLength])
-	marshal := dexAcc.Marshal()
-	*reply = marshal
+	var provider *[20]byte
+	if len(byt) == 40 {
+		provider = (*[20]byte)(byt[20:])
+	}
+	v, err := blocks.DexViewOf(common.Address{ByteValue: [20]byte(byt[:20])}, provider)
+	if err != nil {
+		*reply = []byte(err.Error())
+		return
+	}
+	*reply = account.EncodeDexView(v)
 }
 
 func handleVIEW(line []byte, reply *[]byte) {

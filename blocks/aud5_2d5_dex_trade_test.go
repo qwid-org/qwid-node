@@ -15,7 +15,7 @@ import (
 // balances.
 type dexTradeOutcome struct {
 	stateRoot, evmRoot   common.Hash
-	pool                 account.DexAccount
+	pool                 account.Pool
 	traderCoins          int64
 	traderTokens, dexTok int64
 }
@@ -45,7 +45,7 @@ func (r *dexTradeRun) outcome(t *testing.T, trader common.Address) dexTradeOutco
 	return dexTradeOutcome{
 		stateRoot:    stateRootNow(t, top.GetHeader().Height),
 		evmRoot:      lockedEVMRoot(t),
-		pool:         account.GetDexAccountByAddressBytes(r.token.GetBytes()),
+		pool:         account.GetPool(r.token.ByteValue),
 		traderCoins:  acc.Balance,
 		traderTokens: bal(trader),
 		dexTok:       bal(common.GetDexAccountAddress()),
@@ -59,6 +59,42 @@ func (r *dexTradeRun) outcome(t *testing.T, trader common.Address) dexTradeOutco
 // seedOf(firstSeed-1) when reveal is non-nil. It fails unless every
 // order executed.
 func applyDexTrade(t *testing.T, k, trader stageBKey, parent Block, reveal []byte, firstSeed byte) *dexTradeRun {
+	t.Helper()
+	r, apply, tx := deployDexTradeToken(t, k, trader, parent, reveal, firstSeed)
+	h0 := parent.GetHeader().Height + 1
+	// Add liquidity: 1_000 QWD and 500_000 tokens.
+	const coins, poolTokens = int64(100_000_000_000), int64(500_000)
+	apply(tx(h0+2, common.GetDelegatedAccountAddress(512+2), coins, common.GetByteInt64(poolTokens), 800_000, 103, r.token))
+	if p := account.GetPool(r.token.ByteValue); p.CoinPool != coins || p.TokenPool != poolTokens {
+		t.Fatalf("after adding liquidity the pool holds %d coins %d tokens", p.CoinPool, p.TokenPool)
+	}
+
+	// A buy of 10_000 tokens, then a sell of 20_000.
+	apply(tx(h0+3, common.GetDelegatedAccountAddress(512+3), 0, common.GetByteInt64(10_000), 800_000, 104, r.token))
+	buyCost, _ := dexMulDiv(coins, 10_000, poolTokens-10_000, true)
+	p := account.GetPool(r.token.ByteValue)
+	if p.CoinPool != coins+buyCost || p.TokenPool != poolTokens-10_000 {
+		t.Fatalf("after the buy the pool holds %d coins %d tokens, want %d and %d", p.CoinPool, p.TokenPool, coins+buyCost, poolTokens-10_000)
+	}
+	apply(tx(h0+4, common.GetDelegatedAccountAddress(512+4), 0, common.GetByteInt64(20_000), 800_000, 105, r.token))
+	sellGain, _ := dexMulDiv(p.CoinPool, 20_000, p.TokenPool+20_000, false)
+	q := account.GetPool(r.token.ByteValue)
+	if q.CoinPool != p.CoinPool-sellGain || q.TokenPool != p.TokenPool+20_000 {
+		t.Fatalf("after the sell the pool holds %d coins %d tokens, want %d and %d", q.CoinPool, q.TokenPool, p.CoinPool-sellGain, p.TokenPool+20_000)
+	}
+	top := r.sealed[len(r.sealed)-1]
+	if b, _ := GetBalance(r.token, trader.addr, top); b != 1_000_000-poolTokens+10_000-20_000 {
+		t.Fatalf("after the trades the trader holds %d tokens", b)
+	}
+	if b, _ := GetBalance(r.token, common.GetDexAccountAddress(), top); b != q.TokenPool {
+		t.Fatalf("the DEX holds %d tokens, its pool says %d", b, q.TokenPool)
+	}
+	return r
+}
+
+type dexTestTxBuilder func(int64, common.Address, int64, []byte, int64, int64, common.Address) transactionsDefinition.Transaction
+
+func deployDexTradeToken(t *testing.T, k, trader stageBKey, parent Block, reveal []byte, firstSeed byte) (*dexTradeRun, func(...transactionsDefinition.Transaction) Block, dexTestTxBuilder) {
 	t.Helper()
 	h0 := parent.GetHeader().Height + 1
 	tx := func(h int64, recipient common.Address, amount int64, optData []byte, gas, nonce int64, contract common.Address) transactionsDefinition.Transaction {
@@ -109,34 +145,7 @@ func applyDexTrade(t *testing.T, k, trader stageBKey, parent Block, reveal []byt
 		t.Fatalf("after the mint the trader holds %d tokens (%v)", b, err)
 	}
 
-	// Add liquidity: 1_000 QWD and 500_000 tokens.
-	const coins, poolTokens = int64(100_000_000_000), int64(500_000)
-	apply(tx(h0+2, common.GetDelegatedAccountAddress(512+2), coins, common.GetByteInt64(poolTokens), 800_000, 103, r.token))
-	if p := account.GetDexAccountByAddressBytes(r.token.GetBytes()); p.CoinPool != coins || p.TokenPool != poolTokens {
-		t.Fatalf("after adding liquidity the pool holds %d coins %d tokens", p.CoinPool, p.TokenPool)
-	}
-
-	// A buy of 10_000 tokens, then a sell of 20_000.
-	apply(tx(h0+3, common.GetDelegatedAccountAddress(512+3), 0, common.GetByteInt64(10_000), 800_000, 104, r.token))
-	buyCost, _ := dexMulDiv(coins, 10_000, poolTokens-10_000, true)
-	p := account.GetDexAccountByAddressBytes(r.token.GetBytes())
-	if p.CoinPool != coins+buyCost || p.TokenPool != poolTokens-10_000 {
-		t.Fatalf("after the buy the pool holds %d coins %d tokens, want %d and %d", p.CoinPool, p.TokenPool, coins+buyCost, poolTokens-10_000)
-	}
-	apply(tx(h0+4, common.GetDelegatedAccountAddress(512+4), 0, common.GetByteInt64(20_000), 800_000, 105, r.token))
-	sellGain, _ := dexMulDiv(p.CoinPool, 20_000, p.TokenPool+20_000, false)
-	q := account.GetDexAccountByAddressBytes(r.token.GetBytes())
-	if q.CoinPool != p.CoinPool-sellGain || q.TokenPool != p.TokenPool+20_000 {
-		t.Fatalf("after the sell the pool holds %d coins %d tokens, want %d and %d", q.CoinPool, q.TokenPool, p.CoinPool-sellGain, p.TokenPool+20_000)
-	}
-	top = r.sealed[len(r.sealed)-1]
-	if b, _ := GetBalance(r.token, trader.addr, top); b != 1_000_000-poolTokens+10_000-20_000 {
-		t.Fatalf("after the trades the trader holds %d tokens", b)
-	}
-	if b, _ := GetBalance(r.token, common.GetDexAccountAddress(), top); b != q.TokenPool {
-		t.Fatalf("the DEX holds %d tokens, its pool says %d", b, q.TokenPool)
-	}
-	return r
+	return r, apply, tx
 }
 
 // reapply rewinds to the run's first parent and applies its blocks again.

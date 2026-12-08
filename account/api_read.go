@@ -111,14 +111,6 @@ func Totals() SupplyTotals {
 	return s
 }
 
-// GetPool is the DEX pool of token; TotalShares is 0 until Task 20.
-func GetPool(token [common.AddressLength]byte) Pool {
-	dexRWMutex.RLock()
-	defer dexRWMutex.RUnlock()
-	d := dexState.AllDexAccounts[token]
-	return Pool{CoinPool: d.CoinPool, TokenPool: d.TokenPool}
-}
-
 // LockedRemainder is what lock i still holds at height (StakingAccount's
 // rule: saturating at 0 once the age reaches ceil(Amount / Release); a lock
 // made after height holds everything, one without a release never releases).

@@ -44,7 +44,7 @@ func TestDexInfoReportsBusyNode(t *testing.T) {
 				if len(line) >= 4 && string(line[:4]) == "GTBL" {
 					clientrpc.OutRPC <- []byte(common.RPCViewBusyReply)
 				} else {
-					clientrpc.OutRPC <- account.DexAccount{}.Marshal()
+					clientrpc.OutRPC <- account.EncodeDexView(account.DexView{})
 				}
 			case <-stop:
 				return

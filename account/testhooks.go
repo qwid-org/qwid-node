@@ -11,12 +11,7 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/qwid-org/qwid-node/common"
 )
-
-// testShares holds the DEX shares set through SetSharesForTest: the old maps
-// have no shares (Task 20 gives them a record). Guarded by dexRWMutex.
-var testShares map[[2][common.AddressLength]byte]int64
 
 // UseMemStoreForTest prepares an empty state for a test binary's TestMain. On
 // the maps it is ResetStateForTest; Task 23 makes it bind a memory KV.
@@ -27,9 +22,7 @@ func UseMemStoreForTest() { ResetStateForTest() }
 // and bumps the staking generation.
 func ResetStateForTest() {
 	InitEmptyNativeState()
-	dexRWMutex.Lock()
-	testShares = nil
-	dexRWMutex.Unlock()
+
 }
 
 // ResetStakingForTest clears staking, including pending operator triggers.
@@ -58,21 +51,7 @@ func SnapshotStateForTest() (restore func()) {
 	stakingRWMutex.RUnlock()
 
 	dexRWMutex.RLock()
-	dex := DexAccountsType{AllDexAccounts: make(map[[common.AddressLength]byte]DexAccount, len(dexState.AllDexAccounts))}
-	for k, v := range dexState.AllDexAccounts {
-		if v.Balances != nil {
-			b := make(map[[common.AddressLength]byte]CoinTokenDetails, len(v.Balances))
-			for p, d := range v.Balances {
-				b[p] = d
-			}
-			v.Balances = b
-		}
-		dex.AllDexAccounts[k] = v
-	}
-	shares := make(map[[2][common.AddressLength]byte]int64, len(testShares))
-	for k, v := range testShares {
-		shares[k] = v
-	}
+	dexDump := encodeFamilySnapshot(dexState.rows)
 	dexRWMutex.RUnlock()
 
 	return func() {
@@ -87,8 +66,7 @@ func SnapshotStateForTest() (restore func()) {
 		BumpStakingGeneration()
 		stakingRWMutex.Unlock()
 		dexRWMutex.Lock()
-		dexState = dex
-		testShares = shares
+		dexState = decoded(decodeDexFamily(dexDump))
 		dexRWMutex.Unlock()
 	}
 }
@@ -177,64 +155,13 @@ func SetRecoveryBindForTest(key [32]byte, b RecoveryBind) {
 	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 }
 
-// SetPoolForTest stores the pool of token, keeping its provider balances.
-// TotalShares must be 0 until Task 20.
-func SetPoolForTest(token [common.AddressLength]byte, p Pool) {
-	if p.TotalShares != 0 {
-		panic("SetPoolForTest: TotalShares must be 0 until Task 20")
-	}
-	dexRWMutex.Lock()
-	defer dexRWMutex.Unlock()
-	if dexState.AllDexAccounts == nil {
-		dexState.AllDexAccounts = map[[common.AddressLength]byte]DexAccount{}
-	}
-	d := dexState.AllDexAccounts[token]
-	d.CoinPool, d.TokenPool = p.CoinPool, p.TokenPool
-	d.TokenAddress = common.Address{ByteValue: token}
-	dexState.AllDexAccounts[token] = d
-}
-
-// SetSharesForTest records z shares of provider in token's pool (a side table
-// until Task 20 gives shares a record).
-func SetSharesForTest(token, provider [common.AddressLength]byte, z int64) {
-	dexRWMutex.Lock()
-	defer dexRWMutex.Unlock()
-	if testShares == nil {
-		testShares = map[[2][common.AddressLength]byte]int64{}
-	}
-	testShares[[2][common.AddressLength]byte{token, provider}] = z
-}
-
-// SharesForTest reads what SetSharesForTest stored (0 when none).
-func SharesForTest(token, provider [common.AddressLength]byte) int64 {
+func SetPoolForTest(token [20]byte, p Pool)              { SetPool(token, p) }
+func SetSharesForTest(token, provider [20]byte, z int64) { SetShares(token, provider, z) }
+func SharesForTest(token, provider [20]byte) int64       { return GetShares(token, provider) }
+func DexWritesForTest() (uint64, uint64) {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
-	return testShares[[2][common.AddressLength]byte{token, provider}]
-}
-
-// SetDexProviderForTest (transitional, deleted in Task 20) sets today's
-// per-provider balances in token's DEX account.
-func SetDexProviderForTest(token, provider [common.AddressLength]byte, coin, tokens int64) {
-	dexRWMutex.Lock()
-	defer dexRWMutex.Unlock()
-	if dexState.AllDexAccounts == nil {
-		dexState.AllDexAccounts = map[[common.AddressLength]byte]DexAccount{}
-	}
-	d := dexState.AllDexAccounts[token]
-	if d.Balances == nil {
-		d.Balances = map[[common.AddressLength]byte]CoinTokenDetails{}
-	}
-	d.Balances[provider] = CoinTokenDetails{CoinBalance: coin, TokenBalance: tokens}
-	d.TokenAddress = common.Address{ByteValue: token}
-	dexState.AllDexAccounts[token] = d
-}
-
-// DexProviderForTest (transitional, deleted in Task 20) reads them back.
-func DexProviderForTest(token, provider [common.AddressLength]byte) (coin, tokens int64) {
-	dexRWMutex.RLock()
-	defer dexRWMutex.RUnlock()
-	b := dexState.AllDexAccounts[token].Balances[provider]
-	return b.CoinBalance, b.TokenBalance
+	return dexState.poolWrites, dexState.shareWrites
 }
 
 // AllAccountsForTest is every stored account, sorted by address.
@@ -279,7 +206,7 @@ func CheckInvariantsForTest() error {
 func PoolCountForTest() int {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
-	return len(dexState.AllDexAccounts)
+	return len(dexState.rows[TypeDexPool])
 }
 
 func EnableAssertsForTest() { assertBalances = true }

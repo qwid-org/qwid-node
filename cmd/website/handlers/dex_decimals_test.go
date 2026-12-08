@@ -14,7 +14,7 @@ import (
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 )
 
-func stubDexNode(t *testing.T, dex account.DexAccount) chan struct{} {
+func stubDexNode(t *testing.T, dex account.DexView) chan struct{} {
 	calls := make(chan struct{}, 32)
 	stop := make(chan struct{})
 	go func() {
@@ -22,7 +22,7 @@ func stubDexNode(t *testing.T, dex account.DexAccount) chan struct{} {
 			select {
 			case <-clientrpc.InRPC:
 				calls <- struct{}{}
-				clientrpc.OutRPC <- dex.Marshal()
+				clientrpc.OutRPC <- account.EncodeDexView(dex)
 			case <-stop:
 				return
 			}
@@ -37,7 +37,7 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 	savedDec := tokenDecimalsFunc
 	tokenDecimalsFunc = func(common.Address) (uint8, error) { return 2, nil }
 	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
-	stubDexNode(t, account.DexAccount{TokenPool: 12345, CoinPool: 300000000})
+	stubDexNode(t, account.DexView{TokenPool: 12345, CoinPool: 300000000})
 
 	rec := httptest.NewRecorder()
 	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
@@ -61,7 +61,7 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 		return 0, errors.New("token is not registered for the DEX")
 	}
 	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
-	calls := stubDexNode(t, account.DexAccount{TokenPool: 12345, CoinPool: 300000000})
+	calls := stubDexNode(t, account.DexView{TokenPool: 12345, CoinPool: 300000000})
 
 	rec := httptest.NewRecorder()
 	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
@@ -85,5 +85,24 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 	case <-calls:
 		t.Fatal("an order for a token of unknown decimals reached the node")
 	default:
+	}
+}
+
+func TestWebsiteWithdrawBuildsOperation5(t *testing.T) {
+	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"00000000000000000000000000000000000000aa","usePrimaryEncryption":true}`
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	node := startKeyNode(t, pubaJSON(map[string]bool{wl.Account1.Address.GetHex(): true, wl.Account2.Address.GetHex(): false}, ""))
+	rec := postAs(wl, "/api/dex/execute", body, ExecuteDex)
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	sent := node.sent()
+	if len(sent) != 1 {
+		t.Fatalf("sent %d orders", len(sent))
+	}
+	tx := sent[0]
+	if tx.TxData.Recipient != common.GetDelegatedAccountAddress(517) || tx.TxData.Amount != 0 || len(tx.TxData.OptData) != 8 || common.GetInt64FromByte(tx.TxData.OptData) != 9007199254740993 {
+		t.Fatalf("wrong withdrawal fields %+v", tx.TxData)
 	}
 }

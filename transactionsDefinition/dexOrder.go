@@ -29,22 +29,23 @@ func DexOrderOptData(amountToken, coinLimit int64) []byte {
 	return b
 }
 
-// ParseDexOptData decodes and checks the order data of DEX operation op.
-func ParseDexOptData(optData []byte, op int) (amountToken, coinLimit int64, err error) {
-	switch len(optData) {
-	case 8:
-	case 16:
-		coinLimit = common.GetInt64FromByte(optData[8:16])
-		if coinLimit < 0 {
-			return 0, 0, fmt.Errorf("DEX price limit must not be negative, got %d", coinLimit)
-		}
-		if coinLimit > 0 && op != 3 && op != 4 {
-			return 0, 0, fmt.Errorf("a DEX price limit applies to buy and sell orders only, not operation %d", op)
-		}
-	default:
-		return 0, 0, fmt.Errorf("DEX transaction opt data must be 8 bytes (token amount) or 16 (with a coin limit), got %d", len(optData))
+// DexShapeRefusal checks the signed fields of a DEX order before admission.
+func DexShapeRefusal(optData []byte, op int, amount int64) (quantity, limit int64, hasLimit bool, err error) {
+	if len(optData) != 8 && len(optData) != 16 {
+		return 0, 0, false, fmt.Errorf("DEX transaction opt data must be 8 or 16 bytes, got %d", len(optData))
 	}
-	return common.GetInt64FromByte(optData[:8]), coinLimit, nil
+	quantity = common.GetInt64FromByte(optData[:8])
+	if len(optData) == 16 {
+		limit = common.GetInt64FromByte(optData[8:])
+		if limit < 0 || (limit > 0 && op != 3 && op != 4) {
+			return 0, 0, false, fmt.Errorf("invalid DEX price limit for operation %d", op)
+		}
+		hasLimit = limit > 0
+	}
+	if op < 2 || op > 5 || quantity <= 0 || (op == 2 && amount <= 0) || (op == 5 && amount != 0) {
+		return 0, 0, false, fmt.Errorf("invalid DEX operation %d, amount %d or quantity %d", op, amount, quantity)
+	}
+	return
 }
 
 // DexOrderFromInput converts the amount and the optional coin limit a browser

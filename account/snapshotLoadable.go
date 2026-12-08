@@ -23,8 +23,7 @@ func CheckSnapshotsLoadable(height int64) error {
 	if err != nil {
 		return err
 	}
-	var dex DexAccountsType
-	if err := (&dex).Unmarshal(b); err != nil {
+	if _, err := decodeDexFamily(b); err != nil {
 		return fmt.Errorf("DEX snapshot for height %d does not decode: %w", height, err)
 	}
 	return nil

@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/account"
 	"math"
 	"math/big"
 	"math/rand"
@@ -148,67 +149,24 @@ func TestTradeAmountsAbove2Pow53AreExact(t *testing.T) {
 func TestStoredPriceFitsRealisticPrices(t *testing.T) {
 	const qwd = 100_000_000
 	// 1000 QWD per token, 8 decimals (the old ceiling was ~922).
-	if p := dexTokenPrice(1000*qwd, 1*100_000_000, 8); p != 1000*qwd {
+	if p := dexSpotPrice(account.Pool{CoinPool: 1000 * qwd, TokenPool: 1 * 100_000_000}, 8); p != 1000*qwd {
 		t.Fatalf("price of 1000 QWD per 8-decimal token stored as %d", p)
 	}
 	// 1 QWD per token, 18 decimals (the old multiplier 10^26 never fitted).
-	if p := dexTokenPrice(1*qwd, 1_000_000_000_000_000_000, 18); p != 1*qwd {
+	if p := dexSpotPrice(account.Pool{CoinPool: 1 * qwd, TokenPool: 1_000_000_000_000_000_000}, 18); p != 1*qwd {
 		t.Fatalf("price of 1 QWD per 18-decimal token stored as %d", p)
 	}
 	// 0.5 QWD per token, 0 decimals.
-	if p := dexTokenPrice(qwd, 2, 0); p != qwd/2 {
+	if p := dexSpotPrice(account.Pool{CoinPool: qwd, TokenPool: 2}, 0); p != qwd/2 {
 		t.Fatalf("price of 0.5 QWD per 0-decimal token stored as %d", p)
 	}
-	if p := dexTokenPrice(math.MaxInt64, 1, 18); p != math.MaxInt64 {
+	if p := dexSpotPrice(account.Pool{CoinPool: math.MaxInt64, TokenPool: 1}, 18); p != math.MaxInt64 {
 		t.Fatalf("a price beyond int64 stored as %d, want it saturated", p)
 	}
 	for _, token := range []int64{0, -5} {
-		if p := dexTokenPrice(qwd, token, 8); p != 0 {
+		if p := dexSpotPrice(account.Pool{CoinPool: qwd, TokenPool: token}, 8); p != 0 {
 			t.Fatalf("price against %d tokens stored as %d, want 0", token, p)
 		}
-	}
-}
-
-func TestLiquidityAndWithdrawalAmounts(t *testing.T) {
-	// Add liquidity: both amounts leave the sender exactly as given.
-	// 5000 coin units for 2000 units of an 8-decimal token: 2.5 QWD a token.
-	coin, token, price := order(t, 2, 5_000, 2_000, 0, 0, 8)
-	if coin != -5_000 || token != -2_000 || price != 250_000_000 {
-		t.Fatalf("add liquidity: coin %d token %d price %d", coin, token, price)
-	}
-	if _, _, _, err := dexOrderAmounts(2, 5_000, 0, 0, 0, 0); err == nil {
-		t.Fatal("liquidity without tokens was priced")
-	}
-	// Withdraw 100 tokens from (1000 coin, 400 token): 250 coins come along.
-	if coin, token, _ := order(t, 5, 0, 100, 1000, 400, 0); coin != 250 || token != 100 {
-		t.Fatalf("withdraw token: coin %d token %d, want 250 and 100", coin, token)
-	}
-	// Withdraw 250 coins: 100 tokens come along.
-	if coin, token, _ := order(t, 6, 250, 0, 1000, 400, 0); coin != 250 || token != 100 {
-		t.Fatalf("withdraw coin: coin %d token %d, want 250 and 100", coin, token)
-	}
-	// An empty pool gives nothing, as before.
-	if coin, token, price := order(t, 5, 0, 100, 0, 0, 0); coin != 0 || token != 0 || price != 0 {
-		t.Fatalf("withdraw from an empty pool: coin %d token %d price %d", coin, token, price)
-	}
-}
-
-func TestShareDeltaIsExactAndTruncates(t *testing.T) {
-	cases := []struct{ balance, amount, pool, want int64 }{
-		{1000, 50, 200, 250},
-		{1000, -50, 200, -250},
-		{10, 1, 3, 3},
-		{10, -1, 3, -3},
-		{1000, 50, 0, 0},
-		{1 << 61, 1 << 61, 1 << 61, 1 << 61},
-	}
-	for _, c := range cases {
-		if got, ok := dexShareDelta(c.balance, c.amount, c.pool); !ok || got != c.want {
-			t.Fatalf("share of %d for %d of %d = %d (%v), want %d", c.balance, c.amount, c.pool, got, ok, c.want)
-		}
-	}
-	if _, ok := dexShareDelta(math.MaxInt64, math.MaxInt64, 1); ok {
-		t.Fatal("a share that does not fit in int64 was reported as fitting")
 	}
 }
 

@@ -71,7 +71,7 @@ func TestStakingIndexMatchesEntries(t *testing.T) {
 				}
 			}
 		}
-		for j, idx := range []*stakingIndex{&f.pacing, &f.candidates, &f.young} {
+		for j, idx := range []*orderedIndex{&f.pacing, &f.candidates, &f.young} {
 			var got []string
 			idx.from("", func(k string) bool { got = append(got, k); return true })
 			slices.Sort(want[j])

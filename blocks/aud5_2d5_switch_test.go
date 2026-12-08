@@ -184,11 +184,16 @@ func newSwitchChain(t *testing.T) *switchChain {
 
 func (c *switchChain) sealParent(t *testing.T) {
 	t.Helper()
+	c.sealParentAt(t, common.GetCurrentTimeStampInSecond()-600)
+}
+
+func (c *switchChain) sealParentAt(t *testing.T, timestamp int64) {
+	t.Helper()
 	totals := account.Totals()
 	grand := parentAt(t, c.p-2)
 	grand.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
 	grand.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
-	grand.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
+	grand.BaseBlock.BlockTimeStamp = timestamp
 	grand.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
 	grand.BaseBlock.PriceOracleData, grand.BaseBlock.RandOracleData = []byte{}, []byte{}
 	var err error

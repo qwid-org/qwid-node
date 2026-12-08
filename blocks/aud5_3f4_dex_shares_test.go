@@ -263,12 +263,12 @@ func TestBurnSharesRefusals(t *testing.T) {
 }
 
 func TestDexSpotPrice(t *testing.T) {
-	for _, c := range []struct {
+	for i, c := range []struct {
 		p   account.Pool
 		dec uint8
 	}{{account.Pool{CoinPool: 1000000, TokenPool: 2000000, TotalShares: 5}, 8}, {account.Pool{}, 8},
 		{account.Pool{CoinPool: math.MaxInt64, TokenPool: 1, TotalShares: 1}, 18}, {account.Pool{CoinPool: 7, TokenPool: 3}, 0}} {
-		if got, want := dexSpotPrice(c.p, c.dec), dexTokenPrice(c.p.CoinPool, c.p.TokenPool, c.dec); got != want {
+		if got, want := dexSpotPrice(c.p, c.dec), []int64{50000000, 0, math.MaxInt64, 2}[i]; got != want {
 			t.Fatalf("dexSpotPrice(%+v, %d) = %d, want %d", c.p, c.dec, got, want)
 		}
 	}

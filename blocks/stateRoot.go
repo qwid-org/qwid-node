@@ -9,7 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+
 	"sync"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -77,22 +77,8 @@ func writeNativeSections(w rootWriter) {
 	w.section("native-staking")
 	account.WalkStakingRoot(count, record)
 
-	w.section("dex")
-	pools := account.RootDex()
-	w.i64(int64(len(pools)))
-	for _, pool := range pools {
-		d := pool.Pool
-		w.bytes(pool.Token[:])
-		w.i64(d.CoinPool)
-		w.i64(d.TokenPool)
-		w.i64(d.TokenPrice)
-		w.i64(int64(len(d.Balances)))
-		for _, owner := range sortedAddrKeys(d.Balances) {
-			w.bytes(owner[:])
-			w.i64(d.Balances[owner].CoinBalance)
-			w.i64(d.Balances[owner].TokenBalance)
-		}
-	}
+	w.section("native-dex")
+	account.WalkDexRoot(count, record)
 }
 
 // ErrStateRootMismatch is VerifyStateRoot's answer for a block whose declared
@@ -251,15 +237,6 @@ func (w rootWriter) i64s(vs []int64) {
 	for _, v := range vs {
 		w.i64(v)
 	}
-}
-
-func sortedAddrKeys[V any](m map[[common.AddressLength]byte]V) [][common.AddressLength]byte {
-	keys := make([][common.AddressLength]byte, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
-	return keys
 }
 
 // Crash consistency (S9-03, stage 2D). The state commit marker SC+height is

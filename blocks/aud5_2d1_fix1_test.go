@@ -74,10 +74,8 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	State.ResetTransient()
 	StateMutex.Unlock()
 	for _, tok := range []common.Address{reverting, empty} {
-		account.SetDexAccountByAddressBytes(tok.GetBytes(), account.DexAccount{
-			TokenAddress: tok,
-			Balances:     map[[common.AddressLength]byte]account.CoinTokenDetails{},
-		})
+		account.SetPool(tok.ByteValue, account.Pool{CoinPool: 3000, TokenPool: 3000, TotalShares: 3000})
+		account.SetShares(tok.ByteValue, x.addr.ByteValue, 2000)
 	}
 	dex := common.GetDexAccountAddress()
 	setBalance(dex, 2_000_000_000)
@@ -127,13 +125,8 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	}
 	before := balanceOf(t, x.addr)
 	dexBefore := balanceOf(t, dex)
-	// Copied: a DexAccount's Balances map is shared with the live state.
-	type pool struct{ coin, token, price, providers int64 }
-	poolOf := func(tok common.Address) pool {
-		a := account.GetDexAccountByAddressBytes(tok.GetBytes())
-		return pool{a.CoinPool, a.TokenPool, a.TokenPrice, int64(len(a.Balances))}
-	}
-	poolsBefore := map[common.Address]pool{}
+	poolOf := func(tok common.Address) account.Pool { return account.GetPool(tok.ByteValue) }
+	poolsBefore := map[common.Address]account.Pool{}
 	for _, tok := range []common.Address{reverting, empty} {
 		poolsBefore[tok] = poolOf(tok)
 	}

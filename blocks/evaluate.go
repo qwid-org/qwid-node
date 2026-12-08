@@ -192,144 +192,117 @@ func checkDexLimit(operation int, amountCoin, coinLimit int64) error {
 	return nil
 }
 
-// GenerateOptDataDEX prices a DEX order against the current pool and returns
-// the token transfer to run, who it is from, what the sender receives in
-// coins and tokens (negative: pays) and the price to store - coin base units
-// per whole token (dexTokenPrice). All arithmetic is in base units
-// (dexOrderAmounts).
-//
-// reserved is what the sender's transactions of the same block still owe when
-// the block's transfers are applied (blockReservedSpend); the order must leave
-// it covered. 0 judges the order on its own, as a preview does.
+type dexFill struct {
+	data                 []byte
+	from                 common.Address
+	coins, tokens, price int64
+	pool                 account.Pool
+	shares               int64
+}
+
 func GenerateOptDataDEX(tx transactionsDefinition.Transaction, operation int, reserved int64, bl Block) ([]byte, common.Address, int64, int64, int64, error) {
-	// 2 - adding liquidity, 3 - buy trade, 4 -sell trade, 5 - withdraw token, 6 - withdraw KURA (5,6 inactive, just withdraw is selling opposite)
+	fill, err := prepareDexOrder(tx, operation, reserved, bl)
+	return fill.data, fill.from, fill.coins, fill.tokens, fill.price, err
+}
 
-	// OptData is sender-controlled and no earlier layer enforces a DEX shape:
-	// Transaction.Verify accepts any byte slice here, and the producer's
-	// preflight does not run this parser. GetInt64FromByte panics below eight
-	// bytes, so without this check one validly signed transaction addressed to
-	// a DEX delegated account was a deterministic panic inside block
-	// application on every validator (QWID-2026-13). An error, by contrast,
-	// takes the ordinary invalid-transaction branch.
-	amountToken, coinLimit, err := transactionsDefinition.ParseDexOptData(tx.TxData.OptData, operation)
+func prepareDexOrder(tx transactionsDefinition.Transaction, op int, reserved int64, bl Block) (f dexFill, err error) {
+	qty, limit, _, err := transactionsDefinition.DexShapeRefusal(tx.TxData.OptData, op, tx.TxData.Amount)
 	if err != nil {
-		return nil, common.Address{}, 0, 0, 0, err
+		return f, err
 	}
-	sender := tx.TxParam.Sender
-	tokenAddress := tx.ContractAddress
-	if operation == 2 && (tx.TxData.Amount < 0 || amountToken < 0) || (operation == 3 || operation == 4) && (amountToken == 0) || operation == 5 && amountToken == 0 || operation == 6 && tx.TxData.Amount == 0 {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("withdraw one can perform on one currency the second should be 0")
-	}
-
-	// A registered token only, checked before the first call into the
-	// contract (audit 2026-12-05 EVM-05): any contract could be named, and
-	// the balance view below ran its code first.
-	ti, ok, err := registeredToken(tx.ContractAddress)
+	token, sender, dex := tx.ContractAddress, tx.TxParam.Sender, common.GetDexAccountAddress()
+	ti, registered, err := registeredToken(token)
 	if err != nil {
-		return nil, common.Address{}, 0, 0, 0, err
+		return f, err
 	}
-	if !ok {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("no token with a given address")
+	if !registered {
+		return f, fmt.Errorf("no token with a given address")
 	}
-	accDex := account.GetDexAccountByAddressBytes(tokenAddress.GetBytes())
-	balanceToken, err := GetBalance(tx.ContractAddress, sender, bl)
+	if !account.SenderKnown(sender.ByteValue, 0) {
+		return f, fmt.Errorf("no account found in dex transfer")
+	}
+	p := account.GetPool(token.ByteValue)
+	balance, err := tokenContractBalance(token, sender, bl)
 	if err != nil {
-		return nil, common.Address{}, 0, 0, 0, err
+		return f, err
 	}
-
-	// dex account where all tokens liquidity are stored
-	dex := common.GetDexAccountAddress()
-
-	amountCoinInt64, amountTokenInt64, price, err := dexOrderAmounts(operation, tx.TxData.Amount, amountToken,
-		accDex.CoinPool, accDex.TokenPool, ti.Decimals)
+	held, err := tokenContractBalance(token, dex, bl)
 	if err != nil {
-		return nil, common.Address{}, 0, 0, 0, err
+		return f, err
 	}
-
-	// S7-07: the sender's price limit, signed with the order. amountCoinInt64
-	// is what the sender receives (negative: pays). A violated limit is not
-	// an invalid block - the order is skipped and its fee stays paid - so a
-	// price move can neither fill it at a worse price (no sandwich) nor
-	// poison every block that carries it.
-	if err := checkDexLimit(operation, amountCoinInt64, coinLimit); err != nil {
-		return nil, common.Address{}, 0, 0, 0, err
+	coins := account.GetBalance(sender.ByteValue)
+	dexCoins := account.GetBalance(dex.ByteValue)
+	var ok bool
+	switch op {
+	case 2:
+		if !dexCoversReserved(coins, -tx.TxData.Amount, reserved) {
+			return f, fmt.Errorf("not enough coins in account for the offered deposit beside the sender's other transactions")
+		}
+		z, total, c, k, ok := mintShares(tx.TxData.Amount, qty, p)
+		if !ok {
+			return f, fmt.Errorf("deposit mints no representable shares")
+		}
+		f.coins, f.tokens = -c, -k
+		f.shares, ok = common.AddInt64Checked(account.GetShares(token.ByteValue, sender.ByteValue), z)
+		if !ok {
+			return f, fmt.Errorf("provider share total exceeds int64")
+		}
+		p.TotalShares += total
+	case 5:
+		z := account.GetShares(token.ByteValue, sender.ByteValue)
+		if qty > z {
+			return f, fmt.Errorf("provider holds too few shares")
+		}
+		f.coins, f.tokens, ok = burnShares(qty, p)
+		if !ok {
+			return f, fmt.Errorf("withdrawal cannot be priced")
+		}
+		f.shares = z - qty
+		p.TotalShares -= qty
+	case 3, 4:
+		f.coins, f.tokens, _, err = dexOrderAmounts(op, 0, qty, p.CoinPool, p.TokenPool, ti.Decimals)
+		if err != nil {
+			return f, err
+		}
 	}
-
-	senderAccount := account.GetAccount(sender.ByteValue, bl.GetHeader().Height-1)
-	if !account.SenderKnown(sender.ByteValue, 0) || senderAccount.Address != sender.ByteValue {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("no account found in dex transfer")
+	if err := checkDexLimit(op, f.coins, limit); err != nil {
+		return f, err
 	}
-
-	dexAccount := account.GetAccount(dex.ByteValue, bl.GetHeader().Height-1)
-
-	if dexAccount.Balance-amountCoinInt64 < 0 {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough coins in dex account")
+	if p.CoinPool, ok = common.AddInt64Checked(p.CoinPool, -f.coins); !ok || p.CoinPool < 0 {
+		return f, fmt.Errorf("pool coin reserve out of range")
 	}
-	balanceDexToken, err := GetBalance(tx.ContractAddress, dex, bl)
-	if err != nil {
-		return nil, common.Address{}, 0, 0, 0, err
+	if p.TokenPool, ok = common.AddInt64Checked(p.TokenPool, -f.tokens); !ok || p.TokenPool < 0 {
+		return f, fmt.Errorf("pool token reserve out of range")
 	}
-
-	if balanceDexToken-amountTokenInt64 < 0 {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough tokens in dex account")
+	if n, ok := common.AddInt64Checked(dexCoins, -f.coins); !ok || n < 0 {
+		return f, fmt.Errorf("not enough coins in dex account or balance overflow")
 	}
-
-	if senderAccount.Balance+amountCoinInt64 < 0 {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough coins in account")
+	if n, ok := common.AddInt64Checked(held, -f.tokens); !ok || n < 0 {
+		return f, fmt.Errorf("not enough tokens in dex account or balance overflow")
 	}
-	// The block check counts fees and amounts, not what an order costs at the
-	// pool's price. An order paid with coins the sender's other transactions
-	// of this block need made one of them fail when applied - and with it the
-	// whole block (audit 2026-11-12 F-TX-04). Such an order is skipped.
-	if !dexCoversReserved(senderAccount.Balance, amountCoinInt64, reserved) {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough coins in account beside the sender's other transactions of the block")
+	if n, ok := common.AddInt64Checked(coins, f.coins); !ok || n < 0 {
+		return f, fmt.Errorf("not enough coins in account or balance overflow")
 	}
-	if balanceToken+amountTokenInt64 < 0 {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough tokens in account")
+	if !dexCoversReserved(coins, f.coins, reserved) {
+		return f, fmt.Errorf("not enough coins in account beside the sender's other transactions of the block")
 	}
-
-	// The trade must not drive either side of THIS pool negative. The checks
-	// above bound only the SHARED dex native account, which holds every pool's
-	// coins together, so a rounded-average-price payout larger than this pool's
-	// own reserve drained other pools' liquidity from the shared account
-	// (QWID-2026-25). accDex holds the pre-trade pool state; applying the trade
-	// does CoinPool -= amountCoinInt64 / TokenPool -= amountTokenInt64, so a
-	// payout (positive amount) above the reserve is refused here.
-	if amountCoinInt64 > accDex.CoinPool {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("dex trade would overdraw the pool coin reserve: %d > %d", amountCoinInt64, accDex.CoinPool)
+	if n, ok := common.AddInt64Checked(balance, f.tokens); !ok || n < 0 {
+		return f, fmt.Errorf("not enough tokens in account or balance overflow")
 	}
-	if amountTokenInt64 > accDex.TokenPool {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("dex trade would overdraw the pool token reserve: %d > %d", amountTokenInt64, accDex.TokenPool)
+	f.pool = p
+	f.price = dexSpotPrice(p, ti.Decimals)
+	target := sender
+	f.from = dex
+	move := f.tokens
+	if move < 0 {
+		target = dex
+		f.from = sender
+		move = -move
 	}
-
-	if accDex.Balances[senderAccount.Address].CoinBalance-amountCoinInt64 < 0 && (operation == 6 || operation == 5) {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough coins in dex account")
-	}
-	if accDex.Balances[senderAccount.Address].TokenBalance-amountTokenInt64 < 0 && (operation == 6 || operation == 5) {
-		return nil, common.Address{}, 0, 0, 0, fmt.Errorf("not enough tokens in dex account")
-	}
-
-	var fromAccountAddress common.Address
-	var optData string
-
-	if amountTokenInt64 > 0 {
-		dexByte := common.LeftPadBytes(senderAccount.Address[:], 32)
-		amountByte := common.LeftPadBytes(common.GetInt64ToBytesSC(amountTokenInt64), 32)
-		optData += common.Bytes2Hex(common.SelectorTransfer)
-		optData += common.Bytes2Hex(dexByte)
-		optData += common.Bytes2Hex(amountByte)
-		fromAccountAddress = dex
-	} else if amountTokenInt64 < 0 {
-		dexByte := common.LeftPadBytes(dex.GetBytes(), 32)
-		amountByte := common.LeftPadBytes(common.GetInt64ToBytesSC(-amountTokenInt64), 32)
-		optData += common.Bytes2Hex(common.SelectorTransfer)
-		optData += common.Bytes2Hex(dexByte)
-		optData += common.Bytes2Hex(amountByte)
-		fromAccountAddress = sender
-	}
-
-	loggerMain.GetLogger().Println(optData)
-	return common.Hex2Bytes(optData), fromAccountAddress, amountCoinInt64, amountTokenInt64, price, nil
+	f.data = append([]byte(nil), common.SelectorTransfer...)
+	f.data = append(f.data, common.LeftPadBytes(target.GetBytes(), 32)...)
+	f.data = append(f.data, common.LeftPadBytes(common.GetInt64ToBytesSC(move), 32)...)
+	return f, nil
 }
 
 // registeredToken is the registered-token entry of a contract. An error is
@@ -457,8 +430,9 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				reserved = blockReservedSpend(bl)
 			}
 			owed := max(reserved[t.TxParam.Sender.ByteValue]-evmMoved[t.TxParam.Sender.ByteValue], 0)
-			dexOptData, fromAddress, coinAmount, tokenAmount, price, err := GenerateOptDataDEX(t, operation, owed, bl)
-			loggerMain.GetLogger().Printf("Token Price: %v\n", price)
+			fill, err := prepareDexOrder(t, operation, owed, bl)
+			coinAmount := fill.coins
+			loggerMain.GetLogger().Printf("Token Price: %v\n", fill.price)
 			if errors.Is(err, ErrLocalStorage) {
 				localFault(err) // this node's storage, not the order: no skip
 			}
@@ -474,7 +448,7 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				continue
 			}
 			// transfering tokens
-			l, _, _, _, err := EvaluateSCDex(t.ContractAddress, fromAddress, dexOptData, t, bl)
+			l, _, _, _, err := EvaluateSCDex(t.ContractAddress, fill.from, fill.data, t, bl)
 			if err != nil {
 				loggerMain.GetLogger().Println(err)
 				if isEVMExecutionError(err) {
@@ -511,52 +485,11 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				return false, nil, nil, nil, nil
 			}
 
-			_, ok, err := registeredToken(t.ContractAddress)
-			if err != nil {
-				localFault(err)
-			}
-			if !ok {
-				loggerMain.GetLogger().Println("no token with a given address")
-				dropBadTransaction(t, bl, fmt.Errorf("no token with address %x", t.ContractAddress.GetBytes()))
-				return false, nil, nil, nil, nil
-			}
-
-			accDex := account.GetDexAccountByAddressBytes(t.ContractAddress.GetBytes())
-
-			// Coin base units per whole token (dexTokenPrice): always fits.
-			accDex.TokenPrice = price
-
-			if operation == 2 || operation > 4 { // no sell or buy
-				balances := accDex.Balances
-				if balances == nil {
-					balances = make(map[[common.AddressLength]byte]account.CoinTokenDetails)
-				}
-				coinAmountTmp := accDex.Balances[aa].CoinBalance - coinAmount
-				tokenAmountTmp := accDex.Balances[aa].TokenBalance - tokenAmount
-				balances[aa] = account.CoinTokenDetails{
-					CoinBalance:  coinAmountTmp,
-					TokenBalance: tokenAmountTmp,
-				}
-				accDex.Balances = balances
+			if operation == 2 || operation == 5 {
+				account.SetLiquidity(t.ContractAddress.ByteValue, aa, fill.pool, fill.shares)
 			} else {
-				// Every provider's share moves with the pool, in whole base
-				// units (dexShareDelta); an empty pool side moves nothing and
-				// a share that cannot be represented is left alone
-				// (QWID-2026-24).
-				for addr, acc := range accDex.Balances {
-					balances := accDex.Balances[addr]
-					if tv, ok := dexShareDelta(acc.TokenBalance, -tokenAmount, accDex.TokenPool); ok {
-						balances.TokenBalance += tv
-					}
-					if cv, ok := dexShareDelta(acc.CoinBalance, -coinAmount, accDex.CoinPool); ok {
-						balances.CoinBalance += cv
-					}
-					accDex.Balances[addr] = balances
-				}
+				account.SetPool(t.ContractAddress.ByteValue, fill.pool)
 			}
-			accDex.TokenPool += -tokenAmount
-			accDex.CoinPool += -coinAmount
-			account.SetDexAccountByAddressBytes(t.ContractAddress.GetBytes(), accDex)
 
 			continue
 		}
@@ -898,6 +831,13 @@ func EvaluateSCDex(tokenAddress common.Address, sender common.Address, optData [
 // a return that is not a 32-byte word holding an int64 (common.Int64FromSCWord;
 // an EMPTY return included - it used to read as a balance of 0).
 func GetBalance(coin common.Address, owner common.Address, bl Block) (int64, error) {
+	if owner.ByteValue == common.GetDexAccountAddress().ByteValue {
+		return account.GetPool(coin.ByteValue).TokenPool, nil
+	}
+	return tokenContractBalance(coin, owner, bl)
+}
+
+func tokenContractBalance(coin, owner common.Address, bl Block) (int64, error) {
 	input := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(owner.GetBytes(), 32)...)
 	ret, _, err := implicitView(coin, input, bl)
 	if err != nil {

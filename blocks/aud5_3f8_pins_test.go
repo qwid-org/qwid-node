@@ -10,46 +10,25 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
-// The two sides of a liquidity deposit pass through different checks before
-// execution. Keep the existing verdict of each layer visible for the 3F switch.
-func TestDexAddAmountBoundariesToday(t *testing.T) {
+func TestDexShapeRefusedInVerify(t *testing.T) {
 	k := registeredStageBKey(t)
 	for _, tc := range []struct {
-		name             string
-		coins, tokens    int64
-		verifies, prices bool
+		op   int16
+		c, k int64
+		ok   bool
 	}{
-		{"ordinary deposit", 5, 1, true, true},
-		{"negative coins", -1, 1, false, false},
-		{"negative tokens", 5, -1, true, false},
-		{"zero coins", 0, 1, true, true},
-		{"zero tokens", 5, 0, true, false},
+		{2, 5, 1, true}, {2, -1, 1, false}, {2, 5, -1, false}, {2, 0, 1, false}, {2, 5, 0, false},
+		{3, 0, 1, true}, {3, 0, 0, false}, {4, 0, 1, true}, {4, 0, -1, false}, {5, 0, 1, true}, {5, 1, 1, false}, {5, 0, 0, false}, {6, 0, 1, false}, {1, 0, 1, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tx := dexBuyOrder(k.addr, testAddress(0x77))
-			tx.TxData.Recipient = common.GetDelegatedAccountAddress(514)
-			tx.TxData.Amount = tc.coins
-			tx.TxData.OptData = transactionsDefinition.DexOrderOptData(tc.tokens, 0)
-			tx.GasUsage = tx.MinGasUsage()
-			k.sign(t, &tx)
-			if got := verifyNow(tx); got != tc.verifies {
-				t.Fatalf("Verify = %v, want %v", got, tc.verifies)
-			}
-			if tc.tokens < 0 {
-				_, _, _, _, _, err := GenerateOptDataDEX(tx, 2, 0, Block{})
-				if err == nil || !strings.Contains(err.Error(), "withdraw one") {
-					t.Fatalf("negative tokens: expected the application shape check, got %v", err)
-				}
-				return
-			}
-			if !tc.verifies {
-				return
-			}
-			_, _, _, err := dexOrderAmounts(2, tc.coins, tc.tokens, 10, 10, 0)
-			if (err == nil) != tc.prices {
-				t.Fatalf("pricing error = %v, want success %v", err, tc.prices)
-			}
-		})
+		tx := dexBuyOrder(k.addr, testAddress(0x77))
+		tx.TxData.Recipient = common.GetDelegatedAccountAddress(512 + tc.op)
+		tx.TxData.Amount = tc.c
+		tx.TxData.OptData = transactionsDefinition.DexOrderOptData(tc.k, 0)
+		tx.GasUsage = tx.MinGasUsage()
+		k.sign(t, &tx)
+		if got := verifyNow(tx); got != tc.ok {
+			t.Fatalf("case %+v Verify %v", tc, got)
+		}
 	}
 }
 
@@ -96,7 +75,7 @@ func TestRewardSplitAccumulator(t *testing.T) {
 
 // An empty pool and a registered token are distinct states. Exercise the
 // normal block path to capture the pre-3F withdrawal behaviour.
-func TestDexWithdrawalFromAbsentPoolToday(t *testing.T) {
+func TestDexWithdrawalFromAbsentPoolChargesOnlyFee(t *testing.T) {
 	c := newSwitchChain(t)
 	token := c.deployDirect(t, ivRuntime(append(ivTokenCases(), ivRuns([]byte{0, 0, 0, 0}, stopRuntime))), 1)
 	StateMutex.Lock()
@@ -120,9 +99,8 @@ func TestDexWithdrawalFromAbsentPoolToday(t *testing.T) {
 	if want, got := before-feeOf(t, tx), balanceOf(t, c.x.addr); got != want {
 		t.Fatalf("sender balance %d, want %d", got, want)
 	}
-	pool := account.GetDexAccountByAddressBytes(token.GetBytes())
-	if _, exists := pool.Balances[c.x.addr.ByteValue]; !exists || account.PoolCountForTest() != 1 || pool.CoinPool != 0 || pool.TokenPool != 0 {
-		t.Fatalf("empty withdrawal left pool %+v", pool)
+	if p := account.GetPool(token.ByteValue); p != (account.Pool{}) || account.GetShares(token.ByteValue, c.x.addr.ByteValue) != 0 || account.PoolCountForTest() != 0 {
+		t.Fatalf("withdrawal from absent pool wrote state: %+v", p)
 	}
 }
 
@@ -192,7 +170,7 @@ func TestZeroBalanceStakerCanUnstakeAndWithdraw(t *testing.T) {
 	}
 }
 
-func TestDexStateRefusalIsPaidSkipToday(t *testing.T) {
+func TestDexStateRefusalIsPaidSkip(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
 		op                   int16
@@ -205,15 +183,11 @@ func TestDexStateRefusalIsPaidSkipToday(t *testing.T) {
 		{"overflow", 3, 0, 9, 0, "does not fit"},
 		{"sender coins", 3, 0, 9, 0, "not enough coins in account"},
 		{"reserved spend", 3, 0, 9, 0, "beside the sender"},
-		{"pool reserve", 5, 0, 12, 0, "overdraw the pool"},
+		{"too many shares", 5, 0, 12, 0, "too few shares"},
 		{"limit", 3, 0, 2, 1, "price limit"},
-		{"sender tokens", 2, 3, 101, 0, "not enough tokens in account"},
-		{"provider tokens", 5, 0, 2, 0, "not enough coins in dex account"},
-		{"negative tokens", 2, 5, -1, 0, "withdraw one"},
-		{"zero tokens on deposit", 2, 5, 0, 0, "no tokens"},
-		{"zero buy", 3, 0, 0, 0, "withdraw one"},
-		{"zero sell", 4, 0, 0, 0, "withdraw one"},
-		{"zero withdrawal", 5, 0, 0, 0, "withdraw one"},
+		{"sender tokens", 2, 101, 101, 0, "not enough tokens in account"},
+		{"first deposit below minimum", 2, 10, 10, 0, "mints no representable shares"},
+		{"rounds to zero shares", 2, 1, 1, 0, "mints no representable shares"},
 		{"transfer reverts", 2, 5, 2, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,9 +199,11 @@ func TestDexStateRefusalIsPaidSkipToday(t *testing.T) {
 				State.RegisterNewToken(token, "T", "T", 8, 0)
 				StateMutex.Unlock()
 			}
-			if tc.name != "empty pool" {
+			if tc.name != "empty pool" && tc.name != "first deposit below minimum" {
 				coins := int64(10)
 				switch tc.name {
+				case "rounds to zero shares":
+					coins = 1000000
 				case "overflow":
 					coins = math.MaxInt64
 				case "sender coins":
@@ -235,7 +211,7 @@ func TestDexStateRefusalIsPaidSkipToday(t *testing.T) {
 				case "reserved spend":
 					coins = 100_000
 				}
-				account.SetPoolForTest(token.ByteValue, account.Pool{CoinPool: coins, TokenPool: 10})
+				account.SetPoolForTest(token.ByteValue, account.Pool{CoinPool: coins, TokenPool: 10, TotalShares: 2000})
 			}
 			dex := common.GetDexAccountAddress()
 			dexBalance := int64(10)
@@ -265,7 +241,7 @@ func TestDexStateRefusalIsPaidSkipToday(t *testing.T) {
 			if _, err := applyRealBlock(t, bl, c.parent); err != nil {
 				t.Fatal(err)
 			}
-			if balanceOf(t, c.x.addr) != before-feeOf(t, tx) || balanceOf(t, dex) != dexBalance || account.PoolCountForTest() != count || account.GetPool(token.ByteValue) != pool || len(account.GetDexAccountByAddressBytes(token.GetBytes()).Balances) != 0 {
+			if balanceOf(t, c.x.addr) != before-feeOf(t, tx) || balanceOf(t, dex) != dexBalance || account.PoolCountForTest() != count || account.GetPool(token.ByteValue) != pool || account.GetShares(token.ByteValue, c.x.addr.ByteValue) != 0 {
 				t.Fatal("skipped order moved funds or altered the pool")
 			}
 		})
@@ -357,7 +333,7 @@ func TestAbsentVersusZeroToday(t *testing.T) {
 	}
 }
 
-func TestDexAddWithZeroSideAllowedToday(t *testing.T) {
+func TestDexAddWithZeroSideInvalidatesBlock(t *testing.T) {
 	c := newSwitchChain(t)
 	runtime := ivRuntime(append(ivTokenCases(ivReturns(common.SelectorBalanceOf, ivWord(100))), ivReturns(common.SelectorTransfer, ivWord(1))))
 	token := ivDeploy(t, c.x.addr, runtime, 1)
@@ -371,12 +347,8 @@ func TestDexAddWithZeroSideAllowedToday(t *testing.T) {
 	tx.TxData.OptData = transactionsDefinition.DexOrderOptData(3, 0)
 	tx.GasUsage = tx.MinGasUsage()
 	c.x.sign(t, &tx)
-	before := balanceOf(t, c.x.addr)
-	if _, err := applyRealBlock(t, realBlock(t, c.opA, tx.Height+1, c.parent, nil, seedOf(1), tx), c.parent); err != nil {
-		t.Fatal(err)
-	}
-	pool := account.GetPool(token.ByteValue)
-	if pool.TokenPool != 3 || pool.CoinPool != 0 || balanceOf(t, c.x.addr) != before-feeOf(t, tx) {
-		t.Fatalf("zero coin deposit left pool %+v", pool)
+	sealed := realBlock(t, c.opA, tx.Height+1, c.parent, nil, seedOf(1), tx)
+	if _, err := applyRealBlock(t, sealed, c.parent); err == nil {
+		t.Fatal("block carrying zero-side deposit was accepted")
 	}
 }

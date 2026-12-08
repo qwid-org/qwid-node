@@ -412,11 +412,14 @@
                     </div>
                     <div class="form-group">
                         <label>Operation</label>
-                        <select id="dex-liq-op">
+                        <select id="dex-liq-op" onchange="setLiquidityInputs(this.value)">
                             <option value="addLiquidity">Add Liquidity</option>
-                            <option value="withdrawToken">Withdraw Token</option>
-                            <option value="withdrawQWD">Withdraw QWD</option>
+                            <option value="withdrawShares">Withdraw Pool Shares</option>
                         </select>
+                    </div>
+                    <div class="form-group" id="dex-share-fields" hidden>
+                        <label for="dex-shares">Pool shares or percentage to withdraw</label>
+                        <input type="text" id="dex-shares" placeholder="1000 or 25%">
                     </div>
                     <div class="form-group">
                         <label>Token Amount</label>
@@ -987,6 +990,20 @@ async function tradeDex() {
     }
 }
 
+async function liquidityShares(token, text) {
+    const value = text.trim();
+    if (/^[1-9][0-9]*$/.test(value)) return value;
+    if (!/^(100|[1-9][0-9]?)%$/.test(value)) throw new Error('Enter whole shares or a percentage from 1% to 100%.');
+    const info = await api('/api/dex/info?token=' + encodeURIComponent(token));
+    const burn = BigInt(info.holdings.providerShares) * BigInt(value.slice(0, -1)) / 100n;
+    if (burn === 0n) throw new Error('That percentage rounds to zero shares.');
+    return burn.toString();
+}
+function setLiquidityInputs(op) {
+    const withdrawing = op === 'withdrawShares';
+    document.getElementById('dex-share-fields').hidden = !withdrawing;
+    for (const id of ['dex-liq-token', 'dex-liq-qwd']) document.getElementById(id).disabled = withdrawing;
+}
 async function executeDex() {
     const tokenAddress = document.getElementById('dex-liq-addr').value.trim();
     const operation = document.getElementById('dex-liq-op').value;
@@ -995,10 +1012,11 @@ async function executeDex() {
     if (!tokenAddress) { setAlert('dex-liq-alert', 'Enter token address', true); return; }
     setAlert('dex-liq-alert', '');
     try {
+        const args = operation === 'withdrawShares' ? {shares: await liquidityShares(tokenAddress, document.getElementById('dex-shares').value)} : {tokenAmount, qwdAmount};
         const data = await api('/api/dex/execute', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({tokenAddress, operation, tokenAmount, qwdAmount, usePrimaryEncryption: true})
+            body: JSON.stringify({tokenAddress, operation, ...args, usePrimaryEncryption: true})
         });
         setAlert('dex-liq-alert', 'DEX operation completed! Hash: ' + data.txHash, false);
     } catch(e) {
