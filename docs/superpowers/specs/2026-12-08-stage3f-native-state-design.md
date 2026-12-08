@@ -1,6 +1,6 @@
 # Stage 3F: native state in the per-key store - design
 
-Status: design, awaiting the builder check and the owner's approval
+Status: design, revised after the builder check (see "Changes after the builder check"), awaiting the owner's approval
 Date: 2026-12-08
 Base: worktree `feature/audit-1205-stage3f` at dev 7361461 (stage 3E merged), recon 438cddf
 Facts: `docs/superpowers/specs/2026-12-08-stage3f-recon.md` (file:line for the code statements below;
@@ -10,13 +10,14 @@ Audit row: NETWORK-07.
 
 ## Open questions for the owner
 
-None blocks the design: nothing the owner or the controller decided fails as stated. Three calls of
+None blocks the design: nothing the owner or the controller decided fails as stated. Two calls of
 mine change what a user can observe and are the ones to overrule, if any (each with its cost in
 "Decisions"): D3 (the DEX liquidity operations: deposits are taken in the pool's ratio, withdrawal is by
-shares, operation 6 is retired, 1,000 share units of a pool's first deposit are locked for good), D6 (a
-staker who leaves a delegated account completely - no stake, no rewards, no locks - loses its entry, and
-with it the 36-block wait before staking there again), D9 (rounding dust of rewards goes back to the
-account's stakers, not to the operator).
+shares, operation 6 is retired, 1,000 share units of a pool's first deposit are locked for good) and D9
+(rounding dust of rewards goes back to the account's stakers, not to the operator). One ruling of the
+controller needed a second clause to keep today's behaviour: the sender rule (section 2.3) accepts, for
+an unstake or a reward withdrawal, a sender with a staking entry and no account record, because 3F
+deletes a zero-balance account and a staker who staked its whole balance must still get out.
 
 ## Intent
 
@@ -93,12 +94,13 @@ second copy of the state that must be kept in step with the first (mirrors are c
 
 - a. ONE storage engine, one persist batch, one undo record per persist point, one E/F; EVM roots,
   record bytes and `smt_vectors.json` byte-identical. FOLLOWED (section 1). Nuance: the native key space
-  has its own reader/writer lock and is not under `StateMutex` (section 12), and the node-local bytes of
+  has its own reader/writer lock inside the engine and is not under `StateMutex` (section 12), and the node-local bytes of
   `EM` and `EU` change (fresh database; consensus bytes do not).
 - b. Existence rule as in 2D. FOLLOWED per record type (section 2.3), with three stated qualifications:
   an account whose only content is a pending commitment or policy that a scheme break has voided still
-  has a key until its next write and counts as non-existent (section 7.1); a staking entry's pacing
-  memory does not keep it alive (D6); node-local counter records have a key and no leaf.
+  has a key until its next commitment or policy operation and reads as a zero account (section 7.1); a
+  staking entry that holds only its pacing memory exists until the window has passed (6.6, D6); the
+  sender rule alone asks about the key itself (2.3); node-local counter records have a key and no leaf.
 - c. Out-of-band readers read the live state. FOLLOWED (section 12).
 - d. Per-height native snapshots dropped, supply from running totals. FOLLOWED (sections 9, 11).
 - e. Historical readers served by per-persist-point view inputs. FOLLOWED, with a different content:
@@ -192,9 +194,22 @@ As 2D section 4, per record: (1) the EVM transaction journal for the balance bri
 (`cur`) and the value the overlay's tree holds (`tree`), plus the native-tree nodes already recomputed;
 (3) the backend behind a bounded clean read cache (least recently used; default 262,144 records; the
 builder sizes it). `Get` reads top down; `Put`/`Delete` write layer 2; a value written back to its base
-costs nothing at the next root. `Scan(type, prefix, after, limit)` merges layer 2 with a backend
+costs nothing at the next root: an overlay entry whose `cur` equals its `base` is CLEAN - no leaf change,
+no batch key, no undo item (this is how a reverted EVM transfer and a setter that restores a value leave
+no trace). `Scan(type, prefix, after, limit)` merges layer 2 with a backend
 `KeysAfter` in ascending key order (deleted keys skipped) - the only iteration the engine offers, and
 every consensus use of it is over a bounded range (section 6.5).
+
+THE READ-CACHE FENCE. The space keeps a generation counter, moved under its exclusive lock by `Discard`,
+by the fold at the end of `Persist` and by a rewind. A read that misses overlay and cache notes the
+generation under the shared lock, reads the backend with no lock held, and inserts its result under the
+exclusive lock ONLY IF the generation is unchanged and the key is still in neither the overlay nor the
+cache; otherwise the result is dropped and the read starts again (a write to the key puts it in the
+overlay, which shadows the cache until the next fold, and the fold moves the generation). So no value
+read before a discard, persist or rewind can enter the cache after it.
+`TestReadCacheFencedAcrossDiscardPersistRewind` pauses a reader inside the backend read (a hook of
+`MemBackend`), runs each of the three and a `Put` of the same key, releases the reader and requires the
+next read to see the new value.
 
 `NativeRoot()` brings the tree up to date for the committed records whose `cur` differs from `tree`
 (one `UpdateTree` call with `NativeTreeTags`, section 3.1) and caches the root; local records never
@@ -251,6 +266,7 @@ whole store.
 | 0x81 | bind-expiry index (local) | bindHeight(u64be) + bind key(32) | 7.3 |
 | 0x82 | young-lock index (local) | initBlock(u64be) + id(1) + staker(20) | 6.3 |
 | 0x83 | operator-candidate index (local) | id(1) + u64be(2^63-1-stake) + u64be(operationalSince) + staker(20) | 6.1 |
+| 0x84 | pacing-expiry index (local) | lastStakeHeight(u64be) + id(1) + staker(20) | 6.6 |
 
 Key lengths are fixed per type, so `type || key` is injective. An index record's value is the one byte
 0x01. Every index is a function of the committed records (its membership rule is stated where it is
@@ -310,42 +326,135 @@ default deletes it. "Exists" = "is not default".
 | account | balance 0 and mask 0 | see R-EX below |
 | bind | never default: added by a bind transaction, deleted by its reveal or its expiry | as today |
 | delegated account | every field zero, schedule empty | an id that never had stake, operator or RANDAO commitment; the old root's "skip ids without entries" (recon B.1 item 3) is gone - the record exists exactly while it says something |
-| staking entry | stake 0, rewards 0, no lock (the other fields are then dropped, D6) | a staker with stake 0 and unsettled or unwithdrawn rewards EXISTS (its rewards are in the record after the settlement that emptied its stake, section 5.1); one with nothing left does not |
+| staking entry | every field zero and both lists empty - `lastStakeHeight` included | a staker with stake 0 and unwithdrawn rewards EXISTS (its rewards are in the record after the settlement that emptied its stake, section 5.1); a staker with nothing left but its pacing memory EXISTS until the pacing window has passed and the end-of-block step `ExpirePacing` zeroes `lastStakeHeight` (section 6.6, D6); then it does not |
 | pool | all zero | a pool exists from its first deposit for good (section 8.2) |
 | share | 0 | a provider with no share has no record |
 | totals, breaks | all zero / empty list | - |
 | counters, indexes | all zero / absent | node-local |
 
-Canonical forms a setter enforces, so equal states have equal bytes: an entry with stake 0 has
-`accPaid` = 0, flag operational clear and `operationalSince` = 0 (as `Unstake` already clears the last
-two, `stakeAccount.go:689-692`); deposits and schedule items below the cut are dropped at every write
-(section 4.2).
+Default is a property of the VALUE alone (never of the height), and "default <=> no key" is part of the
+encoding: any setter whose result is the default value deletes the key, any setter whose result is not
+writes it. Canonical forms that are part of the value: an entry with stake 0 has `accPaid` = 0, flag
+operational clear, `operationalSince` = 0 (as `Unstake` already clears the last two,
+`stakeAccount.go:689-692`) and no deposits (4.2).
 
-**R-EX (consensus).** No rule distinguishes an absent record from a default one. Every getter returns
-the default value for an absent key; the boolean some getters return is for displays. The ~37
-production uses of `GetAccountByAddressBytes`'s `ok` (`blocks/processTransaction.go` 15,
-`transactionsDefinition/recovery.go` 5, `blocks/recovery.go` 3, `blocks/evaluate.go:259,435`,
-`blocks/processBlock.go:1060,1106`, `transactionServices/onmessage.go:881`, `transaction.go:1110`,
-`rpc/server/server.go:1521`, `cmd/scanChain/main.go:194`, `account/txHistory.go:67,81`) and the
-`acc.Address == accb` tests on staking entries (`stakeAccount.go:570,673,727,762`,
-`processTransaction.go:1090`) are each rewritten to judge the VALUE: a sender without funds fails the
-funds check, an unstake from nothing fails "insufficient staked balance", a reward withdrawal from
-nothing fails "insufficient rewards", `EvaluateSCForBlock` no longer skips a transaction because its
-sender has no record (`evaluate.go:435-439`). No setter requires its record to exist
-(`OpenAccountCommitments`, `SetAccountCommitments`, `ConsumeAccountRecoveryCommit` lose their "no
-account" errors - with deletion, an opening whose fee empties the account would otherwise fail in
-application after passing the check). The builder delivers the table of all these sites with the old
-and the new judgement (work package W3); a site whose verdict changes for a state reachable in a valid block is
-reported, not silently changed.
+**R-EX (consensus).** Every getter returns the default value for an absent key, and every rule but ONE
+judges the value: the boolean some getters return is for displays. The one rule that asks about the key:
 
-What else asks "exists": the EVM's `Exist` is the EVM record (2D, unchanged) and `Empty` reads nonce,
-code and the native balance, which is 0 for an absent account (`core/stateDB/methods.go:530-533`,
-unchanged). The spare rule's "opened" (`transactionsDefinition.OpensAccount`: no key in force and no
-commitments) reads the key registry and `HasCommitments` of the NORMALISED account (section 7.1); an
-account with zero balance and a commitment is not default and keeps its record. `SetAccountByAddressBytes`
+**Sender known as of the parent (consensus; today's rule in the new terms).** A transaction in block h is
+valid only if, in the state after h-1, its sender has an account record (a stored, non-default 0x01
+record), or - for an unstake or a reward withdrawal naming delegated account n - a staking entry
+(n, sender). Today's form is "the sender has an account entry as of the parent" (`CheckBlockTransfers`,
+`processBlock.go:1106-1114`, "no account found"); the second clause exists because 3F deletes a
+zero-balance account, and a staker who staked its whole balance must still be able to unstake or
+withdraw (the release pays the fee, 2C) - today that staker's zero account exists, so the clause changes
+no verdict. Consequence kept from today: an address first funded in block h cannot send in block h.
+Why it must stay: `EvaluateSmartContracts` runs before the native transfers (`processBlock.go:1590` vs
+1645), so a contract call or DEX order of such a sender would execute on the parent's balance of 0 while
+the check pass judged it on the in-block running balance - a check/apply split - and the reserved-spend
+accounting (`blockReservedSpend`) assumes a sender that existed at the parent. Sites: the block check
+(the lines above, reading before any write of the block, so the live state IS the parent's), pool
+admission (`admitToPool`, against the tip) and the producer filter (`FilterUnbuildableTransactions`,
+against the tip); `EvaluateSCForBlock`'s own `!exist -> continue` (`evaluate.go:435-439`) and
+`GenerateOptDataDEX`'s (`evaluate.go:259`) become unreachable for a checked block and stay as skips.
+Guard tests: `TestSenderFundedInSameBlockRefused` (written against today's code first),
+`TestZeroBalanceStakerCanUnstakeAndWithdraw`, `TestSenderRuleAgreesAcrossCheckAdmissionFilter`.
+
+Where "absent" and "present with zero" give different answers TODAY, and what 3F answers:
+
+| Question | Today | 3F | Verdict changes? |
+|---|---|---|---|
+| EVM `Exist(a)` | the EVM record (`HasState`, 2D) - never the native account | the same | no |
+| EVM `Empty(a)`, EXTCODEHASH (2D ruling I3, `methods.go:422-428,530-533`) | nonce, code, native BALANCE value (0 for an absent account) | the same | no |
+| may `a` send? | account entry as of the parent | the rule above | no (a zero account with no entry can pay no fee) |
+| "opened" (`OpensAccount`, spare rule) | no key in force and `!HasCommitments()`; an absent account has none | the same on the normalised value | no |
+| held pool / hold fee (`HeldPoolOf`, `holdFee.go:36-62`, `exists` argument) | `!exists` -> not held; exists without policy -> not held | judged on the policy fields of the value (absent = no policy) | no |
+| recipient of a transfer of 0 | a zero account is created and stays | nothing is written | state only: no rule reads the difference (the recipient cannot send either way) |
+| unstake from / withdraw rewards of an entry (`acc.Address == accb` tests, `stakeAccount.go:570,673,727,762`, `processTransaction.go:1090`) | "no entry" error / "insufficient" error | "insufficient staked balance" / "insufficient rewards" on the value | no (both refuse; the error text differs) |
+| a commitment setter on an account without entry (`OpenAccountCommitments`, `SetAccountCommitments`, `ConsumeAccountRecoveryCommit`) | error "no account" | writes the record | no for a checked block: the sender rule guarantees the account at the parent; within the block its record may reach zero balance only AFTER paying the fee, and then the setter must not fail (parity) |
+| `DETS`/`ACCT` of an unknown address | not found | a zero account | display |
+
+The remaining uses of `GetAccountByAddressBytes`'s `ok` (`blocks/processTransaction.go` 15,
+`transactionsDefinition/recovery.go` 5, `blocks/recovery.go` 3, `blocks/processBlock.go:1060`,
+`transactionServices/onmessage.go:881`, `transaction.go:1110`, `rpc/server/server.go:1521`,
+`cmd/scanChain/main.go:194`, `account/txHistory.go:67,81`) guard a read of fields that are zero in the
+default value; each becomes a read of the value. The builder still lists them one by one in the task
+that converts them, and a site that does not fit a row above comes back to the owner before it is
+changed.
+
+An account with zero balance and a commitment or policy is not default and keeps its record.
+`SetAccountByAddressBytes`
 (`baseAccount.go:132`), which creates a zero entry, becomes a read (the DEX pseudo-account,
 `evaluate.go:264`; policy recipients; genesis). Zero-balance accounts left by reverted EVM transfers
 (recon A.1; 2D non-goal H7) no longer exist.
+
+#### 2.4 The write rule (consensus): stored bytes are a function of the operations of the chain
+
+(i) NO-OP. A setter computes the record its rule produces. If that equals the stored record byte for
+byte (or both are absent) it writes nothing: no overlay mark, no leaf change, no undo item, no index
+change. (The engine gives the same guarantee one level down: an entry written back to its base is clean,
+section 1.2.)
+
+(ii) A setter changes ONLY the fields its rule names and re-emits every other stored byte unchanged:
+the balance setters the balance; `Settle`, `credit`, a withdrawal `rewards` and `accPaid`; `Distribute`
+`acc`, `rem`, `unsettled`; the operator steps `operator`, `pendingOperator`, `pendingSince`; RANDAO its
+two fields. Nothing is tidied "while we are here". The only operations that remove stale content are
+these, at these points:
+
+| # | Normalisation | Applied by, and only by |
+|---|---|---|
+| N1 | the maturity cut: in block h, deposits of entry e and schedule items of its delegated record n at heights <= h - 1 - W are dropped (4.2) | the stake-changing operations on (n, e): `Stake`, `Unstake`, `StakeLockedFor`, and a lock void of e in `VoidLocks` |
+| N2 | a pending commitment pair or pending policy that a scheme break voided (7.1) leaves the stored account | a commitment or policy operation on that account (opening, commitment change and its held settlement `settleCommitment`, a reveal's `ConsumeAccountRecoveryCommit`, a policy transaction, a policy cancel) and `PromoteDuePolicies(h)` for the accounts its scan names (7.2) |
+| N3 | pacing memory: `lastStakeHeight` of an otherwise empty entry is zeroed, which makes it default | `ExpirePacing(h)` at the end of block h (6.6) |
+| N4 | a record equal to its default has no key | every setter, as part of the encoding (2.3) |
+
+The balance setters (`SetBalance`, `AddBalance`, the EVM bridge) NEVER normalise: they rewrite the balance
+field of the stored record as it stands, voided group included, and delete the key only if the stored
+record becomes balance 0 with mask 0. Hence `SetBalance(a, prev)` after `SetBalance(a, x)` restores the
+exact prior bytes, or the prior absence (section 13).
+
+Operations that write nothing, stated because two builds must agree on them: `Distribute(n, 0)` and
+`credit(e, 0)` (no entry is created); a payee whose pay is 0; a producer amount of 0 (the reward
+exhausted); `Settle(e)` when S_e x (acc_n - accPaid_e) = 0; `SetBalance` to the same value; an
+`UpdateAccount` whose function changes nothing on an account without a voided group; `PromoteDueOperators`
+for an id with no change due; `RestartPendingOperatorChanges` for an id with no pending change or one
+whose `pendingSince` is already h; `RecordTouchedOperatorCandidates` for a touched id whose resulting
+(operator, pendingOperator, pendingSince) equals the stored triple; `ClearRandCommit` of an empty
+commitment; `VoidLocks` for an entry with no lock to void.
+
+Guard tests: `TestNoOpSettersWriteNothing` (each line above: overlay, root and undo record unchanged),
+`TestBalanceSetterPreservesOtherBytes`, `TestStoredBytesAreFunctionOfOperations` (two stores fed the same
+block sequence, one of them with extra reads, views, reverted calls and no-op setter calls in between,
+must hold identical `NV` bytes).
+
+#### 2.5 The order of native state operations of block h (consensus)
+
+Today's order (`checkBlockAndTransferFunds`), restated so that every write has a place. Steps marked
+(-) write no native state.
+
+1. (-) header signature; `VerifyStateRoot` (the roots of the state after h-1); `LiveView(h)`;
+   attestation binding and the weighted lottery; `checkBlockProducer`; `CheckBlockTransfers` - the check
+   pass reads the state after h-1 and writes nothing.
+2. `EvaluateSmartContracts`: the block's transactions in block order; each contract call or deployment
+   through the EVM (native writes: balances through the bridge, section 13) and each DEX order (pool,
+   share, balances, section 8); implicit views write nothing.
+3. (-) the supply equation (section 9).
+4. (-) `ProcessBlockPubKey` (the key registry, outside the state).
+5. `ProcessBlockTransfers`: the transactions in block order - fee and transfer, staking operations
+   (each: `Settle`, then the change, then the delegated record's deltas, N1), reward withdrawals,
+   commitment, policy, bind, reveal and multisig operations, the history counters; then
+   `payBlockRewards`: the attestation payees in the order of `AttestationSettlement.Payees`, then the
+   producer (5.2); then `applyRandaoCommit` (the producer's delegated record); then the escrow
+   settlements in their consensus order (`sortEscrowSettlementOrder`).
+6. `endOfBlockMaintenance`, in this order: (a) if the block marks a scheme as broken,
+   `account.RecordSchemeBreak(h)` (record 0x08); (b) `PromoteDuePolicies(h)`; (c) `PruneRecoveryBinds(h)`;
+   (d) on a break: the held commitment voids (pool state), `VoidLocks(slots, h)`,
+   `RestartPendingOperatorChanges(h)`; (e) `RecordTouchedOperatorCandidates(h)`, then
+   `PromoteDueOperators(h)` with `ClearRandCommit` of each promoted id; (f) `ExpirePacing(h)`;
+   (g) local index cleanup (unhashed).
+
+Today's order of (b)-(e) is kept (`processBlock.go:1284-1288`, `blocks/recovery.go:178-241`); (a) and
+(f) are new. Genesis runs the allocation and staking setters, then 6(e) alone (section 14).
 
 ### 3. The native tree and the state root (consensus)
 
@@ -410,12 +519,15 @@ the only staking record a block that pays an account must write.
 #### 4.2 The maturity commitment
 
 Today m_n(p) = sum over the entries e of n of max(0, S_e - D_e(p)), where S_e is the staked balance and
-D_e(p) the sum of e's positive deposits at heights in (p - W, p] (`maturedStakeOf`,
+D_e(p) the sum of e's positive deposits at heights h' with h' > 0 and p - W < h' <= p (`inMaturityWindow`,
+`stakeAccount.go:628`: a height-0 detail never counts, so genesis stake is matured at once;
+`maturedStakeOf`,
 `MaturityWindowDeposits`; floored per entry by 3E section 0). The staking root hashes those deposits, so
 it moves with p although nothing was written. 3F commits to the same function through stored data only.
 
-Entry e keeps `deposits`: one item (height, amount > 0) per height at which stake was ADDED to it (own
-stake, a lock paid in by anybody), amounts at one height summed. For its items at heights
+Entry e keeps `deposits`: one item (height > 0, amount > 0) per height at which stake was ADDED to it (own
+stake, a lock paid in by anybody), amounts at one height summed. NO item is recorded at height 0: stake
+set by genesis has no deposit item and no schedule item (a decoder refuses height 0). For its items at heights
 h_1 < ... < h_k define the suffix sums u_j = d_j + ... + d_k, u_{k+1} = 0, and
 
 ```
@@ -434,15 +546,23 @@ none). D_e(p) = u_{j(p)}, because no deposit is above the state's height. The su
 j >= j(p) telescopes to max(0, S_e - 0) - max(0, S_e - u_{j(p)}) = S_e - max(0, S_e - D_e(p)). Summing
 over the entries: total_n - (sum of U_n[h'], h' > p - W) = sum of max(0, S_e - D_e(p)) = m_n(p). The
 equality holds for every p at or above the height the state was written at (the stale reads of the fork
-gate, section 10); a p below it would need deposits already dropped and has no caller.
+gate, section 10); a p below it would need deposits already dropped and has no caller in consensus:
+every consensus reader builds its view before the block's transactions run (`processBlock.go:1555`) or
+reads a persist point at or below the parent. Node-local readers that build `LiveView` while a block is
+half applied (the nonce service, block creation) see that block's deposits at p + 1 and count them as
+unmatured where today they count as matured - a transient, node-local difference that ends with the
+block and decides nothing.
 
-Rules that keep the stored bytes a function of the chain:
+Rules that keep the stored bytes a function of the chain (the write rule of 2.4):
 
-- THE CUT. A setter running in block h drops, from the entry it writes and from the delegated record it
-  writes, every deposit and schedule item with height <= h - 1 - W. No read needs them: the lowest p any
-  reader of the state after h-1 or later uses is h - 1. Records nobody writes keep stale items; readers
-  ignore them by the height test above. A stored list therefore holds heights h-W..h at most: 37 items.
-- THE DELTA. An entry setter computes step_e over the entry's OLD stored value and over its NEW value
+- THE CUT (N1). A stake-changing operation on entry e of account n in block h - `Stake`, `Unstake`,
+  `StakeLockedFor`, a lock void - drops from e's deposits and from n's schedule every item with height
+  <= h - 1 - W. NO other operation does: a reward, a settlement, a withdrawal, an operator or RANDAO
+  step re-emits both lists as stored. No read needs the dropped items: the lowest p any reader of the
+  state after h-1 or later uses is h - 1. Lists between two such operations keep stale items, which
+  readers ignore by the height test above. A stored list holds at most the 37 heights h-W..h of its last
+  cut, since items are only added by the operations that cut.
+- THE DELTA. The same operation computes step_e over the entry's OLD stored value and over its NEW value
   (both after the cut), and adds new - old per height to U_n, with `total` += dS and `stakers` += the
   change of [S_e > 0]. step_e(h_j) depends only on S_e and the deposits at or above h_j, so cutting old
   deposits changes no remaining step.
@@ -482,7 +602,7 @@ result of each step is range-checked, an out-of-range value is a block error tha
 produces - bounds below).
 
 ```
-Distribute(n, D)        requires D > 0 and total_n > 0
+Distribute(n, D)        requires total_n > 0; D = 0 is a no-op (2.4)
     num       = D * 2^64 + rem_n
     acc_n    += num / total_n            (integer division)
     rem_n     = num mod total_n
@@ -509,8 +629,9 @@ account drops to 0 while `rem` or `unsettled` is non-zero, they wait in the reco
 and the next reward; the amount (below `stakers`+1 base units in practice, section "Known limits") stays
 inside the supply through `unsettled`.
 
-Bounds. Every Distribute amount is minted or fee coin, so the sum of all D is below `MaxTotalSupply` <
-2^58; total_n >= 1 when Distribute runs, so acc < 2^58 x 2^64 = 2^122; rem < total_n x 2^64 + stakers x
+Bounds. Every amount that reaches Distribute or credit is MINTED coin (`AttestationSettlement.Minted`
+and its parts; fees are never paid out, 5.2), so the sum of all D over the life of the chain is below
+`MaxTotalSupply` < 2^58; total_n >= 1 when Distribute runs, so acc < 2^58 x 2^64 = 2^122; rem < total_n x 2^64 + stakers x
 2^64 < 2^123; num < 2^123; S x (acc - accPaid) < 2^58 x 2^122 = 2^180. u128 holds `acc` and `rem`; the
 products need the wider type.
 
@@ -523,11 +644,11 @@ perMille 0 and what cannot be paid goes to the producer. 3F keeps the split and 
 
 ```
 pay(n, amount, operator, perMille):                       after all transactions of the block
-    fee  = amount * perMille / 1000                       (integer; REWARD_PERCENTAGE of the producer's header, 0..500)
-    rest = amount - fee
-    if total_n > 0:  Distribute(n, rest);  credit(operator's entry in n, fee)
+    cut  = amount * perMille / 1000                       (integer; REWARD_PERCENTAGE of the producer's header, 0..500)
+    rest = amount - cut
+    if total_n > 0:  Distribute(n, rest);  credit(operator's entry in n, cut)
     else:            credit(operator's entry in n, amount)
-credit(e, x): rewards_e += x   (x > 0; creates the entry if absent - a zero-stake entry with rewards exists, 2.3)
+credit(e, x): rewards_e += x   (x = 0 is a no-op; x > 0 creates the entry if absent - a zero-stake entry with rewards exists, 2.3)
 ```
 
 - Attestation payee i of `AttestationSettlement.Payees` (3E section 1.2: pay_i = floor(S x m_i / E_att),
@@ -535,7 +656,10 @@ credit(e, x): rewards_e += x   (x > 0; creates the entry if absent - a zero-stak
   otherwise pay_i joins the producer's amount. (Today's second condition, "the signer has no entry", is
   dropped: nothing is paid to the signer's entry.) Sum(pay_i) + leftover = S as in 3E R5; `Minted` is
   computed as in 3E.
-- Producer: pay(n_p, reward share + fees + what payees could not take, OperatorAt(n_p, h), perMille).
+- Producer: pay(n_p, Minted - sum(pay_i) + what payees could not take, OperatorAt(n_p, h), perMille)
+  (`payBlockRewards`, `processBlock.go:1725-1757`). FEES ARE NOT PAID TO ANYBODY, exactly as today: a
+  block's fees are added to the running `BlockFee` (`processBlock.go:1587`, less the hold-fee refunds),
+  which the supply equation counts (section 9); nothing of them reaches Distribute or credit.
   Today a remainder nobody can take is a block error ("left != 0"); here the operator's entry takes it,
   so the path is gone (D8). The producer's account has total > 0 whenever its block is valid (node
   minimum), so the `else` branch is defensive.
@@ -544,7 +668,7 @@ credit(e, x): rewards_e += x   (x > 0; creates the entry if absent - a zero-stak
 
 What a staker receives against today, with K = paid blocks and J = settlements in the account over the
 period: at least today's amount minus 1 base unit per own settlement, at most today's plus K (today's
-per-block floors) plus the share of `rem`; the operator receives its fee exactly and no longer the
+per-block floors) plus the share of `rem`; the operator receives its cut exactly and no longer the
 per-block rounding remainder (below `stakers` base units a block). The parity simulation (Testing) pins
 these bounds.
 
@@ -562,8 +686,9 @@ staker's own withdrawals. The producer filter keeps its draw-return rule (3B).
 #### 5.4 Supply
 
 `rewards` of the totals record (section 9) = sum of entry `rewards` + sum of `unsettled_n`. Distribute
-adds D to it, credit adds x, Settle leaves it unchanged, a withdrawal moves x to `balances`. The
-per-block equation is today's with the same three terms.
+adds D to it, credit adds x, Settle leaves it unchanged, a withdrawal moves x to `balances`. A block
+adds exactly `Minted` to it (all payees and the producer together), and its fees move from `balances`
+to `BlockFee`. The per-block equation is today's, term for term (section 9).
 
 Sites: `blocks/processBlock.go` (`payBlockRewards`, `distributeReward` removed), `account/stakeAccount.go`
 (`Reward`, `WithdrawReward`, every stake setter), `blocks/processTransaction.go:1030-1120`,
@@ -639,10 +764,31 @@ an old key names no voidable lock, since the break test reads the lock itself).
 | fold staking details | per entry | gone | - |
 | supply check | walks accounts and entries | 3 additions (9) | totals record |
 | escrow settlement, held commitment voids | the pools | unchanged (outside the state, call f) | - |
+| `ExpirePacing` | - (entries are never deleted) | scan of index 0x84 up to h - W (6.6) | committed `lastStakeHeight` |
 
 The only steps not O(due items + 255) are a scheme break's lock voids (O(masked locks of the last
 week); every such lock paid a transaction fee and at least `MinStakingUser`) and an operator-candidate
 scan under stacked third-party locks (6.1). Section 20 gives numbers.
+
+#### 6.6 Pacing memory and the removal of an exited entry (consensus)
+
+Pacing is unchanged: an own stake operation on an entry at height h is refused while
+h < `lastStakeHeight` + W (`stakePacingRefusal`, `stakeAccount.go:308`). A staker must not escape it by
+leaving completely, so an entry that holds nothing but its pacing memory is KEPT: an entry with stake 0,
+rewards 0 and no lock but `lastStakeHeight` > 0 is not default (2.3) and has a leaf.
+
+Index 0x84 holds `lastStakeHeight(u64be) || id || staker` iff the stored entry has stake 0, rewards 0, no
+lock and `lastStakeHeight` > 0. `ExpirePacing(h)`, step 6(f) of every block (2.5), scans the keys with
+`lastStakeHeight` <= h - W and sets `lastStakeHeight` = 0 in each entry named; the entry is then default
+and its key goes (N3/N4). From block h + 1 on, h + 1 >= `lastStakeHeight` + W, so the removed value could
+no longer refuse anything: no verdict differs from a chain that kept the entry. An entry that becomes
+empty when its pacing window has already passed (e.g. the last reward withdrawn long after the exit) is
+removed by the same block's step. Genesis entries have `lastStakeHeight` = 0, as the value today's
+`stake` at height 0 stores. Cost: O(entries whose window ends at h).
+
+Guard tests: `TestFullExitKeepsPacing` (unstake everything and withdraw everything in block h; a stake
+at h+1..h+35 is refused, at h+36 accepted - written against today's code first),
+`TestExpirePacingRemovesEntryAtWindowEnd`, `TestPacingIndexMatchesEntries`.
 
 ### 7. Accounts, recovery binds, history
 
@@ -662,14 +808,35 @@ once and lets every reader apply it:
   predicate (`account/recovery.go`) was still false for it. The list is sorted; the test is one binary
   search. Promotion of a matured commitment stays what it is today (`promoteMatured`, on read and on
   write).
-- A setter writes the normalised record: a voided pending group disappears from the stored bytes at the
-  account's next write, and its index key (7.2) with it. Until then the stored bytes still hold it -
-  identically on every node, since a record's bytes change only when the chain writes it - and no
-  reader sees it. An account whose only content is such a group has a key and counts as default (2.3).
+- The stored bytes keep a voided group until one of the operations of N2 (section 2.4) runs on the
+  account: a commitment or policy operation, or `PromoteDuePolicies` at the policy's due block (so a
+  voided pending POLICY always leaves at t + M - 1 at the latest; a voided pending COMMITMENT leaves at
+  the account's next commitment or policy operation, possibly never). Balance changes never remove it.
+  Until then the stored bytes hold it - identically on every node - and no reader sees it.
+- EVERY READER GOES THROUGH THE RULE. The raw stored struct is not exported: outside package `account`
+  the only way to an account is `account.GetAccount(addr, h)`, which returns the normalised value (the
+  raw read is the unexported `storedAccount`, used by the setters). Readers of the pending fields today,
+  each of which must be on `GetAccount` or behind a reply the server built from it:
+  node side - `account/recovery.go` (`EffectiveRecoveryCommit`, `EffectiveSpareCommit`, `HasCommitments`,
+  `promoteMatured`), `account/policy.go` (`PolicyInForce`, the pending getters), `blocks/recovery.go:40,66,109`,
+  `blocks/processTransaction.go` (the 15 account reads listed in 2.3), `transactionsDefinition/recovery.go:82,133,314,575,595`,
+  `transactionsDefinition/transaction.go:1110`, `transactionsDefinition/holdFee.go` (`HeldPoolOf`,
+  `RequiredHoldFee`), `rpc/server/server.go` - PUBA (`:1521-1534`, which today reads
+  `RecoveryPendingCommit`/`SparePendingCommit` raw) and ACCT/DETS (the marshal);
+  wallet side, which decodes replies and therefore depends on the SERVER normalising before it marshals -
+  `transactionsDefinition/holdFee.go:150-158` (`ApplyHoldFeeFromAccount`), `keyactions/keyactions.go`,
+  `keyactions/governance.go`, `recoveryplan/plan.go`, `wallet/dualKey.go`, `wallet/recovery.go`,
+  `cmd/saleBot/config.go` (the pending-escrow refusal), `cmd/webui/handlers/policy_handlers.go`,
+  `cmd/webui/handlers/handlers.go`, `cmd/webui/main.go`, `cmd/gui/qtwidgets/keytx.go`.
+  A missed node-side reader is a consensus split; a missed reply is a wrong wallet decision (an opening
+  built for an account the wallet believes has a pending commitment). Guards:
+  `TestNoRawAccountReadOutsideAccount` (a source scan: `storedAccount` and the record decoder are called
+  only in `account`), `TestRepliesAreNormalised` (ACCT, DETS and PUBA of an account with a voided group
+  equal those of the same account without it).
 - Voids of commitment changes HELD in the escrow or multisig pool (`voidHeldCommitmentRegistrations`)
   are pool state and stay as they are.
 
-The list grows by 8 bytes per break and is never pruned (an account untouched for a year must still
+The breaks list grows by 8 bytes per break and is never pruned (an account untouched for a year must still
 find the break that voided its pending change). Breaks need a two-thirds vote and 3E spaces spare
 replacements; "Known limits" bounds it.
 
@@ -683,9 +850,10 @@ Index 0x80 holds `policyPendingHeight(u64be) || addr` iff the STORED account has
 that height. At the end of block h, `PromoteDuePolicies` scans the keys with height <= h - M + 1, and
 for each reads the normalised account: a pending policy still present with that height is moved into
 force (one account write); otherwise the key is stale (the write that replaced, cancelled or dropped the
-policy removed it - a stale key is a defect the checker reports). In a break block nothing is promoted:
-normalisation has already removed every pending policy, and the scan cleans the due keys by rewriting
-those accounts. Cost O(policies due at h).
+policy removed it - a stale key is a defect the checker reports). A due key whose policy a break voided
+(in this block, step 6(a) runs first, or in an earlier one) is cleaned the same way: the account is
+rewritten without the group (N2) and the key deleted. So in a break block nothing is promoted, and
+pending policies not yet due stay stored until their own due block. Cost O(policies due at h).
 
 #### 7.3 Recovery binds
 
@@ -745,10 +913,31 @@ Operation 5, remove:  OptData[0:8] = z (shares to burn, > 0), Amount = 0
 Operation 6: retired.
 ```
 
-"Refuse" is today's skip: the order stays in the block, its fee paid, without effect - also when a
-result does not fit int64, the provider lacks the coins (the block's reserved spend rule,
-`blockReservedSpend`, with c' <= c judged on c) or the token transfer fails. Operation 6 is refused at
-pool admission and by the producer filter (`DexOrderRefusal`), and skipped in a block.
+WHICH LAYER REFUSES WHAT (ruling: shape in `Verify`, state as a skip).
+
+- SHAPE, judged from the transaction alone, in `Transaction.Verify` through `ParseDexOptData`
+  (`transaction.go:674-679`, extended to see `Amount`; renamed `DexShapeRefusal`): an operation code
+  other than 2, 3, 4, 5 (the retired 6 included); operation 2 with `Amount` <= 0 or token amount <= 0;
+  operation 3 or 4 with token amount <= 0; operation 5 with shares <= 0 or `Amount` != 0; OptData not 8
+  or 16 bytes, a negative limit, a limit on operation 2 or 5 (the last three as today). Such a
+  transaction never enters a pool or a candidate, and a block carrying one is INVALID, like any
+  transaction failing `Verify`. Today only the OptData length and limit rules are there; the zero-side
+  tests sit in `GenerateOptDataDEX` (`evaluate.go:219`, where operation 2 allows a zero side and 3/4/5 a
+  zero amount is a skip) - moving them is a consensus change from genesis, and it is what keeps a
+  retired or malformed order from buying block space as a paid skip. `GenerateOptDataDEX` keeps the
+  same tests as a defence; they are unreachable for a verified transaction.
+- STATE, judged in block application, is a SKIP: the order stays in the block, its fee paid, without
+  effect - never a block error. That covers: the token is not registered; the pool is absent for
+  operation 3, 4 or 5; isqrt(c x k) <= MIN on a first deposit; z < 1; more shares than the provider
+  holds; a coin limit broken; a result outside int64; the provider cannot cover c (the block's reserved
+  spend rule, `blockReservedSpend`, judged on the OFFERED c, of which c' <= c is taken); a failed or
+  empty balance view; a failed token transfer. This is how today's state refusals of a DEX order behave
+  (CLAUDE.md: the unregistered token, the limit, an order the pool cannot price); the builder pins each
+  with a test on today's code before the branch is edited.
+- Check/apply parity: `CheckBlockTransfers` judges a DEX order on shape, fee and reserved spend only -
+  nothing of the pool - so no state refusal can fail a block the check accepted. Pool admission and the
+  producer filter additionally hold back an order naming an unregistered token (`DexOrderRefusal`,
+  unchanged); they do not judge pool state.
 
 Rounding is in the pool's favour: on add, c' x Z >= z x C and k' x Z >= z x K, so C/Z and K/Z do not
 decrease; on remove the floors leave C/Z and K/Z no smaller. Hence a share's claim on each reserve never
@@ -764,11 +953,12 @@ floor of a DEX order. The token call of operation 2 moves k', computed before th
 
 Sites: `blocks/evaluate.go` (`GenerateOptDataDEX`, the DEX branch of `EvaluateSCForBlock`),
 `blocks/dexMath.go` (new `mintShares`, `burnShares`, `isqrt128`), `account/dexAccount.go` (replaced),
-`transactionsDefinition/dexOrder.go` (operation 6 refused in `ParseDexOptData`), `blocks.GetBalance`,
+`transactionsDefinition/dexOrder.go` (the shape rule) and `transaction.go:674` (its call in `Verify`), `blocks.GetBalance`,
 `rpc/server` ADEX, front ends (section 16). Guard tests: `TestMintBurnNeverLowersShareValue` (fuzz),
 `TestFirstDepositLocksMinimum`, `TestDonationDoesNotMovePrice`, `TestTradeTouchesOnlyPool` (write set of
 a trade = pool + trader, with 10^4 providers), `TestLiquidityRoundTripNoProfit` (add then remove returns
-at most what was put in), `TestOp6Refused`.
+at most what was put in), `TestDexShapeRefusedInVerify` (each shape above: `Verify` false, a block with it
+invalid), `TestDexStateRefusalIsPaidSkip` (each state case: block valid, fee paid, no DEX record changed).
 
 ### 9. Supply (controller's call d)
 
@@ -794,14 +984,18 @@ node whose totals differ has another state root.
 
 | Reader | Asks for | Today | 3F |
 |---|---|---|---|
-| fork gate (`verifyCompetingBlock`): producer eligibility, A4, lottery evidence | the view as of index-1, up to W lower | `ReadStakingSnapshotNear(index-1, W)` + `ViewAt` | `account.HistoricalView(index-1, W)` |
-| `linkedHeader`, `verifiedAheadTop`, `CheckLotteryEvidence` | the view near header height - 1 | the same, or the live state at the tip | the same call; at the tip `LiveView` |
+| fork gate (`verifyCompetingBlock`): producer eligibility, A4, lottery evidence for the competing block at height `index` | the view for judging block `index`, from state at index-1 or up to W lower | `ReadStakingSnapshotNear(index-1, W)` + `ViewAt(index)` | `account.HistoricalView(index, W)` |
+| `linkedHeader`, `verifiedAheadTop`, `CheckLotteryEvidence` for a header at height g | the view for judging block g | the same with g, or the live state when g-1 is the tip | `HistoricalView(g, W)`; `LiveView(g)` when g-1 is the tip |
 | `SupplyInvariantDelta`, rewind target checks | totals at a persist point | three snapshots | `NW`+h |
 
-`HistoricalView(height, maxGap) (*DelegatedView, viewHeight int64, err error)`: the `NW` record at the
-highest stored height q <= height with height - q <= maxGap (one `KeysAfter` seek), decoded into the
-same `DelegatedView` as `NewDelegatedView` builds, computed for p = height (section 4.2: exact for every
-p >= q). No record in range is today's "no staking snapshot near the parent": refused, nobody charged.
+`HistoricalView(blockHeight, maxGap) (*DelegatedView, stateHeight int64, err error)`. The argument is,
+as for `LiveView` and today's `ViewAt` (`delegatedView.go:68-79`), the height h of the BLOCK BEING
+JUDGED: the view answers `OperatorAt(n, h)`, matured stake as of p = h - 1, and `view.Height()` = h
+(what `SettleAttestations` checks, `attestations.go:285-288`). It reads the `NW` record at the highest
+stored height q <= h - 1 with (h - 1) - q <= maxGap (one `KeysAfter` seek) and decodes it into the same
+`DelegatedView` as `NewDelegatedView` builds (section 4.2: exact for every p >= q). `stateHeight` = q is
+what the fork gate compares with the parent's height for ruling R23 ("only on a snapshot AT the parent",
+`fork_verify.go:156`: A4 runs iff q == index - 1). No record in range is today's "no staking snapshot near the parent": refused, nobody charged.
 A failed read is a local fault. `StakingSnapshot`, `ReadStakingSnapshotNear/At`,
 `NearestStakingSnapshotHeight` are deleted; their callers (`blocks.ProducerEligibleIn`,
 `AuthorizeAttestationSignersIn`, the lottery evidence, `services/syncService`) take the view.
@@ -941,15 +1135,30 @@ stage and needs no change to the engine (a new record type each).
 |---|---|---|
 | `common.BlockMutex` | serialises block application, sync batches, rewinds | the same, and it is THE WRITER ROLE of the native space: every `Put`/`Delete`, `NativeRoot`, `Persist`, `Discard`, rewind runs under it |
 | `blocks.StateMutex` | the EVM store, held for the root and the persist commit | the EVM side only, as today |
-| `AccountsRWMutex`, `StakingRWMutex`, `DexRWMutex` (143 uses) | the three maps | deleted; one `account.nativeMu` (RWMutex) inside the store API, never held by a caller |
+| `AccountsRWMutex`, `StakingRWMutex`, `DexRWMutex` (143 uses) | the three maps | deleted; two internal locks, never held by a caller: `NativeSpace.mu` in `core/stateDB` and `account.mirrorMu` |
 
-`nativeMu` guards the overlay maps, the read cache and the mirrors, and is held only for map
-operations: a getter takes it shared, a setter exclusively for the map update, a backend read on a
-cache miss happens with no lock held (RocksDB reads are thread-safe; `MemBackend` gets a mutex) and its
-result is inserted unless a write got there first. The tree-node maps are touched only by the writer
-role. `NativeRoot()` collects the dirty list under the shared lock and hashes with no lock; `Persist`
-builds and writes its batch with no lock and takes the exclusive lock only to fold the overlay into the
-read cache. Lock order: `BlockMutex` -> `StateMutex` -> `nativeMu`.
+`stateDB` cannot import `account`, so there are two locks, each in the package that owns the data:
+
+- `NativeSpace.mu` (RWMutex, `core/stateDB`) guards the native overlay maps, the read cache and the
+  generation counter. `Get` takes it shared; `Put`/`Delete` exclusively for the map update; a backend
+  read on a cache miss runs with no lock held and inserts under the fence of section 1.2 (RocksDB reads
+  are thread-safe; `MemBackend` gets a mutex). The native tree-node maps are touched only by the writer
+  role. `NativeRoot()` collects the dirty list under the shared lock and hashes with no lock.
+  `NativeSpace` shares no field with the EVM side of `Store`, so native readers never need `StateMutex`.
+- `account.mirrorMu` (RWMutex, `account`) guards the mirrors (12.3). A setter takes it exclusively,
+  calls the engine (`Put`, which takes `NativeSpace.mu`), updates the mirror, releases. A mirror reader
+  takes it shared and touches no engine lock.
+- `Store.Persist` runs under `BlockMutex` and `StateMutex` (as today for the EVM side). It builds the
+  batch and writes it holding neither internal lock, then takes `NativeSpace.mu` exclusively only to
+  fold the overlay into the read cache and move the generation. It never touches `mirrorMu`: a persist
+  changes no value. `Discard` and a rewind change the space under `NativeSpace.mu`, return, and THEN the
+  caller in `blocks` runs `account.ReloadMirrors()` (which takes `mirrorMu`, then reads).
+
+LOCK ORDER, outermost first: `common.BlockMutex` -> `blocks.StateMutex` -> `account.mirrorMu` ->
+`NativeSpace.mu`. No code path takes them in another order: the engine never calls into `account`
+(no callback), and `account` never takes `StateMutex`. EVM execution holds `StateMutex` and reaches
+native balances through `account`'s getters and setters, which is the order above. The race tests
+(Testing) assert the order with a lock-rank checker in the test build.
 
 Result: no reader of native state waits for a root computation, a persist write or a rewind's hashing;
 today readers of the maps are not blocked by a root either (it takes read locks), but every WRITER is,
@@ -970,10 +1179,10 @@ once). Pool admission and `Verify` judge against the live state as now; the bloc
 
 #### 12.3 Mirrors
 
-Decoded copies, write-through under `nativeMu`, of: the 255 delegated records, the totals, the breaks
+Decoded copies, write-through under `account.mirrorMu`, of: the 255 delegated records, the totals, the breaks
 list. They are caches of store reads - rebuilt by `ReloadMirrors()` after `Discard`, a rewind and at
 start (257 point reads) - never a second source: a setter writes store and mirror in one exclusive
-hold. `DelegatedView` construction, `GetStakedInDelegatedAccount`, `OperatorAt`,
+hold of `mirrorMu`. `DelegatedView` construction, `GetStakedInDelegatedAccount`, `OperatorAt`,
 `GetStakedInEligibleDelegatedAccounts`, top-128, RANDAO reads, the supply check and normalisation read
 only mirrors: no backend read, O(255) at most.
 
@@ -981,9 +1190,14 @@ only mirrors: no backend read, O(255) at most.
 
 Balances stay native (2D). `StateAccount.AddBalance/SubBalance` (`core/stateDB/methods.go:354-392`)
 keep their shape: journal `balanceChange{addr, prev}`, then `account.SetBalance(addr, next)`; a revert
-replays `SetBalance(addr, prev)`. `SetBalance` is now the typed setter: it writes the account record
-(deleting it when it becomes default), moves `totals.balances` by the difference, and both are undone
-by the reverting call. After a reverted call or transaction every record equals its base: nothing
+replays `SetBalance(addr, prev)` in reverse order. The composition is two layers, the EVM transaction
+journal ABOVE the native overlay: the journal holds only previous balances, the overlay holds records.
+`SetBalance` is a balance setter in the sense of 2.4: it rewrites the balance field of the STORED record
+as it stands (it does not normalise, cut or tidy anything), deletes the key only when the stored record
+becomes balance 0 with mask 0, and moves `totals.balances` by the difference. Therefore replaying
+`prev` restores the exact prior bytes of the record - or its absence, when it was absent and `prev` is
+0 - and the totals; the overlay entries are clean again (`cur` = `base`, 1.2). After a reverted call or
+transaction every record equals what it was before it: nothing
 reaches the root, the batch or the undo record - 2D's rule that a failed call writes nothing now holds
 for balances too (today a reverted transfer to a fresh address leaves a zero account, recon A.1).
 
@@ -1003,8 +1217,16 @@ RPC and implicit views that move value), `TestViewBalanceIsolatedFromBlockApplic
 `genesis/genesis.go` writes through the same setters as block application, under `BlockMutex`:
 allocations (`SetBalance`), staking entries (`Stake` at height 0; locks with payer = the staker and mask
 0, `StakeLockedFor`), `ApplyGenesisOperatorChanges`, the recipients' policies in force at 0, no pool.
-Deposits at height 0 enter the entries and the schedule exactly as today's height-0 details do
-(`TestGenesisStakeMaturityUnchanged` pins the first 40 heights of `MaturedAt` against today's code).
+Genesis stake is MATURED AT ONCE, as today (`inMaturityWindow` excludes height 0): a stake set at height
+0 adds to `stake` and `total` and records NO deposit item and NO schedule item; `lastStakeHeight` and
+`stakeChangedAt` take the values today's `stake` at height 0 gives (0). So `MaturedAt(n, p)` = total_n
+for every p >= 0 until a later deposit, and a genesis validator passes `ProducerStakeMatured` at block 1.
+`TestGenesisStakeMaturityUnchanged`, written against today's code first, pins `MaturedAt` and producer
+eligibility for the first 40 heights. Order of the genesis writes: allocations in config order, staking
+entries in config order (each: stake, then its locks), policies, `RecordTouchedOperatorCandidates(0)` and
+`PromoteDueOperators(0)` (step 6(e) alone; no reward, no RANDAO commit, no `ExpirePacing`), then the
+persist. `genesis.validateGenesisLocks`/`validateGenesisPolicies` are unchanged. The accumulator fields
+start at zero; `stakers` and `total` come from the setters.
 Totals arise from the setters and must equal the genesis supply (checked before the persist). Then
 `StorePersistPoint(0)`: the batch of 11.1 with `SC`+0 and `NW`+0. A stop during genesis leaves no
 `SC`+0: operator step (d), delete the database.
@@ -1034,6 +1256,8 @@ returned `error` as today. Setters must run under `BlockMutex`.
 ```go
 // accounts (types 0x01, 0x40)
 func GetAccount(addr [20]byte, height int64) Account            // normalised (7.1); default if absent
+func AccountStored(addr [20]byte) bool                           // a 0x01 key exists: the sender rule (2.3) only
+func SenderKnown(sender [20]byte, unstakeOrWithdrawFrom int) bool   // the sender rule; 0 = no staking clause
 func GetBalance(addr [20]byte) int64
 func SetBalance(addr [20]byte, v int64)                          // the EVM bridge; v >= 0
 func AddBalance(addr [20]byte, delta int64) error                // checked; refuses a negative result
@@ -1066,7 +1290,9 @@ func GetRandCommit(n int) (hash [32]byte, height int64); func SetRandCommit(...)
 func ScanStakers(n int, after [20]byte, limit int) []StakingEntry        // RPC, tools
 func StakingOf(staker [20]byte) []StakingPosition                        // 255 point reads
 func LiveView(height int64) *DelegatedView
-func HistoricalView(height, maxGap int64) (*DelegatedView, int64, error) // error = none in range
+func HistoricalView(blockHeight, maxGap int64) (v *DelegatedView, stateHeight int64, err error)
+        // blockHeight = the block being judged (10.1); err = no record within maxGap below blockHeight-1
+func ExpirePacing(height int64)                                           // 6.6
 
 // DEX (0x05, 0x06)
 func GetPool(token [20]byte) Pool; func SetPool(token [20]byte, p Pool)
@@ -1093,20 +1319,51 @@ goes through the real setters' bookkeeping: delegated aggregates, schedule, tota
 `CheckInvariantsForTest(t)` (the offline checker's invariants on the memory store, called at the end of
 every converted test file's `TestMain` or in a `t.Cleanup`). Tests that asserted per-block reward
 details or per-provider DEX balances are rewritten to the new semantics, not adapted by a shim; tests of
-snapshot store/load/prune are deleted with their subject. The conversion is its own tasks (the task
-list), family by family, after the API exists.
+snapshot store/load/prune are deleted with their subject. The hooks are first implemented on the old
+maps and the test files converted to them BEFORE any rule or storage changes (work package W4), so
+later packages change the hooks' implementation, not the tests.
 
 ### 16. RPC and front ends
 
 | Reply | Today | 3F |
 |---|---|---|
-| `ACCT`, `DETS` (20-byte key) | the account's marshal, pending policy fields | the same fields from the normalised record; `SentCount`/`ReceivedCount` from the counters record; an absent account answers as a zero account |
-| `STAK` (staker, id) | entry marshal (with details) + locked | one POSITION: `id u8 \|\| accrued i64 \|\| locked i64 \|\| u32 len \|\| entry bytes of 2.2` (`rewards` in the entry = settled; withdrawable = settled + accrued) |
-| `ACCS` (staker) | 4-byte count + a blob per id with stake or rewards | 4-byte count + a POSITION per id whose entry exists (255 point reads) |
-| staking history | inside the entry's details, rewards per block | new no-wallet command (proposed `SHIS`: address, before-seq, limit <= 100) answering `HK` events newest first; no reward-per-block rows |
-| `VALS` | JSON per delegated id, with every staker's address | the same JSON from the delegated records; `stakerCount` = `stakers`; the address list is replaced by the operator and pending operator (a full list was O(stakers) per call); stakers are paged by a new command over `ScanStakers` (proposed `STKR`: id, after, limit <= 200) |
-| `ADEX` (token) | marshal of the whole pool with every provider | fixed 56 bytes: `coinPool, tokenPool, totalShares, callerShares, callerCoin = callerShares x C / Z, callerToken, spotPrice` (i64 each; the request gains the caller's address after the token, zero caller fields without it); `spotPrice` = today's `TokenPrice` definition computed on read, saturating |
-| `LTKN`, `GTBL`, `VIEW`, `STAT`, `PUBA` | - | unchanged; `STAT`'s supply figures read the totals |
+| `ACCT`, `DETS` (20-byte key) | the account's marshal, pending policy fields | `addr(20) \|\| u32 len \|\| account record of 2.2 \|\| sent i64 \|\| received i64`; the record is the NORMALISED value as of tip + 1 (7.1) and the 9-byte default record for an unknown address |
+| `PUBA` | key facts + commitments, pending ones read raw | the same JSON; `recoveryPending`/`sparePending` from the normalised value |
+| `STAK` (staker, id) | entry marshal (with details) + locked | one POSITION (below) |
+| `ACCS` (staker) | 4-byte count + a blob per id with stake or rewards | `count u32` + count POSITIONs, ascending id, one per id whose entry exists (255 point reads) |
+| staking history | inside the entry's details, rewards per block | new no-wallet command `SHIS` (below); no reward-per-block rows |
+| `VALS` | JSON: `totalStaked`, per id `id`, `delegatedAddress`, `operatorAddress`, `totalStaked`, `stakerCount`, `isOperational`, `pendingOperatorAddress`, `pendingOperatorFrom` (`server.go:1573-1631`; there is no staker list in it - the first version of this document misread it) | the SAME JSON, field for field, built from the delegated records (`stakerCount` = `stakers`); consumers need no change |
+| stakers of a delegated account | not offered | new no-wallet command `STKR` (below) |
+| `ADEX` (token) | marshal of the whole pool with every provider | fixed 56 bytes (below) |
+| `LTKN`, `GTBL`, `VIEW`, `STAT` | - | unchanged; `STAT`'s supply figures read the totals |
+
+Byte layouts (all integers little-endian, i64 as two's complement, as section 0; the request is the
+command's four letters followed by the fields given):
+
+```
+POSITION   = id u8 || accrued i64 || locked i64 || u32 len || entry record of 2.2
+             (entry.rewards = settled; withdrawable = entry.rewards + accrued; locked = sum of LockedRemainder at tip + 1)
+STAK  req  = staker(20) || id u8            reply = POSITION (len 0 and zeros for no entry)
+ACCS  req  = staker(20)                     reply = count u32 || count x POSITION
+ADEX  req  = token(20) [ || provider(20) ]  reply = coinPool i64 || tokenPool i64 || totalShares i64
+                                                    || providerShares i64 || providerCoin i64 || providerToken i64 || spotPrice i64
+             providerCoin = providerShares x C / Z, providerToken = providerShares x K / Z (floors; 0 without provider or pool);
+             spotPrice = today's TokenPrice definition (coin base units per whole token, saturating), computed on read;
+             an unknown token answers 56 zero bytes
+SHIS  req  = staker(20) || before i64 (0 = from the newest) || limit u16 (1..100)
+      reply = count u16 || next i64 (pass as `before` for older events; 0 = none) || count x ( seq i64 || HK event, 38 bytes of 7.4 )
+STKR  req  = id u8 || after staker(20) (zeros = from the start) || limit u16 (1..200)
+      reply = count u16 || more u8 || count x ( staker(20) || stake i64 || rewards i64 || accrued i64 || flags u8 )
+```
+
+`SHIS` and `STKR` are unused command names today (the builder confirms against the dispatch table and
+picks others if not). One decoder per reply lives in package `account` (`DecodeAccountReply`,
+`DecodePosition`, `DecodePositions`, `DecodeDexView`, `DecodeStakingEvents`, `DecodeStakers`) and is the
+only decoder the web UI, the website, Qt, the explorer, `keyactions`, `recoveryplan`, the wallet's
+hold-fee helper (`ApplyHoldFeeFromAccount`) and the saleBot (`cmd/saleBot/config.go`, the ACCT read)
+use; `Account.Unmarshal` of a reply is removed with the old marshal, so a consumer that was not moved
+does not compile. A reply that does not decode is an error shown to the user, never a zero account or
+a zero position (as the GTBL rule).
 
 `keyactions.ReplyCache` keeps sharing `STAT`/`VALS` for a block interval. Every list reply is paged and
 bounded; no RPC walks the account space.
@@ -1140,7 +1397,7 @@ Front ends (`cmd/webui/handlers/handlers.go`, `cmd/website/handlers/wallet_handl
   `rewards` and `unsettled`; per id `total`, `stakers`, the schedule above the record's cut (4.2), the
   accumulator invariant (5.1); per pool `totalShares` = MIN + the sum of its share records, a pool only
   for a registered token, the DEX account's balance at least the sum of `coinPool`; (5) indexes 0x80,
-  0x81, 0x83 equal the sets recomputed from the records, 0x82 holds at least the masked locks of the last
+  0x81, 0x83, 0x84 equal the sets recomputed from the records, 0x82 holds at least the masked locks of the last
   week; (6) the journal chain from E to F with the native sections, each record undone in memory against
   the roots it names (`-journal`, `-journal-depth`); (7) `NW`+E equals the view inputs recomputed from
   the records, and no `NW` or `SC` key lies above E. One corruption gives one error naming its key.
@@ -1177,7 +1434,7 @@ that decision recorded.
 | P6 | `PruneRecoveryBinds` walks every bind in every block; the break voids walk every account and entry | indexes, lazy voids |
 | P7 | a failed native snapshot store is only logged and makes its height unusable | no separate native write |
 | P8 | a producer reward nobody can take is a block error (`left != 0`) | the operator's entry takes it |
-| P9 | `ADEX` and `VALS` build replies O(providers) / O(stakers) on an unauthenticated RPC | fixed-size and paged replies |
+| P9 | `ADEX` builds a reply O(providers) and `STAK`/`ACCS` O(staking details) on an unauthenticated RPC | fixed-size replies |
 | P10 | recon B.1 states the root's integers as big-endian (document only) | section 0 |
 
 ### 20. Every loop that remains, and its bound
@@ -1186,7 +1443,7 @@ that decision recorded.
 |---|---|---|
 | per block | view construction, operator promotion/restart, `NW` record | 255 ids x <= 37 schedule items |
 | per block | rewards | 1 + number of attesting accounts (<= 255) delegated records, 1 entry |
-| per block | due policies, expiring binds, lazy index cleanup | items due; cleanup <= 64 |
+| per block | due policies, expiring binds, expiring pacing memory, lazy index cleanup | items due; cleanup <= 64 |
 | per touched delegated account | operator-candidate scan | entries with stake >= the winner's own stake (1 without stacked third-party locks) |
 | per scheme break | lock voids | masked locks of the last 60,480 blocks |
 | per root | tree update | changed committed records x log2(leaves) |
@@ -1235,7 +1492,7 @@ New file `account/testdata/native_vectors.json`, FROZEN like `smt_vectors.json` 
   (copied into the test as the oracle) beside the accumulator over 10^5 blocks of seeded stakes,
   unstakes, locks, operator percentages, attester payouts and withdrawals; asserts per staker
   |new - old| <= settlements + paid blocks, per account sum(new) + rem-equivalent + unsettled = sum(old),
-  the operator's total = the sum of its fees, and the supply equation at every block.
+  the operator's total = the sum of its cuts, and the supply equation at every block.
 - **Maturity, breaks, DEX, existence**: the guard tests named in sections 2-10.
 - **Root cost** (`TestNativeRootCostIndependentOfTotal`, heavy case under `QWID_HEAVY_TESTS`): a block
   of 50 transfers at 10^3 and at 10^6 accounts: hashes and backend reads within 2.5x, wall time of
@@ -1271,45 +1528,66 @@ commitment = delegated records and entries; maturity schedule), rewards (accumul
 commands. `docs/genesis-procedure.md` as in Rollout. `docs/sale-runbook.md`: no change. The whitepaper's
 reward and DEX paragraphs are the owner's to align.
 
-## Work packages (for the plan writer; riskiest first)
+## Work packages (for the plan writer)
 
-Intermediate commits of the branch are not runnable networks (the root's content changes package by
-package); each package leaves `go test ./...` green. Until W10 the families not yet moved keep their
-maps and snapshot persistence, and `ComputeStateRoot` hashes `nativeRoot` beside the old sections of
-those families.
+The cut: everything new is built and tested BESIDE the running code first (W1-W3); the tests and the
+production call sites are moved onto the final API while it still sits on the old maps (W4-W5); the
+consensus rules change family by family while persistence keeps its snapshot mechanism (W6-W8); storage
+is switched in two steps with a differential test between them (W9-W10). The tree builds and
+`go test ./...` is green after EACH package; intermediate commits are not runnable networks only in the
+sense that their state roots differ from the final one.
 
-| # | Package | Depends on | Sections |
-|---|---|---|---|
-| W1 | Engine: `NativeSpace` (overlay, read cache, `Scan`, `NativeRoot`, classes), native section of `EU`, `EM`, persist/rewind/discard/`CanRewind`/`RootAt`, `MemBackend` lock and fault injection for `NV`; gate: `smt_vectors.json` untouched | - | 1, 3.1 |
-| W2 | `common.StorageError`; `account.KV` seam and binding; codecs of the eight committed types and the local ones; vectors 1-3; reference fuzz | W1 | 0, 2, 15 |
-| W3 | Accounts on the store: getters/setters, existence and the R-EX site table, totals.balances, counters record, test hooks, conversion of the account test files | W2 | 2.3, 7.4, 9, 15 |
-| W4 | Balance bridge and view mode; the P5 race test | W3 | 13 |
-| W5 | Breaks record and normalisation, policy-due index, bind records and expiry index | W3 | 7.1-7.3 |
-| W6 | Staking records, maturity schedule, mirrors, `DelegatedView` from the mirror; staking test files | W3 | 4, 12.3 |
-| W7 | Reward accumulator, `payBlockRewards`, withdrawals, parity simulation, vectors 4-5 | W6 | 5 |
-| W8 | Operator-candidate index, young-lock index and `VoidLocks`, RANDAO fields | W6 | 6 |
-| W9 | DEX pools and shares, operation 6, vectors 6; DEX test files | W3 | 8 |
-| W10 | State root of two sections, supply check from totals, `NW` records and `HistoricalView`, persist points, rewind, failed-block discard, start-up; snapshots, maps' persistence and `StakingSnapshot` deleted | W5-W9 | 3.2, 9, 10, 11 |
-| W11 | Locks: the three RWMutexes removed, writer-role assertion, race tests, generation-checked readers | W10 | 12 |
-| W12 | Genesis through the store | W10 | 14 |
-| W13 | Fault entry-point tests; persist-site failure tests | W10 | 11.1, 11.6 |
-| W14 | `HK` index, RPC replies and new commands | W7, W9 | 7.4, 16 |
-| W15 | Front ends: web UI, website, Qt, explorer | W14 | 16 |
-| W16 | `checkState`, `checkSupply`, `scanChain`, state dump | W10 | 17 |
-| W17 | Protocol constants, `ProtocolVersion`, chain-tag vectors, EVM source re-pin | W10 | 18 |
-| W18 | Root-cost and heavy tests; CLAUDE.md, genesis procedure | W16 | Testing, Documentation |
-| W19 | End-to-end run on real binaries (merge gate) | all | Testing |
+TRANSITIONAL RULES for W6-W8 (the period in which a family has its new records but still lives in a
+map): the family's map holds the record structs of section 2.2 keyed as in 2.1; its snapshot blob at a
+height is `count u32 || count x (type u8 || u16 len || key || u32 len || value)` sorted by (type, key),
+stored, loaded, pruned and checked (`CheckSnapshotsLoadable`) by the EXISTING snapshot code - so the
+failed-block reset, the rewind (`helperReset.go:261-271`), start-up (`cmd/mining`,
+`helperLoadBlockchain.go:88-94`) and the kept-suffix path keep working unchanged; its section of
+`ComputeStateRoot` is `bytes(tag) || u64(count) || count x (type || key || V(type, value))` in the same
+order (O(n), transitional; `parentHeight` is dropped when the staking family moves, W7); derived
+indexes are in-memory structures rebuilt when the map is loaded; the supply check reads the totals
+record, which a test-build assertion compares with the old walk at every block. A family not yet moved
+keeps its old struct, marshal, root section and walk.
 
-W1 and W10 carry the risk of losing state; W7 and W9 the risk of a consensus arithmetic error; W3's
-site table the risk of a changed verdict. Each of those gets its own review before the next starts.
+| # | Package | Consumes -> produces | Files | Guard tests | Reviewable alone because |
+|---|---|---|---|---|---|
+| W1 | Engine: `NativeSpace` (overlay, fenced read cache, `Scan`, `NativeRoot`, classes, `NativeSpace.mu`), native section of `EU`, `EM` fields, `Persist`/`PrepareRewind`/`CommitRewind`/`CanRewind`/`RootAt`/`Discard` for both spaces, `MemBackend` lock and hooks | 2D store -> store with an empty, unused native space | `core/stateDB/native*.go`, `store*.go`, `backend.go` | `TestVectors` unchanged (gate), engine tests of Testing, `TestReadCacheFencedAcrossDiscardPersistRewind`, tree fuzz with tags 0x06/0x07 | no production caller; the EVM vector file proves the EVM side did not move |
+| W2 | `common.StorageError` (alias in `stateDB`), `account.KV` and `BindStore`, codecs of all record types, vectors 1-3, reference fuzz | W1 -> record library | `common/`, `account/native_codec.go`, `account/kv.go`, `account/testdata/native_vectors.json` | `TestNativeVectors` (1-3), round-trip and reject-non-canonical tests | pure encode/decode; nothing calls it |
+| W3 | Rule functions without storage: maturity (step, delta, `MaturedAt`), accumulator (`Distribute`, `Settle`, `Accrued`), DEX `mintShares`/`burnShares`/`isqrt128`, the break-void predicate, pacing expiry; vectors 4-7; the parity simulations against today's code | W2 -> rule library | `account/maturity.go`, `account/accumulator.go`, `blocks/dexMath.go`, `account/breaks.go` | `TestMaturedScheduleEqualsWindowDeposits`, `TestAccumulatorInvariant`, `TestRewardParityWithPerBlockPayout`, `TestLazyBreakVoidEqualsEagerWalk`, DEX fuzz | pure functions with today's code as the oracle in the same test binary |
+| W4 | Test hooks (`account/testhooks.go`, section 15) implemented on the OLD maps; the 114 test files stop writing maps and taking the mutexes | - -> tests independent of the storage form | `account/testhooks.go`, `*_test.go` across the tree | the suite itself; a scan test that no `_test.go` outside `account` names the maps or mutexes | no production line changes |
+| W5 | Production call sites onto the section-15 API, still implemented on the old maps and old structs: maps and the three mutexes unexported, `GetAccount` the only account reader outside `account`, the sender rule as a named function (`SenderKnown`), the "tests written against today's code first" of this document | W4 -> one seam | `account/`, `blocks/`, `services/`, `transactionsDefinition/`, `rpc/server/`, `cmd/scanChain`, `genesis/` | scan tests: no map or mutex use outside `account`, `TestNoRawAccountReadOutsideAccount`; `TestSenderFundedInSameBlockRefused`, `TestFullExitKeepsPacing`, `TestGenesisStakeMaturityUnchanged`, the DEX skip pins | behaviour-preserving refactor: roots and every existing test unchanged |
+| W6 | ACCOUNTS family: record 0x01/0x02/0x08/0x40 semantics - existence and deletion, the write rule for accounts, lazy break voids and every reader of 7.1, policy-due and bind-expiry indexes, counters out of the record, totals.balances, the view mode and the P5 race test, ACCT/DETS/PUBA replies and their decoder with every consumer; `ProtocolVersion` "3F-1" and this family's constants | W3, W5 -> accounts in final form on a map (transitional rules above) | `account/baseAccount.go`, `recovery.go`, `policy.go`, `txHistory.go`, `core/stateDB/methods.go`, `blocks/recovery.go`, `blocks/evaluate.go` (views), `rpc/server/server.go`, the consumers listed in 7.1 | 2.3-2.4 and 7 guard tests, `TestRepliesAreNormalised`, `TestViewBalanceIsolatedFromBlockApplication`, check/apply parity run | one family; reset, rewind and start-up untouched |
+| W7 | STAKING family: records 0x03/0x04, maturity schedule, accumulator in `payBlockRewards` and withdrawals, operator-candidate, young-lock and pacing indexes, `ExpirePacing`, RANDAO fields, `DelegatedView` from the delegated records, `NW` records written beside the snapshot and `HistoricalView` replacing `StakingSnapshot`, `HK` and `SHIS`, STAK/ACCS/STKR/VALS replies with their decoder and consumers; `ComputeStateRoot` loses `parentHeight` | W6 -> staking in final form on a map | `account/stakeAccount.go`, `operator.go`, `delegatedView.go`, `stakingSnapshot.go` (deleted), `reward.go`, `blocks/processBlock.go`, `processTransaction.go`, `attestations.go`, `stateRoot.go`, `services/syncService/fork_verify.go`, front-end decoders | sections 4, 5, 6, 10 guard tests, `TestNoOpSettersWriteNothing`, 3E's attestation tests re-run | one family; the largest rule change, reviewed with the W3 oracles |
+| W8 | DEX family: records 0x05/0x06, operations 2 and 5, the shape rule in `Verify`, operation 6 retired, ADEX and its decoder and consumers, front-end forms | W6 -> DEX in final form on a map | `account/dexAccount.go`, `blocks/evaluate.go`, `dexMath.go`, `transactionsDefinition/dexOrder.go`, `transaction.go`, `rpc/server`, `cmd/webui`, `cmd/website`, `cmd/gui` (DEX parts) | section 8 guard tests; EVM source re-pin | one family, independent of W7 |
+| W9 | Store implementation of the section-15 API beside the map one, selected by an unexported switch (map by default): getters/setters on `account.KV`, indexes as record types 0x80-0x84, mirrors and `mirrorMu`, `ReloadMirrors` | W1, W6-W8 -> two implementations of one API | `account/store_*.go` | `TestStoreAndMapImplementationsAgree`: the same seeded 10^4-block run through both; after every block identical record sets, identical V per record, identical totals, views and index contents; `FuzzNativeTreeAgainstReference` through the real setters | production still runs the maps; the differential test is the whole claim |
+| W10 | THE SWITCH: store implementation becomes the only one; state root of two sections (3.2); `StorePersistPoint` = one batch with `NW` and `SC` (11.1); `RewindState`/`CanRewindState`/`NewStateRewindTargets`; failed block = `Discard` + `ReloadMirrors`; start-up (11.5); genesis persist with `SC`+0 and `NW`+0; deleted: the map implementation, `account/accountsStates.go`, `accountsStakingStates.go`, `accountsDexStates.go`, `snapshot*.go`, `heightMeta.go`, `SnapshotSupply`, `CheckSnapshotsLoadable`, the shutdown stores, prefixes `AC`/`SA`/`DA` | W9 -> final storage | `blocks/persistPoint.go`, `evmState.go`, `stateRoot.go`, `evaluate.go` (`InitStateDB`), `services/helperReset.go`, `helperLoadBlockchain.go`, `forkSuffix.go`, `syncService` batch end, `cmd/mining/main.go`, `genesis/genesis.go` | persist-site failure tests (one per site), `TestRewindRestoresNativeAndLocal` through `services`, `TestFailedLiveBlockIsDiscard`, start-up tests (tip == E, tip > E, genesis only without `SC`+0), 2D's rewind and start-up suites re-run | no rule and no record changes in it (W9's test fixed them); the diff is persistence, reset and start-up only |
+| W11 | Hardening: fault entry-point tests with a faulting native backend, writer-role assertion build, lock-rank checker, `-race` suites, generation-checked multi-record readers | W10 | `blocks/`, `services/`, `rpc/server/` tests, small guards | `TestNativeFaultAtEveryBlocksEntryPoint`, `...ServiceEntryPoint`, race tests | tests and guards only |
+| W12 | Tools: `cmd/checkState` with the native checks, `checkSupply`, `scanChain`, state dump | W10 | `core/stateDB/check*.go`, `account/check.go`, `cmd/` | one test per corruption class | offline code |
+| W13 | Front ends: wording and views of section 16 (accrued rewards, history, pool shares) in the web UI, website, Qt, explorer | W7, W8 | `cmd/webui`, `cmd/website`, `cmd/gui`, `cmd/explorer`, `keyactions/governance.go` | handler tests | display only; the decoders already moved |
+| W14 | Root-cost and heavy tests, chain-tag vectors document, protocol-constants coverage, CLAUDE.md, genesis procedure | W12 | tests, docs | `TestNativeRootCostIndependentOfTotal` | measurements and text |
+| W15 | End-to-end run on real binaries (merge gate) | all | - | the scenario list of Testing | - |
+
+What each formerly underspecified package must contain: W5/W6 - the reader list of 7.1 and the site
+table of 2.3 are the checklist; W7/W8 - the byte layouts of section 16 are the contract; W10 - its file
+list above is exhaustive for production code. Its five concerns (persist sites, rewind, failed-block
+reset, start-up, deletion of the map implementation and the snapshot code) are five commits in that
+order, each with its tests, but ONE package merged whole: there is no green intermediate point at which
+state is persisted one way and loaded another. Genesis needs no package of its own:
+it runs through the setters from W5 on and gains its `SC`+0/`NW`+0 persist in W10 (section 14 is its
+brief).
+
+Risk: W10 (losing state) and W1 (the engine) get an independent review before anything builds on them;
+W7 and W8 (consensus arithmetic) are reviewed against W3's oracles; W6 against the 2.3 table.
 
 ## What is left to the builder
 
 - The exact byte of every `EM` field and of the native section's framing inside the chunked `EU` record
   (node-local), and the read-cache size and eviction.
 - Whether `ReferenceRoot` for the checker streams from a sorted file or stays in memory.
-- The R-EX site table (2.3) with a verdict per site; any site whose verdict changes for a reachable
-  state comes back to the owner.
+- Converting the remaining `ok` uses listed under the table of 2.3; a site that fits no row of that
+  table comes back to the owner before it is changed.
+- Confirming that today's state refusals of a DEX order are paid skips (8.2), with a test per case on
+  today's code, before the DEX branch is edited.
 - Matching today's boundaries exactly where this document says "as today": `matured` for commitments
   (7.1), the bind expiry comparison (`height > b.Height + RecoveryBindExpiryBlocks`, 7.3), height-0
   deposits at genesis (14), `StakeChangedAt` and `OperationalSince` updates, `MinOwnStake`, the lock
@@ -1343,7 +1621,8 @@ site table the risk of a changed verdict. Each of those gets its own review befo
    winner's own stake: third-party locks of at least that size stacked on other stakers lengthen it, one
    read per such entry.
 6. The breaks list grows 8 bytes per break for good. Stored account bytes may hold a voided pending
-   group until the account's next write; entries and delegated records may hold up to 37 stale schedule
+   group until the account's next commitment or policy operation (a voided commitment possibly for
+   good: ~60 bytes); an exited staker's entry stays up to 36 blocks; entries and delegated records may hold up to 37 stale schedule
    items until their next write. Readers ignore both; the bytes are identical on all nodes.
 7. Rewards: amounts differ from today's by the bounds of 5.2 (base units); the operator no longer gets
    the per-block rounding remainder; `rem`/`unsettled` of an account whose stake fell to 0 wait for the
@@ -1382,7 +1661,7 @@ site table the risk of a changed verdict. Each of those gets its own review befo
 | D3 | DEX: deposits taken in the pool's ratio, first mint isqrt(c x k) with 1,000 units locked, burn by shares, operation 6 retired, `TokenPrice` not stored | other mint rules change vectors and front ends only; keeping operation 6 would need "burn the shares worth x coins", a rounding rule against the user |
 | D4 | Scheme-break voids of pending commitments and policies are lazy, through a committed breaks list | an eager void needs an index of every account with a pending group (commitments have none today) and a walk of it per break |
 | D5 | Derived indexes and node-local counters live in the engine as unhashed, journalled record types | outside the engine they need their own rewind (a third undo mechanism) |
-| D6 | A staking entry with no stake, rewards or locks is deleted, forgetting `lastStakeHeight`: a complete exit can be followed by a new stake at once | keeping pacing memory means every departed staker's entry stays for good (55 bytes and a leaf each), or a new expiry index; the exit itself was paced, and the new deposit is unmatured for 36 blocks |
+| D6 | (revised, controller's ruling 10) Pacing is unchanged: an exited staker's entry survives as pacing memory and is removed by the end-of-block step `ExpirePacing` once the 36-block window has passed, through index 0x84 | without the step every departed staker's entry stays for good (55 bytes and a leaf each) |
 | D7 | Accumulator scale 2^64, `acc`/`rem` as u128, fractions carried in `rem` | a smaller scale loses precision for small stakes; the fields are in the frozen vectors |
 | D8 | A producer amount nobody can take goes to the operator's entry (no block error); an attester payee is paid iff its account has stake (the "signer has an entry" condition goes) | restoring the block error re-opens a halt condition; restoring the condition is one line and a vector |
 | D9 | Reward dust returns to the account's stakers through `rem`; the operator gets its percentage exactly | operators lose under `stakers` base units per paid block against today; giving them `rem` instead is a two-line change and new vectors |
@@ -1390,7 +1669,64 @@ site table the risk of a changed verdict. Each of those gets its own review befo
 | D11 | Native space under its own lock with `BlockMutex` as the writer role, not under `StateMutex` | under `StateMutex` every balance read would wait for EVM roots and persists - a regression for `Verify` and the RPC |
 | D12 | View inputs: aggregates + schedule per delegated id, kept 185 blocks (`NativeViewRetentionBlocks`), node-local | a longer retention is a constant; per-entry content would be unbounded in stakers |
 | D13 | Absent = default for every rule (R-EX); no setter requires its record to exist | a rule that must distinguish "never seen" from "empty" would need a tombstone record type |
-| D14 | `VALS` no longer lists every staker; `ADEX` is fixed-size; two new paged RPC commands; `cmd/checkEVMState` becomes `cmd/checkState` | reply shapes are front-end work only; the tool name is documentation |
+| D14 | `VALS` unchanged; `ADEX` fixed-size; `ACCT`/`STAK`/`ACCS` carry the new records; two new paged commands (`SHIS`, `STKR`); one decoder per reply in `account`; `cmd/checkEVMState` becomes `cmd/checkState` | reply shapes are front-end work only; the tool name is documentation |
 | D15 | `stateDB.StorageError` moves to `common` (alias kept) so `account` can raise the same fault | an `account`-own fault type needs every recover site to learn it |
 | D16 | No per-height native history beyond `NW`; tests that wrote the maps are converted, no test-only map shim | a shim would keep two sources of truth alive in the test suite |
 | D17 | A failed block on the live path is an overlay discard; in a sync batch it resets to the batch start (unchanged behaviour) | a per-block overlay checkpoint is an engine extension, no format change |
+| D18 | The write rule (2.4): no-op setters write nothing; the maturity cut runs only in stake-changing operations; a voided pending group leaves only at a commitment or policy operation or the policy's due block; balance setters never normalise | a different normalisation point changes stored bytes, hence roots and vectors - one rule to edit, but every node must have the same one |
+| D19 | The sender rule keeps today's "known as of the parent", with a staking-entry clause for unstakes and reward withdrawals (zero-balance accounts are deleted) | without the clause a staker with a zero balance is locked in; with a wider clause an address funded in the same block could send - the split the builder described |
+| D20 | DEX shape (unknown or retired operation, a zero side) is refused in `Verify`, so a block carrying it is invalid; today a zero side is a paid skip | leaving shape as a paid skip lets a retired order buy block space; moving it back is one function |
+| D21 | Work packages: new code beside the old, API and tests moved first, rules per family on maps with a record-dump snapshot, storage switched last behind a differential test | a single cut-over package would be smaller in total and unreviewable |
+
+## Changes after the builder check
+
+Source: `2026-12-08-stage3f-builder-check.md`. Each item was re-read in the code before the text was
+changed. The builder was right on every item; where a ruling of the controller needed an addition it is
+said under the item.
+
+- **B1 Fees.** Wrong: 5.2 paid "reward share + fees" to the producer and 5.1's bound said "minted or fee
+  coin". The code pays `s.Minted` only (`processBlock.go:1725-1757`); fees go to the running `BlockFee`.
+  Now: 5.2 pays Minted minus the payees' pay plus what payees could not take; fees reach nobody; 5.1's
+  bound is derived from minted amounts alone (it holds as written once fees are out); 5.4 and 9 state
+  the supply equation with `BlockFee` as today. The operator's part is called `cut`, not "fee".
+- **B2 Canonical writes.** Wrong: the cut and the removal of a voided group ran "at every write", so
+  bytes depended on which setters happened to run. Now: section 2.4 (no-op rule; the four normalisations
+  and the only operations that apply them; balance setters never normalise; the list of calls that write
+  nothing) and section 2.5 (the ordered state operations of a block). 4.2, 7.1, 7.2 and 13 follow it.
+- **B3 Genesis stake.** Wrong: 4.2's window had no h > 0 exclusion and section 14 was ambiguous. Now: no
+  deposit item at height 0 (decoder refuses one), genesis stake matured at once, section 14 gives the
+  genesis write order; the proof's precondition names the node-local mid-block readers.
+- **B4 Sender existence.** Wrong: R-EX judged every site on the value, which made a block valid in which
+  an address funded in block h sends in block h. Now: the sender rule is an explicit consensus rule
+  (2.3) with its sites and reason, and the table of sites where absent and zero differ today is in the
+  document. Addition to the ruling: "a non-default native record" includes, for an unstake or reward
+  withdrawal, the sender's staking entry in that account - otherwise a staker whose balance is 0 (its
+  account is deleted under 3F, it exists today) could never unstake.
+- **B5 DEX layers.** Wrong: operation 6 was "refused in `ParseDexOptData`" and "skipped in a block" at
+  once. Now: 8.2 "Which layer refuses what" - shape in `Verify` (block invalid), state as a paid skip,
+  parity stated. Verified: `ParseDexOptData` is called from `Verify` (`transaction.go:674`); today's
+  zero-side tests are in `GenerateOptDataDEX` (`evaluate.go:219`), so moving them is a rule change (D20).
+  Not traced by me: that every state refusal of today is a paid skip - asserted from CLAUDE.md and left
+  to the builder as tests on today's code first.
+- **B6 Read cache.** Wrong: "inserted unless a write got there first". Now: the generation fence of
+  section 1.2 and its test.
+- **B7 Work packages.** Wrong: the order could not stay green (a family in the store while reset,
+  rewind, start-up and the supply walk still read its snapshot). Now: a different cut (D21) with the
+  transitional rules spelled out, and per package what it consumes and produces, files, guard tests and
+  why it is reviewable alone; 7.1 lists every reader of the pending fields; section 16 gives the byte
+  layouts; section 14 is the genesis brief; W10's content is enumerated and stated to be indivisible.
+- **B8 Locks.** Wrong: one `account.nativeMu` guarding data that lives in `stateDB`. Now: `NativeSpace.mu`
+  in the engine and `account.mirrorMu`, with the full order `BlockMutex` -> `StateMutex` -> `mirrorMu` ->
+  `NativeSpace.mu` and the persist, discard and rewind paths (12.1).
+- **B9 `HistoricalView`.** Wrong: called with the parent's height. Now: its argument is the block being
+  judged, as `LiveView`/`ViewAt`; it returns the state height the record was taken at, which the fork
+  gate's R23 test compares with the parent's height (10.1, 15).
+- **B10 Pacing.** Wrong: D6 dropped the pacing memory at a complete exit. Now: section 6.6 - the entry
+  survives as pacing memory and `ExpirePacing` removes it when the window has passed (index 0x84); the
+  existence table, 2.4 (N3) and D6 are updated.
+- **B11 Smaller.** `VALS` has no staker list today: section 16, P9 and D14 corrected (`VALS` is unchanged;
+  `STKR` is an addition, not a replacement). Byte order: every encoding in the document names it -
+  little-endian for record and reply integers (section 0, 16), big-endian only for index keys, `NW`/`EU`
+  key heights and `HK` sequence numbers; the recon's "big-endian" for the root is wrong (P10). P5 is
+  confirmed by the builder and stays as designed (views, implicit ones included, use the view mode).
+
