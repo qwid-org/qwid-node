@@ -63,13 +63,7 @@ func UpdateAccount(addr [common.AddressLength]byte, height int64, edit func(*Acc
 	if nativeAccounts.AllAccounts == nil {
 		nativeAccounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
 	}
-	nativeAccounts.AllAccounts[addr] = cloneAccount(a)
-	index := pendingPolicyIndexLocked()
-	if a.HasPendingPolicy() {
-		index[addr] = struct{}{}
-	} else {
-		delete(index, addr)
-	}
+	storePolicyAccountLocked(addr, cloneAccount(a))
 	return nil
 }
 

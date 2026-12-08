@@ -187,6 +187,9 @@ func SortRecoveryBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 // AddRecoveryBind keeps the FIRST bind per key (identity, tag, payload):
 // repeating a bind neither refreshes its expiry nor makes it look younger.
 func AddRecoveryBind(key [32]byte, b RecoveryBind) bool {
+	if b.Height < 1 {
+		return false
+	}
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	if nativeAccounts.RecoveryBinds == nil {
@@ -196,6 +199,7 @@ func AddRecoveryBind(key [32]byte, b RecoveryBind) bool {
 		return false
 	}
 	nativeAccounts.RecoveryBinds[key] = b
+	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 	return true
 }
 
@@ -209,19 +213,32 @@ func GetRecoveryBind(key [32]byte) (RecoveryBind, bool) {
 func DeleteRecoveryBind(key [32]byte) {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	delete(nativeAccounts.RecoveryBinds, key)
+	if b, ok := nativeAccounts.RecoveryBinds[key]; ok {
+		nativeAccounts.bindExpiry.remove(KeyBindExpiry(b.Height, key))
+		delete(nativeAccounts.RecoveryBinds, key)
+	}
 }
 
 // PruneRecoveryBinds bounds the store: binds cost a fee, and expire.
 func PruneRecoveryBinds(height int64) int {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
-	n := 0
-	for k, b := range nativeAccounts.RecoveryBinds {
-		if height > b.Height+common.RecoveryBindExpiryBlocks {
-			delete(nativeAccounts.RecoveryBinds, k)
-			n++
-		}
+	if height <= common.RecoveryBindExpiryBlocks {
+		return 0
 	}
-	return n
+	bound := string(KeyBindExpiry(height-common.RecoveryBindExpiryBlocks, [32]byte{})[:8])
+	for count := 0; ; count++ {
+		k, ok := nativeAccounts.bindExpiry.popBefore(bound)
+		if !ok {
+			return count
+		}
+		delete(nativeAccounts.RecoveryBinds, [32]byte([]byte(k[8:])))
+	}
+}
+
+func (at *AccountsType) rebuildBindExpiry() {
+	at.bindExpiry = dueIndex{}
+	for key, b := range at.RecoveryBinds {
+		at.bindExpiry.add(KeyBindExpiry(b.Height, key))
+	}
 }

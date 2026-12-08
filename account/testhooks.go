@@ -98,6 +98,7 @@ func SnapshotStateForTest() (restore func()) {
 	return func() {
 		accountsRWMutex.Lock()
 		nativeAccounts = acc
+		nativeAccounts.rebuildBindExpiry()
 		pendingPolicies.of, pendingPolicies.set = nil, nil
 		accountsRWMutex.Unlock()
 		stakingRWMutex.Lock()
@@ -139,13 +140,7 @@ func SetAccountForTest(a Account) {
 	if nativeAccounts.AllAccounts == nil {
 		nativeAccounts.AllAccounts = map[[common.AddressLength]byte]Account{}
 	}
-	nativeAccounts.AllAccounts[a.Address] = cloneAccount(a)
-	idx := pendingPolicyIndexLocked()
-	if a.HasPendingPolicy() {
-		idx[a.Address] = struct{}{}
-	} else {
-		delete(idx, a.Address)
-	}
+	storePolicyAccountLocked(a.Address, cloneAccount(a))
 }
 
 // AccountsSnapshotBytesForTest returns the complete in-memory snapshot encoding.
@@ -233,7 +228,11 @@ func SetRecoveryBindForTest(key [32]byte, b RecoveryBind) {
 	if nativeAccounts.RecoveryBinds == nil {
 		nativeAccounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
 	}
+	if old, ok := nativeAccounts.RecoveryBinds[key]; ok {
+		nativeAccounts.bindExpiry.remove(KeyBindExpiry(old.Height, key))
+	}
 	nativeAccounts.RecoveryBinds[key] = b
+	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 }
 
 // SetPoolForTest stores the pool of token, keeping its provider balances.

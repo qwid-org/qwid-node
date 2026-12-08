@@ -1,10 +1,9 @@
 package account
 
 import (
-	"bytes"
+	"container/heap"
 	"fmt"
 	"reflect"
-	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -117,8 +116,7 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 		acc.PendingMultiSignAddresses = append([][common.AddressLength]byte(nil), signers...)
 	}
 	acc.PolicyPendingHeight = height
-	nativeAccounts.AllAccounts[addr] = acc
-	pendingPolicyIndexLocked()[addr] = struct{}{}
+	storePolicyAccountLocked(addr, acc)
 	return nil
 }
 
@@ -133,8 +131,7 @@ func CancelPendingPolicy(addr [common.AddressLength]byte) bool {
 		return false
 	}
 	acc.clearPendingPolicy()
-	nativeAccounts.AllAccounts[addr] = acc
-	delete(pendingPolicyIndexLocked(), addr)
+	storePolicyAccountLocked(addr, acc)
 	return true
 }
 
@@ -148,20 +145,19 @@ func PromoteDuePolicies(height int64) int {
 }
 
 func promoteDuePoliciesLocked(height int64) int {
+	if height < common.RecoveryCommitMaturityBlocks-1 {
+		return 0
+	}
+	last := height - (common.RecoveryCommitMaturityBlocks - 1)
+	through := string(KeyPolicyDue(last, [20]byte{})[:8])
 	idx := pendingPolicyIndexLocked()
 	n := 0
-	for _, addr := range sortedPolicyAddrs(idx) {
-		acc, ok := nativeAccounts.AllAccounts[addr]
-		if !ok || !acc.HasPendingPolicy() {
-			delete(idx, addr)
-			continue
-		}
-		if !policyDue(acc, height) {
-			continue
-		}
+	for idx.Len() > 0 && idx.keys[0][:8] <= through {
+		k := heap.Pop(idx).(string)
+		addr := [20]byte([]byte(k[8:]))
+		acc := nativeAccounts.AllAccounts[addr]
 		acc.promotePendingPolicy()
 		nativeAccounts.AllAccounts[addr] = acc
-		delete(idx, addr)
 		n++
 	}
 	return n
@@ -180,52 +176,51 @@ func VoidPendingPolicies(height int64) int {
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	idx := pendingPolicyIndexLocked()
-	n := 0
-	for _, addr := range sortedPolicyAddrs(idx) {
-		acc, ok := nativeAccounts.AllAccounts[addr]
-		if ok && acc.HasPendingPolicy() {
-			acc.clearPendingPolicy()
-			nativeAccounts.AllAccounts[addr] = acc
-			n++
-		}
-		delete(idx, addr)
+	n := idx.Len()
+	for idx.Len() > 0 {
+		k := heap.Pop(idx).(string)
+		addr := [20]byte([]byte(k[8:]))
+		acc := nativeAccounts.AllAccounts[addr]
+		acc.clearPendingPolicy()
+		nativeAccounts.AllAccounts[addr] = acc
 	}
 	return n
 }
 
-// The index of accounts with a pending policy, so the per-block step does
-// not walk every account. It is derived, node-local and never part of the
-// state root: a superset of the accounts with a pending policy in
-// nativeAccounts.AllAccounts, kept by the setters above and rebuilt from the state
-// whenever that map is replaced (a snapshot load, a rewind or reset, a map
-// installed at start-up or by a test) - detected by the map's identity, and
-// done explicitly in LoadAccounts. The index holds the map it was built
-// from, so that map cannot be freed and its address reused by a new one:
-// comparing the two maps' identities is exact. Guarded by accountsRWMutex.
+// The index belongs to the currently installed snapshot. Loads and rewinds
+// replace the map and rebuild the index from stored pending policies.
 var pendingPolicies struct {
-	of  map[[common.AddressLength]byte]Account
-	set map[[common.AddressLength]byte]struct{}
+	of  map[[20]byte]Account
+	set *dueIndex
 }
 
-// pendingPolicyIndexLocked returns the index for the current account map,
-// rebuilding it when the map was replaced. The caller holds accountsRWMutex
-// for writing.
-func pendingPolicyIndexLocked() map[[common.AddressLength]byte]struct{} {
+func pendingPolicyIndexLocked() *dueIndex {
 	if pendingPolicies.set == nil || !sameMap(pendingPolicies.of, nativeAccounts.AllAccounts) {
 		rebuildPendingPolicyIndexLocked()
 	}
 	return pendingPolicies.set
 }
-
 func rebuildPendingPolicyIndexLocked() {
-	set := map[[common.AddressLength]byte]struct{}{}
+	idx := new(dueIndex)
 	for addr, acc := range nativeAccounts.AllAccounts {
 		if acc.HasPendingPolicy() {
-			set[addr] = struct{}{}
+			idx.add(KeyPolicyDue(acc.PolicyPendingHeight, addr))
 		}
 	}
-	pendingPolicies.set = set
+	pendingPolicies.set = idx
 	pendingPolicies.of = nativeAccounts.AllAccounts
+}
+
+func storePolicyAccountLocked(addr [20]byte, acc Account) {
+	idx := pendingPolicyIndexLocked()
+	old := nativeAccounts.AllAccounts[addr]
+	if old.HasPendingPolicy() && (!acc.HasPendingPolicy() || old.PolicyPendingHeight != acc.PolicyPendingHeight) {
+		idx.remove(KeyPolicyDue(old.PolicyPendingHeight, addr))
+	}
+	if acc.HasPendingPolicy() && (!old.HasPendingPolicy() || old.PolicyPendingHeight != acc.PolicyPendingHeight) {
+		idx.add(KeyPolicyDue(acc.PolicyPendingHeight, addr))
+	}
+	nativeAccounts.AllAccounts[addr] = acc
 }
 
 // sameMap reports whether a and b are the same map (not equal contents).
@@ -236,13 +231,4 @@ func sameMap(a, b map[[common.AddressLength]byte]Account) bool {
 		return a == nil && b == nil
 	}
 	return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
-}
-
-func sortedPolicyAddrs(idx map[[common.AddressLength]byte]struct{}) [][common.AddressLength]byte {
-	keys := make([][common.AddressLength]byte, 0, len(idx))
-	for k := range idx {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
-	return keys
 }

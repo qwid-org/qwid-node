@@ -74,9 +74,20 @@ type recoveryFixture struct {
 	next   common.Address
 }
 
+// Use a chain long enough to contain even an expired bind.
+func setRecoveryFixtureHeight(t *testing.T) {
+	t.Helper()
+	prev := common.GetHeight()
+	if prev < common.RecoveryBindExpiryBlocks+1 {
+		common.SetHeight(common.RecoveryBindExpiryBlocks + 1)
+		t.Cleanup(func() { common.SetHeight(prev) })
+	}
+}
+
 // newRecoveryFixture: a funded identity holding both keys, whose active
 // recovery commitment opens with recoverySecret(1).
 func newRecoveryFixture(t *testing.T) recoveryFixture {
+	setRecoveryFixtureHeight(t)
 	t.Helper()
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
@@ -560,6 +571,7 @@ type addressOpening struct {
 }
 
 func newAddressOpening(t *testing.T) addressOpening {
+	setRecoveryFixtureHeight(t)
 	t.Helper()
 	registeredStageBKey(t) // fresh registry; its own key plays no part
 	// The reveal is for addresses of keys of schemes the chain retired (final

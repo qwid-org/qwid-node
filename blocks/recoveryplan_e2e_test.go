@@ -40,6 +40,7 @@ func identityAddressWallet(t *testing.T) *wallet.Wallet {
 // planReveal binds the plan's bind data, matured, and returns the reveal
 // transaction signed as cmd/recoverKey signs it.
 func planReveal(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan) transactionsDefinition.Transaction {
+	setRecoveryFixtureHeight(t)
 	t.Helper()
 	identity, tag, payload, err := transactionsDefinition.ParseRecoveryBind(p.BindData)
 	if err != nil || identity.ByteValue != w.MainAddress.ByteValue {

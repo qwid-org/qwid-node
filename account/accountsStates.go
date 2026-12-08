@@ -11,6 +11,7 @@ import (
 )
 
 type AccountsType struct {
+	bindExpiry  dueIndex
 	AllAccounts map[[common.AddressLength]byte]Account `json:"all_accounts"`
 	// Phase-1 recovery binds keyed by common.RecoveryBindKey(identity, tag, payload).
 	RecoveryBinds map[[32]byte]RecoveryBind `json:"recovery_binds,omitempty"`
@@ -165,6 +166,9 @@ func (at *AccountsType) Unmarshal(data []byte) error {
 			copy(b.Identity[:], data[32:32+common.AddressLength])
 			copy(b.Payload[:], data[32+common.AddressLength:64+common.AddressLength])
 			b.Height = common.GetInt64FromByte(data[64+common.AddressLength : entry])
+			if b.Height < 1 {
+				return fmt.Errorf("invalid recovery bind height %d", b.Height)
+			}
 			at.RecoveryBinds[k] = b
 			data = data[entry:]
 		}
@@ -223,11 +227,14 @@ func LoadAccounts(height int64) error {
 		logger.GetLogger().Println("cannot load accounts", err)
 		return err
 	}
-	err = (&nativeAccounts).Unmarshal(b)
+	var restored AccountsType
+	err = restored.Unmarshal(b)
 	if err != nil {
 		logger.GetLogger().Println("cannot unmarshal accounts")
 		return err
 	}
+	restored.rebuildBindExpiry()
+	nativeAccounts = restored
 	// A pre-index snapshot carries the full per-account transaction history in
 	// its lists; move it to the DB index so the next store is slim. No-op for
 	// snapshots written after the index existed (their lists are empty).

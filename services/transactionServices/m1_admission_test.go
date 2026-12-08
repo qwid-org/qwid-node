@@ -222,6 +222,9 @@ func TestM1OpeningKeyRegistrationIsAdmitted(t *testing.T) {
 // yet: admission must verify it the way Verify does, not by the sender's
 // registered key.
 func TestM1RecoveryRevealIsAdmitted(t *testing.T) {
+	previousHeight := common.GetHeight()
+	common.SetHeight(max(previousHeight, common.RecoveryBindDelayBlocks))
+	t.Cleanup(func() { common.SetHeight(previousHeight) })
 	owner, newKey := m1NewKey(t), m1NewKey(t)
 	m1Fund(t, []common.Address{owner.addr})
 	owner.register(t)
