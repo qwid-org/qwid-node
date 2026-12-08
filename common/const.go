@@ -448,17 +448,6 @@ var SnapshotPruneInterval int64 = 720 // ~2 hours
 // snapshots.
 var SnapshotCheckpointInterval int64 = 8640 // ~1 day
 
-// StakingDetailsRetentionBlocks is how many recent blocks of per-event staking
-// detail (stakes, unstakes, per-block rewards) a staking account keeps in the
-// state. Rewards append an entry EVERY block, so an unbounded map made the
-// staking snapshot marshal O(chain history) - entries older than this window
-// are folded into a single aggregate entry at key 0. Consensus reads the
-// details only inside the maturity window (MinNumberOfBlocksInStake blocks,
-// ProducerStakeMatured, committed by the state root - audit 2026-12-04 M9),
-// which must stay far inside this retention, so the fold changes no
-// validation. ~1 day of blocks.
-var StakingDetailsRetentionBlocks int64 = 8640
-
 var chainID = int16(23)
 var chainIDMutex = sync.Mutex{}
 var nodeSignPrimary = false

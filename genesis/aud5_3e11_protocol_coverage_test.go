@@ -34,7 +34,6 @@ const (
 	whyRuntime    = "runtime state (maps, mutexes, singletons, callbacks), not a parameter"
 	whyEVMRules   = "EVM instruction set and precompiles in core/evm: covered by EVMRules (bumped by hand when EVM behaviour changes; TestEVMSourcesPinned fails on any change of core/evm or blocks/evaluate.go until someone decides, ruling R15; params is hashed, EVMGasSchedule)"
 	whyDisplay    = "display or wallet value: amounts are integers in base units everywhere in consensus"
-	why3FPending  = "stage 3F: enters the protocol list in Task 24"
 )
 
 // protocolExclusions maps "pkg.Name" to the reason it is not in the list.
@@ -81,16 +80,15 @@ func protocolExclusions() map[string]string {
 	add(whyFormat, "common", `AddressLength HashLength ShortHashLength`)
 	add(whyRuntime, "common", `BlockMutex NonceMutex IsSyncing ShiftToPastInReset ShiftToPastMutex`)
 	add(whyDisplay, "common", `Decimals`)
-	add(why3FPending, "common", `DexMinimumLiquidity RewardAccumulatorScaleBits`)
+
 	// blocks
 	add(whyPolicy, "blocks", `MaxRevealsPerBlock`)
 	add(whyRuntime, "blocks", `State StateMutex VM StateFatal`)
 	add(whyNodeLocal, "blocks", `StateFatalStep`)
 	add(whyDerived, "blocks", `ZerosHash`)
-	add(why3FPending, "blocks", `StateRootNativeSection StateRootEVMSection`)
+
 	// account
-	add(why3FPending, "account", `TypeAccount TypeRecoveryBind TypeDelegated TypeStakingEntry TypeDexPool TypeDexShare
-		TypeSupplyTotals TypeSchemeBreaks`)
+
 	add(whyNodeLocal, "account", `TypeHistoryCounters TypePolicyDueIndex TypeBindExpiryIndex TypeYoungLockIndex
 		TypeOperatorCandidateIndex TypePacingExpiryIndex EventStake EventUnstake EventLockReceived
  EventLockPaid EventRewardWithdrawal EventLockReturned EventLockUnlocked`)

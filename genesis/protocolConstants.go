@@ -119,7 +119,7 @@ func protocolConstantTable() []protocolConstant {
 		common.SelectorBalanceOf, common.SelectorTransfer} {
 		selectors = append(selectors, hex.EncodeToString(s))
 	}
-	return []protocolConstant{
+	table := []protocolConstant{
 		{"ProtocolVersion", common.ProtocolVersion, []string{"common.ProtocolVersion"}},
 		{"EVMRules", common.EVMRules, []string{"common.EVMRules"}},
 		{"MaxBlockTimeInterval", itoa(common.MaxBlockTimeInterval), []string{"common.MaxBlockTimeInterval"}},
@@ -165,7 +165,6 @@ func protocolConstantTable() []protocolConstant {
 		{"RandaoCommitExpiry", itoa(common.RandaoCommitExpiry), []string{"common.RandaoCommitExpiry"}},
 		{"MaxLockBlocks", itoa(common.MaxLockBlocks), []string{"common.MaxLockBlocks"}},
 		{"OperatorChangeDelayBlocks", itoa(common.OperatorChangeDelayBlocks), []string{"common.OperatorChangeDelayBlocks"}},
-		{"StakingDetailsRetentionBlocks", itoa(common.StakingDetailsRetentionBlocks), []string{"common.StakingDetailsRetentionBlocks"}},
 		{"MaxKeysPerIdentity", itoa(common.MaxKeysPerIdentity), []string{"common.MaxKeysPerIdentity"}},
 		{"MaxOraclesHeightDistance", itoa(common.MaxOraclesHeightDistance), []string{"common.MaxOraclesHeightDistance"}},
 		{"PolicyCancelMarker", hex.EncodeToString(common.PolicyCancelMarker), []string{"common.PolicyCancelMarker"}},
@@ -184,6 +183,12 @@ func protocolConstantTable() []protocolConstant {
 		{"EVMForks", evmForks(blocks.EVMChainConfig()), []string{"params.AllEthashProtocolChanges"}},
 		// Consensus hash tags outside the scanned packages, and the header's
 		// scheme-name field (a longer name can never be in force).
+		{"NativeTreeTags", byteList(stateDB.NativeTreeTags.Leaf, stateDB.NativeTreeTags.Inner), nil},
+		{"NativeRecordTag", byteList(stateDB.NativeRecordTag), nil},
+		{"StateRootNativeSection", blocks.StateRootNativeSection, []string{"blocks.StateRootNativeSection"}},
+		{"StateRootEVMSection", blocks.StateRootEVMSection, []string{"blocks.StateRootEVMSection"}},
+		{"RewardAccumulatorScaleBits", itoa(common.RewardAccumulatorScaleBits), []string{"common.RewardAccumulatorScaleBits"}},
+		{"DexMinimumLiquidity", itoa(common.DexMinimumLiquidity), []string{"common.DexMinimumLiquidity"}},
 		{"StorageTreeTags", byteList(stateDB.StorageTreeTags.Leaf, stateDB.StorageTreeTags.Inner), nil},
 		{"ContractTreeTags", byteList(stateDB.ContractTreeTags.Leaf, stateDB.ContractTreeTags.Inner), nil},
 		{"RecordHashTag", byteList(stateDB.RecordHashTag), nil},
@@ -193,6 +198,23 @@ func protocolConstantTable() []protocolConstant {
 		{"SigningDomains", sortedJoin(signingDomains()), []string{"common.KindTx", "common.KindNonce",
 			"common.KindHeader", "common.KindRPC", "common.KindP2P", "common.ProtocolConstantsKind"}},
 	}
+	names := account.NativeTypeNames()
+	for _, record := range []struct {
+		typ    byte
+		source string
+	}{
+		{account.TypeAccount, "account.TypeAccount"},
+		{account.TypeRecoveryBind, "account.TypeRecoveryBind"},
+		{account.TypeDelegated, "account.TypeDelegated"},
+		{account.TypeStakingEntry, "account.TypeStakingEntry"},
+		{account.TypeDexPool, "account.TypeDexPool"},
+		{account.TypeDexShare, "account.TypeDexShare"},
+		{account.TypeSupplyTotals, "account.TypeSupplyTotals"},
+		{account.TypeSchemeBreaks, "account.TypeSchemeBreaks"},
+	} {
+		table = append(table, protocolConstant{"NativeType." + names[record.typ], byteList(record.typ), []string{record.source}})
+	}
+	return table
 }
 
 // buildProtocolConstants is the sorted list of lines and its digest; a list

@@ -79,7 +79,7 @@ func TestProtocolConstantsValues(t *testing.T) {
 		return hex.EncodeToString(b)
 	}
 	want := map[string]string{
-		"ProtocolVersion":                "3E-1",
+		"ProtocolVersion":                "3F-1",
 		"EVMRules":                       "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails",
 		"MaxBlockTimeInterval":           "2000",
 		"MaxBlockForwardInTime":          "15",
@@ -120,7 +120,6 @@ func TestProtocolConstantsValues(t *testing.T) {
 		"RandaoCommitExpiry":             "8640",
 		"MaxLockBlocks":                  "15768000",
 		"OperatorChangeDelayBlocks":      "8640",
-		"StakingDetailsRetentionBlocks":  "8640",
 		"MaxKeysPerIdentity":             "32",
 		"MaxOraclesHeightDistance":       "64",
 		"PolicyCancelMarker":             hex.EncodeToString([]byte("QWID_POLICY_CANCEL_V1")),

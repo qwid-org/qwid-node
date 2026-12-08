@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -277,6 +278,7 @@ func TestChainTagVectorsDocumentMatchesCode(t *testing.T) {
 	// VerifyNonce the SignNonce one, neither the other's (the wallet's keys
 	// registered, so the signatures are checked against them).
 	withTempRegistry(t)
+	defer account.SnapshotStateForTest()()
 	for _, k := range []common.PubKey{sw.Account1.PublicKey, sw.Account2.PublicKey} {
 		k.MainAddress = sw.MainAddress
 		if err := blocks.StorePubKey(k); err != nil {
