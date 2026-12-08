@@ -1283,13 +1283,15 @@ func OnMessage(addr [4]byte, m []byte) {
 			// judges this block again.
 			if errors.Is(err, blocks.ErrLocalStorage) || errors.Is(err, blocks.ErrAnchorUnavailable) {
 				merkleTrie.Destroy()
+				why := "local storage fault"
 				if errors.Is(err, blocks.ErrLocalStorage) {
 					noteSyncLocalFault(err)
 				} else {
+					why = "our stored chain moved"
 					logger.GetLogger().Printf("block %d: our stored chain moved under the batch (%v) - judged again in the next round", index, err)
 				}
 				if verifiedUpTo > h {
-					logger.GetLogger().Printf("stopping batch at block %d (local storage fault) - applying verified blocks up to %d first", index, verifiedUpTo)
+					logger.GetLogger().Printf("stopping batch at block %d (%s) - applying verified blocks up to %d first", index, why, verifiedUpTo)
 					break
 				}
 				return
