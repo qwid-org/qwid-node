@@ -15,6 +15,10 @@ import (
 // path, the kept-suffix re-application and genesis call it; the sync batch
 // end does the same, timed per phase, in syncService.
 func StorePersistPoint(h int64, nativeErr func(error)) {
+	if account.UsesStore() {
+		PersistStateOrDie(h)
+		return
+	}
 	if nativeErr == nil {
 		nativeErr = func(err error) { logger.GetLogger().Println(err) }
 	}
@@ -54,7 +58,7 @@ func CommitLiveBlock(bl *Block) error {
 	// every block; retention keeps a dense recent window plus sparse
 	// checkpoints (account/snapshotRetention.go). Throttled: pruning scans
 	// the snapshot keyspace, not worth doing every 10 seconds.
-	if h%common.SnapshotPruneInterval == 0 {
+	if !account.UsesStore() && h%common.SnapshotPruneInterval == 0 {
 		account.PruneStateSnapshots(h)
 	}
 	return nil

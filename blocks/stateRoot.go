@@ -40,6 +40,13 @@ func computeStateRootLocked() (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("%w: EVM root: %v", ErrLocalStorage, err)
 	}
+	if account.UsesStore() {
+		native, err := State.NativeRoot()
+		if err != nil {
+			return common.Hash{}, fmt.Errorf("%w: native root: %v", ErrLocalStorage, err)
+		}
+		return StateRootOf(native, evmRoot), nil
+	}
 	return computeStateRootWithEVMRoot(evmRoot, nil)
 }
 

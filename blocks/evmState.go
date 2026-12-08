@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/qwid-org/qwid-node/account"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
@@ -58,7 +59,16 @@ func PersistState(height int64) error {
 	if err != nil {
 		return fmt.Errorf("state root of %d: %w", height, err)
 	}
-	return State.Persist(height, []stateDB.KV{{Key: stateCommitKey(height), Value: root.GetBytes()}}, nil)
+	commit := stateDB.KV{Key: stateCommitKey(height), Value: root.GetBytes()}
+	if !account.UsesStore() {
+		return State.Persist(height, []stateDB.KV{commit}, nil)
+	}
+	k, v := account.ViewInputsPut(height)
+	deletes, err := account.ViewInputsPrune(height, 64)
+	if err != nil {
+		return fmt.Errorf("pruning native views at %d: %w", height, err)
+	}
+	return State.Persist(height, []stateDB.KV{{Key: k, Value: v}, commit}, deletes)
 }
 
 // PersistStateOrDie is PersistState whose failure stops the node: the

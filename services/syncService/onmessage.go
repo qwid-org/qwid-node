@@ -1370,27 +1370,29 @@ func OnMessage(addr [4]byte, m []byte) {
 				return
 			}
 			phase := time.Now()
-			if err := account.StoreAccounts(hNow); err != nil {
-				logger.GetLogger().Println(err)
-			}
-			timing.accounts += time.Since(phase)
+			if !account.UsesStore() {
+				if err := account.StoreAccounts(hNow); err != nil {
+					logger.GetLogger().Println(err)
+				}
+				timing.accounts += time.Since(phase)
 
-			phase = time.Now()
-			if err := account.StoreStakingAccounts(hNow); err != nil {
-				logger.GetLogger().Println(err)
-			}
-			if err := account.StoreViewInputs(hNow); err != nil {
-				logger.GetLogger().Println(err)
-			} else if err := account.PruneViewInputs(hNow); err != nil {
-				logger.GetLogger().Println(err)
-			}
-			timing.staking += time.Since(phase)
+				phase = time.Now()
+				if err := account.StoreStakingAccounts(hNow); err != nil {
+					logger.GetLogger().Println(err)
+				}
+				if err := account.StoreViewInputs(hNow); err != nil {
+					logger.GetLogger().Println(err)
+				} else if err := account.PruneViewInputs(hNow); err != nil {
+					logger.GetLogger().Println(err)
+				}
+				timing.staking += time.Since(phase)
 
-			// Same cadence as accounts/staking/EVM: batch-end heights are the
-			// restorable rewind targets, so the DEX snapshot must exist at every
-			// one of them (QWID-2026-12).
-			if err := account.StoreDexAccounts(hNow); err != nil {
-				logger.GetLogger().Println(err)
+				// Same cadence as accounts/staking/EVM: batch-end heights are the
+				// restorable rewind targets, so the DEX snapshot must exist at every
+				// one of them (QWID-2026-12).
+				if err := account.StoreDexAccounts(hNow); err != nil {
+					logger.GetLogger().Println(err)
+				}
 			}
 			// Stage 2D: the EVM persist batch, carrying the state commit
 			// marker SC (S9-03), is written LAST - the batch end is a persist

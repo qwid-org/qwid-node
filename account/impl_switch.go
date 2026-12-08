@@ -69,3 +69,10 @@ func useStoreImplForTest(kv KV) func() {
 	ReloadMirrors()
 	return restore
 }
+
+// UsesStore selects the native persist path during the rollout.
+func UsesStore() bool {
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	return nativeAccounts.kv != nil
+}

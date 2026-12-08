@@ -537,9 +537,10 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		}
 	}
 	initGenesisOperators()
-	err = account.StoreStakingAccounts(0)
-	if err != nil {
-		logger.GetLogger().Fatalln("cannot store staking accounts")
+	if !account.UsesStore() {
+		if err = account.StoreStakingAccounts(0); err != nil {
+			logger.GetLogger().Fatalln("cannot store staking accounts")
+		}
 	}
 	genesisMerkleTrie, err := transactionsPool.BuildMerkleTree(0, blockTransactionsHashesBytes, transactionsPool.GlobalMerkleTree.DB)
 	if err != nil {

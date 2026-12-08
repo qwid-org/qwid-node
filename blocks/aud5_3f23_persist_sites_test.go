@@ -1,0 +1,73 @@
+package blocks
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/database"
+)
+
+type persistRecorder struct {
+	stateDB.Backend
+	commits [][]stateDB.KV
+	fail    bool
+}
+
+func (p *persistRecorder) Write(tag string, puts []stateDB.KV, deletes [][]byte) error {
+	if tag == stateDB.PersistBatchTag {
+		p.commits = append(p.commits, puts)
+		if p.fail {
+			return errors.New("injected persist failure")
+		}
+	}
+	return p.Backend.Write(tag, puts, deletes)
+}
+
+func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
+	withBalanceTestDB(t)
+	recorder := new(persistRecorder)
+	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { recorder.Backend = b; return recorder })()
+	InitStateDB()
+	defer account.UseStoreImplForTest(State.Native())()
+	a := [20]byte{8}
+	account.SetBalance(a, 17)
+	want, err := ComputeStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	StorePersistPoint(0, func(err error) { t.Fatal(err) })
+	if len(recorder.commits) != 1 {
+		t.Fatalf("%d commits", len(recorder.commits))
+	}
+	puts := recorder.commits[0]
+	if !bytes.Equal(puts[len(puts)-1].Key, stateCommitKey(0)) || !bytes.Equal(puts[len(puts)-1].Value, want[:]) {
+		t.Fatal("SC is not the final record")
+	}
+	if totals, ok := account.TotalsAt(0); !ok || totals.Balances != 17 {
+		t.Fatalf("NW totals %+v, found %t", totals, ok)
+	}
+	for _, prefix := range [][2]byte{common.AccountsDBPrefix, common.StakingAccountsDBPrefix, common.DexAccountsDBPrefix} {
+		keys, err := database.MainDB.LoadAllKeys(prefix[:])
+		if err != nil || len(keys) > 0 {
+			t.Fatalf("snapshot %s: %x %v", prefix, keys, err)
+		}
+	}
+	recorder.fail = true
+	account.SetBalance(a, 25)
+	if err := PersistState(1); err == nil {
+		t.Fatal("failed write accepted")
+	}
+	if totals, ok := account.TotalsAt(1); ok {
+		t.Fatalf("NW survived a failed batch: %+v", totals)
+	}
+	if got, _ := database.MainDB.Get(stateCommitKey(1)); len(got) != 0 {
+		t.Fatal("SC survived a failed batch")
+	}
+	if raw, ok, err := recorder.GetOptional(append(append(append([]byte{}, common.NativeValueDBPrefix[:]...), account.TypeAccount), a[:]...)); err != nil || !ok || !bytes.Equal(raw, account.EncodeAccount(account.Account{Address: a, Balance: 17})) {
+		t.Fatalf("durable balance changed: %x %v", raw, err)
+	}
+}
