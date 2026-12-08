@@ -9,13 +9,7 @@ import (
 
 func accsEntry(t *testing.T, id int16, staked, rewards, locked int64) []byte {
 	t.Helper()
-	var sa account.StakingAccount
-	sa.StakedBalance = staked
-	sa.StakingRewards = rewards
-	da := common.GetDelegatedAccountAddress(id)
-	copy(sa.DelegatedAccount[:], da.GetBytes())
-	blob := append(sa.Marshal(), common.GetByteInt64(locked)...)
-	return common.BytesToLenAndBytes(blob)
+	return account.EncodePosition(account.StakingPosition{ID: int(id), Locked: locked, Entry: account.StakingEntry{Stake: staked, Rewards: rewards}})
 }
 
 // The account page used to ask the node about delegated accounts 1-4 only,

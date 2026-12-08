@@ -122,7 +122,7 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 	}
 	accs := clientrpc.Call(SignMessage(wl, append([]byte("ACCS"), wl.MainAddress.GetBytes()...)))
 	details = []StakingDetail{}
-	for _, p := range keyactions.StakePositions(accs, height, ops) {
+	for _, p := range keyactions.StakePositions(accs, wl.MainAddress.ByteValue, height, ops) {
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)

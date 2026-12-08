@@ -907,7 +907,7 @@ reveal are point reads and deletes.
   paid, 5 reward withdrawal, 6 lock voided: returned, 7 lock voided: unlocked) || id u8 || height i64 ||
   amount i64 || counterparty addr` (38 bytes), appended by the staking setters when called from block
   application (not from genesis policy checks or views), seq = `stakeEvents`. No reward event per block
-  exists any more; rewards show as "settled + accrued" (section 16).
+  exists any more; rewards show as "settled + accrued" (section 16). A third-party lock void records kind 6 only for the position owner, with the original payer as counterparty. The returned funds credit the payer.
 - Nothing in consensus reads 0x40 or `HK`. A node whose index is damaged shows wrong history and
   computes the same blocks.
 

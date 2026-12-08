@@ -100,7 +100,7 @@ func UpdateAccountStats() {
 	if verr != nil {
 		ops = nil
 	}
-	positions := keyactions.StakePositions(re, st.Height, ops)
+	positions := keyactions.StakePositions(re, MainWallet.MainAddress.ByteValue, st.Height, ops)
 	for _, p := range positions {
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)

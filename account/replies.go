@@ -97,3 +97,162 @@ func (a *Account) ReadReply(b []byte) error {
 func (a Account) ReplyBytes() []byte {
 	return EncodeAccountReply(a.Address, a, a.SentCount, a.ReceivedCount)
 }
+
+func EncodePosition(p StakingPosition) []byte {
+	var w recWriter
+	b := EncodeStakingEntry(p.Entry)
+	w.u8(byte(p.ID))
+	w.i64(p.Accrued)
+	w.i64(p.Locked)
+	w.u32(uint32(len(b)))
+	w.raw(b)
+	return w.b
+}
+
+func DecodePosition(b []byte) (StakingPosition, int, error) {
+	r := recReader{b: b}
+	p := StakingPosition{ID: int(r.u8()), Accrued: r.i64(), Locked: r.i64()}
+	n := r.u32()
+	if r.err != nil || uint64(n) > uint64(len(r.b)) || !inView(p.ID) || p.Accrued < 0 || p.Locked < 0 {
+		return p, 0, fmt.Errorf("invalid position header")
+	}
+	if n > 0 {
+		e, err := DecodeStakingEntry([20]byte{}, r.take(int(n)))
+		if err != nil {
+			return p, 0, err
+		}
+		p.Entry = e
+	} else if p.Accrued != 0 || p.Locked != 0 {
+		return p, 0, fmt.Errorf("amount on absent position")
+	}
+	return p, len(b) - len(r.b), nil
+}
+
+func EncodePositions(ps []StakingPosition) []byte {
+	var w recWriter
+	w.u32(uint32(len(ps)))
+	for _, p := range ps {
+		w.raw(EncodePosition(p))
+	}
+	return w.b
+}
+
+func DecodePositions(b []byte) ([]StakingPosition, error) {
+	r := recReader{b: b}
+	count := r.u32()
+	if count > 255 {
+		return nil, fmt.Errorf("invalid position count")
+	}
+	var ps []StakingPosition
+	prev := 0
+	for i := uint32(0); i < count; i++ {
+		p, n, err := DecodePosition(r.b)
+		if err != nil {
+			return nil, err
+		}
+		if p.ID <= prev || entryIsDefault(p.Entry) {
+			return nil, fmt.Errorf("unordered or absent position")
+		}
+		ps = append(ps, p)
+		prev = p.ID
+		r.take(n)
+	}
+	return ps, r.done()
+}
+
+func EncodeStakingEvents(events []StakingEvent, seqs []int64, next int64) []byte {
+	var w recWriter
+	w.u16(uint16(len(events)))
+	w.i64(next)
+	for i, e := range events {
+		w.i64(seqs[i])
+		w.stakingEvent(e)
+	}
+	return w.b
+}
+
+func DecodeStakingEvents(b []byte) (events []StakingEvent, seqs []int64, next int64, err error) {
+	r := recReader{b: b}
+	count := int(r.u16())
+	next = r.i64()
+	if count > 100 || next < 0 || len(r.b) != count*46 {
+		return nil, nil, 0, fmt.Errorf("invalid event page")
+	}
+	for i := 0; i < count; i++ {
+		seq := r.i64()
+		e, err := r.stakingEvent()
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if seq < 0 || (i > 0 && seq != seqs[i-1]-1) {
+			return nil, nil, 0, fmt.Errorf("invalid event sequence")
+		}
+		events = append(events, e)
+		seqs = append(seqs, seq)
+	}
+	if (count == 0 && next != 0) || (count > 0 && next != seqs[count-1]) {
+		return nil, nil, 0, fmt.Errorf("invalid event cursor")
+	}
+	return events, seqs, next, r.done()
+}
+
+type StakerRow struct {
+	Staker                  [20]byte
+	Stake, Rewards, Accrued int64
+	Flags                   uint8
+}
+
+func StakerPage(n int, after [20]byte, limit int) ([]StakerRow, bool) {
+	if !inView(n) || limit <= 0 || limit > 200 {
+		return nil, false
+	}
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	entries := scanStakersLocked(n, after, limit+1)
+	var rows []StakerRow
+	for _, e := range entries[:min(len(entries), limit)] {
+		row := StakerRow{Staker: e.Staker, Stake: e.Stake, Rewards: e.Rewards, Accrued: Accrued(liveStaking.delegated[n], e)}
+		if e.Operational {
+			row.Flags |= 1
+		}
+		if len(e.Locks) > 0 {
+			row.Flags |= 2
+		}
+		rows = append(rows, row)
+	}
+	return rows, len(entries) > limit
+}
+func EncodeStakers(rows []StakerRow, more bool) []byte {
+	var w recWriter
+	w.u16(uint16(len(rows)))
+	var flag byte
+	if more {
+		flag = 1
+	}
+	w.u8(flag)
+	for _, r := range rows {
+		w.raw(r.Staker[:])
+		w.i64(r.Stake)
+		w.i64(r.Rewards)
+		w.i64(r.Accrued)
+		w.u8(r.Flags)
+	}
+	return w.b
+}
+func DecodeStakers(b []byte) ([]StakerRow, bool, error) {
+	r := recReader{b: b}
+	count := int(r.u16())
+	flag := r.u8()
+	if count > 200 || flag > 1 || len(r.b) != count*45 || (count == 0 && flag != 0) {
+		return nil, false, fmt.Errorf("invalid staker page")
+	}
+	var rows []StakerRow
+	for i := 0; i < count; i++ {
+		row := StakerRow{Staker: r.addr(), Stake: r.i64(), Rewards: r.i64(), Accrued: r.i64(), Flags: r.u8()}
+		if row.Flags > 3 || row.Stake < 0 || row.Rewards < 0 || row.Accrued < 0 || (i > 0 && bytes.Compare(rows[i-1].Staker[:], row.Staker[:]) >= 0) {
+			return nil, false, fmt.Errorf("invalid staker row")
+		}
+		rows = append(rows, row)
+	}
+	return rows, flag == 1, r.done()
+}

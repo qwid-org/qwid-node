@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"math"
-	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -238,7 +237,19 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	da := common.GetDelegatedAccountAddress(int16(delegatedAccount))
 	copy(acc.DelegatedAccount[:], da.GetBytes())
 	copy(acc.Address[:], accb[:])
-	return writeStake(delegatedAccount, acc, height, stakingTime, amount, nil)
+	if err := writeStake(delegatedAccount, acc, height, stakingTime, amount, nil); err != nil {
+		return err
+	}
+	e := StakingEvent{Kind: EventStake, ID: uint8(delegatedAccount), Height: height, Amount: amount}
+	if thirdParty {
+		e.Kind, e.Counterparty = EventLockReceived, sender
+		AppendStakingEvent(acc.Address, e)
+		e.Kind, e.Counterparty = EventLockPaid, acc.Address
+		AppendStakingEvent(sender, e)
+	} else {
+		AppendStakingEvent(acc.Address, e)
+	}
+	return nil
 }
 
 // stakePacingRefusal: an account's own stake and unstake operations are at
@@ -367,6 +378,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			remove := map[int]bool{}
 			moved := int64(0)
 			var returned []HeightAmount
+			var events []StakingEvent
 			for i := range sa.LockedAmount {
 				if sa.LockSlotsOf(i)&brokenSlots == 0 || !lockYoungAt(sa.LockedInitBlock[i], height) {
 					continue
@@ -374,6 +386,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				remove[i] = true
 				sender := sa.LockSenderOf(i)
 				if sender == sa.Address {
+					events = append(events, StakingEvent{Kind: EventLockUnlocked, ID: uint8(n), Height: height, Amount: sa.LockedRemainder(i, height), Counterparty: sender})
 					continue
 				}
 				// Never more than the entry still holds (unstakeRefusal keeps
@@ -382,6 +395,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				if left := sa.StakedBalance - moved; r > left {
 					r = left
 				}
+				events = append(events, StakingEvent{Kind: EventLockReturned, ID: uint8(n), Height: height, Amount: r, Counterparty: sender})
 				if r > 0 {
 					moved += r
 					credits = append(credits, credit{to: sender, amount: r})
@@ -412,6 +426,9 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				e := liveStaking.entry(n, address)
 				e.Locks = entryFromOld(sa).Locks
 				liveStaking.putEntry(n, e)
+			}
+			for _, e := range events {
+				AppendStakingEvent(address, e)
 			}
 		}
 		if changed {
@@ -526,181 +543,10 @@ func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime 
 		acc.OperationalAccount = false
 		acc.OperationalSince = 0
 	}
-	return writeStake(delegatedAccount, acc, height, stakingTime, 0, nil)
-}
-
-// Marshal converts StakingAccount to a binary format.
-func (sa StakingAccount) Marshal() []byte {
-
-	var buffer bytes.Buffer
-
-	// StakedBalance, StakingRewards
-	buffer.Write(common.GetByteInt64(sa.StakedBalance))
-	buffer.Write(common.GetByteInt64(sa.StakingRewards))
-	numLocked := len(sa.LockedAmount)
-	buffer.Write(common.GetByteInt64(int64(numLocked)))
-	for ind := 0; ind < numLocked; ind++ {
-		buffer.Write(common.GetByteInt64(sa.LockedAmount[ind]))
-		buffer.Write(common.GetByteInt64(sa.ReleasePerBlock[ind]))
-		buffer.Write(common.GetByteInt64(sa.LockedInitBlock[ind]))
+	if err := writeStake(delegatedAccount, acc, height, stakingTime, 0, nil); err != nil {
+		return err
 	}
-	// Address length and Address
-	buffer.Write(sa.DelegatedAccount[:])
-	// Address length and Address
-	buffer.Write(sa.Address[:])
-	buffer.Write([]byte{common.BoolToByte(sa.OperationalAccount)})
-	// StakingDetails count
-	buffer.Write(common.GetByteInt64(int64(len(sa.StakingDetails))))
-
-	// StakingDetails, in ascending key order: ranging over the map wrote a
-	// different byte order every time, so two nodes' snapshots of the same
-	// state never compared equal (S4-10).
-	keys := make([]int64, 0, len(sa.StakingDetails))
-	for key := range sa.StakingDetails {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	for _, key := range keys {
-		details := sa.StakingDetails[key]
-		buffer.Write(common.GetByteInt64(key))
-		buffer.Write(common.GetByteInt64(int64(len(details))))
-
-		for _, detail := range details {
-			buffer.Write(common.GetByteInt64(detail.Amount))
-			buffer.Write(common.GetByteInt64(detail.Reward))
-			buffer.Write(common.GetByteInt64(detail.LastUpdated))
-		}
-	}
-	// Appended for backward-compatible decoding of existing snapshots.
-	buffer.Write(common.GetByteInt64(sa.OperationalSince))
-	// LastStakeHeight gates the MinNumberOfBlocksInStake delay in Stake and
-	// Unstake, so it is consensus data and has to round-trip. Appended last,
-	// for the same backward-compatible reason as OperationalSince.
-	buffer.Write(common.GetByteInt64(sa.LastStakeHeight))
-	// Lock records (stage 2C), one per lock in LockedAmount's order: sender
-	// (20 bytes) and slot mask (1 byte), after their count. Appended last.
-	buffer.Write(common.GetByteInt64(int64(numLocked)))
-	for ind := 0; ind < numLocked; ind++ {
-		sender := sa.LockSenderOf(ind)
-		buffer.Write(sender[:])
-		buffer.WriteByte(sa.LockSlotsOf(ind))
-	}
-
-	return buffer.Bytes()
-}
-
-// Unmarshal decodes StakingAccount from a binary format.
-func (sa *StakingAccount) Unmarshal(data []byte) error {
-
-	buffer := bytes.NewBuffer(data)
-	// Ensure there's enough data for StakedBalance and StakingRewards
-	if buffer.Len() < 16+8+2*common.AddressLength {
-		return fmt.Errorf("insufficient data for StakedBalance and StakingRewards")
-	}
-	// StakedBalance, StakingRewards
-	sa.StakedBalance = common.GetInt64FromByte(buffer.Next(8))
-	sa.StakingRewards = common.GetInt64FromByte(buffer.Next(8))
-	numLocked := common.GetInt64FromByte(buffer.Next(8))
-	// Each locked entry is three int64s (24 bytes). Bound the count by the bytes
-	// present so a corrupt count cannot drive an out-of-range read inside the
-	// loop, and reject a negative one (QWID-2026-14).
-	if numLocked < 0 || numLocked > int64(buffer.Len())/24 {
-		return fmt.Errorf("invalid locked-amount count %d for %d bytes", numLocked, buffer.Len())
-	}
-
-	sa.LockedAmount = []int64{}
-	sa.ReleasePerBlock = []int64{}
-	sa.LockedInitBlock = []int64{}
-	for ind := int64(0); ind < numLocked; ind++ {
-		sa.LockedAmount = append(sa.LockedAmount, common.GetInt64FromByte(buffer.Next(8)))
-		sa.ReleasePerBlock = append(sa.ReleasePerBlock, common.GetInt64FromByte(buffer.Next(8)))
-		sa.LockedInitBlock = append(sa.LockedInitBlock, common.GetInt64FromByte(buffer.Next(8)))
-	}
-	// The two addresses, the one-byte operational flag, and the 8-byte details
-	// count must all be present before they are read: buffer.Next(1)[0] panics
-	// on an empty buffer and GetInt64FromByte panics on a short slice (QWID-2026-14).
-	if buffer.Len() < 2*common.AddressLength+1+8 {
-		return fmt.Errorf("insufficient data for staking account addresses and details count")
-	}
-	// Address
-	copy(sa.DelegatedAccount[:], buffer.Next(common.AddressLength))
-	copy(sa.Address[:], buffer.Next(common.AddressLength))
-	sa.OperationalAccount = false
-	if buffer.Next(1)[0] > 0 {
-		sa.OperationalAccount = true
-	}
-	// StakingDetails. Each outer entry is at least a key + inner count (16 bytes).
-	detailsCount := common.GetInt64FromByte(buffer.Next(8))
-	if detailsCount < 0 || detailsCount > int64(buffer.Len())/16 {
-		return fmt.Errorf("invalid staking details count %d for %d bytes", detailsCount, buffer.Len())
-	}
-	sa.StakingDetails = make(map[int64][]StakingDetail, safeMapHint(detailsCount))
-
-	for i := int64(0); i < detailsCount; i++ {
-		// Ensure there's enough data for the key and the detail count
-		if buffer.Len() < 16 {
-			return fmt.Errorf("insufficient data for key and detail count at detail %d", i)
-		}
-		key := common.GetInt64FromByte(buffer.Next(8))
-		detailCount := common.GetInt64FromByte(buffer.Next(8))
-		// Each StakingDetail is three int64s (24 bytes); bound the count by the
-		// bytes present and reject a negative one before make (QWID-2026-14).
-		if detailCount < 0 || detailCount > int64(buffer.Len())/24 {
-			return fmt.Errorf("invalid staking detail count %d for %d bytes at detail %d", detailCount, buffer.Len(), i)
-		}
-
-		details := make([]StakingDetail, detailCount)
-		for j := int64(0); j < detailCount; j++ {
-			// Ensure there's enough data for each StakingDetail
-			if buffer.Len() < 24 {
-				return fmt.Errorf("insufficient data for StakingDetail at detail %d, entry %d", i, j)
-			}
-			amount := common.GetInt64FromByte(buffer.Next(8))
-			reward := common.GetInt64FromByte(buffer.Next(8))
-			lastUpdated := common.GetInt64FromByte(buffer.Next(8))
-
-			details[j] = StakingDetail{
-				Amount:      amount,
-				Reward:      reward,
-				LastUpdated: lastUpdated,
-			}
-		}
-
-		sa.StakingDetails[key] = details
-	}
-	if buffer.Len() >= 8 {
-		sa.OperationalSince = common.GetInt64FromByte(buffer.Next(8))
-	}
-	if buffer.Len() >= 8 {
-		sa.LastStakeHeight = common.GetInt64FromByte(buffer.Next(8))
-	}
-	return sa.unmarshalLockRecords(buffer)
-}
-
-// unmarshalLockRecords reads the lock-record section Marshal appends last.
-// Data written before it has none: its locks are the staker's own, mask 0.
-func (sa *StakingAccount) unmarshalLockRecords(buffer *bytes.Buffer) error {
-	sa.LockSender, sa.LockSlots = nil, nil
-	if buffer.Len() == 0 {
-		sa.fillLockRecords()
-		return nil
-	}
-	const entry = int64(common.AddressLength + 1)
-	if buffer.Len() < 8 {
-		return fmt.Errorf("insufficient data for the lock-record count")
-	}
-	count := common.GetInt64FromByte(buffer.Next(8))
-	if count != int64(len(sa.LockedAmount)) || int64(buffer.Len()) != count*entry {
-		return fmt.Errorf("lock records: count %d for %d locks and %d bytes", count, len(sa.LockedAmount), buffer.Len())
-	}
-	sa.LockSender = make([]common.Address, 0, count)
-	sa.LockSlots = make([]byte, 0, count)
-	for i := int64(0); i < count; i++ {
-		var a common.Address
-		copy(a.ByteValue[:], buffer.Next(common.AddressLength))
-		sa.LockSender = append(sa.LockSender, a)
-		sa.LockSlots = append(sa.LockSlots, buffer.Next(1)[0])
-	}
+	AppendStakingEvent(staker, StakingEvent{Kind: EventUnstake, ID: uint8(delegatedAccount), Height: height, Amount: -amount})
 	return nil
 }
 

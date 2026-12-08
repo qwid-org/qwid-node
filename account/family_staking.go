@@ -12,12 +12,12 @@ import (
 // delegated record. The copy lets a view read every schedule without decoding
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
-	candidates, young, pacing    stakingIndex
-	youngStart                   int64
-	delegatedWrites, entryWrites uint64
-	rows                         familyRecords
-	stakers                      [256]map[[20]byte]struct{}
-	delegated                    [256]Delegated
+	positions, candidates, young, pacing stakingIndex
+	youngStart                           int64
+	delegatedWrites, entryWrites         uint64
+	rows                                 familyRecords
+	stakers                              [256]map[[20]byte]struct{}
+	delegated                            [256]Delegated
 }
 
 func (f *stakingFamily) putDelegated(n int, d Delegated) {
@@ -47,6 +47,9 @@ func (f *stakingFamily) putEntry(n int, e StakingEntry) {
 		f.indexEntry(n, decoded(DecodeStakingEntry(e.Staker, previous)), false)
 	}
 	f.indexEntry(n, e, true)
+	if (previous == nil) != (value == nil) {
+		f.positions.set([]byte(key), value != nil)
+	}
 	f.entryWrites++
 	if value == nil {
 		delete(f.stakers[n], e.Staker)
@@ -93,6 +96,7 @@ func decodeStakingFamily(b []byte) (*stakingFamily, error) {
 					f.stakers[id] = make(map[[20]byte]struct{})
 				}
 				f.stakers[id][addr] = struct{}{}
+				f.positions.set(key, true)
 				e, err := DecodeStakingEntry(addr, val)
 				if err == nil {
 					f.indexEntry(int(id), e, true)

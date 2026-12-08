@@ -249,43 +249,18 @@ type StakePosition struct {
 // non-empty entry, its locks as of height (every lock when height <= 0) and,
 // from ops (ParseVALS; may be nil), the account's operator. An unreadable
 // reply gives none.
-func StakePositions(accsReply []byte, height int64, ops map[int]OperatorInfo) []StakePosition {
+func StakePositions(accsReply []byte, staker [20]byte, height int64, ops map[int]OperatorInfo) []StakePosition {
 	var out []StakePosition
-	if len(accsReply) < 4 || string(accsReply) == "Timeout" {
-		return out
+	positions, err := account.DecodePositions(accsReply)
+	if err != nil {
+		return nil
 	}
-	count := int(common.GetInt32FromByte(accsReply[:4]))
-	b := accsReply[4:]
-	for j := 0; j < count; j++ {
-		blob, rest, err := common.BytesWithLenToBytes(b)
-		if err != nil {
-			break
-		}
-		b = rest
-		if len(blob) < 8 {
-			continue
-		}
-		var sa account.StakingAccount
-		if err := sa.Unmarshal(blob[:len(blob)-8]); err != nil {
-			continue
-		}
-		if sa.StakedBalance <= 0 && sa.StakingRewards <= 0 {
-			continue
-		}
-		da := common.Address{}
-		_ = da.Init(sa.DelegatedAccount[:])
-		n, err := account.IntDelegatedAccountFromAddress(da)
-		if err != nil || n < 1 || n > 255 {
-			continue
-		}
-		p := StakePosition{
-			DelegatedAccount: n,
-			DelegatedAddress: da.GetHex(),
-			Staked:           sa.StakedBalance,
-			Rewards:          sa.StakingRewards,
-			Locked:           common.GetInt64FromByte(blob[len(blob)-8:]),
-			Locks:            lockInfos(&sa, height),
-		}
+	for _, pos := range positions {
+		e := pos.Entry
+		e.Staker = staker
+		n := pos.ID
+		da := common.GetDelegatedAccountAddress(int16(n))
+		p := StakePosition{DelegatedAccount: n, DelegatedAddress: da.GetHex(), Staked: e.Stake, Rewards: e.Rewards + pos.Accrued, Locked: pos.Locked, Locks: lockInfos(e, height)}
 		// Only what the node said: VALS omits an account without stake.
 		if op, ok := ops[n]; ok {
 			p.Operator, p.PendingOperator, p.PendingOperatorFrom = op.Operator, op.PendingOperator, op.PendingFrom
@@ -296,34 +271,31 @@ func StakePositions(accsReply []byte, height int64, ops map[int]OperatorInfo) []
 	return out
 }
 
-func lockInfos(sa *account.StakingAccount, height int64) []LockInfo {
+func lockInfos(e account.StakingEntry, height int64) []LockInfo {
 	var out []LockInfo
-	for i := range sa.LockedAmount {
-		if i >= len(sa.ReleasePerBlock) || i >= len(sa.LockedInitBlock) {
-			break
-		}
-		remaining := sa.LockedAmount[i]
+	for i, l := range e.Locks {
+		remaining := l.Amount
 		if height > 0 {
-			remaining = sa.LockedRemainder(i, height)
+			remaining = e.LockedRemainder(i, height)
 		}
 		if remaining <= 0 {
 			continue
 		}
-		sender := sa.LockSenderOf(i)
-		init, release := sa.LockedInitBlock[i], sa.ReleasePerBlock[i]
+		sender := l.Sender
+		init, release := l.InitBlock, l.Release
 		li := LockInfo{
 			Sender:          hex.EncodeToString(sender[:]),
-			Own:             sender == sa.Address,
+			Own:             sender == e.Staker,
 			Remaining:       remaining,
 			RemainingQWD:    account.Int64toFloat64(remaining),
 			ReleasePerBlock: account.Int64toFloat64(release),
 		}
 		if release > 0 {
-			li.ReleasedAt = init + (sa.LockedAmount[i]-1)/release + 1
+			li.ReleasedAt = init + (l.Amount-1)/release + 1
 		}
 		if !li.Own {
 			li.Note = "Locked for you by " + li.Sender + ": it does not count toward your operatorship while locked."
-			if sa.LockSlotsOf(i) != 0 && (height <= 0 || height < init+common.RecoveryCommitMaturityBlocks) {
+			if l.Slots != 0 && (height <= 0 || height < init+common.RecoveryCommitMaturityBlocks) {
 				li.ReturnableUntil = init + common.RecoveryCommitMaturityBlocks
 				li.Note += fmt.Sprintf(" If a signature scheme that signed it, or one vouching for its signing key, is "+
 					"marked as broken before block %d, the part still locked returns to %s.", li.ReturnableUntil, li.Sender)

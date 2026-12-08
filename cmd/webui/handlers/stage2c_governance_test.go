@@ -88,13 +88,8 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
 	var grantor [common.AddressLength]byte
 	grantor[0] = 0x22
-	da := common.GetDelegatedAccountAddress(3)
-	sa := account.StakingAccount{
-		StakedBalance: 1000, LockedAmount: []int64{600}, ReleasePerBlock: []int64{1}, LockedInitBlock: []int64{5},
-		LockSender: []common.Address{{ByteValue: grantor}}, LockSlots: []byte{1},
-		Address: wl.MainAddress.ByteValue, DelegatedAccount: da.ByteValue,
-	}
-	blob := append(sa.Marshal(), common.GetByteInt64(595)...)
+
+	position := account.StakingPosition{ID: 3, Locked: 595, Entry: account.StakingEntry{Stake: 1000, Locks: []account.Lock{{Amount: 600, Release: 1, InitBlock: 5, Sender: grantor, Slots: 1}}}}
 	pend := strings.Repeat("cd", common.AddressLength)
 	vals, _ := json.Marshal(map[string]interface{}{"validators": []map[string]interface{}{
 		{"id": 3, "operatorAddress": strings.Repeat("ab", common.AddressLength), "pendingOperatorAddress": pend, "pendingOperatorFrom": 9000},
@@ -102,7 +97,7 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 	node.mu.Lock()
 	node.acct = account.Account{Address: wl.MainAddress.ByteValue, PendingMultiSignNumber: 1,
 		PendingMultiSignAddresses: [][common.AddressLength]byte{grantor}, PolicyPendingHeight: 4}.ReplyBytes()
-	node.accs = append(common.GetByteInt32(1), common.BytesToLenAndBytes(blob)...)
+	node.accs = account.EncodePositions([]account.StakingPosition{position})
 	node.vals = vals
 	node.mu.Unlock()
 

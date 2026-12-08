@@ -2,6 +2,7 @@ package serverrpc
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -467,6 +468,10 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleDETS(byt, reply)
 	case "STAK":
 		handleSTAK(byt, reply)
+	case "SHIS":
+		handleSHIS(byt, reply)
+	case "STKR":
+		handleSTKR(byt, reply)
 	case "ACCS":
 		handleACCS(byt, reply)
 	case "ADEX":
@@ -969,32 +974,45 @@ func handleACCT(line []byte, reply *[]byte) {
 }
 
 func handleSTAK(line []byte, reply *[]byte) {
-	// NP-H7: need the address plus the 1-byte delegated-account index
-	// (unauthenticated, network-reachable). n is a byte, so it always indexes
-	// StakingAccounts (len 256) safely.
-	if len(line) < common.AddressLength+1 {
-		*reply = []byte("invalid STAK request length")
+	if len(line) != 21 || line[20] == 0 {
+		*reply = []byte("invalid STAK request")
 		return
 	}
-	byt := [common.AddressLength]byte{}
-	copy(byt[:], line[:common.AddressLength])
-	n := int(line[common.AddressLength])
-	*reply = account.LegacyStakingReply(byt, n, common.GetHeight())
+	*reply = account.EncodePosition(account.PositionOf(int(line[20]), [20]byte(line[:20])))
 }
-
-// handleACCS returns an address's staking accounts across ALL delegated accounts
-// in a single response, so clients need one RPC instead of 255 STAK calls.
-// Response: a 4-byte little-endian entry count, then per entry a length-prefixed
-// blob = marshaled StakingAccount followed by its 8-byte locked amount.
 func handleACCS(line []byte, reply *[]byte) {
-	if len(line) < common.AddressLength {
+	if len(line) != 20 {
 		*reply = []byte("invalid ACCS request length")
 		return
 	}
-	byt := [common.AddressLength]byte{}
-	copy(byt[:], line[:common.AddressLength])
-
-	*reply = account.LegacyStakingReply(byt, -1, common.GetHeight())
+	*reply = account.EncodePositions(account.StakingOf([20]byte(line)))
+}
+func handleSHIS(line []byte, reply *[]byte) {
+	if len(line) != 30 {
+		*reply = []byte("invalid SHIS request length")
+		return
+	}
+	before := int64(binary.LittleEndian.Uint64(line[20:28]))
+	limit := int(binary.LittleEndian.Uint16(line[28:]))
+	events, seqs, next, err := account.ReadStakingEvents([20]byte(line[:20]), before, limit)
+	if err != nil {
+		*reply = []byte(err.Error())
+		return
+	}
+	*reply = account.EncodeStakingEvents(events, seqs, next)
+}
+func handleSTKR(line []byte, reply *[]byte) {
+	if len(line) != 23 || line[0] == 0 {
+		*reply = []byte("invalid STKR request")
+		return
+	}
+	limit := int(binary.LittleEndian.Uint16(line[21:]))
+	if limit < 1 || limit > 200 {
+		*reply = []byte("invalid STKR limit")
+		return
+	}
+	rows, more := account.StakerPage(int(line[0]), [20]byte(line[1:21]), limit)
+	*reply = account.EncodeStakers(rows, more)
 }
 
 // rejectUnacceptableTransactions returns the first reason a submitted batch

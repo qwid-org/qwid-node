@@ -1,8 +1,6 @@
 package account
 
 import (
-	"bytes"
-	"encoding/binary"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -29,92 +27,6 @@ type StakingAccountsType struct {
 	// cannot open the old one's commitment.
 	RandCommit       [common.HashLength]byte `json:"rand_commit"`
 	RandCommitHeight int64                   `json:"rand_commit_height,omitempty"`
-}
-
-// Marshal converts AccountsType to a binary format.
-func (at StakingAccountsType) Marshal() []byte {
-	var buffer bytes.Buffer
-
-	// Number of accounts
-	accountCount := len(at.AllStakingAccounts)
-	buffer.Write(common.GetByteInt64(int64(accountCount)))
-
-	// Iterate over map and marshal each account
-	for address, acc := range at.AllStakingAccounts {
-		buffer.Write(address[:]) // Write address
-		accb := acc.Marshal()
-		buffer.Write(common.BytesToLenAndBytes(accb)) // Marshal and write account
-	}
-	buffer.Write(common.GetByteInt64(at.StakeChangedAt))
-	buffer.Write(at.Operator[:])
-	buffer.Write(at.PendingOperator[:])
-	buffer.Write(common.GetByteInt64(at.PendingSince))
-	buffer.Write(at.RandCommit[:])
-	buffer.Write(common.GetByteInt64(at.RandCommitHeight))
-
-	return buffer.Bytes()
-}
-
-// Unmarshal decodes AccountsType from a binary format.
-func (at *StakingAccountsType) Unmarshal(data []byte) error {
-	buffer := bytes.NewBuffer(data)
-
-	// Number of accounts. GetInt64FromByte panics on fewer than 8 bytes, so
-	// guard the read; then bound the count by the bytes present (each account is
-	// at least a 20-byte address) and reject a negative count before make (QWID-2026-14).
-	if buffer.Len() < 8 {
-		return fmt.Errorf("not enough data to unmarshal staking accounts: have %d", buffer.Len())
-	}
-	accountCount := common.GetInt64FromByte(buffer.Next(8))
-	if accountCount < 0 || accountCount > int64(buffer.Len())/int64(common.AddressLength) {
-		return fmt.Errorf("invalid staking account count %d for %d bytes", accountCount, buffer.Len())
-	}
-
-	at.AllStakingAccounts = make(map[[common.AddressLength]byte]StakingAccount, safeMapHint(accountCount))
-
-	// Read each account
-	for i := int64(0); i < accountCount; i++ {
-		var address [common.AddressLength]byte
-		var acc StakingAccount
-
-		// Read address
-		if n, err := buffer.Read(address[:]); err != nil || n != common.AddressLength {
-			return fmt.Errorf("failed to read address: %w", err)
-		}
-
-		// The rest of the data is for the StakingAccount; unmarshal it. Guard the
-		// 4-byte length read and reject a length beyond the remaining bytes
-		// (QWID-2026-14).
-		if buffer.Len() < 4 {
-			return fmt.Errorf("not enough data for staking account length at index %d", i)
-		}
-		nb := int(binary.BigEndian.Uint32(buffer.Next(4)))
-		if nb > buffer.Len() {
-			return fmt.Errorf("staking account length %d exceeds remaining %d at index %d", nb, buffer.Len(), i)
-		}
-
-		if err := acc.Unmarshal(buffer.Next(nb)); err != nil {
-			return fmt.Errorf("failed to unmarshal account: %w", err)
-		}
-
-		at.AllStakingAccounts[address] = acc
-	}
-	if buffer.Len() >= 8 {
-		at.StakeChangedAt = common.GetInt64FromByte(buffer.Next(8))
-	}
-	// Stage 2C: the stored operator; an encoding without it has none.
-	if buffer.Len() >= 2*common.AddressLength+8 {
-		copy(at.Operator[:], buffer.Next(common.AddressLength))
-		copy(at.PendingOperator[:], buffer.Next(common.AddressLength))
-		at.PendingSince = common.GetInt64FromByte(buffer.Next(8))
-	}
-	// Stage 2C (GOV-03): the account's RANDAO commitment; none without it.
-	if buffer.Len() >= common.HashLength+8 {
-		copy(at.RandCommit[:], buffer.Next(common.HashLength))
-		at.RandCommitHeight = common.GetInt64FromByte(buffer.Next(8))
-	}
-
-	return nil
 }
 
 func stakingSnapshotKey(height int64) []byte {

@@ -1,9 +1,7 @@
 package account
 
 import (
-	"bytes"
 	"fmt"
-	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -23,20 +21,37 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 	}
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	records := liveStaking.stakers[n]
-	var keys [][20]byte
-	for k := range records {
-		if after == ([20]byte{}) || bytes.Compare(k[:], after[:]) > 0 {
-			keys = append(keys, k)
+	return scanStakersLocked(n, after, limit)
+}
+
+func scanStakersLocked(n int, after [20]byte, limit int) []StakingEntry {
+	var entries []StakingEntry
+	start := string(KeyStakingEntry(n, after))
+	liveStaking.positions.from(start, func(k string) bool {
+		if int(k[0]) != n {
+			return false
 		}
+		if k == start && after != ([20]byte{}) {
+			return true
+		}
+		entries = append(entries, liveStaking.entry(n, [20]byte([]byte(k[1:]))))
+		return len(entries) < limit
+	})
+	return entries
+}
+
+// PositionOf reads a single position at the height of the next block.
+func PositionOf(n int, staker [20]byte) StakingPosition {
+	if !inView(n) {
+		return StakingPosition{ID: n}
 	}
-	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
-	var out []StakingEntry
-	for _, k := range keys[:min(limit, len(keys))] {
-		e := liveStaking.entry(n, k)
-		out = append(out, e)
-	}
-	return out
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	return positionLocked(n, staker, common.GetHeight()+1)
+}
+func positionLocked(n int, staker [20]byte, h int64) StakingPosition {
+	e := liveStaking.entry(n, staker)
+	return StakingPosition{ID: n, Entry: e, Accrued: Accrued(liveStaking.delegated[n], e), Locked: e.LockedTotal(h)}
 }
 
 // StakingOf reads every position at one height under the staking read lock.
@@ -46,8 +61,8 @@ func StakingOf(staker [20]byte) []StakingPosition {
 	defer stakingRWMutex.RUnlock()
 	var out []StakingPosition
 	for n := 1; n < len(liveStaking.delegated); n++ {
-		if e := liveStaking.entry(n, staker); !entryIsDefault(e) {
-			out = append(out, StakingPosition{ID: n, Entry: e, Accrued: Accrued(liveStaking.delegated[n], e), Locked: e.LockedTotal(h)})
+		if p := positionLocked(n, staker, h); !entryIsDefault(p.Entry) {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -136,6 +151,7 @@ func WithdrawReward(staker [20]byte, n int, amount, height int64) error {
 	nativeAccounts.put(TypeSupplyTotals, "", EncodeSupplyTotals(s))
 	liveStaking.putDelegated(n, d)
 	liveStaking.putEntry(n, e)
+	appendStakingEventLocked(staker, StakingEvent{Kind: EventRewardWithdrawal, ID: uint8(n), Height: height, Amount: -amount})
 	return nil
 }
 
@@ -174,36 +190,4 @@ func DelegatedAccounts() [256]Delegated {
 		records[i] = delegatedLocked(i)
 	}
 	return records
-}
-
-// LegacyStakingReply produces the STAK or ACCS payload until the staking RPC
-// format changes. A negative id selects all entries with stake or rewards.
-func LegacyStakingReply(staker [20]byte, n int, height int64) []byte {
-	stakingRWMutex.RLock()
-	defer stakingRWMutex.RUnlock()
-	payload := func(id int, e StakingEntry) []byte {
-		sa := stakingAccountFromEntry(id, e)
-		sa.StakingRewards = EntryWithdrawable(liveStaking.delegated[id], e)
-		return append(sa.Marshal(), common.GetByteInt64(e.LockedTotal(height))...)
-	}
-	if n == 0 {
-		sa := StakingAccount{}
-		return append(sa.Marshal(), common.GetByteInt64(0)...)
-	}
-	if inView(n) {
-		return payload(n, liveStaking.entry(n, staker))
-	}
-	if n != -1 {
-		return nil
-	}
-	var entries []byte
-	var count int32
-	for i := 1; i < len(liveStaking.delegated); i++ {
-		e := liveStaking.entry(i, staker)
-		if e.Stake > 0 || e.Rewards > 0 {
-			entries = append(entries, common.BytesToLenAndBytes(payload(i, e))...)
-			count++
-		}
-	}
-	return append(common.GetByteInt32(count), entries...)
 }

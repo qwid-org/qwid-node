@@ -104,36 +104,19 @@ func TestParseVALS(t *testing.T) {
 	}
 }
 
-// accsReply builds the node's ACCS answer for the given entries.
-func accsReply(entries []account.StakingAccount, locked []int64) []byte {
-	out := common.GetByteInt32(int32(len(entries)))
-	for i, e := range entries {
-		blob := append(e.Marshal(), common.GetByteInt64(locked[i])...)
-		out = append(out, common.BytesToLenAndBytes(blob)...)
-	}
-	return out
-}
-
 // A staking position names whose each lock is, says what a break returns
 // to a third-party sender, and carries the account's operator change.
 func TestStakePositionsShowLocksAndPendingOperator(t *testing.T) {
 	var me, grantor [common.AddressLength]byte
 	me[0], grantor[0] = 0x11, 0x22
-	da := common.GetDelegatedAccountAddress(5)
-	sa := account.StakingAccount{
-		StakedBalance:    5000,
-		StakingRewards:   7,
-		LockedAmount:     []int64{1000, 400, 300},
-		ReleasePerBlock:  []int64{10, 400, 1},
-		LockedInitBlock:  []int64{100, 100, 150},
-		LockSender:       []common.Address{{ByteValue: grantor}, {ByteValue: me}, {ByteValue: me}},
-		LockSlots:        []byte{1, 1, 0},
-		Address:          me,
-		DelegatedAccount: da.ByteValue,
-	}
+	sa := account.StakingPosition{ID: 5, Locked: 1234, Entry: account.StakingEntry{Stake: 5000, Rewards: 7, Locks: []account.Lock{
+		{Amount: 1000, Release: 10, InitBlock: 100, Sender: grantor, Slots: 1},
+		{Amount: 400, Release: 400, InitBlock: 100, Sender: me, Slots: 1},
+		{Amount: 300, Release: 1, InitBlock: 150, Sender: me},
+	}}}
 	pend := strings.Repeat("cd", common.AddressLength)
 	ops := map[int]OperatorInfo{5: {Operator: hex.EncodeToString(grantor[:]), PendingOperator: pend, PendingFrom: 9000}}
-	pos := StakePositions(accsReply([]account.StakingAccount{sa}, []int64{1234}), 120, ops)
+	pos := StakePositions(account.EncodePositions([]account.StakingPosition{sa}), me, 120, ops)
 	if len(pos) != 1 {
 		t.Fatalf("%d positions", len(pos))
 	}
@@ -161,7 +144,7 @@ func TestStakePositionsShowLocksAndPendingOperator(t *testing.T) {
 	if !strings.Contains(p.OperatorNote, pend) || !strings.Contains(p.OperatorNote, "block 9000") {
 		t.Errorf("operator note %q", p.OperatorNote)
 	}
-	if got := StakePositions([]byte("Timeout"), 120, nil); len(got) != 0 {
+	if got := StakePositions([]byte("Timeout"), me, 120, nil); len(got) != 0 {
 		t.Fatalf("a timeout gave positions %+v", got)
 	}
 }
@@ -172,11 +155,12 @@ func TestStakePositionsShowLocksAndPendingOperator(t *testing.T) {
 func TestStakePositionsOperatorNoteOnlyFromVALSAndRangeChecked(t *testing.T) {
 	var me [common.AddressLength]byte
 	me[0] = 1
-	in := account.StakingAccount{StakedBalance: 10, Address: me, DelegatedAccount: common.GetDelegatedAccountAddress(4).ByteValue}
-	out := account.StakingAccount{StakedBalance: 10, Address: me} // delegated account 0: not one
-	reply := accsReply([]account.StakingAccount{in, out}, []int64{0, 0})
-
-	pos := StakePositions(reply, 1, map[int]OperatorInfo{9: {Operator: "aa"}})
+	in := account.StakingPosition{ID: 4, Entry: account.StakingEntry{Stake: 10}}
+	reply := account.EncodePositions([]account.StakingPosition{in})
+	if got := StakePositions(account.EncodePositions([]account.StakingPosition{in, {ID: 0}}), me, 1, nil); len(got) != 0 {
+		t.Fatal("invalid id accepted")
+	}
+	pos := StakePositions(reply, me, 1, map[int]OperatorInfo{9: {Operator: "aa"}})
 	if len(pos) != 1 || pos[0].DelegatedAccount != 4 {
 		t.Fatalf("positions %+v: want account 4 only", pos)
 	}
@@ -186,7 +170,7 @@ func TestStakePositionsOperatorNoteOnlyFromVALSAndRangeChecked(t *testing.T) {
 	if _, err := ParseVALS([]byte(`{"error":"failed to marshal validators"}`)); err == nil {
 		t.Fatal("an error reply parsed as VALS")
 	}
-	pos = StakePositions(reply, 1, map[int]OperatorInfo{4: {}})
+	pos = StakePositions(reply, me, 1, map[int]OperatorInfo{4: {}})
 	if len(pos) != 1 || pos[0].OperatorNote != "Operator: none." {
 		t.Fatalf("listed account without operator: %+v", pos)
 	}

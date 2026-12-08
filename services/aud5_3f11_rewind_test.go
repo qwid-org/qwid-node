@@ -22,6 +22,7 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	for h := int64(0); h <= 8; h++ {
 		account.AddTransactionsRecipient(addr, common.Hash{byte(h)})
 		account.AddTransactionsSender(addr, common.Hash{byte(h + 1)})
+		account.AppendStakingEvent(addr, account.StakingEvent{Kind: account.EventStake, ID: 2, Height: h, Amount: 10 + h})
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
 		require.NoError(t, account.StoreViewInputs(h))
@@ -38,4 +39,13 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	require.False(t, account.AccountStored(addr))
 	require.Equal(t, []common.Hash{{5}}, account.GetTxHistoryReceived(addr, 1))
 	require.NoError(t, blocks.VerifyStateCommit(5))
+	_, _, count := account.HistoryCounters(addr)
+	require.Equal(t, int64(5), count)
+	account.AppendStakingEvent(addr, account.StakingEvent{Kind: account.EventUnstake, ID: 2, Height: 6, Amount: 17})
+	events, seqs, next, err := account.ReadStakingEvents(addr, 0, 2)
+	require.NoError(t, err)
+	require.Equal(t, []int64{5, 4}, seqs)
+	require.Equal(t, int64(4), next)
+	require.Equal(t, account.EventUnstake, events[0].Kind)
+	require.Equal(t, account.EventStake, events[1].Kind)
 }

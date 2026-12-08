@@ -128,39 +128,21 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// stakingFromACCS totals the node's ACCS reply - a count, then one
-// length-prefixed (StakingAccount || locked int64) per delegated account the
-// address has a stake or rewards in. A malformed reply yields what parsed.
+// stakingFromACCS totals the positions on the account page.
 func stakingFromACCS(re []byte) (stake, rewards, locks float64, details []StakingDetail) {
 	details = []StakingDetail{}
-	if len(re) < 4 || bytes.Equal(re, []byte("Timeout")) {
+	positions, err := account.DecodePositions(re)
+	if err != nil {
 		return
 	}
-	count := int(common.GetInt32FromByte(re[:4]))
-	b := re[4:]
-	for j := 0; j < count; j++ {
-		blob, rest, err := common.BytesWithLenToBytes(b)
-		if err != nil {
-			break
-		}
-		b = rest
-		if len(blob) < 8 {
-			continue
-		}
-		var sa account.StakingAccount
-		if err := sa.Unmarshal(blob[:len(blob)-8]); err != nil {
-			continue
-		}
-		staked := account.Int64toFloat64(sa.StakedBalance)
-		rew := account.Int64toFloat64(sa.StakingRewards)
+	for _, p := range positions {
+		staked := account.Int64toFloat64(p.Entry.Stake)
+		rew := account.Int64toFloat64(p.Entry.Rewards + p.Accrued)
 		stake += staked
 		rewards += rew
-		locks += account.Int64toFloat64(common.GetInt64FromByte(blob[len(blob)-8:]))
-		if sa.StakedBalance > 0 || sa.StakingRewards > 0 {
-			a := common.Address{}
-			a.Init(sa.DelegatedAccount[:])
-			details = append(details, StakingDetail{DelegatedAddress: a.GetHex(), Staked: staked, Rewards: rew})
-		}
+		locks += account.Int64toFloat64(p.Locked)
+		da := common.GetDelegatedAccountAddress(int16(p.ID))
+		details = append(details, StakingDetail{DelegatedAddress: da.GetHex(), Staked: staked, Rewards: rew})
 	}
 	return
 }

@@ -122,7 +122,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		ops = nil
 	}
 	accs := clientrpc.Call(SignMessage(append([]byte("ACCS"), me.GetBytes()...)))
-	for _, p := range keyactions.StakePositions(accs, height, ops) {
+	for _, p := range keyactions.StakePositions(accs, me.ByteValue, height, ops) {
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)
