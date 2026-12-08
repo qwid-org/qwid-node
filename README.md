@@ -260,7 +260,7 @@ changes the handshake, so every node upgrades together):
   already changed the node's state and the reset to the previous block was
   refused; it never goes on from a half-applied state. Restart the node: it
   starts again from its last saved state. If the same stop repeats, stop the
-  node and run `go run ./cmd/checkEVMState`; exit 2 (corruption) means delete
+  node and run `go run ./cmd/checkState`; exit 2 (corruption) means delete
   the blockchain database (never the wallets) and resync.
 - **Start-up cleans the key registry.** Keys and scheme marks written for a
   block the node stopped before saving are undone when it starts again. If
@@ -847,3 +847,9 @@ consent.
   the account must wait until one of its registered keys works again.
 - Opening an account that never registered a key (Case 3) needs the old key:
   keep the phrase or the wallet file of every address that may receive funds.
+
+## Running a 3F-1 network
+
+Start all nodes from the same newly signed 3E+3F genesis using matching wallets, explorer and tools. Older databases require a fresh sync. Follow [the genesis procedure](docs/genesis-procedure.md). After the first day stop the node and run `go run ./cmd/checkState` to verify both roots and the undo journal. Exit 0 means the check passed, 1 means incomplete and 2 means corruption. Preserve wallets when restoring or rebuilding the blockchain database. `checkSupply` verifies retained heights and reports older heights as “not kept”.
+
+`PersistStateOrDie` commits native records (`NV`), tree nodes (`NT`) and historical view inputs (`NW`) alongside EVM state. `HistoricalView` reads retained inputs, and `HK` indexes local staking history. Withdrawable staking rewards include settled and accrued amounts. DEX liquidity is held in pool shares, with `DexMinimumLiquidity` of 1,000 permanently reserved on the first deposit. A liquidity withdrawal burns shares for the corresponding fractions of both reserves.

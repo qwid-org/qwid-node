@@ -434,3 +434,7 @@ genesis header's scheme bytes) are checked on `genesis/testdata/genesis-3e.json`
 an unsigned config of the 3E shape, and `TestShippedGenesisIs3E` checks the
 shipped file itself once it is a 3E config (it must decode, load and verify as
 signed).
+
+## Stage 3F
+
+The network owner regenerates the genesis for protocol `3F-1` and signs it once. The protocol version changes the ChainTag. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
