@@ -444,10 +444,10 @@ func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
 // been opened since it was pooled: it can never apply again (COORD-01).
 func addressRevealStale(tx transactionsDefinition.Transaction, height int64) bool {
 	sender := tx.GetSenderAddress()
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-	if !ok {
+	if !account.SenderKnown(sender.ByteValue, 0) {
 		return false // the block check judges it; an account may still appear
 	}
+	acc := account.GetAccount(sender.ByteValue, height-1)
 	err := transactionsDefinition.AddressOpeningRefusal(sender, acc, height-1)
 	if err == nil {
 		return false
@@ -500,11 +500,11 @@ const (
 // pool and the producer filter - like Verify.
 func heldPoolOf(tx transactionsDefinition.Transaction) int {
 	sender := tx.GetSenderAddress()
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	acc := account.GetAccount(sender.ByteValue, common.GetHeight())
 	if transactionsDefinition.OpensAccount(tx, pubkeys.NoHeightLimit) {
 		return heldNone
 	}
-	return transactionsDefinition.HeldPoolOf(tx, acc, ok)
+	return transactionsDefinition.HeldPoolOf(tx, acc)
 }
 
 // heldBlockState is what a block check knows of the multisig transactions and
@@ -557,11 +557,11 @@ func pendingMultiSigMain(hash common.Hash, st *heldBlockState, admission bool) (
 //     approval of it. Anyone could send approvals before, each a pool slot.
 func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) error {
 	sender := tx.GetSenderAddress()
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	acc := account.GetAccount(sender.ByteValue, common.GetHeight())
 	if heldPoolOf(tx) == heldNone {
 		return nil
 	}
-	hold := transactionsDefinition.RequiredHoldFee(tx, acc, ok)
+	hold := transactionsDefinition.RequiredHoldFee(tx, acc)
 	if !transactionsDefinition.PaysHoldFee(tx, hold) {
 		fee, _ := tx.CalcFee()
 		return fmt.Errorf("transaction %x is held in a pending pool and pays %d, needs %d (the minimum plus %d for holding)",
@@ -624,7 +624,7 @@ func takeHoldRefunds() int64 {
 // refundUnusedHold returns to a settled multisig transaction's sender the part
 // of its hold fee for the window it did not use - if it paid one.
 func refundUnusedHold(mainTx transactionsDefinition.Transaction, acc account.Account, height int64) {
-	hold := transactionsDefinition.RequiredHoldFee(mainTx, acc, true)
+	hold := transactionsDefinition.RequiredHoldFee(mainTx, acc)
 	if hold <= 0 || !transactionsDefinition.PaysHoldFee(mainTx, hold) {
 		return
 	}
@@ -815,11 +815,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 	} else {
 		n, err = account.IntDelegatedAccountFromAddress(addressRecipient)
 	}
-	releaseFrom := 0
-	if amount < 0 && err == nil && n > 0 && n < 512 {
-		releaseFrom = n % 256
-	}
-	if !account.SenderKnown(address.ByteValue, releaseFrom) {
+	if !account.SenderKnown(address.ByteValue, tx.StakeReleaseID()) {
 		logger.GetLogger().Println("no account found in check staking transaction: CheckStakingTransaction")
 		return false
 	}
@@ -929,15 +925,15 @@ func ProcessMultiSignAndEscrow(tx transactionsDefinition.Transaction, height int
 		return fmt.Errorf("a policy rides only on its own transaction")
 	}
 	if height == 0 {
-		acc := account.SetAccountByAddressBytes(d.Recipient.ByteValue[:])
-		if d.EscrowTransactionsDelay > 0 {
-			return acc.ModifyAccountToEscrow(d.EscrowTransactionsDelay)
-		}
-		signers := make([]common.Address, len(d.MultiSignAddresses))
-		for i, s := range d.MultiSignAddresses {
-			signers[i] = common.Address{ByteValue: s}
-		}
-		return acc.ModifyAccountToMultiSign(d.MultiSignNumber, signers)
+		return account.UpdateAccount(d.Recipient.ByteValue, 0, func(a *account.Account) error {
+			if a.PolicyInForce() {
+				return fmt.Errorf("genesis account %s already has a policy", d.Recipient.GetHex())
+			}
+			a.TransactionDelay = d.EscrowTransactionsDelay
+			a.MultiSignNumber = d.MultiSignNumber
+			a.MultiSignAddresses = d.MultiSignAddresses
+			return nil
+		})
 	}
 	// Defence in depth for QWID-2026-05: escrow/multisig policy only ever
 	// modifies the signer's own account. Verify enforces this at admission, but
@@ -946,7 +942,6 @@ func ProcessMultiSignAndEscrow(tx transactionsDefinition.Transaction, height int
 	if !bytes.Equal(d.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
 		return fmt.Errorf("escrow/multisig policy may only modify the sender's own account")
 	}
-	account.SetAccountByAddressBytes(d.Recipient.ByteValue[:])
 	return account.SetPendingPolicy(d.Recipient.ByteValue, d.EscrowTransactionsDelay, d.MultiSignNumber, d.MultiSignAddresses, height)
 }
 
@@ -1070,27 +1065,16 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 		}
 		if n >= 256 && n < 512 { // this is reward withdrawal transaction
 
-			accStaking := account.GetStakingAccountByAddressBytes(address.GetBytes(), n%256)
-			if !bytes.Equal(accStaking.Address[:], address.GetBytes()) {
-				return fmt.Errorf("no staking account found in check staking transaction (rewards): ProcessTransaction")
+			if amount >= 0 {
+				return fmt.Errorf("a reward withdrawal requires a negative amount")
 			}
-			if amount > 0 {
-				logger.GetLogger().Println("not implemented: ProcessTransaction")
-				//err := account.RewardStakerTransitional(accStaking.Address[:], amount, height, n%256)
-				//if err != nil {
-				//	return err
-				//}
-			} else if amount < 0 {
-				err := account.WithdrawReward(accStaking.Address, n%256, amount, height)
-				if err != nil {
-					return err
-				}
-				err = AddBalance(address.ByteValue, -fee-amount)
-				if err != nil {
-					return err
-				}
-			} else {
-				return fmt.Errorf("wrong amount in rewarding: ProcessTransaction")
+			err := account.WithdrawReward(address.ByteValue, n%256, amount, height)
+			if err != nil {
+				return err
+			}
+			err = AddBalance(address.ByteValue, -fee-amount)
+			if err != nil {
+				return err
 			}
 		}
 		if n >= 512 { // DEX operation - deduct gas fee from sender

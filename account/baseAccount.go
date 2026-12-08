@@ -62,7 +62,7 @@ type Account struct {
 	PolicyPendingHeight       int64                        `json:"policyPendingHeight,omitempty"`
 }
 
-func GetAccountByAddressBytes(address []byte) (Account, bool) {
+func getAccountByAddressBytes(address []byte) (Account, bool) {
 	AccountsRWMutex.RLock()
 	defer AccountsRWMutex.RUnlock()
 	addrb := [common.AddressLength]byte{}
@@ -75,7 +75,7 @@ func GetAccountByAddressBytes(address []byte) (Account, bool) {
 // account: it exists and has no policy IN FORCE. A pending policy does not
 // count - a newer one replaces it (stage 2C).
 func CanBeModifiedAccount(address []byte) bool {
-	acc, exist := GetAccountByAddressBytes(address)
+	acc, exist := getAccountByAddressBytes(address)
 	if exist {
 		return !acc.PolicyInForce()
 	} else {
@@ -129,8 +129,8 @@ func (a *Account) ModifyAccountToMultiSign(numApprovals uint8, addresses []commo
 	return nil
 }
 
-func SetAccountByAddressBytes(address []byte) Account {
-	account, exist := GetAccountByAddressBytes(address)
+func setAccountByAddressBytes(address []byte) Account {
+	account, exist := getAccountByAddressBytes(address)
 	if !exist {
 		logger.GetLogger().Println("no account found, will be created")
 		addrb := [common.AddressLength]byte{}

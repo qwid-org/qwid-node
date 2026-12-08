@@ -10,25 +10,25 @@ import (
 
 func TestRequiredHoldFee(t *testing.T) {
 	tx := Transaction{TxData: TxData{Recipient: common.EmptyAddress(), Amount: 5}}
-	if RequiredHoldFee(tx, account.Account{}, true) != 0 {
+	if RequiredHoldFee(tx, account.Account{}) != 0 {
 		t.Fatal("an ordinary account's transfer owes a hold fee")
 	}
 	escrow := account.Account{TransactionDelay: common.MaxTransactionDelay / 2}
-	if got := RequiredHoldFee(tx, escrow, true); got != common.HoldFee(common.MaxTransactionDelay/2) {
+	if got := RequiredHoldFee(tx, escrow); got != common.HoldFee(common.MaxTransactionDelay/2) {
 		t.Fatalf("escrow transfer owes %d", got)
 	}
 	ms := account.Account{MultiSignNumber: 2, MultiSignAddresses: make([][common.AddressLength]byte, 3)}
-	if got := RequiredHoldFee(tx, ms, true); got != 4*common.HoldFee(common.MaxTransactionInMultiSigPool) {
+	if got := RequiredHoldFee(tx, ms); got != 4*common.HoldFee(common.MaxTransactionInMultiSigPool) {
 		t.Fatalf("multisig transaction owes %d, want its slot and one per signer for the window", got)
 	}
 	approval := tx
 	approval.TxParam.MultiSignTx = common.Hash{1}
 	approval.TxData.Amount = 0
-	if RequiredHoldFee(approval, account.Account{}, true) != 0 {
+	if RequiredHoldFee(approval, account.Account{}) != 0 {
 		t.Fatal("an approval owes a hold fee - its transaction paid for it")
 	}
 	staking := Transaction{TxData: TxData{Recipient: common.GetDelegatedAccountAddress(1), Amount: 5}}
-	if RequiredHoldFee(staking, escrow, true) != 0 {
+	if RequiredHoldFee(staking, escrow) != 0 {
 		t.Fatal("a staking transaction of an escrow account is not held")
 	}
 }
@@ -138,5 +138,12 @@ func TestWalletHoldFeeForACommitmentChangeOfAKeyHolder(t *testing.T) {
 		if got := PaysHoldFee(tx, common.HeldTxFeePerWeek); got != c.wantHold {
 			t.Errorf("%s: pays the week's hold = %v, want %v", name, got, c.wantHold)
 		}
+	}
+}
+
+func TestApprovalFromDefaultAccountIsHeldAsMultisig(t *testing.T) {
+	tx := Transaction{TxParam: TxParam{MultiSignTx: common.Hash{1}}, TxData: TxData{Recipient: common.EmptyAddress()}}
+	if got := HeldPoolOf(tx, account.Account{}); got != HeldMultiSig {
+		t.Fatalf("approval from default account routed to pool %d", got)
 	}
 }

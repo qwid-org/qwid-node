@@ -65,7 +65,7 @@ func TestTwoWithdrawalsWithinRewardsAccepted(t *testing.T) {
 			t.Fatalf("applying a withdrawal within the rewards failed: %v", err)
 		}
 	}
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 1).StakingRewards; got != 0 {
+	if got := account.GetStakingEntry(1, k.addr.ByteValue).Rewards; got != 0 {
 		t.Fatalf("rewards left after withdrawing all of them: %d", got)
 	}
 }

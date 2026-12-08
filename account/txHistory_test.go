@@ -107,7 +107,7 @@ func TestMigrationMovesListsToIndex(t *testing.T) {
 		t.Fatalf("LoadAccounts: %v", err)
 	}
 
-	acc, ok := GetAccountByAddressBytes(addr[:])
+	acc, ok := getAccountByAddressBytes(addr[:])
 	if !ok {
 		t.Fatal("the account disappeared after migration")
 	}
@@ -132,7 +132,7 @@ func TestMigrationMovesListsToIndex(t *testing.T) {
 	if err := LoadAccounts(12); err != nil {
 		t.Fatalf("LoadAccounts(12): %v", err)
 	}
-	acc, _ = GetAccountByAddressBytes(addr[:])
+	acc, _ = getAccountByAddressBytes(addr[:])
 	if acc.SentCount != 3 || len(GetTxHistorySent(addr, 0)) != 3 {
 		t.Fatal("historia zgubiona po ponownym zapisie odchudzonego snapshotu")
 	}

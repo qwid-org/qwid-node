@@ -51,7 +51,8 @@ func testAddress(marker byte) common.Address {
 
 func balanceOf(t *testing.T, a common.Address) int64 {
 	t.Helper()
-	acc, ok := account.GetAccountByAddressBytes(a.GetBytes())
+	acc := account.GetAccount(a.ByteValue, 0)
+	ok := account.AccountStored(a.ByteValue)
 	if !ok {
 		return 0
 	}

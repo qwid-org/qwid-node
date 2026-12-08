@@ -79,8 +79,8 @@ func identityUnopened(identity common.Address, asOf int64) (bool, error) {
 	if !errors.Is(err, pubkeys.ErrKeyNotFound) {
 		return false, err
 	}
-	acc, ok := account.GetAccountByAddressBytes(identity.GetBytes())
-	return !ok || !acc.HasCommitments(), nil
+	acc := account.GetAccount(identity.ByteValue, recoveryHeight(asOf))
+	return !acc.HasCommitments(), nil
 }
 
 // OpensAccount reports whether tx is the opening registration of its sender
@@ -130,8 +130,7 @@ func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, 
 	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
-	if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok &&
-		(acc.TransactionDelay > 0 || acc.MultiSignNumber > 0) && len(opt) != common.AddressLength {
+	if account.GetAccount(sender.ByteValue, recoveryHeight(asOf)).PolicyInForce() && len(opt) != common.AddressLength {
 		return fmt.Errorf("an opening of an escrow or multisig account carries its partner only (%d bytes, got %d); "+
 			"set the recovery commitment afterwards with a commitment change", common.AddressLength, len(opt))
 	}
@@ -311,11 +310,10 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 	} else if bound {
 		return common.Address{}, account.Account{}, fmt.Errorf("revealed key %s is bound to another identity", pkAddr.GetHex())
 	}
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-	if !ok {
+	if !account.SenderKnown(sender.ByteValue, 0) {
 		return common.Address{}, account.Account{}, fmt.Errorf("%w %s", ErrRevealNoAccount, sender.GetHex())
 	}
-	return pkAddr, acc, nil
+	return pkAddr, account.GetAccount(sender.ByteValue, recoveryHeight(asOf)), nil
 }
 
 // ErrRevealBindImmature: the reveal's bind exists but is younger than
@@ -572,11 +570,10 @@ func AddressOpeningRefusal(sender common.Address, acc account.Account, asOf int6
 // primary and a spare key registered (validators keep the latter: they must
 // sign at once when the primary is paused).
 func hasSpareCover(identity common.Address, asOf int64) bool {
-	if acc, ok := account.GetAccountByAddressBytes(identity.GetBytes()); ok {
-		var zero [common.AddressLength]byte
-		if acc.SpareCommit != zero || acc.SparePendingCommit != zero {
-			return true
-		}
+	acc := account.GetAccount(identity.ByteValue, recoveryHeight(asOf))
+	var zero [common.AddressLength]byte
+	if acc.SpareCommit != zero || acc.SparePendingCommit != zero {
+		return true
 	}
 	has, err := pubkeys.HasOperatorKeysAsOf(identity, asOf)
 	RaiseRegistryFault(err)
@@ -592,10 +589,7 @@ func IsCommittedSpare(identity, keyAddr common.Address, asOf int64) bool {
 }
 
 func isCommittedSpare(identity, keyAddr common.Address, asOf int64) bool {
-	acc, ok := account.GetAccountByAddressBytes(identity.GetBytes())
-	if !ok {
-		return false
-	}
+	acc := account.GetAccount(identity.ByteValue, recoveryHeight(asOf))
 	spare := acc.EffectiveSpareCommit(recoveryHeight(asOf))
 	var zero [common.AddressLength]byte
 	return spare != zero && spare == keyAddr.ByteValue

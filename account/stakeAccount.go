@@ -91,7 +91,7 @@ func GetLockedAmount(accb []byte, height int64, delegatedAccount int) (int64, er
 	if len(accb) != common.AddressLength {
 		return 0, fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
-	acc := GetStakingAccountByAddressBytes(accb, delegatedAccount)
+	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
 	return acc.lockedTotal(height), nil
 }
 
@@ -237,7 +237,7 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 	if len(accb) != common.AddressLength {
 		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
-	acc := GetStakingAccountByAddressBytes(accb, delegatedAccount)
+	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
 	if !bytes.Equal(acc.Address[:], accb) {
 		copy(acc.Address[:], accb)
 	}
@@ -566,7 +566,7 @@ func StakeChangeRefusal(staker [20]byte, n int, amount, height int64) error {
 	if amount == 0 {
 		return fmt.Errorf("a staking transaction needs an amount")
 	}
-	acc := GetStakingAccountByAddressBytes(accb, n)
+	acc := getStakingAccountByAddressBytes(accb, n)
 	if amount > 0 {
 		return stakePacingRefusal(acc, height)
 	}
@@ -666,7 +666,7 @@ func MaturityWindowDeposits(sa StakingAccount, height, window int64) []HeightAmo
 
 func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64) error {
 	accb := staker[:]
-	acc := GetStakingAccountByAddressBytes(accb, delegatedAccount)
+	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in unstaking account")
 	}
@@ -723,7 +723,7 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 	if len(accb) != common.AddressLength {
 		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
 	}
-	acc := GetStakingAccountByAddressBytes(accb, delegatedAccount)
+	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in rewarding account")
 	}
@@ -756,7 +756,7 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 
 func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64) error {
 	accb := staker[:]
-	acc := GetStakingAccountByAddressBytes(accb, delegatedAccount)
+	acc := getStakingAccountByAddressBytes(accb, delegatedAccount)
 	if !bytes.Equal(acc.Address[:], accb) {
 		return fmt.Errorf("no account present in withdraw rewarding")
 	}
@@ -1004,13 +1004,13 @@ func ClearRandCommit(n int) {
 	StakingAccounts[n].RandCommitHeight = 0
 }
 
-// GetStakedInDelegatedAccount returns the staking accounts of n, the total
+// getStakedInDelegatedAccount returns the staking accounts of n, the total
 // staked balance (exact int64, previously float64 which lost precision above
 // 2^53 in reward math - AC-H5/AC-M9), and the operator of n for the block at
 // height (OperatorAt; zero address: none) with its own staked balance, which
 // may be 0 - an operator that left keeps operating until its change takes
 // effect (stage 2C).
-func GetStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account) {
+func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account) {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
 	newAccount := func(address [common.AddressLength]byte, balance int64) Account {
@@ -1035,9 +1035,9 @@ func GetStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 	return accs, sum, newAccount(op, StakingAccounts[n].AllStakingAccounts[op].StakedBalance)
 }
 
-// StakedInDelegatedAccount is the total staked in delegated account n, for
+// stakedInDelegatedAccount is the total staked in delegated account n, for
 // readers that weigh by stake and need no operator (price weight).
-func StakedInDelegatedAccount(n int) int64 {
+func stakedInDelegatedAccount(n int) int64 {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
 	if n < 0 || n >= len(StakingAccounts) {

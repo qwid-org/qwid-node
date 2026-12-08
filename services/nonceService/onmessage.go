@@ -553,7 +553,7 @@ func liveAdoption(ts, now int64) (wait int64, adopt bool) {
 // for its height in all three.
 func saveValidatorNonce(transaction transactionsDefinition.Transaction, txDelAcc common.Address, n int, nonceHeight int64, replace bool) {
 	optData := transaction.TxData.OptData[8+common.HashLength:]
-	stakedInDelAccInt := account.StakedInDelegatedAccount(n)
+	stakedInDelAccInt := account.GetDelegated(n).Total
 	price := common.GetInt64FromByte(optData[:8])
 
 	savePrice, saveProof := oracles.SavePriceOracle, oracles.SaveOracleProof

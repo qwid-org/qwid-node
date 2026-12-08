@@ -23,7 +23,7 @@ func TestThirdPartyLockedStakeDoesNotDelayOwner(t *testing.T) {
 	if err := StakeLockedFor(owner, payer.ByteValue, 1, amount, amount, MinLockRelease(amount), 120, 2, 1); err != nil {
 		t.Fatal(err)
 	}
-	acc := GetStakingAccountByAddressBytes(owner[:], 1)
+	acc := getStakingAccountByAddressBytes(owner[:], 1)
 	if acc.LastStakeHeight != 100 {
 		t.Fatalf("a third party moved LastStakeHeight to %d", acc.LastStakeHeight)
 	}

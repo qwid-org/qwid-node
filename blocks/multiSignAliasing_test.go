@@ -88,7 +88,8 @@ func TestMultiSignSettlementDoesNotMutateSignerList(t *testing.T) {
 		t.Fatalf("settlement returned an error: %v", err)
 	}
 
-	acc, ok := account.GetAccountByAddressBytes(owner.GetBytes())
+	acc := account.GetAccount(owner.ByteValue, 0)
+	ok := account.AccountStored(owner.ByteValue)
 	if !ok {
 		t.Fatal("owner account vanished")
 	}

@@ -333,7 +333,7 @@ func TestAbsentVersusZeroToday(t *testing.T) {
 	o := newOpeningIdentity(t)
 	opening := o.opening(t, o.k1, true, o.k2.addr, nil, 31)
 	account.ResetStateForTest()
-	if transactionsDefinition.HeldPoolOf(opening, account.Account{}, false) != transactionsDefinition.HeldNone || !transactionsDefinition.OpensAccount(opening, 99) {
+	if transactionsDefinition.HeldPoolOf(opening, account.Account{}) != transactionsDefinition.HeldNone || !transactionsDefinition.OpensAccount(opening, 99) {
 		t.Fatal("opening an absent identity must be unheld")
 	}
 	if account.Unstake(o.id.ByteValue, 1, -1, 100, 1000) == nil || account.WithdrawReward(o.id.ByteValue, 1, -1, 100) == nil {

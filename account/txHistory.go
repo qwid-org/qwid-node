@@ -64,7 +64,7 @@ func readTxHistory(prefix [2]byte, address [common.AddressLength]byte, from, to 
 // GetTxHistorySent returns the account's most recent lastN sent-transaction
 // hashes, oldest first (all of them when lastN <= 0).
 func GetTxHistorySent(address [common.AddressLength]byte, lastN int64) []common.Hash {
-	acc, ok := GetAccountByAddressBytes(address[:])
+	acc, ok := getAccountByAddressBytes(address[:])
 	if !ok {
 		return nil
 	}
@@ -78,7 +78,7 @@ func GetTxHistorySent(address [common.AddressLength]byte, lastN int64) []common.
 // GetTxHistoryReceived returns the account's most recent lastN
 // received-transaction hashes, oldest first (all of them when lastN <= 0).
 func GetTxHistoryReceived(address [common.AddressLength]byte, lastN int64) []common.Hash {
-	acc, ok := GetAccountByAddressBytes(address[:])
+	acc, ok := getAccountByAddressBytes(address[:])
 	if !ok {
 		return nil
 	}

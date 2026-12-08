@@ -30,7 +30,7 @@ func lockVoidFixture(t *testing.T) (o, p common.Address) {
 }
 
 func stakingOf(a common.Address, n int) StakingAccount {
-	return GetStakingAccountByAddressBytes(a.GetBytes(), n)
+	return getStakingAccountByAddressBytes(a.GetBytes(), n)
 }
 
 func TestVoidLocksReturnsThirdPartyRemainderToSender(t *testing.T) {
@@ -250,7 +250,7 @@ func TestVoidLocksConservesSupply(t *testing.T) {
 	for _, e := range AllStakingEntriesForTest(9) {
 		sum += e.Stake
 	}
-	if got := StakedInDelegatedAccount(9); got != sum {
+	if got := stakedInDelegatedAccount(9); got != sum {
 		t.Fatalf("account total %d, entries %d", got, sum)
 	}
 }

@@ -51,7 +51,7 @@ func TestQWID05_PolicyOnlyModifiesSendersOwnAccount(t *testing.T) {
 	if err := ProcessMultiSignAndEscrow(policyTx(attacker, victim, 60480, 0), 100); err == nil {
 		t.Fatal("a third party imposed an escrow delay on another account (QWID-2026-05)")
 	}
-	if acc, ok := account.GetAccountByAddressBytes(victim.GetBytes()); ok && (acc.PolicyInForce() || acc.HasPendingPolicy()) {
+	if acc := account.GetAccount(victim.ByteValue, 0); acc.PolicyInForce() || acc.HasPendingPolicy() {
 		t.Fatalf("the victim account was given a policy despite the rejection: delay=%d multisig=%d (QWID-2026-05)",
 			acc.TransactionDelay, acc.MultiSignNumber)
 	}

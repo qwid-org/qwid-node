@@ -34,7 +34,7 @@ func TestOperatorStakeNeedsOnlyTheAttesterMinimum(t *testing.T) {
 	if ok, err := stake(1, true); !ok || err != nil {
 		t.Fatalf("an operator stake at the attester minimum was refused: check=%v apply=%v", ok, err)
 	}
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 200).StakedBalance; got != amount {
+	if got := account.GetStakingEntry(200, k.addr.ByteValue).Stake; got != amount {
 		t.Fatalf("staked %d, want %d", got, amount)
 	}
 	if ok, err := stake(2, false); ok || err == nil {

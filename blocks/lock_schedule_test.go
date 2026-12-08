@@ -83,11 +83,11 @@ func TestBlockCheckRefusesALockWithoutSchedule(t *testing.T) {
 
 func lockOf(t *testing.T, owner common.Address, i int) (common.Address, byte) {
 	t.Helper()
-	sa := account.GetStakingAccountByAddressBytes(owner.GetBytes(), 1)
-	if len(sa.LockSender) <= i || len(sa.LockSlots) <= i {
-		t.Fatalf("%s has %d lock records, want more than %d", owner.GetHex(), len(sa.LockSender), i)
+	sa := account.GetStakingEntry(1, owner.ByteValue)
+	if len(sa.Locks) <= i {
+		t.Fatalf("%s has %d lock records, want more than %d", owner.GetHex(), len(sa.Locks), i)
 	}
-	return sa.LockSender[i], sa.LockSlots[i]
+	return common.Address{ByteValue: sa.Locks[i].Sender}, sa.Locks[i].Slots
 }
 
 // The mask is the slot of the transaction's signature together with what its
@@ -160,7 +160,7 @@ func TestGenesisTransactionLockBelongsToTheStaker(t *testing.T) {
 	if sender, slots := lockOf(t, staker, 0); sender.ByteValue != staker.ByteValue || slots != pubkeys.NotVoidable {
 		t.Fatalf("genesis lock recorded %s / %d, want the staker / 0", sender.GetHex(), slots)
 	}
-	sa := account.GetStakingAccountByAddressBytes(staker.GetBytes(), 1)
+	sa := account.GetStakingEntry(1, staker.ByteValue)
 	if got := sa.OwnStake(0); got != amount {
 		t.Fatalf("OwnStake of a genesis lock = %d, want %d", got, amount)
 	}

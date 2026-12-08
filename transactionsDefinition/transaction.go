@@ -1107,7 +1107,7 @@ func (tx *Transaction) policyRefusal(kind txKind) error {
 		return fmt.Errorf("a policy rides on no recovery transaction or contract deployment")
 	}
 	if kind == txKindGenesis {
-		if acc, ok := account.GetAccountByAddressBytes(d.Recipient.GetBytes()); ok && acc.PolicyInForce() {
+		if account.GetAccount(d.Recipient.ByteValue, 0).PolicyInForce() {
 			return fmt.Errorf("genesis account %s already has a policy", d.Recipient.GetHex())
 		}
 		return nil

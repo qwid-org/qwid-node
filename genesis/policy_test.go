@@ -45,7 +45,8 @@ func TestGenesisPolicyMakesTheRecipientEscrowFromHeightZero(t *testing.T) {
 	if _, err := blocks.ProcessBlockTransfers(bl, bl, blocks.GenesisSettlement(account.GetReward(common.InitSupply)), trie); err != nil {
 		t.Fatal(err)
 	}
-	acc, ok := account.GetAccountByAddressBytes(hot.GetBytes())
+	acc := account.GetAccount(hot.ByteValue, 0)
+	ok := account.AccountStored(hot.ByteValue)
 	if !ok || acc.TransactionDelay != 17280 || acc.HasPendingPolicy() || acc.Balance != 1_000 {
 		t.Fatalf("genesis recipient: %+v", acc)
 	}

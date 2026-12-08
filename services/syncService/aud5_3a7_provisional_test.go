@@ -353,7 +353,7 @@ func TestBatchKeyRegistrationBodyStaysAndApplies(t *testing.T) {
 		t.Fatal("the rewind left K registered: the body would verify")
 	}
 
-	_, opened := account.GetAccountByAddressBytes(id.GetBytes())
+	opened := account.AccountStored(id.ByteValue)
 
 	if opened {
 		t.Fatal("the rewind left I funded")

@@ -133,7 +133,7 @@ func TestLocksRecordSenderAndSlots(t *testing.T) {
 	if err := StakeLocked(owner, 4, amount, amount, amount, 130, 3, false, 1); err != nil {
 		t.Fatalf("own lock: %v", err)
 	}
-	acc := GetStakingAccountByAddressBytes(owner[:], 4)
+	acc := getStakingAccountByAddressBytes(owner[:], 4)
 	if len(acc.LockSender) != 2 || len(acc.LockSlots) != 2 {
 		t.Fatalf("lock records %d senders, %d masks; want 2, 2", len(acc.LockSender), len(acc.LockSlots))
 	}
@@ -178,7 +178,7 @@ func TestUnstakeKeepsLockRecordsParallel(t *testing.T) {
 	if err := Unstake(owner, 22, -10, h, h); err != nil {
 		t.Fatal(err)
 	}
-	res := GetStakingAccountByAddressBytes(owner[:], 22)
+	res := getStakingAccountByAddressBytes(owner[:], 22)
 	if len(res.LockedAmount) != 1 || len(res.LockSender) != 1 || len(res.LockSlots) != 1 {
 		t.Fatalf("slices after unstake: %d amounts, %d senders, %d masks", len(res.LockedAmount), len(res.LockSender), len(res.LockSlots))
 	}

@@ -26,7 +26,7 @@ func TestNoAttestationSettlementMintsTheProducerShare(t *testing.T) {
 }
 
 func stakedBalanceRewards(n int, a common.Address) int64 {
-	return account.GetStakingAccountByAddressBytes(a.GetBytes(), n).StakingRewards
+	return account.GetStakingEntry(n, a.ByteValue).Rewards
 }
 
 // Each counting attestation's pay goes into its account, pro rata to that

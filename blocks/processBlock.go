@@ -183,9 +183,11 @@ func producerOperatorRefusal(newBlock Block) error {
 		return fmt.Errorf("wrong delegated account")
 	}
 	opAccBlockAddr := newBlock.GetHeader().OperatorAccount
-	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n, newBlock.GetHeader().Height); sumStaked < common.MinStakingForNode || opAcc.Address == ([common.AddressLength]byte{}) || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
+	sumStaked := account.GetDelegated(n).Total
+	operator := account.OperatorAt(n, newBlock.GetHeader().Height).ByteValue
+	if sumStaked < common.MinStakingForNode || operator == ([common.AddressLength]byte{}) || operator != opAccBlockAddr.ByteValue {
 		return fmt.Errorf("not enough staked coins to be a node or not valid operational account %v %v %x %x",
-			sumStaked, common.MinStakingForNode, opAcc.Address[:5], opAccBlockAddr.GetBytes()[:5])
+			sumStaked, common.MinStakingForNode, operator[:5], opAccBlockAddr.GetBytes()[:5])
 	}
 	return nil
 }
@@ -1103,12 +1105,8 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				continue
 			}
 		}
-		releaseFrom := 0
-		if amount < 0 && err == nil && n > 0 && n < 512 {
-			releaseFrom = n % 256
-		}
 		acc := account.GetAccount(address.ByteValue, lastBlock.GetHeader().Height)
-		if !account.SenderKnown(address.ByteValue, releaseFrom) || acc.Address != address.ByteValue {
+		if !account.SenderKnown(address.ByteValue, poolTx.StakeReleaseID()) || acc.Address != address.ByteValue {
 			// Sender account does not exist: drop+ban and keep scanning so the
 			// whole flood is purged in one pass (see badTxErr).
 			*bad = append(*bad, poolTx.Hash.GetBytes())
@@ -1777,11 +1775,16 @@ func distributeReward(n int, amount int64, operator [common.AddressLength]byte, 
 	if amount <= 0 && !recordZero {
 		return 0, nil
 	}
-	staked, sum, _ := account.GetStakedInDelegatedAccount(n, height)
-	if sum <= 0 {
-		return amount, nil
+	staked := account.ScanStakers(n, [20]byte{}, math.MaxInt)
+	var sum int64
+	operatorPresent := false
+	for _, entry := range staked {
+		sum += entry.Stake
+		if entry.Staker == operator {
+			operatorPresent = true
+		}
 	}
-	if op := account.GetStakingAccountByAddressBytes(operator[:], n); !bytes.Equal(op.Address[:], operator[:]) {
+	if sum <= 0 || !operatorPresent {
 		return amount, nil
 	}
 	pay := func(a []byte, r int64) error {
@@ -1798,11 +1801,11 @@ func distributeReward(n int, amount int64, operator [common.AddressLength]byte, 
 	bigReward := big.NewInt(rest)
 	bigSum := big.NewInt(sum)
 	for _, acc := range staked {
-		if acc.Balance <= 0 {
+		if acc.Stake <= 0 {
 			continue
 		}
-		userReward := new(big.Int).Div(new(big.Int).Mul(bigReward, big.NewInt(acc.Balance)), bigSum).Int64()
-		if err := pay(acc.Address[:], userReward); err != nil {
+		userReward := new(big.Int).Div(new(big.Int).Mul(bigReward, big.NewInt(acc.Stake)), bigSum).Int64()
+		if err := pay(acc.Staker[:], userReward); err != nil {
 			return 0, err
 		}
 		rest -= userReward

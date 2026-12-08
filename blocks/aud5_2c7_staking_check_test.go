@@ -72,10 +72,10 @@ func TestStakeAndUnstakeInTwoDelegatedAccountsInOneBlock(t *testing.T) {
 		t.Fatalf("the producer filter kept %d of the two operations on two delegated accounts", len(kept))
 	}
 	applyAll(t, stake, unstake)
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 1).StakedBalance; got != 2*common.MinStakingUser {
+	if got := account.GetStakingEntry(1, k.addr.ByteValue).Stake; got != 2*common.MinStakingUser {
 		t.Errorf("account 1 holds %d, want %d", got, 2*common.MinStakingUser)
 	}
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 2).StakedBalance; got != 0 {
+	if got := account.GetStakingEntry(2, k.addr.ByteValue).Stake; got != 0 {
 		t.Errorf("account 2 holds %d, want 0", got)
 	}
 }
@@ -183,7 +183,7 @@ func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
 		t.Fatalf("an unstake judged without the lock paid into the same entry earlier in the block: %v", err)
 	}
 	applyAll(t, lock, unstake)
-	if got := account.GetStakingAccountByAddressBytes(y.addr.GetBytes(), 1).StakedBalance; got != common.MinStakingUser*3/2 {
+	if got := account.GetStakingEntry(1, y.addr.ByteValue).Stake; got != common.MinStakingUser*3/2 {
 		t.Errorf("Y holds %d, want %d", got, common.MinStakingUser*3/2)
 	}
 }
@@ -315,7 +315,7 @@ func TestLockCreatingTheEntryThenTheOwnersStake(t *testing.T) {
 		t.Fatalf("the producer filter kept %d of the lock and the owner's stake", len(kept))
 	}
 	applyAll(t, lock, stake)
-	if got := account.GetStakingAccountByAddressBytes(y.addr.GetBytes(), 1).StakedBalance; got != 2*common.MinStakingUser {
+	if got := account.GetStakingEntry(1, y.addr.ByteValue).Stake; got != 2*common.MinStakingUser {
 		t.Errorf("Y holds %d, want %d", got, 2*common.MinStakingUser)
 	}
 }

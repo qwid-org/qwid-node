@@ -190,10 +190,10 @@ func TestVouchedRegistrationIsFeeOnly(t *testing.T) {
 		{Address: owner.addr.ByteValue, Balance: 1_000_000_000, TransactionDelay: 60480},
 		{Address: owner.addr.ByteValue, Balance: 1_000_000_000, MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{testAddress(0x01).ByteValue}},
 	} {
-		if got := transactionsDefinition.HeldPoolOf(tx, acc, true); got != transactionsDefinition.HeldNone {
+		if got := transactionsDefinition.HeldPoolOf(tx, acc); got != transactionsDefinition.HeldNone {
 			t.Fatalf("a vouched registration would be held (pool %d)", got)
 		}
-		if hold := transactionsDefinition.RequiredHoldFee(tx, acc, true); hold != 0 {
+		if hold := transactionsDefinition.RequiredHoldFee(tx, acc); hold != 0 {
 			t.Fatalf("a vouched registration owes a hold fee of %d", hold)
 		}
 	}
@@ -212,7 +212,7 @@ func TestVouchedRegistrationIsFeeOnly(t *testing.T) {
 	if got := balanceOf(t, owner.addr); got != before-fee {
 		t.Fatalf("balance %d after a vouched registration, want %d (fee only)", got, before-fee)
 	}
-	if _, ok := account.GetAccountByAddressBytes(common.KeyRegisterAddress.GetBytes()); ok {
+	if account.AccountStored(common.KeyRegisterAddress.ByteValue) {
 		t.Fatal("a vouched registration created an account at the key-register address")
 	}
 	if transactionsPool.PoolTxEscrow.NumberOfTransactions() != heldBefore {

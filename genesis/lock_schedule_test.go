@@ -45,12 +45,15 @@ func TestGenesisRefusesLocksOutsideTheSchedule(t *testing.T) {
 // own stake.
 func TestGenesisStakingLockBelongsToTheStaker(t *testing.T) {
 	addr := [common.AddressLength]byte{0x71}
-	del := [common.AddressLength]byte{0x01}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	amount := int64(1e15)
-	sa := genesisStakingAccount(GenesisStaking{Amount: amount, LockedAmount: amount, ReleasedPerBlock: account.MinLockRelease(amount)},
-		addr, del, 1, nil)
-	if len(sa.LockSender) != 1 || sa.LockSender[0].ByteValue != addr || len(sa.LockSlots) != 1 || sa.LockSlots[0] != 0 {
-		t.Fatalf("genesis lock records %v / %v", sa.LockSender, sa.LockSlots)
+	if err := account.SetGenesisStake(addr, 1, amount, amount, account.MinLockRelease(amount), 1, false); err != nil {
+		t.Fatal(err)
+	}
+	sa := account.GetStakingEntry(1, addr)
+	if len(sa.Locks) != 1 || sa.Locks[0].Sender != addr || sa.Locks[0].Slots != 0 {
+		t.Fatalf("genesis locks %+v", sa.Locks)
 	}
 	if got := sa.OwnStake(1); got != amount {
 		t.Fatalf("OwnStake = %d, want %d", got, amount)

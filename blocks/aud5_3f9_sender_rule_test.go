@@ -18,7 +18,7 @@ func TestSenderKnownIsTodaysRule(t *testing.T) {
 		if i%3 == 0 {
 			account.SetStakingEntryForTest(7, account.StakingEntry{Staker: a.ByteValue, Stake: 50})
 		}
-		_, stored := account.GetAccountByAddressBytes(a.GetBytes())
+		stored := account.AccountStored(a.ByteValue)
 		if stored != (i%2 == 0) || account.SenderKnown(a.ByteValue, 0) != stored || account.SenderKnown(a.ByteValue, 7) != stored {
 			t.Fatalf("address %d: stored %v", i, stored)
 		}

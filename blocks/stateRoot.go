@@ -81,12 +81,10 @@ func computeStateRootWithEVMRoot(parentHeight int64, evmRoot common.Hash, dump i
 // writeNativeSections writes the accounts, staking and DEX sections.
 func writeNativeSections(w rootWriter, parentHeight int64) {
 	w.section("accounts")
-	account.AccountsRWMutex.RLock()
-	accs := account.Accounts.AllAccounts
+	accs := account.RootAccounts()
 	w.i64(int64(len(accs)))
-	for _, k := range sortedAddrKeys(accs) {
-		a := accs[k]
-		w.bytes(k[:])
+	for _, a := range accs {
+		w.bytes(a.Address[:])
 		w.i64(a.Balance)
 		w.i64(a.TransactionDelay)
 		w.i64(int64(a.MultiSignNumber))
@@ -110,51 +108,34 @@ func writeNativeSections(w rootWriter, parentHeight int64) {
 		w.i64(a.PolicyPendingHeight)
 	}
 	w.section("recovery-binds")
-	binds := account.Accounts.RecoveryBinds
+	keys, binds := account.RootRecoveryBinds()
 	w.i64(int64(len(binds)))
-	for _, k := range account.SortRecoveryBindKeys(binds) {
-		b := binds[k]
+	for i, k := range keys {
+		b := binds[i]
 		w.bytes(k[:])
 		w.bytes(b.Identity[:])
 		w.bytes(b.Payload[:])
 		w.i64(b.Height)
 	}
-	account.AccountsRWMutex.RUnlock()
 
 	w.section("staking")
-	account.StakingRWMutex.RLock()
-	nonEmpty := 0
-	for id := range account.StakingAccounts {
-		if len(account.StakingAccounts[id].AllStakingAccounts) > 0 {
-			nonEmpty++
-		}
-	}
-	w.i64(int64(nonEmpty))
-	for id := range account.StakingAccounts {
-		all := account.StakingAccounts[id].AllStakingAccounts
-		// An account without entries is skipped with its account-level
-		// fields: entries are never deleted (an unstake to zero keeps its
-		// entry), so it is an account nobody ever staked in, whose
-		// operator, pending change and RANDAO commitment are zero by
-		// construction.
-		if len(all) == 0 {
-			continue
-		}
-		w.i64(int64(id))
+	groups := account.RootStaking()
+	w.i64(int64(len(groups)))
+	for _, group := range groups {
+		w.i64(int64(group.ID))
 		// M9: the tie-break of equal delegated totals (IsTop128StakingNode).
-		w.i64(account.StakingAccounts[id].StakeChangedAt)
+		w.i64(group.Record.StakeChangedAt)
 		// Stage 2C (GOV-02): the stored operator and its recorded change,
 		// fixed-size fields.
-		w.bytes(account.StakingAccounts[id].Operator[:])
-		w.bytes(account.StakingAccounts[id].PendingOperator[:])
-		w.i64(account.StakingAccounts[id].PendingSince)
+		w.bytes(group.Record.Operator[:])
+		w.bytes(group.Record.PendingOperator[:])
+		w.i64(group.Record.PendingSince)
 		// Stage 2C (GOV-03): the account's RANDAO commitment.
-		w.bytes(account.StakingAccounts[id].RandCommit[:])
-		w.i64(account.StakingAccounts[id].RandCommitHeight)
-		w.i64(int64(len(all)))
-		for _, k := range sortedAddrKeys(all) {
-			sa := all[k]
-			w.bytes(k[:])
+		w.bytes(group.Record.RandCommit[:])
+		w.i64(group.Record.RandCommitHeight)
+		w.i64(int64(len(group.Entries)))
+		for _, sa := range group.Entries {
+			w.bytes(sa.Address[:])
 			w.i64(sa.StakedBalance)
 			w.i64(sa.StakingRewards)
 			w.i64s(sa.LockedAmount)
@@ -181,15 +162,13 @@ func writeNativeSections(w rootWriter, parentHeight int64) {
 			}
 		}
 	}
-	account.StakingRWMutex.RUnlock()
 
 	w.section("dex")
-	account.DexRWMutex.RLock()
-	dex := account.DexAccounts.AllDexAccounts
-	w.i64(int64(len(dex)))
-	for _, k := range sortedAddrKeys(dex) {
-		d := dex[k]
-		w.bytes(k[:])
+	pools := account.RootDex()
+	w.i64(int64(len(pools)))
+	for _, pool := range pools {
+		d := pool.Pool
+		w.bytes(pool.Token[:])
 		w.i64(d.CoinPool)
 		w.i64(d.TokenPool)
 		w.i64(d.TokenPrice)
@@ -200,8 +179,6 @@ func writeNativeSections(w rootWriter, parentHeight int64) {
 			w.i64(d.Balances[owner].TokenBalance)
 		}
 	}
-	account.DexRWMutex.RUnlock()
-
 }
 
 // ErrStateRootMismatch is VerifyStateRoot's answer for a block whose declared

@@ -66,7 +66,7 @@ func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
 	const brk = int64(1000)
 	o, p, q := lockVoidChain(t, brk)
 	before := supplyNow()
-	stakedBefore := account.StakedInDelegatedAccount(1)
+	stakedBefore := account.GetDelegated(1).Total
 	pause, parent := pauseOf(t, brk)
 	endOfBlockMaintenance(pause, parent)
 
@@ -82,12 +82,12 @@ func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
 	if got := balanceOf(t, q); got != wantQ {
 		t.Fatalf("q got %d back, want %d", got, wantQ)
 	}
-	if got := account.StakedInDelegatedAccount(1); got != stakedBefore-wantP-wantQ {
+	if got := account.GetDelegated(1).Total; got != stakedBefore-wantP-wantQ {
 		t.Fatalf("account total %d, want %d", got, stakedBefore-wantP-wantQ)
 	}
-	sa := account.GetStakingAccountByAddressBytes(o.GetBytes(), 1)
-	if len(sa.LockedAmount) != 1 || sa.LockSenderOf(0) != p.ByteValue || sa.LockSlotsOf(0) != 2 {
-		t.Fatalf("locks left %+v / %+v, want only p's slot-2 lock", sa.LockedAmount, sa.LockSlots)
+	sa := account.GetStakingEntry(1, o.ByteValue)
+	if len(sa.Locks) != 1 || sa.Locks[0].Sender != p.ByteValue || sa.Locks[0].Slots != 2 {
+		t.Fatalf("locks left %+v, want only p's slot-2 lock", sa.Locks)
 	}
 	changedAt := account.GetDelegated(1).StakeChangedAt
 	if got := changedAt; got != pause.GetBlockTimeStamp() {

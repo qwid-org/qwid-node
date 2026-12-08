@@ -41,7 +41,7 @@ func (r *dexTradeRun) outcome(t *testing.T, trader common.Address) dexTradeOutco
 		}
 		return b
 	}
-	acc, _ := account.GetAccountByAddressBytes(trader.GetBytes())
+	acc := account.GetAccount(trader.ByteValue, 0)
 	return dexTradeOutcome{
 		stateRoot:    stateRootNow(t, top.GetHeader().Height),
 		evmRoot:      lockedEVMRoot(t),

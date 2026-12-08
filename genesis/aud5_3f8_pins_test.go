@@ -12,9 +12,11 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsPool"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
-func TestGenesisStateFieldsPinned(t *testing.T) {
+func initPinnedGenesis(t *testing.T, w *wallet.Wallet) (Genesis, common.Address) {
+	t.Helper()
 	logger.InitLogger()
 	withTempRegistry(t)
 	transactionsPool.InitPermanentTrie()
@@ -29,7 +31,6 @@ func TestGenesisStateFieldsPinned(t *testing.T) {
 	if err = json.Unmarshal(raw, &g); err != nil {
 		t.Fatal(err)
 	}
-	w := genesisTestWallet(t)
 	first, second := hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes())
 	addr := identityOfHex(t, first, second)
 	g.OperatorPubKey, g.OperatorPubKey2 = first, second
@@ -53,6 +54,12 @@ func TestGenesisStateFieldsPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	InitGenesis(true)
+	return g, addr
+}
+
+func TestGenesisStateFieldsPinned(t *testing.T) {
+	g, addr := initPinnedGenesis(t, genesisTestWallet(t))
+	stake := &g.StakedBalances[0]
 	bl, err := blocks.LoadBlock(0)
 	if err != nil {
 		t.Fatal(err)

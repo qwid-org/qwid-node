@@ -106,10 +106,8 @@ func SetPendingPolicy(addr [common.AddressLength]byte, delay int64, number uint8
 	}
 	AccountsRWMutex.Lock()
 	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
-	if !ok {
-		return fmt.Errorf("no account %x to set a policy on", addr)
-	}
+	acc := Accounts.AllAccounts[addr]
+	acc.Address = addr
 	if acc.PolicyInForce() {
 		return fmt.Errorf("account %x already has a policy in force and cannot be modified", addr)
 	}

@@ -75,7 +75,8 @@ func cancelTransfer(t *testing.T, a common.Address, marker byte) transactionsDef
 
 func accountNow(t *testing.T, a common.Address) account.Account {
 	t.Helper()
-	acc, ok := account.GetAccountByAddressBytes(a.GetBytes())
+	acc := account.GetAccount(a.ByteValue, 0)
+	ok := account.AccountStored(a.ByteValue)
 	if !ok {
 		t.Fatalf("no account %s", a.GetHex())
 	}

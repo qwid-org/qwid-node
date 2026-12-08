@@ -96,7 +96,7 @@ func TestAddressRevealRefusedForAKeyOfASchemeInForce(t *testing.T) {
 			if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); !transactionsDefinition.RevealCanNeverApply(err) {
 				t.Fatalf("squat=%v primary paused=%v: the reveal lane does not refuse it for good: %v", squat, paused, err)
 			}
-			acc, _ := account.GetAccountByAddressBytes(victim.GetBytes())
+			acc := account.GetAccount(victim.ByteValue, 0)
 			if acc.HasCommitments() {
 				t.Fatal("the victim's account got commitments")
 			}
@@ -146,7 +146,7 @@ func TestAddressRevealOfARetiredSchemeStillApplies(t *testing.T) {
 		t.Fatalf("the reveal lane refuses a retired-scheme address reveal: %v", err)
 	}
 	applyAt(t, tx, common.GetHeight()+1)
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.SpareCommit != o.spare.ByteValue || acc.RecoveryCommit != o.next.ByteValue {
 		t.Fatal("the retired-scheme opening did not install its commitments")
 	}

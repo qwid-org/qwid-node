@@ -204,7 +204,7 @@ func readStakingShards(height int64) (*[256]StakingAccountsType, error) {
 	return &loaded, nil
 }
 
-func GetStakingAccountByAddressBytes(address []byte, delegatedAccount int) StakingAccount {
+func getStakingAccountByAddressBytes(address []byte, delegatedAccount int) StakingAccount {
 	StakingRWMutex.RLock()
 	defer StakingRWMutex.RUnlock()
 	// AC-M2: bounds-check the delegated account index (0..255) before indexing

@@ -53,7 +53,7 @@ func TestMultiSigApprovalRules(t *testing.T) {
 	owner, signer, acc := multisigSetup(t)
 	last := parentAt(t, 99)
 	recipient := testAddress(0x74)
-	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc, true)
+	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc)
 	main := paidTx(t, owner, recipient, 5, 1, hold, common.Hash{})
 	approval := paidTx(t, signer, recipient, 0, 2, 0, main.Hash)
 
@@ -86,7 +86,7 @@ func TestMultiSigApprovalRules(t *testing.T) {
 func TestSettledMultiSigTransactionGetsTheUnusedHoldBack(t *testing.T) {
 	owner, signer, acc := multisigSetup(t)
 	recipient := testAddress(0x75)
-	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc, true)
+	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc)
 	main := paidTx(t, owner, recipient, 5, 1, hold, common.Hash{})
 	approval := paidTx(t, signer, recipient, 0, 2, 0, main.Hash)
 	if err := ProcessTransaction(main, 100, 1); err != nil {

@@ -247,12 +247,12 @@ func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
 	if err := ProcessTransaction(reg, 100, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.SpareCommit != o.k2.addr.ByteValue || acc.RecoveryPendingCommit != c.ByteValue || acc.RecoveryPendingHeight != 100 {
 		t.Fatalf("opening commitments not applied: spare %x recovery pending %x at %d", acc.SpareCommit, acc.RecoveryPendingCommit, acc.RecoveryPendingHeight)
 	}
 	for _, a := range []common.Address{o.k2.addr, c} {
-		if _, exists := account.GetAccountByAddressBytes(a.GetBytes()); exists {
+		if account.AccountStored(a.ByteValue) {
 			t.Fatalf("an account was created for %s", a.GetHex())
 		}
 	}
@@ -300,7 +300,7 @@ func TestRevealConsumesCommitmentAndBind(t *testing.T) {
 	if err := ProcessTransaction(tx, common.GetHeight()+1, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(f.owner.addr.GetBytes())
+	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 	if acc.RecoveryCommit != f.next.ByteValue {
 		t.Fatal("reveal did not install the next commitment")
 	}
@@ -408,7 +408,7 @@ func freshPolicyPools(t *testing.T) {
 
 // spareCommitAt is the spare commitment in force for a at height h.
 func spareCommitAt(a common.Address, h int64) [common.AddressLength]byte {
-	acc, _ := account.GetAccountByAddressBytes(a.GetBytes())
+	acc := account.GetAccount(a.ByteValue, 0)
 	return acc.EffectiveSpareCommit(h)
 }
 
@@ -440,7 +440,7 @@ func TestEscrowCommitmentAppliesWhenTheDelayEnds(t *testing.T) {
 	if p := spareCommitAt(owner.addr, 110+common.RecoveryCommitMaturityBlocks); p != c.ByteValue {
 		t.Fatalf("the settled commitment is %x, want it to mature counting from 110", p)
 	}
-	if _, exists := account.GetAccountByAddressBytes(c.GetBytes()); exists {
+	if account.AccountStored(c.ByteValue) {
 		t.Fatal("settlement created an account for the commitment address")
 	}
 }
@@ -655,7 +655,7 @@ func TestAddressRevealOpensAnUnregisteredAccount(t *testing.T) {
 	if err := ProcessTransaction(tx, common.GetHeight()+1, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.RecoveryCommit != o.next.ByteValue || acc.SpareCommit != o.spare.ByteValue {
 		t.Fatal("the opening did not install the account's commitments")
 	}
@@ -792,7 +792,7 @@ func TestFirstCommitmentsOfAPublishedKeyMature(t *testing.T) {
 	if err := ProcessTransaction(reg, 100, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(owner.addr.GetBytes())
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	var zero [common.AddressLength]byte
 	if acc.EffectiveSpareCommit(100) != zero || acc.EffectiveRecoveryCommit(100) != zero {
 		t.Fatal("commitments of an identity with a published key applied at once")
@@ -804,7 +804,7 @@ func TestFirstCommitmentsOfAPublishedKeyMature(t *testing.T) {
 	if n := account.VoidPendingRecoveryCommits(101); n != 1 {
 		t.Fatalf("a scheme break voided %d accounts' commitments, want 1", n)
 	}
-	acc, _ = account.GetAccountByAddressBytes(owner.addr.GetBytes())
+	acc = account.GetAccount(owner.addr.ByteValue, 0)
 	if acc.HasCommitments() {
 		t.Fatal("commitments set before a scheme break survived it")
 	}

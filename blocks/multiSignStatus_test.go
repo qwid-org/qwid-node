@@ -119,7 +119,7 @@ func TestCountMultiSignApprovalsLeavesSignerListIntact(t *testing.T) {
 	group := []transactionsDefinition.Transaction{mainTx, approval(b, recipient)}
 	CountMultiSignApprovals(mainTx, group)
 
-	acc, _ := account.GetAccountByAddressBytes(owner.GetBytes())
+	acc := account.GetAccount(owner.ByteValue, 0)
 	want := [][common.AddressLength]byte{a.ByteValue, b.ByteValue, c.ByteValue}
 	for i := range want {
 		if acc.MultiSignAddresses[i] != want[i] {

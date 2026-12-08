@@ -20,11 +20,10 @@ func TestGenesisOperatorIsTheAllocationsCandidate(t *testing.T) {
 	min := common.MinStakingForNode
 	op, delegator, lone := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}, [common.AddressLength]byte{3}
 	put := func(n int, addr [common.AddressLength]byte, s GenesisStaking) {
-		record := genesisStakingAccount(s, addr, addr, 1000, nil)
-		account.SetStakingEntryForTest(n, account.StakingEntry{
-			Staker: addr, Stake: record.StakedBalance, Operational: record.OperationalAccount, OperationalSince: record.OperationalSince,
-			Locks: []account.Lock{{Amount: record.LockedAmount[0], Release: record.ReleasePerBlock[0], Sender: record.LockSender[0].ByteValue}},
-		})
+		t.Helper()
+		if err := account.SetGenesisStake(addr, n, s.Amount, s.LockedAmount, s.ReleasedPerBlock, 1000, s.OperationalAccount); err != nil {
+			t.Fatal(err)
+		}
 	}
 	put(1, op, GenesisStaking{Amount: min, OperationalAccount: true, LockedAmount: min, ReleasedPerBlock: account.MinLockRelease(min)})
 	put(1, delegator, GenesisStaking{Amount: 5 * min})

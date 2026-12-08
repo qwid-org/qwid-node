@@ -2,6 +2,7 @@ package account
 
 import (
 	"bytes"
+	"fmt"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -59,4 +60,34 @@ func StakingOf(staker [20]byte) []StakingPosition {
 // accumulator replaces per-staker writes.
 func RewardStakerTransitional(staker []byte, amount, height int64, n int) error {
 	return rewardStaker(staker, amount, height, n)
+}
+
+// SetGenesisStake installs the allocation at height zero. The height-zero
+// detail records the initial principal, which is already mature for block one.
+func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime int64, operational bool) error {
+	if n < 1 || n > 255 || amount < 0 || locked < 0 || locked > amount || release < 0 {
+		return fmt.Errorf("invalid genesis stake in delegated account %d", n)
+	}
+	sa := StakingAccount{
+		Address: staker, DelegatedAccount: common.GetDelegatedAccountAddress(int16(n)).ByteValue,
+		StakedBalance: amount, OperationalAccount: operational, OperationalSince: blockTime,
+		StakingDetails: map[int64][]StakingDetail{0: {{Amount: amount, LastUpdated: blockTime}}},
+	}
+	if locked > 0 {
+		sa.LockedAmount = []int64{locked}
+		sa.ReleasePerBlock = []int64{release}
+		sa.LockedInitBlock = []int64{0}
+		sa.LockSender = []common.Address{{ByteValue: staker}}
+		sa.LockSlots = []byte{0}
+	}
+	StakingRWMutex.Lock()
+	defer StakingRWMutex.Unlock()
+	record := &StakingAccounts[n]
+	if record.AllStakingAccounts == nil {
+		record.AllStakingAccounts = make(map[[20]byte]StakingAccount)
+	}
+	record.AllStakingAccounts[staker] = sa
+	record.StakeChangedAt = blockTime
+	BumpStakingGeneration()
+	return nil
 }

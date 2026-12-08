@@ -216,7 +216,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 		GasPrice: 1,
 	}
 	tx.GasUsage = tx.GasUsageEstimate()
-	if err := transactionsDefinition.ApplyHoldFee(&tx, transactionsDefinition.RequiredHoldFee(tx, acc, true)); err != nil {
+	if err := transactionsDefinition.ApplyHoldFee(&tx, transactionsDefinition.RequiredHoldFee(tx, acc)); err != nil {
 		return hash, nil, err
 	}
 	if err := tx.CalcHashAndSet(); err != nil {

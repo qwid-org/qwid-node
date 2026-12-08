@@ -138,7 +138,7 @@ func attestationID(t *testing.T, raw []byte) int {
 }
 
 func rewardsOf(k common.Address, id int) int64 {
-	return account.GetStakingAccountByAddressBytes(k.GetBytes(), id).StakingRewards
+	return account.GetStakingEntry(id, k.ByteValue).Rewards
 }
 
 // supplyInvariant is cmd/checkSupply's per-height rule on the state after
@@ -295,7 +295,7 @@ func TestWeightsReadBeforeTransactions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the block unstaking an attester was refused: %v", err)
 	}
-	if got := account.GetStakingAccountByAddressBytes(att.Addr.GetBytes(), 5).StakedBalance; got != 0 {
+	if got := account.GetStakingEntry(5, att.Addr.ByteValue).Stake; got != 0 {
 		t.Fatalf("setup: account 5 still holds %d of the attester's stake", got)
 	}
 	if got := rewardsOf(att.Addr, 6); got != s.Payees[1].Pay {

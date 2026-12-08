@@ -185,7 +185,7 @@ func ParsePriceData(priceData []byte) (map[uint8]PriceOracle, []int64, int64, er
 			return nil, nil, 0, fmt.Errorf("priceData entry for delegated id %d has non-positive price %d", id, price)
 		}
 		prices = append(prices, price)
-		staked := account.StakedInDelegatedAccount(int(id))
+		staked := account.GetDelegated(int(id)).Total
 		allStaked += staked
 		parsedData[id] = PriceOracle{
 			Price:  price,

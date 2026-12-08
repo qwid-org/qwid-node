@@ -273,9 +273,9 @@ func TestOperatorWithZeroStakeStillOperates(t *testing.T) {
 	if IsTop128StakingNode(c.n, a, 100+opD) || IsEligibleDelegatedAccount(c.n, 100+opD) {
 		t.Fatal("the account still has an operator after the change to none")
 	}
-	_, _, op := GetStakedInDelegatedAccount(c.n, 101)
+	_, _, op := getStakedInDelegatedAccount(c.n, 101)
 	if op.Address != a.ByteValue || op.Balance != 0 {
-		t.Fatalf("GetStakedInDelegatedAccount operator %x balance %d", op.Address[:2], op.Balance)
+		t.Fatalf("getStakedInDelegatedAccount operator %x balance %d", op.Address[:2], op.Balance)
 	}
 }
 

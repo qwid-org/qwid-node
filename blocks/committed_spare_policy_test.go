@@ -39,7 +39,7 @@ func TestCommittedSpareFromAPolicyAccountIsNotHeld(t *testing.T) {
 		if heldPoolOf(reg) != heldNone {
 			t.Fatalf("%s: the committed spare's registration is classed as held", policy)
 		}
-		if hold := transactionsDefinition.RequiredHoldFee(reg, acc, true); hold != 0 {
+		if hold := transactionsDefinition.RequiredHoldFee(reg, acc); hold != 0 {
 			t.Fatalf("%s: the committed spare's registration owes a hold fee of %d", policy, hold)
 		}
 		if err := HeldTxRefusal(reg, nil); err != nil {

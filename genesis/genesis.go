@@ -396,26 +396,6 @@ func deriveGenesisIdentities(g Genesis) (genesisIdentity, map[int]genesisIdentit
 	return op, stakers, nil
 }
 
-// genesisStakingAccount is the staking entry genesis writes for allocation
-// stkTx of addr in delegated account delAddr: its lock slot (0/0 without a
-// lock) belongs to the staker itself, mask 0 - never voided (stage 2C).
-func genesisStakingAccount(stkTx GenesisStaking, addr, delAddr [common.AddressLength]byte, timestamp int64, details map[int64][]account.StakingDetail) account.StakingAccount {
-	return account.StakingAccount{
-		StakedBalance:      stkTx.Amount,
-		StakingRewards:     0,
-		DelegatedAccount:   delAddr,
-		Address:            addr,
-		OperationalAccount: stkTx.OperationalAccount,
-		OperationalSince:   timestamp,
-		LockedInitBlock:    []int64{0},
-		LockedAmount:       []int64{stkTx.LockedAmount},
-		ReleasePerBlock:    []int64{stkTx.ReleasedPerBlock},
-		LockSender:         []common.Address{{ByteValue: addr}},
-		LockSlots:          []byte{0},
-		StakingDetails:     details,
-	}
-}
-
 // initGenesisOperators sets each delegated account's operator to the
 // candidate of the genesis staking allocation (stage 2C), from height 0,
 // nothing pending; none when no operational staker holds stake in it. A
@@ -494,10 +474,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		logger.GetLogger().Fatalf("genesis: %v", err)
 	}
 	addressOp1 := op.address
-	accDel1 := account.Accounts.AllAccounts[addressOp1.ByteValue]
-	accDel1.Balance = initSupplyWithoutStaked
-	accDel1.Address = addressOp1.ByteValue
-	account.Accounts.AllAccounts[addressOp1.ByteValue] = accDel1
+	account.SetBalance(addressOp1.ByteValue, initSupplyWithoutStaked)
 
 	walletNonce := int64(0)
 	blockTransactionsHashesBytes := [][]byte{}
@@ -524,26 +501,15 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		}
 		addrb := [common.AddressLength]byte{}
 		copy(addrb[:], ab)
-		delAddrb := [common.AddressLength]byte{}
-		firstDel := common.GetDelegatedAccountAddress(stkTx.DelegatedAccount)
-		copy(delAddrb[:], firstDel.GetBytes())
-		sd := account.StakingDetail{
-			Amount:      stkTx.Amount,
-			Reward:      0,
-			LastUpdated: genesis.Timestamp,
-		}
-		sds := map[int64][]account.StakingDetail{}
-		sds[0] = []account.StakingDetail{sd}
-		as := genesisStakingAccount(stkTx, addrb, delAddrb, genesis.Timestamp, sds)
 		if id, ok := stakers[i]; ok {
 			if err := registerGenesisIdentity(id); err != nil {
 				logger.GetLogger().Fatalf("genesis: %v", err)
 			}
 		}
-		account.StakingAccounts[stkTx.DelegatedAccount].AllStakingAccounts[addrb] = as
-		account.StakingAccounts[stkTx.DelegatedAccount].StakeChangedAt = genesis.Timestamp
+		if err := account.SetGenesisStake(addrb, int(stkTx.DelegatedAccount), stkTx.Amount, stkTx.LockedAmount, stkTx.ReleasedPerBlock, genesis.Timestamp, stkTx.OperationalAccount); err != nil {
+			logger.GetLogger().Fatalf("genesis: %v", err)
+		}
 	}
-	account.BumpStakingGeneration()
 	initGenesisOperators()
 	err = account.StoreStakingAccounts(0)
 	if err != nil {
@@ -822,8 +788,6 @@ func guardedVerify(what string, verify func() bool) (bool, error) {
 // verifies its signature. It registers no key (stage 2B): the recipient of a
 // genesis transaction is a bare address its owner opens on chain.
 func GenesisTransaction(sender common.Address, recipient common.Address, genTx GenesisTransactions, walletNonce int64, timestamp int64) transactionsDefinition.Transaction {
-	account.SetAccountByAddressBytes(recipient.GetBytes())
-
 	t, err := buildGenesisTransaction(sender, recipient, genTx, walletNonce, timestamp)
 	if err != nil {
 		logger.GetLogger().Fatal("genesis: ", err)

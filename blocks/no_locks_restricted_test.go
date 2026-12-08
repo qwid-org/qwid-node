@@ -46,8 +46,8 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: a lock in the account's own stake was applied", name)
 		}
-		if st := account.GetStakingAccountByAddressBytes(a.GetBytes(), 1); st.StakedBalance != 0 {
-			t.Errorf("%s: %d were locked", name, st.StakedBalance)
+		if st := account.GetStakingEntry(1, a.ByteValue); st.Stake != 0 {
+			t.Errorf("%s: %d were locked", name, st.Stake)
 		}
 	}
 	plain := testAddress(44)

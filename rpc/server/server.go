@@ -1518,22 +1518,22 @@ func handlePUBA(line []byte, reply *[]byte) {
 	resp.HasPrimary = perr == nil
 	resp.HasSecondary = serr == nil
 
-	if acc, ok := account.GetAccountByAddressBytes(addr.GetBytes()); ok {
-		var zero [common.AddressLength]byte
-		eff := acc.EffectiveRecoveryCommit(common.GetHeight() + 1)
-		if eff != zero {
-			resp.RecoveryCommit = hex.EncodeToString(eff[:])
-		}
-		if acc.RecoveryPendingCommit != zero && acc.RecoveryPendingCommit != eff {
-			resp.RecoveryPending = hex.EncodeToString(acc.RecoveryPendingCommit[:])
-		}
-		spare := acc.EffectiveSpareCommit(common.GetHeight() + 1)
-		if spare != zero {
-			resp.SpareCommit = hex.EncodeToString(spare[:])
-		}
-		if acc.SparePendingCommit != zero && acc.SparePendingCommit != spare {
-			resp.SparePending = hex.EncodeToString(acc.SparePendingCommit[:])
-		}
+	height := common.GetHeight() + 1
+	acc := account.GetAccount(addr.ByteValue, height)
+	var zero [common.AddressLength]byte
+	eff := acc.EffectiveRecoveryCommit(height)
+	if eff != zero {
+		resp.RecoveryCommit = hex.EncodeToString(eff[:])
+	}
+	if acc.RecoveryPendingCommit != zero && acc.RecoveryPendingCommit != eff {
+		resp.RecoveryPending = hex.EncodeToString(acc.RecoveryPendingCommit[:])
+	}
+	spare := acc.EffectiveSpareCommit(height)
+	if spare != zero {
+		resp.SpareCommit = hex.EncodeToString(spare[:])
+	}
+	if acc.SparePendingCommit != zero && acc.SparePendingCommit != spare {
+		resp.SparePending = hex.EncodeToString(acc.SparePendingCommit[:])
 	}
 
 	result, err := json.Marshal(resp)

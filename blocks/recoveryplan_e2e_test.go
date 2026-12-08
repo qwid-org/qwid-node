@@ -85,7 +85,7 @@ func requireRevealApplied(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan, t
 	if err != nil || rec.MainAddress.ByteValue != w.MainAddress.ByteValue || !mustRead(pubkeys.IsRegisteredUnder(w.MainAddress, p.NewKey.Address)) {
 		t.Fatalf("the planned key was not registered for the identity: %v", err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(w.MainAddress.GetBytes())
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	if acc.RecoveryCommit != p.Next.ByteValue {
 		t.Fatal("the plan's next recovery commitment is not in force")
 	}
@@ -144,7 +144,7 @@ func TestPlannedAddressOpeningAppliesInABlock(t *testing.T) {
 	}
 	tx := planReveal(t, w, p)
 	requireRevealApplied(t, w, p, tx, false)
-	acc, _ := account.GetAccountByAddressBytes(w.MainAddress.GetBytes())
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	if acc.SpareCommit != p.Spare.ByteValue {
 		t.Fatal("the opening did not install the plan's spare commitment")
 	}

@@ -30,7 +30,7 @@ func freshPolicyAccounts(markers ...byte) {
 
 func accountOf(t *testing.T, a [common.AddressLength]byte) Account {
 	t.Helper()
-	acc, ok := GetAccountByAddressBytes(a[:])
+	acc, ok := getAccountByAddressBytes(a[:])
 	if !ok {
 		t.Fatalf("no account %x", a)
 	}

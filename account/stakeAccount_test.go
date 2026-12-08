@@ -110,7 +110,7 @@ func TestStake(t *testing.T) {
 		err := Stake([20]byte(addr), 1, 1000000, 100, 100, true)
 		assert.NoError(t, err)
 
-		sa := GetStakingAccountByAddressBytes(addr, 1)
+		sa := getStakingAccountByAddressBytes(addr, 1)
 		assert.Equal(t, int64(1000000), sa.StakedBalance)
 		assert.True(t, sa.OperationalAccount)
 	})
@@ -120,7 +120,7 @@ func TestStake(t *testing.T) {
 		err := StakeLocked([20]byte(addr), 2, 1000000, 500000, 1000, 100, 100, false, 1)
 		assert.NoError(t, err)
 
-		sa := GetStakingAccountByAddressBytes(addr, 2)
+		sa := getStakingAccountByAddressBytes(addr, 2)
 		assert.Equal(t, int64(1000000), sa.StakedBalance)
 		assert.Equal(t, 1, len(sa.LockedAmount))
 		assert.Equal(t, int64(500000), sa.LockedAmount[0])
@@ -167,7 +167,7 @@ func TestStakingDetailsHistoryPreserved(t *testing.T) {
 	assert.NoError(t, Stake([20]byte(addr), 20, 1000, h2, h2, true))
 	assert.NoError(t, Stake([20]byte(addr), 20, 1000, h3, h3, true))
 
-	sa := GetStakingAccountByAddressBytes(addr, 20)
+	sa := getStakingAccountByAddressBytes(addr, 20)
 	assert.Equal(t, 3, len(sa.StakingDetails), "all three heights must be retained")
 	assert.Contains(t, sa.StakingDetails, h1)
 	assert.Contains(t, sa.StakingDetails, h2)
@@ -199,7 +199,7 @@ func TestUnstakeLockedRemovalIndices(t *testing.T) {
 	err := Unstake(addr, 21, -10, common.MinNumberOfBlocksInStake+5, common.MinNumberOfBlocksInStake+5)
 	assert.NoError(t, err)
 
-	res := GetStakingAccountByAddressBytes(addr[:], 21)
+	res := getStakingAccountByAddressBytes(addr[:], 21)
 	assert.Equal(t, 1, len(res.LockedAmount), "only the surviving entry remains")
 	assert.Equal(t, int64(900), res.LockedAmount[0])
 	assert.Equal(t, int64(1), res.ReleasePerBlock[0])
@@ -222,7 +222,7 @@ func TestUnstake(t *testing.T) {
 		err = Unstake([20]byte(addr), 5, -500000, 150, 150)
 		assert.NoError(t, err)
 
-		sa := GetStakingAccountByAddressBytes(addr, 5)
+		sa := getStakingAccountByAddressBytes(addr, 5)
 		assert.Equal(t, int64(500000), sa.StakedBalance)
 	})
 
@@ -249,7 +249,7 @@ func TestUnstake(t *testing.T) {
 		err := Unstake([20]byte(addr), 8, -1000000, 150, 150)
 		assert.NoError(t, err)
 
-		sa := GetStakingAccountByAddressBytes(addr, 8)
+		sa := getStakingAccountByAddressBytes(addr, 8)
 		assert.False(t, sa.OperationalAccount)
 	})
 }
@@ -266,7 +266,7 @@ func TestReward(t *testing.T) {
 		err := rewardStaker(addr, 50000, 150, 10)
 		assert.NoError(t, err)
 
-		sa := GetStakingAccountByAddressBytes(addr, 10)
+		sa := getStakingAccountByAddressBytes(addr, 10)
 		assert.Equal(t, int64(50000), sa.StakingRewards)
 	})
 
@@ -292,7 +292,7 @@ func TestWithdrawReward(t *testing.T) {
 		err := WithdrawReward([20]byte(addr), 15, -50000, 200)
 		assert.NoError(t, err)
 
-		sa := GetStakingAccountByAddressBytes(addr, 15)
+		sa := getStakingAccountByAddressBytes(addr, 15)
 		assert.Equal(t, int64(50000), sa.StakingRewards)
 	})
 
@@ -352,7 +352,7 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 	initTestStakingAccounts()
 
 	t.Run("empty delegated account", func(t *testing.T) {
-		accs, sum, opAcc := GetStakedInDelegatedAccount(50, 101)
+		accs, sum, opAcc := getStakedInDelegatedAccount(50, 101)
 		assert.Empty(t, accs)
 		assert.Equal(t, int64(0), sum)
 		assert.Equal(t, int64(0), opAcc.Balance)
@@ -366,7 +366,7 @@ func TestGetStakedInDelegatedAccount(t *testing.T) {
 		RecordTouchedOperatorCandidates(100)
 		_ = Stake([20]byte(addr2), 51, 2000000, 100, 100, false)
 		RecordTouchedOperatorCandidates(100)
-		accs, sum, opAcc := GetStakedInDelegatedAccount(51, 101)
+		accs, sum, opAcc := getStakedInDelegatedAccount(51, 101)
 		assert.Equal(t, 2, len(accs))
 		assert.Equal(t, int64(3000000), sum)
 		assert.Equal(t, int64(1000000), opAcc.Balance) // Operational account has 1000000

@@ -191,8 +191,8 @@ func main() {
 			}
 
 			if accountsLoaded {
-				acc, exists := account.GetAccountByAddressBytes(sender.GetBytes())
-				if exists && transactionsDefinition.HeldPoolOf(tx, acc, exists) == transactionsDefinition.HeldEscrow && !tx.IsCommitmentRegistration() {
+				acc := account.GetAccount(sender.ByteValue, h)
+				if transactionsDefinition.HeldPoolOf(tx, acc) == transactionsDefinition.HeldEscrow && !tx.IsCommitmentRegistration() {
 					settlements = append(settlements, settlement{
 						Hash: hash, Sender: sender, Recipient: tx.TxData.Recipient,
 						TxHeight: tx.GetHeight(), Due: tx.GetHeight() + acc.TransactionDelay,

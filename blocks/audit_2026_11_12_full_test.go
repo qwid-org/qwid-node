@@ -227,8 +227,8 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 		if err := ProcessTransaction(tx, 100, 1000); err == nil {
 			t.Errorf("%s: the locked stake into another account was applied", name)
 		}
-		if st := account.GetStakingAccountByAddressBytes(thief.GetBytes(), 1); st.StakedBalance != 0 {
-			t.Errorf("%s: thief staked balance = %d", name, st.StakedBalance)
+		if st := account.GetStakingEntry(1, thief.ByteValue); st.Stake != 0 {
+			t.Errorf("%s: thief staked balance = %d", name, st.Stake)
 		}
 	}
 	// an ordinary account still can (S4-07)
