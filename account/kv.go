@@ -38,3 +38,40 @@ func BindStore(kv KV) {
 func raiseStorageFault(err error) {
 	panic(common.StorageError{Err: err})
 }
+
+// BindTemporaryStore isolates the native records and mirrors for offline genesis
+// verification. The caller has exclusive use of the process's state bindings
+// and restores the previous binding before it closes the temporary database.
+func BindTemporaryStore(kv KV) func() {
+	if kv == nil {
+		panic("native store missing")
+	}
+	stakingRWMutex.Lock()
+	accountsRWMutex.Lock()
+	dexRWMutex.Lock()
+	a, s, d := nativeAccounts, liveStaking, dexState
+	touched, before := operatorTouched, stakersBefore
+	setStoreLocked(kv)
+	dexRWMutex.Unlock()
+	accountsRWMutex.Unlock()
+	stakingRWMutex.Unlock()
+	restore := func() {
+		stakingRWMutex.Lock()
+		accountsRWMutex.Lock()
+		dexRWMutex.Lock()
+		nativeAccounts, liveStaking, dexState = a, s, d
+		operatorTouched, stakersBefore = touched, before
+		BumpStakingGeneration()
+		dexRWMutex.Unlock()
+		accountsRWMutex.Unlock()
+		stakingRWMutex.Unlock()
+	}
+	defer func() {
+		if fault := recover(); fault != nil {
+			restore()
+			panic(fault)
+		}
+	}()
+	ReloadMirrors()
+	return restore
+}

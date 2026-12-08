@@ -251,39 +251,7 @@ func StakingWritesForTest() (delegated, entries uint64) {
 	return liveStaking.delegatedWrites, liveStaking.entryWrites
 }
 
-func BindStoreForTest(kv KV) func() {
-	if kv == nil {
-		panic("native store missing")
-	}
-	stakingRWMutex.Lock()
-	accountsRWMutex.Lock()
-	dexRWMutex.Lock()
-	a, s, d := nativeAccounts, liveStaking, dexState
-	touched, before := operatorTouched, stakersBefore
-	setStoreLocked(kv)
-	dexRWMutex.Unlock()
-	accountsRWMutex.Unlock()
-	stakingRWMutex.Unlock()
-	restore := func() {
-		stakingRWMutex.Lock()
-		accountsRWMutex.Lock()
-		dexRWMutex.Lock()
-		nativeAccounts, liveStaking, dexState = a, s, d
-		operatorTouched, stakersBefore = touched, before
-		BumpStakingGeneration()
-		dexRWMutex.Unlock()
-		accountsRWMutex.Unlock()
-		stakingRWMutex.Unlock()
-	}
-	defer func() {
-		if fault := recover(); fault != nil {
-			restore()
-			panic(fault)
-		}
-	}()
-	ReloadMirrors()
-	return restore
-}
+func BindStoreForTest(kv KV) func() { return BindTemporaryStore(kv) }
 
 var testRecordTypes = []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex}
 

@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
@@ -941,6 +942,11 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 		database.MainDB, pubkeys.GlobalMerkleTree = savedDB, savedTrie
 	}()
 	database.MainDB = pdb
+	store, err := stateDB.OpenStore(stateDB.NewDBBackend(pdb))
+	if err != nil {
+		return fmt.Errorf("open temporary genesis state: %w", err)
+	}
+	defer account.BindTemporaryStore(store.Native())()
 	pubkeys.InitPermanentTrie()
 	if err := registerGenesisIdentity(op); err != nil {
 		return err
