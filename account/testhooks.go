@@ -64,6 +64,16 @@ func SnapshotStateForTest() (restore func()) {
 	AccountsRWMutex.RUnlock()
 
 	StakingRWMutex.RLock()
+	touched := operatorTouched
+	var before [256]map[[common.AddressLength]byte]bool
+	for i, stakers := range stakersBefore {
+		if stakers != nil {
+			before[i] = make(map[[common.AddressLength]byte]bool, len(stakers))
+			for addr, active := range stakers {
+				before[i][addr] = active
+			}
+		}
+	}
 	var stk [256]StakingAccountsType
 	for i := range StakingAccounts {
 		t := StakingAccounts[i]
@@ -101,6 +111,7 @@ func SnapshotStateForTest() (restore func()) {
 		AccountsRWMutex.Unlock()
 		StakingRWMutex.Lock()
 		StakingAccounts = stk
+		operatorTouched, stakersBefore = touched, before
 		BumpStakingGeneration()
 		StakingRWMutex.Unlock()
 		DexRWMutex.Lock()
@@ -138,7 +149,20 @@ func SetAccountForTest(a Account) {
 		Accounts.AllAccounts = map[[common.AddressLength]byte]Account{}
 	}
 	Accounts.AllAccounts[a.Address] = cloneAccount(a)
-	rebuildPendingPolicyIndexLocked()
+	idx := pendingPolicyIndexLocked()
+	if a.HasPendingPolicy() {
+		idx[a.Address] = struct{}{}
+	} else {
+		delete(idx, a.Address)
+	}
+}
+
+// AccountsSnapshotBytesForTest returns the complete in-memory snapshot encoding.
+// Tests comparing the bytes use a single account so map iteration is deterministic.
+func AccountsSnapshotBytesForTest() []byte {
+	AccountsRWMutex.RLock()
+	defer AccountsRWMutex.RUnlock()
+	return Accounts.Marshal()
 }
 
 // SetStakingEntryForTest stores e in delegated account n under e.Staker. On

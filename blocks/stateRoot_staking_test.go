@@ -19,13 +19,8 @@ func m9Setup(t *testing.T) {
 	t.Helper()
 	withBalanceTestDB(t)
 	InitStateDB()
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
+	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
-	account.StakingAccounts = [256]account.StakingAccountsType{}
-	for id := range account.StakingAccounts {
-		account.StakingAccounts[id].AllStakingAccounts = map[[common.AddressLength]byte]account.StakingAccount{}
-	}
 	a := testAddress(0x51)
 	b := testAddress(0x52)
 	account.StakingAccounts[3].StakeChangedAt = 1_700_000_000
@@ -68,7 +63,7 @@ func m9Detail(id int, marker byte, h int64, f func(d []account.StakingDetail) []
 func TestStateRootCommitsStakeChangedAt(t *testing.T) {
 	m9Setup(t)
 	r0 := m9Root(t, m9Parent)
-	account.StakingAccounts[3].StakeChangedAt++
+	account.SetDelegatedForTest(3, func(d *account.Delegated) { d.StakeChangedAt++ })
 	if m9Root(t, m9Parent) == r0 {
 		t.Fatal("StakeChangedAt (the stake tie-break) is not in the state root")
 	}
@@ -77,7 +72,7 @@ func TestStateRootCommitsStakeChangedAt(t *testing.T) {
 func TestStateRootIgnoresStakeChangedAtOfEmptyID(t *testing.T) {
 	m9Setup(t)
 	r0 := m9Root(t, m9Parent)
-	account.StakingAccounts[9].StakeChangedAt = 42 // no stakers: no eligibility input
+	account.SetDelegatedForTest(9, func(d *account.Delegated) { d.StakeChangedAt = 42 }) // no stakers: no eligibility input
 	if m9Root(t, m9Parent) != r0 {
 		t.Fatal("StakeChangedAt of an empty delegated account changed the state root")
 	}

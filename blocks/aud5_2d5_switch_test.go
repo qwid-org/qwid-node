@@ -404,18 +404,11 @@ func TestRewindOrder(t *testing.T) {
 	}
 
 	// A refusal comes before the native loads and touches nothing.
-	accountsBytes := func() []byte {
-		var out []byte
-		for _, a := range account.AllAccountsForTest() {
-			out = append(out, a.Marshal()...)
-		}
-		return out
-	}
-	beforeAcc := accountsBytes()
+	beforeAcc := account.AccountsSnapshotBytesForTest()
 	if err := CanRewindEVMState(5); err == nil {
 		t.Fatal("a rewind to a height without SC was not refused")
 	}
-	if !bytes.Equal(accountsBytes(), beforeAcc) {
+	if !bytes.Equal(account.AccountsSnapshotBytesForTest(), beforeAcc) {
 		t.Fatal("a refused rewind check changed the accounts")
 	}
 

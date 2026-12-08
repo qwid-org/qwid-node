@@ -33,8 +33,6 @@ var stateMapTestAllowList = map[string]string{
 	"stateRoot_staking_test.go:m9Setup": "builds staking records with StakingDetails holding rewards and negative amounts, " +
 		"which SetStakingEntryForTest cannot (rewritten with the maturity rules in Task 15)",
 	"stateRoot_staking_test.go:m9Detail":                                         "edits StakingDetails of a stored record in place (Task 15)",
-	"stateRoot_staking_test.go:TestStateRootCommitsStakeChangedAt":               "increments StakeChangedAt of a delegated account in place on the m9Setup state (Task 15)",
-	"stateRoot_staking_test.go:TestStateRootIgnoresStakeChangedAtOfEmptyID":      "sets StakeChangedAt of an entry-less delegated account on the m9Setup state (Task 15)",
 	"stateRoot_staking_test.go:TestStateRootCommitsDepositsInsideMaturityWindow": "moves StakingDetails heights of a stored record (Task 15)",
 	"stateRoot_staking_test.go:TestStateRootStakingIndependentOfMapOrder": "rebuilds the staking maps to vary Go's map order; " +
 		"meaningless on a store (deleted in Task 23)",
@@ -57,12 +55,24 @@ func TestBlocksTestsDoNotTouchStateMaps(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
+		accountName := ""
+		for _, imp := range file.Imports {
+			if imp.Path.Value == `"github.com/qwid-org/qwid-node/account"` {
+				accountName = "account"
+				if imp.Name != nil {
+					accountName = imp.Name.Name
+				}
+				if accountName == "." {
+					t.Errorf("%s: use a named account import so state access can be checked", f)
+				}
+			}
+		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok {
 				// package-level var initialisers are scanned as one unit
 				ast.Inspect(decl, func(n ast.Node) bool {
-					if sel, ok := n.(*ast.SelectorExpr); ok && isForbiddenStateMap(sel) {
+					if sel, ok := n.(*ast.SelectorExpr); ok && isForbiddenStateMap(sel, accountName) {
 						found = append(found, f+":<package level>: "+fset.Position(sel.Pos()).String())
 					}
 					return true
@@ -72,7 +82,7 @@ func TestBlocksTestsDoNotTouchStateMaps(t *testing.T) {
 			key := f + ":" + fn.Name.Name
 			ast.Inspect(fn, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
-				if !ok || !isForbiddenStateMap(sel) {
+				if !ok || !isForbiddenStateMap(sel, accountName) {
 					return true
 				}
 				if _, allowed := stateMapTestAllowList[key]; allowed {
@@ -98,7 +108,7 @@ func TestBlocksTestsDoNotTouchStateMaps(t *testing.T) {
 	}
 }
 
-func isForbiddenStateMap(sel *ast.SelectorExpr) bool {
+func isForbiddenStateMap(sel *ast.SelectorExpr, accountName string) bool {
 	id, ok := sel.X.(*ast.Ident)
-	return ok && id.Name == "account" && forbiddenStateMapNames[sel.Sel.Name]
+	return ok && id.Obj == nil && id.Name == accountName && forbiddenStateMapNames[sel.Sel.Name]
 }
