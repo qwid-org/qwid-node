@@ -32,7 +32,7 @@ const (
 	whyDerived    = "derived from listed values (or a hash/word size), covered by them or by ProtocolVersion"
 	whyFormat     = "format: a wire or record layout constant, covered by ProtocolVersion"
 	whyRuntime    = "runtime state (maps, mutexes, singletons, callbacks), not a parameter"
-	whyEVMRules   = "EVM instruction set and precompiles in core/evm: covered by EVMRules (bumped with any change under core/evm; params is hashed, EVMGasSchedule)"
+	whyEVMRules   = "EVM instruction set and precompiles in core/evm: covered by EVMRules (bumped by hand when EVM behaviour changes; TestEVMSourcesPinned fails on any change of core/evm or blocks/evaluate.go until someone decides, ruling R15; params is hashed, EVMGasSchedule)"
 	whyDisplay    = "display or wallet value: amounts are integers in base units everywhere in consensus"
 )
 
