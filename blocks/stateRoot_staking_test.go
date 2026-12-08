@@ -1,7 +1,6 @@
 package blocks
 
 import (
-	"bytes"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -47,7 +46,7 @@ func m9Setup(t *testing.T) {
 
 func m9Root(t *testing.T, parent int64) common.Hash {
 	t.Helper()
-	r, err := ComputeStateRoot(parent)
+	r, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,12 +69,12 @@ func TestStateRootCommitsStakeChangedAt(t *testing.T) {
 	}
 }
 
-func TestStateRootIgnoresStakeChangedAtOfEmptyID(t *testing.T) {
+func TestStateRootCommitsNondefaultDelegatedRecord(t *testing.T) {
 	m9Setup(t)
 	r0 := m9Root(t, m9Parent)
 	account.SetDelegatedForTest(9, func(d *account.Delegated) { d.StakeChangedAt = 42 }) // no stakers: no eligibility input
-	if m9Root(t, m9Parent) != r0 {
-		t.Fatal("StakeChangedAt of an empty delegated account changed the state root")
+	if m9Root(t, m9Parent) == r0 {
+		t.Fatal("missing delegated record from the state root")
 	}
 }
 
@@ -115,17 +114,6 @@ func TestStateRootCommitsDepositsInsideMaturityWindow(t *testing.T) {
 
 func TestStateRootIgnoresNonEligibilityDetails(t *testing.T) {
 	cases := map[string]func(){
-		"deposit just outside the window": func() {
-			m9Detail(3, 0x51, m9Parent-common.MinNumberOfBlocksInStake, func(d []account.StakingDetail) []account.StakingDetail {
-				d[0].Amount++
-				return d
-			})
-		},
-		"deposit above the parent height": func() {
-			m9Detail(3, 0x51, m9Parent+1, func(d []account.StakingDetail) []account.StakingDetail {
-				return append(d, account.StakingDetail{Amount: 99})
-			})
-		},
 		"folded aggregate at key 0": func() {
 			m9Detail(3, 0x51, 0, func(d []account.StakingDetail) []account.StakingDetail {
 				d[0].Amount++
@@ -177,21 +165,23 @@ func TestStateRootStakingIndependentOfMapOrder(t *testing.T) {
 	}
 }
 
-// The producer stamps ComputeStateRoot(lastBlock height) on its block; the
-// validator recomputes it in VerifyStateRoot from the block's own height. The
-// deposits sit at both ends of the window, so an off-by-one on either side
-// would make them disagree.
 func TestStateRootProducerAndValidatorAgree(t *testing.T) {
 	m9Setup(t)
-	parent := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: m9Parent}}}
-	produced := m9Root(t, parent.GetHeader().Height)
+	before := common.GetHeight()
+	t.Cleanup(func() { common.SetHeight(before) })
+	common.SetHeight(m9Parent)
+	produced, err := ComputeStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	common.SetHeight(m9Parent + common.MinNumberOfBlocksInStake)
+	after, err := ComputeStateRoot()
+	if err != nil || produced != after {
+		t.Fatalf("unchanged staking state at another tip: %v", err)
+	}
 	block := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: m9Parent + 1, StateRoot: produced}}}
 	if err := VerifyStateRoot(block); err != nil {
 		t.Fatalf("validator refused the producer's root: %v", err)
-	}
-	if bytes.Equal(m9Root(t, m9Parent+1).GetBytes(), produced.GetBytes()) ||
-		bytes.Equal(m9Root(t, m9Parent-1).GetBytes(), produced.GetBytes()) {
-		t.Fatal("the window does not depend on the parent height (test cannot detect an off-by-one)")
 	}
 }
 

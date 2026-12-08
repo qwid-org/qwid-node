@@ -31,15 +31,11 @@ func canonicalState() []byte {
 		buf.Write(a.ReplyBytes())
 		buf.WriteByte('|')
 	}
-	for _, group := range account.RootStaking() {
-		for _, sa := range group.Entries {
-			buf.WriteByte('#')
-			buf.WriteByte(byte(group.ID))
-			buf.Write(sa.Address[:])
-			buf.Write(sa.Marshal())
-			buf.WriteByte('|')
-		}
-	}
+	account.WalkStakingRoot(func(int) {}, func(typ byte, key string, value []byte) {
+		buf.WriteByte(typ)
+		buf.WriteString(key)
+		buf.Write(value)
+	})
 	for _, d := range account.RootDex() {
 		buf.WriteByte('$')
 		buf.Write(d.Token[:])

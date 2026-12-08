@@ -93,7 +93,7 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 	}
 	StateMutex.Unlock()
 
-	before, err := ComputeStateRoot(10)
+	before, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 			t.Fatalf("%s: the run journalled nothing (seen %d): the checks prove nothing", what, seen)
 		}
 		seen = 0
-		after, err := ComputeStateRoot(10)
+		after, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -58,8 +58,8 @@ func lockVoidChain(t *testing.T, brk int64) (o, p, q common.Address) {
 }
 
 func supplyNow() int64 {
-	staked, rewards := GetSupplyInStakedAccounts()
-	return GetSupplyInAccounts() + staked + rewards
+	totals := account.Totals()
+	return totals.Balances + totals.Staked + totals.Rewards
 }
 
 func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
@@ -109,7 +109,7 @@ func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
 	}
 	root := func() common.Hash {
 		t.Helper()
-		h, err := ComputeStateRoot(brk)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}

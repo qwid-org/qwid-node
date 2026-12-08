@@ -178,7 +178,7 @@ func TestStateRootCoversLockRecords(t *testing.T) {
 	}
 	root := func() common.Hash {
 		t.Helper()
-		h, err := ComputeStateRoot(5)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -34,7 +34,7 @@ func TestAccountHistoryLeavesStateRootUnchanged(t *testing.T) {
 	}
 	root := wiredchain.StateRootAt(t, c.Tip.GetHeader().Height)
 	account.AddTransactionsRecipient([20]byte{91}, common.Hash{1})
-	after, err := blocks.ComputeStateRoot(c.Tip.GetHeader().Height)
+	after, err := blocks.ComputeStateRoot()
 	if err != nil || after != root {
 		t.Fatalf("history changed state root: got %x want %x, err %v", after, root, err)
 	}

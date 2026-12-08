@@ -184,9 +184,9 @@ func newSwitchChain(t *testing.T) *switchChain {
 
 func (c *switchChain) sealParent(t *testing.T) {
 	t.Helper()
-	staked, rewarded := GetSupplyInStakedAccounts()
+	totals := account.Totals()
 	grand := parentAt(t, c.p-2)
-	grand.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
+	grand.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
 	grand.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	grand.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	grand.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
@@ -246,7 +246,7 @@ func TestStateRootEVMSectionIsTheTreeRoot(t *testing.T) {
 	setBalance(a, 77)
 	expected := func(evmRoot common.Hash) common.Hash {
 		var native recordingHash
-		writeNativeSections(rootWriter{h: &native}, 5)
+		writeNativeSections(rootWriter{h: &native})
 		h, err := blake2b.New256(nil)
 		if err != nil {
 			t.Fatal(err)

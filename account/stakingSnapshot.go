@@ -43,11 +43,11 @@ func NearestStakingSnapshotHeight(height, maxGap int64) (int64, bool) {
 
 // ReadStakingSnapshotAt reads the staking checkpoint stored at exactly height.
 func ReadStakingSnapshotAt(height int64) (*StakingSnapshot, error) {
-	s, err := readStakingShards(height)
+	f, err := readStakingFamily(height)
 	if err != nil {
 		return nil, err
 	}
-	return snapshotFromShards(height, s)
+	return &StakingSnapshot{Height: height, records: f.delegated}, nil
 }
 
 // snapshotFromShards folds each entry's capped deposit steps once when reading

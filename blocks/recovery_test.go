@@ -14,7 +14,7 @@ import (
 
 func rootNow(t *testing.T) common.Hash {
 	t.Helper()
-	h, err := ComputeStateRoot(4)
+	h, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}

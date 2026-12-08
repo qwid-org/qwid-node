@@ -1595,19 +1595,17 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	tSC = time.Since(phase)
 
 	phase = time.Now()
-	staked, rewarded := GetSupplyInStakedAccounts()
-	//coinsInDex := account.GetCoinLiquidityInDex()
-	supplyInAccounts := GetSupplyInAccounts()
+	totals := account.Totals()
 	// AC-H7 invariant (pre-distribution path): ProcessBlockTransfers is called
 	// later in this function, so the block reward has NOT yet been added to any
 	// balance. It is added here explicitly.
-	calculatedSupply := supplyInAccounts + staked + rewarded + reward + lastBlock.BlockFee
+	calculatedSupply := totals.Balances + totals.Staked + totals.Rewards + reward + lastBlock.BlockFee
 	expectedSupply := newBlock.GetBlockSupply()
 	if calculatedSupply != expectedSupply {
 		logger.GetLogger().Println("=== SUPPLY MISMATCH DEBUG ===")
-		logger.GetLogger().Println("GetSupplyInAccounts():", supplyInAccounts)
-		logger.GetLogger().Println("staked:", staked)
-		logger.GetLogger().Println("rewarded:", rewarded)
+		logger.GetLogger().Println("balances:", totals.Balances)
+		logger.GetLogger().Println("staked:", totals.Staked)
+		logger.GetLogger().Println("rewarded:", totals.Rewards)
 		logger.GetLogger().Println("reward:", reward)
 		logger.GetLogger().Println("lastBlock.BlockFee:", lastBlock.BlockFee)
 		logger.GetLogger().Println("totalFee:", totalFee)

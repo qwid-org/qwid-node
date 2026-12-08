@@ -24,42 +24,23 @@ import (
 // to: the producer stamps the root of its state after the parent block, and
 // every validator compares it with its own before applying the block.
 //
-// Only consensus-relevant fields are hashed. Histories (transaction index
-// counters, EVM preimages) and wall-clock stamps are left out: they are
-// bookkeeping, and staking details carry time.Now() values (LastUpdated) that
-// differ between nodes by design.
-//
-// Producer eligibility is consensus, so its inputs are in (audit 2026-12-04
-// M9): each non-empty delegated account's StakeChangedAt, which breaks ties
-// between equal totals in IsTop128StakingNode, and, per staker, the positive
-// deposits per height inside the maturity window (parentHeight -
-// MinNumberOfBlocksInStake, parentHeight] - exactly what ProducerStakeMatured
-// subtracts for the block after parentHeight (account.MaturityWindowDeposits).
-// Stage 2C: every account's pending policy (PendingTransactionDelay,
-// PendingMultiSignNumber, PendingMultiSignAddresses, PolicyPendingHeight);
-// each non-empty delegated account's stored Operator,
-// PendingOperator and PendingSince (account.OperatorAt reads them), and its
-// RANDAO commitment (RandCommit, RandCommitHeight - the account's, GOV-03).
-// The rest of the staking detail log (rewards, withdrawals, older deposits,
-// the folded aggregate at key 0) stays out. parentHeight is the height of the
-// block whose resulting state is hashed: the producer passes its lastBlock's
-// height, VerifyStateRoot the block's height - 1, the state commit marker the
-// height it commits.
-func ComputeStateRoot(parentHeight int64) (common.Hash, error) {
+// The native account and staking sections commit canonical record values.
+// Eligibility windows are evaluated by readers of the stored schedules.
+func ComputeStateRoot() (common.Hash, error) {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	return computeStateRootLocked(parentHeight)
+	return computeStateRootLocked()
 }
 
 // computeStateRootLocked is ComputeStateRoot for a caller holding StateMutex
 // (exclusively: every store call, reads included, needs it - store contract 2).
 // A failed read of the EVM root is a local fault (ErrLocalStorage).
-func computeStateRootLocked(parentHeight int64) (common.Hash, error) {
+func computeStateRootLocked() (common.Hash, error) {
 	evmRoot, err := State.EVMRoot()
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("%w: EVM root: %v", ErrLocalStorage, err)
 	}
-	return computeStateRootWithEVMRoot(parentHeight, evmRoot, nil)
+	return computeStateRootWithEVMRoot(evmRoot, nil)
 }
 
 // computeStateRootWithEVMRoot is the one root body (stage 2D): the native
@@ -67,22 +48,22 @@ func computeStateRootLocked(parentHeight int64) (common.Hash, error) {
 // store (bytes("evm") || u64(32) || evmRoot). It takes no StateMutex. With
 // dump set it also writes every hashed field, one per line - the same walk,
 // so a dump always shows exactly what the root covers.
-func computeStateRootWithEVMRoot(parentHeight int64, evmRoot common.Hash, dump io.Writer) (common.Hash, error) {
+func computeStateRootWithEVMRoot(evmRoot common.Hash, dump io.Writer) (common.Hash, error) {
 	h, err := blake2b.New256(nil)
 	if err != nil {
 		return common.Hash{}, err
 	}
 	w := rootWriter{h: h, dump: dump}
-	writeNativeSections(w, parentHeight)
+	writeNativeSections(w)
 	w.section("evm")
 	w.bytes(evmRoot[:])
 	return common.GetHashFromBytes(h.Sum(nil)), nil
 }
 
 // writeNativeSections writes the accounts, staking and DEX sections.
-func writeNativeSections(w rootWriter, parentHeight int64) {
-	w.section("native-accounts")
-	account.WalkAccountRoot(func(n int) { w.i64(int64(n)) }, func(typ byte, key string, value []byte) {
+func writeNativeSections(w rootWriter) {
+	count := func(n int) { w.i64(int64(n)) }
+	record := func(typ byte, key string, value []byte) {
 		v := stateDB.NativeLeafValue(typ, value)
 		w.h.Write([]byte{typ})
 		w.h.Write([]byte(key))
@@ -90,52 +71,11 @@ func writeNativeSections(w rootWriter, parentHeight int64) {
 		if w.dump != nil {
 			fmt.Fprintf(w.dump, "record %02x %x %x\n", typ, key, v[:])
 		}
-	})
-
-	w.section("staking")
-	groups := account.RootStaking()
-	w.i64(int64(len(groups)))
-	for _, group := range groups {
-		w.i64(int64(group.ID))
-		// M9: the tie-break of equal delegated totals (IsTop128StakingNode).
-		w.i64(group.Record.StakeChangedAt)
-		// Stage 2C (GOV-02): the stored operator and its recorded change,
-		// fixed-size fields.
-		w.bytes(group.Record.Operator[:])
-		w.bytes(group.Record.PendingOperator[:])
-		w.i64(group.Record.PendingSince)
-		// Stage 2C (GOV-03): the account's RANDAO commitment.
-		w.bytes(group.Record.RandCommit[:])
-		w.i64(group.Record.RandCommitHeight)
-		w.i64(int64(len(group.Entries)))
-		for _, sa := range group.Entries {
-			w.bytes(sa.Address[:])
-			w.i64(sa.StakedBalance)
-			w.i64(sa.StakingRewards)
-			w.i64s(sa.LockedAmount)
-			w.i64s(sa.ReleasePerBlock)
-			w.i64s(sa.LockedInitBlock)
-			// Stage 2C: each lock's sender and slot mask, in lock order.
-			w.i64(int64(len(sa.LockedAmount)))
-			for i := range sa.LockedAmount {
-				sender := sa.LockSenderOf(i)
-				w.bytes(sender[:])
-				w.i64(int64(sa.LockSlotsOf(i)))
-			}
-			w.bytes(sa.DelegatedAccount[:])
-			w.bool(sa.OperationalAccount)
-			w.i64(sa.OperationalSince)
-			w.i64(sa.LastStakeHeight)
-			// M9: the deposits ProducerStakeMatured (and attester
-			// eligibility) subtract for the block after parentHeight.
-			deposits := account.MaturityWindowDeposits(sa, parentHeight, common.MinNumberOfBlocksInStake)
-			w.i64(int64(len(deposits)))
-			for _, d := range deposits {
-				w.i64(d.Height)
-				w.i64(d.Amount)
-			}
-		}
 	}
+	w.section("native-accounts")
+	account.WalkAccountRoot(count, record)
+	w.section("native-staking")
+	account.WalkStakingRoot(count, record)
 
 	w.section("dex")
 	pools := account.RootDex()
@@ -167,7 +107,7 @@ func VerifyStateRoot(block Block) error {
 	if block.GetHeader().Height == 0 {
 		return nil
 	}
-	ours, err := ComputeStateRoot(block.GetHeader().Height - 1)
+	ours, err := ComputeStateRoot()
 	if err != nil {
 		return err
 	}
@@ -242,7 +182,7 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 		_ = bw.Flush()
 		return
 	}
-	root, _ := computeStateRootWithEVMRoot(height-1, evmRoot, bw)
+	root, _ := computeStateRootWithEVMRoot(evmRoot, bw)
 	fmt.Fprintf(bw, "root %x\n", root.GetBytes())
 	_ = bw.Flush()
 }
@@ -346,7 +286,7 @@ func VerifyStateCommitWithEVMRoot(height int64, evmRoot common.Hash) error {
 	if err != nil || len(want) != common.HashLength {
 		return fmt.Errorf("height %d was never committed (no state commit marker)", height)
 	}
-	root, err := computeStateRootWithEVMRoot(height, evmRoot, nil)
+	root, err := computeStateRootWithEVMRoot(evmRoot, nil)
 	if err != nil {
 		return err
 	}

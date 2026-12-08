@@ -162,10 +162,10 @@ func Stored(t testing.TB, key []byte) bool {
 	return found
 }
 
-// StateRootAt is ComputeStateRoot(h) over the state held now.
+// StateRootAt is ComputeStateRoot() over the state held now.
 func StateRootAt(t testing.TB, h int64) common.Hash {
 	t.Helper()
-	r, err := blocks.ComputeStateRoot(h)
+	r, err := blocks.ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}

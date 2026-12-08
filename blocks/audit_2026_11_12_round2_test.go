@@ -38,13 +38,13 @@ func TestExecutionKeepsNoKeccakPreimages(t *testing.T) {
 	if evmExecutionConfig(&lg).EnablePreimageRecording {
 		t.Fatal("block execution records KECCAK256 preimages")
 	}
-	before, err := ComputeStateRoot(0)
+	before, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	State.ResetTransient()
 	_, _, _ = machine.Call(vm.AccountRef(caller), contract, nil, 2_000_000, big.NewInt(0))
-	after, err := ComputeStateRoot(0)
+	after, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -92,7 +92,7 @@ func TestNonTokenShapedDeployIsNotRegistered(t *testing.T) {
 // only the EVM record. Supply-neutral: the coins stay at the address.
 func TestSelfDestructToSelfInCreationKeepsBalance(t *testing.T) {
 	sender := evmTestSender(t)
-	before := GetSupplyInAccounts()
+	before := account.Totals().Balances
 	tx := evmDeployTx(sender, []byte{0x30, 0xff}, 1_000_000, 1) // ADDRESS SELFDESTRUCT
 	tx.TxData.Amount = 1000
 	_, _, addr, _, err := EvaluateSC(tx, Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}})
@@ -105,7 +105,7 @@ func TestSelfDestructToSelfInCreationKeepsBalance(t *testing.T) {
 	if State.GetNonce(addr) != 0 || len(State.GetCode(addr)) != 0 {
 		t.Fatal("the contract created and destroyed in one transaction kept its record")
 	}
-	if after := GetSupplyInAccounts(); after != before {
+	if after := account.Totals().Balances; after != before {
 		t.Fatalf("supply %d -> %d", before, after)
 	}
 }

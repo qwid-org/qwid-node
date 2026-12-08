@@ -182,9 +182,9 @@ func newFaultChain(t *testing.T) *faultChain {
 	account.ResetOperatorTriggers()
 
 	const base = int64(1000)
-	staked, rewarded := GetSupplyInStakedAccounts()
+	totals := account.Totals()
 	parent := parentAt(t, base)
-	parent.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
+	parent.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
 	parent.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	parent.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	parent.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))

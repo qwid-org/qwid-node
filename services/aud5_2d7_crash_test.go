@@ -261,7 +261,7 @@ func TestRewindRefusalTouchesNothing(t *testing.T) {
 		}},
 		{"staking snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
 			for h := f; h <= target; h++ {
-				require.NoError(t, database.MainDB.Put(append(snapshotKey(common.StakingAccountsDBPrefix, h), 7), []byte{0xff, 0xff, 0xff}))
+				require.NoError(t, database.MainDB.Put(snapshotKey(common.StakingAccountsDBPrefix, h), []byte{0xff, 0xff, 0xff}))
 			}
 		}},
 		{"DEX snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {

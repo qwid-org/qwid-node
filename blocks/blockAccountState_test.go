@@ -121,7 +121,7 @@ func TestGetSupplyInAccounts(t *testing.T) {
 
 	t.Run("empty accounts returns zero", func(t *testing.T) {
 		initTestAccounts()
-		sum := GetSupplyInAccounts()
+		sum := account.Totals().Balances
 		assert.Equal(t, int64(0), sum)
 	})
 
@@ -134,7 +134,7 @@ func TestGetSupplyInAccounts(t *testing.T) {
 		account.SetAccountForTest(account.Account{Address: addr2, Balance: 2000})
 		account.SetAccountForTest(account.Account{Address: addr3, Balance: 3000})
 
-		sum := GetSupplyInAccounts()
+		sum := account.Totals().Balances
 		assert.Equal(t, int64(6000), sum)
 	})
 
@@ -143,7 +143,7 @@ func TestGetSupplyInAccounts(t *testing.T) {
 		addr := [common.AddressLength]byte{20, 0}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: 9999999})
 
-		sum := GetSupplyInAccounts()
+		sum := account.Totals().Balances
 		assert.Equal(t, int64(9999999), sum)
 	})
 }
@@ -154,9 +154,9 @@ func TestGetSupplyInStakedAccounts(t *testing.T) {
 
 	t.Run("empty staking returns zeros", func(t *testing.T) {
 		initTestStaking()
-		staked, rewards := GetSupplyInStakedAccounts()
-		assert.Equal(t, int64(0), staked)
-		assert.Equal(t, int64(0), rewards)
+		totals := account.Totals()
+		assert.Equal(t, int64(0), totals.Staked)
+		assert.Equal(t, int64(0), totals.Rewards)
 	})
 
 	t.Run("sum of staked and rewards", func(t *testing.T) {
@@ -167,8 +167,8 @@ func TestGetSupplyInStakedAccounts(t *testing.T) {
 		account.SetStakingEntryForTest(1, account.StakingEntry{Staker: addr1, Stake: 1000000, Rewards: 50000})
 		account.SetStakingEntryForTest(2, account.StakingEntry{Staker: addr2, Stake: 2000000, Rewards: 100000})
 
-		staked, rewards := GetSupplyInStakedAccounts()
-		assert.Equal(t, int64(3000000), staked)
-		assert.Equal(t, int64(150000), rewards)
+		totals := account.Totals()
+		assert.Equal(t, int64(3000000), totals.Staked)
+		assert.Equal(t, int64(150000), totals.Rewards)
 	})
 }

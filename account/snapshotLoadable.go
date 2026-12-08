@@ -16,7 +16,7 @@ func CheckSnapshotsLoadable(height int64) error {
 	if _, err := readAccountsSnapshot(height); err != nil {
 		return err
 	}
-	if _, err := readStakingShards(height); err != nil {
+	if _, err := readStakingFamily(height); err != nil {
 		return err
 	}
 	b, err := dexSnapshotAt(height)
@@ -40,15 +40,15 @@ func SnapshotSupply(height int64) (balances, staked, rewarded int64, err error) 
 	for _, a := range accs.AllAccounts {
 		balances += a.Balance
 	}
-	st, err := readStakingShards(height)
+	st, err := readStakingFamily(height)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	for _, del := range st {
-		for _, sa := range del.AllStakingAccounts {
-			staked += sa.StakedBalance
-			rewarded += sa.StakingRewards
-		}
+	for _, d := range st.delegated {
+		staked += d.Total
+	}
+	for k, b := range st.rows[TypeStakingEntry] {
+		rewarded += decoded(DecodeStakingEntry([20]byte([]byte(k[1:])), b)).Rewards
 	}
 	return balances, staked, rewarded, nil
 }

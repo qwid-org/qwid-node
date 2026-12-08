@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
-	"github.com/qwid-org/qwid-node/logger"
 )
 
 type StakingAccountsType struct {
@@ -120,88 +119,55 @@ func (at *StakingAccountsType) Unmarshal(data []byte) error {
 	return nil
 }
 
-// stakingCheckpointManifestKey returns the per-height completeness marker for a
-// staking checkpoint (QWID-2026-15). It is written LAST, only after all 256
-// shards persist, so its presence proves the whole checkpoint reached disk. The
-// two-byte "OK" suffix cannot collide with a shard key, whose suffix is a single
-// byte and whose 256 values (0x00..0xFF) are all in use.
-func stakingCheckpointManifestKey(height int64) []byte {
-	k := append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(height)...)
-	return append(k, 'O', 'K')
+func stakingSnapshotKey(height int64) []byte {
+	return append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(height)...)
 }
 
 func StoreStakingAccounts(height int64) error {
-	stakingRWMutex.Lock()
-	defer stakingRWMutex.Unlock()
-	defer BumpStakingGeneration()
-	for i := 0; i < 256; i++ {
-		k := stakingState[i].Marshal()
-		hb := common.GetByteInt64(height)
-		prefix := append(common.StakingAccountsDBPrefix[:], hb...)
-		prefix = append(prefix, byte(i))
-		if err := database.MainDB.Put(prefix, k[:]); err != nil {
-			// A partial checkpoint must never be advertised as restorable: do
-			// NOT write the completeness manifest or advance the last-height
-			// meta, and surface the error so the caller learns the checkpoint
-			// failed instead of trusting a hole in the validator set (QWID-2026-15).
-			logger.GetLogger().Println("cannot store staking accounts shard", i, err)
-			return fmt.Errorf("failed to store staking shard %d at height %d: %w", i, height, err)
-		}
+	if height < 0 {
+		height = common.GetHeight()
 	}
-	// All 256 shards persisted. Publish the completeness manifest LAST, then the
-	// last-height meta; StakingAccountsStoredAtHeight and the restore chooser key
-	// off the manifest, so a half-written checkpoint is never selected.
-	if err := database.MainDB.Put(stakingCheckpointManifestKey(height), common.GetByteInt64(height)); err != nil {
-		logger.GetLogger().Println("cannot store staking checkpoint manifest", err)
-		return fmt.Errorf("failed to store staking checkpoint manifest at height %d: %w", height, err)
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	f, err := stakingFamilyFromGroups(&stakingState)
+	if err != nil {
+		return err
+	}
+	if err := database.MainDB.Put(stakingSnapshotKey(height), encodeFamilySnapshot(f.rows)); err != nil {
+		return err
 	}
 	raiseLastStoredHeightMeta(common.StakingAccountsDBPrefix, height)
 	return nil
 }
 
+func readStakingFamily(height int64) (*stakingFamily, error) {
+	b, found, err := database.MainDB.GetOptional(stakingSnapshotKey(height))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("missing staking snapshot at height %d", height)
+	}
+	return decodeStakingFamily(b)
+}
+
 func LoadStakingAccounts(height int64) error {
-	var err error
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
-	defer BumpStakingGeneration()
 	if height < 0 {
+		var err error
 		height, err = LastHeightStoredInStakingAccounts()
 		if err != nil {
-			logger.GetLogger().Println(err)
+			return err
 		}
 	}
-
-	loaded, err := readStakingShards(height)
+	f, err := readStakingFamily(height)
 	if err != nil {
 		return err
 	}
-	stakingState = *loaded
+	stakingState = *f.accountGroups()
+	BumpStakingGeneration()
 	return nil
-}
-
-// readStakingShards decodes the staking checkpoint at height without touching
-// the live state, so a caller swaps it in only after every shard is present
-// and decodes. A missing or corrupt shard is a real integrity failure (each of
-// the 256 shards is always written by a complete StoreStakingAccounts), so it
-// returns an error instead of silently leaving a zero/stale shard, and the live
-// validator set is never half-replaced (QWID-2026-15).
-func readStakingShards(height int64) (*[256]StakingAccountsType, error) {
-	var loaded [256]StakingAccountsType
-	for i := 0; i < 256; i++ {
-		hb := common.GetByteInt64(height)
-		prefix := append(common.StakingAccountsDBPrefix[:], hb...)
-		prefix = append(prefix, byte(i))
-		b, gerr := database.MainDB.Get(prefix)
-		if gerr != nil || b == nil {
-			logger.GetLogger().Println("cannot load staking accounts shard", i, gerr)
-			return nil, fmt.Errorf("staking checkpoint at height %d is missing shard %d (err=%v)", height, i, gerr)
-		}
-		if uerr := (&loaded[i]).Unmarshal(b); uerr != nil {
-			logger.GetLogger().Println("cannot unmarshal staking accounts shard", i, uerr)
-			return nil, fmt.Errorf("staking checkpoint at height %d shard %d is corrupt: %w", height, i, uerr)
-		}
-	}
-	return &loaded, nil
 }
 
 func getStakingAccountByAddressBytes(address []byte, delegatedAccount int) StakingAccount {
@@ -218,54 +184,22 @@ func getStakingAccountByAddressBytes(address []byte, delegatedAccount int) Staki
 }
 
 func RemoveStakingAccountsFromDB(height int64) error {
-	hb := common.GetByteInt64(height)
-	base := append(common.StakingAccountsDBPrefix[:], hb...)
-	for i := 0; i < 256; i++ {
-		// AC-M3: build a fresh prefix per iteration. The previous code appended
-		// byte(i) to the same accumulating slice, producing prefixes like
-		// base+{0}, base+{0,1}, base+{0,1,2}, ... instead of base+{i}.
-		prefix := make([]byte, len(base), len(base)+1)
-		copy(prefix, base)
-		prefix = append(prefix, byte(i))
-		err := database.MainDB.Delete(prefix)
-		if err != nil {
-			logger.GetLogger().Println("cannot remove account", err)
-			return err
-		}
-	}
-	// Delete the completeness manifest too, so retention/rewind cannot leave a
-	// dangling manifest that claims a checkpoint whose shards are gone
-	// (QWID-2026-15). A missing manifest key deletes as a no-op.
-	if err := database.MainDB.Delete(stakingCheckpointManifestKey(height)); err != nil {
-		logger.GetLogger().Println("cannot remove staking checkpoint manifest", err)
-		return err
-	}
-	return nil
+	return database.MainDB.Delete(stakingSnapshotKey(height))
 }
 
-// StakingAccountsStoredAtHeight reports whether a staking snapshot exists for
-// height. Counterpart of AccountsStoredAtHeight for the rewind path.
 func StakingAccountsStoredAtHeight(height int64) bool {
 	if height < 0 {
 		return false
 	}
-	// Check the completeness manifest, not a single shard: shard 1 can be
-	// present while other shards are missing after a partial write, and the
-	// restore chooser must not select such a height (QWID-2026-15).
-	ok, err := database.MainDB.IsKey(stakingCheckpointManifestKey(height))
+	ok, err := database.MainDB.IsKey(stakingSnapshotKey(height))
 	return err == nil && ok
 }
 
 func LastHeightStoredInStakingAccounts() (int64, error) {
-	// Meta key first - snapshot heights have gaps since they are stored once
-	// per sync batch. The contiguity search is the pre-meta-database fallback.
 	if h, ok := lastStoredHeightMeta(common.StakingAccountsDBPrefix); ok {
 		return h, nil
 	}
-	return database.LastContiguousHeight(database.MainDB, func(h int64) []byte {
-		prefix := append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(h)...)
-		return append(prefix, byte(1))
-	})
+	return database.LastContiguousHeight(database.MainDB, stakingSnapshotKey)
 }
 
 func GetStakedInAllDelegatedAccounts() int64 {

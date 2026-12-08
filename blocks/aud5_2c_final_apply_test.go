@@ -70,7 +70,7 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 	}
 	root := common.GetHashFromBytes(tree.GetRootHash())
 	tree.Destroy()
-	stateRoot, err := ComputeStateRoot(parent.GetHeader().Height)
+	stateRoot, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func rewindTo(t *testing.T, height, top int64) {
 
 func stateRootNow(t *testing.T, h int64) common.Hash {
 	t.Helper()
-	r, err := ComputeStateRoot(h)
+	r, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,9 +225,9 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 
 	// The parent P-2: stored, the current schemes in force, its supply the
 	// state's (no fee carried).
-	staked, rewarded := GetSupplyInStakedAccounts()
+	totals := account.Totals()
 	grand := parentAt(t, p-2)
-	grand.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
+	grand.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
 	grand.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	grand.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	grand.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))

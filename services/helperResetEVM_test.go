@@ -182,7 +182,7 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			// At every candidate from 0 to 4 (fix round 1, M3: a single
 			// unloadable candidate is skipped for the next one below).
 			for h := int64(0); h <= 4; h++ {
-				key := append(append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(h)...), 7)
+				key := append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(h)...)
 				require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
 			}
 		}},
@@ -236,7 +236,7 @@ func TestRewindSkipsACandidateWhoseSnapshotsDoNotLoad(t *testing.T) {
 			require.NoError(t, database.MainDB.Delete(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(5)...)))
 		}},
 		{"a corrupt staking shard at the target", func(t *testing.T) {
-			key := append(append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(5)...), 7)
+			key := append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(5)...)
 			require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
 		}},
 	} {

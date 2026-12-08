@@ -216,7 +216,7 @@ func TestStateRootCoversTheStoredOperator(t *testing.T) {
 	}
 	root := func() common.Hash {
 		t.Helper()
-		h, err := ComputeStateRoot(50)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +411,7 @@ func TestStateRootCoversTheAccountsRandaoCommitment(t *testing.T) {
 	}
 	root := func() common.Hash {
 		t.Helper()
-		h, err := ComputeStateRoot(50)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}

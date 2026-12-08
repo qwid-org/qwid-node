@@ -392,7 +392,7 @@ func TestExactLotteryFailureAppliesNothing(t *testing.T) {
 	withEligibleSpare(t, dual)
 	stakeFromOperator(t, c, dual, 5, 10*common.MinStakingForAttester)
 	parent := hardParent(t, c, 800)
-	before, err := blocks.ComputeStateRoot(parent.GetHeader().Height)
+	before, err := blocks.ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +416,7 @@ func TestExactLotteryFailureAppliesNothing(t *testing.T) {
 	if !strings.Contains(err.Error(), "proof of synergy") {
 		t.Fatalf("refused for another reason: %v", err)
 	}
-	if after, _ := blocks.ComputeStateRoot(parent.GetHeader().Height); after != before {
+	if after, _ := blocks.ComputeStateRoot(); after != before {
 		t.Fatal("the refused block changed the state")
 	}
 }

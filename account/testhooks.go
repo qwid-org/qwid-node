@@ -154,32 +154,7 @@ func SetStakingEntryForTest(n int, e StakingEntry) {
 	if e.AccPaid != (U128{}) {
 		panic("SetStakingEntryForTest: AccPaid must be zero until Task 16")
 	}
-	sa := StakingAccount{
-		StakedBalance:      e.Stake,
-		StakingRewards:     e.Rewards,
-		Address:            e.Staker,
-		OperationalAccount: e.Operational,
-		OperationalSince:   e.OperationalSince,
-		LastStakeHeight:    e.LastStakeHeight,
-	}
-	da := common.GetDelegatedAccountAddress(int16(n))
-	copy(sa.DelegatedAccount[:], da.GetBytes())
-	for _, l := range e.Locks {
-		sa.LockedAmount = append(sa.LockedAmount, l.Amount)
-		sa.ReleasePerBlock = append(sa.ReleasePerBlock, l.Release)
-		sa.LockedInitBlock = append(sa.LockedInitBlock, l.InitBlock)
-		sa.LockSender = append(sa.LockSender, common.Address{ByteValue: l.Sender})
-		sa.LockSlots = append(sa.LockSlots, l.Slots)
-	}
-	for _, d := range e.Deposits {
-		if d.Amount <= 0 || d.Height <= 0 {
-			panic("SetStakingEntryForTest: a deposit needs a positive amount at a height > 0")
-		}
-		if sa.StakingDetails == nil {
-			sa.StakingDetails = map[int64][]StakingDetail{}
-		}
-		sa.StakingDetails[d.Height] = append(sa.StakingDetails[d.Height], StakingDetail{Amount: d.Amount})
-	}
+	sa := stakingAccountFromEntry(n, e)
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	if stakingState[n].AllStakingAccounts == nil {

@@ -14,7 +14,7 @@ func TestStateRootStableAcrossEVMReload(t *testing.T) {
 	StateMutex.Lock()
 	State.RegisterNewToken(addr, "\xff\xfeabc", string([]byte{'a', 'b', 0xe2, 0x82}), 8, 10)
 	StateMutex.Unlock()
-	r1, err := ComputeStateRoot(10)
+	r1, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestStateRootStableAcrossEVMReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	InitStateDB()
-	r2, err := ComputeStateRoot(10)
+	r2, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}

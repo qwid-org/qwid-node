@@ -188,8 +188,8 @@ func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 	// Blocks 0..Base: the stored chain is contiguous from genesis, as the
 	// node's (LastHeightStoredInBlocks counts from 0); every height a
 	// persist point with the same native state.
-	staked, rewarded := blocks.GetSupplyInStakedAccounts()
-	supply := blocks.GetSupplyInAccounts() + staked + rewarded
+	totals := account.Totals()
+	supply := totals.Balances + totals.Staked + totals.Rewards
 	now := common.GetCurrentTimeStampInSecond()
 	prev := common.EmptyHash()
 	// The blocks below the operator's first carry a placeholder signature:
@@ -317,7 +317,7 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	}
 	root := common.GetHashFromBytes(tree.GetRootHash())
 	tree.Destroy()
-	stateRoot, err := blocks.ComputeStateRoot(parent.GetHeader().Height)
+	stateRoot, err := blocks.ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}

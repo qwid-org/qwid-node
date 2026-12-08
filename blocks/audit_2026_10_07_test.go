@@ -20,14 +20,14 @@ func TestSelfDestructToSelfKeepsSupply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	before := GetSupplyInAccounts()
+	before := account.Totals().Balances
 	call := evmDeployTx(sender, []byte{0x01}, 100000, 2)
 	call.TxData.Recipient = addr
 	call.TxData.Amount = 50_000_000
 	if _, _, _, _, err := EvaluateSC(call, bl); err != nil {
 		t.Fatalf("call: %v", err)
 	}
-	if after := GetSupplyInAccounts(); after != before {
+	if after := account.Totals().Balances; after != before {
 		t.Fatalf("SELFDESTRUCT(self) destroyed %d base units", before-after)
 	}
 }

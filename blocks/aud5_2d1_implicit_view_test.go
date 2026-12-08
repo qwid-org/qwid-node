@@ -228,7 +228,7 @@ func ivApplyFresh(t *testing.T, sender common.Address, initCode []byte) (bool, c
 	for _, a := range addrs {
 		addr = a
 	}
-	root, err := ComputeStateRoot(10)
+	root, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestImplicitViewLeavesNoState(t *testing.T) {
 	StateMutex.Unlock()
 
 	storeTipBlock(t, 10) // so that the old tip-reading balance view ran too
-	before, err := ComputeStateRoot(10)
+	before, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestImplicitViewLeavesNoState(t *testing.T) {
 	if ok, _, _, _, _ := EvaluateSCForBlock(bl); !ok {
 		t.Fatal("the block is invalid; the order is skipped")
 	}
-	after, err := ComputeStateRoot(10)
+	after, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestImplicitViewLeavesNoState(t *testing.T) {
 	if _, _, err := implicitView(token, append(append([]byte{}, common.SelectorBalanceOf...), addressArg(sender)...), bl); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := ComputeStateRoot(10); again != before {
+	if again, _ := ComputeStateRoot(); again != before {
 		t.Fatal("an implicit view changed the state root")
 	}
 }

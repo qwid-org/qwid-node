@@ -88,9 +88,9 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
 
-	staked, rewarded := GetSupplyInStakedAccounts()
+	totals := account.Totals()
 	parent := parentAt(t, p-1)
-	parent.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
+	parent.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
 	parent.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	parent.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	parent.BaseBlock.PriceOracleData, parent.BaseBlock.RandOracleData = []byte{}, []byte{}

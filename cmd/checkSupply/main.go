@@ -117,8 +117,9 @@ func at(height int64) (snapshot, error) {
 	if err := account.LoadStakingAccounts(height); err != nil {
 		return s, fmt.Errorf("cannot load staking accounts %d: %w", height, err)
 	}
-	s.accounts = blocks.GetSupplyInAccounts()
-	s.staked, s.rewarded = blocks.GetSupplyInStakedAccounts()
+	totals := account.Totals()
+	s.accounts = totals.Balances
+	s.staked, s.rewarded = totals.Staked, totals.Rewards
 	s.blockFee = block.BlockFee
 	s.supply = block.GetBlockSupply()
 	s.delta = blocks.SupplyDeltaAfter(block)

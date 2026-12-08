@@ -54,7 +54,7 @@ const EVMStateFatalStep = " - restart the node; if the same stop repeats, stop i
 func PersistEVMState(height int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	root, err := computeStateRootLocked(height)
+	root, err := computeStateRootLocked()
 	if err != nil {
 		return fmt.Errorf("state root of %d: %w", height, err)
 	}
@@ -167,7 +167,7 @@ func RewindEVMState(target int64) error {
 	if err != nil {
 		return fail(fmt.Errorf("rewind of the EVM state from %d to %d: %w", e, target, err))
 	}
-	root, err := computeStateRootLocked(target)
+	root, err := computeStateRootLocked()
 	if err != nil {
 		_ = State.Discard()
 		return fail(fmt.Errorf("rewind from %d to %d: %w", e, target, err))

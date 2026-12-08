@@ -494,7 +494,7 @@ func TestPolicyVoidRewindsAndReapplies(t *testing.T) {
 	}
 	root := func() common.Hash {
 		t.Helper()
-		h, err := ComputeStateRoot(brk)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -539,7 +539,7 @@ func TestStateRootCoversThePendingPolicy(t *testing.T) {
 	rootWith := func(acc account.Account) common.Hash {
 		t.Helper()
 		account.SetAccountForTest(acc)
-		h, err := ComputeStateRoot(10)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}
