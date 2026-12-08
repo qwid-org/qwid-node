@@ -152,6 +152,34 @@ func (sa *StateAccount) EVMRoot() (common.Hash, error) {
 	return st.EVMRoot()
 }
 
+// Native is the store's native key space (nil: the state was never
+// opened).
+func (sa *StateAccount) Native() *NativeSpace {
+	if sa.store == nil {
+		return nil
+	}
+	return sa.store.Native()
+}
+
+// NativeRoot is the root of the native tree over the current native state
+// (Store.NativeRoot).
+func (sa *StateAccount) NativeRoot() (common.Hash, error) {
+	st, err := sa.st()
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return st.NativeRoot()
+}
+
+// NativeRootAtE is the native root of the last persist point E, from EM
+// (zero: the state was never opened). Same caveat as Height.
+func (sa *StateAccount) NativeRootAtE() common.Hash {
+	if sa.store == nil {
+		return common.Hash{}
+	}
+	return sa.store.NativeRootAtE()
+}
+
 // Persist writes the persist point of height in one batch with
 // extraDeletes and, last, extraPuts (Store.Persist).
 func (sa *StateAccount) Persist(height int64, extraPuts []KV, extraDeletes [][]byte) error {

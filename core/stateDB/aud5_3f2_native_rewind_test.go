@@ -298,16 +298,23 @@ func TestFailedCommitRewindLeavesNativeUntouched(t *testing.T) {
 	})
 }
 
-// hookBackend calls afterWrite after every successful Write of the
-// backend under it (a test pauses the writer between the batch and the
-// fold there).
+// hookBackend calls beforeWrite before and afterWrite after every
+// successful Write of the backend under it (a test pauses the writer
+// before the batch, or between the batch and the fold).
 type hookBackend struct {
 	*MemBackend
-	mu         sync.Mutex
-	afterWrite func(tag string)
+	mu          sync.Mutex
+	beforeWrite func(tag string)
+	afterWrite  func(tag string)
 }
 
 func (h *hookBackend) Write(tag string, puts []KV, deletes [][]byte) error {
+	h.mu.Lock()
+	before := h.beforeWrite
+	h.mu.Unlock()
+	if before != nil {
+		before(tag)
+	}
 	if err := h.MemBackend.Write(tag, puts, deletes); err != nil {
 		return err
 	}
@@ -318,6 +325,12 @@ func (h *hookBackend) Write(tag string, puts []KV, deletes [][]byte) error {
 		hook(tag)
 	}
 	return nil
+}
+
+func (h *hookBackend) setBeforeWrite(f func(tag string)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beforeWrite = f
 }
 
 func (h *hookBackend) setAfterWrite(f func(tag string)) {

@@ -207,6 +207,7 @@ func (n *NativeSpace) fold(d nativeDelta) error {
 	n.index = nativeIndex{}
 	n.stale = map[string]struct{}{}
 	n.nodes = map[string]nodeEntry{}
+	n.nodeCount = 0
 	n.baseRoot, n.root = d.root, d.root
 	n.rewindPending = false
 	n.generation++
@@ -223,5 +224,36 @@ func (n *NativeSpace) counts() (entries, dirty, nodes, cached int) {
 			dirty++
 		}
 	}
-	return len(n.entries), dirty, len(n.nodes), len(n.cache)
+	return len(n.entries), dirty, n.nodeCount, len(n.cache)
+}
+
+// NativeChange is one record changed since the last persist point: Old is
+// its value there, New its current value (nil: absent).
+type NativeChange struct {
+	Type          byte
+	Key, Old, New []byte
+}
+
+// Changes lists the records whose current value differs from the value of
+// the last persist point (a record written back to that value is not
+// listed), sorted by (type, key), the caller's copies - for the state dump.
+// It reads under the shared lock and changes nothing: neither the overlay,
+// its index, the stale set nor the tree. On a broken store it lists what
+// memory holds.
+func (n *NativeSpace) Changes() []NativeChange {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	keys := make([]string, 0, len(n.entries))
+	for k, e := range n.entries {
+		if !equalValue(e.cur, e.base) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	out := make([]NativeChange, 0, len(keys))
+	for _, k := range keys {
+		e := n.entries[k]
+		out = append(out, NativeChange{Type: k[0], Key: []byte(k[1:]), Old: copyValue(e.base), New: copyValue(e.cur)})
+	}
+	return out
 }

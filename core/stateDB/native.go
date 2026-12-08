@@ -52,6 +52,8 @@ package stateDB
 import (
 	"bytes"
 	"container/list"
+	cryptorand "crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sync"
@@ -106,6 +108,12 @@ type NativeSpace struct {
 	// committed entry at its tree value.
 	baseRoot, root Ref
 	nodes          map[string]nodeEntry // buffered NT nodes by NodeKeySuffix (writer only)
+	// nodeCount is len(nodes) as of the last change made under mu: Stats
+	// reads it while UpdateTree may be filling nodes with no lock held.
+	nodeCount int
+	// hashing: a NativeRoot is computing (set and cleared under mu); a
+	// second one is refused as a second writer.
+	hashing bool
 
 	// The read cache: cache is read under mu (shared) and changed under mu
 	// (exclusive); the recency list is also moved by readers, under lruMu.
@@ -128,9 +136,27 @@ func (s *Store) Native() *NativeSpace { return s.native }
 // tree.
 func committedType(typ byte) bool { return typ != 0 && typ < NativeLocalTypeMin }
 
+// The error classes of the native space (stage 3F review P2). Every error
+// of Get, Scan, Put, Delete and NativeRoot wraps exactly one of
+//
+//   - ErrNativeCallerBug: the call itself is wrong (type 0x00, an empty
+//     value, a key over 65,535 bytes, a write while a rewind is prepared, a
+//     second writer beside NativeRoot) - nothing was read or changed; an
+//     adapter panics on it, as on any caller bug;
+//   - ErrNativeReadFault: the backend could not be read, or holds what no
+//     persist point writes (an empty value, a listed key outside the asked
+//     range, a damaged tree node) - a local storage fault, the overlay is
+//     unchanged;
+//   - ErrStoreBroken: a write of the store failed earlier; every call
+//     returns it until the store is reopened - a storage fault too.
+var (
+	ErrNativeCallerBug = errors.New("native store: caller bug")
+	ErrNativeReadFault = errors.New("native store: read fault")
+)
+
 func checkNativeType(typ byte) error {
 	if typ == 0 {
-		return errors.New("native store: type 0x00 is not a record type")
+		return fmt.Errorf("%w: type 0x00 is not a record type", ErrNativeCallerBug)
 	}
 	return nil
 }
@@ -170,6 +196,7 @@ func (n *NativeSpace) clear() {
 	n.index = nativeIndex{}
 	n.stale = map[string]struct{}{}
 	n.nodes = map[string]nodeEntry{}
+	n.nodeCount = 0
 	n.root = n.baseRoot
 	n.cache = map[string]*list.Element{}
 	n.lru = list.New()
@@ -269,13 +296,13 @@ func (n *NativeSpace) readBackend(k string) ([]byte, error) {
 	key := valueKey(k)
 	v, found, err := n.b.GetOptional(key)
 	if err != nil {
-		return nil, fmt.Errorf("native store: reading %x: %w", key, err)
+		return nil, fmt.Errorf("%w: reading %x: %w", ErrNativeReadFault, key, err)
 	}
 	if !found {
 		return nil, nil
 	}
 	if len(v) == 0 {
-		return nil, fmt.Errorf("native store: key %x holds an empty value", key)
+		return nil, fmt.Errorf("%w: key %x holds an empty value", ErrNativeReadFault, key)
 	}
 	return v, nil
 }
@@ -321,8 +348,9 @@ func (n *NativeSpace) get(k string) ([]byte, error) {
 }
 
 // Get returns the value of record (typ, key): (nil, false, nil) when it is
-// absent. The value is the caller's copy. A failed backend read, or a
-// stored value that is empty, is an error (a local storage fault).
+// absent. The value is the caller's copy. Errors: ErrNativeCallerBug (type
+// 0x00), ErrNativeReadFault (a failed backend read, a stored value that is
+// empty), ErrStoreBroken.
 func (n *NativeSpace) Get(typ byte, key []byte) (value []byte, found bool, err error) {
 	if err := checkNativeType(typ); err != nil {
 		return nil, false, err
@@ -350,6 +378,10 @@ func (n *NativeSpace) Get(typ byte, key []byte) (value []byte, found bool, err e
 // freshness of Get). A type that holds the EMPTY key must not be paged by
 // passing the last key returned as after: the empty key as after means
 // "from the first key", and the scan would start again.
+//
+// Errors: ErrNativeCallerBug (type 0x00), ErrNativeReadFault (a failed
+// listing or read, a stored value that is empty, a listed key outside the
+// range), ErrStoreBroken.
 func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, values [][]byte, err error) {
 	if err := checkNativeType(typ); err != nil {
 		return nil, nil, err
@@ -393,13 +425,13 @@ func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, val
 		}
 		listed, err := n.b.KeysAfter(full, bAfter, page)
 		if err != nil {
-			return nil, nil, fmt.Errorf("native store: listing %x: %w", full, err)
+			return nil, nil, fmt.Errorf("%w: listing %x: %w", ErrNativeReadFault, full, err)
 		}
 		exhausted := len(listed) < page
 		bk := make([][]byte, len(listed))
 		for i, k := range listed {
 			if len(k) < len(full) || !bytes.Equal(k[:len(full)], full) {
-				return nil, nil, fmt.Errorf("native store: listing %x returned key %x", full, k)
+				return nil, nil, fmt.Errorf("%w: listing %x returned key %x", ErrNativeReadFault, full, k)
 			}
 			bk[i] = k[strip:]
 		}
@@ -449,9 +481,10 @@ func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, val
 			}
 			break
 		}
-		if truncated && len(keys) < limit {
-			return nil, nil, fmt.Errorf("native store: scan of type %#x stopped short (%d of %d records): the overlay changed during the scan", typ, len(keys), limit)
-		}
+		// A truncated page fills the scan: overlayRange stopped after the
+		// `want` live records still missing, and the merge emits every one
+		// of them (backend keys beyond the last are left out), so the loop
+		// above ended at len(keys) == limit.
 		if exhausted {
 			break
 		}
@@ -502,14 +535,17 @@ func (n *NativeSpace) overlayRange(typ byte, from string, incl bool, rangePrefix
 
 // ---- writes (overlay only; writer role) ----
 
-// Put sets record (typ, key) to value. An empty value and type 0x00 are
-// refused; on a broken store the ErrStoreBroken error is returned.
+// Put sets record (typ, key) to value. Errors: ErrNativeCallerBug (type
+// 0x00, an empty value, a key over 65,535 bytes, a prepared rewind
+// pending), ErrNativeReadFault (the record's backend value - read when it is
+// in neither the overlay nor the read cache - could not be read or is
+// empty), ErrStoreBroken. Nothing changes on an error.
 func (n *NativeSpace) Put(typ byte, key, value []byte) error {
 	if err := checkNativeType(typ); err != nil {
 		return err
 	}
 	if len(value) == 0 {
-		return fmt.Errorf("native store: an empty value for type %#x key %x (a record is never empty; Delete removes it)", typ, key)
+		return fmt.Errorf("%w: an empty value for type %#x key %x (a record is never empty; Delete removes it)", ErrNativeCallerBug, typ, key)
 	}
 	if err := checkNativeKey(typ, key); err != nil {
 		return err
@@ -518,6 +554,7 @@ func (n *NativeSpace) Put(typ byte, key, value []byte) error {
 }
 
 // Delete removes record (typ, key); deleting an absent record is no error.
+// Errors: as Put (no empty-value refusal).
 func (n *NativeSpace) Delete(typ byte, key []byte) error {
 	if err := checkNativeType(typ); err != nil {
 		return err
@@ -532,7 +569,7 @@ func (n *NativeSpace) Delete(typ byte, key []byte) error {
 // a u16 there).
 func checkNativeKey(typ byte, key []byte) error {
 	if len(key) > maxNativeKeyBytes {
-		return fmt.Errorf("native store: a key of %d bytes for type %#x (at most %d)", len(key), typ, maxNativeKeyBytes)
+		return fmt.Errorf("%w: a key of %d bytes for type %#x (at most %d)", ErrNativeCallerBug, len(key), typ, maxNativeKeyBytes)
 	}
 	return nil
 }
@@ -542,7 +579,7 @@ func checkNativeKey(typ byte, key []byte) error {
 const maxNativeKeyBytes = 0xFFFF
 
 // errNativeRewindPending: Put or Delete while a rewind is prepared.
-var errNativeRewindPending = errors.New("native store: a prepared rewind is pending (CommitRewind or Discard first)")
+var errNativeRewindPending = fmt.Errorf("%w: a prepared rewind is pending (CommitRewind or Discard first)", ErrNativeCallerBug)
 
 // write sets the current value of k (nil: absent), creating its overlay
 // entry from the cache or the backend. A prepared rewind refuses it unless
@@ -612,8 +649,12 @@ func (n *NativeSpace) markStaleLocked(k string) {
 
 // nativeIndex is a treap over the overlay's map keys: insert and an
 // ascending walk from a bound, O(log n) expected each (plus the keys
-// walked). Priorities come from a xorshift sequence: the shape depends on
-// the insertion order only, never on a clock or a seed outside the space.
+// walked). Priorities come from a xorshift sequence seeded from
+// crypto/rand for every fresh index (each Discard, persist point and
+// rewind starts one): whoever chooses the insertion order - a block
+// producer choosing which records a block touches - cannot choose the
+// shape and make the index a path. The shape has no consensus role: it
+// decides only the cost of Scan, never a result, a root or a stored byte.
 // The zero value is an empty index. Under n.mu.
 type nativeIndex struct {
 	root *nativeIndexNode
@@ -633,7 +674,7 @@ func (x *nativeIndex) len() int { return x.n }
 // insert adds k (absent from the index).
 func (x *nativeIndex) insert(k string) {
 	if x.rnd == 0 {
-		x.rnd = 0x9E3779B97F4A7C15
+		x.rnd = indexSeed()
 	}
 	x.rnd ^= x.rnd << 13
 	x.rnd ^= x.rnd >> 7
@@ -686,4 +727,17 @@ func (x *nativeIndex) ascend(from string, incl bool, fn func(k string) bool) {
 			stack = append(stack, c)
 		}
 	}
+}
+
+// indexSeed is a non-zero xorshift state from crypto/rand (a fixed odd
+// constant should crypto/rand fail, which costs only the shape's
+// unpredictability).
+func indexSeed() uint64 {
+	var b [8]byte
+	if _, err := cryptorand.Read(b[:]); err == nil {
+		if v := binary.LittleEndian.Uint64(b[:]); v != 0 {
+			return v
+		}
+	}
+	return 0x9E3779B97F4A7C15
 }
