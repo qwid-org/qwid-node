@@ -14,6 +14,10 @@ import (
 
 // Stats represents the main statistics structure
 type Stats struct {
+	// Native supply components in integer base units, included in RPC STAT.
+	Balances                int64   `json:"balances"`
+	Staked                  int64   `json:"staked"`
+	Rewards                 int64   `json:"rewards"`
 	Height                  int64   `json:"height"`
 	HeightMax               int64   `json:"heightMax"`
 	TimeInterval            int64   `json:"timeInterval"`

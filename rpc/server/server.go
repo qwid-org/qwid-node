@@ -1222,18 +1222,21 @@ func handleCNCL(byt []byte, reply *[]byte) {
 
 func handleSTAT(byt []byte, reply *[]byte) {
 	sm := statistics.GetStatsManager()
-	// Update pending transactions count in real-time
+	// Copy the statistics under their lock so another refresh cannot change the reply during marshaling.
 	sm.Mu.Lock()
-	sm.Stats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
-	sm.Stats.Height = common.GetHeight()
-	sm.Stats.HeightMax = common.GetHeightMax()
-	sm.Stats.Syncing = common.IsSyncing.Load()
-	lastBlock, err := blocks.LoadBlock(sm.Stats.Height)
-	if err == nil {
-		sm.Stats.Difficulty = lastBlock.BaseBlock.BaseHeader.Difficulty
-	}
+	replyStats := *sm.Stats
 	sm.Mu.Unlock()
-	msb, err := common.Marshal(sm.Stats, common.StatDBPrefix)
+	replyStats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
+	replyStats.Height = common.GetHeight()
+	replyStats.HeightMax = common.GetHeightMax()
+	replyStats.Syncing = common.IsSyncing.Load()
+	lastBlock, err := blocks.LoadBlock(replyStats.Height)
+	if err == nil {
+		replyStats.Difficulty = lastBlock.BaseBlock.BaseHeader.Difficulty
+	}
+	totals := account.Totals()
+	replyStats.Balances, replyStats.Staked, replyStats.Rewards = totals.Balances, totals.Staked, totals.Rewards
+	msb, err := common.Marshal(replyStats, common.StatDBPrefix)
 	if err != nil {
 		logger.GetLogger().Println(err)
 		return
