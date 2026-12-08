@@ -998,6 +998,8 @@ func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl B
 	machine.Origin = origin
 	machine.GasPrice = new(big.Int).SetInt64(0)
 
+	State.BeginView()
+	defer State.EndView()
 	State.ResetTransient()
 	snapshot := State.Snapshot()
 	// Registered after the lock, so it runs before the unlock.

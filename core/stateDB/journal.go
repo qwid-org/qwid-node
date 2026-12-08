@@ -69,6 +69,22 @@ func (c balanceChange) revert(sa *StateAccount) {
 	account.SetBalance(c.addr, c.prev)
 }
 
+// A view snapshot restores the local override, including its absence when
+// the address previously read through to the native account.
+type viewBalanceChange struct {
+	addr   [common.AddressLength]byte
+	prev   int64
+	exists bool
+}
+
+func (c viewBalanceChange) revert(sa *StateAccount) {
+	if c.exists {
+		sa.viewBalances[c.addr] = c.prev
+	} else {
+		delete(sa.viewBalances, c.addr)
+	}
+}
+
 // createAccountChange undoes CreateAccount (S6-06): the address is no longer
 // created in this transaction (EIP-6780), together with everything the
 // create wrote, which the entries after it undo.

@@ -56,6 +56,8 @@ func implicitView(contract common.Address, input []byte, bl Block) (ret []byte, 
 	machine.Origin = origin
 	machine.GasPrice = new(big.Int).SetInt64(0)
 
+	State.BeginView()
+	defer State.EndView()
 	State.ResetTransient()
 	snapshot := State.Snapshot()
 	// Registered after the lock, so it runs before the unlock.

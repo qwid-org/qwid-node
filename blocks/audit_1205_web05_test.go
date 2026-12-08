@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"bytes"
 	"errors"
 	"math/big"
 	"testing"
@@ -96,8 +97,15 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writes := account.WritesForTest()
+	native := account.AccountsSnapshotBytesForTest()
 	seen := 0
 	rpcViewAfterRunHook = func() {
+		prev := State.GetBalance(sender).Int64()
+		State.AddBalance(sender, big.NewInt(17))
+		if got := State.GetBalance(sender).Int64(); got != prev+17 {
+			t.Fatalf("private view balance %d, want %d", got, prev+17)
+		}
 		if State.Snapshot() > 0 {
 			seen++
 		}
@@ -107,6 +115,9 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 
 	check := func(what string) {
 		t.Helper()
+		if writes != account.WritesForTest() || !bytes.Equal(native, account.AccountsSnapshotBytesForTest()) {
+			t.Fatalf("%s wrote native records", what)
+		}
 		if seen != 1 {
 			t.Fatalf("%s: the run journalled nothing (seen %d): the checks prove nothing", what, seen)
 		}

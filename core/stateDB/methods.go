@@ -79,13 +79,14 @@ func (t *TokenInfo) UnmarshalJSON(b []byte) error {
 // panic with a StorageError, which block application and the RPC view
 // recover and turn into a local fault.
 type StateAccount struct {
-	store       *Store
-	journal     []changeEntry
-	logs        []*types.Log                                        // transient
-	suicided    map[[common.AddressLength]byte]bool                 // transient
-	accessAddrs map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
-	accessSlots map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
-	refund      uint64                                              // transient
+	viewBalances map[[common.AddressLength]byte]int64
+	store        *Store
+	journal      []changeEntry
+	logs         []*types.Log                                        // transient
+	suicided     map[[common.AddressLength]byte]bool                 // transient
+	accessAddrs  map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
+	accessSlots  map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
+	refund       uint64                                              // transient
 	// originStorage holds each slot's value at the start of the transaction,
 	// recorded on its first write: GetCommittedState must answer it for the
 	// SSTORE gas rules of EIP-2200/3529 (S6-06).
@@ -378,22 +379,55 @@ func bigToBaseUnits(amount *big.Int) (v int64, ok bool) {
 	return amount.Int64(), true
 }
 
+// BeginView isolates native balance changes for a single EVM query. The
+// caller owns the StateAccount for the duration of the view.
+func (sa *StateAccount) BeginView() {
+	if sa.viewBalances != nil {
+		panic("EVM view already active")
+	}
+	sa.viewBalances = make(map[[common.AddressLength]byte]int64)
+}
+
+func (sa *StateAccount) EndView() {
+	if sa.viewBalances == nil {
+		panic("no active EVM view")
+	}
+	sa.viewBalances = nil
+}
+
+func (sa *StateAccount) balance(addr [common.AddressLength]byte) int64 {
+	if v, ok := sa.viewBalances[addr]; ok {
+		return v
+	}
+	return account.GetBalance(addr)
+}
+
+func (sa *StateAccount) changeBalance(addr [common.AddressLength]byte, prev, next int64) {
+	if prev == next {
+		return
+	}
+	if sa.viewBalances != nil {
+		old, exists := sa.viewBalances[addr]
+		sa.journal = append(sa.journal, viewBalanceChange{addr: addr, prev: old, exists: exists})
+		sa.viewBalances[addr] = next
+		return
+	}
+	sa.journal = append(sa.journal, balanceChange{addr: addr, prev: prev})
+	account.SetBalance(addr, next)
+}
+
 func (sa *StateAccount) AddBalance(a common.Address, amount *big.Int) {
 	amt, ok := bigToBaseUnits(amount)
 	if !ok {
 		logger.GetLogger().Println("EVM AddBalance: amount exceeds int64 range, saturating", a.GetHex())
 		amt = math.MaxInt64
 	}
-	prev := account.GetBalance(a.ByteValue)
+	prev := sa.balance(a.ByteValue)
 	next := prev + amt
 	if next < prev { // int64 overflow => saturate
 		next = math.MaxInt64
 	}
-	if next == prev {
-		return
-	}
-	sa.journal = append(sa.journal, balanceChange{addr: a.ByteValue, prev: prev})
-	account.SetBalance(a.ByteValue, next)
+	sa.changeBalance(a.ByteValue, prev, next)
 }
 
 func (sa *StateAccount) SubBalance(a common.Address, amount *big.Int) {
@@ -402,7 +436,7 @@ func (sa *StateAccount) SubBalance(a common.Address, amount *big.Int) {
 		logger.GetLogger().Println("EVM SubBalance: amount exceeds int64 range, saturating", a.GetHex())
 		amt = math.MaxInt64
 	}
-	prev := account.GetBalance(a.ByteValue)
+	prev := sa.balance(a.ByteValue)
 	// amt is non-negative (EVM balances are uint256-derived) and both operands
 	// are in [0, MaxInt64], so prev-amt cannot int64-underflow; a negative
 	// result just means "insufficient balance" => floor at 0 (a native balance
@@ -411,15 +445,11 @@ func (sa *StateAccount) SubBalance(a common.Address, amount *big.Int) {
 	if next < 0 {
 		next = 0
 	}
-	if next == prev {
-		return
-	}
-	sa.journal = append(sa.journal, balanceChange{addr: a.ByteValue, prev: prev})
-	account.SetBalance(a.ByteValue, next)
+	sa.changeBalance(a.ByteValue, prev, next)
 }
 
 func (sa *StateAccount) GetBalance(a common.Address) *big.Int {
-	return new(big.Int).SetInt64(account.GetBalance(a.ByteValue))
+	return new(big.Int).SetInt64(sa.balance(a.ByteValue))
 }
 
 func (sa *StateAccount) record(a common.Address) Record {
