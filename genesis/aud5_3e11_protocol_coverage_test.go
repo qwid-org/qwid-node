@@ -71,6 +71,7 @@ func protocolExclusions() map[string]string {
 		EVMContractNodeDBPrefix EVMTokenIndexDBPrefix EVMUndoDBPrefix EVMMetaDBPrefix TokenDetailsDBPrefix
 		DexAccountsDBPrefix StateCommitDBPrefix BadTransactionDBPrefix EscrowPoolDBPrefix MultiSignPoolDBPrefix
 		PendingPoolJournalDBPrefix TxHistorySentDBPrefix TxHistoryReceivedDBPrefix KeptSuffixDBPrefix
+		NativeValueDBPrefix NativeNodeDBPrefix NativeViewDBPrefix StakingHistoryDBPrefix
 		VoidedCancelled VoidedExpired`)
 	add(whyPolicy, "common", `MaxProtectedReveals RevealLaneGasShare RecoveryRevealGasPrice EVMGasEstimateHeadroom`)
 	add(whyDerived, "common", `MaxMsgSizeNonce GossipVerifyBudget MaxHashesPerBodyRequest Big0 Big1 Big2 Big3

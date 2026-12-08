@@ -102,6 +102,11 @@ func TestDBPrefixesAreDistinct(t *testing.T) {
 		"EVMTokenIndexDBPrefix":   "ET",
 		"EVMUndoDBPrefix":         "EU",
 		"EVMMetaDBPrefix":         "EM",
+		// Stage 3F native state (design sec. 1.1).
+		"NativeValueDBPrefix":    "NV",
+		"NativeNodeDBPrefix":     "NT",
+		"NativeViewDBPrefix":     "NW",
+		"StakingHistoryDBPrefix": "HK",
 	}
 	for name, v := range want {
 		p, ok := prefixes[name]

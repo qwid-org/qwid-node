@@ -379,6 +379,16 @@ var (
 	// is the record, prefix+height(8) a kept block. Node-local, never in the
 	// state root.
 	KeptSuffixDBPrefix = [2]byte{'F', 'K'}
+	// Stage 3F native state (core/stateDB/native*.go; design sec. 1.1),
+	// node-local keys:
+	//   NV type(1)+record key -> record value, never empty
+	//   NT depth(2)+path prefix (NodeKeySuffix) -> native-tree node
+	//   NW height(8, big-endian) -> view inputs of the persist point there
+	//   HK staker(20)+seq(8, big-endian) -> staking-history event
+	NativeValueDBPrefix    = [2]byte{'N', 'V'}
+	NativeNodeDBPrefix     = [2]byte{'N', 'T'}
+	NativeViewDBPrefix     = [2]byte{'N', 'W'}
+	StakingHistoryDBPrefix = [2]byte{'H', 'K'}
 )
 
 // MaxForkRewindDepth bounds how far below our tip the common ancestor of a

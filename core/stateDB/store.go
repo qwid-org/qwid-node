@@ -153,6 +153,7 @@ type Store struct {
 	rewind        *rewindPlan            // set by PrepareRewind until CommitRewind or Discard
 	broken        error                  // set by a failed backend Write; wraps ErrStoreBroken
 	warnedKeys    map[string]struct{}    // malformed EU keys already reported by pruning
+	native        *NativeSpace           // the native key space (native.go); its own lock
 }
 
 // ErrStoreBroken is wrapped by every call on a store whose backend Write
@@ -166,6 +167,9 @@ var ErrStoreBroken = errors.New("evm store: broken by a failed write, reopen it"
 // breakWith marks the store broken by err and returns the sticky error.
 func (s *Store) breakWith(err error) error {
 	s.broken = fmt.Errorf("%w: %w", ErrStoreBroken, err)
+	if s.native != nil {
+		s.native.setBroken(s.broken)
+	}
 	return s.broken
 }
 
@@ -175,7 +179,7 @@ func OpenStore(b Backend) (*Store, error) {
 	if b == nil {
 		return nil, errors.New("evm store: no backend")
 	}
-	s := &Store{b: b, meta: storeMeta{height: -1, floor: -1}}
+	s := &Store{b: b, meta: storeMeta{height: -1, floor: -1}, native: newNativeSpace(b)}
 	v, found, err := b.GetOptional(metaKey())
 	if err != nil {
 		return nil, fmt.Errorf("evm store: reading %x: %w", metaKey(), err)
@@ -205,9 +209,10 @@ func (s *Store) Height() int64 { return s.meta.height }
 // real F.
 func (s *Store) JournalFloor() int64 { return s.meta.floor }
 
-// Discard drops the overlay and the read cache (and a prepared rewind): the
-// state is E's. On a broken store it returns the ErrStoreBroken error and
-// changes nothing.
+// Discard drops the overlay and the read cache (and a prepared rewind), EVM
+// and native, and moves the native space's generation: the state is E's.
+// On a broken store it returns the ErrStoreBroken error and changes
+// nothing.
 func (s *Store) Discard() error {
 	if s.broken != nil {
 		return s.broken
@@ -290,6 +295,9 @@ func (s *Store) clearOverlay() {
 	s.codes = map[common.Hash][]byte{}
 	s.stale = map[[20]byte]struct{}{}
 	s.rewind = nil
+	if s.native != nil {
+		s.native.discard()
+	}
 }
 
 // ---- keys ----

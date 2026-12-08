@@ -71,6 +71,9 @@ type MemBackend struct {
 	mu    sync.Mutex
 	data  map[string][]byte
 	fault database.BatchFault
+	// readHook, when set, is called by GetOptional with the key after the
+	// read and with no lock held (a test pauses a reader there).
+	readHook func(key []byte)
 }
 
 // NewMemBackend returns an empty memory backend.
@@ -78,12 +81,28 @@ func NewMemBackend() *MemBackend { return &MemBackend{data: map[string][]byte{}}
 
 func (m *MemBackend) GetOptional(key []byte) ([]byte, bool, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	v, ok := m.data[string(key)]
+	if ok {
+		v = append([]byte{}, v...)
+	}
+	hook := m.readHook
+	m.mu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
 	if !ok {
 		return nil, false, nil
 	}
-	return append([]byte{}, v...), true, nil
+	return v, true, nil
+}
+
+// SetReadHookForTest makes every later GetOptional call hook(key) after its
+// read, before it returns, with no lock of the backend held; nil removes
+// the hook.
+func (m *MemBackend) SetReadHookForTest(hook func(key []byte)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.readHook = hook
 }
 
 func (m *MemBackend) KeysAfter(prefix, after []byte, limit int) ([][]byte, error) {
