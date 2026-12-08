@@ -113,7 +113,7 @@ func (st *slotStore) persist(tb testing.TB) {
 	if _, err := st.s.EVMRoot(); err != nil {
 		tb.Fatal(err)
 	}
-	if err := st.s.Persist(st.height, nil); err != nil {
+	if err := st.s.Persist(st.height, nil, nil); err != nil {
 		tb.Fatal(err)
 	}
 	st.height++

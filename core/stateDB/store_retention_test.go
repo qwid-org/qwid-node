@@ -212,7 +212,7 @@ func TestJournalRetentionCrashPoints(t *testing.T) {
 			before := journalHeights(t, env.b)
 			retentionStep(t, s, 21)
 			ran := env.failNext(t, f)
-			if err := s.Persist(21, nil); !errors.Is(err, ErrStoreBroken) || !ran() {
+			if err := s.Persist(21, nil, nil); !errors.Is(err, ErrStoreBroken) || !ran() {
 				t.Fatalf("fault %v: %v, injected %v", f, err, ran())
 			}
 			re := mustOpen(t, env.b)

@@ -45,7 +45,7 @@ func TestPersistWritesOneBatch(t *testing.T) {
 		must(t, s.SetSlot(tAddr(1), tKey(1), tVal(1)))
 		must(t, s.SetNonce(tAddr(2), 3))
 		extra := []KV{{Key: []byte("SCextra-0"), Value: []byte{1, 2, 3}}}
-		must(t, s.Persist(0, extra))
+		must(t, s.Persist(0, extra, nil))
 		if len(rb.writes) != 1 {
 			t.Fatalf("%d writes for one persist, want 1", len(rb.writes))
 		}
@@ -62,7 +62,7 @@ func TestPersistWritesOneBatch(t *testing.T) {
 		}
 
 		// No change: still one write, the journal record and EM only.
-		must(t, s.Persist(1, nil))
+		must(t, s.Persist(1, nil, nil))
 		if len(rb.writes) != 2 {
 			t.Fatalf("%d writes after an empty persist, want 2", len(rb.writes))
 		}
@@ -76,7 +76,7 @@ func TestPersistWritesOneBatch(t *testing.T) {
 		}
 
 		// A height not above E writes nothing.
-		if err := s.Persist(1, nil); err == nil {
+		if err := s.Persist(1, nil, nil); err == nil {
 			t.Fatal("persisting height E again was accepted")
 		}
 		if len(rb.writes) != 2 {
@@ -206,12 +206,12 @@ func requireBroken(t *testing.T, s *Store, ctx string) {
 	_, calls["Tokens"] = s.Tokens()
 	_, calls["HasState"] = s.HasState(a)
 	_, calls["EVMRoot"] = s.EVMRoot()
-	calls["Persist"] = s.Persist(s.Height()+1, nil)
+	calls["Persist"] = s.Persist(s.Height()+1, nil, nil)
 	calls["Discard"] = s.Discard()
 	calls["DropCleanReads"] = s.DropCleanReads()
-	_, calls["RootAt"] = s.RootAt(s.Height())
+	_, _, calls["RootAt"] = s.RootAt(s.Height())
 	calls["CanRewind"] = s.CanRewind(s.Height())
-	_, _, calls["PrepareRewind"] = s.PrepareRewind(s.Height())
+	_, _, _, calls["PrepareRewind"] = s.PrepareRewind(s.Height())
 	calls["CommitRewind"] = s.CommitRewind(s.Height(), nil)
 	for name, err := range calls {
 		if !errors.Is(err, ErrStoreBroken) {
@@ -242,7 +242,7 @@ func TestPersistFaults(t *testing.T) {
 		env, s, r0, _ := setup()
 		before := dumpBackend(t, env.b, allStorePrefixes...)
 		ran := env.failNext(t, database.BatchFaultBeforeWrite)
-		err := s.Persist(1, []KV{{Key: []byte("SCx1"), Value: []byte{1}}})
+		err := s.Persist(1, []KV{{Key: []byte("SCx1"), Value: []byte{1}}}, nil)
 		if !errors.Is(err, ErrStoreBroken) || !ran() {
 			t.Fatalf("before-write fault: %v, injected %v", err, ran())
 		}
@@ -259,7 +259,7 @@ func TestPersistFaults(t *testing.T) {
 		// After the write.
 		env, s, _, r1 := setup()
 		ran = env.failNext(t, database.BatchFaultAfterWrite)
-		err = s.Persist(1, []KV{{Key: []byte("SCx1"), Value: []byte{1}}})
+		err = s.Persist(1, []KV{{Key: []byte("SCx1"), Value: []byte{1}}}, nil)
 		if !errors.Is(err, ErrStoreBroken) || !ran() {
 			t.Fatalf("after-write fault: %v, injected %v", err, ran())
 		}
@@ -291,10 +291,10 @@ func TestAfterWriteFaultNoRetry(t *testing.T) {
 		must(t, s.SetCode(tAddr(1), []byte{9, 9}))
 		must(t, s.SetNonce(tAddr(1), 1))
 		ran := env.failNext(t, database.BatchFaultAfterWrite)
-		if err := s.Persist(1, nil); err == nil || !ran() {
+		if err := s.Persist(1, nil, nil); err == nil || !ran() {
 			t.Fatal("the after-write fault did not fail the persist")
 		}
-		if err := s.Persist(1, nil); !errors.Is(err, ErrStoreBroken) {
+		if err := s.Persist(1, nil, nil); !errors.Is(err, ErrStoreBroken) {
 			t.Fatalf("a retry on the broken store: %v, want ErrStoreBroken", err)
 		}
 		re := mustOpen(t, env.b)
@@ -319,7 +319,7 @@ func TestAfterWriteFaultThenDiscard(t *testing.T) {
 		must(t, s.SetSlot(tAddr(1), tKey(1), tVal(2)))
 		must(t, s.SetSlot(tAddr(1), tKey(2), tVal(3)))
 		ran := env.failNext(t, database.BatchFaultAfterWrite)
-		if err := s.Persist(1, nil); err == nil || !ran() {
+		if err := s.Persist(1, nil, nil); err == nil || !ran() {
 			t.Fatal("the after-write fault did not fail the persist")
 		}
 		if err := s.Discard(); !errors.Is(err, ErrStoreBroken) {

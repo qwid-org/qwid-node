@@ -147,7 +147,7 @@ func (d *opDriver) step(op, p1, p2, p3 int) {
 		d.undo, d.marks = nil, nil
 	case 9: // persist
 		d.height += 1 + int64(p2%3)
-		if err := d.s.Persist(d.height, nil); err != nil {
+		if err := d.s.Persist(d.height, nil, nil); err != nil {
 			d.fail("Persist(%d): %v", d.height, err)
 		}
 		d.committed = d.m.clone()

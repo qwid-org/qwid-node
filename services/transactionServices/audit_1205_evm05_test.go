@@ -74,7 +74,7 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 	if err := good.RegisterNewToken(token, "T", "T", 8, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := good.Persist(1, nil); err != nil {
+	if err := good.Persist(1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 

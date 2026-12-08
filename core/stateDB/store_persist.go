@@ -19,6 +19,10 @@ package stateDB
 //	          || u32(nRecords) || nRecords x (address(20) || 0            (default fields)
 //	                                                     | 1 || fields)   (fields as in ER)
 //	          || u32(nCreated) || nCreated x codeHash(32)
+//	          || native                                     (native_journal.go)
+//
+// The native section (stage 3F) holds the native root at prevHeight and the
+// old value of every native record the point changed.
 
 import (
 	"bytes"
@@ -55,11 +59,13 @@ type journalRec struct {
 
 // journalRecord is the undo record of one persist point.
 type journalRecord struct {
-	prevHeight int64
-	prevRoot   common.Hash
-	slots      []journalSlot
-	records    []journalRec
-	created    []common.Hash
+	prevHeight     int64
+	prevRoot       common.Hash
+	slots          []journalSlot
+	records        []journalRec
+	created        []common.Hash
+	prevNativeRoot common.Hash
+	native         []nativeUndo
 }
 
 // encodeJournal returns the whole record: u64(len(body)) || body.
@@ -87,6 +93,7 @@ func encodeJournal(j journalRecord) []byte {
 	for _, h := range j.created {
 		body = append(body, h[:]...)
 	}
+	body = appendNativeSection(body, j.prevNativeRoot, j.native)
 	return append(appendU64(make([]byte, 0, 8+len(body)), uint64(len(body))), body...)
 }
 
@@ -163,6 +170,9 @@ func decodeJournal(rec []byte) (journalRecord, error) {
 		}
 		seen[h] = true
 		j.created = append(j.created, h)
+	}
+	if d.err == nil {
+		j.prevNativeRoot, j.native = d.nativeSection()
 	}
 	if err := d.done(); err != nil {
 		return journalRecord{}, fmt.Errorf("journal: %w", err)
@@ -340,15 +350,17 @@ func sortedNodeKeys(m map[string]nodeEntry) []string {
 }
 
 // Persist makes height a persist point: ONE Write(PersistBatchTag) with the
-// changed ES/ER/ET/EN/EA keys, the new EC keys, the journal record EU+height,
-// the deletion of the journal records retention lets go (prunableJournal),
-// EM with the new floor and extra (the caller's SC marker); then it clears
-// the overlay. A
+// changed ES/ER/ET/EN/EA keys, the new EC keys, the changed NV keys (both
+// classes) and NT nodes, the journal record EU+height (the 2D body and the
+// native section), the deletion of the journal records retention lets go
+// (prunableJournal), EM with the new floor and both roots, extraDeletes,
+// and LAST extraPuts (the caller's SC marker is the batch's last key); then
+// it clears the EVM overlay and folds the native one into its read cache. A
 // record is written even when nothing changed. An error before the Write
-// (root, reads) changes nothing. An error from the Write breaks the store
+// (roots, reads) changes nothing. An error from the Write breaks the store
 // (ErrStoreBroken on every later call): the database is at E or at height,
 // and only a new OpenStore finds out which; the caller treats it as fatal.
-func (s *Store) Persist(height int64, extra []KV) error {
+func (s *Store) Persist(height int64, extraPuts []KV, extraDeletes [][]byte) error {
 	if s.broken != nil {
 		return s.broken
 	}
@@ -362,8 +374,20 @@ func (s *Store) Persist(height int64, extra []KV) error {
 	if err != nil {
 		return fmt.Errorf("evm store: persist at %d: %w", height, err)
 	}
+	nativeRoot, err := s.NativeRoot()
+	if err != nil {
+		return fmt.Errorf("persist at %d: %w", height, err)
+	}
+	nd, err := s.native.collectChanges()
+	if err != nil {
+		return fmt.Errorf("persist at %d: %w", height, err)
+	}
+	if nd.root.RootHash() != nativeRoot {
+		return fmt.Errorf("native store: persist at %d: the native tree moved after its root was computed (a second writer)", height)
+	}
 	d := s.collectChanges()
-	j := journalRecord{prevHeight: s.meta.height, prevRoot: s.meta.root, slots: d.slots, records: d.records}
+	j := journalRecord{prevHeight: s.meta.height, prevRoot: s.meta.root, slots: d.slots, records: d.records,
+		prevNativeRoot: s.meta.nativeRoot, native: nd.undo}
 	for _, h := range d.newCodes {
 		key := codeKey(h)
 		_, found, err := s.b.GetOptional(key)
@@ -384,18 +408,24 @@ func (s *Store) Persist(height int64, extra []KV) error {
 	if err != nil {
 		return fmt.Errorf("evm store: persist at %d: %w", height, err)
 	}
+	d.puts = append(d.puts, nd.puts...)
+	d.deletes = append(d.deletes, nd.deletes...)
 	d.deletes = append(d.deletes, pruned...)
-	meta := storeMeta{height: height, floor: floor, root: root, contract: s.contract}
+	meta := storeMeta{height: height, floor: floor, root: root, contract: s.contract, nativeRoot: nativeRoot, native: nd.root}
 	d.puts = append(d.puts, KV{Key: metaKey(), Value: encodeMeta(meta)})
 	for i, c := range splitJournal(encodeJournal(j)) {
 		d.puts = append(d.puts, KV{Key: journalKey(height, uint32(i)), Value: c})
 	}
-	d.puts = append(d.puts, extra...)
+	d.deletes = append(d.deletes, extraDeletes...)
+	d.puts = append(d.puts, extraPuts...)
 	if err := s.b.Write(PersistBatchTag, d.puts, d.deletes); err != nil {
 		return s.breakWith(fmt.Errorf("persist at %d: %w", height, err))
 	}
 	s.meta = meta
-	s.clearOverlay()
+	s.clearEVMOverlay()
+	if err := s.native.fold(nd); err != nil {
+		return s.breakWith(fmt.Errorf("persist at %d: %w", height, err))
+	}
 	return nil
 }
 

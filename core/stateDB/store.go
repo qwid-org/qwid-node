@@ -14,8 +14,10 @@ package stateDB
 //	EN address(20)+NodeKeySuffix          -> storage-tree node (two Refs)
 //	EA NodeKeySuffix                      -> contract-tree node (two Refs)
 //	ET address(20)                        -> 0x01: registered token
-//	EU height(8, BE)+chunk(4, BE)         -> undo journal (store_persist.go)
-//	EM                                    -> E, evmRoot at E, floor F, contract-tree root
+//	EU height(8, BE)+chunk(4, BE)         -> undo journal (store_persist.go), with the native section
+//	EM                                    -> E, evmRoot at E, floor F, contract-tree root,
+//	                                         nativeRoot at E, native-tree root
+//	NV type(1)+record key, NT suffix      -> the native key space (native.go)
 //
 // Existence rule: a record with nonce 0, zero code hash, empty storage and
 // no token is the default and has no ER key and no leaf. Stored bytes are a
@@ -112,10 +114,12 @@ func tokenHashOfRecord(t *TokenRecord) common.Hash {
 
 // storeMeta is the EM record.
 type storeMeta struct {
-	height   int64 // E: the height the stored state is of (-1: none)
-	floor    int64 // F: journal records at or below F may be gone (-1: none pruned)
-	root     common.Hash
-	contract Ref // root reference of the contract tree
+	height     int64 // E: the height the stored state is of (-1: none)
+	floor      int64 // F: journal records at or below F may be gone (-1: none pruned)
+	root       common.Hash
+	contract   Ref // root reference of the contract tree
+	nativeRoot common.Hash
+	native     Ref // root reference of the native tree
 }
 
 // slotEntry is one slot in the overlay: its value in the backend (base),
@@ -191,9 +195,14 @@ func OpenStore(b Backend) (*Store, error) {
 		}
 		s.meta = m
 	}
+	s.native.baseRoot = s.meta.native
 	s.clearOverlay()
 	return s, nil
 }
+
+// NativeRootAtE is the native root EM holds: the root of the native state
+// at E (EmptyRoot before the first persist point).
+func (s *Store) NativeRootAtE() common.Hash { return s.meta.nativeRoot }
 
 // Height is E, the height whose state the backend holds (-1: none), as this
 // Store last knew it. After a failed Persist or CommitRewind (the store is
@@ -229,14 +238,24 @@ type StoreStats struct {
 	ContractNodes int // buffered contract-tree node writes
 	Codes         int // code bodies held (set in the overlay or read)
 	Stale         int // addresses whose trees are behind the overlay
+	// The native space: overlay entries (written, clean or not), those
+	// whose value differs from the backend's, buffered NT node writes, and
+	// records in the read cache (absent ones included).
+	NativeEntries int
+	NativeDirty   int
+	NativeNodes   int
+	NativeCached  int
 }
 
-// Stats reports the overlay's size.
+// Stats reports the overlay's size, EVM and native.
 func (s *Store) Stats() StoreStats {
 	st := StoreStats{Addresses: len(s.addrs), ContractNodes: len(s.contractNodes), Codes: len(s.codes), Stale: len(s.stale)}
 	for _, e := range s.addrs {
 		st.Slots += len(e.slots)
 		st.StorageNodes += len(e.nodes)
+	}
+	if s.native != nil {
+		st.NativeEntries, st.NativeDirty, st.NativeNodes, st.NativeCached = s.native.counts()
 	}
 	return st
 }
@@ -246,6 +265,10 @@ func (s *Store) Stats() StoreStats {
 // their tree, code bodies no pending record change needs. It changes no read
 // result, not EVMRoot and not what the next Persist writes. Callers use it
 // to bound memory outside block application (RPC views).
+//
+// It does not touch the native space: native reads never enter its overlay
+// (they go to the bounded read cache), its overlay holds only the writer
+// role's writes, and an RPC view is no writer.
 func (s *Store) DropCleanReads() error {
 	if s.broken != nil {
 		return s.broken
@@ -287,7 +310,18 @@ var tokenListGeneration atomic.Uint64
 // without the list changing (every persist point changes it).
 func TokenListGeneration() uint64 { return tokenListGeneration.Load() }
 
+// clearOverlay drops the EVM overlay and the native one (Discard, a
+// prepared rewind, OpenStore).
 func (s *Store) clearOverlay() {
+	s.clearEVMOverlay()
+	if s.native != nil {
+		s.native.discard()
+	}
+}
+
+// clearEVMOverlay drops the EVM overlay and a prepared rewind; the native
+// space is left to its caller (Persist and CommitRewind fold it).
+func (s *Store) clearEVMOverlay() {
 	tokenListGeneration.Add(1)
 	s.contract = s.meta.contract
 	s.contractNodes = map[string]nodeEntry{}
@@ -295,9 +329,6 @@ func (s *Store) clearOverlay() {
 	s.codes = map[common.Hash][]byte{}
 	s.stale = map[[20]byte]struct{}{}
 	s.rewind = nil
-	if s.native != nil {
-		s.native.discard()
-	}
 }
 
 // ---- keys ----
@@ -494,13 +525,20 @@ func decodeNode(v []byte) (Ref, Ref, error) {
 }
 
 // encodeMeta is the EM value: E (u64 LE), evmRoot, F (u64 LE), the
-// contract-tree root reference.
+// contract-tree root reference, then (stage 3F) nativeRoot and the native
+// tree's root reference.
 func encodeMeta(m storeMeta) []byte {
-	b := appendU64(make([]byte, 0, 90), uint64(m.height))
+	b := appendU64(make([]byte, 0, 160), uint64(m.height))
 	b = append(b, m.root[:]...)
 	b = appendU64(b, uint64(m.floor))
-	return append(b, m.contract.Encode()...)
+	b = append(b, m.contract.Encode()...)
+	b = append(b, m.nativeRoot[:]...)
+	return append(b, m.native.Encode()...)
 }
+
+// errMetaBefore3F: an EM value that ends after the contract-tree
+// reference - written by a node before stage 3F. No migration.
+var errMetaBefore3F = errors.New("the EVM/native state meta record is from before stage 3F: this database cannot be used - delete the blockchain database and resync")
 
 func decodeMeta(v []byte) (storeMeta, error) {
 	d := decoder{b: v}
@@ -509,6 +547,11 @@ func decodeMeta(v []byte) (storeMeta, error) {
 	m.root = d.hash()
 	m.floor = int64(d.u64())
 	m.contract = d.ref()
+	if d.err == nil && len(d.b) == 0 {
+		return storeMeta{}, errMetaBefore3F
+	}
+	m.nativeRoot = d.hash()
+	m.native = d.ref()
 	if err := d.done(); err != nil {
 		return storeMeta{}, fmt.Errorf("meta: %w", err)
 	}
@@ -517,6 +560,9 @@ func decodeMeta(v []byte) (storeMeta, error) {
 	}
 	if m.contract.RootHash() != m.root {
 		return storeMeta{}, fmt.Errorf("meta: root %x does not match the contract-tree reference %x", m.root, m.contract.RootHash())
+	}
+	if m.native.RootHash() != m.nativeRoot {
+		return storeMeta{}, fmt.Errorf("meta: native root %x does not match the native-tree reference %x", m.nativeRoot, m.native.RootHash())
 	}
 	return m, nil
 }

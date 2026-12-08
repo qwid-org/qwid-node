@@ -58,7 +58,7 @@ func PersistEVMState(height int64) error {
 	if err != nil {
 		return fmt.Errorf("state root of %d: %w", height, err)
 	}
-	return State.Persist(height, []stateDB.KV{{Key: stateCommitKey(height), Value: root.GetBytes()}})
+	return State.Persist(height, []stateDB.KV{{Key: stateCommitKey(height), Value: root.GetBytes()}}, nil)
 }
 
 // PersistEVMStateOrDie is PersistEVMState whose failure stops the node: the
@@ -141,7 +141,7 @@ func NewEVMRewindTargets() (*EVMRewindTargets, error) {
 func (t *EVMRewindTargets) Check(target int64) (common.Hash, error) {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	root, err := t.w.Check(target)
+	root, _, err := t.w.Check(target)
 	if err != nil {
 		return common.Hash{}, err
 	}
@@ -163,7 +163,7 @@ func RewindEVMState(target int64) error {
 	defer StateMutex.Unlock()
 	e := State.Height()
 	fail := func(err error) error { return &EVMRewindError{From: e, Target: target, err: err} }
-	evmRoot, undone, err := State.PrepareRewind(target)
+	evmRoot, _, undone, err := State.PrepareRewind(target)
 	if err != nil {
 		return fail(fmt.Errorf("rewind of the EVM state from %d to %d: %w", e, target, err))
 	}
@@ -205,5 +205,6 @@ func (e *EVMRewindError) Unwrap() error { return e.err }
 func EVMRootAt(height int64) (common.Hash, error) {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	return State.RootAt(height)
+	root, _, err := State.RootAt(height)
+	return root, err
 }

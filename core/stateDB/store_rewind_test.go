@@ -63,7 +63,7 @@ func rewindTo(t *testing.T, s *Store, target int64) (common.Hash, []int64) {
 	if err := s.CanRewind(target); err != nil {
 		t.Fatalf("CanRewind(%d): %v", target, err)
 	}
-	root, undone, err := s.PrepareRewind(target)
+	root, _, undone, err := s.PrepareRewind(target)
 	if err != nil {
 		t.Fatalf("PrepareRewind(%d): %v", target, err)
 	}
@@ -289,7 +289,7 @@ func TestCanRewindRefusals(t *testing.T) {
 					t.Fatal("CanRewind touched the overlay")
 				}
 				requireSameDump(t, before, dumpBackend(t, env.b, allStorePrefixes...), "CanRewind")
-				if _, _, err := s.PrepareRewind(c.target); err == nil {
+				if _, _, _, err := s.PrepareRewind(c.target); err == nil {
 					t.Fatal("PrepareRewind accepted")
 				}
 				requireSameDump(t, before, dumpBackend(t, env.b, allStorePrefixes...), "PrepareRewind")
@@ -321,7 +321,7 @@ func TestRewindRootMismatch(t *testing.T) {
 		if err := s.CanRewind(1); err != nil {
 			t.Fatalf("a decodable chain was refused: %v", err)
 		}
-		_, _, err = s.PrepareRewind(1)
+		_, _, _, err = s.PrepareRewind(1)
 		var mm *RewindRootMismatchError
 		if !errors.As(err, &mm) {
 			t.Fatalf("PrepareRewind: %v, want a RewindRootMismatchError", err)
@@ -354,7 +354,7 @@ func TestRewindFaults(t *testing.T) {
 			s := mustOpen(t, env.b)
 			roots := buildChain(t, s, []int64{0, 1, 2, 3})
 			before := dumpBackend(t, env.b, allStorePrefixes...)
-			_, _, err := s.PrepareRewind(1)
+			_, _, _, err := s.PrepareRewind(1)
 			must(t, err)
 			ran := env.failNext(t, f)
 			if err := s.CommitRewind(1, nil); !errors.Is(err, ErrStoreBroken) || !ran() {
@@ -382,13 +382,13 @@ func TestRootAt(t *testing.T) {
 		heights := []int64{0, 2, 4, 6, 8}
 		roots := buildChain(t, s, heights)
 		for _, h := range heights {
-			got, err := s.RootAt(h)
+			got, _, err := s.RootAt(h)
 			if err != nil || got != roots[h] {
 				t.Fatalf("RootAt(%d) = %x, %v; want %x", h, got, err, roots[h])
 			}
 		}
 		for _, h := range []int64{-1, 1, 3, 5, 7, 9} {
-			if _, err := s.RootAt(h); err == nil {
+			if _, _, err := s.RootAt(h); err == nil {
 				t.Fatalf("RootAt(%d) accepted", h)
 			}
 		}
@@ -399,10 +399,10 @@ func TestRootAt(t *testing.T) {
 		if s.JournalFloor() != 4 {
 			t.Fatalf("JournalFloor %d, want 4", s.JournalFloor())
 		}
-		if _, err := s.RootAt(2); err == nil {
+		if _, _, err := s.RootAt(2); err == nil {
 			t.Fatal("RootAt below F accepted")
 		}
-		if got, err := s.RootAt(4); err != nil || got != roots[4] {
+		if got, _, err := s.RootAt(4); err != nil || got != roots[4] {
 			t.Fatal("RootAt(F) refused")
 		}
 	})

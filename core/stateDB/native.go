@@ -21,27 +21,39 @@ package stateDB
 // Locking: NativeSpace.mu (RWMutex) guards the overlay maps, the read cache
 // and the generation. Get and Scan take it shared; Put and Delete take it
 // exclusively for the map update. Only the WRITER ROLE (common.BlockMutex
-// in the node) calls Put, Delete, NativeRoot and Store.Discard; readers may
-// run beside it. A backend read runs with no lock held. The tree-node
+// in the node) calls Put, Delete, NativeRoot, Store.Discard, Store.Persist
+// and the rewind; readers may run beside it. While a rewind is prepared,
+// Put and Delete are refused (as the EVM setters). A backend read runs with no lock held. The tree-node
 // buffer is touched by the writer only.
 //
 // THE FENCE: a read that misses the overlay and the cache notes the
 // generation under the shared lock, reads the backend with no lock held,
 // and inserts the result into the cache under the exclusive lock only if
 // the generation is unchanged and the key is in neither the overlay nor the
-// cache; otherwise it drops the result and starts again. Store.Discard
-// moves the generation (so will the persist fold and the rewind, Task 2),
-// so no value read before them enters the cache after them.
+// cache; otherwise it drops the result and starts again. Store.Discard, the
+// fold at the end of Store.Persist and the rewind (PrepareRewind discards,
+// CommitRewind folds) move the generation, so no value read before them
+// enters the cache after them; the overlay arm keeps the invariant the fold
+// relies on - a key is never in the overlay and the cache at once.
 //
-// Stage 3F Task 1: the space is in memory only - nothing persists it yet,
-// and a Persist or rewind of the store discards it with the EVM overlay.
+// Persist and CommitRewind (stage 3F Task 2) write the changed NV keys, the
+// buffered NT nodes, the native section of the undo record and the native
+// root in EM in the store's one batch; after a successful write the overlay
+// is FOLDED into the read cache (the values it held are the backend's now)
+// and the generation moves.
+//
+// THE INDEX: per overlay entry one key in a sorted index (a treap over the
+// map keys), so Scan finds the overlay records of a range in O(log n + the
+// records it walks) instead of walking the whole overlay map. The index
+// holds exactly the keys of entries: an entry is created only by
+// newEntryLocked and removed only by clear (Discard, PrepareRewind) and the
+// fold (Persist, CommitRewind), which reset both together.
 
 import (
 	"bytes"
 	"container/list"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -77,9 +89,17 @@ type NativeSpace struct {
 
 	mu         sync.RWMutex
 	broken     error  // the store's ErrStoreBroken error, once it broke
-	generation uint64 // moved by Discard (and, Task 2, the persist fold and the rewind)
-	// entries is the overlay by mapKey(type, key).
+	generation uint64 // moved by Discard, the persist fold and the rewind
+	// version moves with every change of the overlay (a write, clear, the
+	// fold): rootHash and the persist fold refuse when it moved under them.
+	version uint64
+	// rewindPending: a rewind is prepared (Store.PrepareRewind); Put and
+	// Delete are refused until CommitRewind or Discard.
+	rewindPending bool
+	// entries is the overlay by mapKey(type, key); index holds its keys,
+	// sorted.
 	entries map[string]*nativeEntry
+	index   nativeIndex
 	// stale holds the committed keys whose cur may differ from tree.
 	stale map[string]struct{}
 	// baseRoot is the tree root the backend holds; root the root with every
@@ -147,12 +167,15 @@ func copyValue(v []byte) []byte {
 // generation. Under n.mu (exclusive), or before the space is shared.
 func (n *NativeSpace) clear() {
 	n.entries = map[string]*nativeEntry{}
+	n.index = nativeIndex{}
 	n.stale = map[string]struct{}{}
 	n.nodes = map[string]nodeEntry{}
 	n.root = n.baseRoot
 	n.cache = map[string]*list.Element{}
 	n.lru = list.New()
+	n.rewindPending = false
 	n.generation++
+	n.version++
 }
 
 // discard is the native side of Store.clearOverlay.
@@ -171,8 +194,8 @@ func (n *NativeSpace) setBroken(err error) {
 }
 
 // Generation is a number that moves whenever values read earlier may no
-// longer be the space's (Discard; Task 2: a persist point, a rewind). It
-// never moves on Put or Delete.
+// longer be the space's (Discard, a persist point, a rewind). It never
+// moves on Put or Delete.
 func (n *NativeSpace) Generation() uint64 {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -316,6 +339,17 @@ func (n *NativeSpace) Get(typ byte, key []byte) (value []byte, found bool, err e
 // first such key when after is empty - so the empty key cannot be named as
 // after): the overlay merged with the backend, deleted records skipped. Keys are returned without the NV+type
 // prefix; values are the caller's copies.
+//
+// Cost: per backend page (at most nativeScanPage keys) one search of the
+// overlay index and the overlay records up to the page's last key, so
+// O(log n + the records walked), whatever the overlay's size.
+//
+// Scan is NOT a snapshot beside a writer: each backend page and each
+// overlay range is read at its own moment, so a scan running beside the
+// writer role may see some of its writes and not others (the per-record
+// freshness of Get). A type that holds the EMPTY key must not be paged by
+// passing the last key returned as after: the empty key as after means
+// "from the first key", and the scan would start again.
 func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, values [][]byte, err error) {
 	if err := checkNativeType(typ); err != nil {
 		return nil, nil, err
@@ -323,29 +357,18 @@ func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, val
 	if limit <= 0 {
 		return nil, nil, nil
 	}
-	// The overlay's records in range, sorted.
-	type ovRec struct {
-		key []byte
-		cur []byte
-	}
-	var ov []ovRec
 	n.mu.RLock()
-	if n.broken != nil {
-		err := n.broken
-		n.mu.RUnlock()
-		return nil, nil, err
-	}
-	for k, e := range n.entries {
-		if k[0] != typ {
-			continue
-		}
-		rel := []byte(k[1:])
-		if bytes.HasPrefix(rel, prefix) && (len(after) == 0 || bytes.Compare(rel, after) > 0) {
-			ov = append(ov, ovRec{rel, copyValue(e.cur)})
-		}
-	}
+	broken := n.broken
 	n.mu.RUnlock()
-	sort.Slice(ov, func(i, j int) bool { return bytes.Compare(ov[i].key, ov[j].key) < 0 })
+	if broken != nil {
+		return nil, nil, broken
+	}
+	rangePrefix := mapKey(typ, prefix)
+	// The overlay is read from ovFrom (inclusive when ovIncl).
+	ovFrom, ovIncl := rangePrefix, true
+	if len(after) > 0 && bytes.Compare(after, prefix) >= 0 {
+		ovFrom, ovIncl = mapKey(typ, after), false
+	}
 
 	full := prefixed(common.NativeValueDBPrefix, []byte{typ}, prefix)
 	strip := len(common.NativeValueDBPrefix) + 1
@@ -360,7 +383,6 @@ func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, val
 	// The backend is listed after cursor (a relative key) when hasCursor;
 	// a page's last key may be the empty key, so emptiness is no marker.
 	cursor, hasCursor := after, len(after) > 0
-	oi := 0
 	for len(keys) < limit {
 		// KeysAfter seeks to its after argument: one below the prefix
 		// would end the listing at once (RocksDB), so it starts from the
@@ -381,16 +403,28 @@ func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, val
 			}
 			bk[i] = k[strip:]
 		}
-		// Merge this page with the overlay records up to its last key (all
-		// of them once the backend is exhausted).
+		// The overlay records of this page: from ovFrom up to the page's
+		// last key (all of them once the backend is exhausted), stopping
+		// once they alone hold the records still wanted - the merge below
+		// reaches limit at or before the last of them (truncated).
 		var upper []byte
 		if !exhausted {
 			upper = bk[len(bk)-1]
 		}
-		bi := 0
+		ov, truncated, err := n.overlayRange(typ, ovFrom, ovIncl, rangePrefix, upper, !exhausted, limit-len(keys))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(ov) > 0 {
+			ovFrom, ovIncl = mapKey(typ, ov[len(ov)-1].key), false
+		}
+		if !exhausted && !truncated {
+			ovFrom, ovIncl = mapKey(typ, upper), false
+		}
+		oi, bi := 0, 0
 		for len(keys) < limit {
-			ovOK := oi < len(ov) && (exhausted || bytes.Compare(ov[oi].key, upper) <= 0)
-			bOK := bi < len(bk)
+			ovOK := oi < len(ov)
+			bOK := bi < len(bk) && !(truncated && len(ov) > 0 && bytes.Compare(bk[bi], ov[len(ov)-1].key) > 0)
 			switch {
 			case !ovOK && !bOK:
 			case ovOK && (!bOK || bytes.Compare(ov[oi].key, bk[bi]) <= 0):
@@ -415,12 +449,55 @@ func (n *NativeSpace) Scan(typ byte, prefix, after []byte, limit int) (keys, val
 			}
 			break
 		}
+		if truncated && len(keys) < limit {
+			return nil, nil, fmt.Errorf("native store: scan of type %#x stopped short (%d of %d records): the overlay changed during the scan", typ, len(keys), limit)
+		}
 		if exhausted {
 			break
 		}
 		cursor, hasCursor = upper, true
 	}
 	return keys, values, nil
+}
+
+// scanRec is one overlay record of a Scan page.
+type scanRec struct {
+	key []byte // without the type byte
+	cur []byte // nil: deleted
+}
+
+// overlayRange returns the overlay records of type typ under rangePrefix
+// from `from` (inclusive when incl) up to upper (relative key, inclusive)
+// when bounded, in ascending order, copies; it stops after `want` live
+// (non-deleted) records and then reports truncated. Under n.mu (shared).
+func (n *NativeSpace) overlayRange(typ byte, from string, incl bool, rangePrefix string, upper []byte, bounded bool, want int) ([]scanRec, bool, error) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if n.broken != nil {
+		return nil, false, n.broken
+	}
+	var out []scanRec
+	live, truncated := 0, false
+	n.index.ascend(from, incl, func(k string) bool {
+		if len(k) < len(rangePrefix) || k[:len(rangePrefix)] != rangePrefix {
+			return false
+		}
+		rel := []byte(k[1:])
+		if bounded && bytes.Compare(rel, upper) > 0 {
+			return false
+		}
+		e := n.entries[k]
+		out = append(out, scanRec{key: rel, cur: copyValue(e.cur)})
+		if e.cur != nil {
+			live++
+			if live == want {
+				truncated = true
+				return false
+			}
+		}
+		return true
+	})
+	return out, truncated, nil
 }
 
 // ---- writes (overlay only; writer role) ----
@@ -434,7 +511,10 @@ func (n *NativeSpace) Put(typ byte, key, value []byte) error {
 	if len(value) == 0 {
 		return fmt.Errorf("native store: an empty value for type %#x key %x (a record is never empty; Delete removes it)", typ, key)
 	}
-	return n.write(mapKey(typ, key), append([]byte{}, value...))
+	if err := checkNativeKey(typ, key); err != nil {
+		return err
+	}
+	return n.write(mapKey(typ, key), append([]byte{}, value...), false)
 }
 
 // Delete removes record (typ, key); deleting an absent record is no error.
@@ -442,12 +522,32 @@ func (n *NativeSpace) Delete(typ byte, key []byte) error {
 	if err := checkNativeType(typ); err != nil {
 		return err
 	}
-	return n.write(mapKey(typ, key), nil)
+	if err := checkNativeKey(typ, key); err != nil {
+		return err
+	}
+	return n.write(mapKey(typ, key), nil, false)
 }
 
+// checkNativeKey refuses a key the undo record cannot hold (its length is
+// a u16 there).
+func checkNativeKey(typ byte, key []byte) error {
+	if len(key) > maxNativeKeyBytes {
+		return fmt.Errorf("native store: a key of %d bytes for type %#x (at most %d)", len(key), typ, maxNativeKeyBytes)
+	}
+	return nil
+}
+
+// maxNativeKeyBytes bounds a record key: the undo record stores its length
+// as a u16.
+const maxNativeKeyBytes = 0xFFFF
+
+// errNativeRewindPending: Put or Delete while a rewind is prepared.
+var errNativeRewindPending = errors.New("native store: a prepared rewind is pending (CommitRewind or Discard first)")
+
 // write sets the current value of k (nil: absent), creating its overlay
-// entry from the cache or the backend.
-func (n *NativeSpace) write(k string, v []byte) error {
+// entry from the cache or the backend. A prepared rewind refuses it unless
+// restoring (the rewind itself writing the old values).
+func (n *NativeSpace) write(k string, v []byte, restoring bool) error {
 	for {
 		n.mu.Lock()
 		if n.broken != nil {
@@ -455,8 +555,13 @@ func (n *NativeSpace) write(k string, v []byte) error {
 			n.mu.Unlock()
 			return err
 		}
+		if n.rewindPending && !restoring {
+			n.mu.Unlock()
+			return errNativeRewindPending
+		}
 		if e, ok := n.entries[k]; ok {
 			e.cur = v
+			n.version++
 			n.markStaleLocked(k)
 			n.mu.Unlock()
 			return nil
@@ -490,6 +595,8 @@ func (n *NativeSpace) write(k string, v []byte) error {
 // newEntryLocked adds the overlay entry of k. Under n.mu (exclusive).
 func (n *NativeSpace) newEntryLocked(k string, base, cur []byte) {
 	n.entries[k] = &nativeEntry{base: base, cur: cur, tree: base}
+	n.index.insert(k)
+	n.version++
 	n.markStaleLocked(k)
 }
 
@@ -498,5 +605,85 @@ func (n *NativeSpace) newEntryLocked(k string, base, cur []byte) {
 func (n *NativeSpace) markStaleLocked(k string) {
 	if committedType(k[0]) {
 		n.stale[k] = struct{}{}
+	}
+}
+
+// ---- the overlay index ----
+
+// nativeIndex is a treap over the overlay's map keys: insert and an
+// ascending walk from a bound, O(log n) expected each (plus the keys
+// walked). Priorities come from a xorshift sequence: the shape depends on
+// the insertion order only, never on a clock or a seed outside the space.
+// The zero value is an empty index. Under n.mu.
+type nativeIndex struct {
+	root *nativeIndexNode
+	n    int
+	rnd  uint64
+}
+
+type nativeIndexNode struct {
+	key         string
+	pri         uint64
+	left, right *nativeIndexNode
+}
+
+// len is the number of keys.
+func (x *nativeIndex) len() int { return x.n }
+
+// insert adds k (absent from the index).
+func (x *nativeIndex) insert(k string) {
+	if x.rnd == 0 {
+		x.rnd = 0x9E3779B97F4A7C15
+	}
+	x.rnd ^= x.rnd << 13
+	x.rnd ^= x.rnd >> 7
+	x.rnd ^= x.rnd << 17
+	x.root = indexInsert(x.root, k, x.rnd)
+	x.n++
+}
+
+func indexInsert(t *nativeIndexNode, k string, pri uint64) *nativeIndexNode {
+	if t == nil {
+		return &nativeIndexNode{key: k, pri: pri}
+	}
+	if k < t.key {
+		t.left = indexInsert(t.left, k, pri)
+		if t.left.pri > t.pri { // rotate right
+			l := t.left
+			t.left, l.right = l.right, t
+			return l
+		}
+	} else {
+		t.right = indexInsert(t.right, k, pri)
+		if t.right.pri > t.pri { // rotate left
+			r := t.right
+			t.right, r.left = r.left, t
+			return r
+		}
+	}
+	return t
+}
+
+// ascend calls fn with every key at or after from (strictly after when
+// !incl), ascending, until fn returns false.
+func (x *nativeIndex) ascend(from string, incl bool, fn func(k string) bool) {
+	var stack []*nativeIndexNode
+	for t := x.root; t != nil; {
+		if t.key > from || (incl && t.key == from) {
+			stack = append(stack, t)
+			t = t.left
+		} else {
+			t = t.right
+		}
+	}
+	for len(stack) > 0 {
+		t := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if !fn(t.key) {
+			return
+		}
+		for c := t.right; c != nil; c = c.left {
+			stack = append(stack, c)
+		}
 	}
 }

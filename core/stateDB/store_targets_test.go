@@ -71,13 +71,13 @@ func TestRewindTargetsAgreeWithCanRewind(t *testing.T) {
 				must(t, err)
 				// Out of order on purpose: the walk is extended on demand.
 				for _, h := range []int64{13, 5, 10, 14, 0, -1, 2, 9, 1, 4, 3, 8, 12, 6, 7, 11} {
-					root, got := w.Check(h)
+					root, _, got := w.Check(h)
 					want := s.CanRewind(h)
 					if (got == nil) != (want == nil) {
 						t.Fatalf("height %d: Check %v, CanRewind %v", h, got, want)
 					}
 					if want == nil {
-						r, err := s.RootAt(h)
+						r, _, err := s.RootAt(h)
 						if err != nil || r != root {
 							t.Fatalf("height %d: Check root %x, RootAt %x (%v)", h, root, r, err)
 						}
@@ -111,7 +111,7 @@ func TestRewindTargetsReadEachRecordOnce(t *testing.T) {
 	w, err := s.RewindTargets()
 	must(t, err)
 	for h := int64(points); h >= 0; h-- {
-		if _, err := w.Check(h); err != nil {
+		if _, _, err := w.Check(h); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestRewindTargetsRefuseAfterTheStoreMoved(t *testing.T) {
 	w, err := s.RewindTargets()
 	must(t, err)
 	buildChain(t, s, []int64{3})
-	if _, err := w.Check(1); err == nil {
+	if _, _, err := w.Check(1); err == nil {
 		t.Fatal("a walk of E=2 answered after a persist at 3")
 	}
 }
@@ -163,24 +163,24 @@ func TestRewindTargetsRetryATransientReadError(t *testing.T) {
 		retentionStep(t, s, h)
 		mustPersist(t, s, h)
 	}
-	want, err := s.RootAt(5)
+	want, _, err := s.RootAt(5)
 	must(t, err)
 
 	w, err := s.RewindTargets()
 	must(t, err)
 	f.fails = 1
-	if got, err := w.Check(5); err != nil || got != want {
+	if got, _, err := w.Check(5); err != nil || got != want {
 		t.Fatalf("one failed read: %x, %v - want the retry to reach %x", got, err, want)
 	}
 
 	w, err = s.RewindTargets()
 	must(t, err)
 	f.fails = 2
-	_, err = w.Check(5)
+	_, _, err = w.Check(5)
 	if err == nil || errors.Is(err, ErrRewindRefused) || errors.Is(err, ErrJournalStructure) {
 		t.Fatalf("two failed reads: %v, want a read error that is neither a refusal nor structural", err)
 	}
-	if got, err := w.Check(5); err != nil || got != want {
+	if got, _, err := w.Check(5); err != nil || got != want {
 		t.Fatalf("after the read error: %x, %v - the failure was remembered", got, err)
 	}
 }
@@ -198,13 +198,13 @@ func TestRewindTargetsStructuralStop(t *testing.T) {
 	}
 	w, err := s.RewindTargets()
 	must(t, err)
-	if _, err := w.Check(11); !errors.Is(err, ErrRewindRefused) || errors.Is(err, ErrJournalStructure) {
+	if _, _, err := w.Check(11); !errors.Is(err, ErrRewindRefused) || errors.Is(err, ErrJournalStructure) {
 		t.Fatalf("above E: %v", err)
 	}
 	tamper(t, mb, nil, [][]byte{journalKey(7, 0)})
 	w, err = s.RewindTargets()
 	must(t, err)
-	_, err = w.Check(3)
+	_, _, err = w.Check(3)
 	if !errors.Is(err, ErrRewindRefused) || !errors.Is(err, ErrJournalStructure) {
 		t.Fatalf("a missing record: %v, want a structural refusal", err)
 	}

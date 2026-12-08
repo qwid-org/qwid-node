@@ -37,9 +37,9 @@ func ltknState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(blocks.State.Persist(0, nil))
+	must(blocks.State.Persist(0, nil, nil))
 	must(blocks.State.RegisterNewToken(ltknToken(1), "One", "ONE", 2, 1))
-	must(blocks.State.Persist(1, nil))
+	must(blocks.State.Persist(1, nil, nil))
 	must(blocks.State.RegisterNewToken(ltknToken(2), "Tw\xffo", "TWO", 6, 2))
 }
 
@@ -130,9 +130,9 @@ func TestLTKNCache(t *testing.T) {
 	}
 	base := step("first", func() { _ = blocks.State.Discard() }, 1) // drops the overlay token
 	step("token registered", func() { must(blocks.State.RegisterNewToken(ltknToken(2), "Two", "TWO", 6, 2)) }, 2)
-	step("block persisted", func() { must(blocks.State.Persist(2, nil)) }, 2)
+	step("block persisted", func() { must(blocks.State.Persist(2, nil, nil)) }, 2)
 	step("rewind", func() {
-		if _, _, err := blocks.State.PrepareRewind(1); err != nil {
+		if _, _, _, err := blocks.State.PrepareRewind(1); err != nil {
 			t.Fatal(err)
 		}
 		must(blocks.State.CommitRewind(1, nil))

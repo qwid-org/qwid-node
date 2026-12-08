@@ -152,13 +152,14 @@ func (sa *StateAccount) EVMRoot() (common.Hash, error) {
 	return st.EVMRoot()
 }
 
-// Persist writes the persist point of height in one batch with extra.
-func (sa *StateAccount) Persist(height int64, extra []KV) error {
+// Persist writes the persist point of height in one batch with
+// extraDeletes and, last, extraPuts (Store.Persist).
+func (sa *StateAccount) Persist(height int64, extraPuts []KV, extraDeletes [][]byte) error {
 	st, err := sa.st()
 	if err != nil {
 		return err
 	}
-	return st.Persist(height, extra)
+	return st.Persist(height, extraPuts, extraDeletes)
 }
 
 // Discard drops the transient state and the overlay: the state is E's.
@@ -198,11 +199,12 @@ func (sa *StateAccount) Stats() StoreStats {
 	return sa.store.Stats()
 }
 
-// RootAt is the evmRoot at a persist point (journal headers only).
-func (sa *StateAccount) RootAt(height int64) (common.Hash, error) {
+// RootAt is the pair (evmRoot, nativeRoot) at a persist point
+// (Store.RootAt).
+func (sa *StateAccount) RootAt(height int64) (evmRoot, nativeRoot common.Hash, err error) {
 	st, err := sa.st()
 	if err != nil {
-		return common.Hash{}, err
+		return common.Hash{}, common.Hash{}, err
 	}
 	return st.RootAt(height)
 }
@@ -228,11 +230,11 @@ func (sa *StateAccount) RewindTargets() (*RewindTargets, error) {
 
 // PrepareRewind drops the transient state and prepares the rewind to target
 // in memory (Store.PrepareRewind).
-func (sa *StateAccount) PrepareRewind(target int64) (common.Hash, []int64, error) {
+func (sa *StateAccount) PrepareRewind(target int64) (evmRoot, nativeRoot common.Hash, undone []int64, err error) {
 	sa.ResetTransient()
 	st, err := sa.st()
 	if err != nil {
-		return common.Hash{}, nil, err
+		return common.Hash{}, common.Hash{}, nil, err
 	}
 	return st.PrepareRewind(target)
 }

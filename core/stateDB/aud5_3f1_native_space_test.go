@@ -11,7 +11,6 @@ import (
 	"sort"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -542,75 +541,9 @@ func pauseFirstRead(b *MemBackend, key []byte) *pausingBackend {
 	return p
 }
 
-func TestReadCacheFencedAcrossDiscard(t *testing.T) {
-	key := []byte("k")
-	cases := []struct {
-		name string
-		// meanwhile runs while the reader is paused, and returns the value
-		// the next Get must answer.
-		meanwhile func(t *testing.T, s *Store, b *MemBackend) string
-	}{
-		{"discard after the backend moved", func(t *testing.T, s *Store, b *MemBackend) string {
-			// What a persist point does to the backend, then the discard.
-			if err := b.Write("move", []KV{{Key: nvKey(0x01, key), Value: []byte("new")}}, nil); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Discard(); err != nil {
-				t.Fatal(err)
-			}
-			return "new"
-		}},
-		{"put of the same key", func(t *testing.T, s *Store, b *MemBackend) string {
-			mustPut(t, s.Native(), 0x01, key, []byte("put"))
-			return "put"
-		}},
-		{"put, backend moved, discard", func(t *testing.T, s *Store, b *MemBackend) string {
-			mustPut(t, s.Native(), 0x01, key, []byte("put"))
-			if err := b.Write("move", []KV{{Key: nvKey(0x01, key), Value: []byte("new")}}, nil); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Discard(); err != nil {
-				t.Fatal(err)
-			}
-			return "new"
-		}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			s, b := newNativeStore(t)
-			if err := b.Write("seed", []KV{{Key: nvKey(0x01, key), Value: []byte("old")}}, nil); err != nil {
-				t.Fatal(err)
-			}
-			p := pauseFirstRead(b, nvKey(0x01, key))
-			type result struct {
-				v   []byte
-				err error
-			}
-			done := make(chan result, 1)
-			go func() {
-				v, _, err := s.Native().Get(0x01, key)
-				done <- result{v, err}
-			}()
-			select {
-			case <-p.reached:
-			case <-time.After(10 * time.Second):
-				t.Fatal("the reader never reached the backend")
-			}
-			want := c.meanwhile(t, s, b)
-			close(p.release)
-			r := <-done
-			if r.err != nil {
-				t.Fatal(r.err)
-			}
-			if string(r.v) != "old" && string(r.v) != want {
-				t.Fatalf("the paused reader returned %q", r.v)
-			}
-			if v, _ := mustGet(t, s.Native(), 0x01, key); string(v) != want {
-				t.Fatalf("next Get: %q, want %q (the paused read entered the cache)", v, want)
-			}
-		})
-	}
-}
+// TestReadCacheFencedAcrossDiscard grew into
+// TestReadCacheFencedAcrossDiscardPersistRewind (Task 2,
+// aud5_3f2_native_rewind_test.go), which keeps its three cases.
 
 func TestDiscardDropsNativeOverlay(t *testing.T) {
 	b := NewMemBackend()
@@ -661,7 +594,7 @@ func TestNativeBrokenStoreRefuses(t *testing.T) {
 	n := s.Native()
 	mustPut(t, n, 0x01, []byte("k"), []byte("v"))
 	b.FailNextWrite(database.BatchFaultBeforeWrite)
-	if err := s.Persist(1, nil); err == nil {
+	if err := s.Persist(1, nil, nil); err == nil {
 		t.Fatal("the failed persist reported no error")
 	}
 	if err := n.Put(0x01, []byte("k"), []byte("w")); !errors.Is(err, ErrStoreBroken) {

@@ -57,7 +57,8 @@ func nativeNodeKey(suffix string) []byte {
 // tree holds costs no hash. Writer role only (design sec. 12.1: under
 // common.BlockMutex). An error leaves the space usable: the node buffer is
 // dropped and the tree returns to the backend's, to be recomputed on the
-// next call.
+// next call. A write, Discard, persist or rewind running beside it (a
+// second writer, a caller bug) makes it return an error instead of a root.
 func (s *Store) NativeRoot() (common.Hash, error) {
 	if s.native == nil {
 		return common.Hash{}, errors.New("native store: the store has no native space")
@@ -87,15 +88,27 @@ func (n *NativeSpace) rootHash() (common.Hash, error) {
 		keys = append(keys, k)
 	}
 	root := n.root
+	gen, version := n.generation, n.version
 	// The node buffer is touched by the writer only; readers never see it.
-	ns := overlayNodes{b: n.b, nodes: n.nodes, key: nativeNodeKey}
+	ns := overlayNodes{b: n.b, nodes: n.nodes, key: nativeNodeKey, space: "native store"}
 	n.mu.RUnlock()
 
 	ref, err := UpdateTree(NativeTreeTags, ns, root, changes)
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err != nil {
+	switch {
+	case n.generation != gen:
+		// Discarded, persisted or rewound while hashing: the space is
+		// another one now (its node buffer and tree were reset with it);
+		// this result belongs to none.
+		return common.Hash{}, errors.New("native store: native tree: the space was discarded, persisted or rewound while its root was computed (a second writer)")
+	case n.version != version:
+		// Written while hashing: the hashed values may be stale and the
+		// node buffer holds nodes of a tree no record describes.
+		n.resetTree()
+		return common.Hash{}, errors.New("native store: native tree: the space was written while its root was computed (a second writer)")
+	case err != nil:
 		n.resetTree()
 		return common.Hash{}, fmt.Errorf("native store: native tree: %w", err)
 	}
