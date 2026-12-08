@@ -1257,7 +1257,9 @@ Genesis stake is MATURED AT ONCE, as today (`inMaturityWindow` excludes height 0
 `stakeChangedAt` take the values today's `stake` at height 0 gives (0). So `MaturedAt(n, p)` = total_n
 for every p >= 0 until a later deposit, and a genesis validator passes `ProducerStakeMatured` at block 1.
 `TestGenesisStakeMaturityUnchanged`, written against today's code first, pins `MaturedAt` and producer
-eligibility for the first 40 heights. Order of the genesis writes: allocations in config order, staking
+eligibility for the first 40 heights. Genesis validation refuses repeated staking allocations for the same decoded
+address and delegated id before writing any state. Different delegated ids for one address are allowed.
+Order of the genesis writes: allocations in config order, staking
 entries in config order (each: stake, then its locks), policies, `RecordTouchedOperatorCandidates(0)` and
 `PromoteDueOperators(0)` (step 6(e) alone; no reward, no RANDAO commit, no `ExpirePacing`), then the
 persist. `genesis.validateGenesisLocks`/`validateGenesisPolicies` are unchanged. The accumulator fields

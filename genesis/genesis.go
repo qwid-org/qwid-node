@@ -418,6 +418,29 @@ func isDexAccountHex(acc string) bool {
 	return err == nil && a.ByteValue == common.GetDexAccountAddress().ByteValue
 }
 
+// validateGenesisStakePositions checks the same address and delegated id used
+// as the staking key, before allocating supply or registering identities.
+func validateGenesisStakePositions(g Genesis) error {
+	type position struct {
+		addr [common.AddressLength]byte
+		id   int16
+	}
+	seen := make(map[position]int, len(g.StakedBalances))
+	for i, allocation := range g.StakedBalances {
+		addr, err := hex.DecodeString(allocation.Account)
+		if err != nil {
+			return fmt.Errorf("staked_balances[%d]: invalid account: %w", i, err)
+		}
+		key := position{id: allocation.DelegatedAccount}
+		copy(key.addr[:], addr)
+		if previous, ok := seen[key]; ok {
+			return fmt.Errorf("staked_balances[%d] duplicates staked_balances[%d] for account %x in delegated account %d", i, previous, key.addr, key.id)
+		}
+		seen[key] = i
+	}
+	return nil
+}
+
 // validateGenesisLocks refuses a genesis allocation or transaction whose
 // lock breaks the schedule rule (stage 2C: every lock releases in full
 // within common.MaxLockBlocks), naming the entry and the minimum release
@@ -462,6 +485,9 @@ func registerGenesisIdentity(id genesisIdentity) error {
 }
 
 func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
+	if err := validateGenesisStakePositions(genesis); err != nil {
+		logger.GetLogger().Fatal("genesis: ", err)
+	}
 	initSupplyWithoutStaked := common.InitSupply
 	for _, balance := range genesis.StakedBalances {
 		initSupplyWithoutStaked -= balance.Amount
@@ -1069,6 +1095,9 @@ func setInitParams(genesisConfig Genesis) {
 // applyGenesisParams checks the consensus parameters of a genesis config and
 // sets them - everything setInitParams does but the ChainTag.
 func applyGenesisParams(genesisConfig Genesis) error {
+	if err := validateGenesisStakePositions(genesisConfig); err != nil {
+		return err
+	}
 	if err := validateGenesisLocks(genesisConfig); err != nil {
 		return err
 	}
