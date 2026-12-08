@@ -81,6 +81,7 @@ func protocolExclusions() map[string]string {
 	add(whyFormat, "common", `AddressLength HashLength ShortHashLength`)
 	add(whyRuntime, "common", `BlockMutex NonceMutex IsSyncing ShiftToPastInReset ShiftToPastMutex`)
 	add(whyDisplay, "common", `Decimals`)
+	add(why3FPending, "common", `DexMinimumLiquidity RewardAccumulatorScaleBits`)
 	// blocks
 	add(whyPolicy, "blocks", `MaxRevealsPerBlock`)
 	add(whyRuntime, "blocks", `State StateMutex VM EVMStateFatal`)

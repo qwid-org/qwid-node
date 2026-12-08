@@ -2,8 +2,11 @@ package blocks
 
 import (
 	"fmt"
+	"math"
 	"math/big"
+	"math/bits"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 )
 
@@ -170,4 +173,138 @@ func dexCoversReserved(balance, amountCoin, reserved int64) bool {
 		return true
 	}
 	return balance+amountCoin >= reserved
+}
+
+// DEX pool shares (stage 3F, design 8.2, D3): liquidity in integers on 128
+// bits, no float and no big.Int. A provider's claim is a number of shares of
+// the pool's RECORDED reserves; every rounding is in the pool's favour, so
+// C/Z and K/Z never fall through a liquidity operation.
+
+// isqrt128 is floor(sqrt(hi*2^64 + lo)), bit by bit (the root of a 128-bit
+// number fits in 64 bits).
+func isqrt128(hi, lo uint64) uint64 {
+	var r uint64
+	for b := 63; b >= 0; b-- {
+		c := r | 1<<uint(b)
+		sh, sl := bits.Mul64(c, c)
+		if sh < hi || (sh == hi && sl <= lo) {
+			r = c
+		}
+	}
+	return r
+}
+
+// mulDivFloor128 is floor(a*b/c) for a, b, c > 0 on 128 bits; ok is false
+// when the quotient does not fit in int64.
+func mulDivFloor128(a, b, c int64) (q int64, rem uint64, ok bool) {
+	hi, lo := bits.Mul64(uint64(a), uint64(b))
+	qhi, r := bits.Div64(0, hi, uint64(c))
+	qlo, r := bits.Div64(r, lo, uint64(c))
+	if qhi != 0 || qlo > math.MaxInt64 {
+		return 0, 0, false
+	}
+	return int64(qlo), r, true
+}
+
+// mulDivCeil128 is ceil(a*b/c) for a, b, c > 0; ok is false beyond int64.
+func mulDivCeil128(a, b, c int64) (int64, bool) {
+	q, r, ok := mulDivFloor128(a, b, c)
+	if !ok {
+		return 0, false
+	}
+	if r != 0 {
+		if q == math.MaxInt64 {
+			return 0, false
+		}
+		q++
+	}
+	return q, true
+}
+
+// mintShares prices operation 2 (add liquidity) of c coins and k tokens
+// offered into pool p. Into an empty pool (no shares and no reserves) the
+// pool gets Z = isqrt(c*k) shares, of which the provider gets z = Z -
+// common.DexMinimumLiquidity (refused unless Z > DexMinimumLiquidity) and
+// takes c and k; the pool after is {c, k, z + DexMinimumLiquidity}. Into a
+// pool with shares z = min(c*Z/C, k*Z/K) (refused unless z >= 1) and only
+// c' = ceil(z*C/Z) <= c coins and k' = ceil(z*K/Z) <= k tokens are taken;
+// the pool after is {C + c', K + k', Z + z}. ok is false - a skip of the
+// order, never a block error and never a panic - for a side <= 0 (refused in
+// Verify from Task 20, ruling R9), a pool with shares but an empty side or
+// with reserves but no shares (no reachable state), and any result outside
+// int64.
+func mintShares(c, k int64, p account.Pool) (z, cTaken, kTaken int64, ok bool) {
+	if c <= 0 || k <= 0 || p.CoinPool < 0 || p.TokenPool < 0 || p.TotalShares < 0 {
+		return 0, 0, 0, false
+	}
+	if p.TotalShares == 0 {
+		if p.CoinPool != 0 || p.TokenPool != 0 {
+			return 0, 0, 0, false
+		}
+		z0 := isqrt128(bits.Mul64(uint64(c), uint64(k))) // < 2^63: c, k < 2^63
+		if z0 <= uint64(common.DexMinimumLiquidity) {
+			return 0, 0, 0, false
+		}
+		return int64(z0) - common.DexMinimumLiquidity, c, k, true
+	}
+	C, K, Z := p.CoinPool, p.TokenPool, p.TotalShares
+	if C <= 0 || K <= 0 {
+		return 0, 0, 0, false
+	}
+	z1, _, ok1 := mulDivFloor128(c, Z, C)
+	z2, _, ok2 := mulDivFloor128(k, Z, K)
+	switch {
+	case !ok1 && !ok2:
+		return 0, 0, 0, false
+	case !ok1:
+		z = z2
+	case !ok2:
+		z = z1
+	default:
+		z = min(z1, z2)
+	}
+	if z < 1 {
+		return 0, 0, 0, false
+	}
+	cTaken, okc := mulDivCeil128(z, C, Z)
+	kTaken, okk := mulDivCeil128(z, K, Z)
+	if !okc || !okk {
+		return 0, 0, 0, false
+	}
+	if _, ok := common.AddInt64Checked(C, cTaken); !ok {
+		return 0, 0, 0, false
+	}
+	if _, ok := common.AddInt64Checked(K, kTaken); !ok {
+		return 0, 0, 0, false
+	}
+	if _, ok := common.AddInt64Checked(Z, z); !ok {
+		return 0, 0, 0, false
+	}
+	return z, cTaken, kTaken, true
+}
+
+// burnShares prices operation 5 (remove liquidity) of z shares from pool p:
+// c' = floor(z*C/Z) coins and k' = floor(z*K/Z) tokens; the pool after is
+// {C - c', K - k', Z - z}. ok is false for z <= 0, for more than the shares
+// providers can hold (Z - common.DexMinimumLiquidity: the locked units are
+// nobody's, so C and K stay >= 1) and for a pool with an empty side (no
+// reachable state). The caller also refuses z above the provider's shares.
+func burnShares(z int64, p account.Pool) (c, k int64, ok bool) {
+	C, K, Z := p.CoinPool, p.TokenPool, p.TotalShares
+	if z <= 0 || C <= 0 || K <= 0 || Z <= common.DexMinimumLiquidity || z > Z-common.DexMinimumLiquidity {
+		return 0, 0, false
+	}
+	c, _, okc := mulDivFloor128(z, C, Z) // z < Z: c < C
+	k, _, okk := mulDivFloor128(z, K, Z)
+	if !okc || !okk {
+		return 0, 0, false
+	}
+	return c, k, true
+}
+
+// dexSpotPrice is the informational price of a pool, coin base units per one
+// whole token: today's dexTokenPrice on the RECORDED reserves (stage 3F does
+// not store it; replies compute it).
+func dexSpotPrice(p account.Pool, tokenDecimals uint8) int64 {
+	return dexTokenPrice(p.CoinPool, p.TokenPool, tokenDecimals)
 }

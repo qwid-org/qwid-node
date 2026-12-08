@@ -48,7 +48,12 @@ type nativeVectorFile struct {
 	Records    []nativeRecordVector `json:"records"`
 	Trees      []nativeTreeVector   `json:"trees"`
 	StateRoots []stateRootVector    `json:"state_roots"`
-	Refused    []refusedVector      `json:"refused"`
+	// sections 4-7 (stage 3F Task 4, aud5_3f4_native_vectors_test.go)
+	Accumulator accumulatorSection `json:"accumulator"`
+	Maturity    maturitySection    `json:"maturity"`
+	DexShares   dexSection         `json:"dex_shares"`
+	LazyBreaks  breaksSection      `json:"lazy_breaks"`
+	Refused     []refusedVector    `json:"refused"`
 }
 
 // refusedVector: a value that must NOT decode as a record of Type (one per
@@ -779,10 +784,14 @@ func generateNativeVectors() nativeVectorFile {
 		Comment: "QWID stage 3F native state vectors (frozen consensus data; regenerate only with -update-native-vectors). " +
 			"records: value = the record bytes of design 2.2, path = H(type || key), v = H(0x08 || type || value). " +
 			"trees: nativeRoot over the set (leaf tag 0x06, inner 0x07). state_roots: H(u64le(6) || \"native\" || u64le(32) || nativeRoot || u64le(3) || \"evm\" || u64le(32) || evmRoot).",
-		Records:    generateRecordVectors(),
-		Refused:    generateRefusedVectors(),
-		Trees:      trees,
-		StateRoots: generateStateRootVectors(trees),
+		Records:     generateRecordVectors(),
+		Refused:     generateRefusedVectors(),
+		Trees:       trees,
+		StateRoots:  generateStateRootVectors(trees),
+		Accumulator: generateAccumulatorSection(),
+		Maturity:    generateMaturitySection(),
+		DexShares:   generateDexSection(),
+		LazyBreaks:  generateBreaksSection(),
 	}
 }
 
@@ -972,6 +981,12 @@ func TestNativeVectors(t *testing.T) {
 	if !emptySeen {
 		t.Error("no state-root vector of the all-empty state")
 	}
+
+	// Sections 4-7: replayed through the rule library.
+	checkAccumulatorSection(t, f.Accumulator)
+	checkMaturitySection(t, f.Maturity)
+	checkDexSection(t, f.DexShares)
+	checkBreaksSection(t, f.LazyBreaks)
 }
 
 // TestNativeVectorFileIsGeneratorOutput: the committed file is byte-equal to

@@ -683,6 +683,18 @@ const MaxLockBlocks int64 = 15768000
 // (account.OperatorAt). A validity rule from genesis.
 const OperatorChangeDelayBlocks int64 = 8640
 
+// DexMinimumLiquidity is the number of DEX share units the first deposit
+// into a pool locks for good (stage 3F, design 8.2, D3): the first provider
+// gets isqrt(c * k) - DexMinimumLiquidity shares, the pool counts all of
+// them, so a pool can never be emptied and the first-depositor inflation
+// attack fails.
+const DexMinimumLiquidity int64 = 1000
+
+// RewardAccumulatorScaleBits is the scale of a delegated account's reward
+// accumulator (stage 3F, design 5.1, D7): acc is the reward per base unit of
+// stake times 2^RewardAccumulatorScaleBits.
+const RewardAccumulatorScaleBits = 64
+
 // MaxOraclesHeightDistance bounds genesis oracles_height_distance (stage 2A
 // network binding): genesis refuses a distance outside 1..64, so an oracle
 // proof's ancestor is a few parents back by rule, not by the habit of configs.
