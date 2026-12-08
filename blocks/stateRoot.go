@@ -254,6 +254,20 @@ func (w rootWriter) i64s(vs []int64) {
 
 // VerifyStateCommit checks the live state against SC+height.
 func VerifyStateCommit(height int64) error {
+	if account.UsesStore() {
+		got, err := ComputeStateRoot()
+		if err != nil {
+			return err
+		}
+		want, err := readStateCommit(height)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("stored state at height %d does not match its commit marker", height)
+		}
+		return nil
+	}
 	StateMutex.Lock()
 	evmRoot, err := State.EVMRoot()
 	StateMutex.Unlock()

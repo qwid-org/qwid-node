@@ -99,6 +99,14 @@ func PersistStateOrDie(height int64) {
 // reach target, a record that does not decode) and when SC+target does not
 // exist. To decide many heights use StateRewindTargets: one walk for all.
 func CanRewindState(target int64) error {
+	if account.UsesStore() {
+		w, err := NewStateRewindTargets()
+		if err != nil {
+			return err
+		}
+		_, err = w.Check(target)
+		return err
+	}
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
 	if err := State.CanRewind(target); err != nil {

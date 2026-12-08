@@ -116,86 +116,89 @@ func main() {
 
 	// Load accounts
 	logger.GetLogger().Println("Loading accounts...")
-	err = account.LoadAccounts(-1)
-	if err != nil {
-		// A brand-new database starts from EMPTY state. It used to be seeded
-		// with this node's wallet address - a zero-balance account plus a
-		// zero staking entry in every delegated account - but that is
-		// consensus state: ComputeStateRoot hashes every entry, zero or not,
-		// so each node's state after genesis depended on its own wallet and
-		// a second node rejected block 1 ("state root does not match").
-		account.InitEmptyNativeState()
-		err = account.StoreAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to store accounts:", err)
-		}
-
-		// Initialize DEX accounts
-		logger.GetLogger().Println("Initializing DEX accounts...")
-		err = account.StoreDexAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to store DEX accounts:", err)
-		}
-
-		// Initialize staking accounts
-		logger.GetLogger().Println("Setting up staking accounts...")
-		err = account.StoreStakingAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to store staking accounts:", err)
-		}
-	}
-
-	// Load accounts
-	logger.GetLogger().Println("Loading accounts...")
-	err = account.LoadAccounts(-1)
-	if err != nil {
-		logger.GetLogger().Fatal("Failed to load accounts:", err)
-	}
-	defer func() {
-		common.IsSyncing.Store(true)
-		logger.GetLogger().Println("Storing accounts...")
-		if !lockBlocksForShutdown("accounts") {
-			return
-		}
-		defer common.BlockMutex.Unlock()
-		account.StoreAccounts(-1)
-	}()
-
-	// Load DEX accounts
-	logger.GetLogger().Println("Loading DEX accounts...")
-	err = account.LoadDexAccounts(-1)
-	if err != nil {
-		logger.GetLogger().Fatal("Failed to load DEX accounts:", err)
-	}
-	defer func() {
-		common.IsSyncing.Store(true)
-		logger.GetLogger().Println("Storing DEX accounts...")
-		if !lockBlocksForShutdown("DEX accounts") {
-			return
-		}
-		defer common.BlockMutex.Unlock()
-		account.StoreDexAccounts(-1)
-	}()
-
-	// Load staking accounts
-	logger.GetLogger().Println("Loading staking accounts...")
-	err = account.LoadStakingAccounts(-1)
-	if err != nil {
-		logger.GetLogger().Fatal("Failed to load staking accounts:", err)
-	}
-	defer func() {
-		common.IsSyncing.Store(true)
-		logger.GetLogger().Println("Storing staking accounts...")
-		if !lockBlocksForShutdown("staking accounts") {
-			return
-		}
-		defer common.BlockMutex.Unlock()
-		account.StoreStakingAccounts(-1)
-	}()
-
 	// Initialize state database
 	logger.GetLogger().Println("Initializing state database...")
 	blocks.InitStateDB()
+
+	if !account.UsesStore() {
+		err = account.LoadAccounts(-1)
+		if err != nil {
+			// A brand-new database starts from EMPTY state. It used to be seeded
+			// with this node's wallet address - a zero-balance account plus a
+			// zero staking entry in every delegated account - but that is
+			// consensus state: ComputeStateRoot hashes every entry, zero or not,
+			// so each node's state after genesis depended on its own wallet and
+			// a second node rejected block 1 ("state root does not match").
+			account.InitEmptyNativeState()
+			err = account.StoreAccounts(0)
+			if err != nil {
+				logger.GetLogger().Fatal("Failed to store accounts:", err)
+			}
+
+			// Initialize DEX accounts
+			logger.GetLogger().Println("Initializing DEX accounts...")
+			err = account.StoreDexAccounts(0)
+			if err != nil {
+				logger.GetLogger().Fatal("Failed to store DEX accounts:", err)
+			}
+
+			// Initialize staking accounts
+			logger.GetLogger().Println("Setting up staking accounts...")
+			err = account.StoreStakingAccounts(0)
+			if err != nil {
+				logger.GetLogger().Fatal("Failed to store staking accounts:", err)
+			}
+		}
+
+		// Load accounts
+		logger.GetLogger().Println("Loading accounts...")
+		err = account.LoadAccounts(-1)
+		if err != nil {
+			logger.GetLogger().Fatal("Failed to load accounts:", err)
+		}
+		defer func() {
+			common.IsSyncing.Store(true)
+			logger.GetLogger().Println("Storing accounts...")
+			if !lockBlocksForShutdown("accounts") {
+				return
+			}
+			defer common.BlockMutex.Unlock()
+			account.StoreAccounts(-1)
+		}()
+
+		// Load DEX accounts
+		logger.GetLogger().Println("Loading DEX accounts...")
+		err = account.LoadDexAccounts(-1)
+		if err != nil {
+			logger.GetLogger().Fatal("Failed to load DEX accounts:", err)
+		}
+		defer func() {
+			common.IsSyncing.Store(true)
+			logger.GetLogger().Println("Storing DEX accounts...")
+			if !lockBlocksForShutdown("DEX accounts") {
+				return
+			}
+			defer common.BlockMutex.Unlock()
+			account.StoreDexAccounts(-1)
+		}()
+
+		// Load staking accounts
+		logger.GetLogger().Println("Loading staking accounts...")
+		err = account.LoadStakingAccounts(-1)
+		if err != nil {
+			logger.GetLogger().Fatal("Failed to load staking accounts:", err)
+		}
+		defer func() {
+			common.IsSyncing.Store(true)
+			logger.GetLogger().Println("Storing staking accounts...")
+			if !lockBlocksForShutdown("staking accounts") {
+				return
+			}
+			defer common.BlockMutex.Unlock()
+			account.StoreStakingAccounts(-1)
+		}()
+
+	}
 
 	// Initialize transaction pool and merkle tree
 	logger.GetLogger().Println("Initializing transaction pool and merkle tree...")

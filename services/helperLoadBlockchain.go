@@ -54,10 +54,10 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	if !bytes.Equal(hash.GetBytes(), bl.BlockHash.GetBytes()) {
 		return fmt.Errorf("stored hash of block %d does not match its content", height)
 	}
-	if !account.AccountsStoredAtHeight(height) {
+	if !account.UsesStore() && !account.AccountsStoredAtHeight(height) {
 		return fmt.Errorf("no accounts snapshot for height %d", height)
 	}
-	if !account.StakingAccountsStoredAtHeight(height) {
+	if !account.UsesStore() && !account.StakingAccountsStoredAtHeight(height) {
 		return fmt.Errorf("no staking snapshot for height %d", height)
 	}
 	// The snapshot can exist and still be unusable: if it was written while the
@@ -81,6 +81,9 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
 		}
 		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
+	}
+	if account.UsesStore() {
+		return nil
 	}
 	// Loading the native snapshots is a side effect the caller relies on -
 	// see checkMainChain. S9-03: the commit marker is written only after

@@ -1,8 +1,6 @@
 package account
 
 import (
-	"sync"
-
 	"github.com/qwid-org/qwid-node/common"
 )
 
@@ -19,18 +17,19 @@ type KV interface {
 	Generation() uint64                                                                // moves at Discard, rewind, persist
 }
 
-var (
-	boundStoreMu sync.RWMutex
-	boundStore   KV
-)
-
-// BindStore binds the native key space account reads and writes. Nothing
-// reads it yet (stage 3F Task 3); the typed getters and setters of later
-// tasks do.
+// BindStore installs a native store under all family locks. Startup calls
+// ReloadMirrors before serving requests or applying blocks.
 func BindStore(kv KV) {
-	boundStoreMu.Lock()
-	defer boundStoreMu.Unlock()
-	boundStore = kv
+	if kv == nil {
+		panic("native store missing")
+	}
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	dexRWMutex.Lock()
+	defer dexRWMutex.Unlock()
+	setStoreLocked(kv)
 }
 
 // raiseStorageFault panics with the store's fault type: a failed read or an

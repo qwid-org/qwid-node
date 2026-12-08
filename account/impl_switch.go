@@ -42,10 +42,7 @@ func useStoreImplForTest(kv KV) func() {
 	dexRWMutex.Lock()
 	a, s, d := nativeAccounts, liveStaking, dexState
 	touched, before := operatorTouched, stakersBefore
-	r := recordStore{kv: kv}
-	nativeAccounts = accountFamily{recordStore: r, policyDue: dueIndex{recordStore: r, typ: TypePolicyDueIndex}, bindExpiry: dueIndex{recordStore: r, typ: TypeBindExpiryIndex}}
-	liveStaking = stakingFamily{recordStore: r, young: orderedIndex{recordStore: r, typ: TypeYoungLockIndex}, pacing: orderedIndex{recordStore: r, typ: TypePacingExpiryIndex}, candidates: orderedIndex{recordStore: r, typ: TypeOperatorCandidateIndex}}
-	dexState = dexFamily{recordStore: r}
+	setStoreLocked(kv)
 	dexRWMutex.Unlock()
 	accountsRWMutex.Unlock()
 	stakingRWMutex.Unlock()
@@ -75,4 +72,11 @@ func UsesStore() bool {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
 	return nativeAccounts.kv != nil
+}
+
+func setStoreLocked(kv KV) {
+	r := recordStore{kv: kv}
+	nativeAccounts = accountFamily{recordStore: r, policyDue: dueIndex{recordStore: r, typ: TypePolicyDueIndex}, bindExpiry: dueIndex{recordStore: r, typ: TypeBindExpiryIndex}}
+	liveStaking = stakingFamily{recordStore: r, young: orderedIndex{recordStore: r, typ: TypeYoungLockIndex}, pacing: orderedIndex{recordStore: r, typ: TypePacingExpiryIndex}, candidates: orderedIndex{recordStore: r, typ: TypeOperatorCandidateIndex}}
+	dexState = dexFamily{recordStore: r}
 }

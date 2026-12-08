@@ -1031,6 +1031,8 @@ func InitGenesis(processTransactions bool) {
 		setInitParams(genesis)
 	} else {
 		setInitParams(genesis)
+		common.BlockMutex.Lock()
+		defer common.BlockMutex.Unlock()
 		genesisBlock := CreateBlockFromGenesis(genesis)
 
 		merkleTrie, err := blocks.CheckBaseBlock(genesisBlock, genesisBlock, false)
