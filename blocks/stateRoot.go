@@ -296,6 +296,30 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	_ = bw.Flush()
 }
 
+// Stage 3F (design 3.2): the state root is the hash of two sections, the
+// native tree's root and the EVM store's contract-tree root, each written as
+// rootWriter.bytes writes a field: u64(len) little-endian, then the bytes.
+// Unused until the storage switch (stage 3F Task 23).
+const (
+	StateRootNativeSection = "native"
+	StateRootEVMSection    = "evm"
+)
+
+// StateRootOf is H(bytes("native") || bytes(nativeRoot) || bytes("evm") ||
+// bytes(evmRoot)), bytes(b) = u64(len(b)) little-endian || b: a function of
+// the state alone, no height.
+func StateRootOf(nativeRoot, evmRoot common.Hash) common.Hash {
+	h, _ := blake2b.New256(nil)
+	w := rootWriter{h: h}
+	w.bytes([]byte(StateRootNativeSection))
+	w.bytes(nativeRoot[:])
+	w.bytes([]byte(StateRootEVMSection))
+	w.bytes(evmRoot[:])
+	var out common.Hash
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
 // rootWriter writes length-delimited fields, and every variable-length list is
 // preceded by its count (AUD-FINAL M1), so the encoding is prefix-free: two
 // different states can never produce the same byte stream. With dump set it also writes

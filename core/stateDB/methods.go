@@ -348,12 +348,9 @@ func (sa *StateAccount) GetAllRegisteredTokens() (map[[common.AddressLength]byte
 // StorageError is the panic value of a state read that failed inside an EVM
 // run, where vm.StateDB has no error return. Block application and the RPC
 // view recover it and turn it into a local fault (blocks.ErrLocalStorage):
-// never a verdict about the block, the transaction or the peer.
-type StorageError struct{ Err error }
-
-func (e StorageError) Error() string { return "evm state storage: " + e.Err.Error() }
-
-func (e StorageError) Unwrap() error { return e.Err }
+// never a verdict about the block, the transaction or the peer. An alias of
+// common.StorageError (stage 3F, D15), which package account raises too.
+type StorageError = common.StorageError
 
 // ---- vm.StateDB ----
 
