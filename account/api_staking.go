@@ -33,8 +33,7 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
 	var out []StakingEntry
 	for _, k := range keys[:min(limit, len(keys))] {
-		e := entryFromOld(records[k])
-		e.Staker = k
+		e := liveStaking.entry(n, k)
 		out = append(out, e)
 	}
 	return out
@@ -47,9 +46,7 @@ func StakingOf(staker [20]byte) []StakingPosition {
 	defer stakingRWMutex.RUnlock()
 	var out []StakingPosition
 	for n := 1; n < len(stakingState); n++ {
-		if sa, ok := stakingState[n].AllStakingAccounts[staker]; ok {
-			e := entryFromOld(sa)
-			e.Staker = staker
+		if e := liveStaking.entry(n, staker); !entryIsDefault(e) {
 			out = append(out, StakingPosition{ID: n, Entry: e, Locked: e.LockedTotal(h)})
 		}
 	}
@@ -84,14 +81,8 @@ func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime 
 	}
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
-	record := &stakingState[n]
-	if record.AllStakingAccounts == nil {
-		record.AllStakingAccounts = make(map[[20]byte]StakingAccount)
-	}
-	record.AllStakingAccounts[staker] = sa
-	record.StakeChangedAt = blockTime
-	BumpStakingGeneration()
-	return nil
+	defer BumpStakingGeneration()
+	return writeStake(n, sa, 0, blockTime, 0, nil)
 }
 
 // DelegatedAccounts snapshots the validator aggregates for a single RPC reply.
@@ -110,11 +101,16 @@ func DelegatedAccounts() [256]Delegated {
 func LegacyStakingReply(staker [20]byte, n int, height int64) []byte {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	payload := func(sa StakingAccount) []byte {
-		return append(sa.Marshal(), common.GetByteInt64(sa.lockedTotal(height))...)
+	payload := func(id int, e StakingEntry) []byte {
+		sa := stakingAccountFromEntry(id, e)
+		return append(sa.Marshal(), common.GetByteInt64(e.LockedTotal(height))...)
 	}
-	if n >= 0 && n < len(stakingState) {
-		return payload(stakingState[n].AllStakingAccounts[staker])
+	if n == 0 {
+		sa := StakingAccount{}
+		return append(sa.Marshal(), common.GetByteInt64(0)...)
+	}
+	if inView(n) {
+		return payload(n, liveStaking.entry(n, staker))
 	}
 	if n != -1 {
 		return nil
@@ -122,9 +118,9 @@ func LegacyStakingReply(staker [20]byte, n int, height int64) []byte {
 	var entries []byte
 	var count int32
 	for i := 1; i < len(stakingState); i++ {
-		sa := stakingState[i].AllStakingAccounts[staker]
-		if sa.StakedBalance > 0 || sa.StakingRewards > 0 {
-			entries = append(entries, common.BytesToLenAndBytes(payload(sa))...)
+		e := liveStaking.entry(i, staker)
+		if e.Stake > 0 || e.Rewards > 0 {
+			entries = append(entries, common.BytesToLenAndBytes(payload(i, e))...)
 			count++
 		}
 	}

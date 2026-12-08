@@ -19,7 +19,7 @@ func stakeDependentBlock(id byte, priceOracle int64) Block {
 	return Block{
 		BaseBlock: BaseBlock{
 			BaseHeader: BaseHeader{
-				Height:           10,
+				Height:           101 + common.MinNumberOfBlocksInStake,
 				DelegatedAccount: common.GetDelegatedAccountAddress(int16(id)),
 				OperatorAccount:  stakeOperator(id),
 			},

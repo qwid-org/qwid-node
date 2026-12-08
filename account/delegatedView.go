@@ -136,7 +136,7 @@ func (v *DelegatedView) rank() *DelegatedView {
 func LiveView(height int64) *DelegatedView {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return viewFromStakingAccounts(&stakingState, height)
+	return NewDelegatedView(&liveStaking.delegated, height)
 }
 
 func inView(n int) bool { return n > 0 && n < 256 }

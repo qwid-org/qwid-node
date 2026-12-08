@@ -37,20 +37,7 @@ func SnapshotSupply(height int64) (balances, staked, rewarded int64, err error) 
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	for _, a := range accs.AllAccounts {
-		balances += a.Balance
-	}
-	st, err := readStakingFamily(height)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	for _, d := range st.delegated {
-		staked += d.Total
-	}
-	for k, b := range st.rows[TypeStakingEntry] {
-		rewarded += decoded(DecodeStakingEntry([20]byte([]byte(k[1:])), b)).Rewards
-	}
-	return balances, staked, rewarded, nil
+	return accs.supply.Balances, accs.supply.Staked, accs.supply.Rewards, nil
 }
 
 // readAccountsSnapshot decodes the accounts snapshot of height into a new

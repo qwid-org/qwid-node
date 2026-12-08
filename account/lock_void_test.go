@@ -295,11 +295,17 @@ func TestVoidLocksMarksBeforeItChangesTheEntries(t *testing.T) {
 	// the staker unstakes the released part in the breaking block
 	// (TestVoidLocksAfterUnstakingTheReleasedPart); there the unstake marks
 	// first.
-	c.block(40, func(int64) error {
-		return StakeLockedFor(x.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, MinLockRelease(5*big), brk, 1040, 1)
+	c.block(40, func(h int64) error {
+		return StakeLockedFor(x.ByteValue, payer.ByteValue, c.n, 5*big, 5*big, MinLockRelease(5*big), h, 1040, 1)
 	})
 	c.block(50, c.stake(cand, big, true))
 	c.wantStored(noOp, cand, 50)
+	// Install the age-zero lock used by this white-box ordering fixture
+	// after the earlier blocks have advanced normally.
+	e := GetStakingEntry(c.n, x.ByteValue)
+	e.Locks[0].InitBlock = brk
+	e.Deposits = []HeightAmount{{Height: brk, Amount: 5 * big}}
+	SetStakingEntryForTest(c.n, e)
 	RestartPendingOperatorChanges(brk)
 	c.block(brk, func(h int64) error {
 		_, err := VoidLocks(1, h, 1000+h)

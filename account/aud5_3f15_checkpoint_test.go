@@ -18,14 +18,10 @@ func withStakingTestDB(t *testing.T) {
 		t.Skipf("RocksDB unavailable: %v", err)
 	}
 	savedDB := database.MainDB
-	savedStaking := stakingState
+	restore := SnapshotStateForTest()
 	database.MainDB = pdb
-	t.Cleanup(func() {
-		pdb.Close()
-		database.MainDB = savedDB
-		stakingState = savedStaking
-	})
-	stakingState = [256]StakingAccountsType{}
+	t.Cleanup(func() { pdb.Close(); database.MainDB = savedDB; restore() })
+	ResetStakingForTest()
 }
 
 func TestStakingCheckpointUsesCanonicalFamilyKey(t *testing.T) {

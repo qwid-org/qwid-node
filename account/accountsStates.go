@@ -10,6 +10,7 @@ import (
 )
 
 type AccountsType struct {
+	supply      SupplyTotals
 	history     familyRecords
 	breaks      []int64
 	AllAccounts map[[common.AddressLength]byte]Account `json:"all_accounts"`
@@ -77,7 +78,7 @@ func (at AccountsType) Marshal() []byte {
 
 func (at AccountsType) records() familyRecords {
 	rows := familyRecords{}
-	var supply SupplyTotals
+	supply := SupplyTotals{Staked: at.supply.Staked, Rewards: at.supply.Rewards}
 	for addr, a := range at.AllAccounts {
 		rows.put(TypeAccount, string(addr[:]), EncodeAccount(a))
 		total, ok := common.AddInt64Checked(supply.Balances, a.Balance)
@@ -113,7 +114,7 @@ func decodeAccountSnapshot(data []byte) (familyRecords, error) {
 	if value := rows[TypeSupplyTotals][""]; value != nil {
 		supply = decoded(DecodeSupplyTotals(value))
 	}
-	if supply != (SupplyTotals{Balances: total}) {
+	if supply.Balances != total {
 		return nil, fmt.Errorf("account snapshot totals do not match balances")
 	}
 	return rows, nil
@@ -125,6 +126,7 @@ func (at *AccountsType) Unmarshal(data []byte) error {
 		return err
 	}
 	restored := AccountsType{AllAccounts: map[[20]byte]Account{}, RecoveryBinds: map[[32]byte]RecoveryBind{}}
+	restored.supply = (&accountFamily{rows: rows}).supplyTotals()
 	for key, value := range rows[TypeAccount] {
 		addr := [20]byte([]byte(key))
 		restored.AllAccounts[addr] = decoded(DecodeAccount(addr, value))

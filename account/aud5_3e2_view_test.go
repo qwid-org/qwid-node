@@ -217,7 +217,8 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	saved := stakingState
-	t.Cleanup(func() { stakingState = saved; BumpStakingGeneration() })
+	savedFamily := liveStaking
+	t.Cleanup(func() { stakingState = saved; liveStaking = savedFamily; BumpStakingGeneration() })
 	r := rand.New(rand.NewSource(0x3E2))
 	validators, attesters, cut := 0, 0, 0
 	for i := 0; i < 300; i++ {
@@ -230,6 +231,7 @@ func TestDelegatedViewMatchesOldReaders(t *testing.T) {
 			compareViewToReference(t, "snapshot view", s, ref, snap.ViewAt(h), h)
 
 			stakingState = *s
+			liveStaking = stakingFamily{delegated: snap.records}
 			BumpStakingGeneration()
 			compareViewToReference(t, "live view", s, ref, LiveView(h), h)
 			if got := GetStakedInEligibleDelegatedAccounts(h); got != ref.eligibleStake {

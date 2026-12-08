@@ -47,6 +47,7 @@ func SnapshotStateForTest() (restore func()) {
 	accountsRWMutex.RUnlock()
 
 	stakingRWMutex.RLock()
+	stakingDump := encodeFamilySnapshot(liveStaking.rows)
 	touched := operatorTouched
 	var before [256]map[[common.AddressLength]byte]bool
 	for i, stakers := range stakersBefore {
@@ -95,6 +96,7 @@ func SnapshotStateForTest() (restore func()) {
 		accountsRWMutex.Unlock()
 		stakingRWMutex.Lock()
 		stakingState = stk
+		liveStaking = *decoded(decodeStakingFamily(stakingDump))
 		operatorTouched, stakersBefore = touched, before
 		BumpStakingGeneration()
 		stakingRWMutex.Unlock()
@@ -161,7 +163,29 @@ func SetStakingEntryForTest(n int, e StakingEntry) {
 	if stakingState[n].AllStakingAccounts == nil {
 		stakingState[n].AllStakingAccounts = map[[common.AddressLength]byte]StakingAccount{}
 	}
-	stakingState[n].AllStakingAccounts[e.Staker] = sa
+	old := liveStaking.entry(n, e.Staker)
+	if err := addStakingSupply(e.Stake-old.Stake, e.Rewards-old.Rewards); err != nil {
+		panic(err)
+	}
+	if entryIsDefault(e) {
+		delete(stakingState[n].AllStakingAccounts, e.Staker)
+	} else {
+		stakingState[n].AllStakingAccounts[e.Staker] = sa
+	}
+	if len(old.Deposits)+len(e.Deposits) == 0 {
+		d := liveStaking.delegated[n]
+		d.Total += e.Stake - old.Stake
+		if old.Stake == 0 && e.Stake > 0 {
+			d.Stakers++
+		}
+		if old.Stake > 0 && e.Stake == 0 {
+			d.Stakers--
+		}
+		liveStaking.putEntry(n, e)
+		liveStaking.putDelegated(n, d)
+	} else {
+		rebuildStakingGroupForTest(n)
+	}
 	BumpStakingGeneration()
 }
 
@@ -187,6 +211,9 @@ func SetDelegatedForTest(n int, f func(d *Delegated)) {
 	t.PendingSince = d.PendingSince
 	t.RandCommit = d.RandCommit
 	t.RandCommitHeight = d.RandCommitHeight
+	if n != 0 {
+		syncDelegatedMetadata(n)
+	}
 	BumpStakingGeneration()
 }
 
@@ -336,7 +363,20 @@ func ReplaceLegacyStakersForTest(n int, entries []StakingAccount) {
 	for _, sa := range entries {
 		records[sa.Address] = cloneStakingAccount(sa)
 	}
+	var ds, dr int64
+	for _, sa := range records {
+		ds += sa.StakedBalance
+		dr += sa.StakingRewards
+	}
+	for _, sa := range stakingState[n].AllStakingAccounts {
+		ds -= sa.StakedBalance
+		dr -= sa.StakingRewards
+	}
+	if err := addStakingSupply(ds, dr); err != nil {
+		panic(err)
+	}
 	stakingState[n].AllStakingAccounts = records
+	rebuildStakingGroupForTest(n)
 	BumpStakingGeneration()
 }
 
@@ -345,4 +385,22 @@ func WritesForTest() uint64 {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
 	return nativeAccounts.writes
+}
+
+func rebuildStakingGroupForTest(n int) {
+	var groups [256]StakingAccountsType
+	groups[n] = stakingState[n]
+	f := decoded(stakingFamilyFromGroups(&groups))
+	for key := range liveStaking.rows[TypeStakingEntry] {
+		if int(key[0]) == n {
+			liveStaking.rows.put(TypeStakingEntry, key, nil)
+		}
+	}
+	for k, b := range f.rows[TypeStakingEntry] {
+		if liveStaking.rows == nil {
+			liveStaking.rows = familyRecords{}
+		}
+		liveStaking.rows.put(TypeStakingEntry, k, b)
+	}
+	liveStaking.putDelegated(n, f.delegated[n])
 }

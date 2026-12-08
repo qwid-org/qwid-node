@@ -3,6 +3,7 @@ package account
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	"github.com/qwid-org/qwid-node/common"
 )
@@ -34,7 +35,13 @@ func (f *stakingFamily) putEntry(n int, e StakingEntry) {
 	f.rows.put(TypeStakingEntry, string(KeyStakingEntry(n, e.Staker)), EncodeStakingEntry(e))
 }
 
+var stakingEntryReads, nativeRecordScans atomic.Uint64
+
+func EntryReadsForTest() uint64 { return stakingEntryReads.Load() }
+func ScansForTest() uint64      { return nativeRecordScans.Load() }
+
 func (f *stakingFamily) entry(n int, addr [20]byte) StakingEntry {
+	stakingEntryReads.Add(1)
 	b := f.rows[TypeStakingEntry][string(KeyStakingEntry(n, addr))]
 	if b == nil {
 		return StakingEntry{Staker: addr}
@@ -150,11 +157,73 @@ func stakingFamilyFromGroups(groups *[256]StakingAccountsType) (*stakingFamily, 
 	return f, nil
 }
 
+var liveStaking stakingFamily
+
+// syncDelegatedMetadata writes fields changed by an operator or RANDAO step.
+// Maturity and totals only change on position writes.
+func syncDelegatedMetadata(n int) {
+	t := &stakingState[n]
+	d := liveStaking.delegated[n]
+	d.Operator, d.PendingOperator, d.PendingSince = t.Operator, t.PendingOperator, t.PendingSince
+	d.RandCommit, d.RandCommitHeight = t.RandCommit, t.RandCommitHeight
+	d.StakeChangedAt = t.StakeChangedAt
+	liveStaking.putDelegated(n, d)
+}
+
+// writeStake applies one position transition under the staking write lock.
+func writeStake(n int, sa StakingAccount, h, blockTime, deposit int64, returns []HeightAmount) error {
+	d := liveStaking.delegated[n]
+	e := liveStaking.entry(n, sa.Address)
+	fields := entryFromOld(sa)
+	e.Locks, e.LastStakeHeight, e.Operational, e.OperationalSince = fields.Locks, fields.LastStakeHeight, fields.Operational, fields.OperationalSince
+	if err := EntryStakeChange(&d, &e, h, sa.StakedBalance, deposit, returns); err != nil {
+		return err
+	}
+	d.StakeChangedAt = blockTime
+	if err := entryRefusal(e); err != nil {
+		return err
+	}
+	if err := delegatedRefusal(d); err != nil {
+		return err
+	}
+	if err := addStakingSupply(d.Total-liveStaking.delegated[n].Total, 0); err != nil {
+		return err
+	}
+	liveStaking.putEntry(n, e)
+	liveStaking.putDelegated(n, d)
+	t := &stakingState[n]
+	if t.AllStakingAccounts == nil {
+		t.AllStakingAccounts = make(map[[20]byte]StakingAccount)
+	}
+	if entryIsDefault(e) {
+		delete(t.AllStakingAccounts, e.Staker)
+	} else {
+		t.AllStakingAccounts[e.Staker] = stakingAccountFromEntry(n, e)
+	}
+	t.StakeChangedAt = blockTime
+	return nil
+}
+
 // WalkStakingRoot visits the committed staking records in type and key order.
 func WalkStakingRoot(count func(int), visit func(byte, string, []byte)) {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	f := decoded(stakingFamilyFromGroups(&stakingState))
+	f := &liveStaking
 	count(len(f.rows[TypeStakingEntry]) + len(f.rows[TypeDelegated]))
 	f.rows.ordered(visit)
+}
+
+func (f *stakingFamily) recount() (staked, rewards int64) {
+	nativeRecordScans.Add(1)
+	for key, b := range f.rows[TypeStakingEntry] {
+		e := decoded(DecodeStakingEntry([20]byte([]byte(key[1:])), b))
+		var ok bool
+		if staked, ok = common.AddInt64Checked(staked, e.Stake); !ok {
+			panic("staking recount overflow")
+		}
+		if rewards, ok = common.AddInt64Checked(rewards, e.Rewards); !ok {
+			panic("reward recount overflow")
+		}
+	}
+	return
 }

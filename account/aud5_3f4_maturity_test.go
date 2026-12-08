@@ -195,8 +195,9 @@ func runMaturityHistory(t *testing.T, seed int64) {
 	if r.Intn(2) == 0 {
 		n, a := ids[0], stakers[0].ByteValue
 		g := unit * int64(10+r.Intn(100))
-		stakingState[n].AllStakingAccounts[a] = StakingAccount{StakedBalance: g, Address: a,
-			StakingDetails: map[int64][]StakingDetail{0: {{Amount: g}}}}
+		if err := SetGenesisStake(a, n, g, 0, 0, 0, false); err != nil {
+			t.Fatal(err)
+		}
 		m.follow(t, n, a, 0, g, nil)
 	}
 	m.check(t, 0, "genesis")

@@ -83,6 +83,12 @@ func InitEmptyNativeState() {
 
 func resetStaking() {
 	stakingRWMutex.Lock()
+	accountsRWMutex.Lock()
+	s := nativeAccounts.supplyTotals()
+	s.Staked, s.Rewards = 0, 0
+	nativeAccounts.put(TypeSupplyTotals, "", EncodeSupplyTotals(s))
+	accountsRWMutex.Unlock()
+	liveStaking = stakingFamily{}
 	for i := range stakingState {
 		stakingState[i] = StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{}}
 	}

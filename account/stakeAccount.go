@@ -235,19 +235,12 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 		acc.LockSender = append(acc.LockSender, common.Address{ByteValue: sender})
 		acc.LockSlots = append(acc.LockSlots, slots)
 	}
-	deposits, err := AddDeposit(CutBelow(acc.entryDeposits(), height), height, amount)
-	if err != nil {
-		return err
-	}
-	acc.deposits, acc.StakingDetails = deposits, nil
 	da := common.GetDelegatedAccountAddress(int16(delegatedAccount))
 	copy(acc.DelegatedAccount[:], da.GetBytes())
 	copy(acc.Address[:], accb[:])
 	// Marked before the write: the first mark reads the parent's stakers.
 	markOperatorTouched(delegatedAccount)
-	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
-	stakingState[delegatedAccount].StakeChangedAt = stakingTime
-	return nil
+	return writeStake(delegatedAccount, acc, height, stakingTime, amount, nil)
 }
 
 // stakePacingRefusal: an account's own stake and unstake operations are at
@@ -375,7 +368,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 			sa := all[address]
 			remove := map[int]bool{}
 			moved := int64(0)
-			var returned [][2]int64 // (lock height, amount) for returnDeposit
+			var returned []HeightAmount
 			for i := range sa.LockedAmount {
 				if sa.LockSlotsOf(i)&brokenSlots == 0 || !lockYoungAt(sa.LockedInitBlock[i], height) {
 					continue
@@ -394,7 +387,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				if r > 0 {
 					moved += r
 					credits = append(credits, credit{to: sender, amount: r})
-					returned = append(returned, [2]int64{sa.LockedInitBlock[i], r})
+					returned = append(returned, HeightAmount{Height: sa.LockedInitBlock[i], Amount: r})
 				}
 			}
 			if len(remove) == 0 {
@@ -406,16 +399,6 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 				markOperatorTouched(n)
 				changed = true
 			}
-			if moved > 0 {
-				sa.deposits = CutBelow(sa.entryDeposits(), height)
-				sa.StakingDetails = nil
-				for _, ret := range returned {
-					sa.deposits = ReturnDeposit(sa.deposits, ret[0], ret[1])
-				}
-				if sa.StakedBalance == moved {
-					sa.deposits = nil
-				}
-			}
 			sa.removeLocks(remove)
 			if moved > 0 {
 				sa.StakedBalance -= moved
@@ -423,9 +406,14 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 					sa.OperationalAccount = false
 					sa.OperationalSince = 0
 				}
-				stakingState[n].StakeChangedAt = blockTime
+				if writeErr := writeStake(n, sa, height, blockTime, 0, returned); writeErr != nil {
+					stakingRWMutex.Unlock()
+					return touched, writeErr
+				}
+			} else {
+				liveStaking.putEntry(n, entryFromOld(sa))
+				all[address] = sa
 			}
-			all[address] = sa
 		}
 		if changed {
 			touched = append(touched, n)
@@ -500,7 +488,11 @@ func StakeChangeRefusal(staker [20]byte, n int, amount, height int64) error {
 func MaturedStakeInDelegatedAccount(n int, height int64) int64 {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return maturedStakeOf(&stakingState, n, height, common.MinNumberOfBlocksInStake)
+	if !inView(n) {
+		return 0
+	}
+	d := &liveStaking.delegated[n]
+	return MaturedAt(d.Total, d.Schedule, height)
 }
 
 // maturedStakeOf is MaturedStakeInDelegatedAccount over the staking state s:
@@ -623,18 +615,9 @@ func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime 
 		acc.OperationalAccount = false
 		acc.OperationalSince = 0
 	}
-	if acc.StakedBalance > 0 {
-		acc.deposits = CutBelow(acc.entryDeposits(), height)
-	} else {
-		acc.deposits = nil
-	}
-	acc.StakingDetails = nil
-
 	// Marked before the write: the first mark reads the parent's stakers.
 	markOperatorTouched(delegatedAccount)
-	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
-	stakingState[delegatedAccount].StakeChangedAt = stakingTime
-	return nil
+	return writeStake(delegatedAccount, acc, height, stakingTime, 0, nil)
 }
 
 func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int) error {
@@ -655,7 +638,14 @@ func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int)
 		return fmt.Errorf("reward has to be larger than 0")
 	}
 
+	if reward > math.MaxInt64-acc.StakingRewards {
+		return fmt.Errorf("staking reward overflow")
+	}
+	if err := addStakingSupply(0, reward); err != nil {
+		return err
+	}
 	acc.StakingRewards += reward
+	liveStaking.putEntry(delegatedAccount, entryFromOld(acc))
 	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }
@@ -679,7 +669,11 @@ func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64)
 	if acc.StakingRewards+amount < 0 {
 		return fmt.Errorf("insufficient rewards balance to withdraw")
 	}
+	if err := addStakingSupply(0, amount); err != nil {
+		return err
+	}
 	acc.StakingRewards += amount
+	liveStaking.putEntry(delegatedAccount, entryFromOld(acc))
 	stakingState[delegatedAccount].AllStakingAccounts[acc.Address] = acc
 	return nil
 }
@@ -867,7 +861,8 @@ func GetRandCommit(n int) ([common.HashLength]byte, int64) {
 	}
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	return stakingState[n].RandCommit, stakingState[n].RandCommitHeight
+	d := &liveStaking.delegated[n]
+	return d.RandCommit, d.RandCommitHeight
 }
 
 // SetRandCommit records the RANDAO commitment the block at height made for
@@ -881,6 +876,7 @@ func SetRandCommit(n int, commit [common.HashLength]byte, height int64) error {
 	defer BumpStakingGeneration()
 	stakingState[n].RandCommit = commit
 	stakingState[n].RandCommitHeight = height
+	syncDelegatedMetadata(n)
 	return nil
 }
 
@@ -895,6 +891,7 @@ func ClearRandCommit(n int) {
 	defer BumpStakingGeneration()
 	stakingState[n].RandCommit = [common.HashLength]byte{}
 	stakingState[n].RandCommitHeight = 0
+	syncDelegatedMetadata(n)
 }
 
 // getStakedInDelegatedAccount returns the staking accounts of n, the total
@@ -936,9 +933,5 @@ func stakedInDelegatedAccount(n int) int64 {
 	if n < 0 || n >= len(stakingState) {
 		return 0
 	}
-	sum := int64(0)
-	for _, sa := range stakingState[n].AllStakingAccounts {
-		sum += sa.StakedBalance
-	}
-	return sum
+	return liveStaking.delegated[n].Total
 }

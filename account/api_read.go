@@ -98,14 +98,10 @@ const testDepositSpan = 37
 func GetStakingEntry(n int, staker [common.AddressLength]byte) StakingEntry {
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	if n < 0 || n >= len(stakingState) {
+	if !inView(n) {
 		return StakingEntry{Staker: staker}
 	}
-	sa, ok := stakingState[n].AllStakingAccounts[staker]
-	if !ok {
-		return StakingEntry{Staker: staker}
-	}
-	return entryFromOld(sa)
+	return liveStaking.entry(n, staker)
 }
 
 // GetDelegated is the aggregates of delegated account n: Total and Stakers by
@@ -121,39 +117,27 @@ func delegatedLocked(n int) Delegated {
 	if n < 0 || n >= len(stakingState) {
 		return Delegated{}
 	}
-	t := &stakingState[n]
-	d := Delegated{
-		StakeChangedAt:   t.StakeChangedAt,
-		Operator:         t.Operator,
-		PendingOperator:  t.PendingOperator,
-		PendingSince:     t.PendingSince,
-		RandCommit:       t.RandCommit,
-		RandCommitHeight: t.RandCommitHeight,
-	}
-	for _, sa := range t.AllStakingAccounts {
-		d.Total += sa.StakedBalance
-		if sa.StakedBalance != 0 {
-			d.Stakers++
-		}
-	}
+	d := liveStaking.delegated[n]
+	d.Schedule = append([]HeightAmount(nil), d.Schedule...)
 	return d
 }
 
-// Totals is the walk of the three supply sections: the balances of every
-// account, the staked balances and the staking rewards.
+// Totals reads the committed supply. Assertion builds compare it with a recount.
 func Totals() SupplyTotals {
-	var s SupplyTotals
+	if assertBalances {
+		stakingRWMutex.RLock()
+		defer stakingRWMutex.RUnlock()
+	}
 	accountsRWMutex.RLock()
-	s.Balances = nativeAccounts.checkedTotal()
-	accountsRWMutex.RUnlock()
-	stakingRWMutex.RLock()
-	for i := range stakingState {
-		for _, acc := range stakingState[i].AllStakingAccounts {
-			s.Staked += acc.StakedBalance
-			s.Rewards += acc.StakingRewards
+	defer accountsRWMutex.RUnlock()
+	s := nativeAccounts.supplyTotals()
+	if assertBalances {
+		nativeAccounts.checkedTotal()
+		staked, rewards := liveStaking.recount()
+		if s.Staked != staked || s.Rewards != rewards {
+			panic("staking supply differs from entry recount")
 		}
 	}
-	stakingRWMutex.RUnlock()
 	return s
 }
 

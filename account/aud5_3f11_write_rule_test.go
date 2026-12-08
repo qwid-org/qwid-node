@@ -23,7 +23,7 @@ func TestTotalsBalancesFollowSetters(t *testing.T) {
 		for _, b := range balances {
 			sum += b
 		}
-		if got := f.balanceTotal(); got != sum {
+		if got := f.supplyTotals().Balances; got != sum {
 			t.Fatalf("sum %d, want %d", got, sum)
 		}
 	}

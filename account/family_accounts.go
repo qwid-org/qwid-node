@@ -36,12 +36,32 @@ func (f *accountFamily) account(addr [20]byte) (Account, bool) {
 	}
 	return decoded(DecodeAccount(addr, b)), true
 }
-func (f *accountFamily) balanceTotal() int64 {
+func (f *accountFamily) supplyTotals() SupplyTotals {
 	b := f.rows[TypeSupplyTotals][""]
 	if b == nil {
-		return 0
+		return SupplyTotals{}
 	}
-	return decoded(DecodeSupplyTotals(b)).Balances
+	return decoded(DecodeSupplyTotals(b))
+}
+
+// The staking write lock is held by the caller. Supply updates use the
+// account lock so concurrent balance changes preserve the staking fields.
+func addStakingSupply(staked, rewards int64) error {
+	if staked == 0 && rewards == 0 {
+		return nil
+	}
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	s := nativeAccounts.supplyTotals()
+	var ok bool
+	if s.Staked, ok = common.AddInt64Checked(s.Staked, staked); !ok || s.Staked < 0 {
+		return fmt.Errorf("invalid total staked after change %d", staked)
+	}
+	if s.Rewards, ok = common.AddInt64Checked(s.Rewards, rewards); !ok || s.Rewards < 0 {
+		return fmt.Errorf("invalid total rewards after change %d", rewards)
+	}
+	nativeAccounts.put(TypeSupplyTotals, "", EncodeSupplyTotals(s))
+	return nil
 }
 func (f *accountFamily) store(a Account) error {
 	old, _ := f.account(a.Address)
@@ -50,11 +70,13 @@ func (f *accountFamily) store(a Account) error {
 	}
 	value := EncodeAccount(a)
 	if old.Balance != a.Balance {
-		sum, ok := common.AddInt64Checked(f.balanceTotal(), a.Balance-old.Balance)
+		s := f.supplyTotals()
+		sum, ok := common.AddInt64Checked(s.Balances, a.Balance-old.Balance)
 		if !ok {
 			return fmt.Errorf("account balances exceed int64")
 		}
-		f.put(TypeSupplyTotals, "", EncodeSupplyTotals(SupplyTotals{Balances: sum}))
+		s.Balances = sum
+		f.put(TypeSupplyTotals, "", EncodeSupplyTotals(s))
 	}
 	if old.HasPendingPolicy() && (!a.HasPendingPolicy() || old.PolicyPendingHeight != a.PolicyPendingHeight) {
 		f.policyDue.remove(KeyPolicyDue(old.PolicyPendingHeight, a.Address))
@@ -105,8 +127,9 @@ var assertBalances bool
 // checkedTotal returns the committed balances and, in assertion builds,
 // compares them to a recount of the account records under the same read lock.
 func (f *accountFamily) checkedTotal() int64 {
-	total := f.balanceTotal()
+	total := f.supplyTotals().Balances
 	if assertBalances {
+		nativeRecordScans.Add(1)
 		var sum int64
 		for key, b := range f.rows[TypeAccount] {
 			a := decoded(DecodeAccount([20]byte([]byte(key)), b))

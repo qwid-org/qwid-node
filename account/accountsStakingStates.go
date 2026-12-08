@@ -129,11 +129,7 @@ func StoreStakingAccounts(height int64) error {
 	}
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
-	f, err := stakingFamilyFromGroups(&stakingState)
-	if err != nil {
-		return err
-	}
-	if err := database.MainDB.Put(stakingSnapshotKey(height), encodeFamilySnapshot(f.rows)); err != nil {
+	if err := database.MainDB.Put(stakingSnapshotKey(height), encodeFamilySnapshot(liveStaking.rows)); err != nil {
 		return err
 	}
 	raiseLastStoredHeightMeta(common.StakingAccountsDBPrefix, height)
@@ -166,6 +162,7 @@ func LoadStakingAccounts(height int64) error {
 		return err
 	}
 	stakingState = *f.accountGroups()
+	liveStaking = *f
 	BumpStakingGeneration()
 	return nil
 }
@@ -203,18 +200,7 @@ func LastHeightStoredInStakingAccounts() (int64, error) {
 }
 
 func GetStakedInAllDelegatedAccounts() int64 {
-	stakingRWMutex.RLock()
-	defer stakingRWMutex.RUnlock()
-
-	totalStaked := int64(0)
-
-	for _, delegatedAccount := range stakingState {
-		for _, sa := range delegatedAccount.AllStakingAccounts {
-			totalStaked += sa.StakedBalance
-		}
-	}
-
-	return totalStaked
+	return Totals().Staked
 }
 
 const MaxActiveStakingNodes = 128
@@ -270,6 +256,6 @@ func OperatorOf(delegatedAccount int, height int64) ([common.AddressLength]byte,
 	if delegatedAccount <= 0 || delegatedAccount >= len(stakingState) {
 		return none, false
 	}
-	op := operatorAt(&stakingState[delegatedAccount], height)
+	op := liveStaking.delegated[delegatedAccount].operatorAt(height)
 	return op, op != none
 }
