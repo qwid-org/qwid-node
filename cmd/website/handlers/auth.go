@@ -764,9 +764,9 @@ func submitWelcomeTransaction(username string, tx transactionsDefinition.Transac
 
 // knownAnswerRefused answers the known-answer refusal (stage 3E section 6,
 // fix round 2): after this process's liboqs failed a scheme's known answer,
-// logins and registrations - which load or create a wallet under the
-// schemes - are refused with the operator's step until the website restarts;
-// the open routes stay up.
+// logins, registrations and password changes - which load, create or
+// re-encrypt a wallet under the schemes - are refused with the operator's
+// step until the website restarts; the open routes stay up.
 func knownAnswerRefused(w http.ResponseWriter) bool {
 	if err := oqs.KnownAnswerRefusal(); err != nil {
 		JsonError(w, err.Error(), http.StatusServiceUnavailable)

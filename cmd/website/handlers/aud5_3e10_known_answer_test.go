@@ -263,3 +263,36 @@ func TestRefusingStateWritesNoWalletOrUserFile(t *testing.T) {
 		t.Fatal("the registry recomputed an address in the refusing state")
 	}
 }
+
+// Final wave D2: a refusal entered at runtime, after the user logged in,
+// refuses a password change too - it re-encrypts the wallet file - and no
+// file under the website directory changes.
+func TestChangePasswordRefusedAfterKnownAnswerFailure(t *testing.T) {
+	newRotationEnv(t)
+	oqs.ResetKnownAnswersForTest()
+	t.Cleanup(oqs.ResetKnownAnswersForTest)
+	m3Register(t, m3User, m3Old)
+	code, sess := m3Login(t, m3User, m3Old)
+	if code != http.StatusOK {
+		t.Fatalf("login: %d", code)
+	}
+
+	t.Cleanup(oqs.FailKnownAnswerForTest("ML-DSA-44"))
+	if err := oqs.EnsureSchemesInForce("ML-DSA-44"); err == nil {
+		t.Fatal("setup: the failing vector passed")
+	}
+	snap := treeSnapshot(t, WebsiteBasePath)
+	time.Sleep(10 * time.Millisecond)
+
+	rec := m3ChangePassword(sess, m3Old, m3New)
+	want := "this liboqs does not implement ML-DSA-44 as the pinned release does - install liboqs 0.13.0 and restart"
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("password change in the refusing state: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := treeSnapshot(t, WebsiteBasePath); !reflect.DeepEqual(got, snap) {
+		t.Fatal("a file under the website directory changed in the refusing state")
+	}
+	if !m3WalletOpens(t, m3Old) {
+		t.Fatal("the wallet no longer opens with the old password")
+	}
+}
