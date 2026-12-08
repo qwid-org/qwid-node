@@ -291,7 +291,7 @@ func (s *paritySim) setStake(n int, a [common.AddressLength]byte, newStake int64
 func (s *paritySim) withdraw(n int, a [common.AddressLength]byte) {
 	na, st := s.new3F[n], s.old[n]
 	e := na.entry(a)
-	avail := account.Withdrawable(na.d, *e)
+	avail := account.EntryWithdrawable(na.d, *e)
 	if st.rewards[a] < avail {
 		avail = st.rewards[a]
 	}

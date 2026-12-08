@@ -120,9 +120,7 @@ func SetStakingEntryForTest(n int, e StakingEntry) {
 	if n < 1 || n > 255 {
 		panic(fmt.Sprintf("SetStakingEntryForTest: delegated account %d out of 1..255", n))
 	}
-	if e.AccPaid != (U128{}) {
-		panic("SetStakingEntryForTest: AccPaid must be zero until Task 16")
-	}
+
 	stakingRWMutex.Lock()
 	defer stakingRWMutex.Unlock()
 	old := liveStaking.entry(n, e.Staker)
@@ -161,6 +159,9 @@ func SetDelegatedForTest(n int, f func(d *Delegated)) {
 	if inView(n) {
 		old := liveStaking.delegated[n]
 		d.Total, d.Stakers, d.Schedule = old.Total, old.Stakers, old.Schedule
+		if err := addStakingSupply(0, d.Unsettled-old.Unsettled); err != nil {
+			panic(err)
+		}
 		liveStaking.putDelegated(n, d)
 	}
 	BumpStakingGeneration()
@@ -310,4 +311,10 @@ func rebuildStakingGroupForTest(n int) {
 		d.Schedule = decoded(ApplyScheduleDelta(d.Schedule, nil, EntrySteps(e.Stake, CutBelow(e.Deposits, h))))
 	}
 	liveStaking.putDelegated(n, d)
+}
+
+func StakingWritesForTest() (delegated, entries uint64) {
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	return liveStaking.delegatedWrites, liveStaking.entryWrites
 }

@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -26,7 +27,15 @@ func TestNoAttestationSettlementMintsTheProducerShare(t *testing.T) {
 }
 
 func stakedBalanceRewards(n int, a common.Address) int64 {
-	return account.GetStakingEntry(n, a.ByteValue).Rewards
+	return account.Withdrawable(n, a.ByteValue)
+}
+
+// Independent fixed-point calculation for a distribution into a fresh record.
+func firstAccrued(amount, stake, total int64) int64 {
+	scaled := new(big.Int).Lsh(big.NewInt(amount), 64)
+	scaled.Quo(scaled, big.NewInt(total))
+	scaled.Mul(scaled, big.NewInt(stake))
+	return scaled.Rsh(scaled, 64).Int64()
 }
 
 // Each counting attestation's pay goes into its account, pro rata to that
@@ -57,14 +66,14 @@ func TestPayBlockRewardsPaysEveryAttestingAccountItsShare(t *testing.T) {
 	if err := payBlockRewards(bl, s); err != nil {
 		t.Fatal(err)
 	}
-	if got := stakedBalanceRewards(1, producer); got != p {
+	if got := stakedBalanceRewards(1, producer); got != firstAccrued(p, common.MinStakingForNode, common.MinStakingForNode) {
 		t.Fatalf("producer got %d, want the producer share %d", got, p)
 	}
 	op, del := stakedBalanceRewards(5, k.addr), stakedBalanceRewards(5, delegator)
-	if op+del != pay {
+	if account.GetDelegated(5).Unsettled != pay || op != firstAccrued(pay, 3_000_000_000, 4_000_000_000) {
 		t.Fatalf("the attesting account got %d, want its pay %d", op+del, pay)
 	}
-	if del != pay/4 {
+	if del != firstAccrued(pay, 1_000_000_000, 4_000_000_000) {
 		t.Fatalf("the delegator got %d, want its quarter %d", del, pay/4)
 	}
 }
@@ -107,7 +116,7 @@ func TestPayBlockRewardsWithoutAttestationsPaysTheProducerAll(t *testing.T) {
 	if err := payBlockRewards(bl, AttestationSettlement{Minted: 12345}); err != nil {
 		t.Fatal(err)
 	}
-	if got := stakedBalanceRewards(1, producer); got != 12345 {
+	if got := stakedBalanceRewards(1, producer); got != firstAccrued(12345, common.MinStakingForNode, common.MinStakingForNode) {
 		t.Fatalf("producer got %d, want 12345", got)
 	}
 }
@@ -173,7 +182,7 @@ func TestAnUnpayableAttestationShareGoesToTheProducer(t *testing.T) {
 	if err := payBlockRewards(bl, s); err != nil {
 		t.Fatal(err)
 	}
-	if got := stakedBalanceRewards(1, producer); got != p+pay {
+	if got := stakedBalanceRewards(1, producer); got != firstAccrued(p+pay, common.MinStakingForNode, common.MinStakingForNode) {
 		t.Fatalf("producer got %d, want its share plus the unpayable pay %d", got, p+pay)
 	}
 }

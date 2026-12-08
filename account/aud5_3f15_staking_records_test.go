@@ -42,7 +42,7 @@ func TestConcurrentRewardCreditsPreserveEveryAmount(t *testing.T) {
 	const count = 64
 	done := make(chan error, count)
 	for i := 0; i < count; i++ {
-		go func() { done <- RewardStakerTransitional(addr[:], 1, 1, 1) }()
+		go func() { done <- CreditReward(1, addr, 1, 1) }()
 	}
 	for i := 0; i < count; i++ {
 		if err := <-done; err != nil {

@@ -746,7 +746,7 @@ func (w rewardWithdrawals) draw(sender [common.AddressLength]byte, n int, amount
 	if !ok {
 		return false
 	}
-	rewards := account.GetStakingEntry(n%256, sender).Rewards
+	rewards := account.Withdrawable(n%256, sender)
 	left, ok := common.AddInt64Checked(rewards, drawn)
 	if !ok || left < 0 {
 		return false
@@ -893,7 +893,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 	}
 	if n >= 256 && n < 512 {
 
-		accStaking := account.GetStakingEntry(n%256, address.ByteValue)
+		rewards := account.Withdrawable(n%256, address.ByteValue)
 		// Only a withdrawal exists: ProcessTransaction refuses a zero amount
 		// and a positive one was applied without even charging its fee
 		// (F-TX-02, F-TX-04).
@@ -901,7 +901,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 			logger.GetLogger().Println("a transaction to a reward account must withdraw (negative amount): CheckStakingTransaction")
 			return false
 		}
-		if accStaking.Rewards+amount < 0 {
+		if rewards+amount < 0 {
 			logger.GetLogger().Println("not enough rewards balance. Rewards has to be larger than ", 0, ": CheckStakingTransaction")
 			return false
 		}
@@ -1075,7 +1075,7 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 			if err != nil {
 				return err
 			}
-			err = AddBalance(address.ByteValue, -fee-amount)
+			err = AddBalance(address.ByteValue, -fee)
 			if err != nil {
 				return err
 			}

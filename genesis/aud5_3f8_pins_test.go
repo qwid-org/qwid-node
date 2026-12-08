@@ -81,7 +81,7 @@ func TestGenesisStateFieldsPinned(t *testing.T) {
 		t.Fatal("genesis producer is immature at height one")
 	}
 	totals := account.Totals()
-	if e.Rewards != account.GetReward(common.InitSupply) || totals.Balances+totals.Staked+totals.Rewards+bl.BlockFee != bl.GetBlockSupply() {
+	if e.Rewards+d.Unsettled != account.GetReward(common.InitSupply) || totals.Balances+totals.Staked+totals.Rewards+bl.BlockFee != bl.GetBlockSupply() {
 		t.Fatalf("genesis reward %d, totals %+v, fee %d, supply %d", e.Rewards, totals, bl.BlockFee, bl.GetBlockSupply())
 	}
 	recipient, err := genesisRecipient(g.Transactions[0])

@@ -407,7 +407,7 @@ func TestVoidLocksCutsAnExpiredDeposit(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := L + common.MinNumberOfBlocksInStake + 10
-	if err := rewardStaker(o.GetBytes(), 1, h, 9); err != nil {
+	if err := CreditReward(9, o.ByteValue, 1, h); err != nil {
 		t.Fatal(err)
 	}
 	if ds := GetStakingEntry(9, o.ByteValue).Deposits; len(ds) != 1 || ds[0].Height != L {

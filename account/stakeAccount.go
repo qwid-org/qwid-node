@@ -409,7 +409,9 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 					return touched, writeErr
 				}
 			} else {
-				liveStaking.putEntry(n, entryFromOld(sa))
+				e := liveStaking.entry(n, address)
+				e.Locks = entryFromOld(sa).Locks
+				liveStaking.putEntry(n, e)
 			}
 		}
 		if changed {
@@ -525,62 +527,6 @@ func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime 
 		acc.OperationalSince = 0
 	}
 	return writeStake(delegatedAccount, acc, height, stakingTime, 0, nil)
-}
-
-func rewardStaker(accb []byte, reward int64, height int64, delegatedAccount int) error {
-	if len(accb) != common.AddressLength {
-		return fmt.Errorf("wrong address length, must be %v", common.AddressLength)
-	}
-	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
-		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
-	}
-	stakingRWMutex.Lock()
-	defer stakingRWMutex.Unlock()
-	acc, present := liveStaking.position(delegatedAccount, [common.AddressLength]byte(accb))
-	if !present {
-		return fmt.Errorf("no account present in rewarding account")
-	}
-	defer BumpStakingGeneration()
-	if reward < 0 {
-		return fmt.Errorf("reward has to be larger than 0")
-	}
-
-	if reward > math.MaxInt64-acc.StakingRewards {
-		return fmt.Errorf("staking reward overflow")
-	}
-	if err := addStakingSupply(0, reward); err != nil {
-		return err
-	}
-	acc.StakingRewards += reward
-	liveStaking.putEntry(delegatedAccount, entryFromOld(acc))
-	return nil
-}
-
-func WithdrawReward(staker [20]byte, delegatedAccount int, amount, height int64) error {
-	accb := staker[:]
-	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
-		return fmt.Errorf("invalid delegated account %d", delegatedAccount)
-	}
-	stakingRWMutex.Lock()
-	defer stakingRWMutex.Unlock()
-	acc, present := liveStaking.position(delegatedAccount, [common.AddressLength]byte(accb))
-	if !present {
-		return fmt.Errorf("no account present in withdraw rewarding")
-	}
-	defer BumpStakingGeneration()
-	if amount >= 0 {
-		return fmt.Errorf("withdraw amount has to be larger than 0")
-	}
-
-	if acc.StakingRewards+amount < 0 {
-		return fmt.Errorf("insufficient rewards balance to withdraw")
-	}
-	if err := addStakingSupply(0, amount); err != nil {
-		return err
-	}
-	acc.StakingRewards += amount
-	liveStaking.putEntry(delegatedAccount, entryFromOld(acc))
-	return nil
 }
 
 // Marshal converts StakingAccount to a binary format.

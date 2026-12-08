@@ -48,7 +48,7 @@ func TestRandomValidBlocksApply(t *testing.T) {
 				amount = change
 			}
 		case 5:
-			if rewards := account.GetStakingEntry(1, c.X.Addr.ByteValue).Rewards; rewards > 0 {
+			if rewards := account.Withdrawable(1, c.X.Addr.ByteValue); rewards > 0 {
 				recipient = common.GetDelegatedAccountAddress(257)
 				amount = -rewards
 			}

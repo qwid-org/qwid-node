@@ -107,7 +107,7 @@ func TestOperatorDelegatorsAndRewardsDoNotRecord(t *testing.T) {
 	c.block(50, c.stake(d, 3*big, false))
 	c.wantStored(a, noOp, 0)
 	ResetOperatorTriggers()
-	if err := rewardStaker(a.GetBytes(), 5, 60, c.n); err != nil {
+	if err := CreditReward(c.n, a.ByteValue, 5, 60); err != nil {
 		t.Fatal(err)
 	}
 	stakingRWMutex.RLock()

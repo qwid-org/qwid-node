@@ -259,7 +259,7 @@ func TestReward(t *testing.T) {
 		addr := []byte{20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39}
 		_ = Stake([20]byte(addr), 10, 1000000, 100, 100, true)
 
-		err := rewardStaker(addr, 50000, 150, 10)
+		err := CreditReward(10, [20]byte(addr), 50000, 150)
 		assert.NoError(t, err)
 
 		sa := getStakingAccountByAddressBytes(addr, 10)
@@ -270,7 +270,7 @@ func TestReward(t *testing.T) {
 		addr := []byte{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}
 		_ = Stake([20]byte(addr), 11, 1000000, 100, 100, true)
 
-		err := rewardStaker(addr, -1000, 150, 11)
+		err := CreditReward(11, [20]byte(addr), -1000, 150)
 		assert.Error(t, err)
 	})
 }
@@ -283,7 +283,7 @@ func TestWithdrawReward(t *testing.T) {
 	t.Run("withdraw with valid params", func(t *testing.T) {
 		addr := []byte{30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49}
 		_ = Stake([20]byte(addr), 15, 1000000, 100, 100, true)
-		_ = rewardStaker(addr, 100000, 150, 15)
+		_ = CreditReward(15, [20]byte(addr), 100000, 150)
 
 		err := WithdrawReward([20]byte(addr), 15, -50000, 200)
 		assert.NoError(t, err)
@@ -295,7 +295,7 @@ func TestWithdrawReward(t *testing.T) {
 	t.Run("withdraw with positive amount fails", func(t *testing.T) {
 		addr := []byte{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50}
 		_ = Stake([20]byte(addr), 16, 1000000, 100, 100, true)
-		_ = rewardStaker(addr, 100000, 150, 16)
+		_ = CreditReward(16, [20]byte(addr), 100000, 150)
 
 		err := WithdrawReward([20]byte(addr), 16, 50000, 200)
 		assert.Error(t, err)
@@ -304,7 +304,7 @@ func TestWithdrawReward(t *testing.T) {
 	t.Run("withdraw more than rewards fails", func(t *testing.T) {
 		addr := []byte{32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51}
 		_ = Stake([20]byte(addr), 17, 1000000, 100, 100, true)
-		_ = rewardStaker(addr, 50000, 150, 17)
+		_ = CreditReward(17, [20]byte(addr), 50000, 150)
 
 		err := WithdrawReward([20]byte(addr), 17, -100000, 200)
 		assert.Error(t, err)

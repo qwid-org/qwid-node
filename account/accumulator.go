@@ -163,7 +163,7 @@ func Accrued(d Delegated, e StakingEntry) int64 {
 
 // Withdrawable is e's settled rewards plus its accrued part (design 5.3),
 // saturating at math.MaxInt64.
-func Withdrawable(d Delegated, e StakingEntry) int64 {
+func EntryWithdrawable(d Delegated, e StakingEntry) int64 {
 	w, ok := common.AddInt64Checked(e.Rewards, Accrued(d, e))
 	if !ok {
 		return math.MaxInt64

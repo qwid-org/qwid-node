@@ -74,19 +74,22 @@ func TestFullExitKeepsPacing(t *testing.T) {
 	}
 }
 
-func TestRewardSplitPinned(t *testing.T) {
+func TestRewardSplitAccumulator(t *testing.T) {
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	op, other := testAddress(1).ByteValue, testAddress(2).ByteValue
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: op, Stake: 3})
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: other, Stake: 4})
 	for h := int64(1); h <= 7; h++ {
-		left, err := distributeReward(1, 100, op, 200, h, false)
-		if err != nil || left != 0 {
-			t.Fatalf("height %d: remainder %d, error %v", h, left, err)
+		err := payProducerReward(1, op, 100, 200, h)
+		if err != nil {
+			t.Fatalf("height %d: %v", h, err)
 		}
 	}
-	if a, b := account.GetStakingEntry(1, op).Rewards, account.GetStakingEntry(1, other).Rewards; a != 238+147 || b != 315 {
+	if d := account.GetDelegated(1); d.Acc != (account.U128{Hi: 80}) || !d.Rem.IsZero() || d.Unsettled != 560 {
+		t.Fatalf("accumulator %+v", d)
+	}
+	if a, b := account.Withdrawable(1, op), account.Withdrawable(1, other); a != 380 || b != 320 {
 		t.Fatalf("rewards = %d and %d", a, b)
 	}
 }

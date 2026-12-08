@@ -12,9 +12,10 @@ import (
 // delegated record. The copy lets a view read every schedule without decoding
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
-	rows      familyRecords
-	stakers   [256]map[[20]byte]struct{}
-	delegated [256]Delegated
+	delegatedWrites, entryWrites uint64
+	rows                         familyRecords
+	stakers                      [256]map[[20]byte]struct{}
+	delegated                    [256]Delegated
 }
 
 func (f *stakingFamily) putDelegated(n int, d Delegated) {
@@ -24,6 +25,7 @@ func (f *stakingFamily) putDelegated(n int, d Delegated) {
 		f.rows = familyRecords{}
 	}
 	if f.rows.put(TypeDelegated, key, b) {
+		f.delegatedWrites++
 		d.Schedule = slices.Clone(d.Schedule)
 		f.delegated[n] = d
 	}
@@ -38,6 +40,7 @@ func (f *stakingFamily) putEntry(n int, e StakingEntry) {
 	if !f.rows.put(TypeStakingEntry, key, value) {
 		return
 	}
+	f.entryWrites++
 	if value == nil {
 		delete(f.stakers[n], e.Staker)
 		return
@@ -177,6 +180,9 @@ func WalkStakingRoot(count func(int), visit func(byte, string, []byte)) {
 }
 
 func (f *stakingFamily) recount() (staked, rewards int64) {
+	for _, d := range f.delegated {
+		rewards += d.Unsettled
+	}
 	nativeRecordScans.Add(1)
 	for key, b := range f.rows[TypeStakingEntry] {
 		e := decoded(DecodeStakingEntry([20]byte([]byte(key[1:])), b))

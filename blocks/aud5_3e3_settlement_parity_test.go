@@ -137,8 +137,9 @@ func attestationID(t *testing.T, raw []byte) int {
 	return int(id)
 }
 
-func rewardsOf(k common.Address, id int) int64 {
-	return account.GetStakingEntry(id, k.ByteValue).Rewards
+// Each fixture delegates a single position per id. The minted payout includes its unsettled part.
+func grossRewardsOf(k common.Address, id int) int64 {
+	return account.GetStakingEntry(id, k.ByteValue).Rewards + account.GetDelegated(id).Unsettled
 }
 
 // supplyInvariant is cmd/checkSupply's per-height rule on the state after
@@ -248,12 +249,12 @@ func TestProducerSettlementEqualsValidator(t *testing.T) {
 	}
 	pay := int64(0)
 	for _, p := range s.Payees {
-		if got := rewardsOf(att.Addr, p.ID); got != p.Pay {
+		if got := grossRewardsOf(att.Addr, p.ID); got != p.Pay {
 			t.Fatalf("account %d was paid %d, its settlement says %d", p.ID, got, p.Pay)
 		}
 		pay += p.Pay
 	}
-	if got := rewardsOf(c.Op.Addr, 1); got != s.Minted-pay {
+	if got := grossRewardsOf(c.Op.Addr, 1); got != s.Minted-pay {
 		t.Fatalf("the producer was paid %d, want %d", got, s.Minted-pay)
 	}
 	supplyInvariant(t, applied)
@@ -298,13 +299,13 @@ func TestWeightsReadBeforeTransactions(t *testing.T) {
 	if got := account.GetStakingEntry(5, att.Addr.ByteValue).Stake; got != 0 {
 		t.Fatalf("setup: account 5 still holds %d of the attester's stake", got)
 	}
-	if got := rewardsOf(att.Addr, 6); got != s.Payees[1].Pay {
+	if got := grossRewardsOf(att.Addr, 6); got != s.Payees[1].Pay {
 		t.Fatalf("account 6 was paid %d, want %d", got, s.Payees[1].Pay)
 	}
-	if got := rewardsOf(att.Addr, 5); got != 0 {
+	if got := grossRewardsOf(att.Addr, 5); got != 0 {
 		t.Fatalf("account 5, empty after the block, was paid %d", got)
 	}
-	if got := rewardsOf(c.Op.Addr, 1); got != s.Minted-s.Payees[1].Pay {
+	if got := grossRewardsOf(c.Op.Addr, 1); got != s.Minted-s.Payees[1].Pay {
 		t.Fatalf("the producer was paid %d, want its share plus account 5's pay: %d", got, s.Minted-s.Payees[1].Pay)
 	}
 	supplyInvariant(t, applied)
@@ -336,7 +337,7 @@ func TestNonCountingAttestationBlockApplies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the block was refused: %v", err)
 	}
-	if got := rewardsOf(dual.Addr, 5); got != 0 {
+	if got := grossRewardsOf(dual.Addr, 5); got != 0 {
 		t.Fatalf("the non-counting attestation was paid %d", got)
 	}
 	supplyInvariant(t, applied)

@@ -26,7 +26,7 @@ func rewardsFixture(t *testing.T) (stageBKey, Block) {
 	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.RewardStakerTransitional(k.addr.GetBytes(), state02Rewards, 50, 1); err != nil {
+	if err := account.CreditReward(1, k.addr.ByteValue, state02Rewards, 50); err != nil {
 		t.Fatal(err)
 	}
 	return k, parentAt(t, 99)

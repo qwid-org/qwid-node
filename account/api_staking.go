@@ -47,16 +47,96 @@ func StakingOf(staker [20]byte) []StakingPosition {
 	var out []StakingPosition
 	for n := 1; n < len(liveStaking.delegated); n++ {
 		if e := liveStaking.entry(n, staker); !entryIsDefault(e) {
-			out = append(out, StakingPosition{ID: n, Entry: e, Locked: e.LockedTotal(h)})
+			out = append(out, StakingPosition{ID: n, Entry: e, Accrued: Accrued(liveStaking.delegated[n], e), Locked: e.LockedTotal(h)})
 		}
 	}
 	return out
 }
 
-// RewardStakerTransitional applies an individual payout until the reward
-// accumulator replaces per-staker writes.
-func RewardStakerTransitional(staker []byte, amount, height int64, n int) error {
-	return rewardStaker(staker, amount, height, n)
+// DistributeReward adds minted coin to the delegated accumulator.
+func DistributeReward(n int, amount, height int64) error {
+	if !inView(n) {
+		return fmt.Errorf("invalid delegated account %d", n)
+	}
+	if amount == 0 {
+		return nil
+	}
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	d := liveStaking.delegated[n]
+	if err := d.Distribute(amount); err != nil {
+		return err
+	}
+	if err := addStakingSupply(0, amount); err != nil {
+		return err
+	}
+	liveStaking.putDelegated(n, d)
+	return nil
+}
+
+// CreditReward adds a direct payment, including to a zero-stake operator.
+func CreditReward(n int, staker [20]byte, amount, height int64) error {
+	if !inView(n) {
+		return fmt.Errorf("invalid delegated account %d", n)
+	}
+	if amount == 0 {
+		return nil
+	}
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	e := liveStaking.entry(n, staker)
+	if err := Credit(&e, amount); err != nil {
+		return err
+	}
+	if err := addStakingSupply(0, amount); err != nil {
+		return err
+	}
+	liveStaking.putEntry(n, e)
+	return nil
+}
+
+func Withdrawable(n int, staker [20]byte) int64 {
+	if !inView(n) {
+		return 0
+	}
+	stakingRWMutex.RLock()
+	defer stakingRWMutex.RUnlock()
+	return EntryWithdrawable(liveStaking.delegated[n], liveStaking.entry(n, staker))
+}
+
+// WithdrawReward settles the position and transfers the amount to the liquid
+// balance under both family locks. A refused operation leaves both intact.
+func WithdrawReward(staker [20]byte, n int, amount, height int64) error {
+	if !inView(n) || amount >= 0 {
+		return fmt.Errorf("invalid reward withdrawal from delegated account %d", n)
+	}
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	d, e := liveStaking.delegated[n], liveStaking.entry(n, staker)
+	if err := WithdrawSettled(&d, &e, -amount); err != nil {
+		return err
+	}
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	s := nativeAccounts.supplyTotals()
+	if s.Rewards < -amount {
+		return fmt.Errorf("withdrawal exceeds recorded rewards")
+	}
+	a, _ := nativeAccounts.account(staker)
+	balance, ok := common.AddInt64Checked(a.Balance, -amount)
+	if !ok {
+		return fmt.Errorf("reward withdrawal overflows liquid balance")
+	}
+	a.Balance = balance
+	if err := nativeAccounts.store(a); err != nil {
+		return err
+	}
+	s = nativeAccounts.supplyTotals()
+	s.Rewards += amount
+	nativeAccounts.put(TypeSupplyTotals, "", EncodeSupplyTotals(s))
+	liveStaking.putDelegated(n, d)
+	liveStaking.putEntry(n, e)
+	return nil
 }
 
 // SetGenesisStake installs the allocation at height zero. The height-zero
@@ -103,6 +183,7 @@ func LegacyStakingReply(staker [20]byte, n int, height int64) []byte {
 	defer stakingRWMutex.RUnlock()
 	payload := func(id int, e StakingEntry) []byte {
 		sa := stakingAccountFromEntry(id, e)
+		sa.StakingRewards = EntryWithdrawable(liveStaking.delegated[id], e)
 		return append(sa.Marshal(), common.GetByteInt64(e.LockedTotal(height))...)
 	}
 	if n == 0 {

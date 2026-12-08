@@ -89,7 +89,7 @@ func TestStakeChangedAtAndOperationalSincePinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(1011, 1000, 100, true)
-	if err := rewardStaker(owner[:], 20, 102, 1); err != nil {
+	if err := CreditReward(1, owner, 20, 102); err != nil {
 		t.Fatal(err)
 	}
 	check(1011, 1000, 100, true)

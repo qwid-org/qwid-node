@@ -139,14 +139,14 @@ func TestZeroStakeOperatorIsRewardedAndCounted(t *testing.T) {
 	}
 	applyOperatorChanges(100)
 	const h = 101
-	left, err := distributeReward(1, 1000, a.ByteValue, 200, h, true)
-	if err != nil || left != 0 {
-		t.Fatalf("distributeReward left %d, err %v", left, err)
+	err := payProducerReward(1, a.ByteValue, 1000, 200, h)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if got := stakedBalanceRewards(1, a); got != 200 {
 		t.Fatalf("the zero-stake operator got %d, want its share 200", got)
 	}
-	if got := stakedBalanceRewards(1, d); got != 800 {
+	if got := stakedBalanceRewards(1, d); got != firstAccrued(800, 2*min, 2*min) {
 		t.Fatalf("the delegator got %d, want 800", got)
 	}
 	staked, op := stakeAndOperatorOfDelegated(account.LiveView(h))(1)

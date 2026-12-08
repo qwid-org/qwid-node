@@ -107,7 +107,7 @@ func (s *accSim) step(t testing.TB, r *rand.Rand) {
 	case 3: // a withdrawal
 		i := r.Intn(len(s.entries))
 		e := &s.entries[i]
-		w := Withdrawable(s.d, *e)
+		w := EntryWithdrawable(s.d, *e)
 		if w > 0 {
 			if err := WithdrawSettled(&s.d, e, 1+r.Int63n(w)); err != nil {
 				t.Fatal(err)

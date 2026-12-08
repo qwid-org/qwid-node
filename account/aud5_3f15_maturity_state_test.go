@@ -21,7 +21,7 @@ func TestOnlyStakeChangeCutsDeposits(t *testing.T) {
 	if len(before.Deposits) != 1 {
 		t.Fatalf("missing deposit: %+v", before)
 	}
-	if err := RewardStakerTransitional(addr[:], 17, h+100, n); err != nil {
+	if err := CreditReward(n, addr, 17, h+100); err != nil {
 		t.Fatal(err)
 	}
 	after := GetStakingEntry(n, addr)
@@ -68,7 +68,7 @@ func TestSupplyTotalsPreserveEachComponent(t *testing.T) {
 	if err := SetGenesisStake(a, 1, 1000, 0, 0, 10, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := RewardStakerTransitional(a[:], 121, 5, 1); err != nil {
+	if err := CreditReward(1, a, 121, 5); err != nil {
 		t.Fatal(err)
 	}
 	SetBalance(a, 75)
@@ -78,7 +78,7 @@ func TestSupplyTotalsPreserveEachComponent(t *testing.T) {
 	if err := Unstake(a, 1, -1000, 100, 150); err != nil {
 		t.Fatal(err)
 	}
-	want := SupplyTotals{Balances: 75, Rewards: 110}
+	want := SupplyTotals{Balances: 86, Rewards: 110}
 	before := ScansForTest()
 	if got := Totals(); got != want {
 		t.Fatalf("supply %+v, want %+v", got, want)
