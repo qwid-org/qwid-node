@@ -43,8 +43,9 @@ func TestChainParamsRoundTrip(t *testing.T) {
 }
 
 // Stage 3E: the chain parameters are 24 bytes - slots, producer per mille,
-// attester minimum (the bonus denominator is gone) - and fewer are refused,
-// the 32-byte answer of a pre-3E node included only by its first 24.
+// attester minimum (the bonus denominator is gone) - and any other length is
+// refused: fewer, and the 32-byte answer of a pre-3E node, whose fields would
+// be misread (final wave D1).
 func TestChainParams24Bytes(t *testing.T) {
 	saved := [3]int64{AttestationSlots, AttestationProducerPerMille, MinStakingForAttester}
 	t.Cleanup(func() {
@@ -63,5 +64,13 @@ func TestChainParams24Bytes(t *testing.T) {
 	}
 	if err := ApplyChainParams(BytesToLenAndBytes(v[:23])); err == nil {
 		t.Fatal("23 bytes of chain parameters were accepted")
+	}
+	old := append(append([]byte{}, v...), GetByteInt64(1_000_000)...) // a pre-3E node's 32 bytes
+	AttestationSlots, AttestationProducerPerMille, MinStakingForAttester = 1, 2, 3
+	if err := ApplyChainParams(BytesToLenAndBytes(old)); err == nil {
+		t.Fatal("32 bytes of chain parameters were accepted")
+	}
+	if AttestationSlots != 1 || AttestationProducerPerMille != 2 || MinStakingForAttester != 3 {
+		t.Fatal("a refused answer changed the chain parameters")
 	}
 }

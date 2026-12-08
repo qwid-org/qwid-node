@@ -628,7 +628,8 @@ func ChainParamsBytes() []byte {
 	return BytesToLenAndBytes(b)
 }
 
-// ApplyChainParams sets the parameters ChainParamsBytes encoded. An empty
+// ApplyChainParams sets the parameters ChainParamsBytes encoded (exactly 24
+// bytes; any other length is refused and changes nothing). An empty
 // input - a node from before attestations, which sends nothing there - means
 // attestations are off.
 func ApplyChainParams(b []byte) error {
@@ -640,8 +641,10 @@ func ApplyChainParams(b []byte) error {
 	if err != nil {
 		return fmt.Errorf("chain parameters: %w", err)
 	}
-	if len(v) < 24 {
-		return fmt.Errorf("chain parameters: %d bytes, want 24", len(v))
+	// Exactly what ChainParamsBytes writes: a pre-3E node's longer answer
+	// (it carried the bonus denominator) is refused, never misread.
+	if len(v) != 24 {
+		return fmt.Errorf("chain parameters: %d bytes, want 24 - the node runs another version", len(v))
 	}
 	AttestationSlots = GetInt64FromByte(v[0:8])
 	AttestationProducerPerMille = GetInt64FromByte(v[8:16])
