@@ -103,7 +103,7 @@ func consistentRewindTarget(height int64) int64 {
 		return -1
 	}
 	for h := height; h >= 0; h-- {
-		if !account.AccountsStoredAtHeight(h) || !account.StakingAccountsStoredAtHeight(h) {
+		if !account.UsesStore() && (!account.AccountsStoredAtHeight(h) || !account.StakingAccountsStoredAtHeight(h)) {
 			continue
 		}
 		// Stage 2D: a rewind target is a persist point the EVM store can
@@ -123,9 +123,11 @@ func consistentRewindTarget(height int64) int64 {
 		// A candidate whose native snapshots do not load (missing DEX
 		// snapshot at h, a corrupt shard) is skipped: the next persist
 		// point below is tried instead of refusing the whole rewind.
-		if err := account.CheckSnapshotsLoadable(h); err != nil {
-			logger.GetLogger().Println("the state snapshots of height", h, "do not load:", err, "- trying lower")
-			continue
+		if !account.UsesStore() {
+			if err := account.CheckSnapshotsLoadable(h); err != nil {
+				logger.GetLogger().Println("the state snapshots of height", h, "do not load:", err, "- trying lower")
+				continue
+			}
 		}
 		delta, err := SupplyInvariantDelta(h)
 		if errors.Is(err, blocks.ErrLocalStorage) {
@@ -269,38 +271,41 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	fatal := func(what string, err error) {
 		blocks.StateFatal(fmt.Sprintf("FATAL: rewind to %d: %s after the checks passed: %v", height, what, err) + blocks.StateFatalStep)
 	}
-	if err := account.LoadAccounts(height); err != nil {
-		fatal("loading the accounts", err)
-		return resetFatal
-	}
-	if err := account.LoadStakingAccounts(height); err != nil {
-		fatal("loading the staking accounts", err)
-		return resetFatal
-	}
-	// DEX state comes back with everything else; the loader falls back to
-	// the newest snapshot at or below the target (QWID-2026-12).
-	if err := account.LoadDexAccounts(height); err != nil {
-		fatal("loading the DEX accounts", err)
-		return resetFatal
-	}
+	var ha, hsa, hd int64
+	if !account.UsesStore() {
+		if err := account.LoadAccounts(height); err != nil {
+			fatal("loading the accounts", err)
+			return resetFatal
+		}
+		if err := account.LoadStakingAccounts(height); err != nil {
+			fatal("loading the staking accounts", err)
+			return resetFatal
+		}
+		// DEX state comes back with everything else; the loader falls back to
+		// the newest snapshot at or below the target (QWID-2026-12).
+		if err := account.LoadDexAccounts(height); err != nil {
+			fatal("loading the DEX accounts", err)
+			return resetFatal
+		}
 
-	ha, err := account.LastHeightStoredInAccounts()
-	if err != nil {
-		logger.GetLogger().Println(err)
-	}
-	hsa, err := account.LastHeightStoredInStakingAccounts()
-	if err != nil {
-		logger.GetLogger().Println(err)
+		ha, err = account.LastHeightStoredInAccounts()
+		if err != nil {
+			logger.GetLogger().Println(err)
+		}
+		hsa, err = account.LastHeightStoredInStakingAccounts()
+		if err != nil {
+			logger.GetLogger().Println(err)
+		}
+		hd, err = account.LastHeightStoredInDexAccounts()
+		if err != nil {
+			logger.GetLogger().Println(err)
+		}
 	}
 	hb, err := blocks.LastHeightStoredInBlocks()
 	if err != nil {
 		logger.GetLogger().Println(err)
 	}
 	blocks.ApplyEncryptionConfigs(enc1, enc2)
-	hd, err := account.LastHeightStoredInDexAccounts()
-	if err != nil {
-		logger.GetLogger().Println(err)
-	}
 
 	// Stage 2D (design sec. 6): no transaction journal is replayed; the EVM
 	// store goes back through its undo records and must reproduce SC+height
@@ -337,32 +342,34 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// The escrow and multisig pools come back to the target with the rest of
 	// the state (F3-07).
 	transactionsPool.UndoPendingPoolsAbove(height)
-	for i := ha; i > height; i-- {
-		err := account.RemoveAccountsFromDB(i)
-		if err != nil {
-			logger.GetLogger().Println(err)
+	if !account.UsesStore() {
+		for i := ha; i > height; i-- {
+			err := account.RemoveAccountsFromDB(i)
+			if err != nil {
+				logger.GetLogger().Println(err)
+			}
 		}
-	}
-	for i := hsa; i > height; i-- {
-		err := account.RemoveStakingAccountsFromDB(i)
-		if err != nil {
-			logger.GetLogger().Println(err)
+		for i := hsa; i > height; i-- {
+			err := account.RemoveStakingAccountsFromDB(i)
+			if err != nil {
+				logger.GetLogger().Println(err)
+			}
 		}
-	}
-	if err := account.RemoveViewInputsAbove(height); err != nil {
-		blocks.StateFatal(fmt.Sprintf("FATAL: deleting view inputs above %d: %v", height, err) + blocks.StateFatalStep)
-		return resetFatal
-	}
-	// The snapshots above height are gone; the recorded last-stored heights
-	// must follow, or the next lookup would point into the removed range.
-	account.SetLastStoredSnapshotHeights(height)
-	for i := hd; i > height; i-- {
-		err := account.RemoveDexAccountsFromDB(i)
-		if err != nil {
-			logger.GetLogger().Println(err)
+		if err := account.RemoveViewInputsAbove(height); err != nil {
+			blocks.StateFatal(fmt.Sprintf("FATAL: deleting view inputs above %d: %v", height, err) + blocks.StateFatalStep)
+			return resetFatal
 		}
-	}
+		// The snapshots above height are gone; the recorded last-stored heights
+		// must follow, or the next lookup would point into the removed range.
+		account.SetLastStoredSnapshotHeights(height)
+		for i := hd; i > height; i-- {
+			err := account.RemoveDexAccountsFromDB(i)
+			if err != nil {
+				logger.GetLogger().Println(err)
+			}
+		}
 
+	}
 	hm, err := transactionsPool.LastHeightStoredInMerleTrie()
 	if err != nil {
 		logger.GetLogger().Println(err)

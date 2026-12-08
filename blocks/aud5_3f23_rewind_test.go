@@ -1,0 +1,62 @@
+package blocks
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/database"
+)
+
+func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
+	withBalanceTestDB(t)
+	InitStateDB()
+	defer account.UseStoreImplForTest(State.Native())()
+	a, token := [20]byte{7}, [20]byte{3}
+	for h := int64(0); h < 4; h++ {
+		account.SetBalance(a, h+1)
+		account.RecordSchemeBreak(h + 1)
+		account.SetLiquidity(token, a, account.Pool{CoinPool: 5000 + h, TokenPool: 5000 + h, TotalShares: 5000 + h}, 4000+h)
+		account.SetStakingEntryForTest(6, account.StakingEntry{Staker: a, Stake: 100 + h})
+		if err := PersistState(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	walk, err := NewStateRewindTargets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := walk.Check(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RewindState(1); err != nil {
+		t.Fatal(err)
+	}
+	root, err := ComputeStateRoot()
+	if err != nil || root != want || account.Totals().Balances != 2 || account.GetShares(token, a) != 4001 || account.GetDelegated(6).Total != 101 || len(account.SchemeBreaks()) != 2 {
+		t.Fatalf("rewound record or root mismatch: root %x, want %x, err %v", root, want, err)
+	}
+	for h := int64(2); h <= 3; h++ {
+		if _, ok := account.TotalsAt(h); ok {
+			t.Fatalf("retained NW at %d", h)
+		}
+		if _, ok, err := database.MainDB.GetOptional(stateCommitKey(h)); ok || err != nil {
+			t.Fatalf("SC at %d: %t %v", h, ok, err)
+		}
+	}
+	if err := PersistState(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.MainDB.Put(stateCommitKey(2), make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	walk, err = NewStateRewindTargets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = walk.Check(2); !errors.Is(err, stateDB.ErrRewindRefused) {
+		t.Fatalf("damaged marker accepted: %v", err)
+	}
+}

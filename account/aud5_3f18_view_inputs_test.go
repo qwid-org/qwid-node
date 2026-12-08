@@ -113,7 +113,7 @@ func TestViewRecordsPruned(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, err := database.MainDB.KeysAfter(common.NativeViewDBPrefix[:], nil, 1000)
-	if err != nil || len(keys) != 47 || string(keys[0]) != string(viewKey(214)) || string(keys[len(keys)-1]) != string(viewKey(260)) {
+	if err != nil || len(keys) != 47 || string(keys[0]) != string(ViewInputsKey(214)) || string(keys[len(keys)-1]) != string(ViewInputsKey(260)) {
 		t.Fatalf("after rewind %d keys, err %v", len(keys), err)
 	}
 }

@@ -71,7 +71,7 @@ func DecodeViewInputs(b []byte) (SupplyTotals, *[256]Delegated, error) {
 	return t, records, nil
 }
 
-func viewKey(h int64) []byte {
+func ViewInputsKey(h int64) []byte {
 	return binary.BigEndian.AppendUint64(append([]byte(nil), common.NativeViewDBPrefix[:]...), uint64(h))
 }
 
@@ -80,7 +80,7 @@ func ViewInputsPut(height int64) (key, value []byte) {
 	defer stakingRWMutex.RUnlock()
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	return viewKey(height), EncodeViewInputs(nativeAccounts.supplyTotals(), &liveStaking.delegated, height)
+	return ViewInputsKey(height), EncodeViewInputs(nativeAccounts.supplyTotals(), &liveStaking.delegated, height)
 }
 
 func StoreViewInputs(height int64) error { return database.MainDB.Put(ViewInputsPut(height)) }
@@ -126,7 +126,7 @@ func PruneViewInputs(height int64) error {
 
 func RemoveViewInputsAbove(height int64) error {
 	for {
-		keys, err := database.MainDB.KeysAfter(common.NativeViewDBPrefix[:], viewKey(height), 64)
+		keys, err := database.MainDB.KeysAfter(common.NativeViewDBPrefix[:], ViewInputsKey(height), 64)
 		if err != nil {
 			return err
 		}
@@ -155,7 +155,7 @@ func readViewInputs(key []byte) (SupplyTotals, *[256]Delegated, bool) {
 }
 
 func TotalsAt(height int64) (SupplyTotals, bool) {
-	t, _, ok := readViewInputs(viewKey(height))
+	t, _, ok := readViewInputs(ViewInputsKey(height))
 	return t, ok
 }
 
@@ -164,7 +164,7 @@ func HistoricalView(blockHeight, maxGap int64) (*DelegatedView, int64, error) {
 		return nil, 0, ErrNoViewInputs
 	}
 	parent := blockHeight - 1
-	k, err := database.MainDB.KeyAtOrBefore(common.NativeViewDBPrefix[:], viewKey(parent))
+	k, err := database.MainDB.KeyAtOrBefore(common.NativeViewDBPrefix[:], ViewInputsKey(parent))
 	if err != nil {
 		panic(common.StorageError{Err: err})
 	}

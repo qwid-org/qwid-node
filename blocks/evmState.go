@@ -109,22 +109,26 @@ func CanRewindState(target int64) error {
 
 // stateCommitExists refuses a target without its SC marker.
 func stateCommitExists(target int64) error {
+	_, err := readStateCommit(target)
+	return err
+}
+func readStateCommit(target int64) (common.Hash, error) {
 	if database.MainDB == nil {
-		return fmt.Errorf("rewind to %d: no database", target)
+		return common.Hash{}, fmt.Errorf("rewind to %d: no database", target)
 	}
 	if f := stateCommitReadFault.Load(); f != nil {
 		if err := (*f)(target); err != nil {
-			return fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
+			return common.Hash{}, fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
 		}
 	}
 	v, found, err := database.MainDB.GetOptional(stateCommitKey(target))
 	if err != nil {
-		return fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
+		return common.Hash{}, fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
 	}
 	if !found || len(v) != common.HashLength {
-		return fmt.Errorf("%w: height %d has no state commit marker", stateDB.ErrRewindRefused, target)
+		return common.Hash{}, fmt.Errorf("%w: height %d has no state commit marker", stateDB.ErrRewindRefused, target)
 	}
-	return nil
+	return common.GetHashFromBytes(v), nil
 }
 
 // StateRewindTargets decides many candidate rewind targets with ONE walk of
@@ -151,12 +155,19 @@ func NewStateRewindTargets() (*StateRewindTargets, error) {
 func (t *StateRewindTargets) Check(target int64) (common.Hash, error) {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
-	root, _, err := t.w.Check(target)
+	root, native, err := t.w.Check(target)
 	if err != nil {
 		return common.Hash{}, err
 	}
-	if err := stateCommitExists(target); err != nil {
+	want, err := readStateCommit(target)
+	if err != nil {
 		return common.Hash{}, err
+	}
+	if account.UsesStore() {
+		root = StateRootOf(native, root)
+		if want != root {
+			return common.Hash{}, fmt.Errorf("%w: state root differs from SC at height %d", stateDB.ErrRewindRefused, target)
+		}
 	}
 	return root, nil
 }
@@ -173,11 +184,14 @@ func RewindState(target int64) error {
 	defer StateMutex.Unlock()
 	e := State.Height()
 	fail := func(err error) error { return &StateRewindError{From: e, Target: target, err: err} }
-	evmRoot, _, undone, err := State.PrepareRewind(target)
+	evmRoot, nativeRoot, undone, err := State.PrepareRewind(target)
 	if err != nil {
 		return fail(fmt.Errorf("rewind of the state from %d to %d: %w", e, target, err))
 	}
-	root, err := computeStateRootLocked()
+	root := StateRootOf(nativeRoot, evmRoot)
+	if !account.UsesStore() {
+		root, err = computeStateRootLocked()
+	}
 	if err != nil {
 		_ = State.Discard()
 		return fail(fmt.Errorf("rewind from %d to %d: %w", e, target, err))
@@ -191,9 +205,17 @@ func RewindState(target int64) error {
 	deletes := make([][]byte, 0, len(undone))
 	for _, h := range undone {
 		deletes = append(deletes, stateCommitKey(h))
+		if account.UsesStore() {
+			deletes = append(deletes, account.ViewInputsKey(h))
+		}
 	}
 	if err := State.CommitRewind(target, deletes); err != nil {
 		return fail(fmt.Errorf("rewind from %d to %d (evmRoot %x): %w", e, target, evmRoot.GetBytes(), err))
+	}
+	if account.UsesStore() {
+		if err := GuardLocalFault(account.ReloadMirrors); err != nil {
+			return fail(err)
+		}
 	}
 	return nil
 }
@@ -217,4 +239,15 @@ func EVMRootAt(height int64) (common.Hash, error) {
 	defer StateMutex.Unlock()
 	root, _, err := State.RootAt(height)
 	return root, err
+}
+
+// StateRootAt returns the committed state root at a persist point.
+func StateRootAt(h int64) (common.Hash, error) {
+	StateMutex.Lock()
+	defer StateMutex.Unlock()
+	evm, native, err := State.RootAt(h)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return StateRootOf(native, evm), nil
 }
