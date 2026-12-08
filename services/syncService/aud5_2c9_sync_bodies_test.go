@@ -98,18 +98,13 @@ func TestMalformedHeaderCutsTheBatch(t *testing.T) {
 // keeps the producer.
 func withIneligibleSnapshotAt60(t *testing.T) {
 	t.Helper()
-	account.StakingRWMutex.Lock()
-	saved := account.StakingAccounts
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.StakingRWMutex.Unlock()
+
+	defer account.SnapshotStateForTest()()
+	account.ResetStakingForTest()
+
 	if err := account.StoreStakingAccounts(60); err != nil {
 		t.Fatal(err)
 	}
-	account.StakingRWMutex.Lock()
-	account.StakingAccounts = saved
-	account.StakingRWMutex.Unlock()
 }
 
 // An honest batch whose next block's producer our snapshot cannot judge
@@ -422,7 +417,7 @@ func TestCompleteFallbackHeaderAppliesWithoutASlot(t *testing.T) {
 	withAppliedFunds(t)
 	withIneligibleSnapshotAt60(t)
 	restore := transactionServices.SetSyncPeerConnectedForTest(func([4]byte) bool { return false })
-	t.Cleanup(func() { restore() })
+	t.Cleanup(restore)
 	a := n01Body(t, 0xE7)
 	if err := a.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
 		t.Fatal(err)
@@ -442,17 +437,11 @@ func TestFallbackCatchUpIsNeverDelayed(t *testing.T) {
 	chain, k, _ := withBodyFetch(t)
 	withAppliedFunds(t)
 	withIneligibleSnapshotAt60(t)
-	account.StakingRWMutex.Lock()
-	saved := account.StakingAccounts
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.StakingRWMutex.Unlock()
-	t.Cleanup(func() {
-		account.StakingRWMutex.Lock()
-		account.StakingAccounts = saved
-		account.StakingRWMutex.Unlock()
-	})
+
+	restore := account.SnapshotStateForTest()
+	account.ResetStakingForTest()
+
+	t.Cleanup(restore)
 	a, b := n01Body(t, 0xE8), n01Body(t, 0xE9)
 	b61 := h2BlockWithTxs(t, k, chain[60], 0, []common.Hash{a.Hash})
 	b62 := h2BlockWithTxs(t, k, b61, 0, []common.Hash{b.Hash})

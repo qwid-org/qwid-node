@@ -13,23 +13,17 @@ import (
 // clients decode: 4-byte little-endian count, then length-prefixed blobs of
 // marshaled StakingAccount + 8-byte locked amount.
 func TestHandleACCSRoundTrip(t *testing.T) {
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: make(map[[common.AddressLength]byte]account.StakingAccount),
-		}
-	}
+	account.ResetStakingForTest()
 
 	var addr [common.AddressLength]byte
 	addr[0] = 0xDA
-	var da [common.AddressLength]byte
-	del5 := common.GetDelegatedAccountAddress(5)
-	copy(da[:], del5.GetBytes())
-	account.StakingAccounts[5].AllStakingAccounts[addr] = account.StakingAccount{
-		StakedBalance:    common.MinStakingForNode,
-		StakingRewards:   0,
-		DelegatedAccount: da,
-		Address:          addr,
-	}
+
+	account.SetStakingEntryForTest(5, account.StakingEntry{
+		Stake:   common.MinStakingForNode,
+		Rewards: 0,
+
+		Staker: addr,
+	})
 
 	var reply []byte
 	handleACCS(addr[:], &reply)

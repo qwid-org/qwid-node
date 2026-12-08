@@ -222,7 +222,7 @@ func takeRewindSnapshot(t *testing.T) rewindSnapshot {
 	blocks.StateMutex.Unlock()
 	h := common.GetHeight()
 	return rewindSnapshot{keys: wiredchain.EVMDump(t), root: wiredchain.StateRootAt(t, h),
-		dex: len(account.DexAccounts.AllDexAccounts), height: h, e: e}
+		dex: account.PoolCountForTest(), height: h, e: e}
 }
 
 // TestRewindRefusalTouchesNothing (T6 wired): a rewind refused before

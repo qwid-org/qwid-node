@@ -78,35 +78,27 @@ const h2OurDifficulty = int32(820)
 // operates delegated account 1 with the node minimum, staked at height 1.
 func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 	t.Helper()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+	account.ResetStateForTest()
 	staked := int64(0)
 	if producer != nil {
 		staked = common.MinStakingForNode
-		var op, del [common.AddressLength]byte
+		var op [common.AddressLength]byte
 		copy(op[:], producer.op.GetBytes())
-		delAddr := common.GetDelegatedAccountAddress(1)
-		copy(del[:], delAddr.GetBytes())
-		account.StakingAccounts[1].AllStakingAccounts[op] = account.StakingAccount{
-			StakedBalance:      staked,
-			DelegatedAccount:   del,
-			Address:            op,
-			OperationalAccount: true,
-			LastStakeHeight:    1,
-			StakingDetails:     map[int64][]account.StakingDetail{1: {{Amount: staked, LastUpdated: 1}}},
-		}
+
+		account.SetStakingEntryForTest(1, account.StakingEntry{
+			Stake:           staked,
+			Staker:          op,
+			Operational:     true,
+			LastStakeHeight: 1,
+			Deposits:        []account.HeightAmount{{Height: 1, Amount: staked}},
+		})
 		// Stage 2C: the stake of height 1 recorded it as the operator.
 		account.RecordOperatorCandidate(1, 1)
 	}
 	holder := [common.AddressLength]byte{1, 2, 3}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		holder: {Address: holder, Balance: h2Supply - staked},
-	}}
+	account.SetAccountForTest(account.Account{Address: holder, Balance: h2Supply - staked})
 	blocks.InitStateDB()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {

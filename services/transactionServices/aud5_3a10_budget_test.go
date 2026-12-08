@@ -331,10 +331,10 @@ func TestBudgetDropLeavesNoMark(t *testing.T) {
 	f := withBudgetFixture(t)
 	srcA, srcB := [4]byte{198, 51, 100, 27}, [4]byte{198, 51, 100, 28}
 	tx := budgetTxs(t, 70_000, 1)[0]
-	account.AccountsRWMutex.Lock()
+
 	sender := tx.TxParam.Sender
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{Address: sender.ByteValue, Balance: 1_000_000_000_000}
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000_000})
+
 	for i := 0; i < common.GossipVerifyBudget; i++ {
 		takeVerifySlot(srcA, *f.now)
 	}

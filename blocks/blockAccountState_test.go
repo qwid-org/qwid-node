@@ -16,14 +16,7 @@ func initTestAccounts() {
 }
 
 func initTestStaking() {
-	// The staking and DEX state start empty; the accounts the caller set up
-	// before stay (ResetStateForTest empties all three families).
-	accounts := account.AllAccountsForTest()
-	account.ResetStateForTest()
-	for _, a := range accounts {
-		account.SetAccountForTest(a)
-	}
-	account.ResetOperatorTriggers()
+	account.ResetStakingForTest()
 }
 
 func TestAddBalance(t *testing.T) {

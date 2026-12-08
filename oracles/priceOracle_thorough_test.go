@@ -23,13 +23,7 @@ func resetPrice(t *testing.T) {
 	PriceOracles = make(map[uint8]PriceOracle)
 	PriceOraclesRWMutex.Unlock()
 
-	account.StakingRWMutex.Lock()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: make(map[[20]byte]account.StakingAccount),
-		}
-	}
-	account.StakingRWMutex.Unlock()
+	account.ResetStakingForTest()
 
 	t.Cleanup(func() {
 		PriceOraclesRWMutex.Lock()
@@ -328,14 +322,13 @@ func TestPriceArithmeticIsExactAtRealBTCMagnitudes(t *testing.T) {
 // written into the block.
 func stakeDelegated(t *testing.T, id int, amount int64) {
 	t.Helper()
-	account.StakingRWMutex.Lock()
-	defer account.StakingRWMutex.Unlock()
+
 	addr := [20]byte{}
 	addr[19] = byte(id)
-	account.StakingAccounts[id].AllStakingAccounts[addr] = account.StakingAccount{
-		StakedBalance: amount,
-		Address:       addr,
-	}
+	account.SetStakingEntryForTest(id, account.StakingEntry{
+		Stake:  amount,
+		Staker: addr,
+	})
 }
 
 func delegatedAddr(id int16) common.Address { return common.GetDelegatedAccountAddress(id) }

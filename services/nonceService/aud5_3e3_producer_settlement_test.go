@@ -97,18 +97,16 @@ func TestOwnCandidateCheckedWithItsSettlement(t *testing.T) {
 
 	// An attester of delegated account 2, staked at genesis.
 	att := newAttesterKey(t)
-	var op, del [common.AddressLength]byte
+	var op [common.AddressLength]byte
 	copy(op[:], att.addr.GetBytes())
 	delAddr := common.GetDelegatedAccountAddress(2)
-	copy(del[:], delAddr.GetBytes())
+
 	stake := common.MinStakingForNode - 1
-	account.StakingAccounts[2].AllStakingAccounts[op] = account.StakingAccount{
-		StakedBalance:      stake,
-		DelegatedAccount:   del,
-		Address:            op,
-		OperationalAccount: true,
-		StakingDetails:     map[int64][]account.StakingDetail{0: {{Amount: stake}}},
-	}
+	account.SetStakingEntryForTest(2, account.StakingEntry{
+		Stake:       stake,
+		Staker:      op,
+		Operational: true,
+	})
 	account.RecordOperatorCandidate(2, 0)
 	if !account.LiveView(h).IsAttester(2, att.addr) {
 		t.Fatal("setup: the key is not the attester of account 2")

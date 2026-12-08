@@ -211,9 +211,7 @@ func TestAccessListRevert(t *testing.T) {
 // initNativeAccounts resets the native account map so balance bridging has a
 // clean, non-nil map to write into.
 func initNativeAccounts() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 }
 
 func TestGetBalanceReadsNative(t *testing.T) {

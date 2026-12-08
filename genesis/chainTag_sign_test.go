@@ -19,9 +19,9 @@ import (
 func TestGenesisTransactionSignatureIsTagIndependent(t *testing.T) {
 	logger.InitLogger()
 	withTempRegistry(t)
-	savedAccounts := account.Accounts
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	t.Cleanup(func() { account.Accounts = savedAccounts })
+	restore := account.SnapshotStateForTest()
+	account.ResetStateForTest()
+	t.Cleanup(restore)
 	w := genesisTestWallet(t)
 	acc := w.Account1
 

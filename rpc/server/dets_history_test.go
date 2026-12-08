@@ -27,21 +27,15 @@ func TestHandleDETSFillsTxHistory(t *testing.T) {
 		database.MainDB = savedDB
 	})
 
-	account.AccountsRWMutex.Lock()
-	savedAccounts := account.Accounts
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	account.AccountsRWMutex.Unlock()
-	t.Cleanup(func() {
-		account.AccountsRWMutex.Lock()
-		account.Accounts = savedAccounts
-		account.AccountsRWMutex.Unlock()
-	})
+	restore := account.SnapshotStateForTest()
+	account.ResetStateForTest()
+
+	t.Cleanup(restore)
 
 	var addr [common.AddressLength]byte
 	addr[0] = 0xDE
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 42}
-	account.AccountsRWMutex.Unlock()
+
+	account.SetAccountForTest(account.Account{Address: addr, Balance: 42})
 
 	sent := common.Hash{}
 	sent[0] = 0x11

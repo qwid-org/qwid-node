@@ -42,11 +42,8 @@ func setEVMNonce(addrByte byte, n uint64) {
 func storeEVMChain(t *testing.T, top int64, persist func(int64) bool, changes ...int64) {
 	t.Helper()
 	blocks.InitStateDB()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+	account.ResetStateForTest()
+
 	for h := int64(0); h <= top; h++ {
 		for _, c := range changes {
 			if c == h {
@@ -198,8 +195,8 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			corrupt.do(t)
 			// The rewind is asked for 4 and no candidate at or below it
 			// loads.
-			accs, dex := account.Accounts.Marshal(), account.DexAccounts.AllDexAccounts
-			staking := account.StakingAccounts[1].AllStakingAccounts
+			accs, dex := account.AccountsSnapshotBytesForTest(), account.PoolCountForTest()
+			staking := len(account.AllStakingEntriesForTest(1))
 			keys := snapshotKeys()
 			nonce := evmNonceAt(0xAA)
 
@@ -211,9 +208,9 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			require.Equal(t, 0, fatal, "EVMStateFatal was called")
 			require.Equal(t, int64(10), common.GetHeight())
 			require.True(t, common.IsSyncing.Load(), "the refusal report sets sync mode")
-			require.True(t, bytes.Equal(accs, account.Accounts.Marshal()), "accounts in memory changed")
-			require.Equal(t, len(dex), len(account.DexAccounts.AllDexAccounts))
-			require.Equal(t, len(staking), len(account.StakingAccounts[1].AllStakingAccounts))
+			require.True(t, bytes.Equal(accs, account.AccountsSnapshotBytesForTest()), "accounts in memory changed")
+			require.Equal(t, dex, account.PoolCountForTest())
+			require.Equal(t, staking, len(account.AllStakingEntriesForTest(1)))
 			require.Equal(t, nonce, evmNonceAt(0xAA))
 			blocks.StateMutex.Lock()
 			require.Equal(t, eBefore, blocks.State.Height())

@@ -35,13 +35,8 @@ func withTempDB(t *testing.T) {
 func storeSnapshotsUpTo(t *testing.T, height int64) {
 	t.Helper()
 	blocks.InitStateDB() // stage 2D: every height a persist point
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+
+	account.ResetStateForTest()
 	for h := int64(0); h <= height; h++ {
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
@@ -133,12 +128,8 @@ func TestResetRewindsHeightWhenSnapshotMissing(t *testing.T) {
 func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply int64, broken map[int64]bool) {
 	t.Helper()
 	blocks.InitStateDB() // stage 2D: every height a persist point
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+
+	account.ResetStateForTest()
 	addr := [common.AddressLength]byte{1, 2, 3}
 	for h := int64(0); h <= top; h++ {
 		fees := h * feePerBlock
@@ -146,9 +137,7 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 		if broken[h] {
 			balance += 2 * feePerBlock
 		}
-		account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-			addr: {Address: addr, Balance: balance},
-		}}
+		account.SetAccountForTest(account.Account{Address: addr, Balance: balance})
 		require.NoError(t, account.StoreAccounts(h))
 		require.NoError(t, account.StoreStakingAccounts(h))
 		require.NoError(t, account.StoreDexAccounts(h))

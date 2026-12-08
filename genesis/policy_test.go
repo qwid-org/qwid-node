@@ -24,12 +24,8 @@ func TestGenesisPolicyMakesTheRecipientEscrowFromHeightZero(t *testing.T) {
 	logger.InitLogger()
 	withTempRegistry(t)
 	transactionsPool.InitPermanentTrie()
-	savedStaking, savedAccounts := account.StakingAccounts, account.Accounts
-	t.Cleanup(func() { account.StakingAccounts, account.Accounts = savedStaking, savedAccounts })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 
 	w := genesisTestWallet(t)
 	first, second := hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes())

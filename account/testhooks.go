@@ -32,6 +32,16 @@ func ResetStateForTest() {
 	pendingPolicies.of, pendingPolicies.set = nil, nil
 	AccountsRWMutex.Unlock()
 
+	ResetStakingForTest()
+
+	DexRWMutex.Lock()
+	DexAccounts = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
+	testShares = nil
+	DexRWMutex.Unlock()
+}
+
+// ResetStakingForTest clears staking, including pending operator triggers.
+func ResetStakingForTest() {
 	StakingRWMutex.Lock()
 	for i := range StakingAccounts {
 		StakingAccounts[i] = StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{}}
@@ -40,11 +50,6 @@ func ResetStateForTest() {
 	stakersBefore = [256]map[[common.AddressLength]byte]bool{}
 	BumpStakingGeneration()
 	StakingRWMutex.Unlock()
-
-	DexRWMutex.Lock()
-	DexAccounts = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
-	testShares = nil
-	DexRWMutex.Unlock()
 }
 
 // SnapshotStateForTest copies the whole native state and returns the function
@@ -369,4 +374,11 @@ func CheckInvariantsForTest() error {
 		return fmt.Errorf("staked totals disagree: %d and %d", walk, staked)
 	}
 	return nil
+}
+
+// PoolCountForTest is the number of stored DEX pools.
+func PoolCountForTest() int {
+	DexRWMutex.RLock()
+	defer DexRWMutex.RUnlock()
+	return len(DexAccounts.AllDexAccounts)
 }

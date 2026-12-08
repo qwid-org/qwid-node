@@ -100,19 +100,16 @@ func openNodeState(t *testing.T, dir string) {
 		t.Skipf("RocksDB unavailable: %v", err)
 	}
 	savedDB, savedTrie, savedPool := database.MainDB, pubkeys.GlobalMerkleTree, transactionsPool.GlobalMerkleTree
-	savedAccounts, savedStaking := account.Accounts, account.StakingAccounts
+	restore := account.SnapshotStateForTest()
 	t.Cleanup(func() {
 		pdb.Close()
 		database.MainDB, pubkeys.GlobalMerkleTree, transactionsPool.GlobalMerkleTree = savedDB, savedTrie, savedPool
-		account.Accounts, account.StakingAccounts = savedAccounts, savedStaking
+		restore()
 	})
 	database.MainDB = pdb
 	pubkeys.InitPermanentTrie()
 	transactionsPool.InitPermanentTrie()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	for i := 1; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
+	account.ResetStateForTest()
 	blocks.InitStateDB()
 }
 
@@ -228,7 +225,7 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 	if _, err := pubkeys.LoadAddresses(bare); err == nil {
 		t.Fatal("the bare genesis recipient was given a key list")
 	}
-	if acc := account.Accounts.AllAccounts[bare.ByteValue]; acc.Balance != 500000000000 {
+	if acc := account.GetAccount(bare.ByteValue, 0); acc.Balance != 500000000000 {
 		t.Fatalf("the bare recipient holds %d, want 500000000000", acc.Balance)
 	}
 

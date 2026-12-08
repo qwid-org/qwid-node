@@ -352,9 +352,9 @@ func TestBatchKeyRegistrationBodyStaysAndApplies(t *testing.T) {
 	if _, err := pubkeys.LoadPubKeyWithPrimary(id, true); err == nil {
 		t.Fatal("the rewind left K registered: the body would verify")
 	}
-	account.AccountsRWMutex.RLock()
-	_, opened := account.Accounts.AllAccounts[id.ByteValue]
-	account.AccountsRWMutex.RUnlock()
+
+	_, opened := account.GetAccountByAddressBytes(id.GetBytes())
+
 	if opened {
 		t.Fatal("the rewind left I funded")
 	}

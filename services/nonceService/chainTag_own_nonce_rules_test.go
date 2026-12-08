@@ -51,9 +51,9 @@ func withOwnNonceChain(t *testing.T) *ownNonceChain {
 	pubkeys.InitPermanentTrie()
 	savedWallet := wallet.GetActiveWallet()
 	savedHeight := common.GetHeight()
-	savedStaking := account.StakingAccounts
+	restore := account.SnapshotStateForTest()
 	t.Cleanup(func() {
-		account.StakingAccounts = savedStaking
+		restore()
 		common.SetHeight(savedHeight)
 		wallet.SetActiveWallet(savedWallet)
 		pubkeys.GlobalMerkleTree = savedTrie
@@ -93,22 +93,15 @@ func withOwnNonceChain(t *testing.T) *ownNonceChain {
 	if err != nil || id <= 0 || id >= 256 {
 		t.Skipf("no delegated account configured for this node: %v", err)
 	}
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
-	var op, del [common.AddressLength]byte
+	account.ResetStakingForTest()
+	var op [common.AddressLength]byte
 	copy(op[:], w.MainAddress.GetBytes())
-	delAddr := common.GetDelegatedAccount()
-	copy(del[:], delAddr.GetBytes())
-	account.StakingAccounts[id].AllStakingAccounts[op] = account.StakingAccount{
-		StakedBalance:      common.MinStakingForNode,
-		DelegatedAccount:   del,
-		Address:            op,
-		OperationalAccount: true,
-		StakingDetails:     map[int64][]account.StakingDetail{0: {{Amount: common.MinStakingForNode}}},
-	}
+
+	account.SetStakingEntryForTest(id, account.StakingEntry{
+		Stake:       common.MinStakingForNode,
+		Staker:      op,
+		Operational: true,
+	})
 	account.RecordOperatorCandidate(id, 0)
 	if !account.IsTop128StakingNode(id, w.MainAddress, common.GetHeight()+1) {
 		t.Fatal("fixture: the node's wallet does not operate its delegated account")

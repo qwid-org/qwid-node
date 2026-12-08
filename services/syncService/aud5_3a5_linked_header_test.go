@@ -108,17 +108,13 @@ func stakeOperatorOf(t *testing.T, k *h2Key, ids []int, amount int64, heights ..
 	var op [common.AddressLength]byte
 	copy(op[:], k.op.GetBytes())
 	for _, id := range ids {
-		var del [common.AddressLength]byte
-		delAddr := common.GetDelegatedAccountAddress(int16(id))
-		copy(del[:], delAddr.GetBytes())
-		account.StakingAccounts[id].AllStakingAccounts[op] = account.StakingAccount{
-			StakedBalance:      amount,
-			DelegatedAccount:   del,
-			Address:            op,
-			OperationalAccount: true,
-			LastStakeHeight:    1,
-			StakingDetails:     map[int64][]account.StakingDetail{1: {{Amount: amount, LastUpdated: 1}}},
-		}
+		account.SetStakingEntryForTest(id, account.StakingEntry{
+			Stake:           amount,
+			Staker:          op,
+			Operational:     true,
+			LastStakeHeight: 1,
+			Deposits:        []account.HeightAmount{{Height: 1, Amount: amount}},
+		})
 		account.RecordOperatorCandidate(id, 1)
 	}
 	for _, h := range heights {

@@ -78,19 +78,17 @@ func m1RPCState(t *testing.T, victim m1RPCKey) {
 	database.MainDB = pdb
 	pubkeys.InitPermanentTrie()
 	transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 0)
-	account.AccountsRWMutex.Lock()
-	savedAccounts := account.Accounts
+
+	restore := account.SnapshotStateForTest()
+	account.ResetStateForTest()
 	spare := rpcAddress(0xEE)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		victim.addr.ByteValue: {Address: victim.addr.ByteValue, Balance: 1_000_000_000_000, SpareCommit: spare.ByteValue},
-	}}
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(account.Account{Address: victim.addr.ByteValue, Balance: 1_000_000_000_000, SpareCommit: spare.ByteValue})
+
 	t.Cleanup(func() {
 		pdb.Close()
 		database.MainDB, pubkeys.GlobalMerkleTree, transactionsPool.PoolsTx = savedDB, savedTrie, savedPool
-		account.AccountsRWMutex.Lock()
-		account.Accounts = savedAccounts
-		account.AccountsRWMutex.Unlock()
+
+		restore()
 	})
 	var pk common.PubKey
 	if err := pk.Init(victim.pub, victim.addr); err != nil {

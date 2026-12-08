@@ -95,13 +95,12 @@ func m1Fund(t *testing.T, covered []common.Address, bare ...common.Address) {
 		balances[a] = 1_000_000_000_000
 	}
 	withAdmissionState(t, balances)
-	account.AccountsRWMutex.Lock()
+
 	for _, a := range covered {
-		acc := account.Accounts.AllAccounts[a.ByteValue]
+		acc := account.GetAccount(a.ByteValue, 0)
 		acc.SpareCommit = admitAddr(0xEE).ByteValue
-		account.Accounts.AllAccounts[a.ByteValue] = acc
+		account.SetAccountForTest(acc)
 	}
-	account.AccountsRWMutex.Unlock()
 }
 
 func m1Transfer(sender common.Address, amount, nonce int64) transactionsDefinition.Transaction {
@@ -232,11 +231,11 @@ func TestM1RecoveryRevealIsAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	account.AccountsRWMutex.Lock()
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.RecoveryCommit = c.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(acc)
+
 	tag, _ := common.RecoveryTag(secret)
 	payload, _ := common.RecoveryPayload(owner.addr, newKey.addr, next, secret)
 	bindKey := common.RecoveryBindKey(owner.addr, tag, payload)

@@ -19,21 +19,15 @@ import (
 // consistent accounts/staking snapshots so a rewind can land on any height.
 func storeTestChain(t *testing.T, top int64) []blocks.Block {
 	t.Helper()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+	account.ResetStateForTest()
 	holder := [common.AddressLength]byte{1, 2, 3}
 	const supply, fee = int64(1_000_000_000), int64(150000)
 	blocks.InitStateDB()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
-		account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-			holder: {Address: holder, Balance: supply - h*fee},
-		}}
+		account.SetAccountForTest(account.Account{Address: holder, Balance: supply - h*fee})
 		if err := account.StoreAccounts(h); err != nil {
 			t.Fatal(err)
 		}

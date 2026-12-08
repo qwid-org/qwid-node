@@ -242,9 +242,9 @@ func TestGenesisTransactionWritesNoKeyRecord(t *testing.T) {
 	logger.InitLogger()
 	withTempRegistry(t)
 	common.SetChainTagForTest(t, [32]byte{0x6E, 0x6B})
-	savedAccounts := account.Accounts
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	t.Cleanup(func() { account.Accounts = savedAccounts })
+	restore := account.SnapshotStateForTest()
+	account.ResetStateForTest()
+	t.Cleanup(restore)
 
 	w := genesisTestWallet(t)
 	opID, err := genesisIdentityOf("operator", hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes()))

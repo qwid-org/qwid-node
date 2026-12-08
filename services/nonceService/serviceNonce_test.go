@@ -13,11 +13,7 @@ func TestIsEligibleProducer(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: make(map[[common.AddressLength]byte]account.StakingAccount),
-		}
-	}
+	account.ResetStakingForTest()
 	operator := func(id byte) common.Address {
 		var a common.Address
 		a.ByteValue[0] = id

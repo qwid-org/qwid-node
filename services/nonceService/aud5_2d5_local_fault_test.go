@@ -60,13 +60,9 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 	})
 	blocks.InitStateDB()
 	holder := [common.AddressLength]byte{1, 2, 3}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		holder: {Address: holder, Balance: 1_000_000_000},
-	}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: holder, Balance: 1_000_000_000})
+
 	prev := common.Hash{}
 	var parent blocks.Block
 	for h := int64(0); h <= 5; h++ {

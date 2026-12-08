@@ -144,14 +144,12 @@ func TestLiveHonestProducerOnDivergedNodeNotCharged(t *testing.T) {
 	c, charges := wiredNode(t)
 	h := c.Tip.GetHeader().Height
 	bl := liveNext(t, c)
-	account.StakingRWMutex.Lock()
-	saved := account.StakingAccounts[1].Operator
-	account.StakingAccounts[1].Operator = c.X.Addr.ByteValue
-	account.StakingRWMutex.Unlock()
+
+	saved := account.GetDelegated(1).Operator
+	account.SetDelegatedForTest(1, func(d *account.Delegated) { d.Operator = c.X.Addr.ByteValue })
+
 	t.Cleanup(func() {
-		account.StakingRWMutex.Lock()
-		account.StakingAccounts[1].Operator = saved
-		account.StakingRWMutex.Unlock()
+		account.SetDelegatedForTest(1, func(d *account.Delegated) { d.Operator = saved })
 	})
 	if err := blocks.LiveProducerRefusal(&bl, c.Tip); err == nil {
 		t.Fatal("setup: the diverged state does not refuse the producer")

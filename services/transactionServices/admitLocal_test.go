@@ -39,13 +39,10 @@ func withAdmissionState(t *testing.T, balances map[common.Address]int64) {
 	t.Helper()
 	logger.InitLogger()
 	withBxTestDB(t)
-	all := map[[common.AddressLength]byte]account.Account{}
-	for a, b := range balances {
-		all[a.ByteValue] = account.Account{Address: a.ByteValue, Balance: b}
+	account.ResetStateForTest()
+	for addr, balance := range balances {
+		account.SetAccountForTest(account.Account{Address: addr.ByteValue, Balance: balance})
 	}
-	account.AccountsRWMutex.Lock()
-	account.Accounts = account.AccountsType{AllAccounts: all}
-	account.AccountsRWMutex.Unlock()
 	saved := transactionsPool.PoolsTx
 	transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 0)
 	t.Cleanup(func() { transactionsPool.PoolsTx = saved })
@@ -57,11 +54,11 @@ func admitSender(t *testing.T, balance int64) m1Key {
 	t.Helper()
 	k := m1NewKey(t)
 	withAdmissionState(t, map[common.Address]int64{k.addr: balance})
-	account.AccountsRWMutex.Lock()
-	acc := account.Accounts.AllAccounts[k.addr.ByteValue]
+
+	acc := account.GetAccount(k.addr.ByteValue, 0)
 	acc.SpareCommit = admitAddr(0xEE).ByteValue
-	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(acc)
+
 	k.register(t)
 	return k
 }
