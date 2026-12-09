@@ -53,7 +53,8 @@ type Chain interface {
 	FinalizedStatus(id uint64) (uint8, error)
 	// Accept, Confirm and Reject return once the transaction is mined and
 	// succeeded.
-	Accept(id uint64) error
+	Accept(id uint64, intent [32]byte) error
+	FinalizedIntent(id uint64) ([32]byte, error)
 	Confirm(id uint64, qwidTx [32]byte) error
 	Reject(id uint64) error
 	// Now is the latest block's timestamp: the clock the contract's
@@ -224,9 +225,15 @@ func (c *Contract) Now() (int64, error) {
 	return int64(h.Time), nil
 }
 
-func (c *Contract) Accept(id uint64) error {
+func (c *Contract) FinalizedIntent(id uint64) ([32]byte, error) {
+	ctx, cancel := c.ctx()
+	defer cancel()
+	return c.sale.AcceptIntent(&bind.CallOpts{Context: ctx, BlockNumber: big.NewInt(int64(rpc.FinalizedBlockNumber))}, new(big.Int).SetUint64(id))
+}
+
+func (c *Contract) Accept(id uint64, intent [32]byte) error {
 	return c.send("accept", func(o *bind.TransactOpts) (*types.Transaction, error) {
-		return c.sale.Accept(o, new(big.Int).SetUint64(id))
+		return c.sale.AcceptWithIntent(o, new(big.Int).SetUint64(id), intent)
 	})
 }
 

@@ -663,6 +663,10 @@ const ExpiryMarginBlocks int64 = 10
 // genesis, genesis allocations included.
 const MaxLockBlocks int64 = 15768000
 
+const MaxActiveLocks = 64
+const MaxForeignLocks = 63
+const LockExpiryCleanupPerBlock = 64
+
 // OperatorChangeDelayBlocks is how long a recorded change of a delegated
 // account's operator waits before it takes effect (stage 2C, GOV-02, owner's
 // decision): 8640 blocks, ~1 day at 10 s - longer than any unlocked

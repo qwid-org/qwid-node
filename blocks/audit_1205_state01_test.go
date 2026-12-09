@@ -24,16 +24,16 @@ import (
 func openingPair(t *testing.T) (addressOpening, transactionsDefinition.Transaction, transactionsDefinition.Transaction) {
 	t.Helper()
 	o := newAddressOpening(t)
+	o.partner = freshPrimaryKey(t)
+	o.id = common.IdentityAddress(o.old.addr, o.partner.addr)
+	fund(o.id)
 	if !o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks) {
 		t.Fatal("setup: bind not stored")
 	}
 	reveal := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
 	id := openingIdentity{k1: o.old, k2: o.partner, id: o.id}
-	// Opened by the address's in-force key (stage 2C I-2): the retired key
-	// signs only the reveal. A Falcon-512 key used to sign both, verified
-	// under Falcon-padded-512 through the trimmed encoding stage 3E section 5
-	// refuses. The partner key is a spare-slot key: the opening carries P only.
-	reg := id.opening(t, o.partner, false, o.old.addr, nil, 31)
+	// The live primary partner signs the registration. The retired key signs the reveal.
+	reg := id.opening(t, o.partner, true, o.old.addr, nil, 31)
 	return o, reveal, reg
 }
 
@@ -71,7 +71,7 @@ func TestFilterDropsRevealWhenSenderRegistersInSameCandidate(t *testing.T) {
 func TestFilterDropsStaleAddressReveal(t *testing.T) {
 	opened := map[string]func(t *testing.T, o addressOpening){
 		"registered key": func(t *testing.T, o addressOpening) {
-			registerKey(t, enclosed(t, o.partner, o.id, false))
+			registerKey(t, enclosed(t, o.partner, o.id, true))
 		},
 		"commitments": func(t *testing.T, o addressOpening) {
 			acc := account.GetAccount(o.id.ByteValue, 0)

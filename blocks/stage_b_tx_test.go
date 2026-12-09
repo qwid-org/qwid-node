@@ -211,8 +211,8 @@ func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 	registration := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
 	dex := mk(common.GetDelegatedAccountAddress(512+3), common.GetByteInt64(1_000_000))
 	call := mk(testAddress(0x99), []byte{0xa9, 0x05, 0x9c, 0xbb})
-	if !registration.Verify(common.SigName(), common.SigName2(), paused, !paused) {
-		t.Fatal("an opening is refused while the primary is paused")
+	if registration.Verify(common.SigName(), common.SigName2(), paused, !paused) {
+		t.Fatal("a paused primary opened the identity")
 	}
 	if dex.Verify(common.SigName(), common.SigName2(), paused, !paused) {
 		t.Fatal("a DEX order was authorised by a paused scheme")

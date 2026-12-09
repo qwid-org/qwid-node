@@ -248,6 +248,9 @@ func verifyScheme(scheme string) error {
 		ka, ok = t[scheme]
 	}
 	if !ok {
+		if ProtocolSchemeAllowed(scheme) {
+			return &KnownAnswerError{Scheme: scheme}
+		}
 		logger.GetLogger().Printf("WARNING: no known answer for signature scheme %s - its liboqs implementation is not checked", scheme)
 		return nil
 	}

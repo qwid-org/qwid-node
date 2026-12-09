@@ -169,7 +169,7 @@ func (w *Wallet) openingData(preferSecondary, primaryPaused, secondaryPaused boo
 		return common.PubKey{}, common.Address{}, nil, err
 	}
 	if (key.Primary && primaryPaused) || (!key.Primary && secondaryPaused) {
-		return key, partner, nil, nil
+		return common.PubKey{}, common.Address{}, nil, fmt.Errorf("a paused key cannot open an identity; use the live identity key or an address reveal")
 	}
 	c, err := w.RecoveryCommitmentAddress(0)
 	switch {

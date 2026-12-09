@@ -79,7 +79,7 @@ func validateIndex(typ byte, key, value []byte) {
 		size = 28
 	case TypeBindExpiryIndex:
 		size = 40
-	case TypeYoungLockIndex, TypePacingExpiryIndex:
+	case TypeYoungLockIndex, TypePacingExpiryIndex, TypeLockExpiryIndex:
 		size = 29
 	case TypeOperatorCandidateIndex:
 		size = 37

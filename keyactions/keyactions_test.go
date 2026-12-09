@@ -114,6 +114,9 @@ func TestOpeningUsesTheLiveSlotsKeyAndThePartner(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: build: %v", c.name, err)
 		}
+		if a.PartnerProof != (c.bound != 0) || (len(tx.TxData.OptData) > 2*common.AddressLength) != a.PartnerProof {
+			t.Fatalf("%s: wrong partner proof in built transaction", c.name)
+		}
 		if !tx.IsCommitmentRegistration() || tx.TxData.Amount != 0 || tx.Height != 7 {
 			t.Fatalf("%s: built transaction is no opening", c.name)
 		}

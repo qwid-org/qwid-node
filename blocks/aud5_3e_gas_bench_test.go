@@ -245,8 +245,11 @@ func benchAddr(b0, b1 byte, index uint32) common.Address {
 	return a
 }
 
+var coldBenchStore func(*testing.T, string)
+
 // benchEnv is the RocksDB-backed EVM state the classes run on.
 type benchEnv struct {
+	dir     string
 	t       *testing.T
 	sender  common.Address
 	height  int64
@@ -430,6 +433,12 @@ func (e *benchEnv) run(c benchClass, target int64) benchResult {
 	fo.Destroy()
 	if err != nil {
 		e.t.Fatalf("flush: %v", err)
+	}
+	if os.Getenv("QWID_BENCH_COLD") == "1" {
+		if coldBenchStore == nil {
+			e.t.Fatal("this platform cannot evict benchmark file pages")
+		}
+		coldBenchStore(e.t, e.dir)
 	}
 	txs := make([]transactionsDefinition.Transaction, len(gas))
 	hashes := make([]common.Hash, len(gas))
@@ -750,7 +759,7 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 	sender := testAddress(0x81)
 	account.ResetStateForTest()
 	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
-	e := &benchEnv{t: t, sender: sender, storage: benchAddr(0xBE, 0x5A, 1)}
+	e := &benchEnv{dir: dir, t: t, sender: sender, storage: benchAddr(0xBE, 0x5A, 1)}
 	setupStart := time.Now()
 	e.populateStorage(storageCode(t))
 	t.Logf("store: RocksDB in %s, %d slots of one contract populated in %s", dir, benchStorageSlots, time.Since(setupStart).Round(time.Millisecond))
@@ -909,10 +918,14 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 	for _, r := range results {
 		fmt.Fprintf(&out, "  %-20s %s\n", r.name, r.note)
 	}
-	fmt.Fprintf(&out, "  caches: the OS page cache is WARM (the store was written by this process minutes before; nothing evicts it)\n")
-	fmt.Fprintf(&out, "  and RocksDB's 256 MiB block cache may hold blocks the setup wrote; before every measured block the memtables\n")
-	fmt.Fprintf(&out, "  are flushed to SST files and the EVM store's overlay read cache is dropped, so the cold-read classes read\n")
-	fmt.Fprintf(&out, "  through RocksDB's files; no warm-up block runs before a measured one. A node whose state is not in RAM is slower.\n")
+	if os.Getenv("QWID_BENCH_COLD") == "1" {
+		fmt.Fprintln(&out, "  caches: RocksDB reopened and POSIX_FADV_DONTNEED applied to synced benchmark files before every measured block")
+	} else {
+		fmt.Fprintf(&out, "  caches: the OS page cache is WARM (the store was written by this process minutes before; nothing evicts it)\n")
+		fmt.Fprintf(&out, "  and RocksDB's 256 MiB block cache may hold blocks the setup wrote; before every measured block the memtables\n")
+		fmt.Fprintf(&out, "  are flushed to SST files and the EVM store's overlay read cache is dropped, so the cold-read classes read\n")
+		fmt.Fprintf(&out, "  through RocksDB's files; no warm-up block runs before a measured one. A node whose state is not in RAM is slower.\n")
+	}
 	t.Log(out.String())
 
 	for _, r := range results {

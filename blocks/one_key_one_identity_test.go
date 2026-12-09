@@ -45,7 +45,7 @@ func boundShapes() map[string]func(t *testing.T) boundShape {
 		"opening": func(t *testing.T) boundShape {
 			o := newOpeningIdentity(t)
 			return boundShape{owner: o.id, key: o.k1, keyPrimary: true,
-				tx: o.opening(t, o.k1, true, o.k2.addr, nil, 1), flags: [][2]bool{{false, false}, {true, false}}}
+				tx: o.partnerOpening(t, true, 1), flags: [][2]bool{{false, false}, {true, false}}}
 		},
 		"committed spare": func(t *testing.T) boundShape {
 			owner := primaryOnlyStageBKey(t)

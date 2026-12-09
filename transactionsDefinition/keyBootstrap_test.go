@@ -63,8 +63,8 @@ func TestOpeningRequiresTheKeyAndItsPartnerToMakeTheIdentity(t *testing.T) {
 	if err := withC.openingRefusal(victim, key, true, true, false, 0); err != nil {
 		t.Fatalf("an opening by a live key with C was refused: %v", err)
 	}
-	if err := opening(partner).openingRefusal(victim, key, true, true, true, 0); err != nil {
-		t.Fatalf("an opening by a paused scheme's key with the partner only was refused: %v", err)
+	if err := opening(partner).openingRefusal(victim, key, true, true, true, 0); err == nil {
+		t.Fatal("paused key opened the identity with its partner alone")
 	}
 	// A key bound to another identity never opens.
 	keyBoundElsewhere = func(_, _ common.Address, _ int64) (bool, error) { return true, nil }

@@ -102,6 +102,8 @@ go run ./cmd/saleBot \
   -eth-rpc https://<provider>/<key> \
   -contract 0x<QwidSale> \
   -confirmer-key /etc/qwid-sale/confirmer.key \
+  -eth-witness-rpc <independent Ethereum RPC URL> \
+  -deployment <approved campaign JSON file> \
   -store /var/lib/qwid-sale/store.json \
   -start-block <contract deployment block> \
   -node 127.0.0.1 -wallet <hot wallet number>
@@ -477,3 +479,13 @@ Both are Safe transactions on the contract:
 
 In-flight purchases are unaffected: the store carries over and the contract
 does not care which confirmer accepted a purchase.
+
+## Campaign deployment and buyer claims
+
+For the funded deployment set `VOUCHER_SIGNER`, `BRIDGE_CODEHASH`, `CLIENT_CODEHASH`, `VERIFIER_CODEHASH`, `PROOF_BACKEND_CODEHASH`, `QWID_PROGRAM`, `QWID_GENESIS`, `QWID_GENESIS_CONTEXT`, `QWID_CONFIRMATIONS`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT` from the reviewed campaign artifacts. A funded deployment requires recipient vouchers for the life of the contract. The sale bot reads an approved JSON file containing `ChainGenesis` (Ethereum genesis block hash), `SaleCode`, `BridgeCode`, `ClientCode`, `VerifierCode`, `ProofBackendCode` (Keccak-256 hashes of the deployed runtimes including immutables), `Bridge`, `Client`, `Verifier`, `ProofBackend` (addresses), and `DeliveryBudgetSeconds`. Set the budget from the measured delivery, proving, relay and mining latency. The second Ethereum endpoint must have an independent operator. The bot checks its finalized order and the client's liveness before signing a delivery.
+
+To cancel before day 14 call `cancelPurchase(id)` from the buying wallet. From day 15 call `refund(id)` for an unconfirmed purchase. The caller pays Ethereum gas. Check `refundDue(id)` after the receipt. A positive value is the original asset still owed to the buyer. From that same wallet call `claimRefund(id, receivingAddress)` directly on Ethereum to collect it. The receiving address must be able to receive the original ETH or USDC. Neither a backend nor a treasury signature is needed.
+
+## Restore a hosted welcome wallet
+
+The website keeps the signing wallet for the 15 welcome QWD. The customer should transfer these QWD to a wallet they control. Purchased QWD go to the separately verified external address. For a hosted account the encrypted wallet file and its unlock password are required for restoration. The operator should restore a copy of the account directory into an isolated directory and unlock the copy using the original wallet number, password and chain settings. Compare the main address and the derived recovery commitment at the on-chain index against the original. Preserve the encrypted recovery root when rotating keys or changing the password. A pre-migration file requires an offline migration with `resetWallet file-recovery SOURCE NEW_BACKUP` before an opening that uses its new commitment. Preserve the new backup. The regression test `TestFileRecoveryMigrationAndBackups` restores a separate file and checks the address, commitment and replacement signing key.

@@ -163,6 +163,9 @@ func protocolConstantTable() []protocolConstant {
 		{"HeldTxFeePerWeek", itoa(common.HeldTxFeePerWeek), []string{"common.HeldTxFeePerWeek"}},
 		{"MaxTransactionAgeBlocks", itoa(common.MaxTransactionAgeBlocks), []string{"common.MaxTransactionAgeBlocks"}},
 		{"RandaoCommitExpiry", itoa(common.RandaoCommitExpiry), []string{"common.RandaoCommitExpiry"}},
+		{"LockExpiryCleanupPerBlock", itoa(common.LockExpiryCleanupPerBlock), []string{"common.LockExpiryCleanupPerBlock"}},
+		{"MaxActiveLocks", itoa(common.MaxActiveLocks), []string{"common.MaxActiveLocks"}},
+		{"MaxForeignLocks", itoa(common.MaxForeignLocks), []string{"common.MaxForeignLocks"}},
 		{"MaxLockBlocks", itoa(common.MaxLockBlocks), []string{"common.MaxLockBlocks"}},
 		{"OperatorChangeDelayBlocks", itoa(common.OperatorChangeDelayBlocks), []string{"common.OperatorChangeDelayBlocks"}},
 		{"MaxKeysPerIdentity", itoa(common.MaxKeysPerIdentity), []string{"common.MaxKeysPerIdentity"}},
@@ -177,7 +180,7 @@ func protocolConstantTable() []protocolConstant {
 		{"MaxPrimarySchemeHandshakeBytes", itoa(common.MaxPrimarySchemeHandshakeBytes), []string{"common.MaxPrimarySchemeHandshakeBytes"}},
 		{"DefaultScheme1", schemeConfigHex(oqs.NewConfigEnc1()), nil},
 		{"DefaultScheme2", schemeConfigHex(oqs.NewConfigEnc2()), nil},
-		{"FixedLengthSignatureSchemes", sortedJoin(oqs.FixedLengthSignatureSchemes), nil},
+		{"FixedLengthSignatureSchemes", sortedJoin(oqs.ProtocolSchemes()), nil},
 		// Ruling R14: the EVM gas schedule and fork set, mechanically.
 		{"EVMGasSchedule", hex.EncodeToString(mustEVMGasSchedule()), evmGasScheduleSources()},
 		{"EVMForks", evmForks(blocks.EVMChainConfig()), []string{"params.AllEthashProtocolChanges"}},

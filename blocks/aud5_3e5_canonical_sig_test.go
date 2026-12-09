@@ -129,7 +129,7 @@ func TestSignatureFlagMustBeZeroOrOne(t *testing.T) {
 					t.Fatal(err)
 				}
 				c.Signature = withSig(sig, k.addr)
-				return c.VerifyNonce(common.SigName(), common.SigName2(), false, false)
+				return c.VerifyNonce(common.SigName(), common.SigName2(), len(sig) > 0 && sig[0] == 1, false)
 			},
 		},
 		{

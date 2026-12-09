@@ -550,9 +550,22 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		if err != nil || n <= 0 || n >= 256 || tx.GetData().Amount != 0 {
 			return false
 		}
+		if flag, ok := common.SignatureFlag(tx.Signature.GetBytes()); !ok || flag == isPausedTmp {
+			return false
+		}
 		if serr := nonceShapeError(*tx); serr != nil {
 			logger.GetLogger().Println("Verify: nonce:", serr)
 			return false
+		}
+		_, second, err := splitNonceOptData(tx.TxData.OptData)
+		if err != nil {
+			return false
+		}
+		if len(second) > 0 {
+			n, err := oqs.SignatureLengthOf(sigName2)
+			if err != nil || isPausedTmp || len(second) != n+1 || second[0] != 1 {
+				return false
+			}
 		}
 	case txKindGenesis:
 		if tx.Height != 0 {
@@ -888,12 +901,16 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// the enclosed key's id and the partner id the registration names
 		// (common.ProvesIdentity), so a forged opening can only open the
 		// owner's address with the owner's keys and the owner's spare. The
-		// signature is the enclosed key's own, checked with the pause flags
-		// off - either key may open, whichever scheme is paused.
+		// signature is the enclosed key's own. A paused key also needs
+		// the live partner to sign the same opening.
 		opening := tx.IsCommitmentRegistration() && IdentityUnopened(senderAddr, asOf)
+		hasProof := tx.IsCommitmentRegistration() && len(tx.TxData.OptData) > 2*common.AddressLength
+		if hasProof && (!opening || !tx.partnerProofValid(primary, sigName, sigName2, isPausedTmp, isPaused2Tmp)) {
+			return false
+		}
 		if opening {
 			if err := tx.openingRefusal(senderAddr, pkAddr, primary, pkPrimary,
-				(primary && isPausedTmp) || (!primary && isPaused2Tmp), asOf); err != nil {
+				!hasProof && ((primary && isPausedTmp) || (!primary && isPaused2Tmp)), asOf); err != nil {
 				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
 					logger.GetLogger().Printf("Verify: opening of %s refused: %v%s", senderAddr.GetHex(), err, suppressedNote(skipped))
 				}
@@ -1157,18 +1174,23 @@ func nonceShapeError(tx Transaction) error {
 	if len(d.OptData) == head {
 		return nil
 	}
-	_, rest, err := common.BytesWithLenToBytes(d.OptData[head:])
-	if err != nil {
-		return fmt.Errorf("nonce vote 1: %w", err)
-	}
-	if _, rest, err = common.BytesWithLenToBytes(rest); err != nil {
-		return fmt.Errorf("nonce vote 2: %w", err)
+	rest := d.OptData[head:]
+	for i := 0; i < 2; i++ {
+		vote, tail, err := common.BytesWithLenToBytes(rest)
+		if err != nil {
+			return fmt.Errorf("nonce vote %d: %w", i+1, err)
+		}
+		rest = tail
+		if len(vote) > 0 && !oqs.CanonicalVote(vote) {
+			return fmt.Errorf("invalid encryption vote in slot %d", i+1)
+		}
 	}
 	if len(rest) == 0 {
 		return nil
 	}
 	// The optional second signature (audit 2026-11-14).
-	if _, rest, err = common.BytesWithLenToBytes(rest); err != nil {
+	_, rest, err := common.BytesWithLenToBytes(rest)
+	if err != nil {
 		return fmt.Errorf("nonce second signature: %w", err)
 	}
 	if len(rest) != 0 {

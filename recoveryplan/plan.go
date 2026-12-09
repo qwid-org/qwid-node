@@ -64,14 +64,11 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 	if (keys.HasPrimary && !primaryPaused) || (keys.HasSecondary && primaryPaused) {
 		return r, errNothingToRecover
 	}
-	switch {
-	case !keys.HasPrimary:
-		r.SlotPrimary = true
+	r.SlotPrimary = !primaryPaused
+	if r.SlotPrimary {
 		r.NewKey = w.Account1.PublicKey
-	case !keys.HasSecondary:
+	} else {
 		r.NewKey = w.Account2.PublicKey
-	default:
-		return r, errNothingToRecover
 	}
 	if len(r.NewKey.GetBytes()) == 0 {
 		return r, fmt.Errorf("the wallet has no key for the slot to recover; load it with the current schemes")

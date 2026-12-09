@@ -818,6 +818,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// same account in the same block always fails when applied, so it is
 	// refused here (audit 2026-11-12 F-TX-04). One on each of two delegated
 	// accounts is two entries and applies.
+	lockCounts := blockLockCounts{}
 	ownStakeOps := map[senderAndDelegated]bool{}
 	// Rewards drawn so far by each staker's withdrawals (STATE-02), and the
 	// escrow transfers cancelled so far (STATE-03): the second of either is
@@ -1095,6 +1096,9 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				}
 				continue
 			}
+			if !lockCounts.reserve(poolTx, block.GetHeader().Height) {
+				return 0, 0, fmt.Errorf("active stake lock limit on position")
+			}
 			if isStaking {
 				after, ok := common.AddInt64Checked(staked, amount)
 				if !ok {
@@ -1298,6 +1302,7 @@ func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
 	height := newBlock.GetHeader().Height
 	promoted := applyOperatorChanges(height)
 	account.ExpirePacing(height)
+	account.CleanReleasedLocks(height)
 	account.CleanYoungLockIndex(height)
 	return promoted
 }

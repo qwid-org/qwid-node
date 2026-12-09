@@ -2,7 +2,7 @@
 
 ## Implementation boundary
 
-QwidSale checks an immutable bridge on every treasury payout. QwidDeliveryBridge implements permissionless receipt publication and rechecks the anchor at payout. The production QWID light client implementing IQwidLightClient, its proof generator and a relayer are separate deliverables described below. The repository fixtures exercise the Ethereum interfaces. They do not authenticate real QWID blocks. Deployment for a funded campaign requires the production client and an end-to-end proof from the intended network.
+QwidSale checks an immutable bridge on every treasury payout. QwidDeliveryBridge implements permissionless receipt publication and rechecks the anchor at payout. QwidLightClient.sol tracks verified branches. Each checkpoint records the post-execution SC and an auxiliary consensus context root. The genesis proof binds both initial roots. Every child proof binds its parent’s two roots, and settlement proofs bind the context of their anchor. Relay.s.sol submits prepared proofs. Production requires a consensus guest, its cryptographic verifier and a working proof generator. The repository fixtures exercise the Ethereum interfaces. They do not authenticate real QWID blocks. Deployment for a funded campaign requires the production client and an end-to-end proof from the intended network.
 
 ## Chain selection
 
@@ -28,3 +28,11 @@ The witness includes the signed transaction, its canonical block inclusion and t
 4. If proof or relay availability misses day 15, the buyer can take back the full original payment directly on Ethereum. The seller bears the risk that native QWD already settled. Monitoring must budget time for native escrow, confirmations, proving, relay and Ethereum inclusion.
 
 Acceptance for the separate client includes comparing verified roots against a real node over forks, scheme changes and escrow cancellations, demonstrating rejection of competing orphan receipts and measuring total time and gas from purchase acceptance to treasury payout. Run these checks with the actual verification program, pinned verifier key and deployed bytecode before opening the campaign.
+
+## Proof-system measurements
+
+The lottery benchmark executes the same 128 candidate draws in both zkVMs. Its 34-byte public output is checked against the Go node. The sale adapter expects a different public output, the 32-byte digest for a block transition or settled transfer. Its production program and verifier parameters must be pinned in the campaign deployment. [Reproducible benchmark and results](../ethereum/sale/prover-bench/README.md)
+
+RISC Zero is the selected backend. The first guest verifies block commitments and a Falcon producer signature. Its public journal binds the raw parent, child, network tag and signer. [Implementation and reproduction](../ethereum/sale/prover/README.md)
+
+`submitBatch` supports one verification for up to 32 adjacent transitions. The batch binds its initial parent and both parent roots, its height and the ordered intermediate headers. The contract stores each anchor and checks its branch again at settlement. Overlap with a previously published matching prefix is allowed. A conflicting checkpoint rejects the entire submission. The batch relay accepts the ABI-encoded `BATCH_UPDATE` input. The first batch proving component covers signed block envelopes. The full consensus prover must bind every post-state and context before a campaign can use the batch journal.

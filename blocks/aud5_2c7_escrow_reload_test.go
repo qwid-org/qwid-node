@@ -304,3 +304,38 @@ func TestMultisigPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		t.Error("state after the settling approval differs between the continuous and the restarted node")
 	}
 }
+
+func TestRewindCancellationMarkerMatchesRemovalHeight(t *testing.T) {
+	defer account.TakeWriterForTest()()
+	for _, older := range []bool{false, true} {
+		k := registeredStageBKey(t)
+		escrowCancellationFixture(t, k)
+		held := transactionsDefinition.Transaction{TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, Nonce: 8}, TxData: transactionsDefinition.TxData{Recipient: testAddress(9), Amount: 1}, Height: 95, GasPrice: 1, GasUsage: 100000}
+		k.sign(t, &held)
+		if !transactionsPool.AddEscrowTransaction(held) {
+			t.Fatal("failed to hold signed transfer")
+		}
+		target := held.Hash
+		tx := signedCancellation(t, k, target, 1)
+		transactionsPool.BeginPendingPoolJournal(100)
+		err := ProcessTransaction(tx, 100, 1)
+		transactionsPool.EndPendingPoolJournal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := append(append([]byte(nil), common.VoidedTxDBPrefix[:]...), target.GetBytes()...)
+		if older {
+			if err := database.MainDB.Put(key, common.VoidedRecord(99, common.VoidedCancelled)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		transactionsPool.UndoPendingPoolsAbove(99)
+		v, err := database.MainDB.Get(key)
+		if older && (err != nil || !bytes.Equal(v, common.VoidedRecord(99, common.VoidedCancelled))) {
+			t.Fatal("older marker lost")
+		}
+		if !older && len(v) != 0 {
+			t.Fatal("rolled-back cancellation marker remained")
+		}
+	}
+}

@@ -166,6 +166,7 @@ func TestTransitionTable(t *testing.T) {
 		{StateAccepted, StateSigned}:   true,
 		{StateSigned, StateSettled}:    true,
 		{StateSettled, StateConfirmed}: true,
+		{StateSettled, StateHalted}:    true,
 		{StateSeen, StateRejected}:     true,
 		// Refunded on Ethereum before a delivery was signed.
 		{StateAccepted, StateRejected}: true,

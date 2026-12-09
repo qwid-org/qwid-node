@@ -21,7 +21,7 @@ func TestDocsNameOnlyExistingThings(t *testing.T) {
 				t.Errorf("%s documents retired %s", name, retired)
 			}
 		}
-		for _, current := range strings.Fields("cmd/checkState NV NT NW HK PersistStateOrDie HistoricalView DexMinimumLiquidity 3F-1") {
+		for _, current := range strings.Fields("cmd/checkState NV NT NW HK PersistStateOrDie HistoricalView DexMinimumLiquidity 3F-2") {
 			if !strings.Contains(body, current) {
 				t.Errorf("%s omits %s", name, current)
 			}

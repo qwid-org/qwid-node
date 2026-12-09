@@ -2,6 +2,9 @@ package account
 
 import (
 	"encoding/binary"
+	"math"
+	"slices"
+
 	"github.com/qwid-org/qwid-node/common"
 )
 
@@ -40,6 +43,9 @@ func (i *orderedIndex) from(start string, visit func(string) bool) {
 }
 
 func (f *stakingFamily) indexEntry(n int, e StakingEntry, present bool) {
+	if due, ok := earliestLockExpiry(e); ok {
+		f.expiry.set(KeyYoungLock(due, n, e.Staker), present)
+	}
 	if e.Operational {
 		f.candidates.set(KeyOperatorCandidate(n, e.Stake, e.OperationalSince, e.Staker), present)
 	}
@@ -111,4 +117,39 @@ func (f *stakingFamily) youngPositions(height int64) [256]map[[20]byte]struct{} 
 		return true
 	})
 	return result
+}
+
+// Each position has one release cursor, even when many locks expire together.
+func earliestLockExpiry(e StakingEntry) (int64, bool) {
+	var first int64
+	for _, l := range e.Locks {
+		if l.Release <= 0 || l.Amount <= 0 {
+			continue
+		}
+		duration := 1 + (l.Amount-1)/l.Release
+		if l.InitBlock > math.MaxInt64-duration {
+			continue
+		}
+		due := l.InitBlock + duration
+		if first == 0 || due < first {
+			first = due
+		}
+	}
+	return first, first != 0
+}
+
+// Expired locks have no voting or withdrawal weight at their release height.
+// Bound physical reclamation during a synchronized expiry over many positions.
+func CleanReleasedLocks(height int64) {
+	AssertWriterRole()
+	stakingRWMutex.Lock()
+	defer stakingRWMutex.Unlock()
+	for _, k := range liveStaking.expiry.expiredKeys(height, common.LockExpiryCleanupPerBlock) {
+		n := int(k[8])
+		e := liveStaking.entry(n, [20]byte([]byte(k[9:])))
+		e.Locks = slices.DeleteFunc(e.Locks, func(l Lock) bool {
+			return l.Release > 0 && l.Amount > 0 && height >= l.InitBlock && height-l.InitBlock > (l.Amount-1)/l.Release
+		})
+		liveStaking.putEntry(n, e)
+	}
 }

@@ -38,7 +38,13 @@ func (tx *Transaction) verifyCommitmentShape() error {
 	}
 	opt := tx.TxData.OptData
 	if len(opt) != common.AddressLength && len(opt) != 2*common.AddressLength {
-		return fmt.Errorf("commitment data must be %d or %d bytes, got %d", common.AddressLength, 2*common.AddressLength, len(opt))
+		if len(opt) <= 2*common.AddressLength {
+			return fmt.Errorf("invalid commitment data length")
+		}
+		pub, sig, err := common.BytesWithLenToBytes(opt[common.AddressLength:])
+		if err != nil || len(pub) == 0 || len(sig) < 2 {
+			return fmt.Errorf("malformed opening partner proof")
+		}
 	}
 	if bytes.Equal(opt[:common.AddressLength], make([]byte, common.AddressLength)) {
 		return fmt.Errorf("a commitment registration names no spare key address")
@@ -107,12 +113,8 @@ func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, 
 		return fmt.Errorf("an opening must be signed by the key it registers")
 	}
 	opt := tx.TxData.OptData
-	// A paused scheme sets no recovery commitment (stage 2B, design section
-	// 2): a forger of it copying a published opening would otherwise leave
-	// its own C pending, with no further break to void it.
-	if signerPaused && len(opt) != common.AddressLength {
-		return fmt.Errorf("an opening signed by a key of a paused scheme carries its partner only (%d bytes, got %d)",
-			common.AddressLength, len(opt))
+	if signerPaused {
+		return fmt.Errorf("a paused key cannot open an identity; use the live identity key or a verifiable address reveal")
 	}
 	var partner common.Address
 	if err := partner.Init(opt[:common.AddressLength]); err != nil {
@@ -130,7 +132,7 @@ func (tx *Transaction) openingRefusal(sender, keyID common.Address, sigPrimary, 
 	} else if bound {
 		return fmt.Errorf("key %s is bound to another identity", keyID.GetHex())
 	}
-	if account.GetAccount(sender.ByteValue, recoveryHeight(asOf)).PolicyInForce() && len(opt) != common.AddressLength {
+	if account.GetAccount(sender.ByteValue, recoveryHeight(asOf)).PolicyInForce() && len(opt) == 2*common.AddressLength {
 		return fmt.Errorf("an opening of an escrow or multisig account carries its partner only (%d bytes, got %d); "+
 			"set the recovery commitment afterwards with a commitment change", common.AddressLength, len(opt))
 	}

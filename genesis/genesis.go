@@ -212,6 +212,9 @@ func genesisSchemesRefusal(sigName, sigName2 string) error {
 	// Only fixed-length schemes are ever in force (stage 3E section 5): one
 	// signature length, so one encoding per signature.
 	for _, s := range []struct{ slot, name string }{{"primary", sigName}, {"secondary", sigName2}} {
+		if oqs.IsFixedLengthSignatureScheme(s.name) && !oqs.ProtocolSchemeAllowed(s.name) {
+			return fmt.Errorf("genesis %s scheme %q is excluded from the protocol roster", s.slot, s.name)
+		}
 		if !oqs.IsFixedLengthSignatureScheme(s.name) {
 			return fmt.Errorf("genesis %s scheme %q is not a fixed-length signature scheme", s.slot, s.name)
 		}

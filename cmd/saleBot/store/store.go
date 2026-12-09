@@ -63,21 +63,23 @@ var allowed = map[State]map[State]bool{
 	// QWID); Foreign -> Rejected when refunded on Ethereum.
 	StateForeign: {StateAccepted: true, StateRejected: true},
 	StateSigned:  {StateSettled: true, StateHalted: true},
-	StateSettled: {StateConfirmed: true},
+	StateSettled: {StateConfirmed: true, StateHalted: true},
 }
 
 // Record is one purchase.
 type Record struct {
-	ID            uint64
-	Buyer         string
-	Qwid          [20]byte
-	QwdAmount     int64
-	CreatedAt     int64
-	State         State
-	QwidTxHash    [32]byte
-	QwidTxBytes   []byte
-	SettledHeight int64
-	Note          string
+	ID                 uint64
+	Buyer              string
+	Qwid               [20]byte
+	QwdAmount          int64
+	CreatedAt          int64
+	State              State
+	QwidTxHash         [32]byte
+	QwidTxBytes        []byte
+	AcceptIntent       [32]byte
+	ReleasedByOperator bool
+	SettledHeight      int64
+	Note               string
 }
 
 type fileFormat struct {
@@ -409,6 +411,7 @@ func (s *Store) Release(id uint64) error {
 	}
 	r := clone(old)
 	r.State = StateAccepted
+	r.ReleasedByOperator = true
 	r.Note = "released by an operator (was: " + old.Note + ")"
 	if err := check(old, true, r); err != nil {
 		return err

@@ -171,3 +171,32 @@ func TestVoidLocksByIndexEqualsWalk(t *testing.T) {
 		}
 	}
 }
+
+func TestReleasedLocksCleanupBudgetAndNextExpiry(t *testing.T) {
+	defer TakeWriterForTest()()
+	t.Cleanup(SnapshotStateForTest())
+	ResetStateForTest()
+	for i := 0; i <= common.LockExpiryCleanupPerBlock; i++ {
+		staker := [20]byte{byte(i)}
+		SetStakingEntryForTest(1, StakingEntry{Staker: staker, Stake: 4, Locks: []Lock{
+			{Amount: 1, Release: 1, InitBlock: 100, Sender: staker},
+			{Amount: 3, Release: 1, InitBlock: 100, Sender: staker},
+		}})
+	}
+	CleanReleasedLocks(101)
+	last := [20]byte{byte(common.LockExpiryCleanupPerBlock)}
+	e := GetStakingEntry(1, last)
+	if len(e.Locks) != 2 || e.ActiveLocks(101).Total != 1 {
+		t.Fatal("backlog changed available slots")
+	}
+	CleanReleasedLocks(102)
+	if len(GetStakingEntry(1, last).Locks) != 1 {
+		t.Fatal("expiry cursor lost during cleanup")
+	}
+	before := Totals()
+	CleanReleasedLocks(103)
+	CleanReleasedLocks(104)
+	if len(GetStakingEntry(1, last).Locks) != 0 || before != Totals() {
+		t.Fatal("cleanup failed or changed supply")
+	}
+}

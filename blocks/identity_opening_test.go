@@ -108,10 +108,10 @@ func TestOpeningNeedsTheAddressPartner(t *testing.T) {
 		if flags[1] {
 			r2 = nil
 		}
-		if !verifyWith(o.opening(t, o.k1, true, o.k2.addr, r1, 3), flags[0], flags[1]) {
+		if verifyWith(o.opening(t, o.k1, true, o.k2.addr, r1, 3), flags[0], flags[1]) == flags[0] {
 			t.Fatalf("the first key with its partner was refused (pause flags %v)", flags)
 		}
-		if !verifyWith(o.opening(t, o.k2, false, o.k1.addr, r2, 4), flags[0], flags[1]) {
+		if verifyWith(o.opening(t, o.k2, false, o.k1.addr, r2, 4), flags[0], flags[1]) == flags[1] {
 			t.Fatalf("the second key with its partner was refused (pause flags %v)", flags)
 		}
 	}
@@ -227,7 +227,7 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 		o := newOpeningIdentity(t)
 		freshPolicyPools(t)
 		a := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
-		b := o.opening(t, o.k2, false, o.k1.addr, nil, 2)
+		b := o.partnerOpening(t, false, 2)
 		for _, tx := range []transactionsDefinition.Transaction{a, b} {
 			if !verifyWith(tx, false, false) {
 				t.Fatal("setup: an opening did not verify against the parent")
@@ -400,18 +400,15 @@ func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
 	requireKeyListsNameTheirOwner(t)
 }
 
-// Fix round 1, controller ruling: an opening signed by a key of a scheme
-// paused as of the parent carries exactly P - a paused scheme sets no
-// recovery commitment, or a forger copying a published opening would leave
-// its own C pending with no break left to void it.
-func TestOpeningByPausedSchemeCarriesOnlyTheSpare(t *testing.T) {
+// A paused signer requires a live partner witness and cannot set a recovery commitment.
+func TestPausedOpeningRequiresWitnessAndExcludesRecoveryCommitment(t *testing.T) {
 	o := newOpeningIdentity(t)
 	c := commitmentOf(7)
 	if verifyWith(o.opening(t, o.k1, true, o.k2.addr, &c, 1), true, false) {
 		t.Fatal("an opening by a paused primary key set a recovery commitment")
 	}
-	if !verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 2), true, false) {
-		t.Fatal("an opening by a paused primary key carrying only P was refused")
+	if verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 2), true, false) {
+		t.Fatal("an opening by a paused primary key carrying only P was accepted")
 	}
 	if !verifyWith(o.opening(t, o.k2, false, o.k1.addr, &c, 3), true, false) {
 		t.Fatal("an opening by the live secondary key with C was refused")
@@ -421,5 +418,44 @@ func TestOpeningByPausedSchemeCarriesOnlyTheSpare(t *testing.T) {
 	}
 	if !verifyWith(o.opening(t, o.k1, true, o.k2.addr, &c, 5), false, true) {
 		t.Fatal("an opening by the live primary key with C was refused")
+	}
+}
+
+func (o openingIdentity) partnerOpening(t *testing.T, primary bool, nonce int64) transactionsDefinition.Transaction {
+	t.Helper()
+	signer, partner, flag := o.k1, o.k2, byte(1)
+	if !primary {
+		signer, partner, flag = o.k2, o.k1, 0
+	}
+	tx := o.opening(t, signer, primary, partner.addr, nil, nonce)
+	msg, err := transactionsDefinition.OpeningPartnerMessage(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := partner.s.Sign(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.TxData.OptData = transactionsDefinition.OpeningPartnerData(partner.addr.GetBytes(), partner.pub, append([]byte{flag}, raw...))
+	signIn(t, &tx, signer, primary)
+	return tx
+}
+
+func TestOpeningPartnerConsentCoversFeeAndSlots(t *testing.T) {
+	o := newOpeningIdentity(t)
+	tx := o.partnerOpening(t, false, 9)
+	if !verifyWith(tx, false, true) || verifyWith(tx, true, true) {
+		t.Fatal("opening partner must use a live slot")
+	}
+	changedNonce := tx
+	changedNonce.TxParam.Nonce++
+	signIn(t, &changedNonce, o.k2, false)
+	if verifyWith(changedNonce, false, true) {
+		t.Fatal("partner consent was reused for a different nonce")
+	}
+	tx.GasPrice++
+	signIn(t, &tx, o.k2, false)
+	if verifyWith(tx, false, true) {
+		t.Fatal("partner consent was reused for a different fee")
 	}
 }

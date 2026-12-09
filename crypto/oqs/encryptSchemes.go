@@ -354,3 +354,17 @@ func GenerateBytesFromParams(sigName string, pubKeyLength, privateKeyLength, sig
 
 	return buf.Bytes(), nil
 }
+
+// CanonicalVote validates fixed-width metadata without key generation or
+// storing attacker-controlled encodings in the validated header cache.
+func CanonicalVote(b []byte) bool {
+	if len(b) != totalLength || b[totalLength-1] > 1 {
+		return false
+	}
+	name, pub, priv, sig, _, err := GenerateParamsEncryptionSchemesFromBytes(b)
+	if err != nil || !ProtocolSchemeAllowed(name) {
+		return false
+	}
+	cfg, err := GenerateEncConfig(name)
+	return err == nil && cfg.PubKeyLength == pub && cfg.PrivateKeyLength == priv && cfg.SignatureLength == sig
+}

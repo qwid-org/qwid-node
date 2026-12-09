@@ -162,15 +162,21 @@ func undoPendingChange(pool, kind byte, tx transactionsDefinition.Transaction, h
 		RemoveEscrowTransaction(hash)
 	case pool == journalEscrow && kind == journalRemoved:
 		AddEscrowTransaction(tx)
+		clearRewoundVoid(hash, height, common.VoidedCancelled)
+		clearRewoundVoid(hash, height, common.VoidedExpired)
 	case pool == journalMultiSig && kind == journalAdded:
 		RemoveMultiSignTransaction(hash)
 	case pool == journalMultiSig && kind == journalRemoved:
 		AddMultiSignTransaction(tx)
-		key := append(common.VoidedTxDBPrefix[:], hash...)
-		if marker, err := database.MainDB.Get(key); err == nil && bytes.Equal(marker, common.VoidedRecord(height, common.VoidedExpired)) {
-			if err := database.MainDB.Delete(key); err != nil {
-				logger.GetLogger().Println("could not restore multisig transaction status on rewind:", err)
-			}
+		clearRewoundVoid(hash, height, common.VoidedExpired)
+	}
+}
+
+func clearRewoundVoid(hash []byte, height int64, reason byte) {
+	key := append(common.VoidedTxDBPrefix[:], hash...)
+	if marker, err := database.MainDB.Get(key); err == nil && bytes.Equal(marker, common.VoidedRecord(height, reason)) {
+		if err := database.MainDB.Delete(key); err != nil {
+			logger.GetLogger().Println("could not restore transaction status on rewind:", err)
 		}
 	}
 }

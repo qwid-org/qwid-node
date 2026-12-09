@@ -79,7 +79,7 @@ func TestProtocolConstantsValues(t *testing.T) {
 		return hex.EncodeToString(b)
 	}
 	want := map[string]string{
-		"ProtocolVersion":                "3F-1",
+		"ProtocolVersion":                "3F-2",
 		"EVMRules":                       "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails",
 		"MaxBlockTimeInterval":           "2000",
 		"MaxBlockForwardInTime":          "15",
@@ -118,6 +118,9 @@ func TestProtocolConstantsValues(t *testing.T) {
 		"HeldTxFeePerWeek":               "100000000",
 		"MaxTransactionAgeBlocks":        "8640",
 		"RandaoCommitExpiry":             "8640",
+		"MaxActiveLocks":                 "64",
+		"MaxForeignLocks":                "63",
+		"LockExpiryCleanupPerBlock":      "64",
 		"MaxLockBlocks":                  "15768000",
 		"OperatorChangeDelayBlocks":      "8640",
 		"MaxKeysPerIdentity":             "32",
@@ -132,15 +135,15 @@ func TestProtocolConstantsValues(t *testing.T) {
 		"MaxPrimarySchemeHandshakeBytes": "15251",
 		"DefaultScheme1":                 enc(oqs.NewConfigEnc1()),
 		"DefaultScheme2":                 enc(oqs.NewConfigEnc2()),
-		"FixedLengthSignatureSchemes":    strings.Join(oqs.FixedLengthSignatureSchemes, ","),
+		"FixedLengthSignatureSchemes":    strings.Join(oqs.ProtocolSchemes(), ","),
 	}
 	for n, v := range want {
 		if got[n] != v {
 			t.Errorf("%s=%q, want %q", n, got[n], v)
 		}
 	}
-	if n := len(strings.Split(got["FixedLengthSignatureSchemes"], ",")); n != 33 {
-		t.Errorf("FixedLengthSignatureSchemes holds %d names, want 33", n)
+	if n := len(strings.Split(got["FixedLengthSignatureSchemes"], ",")); n != 21 {
+		t.Errorf("FixedLengthSignatureSchemes holds %d names, want 21", n)
 	}
 	domains := strings.Split(got["SigningDomains"], ",")
 	if !sort.StringsAreSorted(domains) {
@@ -148,7 +151,7 @@ func TestProtocolConstantsValues(t *testing.T) {
 	}
 	for _, d := range []string{
 		common.KindTx, common.KindNonce, common.KindHeader, common.KindRPC, common.KindP2P,
-		"QWID-NONCE-SIG2-v1", "QWID-key-pop-v1", "QWID-identity-v1", "qwid-address-open",
+		"QWID-opening-partner-v1", "QWID-NONCE-SIG2-v1", "QWID-key-pop-v1", "QWID-identity-v1", "qwid-address-open",
 		"QWID-RANDAO-seed-v1", "qwid-recovery-secret", "QWID-NONCE-v1", "QWID-chain-v1",
 	} {
 		if !containsString(domains, d) {
@@ -316,7 +319,7 @@ func TestGenesisDefaultPrimaryHandshakeBound(t *testing.T) {
 		{"OV-Is", "MAYO-2", true},                 // public key 412,160 > 15,131
 		{"cross-rsdp-128-fast", "MAYO-2", true},   // 77 + 18,432 > 15,251
 		{"cross-rsdp-128-small", "MAYO-2", false}, // 77 + 12,432
-		{"Falcon-padded-512", "OV-Is", false},     // the spare is not bounded
+		{"Falcon-padded-512", "OV-Is", true},      // OV excluded in either slot
 		{"Falcon-padded-512", "MAYO-2", false},    // the defaults
 	} {
 		err := genesisSchemesRefusal(c.primary, c.secondary)
@@ -324,7 +327,7 @@ func TestGenesisDefaultPrimaryHandshakeBound(t *testing.T) {
 			t.Errorf("%s / %s: %v, want refused=%v", c.primary, c.secondary, err, c.refused)
 			continue
 		}
-		if err != nil && !strings.Contains(err.Error(), "P2P handshake") {
+		if err != nil && !strings.Contains(err.Error(), "protocol roster") && !strings.Contains(err.Error(), "P2P handshake") {
 			t.Errorf("%s / %s: %v does not name the handshake bound", c.primary, c.secondary, err)
 		}
 	}

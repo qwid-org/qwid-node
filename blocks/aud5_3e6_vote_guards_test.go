@@ -95,7 +95,7 @@ func TestPrimaryReplacementHandshakeBounds(t *testing.T) {
 	// The spare is not bounded: only slot 1 travels in the handshake.
 	livePrimary := blockWithEnc(99, schemeCfg(t, "Falcon-padded-512", false), schemeCfg(t, "MAYO-2", true))
 	requireShapeAccepted(t, "cross-rsdp-128-fast as spare", livePrimary, schemeCfg(t, "cross-rsdp-128-fast", true), false)
-	requireShapeAccepted(t, "OV-Ip-pkc as spare", livePrimary, schemeCfg(t, "OV-Ip-pkc", true), false)
+	requireRefusedEverywhere(t, "OV-Ip-pkc as spare", livePrimary, schemeCfg(t, "OV-Ip-pkc", true), false, errExcludedScheme)
 }
 
 // TestReplacementWithRetiredKeyLengthRefused (section 8b, E3): a

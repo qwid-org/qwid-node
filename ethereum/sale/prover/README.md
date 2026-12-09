@@ -1,0 +1,61 @@
+# Program RISC Zero dla bloków QWID
+
+Program `qwid-envelope-guest` przyjmuje dwa kolejne bloki w formacie `blocks.Block.GetBytes()`, flagę kodowania atestacji, ChainTag i klucz producenta. Wewnątrz zkVM przelicza hashe nagłówków, treści i bloków, połączenie z rodzicem, korzenie transakcji, nonce loterii, wstępny próg trudności, akumulator RANDAO oraz podpis nagłówka potomka w schemacie Falcon-padded-512 lub Falcon-padded-1024. Rejestr węzła służy eksporterowi do wybrania klucza na wysokości rodzica. Program sprawdza poprawność podpisu dla klucza z wejścia. Powiązanie tego klucza z uprawnieniami operatora wymaga sprawdzenia rejestru względem zweryfikowanego korzenia kontekstu.
+
+Dziennik ma 327 bajtów. W kolejności zawiera ASCII `QWID/block-envelope/v1`, bajt flagi atestacji, hash rodzica i potomka, wysokość i timestamp potomka jako osiem bajtów little-endian, SC z nagłówka potomka (stan **po rodzicu**), ticket, korzeń transakcji, BLAKE2b-256 obu pełnych serializacji, ChainTag i BLAKE2b-256 klucza producenta. Hashe pełnych serializacji wiążą również pola wyłączone przez węzeł z identyfikatora bloku, w tym podpis i `BlockFee`. Program konsensusu musi osobno sprawdzić wysokość opłaty. Publiczny wynik komponentu ma odrębną domenę od 32-bajtowych zobowiązań przyjmowanych przez klienta Ethereum.
+
+## Odtworzenie
+
+Eksporter otwiera RocksDB w trybie odczytu. Wartość `-height` odnosi się do potomka. Podaj plik genesis tej samej sieci oraz dwa dostępne bloki, z których drugi ma podpis producenta Falcon. Do budowy potrzebne są Go z zależnościami węzła, Rust z narzędziami RISC Zero 3.1.0 i Docker dla Groth16. Z katalogu głównego repozytorium wykonaj:
+
+```sh
+go run ./ethereum/sale/prover/export -db "$DB" -genesis "$GENESIS" -height 13 -out /tmp/block.witness
+cargo test --locked --manifest-path ethereum/sale/prover/header/Cargo.toml
+cargo build --release --locked --manifest-path ethereum/sale/prover/host/Cargo.toml
+ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/block.witness /tmp/block.receipt
+cmp /tmp/block.witness.go-journal /tmp/block.receipt.journal
+```
+
+Para testowa z archiwum dwuwęzłowej próby A1 (bloki 12 i 13) oraz dziennik Go znajdują się w `header/tests/data`. Do odtworzenia samego dowodu można przekazać `block13.witness` bezpośrednio gospodarzowi. Archiwum jest próbką formatu bloków wcześniejszej sieci testowej. Do weryfikacji w lokalnym EVM służy test `testRiscZero` opisany w [instrukcji pomiarowej](../prover-bench/README.md). Ustaw `QWID_BENCH_PUBLIC` na bajty pliku `.journal`, `QWID_BENCH_SEAL` na `.seal` i `QWID_BENCH_PROGRAM` na identyfikator wypisany przez gospodarza.
+
+## Integracja E3
+
+Klient `QwidLightClient` uwierzytelnia kontekst od genesis. Konstruktor wymaga dowodu `QwidSale/genesis/v2` dla ChainTag i kompletnego początkowego nagłówka. `QwidSale/block/v2` wiąże oba korzenie rodzica (SC i kontekst) oraz oba korzenie potomka. `QwidSale/receipt/v2` wiąże korzenie dokładnie tej gałęzi z konkretnym oświadczeniem o dostawie. `QWID_GENESIS_CONTEXT` w procedurze wdrożenia ustala oczekiwany początkowy korzeń kontekstu. Zmiana dotyczy klienta na Ethereum.
+
+Do potwierdzenia zamówienia pozostaje dowód inicjalizacji pełnego stanu i rejestru od genesis, wykonywanie przejścia stanu (w tym rejestru kluczy, efektywnych schematów, trudności, stake, transakcji i EVM), sprawdzenie rozliczenia wskazanego przelewu oraz publikowanie takich dowodów. Program nagłówków nie emituje żadnego z produkcyjnych dzienników `v2`.
+
+### Początkowy kontekst 3F-2
+
+Druga ścieżka tego samego obrazu przyjmuje `G` i kanoniczny JSON genesis w formacie `genesis.GenesisConfigDigest`, z pustym polem `signature`. Program wyprowadza digest konfiguracji i ChainTag z przypiętym zestawem stałych 3F-2. Z par kluczy operatora i alokacji stakingowych wyznacza adresy właścicieli, odrzuca przypisanie jednego klucza dwóm właścicielom i buduje początkowy korzeń rejestru. W tej wersji ścieżka genesis obsługuje parę Falcon-padded-512 i MAYO-2. Go tworzy niezależny wynik za pomocą `common.IdentityAddress`, `genesis.GenesisConfigDigest` i `stateDB.ReferenceRoot`.
+
+Każdy wpis rejestru ma ścieżkę `H(0x01 || id_klucza)` i wartość `H(slot || adres_właściciela || H(klucz_publiczny))`. H oznacza BLAKE2b-256. Drzewo ma tę samą regułę promocji pojedynczego liścia co `stateDB.ReferenceRoot`, z tagami `0xa0` i `0xa1`. Kontekst początkowy to `H("QWID/context/v1" || digest_genesis || korzeń_rejestru || 32_bajty_zera)`. Ostatnie pole jest początkowo pustym drzewem pozostałego kontekstu. Dziennik `QWID/genesis-context/v1` zawiera kolejno ChainTag, digest genesis, korzeń rejestru i korzeń kontekstu. Poza zakresem tego dziennika pozostają poprawność alokacji, post-genesis SC i podpis bloku 0. Konstruktor klienta wymaga ich uwierzytelnienia w pełnym dowodzie `QwidSale/genesis/v2`.
+
+```sh
+go run ./ethereum/sale/prover/export -context -genesis "$GENESIS" -out /tmp/initial.witness
+ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/initial.witness /tmp/initial.receipt
+cmp /tmp/initial.witness.go-journal /tmp/initial.receipt.journal
+```
+
+### Paczki i reorganizacje
+
+`export -count N -height H` eksportuje bloki od `H-N+1` do `H`. Odrębny obraz `qwid-batch-guest` przyjmuje od 1 do 32 elementów. Dla każdej pary sprawdza te same reguły co program pojedynczego bloku. Sprawdza dodatkowo kolejność wysokości, ChainTag, sposób kodowania atestacji, hash rodzica i identyczność pełnego bloku na styku sąsiednich elementów. Jeden Groth16 uwierzytelnia dzienniki wszystkich elementów. Wersja oblicza je kolejno w gościu. Ograniczenie wejścia gospodarza wynosi 64 MiB na paczkę. Eksporter umożliwia użycie mniejszej paczki.
+
+```sh
+go run ./ethereum/sale/prover/export -db "$DB" -genesis "$GENESIS" -height 13 -count 2 -out /tmp/blocks.witness
+ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/blocks.witness /tmp/blocks.receipt
+cmp /tmp/blocks.witness.go-journal /tmp/blocks.receipt.journal
+```
+
+W kliencie Ethereum `submitBatch(parent, headers, proof)` weryfikuje pełny dziennik `QwidSale/batch/v1`, obejmujący tag i genesis sieci, hash, SC, kontekst i wysokość rodzica oraz `keccak256(abi.encode(headers))`. Po jednej weryfikacji zapisuje wszystkie pośrednie kotwice. Dane już zapisane na danej wysokości i gałęzi muszą być identyczne. Paczka z błędnym elementem jest odrzucana w całości. Wybór gałęzi, głębokość potwierdzeń i okres oczekiwania pozostają sprawdzane dla poszczególnych kotwic. Skrypt publikacji przyjmuje `BATCH_UPDATE` zakodowane jako `(bytes32,Header[],bytes)` w funkcji `Relay.batch()`.
+
+Test lokalny dla 32 nowych kotwic na wysokościach 1–32 zużył 7 533 082 gazu na wywołanie z testowym weryfikatorem. Pomiar obejmuje zapis indeksów przodków i zależy od wysokości. Limit 32 jest parametrem tej implementacji transportu. Program paczki nagłówków emituje dziennik `QWID/block-envelope-batch/v1`; do rozliczenia kampanii potrzebna jest paczka zweryfikowanych **pełnych** przejść stanu.
+
+### Zweryfikowane artefakty
+
+| Wejście | Dziennik | Groth16 dla EVM | Czas pojedynczej próby CPU |
+|---|---:|---:|---:|
+| Kontekst genesis 3F-2 | 151 B | 260 B | 1375,99 s |
+| Podpisany blok 13 archiwum A1 | 327 B | 260 B | 516,94 s |
+| Paczka bloków 12 i 13 archiwum A1 | 683 B | 260 B | 537,44 s |
+
+Próby częściowo nakładały się na tej samej maszynie. Czasy obejmują całe wywołanie gospodarza i nie są pomiarem przepustowości działającego mostu. Wszystkie trzy dzienniki były identyczne bajt po bajcie z wynikiem Go. Weryfikator Solidity RISC Zero 3.1.0 przyjął każdy dowód oraz odrzucił zmianę jednego bitu w odpowiadającym dzienniku. Samo wywołanie weryfikatora w lokalnym EVM kosztowało po 231 257 gazu. Rejestr `proofs/vectors.json` wiąże artefakty z identyfikatorami obu obrazów RISC Zero. Po przygotowaniu weryfikatorów w `prover-bench/evm/lib` zgodnie z instrukcją pomiarową można odtworzyć wszystkie sześć przypadków poleceniem `python3 ethereum/sale/prover/proofs/check.py`, mając `forge` w `PATH`.

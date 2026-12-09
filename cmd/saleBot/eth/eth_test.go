@@ -34,7 +34,9 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	buyer := crypto.PubkeyToAddress(buyerKey.PublicKey)
 	treasury := ethcommon.HexToAddress("0x00000000000000000000000000000000000000Ae")
 	eth100 := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
-	b := simulated.NewBackend(types.GenesisAlloc{owner: {Balance: eth100}, buyer: {Balance: eth100}})
+	// Stub decimals() = 6 for the token unused by this ETH-only test.
+	usdc := ethcommon.HexToAddress("0x1001")
+	b := simulated.NewBackend(types.GenesisAlloc{usdc: {Code: ethcommon.FromHex("0x600660005260206000f3")}, owner: {Balance: eth100}, buyer: {Balance: eth100}})
 	defer b.Close()
 	client := minedClient{Client: b.Client(), b: b}
 	chainID := big.NewInt(1337)
@@ -60,7 +62,7 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	// The owner is also the confirmer here; USDC is unused by ETH purchases.
 	bridgeAddr, tx, bridge, err := DeployMockDeliveryBridge(ownerAuth, client)
 	wait(tx, err)
-	saleAddr, tx, sale, err := DeployQwidSale(ownerAuth, client, owner, owner, treasury, feedAddr, feedAddr, feedAddr, big.NewInt(1e7), 0, ^uint64(0), bridgeAddr)
+	saleAddr, tx, sale, err := DeployQwidSale(ownerAuth, client, owner, owner, treasury, usdc, feedAddr, feedAddr, big.NewInt(1e7), 0, ^uint64(0), bridgeAddr, ethcommon.Address{})
 	wait(tx, err)
 	tag, hot := [32]byte{1}, [20]byte{2}
 	wait(bridge.Configure(ownerAuth, saleAddr, tag, hot))
@@ -125,13 +127,13 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	if st, err := c.Status(1); err != nil || st != StatusPending {
 		t.Fatalf("Status = %d %v", st, err)
 	}
-	if err := c.Accept(1); err == nil {
+	if err := c.Accept(1, [32]byte{1}); err == nil {
 		t.Fatal("accepted during withdrawal window")
 	}
 	if err := b.AdjustTime(14 * 24 * time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Accept(1); err != nil {
+	if err := c.Accept(1, [32]byte{1}); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := c.Status(1); st != StatusAccepted {
@@ -168,7 +170,7 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 		t.Fatalf("after reject: %d", st)
 	}
 	// A call the contract refuses is an error, not a silent success.
-	if err := c.Accept(2); err == nil {
+	if err := c.Accept(2, [32]byte{2}); err == nil {
 		t.Fatal("accept of a refunded purchase succeeded")
 	}
 	if st, _ := c.Status(99); st != StatusNone {

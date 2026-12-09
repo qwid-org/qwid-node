@@ -1,0 +1,23 @@
+[
+  {
+    "image_id": "0xb6ac2562724a74898ce36c7e52b32eaef2ad82dcd6fb1dbc8e04a55038098882",
+    "seal": "genesis.seal",
+    "journal_parts": [
+      "../header/tests/data/genesis.journal"
+    ]
+  },
+  {
+    "image_id": "0xb6ac2562724a74898ce36c7e52b32eaef2ad82dcd6fb1dbc8e04a55038098882",
+    "seal": "block13.seal",
+    "journal_parts": [
+      "../header/tests/data/block13.journal"
+    ]
+  },
+  {
+    "image_id": "0x4936a50c2099313bc896fd85182b49e85e1c78df6ba6cf819726a570b5b56e5e",
+    "seal": "batch12-13.seal",
+    "journal_parts": [
+      "batch12-13.journal"
+    ]
+  }
+]

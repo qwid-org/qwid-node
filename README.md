@@ -474,7 +474,7 @@ exactly one length may be a genesis default or be voted in as a replacement: the
 `oqs.FixedLengthSignatureSchemes` (`crypto/oqs/fixedLength.go`, liboqs 0.13.0) whose name fits a block
 header. liboqs offers 54 fixed-length schemes; a header holds a scheme name of at most 20 bytes, so the
 21 with longer names (every SPHINCS+ variant, the cross-*-balanced variants and cross-rsdpg-*-small)
-cannot be used, which leaves the 33 below. Falcon-512 and
+cannot be used, which leaves 33. The 3F-2 genesis also excludes the 12 OV schemes, leaving the 21 below. Falcon-512 and
 Falcon-1024 are not among them (their signatures vary in length); their padded forms are. The list is
 part of the protocol - adding a scheme is a consensus change.
 
@@ -512,18 +512,6 @@ have a known answer (above); producers never propose a scheme without one.
 | ML-DSA-44 | 1,312 | 2,420 | yes |
 | ML-DSA-65 | 1,952 | 3,309 | yes |
 | ML-DSA-87 | 2,592 | 4,627 | yes |
-| OV-III | 1,225,440 | 200 | no |
-| OV-III-pkc | 189,232 | 200 | no |
-| OV-III-pkc-skc | 189,232 | 200 | no |
-| OV-Ip | 278,432 | 128 | no |
-| OV-Ip-pkc | 43,576 | 128 | no |
-| OV-Ip-pkc-skc | 43,576 | 128 | no |
-| OV-Is | 412,160 | 96 | no |
-| OV-Is-pkc | 66,576 | 96 | no |
-| OV-Is-pkc-skc | 66,576 | 96 | no |
-| OV-V | 2,869,440 | 260 | no |
-| OV-V-pkc | 446,992 | 260 | no |
-| OV-V-pkc-skc | 446,992 | 260 | no |
 
 ## Oracles in smart contracts
 
@@ -866,7 +854,7 @@ consent.
 - Opening an account that never registered a key (Case 3) needs the old key:
   keep the phrase or the wallet file of every address that may receive funds.
 
-## Running a 3F-1 network
+## Running a 3F-2 network
 
 Start all nodes from the same newly signed 3E+3F genesis using matching wallets, explorer and tools. Older databases require a fresh sync. Follow [the genesis procedure](docs/genesis-procedure.md). After the first day stop the node and run `go run ./cmd/checkState` to verify both roots and the undo journal. Exit 0 means the check passed, 1 means incomplete and 2 means corruption. Preserve wallets when restoring or rebuilding the blockchain database. `checkSupply` verifies retained heights and reports older heights as “not kept”.
 

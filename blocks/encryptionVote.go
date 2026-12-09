@@ -123,6 +123,8 @@ var errVariableLengthScheme = errors.New("not a fixed-length signature scheme")
 // key, or key and signature, do not fit one P2P handshake frame (stage 3E
 // section 8a): every honest pair of nodes would refuse each other's
 // handshake.
+var errExcludedScheme = errors.New("excluded from protocol roster")
+
 var errPrimaryHandshakeBound = errors.New("does not fit the P2P handshake as the primary scheme")
 
 // errUsedKeyLength: a replacement by a scheme whose public-key length is the
@@ -274,6 +276,9 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool, hei
 		// one of the new (A -> B -> A' included).
 		if err := usedKeyLengthRefusal(next.SigName, cur.SigName, other.SigName, height-1); err != nil {
 			return false, err
+		}
+		if oqs.IsFixedLengthSignatureScheme(next.SigName) && !oqs.ProtocolSchemeAllowed(next.SigName) {
+			return false, fmt.Errorf("replacement %s: %w", next.SigName, errExcludedScheme)
 		}
 		if !cur.IsPaused {
 			return false, fmt.Errorf("pause %q before replacing it with %q", cur.SigName, next.SigName)

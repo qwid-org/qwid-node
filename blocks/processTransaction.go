@@ -218,6 +218,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// withdrawal may fit once rewards accrue.
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
+	lockCounts := blockLockCounts{}
 	ownStakeOps := map[senderAndDelegated]bool{}
 	// A block registers a key id at most once (KEYS-09), and an identity
 	// opens once per block (N4). A later registration of a key an earlier
@@ -356,6 +357,9 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				return
 			}
 			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
+				return
+			}
+			if !lockCounts.reserve(tx, height) {
 				return
 			}
 			if isOwnOp {
@@ -710,6 +714,34 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 type senderAndDelegated struct {
 	sender [common.AddressLength]byte
 	n      int
+}
+
+// blockLockCounts also counts earlier locks in this candidate.
+type blockLockCounts map[senderAndDelegated]account.LockCounts
+
+func (m blockLockCounts) reserve(tx transactionsDefinition.Transaction, height int64) bool {
+	if tx.GetLockedAmount() <= 0 {
+		return true
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
+	if err != nil || n < 1 || n > 255 {
+		return false
+	}
+	key := senderAndDelegated{sender: tx.TxData.Recipient.ByteValue, n: n}
+	c, ok := m[key]
+	if !ok {
+		c = account.GetStakingEntry(n, key.sender).ActiveLocks(height)
+	}
+	foreign := height != 0 && isThirdPartyLock(tx)
+	if !c.CanAdd(foreign) {
+		return false
+	}
+	c.Total++
+	if foreign {
+		c.Foreign++
+	}
+	m[key] = c
+	return true
 }
 
 // ownStakeOp reports the sender and delegated account (1..255) of tx when it

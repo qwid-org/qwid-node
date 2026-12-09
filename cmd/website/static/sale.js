@@ -13,6 +13,8 @@
         'function buyWithUSDC(bytes20 qwid, uint256 usdcAmount, uint64 minQwd, bytes voucher) returns (uint256 id)',
         'function purchases(uint256 id) view returns (tuple(address buyer, bytes20 qwid, uint8 asset, uint256 amountPaid, uint64 qwdAmount, uint64 createdAt, uint8 status))',
         'function refund(uint256 id)',
+        'function refundDue(uint256 id) view returns (uint256)',
+        'function claimRefund(uint256 id,address recipient)',
         'function cancelPurchase(uint256 id)',
         'function WITHDRAWAL_PERIOD() view returns (uint256)',
         'event Purchased(uint256 indexed id, address indexed buyer, bytes20 qwid, uint8 asset, uint256 amountPaid, uint64 qwdAmount)',
@@ -309,7 +311,7 @@
             const tx = cancel ? await sale.cancelPurchase(id) : await sale.refund(id);
             setSaleAlert('Refunding purchase #' + id + '...', false);
             await tx.wait();
-            setSaleAlert('Purchase #' + id + ' refunded.', false);
+            setSaleAlert((await sale.refundDue(id)) === 0n ? 'Payment returned.' : 'Refund booked. Choose a receiving address to collect it.', false);
             refreshAll();
         } catch (e) {
             setSaleAlert(errorText(e), true);
@@ -379,7 +381,30 @@
                 line(row, 'Delivered on the QWID chain.');
             }
         } else if (status === 4) {
-            line(row, 'Refunded: the payment was returned to ' + p.buyer + '.');
+            if ((await sale.refundDue(id)) === 0n) {
+                line(row, 'Refund paid.');
+                return;
+            }
+            line(row, 'Full payment available to claim: ' + paid);
+            if (account && account.toLowerCase() === p.buyer.toLowerCase()) {
+                const input = document.createElement('input');
+                input.placeholder = 'Ethereum address to receive the refund';
+                input.setAttribute('aria-label', input.placeholder);
+                const button = document.createElement('button');
+                button.textContent = 'Claim refund';
+                button.onclick = async () => {
+                    button.disabled = true;
+                    try {
+                        await ensureChain();
+                        const recipient = ethers.getAddress(input.value.trim());
+                        const tx = await saleContract(await provider().getSigner()).claimRefund(id, recipient);
+                        await tx.wait();
+                        await refreshAll();
+                    } catch (e) { setSaleAlert(errorText(e), true); }
+                    finally { button.disabled = false; }
+                };
+                row.append(input, button);
+            }
         }
     }
 
