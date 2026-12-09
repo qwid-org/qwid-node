@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MockDeliveryBridge} from "./mocks/MockDeliveryBridge.sol";
 import {QwidSale} from "../src/QwidSale.sol";
 import {MockFeed} from "./mocks/MockFeed.sol";
 import {MockUSDC} from "./mocks/MockUSDC.sol";
@@ -62,6 +63,8 @@ contract QwidSaleSettlementTest is Test {
 
     QwidSale sale;
     MockFeed feed;
+    MockFeed usdFeed = MockFeed(address(0x9901));
+    MockDeliveryBridge bridge = MockDeliveryBridge(address(0x9902));
     MockUSDC usdc;
 
     address owner = address(0xA11CE);
@@ -77,9 +80,12 @@ contract QwidSaleSettlementTest is Test {
 
     function setUp() public {
         vm.warp(1_000_000);
+        vm.etch(address(usdFeed), type(MockFeed).runtimeCode);
+        usdFeed.set(1e8, block.timestamp);
+        vm.etch(address(bridge), type(MockDeliveryBridge).runtimeCode);
         feed = new MockFeed(3000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), PRICE);
+        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
         vm.startPrank(owner);
         sale.setLimits(10e8, 1_000_000e8);
         sale.setRemainingQwd(uint64(START_REMAINING));
@@ -89,15 +95,19 @@ contract QwidSaleSettlementTest is Test {
     }
 
     function _buyETH() internal returns (uint256 id) {
+        feed.set(3000e8,block.timestamp);
         vm.prank(buyer);
         id = sale.buyWithETH{value: 1 ether}(qwid, 0, "");
+        bridge.record(address(sale),id,txh,qwid,30000e8,uint64(block.timestamp + 14 days));
     }
 
     function _buyUSDC() internal returns (uint256 id) {
+        usdFeed.set(1e8,block.timestamp);
         vm.startPrank(buyer);
         usdc.approve(address(sale), 100e6);
         id = sale.buyWithUSDC(qwid, 100e6, 0, "");
         vm.stopPrank();
+        bridge.record(address(sale),id,txh,qwid,1000e8,uint64(block.timestamp + 14 days));
     }
 
     function _status(uint256 id) internal view returns (QwidSale.Status) {
@@ -108,6 +118,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_happyPath_eth() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.expectEmit(true, false, false, false);
         emit Accepted(id);
         vm.prank(confirmer);
@@ -126,6 +137,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_happyPath_usdc() public {
         uint256 id = _buyUSDC();
+        vm.warp(block.timestamp + 14 days);
         vm.startPrank(confirmer);
         sale.accept(id);
         sale.confirm(id, txh);
@@ -137,6 +149,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_confirmedDoesNotRestoreRemaining() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         uint64 afterBuy = sale.remainingQwd();
         vm.startPrank(confirmer);
         sale.accept(id);
@@ -147,6 +160,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_settlementWorksWhilePaused() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.prank(owner);
         sale.pause();
         vm.startPrank(confirmer);
@@ -169,7 +183,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_accept_afterTimeout_reverts() public {
         uint256 id = _buyETH();
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         vm.prank(confirmer);
         vm.expectRevert(QwidSale.TooLate.selector);
         sale.accept(id);
@@ -177,7 +191,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_accept_lastSecondOk() public {
         uint256 id = _buyETH();
-        vm.warp(block.timestamp + 24 hours - 1);
+        vm.warp(block.timestamp + 15 days - 1);
         vm.prank(confirmer);
         sale.accept(id);
         assertEq(uint8(_status(id)), uint8(QwidSale.Status.Accepted));
@@ -185,6 +199,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_accept_requiresPending() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.startPrank(confirmer);
         sale.accept(id);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.BadStatus.selector, QwidSale.Status.Accepted));
@@ -205,6 +220,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_confirm_twice_reverts() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.startPrank(confirmer);
         sale.accept(id);
         sale.confirm(id, txh);
@@ -216,6 +232,7 @@ contract QwidSaleSettlementTest is Test {
     function test_confirm_reusedHash_reverts() public {
         uint256 a = _buyETH();
         uint256 b = _buyETH();
+        vm.warp(block.timestamp+14 days);
         vm.startPrank(confirmer);
         sale.accept(a);
         sale.accept(b);
@@ -226,22 +243,24 @@ contract QwidSaleSettlementTest is Test {
         assertEq(uint8(_status(b)), uint8(QwidSale.Status.Accepted));
     }
 
-    function test_confirm_afterTimeoutStillAllowed() public {
+    function test_confirm_afterTimeoutReverts() public {
         // an Accepted purchase has been committed to; the delivery may land after 24h
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.prank(confirmer);
         sale.accept(id);
         vm.warp(block.timestamp + 30 days);
         vm.prank(confirmer);
+        vm.expectRevert(QwidSale.TooLate.selector);
         sale.confirm(id, txh);
-        assertEq(treasury.balance, 1 ether);
+        assertEq(treasury.balance, 0);
     }
 
     // ---- refunds ----
 
     function test_buyerRefund_beforeTimeout_reverts() public {
         uint256 id = _buyETH();
-        vm.warp(block.timestamp + 24 hours - 1);
+        vm.warp(block.timestamp + 15 days - 1);
         vm.prank(buyer);
         vm.expectRevert(QwidSale.TooEarly.selector);
         sale.refund(id);
@@ -250,7 +269,7 @@ contract QwidSaleSettlementTest is Test {
     function test_buyerRefund_afterTimeout() public {
         uint256 id = _buyETH();
         uint256 before = buyer.balance;
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         vm.expectEmit(true, true, false, false);
         emit Refunded(id, buyer);
         vm.prank(buyer);
@@ -261,26 +280,27 @@ contract QwidSaleSettlementTest is Test {
 
     function test_buyerRefund_usdc() public {
         uint256 id = _buyUSDC();
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         vm.prank(buyer);
         sale.refund(id);
         assertEq(usdc.balanceOf(buyer), 1_000_000e6);
         assertEq(usdc.balanceOf(address(sale)), 0);
     }
 
-    function test_buyerRefund_afterAccept_reverts() public {
+    function test_buyerRefund_afterAccept() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.prank(confirmer);
         sale.accept(id);
         vm.warp(block.timestamp + 365 days);
         vm.prank(buyer);
-        vm.expectRevert(abi.encodeWithSelector(QwidSale.BadStatus.selector, QwidSale.Status.Accepted));
         sale.refund(id);
+        assertEq(uint8(_status(id)),uint8(QwidSale.Status.Refunded));
     }
 
     function test_buyerRefund_onlyBuyer() public {
         uint256 id = _buyETH();
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         vm.prank(stranger);
         vm.expectRevert(QwidSale.NotBuyer.selector);
         sale.refund(id);
@@ -288,7 +308,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_refund_twice_reverts() public {
         uint256 id = _buyETH();
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         vm.startPrank(buyer);
         sale.refund(id);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.BadStatus.selector, QwidSale.Status.Refunded));
@@ -299,7 +319,7 @@ contract QwidSaleSettlementTest is Test {
     function test_refund_restoresRemaining() public {
         uint256 id = _buyETH();
         assertEq(sale.remainingQwd(), START_REMAINING - 30000e8);
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         vm.prank(buyer);
         sale.refund(id);
         assertEq(sale.remainingQwd(), START_REMAINING);
@@ -307,6 +327,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_reject_onlyPending() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         uint256 before = buyer.balance;
         vm.expectEmit(true, true, false, false);
         emit Refunded(id, confirmer);
@@ -317,6 +338,7 @@ contract QwidSaleSettlementTest is Test {
         assertEq(uint8(_status(id)), uint8(QwidSale.Status.Refunded));
 
         uint256 id2 = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.startPrank(confirmer);
         sale.accept(id2);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.BadStatus.selector, QwidSale.Status.Accepted));
@@ -344,6 +366,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_ownerRefund_accepted() public {
         uint256 id = _buyUSDC();
+        vm.warp(block.timestamp + 14 days);
         vm.prank(confirmer);
         sale.accept(id);
         vm.prank(owner);
@@ -355,6 +378,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_ownerRefund_confirmedOrRefunded_reverts() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.startPrank(confirmer);
         sale.accept(id);
         sale.confirm(id, txh);
@@ -367,6 +391,7 @@ contract QwidSaleSettlementTest is Test {
         vm.stopPrank();
 
         uint256 id2 = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.startPrank(owner);
         sale.ownerRefund(id2);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.BadStatus.selector, QwidSale.Status.Refunded));
@@ -376,6 +401,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_refundedCannotBeAcceptedOrConfirmed() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.prank(owner);
         sale.ownerRefund(id);
         vm.startPrank(confirmer);
@@ -392,6 +418,7 @@ contract QwidSaleSettlementTest is Test {
 
     function test_roles() public {
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         address[3] memory nobody = [stranger, buyer, owner];
         for (uint256 i = 0; i < nobody.length; i++) {
             vm.startPrank(nobody[i]);
@@ -432,7 +459,7 @@ contract QwidSaleSettlementTest is Test {
         rb.buy{value: 1 ether}(qwid);
         uint256 id = rb.id();
         vm.deal(address(sale), address(sale).balance + 5 ether); // other buyers' funds
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         rb.claim();
         assertTrue(rb.reentered());
         assertTrue(rb.reentryFailed());
@@ -457,6 +484,7 @@ contract QwidSaleSettlementTest is Test {
         vm.prank(owner);
         sale.setTreasury(address(rt));
         uint256 id = _buyETH();
+        vm.warp(block.timestamp + 14 days);
         vm.startPrank(confirmer);
         sale.accept(id);
         vm.expectRevert(QwidSale.TransferFailed.selector);
@@ -478,22 +506,24 @@ contract QwidSaleSettlementTest is Test {
         assertEq(sale.remainingQwd(), max);
     }
 
-    function test_refund_saturatesRemainingAtInt64Max() public {
+    function test_inventoryCannotOverwriteReservation() public {
         uint256 id = _buyETH();
         uint64 max = uint64(type(int64).max);
         vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(QwidSale.RemainingTooLarge.selector,max));
         sale.setRemainingQwd(max);
         vm.prank(owner);
         sale.ownerRefund(id);
-        assertEq(sale.remainingQwd(), max);
+        assertEq(sale.remainingQwd(), START_REMAINING);
         assertEq(uint8(_status(id)), uint8(QwidSale.Status.Refunded));
     }
 
-    function test_refund_nearInt64Max_capsInsteadOfAdding() public {
+    function test_refund_nearInt64Max_restoresExactly() public {
         uint256 id = _buyETH();
         uint64 max = uint64(type(int64).max);
+        uint64 available=max-sale.reservedQwd();
         vm.prank(owner);
-        sale.setRemainingQwd(max - 1);
+        sale.setRemainingQwd(available);
         vm.prank(confirmer);
         sale.reject(id);
         assertEq(sale.remainingQwd(), max);
@@ -504,12 +534,12 @@ contract QwidSaleSettlementTest is Test {
     function test_constructor_feedWith18Decimals_reverts() public {
         MockFeedDecimals f18 = new MockFeedDecimals(18);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.BadFeedDecimals.selector, uint8(18)));
-        new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f18)), PRICE);
+        new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f18)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
     }
 
     function test_constructor_feedWith8Decimals_ok() public {
         MockFeedDecimals f8 = new MockFeedDecimals(8);
-        QwidSale s = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f8)), PRICE);
+        QwidSale s = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f8)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
         assertEq(address(s.ethUsdFeed()), address(f8));
     }
 
@@ -519,9 +549,9 @@ contract QwidSaleSettlementTest is Test {
         IERC20 u = IERC20(address(usdc));
         AggregatorV3Interface f = AggregatorV3Interface(address(feed));
         vm.expectRevert(QwidSale.ZeroAddress.selector);
-        new QwidSale(owner, address(0), treasury, u, f, PRICE);
+        new QwidSale(owner, address(0), treasury, u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
         vm.expectRevert(QwidSale.ZeroAddress.selector);
-        new QwidSale(owner, confirmer, address(0), u, f, PRICE);
+        new QwidSale(owner, confirmer, address(0), u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
     }
 
     function test_setters_zeroAddress_revert() public {
@@ -576,6 +606,7 @@ contract QwidSaleSettlementTest is Test {
 
     function testFuzz_authorisedPathsOnlyMoveToBuyerOrTreasury(uint8 path, bool asUsdc) public {
         uint256 id = asUsdc ? _buyUSDC() : _buyETH();
+        vm.warp(block.timestamp + 14 days);
         uint256 amount = asUsdc ? 100e6 : 1 ether;
         address third = address(0x7777);
         uint256 thirdEth = third.balance;
@@ -595,7 +626,7 @@ contract QwidSaleSettlementTest is Test {
                 vm.prank(owner);
                 sale.ownerRefund(id);
             } else {
-                vm.warp(block.timestamp + 24 hours);
+                vm.warp(block.timestamp + 15 days);
                 vm.prank(buyer);
                 sale.refund(id);
             }

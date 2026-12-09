@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {MockDeliveryBridge} from "./mocks/MockDeliveryBridge.sol";
 import {QwidSale} from "../src/QwidSale.sol";
 import {MockFeed} from "./mocks/MockFeed.sol";
 import {MockUSDC} from "./mocks/MockUSDC.sol";
@@ -12,6 +13,8 @@ import {MockUSDC} from "./mocks/MockUSDC.sol";
 contract QwidSaleGateTest is Test {
     QwidSale sale;
     MockFeed feed;
+    MockFeed usdFeed = MockFeed(address(0x9901));
+    MockDeliveryBridge bridge = MockDeliveryBridge(address(0x9902));
     MockUSDC usdc;
 
     address owner = address(0xA11CE);
@@ -28,9 +31,12 @@ contract QwidSaleGateTest is Test {
     function setUp() public {
         vm.warp(1_000_000);
         signer = vm.addr(signerKey);
+        vm.etch(address(usdFeed), type(MockFeed).runtimeCode);
+        usdFeed.set(1e8, block.timestamp);
+        vm.etch(address(bridge), type(MockDeliveryBridge).runtimeCode);
         feed = new MockFeed(3000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), 1e7);
+        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), 1e7, 0, type(uint64).max, bridge);
         vm.startPrank(owner);
         sale.setLimits(10e8, 1_000_000e8);
         sale.setRemainingQwd(10_000_000e8);
@@ -200,7 +206,7 @@ contract QwidSaleGateTest is Test {
         vm.prank(owner);
         sale.ownerRefund(a);
         assertEq(sale.boughtUsd(buyer), 1500e8);
-        vm.warp(block.timestamp + 24 hours);
+        vm.warp(block.timestamp + 15 days);
         vm.prank(buyer);
         sale.refund(b);
         assertEq(sale.boughtUsd(buyer), 0);
@@ -216,6 +222,8 @@ contract QwidSaleGateTest is Test {
 
     function test_confirmedKeepsBoughtUsd() public {
         uint256 id = _buyEth(1 ether, "");
+        bridge.record(address(sale),id,bytes32(uint256(1)),qwid,30000e8,uint64(block.timestamp+14 days));
+        vm.warp(block.timestamp+14 days);
         vm.startPrank(confirmer);
         sale.accept(id);
         sale.confirm(id, bytes32(uint256(1)));
@@ -243,14 +251,14 @@ contract QwidSaleGateTest is Test {
 
     /// @dev Pinned vector for the off-chain signer (Go). Depends on the sale address, chain id 31337.
     function test_pinnedVector() public {
-        assertEq(address(sale), 0xF62849F9A0B5Bf2913b396098F7c7019b51A820a);
+        assertEq(address(sale), 0x5991A2dF15A8F6A256D3Ec51E99254Cd3fb576A9);
         assertEq(signer, 0xd73764acCE7E1813C35c3B347201d6407DcAdA32);
         bytes32 d = _digest(buyer, qwid, 1000e8, 2_000_000_000, 42);
-        assertEq(d, 0x2c76a98fab2a012d6e0aaa08c6da40ef9ab432eae92f597d155344633d6fd20f);
+        assertEq(d, 0xda014576036482aed0d55b7dd252e699aa409dc22d436f4ce9269f8a7718223e);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerKey, d);
         assertEq(
             abi.encodePacked(r, s, v),
-            hex"9743f28fde7767a6dc584a8ed1c4480e960dd3d2161e599972995917e8490f345a63181a0b48991c7a7844f859bd1e1f3dcd065e372223ce3167179bb9a34a271b"
+            hex"0eaeb4497faf266821da860e02c47b3ff32ad2c3d00a379ff4a089c1915f95cd1908674517e5529b44a55acab24f5d67ea3f4e89e212e2ca01c1dbc54d53e7051c"
         );
         _gateOn();
         vm.warp(1_900_000_000);

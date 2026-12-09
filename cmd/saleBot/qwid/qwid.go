@@ -174,9 +174,13 @@ var registeredKeys = func(a common.Address) (wallet.RegisteredKeys, error) {
 // DETS "AC" reply without its prefix); it must be that account, so the hold fee
 // can never be skipped silently. The returned hash identifies txBytes.
 //
-// Every call yields a new hash (random Nonce): the caller must store the
+// The dedicated campaign account uses the purchase ID as its signed nonce.
+// Signing can yield distinct transactions: the caller must store the
 // result before broadcasting and never call this twice for one purchase.
-func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int64, senderAccount []byte) (hash [32]byte, txBytes []byte, err error) {
+func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64, height int64, senderAccount []byte) (hash [32]byte, txBytes []byte, err error) {
+	if id == 0 || id > 1<<63-1 {
+		return hash, nil, errors.New("purchase id does not fit a QWID nonce")
+	}
 	if w == nil {
 		return hash, nil, errors.New("no wallet")
 	}
@@ -210,7 +214,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 			ChainID:     common.GetChainID(),
 			Sender:      sender,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
-			Nonce:       common.RandomNonce(),
+			Nonce:       int64(id),
 		},
 		Height:   height,
 		GasPrice: 1,

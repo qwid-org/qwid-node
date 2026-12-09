@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MockDeliveryBridge} from "./mocks/MockDeliveryBridge.sol";
 import {QwidSale} from "../src/QwidSale.sol";
 import {MockFeed} from "./mocks/MockFeed.sol";
 import {MockUSDC} from "./mocks/MockUSDC.sol";
@@ -16,6 +17,8 @@ contract QwidSaleTest is Test {
 
     QwidSale sale;
     MockFeed feed;
+    MockFeed usdFeed = MockFeed(address(0x9901));
+    MockDeliveryBridge bridge = MockDeliveryBridge(address(0x9902));
     MockUSDC usdc;
 
     address owner = address(0xA11CE);
@@ -28,9 +31,12 @@ contract QwidSaleTest is Test {
 
     function setUp() public {
         vm.warp(1_000_000);
+        vm.etch(address(usdFeed), type(MockFeed).runtimeCode);
+        usdFeed.set(1e8, block.timestamp);
+        vm.etch(address(bridge), type(MockDeliveryBridge).runtimeCode);
         feed = new MockFeed(3000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), PRICE);
+        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
         vm.startPrank(owner);
         sale.setLimits(10e8, 1_000_000e8);
         sale.setRemainingQwd(10_000_000e8);
@@ -127,7 +133,7 @@ contract QwidSaleTest is Test {
 
     function test_revert_unconfiguredLimits() public {
         QwidSale fresh =
-            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), PRICE);
+            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.OutsideLimits.selector, 3000e8));
         fresh.buyWithETH{value: 1 ether}(qwid, 0, "");
@@ -135,7 +141,7 @@ contract QwidSaleTest is Test {
 
     function test_revert_unconfiguredRemaining() public {
         QwidSale fresh =
-            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), PRICE);
+            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
         vm.prank(owner);
         fresh.setLimits(10e8, 1_000_000e8);
         vm.prank(buyer);

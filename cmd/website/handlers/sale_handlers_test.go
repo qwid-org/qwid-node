@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	saleTestContract = "0xF62849F9A0B5Bf2913b396098F7c7019b51A820a"
+	saleTestContract = "0x5991A2dF15A8F6A256D3Ec51E99254Cd3fb576A9"
 	saleTestUSDC     = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 	saleTestBuyer    = "0x0000000000000000000000000000000000000B0B"
 	// The session user's QWID main address (hex of 20 bytes, as the registry stores it).
@@ -323,8 +323,8 @@ func TestVoucherSignatureRecoversToSigner(t *testing.T) {
 			Nonce:    big.NewInt(42),
 		}
 		copy(p.Qwid[:], qwid)
-		const wantDigest = "0x2c76a98fab2a012d6e0aaa08c6da40ef9ab432eae92f597d155344633d6fd20f"
-		const wantSig = "0x9743f28fde7767a6dc584a8ed1c4480e960dd3d2161e599972995917e8490f345a63181a0b48991c7a7844f859bd1e1f3dcd065e372223ce3167179bb9a34a271b"
+		const wantDigest = "0xda014576036482aed0d55b7dd252e699aa409dc22d436f4ce9269f8a7718223e"
+		const wantSig = "0x0eaeb4497faf266821da860e02c47b3ff32ad2c3d00a379ff4a089c1915f95cd1908674517e5529b44a55acab24f5d67ea3f4e89e212e2ca01c1dbc54d53e7051c"
 		digest := p.digest()
 		if hexutil.Encode(digest[:]) != wantDigest {
 			t.Fatalf("digest = %x, want %s", digest, wantDigest)

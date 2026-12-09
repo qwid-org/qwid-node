@@ -91,6 +91,7 @@ type fileFormat struct {
 	// pinned on the first run against a node (PinChainTag). Absent in a store
 	// that never ran with one.
 	ChainTag string `json:",omitempty"`
+	Campaign string `json:",omitempty"`
 }
 
 // HotSentState: every transaction the hot account sent on QWID below index
@@ -164,6 +165,28 @@ func (s *Store) PinChainTag(tag [32]byte) error {
 	s.data.ChainTag = want
 	if err := s.flush(); err != nil {
 		s.data.ChainTag = ""
+		return err
+	}
+	return nil
+}
+
+// PinCampaign prevents an old scan cursor or signed delivery from being
+// applied to the same numerical order ID in a different Ethereum deployment.
+func (s *Store) PinCampaign(campaign string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if campaign == "" {
+		return errors.New("empty campaign identity")
+	}
+	if s.data.Campaign == campaign {
+		return nil
+	}
+	if s.data.Campaign != "" || len(s.data.Records) != 0 || s.data.LastEthBlock != 0 || s.data.HotSent != nil {
+		return fmt.Errorf("store %s contains another or unidentified sale campaign; use the original deployment and a separate store", s.path)
+	}
+	s.data.Campaign = campaign
+	if err := s.flush(); err != nil {
+		s.data.Campaign = ""
 		return err
 	}
 	return nil

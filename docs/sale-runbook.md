@@ -18,15 +18,33 @@ Roles used below:
 - **QWID multisig**: the Foundation's QWID treasury, which tops up the hot
   account.
 
+## Campaign deployment and accounting
+
+Deploy a new contract and use a fresh SaleBot store and dedicated hot wallet. Existing orders must settle under their original contract. The public deployment requires the QWID light client, proof generator and bridge settlement relayer described in [the bridge design](qwid-delivery-bridge.md). The mock verifier is for local tests.
+
+The campaign accepts purchases in the half-open interval [campaignStart, campaignEnd). Its fixed cap is 500,000 USD, in units of 1e-8 USD. Both feeds quote USD at purchase time. Pending, Accepted and Confirmed orders count once. Refunds release the original booked amount. Sale close stops new purchases and external bookings. Existing orders keep their cancellation, settlement and refund windows. `reservedQwd` tracks obligations in base units. The Safe must fund the dedicated native wallet to cover them plus fees. The Ethereum inventory counter cannot freeze native funds in that wallet.
+
+Before concluding an external sale, the Safe calls `recordExternalSale(uniqueReferenceHash, usd8)` and waits for finality. Record opening commitments before opening on-chain inventory. After an actual full external refund call `recordExternalRefund(referenceHash)` once. The contract can enforce only the sales and reversals it receives. Reconcile those events with external receipts and bank records. An external booking affects USD capacity only. If it uses the same native stock, set aside the external inventory separately before offering it.
+
+## Buyer calls when the website or SaleBot is offline
+
+Use the verified sale address on the original Ethereum network and the wallet that paid. Read `purchases(id)` and the timestamp of the latest Ethereum block. Before `createdAt + 14 days`, send `cancelPurchase(id)`. At or after `createdAt + 15 days`, send `refund(id)` if the order is still Pending or Accepted. Both return the exact original ETH or USDC amount. The caller pays network gas. Wallets can use a block explorer's write-contract interface or a local signer, for example:
+
+```sh
+cast send "$SALE" 'cancelPurchase(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
+# For an expired unconfirmed order:
+cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
+```
+
 ## How a purchase flows
 
 1. The buyer pays on Ethereum; the purchase is `Pending`. The buyer can take
-   the payment back with `refund(id)` after 24 h if nobody accepted it.
+   the full payment back with `cancelPurchase(id)` before day 14, paying Ethereum gas. From day 15 the buyer can call `refund(id)` for a Pending or Accepted purchase. Both calls work directly on Ethereum while paused.
 2. Once the purchase's block is **finalized** (~13-15 min), the bot sees it.
    If the QWID address is one it must never pay (zero/precompile, delegated
    accounts, the DEX account, recovery addresses, DEX tokens, the hot account
-   itself) it calls `reject` (buyer refunded). Otherwise it calls `accept` if
-   the purchase is at least `-accept-margin` (default 4 h) away from its 24 h
+   itself) it calls `reject` (buyer refunded). Otherwise it waits until day 14 and calls `accept` if
+   the purchase is at least `-accept-margin` (default 4 h) away from its day-15
    refund timeout, the hot balance covers it plus every outstanding
    delivery plus `-delivery-fee` (default 1 QWD) each, and the hot account
    can sign (it has a registered key of the signature scheme in force; see
@@ -49,7 +67,7 @@ Roles used below:
    The bot never counts a delivery as settled before the QWID height reaches
    its stamped height + 720, whatever the node reports.
 5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
-   `confirm(id, deliveryHash)` and the payment goes to the treasury.
+   `confirm(id, deliveryHash)`. Treasury is paid only once a permissionless relayer has published a verified receipt on Ethereum and the bridge still recognizes its anchor. Confirmation must be mined strictly before creation + 15 × 24 hours.
 
 Store states (`-store` file): `seen -> accept-sent -> accepted -> signed ->
 settled -> confirmed`, plus `rejected`, `halted` (needs a human: the delivery
@@ -67,7 +85,7 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
 - The confirmer EOA pays gas for every `accept`, `confirm` and `reject`
   (two transactions per completed purchase). **Monitor its ETH balance** and
   keep enough for a few days of sales; when it runs dry every call fails and
-  the bot logs the error each poll, while purchases drift toward their 24 h
+  the bot logs the error each poll, while purchases drift toward their day-15
   refund timeout.
 - The confirmer key file holds the hex private key (with or without `0x`)
   and must be mode `0600` (or `0400`); the bot refuses anything readable by
@@ -219,11 +237,11 @@ and fires again after every restart for a condition that still holds.
 | Alert | Meaning | Response |
 | --- | --- | --- |
 | `purchase N waiting: hot balance ...` | Not enough QWD in the hot account | Top up (below) before the purchase gets within `-accept-margin` of its refund timeout |
-| `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely | Nothing; the buyer refunds after 24 h |
-| `purchase N not accepted: qwdAmount ... does not fit int64` | Amount outside int64 | Nothing; the buyer refunds after 24 h |
+| `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely | Nothing; the buyer refunds from day 15 |
+| `purchase N not accepted: qwdAmount ... does not fit int64` | Amount outside int64 | Nothing; the buyer refunds from day 15 |
 | `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` / `accept sent but contract status S` | Someone else changed the purchase (a manual confirm or refund) | Check it matches a manual procedure below |
 | `purchase N: Accepted on chain without our intent - possible lost/restored store` / `purchase N parked (...)` | The contract says `Accepted` but this store never sent the `accept`; record `foreign`, never delivered by the bot | "Restoring the store", step 3: verify on QWID, then release or refund |
-| `purchase N: accept() sent but not mined, and now within ... of the refund timeout` | Our `accept` never mined in time; the bot does not resend it | Nothing; the buyer refunds after 24 h (the record becomes `rejected`) |
+| `purchase N: accept() sent but not mined, and now within ... of the refund timeout` | Our `accept` never mined in time; the bot does not resend it | Nothing; the buyer refunds from day 15 (the record becomes `rejected`) |
 | `cannot sign deliveries: the hot account has no registered key of the signature scheme in force` | The wallet's own key of the scheme in force is not registered for the hot account as the newest key of its slot (the primary is paused and the spare is not registered, or a newer key was registered after it): nothing is accepted or built | "After a primary-scheme pause" |
 | `cannot sign deliveries: signature scheme replaced since the bot started: restart the bot (and register the new key)` | The chain replaced the scheme in force while the bot ran; the wallet still holds the old scheme's signer: nothing is accepted or built | "After a scheme replacement" |
 | `purchase N accepted but its recipient is now refused` | The recipient became a DEX token after acceptance; no delivery was built | Owner refund (case "no delivery signed") |
@@ -306,8 +324,7 @@ via the Safe).
 
 ## Manual refund of an Accepted purchase
 
-The buyer cannot refund an `Accepted` purchase; only the Safe can, with
-`ownerRefund(id)`.
+A buyer can refund an Accepted purchase at its deadline. The following procedure is for an earlier operator-assisted refund to the buyer.
 
 **First stop the bot (`SIGTERM`, wait for it to exit) and `pause()` the sale
 from the Safe.** A running bot keeps accepting, signing and broadcasting while
@@ -346,24 +363,9 @@ UI "Details" or the explorer; RPC `DETS`).
   `halted` (or becomes so after the restart).
 - **Delivery settled**: the buyer has the QWD. No refund.
 
-### Payouts that always fail
+### Alternative refund recipient
 
-`reject`, `refund` and `ownerRefund` all pay the buyer back. If that payout
-always reverts (a USDC-blacklisted buyer, or a buyer contract that rejects
-ETH) the purchase's funds are **stranded**: no refund path can complete. For
-a `Pending` purchase whose QWID address the bot refuses, the bot retries
-`reject` every poll and logs the failure. The only exit is the other way
-out of the contract: `accept` (possible only within 24 h of the purchase),
-deliver QWD by hand (from the QWID multisig, to a QWID address agreed with
-the buyer), then `confirm(id, thatTransactionHash)`. Both calls need the
-confirmer key, so stop the bot while you send them by hand (two senders on
-one key collide on nonces), then restart it. The bot then finds the purchase
-`Accepted` without its own intent and parks it as `foreign` (alert after each
-restart; never delivered by the bot, nothing reserved from the hot balance).
-If the record was already `accept-sent` or `accepted`, run `saleBot
-park-restored` before restarting, so the bot does not deliver it as well. Past 24 h the purchase can
-no longer be accepted, and its funds stay locked until the payout can
-succeed.
+The purchasing wallet may use `cancelPurchaseTo(id, recipient)` during withdrawal or `refundTo(id, recipient)` after the delivery deadline. This lets a contract wallet that rejects incoming ETH select a payable recipient. Token transfers remain subject to the USDC contract. The Safe and bot may initiate refunds only to the original buyer.
 
 ## After a primary-scheme pause
 
@@ -377,7 +379,7 @@ of the key bytes, is the last key in force of that slot, since the node
 verifies a key-less transaction with the newest one; a different key of the
 same length does not count) and,
 while it fails, accepts nothing and builds nothing; purchases stay
-`Pending` (buyer refund after 24 h if it lasts) or `accepted` (waiting), and
+`Pending` (buyer refund from day 15 if it lasts) or `accepted` (waiting), and
 it alerts once.
 
 To resume, register the committed spare. The registration is itself a
