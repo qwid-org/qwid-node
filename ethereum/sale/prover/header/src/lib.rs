@@ -204,7 +204,10 @@ pub fn verify(witness: &[u8]) -> Result<Vec<u8>> {
         return genesis::verify(config);
     }
     if let Some(input) = witness.strip_prefix(b"J") {
-        return genesis::verify_signed(input);
+        return genesis::verify_signed(input, false);
+    }
+    if let Some(input) = witness.strip_prefix(b"K") {
+        return genesis::verify_signed(input, true);
     }
     let mut c = Cursor(witness);
     let flag = c.take(1)?[0];

@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"github.com/ethereum/go-ethereum/accounts/abi"
+	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"os"
 
 	"github.com/qwid-org/qwid-node/blocks"
@@ -13,7 +17,7 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
-func exportSignedGenesis(dbPath, configPath, output string) error {
+func exportSignedGenesis(dbPath, configPath, output string, execute bool) error {
 	if dbPath == "" || configPath == "" || output == "" {
 		return errors.New("supply -db, -genesis and -out")
 	}
@@ -100,8 +104,57 @@ func exportSignedGenesis(dbPath, configPath, output string) error {
 	journal = append(journal, hash[:]...)
 	witness := append([]byte{'J'}, common.BytesToLenAndBytes(canonical)...)
 	witness = append(witness, common.BytesToLenAndBytes(wire)...)
+	if execute {
+		if hex.EncodeToString(tag[:]) != "b9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07" {
+			return errors.New("unsupported execution genesis")
+		}
+		sc, err := db.Get(append(common.StateCommitDBPrefix[:], common.GetByteInt64(0)...))
+		if err != nil {
+			return err
+		}
+		if len(sc) != 32 {
+			return errors.New("invalid SC at height zero")
+		}
+		header := genesisCheckpoint{Hash: ethcommon.Hash(hash), State: ethcommon.BytesToHash(sc), Context: ethcommon.BytesToHash(context[len(context)-32:]), Timestamp: uint64(g.Timestamp)}
+		journal, err = checkpointJournal(tag, header)
+		if err != nil {
+			return err
+		}
+		checkpoint, err := json.MarshalIndent(header, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err = os.WriteFile(output+".checkpoint.json", checkpoint, 0600); err != nil {
+			return err
+		}
+		witness[0] = 'K'
+	}
 	if err := os.WriteFile(output+".go-journal", journal, 0600); err != nil {
 		return err
 	}
 	return os.WriteFile(output, witness, 0600)
+}
+
+type genesisCheckpoint struct {
+	Hash      ethcommon.Hash `json:"hash"`
+	State     ethcommon.Hash `json:"state"`
+	Context   ethcommon.Hash `json:"context"`
+	Ticket    ethcommon.Hash `json:"ticket"`
+	Timestamp uint64         `json:"timestamp"`
+}
+
+func checkpointJournal(tag [32]byte, header genesisCheckpoint) ([]byte, error) {
+	tuple, err := abi.NewType("tuple", "", []abi.ArgumentMarshaling{
+		{Name: "hash", Type: "bytes32"}, {Name: "state", Type: "bytes32"}, {Name: "context", Type: "bytes32"}, {Name: "ticket", Type: "bytes32"}, {Name: "timestamp", Type: "uint64"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	domainType, _ := abi.NewType("string", "", nil)
+	tagType, _ := abi.NewType("bytes32", "", nil)
+	encoded, err := (abi.Arguments{{Type: domainType}, {Type: tagType}, {Type: tuple}}).Pack("QwidSale/genesis/v2", tag, header)
+	if err != nil {
+		return nil, err
+	}
+	return crypto.Keccak256(encoded), nil
 }

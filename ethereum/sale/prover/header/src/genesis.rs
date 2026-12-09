@@ -1,5 +1,6 @@
 //! Genesis registry commitment based on the canonical JSON already bound by ChainTag.
 use super::{hash, Hash, Result};
+mod execution;
 use blake2::{digest::consts::U20, Blake2b, Digest};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -56,16 +57,16 @@ fn registry_pair(map: &mut BTreeMap<Hash, Hash>, first: &str, second: &str) -> R
     }
     Ok(owner)
 }
-fn root(entries: &[(Hash, Hash)], depth: usize) -> Hash {
+fn root(entries: &[(Hash, Hash)], depth: usize, tags: [u8; 2]) -> Hash {
     match entries {
         [] => [0; 32],
-        [(k, v)] => hash(&[&[0xa0], k, v]),
+        [(k, v)] => hash(&[&tags[..1], k, v]),
         _ => {
             let mid = entries.partition_point(|(k, _)| k[depth / 8] & (0x80 >> (depth % 8)) == 0);
             hash(&[
-                &[0xa1],
-                &root(&entries[..mid], depth + 1),
-                &root(&entries[mid..], depth + 1),
+                &tags[1..],
+                &root(&entries[..mid], depth + 1, tags),
+                &root(&entries[mid..], depth + 1, tags),
             ])
         }
     }
@@ -101,7 +102,7 @@ fn initial_context(raw: &[u8], g: &Config) -> Result<InitialContext> {
         }
     }
     let entries: Vec<_> = keys.into_iter().collect();
-    let registry = root(&entries, 0);
+    let registry = root(&entries, 0, [0xa0, 0xa1]);
     let context = hash(&[b"QWID/context/v1", &digest, &registry, &[0; 32]]);
     Ok(InitialContext {
         owner,
@@ -125,7 +126,7 @@ pub(super) fn verify(raw: &[u8]) -> Result<Vec<u8>> {
     .concat())
 }
 
-pub(super) fn verify_signed(input: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn verify_signed(input: &[u8], execute: bool) -> Result<Vec<u8>> {
     let mut c = super::Cursor(input);
     let config = c.field()?;
     let wire = c.field()?;
@@ -154,6 +155,9 @@ pub(super) fn verify_signed(input: &[u8]) -> Result<Vec<u8>> {
     }
     let key = hex::decode(&g.operator_pub_key).map_err(|_| "operator key hex")?;
     super::verify_signature(&block, &initial.tag, &key)?;
+    if execute {
+        return execution::run(config, &initial, &block, &key);
+    }
     Ok([
         &b"QWID/signed-genesis/v1"[..],
         &initial.tag,

@@ -70,3 +70,20 @@ fn signed_genesis_matches_node_archive() {
     trailing.push(0);
     assert!(verify(&trailing).is_err());
 }
+
+#[test]
+fn executed_genesis_matches_ethereum_journal_from_go_node() {
+    let mut witness = include_bytes!("data/signed-genesis.witness").to_vec();
+    witness[0] = b'K';
+    assert_eq!(
+        verify(&witness).unwrap(),
+        include_bytes!("data/executed-genesis.journal")
+    );
+    // A changed but syntactically valid configuration cannot certify that checkpoint.
+    let date = witness
+        .windows(10)
+        .position(|w| w == b"1796797351")
+        .unwrap();
+    witness[date + 9] = b'2';
+    assert!(verify(&witness).is_err());
+}

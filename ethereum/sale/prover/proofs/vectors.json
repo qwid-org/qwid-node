@@ -19,5 +19,14 @@
     "journal_parts": [
       "batch12-13.journal"
     ]
+  },
+  {
+    "image_id": "0x19276638f786d98764928f6433baabc62023c44a4b1a4a88cae5b70cb3336c87",
+    "seal": "executed-genesis.seal",
+    "journal_parts": [
+      "../header/tests/data/executed-genesis.journal"
+    ],
+    "checkpoint": "../header/tests/data/genesis-checkpoint.json",
+    "chain_tag": "0xb9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07"
   }
 ]

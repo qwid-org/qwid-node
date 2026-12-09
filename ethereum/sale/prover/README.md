@@ -22,7 +22,7 @@ Para testowa z archiwum dwuwęzłowej próby A1 (bloki 12 i 13) oraz dziennik Go
 
 Klient `QwidLightClient` uwierzytelnia kontekst od genesis. Konstruktor wymaga dowodu `QwidSale/genesis/v2` dla ChainTag i kompletnego początkowego nagłówka. `QwidSale/block/v2` wiąże oba korzenie rodzica (SC i kontekst) oraz oba korzenie potomka. `QwidSale/receipt/v2` wiąże korzenie dokładnie tej gałęzi z konkretnym oświadczeniem o dostawie. `QWID_GENESIS_CONTEXT` w procedurze wdrożenia ustala oczekiwany początkowy korzeń kontekstu. Zmiana dotyczy klienta na Ethereum.
 
-Do potwierdzenia zamówienia pozostaje dowód inicjalizacji pełnego stanu i rejestru od genesis, wykonywanie przejścia stanu (w tym rejestru kluczy, efektywnych schematów, trudności, stake, transakcji i EVM), sprawdzenie rozliczenia wskazanego przelewu oraz publikowanie takich dowodów. Program nagłówków nie emituje żadnego z produkcyjnych dzienników `v2`.
+Do potwierdzenia zamówienia pozostaje wykonywanie przejść stanu po genesis (w tym rejestru kluczy, aktywnych schematów, trudności, stakingu, transakcji i EVM), sprawdzenie rozliczenia wskazanego przelewu oraz publikowanie takich dowodów.
 
 ### Początkowy kontekst sieci
 
@@ -46,6 +46,43 @@ ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/signed-genesis.
 cmp /tmp/signed-genesis.witness.go-journal /tmp/signed-genesis.receipt.journal
 ```
 
+### Wykonanie genesis sieci testowej
+
+Tryb `-execute-genesis` obsługuje podpisaną sieć testową o ChainTag
+`b9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07`.
+Obraz przypina konfigurację wejściową tej sieci. Program w zkVM odtwarza nagłówek
+i jego pola konsensusu, sprawdza podpis operatora, odtwarza hashe wszystkich
+czterech przelewów i sprawdza ich podpisy oraz kolejność. Z podaży początkowej
+finansuje dwie pozycje stakingowe i wypłaty, ustawia polityki escrow i multisig
+odbiorców oraz nalicza nagrodę delegowaną. Buduje drzewo rekordów natywnych,
+łączy je z pustym drzewem EVM tego bloku i wylicza początkowy kontekst
+z rejestru kluczy. Dziennikiem jest 32-bajtowy digest ABI wymagany przez
+konstruktor `QwidLightClient`, z zerowym biletem loterii dla bloku 0.
+
+```sh
+go run ./ethereum/sale/prover/export -execute-genesis -db "$DB" -genesis "$GENESIS" -out /tmp/exec-genesis.witness
+ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/exec-genesis.witness /tmp/exec-genesis.receipt
+cmp /tmp/exec-genesis.witness.go-journal /tmp/exec-genesis.receipt.journal
+```
+
+Repozytorium zawiera też pełne wejście testowe w `header/tests/data/signed-genesis.witness`.
+Aby odtworzyć sam dowód bez archiwum Go, skopiuj plik i zmień pierwszy bajt
+z `J` (podpis) na `K` (wykonanie). Pozostałe bajty są identyczne.
+
+```sh
+cp ethereum/sale/prover/header/tests/data/signed-genesis.witness /tmp/exec-genesis.witness
+printf K | dd of=/tmp/exec-genesis.witness conv=notrunc status=none
+ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/exec-genesis.witness /tmp/exec-genesis.receipt
+cmp ethereum/sale/prover/header/tests/data/executed-genesis.journal /tmp/exec-genesis.receipt.journal
+```
+
+Plik `.checkpoint.json` zawiera dane nagłówka dla Ethereum. Eksporter pobiera
+SC spod wysokości 0 z archiwum Go. Weryfikator wylicza SC z operacji genesis.
+Test `go test ./genesis -run '^TestProverGenesisExecution$'` uruchamia węzeł
+na pustej bazie z tym samym podpisem i porównuje wynik. Inny genesis wymaga
+obrazu obsługującego jego konfigurację i rodzaje alokacji. Weryfikacja kolejnych
+bloków i dostawy wymaga dalszej implementacji przed wdrożeniem klienta kampanii.
+
 ### Paczki i reorganizacje
 
 `export -count N -height H` eksportuje bloki od `H-N+1` do `H`. Odrębny obraz `qwid-batch-guest` przyjmuje od 1 do 32 elementów. Dla każdej pary sprawdza te same reguły co program pojedynczego bloku. Sprawdza dodatkowo kolejność wysokości, ChainTag, sposób kodowania atestacji, hash rodzica i identyczność pełnego bloku na styku sąsiednich elementów. Jeden Groth16 uwierzytelnia dzienniki wszystkich elementów. Wersja oblicza je kolejno w gościu. Ograniczenie wejścia gospodarza wynosi 64 MiB na paczkę. Eksporter umożliwia użycie mniejszej paczki.
@@ -68,4 +105,12 @@ Test lokalny dla 32 nowych kotwic na wysokościach 1–32 zużył 7 533 082 gazu
 | Podpisany blok 13 archiwum A1 | 327 B | 260 B | 516,94 s |
 | Paczka bloków 12 i 13 archiwum A1 | 683 B | 260 B | 537,44 s |
 
-Próby częściowo nakładały się na tej samej maszynie. Czasy obejmują całe wywołanie gospodarza i nie są pomiarem przepustowości działającego mostu. Wszystkie trzy dzienniki były identyczne bajt po bajcie z wynikiem Go. Weryfikator Solidity RISC Zero 3.1.0 przyjął każdy dowód oraz odrzucił zmianę jednego bitu w odpowiadającym dzienniku. Samo wywołanie weryfikatora w lokalnym EVM kosztowało po 231 257 gazu. Rejestr `proofs/vectors.json` wiąże artefakty z identyfikatorami obu obrazów RISC Zero. Po przygotowaniu weryfikatorów w `prover-bench/evm/lib` zgodnie z instrukcją pomiarową można odtworzyć wszystkie sześć przypadków poleceniem `python3 ethereum/sale/prover/proofs/check.py`, mając `forge` w `PATH`.
+Próby częściowo nakładały się na tej samej maszynie. Czasy obejmują całe wywołanie gospodarza i nie są pomiarem przepustowości działającego mostu. Wszystkie trzy dzienniki były identyczne bajt po bajcie z wynikiem Go. Weryfikator Solidity RISC Zero 3.1.0 przyjął każdy dowód oraz odrzucił zmianę jednego bitu w odpowiadającym dzienniku. Samo wywołanie weryfikatora w lokalnym EVM kosztowało po 231 257 gazu. Rejestr `proofs/vectors.json` wiąże artefakty z identyfikatorami obu obrazów RISC Zero. Po przygotowaniu weryfikatorów w `prover-bench/evm/lib` zgodnie z instrukcją pomiarową można uruchomić testy wektorów poleceniem `python3 ethereum/sale/prover/proofs/check.py`, mając `forge` w `PATH`.
+
+Dla pełnego wykonania podpisanego genesis sieci testowej powstał także
+260-bajtowy dowód Groth16 dla obrazu
+`0x19276638f786d98764928f6433baabc62023c44a4b1a4a88cae5b70cb3336c87`.
+Generowanie na maszynie referencyjnej trwało około 21 minut. Konstruktor
+`QwidLightClient` przyjął go za pośrednictwem `QwidValidityVerifier` i weryfikatora
+RISC Zero. Ten sam dowód przy zmianie jednego bitu SC spowodował odrzucenie wdrożenia.
+Skrypt `proofs/check.py` powtarza obie próby z zapisanym dowodem i danymi nagłówka.

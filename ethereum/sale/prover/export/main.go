@@ -163,14 +163,15 @@ func main() {
 	height := flag.Int64("height", 0, "child height")
 	out := flag.String("out", "", "new witness path")
 	contextOnly := flag.Bool("context", false, "export initial auxiliary context from genesis")
+	execute := flag.Bool("execute-genesis", false, "export the reference genesis execution and its Ethereum checkpoint")
 	signed := flag.Bool("signed-genesis", false, "export the signed block zero and its initial registry")
 	count := flag.Int64("count", 0, "export a proof batch of 1..32 blocks ending at height")
 	flag.Parse()
 	var err error
-	if *signed && (*contextOnly || *count != 0 || *height != 0) {
+	if (*signed || *execute) && ((*signed && *execute) || *contextOnly || *count != 0 || *height != 0) {
 		err = errors.New("signed genesis requires a standalone export")
-	} else if *signed {
-		err = exportSignedGenesis(*db, *gen, *out)
+	} else if *signed || *execute {
+		err = exportSignedGenesis(*db, *gen, *out, *execute)
 	} else if *contextOnly && *count != 0 {
 		err = errors.New("choose either context or a block batch")
 	} else if *count != 0 {
