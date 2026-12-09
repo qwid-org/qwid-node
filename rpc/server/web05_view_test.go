@@ -58,39 +58,21 @@ func viewTestTip(t *testing.T, h int64) {
 	blocks.InitStateDB()
 }
 
-// Audit 2026-12-05 WEB-05: GTBL and VIEW run the bounded RPC view; one beyond
-// the concurrency limit is answered with the busy reply at once, without
-// waiting for the state block application holds.
-func TestGTBLAndVIEWAnswerBusyBeyondTheLimit(t *testing.T) {
+// Both public EVM view routes refuse promptly while a block writer owns the state.
+func TestGTBLAndVIEWAnswerBusyDuringBlockWrite(t *testing.T) {
 	viewTestTip(t, 5)
 	var holder, token common.Address
 	holder.ByteValue[19], token.ByteValue[19] = 0x41, 0x42
 	gtbl := append(holder.GetBytes(), token.GetBytes()...)
 	view, _ := json.Marshal(blocks.PasiveFunction{Address: token, OptData: []byte{1}, Height: 5})
 
-	blocks.StateMutex.Lock()
+	common.BlockMutex.Lock()
 	locked := true
 	defer func() {
 		if locked {
-			blocks.StateMutex.Unlock()
+			common.BlockMutex.Unlock()
 		}
 	}()
-	done := make(chan []byte, common.RPCViewConcurrency)
-	for i := 0; i < common.RPCViewConcurrency; i++ {
-		go func() {
-			var reply []byte
-			handleGTBL(gtbl, &reply)
-			done <- reply
-		}()
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for blocks.RPCViewsInFlight() < common.RPCViewConcurrency {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d views in flight, want %d", blocks.RPCViewsInFlight(), common.RPCViewConcurrency)
-		}
-		time.Sleep(time.Millisecond)
-	}
-
 	for name, call := range map[string]func(*[]byte){
 		"GTBL": func(r *[]byte) { handleGTBL(gtbl, r) },
 		"VIEW": func(r *[]byte) { handleVIEW(view, r) },
@@ -111,11 +93,15 @@ func TestGTBLAndVIEWAnswerBusyBeyondTheLimit(t *testing.T) {
 		}
 	}
 
-	blocks.StateMutex.Unlock()
+	common.BlockMutex.Unlock()
 	locked = false
-	for i := 0; i < common.RPCViewConcurrency; i++ {
-		if reply := <-done; string(reply) == common.RPCViewBusyReply {
-			t.Fatal("a GTBL within the limit was refused")
-		}
+}
+
+func TestVIEWRejectsHistoricalContextOnLiveState(t *testing.T) {
+	viewTestTip(t, 5)
+	h := int64(4)
+	_, err := blocks.RPCViewAt(common.Address{}, nil, &h)
+	if err == nil || err == blocks.ErrRPCViewBusy {
+		t.Fatalf("historical view returned %v", err)
 	}
 }

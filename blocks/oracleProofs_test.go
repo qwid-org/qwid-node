@@ -239,3 +239,10 @@ func TestStakeChangingOperatorDropsItsProof(t *testing.T) {
 	assert.NoError(t, authorizeOracleProofSigners(kept, decoderFor(txs, 0xff), operatorOfBlockAt(takeover)),
 		"the producer's filtered proofs pass validation")
 }
+
+func TestOracleNonceNeedsBothFixedValues(t *testing.T) {
+	tx := nonceTxFor(5, 42, 100, 777)
+	tx.TxData.OptData = tx.TxData.OptData[:oracleOptDataMinLen-1]
+	_, _, err := extractOracleSubmission(tx)
+	assert.ErrorContains(t, err, "too short")
+}

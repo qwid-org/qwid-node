@@ -440,8 +440,6 @@ func TestFallbackCatchUpIsNeverDelayed(t *testing.T) {
 
 	restore := account.SnapshotStateForTest()
 	account.ResetStakingForTest()
-
-	t.Cleanup(restore)
 	a, b := n01Body(t, 0xE8), n01Body(t, 0xE9)
 	b61 := h2BlockWithTxs(t, k, chain[60], 0, []common.Hash{a.Hash})
 	b62 := h2BlockWithTxs(t, k, b61, 0, []common.Hash{b.Hash})
@@ -450,7 +448,13 @@ func TestFallbackCatchUpIsNeverDelayed(t *testing.T) {
 	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
 	transactionServices.OnMessage(bodyServer, n01Bx(a))
 	recordHeaderRequest(requestedPeer, 60, 70)
-	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch)) // applies 61
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
+	if common.GetHeight() != 60 {
+		t.Fatal("advanced without an eligible producer on the live parent")
+	}
+	restore()
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
 	if h := common.GetHeight(); h != 61 {
 		t.Fatalf("height %d, want 61", h)
 	}

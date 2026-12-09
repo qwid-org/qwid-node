@@ -291,6 +291,11 @@ func OnMessage(addr [4]byte, m []byte) {
 						}()
 						tx := transactionsDefinition.Transaction{}
 						t, rest, err := tx.GetFromBytes(tb)
+						// The decoder bounds the signature and signer list. The gas floor
+						// bounds the remaining signed variable fields independently of the active scheme.
+						if err == nil && t.MinGasUsage() > common.MaxGasUsage {
+							err = errors.New("transaction body exceeds the per-transaction gas ceiling")
+						}
 						if err == nil && len(rest) == 0 && !t.HashMatchesBody() {
 							// S2-02: the hash came from the wire; filing a body under a
 							// hash it does not produce would let block application
@@ -382,7 +387,20 @@ func OnMessage(addr [4]byte, m []byte) {
 							// A verified body: stored, and a provisional one it
 							// replaces ends its provisional state, atomically
 							// with block application's drop.
-							if err := transactionsPool.PoolsTx.StoreVerifiedBody(t); err != nil {
+							if fromSlot {
+								stored, full, storeErr := transactionsPool.PoolsTx.StoreFallbackBody(t, slot, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
+								err = storeErr
+								if full {
+									rearm()
+									return
+								}
+								if err == nil && !stored {
+									return
+								}
+							} else {
+								err = transactionsPool.PoolsTx.StoreVerifiedBody(t)
+							}
+							if err != nil {
 								resMutex.Lock()
 								storeFailures++
 								if firstStoreErr == nil {
@@ -391,7 +409,9 @@ func OnMessage(addr [4]byte, m []byte) {
 								resMutex.Unlock()
 								return
 							}
-							keepStored(t, expected, fromSlot, slot)
+							if expected && !fromSlot {
+								transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
+							}
 							resMutex.Lock()
 							if provisional {
 								provisionalReplaced++
@@ -471,7 +491,12 @@ func OnMessage(addr [4]byte, m []byte) {
 						// another source's copy is still taken; nobody is
 						// charged (the signature may fail on our state only).
 						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr, SourceIP: sourceIP}
-						stored, full, err := transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
+						var stored, full bool
+						if fromSlot {
+							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, slot, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow())
+						} else {
+							stored, full, err = transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
+						}
 						if errors.Is(err, transactionsPool.ErrRepeatedBadSupplier) {
 							rearm()
 							resMutex.Lock()
@@ -502,7 +527,9 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
-						keepStored(t, expected, fromSlot, slot)
+						if expected && !fromSlot {
+							transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
+						}
 						resMutex.Lock()
 						storedProvisional++
 						storedCount++
@@ -617,6 +644,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		for _, v := range request {
 			txs = append(txs, budget.collect(v, loadStBody)...)
 		}
+		if budget.missing > 0 {
+			logger.GetLogger().Printf("st: %d unavailable transaction bodies", budget.missing)
+		}
 		if len(txs) == 0 {
 			return
 		}
@@ -666,6 +696,9 @@ func OnMessage(addr [4]byte, m []byte) {
 					logger.GetLogger().Println("SENT transaction is sync bt to ", addr[:], "count:", len(txs))
 				}
 			}
+		}
+		if budget.missing > 0 {
+			logger.GetLogger().Printf("bt: %d unavailable transaction bodies", budget.missing)
 		}
 	default:
 	}
@@ -1165,17 +1198,6 @@ func noteUnpayableDropped(n int) int {
 	return total
 }
 
-// keepStored records a stored bx body for the D0 sweep: as its fallback
-// slot's when only that slot expected it, otherwise as solicited (a run
-// expectation, or a verified copy that replaced a provisional body).
-func keepStored(t transactionsDefinition.Transaction, expected, fromSlot bool, slot [4]byte) {
-	if expected && fromSlot {
-		transactionsPool.PoolsTx.KeepSlotSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow(), slot)
-		return
-	}
-	transactionsPool.PoolsTx.KeepSolicitedBody(t.Hash.GetBytes(), expectedBodiesNow())
-}
-
 // loadForBt finds a requested transaction: confirmed DB, then pool, then the
 // bad-transaction DB - the last only if it still verifies. A bad transaction
 // is served as it is and NOT copied into the confirmed prefix (S2-07): that
@@ -1195,7 +1217,6 @@ func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) (bool,
 	}
 	t, err := transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hs)
 	if err != nil {
-		logger.GetLogger().Printf("  tx %x NOT FOUND in any DB", hs[:min(8, len(hs))])
 		return t, false
 	}
 	ok, fault := verify(t)
@@ -1203,7 +1224,6 @@ func loadForBt(hs []byte, verify func(transactionsDefinition.Transaction) (bool,
 		return t, false
 	}
 	if !ok {
-		logger.GetLogger().Printf("  tx %x from badTx FAILED validation", hs[:min(8, len(hs))])
 		return t, false
 	}
 	return t, true
@@ -1235,10 +1255,11 @@ var (
 // chunkTransactions counts). A single body larger than the budget is still
 // sent when it is the first; the requester asks again for the rest.
 type answerBudget struct {
-	seen map[string]struct{}
-	left int
-	any  bool
-	full bool
+	missing int
+	seen    map[string]struct{}
+	left    int
+	any     bool
+	full    bool
 }
 
 func newAnswerBudget() *answerBudget {
@@ -1259,6 +1280,7 @@ func (b *answerBudget) collect(hashes [][]byte, load func([]byte) (transactionsD
 		b.seen[string(hs)] = struct{}{}
 		t, ok := load(hs)
 		if !ok {
+			b.missing++
 			continue
 		}
 		n := len(t.GetBytes()) + 4
@@ -1289,7 +1311,6 @@ func loadForSt(hs []byte) (transactionsDefinition.Transaction, bool) {
 	if t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hs); err == nil {
 		return t, true
 	}
-	logger.GetLogger().Printf("  tx %x not in the pool or confirmed DB", hs[:min(8, len(hs))])
 	return transactionsDefinition.Transaction{}, false
 }
 

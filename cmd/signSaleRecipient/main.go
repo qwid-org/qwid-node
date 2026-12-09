@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"os"
 
 	"github.com/qwid-org/qwid-node/internal/salerecipient"
@@ -34,17 +35,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	n := uint8(*number)
+	s1, s2, err := wallet.StoredSchemesOfWallet(n)
+	if err != nil {
+		return err
+	}
+	if err := oqs.CheckSchemes(os.Stderr, s1, s2); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "Verify the Ethereum payer, sale contract, networks and QWID recipient before signing:\n%s\nEnter local wallet password to approve: ", msg)
 	pass, err := term.ReadPassword(int(os.Stdin.Fd()))
 	if err != nil {
 		return err
 	}
 	defer clear(pass)
-	n := uint8(*number)
-	s1, s2, err := wallet.StoredSchemesOfWallet(n)
-	if err != nil {
-		return err
-	}
 	w, err := wallet.LoadJSON(n, string(pass), s1, s2)
 	if err != nil {
 		return err
@@ -63,6 +67,7 @@ func run() error {
 	return errors.Join(err, closeErr)
 }
 func main() {
+	oqs.RequireLibraryVersion()
 	logger.InitLogger()
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

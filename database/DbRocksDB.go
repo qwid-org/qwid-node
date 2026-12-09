@@ -318,6 +318,15 @@ func (b *Batch) Count() int {
 	return b.wb.Count()
 }
 
+// Discard frees an uncommitted batch, including when a read needed to
+// assemble it fails. It is safe to defer across a successful commit.
+func (b *Batch) Discard() {
+	if b != nil && b.wb != nil {
+		b.wb.Destroy()
+		b.wb = nil
+	}
+}
+
 // CommitBatch applies every buffered operation atomically in a single locked
 // write, then frees the batch (which must not be used afterwards). Committing a
 // nil or empty batch is a no-op. The RLock (not Lock) matches Put/Get/Delete:
@@ -330,10 +339,7 @@ func (db *BlockchainDB) CommitBatch(b *Batch) error {
 	if b == nil || b.wb == nil {
 		return nil
 	}
-	defer func() {
-		b.wb.Destroy()
-		b.wb = nil
-	}()
+	defer b.Discard()
 	if b.wb.Count() == 0 {
 		return nil
 	}

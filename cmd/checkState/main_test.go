@@ -99,3 +99,21 @@ func TestCheckPersistedState(t *testing.T) {
 		damage(fmt.Sprintf("height above tip %s", k[:2]), k, []byte{1}, k)
 	}
 }
+
+func TestArchiveCheckerFindsDanglingInclusionAndUnjournalledKey(t *testing.T) {
+	b := stateDB.NewMemBackend()
+	hash := common.Hash{12}
+	var owner, derived common.Address
+	owner.ByteValue[0], derived.ByteValue[0] = 10, 11
+	writes := []stateDB.KV{
+		{Key: append(common.IncludedTxDBPrefix[:], hash.GetBytes()...), Value: common.GetByteInt64(17)},
+		{Key: append(common.PubKeyBytesMerkleTrieDBPrefix[:], owner.GetBytes()...), Value: derived.GetBytesWithPrimary()},
+	}
+	require.NoError(t, b.Write("fixture", writes, nil))
+	var r stateDB.CheckResult
+	checkArchive(b, &r)
+	require.Empty(t, r.ReadErrors)
+	msgs := fmt.Sprint(r.Findings)
+	require.Contains(t, msgs, fmt.Sprintf("%x", common.BlockByHeightDBPrefix))
+	require.Contains(t, msgs, fmt.Sprintf("%x", common.PubKeyRegistrationHeightDBPrefix))
+}

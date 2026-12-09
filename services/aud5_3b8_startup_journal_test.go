@@ -73,3 +73,30 @@ func TestStopAfterEntryUndoneAtStartup(t *testing.T) {
 	require.ErrorIs(t, err, pubkeys.ErrKeyNotFound, "the key of the unstored block survived start-up")
 	require.Equal(t, h, journalTop(t), "TOP not lowered to the start height")
 }
+
+// A process stopped after the TT/IX batch can have two adjacent heights in
+// one page. Restart must preserve the older inclusion and the archived body.
+func TestRestartReconcilesInclusions(t *testing.T) {
+	r := newWiredRun(t, 2)
+	h := r.Tip()
+	var keep, stale common.Hash
+	keep[0], stale[0] = 23, 24
+	key := func(hash common.Hash) []byte { return append(common.IncludedTxDBPrefix[:], hash.GetBytes()...) }
+	body := append(common.TransactionDBPrefix[:], stale.GetBytes()...)
+	require.NoError(t, database.MainDB.Put(body, []byte("archived")))
+	require.NoError(t, database.MainDB.Put(key(keep), common.GetByteInt64(h)))
+	require.NoError(t, database.MainDB.Put(key(stale), common.GetByteInt64(h+1)))
+	for i := 0; i < 2; i++ {
+		require.NoError(t, undoRegistryAbove(h))
+		v, found, err := database.MainDB.GetOptional(key(keep))
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, common.GetByteInt64(h), v)
+		_, found, err = database.MainDB.GetOptional(key(stale))
+		require.NoError(t, err)
+		require.False(t, found)
+		v, err = database.MainDB.Get(body)
+		require.NoError(t, err)
+		require.Equal(t, []byte("archived"), v)
+	}
+}

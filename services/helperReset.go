@@ -240,7 +240,8 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// checks above having said every load will succeed.
 	hb, err := blocks.LastHeightStoredInBlocks()
 	if err != nil {
-		logger.GetLogger().Println(err)
+		blocks.StateFatal(fmt.Sprintf("FATAL: cannot find block tip for rewind to %d: %v", height, err) + blocks.StateFatalStep)
+		return resetFatal
 	}
 	blocks.ApplyEncryptionConfigs(enc1, enc2)
 
@@ -263,7 +264,8 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	for i := hb; i > height; i-- {
 		err := blocks.RemoveBlockFromDB(i)
 		if err != nil {
-			logger.GetLogger().Println(err)
+			blocks.StateFatal(fmt.Sprintf("FATAL: cannot remove block %d during rewind to %d: %v", i, height, err) + blocks.StateFatalStep)
+			return resetFatal
 		}
 	}
 	// Undo public-key registrations above the rewind target in a single journal

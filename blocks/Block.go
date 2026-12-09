@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 
@@ -97,7 +98,22 @@ func (tb Block) GetBytesForHash() []byte {
 }
 
 func (tb Block) GetFromBytes(b []byte) (Block, error) {
-	b, err := tb.BaseBlock.GetFromBytes(b)
+	return tb.decode(b, common.AttestationsEnabled())
+}
+
+// DecodeArchivedBlock identifies the historical framing by matching the full
+// embedded block hash against the canonical height index.
+func DecodeArchivedBlock(raw, hash []byte) (Block, error) {
+	for _, enabled := range []bool{false, true} {
+		b, err := (Block{}).decode(raw, enabled)
+		if err == nil && bytes.Equal(b.BlockHash.GetBytes(), hash) {
+			return b, nil
+		}
+	}
+	return Block{}, fmt.Errorf("block does not decode with indexed hash %x", hash)
+}
+func (tb Block) decode(b []byte, attestations bool) (Block, error) {
+	b, err := tb.BaseBlock.decode(b, attestations)
 	if err != nil {
 		return Block{}, err
 	}
@@ -150,47 +166,73 @@ func (b Block) GetTransactionsHashes(height int64) ([]common.Hash, error) {
 }
 
 func (bl Block) StoreBlock() error {
-	err := database.MainDB.Put(append(common.BlocksDBPrefix[:], bl.GetBlockHash().GetBytes()...), bl.GetBytes())
-	if err != nil {
-		return err
+	batch := database.NewBatch()
+	hash := bl.GetBlockHash().GetBytes()
+	batch.Put(append(common.BlocksDBPrefix[:], hash...), bl.GetBytes())
+	height := bl.GetHeader().Height
+	heightBytes := common.GetByteInt64(height)
+	batch.Put(append(common.BlockByHeightDBPrefix[:], heightBytes...), hash)
+	if height > 0 {
+		for _, tx := range bl.TransactionsHashes {
+			batch.Put(append(common.IncludedTxDBPrefix[:], tx.GetBytes()...), heightBytes)
+		}
 	}
-	bh := common.GetByteInt64(bl.GetBaseBlock().BaseHeader.Height)
-	err = database.MainDB.Put(append(common.BlockByHeightDBPrefix[:], bh...), bl.GetBlockHash().GetBytes())
-	if err != nil {
-		return err
+	if err := database.MainDB.CommitBatch(batch); err != nil {
+		return fmt.Errorf("%w: storing block %d: %w", ErrLocalStorage, height, err)
 	}
-
 	return nil
 }
 
 func RemoveBlockFromDB(height int64) error {
-	bh := common.GetByteInt64(height)
-	// Clear the included-index for this block's transactions before removing it,
-	// so a genuinely reverted transaction becomes re-appliable on the canonical
-	// chain rather than being wrongly rejected as a duplicate forever
-	// (QWID-2026-19). Best-effort: a load failure must not block the rewind.
-	if bl, lerr := LoadBlock(height); lerr == nil {
-		for _, th := range bl.TransactionsHashes {
-			transactionsPool.UnmarkTxIncluded(th.GetBytes())
+	heightBytes := common.GetByteInt64(height)
+	index := append(common.BlockByHeightDBPrefix[:], heightBytes...)
+	hash, err := database.MainDB.Get(index)
+	if err != nil {
+		return err
+	}
+	body := append(common.BlocksDBPrefix[:], hash...)
+	raw, found, err := database.MainDB.GetOptional(body)
+	if err != nil {
+		return err
+	}
+	batch := database.NewBatch()
+	defer batch.Discard()
+	bl, decodeErr := DecodeArchivedBlock(raw, hash)
+	if found && decodeErr == nil && bl.GetHeader().Height == height {
+		for _, tx := range bl.TransactionsHashes {
+			batch.Delete(append(common.IncludedTxDBPrefix[:], tx.GetBytes()...))
+		}
+	} else {
+		// A rewind may be repairing a locally damaged archive. Without a
+		// readable hash list, collect the inclusion keys for this height.
+		prefix := common.IncludedTxDBPrefix[:]
+		var after []byte
+		for {
+			keys, err := database.MainDB.KeysAfter(prefix, after, 512)
+			if err != nil {
+				return err
+			}
+			if len(keys) == 0 {
+				break
+			}
+			for _, k := range keys {
+				v, err := database.MainDB.Get(k)
+				if err != nil {
+					return err
+				}
+				if bytes.Equal(v, heightBytes) {
+					batch.Delete(k)
+				}
+			}
+			after = keys[len(keys)-1]
 		}
 	}
-	// NOTE: pubkey-registration rollback (QWID-2026-07 annex) is NOT done here
-	// per block — that created one RocksDB iterator per rewound block. The
-	// rewind driver (ResetAccountsAndBlocksSyncLocked) instead calls
-	// UnregisterPubKeysAboveHeight ONCE for the whole rewound range.
-	hb, err := database.MainDB.Get(append(common.BlockByHeightDBPrefix[:], bh...))
-	if err != nil {
-		return err
+	// A bad index may point at another canonical height's intact body.
+	if found && (decodeErr != nil || bl.GetHeader().Height == height) {
+		batch.Delete(body)
 	}
-	err = database.MainDB.Delete(append(common.BlocksDBPrefix[:], hb...))
-	if err != nil {
-		return err
-	}
-	err = database.MainDB.Delete(append(common.BlockByHeightDBPrefix[:], bh...))
-	if err != nil {
-		return err
-	}
-	return nil
+	batch.Delete(index)
+	return database.MainDB.CommitBatch(batch)
 }
 
 func LastHeightStoredInBlocks() (int64, error) {

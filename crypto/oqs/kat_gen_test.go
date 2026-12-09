@@ -90,11 +90,16 @@ func TestGenerateKAT(t *testing.T) {
 			t.Fatalf("%s signed %d bytes, not its fixed %d", name, len(sig), s.Details().MaxLengthSignature)
 		}
 		s.Clean()
+		digest, err := keygenDigest(name)
+		if err != nil {
+			t.Fatal(err)
+		}
 		file.Vectors = append(file.Vectors, katVector{
-			Scheme: name,
-			PubHex: hex.EncodeToString(pub),
-			MsgHex: hex.EncodeToString(msg),
-			SigHex: hex.EncodeToString(sig),
+			KeygenDigest: digest,
+			Scheme:       name,
+			PubHex:       hex.EncodeToString(pub),
+			MsgHex:       hex.EncodeToString(msg),
+			SigHex:       hex.EncodeToString(sig),
 		})
 	}
 	b, err := json.MarshalIndent(file, "", " ")

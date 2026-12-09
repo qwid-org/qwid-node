@@ -14,7 +14,6 @@ require (
 	github.com/davecgh/go-spew v1.1.1
 	github.com/ethereum/go-ethereum v1.15.11
 	github.com/gofrs/flock v0.8.1
-	github.com/google/btree v1.1.3
 	github.com/holiman/uint256 v1.3.2
 	github.com/joho/godotenv v1.5.1
 	github.com/linxGnu/grocksdb v1.10.2

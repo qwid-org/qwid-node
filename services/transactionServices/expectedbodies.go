@@ -43,6 +43,10 @@ var (
 func (s *expectedSet) expect(hashes [][]byte) [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s == liveBodies && liveHeight != common.GetHeight() {
+		clear(s.m)
+		liveHeight = common.GetHeight()
+	}
 	now := expectedBodiesNow()
 	for k, at := range s.m {
 		if now.Sub(at) > expectedBodyForget {
@@ -76,6 +80,10 @@ func (s *expectedSet) lookup(h []byte, consume bool) bool {
 	copy(k[:], h)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s == liveBodies && liveHeight != common.GetHeight() {
+		clear(s.m)
+		return false
+	}
 	at, ok := s.m[k]
 	if !ok {
 		return false
@@ -238,7 +246,29 @@ func ClearExpectedTxBodies() { expectedBodies.clear(); fallbackBodies.clear() }
 func expectLiveBodies(hashes [][]byte) [][]byte { return liveBodies.expect(hashes) }
 func liveExpected(h []byte) bool                { return liveBodies.lookup(h, false) }
 func takeLiveExpected(h []byte) bool            { return liveBodies.lookup(h, true) }
-func clearLiveExpected()                        { liveBodies.clear() }
+
+// candidate and height are protected by liveBodies.mu. Only the currently
+// requested live block may admit unsolicited-pool tx replies via st.
+var liveCandidate common.Hash
+var liveHeight int64
+
+func TrackLiveCandidate(hash common.Hash) {
+	liveBodies.mu.Lock()
+	defer liveBodies.mu.Unlock()
+	if hash != liveCandidate || liveHeight != common.GetHeight() {
+		clear(liveBodies.m)
+	}
+	liveHeight = common.GetHeight()
+	liveCandidate = hash
+}
+func DiscardLiveCandidate(hash common.Hash) {
+	liveBodies.mu.Lock()
+	defer liveBodies.mu.Unlock()
+	if hash == liveCandidate {
+		clear(liveBodies.m)
+	}
+}
+func clearLiveExpected() { liveBodies.clear() }
 
 // TakeExpectedForTest exposes takeExpected to other packages' tests.
 func TakeExpectedForTest(h []byte) bool { return takeExpected(h) }
@@ -380,10 +410,11 @@ func (f *fallbackSet) endUnheld(dropped []endedSlot, now time.Time) {
 type FallbackRefusal int
 
 const (
-	FallbackTaken        FallbackRefusal = iota // the slot serves the header
-	FallbackNotConnected                        // its source holds no sync connection
-	FallbackTooEarly                            // a different header on our unchanged tip within fallbackReplaceInterval
-	FallbackRecordsFull                         // a new source while maxFallbackClocks records stand
+	FallbackTaken         FallbackRefusal = iota // the slot serves the header
+	FallbackNotConnected                         // its source holds no sync connection
+	FallbackTooEarly                             // a different header on our unchanged tip within fallbackReplaceInterval
+	FallbackWindowExpired                        // same header exhausted its retention window
+	FallbackRecordsFull                          // a new source while maxFallbackClocks records stand
 )
 
 func (r FallbackRefusal) String() string {
@@ -394,6 +425,8 @@ func (r FallbackRefusal) String() string {
 		return "no sync connection from its source"
 	case FallbackTooEarly:
 		return "its slot holds another header on our unchanged tip for 15 s"
+	case FallbackWindowExpired:
+		return "the header exhausted its fallback window"
 	case FallbackRecordsFull:
 		return fmt.Sprintf("the fallback record cap (%d source IPs) is full", maxFallbackClocks())
 	}
@@ -433,14 +466,22 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip
 	// our unchanged tip waits fallbackReplaceInterval; a new tip of ours,
 	// or no record (empty slot, or expired), lets it in at once.
 	for p, c := range f.clocks {
-		if _, standing := f.slots[p]; !standing && now.Sub(c.since) >= fallbackReplaceInterval {
+		if _, standing := f.slots[p]; !standing && now.Sub(c.since) >= fallbackReplaceInterval && (!syncPeerConnected(p) || c.tip != tip) {
 			delete(f.clocks, p)
 		}
 	}
 	since := now
 	if c, ok := f.clocks[ip]; ok {
 		switch {
-		case c.header == header:
+		case c.tip == tip && c.header == header && now.Sub(c.since) >= expectedBodyForget:
+			if sl := f.slots[ip]; sl != nil {
+				delete(f.slots, ip)
+				dropped = append(dropped, endedSlot{ip: ip, hashes: sl.list})
+			}
+			f.mu.Unlock()
+			f.endUnheld(dropped, now)
+			return FallbackWindowExpired
+		case c.tip == tip && c.header == header:
 			since = c.since // a renewal: the replacement clock runs on
 		case c.tip == tip && now.Sub(c.since) < fallbackReplaceInterval:
 			// A different header on our unchanged tip, too early: ignored,
@@ -456,7 +497,7 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip
 	}
 	f.clocks[ip] = replaceClock{header: header, tip: tip, since: since}
 	nsl := &fallbackSlot{hashes: make(map[[common.HashLength]byte]struct{}, len(hashes)),
-		list: append([]common.Hash(nil), hashes...), at: now}
+		list: append([]common.Hash(nil), hashes...), at: since}
 	for _, h := range hashes {
 		nsl.hashes[[common.HashLength]byte(h)] = struct{}{}
 	}

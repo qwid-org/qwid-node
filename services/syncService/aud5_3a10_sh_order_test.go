@@ -280,3 +280,27 @@ func TestHeaderRequestEvictionPrefersDisconnected(t *testing.T) {
 		t.Fatalf("stalest connected kept %v, disconnected kept %v, %d peers", stalestKept, idleKept, n)
 	}
 }
+
+func TestSolicitedHeaderIndicesMustBeConsecutive(t *testing.T) {
+	r := syncWiredRun(t, 3)
+	from := common.GetHeight()
+	anchor, err := blocks.LoadBlock(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := requestedPeer
+	headers := append([]blocks.Block{anchor}, r.Above...)
+	for _, indices := range [][]int64{{from, from + 2, from + 1, from + 3}, {from, from + 1, from + 1, from + 3}} {
+		calls := 0
+		original := penalizePeer
+		penalizePeer = func([4]byte) { calls++ }
+		func() {
+			defer func() { penalizePeer = original }()
+			recordHeaderRequest(peer, from, from+3)
+			OnMessage(peer, shMessage(indices, headers))
+		}()
+		if calls != 1 || common.GetHeight() != from {
+			t.Fatalf("indices %v, charges %d, height %d", indices, calls, common.GetHeight())
+		}
+	}
+}

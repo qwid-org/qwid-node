@@ -62,10 +62,7 @@ func newKey(t testing.TB, seed []byte) *Key {
 		t.Fatal(err)
 	}
 	pk.MainAddress = k.Addr
-	if err := blocks.StorePubKey(pk); err != nil {
-		t.Fatal(err)
-	}
-	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
+	if err := blocks.RegisterGenesisKey(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	k.Pub = pk

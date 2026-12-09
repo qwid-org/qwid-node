@@ -51,6 +51,44 @@ func (t *MultiWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
+const maxLogFileBytes = 16 << 20
+
+// MultiWriter serializes writes to this file. Restart the daily log at the
+// size boundary so a later diagnostic is still recorded after a busy period.
+type cappedLog struct {
+	f    *os.File
+	size int64
+}
+
+func newCappedLog(f *os.File) *cappedLog {
+	w := &cappedLog{f: f}
+	if info, err := f.Stat(); err == nil {
+		w.size = info.Size()
+	}
+	return w
+}
+func (w *cappedLog) Write(p []byte) (int, error) {
+	original := len(p)
+	if w.size+int64(original) > maxLogFileBytes {
+		if err := w.f.Truncate(0); err != nil {
+			return 0, err
+		}
+		w.size = 0
+		if original > maxLogFileBytes {
+			p = p[original-maxLogFileBytes:]
+		}
+	}
+	n, err := w.f.Write(p)
+	w.size += int64(n)
+	if err != nil {
+		return n, err
+	}
+	if n != len(p) {
+		return n, io.ErrShortWrite
+	}
+	return original, nil
+}
+
 func InitLogger() {
 	once.Do(func() {
 		// If logging is disabled, use discard writer
@@ -77,7 +115,7 @@ func InitLogger() {
 		mw = &MultiWriter{
 			writers: []io.Writer{
 				os.Stdout,
-				logFile,
+				newCappedLog(logFile),
 			},
 		}
 		// Everything below writes through the async queue, so no log call can
@@ -166,7 +204,7 @@ func rotateLogFile(logsDir string) {
 		return
 	}
 	old := logFile
-	mw.setWriter(1, f) // the old file is closed only once nothing writes to it
+	mw.setWriter(1, newCappedLog(f)) // the old file is closed only once nothing writes to it
 	logFile = f
 	if old != nil {
 		old.Close()

@@ -297,19 +297,20 @@ func TestTopicBudgetWith70StalledConnections(t *testing.T) {
 			check("unicast")
 		}
 	}
-	if want := int(topicByteBudget(topic)/frameLen) - 1; accepted != want {
+	ordinaryBudget := topicByteBudget(topic) - connByteBound(topic)
+	if want := int(ordinaryBudget/frameLen) - 1; accepted != want {
 		t.Fatalf("%d distinct frames accepted after the broadcast, want %d (the budget)", accepted, want)
 	}
 
 	// Fill the budget to the last byte with one more distinct frame.
-	rest := topicByteBudget(topic) - topicQueued(topic)
+	rest := ordinaryBudget - topicQueued(topic)
 	if rest <= smallFrameBytes {
 		t.Fatalf("budget remainder %d", rest)
 	}
 	before0 := droppedFrames.Load()
 	dispatch(topic, unicastMsg(keys[n-1], make([]byte, rest-frameHeaderLen)))
-	if droppedFrames.Load() != before0 || topicQueued(topic) != topicByteBudget(topic) {
-		t.Fatalf("the budget is not full: %d of %d", topicQueued(topic), topicByteBudget(topic))
+	if droppedFrames.Load() != before0 || topicQueued(topic) != ordinaryBudget {
+		t.Fatalf("the budget is not full: %d of %d", topicQueued(topic), ordinaryBudget)
 	}
 
 	// The budget is pinned: a large distinct frame for a healthy peer is

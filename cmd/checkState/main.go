@@ -101,7 +101,9 @@ func main() {
 }
 
 func checkState(b stateDB.Backend, skipJournal bool, depth int) stateDB.CheckResult {
-	return stateDB.CheckStoreWith(b, stateDB.CheckOptions{SkipJournalReplay: skipJournal, JournalDepth: depth, NewNativeChecker: func(h int64, registered func([20]byte) bool) stateDB.NativeChecker {
+	r := stateDB.CheckStoreWith(b, stateDB.CheckOptions{SkipJournalReplay: skipJournal, JournalDepth: depth, NewNativeChecker: func(h int64, registered func([20]byte) bool) stateDB.NativeChecker {
 		return account.NewNativeChecker(h, registered)
 	}})
+	checkArchive(b, &r)
+	return r
 }

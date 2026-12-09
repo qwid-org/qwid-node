@@ -1289,3 +1289,23 @@ func applyAttestationParams(g Genesis) {
 		common.MinStakingForAttester = g.MinStakingForAttester
 	}
 }
+
+// RegisteredKeyOwners returns the bindings created by genesis, using the
+// same derivation and validation as block zero.
+func RegisteredKeyOwners(g Genesis) (map[[common.AddressLength]byte][common.AddressLength]byte, error) {
+	op, stakers, err := deriveGenesisIdentities(g)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[[common.AddressLength]byte][common.AddressLength]byte)
+	add := func(id genesisIdentity) {
+		for _, key := range []common.PubKey{id.first, id.second} {
+			owners[key.Address.ByteValue] = id.address.ByteValue
+		}
+	}
+	add(op)
+	for _, id := range stakers {
+		add(id)
+	}
+	return owners, nil
+}

@@ -125,6 +125,13 @@ func (tp *TransactionPool) sweepReleased(h [common.HashLength]byte, now time.Tim
 	mu := bodyStripe(hb)
 	mu.Lock()
 	defer mu.Unlock()
+	defer func() {
+		if !kept {
+			tp.rwmutex.Lock()
+			tp.releaseFallbackLocked(h)
+			tp.rwmutex.Unlock()
+		}
+	}()
 	// A solicited body inside its window stays released for a later
 	// sweep (AUD-FINAL I2): its block may still be applied.
 	tp.rwmutex.Lock()
@@ -138,15 +145,22 @@ func (tp *TransactionPool) sweepReleased(h [common.HashLength]byte, now time.Tim
 		// body together under the stripe: it is never pooled or included,
 		// and nothing may read it as an ordinary body in between.
 		if _, provisional := tp.provisional[h]; provisional {
+			tp.rwmutex.Unlock()
+			exists, err := database.MainDB.IsKey(append(common.TransactionPoolHashesDBPrefix[:], hb...))
+			if err == nil && exists {
+				err = transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb)
+			}
+			if err != nil {
+				logger.GetLogger().Println("sweep provisional body:", err)
+				tp.rwmutex.Lock()
+				tp.solicited[h] = sb
+				tp.rwmutex.Unlock()
+				return true, false
+			}
+			gone = exists
+			tp.rwmutex.Lock()
 			tp.unmarkLocked(h)
 			tp.rwmutex.Unlock()
-			if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hb) {
-				if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb); err != nil {
-					logger.GetLogger().Println("sweep provisional body:", err)
-				} else {
-					gone = true
-				}
-			}
 			return false, gone
 		}
 	}
@@ -166,10 +180,17 @@ func (tp *TransactionPool) sweepReleased(h [common.HashLength]byte, now time.Tim
 	}
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
-	if _, pooled := tp.transactions[h]; !pooled &&
-		transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hb) {
+	if _, pooled := tp.transactions[h]; pooled {
+		return false, false
+	}
+	exists, err := database.MainDB.IsKey(append(common.TransactionPoolHashesDBPrefix[:], hb...))
+	if err != nil {
+		return true, false
+	}
+	if exists {
 		if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb); err != nil {
 			logger.GetLogger().Println("sweep released pool body:", err)
+			return true, false
 		} else {
 			gone = true
 		}
@@ -324,41 +345,82 @@ type solicitedBody struct {
 	fromSlot        bool
 }
 
-// Bound of the solicited (and so of the released) bookkeeping, stage 2C
-// task 9: an entry exists only for a body stored against an expectation -
-// the verified run's (capped at common.MaxBatchBodies()), a live block's st
-// request (capped alike), or one source IP's fallback slot (one header, at
-// most MaxTransactionsPerBlock hashes, at a time). It leaves when its block
-// is applied (ForgetSolicitedBodies) or at the first sweep after its window:
-// at most common.MaxSolicitedBodyLifetime after it was first stored (the
-// lifetime counts from the first store; renewals do not extend it), and for a
-// body only a replaced slot held, at the first sweep after the replacement.
-// Sweeps run after every applied block outside a batch and, in the sync
-// loop, at least every PeriodicSweepInterval. Per source IP the slot holds
-// one live header (5000 bodies) plus the headers it replaced since the last
-// sweep. A slot takes a DIFFERENT header at once only after our tip moved,
-// otherwise at most once per 15 s (transactionServices'
-// fallbackReplaceInterval, fix round 3); every tip move comes with a sweep
-// (after the block, or at the end of its batch), so between two sweeps the
-// tip stands still and the slot takes at most 1 + 60 s / 15 s = 5 headers.
-// That is at most 6 x 5000 = 30,000 bodies per IP (the live header and the
-// 5 taken), the replaced ones gone at the next sweep. The 15 s record is
-// the source IP's and outlives its slot, so a reconnect does not reset it
-// (fix round 4). Globally, whatever the churn of source IPs (final fix
-// wave, task 9): every header a slot takes needs the source's record, a
-// record takes a different header at most once per 15 s, and at most
-// maxFallbackClocks() = 4 x (MaxInboundConnectionsPerTopic +
-// MaxPeersConnected) records stand, plus E for the sources the operator
-// chose, exempt from the cap: the source IPs we held an outbound sync
-// connection to within a record's lifetime (15 s), WHITELIST_IP addresses
-// and CLI peers.
-// So between two sweeps at most
-//
-//	(2 + PeriodicSweepInterval/15 s) x MaxTransactionsPerBlock x (maxFallbackClocks() + E)
-//
-// fallback bodies are stored: 6 x 5000 x 280 = 8,400,000 with E = 0. In
-// bytes that is bounded by those sources' delivery bandwidth over the
-// interval; there is no per-body size cap at decode.
+// A fallback source may retain one maximum sync frame of canonical body data.
+const fallbackSourceBytes = 16 << 20
+const fallbackTotalBytes = 8 * fallbackSourceBytes
+
+type fallbackCharge struct {
+	source [4]byte
+	bytes  int
+}
+
+func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
+	c, ok := tp.fallbackCharges[h]
+	if !ok {
+		return
+	}
+	tp.fallbackTotal -= c.bytes
+	tp.fallbackBySource[c.source] -= c.bytes
+	if tp.fallbackBySource[c.source] == 0 {
+		delete(tp.fallbackBySource, c.source)
+	}
+	delete(tp.fallbackCharges, h)
+}
+
+// setFallbackSizeLocked adjusts the reservation for a body, including a
+// verified replacement whose signature has a different encoded length.
+func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, source [4]byte, size int) bool {
+	old := tp.fallbackCharges[h]
+	if old.bytes > 0 {
+		source = old.source
+	}
+	delta := size - old.bytes
+	if tp.fallbackTotal+delta > fallbackTotalBytes || tp.fallbackBySource[source]+delta > fallbackSourceBytes {
+		return false
+	}
+	tp.fallbackCharges[h] = fallbackCharge{source, size}
+	tp.fallbackTotal += delta
+	tp.fallbackBySource[source] += delta
+	return true
+}
+
+// StoreFallbackBody reserves before I/O, under the same body stripe used by the
+// sweeper. A failed or duplicate write returns its reservation.
+func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transaction, source [4]byte, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
+	h := [common.HashLength]byte(t.Hash)
+	mu := bodyStripe(h[:])
+	mu.Lock()
+	defer mu.Unlock()
+	for _, prefix := range [][2]byte{common.TransactionDBPrefix, common.TransactionPoolHashesDBPrefix} {
+		exists, err := database.MainDB.IsKey(append(prefix[:], h[:]...))
+		if err != nil || exists {
+			return false, false, err
+		}
+	}
+	size := len(t.GetBytes())
+	tp.rwmutex.Lock()
+	if !tp.setFallbackSizeLocked(h, source, size) {
+		tp.rwmutex.Unlock()
+		return false, true, nil
+	}
+	tp.rwmutex.Unlock()
+	var stored, full bool
+	var err error
+	if verified {
+		err = tp.storeVerifiedBodyLocked(t)
+		stored = err == nil
+	} else {
+		stored, full, err = tp.storeProvisionalBodyLocked(t, origin, slotLimit)
+	}
+	if !stored {
+		tp.rwmutex.Lock()
+		tp.releaseFallbackLocked(h)
+		tp.rwmutex.Unlock()
+		return false, full, err
+	}
+	tp.KeepSlotSolicitedBody(h[:], now, source)
+	return true, false, nil
+}
 
 // KeepSolicitedBody records a body this node stored because a block it is
 // applying or fetching lacked it - the verified run's bx answer or a live
@@ -400,7 +462,9 @@ func (tp *TransactionPool) keepSolicited(hash []byte, now time.Time, slot [4]byt
 		// provisional, moves to the run share when it has room.
 		tp.takeOverLocked(h)
 	}
-	sb.until = minTime(now.Add(common.SolicitedBodyWindow), sb.deadline)
+	if !ok || !fromSlot {
+		sb.until = minTime(now.Add(common.SolicitedBodyWindow), sb.deadline)
+	}
 	tp.solicited[h] = sb
 	tp.released[h] = struct{}{} // past the cap too: bounded as said above
 }
@@ -432,7 +496,7 @@ func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.T
 	for _, hs := range hashes {
 		h := [common.HashLength]byte(hs)
 		sb, ok := tp.solicited[h]
-		if !ok {
+		if !ok || (sb.fromSlot && !byRun) {
 			continue
 		}
 		if u := minTime(until, sb.deadline); sb.until.Before(u) {
@@ -478,6 +542,7 @@ func (tp *TransactionPool) ForgetSolicitedBodies(hashes []common.Hash) {
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
 	for _, hs := range hashes {
+		tp.releaseFallbackLocked([common.HashLength]byte(hs))
 		delete(tp.solicited, [common.HashLength]byte(hs))
 		tp.unmarkLocked([common.HashLength]byte(hs))
 	}
@@ -718,10 +783,14 @@ func (tp *TransactionPool) StoreProvisionalBody(t transactionsDefinition.Transac
 	if tp.typePool != 0 || len(hash) != common.HashLength {
 		return false, true, nil
 	}
-	h := [common.HashLength]byte(hash)
 	mu := bodyStripe(hash)
 	mu.Lock()
 	defer mu.Unlock()
+	return tp.storeProvisionalBodyLocked(t, origin, slotLimit)
+}
+func (tp *TransactionPool) storeProvisionalBodyLocked(t transactionsDefinition.Transaction, origin ProvisionalOrigin, slotLimit int) (bool, bool, error) {
+	hash := t.Hash.GetBytes()
+	h := [common.HashLength]byte(hash)
 	// Nor for a confirmed transaction: block commit moves the body D0 -> TT
 	// and only then forgets the mark (ForgetSolicitedBodies), so a copy
 	// stored in between would stay in D0, unmarked and unverified.
@@ -813,6 +882,30 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 	mu := bodyStripe(hash)
 	mu.Lock()
 	defer mu.Unlock()
+	h := [common.HashLength]byte(t.Hash)
+	tp.rwmutex.Lock()
+	charge, charged := tp.fallbackCharges[h]
+	if charged && !tp.setFallbackSizeLocked(h, charge.source, max(charge.bytes, len(t.GetBytes()))) {
+		tp.rwmutex.Unlock()
+		return errors.New("fallback body exceeds the retention budget")
+	}
+	tp.rwmutex.Unlock()
+	err := tp.storeVerifiedBodyLocked(t)
+	if charged {
+		size := charge.bytes
+		if err == nil {
+			size = len(t.GetBytes())
+		}
+		tp.rwmutex.Lock()
+		if _, ok := tp.fallbackCharges[h]; ok {
+			tp.setFallbackSizeLocked(h, charge.source, size)
+		}
+		tp.rwmutex.Unlock()
+	}
+	return err
+}
+func (tp *TransactionPool) storeVerifiedBodyLocked(t transactionsDefinition.Transaction) error {
+	hash := t.Hash.GetBytes()
 	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
 		return err
 	}

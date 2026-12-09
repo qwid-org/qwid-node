@@ -117,11 +117,7 @@ func SetKnownAnswerFatalForTest(f func(error)) (restore func()) {
 // prechecked (CheckBaseBlock) under block k's new scheme before block k is
 // applied and that scheme checked here - a verdict on k+1 made by a liboqs
 // whose answer for the new scheme is not yet known; the check at block k's
-// application then stops the node. That stop comes after block k's TT/IX
-// commit batch (its transactions marked confirmed and included) and before
-// block k and its persist point are stored: the next start continues from
-// the last persist point and undoes every key-registry record above it
-// (services.undoRegistryAbove) - and stops again on the same liboqs.
+// application stops the node before its first persistent write.
 func EnsureSchemesKnownAnswers(schemes ...string) error {
 	if err := schemeKnownAnswers(schemes...); err != nil {
 		knownAnswerFatal(err)
@@ -142,8 +138,7 @@ func EnsureSchemesKnownAnswers(schemes ...string) error {
 // one (pubkeys.RetiredSchemeNamesAsOf): an address reveal verifies under a
 // retired scheme and the fork gate under the schemes of an older block, both
 // verdicts. Each was checked when it was in force or at start-up, so the
-// memo answers them; a failed read of the registry here (after the block's
-// commit) is only logged - the schemes this block installs and replaces are
+// memo answers them; a failed read of the retired registry is logged - the schemes this block installs and replaces are
 // still checked.
 func installedSchemesKnownAnswers(block, lastBlock Block) error {
 	var names, replaced []string

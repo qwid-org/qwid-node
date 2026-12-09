@@ -328,10 +328,54 @@ func checkMainChain() (int64, error) {
 // wallet, the pools, the services). A failure stops start-up: the node
 // never runs on a registry it could not clean.
 func undoRegistryAbove(height int64) error {
-	if err := blocks.UnregisterPubKeysAboveStart(height); err != nil {
-		return fmt.Errorf("%w %d: %v", errRegistryRollback, height, err)
+	if err := reconcileLegacyKeys(height); err != nil {
+		return fmt.Errorf("%w: reconciling legacy registrations: %w", errRegistryRollback, err)
 	}
-	return nil
+	// Older nodes wrote IX before storing the block. New writers commit them together.
+	marker := []byte("PJ/I1")
+	if v, found, err := database.MainDB.GetOptional(marker); err != nil {
+		return fmt.Errorf("%w: reading IX migration: %w", errRegistryRollback, err)
+	} else if found {
+		if len(v) != 1 || v[0] != 1 {
+			return fmt.Errorf("%w: invalid IX migration marker", errRegistryRollback)
+		}
+		return nil
+	}
+	prefix := common.IncludedTxDBPrefix[:]
+	var after []byte
+	for {
+		keys, err := database.MainDB.KeysAfter(prefix, after, 512)
+		if err != nil {
+			return fmt.Errorf("%w: scanning IX: %w", errRegistryRollback, err)
+		}
+		if len(keys) == 0 {
+			if err := database.MainDB.Put(marker, []byte{1}); err != nil {
+				return fmt.Errorf("%w: completing IX migration: %w", errRegistryRollback, err)
+			}
+			return nil
+		}
+		var stale [][]byte
+		for _, k := range keys {
+			value, found, err := database.MainDB.GetOptional(k)
+			if err != nil {
+				return fmt.Errorf("%w: reading IX: %w", errRegistryRollback, err)
+			}
+			if !found || len(k) != len(prefix)+common.HashLength || len(value) != 8 || common.GetInt64FromByte(value) < 0 {
+				return fmt.Errorf("%w: malformed IX %x", errRegistryRollback, k)
+			}
+			if common.GetInt64FromByte(value) > height {
+				stale = append(stale, k)
+			}
+		}
+		batch := database.NewBatch()
+		for _, k := range stale {
+			batch.Delete(k)
+		}
+		if err := database.MainDB.CommitBatch(batch); err != nil {
+			return fmt.Errorf("%w: pruning IX: %w", errRegistryRollback, err)
+		}
+		after = keys[len(keys)-1]
+	}
 }
 
 // installTipSchemes installs the signature schemes of the stored block at

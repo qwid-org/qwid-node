@@ -112,3 +112,15 @@ func TestEcrecoverCallFails(t *testing.T) {
 		t.Fatalf("the call took %v gas, want 10,120 (the forwarded 10,000 consumed)", g)
 	}
 }
+
+func TestCallRequiresTransferableBalance(t *testing.T) {
+	evm, _ := eip3860EVM(t)
+	evm.Context.CanTransfer = func(StateDB, common.Address, *big.Int) bool { return false }
+	evm.Context.Transfer = func(StateDB, common.Address, common.Address, *big.Int) {
+		t.Fatal("transfer after refused balance check")
+	}
+	_, left, err := evm.Call(AccountRef(common.Address{}), common.Address{}, nil, 50_000, big.NewInt(1))
+	if err != ErrInsufficientBalance || left != 50_000 {
+		t.Fatalf("gas %d, error %v", left, err)
+	}
+}

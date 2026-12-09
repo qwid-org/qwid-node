@@ -1,6 +1,10 @@
 package common
 
-import "testing"
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
 
 // Wallets do not read the genesis, so they cannot tell whether attestations
 // are on: they let an operator stake down to the attester minimum and leave
@@ -72,5 +76,21 @@ func TestChainParams24Bytes(t *testing.T) {
 	}
 	if AttestationSlots != 1 || AttestationProducerPerMille != 2 || MinStakingForAttester != 3 {
 		t.Fatal("a refused answer changed the chain parameters")
+	}
+}
+
+func TestDefaultLargeSyncRequiresPeerQuorum(t *testing.T) {
+	if os.Getenv("MIN_PEERS_FOR_LARGE_SYNC") != "" {
+		// An explicitly empty environment value takes precedence over .env.
+		// Re-run package initialization so even configured CI runs exercise the default.
+		t.Setenv("MIN_PEERS_FOR_LARGE_SYNC", "")
+		out, err := exec.Command(os.Args[0], "-test.run=^TestDefaultLargeSyncRequiresPeerQuorum$").CombinedOutput()
+		if err != nil {
+			t.Fatalf("default configuration: %s (%v)", out, err)
+		}
+		return
+	}
+	if MinPeersForLargeSync != 3 {
+		t.Fatalf("default large-sync quorum is %d", MinPeersForLargeSync)
 	}
 }

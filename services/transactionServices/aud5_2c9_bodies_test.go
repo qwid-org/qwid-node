@@ -593,3 +593,82 @@ func TestFallbackRecordCapFollowsMaxPeersConnected(t *testing.T) {
 		t.Fatalf("cap %d, want %d", got, want)
 	}
 }
+
+func TestLiveExpectationsFollowCandidateAndTip(t *testing.T) {
+	clearLiveExpected()
+	oldHeight := common.GetHeight()
+	t.Cleanup(func() { clearLiveExpected(); common.SetHeight(oldHeight) })
+	a, b := common.Hash{1}, common.Hash{2}
+	TrackLiveCandidate(a)
+	expectLiveBodies([][]byte{a[:]})
+	TrackLiveCandidate(b)
+	expectLiveBodies([][]byte{b[:]})
+	if liveExpected(a[:]) || !liveExpected(b[:]) {
+		t.Fatal("superseded candidate retained")
+	}
+	DiscardLiveCandidate(a)
+	if !liveExpected(b[:]) {
+		t.Fatal("unrelated refusal removed current request")
+	}
+	common.SetHeight(oldHeight + 1)
+	if liveExpected(b[:]) {
+		t.Fatal("old height retained")
+	}
+}
+
+func TestFallbackWindowEndsOnUnchangedHeader(t *testing.T) {
+	ip := [4]byte{127, 0, 0, 42}
+	withConnectedPeers(t, map[[4]byte]bool{ip: true})
+	now := withBodyClocks(t)
+	hashes := []common.Hash{{1}}
+	head := slotHeader(hashes)
+	tip := tipAt(60)
+	if !ExpectFallbackBodies(ip, head, tip, hashes) {
+		t.Fatal("first request refused")
+	}
+	*now = now.Add(expectedBodyForget / 2)
+	if !ExpectFallbackBodies(ip, head, tip, hashes) {
+		t.Fatal("slot lost in its window")
+	}
+	*now = now.Add(expectedBodyForget/2 + time.Second)
+	if BodyExpected(hashes[0][:]) || RegisterFallbackBodies(ip, head, tip, hashes) != FallbackWindowExpired {
+		t.Fatal("unchanged header renewed an expired slot")
+	}
+	if !ExpectFallbackBodies(ip, head, tipAt(61), hashes) {
+		t.Fatal("progress did not open a new window")
+	}
+}
+
+func TestFallbackRetentionAcrossThirtyMinutes(t *testing.T) {
+	signer := admitSender(t, 1_000_000_000_000)
+	now := withBodyClocks(t)
+	connected := map[[4]byte]bool{}
+	withConnectedPeers(t, connected)
+	var bodies []transactionsDefinition.Transaction
+	for i := 1; i <= 4; i++ {
+		tx := signer.signed(t, pricedTransfer(signer, 1, int64(i)))
+		tx.OutputLogs = make([]byte, 1<<20)
+		bodies = append(bodies, tx)
+		connected[[4]byte{127, 0, 0, byte(i)}] = true
+	}
+	for minute := 0; minute <= 30; minute++ {
+		for i, tx := range bodies {
+			ip := [4]byte{127, 0, 0, byte(i + 1)}
+			list := []common.Hash{tx.Hash}
+			RegisterFallbackBodies(ip, slotHeader(list), tipAt(60), list)
+			OnMessage(ip, bxMessage(tx))
+		}
+		transactionsPool.PoolsTx.SweepReleasedBodies()
+		for _, tx := range bodies {
+			stored, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], tx.Hash[:])
+			if minute < 10 {
+				if err != nil || len(stored.OutputLogs) != 0 {
+					t.Fatalf("minute %d: stored body or log retention: %v", minute, err)
+				}
+			} else if inD0(tx.Hash[:]) {
+				t.Fatalf("minute %d: expired body retained", minute)
+			}
+		}
+		*now = now.Add(time.Minute)
+	}
+}

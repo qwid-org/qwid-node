@@ -701,6 +701,8 @@ func (fa *frameAssembler) push(r []byte) (payloads [][]byte, violation bool) {
 		rest := fa.buf[off:]
 		if len(rest) == 0 {
 			fa.buf = nil // do not pin a large buffer behind an idle connection
+		} else if cap(fa.buf) > 64<<10 {
+			fa.buf = bytes.Clone(rest)
 		} else {
 			fa.buf = append(fa.buf[:0], rest...)
 		}
