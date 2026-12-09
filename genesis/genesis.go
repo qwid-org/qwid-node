@@ -1056,24 +1056,24 @@ func InitGenesis(processTransactions bool) {
 		merkleTrie, err := blocks.CheckBaseBlock(genesisBlock, genesisBlock, false)
 		defer merkleTrie.Destroy()
 		if err != nil {
-			logger.GetLogger().Fatalf(err.Error())
+			logger.GetLogger().Fatal(err)
 			return
 		}
 		err = merkleTrie.StoreTree(0)
 		if err != nil {
-			logger.GetLogger().Fatalf(err.Error())
+			logger.GetLogger().Fatal(err)
 			return
 		}
 		hashes := genesisBlock.TransactionsHashes
 		for _, h := range hashes {
 			tx, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h.GetBytes())
 			if err != nil {
-				logger.GetLogger().Fatalf(err.Error())
+				logger.GetLogger().Fatal(err)
 				return
 			}
 			err = tx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
 			if err != nil {
-				logger.GetLogger().Fatalf(err.Error())
+				logger.GetLogger().Fatal(err)
 				return
 			}
 

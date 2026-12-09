@@ -2,10 +2,8 @@
 
 ![CI](https://github.com/qwid-org/qwid-node/actions/workflows/ci.yml/badge.svg)
 
-Works for Ubuntu 24.04 and Go 1.26.11. The build toolchain is pinned in `go.mod`
-(`toolchain go1.26.11`; the language floor stays at 1.23.6), so with the default
-`GOTOOLCHAIN=auto` any installed Go ≥ 1.23.6 fetches 1.26.11 automatically when
-building.
+Builds on Ubuntu 24.04 use Go 1.26.11. The module requires Go 1.26.0 or later.
+With `GOTOOLCHAIN=auto`, Go selects the toolchain pinned in `go.mod` when needed.
 
 Only one network interface should be with external public IP
 

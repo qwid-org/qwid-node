@@ -18,7 +18,7 @@ func TestTokenInfoJSONRoundTripsInvalidUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out != in {
-		t.Fatalf("round trip changed the token: %q -> %q", in, out)
+		t.Fatalf("round trip changed the token: %#v -> %#v", in, out)
 	}
 	m := map[string]TokenInfo{"x": in}
 	b, err = json.Marshal(m)
@@ -27,7 +27,7 @@ func TestTokenInfoJSONRoundTripsInvalidUTF8(t *testing.T) {
 	}
 	var m2 map[string]TokenInfo
 	if err := json.Unmarshal(b, &m2); err != nil || m2["x"] != in {
-		t.Fatalf("map round trip: %v %q", err, m2["x"])
+		t.Fatalf("map round trip: %v %#v", err, m2["x"])
 	}
 }
 
