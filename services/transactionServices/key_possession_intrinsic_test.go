@@ -56,6 +56,13 @@ func TestBadProofIsIntrinsic(t *testing.T) {
 			t.Errorf("a vouched registration with %s is not an intrinsic failure", name)
 		}
 	}
+	tx := vouched(proofBy(x, admitAddr(0x51)), 3)
+	wasSyncing := common.IsSyncing.Swap(true)
+	defer common.IsSyncing.Store(wasSyncing)
+	if intrinsicVerifyFailure(tx) || intrinsicBodyFailure(tx) {
+		t.Fatal("scheme-dependent refusal attributed during sync")
+	}
+
 }
 
 // Without the ChainTag no proof of possession can be judged: the message it

@@ -98,29 +98,11 @@ func TestQWID35_DuplicateAndOvercountBlockTxHashesRejected(t *testing.T) {
 // (b) reject a normal-sized full block. This exercises the per-transaction
 // bound the block loop applies to every addend regardless of exemption.
 func TestQWID38_BlockGasSumIsOverflowSafe(t *testing.T) {
-	// The invariant the block loop must enforce: any single declared GasUsage
-	// above MaxGasUsage is rejected, so the running sum can never wrap.
-	// Simulate the loop's per-addend guard.
-	addends := []int64{30000, common.MaxGasUsage, 9223372036854775807 /* MaxInt64 */}
-	var total int64
-	rejected := false
-	for _, g := range addends {
-		if g > common.MaxGasUsage {
-			rejected = true
-			break // the block loop returns an error here
+	for _, gas := range []int64{common.MaxGasUsage + 1, math.MaxInt64} {
+		total, err := addBlockGas(30000, gas, 10, common.Hash{})
+		if err == nil || total != 30000 {
+			t.Fatalf("gas %d changed the total to %d: %v", gas, total, err)
 		}
-		total += g
-		if total > common.MaxGasUsage {
-			rejected = true
-			break
-		}
-	}
-	if !rejected {
-		t.Fatal("a MaxInt64 gas addend was not rejected before summing — totalGas would wrap negative " +
-			"and disable the block gas cap (QWID-2026-38(b))")
-	}
-	if total < 0 {
-		t.Fatal("cumulative gas wrapped negative (QWID-2026-38(b))")
 	}
 }
 

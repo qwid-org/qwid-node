@@ -124,7 +124,7 @@ func TestSecondOpeningWithTheSameKeyWaits(t *testing.T) {
 func TestSecondOpeningWithTheOtherKeyLeavesThePool(t *testing.T) {
 	o := newOpeningIdentity(t)
 	first := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
-	second := o.opening(t, o.k2, false, o.k1.addr, nil, 2)
+	second := o.partnerOpening(t, false, 2)
 	if !verifyNow(first) || !verifyNow(second) {
 		t.Fatal("setup: each opening alone must verify")
 	}
@@ -159,8 +159,8 @@ func TestSecondOpeningWithThePausedKeyLeavesThePool(t *testing.T) {
 	if !common.IsPaused2() {
 		t.Skip("setup: the test assumes the secondary slot is paused")
 	}
-	first := o.opening(t, o.k2, false, o.k1.addr, nil, 1)
-	second := o.opening(t, o.k2, false, o.k1.addr, nil, 2)
+	first := o.partnerOpening(t, false, 1)
+	second := o.partnerOpening(t, false, 2)
 	if !verifyNow(first) || !verifyNow(second) {
 		t.Fatal("setup: each opening alone must verify")
 	}
@@ -196,7 +196,7 @@ func TestOpeningHeldBackByTheKeyRuleDoesNotBlockTheOther(t *testing.T) {
 	fund(squatter.addr)
 	squat := vouchedBy(t, squatter.addr, o.k1, true, squatter, true)
 	withK1 := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
-	withK2 := o.opening(t, o.k2, false, o.k1.addr, nil, 2)
+	withK2 := o.partnerOpening(t, false, 2)
 	account.SetBalance(withK1.TxParam.Sender.ByteValue, 1_000_000_000)
 	for _, tx := range []transactionsDefinition.Transaction{squat, withK1, withK2} {
 		if !verifyNow(tx) {

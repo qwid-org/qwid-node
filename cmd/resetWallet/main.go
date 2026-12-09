@@ -74,6 +74,7 @@ import (
 )
 
 func main() {
+	oqs.RequireLibraryVersion()
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
@@ -207,6 +208,9 @@ func completeArgs(walletNumber uint8, args []string) (dir, sig1, sig2 string, er
 // (wallet.CompleteIdentityKeys): from the phrase when the file has one,
 // otherwise a random key only after the operator types the confirmation.
 func complete(out io.Writer, in *bufio.Reader, password func() ([]byte, error), dir string, walletNumber uint8, sigName, sigName2 string) error {
+	if err := oqs.CheckSchemes(out, sigName, sigName2); err != nil {
+		return err
+	}
 	path := walletFileIn(dir, walletNumber)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -384,6 +388,9 @@ func rewrite(mode string, walletNumber uint8, sigName, sigName2 string) error {
 }
 
 func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, error), mode, dir string, walletNumber uint8, sigName, sigName2 string) error {
+	if err := oqs.CheckSchemes(out, sigName, sigName2); err != nil {
+		return err
+	}
 	for _, n := range []string{sigName, sigName2} {
 		if _, err := oqs.PubKeyLength(n); err != nil {
 			return fmt.Errorf("%q is not a signature scheme this build knows: %v", n, err)

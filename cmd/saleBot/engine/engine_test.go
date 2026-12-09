@@ -22,6 +22,7 @@ import (
 // ---- fakes ----
 
 type fakeChain struct {
+	intents   map[uint64][32]byte
 	purchases []eth.Purchase
 	finalized uint64
 	status    map[uint64]uint8
@@ -37,7 +38,7 @@ type fakeChain struct {
 }
 
 func newChain() *fakeChain {
-	return &fakeChain{finalized: 10, status: map[uint64]uint8{}, confirmed: map[uint64][32]byte{}, now: 10_000_000}
+	return &fakeChain{intents: map[uint64][32]byte{}, finalized: 10, status: map[uint64]uint8{}, confirmed: map[uint64][32]byte{}, now: 10_000_000}
 }
 
 // add puts p in the next block and finalizes it.
@@ -74,7 +75,8 @@ func (c *fakeChain) FinalizedStatus(id uint64) (uint8, error) {
 }
 func (c *fakeChain) Now() (int64, error) { return c.now, nil }
 
-func (c *fakeChain) Accept(id uint64) error {
+func (c *fakeChain) FinalizedIntent(id uint64) ([32]byte, error) { return c.intents[id], nil }
+func (c *fakeChain) Accept(id uint64, intent [32]byte) error {
 	if c.acceptErr != nil {
 		return c.acceptErr
 	}
@@ -83,6 +85,7 @@ func (c *fakeChain) Accept(id uint64) error {
 	}
 	c.accepted = append(c.accepted, id)
 	c.status[id] = eth.StatusAccepted
+	c.intents[id] = intent
 	if c.acceptPanic {
 		panic("crash after accept() was mined")
 	}
@@ -1378,5 +1381,61 @@ func TestFourteenDayWithdrawalBoundary(t *testing.T) {
 	h.step()
 	if h.b.calls != 0 {
 		t.Fatal("new delivery after refund deadline")
+	}
+}
+
+func TestSettledRefundSurvivesRestart(t *testing.T) {
+	h := newHarness(t)
+	for _, id := range []uint64{1, 2} {
+		h.purchase(id, 500*1e8)
+	}
+	h.step()
+	h.step()
+	first := h.rec(1)
+	for _, id := range []uint64{1, 2} {
+		h.q.loc[h.rec(id).QwidTxHash] = qwid.LocSettled
+	}
+	h.q.height = 50 + qwid.EscrowDelayBlocks
+	h.step()
+	h.chain.status[1] = eth.StatusRefunded
+	h.q.height += 6
+	h.step()
+	h.reopen()
+	h.step()
+	r := h.rec(1)
+	if r.State != store.StateHalted || r.QwidTxHash != first.QwidTxHash || r.Note == "" || h.al.count("payment refunded after native delivery settled") != 1 {
+		t.Fatalf("refund record %+v alerts %v", r, h.al.msgs)
+	}
+	if h.rec(2).State != store.StateConfirmed || len(h.chain.confirmed) != 1 || h.b.calls != 2 {
+		t.Fatal("restart or refunded order disrupted the other delivery")
+	}
+}
+
+func TestOtherFinalizedAcceptanceParksOrderBeforeSigning(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.chain.intents[1] = [32]byte{0x42}
+	h.reopen()
+	h.step()
+	if h.rec(1).State != store.StateForeign || h.b.calls != 0 || len(h.q.broadcasts) != 0 {
+		t.Fatal("delivered against another bot's acceptance")
+	}
+}
+
+func TestWitnessOutageStopsBroadcastAndResumesSameDelivery(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	signed := h.rec(1)
+	h.e.cfg.CheckDelivery = func(store.Record) error { return errors.New("witness offline") }
+	if h.e.Step() == nil || len(h.q.broadcasts) != 1 {
+		t.Fatal("signed delivery rebroadcast during witness outage")
+	}
+	h.e.cfg.CheckDelivery = nil
+	h.step()
+	if h.b.calls != 1 || len(h.q.broadcasts) != 2 || !bytes.Equal(h.q.broadcasts[1], signed.QwidTxBytes) {
+		t.Fatal("restart of broadcast did not preserve the signed delivery")
 	}
 }

@@ -241,8 +241,8 @@ func TestVoidLocksConservesSupply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(touched) != 2 || touched[0] != 7 || touched[1] != 9 {
-		t.Fatalf("touched %v, want [7 9]", touched)
+	if len(touched) != 1 || touched[0] != 9 {
+		t.Fatalf("touched %v, want [9] after the released lock on 7 was pruned", touched)
 	}
 	if after := supplyHeld(); after != before {
 		t.Fatalf("supply %d after the void, %d before", after, before)

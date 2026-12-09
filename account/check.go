@@ -50,7 +50,7 @@ func recordError(typ byte, key []byte, err error) error {
 
 var nativeKeySizes = map[byte]int{
 	TypeAccount: 20, TypeRecoveryBind: 32, TypeDelegated: 1, TypeStakingEntry: 21, TypeDexPool: 20, TypeDexShare: 40, TypeSupplyTotals: 0, TypeSchemeBreaks: 0, TypeHistoryCounters: 20,
-	TypePolicyDueIndex: 28, TypeBindExpiryIndex: 40, TypeYoungLockIndex: 29, TypeOperatorCandidateIndex: 37, TypePacingExpiryIndex: 29,
+	TypePolicyDueIndex: 28, TypeBindExpiryIndex: 40, TypeYoungLockIndex: 29, TypeOperatorCandidateIndex: 37, TypePacingExpiryIndex: 29, TypeLockExpiryIndex: 29,
 }
 
 func auditAdd(dst *int64, value int64) error {
@@ -213,6 +213,9 @@ func (c *NativeChecker) addEntry(id int, e StakingEntry) error {
 	}
 	if e.Stake == 0 && e.Rewards == 0 && len(e.Locks) == 0 && e.LastStakeHeight > 0 {
 		c.indexes[indexID(TypePacingExpiryIndex, KeyPacingExpiry(e.LastStakeHeight, id, e.Staker))] = true
+	}
+	if due, ok := earliestLockExpiry(e); ok {
+		c.indexes[indexID(TypeLockExpiryIndex, KeyYoungLock(due, id, e.Staker))] = true
 	}
 	for _, l := range e.Locks {
 		if l.Slots != 0 && l.InitBlock > c.height-common.RecoveryCommitMaturityBlocks {

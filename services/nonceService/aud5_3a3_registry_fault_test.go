@@ -62,6 +62,10 @@ func wiredNode(t *testing.T) (*wiredchain.Chain, *int) {
 	oracles.DropSubmissionsAbove(tip)
 	oracles.DropAttestationsAbove(tip)
 	t.Cleanup(func() { oracles.DropSubmissionsAbove(tip); oracles.DropAttestationsAbove(tip) })
+	// Each fixture installs a fresh database and local state, including
+	// fixtures with the same synthetic parent hash.
+	clear(refusalCooldown)
+	t.Cleanup(func() { clear(refusalCooldown) })
 	resetSeenNonces()
 	t.Cleanup(resetSeenNonces)
 	if statistics.GetStatsManager() == nil {

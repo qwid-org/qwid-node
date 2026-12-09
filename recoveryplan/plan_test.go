@@ -303,3 +303,28 @@ func TestAddressOpeningPlanOfAMixedSchemeAddressSignsWithTheRetiredKey(t *testin
 		}
 	}
 }
+
+func TestAfterSpareReplacementAndPrimaryPause(t *testing.T) {
+	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+	w.SetPassword("recovery-test")
+	defer w.Wipe()
+	if err := w.GenerateIdentityAccounts(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.EnableFileRecovery(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := w.RecoveryCommitmentAddress(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := wallet.RegisteredKeys{AnyPrimary: true, AnySecondary: true, RecoveryCommit: c}
+	p, err := Make(&w, keys, true, nil)
+	if err != nil || p.SlotPrimary || p.NewKey.Address != w.Account2.PublicKey.Address {
+		t.Fatalf("live spare recovery: %v", err)
+	}
+	keys.RecoveryCommit = common.Address{}
+	if _, err := Make(&w, keys, true, nil); err == nil {
+		t.Fatal("recovery without a prior commitment")
+	}
+}

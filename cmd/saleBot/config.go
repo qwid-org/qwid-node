@@ -29,18 +29,19 @@ const hotEscrowDelay = qwid.EscrowDelayBlocks
 // environment as SALEBOT_<NAME> (upper case, '-' -> '_'); a flag on the command
 // line wins over the environment.
 type config struct {
-	EthRPC        string
-	Contract      ethcommon.Address
-	ConfirmerKey  string // path of the confirmer's hex private key, mode 0600 or 0400
-	Node          string // QWID node IP (wallet RPC, port 19009)
-	Wallet        uint8  // QWID wallet number of the hot sale account
-	Store         string
-	Poll          time.Duration
-	AcceptMargin  time.Duration
-	Confirmations int64
-	DeliveryFee   int64 // base units reserved per outstanding delivery
-	StartBlock    uint64
-	BlockRange    uint64
+	WitnessRPC, DeploymentFile string
+	EthRPC                     string
+	Contract                   ethcommon.Address
+	ConfirmerKey               string // path of the confirmer's hex private key, mode 0600 or 0400
+	Node                       string // QWID node IP (wallet RPC, port 19009)
+	Wallet                     uint8  // QWID wallet number of the hot sale account
+	Store                      string
+	Poll                       time.Duration
+	AcceptMargin               time.Duration
+	Confirmations              int64
+	DeliveryFee                int64 // base units reserved per outstanding delivery
+	StartBlock                 uint64
+	BlockRange                 uint64
 }
 
 func envName(flagName string) string {
@@ -57,6 +58,8 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	)
 	fs := flag.NewFlagSet("saleBot", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	fs.StringVar(&c.WitnessRPC, "eth-witness-rpc", "", "independent Ethereum RPC for finalized delivery checks")
+	fs.StringVar(&c.DeploymentFile, "deployment", "", "approved campaign deployment JSON with measured delivery budget")
 	fs.StringVar(&c.EthRPC, "eth-rpc", "", "Ethereum JSON-RPC URL (required)")
 	fs.StringVar(&contract, "contract", "", "QwidSale contract address (required)")
 	fs.StringVar(&c.ConfirmerKey, "confirmer-key", "", "file with the confirmer's hex private key, mode 0600 (required)")

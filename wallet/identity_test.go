@@ -109,7 +109,7 @@ func TestOpeningData(t *testing.T) {
 	common.SetChainTagForTest(t, deriveTagA)
 	w.Account1.Address.ByteValue[0] ^= 0xFF
 	w.Account1.PublicKey.Address = w.Account1.Address
-	if key, _, _, err := w.OpeningData(false, true); err != nil || key.Address != w.Account2.Address {
+	if key, _, _, err := w.OpeningData(false, true); err == nil {
 		t.Fatalf("with the live key not an identity key: key %s err %v", key.Address.GetHex(), err)
 	}
 	w.Account2.Address.ByteValue[0] ^= 0xFF
@@ -128,7 +128,7 @@ func TestOpeningDataOmitsCForAPausedSlotsKey(t *testing.T) {
 	w.Account1.Address.ByteValue[0] ^= 0xFF
 	w.Account1.PublicKey.Address = w.Account1.Address
 	key, _, rec, err := w.OpeningData(false, true)
-	if err != nil || key.Primary || rec != nil {
+	if err == nil || rec != nil {
 		t.Fatalf("an opening by the paused secondary's key: primary %v rec %v err %v", key.Primary, rec, err)
 	}
 	key, _, rec, err = w.OpeningData(true, false)
@@ -198,8 +198,7 @@ func TestOpeningFromPUBA(t *testing.T) {
 		t.Fatal("an unparsable PUBA reply built an opening")
 	}
 	// The secondary's key while the secondary is paused: P only.
-	if spare, rec, ok, err := OpeningFromPUBA(w, []byte(`{}`), false, true, true); err != nil || !ok || rec != nil ||
-		spare.ByteValue != w.IdentityKeys[0].ByteValue {
+	if spare, rec, ok, err := OpeningFromPUBA(w, []byte(`{}`), false, true, true); err == nil || ok || rec != nil {
 		t.Fatalf("the paused secondary's opening: spare %s rec %x ok %v err %v", spare.GetHex(), rec, ok, err)
 	}
 }

@@ -4,11 +4,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/stretchr/testify/assert"
 )
 
 func encConfigBytes(t *testing.T, sigName string, pub, priv, sig int) []byte {
@@ -51,18 +51,16 @@ func TestSigNamesAtProofHeightUsesConfigAtSigningHeight(t *testing.T) {
 
 	falcon512 := encConfigBytes(t, "Falcon-512", 897, 1281, 752)
 	mayo5 := encConfigBytes(t, "MAYO-5", 5554, 40, 964)
-	falcon1024 := encConfigBytes(t, "Falcon-1024", 1793, 2305, 1462)
 
-	lastBlock := blockWithEnc(99, falcon512, mayo5)      // old secondary scheme still in force
-	newBlock := blockWithEnc(100, falcon512, falcon1024) // secondary scheme replaced here
+	lastBlock := blockWithEnc(99, falcon512, mayo5) // old secondary scheme still in force
 
-	// Proof signed at the containing block's height -> the new configuration.
-	_, s2, _, _, err := sigNamesAtProofHeight(100, newBlock, lastBlock)
+	// Proof signed at the containing block's height -> the parent's configuration that signed the vote.
+	_, s2, _, _, err := sigNamesAtProofHeight(100, lastBlock)
 	assert.NoError(t, err)
-	assert.Equal(t, "Falcon-1024", s2)
+	assert.Equal(t, "MAYO-5", s2)
 
 	// Proof signed at the parent's height -> the old configuration.
-	_, s2, _, _, err = sigNamesAtProofHeight(99, newBlock, lastBlock)
+	_, s2, _, _, err = sigNamesAtProofHeight(99, lastBlock)
 	assert.NoError(t, err)
 	assert.Equal(t, "MAYO-5", s2)
 
@@ -71,7 +69,7 @@ func TestSigNamesAtProofHeightUsesConfigAtSigningHeight(t *testing.T) {
 	// parent (primary Dilithium instead of Falcon-512), so this passes only if
 	// the config really came from the DB and not from the fallback.
 	dilithium := encConfigBytes(t, "Dilithium5", 2592, 4864, 4595)
-	stored := blockWithEnc(97, dilithium, mayo5)
+	stored := blockWithEnc(96, dilithium, mayo5)
 	// A block only round-trips through StoreBlock/LoadBlock with a non-empty
 	// header signature.
 	sig, err := common.GetSignatureFromBytes([]byte{0, 1, 2, 3}, stored.BaseBlock.BaseHeader.OperatorAccount)
@@ -81,14 +79,14 @@ func TestSigNamesAtProofHeightUsesConfigAtSigningHeight(t *testing.T) {
 	assert.NoError(t, err)
 	stored.BlockHash = hash
 	assert.NoError(t, stored.StoreBlock())
-	s1, s2, _, _, err := sigNamesAtProofHeight(97, newBlock, lastBlock)
+	s1, s2, _, _, err := sigNamesAtProofHeight(97, lastBlock)
 	assert.NoError(t, err)
 	assert.Equal(t, "Dilithium5", s1)
 	assert.Equal(t, "MAYO-5", s2)
 
 	// Height whose block is not loadable (same un-applied sync batch) -> the
 	// parent's configuration as fallback.
-	_, s2, _, _, err = sigNamesAtProofHeight(96, newBlock, lastBlock)
+	_, s2, _, _, err = sigNamesAtProofHeight(96, lastBlock)
 	assert.NoError(t, err)
 	assert.Equal(t, "MAYO-5", s2)
 }

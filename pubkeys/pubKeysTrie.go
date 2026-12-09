@@ -160,27 +160,17 @@ func (tree *MerkleTree) StoreTree(address common.Address) error {
 	if err != nil {
 		return err
 	}
-	err = tree.DB.Put(key, treeb)
-	if err != nil {
-		return err
-	}
-	prefix = common.PubKeyRootHashMerkleTreeDBPrefix[:]
-	key = append(prefix, address.GetBytes()...)
-	err = tree.DB.Put(key, tree.GetRootHash())
-	if err != nil {
-		return err
-	}
+	batch := database.NewBatch()
+	batch.Put(key, treeb)
+	batch.Put(append(common.PubKeyRootHashMerkleTreeDBPrefix[:], address.GetBytes()...), tree.GetRootHash())
 	ret := []byte{}
 	for _, a := range tree.Addresses {
 		ret = append(ret, a.GetBytesWithPrimary()...)
 	}
 	prefix = common.PubKeyBytesMerkleTrieDBPrefix[:]
 	key = append(prefix, address.GetBytes()...)
-	err = tree.DB.Put(key, ret)
-	if err != nil {
-		return err
-	}
-	return nil
+	batch.Put(key, ret)
+	return tree.DB.CommitBatch(batch)
 }
 
 // LoadAddresses is mainAddress's key list, voided keys included: ErrKeyNotFound
@@ -300,23 +290,9 @@ func LastIndexStoredInMerleTrie() (int64, error) {
 
 func RemoveMerkleTrieFromDB(mainAddress common.Address) error {
 	hb := mainAddress.GetBytes()
-	prefix := append(common.PubKeyRootHashMerkleTreeDBPrefix[:], hb...)
-	err := GlobalMerkleTree.DB.Delete(prefix)
-	if err != nil {
-		logger.GetLogger().Println("cannot remove root merkle trie hash", err)
-		return err
-	}
-	prefix = append(common.PubKeyMerkleTrieDBPrefix[:], hb...)
-	err = GlobalMerkleTree.DB.Delete(prefix)
-	if err != nil {
-		logger.GetLogger().Println("cannot remove merkle trie node", err)
-		return err
-	}
-	prefix = append(common.PubKeyBytesMerkleTrieDBPrefix[:], hb...)
-	err = GlobalMerkleTree.DB.Delete(prefix)
-	if err != nil {
-		logger.GetLogger().Println("cannot remove merkle trie transaction hashes", err)
-		return err
-	}
-	return nil
+	batch := database.NewBatch()
+	batch.Delete(append(common.PubKeyRootHashMerkleTreeDBPrefix[:], hb...))
+	batch.Delete(append(common.PubKeyMerkleTrieDBPrefix[:], hb...))
+	batch.Delete(append(common.PubKeyBytesMerkleTrieDBPrefix[:], hb...))
+	return GlobalMerkleTree.DB.CommitBatch(batch)
 }

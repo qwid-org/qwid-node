@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -322,5 +323,40 @@ func TestProtectedRevealsAreLaneEligible(t *testing.T) {
 		if !inLane[tx.Hash] {
 			t.Fatalf("protected reveal %x (gas %d, estimate %d) is not taken by the lane", tx.Hash.GetBytes()[:4], tx.GasUsage, tx.GasUsageEstimate())
 		}
+	}
+}
+
+func TestRecoveryPoolKeyCapacityAndExpiry(t *testing.T) {
+	defer account.TakeWriterForTest()()
+	f := newRecoveryFixture(t)
+	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
+	tx := f.reveal(t, f.secret, f.newKey, f.newKey)
+	tx.GasUsage = tx.GasUsageEstimate()
+	signIn(t, &tx, f.newKey, true)
+	h := common.GetHeight()
+	for i := 2; i < common.MaxKeysPerIdentity-1; i++ {
+		registerKey(t, enclosed(t, freshPrimaryKey(t), f.owner.addr, true))
+	}
+	freshMainPool(t)
+	p := transactionsPool.PoolsTx
+	if !p.AdmitsReveal(tx) || !p.AddTransaction(tx, tx.Hash) || len(p.ProtectedReveals()) != 1 {
+		t.Fatal("31 active keys should leave room for recovery")
+	}
+	if p.PruneDeadReveals(h-2, 1) != 1 || !p.AddTransaction(tx, tx.Hash) {
+		t.Fatal("rewinding below the transaction window must release the place and allow later readmission")
+	}
+	if p.PruneDeadReveals(h+common.MaxTransactionAgeBlocks, 1) != 1 {
+		t.Fatal("expired transaction remained pooled")
+	}
+	if !p.AddTransaction(tx, tx.Hash) {
+		t.Fatal("valid signed reveal should be admitted again at original tip")
+	}
+	registerKey(t, enclosed(t, freshPrimaryKey(t), f.owner.addr, true))
+	if _, err := transactionsDefinition.RevealBindHeight(tx, h); !errors.Is(err, transactionsDefinition.ErrRevealKeyLimit) {
+		t.Fatalf("32 active keys: %v", err)
+	}
+	afterBlockPoolCleanup(h)
+	if p.TransactionExists(tx.Hash.GetBytes()) || p.AdmitsReveal(tx) || p.AddTransaction(tx, tx.Hash) {
+		t.Fatal("a full identity retained or acquired a pool place")
 	}
 }

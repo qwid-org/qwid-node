@@ -296,6 +296,9 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	return bl, settlement, nil
 }
 
+// ErrCandidateTransfers distinguishes transfer validation from a lottery refusal.
+var ErrCandidateTransfers = errors.New("candidate transfers refused")
+
 // CheckOwnCandidate is the producer's last check of its own candidate before
 // broadcasting it (stage 3E section 1.5): the exact lottery with the
 // candidate's settlement and the transfers with the supply it mints. nil
@@ -306,7 +309,10 @@ func CheckOwnCandidate(bl, lastBlock blocks.Block, tree *transactionsPool.Merkle
 		return err
 	}
 	_, _, err := blocks.CheckBlockTransfers(bl, lastBlock, tree, false, s)
-	return err
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCandidateTransfers, err)
+	}
+	return nil
 }
 
 func GenerateBlockMessage(bl blocks.Block) message.TransactionsMessage {

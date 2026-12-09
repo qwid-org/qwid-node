@@ -34,7 +34,7 @@ func ResetStakingForTest() {
 	defer TakeWriterForTest()()
 
 	if kv := usableTestStore(); kv != nil {
-		for _, typ := range []byte{TypeStakingEntry, TypeDelegated, TypeOperatorCandidateIndex, TypeYoungLockIndex, TypePacingExpiryIndex} {
+		for _, typ := range []byte{TypeStakingEntry, TypeDelegated, TypeOperatorCandidateIndex, TypeYoungLockIndex, TypePacingExpiryIndex, TypeLockExpiryIndex} {
 			removeTestRows(kv, typ)
 		}
 		accountsRWMutex.Lock()
@@ -253,7 +253,7 @@ func StakingWritesForTest() (delegated, entries uint64) {
 
 func BindStoreForTest(kv KV) func() { return BindTemporaryStore(kv) }
 
-var testRecordTypes = []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex}
+var testRecordTypes = []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex, TypeLockExpiryIndex}
 
 func usableTestStore() KV {
 	kv := nativeAccounts.kv

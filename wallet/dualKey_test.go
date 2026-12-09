@@ -67,7 +67,7 @@ func TestSendRefusal(t *testing.T) {
 		paused  bool
 		refused bool
 	}{
-		{"opening by a paused key, P only", none, p, true, false},
+		{"opening by a paused key, P only", none, p, true, true},
 		{"opening by a paused key with C", none, pc, true, true},
 		{"opening by a live key with C", none, pc, false, false},
 		{"commitment change by a paused key", primaryOnly, p, true, true},

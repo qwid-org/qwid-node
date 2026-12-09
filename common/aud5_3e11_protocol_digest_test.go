@@ -66,7 +66,7 @@ func TestProtocolConstantsDigestRefusesNonCanonicalLists(t *testing.T) {
 // (sections 11, 13 and 14: EIP-2565 pricing replaced by the 3E MODEXP rule,
 // ECRECOVER fails).
 func TestProtocolVersionAndEVMRules(t *testing.T) {
-	if ProtocolVersion != "3F-1" {
+	if ProtocolVersion != "3F-2" {
 		t.Errorf("ProtocolVersion %q", ProtocolVersion)
 	}
 	if EVMRules != "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails" {

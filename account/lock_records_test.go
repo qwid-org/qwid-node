@@ -132,7 +132,7 @@ func TestLocksRecordSenderAndSlots(t *testing.T) {
 	if err := StakeLockedFor(owner, addrOf(payer).ByteValue, 4, amount, amount, amount, 120, 2, 2); err != nil {
 		t.Fatalf("third-party lock into a fresh address: %v", err)
 	}
-	if err := StakeLocked(owner, 4, amount, amount, amount, 130, 3, false, 1); err != nil {
+	if err := StakeLocked(owner, 4, amount, amount, amount, 120, 3, false, 1); err != nil {
 		t.Fatalf("own lock: %v", err)
 	}
 	acc := getStakingAccountByAddressBytes(owner[:], 4)

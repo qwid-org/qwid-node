@@ -159,8 +159,16 @@ func TestFixedLengthListMatchesReadme(t *testing.T) {
 		readme = append(readme, name)
 	}
 	sort.Strings(readme)
-	if strings.Join(readme, ",") != strings.Join(FixedLengthSignatureSchemes, ",") {
+	if strings.Join(readme, ",") != strings.Join(ProtocolSchemes(), ",") {
 		t.Fatalf("README.md lists %d schemes %v,\nthe code %d %v", len(readme), readme,
-			len(FixedLengthSignatureSchemes), FixedLengthSignatureSchemes)
+			len(ProtocolSchemes()), ProtocolSchemes())
+	}
+}
+
+func TestEveryProtocolSchemeHasKnownAnswer(t *testing.T) {
+	for _, name := range ProtocolSchemes() {
+		if !HasKnownAnswer(name) {
+			t.Errorf("missing vector for %s", name)
+		}
 	}
 }

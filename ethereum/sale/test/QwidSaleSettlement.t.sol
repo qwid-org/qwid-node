@@ -85,7 +85,7 @@ contract QwidSaleSettlementTest is Test {
         vm.etch(address(bridge), type(MockDeliveryBridge).runtimeCode);
         feed = new MockFeed(3000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
+        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
         vm.startPrank(owner);
         sale.setLimits(10e8, 1_000_000e8);
         sale.setRemainingQwd(uint64(START_REMAINING));
@@ -469,14 +469,45 @@ contract QwidSaleSettlementTest is Test {
         assertEq(sale.remainingQwd(), START_REMAINING);
     }
 
-    function test_refundToRejectingBuyer_reverts_andStaysPending() public {
+    function test_rejectedPayoutReleasesCampaignAndPreservesBuyerClaim() public {
         RejectingBuyer rb = new RejectingBuyer(sale);
         uint256 id = rb.buy{value: 1 ether}(qwid);
         vm.prank(confirmer);
-        vm.expectRevert(QwidSale.TransferFailed.selector);
         sale.reject(id);
-        assertEq(uint8(_status(id)), uint8(QwidSale.Status.Pending));
-        assertEq(sale.remainingQwd(), START_REMAINING - 30000e8);
+        assertEq(uint8(_status(id)), uint8(QwidSale.Status.Refunded));
+        assertEq(sale.remainingQwd(), START_REMAINING);
+        assertEq(sale.reservedQwd(), 0);
+        assertEq(sale.totalRaisedUsd(), 0);
+        assertEq(sale.boughtUsd(address(rb)), 0);
+        assertEq(sale.refundDue(id), 1 ether);
+        vm.expectRevert(QwidSale.NotBuyer.selector);
+        sale.claimRefund(id, stranger);
+        vm.prank(address(rb));
+        sale.claimRefund(id, stranger);
+        assertEq(stranger.balance, 1 ether);
+        assertEq(sale.refundDue(id), 0);
+        vm.prank(address(rb));
+        vm.expectRevert(QwidSale.NoRefundDue.selector);
+        sale.claimRefund(id, stranger);
+    }
+
+    function test_usdcClaimSurvivesTransferRefusalAndOtherOrders() public {
+        uint256 id = _buyUSDC();
+        uint256 other = _buyUSDC();
+        vm.mockCallRevert(address(usdc), abi.encodeWithSelector(IERC20.transfer.selector, buyer, 100e6), "unavailable");
+        vm.prank(owner);
+        sale.ownerRefund(id);
+        assertEq(sale.refundDue(id), 100e6);
+        assertEq(usdc.balanceOf(address(sale)), 200e6);
+        assertEq(sale.totalRaisedUsd(), 100e8);
+        vm.clearMockedCalls();
+        vm.prank(buyer);
+        sale.claimRefund(id, stranger);
+        assertEq(usdc.balanceOf(stranger), 100e6);
+        vm.prank(buyer);
+        sale.cancelPurchase(other);
+        assertEq(usdc.balanceOf(address(sale)), 0);
+        assertEq(sale.totalRaisedUsd(), 0);
     }
 
     function test_confirm_toRejectingTreasury_reverts() public {
@@ -534,12 +565,12 @@ contract QwidSaleSettlementTest is Test {
     function test_constructor_feedWith18Decimals_reverts() public {
         MockFeedDecimals f18 = new MockFeedDecimals(18);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.BadFeedDecimals.selector, uint8(18)));
-        new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f18)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
+        new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f18)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
     }
 
     function test_constructor_feedWith8Decimals_ok() public {
         MockFeedDecimals f8 = new MockFeedDecimals(8);
-        QwidSale s = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f8)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
+        QwidSale s = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f8)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
         assertEq(address(s.ethUsdFeed()), address(f8));
     }
 
@@ -549,9 +580,9 @@ contract QwidSaleSettlementTest is Test {
         IERC20 u = IERC20(address(usdc));
         AggregatorV3Interface f = AggregatorV3Interface(address(feed));
         vm.expectRevert(QwidSale.ZeroAddress.selector);
-        new QwidSale(owner, address(0), treasury, u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
+        new QwidSale(owner, address(0), treasury, u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
         vm.expectRevert(QwidSale.ZeroAddress.selector);
-        new QwidSale(owner, confirmer, address(0), u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge);
+        new QwidSale(owner, confirmer, address(0), u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
     }
 
     function test_setters_zeroAddress_revert() public {

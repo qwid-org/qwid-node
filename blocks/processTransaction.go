@@ -210,12 +210,15 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 // (height window, say); that identity then waits for the next attempt.
 func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
 	kept := txs[:0]
+	held := newHeldBlockState()
+	room := map[int]int{heldEscrow: transactionsPool.PoolTxEscrow.FreeSlots(), heldMultiSig: transactionsPool.PoolTxMultiSign.FreeSlots()}
 	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
 	// staker's rewards or that cancels one escrow transfer twice (audit
 	// 2026-12-05 STATE-02/03). The later one is held back, not evicted: a
 	// withdrawal may fit once rewards accrue.
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
+	lockCounts := blockLockCounts{}
 	ownStakeOps := map[senderAndDelegated]bool{}
 	// A block registers a key id at most once (KEYS-09), and an identity
 	// opens once per block (N4). A later registration of a key an earlier
@@ -266,10 +269,17 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			// A held transaction that does not pay for its slot is refused by every
 			// block check, and the account's delay cannot change: evict it. An
 			// approval whose transaction is not pending yet waits in the pool.
-			if heldPoolOf(tx) != heldNone {
-				if err := heldTxRefusal(tx, nil); err != nil {
+			pool := heldPoolOf(tx)
+			if pool != heldNone {
+				if room[pool] == 0 {
+					return
+				}
+				if err := heldTxRefusal(tx, held); err != nil {
 					if tx.IsApproval() {
-						if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, nil, false); !ok {
+						if held.approvals[approvalKey(tx.TxParam.MultiSignTx, tx.GetSenderAddress())] {
+							return
+						}
+						if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, held, false); !ok {
 							return
 						}
 					}
@@ -343,10 +353,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			// later one waits pooled. Held, it will still be refused by pacing
 			// in the next blocks, until the first one's pacing period ends.
 			op, isOwnOp := ownStakeOp(tx)
-			if isOwnOp && ownStakeOps[op] {
+			if isOwnOp && (ownStakeOps[op] || account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height) != nil) {
 				return
 			}
 			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
+				return
+			}
+			if !lockCounts.reserve(tx, height) {
 				return
 			}
 			if isOwnOp {
@@ -354,6 +367,10 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			target, isCancellation := tx.CancellationTarget()
 			if !isCancellation {
+				if pool != heldNone {
+					held.note(tx, pool)
+					room[pool]--
+				}
 				kept = append(kept, tx)
 				return
 			}
@@ -600,21 +617,20 @@ func heldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) er
 	if st != nil && st.approvals[key] {
 		return fmt.Errorf("approval %x repeats one earlier in the block", tx.Hash.GetBytes()[:8])
 	}
-	for _, e := range transactionsPool.PoolTxMultiSign.PeekTransactions(common.MaxTransactionInPool, common.GetInt64FromByte(main.Hash.GetBytes())) {
-		if e.IsApproval() && e.TxParam.MultiSignTx == main.Hash && e.TxParam.Sender.ByteValue == sender.ByteValue {
-			return fmt.Errorf("%s already approved %x", sender.GetHex(), main.Hash.GetBytes()[:8])
-		}
+	if transactionsPool.PoolTxMultiSign.HasApproval(main.Hash, sender) ||
+		(st == nil && transactionsPool.PoolsTx.HasApproval(main.Hash, sender)) {
+		return fmt.Errorf("%s already approved %x", sender.GetHex(), main.Hash.GetBytes()[:8])
 	}
 	return nil
 }
 
 // note records an accepted held transaction in the block state.
-func (st *heldBlockState) note(tx transactionsDefinition.Transaction) {
+func (st *heldBlockState) note(tx transactionsDefinition.Transaction, pool int) {
 	if tx.IsApproval() {
 		st.approvals[approvalKey(tx.TxParam.MultiSignTx, tx.GetSenderAddress())] = true
 		return
 	}
-	if heldPoolOf(tx) == heldMultiSig {
+	if pool == heldMultiSig {
 		st.mains[tx.Hash] = tx
 	}
 }
@@ -700,6 +716,34 @@ type senderAndDelegated struct {
 	n      int
 }
 
+// blockLockCounts also counts earlier locks in this candidate.
+type blockLockCounts map[senderAndDelegated]account.LockCounts
+
+func (m blockLockCounts) reserve(tx transactionsDefinition.Transaction, height int64) bool {
+	if tx.GetLockedAmount() <= 0 {
+		return true
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
+	if err != nil || n < 1 || n > 255 {
+		return false
+	}
+	key := senderAndDelegated{sender: tx.TxData.Recipient.ByteValue, n: n}
+	c, ok := m[key]
+	if !ok {
+		c = account.GetStakingEntry(n, key.sender).ActiveLocks(height)
+	}
+	foreign := height != 0 && isThirdPartyLock(tx)
+	if !c.CanAdd(foreign) {
+		return false
+	}
+	c.Total++
+	if foreign {
+		c.Foreign++
+	}
+	m[key] = c
+	return true
+}
+
 // ownStakeOp reports the sender and delegated account (1..255) of tx when it
 // is the sender's own stake, unstake or lock - the operations Stake/Unstake
 // pace per staking entry. A lock paid into someone else's stake is not one
@@ -716,6 +760,22 @@ func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool
 		return senderAndDelegated{}, false
 	}
 	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
+}
+
+// PoolStateRefusal checks height-dependent execution conditions before a
+// verified transaction reserves main-pool space. They may change next block.
+func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error {
+	if op, ok := ownStakeOp(tx); ok {
+		return account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height)
+	}
+	if n, ok := isRewardWithdrawal(tx); ok && !(rewardWithdrawals{}).draw(tx.TxParam.Sender.ByteValue, n, tx.TxData.Amount) {
+		return fmt.Errorf("reward withdrawal exceeds available rewards")
+	}
+	if _, ok := tx.CancellationTarget(); ok {
+		_, err := validateEscrowCancellation(tx, height)
+		return err
+	}
+	return ValidateContractDeployment(tx)
 }
 
 // rewardWithdrawals is what a block's reward withdrawals have drawn so far,
@@ -1476,6 +1536,10 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 					// this can happen very rare. Only when escrow is multisign account
 					// AUD5-STATE-04: it leaves the pool, as before, and the
 					// batch goes on.
+					transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
+					if transactionsPool.PoolTxMultiSign.HasTransaction(tx.Hash.GetBytes()) {
+						transactionsPool.RemoveMultiSignTransaction(tx.Hash.GetBytes())
+					}
 					transactionsPool.RemoveBadTransactionByHash(tx.Hash.GetBytes(), height, tree)
 					failed++
 					continue

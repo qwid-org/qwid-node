@@ -61,6 +61,7 @@ func currentWallet() *wallet.Wallet { return mainWallet.Load() }
 // retireWalletLocked unpublishes and wipes the wallet. The caller holds
 // walletMu for writing, so no handler is using it.
 func retireWalletLocked() {
+	clearRecoverySubmission()
 	if old := mainWallet.Swap(nil); old != nil {
 		old.Wipe()
 	}
@@ -80,6 +81,7 @@ func publishWallet(w http.ResponseWriter, r *http.Request, wl *wallet.Wallet) bo
 		return false
 	}
 	if old := mainWallet.Swap(wl); old != nil && old != wl {
+		clearRecoverySubmission()
 		old.Wipe()
 	}
 	startSession(w)
@@ -165,7 +167,9 @@ func isAuthed(r *http.Request) bool {
 	if subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(sessionToken)) != 1 {
 		return false
 	}
-	sessionLastSeen = time.Now()
+	if r.URL.Path != "/api/recovery/reveal" || r.URL.Query().Get("hash") == "" {
+		sessionLastSeen = time.Now()
+	}
 	return true
 }
 

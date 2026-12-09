@@ -125,6 +125,9 @@ func TestAdmitLocalReportsFullPool(t *testing.T) {
 func TestAdmitLocalAcceptsAnOperatorStakeAtTheAttesterMinimum(t *testing.T) {
 	rich := admitSender(t, 1_000_000_000_000)
 	registerSecondary(t, rich.addr) // Verify: an operator stake needs both keys
+	oldHeight := common.GetHeight()
+	common.SetHeight(common.MinNumberOfBlocksInStake)
+	t.Cleanup(func() { common.SetHeight(oldHeight) })
 	saved := common.AttestationSlots
 	common.AttestationSlots = 127
 	t.Cleanup(func() { common.AttestationSlots = saved })
@@ -165,5 +168,16 @@ func registerSecondary(t *testing.T, identity common.Address) {
 	}
 	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAdmitLocalChecksRewardCoverBeforeReservingSpace(t *testing.T) {
+	sender := admitSender(t, 1_000_000_000)
+	tx := sender.signed(t, admitTx(sender.addr, common.GetDelegatedAccountAddress(257), -1, common.GetHeight(), 10))
+	if got := admitVerified(tx); got != refusedState {
+		t.Fatalf("withdrawal without rewards: %v", got)
+	}
+	if transactionsPool.PoolsTx.HasTransaction(tx.Hash.GetBytes()) {
+		t.Fatal("withdrawal reserved a pool entry")
 	}
 }

@@ -1,6 +1,7 @@
 package transactionsPool
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -91,5 +92,36 @@ func TestRemoveMultiSignTransactionDropsPersistedCopy(t *testing.T) {
 	}
 	if PoolTxMultiSign.HasTransaction(main.GetHash().GetBytes()) {
 		t.Fatal("a deleted transaction came back from the database after a restart")
+	}
+}
+
+func TestApprovalReservationFollowsPoolMembership(t *testing.T) {
+	p := NewTransactionPool(1, 0)
+	main := multiSignTestTx(t, 1, common.Hash{})
+	first := multiSignTestTx(t, 2, main.Hash)
+	second := first
+	second.TxParam.Nonce++
+	if err := second.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.AddTransaction(first, first.Hash) || p.AddTransaction(second, second.Hash) {
+		t.Fatal("expected one reservation")
+	}
+	p.DropTransactionByHash(first.Hash.GetBytes())
+	if !p.AddTransaction(second, second.Hash) {
+		t.Fatal("dropping the first approval kept its reservation")
+	}
+	p.Clear()
+	if !p.AddTransaction(first, first.Hash) {
+		t.Fatal("clearing the pool kept its reservation")
+	}
+	replacement := main
+	replacement.GasPrice = first.GasPrice + 1
+	if err := replacement.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	_, evicted := p.AddTransactionEvicting(replacement, replacement.Hash)
+	if !bytes.Equal(evicted, first.Hash.GetBytes()) || p.HasApproval(main.Hash, first.TxParam.Sender) {
+		t.Fatal("eviction kept the approval reservation")
 	}
 }

@@ -234,8 +234,9 @@ type connSender struct {
 	running bool // a sender goroutine owns the connection's writes
 	stopped bool // stopSender ran; nothing is enqueued any more
 	// drop accounting for the once-a-minute line.
-	dropped     int
-	lastDropLog time.Time
+	dropped      int
+	healthyUntil time.Time
+	lastDropLog  time.Time
 }
 
 var (
@@ -273,8 +274,12 @@ func enqueue(topic [2]byte, key [4]byte, conn net.Conn, f *sharedFrame) bool {
 	c := f.counted()
 	fits := s.frames < senderQueueFrames
 	if fits && c > 0 {
+		budget := topicByteBudget(topic)
+		if !time.Now().Before(s.healthyUntil) {
+			budget -= connByteBound(topic)
+		}
 		fits = s.bytes+c <= connByteBound(topic) &&
-			(f.refs.Load() > 0 || topicQueuedBytes[topic]+c <= topicByteBudget(topic))
+			(f.refs.Load() > 0 || topicQueuedBytes[topic]+c <= budget)
 	}
 	if !fits {
 		s.dropped++
@@ -342,9 +347,13 @@ func (s *connSender) run() {
 		key := s.key
 		senderMutex.Unlock()
 
+		started := time.Now()
 		err := writeEncodedFrame(s.conn, f.b)
 
 		senderMutex.Lock()
+		if f.counted() > 0 && err == nil && time.Since(started).Seconds()*float64(writeMinRate) <= float64(len(f.b)) {
+			s.healthyUntil = time.Now().Add(time.Minute)
+		}
 		s.frames--
 		s.bytes -= f.counted()
 		releaseFrameLocked(s.topic, f)

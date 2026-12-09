@@ -90,7 +90,7 @@ func protocolExclusions() map[string]string {
 	// account
 
 	add(whyNodeLocal, "account", `TypeHistoryCounters TypePolicyDueIndex TypeBindExpiryIndex TypeYoungLockIndex
-		TypeOperatorCandidateIndex TypePacingExpiryIndex EventStake EventUnstake EventLockReceived
+		TypeOperatorCandidateIndex TypePacingExpiryIndex TypeLockExpiryIndex EventStake EventUnstake EventLockReceived
  EventLockPaid EventRewardWithdrawal EventLockReturned EventLockUnlocked`)
 	// transactionsDefinition
 	add(whyFormat, "transactionsDefinition", `HeldNone HeldEscrow HeldMultiSig`)

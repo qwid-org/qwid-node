@@ -206,7 +206,7 @@ func bind(payer *wallet.Wallet, dataHex string) error {
 		return err
 	}
 	tx := newTx(payer.MainAddress, common.RecoveryBindAddress, opt, common.PubKey{})
-	return signAndSend(payer, &tx, !common.IsPaused())
+	return signAndSend(payer, &tx, !common.IsPaused(), nil)
 }
 
 // checkGasPrice refuses a gas price no node admits.
@@ -234,7 +234,7 @@ func reveal(w *wallet.Wallet, gasPrice int64) error {
 	// must not leave the reveal behind cheap traffic. The node refuses it if
 	// the account cannot pay the fee.
 	tx.GasPrice = gasPrice
-	return signAndSend(w, &tx, p.SlotPrimary)
+	return signAndSend(w, &tx, p.SlotPrimary, &p.BindKey)
 }
 
 func newTx(sender, recipient common.Address, opt []byte, pk common.PubKey) transactionsDefinition.Transaction {
@@ -250,7 +250,7 @@ func newTx(sender, recipient common.Address, opt []byte, pk common.PubKey) trans
 // clientrpc.EnsureChainTag first, so a tag taken from genesis.json is
 // confirmed by the node (or refused: unreachable, another network) before a
 // bind or a reveal - which carries the recovery secret in clear - leaves.
-func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, primary bool) error {
+func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, primary bool, bindKey *[32]byte) error {
 	if err := clientrpc.EnsureChainTag(); err != nil {
 		return fmt.Errorf("nothing sent: %w", err)
 	}
@@ -269,6 +269,21 @@ func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, prima
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{*tx}, []byte("tx"), [2]byte{'T', 'T'})
 	if err != nil {
 		return err
+	}
+	if bindKey != nil {
+		s := recoveryplan.Submission{Identity: w.MainAddress, Key: tx.TxData.Pubkey.Address, Primary: primary, Bind: *bindKey, Height: tx.Height, Hash: tx.Hash.GetHex(), Message: msg.GetBytes()}
+		fmt.Println("Tracking recovery:", s.Hash)
+		for {
+			pending, status, err := s.Poll(w)
+			if err != nil {
+				return err
+			}
+			fmt.Println(status)
+			if !pending {
+				return nil
+			}
+			time.Sleep(10 * time.Second)
+		}
 	}
 	reply := noWallet("TRAN", msg.GetBytes())
 	if !bytes.Equal(reply, []byte("transaction sent")) {

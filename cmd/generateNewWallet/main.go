@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"io"
 	"net"
 	"os"
@@ -54,6 +55,7 @@ func parseArgs(args []string) (nodeIP string, genesis bool, err error) {
 }
 
 func main() {
+	oqs.RequireLibraryVersion()
 	// Get the current user
 	currentUser, err := user.Current()
 	if err != nil {
@@ -114,6 +116,7 @@ func main() {
 			"  go run cmd/generateNewWallet/main.go <node_ip>\n", schemeErr, sigName, sigName2)
 	}
 
+	oqs.RequireKnownAnswers(sigName, sigName2)
 	w := wallet.EmptyWallet(uint8(walletNumber), sigName, sigName2)
 	walletFile := walletFilePath(w.HomePath, walletNumber)
 

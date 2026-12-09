@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -31,7 +32,7 @@ func TestPoolCandidatesIncludeRevealsBeyondThePeek(t *testing.T) {
 	reveal := mk(0, 1, common.RecoveryRevealAddress)
 	p.AddTransaction(reveal, common.Hash{})
 
-	got := poolCandidates(p)
+	got := poolCandidates(p, int(common.MaxTransactionsPerBlock))
 	found := 0
 	for _, tx := range got {
 		if tx.Hash == reveal.Hash {
@@ -43,5 +44,30 @@ func TestPoolCandidatesIncludeRevealsBeyondThePeek(t *testing.T) {
 	}
 	if len(got) != int(common.MaxTransactionsPerBlock)+1 {
 		t.Fatalf("got %d candidates, want the best-paying %d and the reveal", len(got), common.MaxTransactionsPerBlock)
+	}
+}
+
+func TestProducerRefillsAfterConfirmedEntriesLeavePool(t *testing.T) {
+	chain := withOwnNonceChain(t)
+	defer account.TakeWriterForTest()()
+	account.SetAccountForTest(account.Account{Address: chain.operator.ByteValue, Balance: 1_000_000_000})
+	old := transactionsPool.PoolsTx
+	transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(4, 0)
+	t.Cleanup(func() { transactionsPool.PoolsTx = old })
+	h := common.GetHeight()
+	transfer := transactionsDefinition.Transaction{TxParam: transactionsDefinition.TxParam{Sender: chain.operator}, TxData: transactionsDefinition.TxData{Recipient: chain.operator, Amount: 1}, Height: h, GasUsage: 100000, GasPrice: 1}
+	transfer.Hash[0] = 1
+	confirmed := transfer
+	confirmed.Hash[0] = 2
+	confirmed.GasPrice = 2
+	for _, tx := range []transactionsDefinition.Transaction{confirmed, transfer} {
+		if !transactionsPool.PoolsTx.AddTransaction(tx, tx.Hash) {
+			t.Fatal("could not pool transfer")
+		}
+	}
+	transactionsPool.MarkTxIncluded(confirmed.Hash.GetBytes(), h)
+	selected, err := producerTransactions(h+1, 1)
+	if err != nil || len(selected) != 1 || selected[0].Hash != transfer.Hash {
+		t.Fatalf("expected remaining transfer after refill, got %d: %v", len(selected), err)
 	}
 }

@@ -485,6 +485,47 @@ func noteSyncLocalFault(err error) {
 	logger.GetLogger().Println("LOCAL STORAGE FAULT in sync - left unjudged, nobody charged:", err)
 }
 
+// batchProducerOK runs with BlockMutex held, against the actual parent of
+// the first block we would apply. Fork discovery uses its own archived state.
+func batchProducerOK(addr [4]byte, batch []blocks.Block, indices []int64, h int64) bool {
+	if common.GetHeight() != h {
+		return false
+	}
+	for i, index := range indices {
+		if index != h+1 {
+			continue
+		}
+		b := batch[i]
+		parent, err := blocks.LoadBlock(h)
+		if err != nil || b.GetHeader().PreviousHash != parent.BlockHash {
+			return false
+		}
+		var refusal, rootErr error
+		fault := blocks.GuardLocalFault(func() {
+			refusal = blocks.LiveProducerRefusal(&b, parent)
+			if refusal != nil && !errors.Is(refusal, blocks.ErrLiveHeaderSignature) && !errors.Is(refusal, blocks.ErrLocalStorage) {
+				rootErr = blocks.CheckParentStateRoot(b)
+			}
+		})
+		if fault != nil {
+			noteSyncLocalFault(fault)
+			return false
+		}
+		if errors.Is(refusal, blocks.ErrLocalStorage) {
+			noteSyncLocalFault(refusal)
+			return false
+		}
+		if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
+			noteSyncLocalFault(rootErr)
+		}
+		if refusal != nil && rootErr == nil {
+			penalizePeer(addr)
+		}
+		return refusal == nil
+	}
+	return false
+}
+
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
 // logs the block individually, so a pathological block is visible by height.
 const slowBlockThreshold = 250 * time.Millisecond
@@ -1151,11 +1192,23 @@ func OnMessage(addr [4]byte, m []byte) {
 			aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
 		}
 		if top, bodies := aheadTop, aheadBodies; top > h {
-			common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
-			if common.VerifiedAhead() > 0 {
-				common.IsSyncing.Store(true)
-				syncModeFromEvidence.Store(true)
+			accepted := func() bool {
+				common.BlockMutex.Lock()
+				defer common.BlockMutex.Unlock()
+				if !batchProducerOK(addr, blcks, indices, h) {
+					return false
+				}
+				common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
+				if common.VerifiedAhead() > 0 {
+					common.IsSyncing.Store(true)
+					syncModeFromEvidence.Store(true)
+				}
+				return true
+			}()
+			if !accepted {
+				return
 			}
+
 		}
 
 		// Ask for everything this batch needs in one round trip, so the next batch
@@ -1332,6 +1385,11 @@ func OnMessage(addr [4]byte, m []byte) {
 			logger.GetLogger().Println("nothing new could be verified in this batch")
 			return
 		}
+		common.BlockMutex.Lock()
+		defer common.BlockMutex.Unlock()
+		if !batchProducerOK(addr, blcks, indices, h) {
+			return
+		}
 		common.IsSyncing.Store(true)
 		logger.GetLogger().Println("Starting final block processing and fund transfers")
 
@@ -1343,8 +1401,6 @@ func OnMessage(addr [4]byte, m []byte) {
 				common.IsSyncing.Store(false)
 			}
 		}()
-		common.BlockMutex.Lock()
-		defer common.BlockMutex.Unlock()
 		// One D0 sweep for the whole batch, at its end (under BlockMutex:
 		// deferred after the lock, so it runs before the unlock).
 		defer transactionsPool.BeginBlockBatch()()

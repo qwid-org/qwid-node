@@ -39,6 +39,7 @@
 package engine
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -67,6 +68,10 @@ const WithdrawalPeriod = 14 * 24 * time.Hour
 const RefundTimeout = WithdrawalPeriod + 24*time.Hour
 
 type Config struct {
+	// Production hooks verify the independent Ethereum RPC before spending.
+	CheckProofClient func() error
+	CheckDelivery    func(store.Record) error
+
 	// HotAddress is the QWID sale account deliveries are sent from.
 	HotAddress common.Address
 	// AcceptMargin: a purchase is accepted only while now < createdAt +
@@ -351,12 +356,15 @@ func (e *Engine) seen() error {
 		}
 		// Store the intent before sending: only an AcceptSent purchase may
 		// later be adopted as Accepted.
+		if _, err := rand.Read(r.AcceptIntent[:]); err != nil {
+			return err
+		}
 		r.State = store.StateAcceptSent
 		if err := e.put(r); err != nil {
 			return err
 		}
 		owed += need
-		if err := e.chain.Accept(r.ID); err != nil {
+		if err := e.accept(r.ID, r.AcceptIntent); err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d accept: %w", r.ID, err))
 			continue
 		}
@@ -366,6 +374,15 @@ func (e *Engine) seen() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (e *Engine) accept(id uint64, intent [32]byte) error {
+	if e.cfg.CheckProofClient != nil {
+		if err := e.cfg.CheckProofClient(); err != nil {
+			return err
+		}
+	}
+	return e.chain.Accept(id, intent)
 }
 
 // acceptDeadline is the last moment (exclusive, Ethereum time) accept() may
@@ -418,7 +435,7 @@ func (e *Engine) acceptSent() error {
 				e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d: accept() sent but not mined, and now within %s of the refund timeout; not resending, left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
 				continue
 			}
-			if err := e.chain.Accept(r.ID); err != nil {
+			if err := e.accept(r.ID, r.AcceptIntent); err != nil {
 				errs = append(errs, fmt.Errorf("purchase %d accept (resend): %w", r.ID, err))
 				continue
 			}
@@ -489,6 +506,21 @@ func (e *Engine) accepted() error {
 			if fst != eth.StatusAccepted {
 				continue
 			}
+			if !r.ReleasedByOperator {
+				intent, err := e.chain.FinalizedIntent(r.ID)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("purchase %d finalized intent: %w", r.ID, err))
+					continue
+				}
+				if r.AcceptIntent == ([32]byte{}) || intent != r.AcceptIntent {
+					r.State, r.Note = store.StateForeign, "finalized acceptance belongs to another delivery intent"
+					if err := e.put(r); err != nil {
+						return err
+					}
+					e.al.Alert(fmt.Sprintf("purchase %d: %s", r.ID, r.Note))
+					continue
+				}
+			}
 		case eth.StatusRefunded:
 			r.State, r.Note = store.StateRejected, "refunded on Ethereum before the delivery was signed"
 			if err := e.put(r); err != nil {
@@ -506,6 +538,12 @@ func (e *Engine) accepted() error {
 		if reason := qwid.RecipientRefusal(to, e.cfg.HotAddress, tokens); reason != "" {
 			e.alertOnce(fmt.Sprintf("refused:%d", r.ID), fmt.Sprintf("purchase %d accepted but its recipient is now refused (%s); not delivering, needs ownerRefund", r.ID, reason))
 			continue
+		}
+		if e.cfg.CheckDelivery != nil {
+			if err := e.cfg.CheckDelivery(r); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		hash, txBytes, err := e.build(r.ID, to, r.QwdAmount)
 		if err != nil {
@@ -588,6 +626,15 @@ func (e *Engine) signed() error {
 			if now >= e.acceptDeadline(r) {
 				continue
 			}
+			if st != eth.StatusAccepted {
+				continue
+			}
+			if e.cfg.CheckDelivery != nil {
+				if err := e.cfg.CheckDelivery(r); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
 			if err := e.q.Broadcast(r.QwidTxBytes); err != nil {
 				errs = append(errs, fmt.Errorf("purchase %d re-broadcast %s: %w", r.ID, h, err))
 			}
@@ -642,7 +689,7 @@ func (e *Engine) settled() error {
 			if err := e.put(r); err != nil {
 				return err
 			}
-			e.al.Alert(fmt.Sprintf("purchase %d: %s", r.ID, r.Note))
+			e.al.Alert(fmt.Sprintf("purchase %d: %s; QWID transaction %x", r.ID, r.Note, r.QwidTxHash))
 			continue
 		case eth.StatusConfirmed:
 			// confirm() was mined, then the bot stopped before storing it.

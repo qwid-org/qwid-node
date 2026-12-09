@@ -394,6 +394,9 @@ func (bb *BaseBlock) randaoBytes() []byte {
 }
 
 func (bb *BaseBlock) GetFromBytes(b []byte) ([]byte, error) {
+	return bb.decode(b, common.AttestationsEnabled())
+}
+func (bb *BaseBlock) decode(b []byte, attestations bool) ([]byte, error) {
 	//logger.GetLogger().Println("bytes to decode BaseBlock", len(b))
 	if len(b) < baseHeaderFixedBytes+44+16 {
 		return nil, fmt.Errorf("not enough bytes to decode BaseBlock")
@@ -441,7 +444,7 @@ func (bb *BaseBlock) GetFromBytes(b []byte) ([]byte, error) {
 	bb.RandMix = common.GetHashFromBytes(b[common.HashLength : 2*common.HashLength])
 	b = b[2*common.HashLength:]
 	bb.Attestations = nil
-	if common.AttestationsEnabled() {
+	if attestations {
 		bb.Attestations, b, err = bytesSliceFromBytes(b)
 		if err != nil {
 			return nil, fmt.Errorf("attestations: %w", err)

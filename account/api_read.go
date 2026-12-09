@@ -66,6 +66,25 @@ func entryFromOld(sa StakingAccount) StakingEntry {
 	return e
 }
 
+// ActiveLocks excludes fully released locks at the candidate height.
+func (e StakingEntry) ActiveLocks(height int64) (counts LockCounts) {
+	for i, l := range e.Locks {
+		if e.LockedRemainder(i, height) > 0 {
+			counts.Total++
+			if l.Sender != e.Staker {
+				counts.Foreign++
+			}
+		}
+	}
+	return
+}
+
+type LockCounts struct{ Total, Foreign int }
+
+func (c LockCounts) CanAdd(foreign bool) bool {
+	return c.Total < common.MaxActiveLocks && (!foreign || c.Foreign < common.MaxForeignLocks)
+}
+
 // GetStakingEntry is the entry of staker in delegated account n; the default
 // (Staker set) if absent.
 func GetStakingEntry(n int, staker [common.AddressLength]byte) StakingEntry {

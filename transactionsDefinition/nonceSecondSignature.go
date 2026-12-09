@@ -28,7 +28,7 @@ const nonceSecondSignatureDomain = "QWID-NONCE-SIG2-v1"
 // HashDomains are the domains of the signing messages defined in
 // transactionsDefinition: the nonce second signature (they enter
 // genesis.ProtocolConstants, line SigningDomains).
-func HashDomains() []string { return []string{nonceSecondSignatureDomain} }
+func HashDomains() []string { return []string{nonceSecondSignatureDomain, openingPartnerDomain} }
 
 const nonceHeadLen = 8 + common.HashLength + 16
 

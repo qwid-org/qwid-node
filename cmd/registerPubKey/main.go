@@ -175,6 +175,19 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	// A manually seeded development database gives this binding height zero.
+	// Record that provenance explicitly for startup and the offline checker.
+	rec, err := pubkeys.RegistrationRecord(address)
+	if err != nil {
+		fmt.Println("cannot read registration record:", err)
+		os.Exit(1)
+	}
+	if rec == nil {
+		if err := pubkeys.StoreRegistrationHeight(address, 0); err != nil {
+			fmt.Println("cannot store development registration:", err)
+			os.Exit(1)
+		}
+	}
 	// Read back through the exact lookup the node's verifier uses.
 	got, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, primary, len(keyBytes))
 	stopOnRegistryRead("the key was written but cannot be read back to verify it", err)

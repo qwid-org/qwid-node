@@ -16,9 +16,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ethereum/go-ethereum/rpc"
 	"log"
+	"math/big"
 	"os"
 	"os/signal"
 	"syscall"
@@ -59,6 +62,22 @@ func main() {
 }
 
 func run(cfg config) error {
+	if cfg.WitnessRPC == "" || cfg.WitnessRPC == cfg.EthRPC {
+		return errors.New("an independent -eth-witness-rpc is required")
+	}
+	spec, err := os.ReadFile(cfg.DeploymentFile)
+	if err != nil {
+		return fmt.Errorf("campaign deployment: %w", err)
+	}
+	var deployment eth.Deployment
+	if err := json.Unmarshal(spec, &deployment); err != nil {
+		return err
+	}
+	budget, err := deployment.Budget()
+	if err != nil {
+		return err
+	}
+	cfg.AcceptMargin = max(cfg.AcceptMargin, budget)
 	key, err := loadConfirmerKey(cfg.ConfirmerKey)
 	if err != nil {
 		return err
@@ -129,6 +148,27 @@ func run(cfg config) error {
 	if err != nil {
 		return err
 	}
+	witness, err := ethclient.Dial(cfg.WitnessRPC)
+	if err != nil {
+		return err
+	}
+	defer witness.Close()
+	witnessSale, err := eth.NewQwidSale(cfg.Contract, witness)
+	if err != nil {
+		return err
+	}
+	for _, backend := range []*ethclient.Client{client, witness} {
+		contract, err := eth.NewQwidSale(cfg.Contract, backend)
+		if err != nil {
+			return err
+		}
+		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
+		err = deployment.Check(checkCtx, backend, contract, cfg.Contract)
+		done()
+		if err != nil {
+			return err
+		}
+	}
 	ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
 	tag, err := common.ChainTag()
 	if err == nil {
@@ -160,6 +200,18 @@ func run(cfg config) error {
 
 	// A delivery is signed with the wallet, at the QWID height and against
 	// the hot account as they are when it is built.
+	checkDelivery := func(rec store.Record) error {
+		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
+		defer done()
+		intent, err := sale.AcceptIntent(&bind.CallOpts{Context: checkCtx, BlockNumber: big.NewInt(int64(rpc.FinalizedBlockNumber))}, new(big.Int).SetUint64(rec.ID))
+		if err != nil {
+			return err
+		}
+		if !rec.ReleasedByOperator && rec.AcceptIntent != intent {
+			return errors.New("finalized delivery intent changed")
+		}
+		return deployment.CheckDelivery(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent)
+	}
 	build := func(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
 		if err := clientrpc.EnsureChainTag(); err != nil {
 			return [32]byte{}, nil, err
@@ -175,6 +227,12 @@ func run(cfg config) error {
 		return qwid.BuildDelivery(w, id, to, amount, h, acc)
 	}
 	eng := engine.New(engine.Config{
+		CheckProofClient: func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			return deployment.Live(ctx, witness)
+		},
+		CheckDelivery:       checkDelivery,
 		HotAddress:          hot,
 		AcceptMargin:        cfg.AcceptMargin,
 		SettleConfirmations: cfg.Confirmations,

@@ -8,6 +8,7 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
@@ -16,6 +17,8 @@ import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/Aggre
 /// @notice Sale of native QWID (QWD) for ETH or USDC. The buyer's payment is held
 /// here until the Foundation delivers QWD on the QWID chain and the confirmer
 /// confirms the delivery. QWD amounts are int64 base units (8 decimals).
+interface IBoundSaleBridge { function saleContract() external view returns (address); }
+
 contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     using SafeERC20 for IERC20;
 
@@ -51,6 +54,11 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     error NotConfirmer();
     error NotBuyer();
     error TransferFailed();
+    error UnsupportedUSDC();
+    error NoRefundDue();
+    error OnlySelf();
+    mapping(uint256 => uint256) public refundDue;
+    event RefundClaimed(uint256 indexed id, address indexed recipient, uint256 amount);
     error VoucherRequired();
     error BadVoucher();
     error VoucherExpired();
@@ -60,6 +68,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     error BadFeedDecimals(uint8 decimals);
     error RemainingTooLarge(uint64 remaining);
 
+    mapping(uint256 => bytes32) public acceptIntent;
     event Accepted(uint256 indexed id);
     event Confirmed(uint256 indexed id, bytes32 qwidTxHash);
     event Refunded(uint256 indexed id, address indexed by);
@@ -111,6 +120,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
 
     /// @dev Gate is on while non-zero: a purchase needs a voucher signed by this address (EIP-712).
     address public voucherSigner;
+    bool public immutable voucherRequired;
     /// @dev Per-address cap on cumulative purchase USD (8 decimals); 0 = off.
     uint256 public perAddressCapUsd;
     mapping(uint256 => bool) public usedVoucherNonce;
@@ -131,11 +141,14 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         IERC20 usdc_,
         AggregatorV3Interface ethUsdFeed_,
         AggregatorV3Interface usdcUsdFeed_,
-        uint256 priceUsd_, uint64 start_, uint64 end_, IQwidDeliveryBridge bridge_
+        uint256 priceUsd_, uint64 start_, uint64 end_, IQwidDeliveryBridge bridge_, address campaignSigner
     ) Ownable(owner_) EIP712("QwidSale", "1") {
         if (confirmer_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         if (address(bridge_).code.length == 0) revert DeliveryUnproven();
+        if (campaignSigner != address(0) && IBoundSaleBridge(address(bridge_)).saleContract() != address(this)) revert DeliveryUnproven();
         deliveryBridge = bridge_;
+        voucherRequired = campaignSigner != address(0);
+        voucherSigner = campaignSigner;
         if (start_ >= end_ || end_ <= block.timestamp) revert CampaignClosed();
         campaignStart = start_;
         campaignEnd = end_;
@@ -146,6 +159,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         if (d != FEED_DECIMALS) revert BadFeedDecimals(d);
         confirmer = confirmer_;
         treasury = treasury_;
+        if (IERC20Metadata(address(usdc_)).decimals() != 6) revert UnsupportedUSDC();
         usdc = usdc_;
         ethUsdFeed = ethUsdFeed_;
         priceUsd = priceUsd_;
@@ -192,7 +206,9 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         (uint256 usd, uint256 booked) = _value(usdcAmount, usdcUsdFeed, 1e6);
         uint64 qwd = _checkAndReserve(qwid, usd, booked, minQwd, voucher);
         id = _record(qwid, Asset.USDC, usdcAmount, qwd, booked);
+        uint256 beforeBalance = usdc.balanceOf(address(this));
         usdc.safeTransferFrom(msg.sender, address(this), usdcAmount);
+        if (usdc.balanceOf(address(this)) != beforeBalance + usdcAmount) revert UnsupportedUSDC();
     }
 
     // ---- settlement (works while paused) ----
@@ -216,6 +232,18 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
 
     /// @notice Accept during the delivery window. An unconfirmed purchase remains refundable at its deadline.
     function accept(uint256 id) external onlyConfirmer {
+        _accept(id);
+    }
+
+    function acceptWithIntent(uint256 id, bytes32 intent) external onlyConfirmer {
+        if (intent == 0) revert InvalidIntent();
+        _accept(id);
+        acceptIntent[id] = intent;
+    }
+
+    error InvalidIntent();
+
+    function _accept(uint256 id) private {
         Purchase storage p = _purchases[id];
         if (p.status != Status.Pending) revert BadStatus(p.status);
         if (block.timestamp < uint256(p.createdAt) + WITHDRAWAL_PERIOD) revert TooEarly();
@@ -312,6 +340,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
 
     /// @notice address(0) switches the voucher gate off.
     function setVoucherSigner(address signer) external onlyOwner {
+        if (voucherRequired && signer == address(0)) revert VoucherRequired();
         voucherSigner = signer;
     }
 
@@ -353,7 +382,29 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         totalRaisedUsd -= _purchaseUsd[id];
         boughtUsd[p.buyer] -= _purchaseUsd[id];
         emit Refunded(id, msg.sender);
-        _pay(p.asset, recipient, p.amountPaid);
+        refundDue[id] = p.amountPaid;
+        // Limit the automatic attempt. A failed transfer leaves the full claim
+        // with the buyer and cannot undo the campaign accounting above.
+        try this.payBookedRefund{gas: 150_000}(id, recipient) {} catch {}
+    }
+
+    function payBookedRefund(uint256 id, address recipient) external {
+        if (msg.sender != address(this)) revert OnlySelf();
+        _claimRefund(id, recipient);
+    }
+
+    function claimRefund(uint256 id, address recipient) external nonReentrant {
+        if (msg.sender != _purchases[id].buyer) revert NotBuyer();
+        if (recipient == address(0) || recipient == address(this)) revert ZeroAddress();
+        _claimRefund(id, recipient);
+    }
+
+    function _claimRefund(uint256 id, address recipient) private {
+        uint256 amount = refundDue[id];
+        if (amount == 0) revert NoRefundDue();
+        delete refundDue[id];
+        _pay(_purchases[id].asset, recipient, amount);
+        emit RefundClaimed(id, recipient, amount);
     }
 
     function _pay(Asset asset, address to, uint256 amount) private {

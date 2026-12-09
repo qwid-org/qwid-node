@@ -53,7 +53,24 @@ var ErrStateRootMismatch = errors.New("state root mismatch")
 // VerifyStateRoot checks a block's StateRoot against this node's current
 // state, which must be the state after the block's parent. Height 0 has no
 // parent state and carries none.
-func VerifyStateRoot(block Block) error {
+func VerifyStateRoot(block Block) error { return verifyStateRoot(block, true) }
+
+// CheckParentStateRoot compares the live state for peer attribution without writing diagnostics.
+func CheckParentStateRoot(block Block) error { return verifyStateRoot(block, false) }
+
+// ParentStateMismatch carries the computed root for short-lived refusal accounting.
+type ParentStateMismatch struct {
+	LocalRoot common.Hash
+	height    int64
+	declared  common.Hash
+}
+
+func (e *ParentStateMismatch) Error() string {
+	return fmt.Sprintf("%v: block %d state root %x does not match our state %x", ErrStateRootMismatch, e.height, e.declared[:8], e.LocalRoot[:8])
+}
+func (e *ParentStateMismatch) Unwrap() error { return ErrStateRootMismatch }
+
+func verifyStateRoot(block Block, diagnostics bool) error {
 	if block.GetHeader().Height == 0 {
 		return nil
 	}
@@ -61,11 +78,14 @@ func VerifyStateRoot(block Block) error {
 	if err != nil {
 		return err
 	}
-	dumpStateIfAsked(block.GetHeader().Height, false)
+	if diagnostics {
+		dumpStateIfAsked(block.GetHeader().Height, false)
+	}
 	if !bytes.Equal(ours.GetBytes(), block.GetHeader().StateRoot.GetBytes()) {
-		dumpStateIfAsked(block.GetHeader().Height, true)
-		return fmt.Errorf("%w: block %d state root %x does not match our state %x", ErrStateRootMismatch, block.GetHeader().Height,
-			block.GetHeader().StateRoot.GetBytes()[:8], ours.GetBytes()[:8])
+		if diagnostics {
+			dumpStateIfAsked(block.GetHeader().Height, true)
+		}
+		return &ParentStateMismatch{LocalRoot: ours, height: block.GetHeader().Height, declared: block.GetHeader().StateRoot}
 	}
 	return nil
 }
@@ -83,8 +103,8 @@ func VerifyStateRoot(block Block) error {
 // lists differ even when their states agree; the lists are comparable only
 // between dumps with the same E.
 var (
-	dumpedMismatch   = map[int64]bool{}
-	dumpedMismatchMu sync.Mutex
+	lastMismatchHeight int64 = -1
+	dumpedMismatchMu   sync.Mutex
 )
 
 func dumpStateIfAsked(height int64, mismatch bool) {
@@ -92,8 +112,8 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	name := fmt.Sprintf("state-%d.txt", height)
 	if mismatch {
 		dumpedMismatchMu.Lock()
-		done := dumpedMismatch[height]
-		dumpedMismatch[height] = true
+		done := height == lastMismatchHeight
+		lastMismatchHeight = height
 		dumpedMismatchMu.Unlock()
 		if done {
 			return

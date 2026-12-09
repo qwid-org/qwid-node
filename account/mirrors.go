@@ -36,6 +36,6 @@ func reloadMirrorsLocked() {
 func setStoreLocked(kv KV) {
 	r := recordStore{kv: kv}
 	nativeAccounts = accountFamily{recordStore: r, policyDue: dueIndex{recordStore: r, typ: TypePolicyDueIndex}, bindExpiry: dueIndex{recordStore: r, typ: TypeBindExpiryIndex}}
-	liveStaking = stakingFamily{recordStore: r, young: orderedIndex{recordStore: r, typ: TypeYoungLockIndex}, pacing: orderedIndex{recordStore: r, typ: TypePacingExpiryIndex}, candidates: orderedIndex{recordStore: r, typ: TypeOperatorCandidateIndex}}
+	liveStaking = stakingFamily{recordStore: r, expiry: orderedIndex{recordStore: r, typ: TypeLockExpiryIndex}, young: orderedIndex{recordStore: r, typ: TypeYoungLockIndex}, pacing: orderedIndex{recordStore: r, typ: TypePacingExpiryIndex}, candidates: orderedIndex{recordStore: r, typ: TypeOperatorCandidateIndex}}
 	dexState = dexFamily{recordStore: r}
 }

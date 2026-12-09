@@ -3,6 +3,7 @@ package oqs
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -61,6 +62,22 @@ var FixedLengthSignatureSchemes = []string{
 func IsFixedLengthSignatureScheme(name string) bool {
 	i := sort.SearchStrings(FixedLengthSignatureSchemes, name)
 	return i < len(FixedLengthSignatureSchemes) && FixedLengthSignatureSchemes[i] == name
+}
+
+// ProtocolSchemeAllowed is the new genesis and governance roster. The
+// fixed-length table also describes historical keys used by recovery tools.
+func ProtocolSchemeAllowed(name string) bool {
+	return IsFixedLengthSignatureScheme(name) && !strings.HasPrefix(name, "OV-")
+}
+
+func ProtocolSchemes() []string {
+	var schemes []string
+	for _, name := range FixedLengthSignatureSchemes {
+		if ProtocolSchemeAllowed(name) {
+			schemes = append(schemes, name)
+		}
+	}
+	return schemes
 }
 
 var (

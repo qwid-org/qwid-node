@@ -241,18 +241,9 @@ func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPause
 	if r := shape.FieldRefusal(); r != "" {
 		return r
 	}
-	opening := carriesKey && commitmentOpt != nil && !keys.AnyPrimary && !keys.AnySecondary &&
-		len(keys.Keys) == 0 && !keys.HasCommitments()
-	if carriesKey && signingPaused && !(committedSpare && pureRegistration) {
-		if !opening {
-			return "The key that would sign this registration belongs to a PAUSED signature scheme. A paused scheme " +
-				"is presumed broken, so it can no longer vouch for a new key; only the identity's other, live key can. " +
-				"Without one, wait until the scheme is un-paused."
-		}
-		if len(commitmentOpt) != common.AddressLength {
-			return "This opening is signed by a key of a PAUSED signature scheme, which may not set a recovery " +
-				"commitment: send it with the spare key's address only, and set the recovery commitment later with the live key."
-		}
+	hasOpeningProof := len(commitmentOpt) > 2*common.AddressLength && !keys.HasCommitments() && !keys.AnyPrimary && !keys.AnySecondary && len(keys.Keys) == 0
+	if carriesKey && signingPaused && !hasOpeningProof && !(committedSpare && pureRegistration) {
+		return "This signing key belongs to a PAUSED scheme. Use the live identity key or the recovery procedure."
 	}
 	if !keys.HasSpareCover() && !(carriesKey && pureRegistration) {
 		return "This identity has no spare yet, so it can send nothing but a key registration. Open the account " +

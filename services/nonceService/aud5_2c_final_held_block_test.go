@@ -153,3 +153,36 @@ func TestNextBlockReholdsABodyAHeldBlockNeverApplied(t *testing.T) {
 		t.Fatalf("B2 lost %d body(ies) to the sweep after B1's deadline", len(missing))
 	}
 }
+
+func TestHeldLiveBlockLimitPerProducerAndGlobal(t *testing.T) {
+	done := make(chan int, 32)
+	for i := 1; i <= 17; i++ {
+		b := blocks.Block{BaseBlock: blocks.BaseBlock{BaseHeader: blocks.BaseHeader{Height: 42, DelegatedAccount: common.GetDelegatedAccountAddress(int16(i))}}}
+		id := i
+		holdLiveBlock(b, 1, func() { done <- id })
+		if i == 1 {
+			holdLiveBlock(b, 1, func() { done <- id })
+		}
+	}
+	seen := map[int]bool{}
+	deadline := time.After(4 * time.Second)
+	for len(seen) < 16 {
+		select {
+		case id := <-done:
+			if id > 16 || seen[id] {
+				t.Fatalf("unexpected held block %d", id)
+			}
+			seen[id] = true
+		case <-deadline:
+			t.Fatalf("retried %d producers", len(seen))
+		}
+	}
+	if !seen[1] {
+		t.Fatal("first producer lost its slot")
+	}
+	select {
+	case id := <-done:
+		t.Fatalf("extra held block %d", id)
+	case <-time.After(30 * time.Millisecond):
+	}
+}

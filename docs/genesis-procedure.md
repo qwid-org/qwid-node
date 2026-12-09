@@ -437,4 +437,22 @@ signed).
 
 ## Stage 3F
 
-The network owner regenerates the genesis for protocol `3F-1` and signs it once. The protocol version changes the ChainTag. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
+The network owner regenerates the genesis for protocol `3F-2` and signs it once. The protocol version changes the ChainTag. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
+
+### Reguły nowego genesis 3F-2
+
+Pozycja stakingowa to para adres właściciela i numer konta delegowanego. Na wysokości bloku może mieć 64 aktywne blokady, w tym 63 opłacone przez inne adresy. Blokada zwalnia miejsce na pierwszej wysokości, na której jej pozostała kwota wynosi zero. Limit obejmuje wcześniejsze transakcje tego samego bloku. Wypłata odblokowanej części zachowuje dotychczasowe zasady. Indeks 0x85 przechowuje najbliższe pełne uwolnienie każdej pozycji. Koniec bloku usuwa wygasłe wpisy z maksymalnie 64 pozycji w kolejności indeksu. Nowa blokada usuwa wygasłe wpisy swojej pozycji od razu.
+
+Przed pauzą lub zastąpieniem schematu właściciel powinien przygotować i doprowadzić do dojrzałości zobowiązanie odzyskiwania. Poniższe decyzje dotyczą uprawnień wynikających z protokołu.
+
+| Stan | Dowód uprawnienia |
+|---|---|
+| Konto nieotwarte, własny aktywny klucz tożsamości | Podpis tym kluczem i identyfikator partnera tworzący adres konta. |
+| Konto nieotwarte, rejestrowany klucz należy do wstrzymanego schematu | Podpis rejestrowanym kluczem i osobny podpis aktywnym kluczem partnera nad tą samą transakcją. Drugi podpis obejmuje sieć, nadawcę, opłatę, wysokość i nonce. Klucz partnera może być przypisany do innego konta i zachowuje to przypisanie. |
+| Konto nieotwarte, drugi klucz pochodzi z wycofanego schematu | Ścieżka ujawnienia klucza adresowego z wiązaniem i wymaganym okresem oczekiwania, jeśli dowód spełnia reguły ujawnienia. |
+| Konto otwarte, klucz zapasowy stał się nieważny po kolejnej pauzie | Użycie wcześniejszego dojrzałego zobowiązania odzyskiwania zgodnie z regułami ujawnienia. |
+| Konto otwarte bez dojrzałego zobowiązania i bez wcześniejszego weryfikowalnego dowodu właściciela | Odmowa odzyskania. Administrator i fundacja nie mają uprawnienia do przejęcia konta. |
+
+Nowe genesis dopuszcza 21 schematów z wektorami testowymi. Wyklucza rodzinę OV w obu slotach i w głosowaniach o zastąpieniu. Producent wybiera autoryzowane dowody oracle według malejącego dojrzałego stake, następnie rosnącego numeru delegowanego i leksykograficznie według zakodowanego dowodu.
+
+Dla genesis 3F-2 zatwierdzono limit 150 000 000 gazu na blok po pomiarze na maszynie referencyjnej Ryzen 9 7900X. W najwolniejszym zmierzonym przypadku pełny blok z zimnymi odczytami CALL zajął 6,468 s. Przed każdą próbą zsynchronizowano pliki bazy, zastosowano POSIX_FADV_DONTNEED i ponownie otwarto RocksDB. [Wyniki pomiarów B](../audit/2026-12-09/PLAN_NAPRAWY.md)

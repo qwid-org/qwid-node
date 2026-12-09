@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"sync"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
@@ -119,7 +120,7 @@ func recoveryGasPrice(recipient common.Address) int64 {
 
 // recoveryTx builds, signs with signer's key in slot primary and submits a
 // recovery transaction.
-func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool) (string, error) {
+func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool, bind *[32]byte) (string, error) {
 	h, err := chainHeight(signer)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the chain height: %v", err)
@@ -141,6 +142,10 @@ func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk 
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
 	if err != nil {
 		return "", err
+	}
+	if bind != nil {
+		activeRecovery.submission = recoveryplan.Submission{Identity: signer.MainAddress, Key: pk.Address, Primary: primary, Bind: *bind, Height: h, Hash: tx.Hash.GetHex(), Message: msg.GetBytes()}
+		return tx.Hash.GetHex(), nil
 	}
 	if err := clientrpc.SubmitTransaction(SignMessage(signer, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
 		return "", err
@@ -210,7 +215,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "The paying wallet is this same identity; choose a wallet that can still send", http.StatusBadRequest)
 		return
 	}
-	txHash, err := recoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, !common.IsPaused())
+	txHash, err := recoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, !common.IsPaused(), nil)
 	if err != nil {
 		msg := "The bind was refused: " + err.Error()
 		if payerNotice != "" {
@@ -229,6 +234,19 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, resp)
 }
 
+// The local web wallet keeps one signed reveal in memory. Polls identify the
+// submission by hash and wallet, so another tab cannot resume a different job.
+var activeRecovery struct {
+	sync.Mutex
+	submission recoveryplan.Submission
+}
+
+// Called while holding the exclusive wallet lock, outside all handlers.
+func clearRecoverySubmission() {
+	clear(activeRecovery.submission.Message)
+	activeRecovery.submission = recoveryplan.Submission{}
+}
+
 // RecoveryReveal sends phase 2 - the reveal - from the account itself,
 // signed by its new key: it registers that key and sets the next commitments.
 func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
@@ -244,27 +262,34 @@ func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
 	if !chainTagReady(w) {
 		return
 	}
-	p, err := planForMainWallet(wl)
+	activeRecovery.Lock()
+	defer activeRecovery.Unlock()
+	hash := r.URL.Query().Get("hash")
+	s := &activeRecovery.submission
+	if hash != "" && (s.Hash != hash || s.Identity != wl.MainAddress) {
+		jsonError(w, "The tracked reveal is no longer in this wallet session", http.StatusConflict)
+		return
+	}
+	if hash == "" && (s.Hash == "" || s.Identity != wl.MainAddress) {
+		p, err := planForMainWallet(wl)
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, err := recoveryTx(wl, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey, p.SlotPrimary, &p.BindKey); err != nil {
+			jsonError(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+	}
+	hash = s.Hash
+	pending, status, err := s.Poll(wl)
+	if !pending {
+		clear(s.Message)
+		*s = recoveryplan.Submission{}
+	}
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		jsonError(w, err.Error(), http.StatusConflict)
 		return
 	}
-	b := bindOnChain(wl, p.BindKey)
-	if !b.Exists {
-		jsonError(w, "No bind on chain yet: send the bind first, and wait until it is included", http.StatusConflict)
-		return
-	}
-	if h, err := chainHeight(wl); err == nil && h+1 < b.ReadyAt {
-		jsonError(w, fmt.Sprintf("Too early: the reveal is possible from block %d (now %d, %d blocks to go)", b.ReadyAt, h, b.ReadyAt-h-1), http.StatusConflict)
-		return
-	}
-	txHash, err := recoveryTx(wl, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey, p.SlotPrimary)
-	if err != nil {
-		jsonError(w, "The reveal was refused: "+err.Error(), http.StatusBadGateway)
-		return
-	}
-	jsonResponse(w, map[string]interface{}{
-		"success": true, "txHash": txHash,
-		"message": "Reveal sent. When it is in a block, your new key is registered; check the Account tab.",
-	})
+	jsonResponse(w, map[string]interface{}{"pending": pending, "txHash": hash, "message": status})
 }

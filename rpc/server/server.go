@@ -2,6 +2,7 @@ package serverrpc
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -82,7 +83,7 @@ func serveRPCConn(c net.Conn, ip string) {
 	defer c.Close()
 	srv := rpc.NewServer()
 	srv.Register(&Listener{remoteIP: ip})
-	srv.ServeConn(idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout})
+	srv.ServeCodec(newLimitedCodec(idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout}))
 }
 
 func ListenRPC() {
@@ -351,6 +352,9 @@ func everyLocalWalletKey(primary bool) [][]byte {
 }
 
 func (l *Listener) Send(lineBeg []byte, reply *[]byte) error {
+	if len(lineBeg) > maxRPCPayload {
+		return errors.New("RPC request too large")
+	}
 	if len(lineBeg) < 4 {
 		*reply = []byte("Error with message. Too small length calling server")
 		return nil
@@ -532,7 +536,9 @@ func handleWALL(line []byte, reply *[]byte) {
 // an address for — only an authenticated RPC operation that did nothing.
 
 func handleENCR(line []byte, reply *[]byte) {
-	logger.GetLogger().Println(string(line))
+	if len(line) > 0 {
+		logger.GetLogger().Printf("ENCR request bytes=%d sha256=%x", len(line), sha256.Sum256(line))
+	}
 	*reply = nil
 
 	enb1, err := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
@@ -690,16 +696,7 @@ func handleGTBL(byt []byte, reply *[]byte) {
 		coin.Init(byt[common.AddressLength : 2*common.AddressLength])
 		inputs := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(addr.GetBytes(), 32)...)
 
-		h := common.GetHeight()
-
-		bl, err := blocks.LoadBlock(h)
-		if err != nil {
-			*reply = []byte(fmt.Sprint(err))
-			return
-		}
-
-		// The RPC view: gas-capped, reverted, concurrency-bounded (WEB-05).
-		output, _, _, _, _, err := blocks.GetViewFunctionReturnsRPC(coin, inputs, bl)
+		output, err := blocks.RPCViewAt(coin, inputs, nil)
 		if errors.Is(err, blocks.ErrRPCViewBusy) {
 			*reply = []byte(common.RPCViewBusyReply)
 			return
@@ -806,14 +803,7 @@ func handleVIEW(line []byte, reply *[]byte) {
 		return
 	}
 
-	bl, err := blocks.LoadBlock(m.Height)
-	if err != nil {
-		*reply = []byte(common.RPCViewErrorPrefix + err.Error())
-		return
-	}
-
-	// The RPC view: gas-capped, reverted, concurrency-bounded (WEB-05).
-	l, _, _, _, _, err := blocks.GetViewFunctionReturnsRPC(m.Address, m.OptData, bl)
+	l, err := blocks.RPCViewAt(m.Address, m.OptData, &m.Height)
 	if errors.Is(err, blocks.ErrRPCViewBusy) {
 		*reply = []byte(common.RPCViewBusyReply)
 		return

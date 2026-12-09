@@ -341,6 +341,28 @@ func TestSchemeBreakBlockUnderBreakRecordFaultIsLocalFault(t *testing.T) {
 	defer tree.Destroy()
 	before := stateRootNow(t, h)
 
+	t.Run("library refusal leaves the parent and transaction intact", func(t *testing.T) {
+		savedCheck, savedFatal := schemeKnownAnswers, knownAnswerFatal
+		defer func() { schemeKnownAnswers, knownAnswerFatal = savedCheck, savedFatal }()
+		failure := errors.New("test library refusal")
+		stopped := false
+		schemeKnownAnswers = func(...string) error { return failure }
+		knownAnswerFatal = func(error) { stopped = true }
+		registry := registrySnapshot(t)
+		candidate := pause
+		err := CheckBlockAndTransferFunds(&candidate, c.parent, tree, true)
+		require.True(t, stopped)
+		require.ErrorIs(t, err, ErrNothingApplied)
+		require.ErrorIs(t, err, ErrLocalStorage)
+		require.Equal(t, before, stateRootNow(t, h))
+		require.Equal(t, registry, registrySnapshot(t))
+		for _, p := range [][2]byte{common.TransactionDBPrefix, common.IncludedTxDBPrefix, common.TransactionPoolHashesDBPrefix} {
+			_, found, err := database.MainDB.GetOptional(append(p[:], transfer.Hash.GetBytes()...))
+			require.NoError(t, err)
+			require.Equal(t, p == common.TransactionPoolHashesDBPrefix, found)
+		}
+	})
+
 	// Only the PB read of RecordSchemeBreak fails: every earlier check of
 	// the block reads the registry successfully.
 	var hits atomic.Int64 // the predicate may run on verification goroutines

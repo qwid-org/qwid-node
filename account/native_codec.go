@@ -46,6 +46,7 @@ const (
 	TypeBindExpiryIndex        byte = 0x81 // key bindHeight(u64be) + bind key(32)
 	TypeYoungLockIndex         byte = 0x82 // key initBlock(u64be) + id(1) + staker(20)
 	TypeOperatorCandidateIndex byte = 0x83 // key id(1) + u64be(2^63-1-stake) + u64be(operationalSince) + staker(20)
+	TypeLockExpiryIndex        byte = 0x85 // earliest full release height + id + staker
 	TypePacingExpiryIndex      byte = 0x84 // key lastStakeHeight(u64be) + id(1) + staker(20)
 )
 

@@ -223,6 +223,27 @@ func stake(accb []byte, amount int64, height int64, stakingTime int64, delegated
 		acc.LastStakeHeight = height
 	}
 	if lockedAmount > 0 {
+		var counts LockCounts
+		var released map[int]bool
+		for i := range acc.LockedAmount {
+			if acc.LockedRemainder(i, height) == 0 {
+				if released == nil {
+					released = make(map[int]bool)
+				}
+				released[i] = true
+				continue
+			}
+			counts.Total++
+			if acc.LockSenderOf(i) != acc.Address {
+				counts.Foreign++
+			}
+		}
+		if !counts.CanAdd(sender != acc.Address) {
+			return fmt.Errorf("active stake lock limit on position")
+		}
+		if len(released) > 0 {
+			acc.removeLocks(released)
+		}
 		acc.fillLockRecords()
 		acc.LockedInitBlock = append(acc.LockedInitBlock, height)
 		acc.LockedAmount = append(acc.LockedAmount, lockedAmount)

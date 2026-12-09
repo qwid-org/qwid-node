@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -113,5 +114,56 @@ func TestSettledMultiSigTransactionGetsTheUnusedHoldBack(t *testing.T) {
 	}
 	if balanceOf(t, recipient) != 5 {
 		t.Fatal("the transfer did not settle")
+	}
+}
+
+// A candidate can include a main and the signer's first approval together.
+func TestCandidateKeepsFundedMainAndOneApproval(t *testing.T) {
+	defer account.TakeWriterForTest()()
+	owner, signer, acc := multisigSetup(t)
+	recipient := testAddress(0x74)
+	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc)
+	main := paidTx(t, owner, recipient, 5, 1, hold, common.Hash{})
+	first := paidTx(t, signer, recipient, 0, 2, 0, main.Hash)
+	other := paidTx(t, signer, recipient, 0, 3, 0, main.Hash)
+	selected := AssembleCandidate([]transactionsDefinition.Transaction{main, first, other}, 100)
+	if len(selected) != 2 || selected[0].Hash != main.Hash || selected[1].Hash != first.Hash {
+		t.Fatalf("expected the main followed by its first approval, got %d transactions", len(selected))
+	}
+	last := parentAt(t, 99)
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, selected...)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
+		t.Fatal(err)
+	}
+	// If the main cannot fit, its approval cannot be packed independently.
+	if got := fitCandidate(selected, main.GasUsage-1); len(got) != 0 {
+		t.Fatal("approval selected without its main")
+	}
+}
+
+func TestBlockTransfersEnforceCumulativeGas(t *testing.T) {
+	k := registeredStageBKey(t)
+	fund(k.addr)
+	withFreshHeldPools(t)
+	last := parentAt(t, 99)
+	var hashes []common.Hash
+	var i int64
+	for remaining := common.MaxGasUsagePerBlock; remaining > 0; i++ {
+		tx := paidTx(t, k, testAddress(0x71), 1, i+1, 0, common.Hash{})
+		tx.GasUsage = min(remaining, common.MaxGasUsage)
+		remaining -= tx.GasUsage
+		k.sign(t, &tx)
+		hashes = append(hashes, pooled(t, tx)...)
+	}
+	check := func() error {
+		_, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true, NoAttestationSettlement(last))
+		return err
+	}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	extra := paidTx(t, k, testAddress(0x71), 1, i+1, 0, common.Hash{})
+	hashes = append(hashes, pooled(t, extra)...)
+	if err := check(); err == nil || !strings.Contains(err.Error(), "exceeds the block gas limit") {
+		t.Fatalf("expected block gas limit, got %v", err)
 	}
 }

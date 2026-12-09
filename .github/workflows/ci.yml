@@ -48,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$DEPS_PREFIX"
+          cd "$RUNNER_TEMP"
 
           # --- RocksDB v10.4.2, static. PORTABLE=1 keeps the cached binary usable
           # on any runner CPU (no -march=native). We copy the artifacts by hand
@@ -99,6 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           go version
+          go mod tidy -diff
           # Exclude every package whose (transitive) deps include therecipe/qt —
           # those need the Qt toolchain, which CI does not provide.
           go list -f '{{.ImportPath}}{{range .Deps}} {{.}}{{end}}' ./... \
@@ -109,3 +111,19 @@ jobs:
           go build $(cat ci-pkgs.txt)
           go vet $(cat ci-pkgs.txt)
           go test -count=1 $(cat ci-pkgs.txt)
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          govulncheck $(cat ci-pkgs.txt)
+
+  sale:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ethereum/sale
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - run: |
+          forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@v5.1.0 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+          forge test --root "$PWD"

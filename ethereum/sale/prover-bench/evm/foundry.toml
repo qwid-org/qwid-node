@@ -1,0 +1,5 @@
+[profile.default]
+allow_paths = ["../../src"]
+optimizer = true
+optimizer_runs = 200
+remappings = ["qwid-sale/=../../src/", "risc0/=lib/risc0/", "sp1/=lib/sp1/", "openzeppelin/=lib/openzeppelin/"]

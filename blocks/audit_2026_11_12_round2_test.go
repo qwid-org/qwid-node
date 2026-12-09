@@ -111,7 +111,10 @@ func TestSquattedKeyStillRegistersForItsOwner(t *testing.T) {
 	if verifyNow(viaSquatted) {
 		t.Fatal("an opening took the key bound to another identity")
 	}
-	own := victim.opening(t, victim.k2, false, victim.k1.addr, nil, 2)
+	own := victim.partnerOpening(t, false, 2)
+	if !verifyWith(own, false, true) || verifyWith(victim.opening(t, victim.k2, false, victim.k1.addr, nil, 2), false, true) {
+		t.Fatal("paused opening with a previously registered partner requires its countersignature")
+	}
 	if !verifyNow(own) {
 		t.Fatal("the owner's opening with its other key does not verify")
 	}

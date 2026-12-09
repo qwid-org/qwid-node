@@ -687,7 +687,7 @@ func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transacti
 			// If so, return the error immediately WITHOUT re-adding to pool DB.
 			// Re-adding first (old behaviour) left a stale pool DB entry that caused
 			// every subsequent block containing the same tx to also fail.
-			if checkErr := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree); checkErr != nil {
+			if checkErr := checkUnincluded(hash, tree); checkErr != nil {
 				return checkErr
 			}
 		}
@@ -702,6 +702,16 @@ func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transacti
 		return nil
 	})
 	return poolTx, isProvisional, err
+}
+
+// checkUnincluded classifies an unreadable inclusion index as a local fault.
+func checkUnincluded(hash []byte, tree *transactionsPool.MerkleTree) error {
+	err := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree)
+	var fault common.StorageError
+	if errors.As(err, &fault) {
+		return fmt.Errorf("%w: %w", ErrLocalStorage, err)
+	}
+	return err
 }
 
 // CheckBlockTransfers checks the block's transactions against the parent's
@@ -744,6 +754,21 @@ func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		transactionsPool.DropProvisionalBody(hash)
 	}
 	return reward, fee, err
+}
+
+// The single addend is bounded before addition, including for transaction
+// types exempt from the ordinary signature verifier's gas limit.
+func addBlockGas(total, gas, height int64, hash common.Hash) (int64, error) {
+	if gas > common.MaxGasUsage {
+		return total, fmt.Errorf("block %d: transaction %x declares gas %d above the block maximum %d", height, hash[:8], gas, common.MaxGasUsage)
+	}
+	if gas > 0 {
+		total += gas
+	}
+	if total > common.MaxGasUsagePerBlock {
+		return total, fmt.Errorf("block %d exceeds the block gas limit: %d > %d", height, total, common.MaxGasUsagePerBlock)
+	}
+	return total, nil
 }
 
 // TxSignatureError is a block whose transactions fail signature verification
@@ -808,6 +833,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// same account in the same block always fails when applied, so it is
 	// refused here (audit 2026-11-12 F-TX-04). One on each of two delegated
 	// accounts is two entries and applies.
+	lockCounts := blockLockCounts{}
 	ownStakeOps := map[senderAndDelegated]bool{}
 	// Rewards drawn so far by each staker's withdrawals (STATE-02), and the
 	// escrow transfers cancelled so far (STATE-03): the second of either is
@@ -852,16 +878,15 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	provisional := make([]bool, 0, len(txs))
 	for i, tx := range txs {
 		hash := tx.GetBytes()
+		if err := checkUnincluded(hash, tree); err != nil {
+			return 0, 0, err
+		}
 		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
 			poolTx, isProvisional, err = recoverBodyUnderStripe(hash, i, lastBlock, tree)
 			if err != nil {
 				return 0, 0, err
 			}
-		}
-		err = transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree)
-		if err != nil {
-			return 0, 0, err
 		}
 		loaded = append(loaded, poolTx)
 		provisional = append(provisional, isProvisional)
@@ -929,7 +954,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				}
 				continue
 			}
-			held.note(poolTx)
+			held.note(poolTx, pool)
 			heldRoom[pool]--
 		}
 		if transactionsDefinition.OpensAccount(poolTx, lastBlock.GetHeader().Height) {
@@ -988,23 +1013,9 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			return 0, 0, feeErr
 		}
 		totalFee += fee
-		if poolTx.GasUsage > 0 {
-			// Bound the single addend BEFORE summing, regardless of any Verify
-			// exemption. Nonce- and genesis-shaped transactions skip the
-			// upper-gas check in Verify, so one could declare GasUsage=MaxInt64
-			// and overflow totalGas to a negative value, silently disabling the
-			// cap for the rest of the block (QWID-2026-38(b)). With every addend
-			// <= MaxGasUsage and the running sum rejected once it passes
-			// MaxGasUsage, totalGas can never exceed ~2*MaxGasUsage — no wrap.
-			if poolTx.GasUsage > common.MaxGasUsage {
-				return 0, 0, fmt.Errorf("block %d: transaction %x declares gas %d above the block maximum %d",
-					block.GetHeader().Height, hash[:8], poolTx.GasUsage, common.MaxGasUsage)
-			}
-			totalGas += poolTx.GasUsage
-			if totalGas > common.MaxGasUsagePerBlock {
-				return 0, 0, fmt.Errorf("block %d exceeds the block gas limit: %d > %d",
-					block.GetHeader().Height, totalGas, common.MaxGasUsagePerBlock)
-			}
+		totalGas, err = addBlockGas(totalGas, poolTx.GasUsage, block.GetHeader().Height, poolTx.Hash)
+		if err != nil {
+			return 0, 0, err
 		}
 		amount := poolTx.TxData.Amount
 		address := poolTx.GetSenderAddress()
@@ -1085,6 +1096,9 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 					badTxErr = fmt.Errorf("staking transactions checking fails: CheckBlockTransfers")
 				}
 				continue
+			}
+			if !lockCounts.reserve(poolTx, block.GetHeader().Height) {
+				return 0, 0, fmt.Errorf("active stake lock limit on position")
 			}
 			if isStaking {
 				after, ok := common.AddInt64Checked(staked, amount)
@@ -1226,7 +1240,7 @@ func processBlockTransfers(block Block, lastBlock Block, s AttestationSettlement
 	txs := block.TransactionsHashes
 	for _, tx := range txs {
 		hash := tx.GetBytes()
-		err := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree)
+		err := checkUnincluded(hash, tree)
 		if err != nil {
 			return err
 		}
@@ -1289,6 +1303,7 @@ func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
 	height := newBlock.GetHeader().Height
 	promoted := applyOperatorChanges(height)
 	account.ExpirePacing(height)
+	account.CleanReleasedLocks(height)
 	account.CleanYoungLockIndex(height)
 	return promoted
 }
@@ -1582,6 +1597,10 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := checkBlockProducer(*newBlock, lastBlock, view); err != nil {
 		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
+	if err := installedSchemesKnownAnswers(*newBlock, lastBlock); err != nil {
+		*mutating = false
+		return fmt.Errorf("%w: signature scheme self-test: %w", ErrLocalStorage, err)
+	}
 	tStakeDep = time.Since(phase)
 
 	phase = time.Now()
@@ -1654,38 +1673,24 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	endOfBlockMaintenance(*newBlock, lastBlock)
 	tProcess = time.Since(phase)
 	phase = time.Now()
-	// Batch every transaction's three DB writes — confirmed-store, included-mark
-	// (QWID-2026-19) and pool-hash delete — into a SINGLE RocksDB write per block
-	// instead of ~3 individually-locked ops per transaction. For a full 5000-tx
-	// block that collapses ~15k locked cgo writes into one, which is what a weak
-	// node needs to keep up during sync (sync-perf). It is also more atomic: the
-	// whole block's tx-store either lands or does not.
-	heightBytes := common.GetByteInt64(newBlock.GetHeader().Height)
+	// Archive bodies together. StoreBlock publishes their inclusion marks
+	// atomically with the block and its canonical height index.
 	batch := database.NewBatch()
+	defer batch.Discard()
 	for _, h := range hashes {
-		hb := h.GetBytes()
-		poolKey := append(append([]byte{}, common.TransactionPoolHashesDBPrefix[:]...), hb...)
-		// Move the RAW stored bytes pool->confirmed. The transaction was already
-		// decoded and verified earlier in this apply (CheckBlockTransfers), and
-		// the stored form is exactly what a re-encode would produce, so decoding
-		// it again here (the old LoadFromDBPoolTx + GetBytes) is pure wasted CPU
-		// per transaction — costly on a weak node during sync (sync-perf).
-		txBytes, err := database.MainDB.Get(poolKey)
-		if err != nil || len(txBytes) == 0 {
-			logger.GetLogger().Printf("commit: transaction %x missing from pool DB: %v", hb, err)
-			continue
+		key := append(common.TransactionPoolHashesDBPrefix[:], h.GetBytes()...)
+		raw, err := database.MainDB.Get(key)
+		if err != nil || len(raw) == 0 {
+			return fmt.Errorf("%w: archiving transaction %x: missing pool body (%v)", ErrLocalStorage, h.GetBytes(), err)
 		}
-		// Reproduce StoreToDBPoolTx(TransactionDBPrefix), MarkTxIncluded and
-		// RemoveFromDBPoolTx(TransactionPoolHashesDBPrefix) as batch operations.
-		// Fresh key slices (append onto []byte{}) so the 2-byte global prefixes
-		// are never mutated.
-		batch.Put(append(append([]byte{}, common.TransactionDBPrefix[:]...), hb...), txBytes)
-		batch.Put(append(append([]byte{}, common.IncludedTxDBPrefix[:]...), hb...), heightBytes)
-		batch.Delete(poolKey)
-		transactionsPool.PoolsTx.RemoveTransactionByHash(hb)
+		batch.Put(append(common.TransactionDBPrefix[:], h.GetBytes()...), raw)
+		batch.Delete(key)
 	}
 	if err := database.MainDB.CommitBatch(batch); err != nil {
-		return err
+		return fmt.Errorf("%w: archiving transaction bodies: %w", ErrLocalStorage, err)
+	}
+	for _, h := range hashes {
+		transactionsPool.PoolsTx.RemoveTransactionByHash(h.GetBytes())
 	}
 	// Confirmed now: their solicited records have nothing left to keep
 	// (stage 2C task 9 - bounds that bookkeeping by what is still pending).

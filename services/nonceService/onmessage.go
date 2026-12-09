@@ -215,77 +215,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		if !services.ProducerMayTry(lastBlock, nonceHeight) {
 			return
 		}
-		rawTxs := poolCandidates(transactionsPool.PoolsTx)
-		// Filter out transactions that are already confirmed in the blockchain.
-		// Under concurrent load, the memory pool can still hold transactions that
-		// were confirmed moments ago by a parallel block handler, causing
-		// CheckBlockTransfers to fail with "previously added in chain".
-		txs := rawTxs[:0]
-		for _, tx := range rawTxs {
-			if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], tx.Hash.GetBytes()) {
-				// Already confirmed — clean it out of the memory pool proactively.
-				transactionsPool.PoolsTx.RemoveTransactionByHash(tx.Hash.GetBytes())
-				continue
-			}
-			txs = append(txs, tx)
-		}
-		// Drop what this block's height would reject (FilterUnbuildableTransactions:
-		// without it, one matured escrow cancellation left in the pool fails
-		// CheckBlockTransfers below on every attempt and the node stops
-		// producing blocks entirely), place usable recovery reveals first
-		// (KEYS-12) and fit the count and gas budgets (QWID-2026-38(a)).
-		//
-		// nonceHeight, not h+1: it is the nonce transaction's height that
-		// becomes the block header height in CreateBlockFromNonceMessage, and
-		// therefore the height CheckBlockTransfers validates against. The two
-		// are equal here thanks to the guard above, but this must not silently
-		// diverge from validation if that guard ever changes.
-		txs = blocks.AssembleCandidate(txs, nonceHeight)
-		// Clean capacity so the producer's merkle root matches the validator's
-		// (both build cleanly now) — see QWID-2026-23 in processBlock.go.
-		txsBytes := make([][]byte, 0, len(txs))
-		transactionsHashes := []common.Hash{}
-		for _, tx := range txs {
-			hash := tx.GetHash().GetBytes()
-			transactionsHashes = append(transactionsHashes, tx.GetHash())
-			txsBytes = append(txsBytes, hash)
-		}
-		merkleTrie, err := transactionsPool.BuildMerkleTree(h+1, txsBytes, transactionsPool.GlobalMerkleTree.DB)
-		defer merkleTrie.Destroy()
+		produceCandidate(transaction, lastBlock, nonceHeight)
 
-		if err != nil {
-			logger.GetLogger().Println("cannot build merkleTrie")
-			return
-		}
-
-		newBlock, settlement, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{transaction},
-			lastBlock,
-			merkleTrie,
-			transactionsHashes)
-
-		if err != nil {
-			// Not our second, or our stake has not matured: the normal case,
-			// once a second - nothing to report. A RANDAO seed that cannot be
-			// derived is logged, once a minute, where it is found.
-			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) &&
-				!errors.Is(err, services.ErrRandaoSeedUnavailable) && !errors.Is(err, services.ErrSigningKeyUnreadable) {
-				logger.GetLogger().Println(err)
-			}
-			return
-
-		}
-
-		// The exact lottery with the candidate's settlement and the
-		// transfers with the supply it mints (stage 3E section 1.5): what
-		// validators judge the block by on this parent.
-		if err := services.CheckOwnCandidate(newBlock, lastBlock, merkleTrie, settlement); err == nil {
-			services.BroadcastBlock(newBlock)
-		} else if errors.Is(err, blocks.ErrLocalStorage) {
-			// Our own storage, not the candidate's transactions.
-			noteNonceLocalFault(err)
-		} else {
-			logger.GetLogger().Println("new block is not valid:", err)
-		}
 		return
 	case "rb": //reject block
 
@@ -305,7 +236,6 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		logger.GetLogger().Printf("+++++ Processing block in nonce service ++++++")
 		txnbytes := amsg.GetTransactionsBytes()
-		bls := map[[2]byte]blocks.Block{}
 		for k, v := range txnbytes {
 			if k[0] == byte('N') {
 				// v[0] panics on an empty item list from a malformed peer
@@ -313,8 +243,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if len(v) == 0 {
 					continue
 				}
-				bls[k], err = bls[k].GetFromBytes(v[0])
-				newBlock := bls[k]
+				newBlock, err := (blocks.Block{}).GetFromBytes(v[0])
 				if err != nil {
 					logger.GetLogger().Println(err)
 					logger.GetLogger().Println("cannot load blocks from bytes")
@@ -341,13 +270,15 @@ func OnMessage(addr [4]byte, m []byte) {
 				// waits for its second, so stamping ahead buys no head start;
 				// a block stamped long before it arrived was held back, and is
 				// left to sync.
-				if wait, adopt := liveAdoption(newBlock.GetBlockTimeStamp(), common.GetCurrentTimeStampInSecond()); !adopt {
+				wait, adopt := liveAdoption(newBlock.GetBlockTimeStamp(), common.GetCurrentTimeStampInSecond())
+				if !adopt {
 					logger.GetLogger().Printf("block %d is stamped %ds ago - leaving it to sync", newBlock.GetHeader().Height,
 						common.GetCurrentTimeStampInSecond()-newBlock.GetBlockTimeStamp())
 					return
-				} else if wait > 0 {
-					holdLiveBlock(newBlock, wait, func() { OnMessage(addr, m) })
-					return
+				}
+				source := addr
+				if ip, ok := tcpip.RealIPForHandle(addr); ok {
+					source = ip
 				}
 				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
 				defer merkleTrie.Destroy()
@@ -386,6 +317,9 @@ func OnMessage(addr [4]byte, m []byte) {
 					noteNonceLocalFault(fault)
 					return
 				}
+				if refusal != nil {
+					transactionServices.DiscardLiveCandidate(newBlock.BlockHash)
+				}
 				if errors.Is(refusal, blocks.ErrLiveHeaderSignature) {
 					// The header signature, checked first against the key
 					// registry as of the parent - the same blocks as our tip,
@@ -406,6 +340,9 @@ func OnMessage(addr [4]byte, m []byte) {
 					// charging it would ban the peers this node needs to
 					// resync. Which blocks are refused does not change; the
 					// root is computed for producer refusals only.
+					if recent := refusalCooldown[source]; recent.parent == lastBlock.BlockHash && time.Now().Before(recent.until) && recent.root != newBlock.GetHeader().StateRoot {
+						return
+					}
 					rootErr, fault := liveRefusalRoot(newBlock)
 					switch {
 					case fault != nil:
@@ -414,16 +351,32 @@ func OnMessage(addr [4]byte, m []byte) {
 						logger.GetLogger().Println("live block refused before application:", refusal)
 						penalizePeer(addr)
 					default:
+						var mismatch *blocks.ParentStateMismatch
+						if errors.As(rootErr, &mismatch) {
+							recordLiveRefusal(source, lastBlock.BlockHash, mismatch.LocalRoot)
+						}
 						noteLiveRefusalOnOtherRoot(refusal, rootErr)
 					}
 					return
 				}
+				if wait > 0 {
+					// The decoder's byte slices alias the wire. Give the held block
+					// its own backing so other envelope items can be collected.
+					owned, err := (blocks.Block{}).GetFromBytes(bytes.Clone(v[0]))
+					if err != nil {
+						return
+					}
+					holdLiveBlock(owned, wait, func() { OnMessage(addr, services.GenerateBlockMessage(owned).GetBytes()) })
+					return
+				}
+				transactionServices.TrackLiveCandidate(newBlock.BlockHash)
 				hashesMissing := liveMissingBodies(newBlock)
 				if len(hashesMissing) > 0 {
 					requestLiveBodies(addr, hashesMissing, "st")
 					return
 				}
 
+				transactionServices.DiscardLiveCandidate(newBlock.BlockHash)
 				if !applyLiveBlock(&newBlock, lastBlock, merkleTrie, h) {
 					return
 				}
@@ -452,7 +405,7 @@ func OnMessage(addr [4]byte, m []byte) {
 var penalizePeer = tcpip.ReduceAndCheckIfBanIP
 
 // liveRefusalRoot checks the declared state root of a live block the
-// precheck refused, with blocks.VerifyStateRoot - application's check, on the
+// precheck refused, with blocks.CheckParentStateRoot - application's check, on the
 // same (the parent's) state. rootErr is nil when the block commits to our
 // state and wraps blocks.ErrStateRootMismatch when it does not; any other
 // failure to compute our root, and a local-fault panic, is fault.
@@ -466,9 +419,9 @@ func liveRefusalRoot(newBlock blocks.Block) (rootErr, fault error) {
 	return rootErr, nil
 }
 
-// verifyLiveStateRoot is liveRefusalRoot's root step (blocks.VerifyStateRoot);
+// verifyLiveStateRoot is liveRefusalRoot's root step (blocks.CheckParentStateRoot);
 // a variable only so a test can count the root computations.
-var verifyLiveStateRoot = blocks.VerifyStateRoot
+var verifyLiveStateRoot = blocks.CheckParentStateRoot
 
 // lastLiveRefusalOnOtherRootLog is when the refusal of a live block declaring
 // another state root was last logged (unix nanoseconds); one line a minute.
@@ -505,15 +458,43 @@ func noteNonceLocalFault(err error) {
 	logger.GetLogger().Println("LOCAL STORAGE FAULT on the nonce topic - message left unjudged, nobody charged:", err)
 }
 
-// holdLiveBlock processes a live block stamped wait seconds ahead of our
-// clock again at its second (retry). Until shortly after it, the sweep keeps
-// the bodies the block lists even if the pool releases them meanwhile
-// (stage 2C final, item 9): evicted and swept during the hold, a body was
-// gone when the block came to apply. Only a block whose hash list passes
-// blocks.ValidateBlockTxHashes - the first check of CheckBaseBlock, which
-// needs nothing but the list - is given a hold (carry-over item 1); any
-// other is still retried at its second, where CheckBaseBlock refuses it.
+// Accessed under BlockMutex. Briefly cool down sources whose state differs from ours.
+type rootRefusal struct {
+	parent, root common.Hash
+	until        time.Time
+}
+
+var refusalCooldown = map[[4]byte]rootRefusal{}
+
+func recordLiveRefusal(source [4]byte, parent, root common.Hash) {
+	now := time.Now()
+	for ip, recent := range refusalCooldown {
+		if !now.Before(recent.until) {
+			delete(refusalCooldown, ip)
+		}
+	}
+	if len(refusalCooldown) < 256 {
+		refusalCooldown[source] = rootRefusal{parent, root, now.Add(time.Second)}
+	}
+}
+
+type heldProducer struct {
+	height   int64
+	producer common.Address
+}
+
+var heldMu sync.Mutex
+var heldProducers = map[heldProducer]bool{}
+
 func holdLiveBlock(block blocks.Block, wait int64, retry func()) {
+	key := heldProducer{block.GetHeader().Height, block.GetHeader().DelegatedAccount}
+	heldMu.Lock()
+	if heldProducers[key] || len(heldProducers) >= 16 {
+		heldMu.Unlock()
+		return
+	}
+	heldProducers[key] = true
+	heldMu.Unlock()
 	now := time.Now()
 	d := time.Duration(wait) * time.Second
 	if err := blocks.ValidateBlockTxHashes(block.TransactionsHashes); err == nil {
@@ -521,7 +502,10 @@ func holdLiveBlock(block blocks.Block, wait int64, retry func()) {
 			logger.GetLogger().Printf("held block %d: not all its bodies are kept until its second (held-body bound full or a hold's lifetime reached); those are left to the sweep", block.GetHeader().Height)
 		}
 	}
-	time.AfterFunc(d, retry)
+	time.AfterFunc(d, func() {
+		defer func() { heldMu.Lock(); delete(heldProducers, key); heldMu.Unlock() }()
+		retry()
+	})
 }
 
 // heldBodyGrace is how long past its second a held block's bodies stay
@@ -663,13 +647,98 @@ func firstNonce(nonces map[[2]byte]transactionsDefinition.Transaction) transacti
 	return transaction
 }
 
+// readCandidate uses the next block's height for all admission windows.
+func readCandidate(height int64, limit int) ([]transactionsDefinition.Transaction, error) {
+	raw := poolCandidates(transactionsPool.PoolsTx, limit)
+	available := raw[:0]
+	for _, tx := range raw {
+		_, included, err := transactionsPool.LookupIncludedTxHeight(tx.Hash.GetBytes())
+		if err != nil {
+			return nil, err
+		}
+		if included {
+			transactionsPool.RemoveDuplicateTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
+		available = append(available, tx)
+	}
+	return blocks.AssembleCandidate(available, height), nil
+}
+
+func producerTransactions(height int64, limit int) ([]transactionsDefinition.Transaction, error) {
+	initialSize := transactionsPool.PoolsTx.NumberOfTransactions()
+	txs, err := readCandidate(height, limit)
+	if err != nil || len(txs) >= limit || initialSize <= limit {
+		return txs, err
+	}
+	var gas int64
+	for _, tx := range txs {
+		gas += max(tx.GasUsage, 0)
+	}
+	if gas >= common.MaxGasUsagePerBlock {
+		return txs, nil
+	}
+	// One wider pass over the bounded pool also finds lower-priced usable
+	// entries when every transaction in the first window was held back.
+	return readCandidate(height, common.MaxTransactionInPool)
+}
+
+func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Block, height int64) {
+	// First proposal, one fresh selection after validation prunes the pool,
+	// then a fully validated empty proposal if transactions still prevent it.
+	for attempt := 0; attempt < 3; attempt++ {
+		var txs []transactionsDefinition.Transaction
+		var err error
+		if attempt < 2 {
+			txs, err = producerTransactions(height, int(common.MaxTransactionsPerBlock))
+			if err != nil {
+				noteNonceLocalFault(err)
+				return
+			}
+		}
+		hashes := make([]common.Hash, 0, len(txs))
+		leaves := make([][]byte, 0, len(txs))
+		for _, tx := range txs {
+			hashes = append(hashes, tx.Hash)
+			leaves = append(leaves, tx.Hash.GetBytes())
+		}
+		tree, err := transactionsPool.BuildMerkleTree(height, leaves, transactionsPool.GlobalMerkleTree.DB)
+		if err != nil {
+			noteNonceLocalFault(err)
+			return
+		}
+		bl, settlement, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, parent, tree, hashes)
+		if err != nil {
+			tree.Destroy()
+			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) && !errors.Is(err, services.ErrRandaoSeedUnavailable) && !errors.Is(err, services.ErrSigningKeyUnreadable) {
+				logger.GetLogger().Println(err)
+			}
+			return
+		}
+		err = services.CheckOwnCandidate(bl, parent, tree, settlement)
+		tree.Destroy()
+		if err == nil {
+			services.BroadcastBlock(bl)
+			return
+		}
+		if errors.Is(err, blocks.ErrLocalStorage) {
+			noteNonceLocalFault(err)
+			return
+		}
+		logger.GetLogger().Println("new block is not valid:", err)
+		if len(txs) == 0 || !errors.Is(err, services.ErrCandidateTransfers) {
+			return
+		}
+	}
+}
+
 // poolCandidates is what the producer reads from pool p: the best-paying
-// MaxTransactionsPerBlock entries, then every pooled recovery reveal not
+// limit entries, then every pooled recovery reveal not
 // among them (audit 2026-12-05 KEYS-12) - blocks.AssembleCandidate places
 // usable reveals first, so a full block of better-paying transactions must
 // not hide them.
-func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinition.Transaction {
-	txs := p.PeekTransactions(int(common.MaxTransactionsPerBlock), 0)
+func poolCandidates(p *transactionsPool.TransactionPool, limit int) []transactionsDefinition.Transaction {
+	txs := p.PeekTransactions(limit, 0)
 	seen := make(map[common.Hash]bool, len(txs))
 	for _, tx := range txs {
 		seen[tx.Hash] = true

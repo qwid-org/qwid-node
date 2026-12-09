@@ -212,6 +212,9 @@ func genesisSchemesRefusal(sigName, sigName2 string) error {
 	// Only fixed-length schemes are ever in force (stage 3E section 5): one
 	// signature length, so one encoding per signature.
 	for _, s := range []struct{ slot, name string }{{"primary", sigName}, {"secondary", sigName2}} {
+		if oqs.IsFixedLengthSignatureScheme(s.name) && !oqs.ProtocolSchemeAllowed(s.name) {
+			return fmt.Errorf("genesis %s scheme %q is excluded from the protocol roster", s.slot, s.name)
+		}
 		if !oqs.IsFixedLengthSignatureScheme(s.name) {
 			return fmt.Errorf("genesis %s scheme %q is not a fixed-length signature scheme", s.slot, s.name)
 		}
@@ -1053,24 +1056,24 @@ func InitGenesis(processTransactions bool) {
 		merkleTrie, err := blocks.CheckBaseBlock(genesisBlock, genesisBlock, false)
 		defer merkleTrie.Destroy()
 		if err != nil {
-			logger.GetLogger().Fatalf(err.Error())
+			logger.GetLogger().Fatal(err)
 			return
 		}
 		err = merkleTrie.StoreTree(0)
 		if err != nil {
-			logger.GetLogger().Fatalf(err.Error())
+			logger.GetLogger().Fatal(err)
 			return
 		}
 		hashes := genesisBlock.TransactionsHashes
 		for _, h := range hashes {
 			tx, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], h.GetBytes())
 			if err != nil {
-				logger.GetLogger().Fatalf(err.Error())
+				logger.GetLogger().Fatal(err)
 				return
 			}
 			err = tx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
 			if err != nil {
-				logger.GetLogger().Fatalf(err.Error())
+				logger.GetLogger().Fatal(err)
 				return
 			}
 
@@ -1285,4 +1288,24 @@ func applyAttestationParams(g Genesis) {
 	if g.MinStakingForAttester != 0 {
 		common.MinStakingForAttester = g.MinStakingForAttester
 	}
+}
+
+// RegisteredKeyOwners returns the bindings created by genesis, using the
+// same derivation and validation as block zero.
+func RegisteredKeyOwners(g Genesis) (map[[common.AddressLength]byte][common.AddressLength]byte, error) {
+	op, stakers, err := deriveGenesisIdentities(g)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[[common.AddressLength]byte][common.AddressLength]byte)
+	add := func(id genesisIdentity) {
+		for _, key := range []common.PubKey{id.first, id.second} {
+			owners[key.Address.ByteValue] = id.address.ByteValue
+		}
+	}
+	add(op)
+	for _, id := range stakers {
+		add(id)
+	}
+	return owners, nil
 }

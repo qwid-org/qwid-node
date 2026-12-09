@@ -1,0 +1,10 @@
+[package]
+name = "qwid-batch-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std"] }
+qwid-envelope-batch = { path = "../batch" }
+qwid-block-envelope = { path = "../header" }

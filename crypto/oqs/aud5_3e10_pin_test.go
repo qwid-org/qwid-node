@@ -132,7 +132,7 @@ func TestKATDetectsWrongAlgorithm(t *testing.T) {
 	}
 	for name, v := range table {
 		other := append([]byte("another message: "), v.msg...)
-		restore := overrideKnownAnswer(name, knownAnswer{pub: v.pub, msg: other, sig: v.sig})
+		restore := overrideKnownAnswer(name, knownAnswer{keygenDigest: v.keygenDigest, pub: v.pub, msg: other, sig: v.sig})
 		err := knownAnswerOf(name)
 		restore()
 		if err == nil || !strings.Contains(err.Error(), name) {
@@ -142,7 +142,7 @@ func TestKATDetectsWrongAlgorithm(t *testing.T) {
 	// Lengths are pinned too: a vector whose key is not the scheme's length
 	// is refused, never passed.
 	v := table["MAYO-2"]
-	restore := overrideKnownAnswer("MAYO-2", knownAnswer{pub: v.pub[1:], msg: v.msg, sig: v.sig})
+	restore := overrideKnownAnswer("MAYO-2", knownAnswer{keygenDigest: v.keygenDigest, pub: v.pub[1:], msg: v.msg, sig: v.sig})
 	defer restore()
 	if err := knownAnswerOf("MAYO-2"); err == nil {
 		t.Error("a vector of another public-key length passed")
@@ -321,4 +321,18 @@ func knownAnswerOf(schemes ...string) error {
 		}
 	}
 	return nil
+}
+
+func TestKeygenDigestMismatchRefusesScheme(t *testing.T) {
+	const name = "Falcon-padded-512"
+	table, err := knownAnswerTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := table[name]
+	v.keygenDigest = ""
+	defer overrideKnownAnswer(name, v)()
+	if err := verifyScheme(name); err == nil {
+		t.Fatal("different wallet key accepted")
+	}
 }

@@ -12,9 +12,9 @@ import (
 // entries or retaining any caller-owned slices.
 type stakingFamily struct {
 	recordStore
-	candidates, young, pacing    orderedIndex
-	youngStart                   int64
-	delegatedWrites, entryWrites uint64
+	candidates, young, pacing, expiry orderedIndex
+	youngStart                        int64
+	delegatedWrites, entryWrites      uint64
 
 	delegated [256]Delegated
 }

@@ -2,6 +2,8 @@ package blocks
 
 import (
 	"bytes"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -194,6 +196,14 @@ func TestVerifyStateRootRejectsMismatch(t *testing.T) {
 	}
 	good := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 5, StateRoot: ours}}}
 	bad := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 5, StateRoot: common.GetHashFromBytes(bytes.Repeat([]byte{1}, 32))}}}
+	dir := t.TempDir()
+	t.Setenv("QWID_STATE_DUMP_DIR", dir)
+	if err := CheckParentStateRoot(bad); err == nil {
+		t.Fatal("mismatch missing during precheck")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("precheck created diagnostics: %v, %v", files, err)
+	}
 	if err := VerifyStateRoot(good); err != nil {
 		t.Fatalf("matching state root refused: %v", err)
 	}
@@ -277,5 +287,27 @@ func TestGenesisPassesCheckBaseBlockAgainstItself(t *testing.T) {
 	// Difficulty 1 against itself with interval 0 would "expect" 1+change.
 	if _, err := CheckBaseBlock(g, g, false); err != nil {
 		t.Fatalf("genesis rejected: %v", err)
+	}
+}
+
+func TestBaseBlockEnforcesOracleAndHashListChecks(t *testing.T) {
+	k, parent := headerTestSetup(t)
+	block := signedTestBlock(t, k, 10, parent, common.Hash{})
+	for _, tc := range []struct {
+		name, reason string
+		edit         func(*Block)
+	}{
+		{"oracle", "oracle proof authentication", func(b *Block) { b.BaseBlock.PriceOracleData = []byte{1}; *b = resealTestBlock(t, k, *b) }},
+		{"duplicate", "more than once", func(b *Block) { b.TransactionsHashes = []common.Hash{{1}, {1}} }},
+		{"count", "above the maximum", func(b *Block) { b.TransactionsHashes = make([]common.Hash, common.MaxTransactionsPerBlock+1) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := block
+			tc.edit(&b)
+			_, err := CheckBaseBlock(b, parent, false)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("expected %q, got %v", tc.reason, err)
+			}
+		})
 	}
 }

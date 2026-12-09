@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"math/rand"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -76,7 +77,8 @@ type Action struct {
 	// identity.
 	Key common.PubKey
 	// SignPrimary is the slot whose key signs the transaction.
-	SignPrimary bool
+	SignPrimary  bool
+	PartnerProof bool
 	// Recipient is the transaction's recipient as sent: the commitment
 	// address, the key-register address, or the sender itself.
 	Recipient common.Address
@@ -190,6 +192,11 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primar
 				w.MainAddress.GetHex(), key.Address.GetHex(), slotName(key.Primary), partner.GetHex())
 			continue
 		}
+		needsProof := slotPaused(key.Primary, primaryPaused, secondaryPaused)
+		if needsProof && slotPaused(!key.Primary, primaryPaused, secondaryPaused) {
+			lastErr = fmt.Errorf("the partner scheme is paused")
+			continue
+		}
 		var rec []byte
 		if !policy && !slotPaused(key.Primary, primaryPaused, secondaryPaused) {
 			if rec, err = recoveryCommitment(w); err != nil {
@@ -205,7 +212,7 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primar
 		} else if policy && w.HasRecoveryMaterial() {
 			note += "; an escrow or multisig account opens without its recovery commitment - set it afterwards with \"Set recovery commitment\""
 		}
-		return Action{Kind: Opening, Key: key, SignPrimary: key.Primary, Recipient: recipient, OptData: opt,
+		return Action{Kind: Opening, PartnerProof: needsProof, Key: key, SignPrimary: key.Primary, Recipient: recipient, OptData: opt,
 			Note: note + ". Fee only."}, nil
 	}
 	return Action{}, fmt.Errorf("no key of this wallet can open its account: %v", lastErr)
@@ -410,10 +417,38 @@ func Build(w *wallet.Wallet, a Action, keys wallet.RegisteredKeys, height int64,
 	if !tx.IsKeyRegistration() {
 		return transactionsDefinition.Transaction{}, fmt.Errorf("internal error: the %s is not a key registration", a.Kind)
 	}
+	var partnerKey common.PubKey
+	if a.PartnerProof {
+		partnerKey = w.Account1.PublicKey
+		scheme := w.SigName
+		if a.SignPrimary {
+			partnerKey = w.Account2.PublicKey
+			scheme = w.SigName2
+		}
+		if !bytes.Equal(opt, partnerKey.Address.GetBytes()) {
+			return transactionsDefinition.Transaction{}, fmt.Errorf("live key does not match opening partner")
+		}
+		n, err := oqs.SignatureLengthOf(scheme)
+		if err != nil {
+			return transactionsDefinition.Transaction{}, err
+		}
+		tx.TxData.OptData = transactionsDefinition.OpeningPartnerData(opt, partnerKey.GetBytes(), make([]byte, n+1))
+	}
 	tx.GasUsage = tx.GasUsageEstimate()
 	tx.Height = height
 	if err := transactionsDefinition.ApplyHoldFeeFromAccountAndKeys(&tx, acctReply, keys); err != nil {
 		return transactionsDefinition.Transaction{}, err
+	}
+	if a.PartnerProof {
+		msg, err := transactionsDefinition.OpeningPartnerMessage(tx)
+		if err != nil {
+			return transactionsDefinition.Transaction{}, err
+		}
+		sig, err := w.Sign(msg, !a.SignPrimary)
+		if err != nil {
+			return transactionsDefinition.Transaction{}, err
+		}
+		tx.TxData.OptData = transactionsDefinition.OpeningPartnerData(opt, partnerKey.GetBytes(), sig.GetBytes())
 	}
 	if err := tx.CalcHashAndSet(); err != nil {
 		return transactionsDefinition.Transaction{}, fmt.Errorf("failed to calculate hash: %w", err)

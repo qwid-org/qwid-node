@@ -175,15 +175,15 @@ func matchOracleData(subs map[uint8]oracleSubmission, priceData []byte) error {
 // the precheck of batched sync (CheckBaseBlock in the first pass) can meet a
 // block of the same not-yet-stored batch; it falls back to the parent's
 // config, and the apply pass decides.
-func sigNamesAtProofHeight(height int64, newBlock, lastBlock Block) (string, string, bool, bool, error) {
-	if height >= newBlock.GetHeader().Height {
-		return newBlock.GetSigNames()
-	}
-	if height == lastBlock.GetHeader().Height {
+func sigNamesAtProofHeight(height int64, lastBlock Block) (string, string, bool, bool, error) {
+	// The vote for H is signed before H's replacement takes effect.
+	if height > lastBlock.GetHeader().Height {
 		return lastBlock.GetSigNames()
 	}
-	if b, err := LoadBlock(height); err == nil {
-		return b.GetSigNames()
+	if height > 0 {
+		if b, err := LoadBlock(height - 1); err == nil {
+			return b.GetSigNames()
+		}
 	}
 	return lastBlock.GetSigNames()
 }
@@ -248,6 +248,9 @@ func ProofCountsAsOf(tx *transactionsDefinition.Transaction, lastBlock Block, as
 	if primaryPaused {
 		return !sigPrimary
 	}
+	if !sigPrimary {
+		return false
+	}
 	sigName, sigName2, _, _, err := lastBlock.GetSigNames()
 	if err != nil {
 		return false
@@ -265,9 +268,6 @@ func ProofCountsAsOf(tx *transactionsDefinition.Transaction, lastBlock Block, as
 	}
 	if len(eligible) == 0 {
 		return true
-	}
-	if !sigPrimary {
-		return false
 	}
 	sig2, msg, ok := transactionsDefinition.NonceSecondSignature(*tx)
 	if !ok || len(sig2) < 2 || sig2[0] != 1 {
@@ -326,7 +326,7 @@ func AuthenticateOracleProofs(newBlock, lastBlock Block, asOf int64) error {
 		}
 		names, ok := cache[decoded.Height]
 		if !ok {
-			sigName, sigName2, isPaused, isPaused2, err := sigNamesAtProofHeight(decoded.Height, newBlock, lastBlock)
+			sigName, sigName2, isPaused, isPaused2, err := sigNamesAtProofHeight(decoded.Height, lastBlock)
 			if err != nil {
 				return nil, fmt.Errorf("cannot resolve signature schemes for oracle proof at height %d: %w", decoded.Height, err)
 			}
@@ -427,7 +427,38 @@ func AuthorizedOracleProofsOn(view *account.DelegatedView, proofs [][]byte, last
 }
 
 func authorizedOracleProofs(view *account.DelegatedView, proofs [][]byte, lastBlock Block) [][]byte {
-	return FitOracleProofs(filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(filterProofsOnAncestry(proofs, lastBlock), lastBlock), lastBlock), decodeProof, operatorIn(view)))
+	authorized := filterAuthorizedOracleProofs(filterPausedProofs(filterProofsVerifiedAtParent(filterProofsOnAncestry(proofs, lastBlock), lastBlock), lastBlock), decodeProof, operatorIn(view))
+	type ranked struct {
+		proof []byte
+		id    int
+		stake int64
+	}
+	ranks := make([]ranked, 0, len(authorized))
+	for _, pb := range authorized {
+		tx, err := decodeProof(pb)
+		if err != nil {
+			continue
+		}
+		id, _, err := extractOracleSubmission(tx)
+		if err != nil {
+			continue
+		}
+		ranks = append(ranks, ranked{pb, int(id), view.Matured(int(id))})
+	}
+	sort.Slice(ranks, func(i, j int) bool {
+		a, b := ranks[i], ranks[j]
+		if a.stake != b.stake {
+			return a.stake > b.stake
+		}
+		if a.id != b.id {
+			return a.id < b.id
+		}
+		return bytes.Compare(a.proof, b.proof) < 0
+	})
+	for i, c := range ranks {
+		authorized[i] = c.proof
+	}
+	return FitOracleProofs(authorized[:len(ranks)])
 }
 
 // ErrProofAncestorUnknown: the block an oracle proof names as its parent
@@ -591,7 +622,7 @@ func filterProofsVerifiedAtParent(proofs [][]byte, lastBlock Block) [][]byte {
 		if err != nil {
 			continue
 		}
-		sigName, sigName2, _, _, err := sigNamesAtProofHeight(tx.Height, lastBlock, lastBlock)
+		sigName, sigName2, _, _, err := sigNamesAtProofHeight(tx.Height, lastBlock)
 		if err != nil || !tx.VerifyNonceAsOf(sigName, sigName2, isPaused, isPaused2, asOf) {
 			logger.GetLogger().Println("leaving out an oracle proof whose signature does not verify against the parent's key registry")
 			continue

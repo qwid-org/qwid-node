@@ -67,16 +67,19 @@ EVMForks=ArrowGlacierBlock=0,BerlinBlock=0,ByzantiumBlock=0,CancunBlock=nil,Chai
 EVMGasSchedule=eb825b68a3c6755f6c96f1fcfaae2d1bbee2ae1bf6e0bd562170b122a4064d28
 EVMRules=merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails
 EcrecoverGas=3000
-FixedLengthSignatureSchemes=Dilithium2,Dilithium3,Dilithium5,Falcon-padded-1024,Falcon-padded-512,MAYO-1,MAYO-2,MAYO-3,MAYO-5,ML-DSA-44,ML-DSA-65,ML-DSA-87,OV-III,OV-III-pkc,OV-III-pkc-skc,OV-Ip,OV-Ip-pkc,OV-Ip-pkc-skc,OV-Is,OV-Is-pkc,OV-Is-pkc-skc,OV-V,OV-V-pkc,OV-V-pkc-skc,cross-rsdp-128-fast,cross-rsdp-128-small,cross-rsdp-192-fast,cross-rsdp-192-small,cross-rsdp-256-fast,cross-rsdp-256-small,cross-rsdpg-128-fast,cross-rsdpg-192-fast,cross-rsdpg-256-fast
+FixedLengthSignatureSchemes=Dilithium2,Dilithium3,Dilithium5,Falcon-padded-1024,Falcon-padded-512,MAYO-1,MAYO-2,MAYO-3,MAYO-5,ML-DSA-44,ML-DSA-65,ML-DSA-87,cross-rsdp-128-fast,cross-rsdp-128-small,cross-rsdp-192-fast,cross-rsdp-192-small,cross-rsdp-256-fast,cross-rsdp-256-small,cross-rsdpg-128-fast,cross-rsdpg-192-fast,cross-rsdpg-256-fast
 HeldTxFeePerWeek=100000000
 ImplicitViewGas=50000
 InitCodeWordGas=2
+LockExpiryCleanupPerBlock=64
+MaxActiveLocks=64
 MaxActiveStakingNodes=128
 MaxAttestationBudgetBytes=524288
 MaxBlockForwardInTime=15
 MaxBlockTimeInterval=2000
 MaxCodeSize=24576
 MaxDifficulty=12800
+MaxForeignLocks=63
 MaxGasUsagePerBlock=150000000
 MaxInitCodeSize=49152
 MaxKeysPerIdentity=32
@@ -111,7 +114,7 @@ NativeType.staking-entry=04
 NativeType.supply-totals=07
 OperatorChangeDelayBlocks=8640
 PolicyCancelMarker=515749445f504f4c4943595f43414e43454c5f5631
-ProtocolVersion=3F-1
+ProtocolVersion=3F-2
 QwidOracleGas=100
 RandaoCommitExpiry=8640
 RecordHashTag=04
@@ -122,7 +125,7 @@ RewardAccumulatorScaleBits=64
 SchemeChangeSpacingBlocks=60480
 SchemeNameFieldBytes=20
 SecondFactorKeyAgeBlocks=60480
-SigningDomains=QWID-NONCE-SIG2-v1,QWID-NONCE-v1,QWID-RAND-v1,QWID-RANDAO-commit-v1,QWID-RANDAO-mix-v1,QWID-RANDAO-seed-v1,QWID-chain-v1,QWID-genesis-v2,QWID-header-v1,QWID-identity-v1,QWID-key-pop-v1,QWID-nonce-v1,QWID-p2p-v2,QWID-protocol-v1,QWID-rpc-v1,QWID-tx-v1,qwid-address-open,qwid-address-open-payload,qwid-recovery-bind-key,qwid-recovery-commit,qwid-recovery-payload,qwid-recovery-secret,qwid-recovery-tag
+SigningDomains=QWID-NONCE-SIG2-v1,QWID-NONCE-v1,QWID-RAND-v1,QWID-RANDAO-commit-v1,QWID-RANDAO-mix-v1,QWID-RANDAO-seed-v1,QWID-chain-v1,QWID-genesis-v2,QWID-header-v1,QWID-identity-v1,QWID-key-pop-v1,QWID-nonce-v1,QWID-opening-partner-v1,QWID-p2p-v2,QWID-protocol-v1,QWID-rpc-v1,QWID-tx-v1,qwid-address-open,qwid-address-open-payload,qwid-recovery-bind-key,qwid-recovery-commit,qwid-recovery-payload,qwid-recovery-secret,qwid-recovery-tag
 StateRootEVMSection=evm
 StateRootNativeSection=native
 StorageTreeTags=00,01
@@ -137,12 +140,12 @@ regenerate the document with
 `go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-vectors -v`
 and paste the logged digest and tag into `genesis/chainTag_test.go`.
 
-protocol_constants_digest: 8c15477aaf167d894a45cc2e28e62a539a797d9386534c1212ed301743a73625
+protocol_constants_digest: e19299010804ec06a6e1a1ec78d3298c6a8f6ddca72fc437a035ffe98888a77a
 genesis_config_json_hash: e77da90d5bd22d12c3e375b91fdf08e373c02f04f4eac5df217458c07a449a74
-genesis_config_digest_preimage: 0000000f515749442d67656e657369732d7632e77da90d5bd22d12c3e375b91fdf08e373c02f04f4eac5df217458c07a449a748c15477aaf167d894a45cc2e28e62a539a797d9386534c1212ed301743a73625
-genesis_config_digest: f4bbb0333bbbcaccd35a77e78bbfdb7c9bd29bfe5cbbbd2b86358eb1f9ff19dd
-chain_tag_preimage: 0000000d515749442d636861696e2d7631f4bbb0333bbbcaccd35a77e78bbfdb7c9bd29bfe5cbbbd2b86358eb1f9ff19dd
-chain_tag: 9693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2
+genesis_config_digest_preimage: 0000000f515749442d67656e657369732d7632e77da90d5bd22d12c3e375b91fdf08e373c02f04f4eac5df217458c07a449a74e19299010804ec06a6e1a1ec78d3298c6a8f6ddca72fc437a035ffe98888a77a
+genesis_config_digest: dd36b0d7b4266ab27402b4f1ff1683ca09c94bf8b63acfde7fdac54c9aa6b9d2
+chain_tag_preimage: 0000000d515749442d636861696e2d7631dd36b0d7b4266ab27402b4f1ff1683ca09c94bf8b63acfde7fdac54c9aa6b9d2
+chain_tag: 6f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d
 
 ## Signing messages
 
@@ -168,20 +171,20 @@ hashes of 32 bytes (`00..1f`, `20..3f`, `40..5f`).
 ### Transaction, kind `QWID-tx-v1`
 
 example_tx_hash: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
-tx_signing_preimage: 0000000a515749442d74782d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
-tx_signing_message: e5e15e6706a709b0d09b7947bb20023e59f00fcfde94f24125f34d65a9910062
+tx_signing_preimage: 0000000a515749442d74782d76316f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+tx_signing_message: 7f3bb0fd9b0690b768c4e3366ba971485982d2d5740e656d2c6a6ee5f464c48e
 
 ### Validator nonce, kind `QWID-nonce-v1`
 
 example_nonce_hash: 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
-nonce_signing_preimage: 0000000d515749442d6e6f6e63652d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
-nonce_signing_message: 0637aa8bead1d4d2d652671272ea660a6fb9fdbc554ac34533f14fde0e2d7940
+nonce_signing_preimage: 0000000d515749442d6e6f6e63652d76316f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+nonce_signing_message: 444ea8a39d9e1308b484a64a5ea705fe52ee60d42a300152018929f432acd042
 
 ### Block header, kind `QWID-header-v1`
 
 example_header_hash: 404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
-header_signing_preimage: 0000000e515749442d6865616465722d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
-header_signing_message: 14850be119ee7b4d36da1ae6b26727bb62980695baf4c47da167c9cf26182b91
+header_signing_preimage: 0000000e515749442d6865616465722d76316f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+header_signing_message: b71ade5276758fd30821ec6bbf22fb275c56890c2755823e5277bdff34d71314
 
 ### Signed RPC request, kind `QWID-rpc-v1`
 
@@ -190,8 +193,8 @@ The example is `LB("ACCT" || 20 bytes 0xcd)` followed by a guard (time
 
 example_rpc_request_and_guard: 0000001841434354cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd00f1536500000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5
 rpc_request_hash: c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
-rpc_signing_preimage: 0000000b515749442d7270632d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
-rpc_signing_message: 539b945622dd6c2cc0c49e30df86918b58c99cff051a9b77fb7e0e7522fc039e
+rpc_signing_preimage: 0000000b515749442d7270632d76316f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533dc40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
+rpc_signing_message: 1dbfae9f05ac27e1999cc93bcccbf04c860792a323ca597ae803322d6f9780c3
 
 ### Nonce second signature
 
@@ -202,8 +205,8 @@ nonce with that field set to `LB("")` (empty). The first signature covers the wh
 nonce, second signature included.
 
 example_nonce_core_hash: 606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
-second_signature_preimage: 00000012515749442d4e4f4e43452d534947322d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
-second_signature_message: 7807bc587d51a0d6ce973155a03031adf12bedf966d1cb36cd094ce1bef018f0
+second_signature_preimage: 00000012515749442d4e4f4e43452d534947322d76316f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+second_signature_message: cf35f834c122a2fcc5cf040f4d0680d054bc2e41567c1eaa92a3abdf6aa30dcd
 
 ### Address opening, domain `qwid-address-open`
 
@@ -223,8 +226,8 @@ The ChainTag is LB-wrapped like the other parts. The example inputs are those fo
 addresses in that order: 20 bytes of 0x11, 0x22, 0x33 and 0x44.
 
 example_address_open_inputs: 1111111111111111111111111111111111111111222222222222222222222222222222222222222233333333333333333333333333333333333333334444444444444444444444444444444444444444
-address_open_preimage: 00000011717769642d616464726573732d6f70656e000000141111111111111111111111111111111111111111000000142222222222222222222222222222222222222222000000143333333333333333333333333333333333333333000000144444444444444444444444444444444444444444000000209693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2
-address_open_message: 437e9870c5e4a06c601a57670145aae157a41f46607914c3627b96cede15ab93
+address_open_preimage: 00000011717769642d616464726573732d6f70656e000000141111111111111111111111111111111111111111000000142222222222222222222222222222222222222222000000143333333333333333333333333333333333333333000000144444444444444444444444444444444444444444000000206f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d
+address_open_message: 254a74b3d26a4373f81c87d4e3139711206d986432a7b4e1dc174fd1f77f4d85
 
 ## Identities and key registration (stage 2B)
 
@@ -255,7 +258,7 @@ The first transaction of an identity that has no key registered: signed by one o
 its two keys, sent from the identity address, enclosing that key's public key.
 `Recipient` is `RecoveryCommitAddress` (18 bytes of 0xff, then `R`, `C`) and
 `OptData` is `P` (the partner key id, 20 bytes), optionally followed by `C` (the
-recovery commitment, 20 bytes). A key of a paused scheme opens with `P` only.
+recovery commitment, 20 bytes). Under 3F-2, an opening signed by a paused key carries `P || uint32_be(len(partnerPub)) || partnerPub || flaggedPartnerSignature`. The live partner signs the network-bound `QWID-opening-partner-v1` message for the transaction hash computed with `OptData = P`; the opening key signs the complete transaction including this witness. The paused-key opening carries no recovery commitment. An existing registration of the partner under another identity stays with that identity.
 
 opening_recipient: ffffffffffffffffffffffffffffffffffff5243
 opening_partner_key_id: b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
@@ -301,8 +304,8 @@ KeyPossessionMessage(identity, keyID) = H( LB("QWID-key-pop-v1") || ChainTag || 
 key_register_recipient: ffffffffffffffffffffffffffffffffffff524b
 possession_identity: d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
 possession_key_id: e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
-possession_preimage: 0000000f515749442d6b65792d706f702d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
-possession_message: ccc9ee969cd66534c279a11264ae004927010d5dbdc45625e4e5168badf86a31
+possession_preimage: 0000000f515749442d6b65792d706f702d76316f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533dd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
+possession_message: ad5bca2d787ab2036d498f6f730b114a694ea84f15916242b81bead860343f8e
 
 ### Stored records (node database)
 
@@ -335,7 +338,7 @@ zeros; they are not secrets.
 
 example_fake_seed: 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
 example_main_address: aa00000000000000000000000000000000000000
-recovery_secret_preimage: 00000014717769642d7265636f766572792d7365637265749693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba20000004007070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707aa0000000000000000000000000000000000000000000000
-recovery_secret_n0: f8c48e3068fedb26b03f123292bc23f427ba4d8b454cf40a1512075961467b2b
-randao_seed_preimage: 00000013515749442d52414e44414f2d736565642d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba200000040070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070a00000000000000
-randao_seed_height_10: ab88208cae0c9f8bdabf9eace2dca5cc2503e6c77525df1a38c37e59da901aca
+recovery_secret_preimage: 00000014717769642d7265636f766572792d7365637265746f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d0000004007070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707aa0000000000000000000000000000000000000000000000
+recovery_secret_n0: e039c7349f5e8d2735ba4878e94e0f85c37dc13b8c254e95ccf509a9a913b2a8
+randao_seed_preimage: 00000013515749442d52414e44414f2d736565642d76316f45aef1f1a43d6112948102b947ba13f6682854cd2f54a2cc0c4b319ee0533d00000040070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070a00000000000000
+randao_seed_height_10: b9850764ac93b265a47cf3b5cc1c4055c3888a77313dbfdd36fd2de7c6059efd
