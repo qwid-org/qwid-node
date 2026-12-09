@@ -1,4 +1,4 @@
-//! Execution of the signed reference network's genesis. Pin the input configuration,
+//! Execution of the supported testnet genesis configurations. Pin the input configuration,
 //! never a post-state supplied by the prover. Other configurations require review
 //! of their transaction kinds, staking rules and initial consensus context.
 use super::{hash, root, Hash, InitialContext, Result};
@@ -9,9 +9,14 @@ use std::collections::BTreeMap;
 use tiny_keccak::{Hasher, Keccak};
 
 type Address = [u8; 20];
-const NETWORK: Hash = [
+const REFERENCE_NETWORK: Hash = [
     0xb9, 0x72, 0x83, 0x69, 0xe4, 0xf6, 0x22, 0x9e, 0x57, 0xf2, 0xb4, 0xdc, 0x26, 0x89, 0x78, 0x71,
     0x9a, 0xe9, 0xed, 0x08, 0xfd, 0x08, 0x37, 0xb5, 0x76, 0x47, 0x1d, 0x22, 0xe8, 0x20, 0x5a, 0x07,
+];
+
+const LIVE_TESTNET: Hash = [
+    0x30, 0x4e, 0xce, 0x61, 0x72, 0x5f, 0x23, 0xc7, 0xe6, 0xf3, 0x3d, 0x6c, 0x19, 0x01, 0xc3, 0xf4,
+    0x63, 0x66, 0x16, 0xcc, 0x8c, 0x3f, 0xe0, 0xd8, 0xd4, 0xbd, 0xa5, 0x19, 0x2d, 0xfa, 0x38, 0x54,
 ];
 
 #[derive(Deserialize)]
@@ -194,7 +199,7 @@ pub(super) fn run(
     block: &Block<'_>,
     key: &[u8],
 ) -> Result<Vec<u8>> {
-    if initial.tag != NETWORK {
+    if !matches!(initial.tag, REFERENCE_NETWORK | LIVE_TESTNET) {
         return Err("unsupported execution genesis");
     }
     let g: Genesis = serde_json::from_slice(config).map_err(|_| "genesis execution JSON")?;

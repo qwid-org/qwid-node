@@ -21,15 +21,24 @@ import (
 
 func TestProverGenesisExecution(t *testing.T) {
 	// InitGenesis changes process-wide consensus parameters and caches.
-	if os.Getenv("QWID_TEST_PROVER_GENESIS") != "1" {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestProverGenesisExecution$")
-		cmd.Env = append(os.Environ(), "QWID_TEST_PROVER_GENESIS=1")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", out)
+	network := os.Getenv("QWID_TEST_PROVER_GENESIS")
+	if network == "" {
+		for _, name := range []string{"reference", "live"} {
+			t.Run(name, func(t *testing.T) {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestProverGenesisExecution$")
+				cmd.Env = append(os.Environ(), "QWID_TEST_PROVER_GENESIS="+name)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+			})
+		}
 		return
 	}
 	const fixtures = "../ethereum/sale/prover/header/tests/data/"
-	raw, err := os.ReadFile(fixtures + "signed-genesis.witness")
+	witness, checkpointFile := "signed-genesis.witness", "genesis-checkpoint.json"
+	if network == "live" {
+		witness, checkpointFile = "live-genesis.witness", "live-genesis-checkpoint.json"
+	}
+	raw, err := os.ReadFile(fixtures + witness)
 	require.NoError(t, err)
 	n := int(binary.BigEndian.Uint32(raw[1:5]))
 	g, err := DecodeConfig(raw[5 : 5+n])
@@ -64,7 +73,7 @@ func TestProverGenesisExecution(t *testing.T) {
 	require.Equal(t, block.BlockHash, got.BlockHash)
 	sc, err := blocks.ComputeStateRoot()
 	require.NoError(t, err)
-	raw, err = os.ReadFile(fixtures + "genesis-checkpoint.json")
+	raw, err = os.ReadFile(fixtures + checkpointFile)
 	require.NoError(t, err)
 	var checkpoint struct {
 		Hash, State string

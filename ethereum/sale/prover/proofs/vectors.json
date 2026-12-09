@@ -28,5 +28,14 @@
     ],
     "checkpoint": "../header/tests/data/genesis-checkpoint.json",
     "chain_tag": "0xb9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07"
+  },
+  {
+    "image_id": "0x6161acaf137933dc17e06f780edfa8a32b21de0ae0c13237a9c042313e70da68",
+    "seal": "live-genesis.seal",
+    "journal_parts": [
+      "../header/tests/data/live-genesis.journal"
+    ],
+    "checkpoint": "../header/tests/data/live-genesis-checkpoint.json",
+    "chain_tag": "0x304ece61725f23c7e6f33d6c1901c3f4636616cc8c3fe0d8d4bda5192dfa3854"
   }
 ]
