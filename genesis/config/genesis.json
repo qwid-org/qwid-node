@@ -6,12 +6,8 @@
     "block_time_interval": 10,
     "max_total_supply": 230000000000000000,
     "init_supply": 23000000000000000,
-    "difficulty_multiplier": 10,
-    "difficulty_change": 10,
     "max_gas_usage": 13700000,
     "max_gas_price": 100000,
-    "max_transactions_per_block": 5000,
-    "max_transaction_in_pool": 50000,
     "max_peers_connected": 6,
     "number_of_hashes_in_bucket": 20,
     "number_of_blocks_in_bucket": 20,
@@ -54,6 +50,5 @@
     "max_message_size_bytes": 151126018,
     "attestation_slots": 255,
     "attestation_producer_per_mille": 900,
-    "attestation_bonus_denominator": 254,
     "min_staking_for_attester": 1000000000
 }
