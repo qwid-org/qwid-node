@@ -6,9 +6,17 @@ Ethereum contract through which the QWID Foundation sells native QWD for ETH or 
 with a per-address USD cap. The QWID side is `cmd/saleBot`; operations are in
 `docs/sale-runbook.md`.
 
-The voucher gate is NOT compliance-grade KYC: a voucher proves neither control of the
-QWID address nor a per-person limit (only a per-Ethereum-address cap). Do not enable it
-as a compliance control until both exist.
+The website delivers purchased QWD to the external QWID address the buyer enters.
+The buyer downloads a challenge and signs it with both keys of their local wallet.
+Build the signer with `go build ./cmd/signSaleRecipient`. Run
+`./signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json` on the wallet
+machine and select the resulting public `qwid-sale-proof.json` in the sale form.
+For a subsequent challenge use `-out` to choose another output filename.
+The website checks the signatures, the native key registry, the payer and the sale
+before issuing a voucher. The site rejects its hosted demo addresses. With the
+contract voucher gate enabled, direct Ethereum purchases also require a voucher.
+With the gate disabled, direct callers choose the delivery address themselves.
+The on-chain per-address cap applies to each Ethereum payer.
 
 The constructor requires 8-decimal ETH/USD and USDC/USD feeds (`BadFeedDecimals`), and
 `setRemainingQwd` refuses values above int64 max (`RemainingTooLarge`), the QWID chain's

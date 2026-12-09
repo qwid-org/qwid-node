@@ -20,7 +20,10 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/internal/salerecipient"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
 const (
@@ -32,10 +35,11 @@ const (
 )
 
 type saleTestEnv struct {
-	cookie  *http.Cookie
-	user    string
-	keyFile string
-	signer  ethcommon.Address
+	external *wallet.Wallet
+	cookie   *http.Cookie
+	user     string
+	keyFile  string
+	signer   ethcommon.Address
 }
 
 // newSaleTestEnv: a registry with one logged-in user, the sale configured
@@ -43,6 +47,10 @@ type saleTestEnv struct {
 func newSaleTestEnv(t *testing.T) *saleTestEnv {
 	t.Helper()
 	logger.InitLogger()
+	common.SetChainTagForTest(t, [32]byte{1})
+	previous := saleRecipientKeys
+	saleRecipientKeys = func(_, _, _ common.Address) (wallet.RegisteredKeys, error) { return wallet.RegisteredKeys{}, nil }
+	t.Cleanup(func() { saleRecipientKeys = previous })
 	dir := t.TempDir()
 	savedUsers := Users
 	t.Cleanup(func() { Users = savedUsers })
@@ -137,7 +145,7 @@ func TestSaleConfigUsesSessionAddress(t *testing.T) {
 		t.Fatalf("config: %d %s", rec.Code, rec.Body.String())
 	}
 	m := decodeJSON(t, rec)
-	if m["qwidAddress"] != saleTestQwid {
+	if m["historyKey"] != saleTestQwid || m["qwidAddress"] != nil {
 		t.Fatalf("qwidAddress = %v, want the session's %s", m["qwidAddress"], saleTestQwid)
 	}
 	if m["contract"] != saleTestContract || m["usdc"] != saleTestUSDC {
@@ -287,9 +295,43 @@ func recoverSigner(t *testing.T, digest, sig []byte) ethcommon.Address {
 	return crypto.PubkeyToAddress(*pub)
 }
 
+func signedCheckout(t *testing.T, env *saleTestEnv, body map[string]string) map[string]interface{} {
+	t.Helper()
+	if env.external == nil {
+		w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+		w.SetPassword("test-sale-key")
+		var err error
+		w.Account1, err = wallet.GenerateNewAccount(w, w.SigName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Account2, err = wallet.GenerateNewAccount(w, w.SigName2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.MainAddress = common.IdentityAddress(w.Account1.Address, w.Account2.Address)
+		env.external = &w
+		t.Cleanup(w.Wipe)
+	}
+	qwid := env.external.MainAddress.GetHex()
+	rec := saleRequest(t, "/api/sale/challenge", "POST", map[string]string{"buyer": body["buyer"], "qwid": qwid}, env.cookie)
+	var c salerecipient.Challenge
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &c); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := c.Sign(env.external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]interface{}{"buyer": body["buyer"], "maxUsd": body["maxUsd"], "qwid": qwid, "proof": proof}
+}
+
 func requestVoucher(t *testing.T, env *saleTestEnv, body map[string]string) decodedVoucher {
 	t.Helper()
-	rec := saleRequest(t, "/api/sale/voucher", "POST", body, env.cookie)
+	rec := saleRequest(t, "/api/sale/voucher", "POST", signedCheckout(t, env, body), env.cookie)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("voucher: %d %s", rec.Code, rec.Body.String())
 	}
@@ -355,7 +397,7 @@ func TestVoucherSignatureRecoversToSigner(t *testing.T) {
 	if v.nonce.Sign() == 0 || v.nonce.BitLen() < 128 {
 		t.Fatalf("nonce %s does not look like a random 256-bit value", v.nonce)
 	}
-	qwid, _ := hex.DecodeString(saleTestQwid)
+	qwid, _ := hex.DecodeString(env.external.MainAddress.GetHex())
 	digest := eip712Digest(t, 31337, saleTestContract, saleTestBuyer, qwid, v.maxUsd, v.expiry, v.nonce)
 	if got := recoverSigner(t, digest, v.sig); got != env.signer {
 		t.Fatalf("voucher recovers to %s, want the key file's %s", got.Hex(), env.signer.Hex())
@@ -368,28 +410,55 @@ func TestVoucherSignatureRecoversToSigner(t *testing.T) {
 	}
 }
 
-func TestVoucherQwidIsSessionNotRequest(t *testing.T) {
+func TestSaleExternalRecipient(t *testing.T) {
 	env := newSaleTestEnv(t)
 	env.approve()
-	other := "00000000000000000000000000000000deadbeef"
-	v := requestVoucher(t, env, map[string]string{
-		"buyer": saleTestBuyer, "maxUsd": "100000000000",
-		"qwid": other, "qwidAddress": other, "address": other,
-	})
-	own, _ := hex.DecodeString(saleTestQwid)
-	forged, _ := hex.DecodeString(other)
-	if got := recoverSigner(t, eip712Digest(t, 31337, saleTestContract, saleTestBuyer, own, v.maxUsd, v.expiry, v.nonce), v.sig); got != env.signer {
-		t.Fatalf("voucher is not for the session's QWID address (recovers to %s)", got.Hex())
+	for _, addr := range []string{saleTestQwid, "0x0", "0000000000000000000000000000000000000000"} {
+		rec := saleRequest(t, "/api/sale/challenge", "POST", map[string]string{"buyer": saleTestBuyer, "qwid": addr}, env.cookie)
+		if rec.Code != 400 {
+			t.Fatal(rec.Code)
+		}
 	}
-	if got := recoverSigner(t, eip712Digest(t, 31337, saleTestContract, saleTestBuyer, forged, v.maxUsd, v.expiry, v.nonce), v.sig); got == env.signer {
-		t.Fatal("voucher signs the QWID address taken from the request")
+	body := signedCheckout(t, env, map[string]string{"buyer": saleTestBuyer, "maxUsd": "1000"})
+	run := func(want int) {
+		t.Helper()
+		rec := saleRequest(t, "/api/sale/checkout", "POST", body, env.cookie)
+		if rec.Code != want {
+			t.Fatalf("got %d want %d: %s", rec.Code, want, rec.Body.String())
+		}
 	}
+	addr := body["qwid"]
+	body["qwid"] = saleTestQwid
+	run(403)
+	body["qwid"] = addr
+	body["buyer"] = saleTestUSDC
+	run(403)
+	body["buyer"] = saleTestBuyer
+	proof := body["proof"].(salerecipient.Proof)
+	forged := proof
+	forged.Signatures[1] = proof.Signatures[0]
+	body["proof"] = forged
+	run(403)
+	body["proof"] = proof
+	original := saleRecipientKeys
+	saleRecipientKeys = func(_, first, second common.Address) (wallet.RegisteredKeys, error) {
+		return wallet.RegisteredKeys{AnyPrimary: true, Keys: []wallet.RegisteredKey{{Address: first.ByteValue, Primary: true}, {Address: [20]byte{1}, Primary: true}}}, nil
+	}
+	run(403)
+	saleRecipientKeys = original
+	run(200)
+	run(403)
+	t.Setenv("SALE_VOUCHER_KEY_FILE", "")
+	run(403)
+	body = signedCheckout(t, env, map[string]string{"buyer": saleTestBuyer, "maxUsd": "1000"})
+	run(200)
 }
 
 func TestVoucherRefusesGroupOrOtherReadableKey(t *testing.T) {
 	env := newSaleTestEnv(t)
 	env.approve()
-	body := map[string]string{"buyer": saleTestBuyer, "maxUsd": "100000000000"}
+	base := map[string]string{"buyer": saleTestBuyer, "maxUsd": "100000000000"}
+	body := signedCheckout(t, env, base)
 	for _, mode := range []os.FileMode{0o640, 0o604, 0o660, 0o644, 0o610} {
 		if err := os.Chmod(env.keyFile, mode); err != nil {
 			t.Fatal(err)
@@ -406,7 +475,7 @@ func TestVoucherRefusesGroupOrOtherReadableKey(t *testing.T) {
 		if err := os.Chmod(env.keyFile, mode); err != nil {
 			t.Fatal(err)
 		}
-		if rec := saleRequest(t, "/api/sale/voucher", "POST", body, env.cookie); rec.Code != http.StatusOK {
+		if rec := saleRequest(t, "/api/sale/voucher", "POST", signedCheckout(t, env, base), env.cookie); rec.Code != http.StatusOK {
 			t.Fatalf("key mode %04o: %d, want 200 (%s)", mode, rec.Code, rec.Body.String())
 		}
 	}

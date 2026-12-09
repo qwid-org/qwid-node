@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qwid-org/qwid-node/internal/salerecipient"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -18,9 +19,11 @@ const (
 )
 
 type Session struct {
-	Username   string
-	Wallet     *wallet.Wallet
-	LastAccess time.Time
+	saleMu        sync.Mutex
+	saleChallenge salerecipient.Challenge
+	Username      string
+	Wallet        *wallet.Wallet
+	LastAccess    time.Time
 }
 
 type SessionStore struct {

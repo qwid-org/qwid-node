@@ -170,7 +170,7 @@
                     <label>Password</label>
                     <input type="password" id="auth-password" placeholder="Enter password" autocomplete="current-password">
                 </div>
-                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 test QWD.</p>
+                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 test QWD in a demo wallet whose keys this service holds. Transfer your bonus to your own QWID testnet wallet using Send. Leave enough for the network fee.</p>
                 <div class="login-btns">
                     <button class="btn-primary" onclick="login()">Login</button>
                     <button class="btn-secondary" onclick="register()">Register</button>
@@ -230,6 +230,7 @@
                     <div class="balance-display">
                         <div class="balance-amount" id="dash-balance">0.00</div>
                         <div class="balance-label">QWD Balance</div>
+                        <p><strong>Move your welcome QWD to your own wallet.</strong> This service holds the keys to this demo wallet. Use Send to transfer your welcome funds to a QWID testnet address whose keys you control. Leave enough for the network fee.</p>
                     </div>
                 </div>
                 <div class="stats-grid">
@@ -483,8 +484,13 @@
                     <div id="sale-gate" class="balance-label"></div>
                     <div id="sale-alert"></div>
                     <div class="form-group">
-                        <label>QWD are sent to your QWID address</label>
-                        <div class="wallet-info" id="sale-qwid">-</div>
+                        <label for="sale-qwid">Your external QWID delivery address</label>
+                        <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
+                        <p>Use your own QWID wallet with both current keys. Connect your Ethereum wallet, then download the challenge. Check the addresses and sign locally within 10 minutes.</p>
+                        <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
+                        <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (replace 0 with your local wallet number).</p>
+                        <label for="sale-proof">Choose the public qwid-sale-proof.json created by the signer. Keep your wallet file and recovery phrase private.</label>
+                        <input id="sale-proof" type="file" accept=".json">
                     </div>
                     <div class="form-group">
                         <button class="btn-secondary" data-sale="connect">Connect wallet</button>

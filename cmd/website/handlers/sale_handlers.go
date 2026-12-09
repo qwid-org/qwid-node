@@ -9,6 +9,7 @@ package handlers
 import (
 	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/internal/salerecipient"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/wallet"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -45,8 +51,10 @@ var (
 // SaleRoutes are the sale endpoints with their middleware, for main to mount.
 func SaleRoutes() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
-		"/api/sale/config":  CorsMiddleware(AuthMiddleware(GetSaleConfig)),
-		"/api/sale/voucher": CorsMiddleware(AuthMiddleware(FinancialRateLimit(IssueSaleVoucher))),
+		"/api/sale/challenge": CorsMiddleware(AuthMiddleware(FinancialRateLimit(issueSaleChallenge))),
+		"/api/sale/checkout":  CorsMiddleware(AuthMiddleware(FinancialRateLimit(IssueSaleVoucher))),
+		"/api/sale/config":    CorsMiddleware(AuthMiddleware(GetSaleConfig)),
+		"/api/sale/voucher":   CorsMiddleware(AuthMiddleware(FinancialRateLimit(IssueSaleVoucher))),
 	}
 }
 
@@ -81,26 +89,98 @@ func loadSaleConfig() (*saleConfig, error) {
 	}, nil
 }
 
-// sessionQwid returns the session user's own QWID main address - the only
-// address the sale view buys for.
-func sessionQwid(r *http.Request) (string, [20]byte, bool) {
-	var out [20]byte
+func externalRecipient(raw string) (string, bool) {
+	if !ethcommon.IsHexAddress(raw) {
+		return "", false
+	}
+	addr := ethcommon.HexToAddress(raw)
+	if addr == (ethcommon.Address{}) {
+		return "", false
+	}
+	recipient := hex.EncodeToString(addr.Bytes())
+	Users.mu.RLock()
+	defer Users.mu.RUnlock()
+	for _, e := range Users.users {
+		if e != nil && strings.TrimPrefix(strings.ToLower(e.Address), "0x") == recipient {
+			return "", false
+		}
+	}
+	return recipient, true
+}
+
+var saleRecipientKeys = func(identity, first, second common.Address) (wallet.RegisteredKeys, error) {
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return wallet.RegisteredKeys{}, err
+	}
+	return wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), wallet.PUBAPayload(identity, first, second)...))))
+}
+
+func recipientControlsKeys(identity common.Address, p salerecipient.Proof) (bool, error) {
+	first, err := common.PubKeyToAddress(p.PublicKeys[0], true)
+	if err != nil {
+		return false, err
+	}
+	second, err := common.PubKeyToAddress(p.PublicKeys[1], false)
+	if err != nil {
+		return false, err
+	}
+	keys, err := saleRecipientKeys(identity, first, second)
+	if err != nil {
+		return false, err
+	}
+	if first.ByteValue == second.ByteValue || keys.KeyBoundElsewhere(first.ByteValue) || keys.KeyBoundElsewhere(second.ByteValue) {
+		return false, nil
+	}
+	id1, has1 := keys.NewestKey(true)
+	id2, has2 := keys.NewestKey(false)
+	registered1 := has1 && id1 == first.ByteValue
+	registered2 := has2 && id2 == second.ByteValue
+	if registered1 && registered2 {
+		return true, nil
+	}
+	// An unopened wallet has no PUBA entry. Its original public keys derive
+	// its identity. For a partially opened wallet also check every occupied slot.
+	matchesSpare := func(addr common.Address) bool {
+		return addr.ByteValue == ([20]byte{}) || addr.ByteValue == first.ByteValue || addr.ByteValue == second.ByteValue
+	}
+	return common.IdentityAddress(first, second).ByteValue == identity.ByteValue &&
+		(!keys.AnyPrimary || registered1) && (!keys.AnySecondary || registered2) &&
+		matchesSpare(keys.SpareCommit) && matchesSpare(keys.SparePending), nil
+}
+
+func issueSaleChallenge(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		JsonError(w, "Method not allowed", 405)
+		return
+	}
+	cfg, err := loadSaleConfig()
+	tag, tagErr := common.ChainTag()
+	if err != nil || tagErr != nil {
+		JsonError(w, "Sale networks unavailable", 503)
+		return
+	}
+	var req struct{ Buyer, Qwid string }
+	if err = json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&req); err != nil || !ethcommon.IsHexAddress(req.Buyer) || ethcommon.HexToAddress(req.Buyer) == (ethcommon.Address{}) {
+		JsonError(w, "Invalid payer", 400)
+		return
+	}
+	recipient, ok := externalRecipient(req.Qwid)
+	if !ok {
+		JsonError(w, "Enter an external QWID wallet address you control", 400)
+		return
+	}
+	var nonce [32]byte
+	if _, err = rand.Read(nonce[:]); err != nil {
+		JsonError(w, "Challenge unavailable", 503)
+		return
+	}
+	c := salerecipient.Challenge{Buyer: hex.EncodeToString(ethcommon.HexToAddress(req.Buyer).Bytes()), Recipient: recipient, Contract: hex.EncodeToString(cfg.contract.Bytes()), ChainID: cfg.chainID.Uint64(), ChainTag: hex.EncodeToString(tag[:]), Nonce: hex.EncodeToString(nonce[:]), Expires: time.Now().Add(10 * time.Minute).Unix()}
 	sess := GetSession(r.Context())
-	if sess == nil {
-		return "", out, false
-	}
-	entry := Users.GetEntry(sess.Username)
-	// A one-key wallet's stored address is not the address its completed
-	// wallet will have (stage 2B): nothing is bought for it.
-	if entry == nil || entry.KeysIncomplete {
-		return "", out, false
-	}
-	b, err := hex.DecodeString(strings.TrimPrefix(entry.Address, "0x"))
-	if err != nil || len(b) != 20 {
-		return "", out, false
-	}
-	copy(out[:], b)
-	return hex.EncodeToString(b), out, true
+	sess.saleMu.Lock()
+	sess.saleChallenge = c
+	sess.saleMu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	JsonResponse(w, c)
 }
 
 // GetSaleConfig: GET /api/sale/config.
@@ -114,21 +194,21 @@ func GetSaleConfig(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "The QWD sale is not available", http.StatusServiceUnavailable)
 		return
 	}
-	qwid, _, ok := sessionQwid(r)
-	if !ok {
-		JsonError(w, "Your account has no usable QWID address (a wallet with one key: log in and complete it first)", http.StatusConflict)
-		return
+	sess := GetSession(r.Context())
+	historyKey := fmt.Sprintf("%x", sha256.Sum256([]byte(sess.Username)))
+	if e := Users.GetEntry(sess.Username); e != nil && ethcommon.IsHexAddress(e.Address) {
+		historyKey = hex.EncodeToString(ethcommon.HexToAddress(e.Address).Bytes())
 	}
 	JsonResponse(w, map[string]interface{}{
-		"contract":    cfg.contract.Hex(),
-		"chainId":     cfg.chainID.Uint64(),
-		"usdc":        cfg.usdc.Hex(),
-		"qwidAddress": qwid,
-		"gateOn":      cfg.keyFile != "",
+		"contract":   cfg.contract.Hex(),
+		"chainId":    cfg.chainID.Uint64(),
+		"usdc":       cfg.usdc.Hex(),
+		"historyKey": historyKey,
+		"gateOn":     cfg.keyFile != "",
 	})
 }
 
-// IssueSaleVoucher: POST /api/sale/voucher {buyer, maxUsd}.
+// IssueSaleVoucher checks the external recipient proof and signs a voucher when gated.
 func IssueSaleVoucher(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -139,20 +219,22 @@ func IssueSaleVoucher(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "The QWD sale is not available", http.StatusServiceUnavailable)
 		return
 	}
-	if cfg.keyFile == "" {
+	if cfg.keyFile == "" && r.URL.Path != "/api/sale/checkout" {
 		JsonError(w, "Vouchers are not used: the sale needs no KYC", http.StatusNotFound)
 		return
 	}
 	sess := GetSession(r.Context())
-	if sess == nil || !Users.IsKycApproved(sess.Username) {
+	if sess == nil || (cfg.keyFile != "" && !Users.IsKycApproved(sess.Username)) {
 		JsonError(w, "Your account is not KYC-approved for the QWD sale", http.StatusForbidden)
 		return
 	}
 	var req struct {
+		Qwid   string
+		Proof  salerecipient.Proof
 		Buyer  string `json:"buyer"`
 		MaxUsd string `json:"maxUsd"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		JsonError(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
@@ -166,16 +248,45 @@ func IssueSaleVoucher(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "maxUsd must be a positive whole number of USD base units (8 decimals)", http.StatusBadRequest)
 		return
 	}
-	_, qwid, ok := sessionQwid(r)
-	if !ok {
-		JsonError(w, "Your account has no usable QWID address (a wallet with one key: log in and complete it first)", http.StatusConflict)
+	recipient, ok := externalRecipient(req.Qwid)
+	sess.saleMu.Lock()
+	c := sess.saleChallenge
+	sess.saleMu.Unlock()
+	if !ok || c.Recipient != recipient || c.Buyer != hex.EncodeToString(ethcommon.HexToAddress(buyer).Bytes()) || c.Contract != hex.EncodeToString(cfg.contract.Bytes()) || c.ChainID != cfg.chainID.Uint64() || req.Proof.Schemes != [2]string{common.SigName(), common.SigName2()} || !c.VerifySignatures(req.Proof) {
+		JsonError(w, "Sign a fresh challenge with your external QWID wallet", 403)
 		return
 	}
-	key, err := loadVoucherKey(cfg.keyFile)
+	identity, _ := common.BytesToAddress(ethcommon.HexToAddress(recipient).Bytes())
+	controls, err := recipientControlsKeys(identity, req.Proof)
 	if err != nil {
-		JsonError(w, "Voucher signing is unavailable", http.StatusServiceUnavailable)
+		JsonError(w, "QWID key registry unavailable", 503)
 		return
 	}
+	if !controls {
+		JsonError(w, "Sign with the current keys of the recipient QWID wallet", 403)
+		return
+	}
+	var key *ecdsa.PrivateKey
+	if cfg.keyFile != "" {
+		key, err = loadVoucherKey(cfg.keyFile)
+		if err != nil {
+			JsonError(w, "Voucher signing is unavailable", 503)
+			return
+		}
+	}
+	sess.saleMu.Lock()
+	if sess.saleChallenge != c || time.Now().Unix() >= c.Expires {
+		sess.saleMu.Unlock()
+		JsonError(w, "Challenge expired or already used", 403)
+		return
+	}
+	sess.saleChallenge = salerecipient.Challenge{}
+	sess.saleMu.Unlock()
+	if key == nil {
+		JsonResponse(w, map[string]string{"voucher": "0x"})
+		return
+	}
+	qwid := [20]byte(ethcommon.HexToAddress(recipient))
 	nonce, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 256))
 	if err != nil {
 		JsonError(w, "Voucher signing is unavailable", http.StatusInternalServerError)

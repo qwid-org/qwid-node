@@ -86,7 +86,7 @@
     // The purchase list is per session QWID address (and chain/contract), so
     // one user of this browser never sees another user's purchases.
     function storageKey(c) {
-        return 'qwidSale:' + c.chainId + ':' + c.contract.toLowerCase() + ':' + c.qwidAddress;
+        return 'qwidSale:' + c.chainId + ':' + c.contract.toLowerCase() + ':' + c.historyKey;
     }
 
     function storedIds(c) {
@@ -106,7 +106,7 @@
 
     // loadConfig asks the server again, every time: the logged-in user can
     // change without a page reload (logout, another login), and the config
-    // carries the QWID address the QWD go to. On failure nothing stale stays.
+    // scopes the locally stored purchase IDs.
     async function loadConfig() {
         let res, data;
         try {
@@ -117,13 +117,13 @@
         }
         if (!res || !res.ok) {
             cfg = null;
-            $('sale-qwid').textContent = '-';
+            clearRecipient();
             $('sale-gate').textContent = '';
             $('sale-purchases').textContent = '';
             throw new Error((data && data.error) || 'The QWD sale is not available');
         }
+        if (!cfg || storageKey(cfg) !== storageKey(data)) clearRecipient();
         cfg = data;
-        $('sale-qwid').textContent = cfg.qwidAddress;
         $('sale-gate').textContent = cfg.gateOn
             ? 'This sale requires KYC approval of your account.'
             : '';
@@ -206,15 +206,41 @@
         return usd * 102n / 100n + 1n;
     }
 
-    async function requestVoucher(maxUsd) {
-        const res = await fetch('/api/sale/voucher', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ buyer: account, maxUsd: maxUsd.toString() })
+    function clearRecipient() {
+        $('sale-qwid').value = '';
+        $('sale-proof').value = '';
+    }
+
+    async function postSale(path, body) {
+        const res = await fetch('/api/sale/' + path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not get a KYC voucher');
-        return data.voucher;
+        if (!res.ok) throw new Error(data.error || 'Sale request failed');
+        return data;
+    }
+
+    function recipient() {
+        const addr = $('sale-qwid').value.trim().replace(/^0x/i, '').toLowerCase();
+        if (!/^[0-9a-f]{40}$/.test(addr)) throw new Error('Enter your external QWID address.');
+        return '0x' + addr;
+    }
+
+    async function challenge() {
+        try {
+            await loadConfig();
+            if (!account) throw new Error('Connect your Ethereum wallet first.');
+            const data = await postSale('challenge', { buyer: account, qwid: recipient() });
+            $('sale-proof').value = '';
+            const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'qwid-sale-challenge.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setSaleAlert('Sign the downloaded challenge locally, then choose the public proof file.');
+        } catch (e) { setSaleAlert(errorText(e), true); }
     }
 
     async function buy() {
@@ -222,25 +248,27 @@
         const btn = $('sale-buy');
         btn.disabled = true;
         try {
-            // The address the buyer sees is the one QWD must go to: reload the
-            // config and refuse if the session's address is not that one.
-            const shown = $('sale-qwid').textContent;
             const c = await loadConfig();
-            if (c.qwidAddress !== shown) {
-                refreshAll();
-                throw new Error('You are now logged in as a different user: QWD would go to ' + c.qwidAddress +
-                    ', not ' + shown + '. Check the address above and press Buy again.');
+            const qwid = recipient();
+            const buyer = account;
+            const file = $('sale-proof').files[0];
+            if (!file || file.size > 1048576) throw new Error('Choose the signed public proof file.');
+            const { PublicKeys, Signatures, Schemes } = JSON.parse(await file.text());
+            if (![PublicKeys, Signatures, Schemes].every(a => Array.isArray(a) && a.length === 2 && a.every(x => typeof x === 'string'))) {
+                throw new Error('Choose qwid-sale-proof.json from the local signer.');
             }
             const { asset, amount, qwd, sale } = await quote();
             const minQwd = qwd * 99n / 100n;
-            const voucher = c.gateOn ? await requestVoucher(await voucherMaxUsd(qwd, sale)) : '0x';
-            const signer = await provider().getSigner();
+            const maxUsd = await voucherMaxUsd(qwd, sale);
+            const signer = await provider().getSigner(buyer);
+            const { voucher } = await postSale('checkout', { buyer, qwid, maxUsd: maxUsd.toString(), proof: { PublicKeys, Signatures, Schemes } });
+            $('sale-proof').value = '';
+            if (!cfg || storageKey(cfg) !== storageKey(c) || buyer !== account || recipient() !== qwid) throw new Error('Account or recipient changed. Download a new challenge.');
             const saleW = new ethers.Contract(c.contract, SALE_ABI, signer);
-            const qwid = '0x' + c.qwidAddress;
             let tx;
             if (asset === 'USDC') {
                 const usdc = new ethers.Contract(c.usdc, ERC20_ABI, signer);
-                const allowance = await usdc.allowance(account, c.contract);
+                const allowance = await usdc.allowance(buyer, c.contract);
                 if (allowance < amount) {
                     setSaleAlert('Approve the USDC payment in your wallet...', false);
                     await (await usdc.approve(c.contract, amount)).wait();
@@ -427,7 +455,7 @@
         open();
     });
 
-    const ACTIONS = { connect: connect, quote: onQuote, buy: buy, track: track };
+    const ACTIONS = { connect: connect, challenge: challenge, quote: onQuote, buy: buy, track: track };
     document.addEventListener('click', (e) => {
         const el = e.target.closest('[data-sale]');
         if (!el) return;
@@ -436,6 +464,7 @@
     });
     if (window.ethereum && window.ethereum.on) {
         window.ethereum.on('accountsChanged', (accs) => {
+            $('sale-proof').value = '';
             account = accs && accs[0] ? ethers.getAddress(accs[0]) : null;
             $('sale-account').textContent = account ? 'Connected: ' + account : '';
             refreshAll();
