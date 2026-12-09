@@ -125,5 +125,5 @@ jobs:
         with:
           version: v1.9.0
       - run: |
-          forge install --root . --no-git OpenZeppelin/openzeppelin-contracts@v5.1.0 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
-          forge test --root . --remappings forge-std/=lib/chainlink-brownie-contracts/contracts/src/v0.8/vendor/forge-std/src/
+          forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@v5.1.0 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+          forge test --root "$PWD"

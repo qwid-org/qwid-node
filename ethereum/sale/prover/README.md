@@ -24,9 +24,9 @@ Klient `QwidLightClient` uwierzytelnia kontekst od genesis. Konstruktor wymaga d
 
 Do potwierdzenia zamówienia pozostaje dowód inicjalizacji pełnego stanu i rejestru od genesis, wykonywanie przejścia stanu (w tym rejestru kluczy, efektywnych schematów, trudności, stake, transakcji i EVM), sprawdzenie rozliczenia wskazanego przelewu oraz publikowanie takich dowodów. Program nagłówków nie emituje żadnego z produkcyjnych dzienników `v2`.
 
-### Początkowy kontekst 3F-2
+### Początkowy kontekst sieci
 
-Druga ścieżka tego samego obrazu przyjmuje `G` i kanoniczny JSON genesis w formacie `genesis.GenesisConfigDigest`, z pustym polem `signature`. Program wyprowadza digest konfiguracji i ChainTag z przypiętym zestawem stałych 3F-2. Z par kluczy operatora i alokacji stakingowych wyznacza adresy właścicieli, odrzuca przypisanie jednego klucza dwóm właścicielom i buduje początkowy korzeń rejestru. W tej wersji ścieżka genesis obsługuje parę Falcon-padded-512 i MAYO-2. Go tworzy niezależny wynik za pomocą `common.IdentityAddress`, `genesis.GenesisConfigDigest` i `stateDB.ReferenceRoot`.
+Druga ścieżka tego samego obrazu przyjmuje `G` i kanoniczny JSON genesis w formacie `genesis.GenesisConfigDigest`, z pustym polem `signature`. Program wyprowadza digest konfiguracji i ChainTag z przypiętym zestawem stałych protokołu. Z par kluczy operatora i alokacji stakingowych wyznacza adresy właścicieli, odrzuca przypisanie jednego klucza dwóm właścicielom i buduje początkowy korzeń rejestru. W tej wersji ścieżka genesis obsługuje parę Falcon-padded-512 i MAYO-2. Go tworzy niezależny wynik za pomocą `common.IdentityAddress`, `genesis.GenesisConfigDigest` i `stateDB.ReferenceRoot`.
 
 Każdy wpis rejestru ma ścieżkę `H(0x01 || id_klucza)` i wartość `H(slot || adres_właściciela || H(klucz_publiczny))`. H oznacza BLAKE2b-256. Drzewo ma tę samą regułę promocji pojedynczego liścia co `stateDB.ReferenceRoot`, z tagami `0xa0` i `0xa1`. Kontekst początkowy to `H("QWID/context/v1" || digest_genesis || korzeń_rejestru || 32_bajty_zera)`. Ostatnie pole jest początkowo pustym drzewem pozostałego kontekstu. Dziennik `QWID/genesis-context/v1` zawiera kolejno ChainTag, digest genesis, korzeń rejestru i korzeń kontekstu. Poza zakresem tego dziennika pozostają poprawność alokacji, post-genesis SC i podpis bloku 0. Konstruktor klienta wymaga ich uwierzytelnienia w pełnym dowodzie `QwidSale/genesis/v2`.
 
@@ -34,6 +34,16 @@ Każdy wpis rejestru ma ścieżkę `H(0x01 || id_klucza)` i wartość `H(slot ||
 go run ./ethereum/sale/prover/export -context -genesis "$GENESIS" -out /tmp/initial.witness
 ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/initial.witness /tmp/initial.receipt
 cmp /tmp/initial.witness.go-journal /tmp/initial.receipt.journal
+```
+
+### Podpisany blok genesis
+
+Opcja `-signed-genesis` odczytuje blok 0 z archiwum węzła. Program sprawdza jego podpis Falcon względem klucza operatora z konfiguracji, adres operatora, ChainTag, datę, trudność, zobowiązanie do treści i korzeń listy transakcji. Dziennik `QWID/signed-genesis/v1` zawiera kolejno ChainTag, digest konfiguracji, korzeń rejestru, korzeń kontekstu i hash bloku. Uwierzytelnienie SC po wykonaniu alokacji wymaga osobnego sprawdzenia wykonania genesis.
+
+```sh
+go run ./ethereum/sale/prover/export -signed-genesis -db "$DB" -genesis "$GENESIS" -out /tmp/signed-genesis.witness
+ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/signed-genesis.witness /tmp/signed-genesis.receipt
+cmp /tmp/signed-genesis.witness.go-journal /tmp/signed-genesis.receipt.journal
 ```
 
 ### Paczki i reorganizacje
@@ -54,7 +64,7 @@ Test lokalny dla 32 nowych kotwic na wysokościach 1–32 zużył 7 533 082 gazu
 
 | Wejście | Dziennik | Groth16 dla EVM | Czas pojedynczej próby CPU |
 |---|---:|---:|---:|
-| Kontekst genesis 3F-2 | 151 B | 260 B | 1375,99 s |
+| Kontekst genesis | 151 B | 260 B | 1375,99 s |
 | Podpisany blok 13 archiwum A1 | 327 B | 260 B | 516,94 s |
 | Paczka bloków 12 i 13 archiwum A1 | 683 B | 260 B | 537,44 s |
 

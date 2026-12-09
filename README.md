@@ -9,7 +9,7 @@ Only one network interface should be with external public IP
 
 ## Server requirements for a node
 
-Measured on the current public testnet (reset 2026-11-27):
+Reference measurements from the public testnet reset on 2026-11-27:
 
 | | Minimum | Recommended |
 |---|---|---|
@@ -31,20 +31,14 @@ Measured on the current public testnet (reset 2026-11-27):
   `~/.qwid/wallet` on the same machine (encrypted with its password). Generate
   it on the node with `go run cmd/generateNewWallet/main.go`, and keep a copy
   of the recovery phrase offline.
-- **Genesis:** the live public testnet runs on `genesis/config/genesis.json`,
-  the only config shipped (see below). A node with any other genesis file is
-  on a different chain and cannot sync. How a config is built and signed:
-  `docs/genesis-procedure.md`. **This version (stage 3E) does not load the
-  shipped file**: it is the pre-3E testnet config, and the node refuses a
-  config that still carries `difficulty_multiplier`, `difficulty_change`,
-  `max_transactions_per_block`, `max_transaction_in_pool` or
-  `attestation_bonus_denominator`. The owner restarts the testnet from a new,
-  regenerated config (`docs/genesis-procedure.md`, "Stage 3E"); until it is in
-  the repository, run the release that matches the live testnet.
+- **Genesis:** obtain the signed `genesis.json` and expected ChainTag from the
+  operators of the network you intend to join. Nodes synchronize only with
+  peers on the same chain. To create a network, follow the
+  [genesis procedure](docs/genesis-procedure.md).
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
-  excluded) and, since stage 3E, of the binary's compiled protocol constants (sizes,
+  excluded) and of the binary's compiled protocol constants (sizes,
   delays, gas constants, the EVM gas schedule and fork set) -
   two builds that would judge blocks differently are two networks. Wallets and tools that sign (Qt wallet, web UI, website,
   sendingTransaction, recoverKey, saleBot) take the tag from a reachable node of
@@ -156,20 +150,17 @@ Clone project source code
     git clone https://github.com/qwid-org/qwid-node.git
     cd qwid-node
 
-install go modules
+Download the Go modules pinned by the project
 
-    go get ./...
+    go mod download
 
     mkdir -p ~/.qwid/genesis/config
 
-To join the live public testnet, copy its genesis config, the only one in
-`genesis/config/`, and check its tag. **The file shipped now is the pre-3E
-testnet config and this version REFUSES it** (`genesisTool tag` and the node
-name the first removed key) until the owner regenerates and signs the stage 3E
-config (docs/genesis-procedure.md, "Stage 3E") and replaces it here; until then
-run the release that matches the live testnet:
+To join an existing network, install its signed configuration and check its
+ChainTag before starting the node. Set `GENESIS` to the path of the file supplied
+by the network operators.
 
-    cp genesis/config/genesis.json ~/.qwid/genesis/config/genesis.json
+    cp "$GENESIS" ~/.qwid/genesis/config/genesis.json
     go run ./cmd/genesisTool tag -genesis ~/.qwid/genesis/config/genesis.json
 
 It prints the `chain tag` and the `protocol digest` of the binary it was built
@@ -187,9 +178,7 @@ with `go run ./cmd/genesisTool keys`, the owner assembles the config with a new
 `date`, the genesis operator signs it once with
 `go run ./cmd/genesisTool sign -genesis genesis.json`, and every operator
 checks that `go run ./cmd/genesisTool tag -genesis genesis.json` gives the
-tag of that last signing. Since stage 2B an address that holds keys is an
-identity address (derived from a wallet's two keys); a config from before it
-does not load.
+tag of that last signing. Each operator uses the identity address derived from the wallet's two keys.
 
 Copy env file and change accordingly.
 
@@ -211,8 +200,7 @@ Optional node settings (leave unset for the secure defaults):
 
 In the case you are the first who run blockchain and generate genesis block you need to set in .env: DELEGATED_ACCOUNT=1. In other case if you join to other node which is running you can choose unique DELEGATED_ACCOUNT > 1 and < 255.
 
-Operators, locks and account policies (consensus rules from the genesis of
-this version; details and function names in CLAUDE.md):
+### Operators, locks and account policies
 
 - **Becoming the operator takes a day.** A delegated account's operator is
   stored on chain. The candidate is the staker flagged "Intend to be an
@@ -250,11 +238,10 @@ this version; details and function names in CLAUDE.md):
   A policy in force never changes. Only a policy set in the genesis config is
   in force at once.
 
-Node safety (stage 3A: no new genesis and no wire change; stage 3B below
-changes the handshake, so every node upgrades together):
+### Node safety
 
-- **A new stop: `FATAL: the state could not be reset to height N after a
-  failed block: ...`.** The node stops when a block failed after it had
+- **Rollback failure.** `FATAL: the state could not be reset to height N after a
+  failed block: ...`. The node stops when a block failed after it had
   already changed the node's state and the reset to the previous block was
   refused; it never goes on from a half-applied state. Restart the node: it
   starts again from its last saved state. If the same stop repeats, stop the
@@ -272,8 +259,7 @@ changes the handshake, so every node upgrades together):
   banned. A ban for opening connections too fast is always 60 s (two nodes
   behind one address can trip it).
 - **Port 17023 (self-nonce) accepts only your own node.** Nothing to
-  configure. It carries your node's own nonces and, since stage 3B, its own
-  blocks back to it: while the link is down the node neither receives its
+  configure. It carries your node's own nonces and blocks back to it: while the link is down the node neither receives its
   own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
   while it is down and logs `no self-nonce link` at most once a minute. If the log says
   `self-nonce address ... is answered by another node`, or keeps saying
@@ -282,17 +268,11 @@ changes the handshake, so every node upgrades together):
   sits behind a NAT that cannot reach its own public address, set
   `NODE_IP_SELF_NONCE=127.0.0.1` and restart.
 
-P2P handshake v2 (stage 3B: no new genesis and no database change, but a
-new handshake on the wire - **a flag day: upgrade every node of a network
-together**):
+### P2P handshake compatibility
 
-- **A node of this version and a node of an earlier version cannot
-  connect, in either direction.** Nobody is banned for it. Stop every node,
-  upgrade them all, start them again; the database stays (its first start
-  takes a little longer, once). Wallets, the web UI, the website, the
-  explorer and the saleBot need no change. Before upgrading a network, try
-  two upgraded nodes against each other (two hosts, two network namespaces
-  or the Docker 3-node harness with `ALLOW_PRIVATE_PEERS=true`).
+- Peers must use the same handshake version. A version mismatch closes the
+  connection without a ban. When changing handshake versions, verify that two
+  upgraded nodes can connect, then coordinate the upgrade across the network.
 - `WARNING: inbound handshake from <ip> refused: handshake: peer speaks
   another handshake version - upgrade it`: the node at that address runs
   another version (your own dials to it fail with `outbound handshake failed
@@ -465,16 +445,13 @@ Encryption schemes summary:
     │ MAYO-5                    │ 5554  │ 964     │ 214,33    │ 4 666  │ 467,9   │
     └───────────────────────────┴───────┴─────────┴───────────┴────────┴─────────┘
 
-### Signature schemes a chain may use (from the next genesis)
+### Signature schemes a chain may use
 
-From the next genesis (audit 2026-12-05, stage 3E) only a signature scheme whose every signature has
-exactly one length may be a genesis default or be voted in as a replacement: the schemes of
-`oqs.FixedLengthSignatureSchemes` (`crypto/oqs/fixedLength.go`, liboqs 0.13.0) whose name fits a block
-header. liboqs offers 54 fixed-length schemes; a header holds a scheme name of at most 20 bytes, so the
-21 with longer names (every SPHINCS+ variant, the cross-*-balanced variants and cross-rsdpg-*-small)
-cannot be used, which leaves 33. The 3F-2 genesis also excludes the 12 OV schemes, leaving the 21 below. Falcon-512 and
-Falcon-1024 are not among them (their signatures vary in length); their padded forms are. The list is
-part of the protocol - adding a scheme is a consensus change.
+The table lists the 21 signature schemes available at genesis and for on-chain
+replacement. Each uses fixed-length signatures and has a name that fits the
+20-byte block header field. The protocol excludes OV schemes and accepts the
+padded variants of Falcon. The allowlist is defined in
+[`crypto/oqs/fixedLength.go`](crypto/oqs/fixedLength.go).
 
 Sizes in bytes. "Primary" says whether the scheme fits the primary slot: the node's primary key and
 signature travel in the P2P handshake, so a primary scheme needs a public key of at most 15,131 bytes
@@ -484,8 +461,7 @@ scheme the chain retired earlier (e.g. Dilithium2 -> ML-DSA-44, or one CROSS var
 same family and level), and the two slots never run schemes of one public-key length. A replacement of
 the spare is also refused within 60,480 blocks (about a week) after the chain's previous scheme change of
 any kind. Every signature is one flag byte (0x00 primary slot, 0x01 secondary) followed by exactly the
-scheme's signature length; any other encoding is invalid. Only the 21 schemes other than the OV variants
-have a known answer (above); producers never propose a scheme without one.
+scheme's signature length; any other encoding is invalid. Producers require a known-answer test vector for each scheme they propose.
 
 | Scheme | Public key | Signature | Primary |
 |---|---:|---:|:---:|
@@ -560,15 +536,14 @@ static solc release and the `paris` EVM target, exactly as the web UI does:
 
     solc --evm-version paris --bin --abi smartContracts/oracleDemo.sol
 
-### EVM differences that matter to contracts (stage 3E)
+### EVM differences that matter to contracts
 
 - **`ecrecover` fails.** The precompile at address `0x01` returns an error
   for every input ("ecrecover is not available on this chain"): a call to it
   returns 0 (failure) and consumes the gas forwarded to it, so Solidity's
   `ecrecover` reverts. ECDSA is not quantum-resistant and authorises nothing
   on this chain - contracts must not rely on it (on Ethereum-ported code that
-  checks signatures, replace that check). Before stage 3E it returned
-  `address(0)` for any signature.
+  checks signatures, replace that check).
 - **Initcode limit (EIP-3860).** A deployment's initcode, and the initcode
   of CREATE/CREATE2, is at most 49,152 bytes and pays 2 gas per 32-byte word;
   a larger deployment transaction is refused by the node, a larger
@@ -814,7 +789,7 @@ A broken, paused scheme gives an attacker nothing. No recovery mechanism can
 protect against theft of the phrase, or against a key stolen before anyone
 noticed.
 
-### Wallet files from before stage 2B
+### Migrating wallet files without identity keys
 
 A wallet file written before address identities (no `identity_keys`) moves to
 the identity address of its two keys the first time it is opened with its
@@ -831,9 +806,8 @@ consent.
 
 ### Limits
 
-- Every address changes with stage 2B, a genesis config from before it does
-  not load, and wallets, `recoverKey` and the front ends must be of this
-  version and run against an upgraded node.
+- Wallets, `recoverKey` and front ends must use the same identity address
+  format and ChainTag as the node.
 - While the primary scheme is paused the spare is the only live scheme; keys a
   forger of the spare vouches in that era cannot be told from your own new
   primary key, and the spare can be replaced only a week after both.
@@ -852,8 +826,8 @@ consent.
 - Opening an account that never registered a key (Case 3) needs the old key:
   keep the phrase or the wallet file of every address that may receive funds.
 
-## Running a 3F-2 network
+## Checking network state
 
-Start all nodes from the same newly signed 3E+3F genesis using matching wallets, explorer and tools. Older databases require a fresh sync. Follow [the genesis procedure](docs/genesis-procedure.md). After the first day stop the node and run `go run ./cmd/checkState` to verify both roots and the undo journal. Exit 0 means the check passed, 1 means incomplete and 2 means corruption. Preserve wallets when restoring or rebuilding the blockchain database. `checkSupply` verifies retained heights and reports older heights as “not kept”.
+For an offline integrity check, stop the node and run `go run ./cmd/checkState` to verify both roots and the undo journal. Exit 0 means the check passed, 1 means incomplete and 2 means corruption. Preserve wallets when restoring or rebuilding the blockchain database. `checkSupply` verifies retained heights and reports older heights as “not kept”.
 
 `PersistStateOrDie` commits native records (`NV`), tree nodes (`NT`) and historical view inputs (`NW`) alongside EVM state. `HistoricalView` reads retained inputs, and `HK` indexes local staking history. Withdrawable staking rewards include settled and accrued amounts. DEX liquidity is held in pool shares, with `DexMinimumLiquidity` of 1,000 permanently reserved on the first deposit. A liquidity withdrawal burns shares for the corresponding fractions of both reserves.

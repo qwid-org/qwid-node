@@ -24,18 +24,29 @@ func exportContext(input, output string) error {
 	if err != nil {
 		return err
 	}
+	canonical, journal, err := contextData(g)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(output+".go-journal", journal, 0600); err != nil {
+		return err
+	}
+	return os.WriteFile(output, append([]byte{'G'}, canonical...), 0600)
+}
+
+func contextData(g genesis.Genesis) ([]byte, []byte, error) {
 	g.Signature = ""
 	canonical, err := json.Marshal(g)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	digest, err := genesis.GenesisConfigDigest(g)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	tag, err := genesis.ChainTagFromDigest(digest)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	records := map[common.Hash]common.Hash{}
 	register := func(first, second string) (common.Address, error) {
@@ -70,7 +81,7 @@ func exportContext(input, output string) error {
 		return owner, nil
 	}
 	if _, err := register(g.OperatorPubKey, g.OperatorPubKey2); err != nil {
-		return err
+		return nil, nil, err
 	}
 	for _, stake := range g.StakedBalances {
 		if stake.PubKey == "" && stake.PubKey2 == "" {
@@ -78,11 +89,11 @@ func exportContext(input, output string) error {
 		}
 		owner, err := register(stake.PubKey, stake.PubKey2)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		id, err := hex.DecodeString(stake.Account)
 		if err != nil || len(id) != 20 || owner.ByteValue != [20]byte(id) {
-			return errors.New("invalid staking identity")
+			return nil, nil, errors.New("invalid staking identity")
 		}
 	}
 	registry := stateDB.ReferenceRoot(stateDB.TreeTags{Leaf: 0xa0, Inner: 0xa1}, records)
@@ -93,8 +104,5 @@ func exportContext(input, output string) error {
 	for _, part := range [][]byte{tag[:], digest[:], registry[:], context[:]} {
 		journal = append(journal, part...)
 	}
-	if err = os.WriteFile(output+".go-journal", journal, 0600); err != nil {
-		return err
-	}
-	return os.WriteFile(output, append([]byte{'G'}, canonical...), 0600)
+	return canonical, journal, nil
 }

@@ -73,6 +73,8 @@ fn merkle(txs: &[u8]) -> Result<Hash> {
 }
 struct Block<'a> {
     header: &'a [u8],
+    transactions: &'a [u8],
+    fee: i64,
     id: Hash,
     height: i64,
     timestamp: i64,
@@ -120,7 +122,7 @@ fn parse(raw: &[u8], attest: bool) -> Result<Block<'_>> {
     if c.take(32)? != id {
         return Err("block hash");
     }
-    c.take(8)?; // BlockFee is outside the block hash and must be checked at execution.
+    let fee = i64::from_le_bytes(c.take(8)?.try_into().unwrap());
     let height = i64::from_le_bytes(header[36..44].try_into().unwrap());
     if height < 0 || timestamp < 0 {
         return Err("negative height or timestamp");
@@ -134,6 +136,8 @@ fn parse(raw: &[u8], attest: bool) -> Result<Block<'_>> {
         }
     }
     Ok(Block {
+        transactions: c.0,
+        fee,
         header,
         id,
         height,
@@ -164,6 +168,33 @@ fn passes_lottery(ticket: Hash, difficulty: i32, attestations: bool) -> bool {
         num_bigint::BigUint::from(1u8) << (exponent as usize + if attestations { 10 } else { 0 });
     num_bigint::BigUint::from(value).pow(10) <= bound
 }
+fn verify_signature(block: &Block<'_>, tag: &[u8], key: &[u8]) -> Result<()> {
+    use fn_dsa_vrfy::{VerifyingKey, VerifyingKeyStandard, DOMAIN_NONE, HASH_ID_ORIGINAL_FALCON};
+    if !matches!(
+        (key.len(), block.signature.len()),
+        (897, 667) | (1793, 1281)
+    ) || block.signature[0] > 1
+    {
+        return Err("unsupported producer signature");
+    }
+    let vk = VerifyingKeyStandard::decode(key).ok_or("Falcon key encoding")?;
+    let message = hash(&[
+        &14u32.to_be_bytes(),
+        b"QWID-header-v1",
+        tag,
+        &hash(&[block.signing_header]),
+    ]);
+    if !vk.verify(
+        &block.signature[1..],
+        &DOMAIN_NONE,
+        &HASH_ID_ORIGINAL_FALCON,
+        &message,
+    ) {
+        return Err("producer signature");
+    }
+    Ok(())
+}
+
 /// Input is the attestation encoding flag and two big-endian length-prefixed wire blocks.
 pub fn verify(witness: &[u8]) -> Result<Vec<u8>> {
     if witness.len() > MAX_INPUT {
@@ -171,6 +202,9 @@ pub fn verify(witness: &[u8]) -> Result<Vec<u8>> {
     }
     if let Some(config) = witness.strip_prefix(b"G") {
         return genesis::verify(config);
+    }
+    if let Some(input) = witness.strip_prefix(b"J") {
+        return genesis::verify_signed(input);
     }
     let mut c = Cursor(witness);
     let flag = c.take(1)?[0];
@@ -190,29 +224,7 @@ pub fn verify(witness: &[u8]) -> Result<Vec<u8>> {
     {
         return Err("parent link");
     }
-    use fn_dsa_vrfy::{VerifyingKey, VerifyingKeyStandard, DOMAIN_NONE, HASH_ID_ORIGINAL_FALCON};
-    if !matches!(
-        (key.len(), child.signature.len()),
-        (897, 667) | (1793, 1281)
-    ) || child.signature[0] > 1
-    {
-        return Err("unsupported producer signature");
-    }
-    let vk = VerifyingKeyStandard::decode(key).ok_or("Falcon key encoding")?;
-    let message = hash(&[
-        &14u32.to_be_bytes(),
-        b"QWID-header-v1",
-        tag,
-        &hash(&[child.signing_header]),
-    ]);
-    if !vk.verify(
-        &child.signature[1..],
-        &DOMAIN_NONE,
-        &HASH_ID_ORIGINAL_FALCON,
-        &message,
-    ) {
-        return Err("producer signature");
-    }
+    verify_signature(&child, tag, key)?;
     let height = child.height.to_le_bytes();
     let ts = child.timestamp.to_le_bytes();
     let previous_mix = if parent.height == 0 {

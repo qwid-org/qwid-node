@@ -48,3 +48,25 @@ fn initial_context_matches_go() {
     changed[index] = if changed[index] == b'1' { b'2' } else { b'1' };
     assert_ne!(verify(&changed).unwrap(), expected);
 }
+
+#[test]
+fn signed_genesis_matches_node_archive() {
+    let witness = include_bytes!("data/signed-genesis.witness");
+    let expected = include_bytes!("data/signed-genesis.journal");
+    assert_eq!(verify(witness).unwrap(), expected);
+    let config_len = u32::from_be_bytes(witness[1..5].try_into().unwrap()) as usize;
+    let block = 9 + config_len;
+    let mut signature = block + 181;
+    for _ in 0..3 {
+        signature +=
+            4 + u32::from_be_bytes(witness[signature..signature + 4].try_into().unwrap()) as usize;
+    }
+    for i in [block + 149, signature + 4, signature + 5, witness.len() - 1] {
+        let mut changed = witness.to_vec();
+        changed[i] ^= 1;
+        assert!(verify(&changed).is_err());
+    }
+    let mut trailing = witness.to_vec();
+    trailing.push(0);
+    assert!(verify(&trailing).is_err());
+}
