@@ -147,28 +147,13 @@ func TestProtectedRevealsCapped(t *testing.T) {
 	for i := n - 1; i >= 0; i-- {
 		p.AddTransaction(revealFrom(uint16(i+1), uint16(i+1), 1), common.Hash{})
 	}
-	for p.NumberOfTransactions() < 2*common.MaxProtectedReveals+10 {
-		k := uint16(0x8000 + p.NumberOfTransactions())
-		p.AddTransaction(transferN(k, 5), common.Hash{})
+	youngest := revealFrom(uint16(n), uint16(n), common.MaxGasPrice)
+	if p.NumberOfTransactions() != common.MaxProtectedReveals || p.AdmitsReveal(youngest) || p.TransactionExists(youngest.Hash.GetBytes()) {
+		t.Fatal("only the oldest binds should remain, independently of price")
 	}
-	youngest := revealFrom(uint16(n), uint16(n), 1)
-	_, evicted := p.AddTransactionEvicting(transferN(0xF000, 6), common.Hash{})
-	if evicted == nil || binary.BigEndian.Uint16(evicted) != uint16(n) {
-		t.Fatalf("the reveal past MaxProtectedReveals (youngest bind) was not evicted by price; evicted %x", evicted)
-	}
-	if p.TransactionExists(youngest.Hash.GetBytes()) {
-		t.Fatal("the unprotected reveal stayed")
-	}
-	// A protected reveal leaving promotes the best unprotected one.
-	p2 := NewTransactionPool(4, 0) // protects 2
-	p2.AddTransaction(revealFrom(1, 1, 1), common.Hash{})
-	p2.AddTransaction(revealFrom(2, 2, 1), common.Hash{})
-	p2.AddTransaction(revealFrom(3, 3, 1), common.Hash{}) // unprotected
-	p2.DropTransactionByHash(revealFrom(1, 1, 1).Hash.GetBytes())
-	p2.AddTransaction(transferN(0x100, 9), common.Hash{})
-	p2.AddTransaction(transferN(0x101, 11), common.Hash{})
-	if _, ev := p2.AddTransactionEvicting(transferN(0x102, 12), common.Hash{}); ev == nil || binary.BigEndian.Uint16(ev) != 0x100 {
-		t.Fatal("the reveal promoted to a freed protected place was evicted by price")
+	p.DropTransactionByHash(revealFrom(1, 1, 1).Hash.GetBytes())
+	if !p.AdmitsReveal(youngest) || !p.AddTransaction(youngest, common.Hash{}) || len(p.ProtectedReveals()) != common.MaxProtectedReveals {
+		t.Fatal("retry did not take the released protected place")
 	}
 }
 

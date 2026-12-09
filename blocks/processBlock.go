@@ -687,7 +687,7 @@ func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transacti
 			// If so, return the error immediately WITHOUT re-adding to pool DB.
 			// Re-adding first (old behaviour) left a stale pool DB entry that caused
 			// every subsequent block containing the same tx to also fail.
-			if checkErr := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree); checkErr != nil {
+			if checkErr := checkUnincluded(hash, tree); checkErr != nil {
 				return checkErr
 			}
 		}
@@ -702,6 +702,16 @@ func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transacti
 		return nil
 	})
 	return poolTx, isProvisional, err
+}
+
+// checkUnincluded classifies an unreadable inclusion index as a local fault.
+func checkUnincluded(hash []byte, tree *transactionsPool.MerkleTree) error {
+	err := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree)
+	var fault common.StorageError
+	if errors.As(err, &fault) {
+		return fmt.Errorf("%w: %w", ErrLocalStorage, err)
+	}
+	return err
 }
 
 // CheckBlockTransfers checks the block's transactions against the parent's
@@ -852,16 +862,15 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	provisional := make([]bool, 0, len(txs))
 	for i, tx := range txs {
 		hash := tx.GetBytes()
+		if err := checkUnincluded(hash, tree); err != nil {
+			return 0, 0, err
+		}
 		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
 			poolTx, isProvisional, err = recoverBodyUnderStripe(hash, i, lastBlock, tree)
 			if err != nil {
 				return 0, 0, err
 			}
-		}
-		err = transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree)
-		if err != nil {
-			return 0, 0, err
 		}
 		loaded = append(loaded, poolTx)
 		provisional = append(provisional, isProvisional)
@@ -929,7 +938,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				}
 				continue
 			}
-			held.note(poolTx)
+			held.note(poolTx, pool)
 			heldRoom[pool]--
 		}
 		if transactionsDefinition.OpensAccount(poolTx, lastBlock.GetHeader().Height) {
@@ -1226,7 +1235,7 @@ func processBlockTransfers(block Block, lastBlock Block, s AttestationSettlement
 	txs := block.TransactionsHashes
 	for _, tx := range txs {
 		hash := tx.GetBytes()
-		err := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree)
+		err := checkUnincluded(hash, tree)
 		if err != nil {
 			return err
 		}

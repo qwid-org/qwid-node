@@ -148,9 +148,15 @@ func AssembleCandidate(txs []transactionsDefinition.Transaction, height int64) [
 	// identity), shared by the filter and the lane.
 	chosen := chooseReveals(txs, height)
 	txs = filterUnbuildable(txs, height, chosen)
-	txs = revealsFirst(txs, chosen)
+	return fitCandidate(revealsFirst(txs, chosen), common.MaxGasUsagePerBlock)
+}
+
+func fitCandidate(txs []transactionsDefinition.Transaction, gasLimit int64) []transactionsDefinition.Transaction {
 	budgeted := make([]transactionsDefinition.Transaction, 0, len(txs))
 	var gas int64
+	// A same-block main may be left out by the gas budget. Its approvals
+	// then wait with it unless the main already exists on the chain.
+	included := make(map[common.Hash]bool)
 	for _, tx := range txs {
 		if len(budgeted) >= int(common.MaxTransactionsPerBlock) {
 			break
@@ -159,9 +165,13 @@ func AssembleCandidate(txs []transactionsDefinition.Transaction, height int64) [
 		if g < 0 {
 			g = 0
 		}
-		if gas+g > common.MaxGasUsagePerBlock {
+		if g > gasLimit-gas {
 			continue // also a single transaction over the whole block budget
 		}
+		if tx.IsApproval() && !included[tx.TxParam.MultiSignTx] && !transactionsPool.PoolTxMultiSign.HasTransaction(tx.TxParam.MultiSignTx.GetBytes()) {
+			continue
+		}
+		included[tx.Hash] = true
 		gas += g
 		budgeted = append(budgeted, tx)
 	}

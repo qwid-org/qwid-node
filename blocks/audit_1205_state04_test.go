@@ -2,10 +2,12 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -182,5 +184,60 @@ func TestEscrowSettlementOrderHeightBeforeHash(t *testing.T) {
 	}
 	if got := balanceOf(t, later.TxData.Recipient); got != 0 {
 		t.Errorf("the transfer of the later height (smaller hash) paid %d, want 0", got)
+	}
+}
+
+// Reading a canonical inclusion mark and recovering the persisted queue must
+// preserve the outcome of a later escrow settlement.
+func TestEscrowSettlementAfterInclusionCheck(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withBalanceTestDB(t)
+	defer account.TakeWriterForTest()()
+	sender, recipient := testAddress(49), testAddress(50)
+	const amount = int64(100_000_000)
+	tx := transferTx(t, sender, recipient, amount, common.EmptyHash(), 49)
+	run := func(check bool) []byte {
+		state04Setup(t)
+		account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: amount, TransactionDelay: 20})
+		if err := tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
+			t.Fatal(err)
+		}
+		transactionsPool.MarkTxIncluded(tx.Hash.GetBytes(), 100)
+		if !transactionsPool.AddEscrowTransaction(tx) {
+			t.Fatal("enqueue escrow")
+		}
+		if check {
+			if err := checkUnincluded(tx.Hash.GetBytes(), nil); err == nil {
+				t.Fatal("missing inclusion mark")
+			}
+			transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
+			if err := transactionsPool.LoadEscrowPoolFromDB(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ProcessTransactionsEscrow(120, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := balanceOf(t, recipient); got != amount {
+			t.Fatalf("recipient balance %d, want %d", got, amount)
+		}
+		return canonicalState()
+	}
+	control := run(false)
+	if !bytes.Equal(control, run(true)) {
+		t.Fatal("escrow settlement differs after inclusion check and reload")
+	}
+}
+
+func TestInvalidInclusionMarkIsLocalFault(t *testing.T) {
+	withBalanceTestDB(t)
+	h := common.EmptyHash()
+	key := append(append([]byte{}, common.IncludedTxDBPrefix[:]...), h.GetBytes()...)
+	if err := database.MainDB.Put(key, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkUnincluded(h.GetBytes(), nil); !errors.Is(err, ErrLocalStorage) {
+		t.Fatalf("invalid inclusion mark: got %v, want local storage fault", err)
 	}
 }

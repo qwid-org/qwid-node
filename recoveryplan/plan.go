@@ -52,6 +52,9 @@ type Plan struct {
 // where an old address key may come from.
 func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defaultSchemes []string) (Plan, error) {
 	var r Plan
+	if len(keys.Keys) >= common.MaxKeysPerIdentity {
+		return r, transactionsDefinition.ErrRevealKeyLimit
+	}
 	if !keys.AnyPrimary && !keys.AnySecondary && !keys.HasCommitments() {
 		return planAddressOpening(w, keys, primaryPaused, defaultSchemes)
 	}

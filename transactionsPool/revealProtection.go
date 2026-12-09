@@ -3,6 +3,7 @@ package transactionsPool
 import (
 	"bytes"
 	"container/heap"
+	"errors"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -18,18 +19,10 @@ import (
 //     and between two of a kind the older bind stays (ties: the smaller
 //     hash); the other is refused or released. Many binds of one identity
 //     collapse to one pool entry.
-//   - The protectCap lane-eligible reveals with the oldest binds are not
-//     evicted for price; every other reveal is an ordinary priced entry. A
-//     protected reveal is always one the producer's lane takes, so the
-//     protected places drain as blocks include them. When a protected reveal
-//     leaves, the best unprotected one takes its place; a reveal with an older
-//     bind than the worst protected one displaces it. protectCap is at most
-//     half the pool, so a full pool always has a priced entry to evict.
-//   - Reveals that can never apply leave the pool on every node after each
-//     block (PruneDeadReveals).
-//
-// A reveal whose bind height cannot be read at admission is an ordinary
-// entry. None of this is a validity rule.
+//   - Every admitted lane-eligible reveal is protected. At capacity a
+//     better-ranked reveal replaces the worst protected reveal. Other
+//     identities can retry when a place opens. Gas price never decides
+//     which eligible reveal stays.
 
 // RevealBindHeightOf reads a reveal's bind height against the current state;
 // a variable so pool tests need no chain state.
@@ -37,11 +30,13 @@ var RevealBindHeightOf = func(tx transactionsDefinition.Transaction) (int64, err
 	return transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit)
 }
 
-// revealCanNeverApplyAsOf judges a pooled reveal after block asOf; a
-// variable for the same reason.
-var revealCanNeverApplyAsOf = func(tx transactionsDefinition.Transaction, asOf int64) bool {
+// Reassess protected entries even on non-producing nodes and after a rewind.
+func revealLeavesPool(tx transactionsDefinition.Transaction, asOf int64) bool {
+	if asOf+1-tx.Height > common.MaxTransactionAgeBlocks || tx.Height > asOf+1 {
+		return true
+	}
 	_, err := transactionsDefinition.RevealBindHeight(tx, asOf)
-	return transactionsDefinition.RevealCanNeverApply(err)
+	return err != nil
 }
 
 // revealBetter: a's bind is older, or as old with the smaller hash.
@@ -86,29 +81,6 @@ func (q *revealWorstFirst) Pop() interface{} {
 	return it
 }
 
-// revealBestFirst holds the unprotected reveals, the oldest bind on top.
-type revealBestFirst []*Item
-
-func (q revealBestFirst) Len() int           { return len(q) }
-func (q revealBestFirst) Less(i, j int) bool { return revealBetter(q[i], q[j]) }
-func (q revealBestFirst) Swap(i, j int) {
-	q[i], q[j] = q[j], q[i]
-	q[i].rIndex, q[j].rIndex = i, j
-}
-func (q *revealBestFirst) Push(x interface{}) {
-	it := x.(*Item)
-	it.rIndex = len(*q)
-	*q = append(*q, it)
-}
-func (q *revealBestFirst) Pop() interface{} {
-	old := *q
-	it := old[len(old)-1]
-	old[len(old)-1] = nil
-	*q = old[:len(old)-1]
-	it.rIndex = -1
-	return it
-}
-
 // protectCap is how many reveals the pool protects from eviction by price:
 // MaxProtectedReveals, at most half the capacity.
 func (tp *TransactionPool) protectCap() int {
@@ -124,15 +96,6 @@ func (tp *TransactionPool) wouldProtect(cand *Item) bool {
 		(len(tp.protectedQ) > 0 && revealBetter(cand, tp.protectedQ[0]))
 }
 
-// setProtectedLocked moves it between the eviction classes and re-sorts it in
-// the min-queue if it is already there.
-func (tp *TransactionPool) setProtectedLocked(it *Item, protected bool) {
-	it.protected = protected
-	if it.minIndex >= 0 && it.minIndex < len(tp.minQueue) && tp.minQueue[it.minIndex] == it {
-		heap.Fix(&tp.minQueue, it.minIndex)
-	}
-}
-
 // addRevealLocked registers a new reveal entry (before it enters the
 // min-queue). The caller holds the write lock and has settled the identity's
 // previous reveal.
@@ -143,25 +106,12 @@ func (tp *TransactionPool) addRevealLocked(it *Item) {
 	if !it.eligible {
 		return // an ordinary priced entry: never protected nor promoted
 	}
-	if tp.protectCap() == 0 {
-		heap.Push(&tp.unprotected, it)
-		return
-	}
-	if len(tp.protectedQ) >= tp.protectCap() {
-		if !revealBetter(it, tp.protectedQ[0]) {
-			heap.Push(&tp.unprotected, it)
-			return
-		}
-		worst := heap.Pop(&tp.protectedQ).(*Item)
-		tp.setProtectedLocked(worst, false)
-		heap.Push(&tp.unprotected, worst)
-	}
 	it.protected = true
 	heap.Push(&tp.protectedQ, it)
 }
 
-// removeRevealLocked unregisters a reveal entry leaving the pool; the best
-// unprotected reveal takes a freed protected place.
+// removeRevealLocked unregisters a reveal entry leaving the pool; the
+// remaining protected reveals keep their rank.
 func (tp *TransactionPool) removeRevealLocked(it *Item) {
 	if !it.reveal {
 		return
@@ -175,34 +125,7 @@ func (tp *TransactionPool) removeRevealLocked(it *Item) {
 			heap.Remove(&tp.protectedQ, it.rIndex)
 		}
 		it.protected = false
-		if len(tp.unprotected) > 0 {
-			next := heap.Pop(&tp.unprotected).(*Item)
-			heap.Push(&tp.protectedQ, next)
-			tp.setProtectedLocked(next, true)
-		}
-		return
 	}
-	if it.rIndex >= 0 && it.rIndex < len(tp.unprotected) && tp.unprotected[it.rIndex] == it {
-		heap.Remove(&tp.unprotected, it.rIndex)
-	}
-}
-
-// RevealSuperseded reports whether the pool holds another reveal of tx's
-// sender with an older bind (ties: smaller hash): tx would not be pooled.
-func (tp *TransactionPool) RevealSuperseded(tx transactionsDefinition.Transaction) bool {
-	if tp.typePool != 0 || !tx.IsRecoveryReveal() {
-		return false
-	}
-	bh, err := RevealBindHeightOf(tx)
-	if err != nil {
-		return false
-	}
-	cand := &Item{bindHeight: bh, eligible: transactionsDefinition.RevealLaneEligible(tx)}
-	copy(cand.value[:], tx.Hash.GetBytes())
-	tp.rwmutex.RLock()
-	defer tp.rwmutex.RUnlock()
-	cur := tp.revealOf[tx.GetSenderAddress().ByteValue]
-	return cur != nil && cur.value != cand.value && !revealPreferred(cand, cur)
 }
 
 // AdmitsPriority reports whether a candidate of the given priority would stay
@@ -225,28 +148,53 @@ func (tp *TransactionPool) admitsPriorityLocked(priority int64) bool {
 	return !tp.minQueue[0].protected && priority > tp.minQueue[0].priority
 }
 
-// AdmitsReveal is the full-pool guard for a recovery reveal (KEYS-12): there
-// is room, it replaces its identity's pooled reveal (older bind), or it would
-// be protected - each frees or takes a place from a priced entry. Otherwise
-// it competes by price like any transaction.
-func (tp *TransactionPool) AdmitsReveal(tx transactionsDefinition.Transaction) bool {
+var (
+	ErrRevealSuperseded = errors.New("a preferred reveal of this identity is already pooled")
+	ErrRevealQueueFull  = errors.New("protected recovery places are occupied by earlier-ranked binds; retry after a block")
+	errPricedPoolFull   = errors.New("full priced pool")
+)
+
+// RevealAdmission checks the identity slot and the available capacity with a
+// single registry lookup. A different signature/body still goes through Verify.
+func (tp *TransactionPool) RevealAdmission(tx transactionsDefinition.Transaction) error {
 	bh, err := RevealBindHeightOf(tx)
 	tp.rwmutex.RLock()
 	defer tp.rwmutex.RUnlock()
-	if tp.priorityQueue.Len() < tp.maxTransactions {
-		return true
+	if errors.Is(err, transactionsDefinition.ErrRevealKeyLimit) {
+		return err
 	}
 	if err == nil {
-		cand := &Item{bindHeight: bh, eligible: transactionsDefinition.RevealLaneEligible(tx)}
-		copy(cand.value[:], tx.Hash.GetBytes())
+		cand := &Item{value: tx.Hash, bindHeight: bh, eligible: transactionsDefinition.RevealLaneEligible(tx)}
 		if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
-			return revealPreferred(cand, cur)
+			if cur.value == cand.value {
+				return nil
+			}
+			if !revealPreferred(cand, cur) {
+				return ErrRevealSuperseded
+			}
+			if cur.protected || !cand.eligible {
+				return nil
+			}
 		}
-		if tp.wouldProtect(cand) {
-			return true
+		if cand.eligible {
+			if !tp.wouldProtect(cand) {
+				return ErrRevealQueueFull
+			}
+			return nil
 		}
 	}
-	return tp.admitsPriorityLocked(tx.GetGasPrice())
+	if tp.admitsPriorityLocked(tx.GetGasPrice()) {
+		return nil
+	}
+	return errPricedPoolFull
+}
+
+func (tp *TransactionPool) AdmitsReveal(tx transactionsDefinition.Transaction) bool {
+	return tp.RevealAdmission(tx) == nil
+}
+
+func (tp *TransactionPool) RevealSuperseded(tx transactionsDefinition.Transaction) bool {
+	return tp.typePool == 0 && tx.IsRecoveryReveal() && errors.Is(tp.RevealAdmission(tx), ErrRevealSuperseded)
 }
 
 // PeekRecoveryReveals returns the pooled reveals - one per identity - however
@@ -282,7 +230,7 @@ func (tp *TransactionPool) ProtectedReveals() []transactionsDefinition.Transacti
 }
 
 // PruneDeadReveals drops, after block asOf has been applied, pooled reveals
-// that can never apply (transactionsDefinition.RevealCanNeverApply) - at most
+// outside the height window or no longer executable at this tip. At most
 // limit are checked, the protected ones first. Every node runs it per block
 // (blocks.afterBlockPoolCleanup), so dead reveals do not wait for this node to
 // produce, or for age-out, to leave. Returns how many it dropped.
@@ -305,7 +253,7 @@ func (tp *TransactionPool) PruneDeadReveals(asOf int64, limit int) int {
 	tp.rwmutex.RUnlock()
 	dropped := 0
 	for _, tx := range check {
-		if revealCanNeverApplyAsOf(tx, asOf) {
+		if revealLeavesPool(tx, asOf) {
 			tp.DropTransactionByHash(tx.Hash.GetBytes())
 			dropped++
 		}

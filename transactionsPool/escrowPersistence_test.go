@@ -104,20 +104,47 @@ func TestRemoveEscrowTransactionDeletesFromDB(t *testing.T) {
 	assert.False(t, PoolTxEscrow.HasTransaction(hash), "removed escrow must not be restored from DB")
 }
 
-func TestDuplicateRemovalDeletesPersistedEscrow(t *testing.T) {
-	cleanup := withInMemoryDB(t)
-	defer cleanup()
-	allowSyntheticEscrowSignatures(t)
-
-	PoolTxEscrow = NewTransactionPool(common.MaxTransactionInPool, 1)
-	tx := buildEscrowTx(11)
-	hash := tx.GetHash().GetBytes()
-	assert.True(t, AddEscrowTransaction(tx))
-
-	RemoveDuplicateTransactionByHash(hash)
-	PoolTxEscrow = NewTransactionPool(common.MaxTransactionInPool, 1)
-	assert.NoError(t, LoadEscrowPoolFromDB())
-	assert.False(t, PoolTxEscrow.HasTransaction(hash))
+func TestPoolHygienePreservesHeldTransactions(t *testing.T) {
+	defer withInMemoryDB(t)()
+	oldMain, oldEscrow, oldMulti := PoolsTx, PoolTxEscrow, PoolTxMultiSign
+	defer func() { PoolsTx, PoolTxEscrow, PoolTxMultiSign = oldMain, oldEscrow, oldMulti }()
+	for _, multi := range []bool{false, true} {
+		PoolsTx = NewTransactionPool(common.MaxTransactionInPool, 0)
+		PoolTxEscrow = NewTransactionPool(common.MaxTransactionInPool, 1)
+		PoolTxMultiSign = NewTransactionPool(common.MaxTransactionInPool, 2)
+		tx := buildEscrowTx(11)
+		if multi {
+			tx = multiSignTestTx(t, 12, common.EmptyHash())
+		}
+		hash := tx.Hash.GetBytes()
+		assert.NoError(t, tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]))
+		MarkTxIncluded(hash, 10)
+		if multi {
+			assert.True(t, AddMultiSignTransaction(tx))
+		} else {
+			assert.True(t, AddEscrowTransaction(tx))
+		}
+		assert.True(t, PoolsTx.AddTransaction(tx, tx.Hash))
+		assert.Error(t, CheckTransactionInDBAndInMarkleTrie(hash, nil))
+		assert.True(t, PoolsTx.HasTransaction(hash))
+		RemoveBlockBreakingTransactionByHash(hash, 11)
+		assert.False(t, PoolsTx.HasTransaction(hash))
+		pool := PoolTxEscrow
+		if multi {
+			pool = PoolTxMultiSign
+		}
+		assert.True(t, pool.HasTransaction(hash))
+		assert.Zero(t, pool.BanCount(hash))
+		if multi {
+			PoolTxMultiSign = NewTransactionPool(common.MaxTransactionInPool, 2)
+			assert.NoError(t, LoadMultiSignPoolFromDB())
+			assert.True(t, PoolTxMultiSign.HasTransaction(hash))
+		} else {
+			PoolTxEscrow = NewTransactionPool(common.MaxTransactionInPool, 1)
+			assert.NoError(t, LoadEscrowPoolFromDB())
+			assert.True(t, PoolTxEscrow.HasTransaction(hash))
+		}
+	}
 }
 
 func TestLoadEscrowPoolRejectsInvalidSignature(t *testing.T) {

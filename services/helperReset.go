@@ -304,6 +304,11 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	NotifyRewind(height)
 
 	common.SetHeight(height)
+	if fault := blocks.GuardLocalFault(func() {
+		transactionsPool.PoolsTx.PruneDeadReveals(height, common.MaxProtectedReveals)
+	}); fault != nil {
+		logger.GetLogger().Printf("recovery pool cleanup after rewind to %d: %v", height, fault)
+	}
 	logger.GetLogger().Println("reset to ", height, " is successful")
 	return resetDone
 }

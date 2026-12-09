@@ -685,11 +685,14 @@ const (
 	refusedUnpayable
 	refusedStore
 	refusedHeld
+	refusedState
 	refusedLock
 	refusedSignature
 	refusedPoolFull
 	refusedDexToken
 	refusedRevealSuperseded
+	refusedRevealCapacity
+	refusedRevealQueueFull
 	refusedLocalFault
 	// refusedVerifyBudget: the gossip source spent its verification
 	// budget (LEDGER-08, AUD5-3A-10); nothing was verified or charged.
@@ -759,6 +762,8 @@ func (a admission) String() string {
 		return "the transaction pool is full and the transaction's gas price does not outbid the cheapest pooled one; raise the gas price or try again later"
 	case refusedSignature:
 		return "transaction does not verify: bad signature or hash, a key not registered, or a transaction the sender may not send yet (the node log names the reason)"
+	case refusedState:
+		return "the current chain state does not allow this stake change, reward withdrawal, cancellation or deployment"
 	case refusedLock:
 		return "escrow and multisig accounts cannot create locked stakes"
 	case refusedHeld:
@@ -767,6 +772,10 @@ func (a admission) String() string {
 		return "DEX order for a contract that is not a registered token"
 	case refusedLocalFault:
 		return "the node could not read its own state to check the transaction; try again later"
+	case refusedRevealCapacity:
+		return transactionsDefinition.ErrRevealKeyLimit.Error()
+	case refusedRevealQueueFull:
+		return transactionsPool.ErrRevealQueueFull.Error()
 	case refusedRevealSuperseded:
 		return "a recovery reveal of this identity whose bind is older is already pooled"
 	case refusedStore:
@@ -824,15 +833,28 @@ func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) 
 	// entry, or a recovery reveal while a priced entry is left (KEYS-12). One already pooled or confirmed answers "already known", as
 	// below.
 	// One reveal per identity in the pool (KEYS-12): the oldest bind stays.
-	if transactionsPool.PoolsTx.RevealSuperseded(t) {
-		return refusedRevealSuperseded
+	reason := admitted
+	if t.IsRecoveryReveal() {
+		switch transactionsPool.PoolsTx.RevealAdmission(t) {
+		case nil:
+		case transactionsPool.ErrRevealSuperseded:
+			reason = refusedRevealSuperseded
+		case transactionsPool.ErrRevealQueueFull:
+			reason = refusedRevealQueueFull
+		case transactionsDefinition.ErrRevealKeyLimit:
+			reason = refusedRevealCapacity
+		default:
+			reason = refusedPoolFull
+		}
+	} else if !poolAdmitsPriority(t.GetGasPrice()) {
+		reason = refusedPoolFull
 	}
-	if !poolAdmits(t) {
+	if reason != admitted {
 		if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
 			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
 			return alreadyKnown
 		}
-		return refusedPoolFull
+		return reason
 	}
 	// De-duplication before the signature work (AUD5-3A-10): a pooled or
 	// confirmed transaction whose hash is its body's is "already known"
@@ -899,6 +921,10 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		logger.GetLogger().Println("pool admission:", err)
 		return refusedHeld
 	}
+	if err := blocks.PoolStateRefusal(t, common.GetHeight()+1); err != nil {
+		logger.GetLogger().Println("pool admission:", err)
+		return refusedState
+	}
 	if err := blocks.LockRefusal(t); err != nil {
 		logger.GetLogger().Println("pool admission:", err)
 		return refusedLock
@@ -918,6 +944,9 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	hadBody := !provisional && transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
 	if !added {
+		if t.IsApproval() && transactionsPool.PoolsTx.HasApproval(t.TxParam.MultiSignTx, t.TxParam.Sender) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
+			return refusedHeld
+		}
 		return alreadyKnown
 	}
 	if bytes.Equal(evicted, t.Hash.GetBytes()) {

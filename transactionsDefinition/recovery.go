@@ -255,6 +255,13 @@ func (tx *Transaction) verifyRecoveryReveal(msg []byte, sigName, sigName2 string
 	if err != nil {
 		return err
 	}
+	// VerifyAsOf retains historical block validation. Live admission also
+	// checks whether a new key fits the current identity.
+	if asOf == pubkeys.NoHeightLimit {
+		if err := tx.revealCapacity(asOf); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.revealBind(pkAddr, acc, asOf); err != nil {
 		return err
 	}
@@ -330,6 +337,8 @@ func RevealLaneEligible(tx Transaction) bool {
 }
 
 // ErrRevealNoAccount: the reveal's sender has no account (yet).
+var ErrRevealKeyLimit = fmt.Errorf("identity already holds the maximum of %d active keys", common.MaxKeysPerIdentity)
+
 var ErrRevealNoAccount = errors.New("no account for")
 
 // RevealCanNeverApply reports whether err, from RevealBindHeight, says the
@@ -455,11 +464,26 @@ func RevealBindHeight(tx Transaction, asOf int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := tx.revealCapacity(asOf); err != nil {
+		return 0, err
+	}
 	bind, err := tx.revealBind(pkAddr, acc, asOf)
 	if err != nil {
 		return 0, err
 	}
 	return bind.Height, nil
+}
+
+func (tx *Transaction) revealCapacity(asOf int64) error {
+	held, err := pubkeys.LoadAddressesAsOf(tx.GetSenderAddress(), asOf)
+	RaiseRegistryFault(err)
+	if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
+		return err
+	}
+	if len(held) >= common.MaxKeysPerIdentity {
+		return ErrRevealKeyLimit
+	}
+	return nil
 }
 
 // provesSender: the revealed old key with the partner id the reveal names

@@ -109,7 +109,7 @@ func TestRecoverKeySendsNothingUntilTheNodeConfirmsTheFileTag(t *testing.T) {
 	if err := bind(w, bindHex); err == nil || !strings.Contains(err.Error(), "unreachable") {
 		t.Fatalf("bind with the node unreachable: %v", err)
 	}
-	if err := signAndSend(w, revealTx(), true); err == nil {
+	if err := signAndSend(w, revealTx(), true, &[32]byte{}); err == nil {
 		t.Fatal("reveal sent with the node unreachable")
 	}
 	if node.sent() != 0 {
@@ -134,7 +134,7 @@ func TestRecoverKeySendsNothingUntilTheNodeConfirmsTheFileTag(t *testing.T) {
 	if err := bind(w, bindHex); err == nil || !strings.Contains(err.Error(), "another network") {
 		t.Fatalf("bind to a node of another network: %v", err)
 	}
-	if err := signAndSend(w, revealTx(), true); err == nil || !strings.Contains(err.Error(), "another network") {
+	if err := signAndSend(w, revealTx(), true, &[32]byte{}); err == nil || !strings.Contains(err.Error(), "another network") {
 		t.Fatalf("reveal to a node of another network: %v", err)
 	}
 	if node.sent() != 1 {

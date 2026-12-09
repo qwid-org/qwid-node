@@ -215,77 +215,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		if !services.ProducerMayTry(lastBlock, nonceHeight) {
 			return
 		}
-		rawTxs := poolCandidates(transactionsPool.PoolsTx)
-		// Filter out transactions that are already confirmed in the blockchain.
-		// Under concurrent load, the memory pool can still hold transactions that
-		// were confirmed moments ago by a parallel block handler, causing
-		// CheckBlockTransfers to fail with "previously added in chain".
-		txs := rawTxs[:0]
-		for _, tx := range rawTxs {
-			if transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], tx.Hash.GetBytes()) {
-				// Already confirmed — clean it out of the memory pool proactively.
-				transactionsPool.PoolsTx.RemoveTransactionByHash(tx.Hash.GetBytes())
-				continue
-			}
-			txs = append(txs, tx)
-		}
-		// Drop what this block's height would reject (FilterUnbuildableTransactions:
-		// without it, one matured escrow cancellation left in the pool fails
-		// CheckBlockTransfers below on every attempt and the node stops
-		// producing blocks entirely), place usable recovery reveals first
-		// (KEYS-12) and fit the count and gas budgets (QWID-2026-38(a)).
-		//
-		// nonceHeight, not h+1: it is the nonce transaction's height that
-		// becomes the block header height in CreateBlockFromNonceMessage, and
-		// therefore the height CheckBlockTransfers validates against. The two
-		// are equal here thanks to the guard above, but this must not silently
-		// diverge from validation if that guard ever changes.
-		txs = blocks.AssembleCandidate(txs, nonceHeight)
-		// Clean capacity so the producer's merkle root matches the validator's
-		// (both build cleanly now) — see QWID-2026-23 in processBlock.go.
-		txsBytes := make([][]byte, 0, len(txs))
-		transactionsHashes := []common.Hash{}
-		for _, tx := range txs {
-			hash := tx.GetHash().GetBytes()
-			transactionsHashes = append(transactionsHashes, tx.GetHash())
-			txsBytes = append(txsBytes, hash)
-		}
-		merkleTrie, err := transactionsPool.BuildMerkleTree(h+1, txsBytes, transactionsPool.GlobalMerkleTree.DB)
-		defer merkleTrie.Destroy()
+		produceCandidate(transaction, lastBlock, nonceHeight)
 
-		if err != nil {
-			logger.GetLogger().Println("cannot build merkleTrie")
-			return
-		}
-
-		newBlock, settlement, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{transaction},
-			lastBlock,
-			merkleTrie,
-			transactionsHashes)
-
-		if err != nil {
-			// Not our second, or our stake has not matured: the normal case,
-			// once a second - nothing to report. A RANDAO seed that cannot be
-			// derived is logged, once a minute, where it is found.
-			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) &&
-				!errors.Is(err, services.ErrRandaoSeedUnavailable) && !errors.Is(err, services.ErrSigningKeyUnreadable) {
-				logger.GetLogger().Println(err)
-			}
-			return
-
-		}
-
-		// The exact lottery with the candidate's settlement and the
-		// transfers with the supply it mints (stage 3E section 1.5): what
-		// validators judge the block by on this parent.
-		if err := services.CheckOwnCandidate(newBlock, lastBlock, merkleTrie, settlement); err == nil {
-			services.BroadcastBlock(newBlock)
-		} else if errors.Is(err, blocks.ErrLocalStorage) {
-			// Our own storage, not the candidate's transactions.
-			noteNonceLocalFault(err)
-		} else {
-			logger.GetLogger().Println("new block is not valid:", err)
-		}
 		return
 	case "rb": //reject block
 
@@ -663,13 +594,98 @@ func firstNonce(nonces map[[2]byte]transactionsDefinition.Transaction) transacti
 	return transaction
 }
 
+// readCandidate uses the next block's height for all admission windows.
+func readCandidate(height int64, limit int) ([]transactionsDefinition.Transaction, error) {
+	raw := poolCandidates(transactionsPool.PoolsTx, limit)
+	available := raw[:0]
+	for _, tx := range raw {
+		_, included, err := transactionsPool.LookupIncludedTxHeight(tx.Hash.GetBytes())
+		if err != nil {
+			return nil, err
+		}
+		if included {
+			transactionsPool.RemoveDuplicateTransactionByHash(tx.Hash.GetBytes())
+			continue
+		}
+		available = append(available, tx)
+	}
+	return blocks.AssembleCandidate(available, height), nil
+}
+
+func producerTransactions(height int64, limit int) ([]transactionsDefinition.Transaction, error) {
+	initialSize := transactionsPool.PoolsTx.NumberOfTransactions()
+	txs, err := readCandidate(height, limit)
+	if err != nil || len(txs) >= limit || initialSize <= limit {
+		return txs, err
+	}
+	var gas int64
+	for _, tx := range txs {
+		gas += max(tx.GasUsage, 0)
+	}
+	if gas >= common.MaxGasUsagePerBlock {
+		return txs, nil
+	}
+	// One wider pass over the bounded pool also finds lower-priced usable
+	// entries when every transaction in the first window was held back.
+	return readCandidate(height, common.MaxTransactionInPool)
+}
+
+func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Block, height int64) {
+	// First proposal, one fresh selection after validation prunes the pool,
+	// then a fully validated empty proposal if transactions still prevent it.
+	for attempt := 0; attempt < 3; attempt++ {
+		var txs []transactionsDefinition.Transaction
+		var err error
+		if attempt < 2 {
+			txs, err = producerTransactions(height, int(common.MaxTransactionsPerBlock))
+			if err != nil {
+				noteNonceLocalFault(err)
+				return
+			}
+		}
+		hashes := make([]common.Hash, 0, len(txs))
+		leaves := make([][]byte, 0, len(txs))
+		for _, tx := range txs {
+			hashes = append(hashes, tx.Hash)
+			leaves = append(leaves, tx.Hash.GetBytes())
+		}
+		tree, err := transactionsPool.BuildMerkleTree(height, leaves, transactionsPool.GlobalMerkleTree.DB)
+		if err != nil {
+			noteNonceLocalFault(err)
+			return
+		}
+		bl, settlement, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, parent, tree, hashes)
+		if err != nil {
+			tree.Destroy()
+			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) && !errors.Is(err, services.ErrRandaoSeedUnavailable) && !errors.Is(err, services.ErrSigningKeyUnreadable) {
+				logger.GetLogger().Println(err)
+			}
+			return
+		}
+		err = services.CheckOwnCandidate(bl, parent, tree, settlement)
+		tree.Destroy()
+		if err == nil {
+			services.BroadcastBlock(bl)
+			return
+		}
+		if errors.Is(err, blocks.ErrLocalStorage) {
+			noteNonceLocalFault(err)
+			return
+		}
+		logger.GetLogger().Println("new block is not valid:", err)
+		if len(txs) == 0 || !errors.Is(err, services.ErrCandidateTransfers) {
+			return
+		}
+	}
+}
+
 // poolCandidates is what the producer reads from pool p: the best-paying
-// MaxTransactionsPerBlock entries, then every pooled recovery reveal not
+// limit entries, then every pooled recovery reveal not
 // among them (audit 2026-12-05 KEYS-12) - blocks.AssembleCandidate places
 // usable reveals first, so a full block of better-paying transactions must
 // not hide them.
-func poolCandidates(p *transactionsPool.TransactionPool) []transactionsDefinition.Transaction {
-	txs := p.PeekTransactions(int(common.MaxTransactionsPerBlock), 0)
+func poolCandidates(p *transactionsPool.TransactionPool, limit int) []transactionsDefinition.Transaction {
+	txs := p.PeekTransactions(limit, 0)
 	seen := make(map[common.Hash]bool, len(txs))
 	for _, tx := range txs {
 		seen[tx.Hash] = true

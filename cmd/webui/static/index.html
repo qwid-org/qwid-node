@@ -1121,9 +1121,17 @@ contract Coin {
             }
         }
 
+        let trackingRecovery = false;
         async function recoveryReveal() {
+            if (trackingRecovery) return;
+            trackingRecovery = true;
             try {
-                const res = await api('/api/recovery/reveal', 'POST', {});
+                let res = await api('/api/recovery/reveal', 'POST', {});
+                while (res.pending) {
+                    document.getElementById('recoveryRevealInfo').textContent = res.message + '. Keep this tab open. ' + res.txHash;
+                    await new Promise(resolve => setTimeout(resolve, 10000));
+                    res = await api('/api/recovery/reveal?hash=' + encodeURIComponent(res.txHash), 'POST', {});
+                }
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1131,7 +1139,9 @@ contract Coin {
                     loadRecovery();
                 }
             } catch (e) {
-                showMessage('Failed to send the reveal: ' + e.message, 'error');
+                showMessage('Recovery tracking interrupted: ' + e.message + '. Open Recovery and press Send reveal to resume.', 'error');
+            } finally {
+                trackingRecovery = false;
             }
         }
 

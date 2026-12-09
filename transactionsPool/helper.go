@@ -9,10 +9,10 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
+// Invalid candidates can change local admission policy only. The escrow and
+// multisig queues change when their creating or settling block is applied.
 func RemoveBadTransactionByHash(hash []byte, height int64, tree *MerkleTree) error {
 	PoolsTx.RemoveTransactionByHash(hash)
-	RemoveEscrowTransaction(hash)
-	PoolTxMultiSign.RemoveTransactionByHash(hash)
 
 	// Try to load transaction from pool or confirmed DB before removing
 	tx, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash)
@@ -34,13 +34,7 @@ func RemoveBadTransactionByHash(hash []byte, height int64, tree *MerkleTree) err
 	}
 	// NOTE: Do NOT delete from confirmed DB (TransactionDBPrefix) - other nodes need these
 	// transactions for sync. Only remove from pool DB.
-	err = CheckTransactionInDBAndInMarkleTrie(hash, tree)
-	if err == nil {
-		logger.GetLogger().Println("transaction is in trie")
-	}
 	PoolsTx.BanTransactionByHash(hash)
-	PoolTxEscrow.BanTransactionByHash(hash)
-	PoolTxMultiSign.BanTransactionByHash(hash)
 	return nil
 }
 
@@ -51,23 +45,12 @@ func RemoveBadTransactionByHash(hash []byte, height int64, tree *MerkleTree) err
 func RemoveBlockBreakingTransactionByHash(hash []byte, height int64) {
 	RemoveBadTransactionByHash(hash, height, nil)
 	PoolsTx.BlockTransactionByHash(hash)
-	PoolTxEscrow.BlockTransactionByHash(hash)
-	PoolTxMultiSign.BlockTransactionByHash(hash)
 }
 
-// RemoveDuplicateTransactionByHash removes a confirmed transaction from all
-// pending pools and bans it so it cannot be re-included in future blocks.
-// The confirmed-DB record (TransactionDBPrefix) is preserved for sync.
+// RemoveDuplicateTransactionByHash evicts the stale main-pool entry. The
+// inclusion index protects against replay until the committing block is rewound.
 func RemoveDuplicateTransactionByHash(hash []byte) {
 	PoolsTx.RemoveTransactionByHash(hash)
-	RemoveEscrowTransaction(hash)
-	PoolTxMultiSign.RemoveTransactionByHash(hash)
-	if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash); err != nil {
-		logger.GetLogger().Println("RemoveDuplicateTransactionByHash pool DB:", err)
-	}
-	PoolsTx.BanTransactionByHash(hash)
-	PoolTxEscrow.BanTransactionByHash(hash)
-	PoolTxMultiSign.BanTransactionByHash(hash)
 }
 
 // MarkTxIncluded records that hash was committed in the block at height. Called
@@ -88,11 +71,21 @@ func UnmarkTxIncluded(hash []byte) {
 // IncludedTxHeight returns the height at which hash was committed, and whether
 // it is currently marked as included.
 func IncludedTxHeight(hash []byte) (int64, bool) {
-	b, err := database.MainDB.Get(append(common.IncludedTxDBPrefix[:], hash...))
-	if err != nil || len(b) < 8 {
-		return 0, false
+	height, found, _ := LookupIncludedTxHeight(hash)
+	return height, found
+}
+
+// LookupIncludedTxHeight distinguishes an absent inclusion mark from a local
+// storage failure. Consensus checks must stop on the latter.
+func LookupIncludedTxHeight(hash []byte) (int64, bool, error) {
+	b, found, err := database.MainDB.GetOptional(append(common.IncludedTxDBPrefix[:], hash...))
+	if err != nil || !found {
+		return 0, false, err
 	}
-	return common.GetInt64FromByte(b), true
+	if len(b) != 8 {
+		return 0, false, fmt.Errorf("invalid included height length %d", len(b))
+	}
+	return common.GetInt64FromByte(b), true, nil
 }
 
 // CheckTransactionInDBAndInMarkleTrie rejects a transaction that is already
@@ -108,9 +101,11 @@ func IncludedTxHeight(hash []byte) (int64, bool) {
 // (QWID-2026-19). The tree parameter is retained for call-site compatibility;
 // the answer no longer depends on it.
 func CheckTransactionInDBAndInMarkleTrie(hash []byte, tree *MerkleTree) error {
-	if h, ok := IncludedTxHeight(hash); ok {
-		// Confirmed transactions must never reappear in a new block proposal.
-		RemoveDuplicateTransactionByHash(hash)
+	h, ok, err := LookupIncludedTxHeight(hash)
+	if err != nil {
+		return common.StorageError{Err: err}
+	}
+	if ok {
 		return fmt.Errorf("transaction was already included in block %d: checkTransactionInDBAndInMarkleTrie", h)
 	}
 	return nil
