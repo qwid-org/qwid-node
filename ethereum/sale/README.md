@@ -7,7 +7,14 @@ with a per-address USD cap. The QWID side is `cmd/saleBot`; operations are in
 `docs/sale-runbook.md`.
 
 The website delivers purchased QWD to the external QWID address the buyer enters.
-The buyer downloads a challenge and signs it with both keys of their local wallet.
+With the local QWID Web UI running on the same computer at `http://127.0.0.1:8080`,
+the buyer connects their Ethereum wallet at wallet.qwid.org, enters the external
+QWID address and selects **Sign in local QWID wallet**. The local window shows the
+recipient, payer, contract and network. **Sign and return** signs with both local
+keys and returns the public proof to the sale form. The buyer then confirms the
+purchase separately in their Ethereum wallet.
+
+To sign on another computer, select **Sign using a file** and download the challenge.
 Build the signer with `go build ./cmd/signSaleRecipient`. Run
 `./signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json` on the wallet
 machine and select the resulting public `qwid-sale-proof.json` in the sale form.

@@ -108,6 +108,7 @@ func main() {
 	mux.HandleFunc("/api/wallet/change-password", corsMiddleware(auth(handlers.ChangePassword)))
 	mux.HandleFunc("/api/wallet/mnemonic", corsMiddleware(auth(handlers.GetMnemonic)))
 	mux.HandleFunc("/api/account", corsMiddleware(auth(handlers.GetAccount)))
+	mux.HandleFunc("/api/sale/sign-recipient", corsMiddleware(auth(handlers.SignSaleRecipient)))
 	mux.HandleFunc("/api/send", corsMiddleware(auth(handlers.SendTransaction)))
 	mux.HandleFunc("/api/registration-recipient", corsMiddleware(auth(handlers.RegistrationRecipient)))
 	mux.HandleFunc("/api/register-key", corsMiddleware(auth(handlers.RegisterKey)))
@@ -142,7 +143,14 @@ func main() {
 
 	// Serve static files
 	staticFS, _ := fs.Sub(staticFiles, "static")
-	mux.Handle("/", http.FileServer(http.FS(staticFS)))
+	files := http.FileServer(http.FS(staticFS))
+	mux.HandleFunc("/sale-sign.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Cache-Control", "no-store")
+		files.ServeHTTP(w, r)
+	})
+	mux.Handle("/", files)
 
 	fmt.Printf("\n===========================================\n")
 	fmt.Printf("  QWID Wallet Web UI\n")

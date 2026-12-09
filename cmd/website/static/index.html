@@ -486,11 +486,14 @@
                     <div class="form-group">
                         <label for="sale-qwid">Your external QWID delivery address</label>
                         <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
-                        <p>Use your own QWID wallet with both current keys. Connect your Ethereum wallet, then download the challenge. Check the addresses and sign locally within 10 minutes.</p>
-                        <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
-                        <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (replace 0 with your local wallet number).</p>
-                        <label for="sale-proof">Choose the public qwid-sale-proof.json created by the signer. Keep your wallet file and recovery phrase private.</label>
-                        <input id="sale-proof" type="file" accept=".json">
+                        <button class="btn-secondary" data-sale="sign">Sign in local QWID wallet</button>
+                        <span id="sale-sign-status" role="status"></span>
+                        <details><summary>Sign using a file</summary>
+                            <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
+                            <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (use your local wallet number).</p>
+                            <label for="sale-proof">Choose the signed qwid-sale-proof.json</label>
+                            <input id="sale-proof" type="file" accept=".json">
+                        </details>
                     </div>
                     <div class="form-group">
                         <button class="btn-secondary" data-sale="connect">Connect wallet</button>

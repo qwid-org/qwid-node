@@ -208,9 +208,76 @@
         return usd * 102n / 100n + 1n;
     }
 
+    const walletOrigin = 'http://127.0.0.1:8080';
+    let signingWindow = null;
+    let signedRecipient = null;
+
+    function clearSignature() {
+        if (signingWindow) signingWindow.close();
+        signingWindow = null;
+        signedRecipient = null;
+        $('sale-proof').value = '';
+        $('sale-sign-status').textContent = '';
+    }
+
+    function signLocally() {
+        let qwid;
+        try {
+            qwid = recipient();
+            if (!account) throw new Error('Connect your Ethereum wallet first.');
+        } catch (e) { setSaleAlert(errorText(e), true); return; }
+        clearSignature();
+        const buyer = account;
+        const popup = window.open(walletOrigin + '/sale-sign.html', '_blank', 'popup,width=600,height=720');
+        if (!popup) { setSaleAlert('Allow popups for the local wallet, or choose Sign using a file.', true); return; }
+        signingWindow = popup;
+        let request, started = false, finished = false;
+        const stop = () => {
+            window.removeEventListener('message', receive);
+            clearInterval(timer);
+            if (signingWindow === popup) signingWindow = null;
+            if (!popup.closed) popup.close();
+        };
+        const opened = Date.now();
+        const timer = setInterval(() => {
+            if (signingWindow !== popup) { stop(); return; }
+            if (popup.closed || (!started && Date.now() - opened > 10000) || (request && Date.now() >= request.expires * 1000)) {
+                stop();
+                $('sale-sign-status').textContent = started ? 'Signing cancelled or expired.' :
+                    'Start the local QWID Web UI on port 8080, then retry, or sign using a file.';
+            }
+        }, 400);
+        async function receive(event) {
+            if (signingWindow !== popup || event.origin !== walletOrigin || event.source !== popup || !event.data) return;
+            try {
+                if (event.data.type === 'qwid-sale-ready' && !started) {
+                    started = true;
+                    const c = await loadConfig();
+                    if (signingWindow !== popup || account !== buyer || recipient() !== qwid) return;
+                    request = await postSale('challenge', {buyer, qwid});
+                    if (signingWindow !== popup || account !== buyer || recipient() !== qwid) return;
+                    if (request.chainId !== c.chainId || '0x'+request.contract !== c.contract.toLowerCase() ||
+                        '0x'+request.recipient !== qwid || '0x'+request.buyer !== buyer.toLowerCase()) {
+                        throw new Error('Sale details changed. Start signing again.');
+                    }
+                    popup.postMessage({type:'qwid-sale-challenge',challenge:request},walletOrigin);
+                } else if (event.data.type === 'qwid-sale-signed' && request && !finished &&
+                    event.data.nonce === request.nonce && account === buyer && recipient() === qwid && Date.now() < request.expires*1000) {
+                    finished = true;
+                    signedRecipient = {proof:event.data.proof, expires:request.expires, buyer, qwid};
+                    stop();
+                    $('sale-sign-status').textContent = 'Delivery address signed. Continue with Buy QWD.';
+                    setSaleAlert('');
+                }
+            } catch (e) { stop(); setSaleAlert(errorText(e),true); }
+        }
+        window.addEventListener('message',receive);
+        $('sale-sign-status').textContent = 'Waiting for approval in the local QWID wallet…';
+    }
+
     function clearRecipient() {
         $('sale-qwid').value = '';
-        $('sale-proof').value = '';
+        clearSignature();
     }
 
     async function postSale(path, body) {
@@ -230,6 +297,7 @@
     }
 
     async function challenge() {
+        clearSignature();
         try {
             await loadConfig();
             if (!account) throw new Error('Connect your Ethereum wallet first.');
@@ -254,8 +322,16 @@
             const qwid = recipient();
             const buyer = account;
             const file = $('sale-proof').files[0];
-            if (!file || file.size > 1048576) throw new Error('Choose the signed public proof file.');
-            const { PublicKeys, Signatures, Schemes } = JSON.parse(await file.text());
+            let proof;
+            if (file && file.size <= 1048576) {
+                proof = JSON.parse(await file.text());
+            } else if (signedRecipient && signedRecipient.buyer === buyer && signedRecipient.qwid === qwid &&
+                       signedRecipient.expires * 1000 > Date.now()) {
+                proof = signedRecipient.proof;
+            } else {
+                throw new Error('Sign the delivery address in your local QWID wallet or choose a signed proof file.');
+            }
+            const { PublicKeys, Signatures, Schemes } = proof;
             if (![PublicKeys, Signatures, Schemes].every(a => Array.isArray(a) && a.length === 2 && a.every(x => typeof x === 'string'))) {
                 throw new Error('Choose qwid-sale-proof.json from the local signer.');
             }
@@ -264,7 +340,7 @@
             const maxUsd = await voucherMaxUsd(qwd, sale);
             const signer = await provider().getSigner(buyer);
             const { voucher } = await postSale('checkout', { buyer, qwid, maxUsd: maxUsd.toString(), proof: { PublicKeys, Signatures, Schemes } });
-            $('sale-proof').value = '';
+            clearSignature();
             if (!cfg || storageKey(cfg) !== storageKey(c) || buyer !== account || recipient() !== qwid) throw new Error('Account or recipient changed. Download a new challenge.');
             const saleW = new ethers.Contract(c.contract, SALE_ABI, signer);
             let tx;
@@ -480,7 +556,8 @@
         open();
     });
 
-    const ACTIONS = { connect: connect, challenge: challenge, quote: onQuote, buy: buy, track: track };
+    $('sale-qwid').addEventListener('input',clearSignature);
+    const ACTIONS = { connect: connect, sign: signLocally, challenge: challenge, quote: onQuote, buy: buy, track: track };
     document.addEventListener('click', (e) => {
         const el = e.target.closest('[data-sale]');
         if (!el) return;
@@ -489,12 +566,12 @@
     });
     if (window.ethereum && window.ethereum.on) {
         window.ethereum.on('accountsChanged', (accs) => {
-            $('sale-proof').value = '';
+            clearSignature();
             account = accs && accs[0] ? ethers.getAddress(accs[0]) : null;
             $('sale-account').textContent = account ? 'Connected: ' + account : '';
             refreshAll();
         });
-        window.ethereum.on('chainChanged', () => refreshAll());
+        window.ethereum.on('chainChanged', () => { clearSignature(); refreshAll(); });
     }
 
     window.QwidSale = { open: open };
