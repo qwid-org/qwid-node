@@ -379,6 +379,10 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 	// spare key is required even though its scheme is paused: paused means
 	// "held in reserve", and a wallet without it cannot sign once the primary
 	// is paused.
+	if err := wl.EnableFileRecovery(); err != nil {
+		jsonError(w, "Failed to create wallet recovery material", http.StatusInternalServerError)
+		return
+	}
 	if err := wl.GenerateIdentityAccounts(); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to generate the wallet's keys: %v", err), http.StatusInternalServerError)
 		return
@@ -1439,7 +1443,11 @@ func planKeyAction(wl *wallet.Wallet, recovery bool) (keyPlan, error) {
 		// One commitment change at a time (final fix wave C5): a second one
 		// while the first waits would pay a second fee (and hold).
 		pend := clientrpc.Call(SignMessage(wl, append([]byte("PEND"), wl.MainAddress.GetBytes()...)))
-		if h, ok := keyactions.PendingCommitmentChange(pend, wl.MainAddress); ok {
+		h, pendErr := keyactions.PendingCommitmentChange(pend, wl.MainAddress)
+		if pendErr != nil {
+			return keyPlan{}, pendErr
+		}
+		if h != "" {
 			return keyPlan{keys: keys, acct: acct}, fmt.Errorf("%s", keyactions.PendingCommitmentRefusal(h))
 		}
 		act, err = keyactions.SetRecoveryCommitment(wl, keys, common.IsPaused(), common.IsPaused2())
@@ -1579,7 +1587,7 @@ func sendKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 func sendRefusal(wl *wallet.Wallet, tx *transactionsDefinition.Transaction, signPrimary bool) string {
 	keys, err := nodeKeys(wl)
 	if err != nil {
-		return ""
+		return tx.WalletShape().FieldRefusal()
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
@@ -1600,8 +1608,12 @@ func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var resp map[string]interface{}
-	if err := json.Unmarshal(reply, &resp); err != nil {
-		jsonError(w, "Failed to parse pubkey info", http.StatusInternalServerError)
+	if _, err := wallet.ParsePUBA(reply); err != nil {
+		jsonError(w, "The node did not return registered key information. Try again.", http.StatusBadGateway)
+		return
+	}
+	if err := json.Unmarshal(reply, &resp); err != nil || resp == nil {
+		jsonError(w, "Failed to parse pubkey info", http.StatusBadGateway)
 		return
 	}
 
@@ -1715,6 +1727,14 @@ func Vote(w http.ResponseWriter, r *http.Request) {
 	// with a different wallet is told so instead of silently overwriting it.
 	vote := append([]byte("VOTE"), wl.MainAddress.GetBytes()...)
 	reply := clientrpc.Call(SignMessage(wl, append(vote, enb...)))
+	if string(reply) == "Timeout" {
+		jsonError(w, "Vote request timed out", http.StatusGatewayTimeout)
+		return
+	}
+	if string(reply) != "Voting for new encryption is successful" {
+		jsonError(w, "Vote refused: "+string(reply), http.StatusBadRequest)
+		return
+	}
 
 	jsonResponse(w, map[string]string{
 		"success": "true",

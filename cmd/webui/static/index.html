@@ -1436,45 +1436,54 @@ contract Coin {
             // Fetch pubkey registration info
             try {
                 const pk = await api('/api/pubkey-info');
-                if (!pk.error) {
-                    const primaryEl = document.getElementById('primaryPubKeyStatus');
-                    if (pk.hasPrimary) {
-                        primaryEl.textContent = 'Registered';
-                        primaryEl.style.color = '#66bb6a';
-                    } else {
-                        primaryEl.textContent = 'NOT Registered';
-                        primaryEl.style.color = '#ef5350';
-                    }
+                if (pk.error) throw new Error(pk.error);
+                if (typeof pk.hasPrimary !== 'boolean' || typeof pk.hasSecondary !== 'boolean' ||
+                    (pk.addresses != null && (!Array.isArray(pk.addresses) ||
+                        pk.addresses.some(a => !a || !/^[0-9a-f]{40}$/i.test(a.address))))) {
+                    throw new Error('Invalid public key information from node');
+                }
+                const primaryEl = document.getElementById('primaryPubKeyStatus');
+                if (pk.hasPrimary) {
+                    primaryEl.textContent = 'Registered';
+                    primaryEl.style.color = '#66bb6a';
+                } else {
+                    primaryEl.textContent = 'NOT Registered';
+                    primaryEl.style.color = '#ef5350';
+                }
 
-                    const secondaryEl = document.getElementById('secondaryPubKeyStatus');
-                    if (pk.hasSecondary) {
-                        secondaryEl.textContent = 'Registered';
-                        secondaryEl.style.color = '#66bb6a';
-                    } else {
-                        secondaryEl.textContent = 'NOT Registered';
-                        secondaryEl.style.color = '#ef5350';
-                    }
+                const secondaryEl = document.getElementById('secondaryPubKeyStatus');
+                if (pk.hasSecondary) {
+                    secondaryEl.textContent = 'Registered';
+                    secondaryEl.style.color = '#66bb6a';
+                } else {
+                    secondaryEl.textContent = 'NOT Registered';
+                    secondaryEl.style.color = '#ef5350';
+                }
 
-                    if (pk.addresses && pk.addresses.length > 0) {
-                        let html = '<div style="font-size:12px;color:#888;margin-top:5px;">';
-                        html += '<div style="margin-bottom:5px;">Registered Addresses:</div>';
-                        pk.addresses.forEach(a => {
-                            const label = a.primary ? 'Primary' : 'Secondary';
-                            const color = a.primary ? '#4fc3f7' : '#ce93d8';
-                            html += '<div style="margin-bottom:3px;">';
-                            html += '<span style="color:' + color + ';">[' + label + ']</span> ';
-                            html += '<span style="color:#aaa;">' + a.address + '</span>';
-                            html += '</div>';
-                        });
+                if (pk.addresses && pk.addresses.length > 0) {
+                    let html = '<div style="font-size:12px;color:#888;margin-top:5px;">';
+                    html += '<div style="margin-bottom:5px;">Registered Addresses:</div>';
+                    pk.addresses.forEach(a => {
+                        const label = a.primary ? 'Primary' : 'Secondary';
+                        const color = a.primary ? '#4fc3f7' : '#ce93d8';
+                        html += '<div style="margin-bottom:3px;">';
+                        html += '<span style="color:' + color + ';">[' + label + ']</span> ';
+                        html += '<span style="color:#aaa;">' + a.address + '</span>';
                         html += '</div>';
-                        document.getElementById('pubkeyAddresses').innerHTML = html;
-                    } else {
-                        document.getElementById('pubkeyAddresses').innerHTML =
-                            '<p style="color:#888;font-size:12px;">No pubkey addresses registered. Open the account with "Register Key" (Send tab) to register one.</p>';
-                    }
+                    });
+                    html += '</div>';
+                    document.getElementById('pubkeyAddresses').innerHTML = html;
+                } else {
+                    document.getElementById('pubkeyAddresses').innerHTML =
+                        '<p style="color:#888;font-size:12px;">No pubkey addresses registered. Open the account with "Register Key" (Send tab) to register one.</p>';
                 }
             } catch (e) {
-                console.error('Failed to fetch pubkey info:', e);
+                for (const id of ['primaryPubKeyStatus', 'secondaryPubKeyStatus']) {
+                    const el = document.getElementById(id);
+                    el.textContent = 'Unknown';
+                    el.style.color = '';
+                }
+                document.getElementById('pubkeyAddresses').textContent = e.message;
             }
         }
 

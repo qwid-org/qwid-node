@@ -108,7 +108,7 @@ func TestAndSetEncryption() {
 func sendRefusalFor(mainAddress common.Address, tx *transactionsDefinition.Transaction, signPrimary bool) string {
 	keys, err := wallet.ParsePUBA(clientrpc.Call(SignMessage(append([]byte("PUBA"), mainAddress.GetBytes()...))))
 	if err != nil {
-		return ""
+		return tx.WalletShape().FieldRefusal()
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,

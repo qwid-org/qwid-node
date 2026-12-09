@@ -114,7 +114,7 @@ func SetCurrentEncryptions() (string, string, error) {
 func sendRefusalGUI(tx *transactionsDefinition.Transaction, signPrimary bool) string {
 	keys, err := wallet.ParsePUBA(nodeCall(keyactions.PUBARequest(MainWallet)))
 	if err != nil {
-		return ""
+		return tx.WalletShape().FieldRefusal()
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,

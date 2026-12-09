@@ -88,7 +88,7 @@ func accountRecord(wl *wallet.Wallet) []byte {
 
 // ensureAccountOpen sends the opening registration when the account needs one
 // (keyactions.AccountOpening: the identity key of a live scheme, its partner
-// id; no recovery commitment - website wallets have no phrase). It returns
+// id and, when permitted, the wallet recovery commitment). It returns
 // the hash of the registration sent now or still pending ("" when the account
 // is open, or when the node cannot say - consensus decides then).
 func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
@@ -150,6 +150,14 @@ func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet) bool {
 // committed spare by itself (never voidable), any other key vouched for by its
 // registered key of the other, live slot (keyactions.RegisterKey).
 func RegisterKey(w http.ResponseWriter, r *http.Request) {
+	registerKeyAction(w, r, false)
+}
+
+func SetRecoveryCommitment(w http.ResponseWriter, r *http.Request) {
+	registerKeyAction(w, r, true)
+}
+
+func registerKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	if r.Method != http.MethodPost {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -175,7 +183,22 @@ func RegisterKey(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Invalid account reply: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	act, err := keyactions.RegisterKey(wl, keys, policy, common.IsPaused(), common.IsPaused2())
+	var act keyactions.Action
+	if recovery {
+		reply := clientrpc.Call(clientrpc.SignRequest(wl, append([]byte("PEND"), wl.MainAddress.GetBytes()...)))
+		hash, pendErr := keyactions.PendingCommitmentChange(reply, wl.MainAddress)
+		if pendErr != nil {
+			JsonError(w, pendErr.Error(), http.StatusBadGateway)
+			return
+		}
+		if hash != "" {
+			JsonError(w, keyactions.PendingCommitmentRefusal(hash), http.StatusConflict)
+			return
+		}
+		act, err = keyactions.SetRecoveryCommitment(wl, keys, common.IsPaused(), common.IsPaused2())
+	} else {
+		act, err = keyactions.RegisterKey(wl, keys, policy, common.IsPaused(), common.IsPaused2())
+	}
 	if err != nil {
 		JsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
 		return

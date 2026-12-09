@@ -13,6 +13,24 @@ import (
 
 func TestPlanRecoversTheUnregisteredSlotWithTheCurrentSecret(t *testing.T) {
 	w := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength()))
+	checkCommitmentPlan(t, w)
+}
+
+func TestPlanRecoversFromWebWalletFile(t *testing.T) {
+	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+	w.SetPassword("file-recovery-test")
+	defer w.Wipe()
+	if err := w.GenerateIdentityAccounts(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.EnableFileRecovery(); err != nil {
+		t.Fatal(err)
+	}
+	checkCommitmentPlan(t, &w)
+}
+
+func checkCommitmentPlan(t *testing.T, w *wallet.Wallet) {
+	t.Helper()
 	c2, _ := w.RecoveryCommitmentAddress(2)
 	c3, _ := w.RecoveryCommitmentAddress(3)
 	p, err := Make(w, wallet.RegisteredKeys{HasPrimary: false, HasSecondary: true, RecoveryCommit: c2}, false, nil)

@@ -423,7 +423,7 @@ used decides what your backup is:
   is far too large to encode as one (CW-M2). Back up their AES-256-GCM /
   Argon2id-encrypted wallet file instead.
 - If the chain votes in a new signature scheme, a wallet **with** a phrase
-  derives the new key from it automatically. A wallet **without** one refuses,
+  derives the new key from it automatically. A legacy wallet **without** a phrase or a file recovery root refuses,
   loudly, instead of minting a random replacement identity: the node keeps
   following the chain but cannot sign under the new scheme until you restore the
   wallet from a phrase or a wallet-file backup.
@@ -636,8 +636,7 @@ registered on chain, before you can use your account under it.
    derived later, per network, by a tool that has fetched the tag from its node.
    Write the 24 words down and keep them offline: the phrase is the only backup
    that can recreate your keys for any future scheme. Wallets created in the web
-   UI or on the public website have **no** phrase and cannot use the recovery
-   below.
+   UI or on the public website use their encrypted wallet file and password for recovery.
 2. **Open your account.** In the web UI, on the Send tab, press
    **Register Key** ("Check what will be sent" shows the transaction and its
    recipient first). This one registration publishes one of the two keys
@@ -646,7 +645,7 @@ registered on chain, before you can use your account under it.
    - your **spare key's address** (`spareCommit`): the spare's public key
      stays unpublished;
    - your **recovery commitment** (`recoveryCommit`): a hash of a one-time
-     secret derived from your phrase.
+     secret derived from your phrase or file recovery root.
 
    Until the account has a spare (committed or registered) it can send
    nothing but key registrations. You can see both commitments in the web
@@ -658,7 +657,26 @@ registered on chain, before you can use your account under it.
 An **escrow** or **multi-signature** account opens with the spare's address
 only (the node refuses a recovery commitment in such an opening); set the
 recovery commitment afterwards with **Set Recovery Commitment** in the web
-UI (or the Qt wallet's Send tab), a commitment change.
+UI, the website or the Qt wallet’s Send tab.
+
+New web wallets keep a random 32-byte recovery root encrypted in the wallet file.
+The root also derives replacement signing keys if the network changes schemes.
+The original identity keys and the root travel together in a wallet-file backup.
+
+For an existing phrase-less web wallet, stop the application that uses the file.
+To opt in, run the following command locally and enter its current password at the prompt.
+
+```sh
+go run ./cmd/resetWallet file-recovery /path/to/wallet0.json /backup/new-wallet0.json
+```
+
+Choose a new backup filename in an existing private directory. The tool writes and
+syncs the upgraded backup before replacing the original. Both files keep the same
+identity, password and recovery root. Keep the new backup offline. Earlier copies
+lack this root. Reopen the wallet. An unopened account attaches the commitment on
+registration when eligible. For an already opened account, choose **Set recovery
+commitment** and wait for confirmation and maturity. Migration alone changes only
+the local wallet files.
 
 On an **escrow** account a commitment change waits for the escrow delay (and
 can be cancelled during it); on a **multi-signature** account it needs the

@@ -55,6 +55,8 @@ func fakeNodeWithAccount(t *testing.T, puba string, acct []byte) func([]byte) []
 	}
 	return func(line []byte) []byte {
 		switch {
+		case bytes.HasPrefix(line, []byte("PEND")):
+			return []byte("[]")
 		case bytes.HasPrefix(line, []byte("PUBA")):
 			return []byte(puba)
 		case bytes.HasPrefix(line, []byte("STAT")):

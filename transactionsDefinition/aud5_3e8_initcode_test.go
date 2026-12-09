@@ -1,6 +1,7 @@
 package transactionsDefinition
 
 import (
+	"github.com/qwid-org/qwid-node/wallet"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -85,5 +86,17 @@ func TestDeploymentFloorCarriesInitCodeWordGas(t *testing.T) {
 	// estimate that is at least the floor's EVM part (word gas included).
 	if est-reserve < tok.MinGasUsage()-reserve {
 		t.Fatal("the constructor budget at the estimate is below the floor's EVM part")
+	}
+}
+
+func TestWalletMirrorsInitCodeLimit(t *testing.T) {
+	call := deployOf(params.MaxInitCodeSize + 1)
+	call.TxData.Recipient.ByteValue[19] = 3
+	for _, tx := range []Transaction{deployOf(params.MaxInitCodeSize), deployOf(params.MaxInitCodeSize + 1), call} {
+		refusal := wallet.SendRefusal(wallet.RegisteredKeys{AnyPrimary: true, AnySecondary: true}, false, false, false, nil, false, tx.WalletShape())
+		want := InitCodeSizeRefusal(tx)
+		if want == nil && refusal != "" || want != nil && refusal != want.Error() {
+			t.Fatalf("wallet %q, node %v", refusal, want)
+		}
 	}
 }

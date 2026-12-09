@@ -43,6 +43,7 @@ func (tx Transaction) CancellationTarget() (common.Hash, bool) {
 func (tx Transaction) WalletShape() wallet.TxShape {
 	d := tx.TxData
 	return wallet.TxShape{
+		DeploymentError:    InitCodeSizeRefusal(tx),
 		LockedAmount:       d.LockedAmount,
 		ReleasePerBlock:    d.ReleasePerBlock,
 		EscrowDelay:        d.EscrowTransactionsDelay,

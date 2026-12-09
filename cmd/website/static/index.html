@@ -301,7 +301,8 @@
                     <h3>Register key</h3>
                     <div id="regkey-alert"></div>
                     <p>A public key travels only in a key registration. Your account is opened automatically before your first transaction; use this to open it now, or to register your second key so it can sign. Fee only.</p>
-                    <button class="btn-primary" onclick="registerKey()">Register key</button>
+                    <button class="btn-primary" onclick="registerKey('/api/register-key')">Register key</button>
+                    <button class="btn-primary" onclick="registerKey('/api/set-recovery-commitment')">Set recovery commitment</button>
                 </div>
             </div>
 
@@ -847,10 +848,10 @@ async function sendTransaction() {
 }
 
 // --- Register key ---
-async function registerKey() {
+async function registerKey(endpoint) {
     setAlert('regkey-alert', '');
     try {
-        const data = await api('/api/register-key', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+        const data = await api(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
         setAlert('regkey-alert', data.message + ' Hash: ' + data.txHash, false);
     } catch(e) {
         setAlert('regkey-alert', e.message, true);

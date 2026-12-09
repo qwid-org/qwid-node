@@ -16,16 +16,16 @@ func TestPendingCommitmentChange(t *testing.T) {
 		return b
 	}
 	held := map[string]string{"hash": "aa", "sender": id.GetHex(), "recipient": common.RecoveryCommitAddress.GetHex(), "pool": "escrow"}
-	if h, ok := PendingCommitmentChange(reply(held), id); !ok || h != "aa" {
+	if h, err := PendingCommitmentChange(reply(held), id); err != nil || h != "aa" {
 		t.Fatal("a held commitment change of the identity was not found")
 	}
 	approval := map[string]string{"hash": "bb", "sender": id.GetHex(), "recipient": common.RecoveryCommitAddress.GetHex(), "approves": "aa"}
 	transfer := map[string]string{"hash": "cc", "sender": id.GetHex(), "recipient": other.GetHex()}
 	foreign := map[string]string{"hash": "dd", "sender": other.GetHex(), "recipient": common.RecoveryCommitAddress.GetHex()}
-	if _, ok := PendingCommitmentChange(reply(approval, transfer, foreign), id); ok {
+	if h, err := PendingCommitmentChange(reply(approval, transfer, foreign), id); err != nil || h != "" {
 		t.Fatal("an approval, a transfer or another identity's change counted")
 	}
-	if _, ok := PendingCommitmentChange([]byte("Timeout"), id); ok {
+	if _, err := PendingCommitmentChange([]byte("Timeout"), id); err == nil {
 		t.Fatal("an unreadable reply found a pending change")
 	}
 }

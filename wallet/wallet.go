@@ -77,12 +77,13 @@ type Wallet struct {
 	// Argon2id key as the secret keys. The phrase is stored rather than the seed
 	// because PBKDF2 is one-way: from a seed the words cannot be shown again.
 	// omitempty keeps pre-existing wallet files byte-identical.
-	EncryptedMnemonic []byte         `json:"encrypted_mnemonic,omitempty"`
-	Iv                []byte         `json:"iv"`
-	KdfSalt           []byte         `json:"kdf_salt"`
-	HomePath          string         `json:"home_path"`
-	WalletNumber      uint8          `json:"wallet_number"`
-	MainAddress       common.Address `json:"main_address"`
+	EncryptedRecoveryRoot []byte         `json:"encrypted_recovery_root,omitempty"`
+	EncryptedMnemonic     []byte         `json:"encrypted_mnemonic,omitempty"`
+	Iv                    []byte         `json:"iv"`
+	KdfSalt               []byte         `json:"kdf_salt"`
+	HomePath              string         `json:"home_path"`
+	WalletNumber          uint8          `json:"wallet_number"`
+	MainAddress           common.Address `json:"main_address"`
 	// IdentityKeys are the key ids of the slot-1 and slot-2 keys the wallet
 	// was created (or restored) with; MainAddress is their
 	// common.IdentityAddress (stage 2B). Kept in the file and never
@@ -338,6 +339,7 @@ func (w *Wallet) SetMnemonic(mnemonic []byte) error {
 	ZeroBytes(w.seed)
 	w.seed = seed
 	w.EncryptedMnemonic = enc
+	w.EncryptedRecoveryRoot = nil
 	return nil
 }
 
@@ -480,6 +482,24 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 		return fmt.Errorf("password cannot be empty")
 	}
 
+	if len(w.EncryptedRecoveryRoot) > 0 {
+		acc, err := w.fileSchemeAccount(sigName, primary)
+		if err != nil {
+			return err
+		}
+		if primary {
+			releaseSigner(&w.Account1.signer)
+			w.Account1 = acc
+			w.SigName = sigName
+		} else {
+			releaseSigner(&w.Account2.signer)
+			w.Account2 = acc
+			w.SigName2 = sigName
+		}
+		w.normalizeAccountRoles()
+		w.setArchivedAccount(sigName, acc)
+		return nil
+	}
 	var signer oqs.Signature
 	ew := EmptyWallet(w.WalletNumber, sigName, sigName)
 	// ignore potential errors everywhere
@@ -744,6 +764,7 @@ func (w *Wallet) RestoreSecretKeyFromMnemonic(mnemonic string, primary bool) err
 	// Every step above succeeded — commit atomically.
 	ZeroBytes(w.seed)
 	w.seed = seed
+	w.EncryptedRecoveryRoot = nil
 	w.EncryptedMnemonic = enc
 	w.Account1 = acc1
 	w.Account2 = acc2
@@ -794,6 +815,12 @@ func (w *Wallet) SetIdentityFromAccounts() {
 func (w *Wallet) setArchivedAccount(sigName string, acc Account) {
 	if w.Accounts == nil {
 		w.Accounts = map[string]Account{}
+	}
+	// The archive owns ciphertext. Keeping the live signer's pointers here
+	// would leave this entry aliased to a key cleansed during a scheme change.
+	if len(acc.EncryptedSecretKey) > 0 {
+		acc.signer = oqs.Signature{}
+		acc.secretKey = common.PrivKey{}
 	}
 	w.Accounts[sigName] = acc
 }
@@ -1219,6 +1246,15 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 			w.Account1 = acc
 			copy(w.Account1.EncryptedSecretKey[:], acc.EncryptedSecretKey[:])
 			w.setArchivedAccount(sigName, acc)
+		} else if len(w.EncryptedRecoveryRoot) > 0 {
+			acc, err := w.fileSchemeAccount(sigName, true)
+			if err != nil {
+				return nil, err
+			}
+			acc.signer.Clean()
+			acc.secretKey.Cleanse()
+			w.Account1 = acc
+			w.setArchivedAccount(sigName, acc)
 		} else if a, ok := w.Accounts[sigName]; ok {
 			w.Account1 = a
 			copy(w.Account1.EncryptedSecretKey[:], a.EncryptedSecretKey[:])
@@ -1255,6 +1291,15 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 			}
 			w.Account2 = acc
 			copy(w.Account2.EncryptedSecretKey[:], acc.EncryptedSecretKey[:])
+			w.setArchivedAccount(sigName2, acc)
+		} else if len(w.EncryptedRecoveryRoot) > 0 {
+			acc, err := w.fileSchemeAccount(sigName2, false)
+			if err != nil {
+				return nil, err
+			}
+			acc.signer.Clean()
+			acc.secretKey.Cleanse()
+			w.Account2 = acc
 			w.setArchivedAccount(sigName2, acc)
 		} else if a, ok := w.Accounts[sigName2]; ok {
 			w.Account2 = a
@@ -1449,6 +1494,11 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	// Fresh Argon2id salt + key for the new password (KdfSalt left nil so
 	// SetPassword generates one).
 	w2.SetPassword(newPassword)
+	root, rootErr := w.reencryptRecoveryRoot(w2.passwordBytes)
+	if rootErr != nil {
+		return rootErr
+	}
+	w2.EncryptedRecoveryRoot = root
 
 	// Re-encrypt the per-scheme key archive under the new key. OB-55: the write
 	// back is an assignment, not `copy(w2.Accounts[k].EncryptedSecretKey, se)` —
@@ -1590,6 +1640,7 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	w.Iv = loaded.Iv
 	w.KdfSalt = loaded.KdfSalt
 	w.Accounts = loaded.Accounts
+	w.EncryptedRecoveryRoot = loaded.EncryptedRecoveryRoot
 	w.EncryptedMnemonic = loaded.EncryptedMnemonic
 	ZeroBytes(w.seed) // the old seed (if any) is superseded by loaded.seed below
 	w.seed = loaded.seed
@@ -1617,6 +1668,10 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	// blobs are re-encrypted (below), so decryption of old blobs still works.
 	newSalt := newKdfSalt()
 	newPasswordBytes := argon2Key(newPassword, newSalt)
+	root, rootErr := w.reencryptRecoveryRoot(newPasswordBytes)
+	if rootErr != nil {
+		return rootErr
+	}
 
 	// Re-encrypt the per-scheme key archive under the new key. w.passwordBytes is
 	// still the OLD key throughout this loop (it is swapped only after every blob
@@ -1729,6 +1784,7 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 
 	// Now update to new password
 	w.password = []byte(newPassword)
+	w.EncryptedRecoveryRoot = root
 	w.passwordBytes = newPasswordBytes
 	w.KdfSalt = newSalt
 

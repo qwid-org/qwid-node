@@ -92,6 +92,23 @@ func main() {
 		return
 	}
 
+	if args[0] == "file-recovery" {
+		if len(args) != 3 {
+			usage()
+			os.Exit(2)
+		}
+		pw, err := readPassword()
+		if err == nil {
+			err = wallet.MigrateFileRecovery(args[1], args[2], string(pw))
+		}
+		wallet.ZeroBytes(pw)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "file recovery migration failed:", err)
+			os.Exit(1)
+		}
+		fmt.Println("Wallet and new backup contain the same recovery root. Keep the new backup before setting the on-chain commitment.")
+		return
+	}
 	if len(args) < 2 {
 		usage()
 		os.Exit(2)
@@ -137,6 +154,7 @@ func main() {
 
 func usage() {
 	fmt.Println("usage:")
+	fmt.Println("  resetWallet file-recovery <stopped-wallet.json> <new-backup-file>")
 	fmt.Println("  resetWallet                                                 (reset wallet 0 to this build's starting schemes)")
 	fmt.Println("  resetWallet inspect  <walletNumber>")
 	fmt.Println("  resetWallet realign  <walletNumber> <sigName> <sigName2>   (re-derives from the recovery phrase, keeps the identity)")

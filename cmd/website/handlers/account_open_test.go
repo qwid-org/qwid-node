@@ -91,6 +91,8 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 				n.mu.Unlock()
 				reply := []byte("Timeout")
 				switch op {
+				case "PEND":
+					reply = []byte("[]")
 				case "PUBA":
 					n.mu.Lock()
 					reply = []byte(n.puba)
@@ -279,5 +281,23 @@ func TestRegisterKeyHandlerSendsTheCommittedSparesOwnRegistration(t *testing.T) 
 	if len(txs) != 1 || !txs[0].IsPureRegistration() || txs[0].IsVouchedRegistration() || txs[0].SignatureSlot() != 2 ||
 		!bytes.Equal(txs[0].TxData.Pubkey.GetBytes(), wl.Account2.PublicKey.GetBytes()) {
 		t.Fatal("want the committed spare's pure registration, signed by itself")
+	}
+}
+
+func TestWebsiteSetsFileBackedRecoveryCommitment(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	if err := wl.EnableFileRecovery(); err != nil {
+		t.Fatal(err)
+	}
+	n := startKeyNode(t, pubaJSON(map[string]bool{wl.Account1.Address.GetHex(): true}, wl.Account2.Address.GetHex()))
+	rec := postAs(wl, "/api/set-recovery-commitment", "{}", SetRecoveryCommitment)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, rec.Body.String())
+	}
+	txs := n.sent()
+	c, err := wl.RecoveryCommitmentAddress(0)
+	if err != nil || len(txs) != 1 || !txs[0].IsCommitmentRegistration() || !bytes.Equal(txs[0].TxData.OptData, append(wl.Account2.Address.GetBytes(), c.GetBytes()...)) {
+		t.Fatal("incorrect commitment change", err)
 	}
 }

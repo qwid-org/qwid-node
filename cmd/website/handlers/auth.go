@@ -282,6 +282,10 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// spare key is required even though its scheme is paused: paused means
 	// "held in reserve", and a wallet without it cannot sign once the primary
 	// is paused.
+	if err := wl.EnableFileRecovery(); err != nil {
+		JsonError(w, "Failed to create wallet recovery material", http.StatusInternalServerError)
+		return
+	}
 	if err := wl.GenerateIdentityAccounts(); err != nil {
 		logger.GetLogger().Println("registration: cannot generate the wallet's keys:", err)
 		JsonError(w, "Failed to generate the wallet's keys", http.StatusInternalServerError)
