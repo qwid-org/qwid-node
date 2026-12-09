@@ -2,6 +2,7 @@ package genesis
 
 import (
 	"encoding/hex"
+	"github.com/qwid-org/qwid-node/account"
 	"strings"
 	"testing"
 
@@ -63,5 +64,22 @@ func TestSignConfigRefusesWhatTheNodeRefuses(t *testing.T) {
 	}
 	if err := verifyAsNode(h, op); err == nil {
 		t.Fatal("a genesis transaction signature over another transaction passed the node's check")
+	}
+}
+
+func TestGenesisSignerChecksPoliciesOnFreshState(t *testing.T) {
+	logger.InitLogger()
+	w := genesisTestWallet(t)
+	common.ClearChainTagForTest(t)
+	t.Cleanup(account.SnapshotStateForTest())
+	me := common.IdentityAddress(common.Address{ByteValue: [20]byte{21}}, common.Address{ByteValue: [20]byte{22}})
+	account.SetAccountForTest(account.Account{Address: me.ByteValue, Balance: 9, TransactionDelay: 720})
+	g := signableConfig(t, hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes()), me)
+	g.Transactions[0].EscrowTransactionsDelay = 720
+	if _, err := SignConfig(&g, w); err != nil {
+		t.Fatal(err)
+	}
+	if got := account.GetAccount(me.ByteValue, 0); got.Balance != 9 || got.TransactionDelay != 720 {
+		t.Fatalf("signer changed ambient state: %+v", got)
 	}
 }

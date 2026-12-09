@@ -13,8 +13,9 @@ import (
 )
 
 type BlockchainDB struct {
-	db    *gorocksdb.DB
-	mutex sync.RWMutex
+	db       *gorocksdb.DB
+	mutex    sync.RWMutex
+	readOnly bool
 }
 
 func (db *BlockchainDB) GetLdb() *gorocksdb.DB {
@@ -90,6 +91,7 @@ func (db *BlockchainDB) InitPermanent(dbPath string) (*BlockchainDB, error) {
 		return nil, fmt.Errorf("failed to open database at %s (another node instance may be running on this data dir, or it is corrupt): %w", dbPath, err)
 	}
 
+	db.readOnly = false
 	return db, nil
 }
 
@@ -114,6 +116,7 @@ func (db *BlockchainDB) InitReadOnly(dbPath string, secondaryPath string) (*Bloc
 			sdb, serr := gorocksdb.OpenDbAsSecondary(opts, dbPath, secondaryPath)
 			if serr == nil {
 				db.db = sdb
+				db.readOnly = true
 				return db, nil
 			}
 			logger.GetLogger().Println("cannot open db as secondary, falling back to read-only:", serr)
@@ -125,6 +128,7 @@ func (db *BlockchainDB) InitReadOnly(dbPath string, secondaryPath string) (*Bloc
 		return nil, fmt.Errorf("failed to open database read-only at %s: %w", dbPath, err)
 	}
 	db.db = rdb
+	db.readOnly = true
 	return db, nil
 }
 
@@ -142,6 +146,7 @@ func (db *BlockchainDB) InitInMemory() (*BlockchainDB, error) {
 	if err != nil {
 		return nil, err
 	}
+	db.readOnly = false
 	return db, nil
 }
 
@@ -152,7 +157,7 @@ func (db *BlockchainDB) GetNode(hash commoneth.Hash) ([]byte, error) {
 	return db.Get(hash[:])
 }
 
-// Close flushes and closes the database atomically under the mutex. It blocks
+// Close flushes writable databases and closes the handle under the mutex. It blocks
 // until any in-flight operation releases its (R)lock, then closes — so no op can
 // ever race a nil-ing d.db (DB-H4). Idempotent.
 func (d *BlockchainDB) Close() {
@@ -161,13 +166,16 @@ func (d *BlockchainDB) Close() {
 	if d.db == nil {
 		return
 	}
-	fo := gorocksdb.NewDefaultFlushOptions()
-	defer fo.Destroy()
-	if err := d.db.Flush(fo); err != nil {
-		logger.GetLogger().Printf("Error flushing database on close: %v", err)
+	if !d.readOnly {
+		fo := gorocksdb.NewDefaultFlushOptions()
+		defer fo.Destroy()
+		if err := d.db.Flush(fo); err != nil {
+			logger.GetLogger().Printf("Error flushing database on close: %v", err)
+		}
 	}
 	d.db.Close()
 	d.db = nil
+	d.readOnly = false
 	logger.GetLogger().Println("Database closed")
 }
 
@@ -226,6 +234,64 @@ func SetBatchFaultForTest(hook func(tag string) BatchFault) (restore func()) {
 	}
 	prev := batchFaultHook.Swap(next)
 	return func() { batchFaultHook.Store(prev) }
+}
+
+// ErrInjectedReadFault is what Get and GetOptional return for a key the
+// read-fault test hook fails (FailReadsForTest).
+var ErrInjectedReadFault = errors.New("injected read fault (test)")
+
+// readFaultPrefixes is nil outside tests: the 2-byte key prefixes whose reads
+// FailReadsForTest makes fail. Atomic, like batchFaultHook.
+var readFaultPrefixes atomic.Pointer[[][2]byte]
+
+// FailReadsForTest makes Get and GetOptional, on EVERY *BlockchainDB, return
+// ErrInjectedReadFault for a key whose first two bytes equal one of prefixes,
+// present or absent, until the returned function reinstates the previous
+// setting. IsKey and the iterators are not affected. For tests only.
+func FailReadsForTest(prefixes ...[2]byte) (restore func()) {
+	var next *[][2]byte
+	if len(prefixes) > 0 {
+		cp := append([][2]byte(nil), prefixes...)
+		next = &cp
+	}
+	prev := readFaultPrefixes.Swap(next)
+	return func() { readFaultPrefixes.Store(prev) }
+}
+
+// readFaultWhere is nil outside tests: a predicate FailReadsWhereForTest
+// installed, failing the reads of every key it accepts.
+var readFaultWhere atomic.Pointer[func(key []byte) bool]
+
+// FailReadsWhereForTest makes Get and GetOptional, on EVERY *BlockchainDB,
+// return ErrInjectedReadFault for a key the predicate accepts, until the
+// returned function reinstates the previous predicate - a fault that hits
+// one reader's read only (a test may look at its caller). The predicate runs
+// on the reading goroutine and must not call into the database. IsKey and
+// the iterators are not affected. For tests only.
+func FailReadsWhereForTest(fails func(key []byte) bool) (restore func()) {
+	var next *func(key []byte) bool
+	if fails != nil {
+		next = &fails
+	}
+	prev := readFaultWhere.Swap(next)
+	return func() { readFaultWhere.Store(prev) }
+}
+
+// injectedReadFault reports whether the test hooks fail reads of key.
+func injectedReadFault(key []byte) bool {
+	if f := readFaultWhere.Load(); f != nil && (*f)(key) {
+		return true
+	}
+	ps := readFaultPrefixes.Load()
+	if ps == nil || len(key) < 2 {
+		return false
+	}
+	for _, p := range *ps {
+		if key[0] == p[0] && key[1] == p[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // NewBatch returns an empty in-memory write batch.
@@ -444,6 +510,9 @@ func (d *BlockchainDB) Get(key []byte) ([]byte, error) {
 	if d == nil {
 		return nil, fmt.Errorf("database is nil")
 	}
+	if injectedReadFault(key) {
+		return nil, ErrInjectedReadFault
+	}
 
 	d.mutex.RLock()
 	defer d.mutex.RUnlock()
@@ -476,6 +545,9 @@ func (d *BlockchainDB) Get(key []byte) ([]byte, error) {
 func (d *BlockchainDB) GetOptional(key []byte) (value []byte, found bool, err error) {
 	if d == nil {
 		return nil, false, fmt.Errorf("database is nil")
+	}
+	if injectedReadFault(key) {
+		return nil, false, ErrInjectedReadFault
 	}
 
 	d.mutex.RLock()
@@ -545,4 +617,25 @@ func (db *BlockchainDB) Delete(key []byte) error {
 	wo := gorocksdb.NewDefaultWriteOptions()
 	defer wo.Destroy()
 	return db.db.Delete(wo, key)
+}
+
+// KeyAtOrBefore finds the last matching key at or below upper with one seek.
+func (db *BlockchainDB) KeyAtOrBefore(prefix, upper []byte) ([]byte, error) {
+	if db == nil {
+		return nil, errors.New("database is nil")
+	}
+	db.mutex.RLock()
+	defer db.mutex.RUnlock()
+	if db.db == nil {
+		return nil, errors.New("database is closed")
+	}
+	ro := gorocksdb.NewDefaultReadOptions()
+	defer ro.Destroy()
+	it := db.db.NewIterator(ro)
+	defer it.Close()
+	it.SeekForPrev(upper)
+	if !it.ValidForPrefix(prefix) {
+		return nil, it.Err()
+	}
+	return append([]byte(nil), it.Key().Data()...), it.Err()
 }

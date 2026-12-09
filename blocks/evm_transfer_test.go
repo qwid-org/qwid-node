@@ -11,12 +11,12 @@ import (
 )
 
 func initNativeAccountsBlocks() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 }
 
 func TestEvmTransferMovesValueAndCanTransfer(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initNativeAccountsBlocks()
@@ -52,7 +52,7 @@ func TestIsContractCallTxPredicate(t *testing.T) {
 		tx.TxData.Recipient = recipient
 		return tx
 	}
-	plain := account.Account{}                 // normal account
+	plain := account.Account{} // normal account
 	multi := account.Account{MultiSignNumber: 2}
 
 	// OptData present, normal account, non-delegated recipient => contract call.
@@ -91,6 +91,8 @@ func TestIsContractCallTxPredicate(t *testing.T) {
 // ProcessTransaction composition (block evaluation, tx dispatch, etc.) — that
 // requires a signed-tx harness and is left for a Phase 3b follow-up.
 func TestContractTxValueNotDoubleMoved(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initNativeAccountsBlocks()
@@ -126,6 +128,8 @@ func TestContractTxValueNotDoubleMoved(t *testing.T) {
 // (EvaluateSmartContracts=false), so ProcessTransaction is not reached on failure;
 // this test covers only the revert primitive.
 func TestValueTransferRevertedOnFailure(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initNativeAccountsBlocks()

@@ -233,3 +233,114 @@ func isHashExpr(e ast.Expr, tainted map[string]bool) bool {
 	}
 	return false
 }
+
+// TestTcpipSignsOnlySigningMessages is the stage 3B rule for the P2P
+// handshake (design section 1): in package tcpip every signature signs, and
+// every verification checks, common.SigningMessage(KindP2P, H(transcript)) -
+// never the bare transcript, which carries no ChainTag. It parses every
+// non-test .go file of tcpip/ and, for each call wallet.Verify(x, ...) and
+// each method call .Sign(x, ...), requires x to be an identifier assigned
+// in the same function from a call of common.SigningMessage(...) (its first
+// result). The allowlist is exact: activeWalletIdentity adapts the wallet's
+// signer in a closure and signs what signTranscript hands it; the scan fails
+// if an allowlisted function no longer has such a call. It also fails when
+// KindP2P is not referenced in tcpip/.
+func TestTcpipSignsOnlySigningMessages(t *testing.T) {
+	allow := map[string]bool{"tcpip.activeWalletIdentity": true}
+	dir := filepath.Join(moduleRoot(t), "tcpip")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	kindUsed := false
+	calls := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		f, perr := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if perr != nil {
+			t.Fatalf("parse %s: %v", name, perr)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "KindP2P" {
+				if id, ok := s.X.(*ast.Ident); ok && id.Name == "common" {
+					kindUsed = true
+				}
+			}
+			return true
+		})
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			key := f.Name.Name + "." + funcName(fn)
+			signed := map[string]bool{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				a, ok := n.(*ast.AssignStmt)
+				if !ok || len(a.Rhs) != 1 || len(a.Lhs) == 0 {
+					return true
+				}
+				c, ok := a.Rhs[0].(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				s, ok := c.Fun.(*ast.SelectorExpr)
+				if !ok || s.Sel.Name != "SigningMessage" {
+					return true
+				}
+				if pkg, ok := s.X.(*ast.Ident); !ok || pkg.Name != "common" {
+					return true
+				}
+				if id, ok := a.Lhs[0].(*ast.Ident); ok {
+					signed[id.Name] = true
+				}
+				return true
+			})
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok || len(c.Args) == 0 {
+					return true
+				}
+				s, ok := c.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				isVerify := s.Sel.Name == "Verify"
+				if isVerify {
+					pkg, ok := s.X.(*ast.Ident)
+					isVerify = ok && pkg.Name == "wallet"
+				}
+				if !isVerify && s.Sel.Name != "Sign" {
+					return true
+				}
+				calls++
+				if allow[key] {
+					seen[key] = true
+					return true
+				}
+				if id, ok := c.Args[0].(*ast.Ident); ok && signed[id.Name] {
+					return true
+				}
+				t.Errorf("%s (%s:%d) signs or verifies something that is not common.SigningMessage(...)",
+					key, name, fset.Position(c.Pos()).Line)
+				return true
+			})
+		}
+	}
+	for key := range allow {
+		if !seen[key] {
+			t.Errorf("allowlisted %s no longer signs or verifies: remove it from the allowlist", key)
+		}
+	}
+	if calls == 0 {
+		t.Error("no Sign/Verify call found in tcpip: the scan looks at the wrong place")
+	}
+	if !kindUsed {
+		t.Error("common.KindP2P is not referenced in tcpip: the handshake does not sign SigningMessage(KindP2P, ...)")
+	}
+}

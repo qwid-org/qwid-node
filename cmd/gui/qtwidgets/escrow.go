@@ -165,7 +165,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			return
 		}
 		var acc account.Account
-		if err := acc.Unmarshal(nodeCall(append([]byte("ACCT"), MainWallet.MainAddress.GetBytes()...))); err != nil {
+		if err := acc.ReadReply(nodeCall(append([]byte("ACCT"), MainWallet.MainAddress.GetBytes()...))); err != nil {
 			pendingLabel.SetText("The node did not answer with the account - try again")
 			return
 		}

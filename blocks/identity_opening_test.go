@@ -71,6 +71,8 @@ func (o openingIdentity) opening(t *testing.T, key stageBKey, primary bool, part
 
 // applyAt applies tx as block height applies it: keys first, then transfers.
 func applyAt(t *testing.T, tx transactionsDefinition.Transaction, height int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	applyRegistration(t, tx, height)
 	if err := ProcessTransaction(tx, height, 0); err != nil {
@@ -139,7 +141,7 @@ func TestForgedOpeningCannotChangeTheSpare(t *testing.T) {
 		t.Fatal("setup: the forged opening with the address partner did not verify")
 	}
 	applyAt(t, forged, 100)
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.SpareCommit != o.k2.addr.ByteValue {
 		t.Fatalf("spare in force %x, want the address partner %x", acc.SpareCommit, o.k2.addr.ByteValue)
 	}
@@ -147,7 +149,7 @@ func TestForgedOpeningCannotChangeTheSpare(t *testing.T) {
 		t.Fatalf("the forger's recovery commitment is not merely pending: in force %x pending %x", acc.RecoveryCommit, acc.RecoveryPendingCommit)
 	}
 	pausePrimaryAt(t, 105)
-	acc, _ = account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc = account.GetAccount(o.id.ByteValue, 0)
 	if acc.EffectiveSpareCommit(1<<40) != o.k2.addr.ByteValue || acc.EffectiveRecoveryCommit(1<<40) != ([common.AddressLength]byte{}) {
 		t.Fatalf("after the pause: spare %x recovery %x", acc.EffectiveSpareCommit(1<<40), acc.EffectiveRecoveryCommit(1<<40))
 	}
@@ -160,7 +162,7 @@ func TestOpeningRecoveryCommitmentIsPending(t *testing.T) {
 	reg := o.opening(t, o.k1, true, o.k2.addr, &c, 1)
 	applyAt(t, reg, 100)
 
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.EffectiveSpareCommit(100) != o.k2.addr.ByteValue {
 		t.Fatal("the address-proven spare is not in force at once")
 	}
@@ -173,14 +175,14 @@ func TestOpeningRecoveryCommitmentIsPending(t *testing.T) {
 
 	// A break before maturity voids C; the spare and the opening key stay.
 	pausePrimaryAt(t, 105)
-	acc, _ = account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc = account.GetAccount(o.id.ByteValue, 0)
 	if acc.EffectiveRecoveryCommit(1<<40) != ([common.AddressLength]byte{}) {
 		t.Fatal("the break did not void the unmatured recovery commitment")
 	}
 	if acc.EffectiveSpareCommit(1<<40) != o.k2.addr.ByteValue {
 		t.Fatal("the break cleared the address-proven spare")
 	}
-	if !pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105) {
+	if !mustRead(pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105)) {
 		t.Fatal("the opening key was voided: an opening is never voidable")
 	}
 }
@@ -205,7 +207,7 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 			for _, tx := range txs {
 				applyAt(t, tx, 100)
 			}
-			acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+			acc := account.GetAccount(o.id.ByteValue, 0)
 			if acc.EffectiveSpareCommit(100) != o.k2.addr.ByteValue || acc.EffectiveSpareCommit(1<<40) != o.k2.addr.ByteValue {
 				t.Fatalf("%s: the address spare is not the one in force", order)
 			}
@@ -232,7 +234,7 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 			}
 		}
 		last := parentAt(t, common.GetHeight())
-		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil ||
+		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 			!strings.Contains(err.Error(), "opening") {
 			t.Fatalf("a block with two openings of one identity was not refused for it: %v", err)
 		}
@@ -244,11 +246,11 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 		if !pooledNow(b) {
 			t.Fatal("the second opening of the identity was dropped before the first was known to land")
 		}
-		if _, _, err := CheckBlockTransfers(childOf(last, a.Hash), last, nil, true); err != nil {
+		if _, _, err := CheckBlockTransfers(childOf(last, a.Hash), last, nil, true, NoAttestationSettlement(last)); err != nil {
 			t.Fatalf("a block with one opening was refused: %v", err)
 		}
 		applyAt(t, a, 100)
-		acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+		acc := account.GetAccount(o.id.ByteValue, 0)
 		if s := acc.EffectiveSpareCommit(1 << 40); s != o.k2.addr.ByteValue {
 			t.Fatalf("spare %x, want the address's other key %x", s, o.k2.addr.ByteValue)
 		}
@@ -270,7 +272,7 @@ func TestTwoOpeningsLeaveTheAddressSpare(t *testing.T) {
 			t.Fatal("a commitment change by the registered key was refused")
 		}
 		applyAt(t, again, 101)
-		acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+		acc := account.GetAccount(o.id.ByteValue, 0)
 		if acc.EffectiveSpareCommit(101) != o.k2.addr.ByteValue {
 			t.Fatal("a commitment change replaced the address spare at once")
 		}
@@ -358,7 +360,7 @@ func TestOpeningFromPolicyAccountIsNeverHeld(t *testing.T) {
 			if spareCommitAt(o.id, 1<<40) != o.k2.addr.ByteValue {
 				t.Fatal("a break cleared the address-proven spare of a policy account")
 			}
-			if !pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105) {
+			if !mustRead(pubkeys.RegisteredAsOf(o.k1.addr.GetBytes(), 105)) {
 				t.Fatal("the opening key of a policy account was voided")
 			}
 		})
@@ -389,7 +391,7 @@ func TestOpeningCannotTakeAKeyBoundElsewhere(t *testing.T) {
 	if err := pubkeys.RecordSchemeBreak(55, pubkeys.BothSlots); err != nil {
 		t.Fatal(err)
 	}
-	if !pubkeys.VoidedAsOf(o.k1.addr.GetBytes(), 60) {
+	if !mustRead(pubkeys.VoidedAsOf(o.k1.addr.GetBytes(), 60)) {
 		t.Fatal("setup: the squatting registration was not voided")
 	}
 	if verifyWith(o.opening(t, o.k1, true, o.k2.addr, nil, 3), false, false) {

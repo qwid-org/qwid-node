@@ -24,6 +24,8 @@ import (
 // and the stores that follow a successful one. It returns the block as
 // applied and stored (application sets its BlockFee), the next one's parent.
 func applyRealBlock(t *testing.T, bl, parent Block) (Block, error) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	tree, err := CheckBaseBlock(bl, parent, true)
 	if err != nil {
@@ -37,16 +39,7 @@ func applyRealBlock(t *testing.T, bl, parent Block) (Block, error) {
 	if err := bl.StoreBlock(); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StoreAccounts(h); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreStakingAccounts(h); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreDexAccounts(h); err != nil {
-		t.Fatal(err)
-	}
-	if err := PersistEVMState(h); err != nil {
+	if err := PersistState(h); err != nil {
 		t.Fatal(err)
 	}
 	return bl, nil
@@ -70,15 +63,22 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 	}
 	root := common.GetHashFromBytes(tree.GetRootHash())
 	tree.Destroy()
-	stateRoot, err := ComputeStateRoot(parent.GetHeader().Height)
+	stateRoot, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The controller's difficulty and the first second from parent's + 10
+	// that wins at it (stage 3E section 4).
+	d, err := NextDifficulty(parent, testTimesFor(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := minedSecond(t, parent, common.GetDelegatedAccountAddress(1), h, parent.GetBlockTimeStamp()+10, d)
 	bl := Block{
 		BaseBlock: BaseBlock{
 			BaseHeader: BaseHeader{
 				PreviousHash:     parent.BlockHash,
-				Difficulty:       1,
+				Difficulty:       d,
 				Height:           h,
 				DelegatedAccount: common.GetDelegatedAccountAddress(1),
 				OperatorAccount:  k.addr,
@@ -87,9 +87,9 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 				Encryption2:      parent.GetHeader().Encryption2,
 				StateRoot:        stateRoot,
 			},
-			BlockTimeStamp:   parent.GetBlockTimeStamp() + 10,
+			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
-			Supply:           parent.GetBlockSupply() + MintedReward(account.GetReward(parent.GetBlockSupply()), 0),
+			Supply:           parent.GetBlockSupply() + NoAttestationSettlement(parent).Minted,
 			PriceOracle:      parent.BaseBlock.PriceOracle,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},
@@ -129,19 +129,10 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 // removed.
 func rewindTo(t *testing.T, height, top int64) {
 	t.Helper()
-	if err := account.LoadAccounts(height); err != nil {
+	if err := CanRewindState(height); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.LoadStakingAccounts(height); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.LoadDexAccounts(height); err != nil {
-		t.Fatal(err)
-	}
-	if err := CanRewindEVMState(height); err != nil {
-		t.Fatal(err)
-	}
-	if err := RewindEVMState(height); err != nil {
+	if err := RewindState(height); err != nil {
 		t.Fatal(err)
 	}
 	for i := top; i > height; i-- {
@@ -151,24 +142,14 @@ func rewindTo(t *testing.T, height, top int64) {
 		if err := transactionsPool.RemoveMerkleTrieFromDB(i); err != nil {
 			t.Fatal(err)
 		}
-		if err := account.RemoveAccountsFromDB(i); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.RemoveStakingAccountsFromDB(i); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.RemoveDexAccountsFromDB(i); err != nil {
-			t.Fatal(err)
-		}
 	}
 	UnregisterPubKeysAboveHeight(height, top)
 	transactionsPool.UndoPendingPoolsAbove(height)
-	account.SetLastStoredSnapshotHeights(height)
 }
 
 func stateRootNow(t *testing.T, h int64) common.Hash {
 	t.Helper()
-	r, err := ComputeStateRoot(h)
+	r, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,6 +157,8 @@ func stateRootNow(t *testing.T, h int64) common.Hash {
 }
 
 func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	opA := registeredStageBKey(t) // opens the test database
 	opB := anotherRegisteredKey(t)
@@ -200,12 +183,12 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	setBalance(x.addr, 1_000_000_000_000)
 	trader := anotherRegisteredKey(t) // trades on the DEX after P+1 (fix round 1, I2)
 	setBalance(trader.addr, 1_000_000_000_000)
-	if err := account.Stake(opA.addr.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(opA.addr.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(opB.addr.GetBytes(), 2*min, p-d+1, 2, 1, true); err != nil {
+	if err := account.Stake(opB.addr.ByteValue, 1, 2*min, p-d+1, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(p - d + 1)
@@ -218,10 +201,10 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 
 	// The parent P-2: stored, the current schemes in force, its supply the
 	// state's (no fee carried).
-	staked, rewarded := GetSupplyInStakedAccounts()
+	totals := account.Totals()
 	grand := parentAt(t, p-2)
-	grand.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	grand.BaseBlock.BaseHeader.Difficulty = 1
+	grand.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
+	grand.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	grand.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	grand.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
 	grand.BaseBlock.PriceOracleData, grand.BaseBlock.RandOracleData = []byte{}, []byte{}
@@ -229,13 +212,9 @@ func TestEndOfBlockStepThroughRealBlockApplication(t *testing.T) {
 	if grand.BlockHash, err = grand.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := grand.StoreBlock(); err != nil {
+	storeWithAnchors(t, &grand)
+	if err := PersistState(p - 2); err != nil {
 		t.Fatal(err)
-	}
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
-		if err := store(p - 2); err != nil {
-			t.Fatal(err)
-		}
 	}
 
 	// P-1: A's, committing to seed 1.

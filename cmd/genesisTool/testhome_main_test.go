@@ -14,6 +14,6 @@ import (
 func TestMain(m *testing.M) {
 	// The EVM state of tests that open no database lives in memory; a
 	// node binds it to its database or stops (stage 2D).
-	blocks.UseMemEVMBackendForTest()
+	blocks.UseMemStateBackendForTest()
 	os.Exit(testhome.Run(m))
 }

@@ -18,6 +18,8 @@ import (
 // drift apart again.
 
 func TestWithTxHistoryFillsTransportSlices(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
@@ -29,9 +31,7 @@ func TestWithTxHistoryFillsTransportSlices(t *testing.T) {
 	AddTransactionsSender(addr, hashOf(2))
 	AddTransactionsRecipient(addr, hashOf(3))
 
-	AccountsRWMutex.RLock()
-	acc := Accounts.AllAccounts[addr]
-	AccountsRWMutex.RUnlock()
+	acc := GetAccount(addr, 0)
 
 	// Straight out of the state map the lists are empty: the history is in the
 	// index, not in the account.
@@ -56,6 +56,8 @@ func TestWithTxHistoryFillsTransportSlices(t *testing.T) {
 }
 
 func TestWithTxHistoryCapsToLastN(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
@@ -67,9 +69,7 @@ func TestWithTxHistoryCapsToLastN(t *testing.T) {
 		AddTransactionsSender(addr, hashOf(i))
 	}
 
-	AccountsRWMutex.RLock()
-	acc := Accounts.AllAccounts[addr]
-	AccountsRWMutex.RUnlock()
+	acc := GetAccount(addr, 0)
 
 	filled := WithTxHistory(acc, addr, 2)
 
@@ -106,6 +106,8 @@ func TestWithTxHistoryLeavesUnknownAccountEmpty(t *testing.T) {
 // entry SentCount-len+i. A transaction applied between the snapshot and the
 // fill used to shift the list by one against the counter.
 func TestWithTxHistoryMatchesTheSnapshotCounters(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
@@ -117,9 +119,7 @@ func TestWithTxHistoryMatchesTheSnapshotCounters(t *testing.T) {
 		AddTransactionsSender(addr, hashOf(i))
 		AddTransactionsRecipient(addr, hashOf(i+100))
 	}
-	AccountsRWMutex.RLock()
-	snapshot := Accounts.AllAccounts[addr]
-	AccountsRWMutex.RUnlock()
+	snapshot := GetAccount(addr, 0)
 
 	// A block applied after the snapshot was taken.
 	AddTransactionsSender(addr, hashOf(4))

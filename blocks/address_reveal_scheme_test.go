@@ -24,6 +24,9 @@ import (
 // the victim's address names K1 as the old key, signed - as a forger would -
 // with K1, registering the attacker's key x with the attacker's commitments.
 func squatThenAddressReveal(t *testing.T, squat bool) (transactionsDefinition.Transaction, common.Address) {
+	defer account.TakeWriterForTest()()
+
+	setRecoveryFixtureHeight(t)
 	t.Helper()
 	freshKeyRegistry(t)
 	v := identityAddressWallet(t)
@@ -40,7 +43,7 @@ func squatThenAddressReveal(t *testing.T, squat bool) (transactionsDefinition.Tr
 		if err := registerPubKey(sq, 0, pubkeys.Slot1, common.SigName(), common.SigName2()); err != nil {
 			t.Fatal(err)
 		}
-		if !pubkeys.BoundElsewhereAsOf(v.Account1.Address, v.MainAddress, pubkeys.NoHeightLimit) {
+		if !mustRead(pubkeys.BoundElsewhereAsOf(v.Account1.Address, v.MainAddress, pubkeys.NoHeightLimit)) {
 			t.Fatal("setup: K1 not bound elsewhere")
 		}
 	}
@@ -96,7 +99,7 @@ func TestAddressRevealRefusedForAKeyOfASchemeInForce(t *testing.T) {
 			if _, err := transactionsDefinition.RevealBindHeight(tx, pubkeys.NoHeightLimit); !transactionsDefinition.RevealCanNeverApply(err) {
 				t.Fatalf("squat=%v primary paused=%v: the reveal lane does not refuse it for good: %v", squat, paused, err)
 			}
-			acc, _ := account.GetAccountByAddressBytes(victim.GetBytes())
+			acc := account.GetAccount(victim.ByteValue, 0)
 			if acc.HasCommitments() {
 				t.Fatal("the victim's account got commitments")
 			}
@@ -111,7 +114,9 @@ func TestAddressRevealRefusedWhenTheOldKeyIsBoundElsewhere(t *testing.T) {
 	logger.InitLogger()
 	o := newAddressOpening(t)
 	sq := enclosed(t, o.old, testAddress(0x77), true)
-	if err := registerPubKey(sq, 0, pubkeys.Slot1, common.SigName(), common.SigName2()); err != nil {
+	// Bound while the retired scheme was the primary (stage 3E section 5:
+	// a retired scheme's key has no in-force scheme of its length).
+	if err := registerPubKey(sq, 0, pubkeys.Slot1, retiredTestScheme, common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
@@ -129,7 +134,7 @@ func TestAddressRevealRefusedWhenTheOldKeyIsBoundElsewhere(t *testing.T) {
 func TestAddressRevealOfARetiredSchemeStillApplies(t *testing.T) {
 	logger.InitLogger()
 	o := newAddressOpening(t)
-	if pubkeys.SchemeRetiredAsOf(o.scheme, pubkeys.NoHeightLimit) == false ||
+	if mustRead(pubkeys.SchemeRetiredAsOf(o.scheme, pubkeys.NoHeightLimit)) == false ||
 		o.scheme == common.SigName() || o.scheme == common.SigName2() {
 		t.Fatal("setup: the fixture's old scheme is not a retired one")
 	}
@@ -144,7 +149,7 @@ func TestAddressRevealOfARetiredSchemeStillApplies(t *testing.T) {
 		t.Fatalf("the reveal lane refuses a retired-scheme address reveal: %v", err)
 	}
 	applyAt(t, tx, common.GetHeight()+1)
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.SpareCommit != o.spare.ByteValue || acc.RecoveryCommit != o.next.ByteValue {
 		t.Fatal("the retired-scheme opening did not install its commitments")
 	}

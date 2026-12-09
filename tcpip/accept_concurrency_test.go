@@ -31,12 +31,18 @@ func withListenerWallet(t *testing.T) {
 func TestSilentConnectionsDoNotDelayHonestHandshake(t *testing.T) {
 	withListenerWallet(t)
 	topic := SyncTopic
-	oldPort := Ports[topic]
-	Ports[topic] = 46924 // isolated test port, not a node port
-	t.Cleanup(func() { Ports[topic] = oldPort })
+	// A free port, not a node port: the listener outlives the test (it
+	// stops only on Quit), so a fixed port failed under -count>1.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+	setPortForTest(t, topic, port)
 	go StartNewListener(topic)
 	time.Sleep(300 * time.Millisecond)
-	addr := fmt.Sprintf("127.0.0.1:%d", Ports[topic])
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
 
 	for i := 0; i < 3; i++ {
 		c, err := net.Dial("tcp", addr)
@@ -53,7 +59,7 @@ func TestSilentConnectionsDoNotDelayHonestHandshake(t *testing.T) {
 	}
 	defer honest.Close()
 	start := time.Now()
-	_, _, hsErr := HandshakeInitiator(honest, newTestIdentity(t))
+	_, _, hsErr := HandshakeInitiator(honest, newTestIdentity(t), topic)
 	if el := time.Since(start); hsErr != nil || el > 2*time.Second {
 		t.Fatalf("honest handshake behind 3 silent connections: err=%v after %s", hsErr, el.Truncate(time.Millisecond))
 	}
@@ -63,22 +69,22 @@ func TestSilentConnectionsDoNotDelayHonestHandshake(t *testing.T) {
 func TestHandshakeSlotsAreBoundedPerSource(t *testing.T) {
 	ip := [4]byte{198, 51, 100, 9}
 	for i := 0; i < maxPendingHandshakesPerIP; i++ {
-		if !tryReserveHandshake(ip) {
+		if !tryReserveHandshake(NonceTopic, ip, false) {
 			t.Fatalf("slot %d refused", i)
 		}
 	}
-	if tryReserveHandshake(ip) {
+	if tryReserveHandshake(NonceTopic, ip, false) {
 		t.Fatal("source got more than maxPendingHandshakesPerIP slots")
 	}
-	if !tryReserveHandshake([4]byte{198, 51, 100, 10}) {
+	if !tryReserveHandshake(NonceTopic, [4]byte{198, 51, 100, 10}, false) {
 		t.Fatal("another source was refused")
 	}
-	releaseHandshake([4]byte{198, 51, 100, 10})
+	releaseHandshake(NonceTopic, [4]byte{198, 51, 100, 10}, false)
 	for i := 0; i < maxPendingHandshakesPerIP; i++ {
-		releaseHandshake(ip)
+		releaseHandshake(NonceTopic, ip, false)
 	}
-	if !tryReserveHandshake(ip) {
+	if !tryReserveHandshake(NonceTopic, ip, false) {
 		t.Fatal("slot not returned after release")
 	}
-	releaseHandshake(ip)
+	releaseHandshake(NonceTopic, ip, false)
 }

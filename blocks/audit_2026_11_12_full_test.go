@@ -20,9 +20,8 @@ import (
 // (audit/2026-11-12/AUDIT_full_2026-11-12.md).
 
 func fundWith(addr common.Address, balance int64) {
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		addr.ByteValue: {Address: addr.ByteValue, Balance: balance},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: addr.ByteValue, Balance: balance})
 }
 
 // F-TX-03: a negative amount is an unstake or a reward withdrawal and nothing
@@ -46,7 +45,7 @@ func TestNegativeAmountToDexIsRefused(t *testing.T) {
 		t.Fatal("a DEX transaction with a negative amount verifies")
 	}
 	unpayable := signedTx(t, k, testAddress(0x92), 3_000_000_000, 99, 3)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, dex, unpayable)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, dex, unpayable)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("the block check accepted a transfer of 3_000_000_000 from a balance of 1_000_000_000")
 	}
 }
@@ -61,57 +60,61 @@ func TestSecondStakeInOneBlockIsRefusedByTheCheck(t *testing.T) {
 	del := common.GetDelegatedAccountAddress(1)
 	a := signedTx(t, k, del, common.MinStakingUser, 99, 1)
 	b := signedTx(t, k, del, common.MinStakingUser, 99, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a single stake was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("two stakes of one sender in one block passed the check; the second fails when applied")
 	}
 }
 
 func TestUnstakeTooEarlyOrOfLockedCoinsIsRefusedByTheCheck(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
 	del := common.GetDelegatedAccountAddress(1)
 	amount := common.MinStakingUser
 	// staked at 90 with everything locked for a long time
-	if err := account.Stake(k.addr.GetBytes(), 2*amount, 90, 1, 1, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, 2*amount, 90, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	early := signedTx(t, k, del, -amount, 99, 1)
 	last := parentAt(t, 99)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, early)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, early)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatalf("an unstake %d blocks after the stake passed the check", 100-90)
 	}
 	// A slow lock (stage 2C: every lock releases within MaxLockBlocks), still
 	// almost all locked at the heights below.
-	if err := account.StakeLockedFor(k.addr.GetBytes(), amount, 91, 1, 1, amount, account.MinLockRelease(amount), testAddress(0x9C), pubkeys.Slot1); err != nil {
+	if err := account.StakeLockedFor(k.addr.ByteValue, testAddress(0x9C).ByteValue, 1, amount, amount, account.MinLockRelease(amount), 91, 1, pubkeys.Slot1); err != nil {
 		t.Fatal(err)
 	}
 	late := parentAt(t, 90+common.MinNumberOfBlocksInStake+10)
 	h := late.GetHeader().Height
 	ok := signedTx(t, k, del, -2*amount, h, 2)
-	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, ok)...), late, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, ok)...), late, nil, true, NoAttestationSettlement(late)); err != nil {
 		t.Fatalf("unstaking the free part was refused: %v", err)
 	}
 	locked := signedTx(t, k, del, -3*amount, h, 3)
-	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, locked)...), late, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(late, pooled(t, locked)...), late, nil, true, NoAttestationSettlement(late)); err == nil {
 		t.Fatal("unstaking locked coins passed the check")
 	}
 }
 
 func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	last := parentAt(t, 99)
 	for _, id := range []int16{1, 257} {
 		tx := signedTx(t, k, common.GetDelegatedAccountAddress(id), 0, 99, int64(id))
-		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true); err == nil {
+		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 			t.Fatalf("a zero-amount transaction to delegated account %d passed the check; ProcessTransaction refuses it", id)
 		}
 	}
@@ -120,12 +123,14 @@ func TestZeroAmountToAStakingAccountIsRefusedByTheCheck(t *testing.T) {
 // F-TX-04: an approval that approves nothing, and a policy change that cannot
 // apply, cost their fee and do nothing - they no longer invalidate the block.
 func TestOrphanMultiSignApprovalDoesNotFailTheBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
 	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
 	approver := testAddress(50)
-	account.Accounts.AllAccounts[approver.ByteValue] = account.Account{Address: approver.ByteValue, Balance: 1000}
+	account.SetAccountForTest(account.Account{Address: approver.ByteValue, Balance: 1000})
 	var missing common.Hash
 	missing[0] = 0xAB
 	tx := transferTx(t, approver, testAddress(51), 0, missing, 5)
@@ -141,14 +146,16 @@ func TestOrphanMultiSignApprovalDoesNotFailTheBlock(t *testing.T) {
 }
 
 func TestMultiSignSettlementWithoutFundsVoidsInsteadOfFailingTheBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
 	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
 	owner, signer, recipient := testAddress(60), testAddress(61), testAddress(62)
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{Address: owner.ByteValue, Balance: 100,
-		MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{signer.ByteValue}}
-	account.Accounts.AllAccounts[signer.ByteValue] = account.Account{Address: signer.ByteValue, Balance: 1000}
+	account.SetAccountForTest(account.Account{Address: owner.ByteValue, Balance: 100,
+		MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{signer.ByteValue}})
+	account.SetAccountForTest(account.Account{Address: signer.ByteValue, Balance: 1000})
 	main := transferTx(t, owner, recipient, 5000, common.EmptyHash(), 1) // more than the owner holds
 	if err := ProcessTransaction(main, 100, 1); err != nil {
 		t.Fatal(err)
@@ -205,6 +212,8 @@ func TestDexOrderLeavesTheSendersOtherSpendCovered(t *testing.T) {
 // F-TX-01: an escrow or multisig account cannot move coins out through a
 // locked stake paid into another account.
 func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
@@ -216,7 +225,7 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 	} {
 		victim, thief := testAddress(40), testAddress(41)
 		acc.Address, acc.Balance = victim.ByteValue, amount+1_000_000
-		account.Accounts.AllAccounts[victim.ByteValue] = acc
+		account.SetAccountForTest(acc)
 		tx := transferTx(t, victim, thief, amount, common.EmptyHash(), 2)
 		tx.TxData.LockedAmount = 1
 		tx.TxData.ReleasePerBlock = 1
@@ -228,13 +237,13 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 		if err := ProcessTransaction(tx, 100, 1000); err == nil {
 			t.Errorf("%s: the locked stake into another account was applied", name)
 		}
-		if st := account.GetStakingAccountByAddressBytes(thief.GetBytes(), 1); st.StakedBalance != 0 {
-			t.Errorf("%s: thief staked balance = %d", name, st.StakedBalance)
+		if st := account.GetStakingEntry(1, thief.ByteValue); st.Stake != 0 {
+			t.Errorf("%s: thief staked balance = %d", name, st.Stake)
 		}
 	}
 	// an ordinary account still can (S4-07)
 	payer, friend := testAddress(44), testAddress(45)
-	account.Accounts.AllAccounts[payer.ByteValue] = account.Account{Address: payer.ByteValue, Balance: 2 * amount}
+	account.SetAccountForTest(account.Account{Address: payer.ByteValue, Balance: 2 * amount})
 	tx := transferTx(t, payer, friend, amount, common.EmptyHash(), 3)
 	tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = amount, account.MinLockRelease(amount)
 	tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(1)
@@ -246,6 +255,8 @@ func TestEscrowAccountCannotLockStakeIntoAnotherAccount(t *testing.T) {
 
 // F-SC-01: the token contracts refuse a negative amount.
 func negativeTransferReverts(t *testing.T, code []byte) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	initNativeAccountsBlocks()
 	InitStateDB()

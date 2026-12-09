@@ -40,6 +40,9 @@ func identityAddressWallet(t *testing.T) *wallet.Wallet {
 // planReveal binds the plan's bind data, matured, and returns the reveal
 // transaction signed as cmd/recoverKey signs it.
 func planReveal(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan) transactionsDefinition.Transaction {
+	defer account.TakeWriterForTest()()
+
+	setRecoveryFixtureHeight(t)
 	t.Helper()
 	identity, tag, payload, err := transactionsDefinition.ParseRecoveryBind(p.BindData)
 	if err != nil || identity.ByteValue != w.MainAddress.ByteValue {
@@ -82,10 +85,10 @@ func requireRevealApplied(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan, t
 	}
 	applyAt(t, tx, common.GetHeight()+1)
 	rec, err := pubkeys.LoadPubKey(p.NewKey.Address.GetBytes())
-	if err != nil || rec.MainAddress.ByteValue != w.MainAddress.ByteValue || !pubkeys.IsRegisteredUnder(w.MainAddress, p.NewKey.Address) {
+	if err != nil || rec.MainAddress.ByteValue != w.MainAddress.ByteValue || !mustRead(pubkeys.IsRegisteredUnder(w.MainAddress, p.NewKey.Address)) {
 		t.Fatalf("the planned key was not registered for the identity: %v", err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(w.MainAddress.GetBytes())
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	if acc.RecoveryCommit != p.Next.ByteValue {
 		t.Fatal("the plan's next recovery commitment is not in force")
 	}
@@ -95,8 +98,9 @@ func requireRevealApplied(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan, t
 	requireKeyListsNameTheirOwner(t)
 }
 
-// retiredE2ESchemes stand for two schemes the chain used and replaced.
-var retiredE2ESchemes = []string{"Falcon-512", "MAYO-1"}
+// retiredE2ESchemes stand for two schemes the chain used and replaced - both
+// fixed-length, as every scheme the chain can retire is (stage 3E section 5).
+var retiredE2ESchemes = []string{"Falcon-padded-1024", "MAYO-1"}
 
 // retiredIdentityWallet is a wallet whose address commits to two keys of
 // retiredE2ESchemes and whose current keys, from the same phrase, are of the
@@ -143,7 +147,7 @@ func TestPlannedAddressOpeningAppliesInABlock(t *testing.T) {
 	}
 	tx := planReveal(t, w, p)
 	requireRevealApplied(t, w, p, tx, false)
-	acc, _ := account.GetAccountByAddressBytes(w.MainAddress.GetBytes())
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	if acc.SpareCommit != p.Spare.ByteValue {
 		t.Fatal("the opening did not install the plan's spare commitment")
 	}
@@ -164,9 +168,9 @@ func TestPlannedRecoveryAppliesInABlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acc := account.Accounts.AllAccounts[w.MainAddress.ByteValue]
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	acc.RecoveryCommit = c0.ByteValue
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 
 	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, RecoveryCommit: c0}
 	p, err := recoveryplan.Make(w, keys, true, nil)

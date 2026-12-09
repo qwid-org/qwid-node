@@ -54,6 +54,9 @@ func TestTokenDecimalsFromLTKN(t *testing.T) {
 	if err != nil || d != 2 {
 		t.Fatalf("decimals = %d, %v; want 2", d, err)
 	}
+	if scale, symbol, err := TokenDisplayFromLTKN(reply, addr); err != nil || scale != 2 || symbol != "T" {
+		t.Fatalf("registered token display = %d, %q, %v", scale, symbol, err)
+	}
 	other := common.Address{}
 	other.Init(append(make([]byte, 19), 0xbb))
 	if _, err := TokenDecimalsFromLTKN(reply, other); err == nil {

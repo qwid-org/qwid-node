@@ -17,6 +17,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -173,9 +174,13 @@ var registeredKeys = func(a common.Address) (wallet.RegisteredKeys, error) {
 // DETS "AC" reply without its prefix); it must be that account, so the hold fee
 // can never be skipped silently. The returned hash identifies txBytes.
 //
-// Every call yields a new hash (random Nonce): the caller must store the
+// The dedicated campaign account uses the purchase ID as its signed nonce.
+// Signing can yield distinct transactions: the caller must store the
 // result before broadcasting and never call this twice for one purchase.
-func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int64, senderAccount []byte) (hash [32]byte, txBytes []byte, err error) {
+func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64, height int64, senderAccount []byte) (hash [32]byte, txBytes []byte, err error) {
+	if id == 0 || id > 1<<63-1 {
+		return hash, nil, errors.New("purchase id does not fit a QWID nonce")
+	}
 	if w == nil {
 		return hash, nil, errors.New("no wallet")
 	}
@@ -187,7 +192,7 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 		return hash, nil, fmt.Errorf("refused recipient %x: %s", to.GetBytes(), r)
 	}
 	var acc account.Account
-	if err := acc.Unmarshal(senderAccount); err != nil {
+	if err := acc.ReadReply(senderAccount); err != nil {
 		return hash, nil, fmt.Errorf("sender account unreadable: %w", err)
 	}
 	if !bytes.Equal(acc.Address[:], sender.GetBytes()) {
@@ -209,13 +214,13 @@ func BuildDelivery(w *wallet.Wallet, to common.Address, amount int64, height int
 			ChainID:     common.GetChainID(),
 			Sender:      sender,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
-			Nonce:       common.RandomNonce(),
+			Nonce:       int64(id),
 		},
 		Height:   height,
 		GasPrice: 1,
 	}
 	tx.GasUsage = tx.GasUsageEstimate()
-	if err := transactionsDefinition.ApplyHoldFee(&tx, transactionsDefinition.RequiredHoldFee(tx, acc, true)); err != nil {
+	if err := transactionsDefinition.ApplyHoldFee(&tx, transactionsDefinition.RequiredHoldFee(tx, acc)); err != nil {
 		return hash, nil, err
 	}
 	if err := tx.CalcHashAndSet(); err != nil {
@@ -396,7 +401,7 @@ func (c *RPCClient) Balance(a common.Address) (int64, error) {
 		return 0, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
 	}
 	var acc account.Account
-	if err := acc.Unmarshal(reply[2:]); err != nil {
+	if err := acc.ReadReply(reply[2:]); err != nil {
 		return 0, fmt.Errorf("DETS account: %w", err)
 	}
 	return acc.Balance, nil
@@ -417,7 +422,7 @@ func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
 		return 0, nil, fmt.Errorf("DETS account: unexpected reply %.40q", reply)
 	}
 	var acc account.Account
-	if err := acc.Unmarshal(reply[2:]); err != nil {
+	if err := acc.ReadReply(reply[2:]); err != nil {
 		return 0, nil, fmt.Errorf("DETS account: %w", err)
 	}
 	// The node lists the last 50 entries ending at SentCount. Fewer means a
@@ -527,6 +532,9 @@ func (c *RPCClient) RefreshEncryption() error {
 	if err != nil {
 		return fmt.Errorf("ENCR secondary: %w", err)
 	}
+	// Stage 3E section 6: the node's schemes against their known answers
+	// before the bot verifies or signs with them.
+	oqs.RequireKnownAnswers(enc1.SigName, enc2.SigName)
 	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	if err := common.ApplyChainParams(left); err != nil {

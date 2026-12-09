@@ -18,8 +18,9 @@ import (
 // ordered reveal first, registration second applies today).
 
 // openingPair is an unopened identity-address account with a matured bind,
-// its address reveal and its opening registration: the same key the reveal
-// reveals, naming the address's partner, signed by itself.
+// its address reveal and its opening registration: the address's other key,
+// the in-force partner, naming the revealed key as its partner, signed by
+// itself.
 func openingPair(t *testing.T) (addressOpening, transactionsDefinition.Transaction, transactionsDefinition.Transaction) {
 	t.Helper()
 	o := newAddressOpening(t)
@@ -27,9 +28,12 @@ func openingPair(t *testing.T) (addressOpening, transactionsDefinition.Transacti
 		t.Fatal("setup: bind not stored")
 	}
 	reveal := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
-	c, _ := common.RecoveryCommitment(recoverySecret(6))
 	id := openingIdentity{k1: o.old, k2: o.partner, id: o.id}
-	reg := id.opening(t, o.old, true, o.partner.addr, &c, 31)
+	// Opened by the address's in-force key (stage 2C I-2): the retired key
+	// signs only the reveal. A Falcon-512 key used to sign both, verified
+	// under Falcon-padded-512 through the trimmed encoding stage 3E section 5
+	// refuses. The partner key is a spare-slot key: the opening carries P only.
+	reg := id.opening(t, o.partner, false, o.old.addr, nil, 31)
 	return o, reveal, reg
 }
 
@@ -67,12 +71,12 @@ func TestFilterDropsRevealWhenSenderRegistersInSameCandidate(t *testing.T) {
 func TestFilterDropsStaleAddressReveal(t *testing.T) {
 	opened := map[string]func(t *testing.T, o addressOpening){
 		"registered key": func(t *testing.T, o addressOpening) {
-			registerKey(t, enclosed(t, o.old, o.id, true))
+			registerKey(t, enclosed(t, o.partner, o.id, false))
 		},
 		"commitments": func(t *testing.T, o addressOpening) {
-			acc := account.Accounts.AllAccounts[o.id.ByteValue]
+			acc := account.GetAccount(o.id.ByteValue, 0)
 			acc.RecoveryCommit = o.next.ByteValue
-			account.Accounts.AllAccounts[o.id.ByteValue] = acc
+			account.SetAccountForTest(acc)
 		},
 	}
 	for name, open := range opened {
@@ -93,10 +97,12 @@ func TestFilterDropsStaleAddressReveal(t *testing.T) {
 // The order a validator applies today: the reveal opens the account, the
 // registration then sets the commitments again. Such a block stays valid.
 func TestRevealFirstBlockStillValid(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	_, reveal, reg := openingPair(t)
 	freshMainPool(t)
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, reveal, reg)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, reveal, reg)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a block ordered reveal, then registration was refused: %v", err)
 	}
 	for _, tx := range []transactionsDefinition.Transaction{reveal, reg} {
@@ -110,6 +116,8 @@ func TestRevealFirstBlockStillValid(t *testing.T) {
 // blocked at once; in another producer's block it is only ban-counted, since
 // that producer chose the order.
 func TestFailingCandidateTransactionDroppedAtOnce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	op := testAddress(0x9A)
 	saved := wallet.GetActiveWallet()
 	t.Cleanup(func() { wallet.SetActiveWallet(saved) })
@@ -125,7 +133,7 @@ func TestFailingCandidateTransactionDroppedAtOnce(t *testing.T) {
 		if own {
 			bl.BaseBlock.BaseHeader.OperatorAccount = op
 		}
-		if err := processBlockTransfers(bl, last, 0, nil); err == nil {
+		if err := processBlockTransfers(bl, last, AttestationSettlement{}, nil); err == nil {
 			t.Fatal("setup: the registration-first block applied")
 		}
 		readmitted := transactionsPool.PoolsTx.AddTransaction(reveal, reveal.Hash)

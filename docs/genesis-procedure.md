@@ -4,7 +4,8 @@ For the chain owner: how to build, sign and check the `genesis.json` a new
 network (or a restart of one) starts from. Since stage 2B every address that
 holds keys is an **identity address**, derived from the identity's two public
 keys, and genesis registers those keys under it. A config from before stage 2B
-does not load; see "The shipped config" at the end.
+does not load, and neither does one from before stage 3E (it carries fields 3E
+removed); see "Stage 3E" and "The shipped config" at the end.
 
 The test `cmd/genesisTool` `TestGenesisProcedureEndToEnd` runs these steps in
 code (two operator wallets in a temporary HOME, a config built from their keys,
@@ -107,7 +108,10 @@ mining node prints the same values at start-up, under `GENESIS KEYS`.
 
 ## Step 2: the owner assembles genesis.json
 
-Start from the parameters of the shipped `genesis/config/genesis.json`. Then:
+Start from the parameters of `genesis/testdata/genesis-3e.json` (the unsigned
+config of the stage 3E shape the tests use, with the testnet's values) - the
+shipped `genesis/config/genesis.json` is the pre-3E config and no longer loads
+(see "Stage 3E" below for every field that changed). Then:
 
 1. Set `date` to a new value, the Unix time at which you prepare the config.
    The ChainTag is a hash of the whole config, so a config equal to one already
@@ -196,10 +200,23 @@ an earlier run is another network.
      ```
 
      (Delete the moved directory once the new chain runs.)
+   - The node, `genesisTool` and the wallets are built against liboqs 0.13.0,
+     the release tag (README, "Install OQS library"): at start every one checks
+     the library's version and the known answers of the schemes it runs. A
+     version that is not exactly the pinned release only WARNS (`WARNING:
+     liboqs <v> is not the pinned release 0.13.0 - the known answers of the
+     signature schemes decide`; a version older than the pin, or unreadable,
+     stops it). A failed known answer of a scheme in force - or of one the
+     chain retired - stops the node ("this liboqs does not implement <scheme>
+     as the pinned release does - install liboqs 0.13.0 and restart"); a
+     scheme without a vector only warns.
    - The node is started with `-log`, e.g. `go run cmd/mining/main.go -log
      <peer_ip>`: without it the `GENESIS KEYS` printout, the `chain tag` line,
      the operator warning below and the reason of a refused start are not
-     written anywhere.
+     written anywhere. It then asks for the password of wallet 0 on the
+     terminal (`Password:`, read without echo) before it loads anything else,
+     so start it in a terminal (or a `tmux`/`screen` session), not detached
+     with its standard input closed.
 1. Send the signed file to every operator. Each one installs it as
    `~/.qwid/genesis/config/genesis.json` and runs:
 
@@ -208,7 +225,13 @@ an earlier run is another network.
    ```
 
    Every operator must see the `chain tag` that the LAST `sign` run printed. A
-   different tag means a different file (or one signed by an earlier run).
+   different tag means a different file (or one signed by an earlier run) - or,
+   since stage 3E, a different build: the tag also covers the binary's compiled
+   protocol constants (sizes, delays, gas constants, the EVM gas schedule
+   and fork set, signing domains - `genesis/protocolConstants.go`), and `tag`
+   prints their digest as `protocol digest: <64 hex>`.
+   Every operator runs the SAME release binary, and the `protocol digest`
+   lines must match too.
 2. The genesis operator starts its node on an **empty database** (a fresh
    `~/.qwid/db`; a node whose stored block 0 came from another config refuses
    to start and names both config digests). At start the node:
@@ -313,20 +336,105 @@ change was recorded. Until then only the OLD operator may produce. Keep the
 old wallet producing for that day; if it stops, no block reaches the
 promotion height and the chain stands still.
 
+## Stage 3E: difficulty, attestations, compiled sizes
+
+Stage 3E's rules hold from height 0 of a genesis made with this version. The
+owner regenerates the testnet config once for it (stage 3F, the native state
+rebuild, is planned for the same genesis):
+
+1. **Remove five keys.** `difficulty_multiplier`, `difficulty_change`,
+   `max_transactions_per_block`, `max_transaction_in_pool` and
+   `attestation_bonus_denominator` are no longer genesis fields: the difficulty
+   controller's constants, the block size (5,000 transactions), the pool size
+   (50,000) and the block gas (150,000,000) are compiled protocol constants,
+   and the attestation bonus is stake-weighted. A config that still carries
+   any of them is refused at load, at `genesisTool sign` and at `genesisTool
+   tag`, naming the key: `... "difficulty_multiplier" is no longer a genesis
+   field (...); remove it and sign the config again (docs/genesis-procedure.md)`.
+2. **`difficulty`** is the difficulty controller's start value and must lie in
+   500..12,800 (`MinDifficulty`..`MaxDifficulty`; a value outside is refused).
+   The controller (CLAUDE.md, "Difficulty controller") moves it by at most +36
+   a block towards a 10 s mean; the design's estimate of the steady value is
+   about 820 + 240 x log2(validators): start at **820** for one validator at
+   launch (the testnet), about 1,280 for 4, about 2,000 for 32. Observed in the
+   end-to-end run (`audit/AUD5_3E_E2E_EVIDENCE.md`): a mean difficulty of 903
+   with one validator (heights 1-38) and 1,045 with two (heights 82-1005), at
+   mean block times of 10.18 s and 9.98 s - the controller finds the level, the formula
+   only says where to start. A lone validator at the floor of 500
+   would make a block about every 4.2 s until the controller raises it.
+3. **`block_time_interval`** is the controller's target in whole seconds, an
+   integer in 1..3600: keep **10**.
+4. **Attestations.** Keep `attestation_slots` **254** (the switch, 0 or absent
+   = off, and the cap per block) and `attestation_producer_per_mille` **900**,
+   and set `min_staking_for_attester` to **100000000000** (1,000 QWD, the
+   owner's choice). Why: the attestation share (S = 4.14 QWD a block on the
+   testnet's supply) is now paid pro rata to the attesters' matured stake, and
+   what attester stake that did not attest would have taken is not minted - so
+   the first attester of a new chain receives all of S, 4.14 x 8,640 = 35,770
+   QWD a day, until others stake. At 10 QWD (the old value) that is 3,577 times
+   its stake a day; at 1,000 QWD 35.8 times (accepted for the testnet); 100,000
+   QWD would bring it to about 36% a day, close to the genesis validator's.
+   The windfall ends as attester stake joins.
+5. **Schemes.** The default schemes (Falcon-padded-512, MAYO-2) are fixed-length
+   and fit the handshake; genesis refuses a default outside
+   `oqs.FixedLengthSignatureSchemes` or a primary beyond the handshake bounds.
+6. **New `date`, sign once** (step 3), and compare `chain tag` AND `protocol
+   digest` with the same release binary on every node (step 4).
+7. **Every node starts on a fresh database** (step 4.0): blocks, accounts,
+   staking, DEX, the EVM store, the key registry (`PR`/`PB`/`PS`/`PJ` and the
+   new `PC`) and the pools are reset, and so is the ChainTag - every signature,
+   recovery secret and RANDAO seed of the old network is void. Wallet files,
+   identity addresses and website accounts survive; every address outside the
+   genesis staking list opens itself again, and commitments, policies, locks
+   and binds exist only where genesis sets them. The website's paying wallet is
+   funded and opened again at its unchanged address.
+8. **saleBot:** its store pins the old ChainTag and is refused ("store <file>
+   belongs to the QWID network with chain tag X, but the node answers Y:
+   refusing to deliver on another network"; a store from before the tag was
+   pinned, holding records, is refused with "... it belongs to the chain before
+   the new genesis ..."); archive it, never edit it, and start
+   the bot on a NEW `-store` file with a `-start-block` at the sale contract's
+   current block (docs/sale-runbook.md).
+9. **Commit the new file** as `genesis/config/genesis.json`. From then on the
+   test `TestShippedGenesisIs3E` (which skips while the shipped file is the
+   pre-3E config) loads and verifies it, and CI's provisioning step
+   (`.github/workflows/ci.yml`, which copies `genesis/testdata/genesis-3e.json`
+   meanwhile) may copy the shipped file again.
+
+Until the owner does this, the shipped file is the live pre-3E testnet's and a
+3E node refuses it at start, naming `difficulty_multiplier`.
+
+On the live pre-3E testnet (until its restart) a third-party lock released after
+one block and unstaked at once can lower a delegated account's matured stake
+below the node minimum for 36 blocks - with one validator holding exactly the
+minimum, no producer is left and the chain halts. Stage 3E floors matured stake
+per staking entry; until then keep every validator's stake above the node
+minimum by more than any lock an outsider could place.
+
 ## The shipped config
 
 `genesis/config/genesis.json` is the only config in the repository: the signed
 config of the live public testnet. To join that network, copy it to
 `~/.qwid/genesis/config/genesis.json` and check its tag (step 4). The owner
-replaces it at every restart of the network, with a new `date`.
+replaces it at every restart of the network, with a new `date`. The file in the
+repository now is the pre-3E testnet config: this version refuses it until the
+owner replaces it as "Stage 3E" above describes.
 
 The example configs shipped before stage 2B (`genesis_1node.json`,
 `genesis_2node.json`, `genesis_3nodes.json`, `genesis_internal_tests.json`,
 `genesis_qemu.json`, `genesis_test_fusion.json`) were removed: they predate
 identity addresses and the lock rules and no longer loaded. For a devnet of
-your own, build a config with steps 1-3, starting from the parameters of
-`genesis/config/genesis.json`.
+your own, build a config with steps 1-3, starting from the unsigned 3E fixture
+`genesis/testdata/genesis-3e.json` (the shipped `genesis/config/genesis.json`
+is refused by this version until the owner regenerates it).
 
 The tests do not load the shipped file for its addresses. They build their own
-configs; only the file's parameters (attestation slots, a ChainTag from the
-file, the genesis header's scheme bytes) are checked.
+configs; the file's parameters (attestation slots, a ChainTag from a file, the
+genesis header's scheme bytes) are checked on `genesis/testdata/genesis-3e.json`,
+an unsigned config of the 3E shape, and `TestShippedGenesisIs3E` checks the
+shipped file itself once it is a 3E config (it must decode, load and verify as
+signed).
+
+## Stage 3F
+
+The network owner regenerates the genesis for protocol `3F-1` and signs it once. The protocol version changes the ChainTag. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.

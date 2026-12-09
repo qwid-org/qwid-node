@@ -25,27 +25,26 @@ func addrOf(a [common.AddressLength]byte) common.Address {
 // overflowed int64 for a large fast lock and read as locked again.
 func TestLockedRemainderSaturates(t *testing.T) {
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner := lockAddr(0x61)
 	sa := StakingAccount{
 		StakedBalance:   1e15,
 		LockedAmount:    []int64{1e15},
 		ReleasePerBlock: []int64{1e15},
 		LockedInitBlock: []int64{0},
-		StakingDetails:  map[int64][]StakingDetail{},
-		Address:         owner,
+
+		Address: owner,
 	}
 	if got := sa.LockedRemainder(0, 1e4); got != 0 {
 		t.Fatalf("LockedRemainder(age 1e4) = %d, want 0", got)
 	}
-	StakingRWMutex.Lock()
-	StakingAccounts[3].AllStakingAccounts[owner] = sa
-	StakingRWMutex.Unlock()
+	SetStakingEntryForTest(3, StakingEntry{Staker: owner, Stake: 1e15,
+		Locks: []Lock{{Amount: 1e15, Release: 1e15, InitBlock: 0, Sender: owner}}})
 	locked, err := GetLockedAmount(owner[:], 1e4, 3)
 	if err != nil || locked != 0 {
 		t.Fatalf("GetLockedAmount at age 1e4 = %d, %v; want 0", locked, err)
 	}
-	if err := StakeChangeRefusal(owner[:], -1e15, 1e4, 3); err != nil {
+	if err := StakeChangeRefusal(owner, 3, -1e15, 1e4); err != nil {
 		t.Fatalf("a fully released lock still refuses the unstake: %v", err)
 	}
 }
@@ -124,17 +123,19 @@ func TestOwnStakeLeavesOutThirdPartyLocks(t *testing.T) {
 // Every lock records its sender and slot mask; a third-party lock into an
 // address with no staking entry yet works.
 func TestLocksRecordSenderAndSlots(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner, payer := lockAddr(0x64), lockAddr(0x65)
 	amount := common.MinStakingUser
-	if err := StakeLockedFor(owner[:], amount, 120, 2, 4, amount, amount, addrOf(payer), 2); err != nil {
+	if err := StakeLockedFor(owner, addrOf(payer).ByteValue, 4, amount, amount, amount, 120, 2, 2); err != nil {
 		t.Fatalf("third-party lock into a fresh address: %v", err)
 	}
-	if err := StakeLocked(owner[:], amount, 130, 3, 4, false, amount, amount, 1); err != nil {
+	if err := StakeLocked(owner, 4, amount, amount, amount, 130, 3, false, 1); err != nil {
 		t.Fatalf("own lock: %v", err)
 	}
-	acc := GetStakingAccountByAddressBytes(owner[:], 4)
+	acc := getStakingAccountByAddressBytes(owner[:], 4)
 	if len(acc.LockSender) != 2 || len(acc.LockSlots) != 2 {
 		t.Fatalf("lock records %d senders, %d masks; want 2, 2", len(acc.LockSender), len(acc.LockSlots))
 	}
@@ -154,40 +155,36 @@ func TestLocksRecordSenderAndSlots(t *testing.T) {
 
 // The apply pass refuses a lock without a schedule, as Verify does.
 func TestStakeRefusesLockWithoutSchedule(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner, payer := lockAddr(0x66), lockAddr(0x67)
-	if err := StakeLockedFor(owner[:], 1000, 120, 2, 4, 1000, 0, addrOf(payer), 1); err == nil {
+	if err := StakeLockedFor(owner, addrOf(payer).ByteValue, 4, 1000, 1000, 0, 120, 2, 1); err == nil {
 		t.Fatal("a lock that never releases applied")
 	}
-	if err := StakeLocked(owner[:], common.MaxLockBlocks*10, 120, 2, 4, false, common.MaxLockBlocks*10, 9, 1); err == nil {
+	if err := StakeLocked(owner, 4, common.MaxLockBlocks*10, common.MaxLockBlocks*10, 9, 120, 2, false, 1); err == nil {
 		t.Fatal("a lock longer than MaxLockBlocks applied")
 	}
 }
 
 // Unstaking removes released locks from all five parallel slices together.
 func TestUnstakeKeepsLockRecordsParallel(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
-	initTestStakingAccounts()
+	ResetStateForTest()
 	owner, other := lockAddr(0x68), lockAddr(0x69)
-	sa := StakingAccount{
-		StakedBalance:   1000,
-		LockedAmount:    []int64{10, 900, 10},
-		ReleasePerBlock: []int64{10, 1, 10},
-		LockedInitBlock: []int64{0, 0, 0},
-		LockSender:      []common.Address{addrOf(owner), addrOf(other), addrOf(owner)},
-		LockSlots:       []byte{1, 2, 3},
-		StakingDetails:  map[int64][]StakingDetail{},
-		Address:         owner,
-	}
-	StakingRWMutex.Lock()
-	StakingAccounts[22].AllStakingAccounts[owner] = sa
-	StakingRWMutex.Unlock()
+	SetStakingEntryForTest(22, StakingEntry{Staker: owner, Stake: 1000, Locks: []Lock{
+		{Amount: 10, Release: 10, InitBlock: 0, Sender: owner, Slots: 1},
+		{Amount: 900, Release: 1, InitBlock: 0, Sender: other, Slots: 2},
+		{Amount: 10, Release: 10, InitBlock: 0, Sender: owner, Slots: 3},
+	}})
 	h := common.MinNumberOfBlocksInStake + 5
-	if err := Unstake(owner[:], -10, h, h, 22); err != nil {
+	if err := Unstake(owner, 22, -10, h, h); err != nil {
 		t.Fatal(err)
 	}
-	res := GetStakingAccountByAddressBytes(owner[:], 22)
+	res := getStakingAccountByAddressBytes(owner[:], 22)
 	if len(res.LockedAmount) != 1 || len(res.LockSender) != 1 || len(res.LockSlots) != 1 {
 		t.Fatalf("slices after unstake: %d amounts, %d senders, %d masks", len(res.LockedAmount), len(res.LockSender), len(res.LockSlots))
 	}
@@ -198,7 +195,7 @@ func TestUnstakeKeepsLockRecordsParallel(t *testing.T) {
 
 func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 	owner, other := lockAddr(0x6A), lockAddr(0x6B)
-	sa := StakingAccount{
+	sa := legacyStakingAccount{StakingAccount: StakingAccount{
 		StakedBalance:    5000,
 		LockedAmount:     []int64{100, 200},
 		ReleasePerBlock:  []int64{1, 2},
@@ -206,11 +203,11 @@ func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 		LockSender:       []common.Address{addrOf(owner), addrOf(other)},
 		LockSlots:        []byte{0, 3},
 		Address:          owner,
-		DelegatedAccount: owner,
-		StakingDetails:   map[int64][]StakingDetail{},
+		DelegatedAccount: owner},
+		StakingDetails: map[int64][]StakingDetail{},
 	}
 	b := sa.Marshal()
-	var got StakingAccount
+	var got legacyStakingAccount
 	if err := got.Unmarshal(b); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +221,7 @@ func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 	// The previous format (no lock-record section) still decodes: each lock
 	// belongs to the staker, mask 0.
 	legacy := b[:len(b)-(8+2*(common.AddressLength+1))]
-	var old StakingAccount
+	var old legacyStakingAccount
 	if err := old.Unmarshal(legacy); err != nil {
 		t.Fatalf("previous format: %v", err)
 	}
@@ -234,7 +231,7 @@ func TestLockRecordsMarshalRoundTrip(t *testing.T) {
 	// A section whose count disagrees with the locks is refused.
 	bad := append([]byte(nil), b...)
 	copy(bad[len(legacy):len(legacy)+8], common.GetByteInt64(1))
-	if err := new(StakingAccount).Unmarshal(bad); err == nil {
+	if err := new(legacyStakingAccount).Unmarshal(bad); err == nil {
 		t.Fatal("a lock-record count unlike the lock count decoded")
 	}
 }

@@ -19,32 +19,17 @@ import (
 // consistent accounts/staking snapshots so a rewind can land on any height.
 func storeTestChain(t *testing.T, top int64) []blocks.Block {
 	t.Helper()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+	account.ResetStateForTest()
 	holder := [common.AddressLength]byte{1, 2, 3}
 	const supply, fee = int64(1_000_000_000), int64(150000)
 	blocks.InitStateDB()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
-		account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-			holder: {Address: holder, Balance: supply - h*fee},
-		}}
-		if err := account.StoreAccounts(h); err != nil {
-			t.Fatal(err)
-		}
-		if err := account.StoreStakingAccounts(h); err != nil {
-			t.Fatal(err)
-		}
+		account.SetAccountForTest(account.Account{Address: holder, Balance: supply - h*fee})
 		// Stage 2D: every height a persist point.
-		if err := account.StoreDexAccounts(h); err != nil {
-			t.Fatal(err)
-		}
-		if err := blocks.PersistEVMState(h); err != nil {
+		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
 		bl := unsignedTestBlock(t, h, prev, supply, h*fee)
@@ -332,7 +317,19 @@ func withSyncSendChannel(t *testing.T) chan []byte {
 	ch := make(chan []byte, 16)
 	services.SendChanSync = ch
 	services.SendMutexSync.Unlock()
+	// Header requests are queued synchronously (enqueueHeaderRequest); they
+	// arrive here in the format Send uses, addr || msg.
+	savedEnqueue := enqueueHeaderRequest
+	enqueueHeaderRequest = func(addr [4]byte, msg []byte) bool {
+		select {
+		case ch <- append(addr[:], msg...):
+			return true
+		default:
+			return false
+		}
+	}
 	t.Cleanup(func() {
+		enqueueHeaderRequest = savedEnqueue
 		services.SendMutexSync.Lock()
 		services.SendChanSync = saved
 		services.SendMutexSync.Unlock()

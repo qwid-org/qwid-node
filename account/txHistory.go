@@ -1,8 +1,6 @@
 package account
 
 import (
-	"fmt"
-
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
@@ -64,29 +62,15 @@ func readTxHistory(prefix [2]byte, address [common.AddressLength]byte, from, to 
 // GetTxHistorySent returns the account's most recent lastN sent-transaction
 // hashes, oldest first (all of them when lastN <= 0).
 func GetTxHistorySent(address [common.AddressLength]byte, lastN int64) []common.Hash {
-	acc, ok := GetAccountByAddressBytes(address[:])
-	if !ok {
-		return nil
-	}
-	from := int64(0)
-	if lastN > 0 && acc.SentCount > lastN {
-		from = acc.SentCount - lastN
-	}
-	return readTxHistory(common.TxHistorySentDBPrefix, address, from, acc.SentCount)
+	count, _, _ := HistoryCounters(address)
+	return readTxHistory(common.TxHistorySentDBPrefix, address, tailFrom(count, lastN), count)
 }
 
 // GetTxHistoryReceived returns the account's most recent lastN
 // received-transaction hashes, oldest first (all of them when lastN <= 0).
 func GetTxHistoryReceived(address [common.AddressLength]byte, lastN int64) []common.Hash {
-	acc, ok := GetAccountByAddressBytes(address[:])
-	if !ok {
-		return nil
-	}
-	from := int64(0)
-	if lastN > 0 && acc.ReceivedCount > lastN {
-		from = acc.ReceivedCount - lastN
-	}
-	return readTxHistory(common.TxHistoryReceivedDBPrefix, address, from, acc.ReceivedCount)
+	_, count, _ := HistoryCounters(address)
+	return readTxHistory(common.TxHistoryReceivedDBPrefix, address, tailFrom(count, lastN), count)
 }
 
 // WithTxHistory returns acc with its transport slices filled from the history
@@ -121,47 +105,4 @@ func tailFrom(count, lastN int64) int64 {
 		return count - lastN
 	}
 	return 0
-}
-
-// migrateTxHistoryLocked moves the in-state transaction-history lists of a
-// pre-index snapshot into the DB index and clears them, so the next snapshot
-// is slim. Callers hold AccountsRWMutex. Re-running on the same snapshot is
-// harmless: entry writes are keyed by (address, sequence), so they overwrite
-// themselves, and restoring an OLDER snapshot correctly rolls the counters
-// back with re-applied transactions overwriting the tail.
-func migrateTxHistoryLocked() {
-	migratedAccounts, migratedHashes := 0, 0
-	for address, acc := range Accounts.AllAccounts {
-		if len(acc.TransactionsSender) == 0 && len(acc.TransactionsRecipient) == 0 {
-			continue
-		}
-		for seq, hash := range acc.TransactionsSender {
-			if err := appendTxHistory(common.TxHistorySentDBPrefix, address, int64(seq), hash); err != nil {
-				logger.GetLogger().Println("tx history migration failed for",
-					common.Bytes2Hex(address[:]), ":", err, "- keeping the in-state lists")
-				return
-			}
-		}
-		for seq, hash := range acc.TransactionsRecipient {
-			if err := appendTxHistory(common.TxHistoryReceivedDBPrefix, address, int64(seq), hash); err != nil {
-				logger.GetLogger().Println("tx history migration failed for",
-					common.Bytes2Hex(address[:]), ":", err, "- keeping the in-state lists")
-				return
-			}
-		}
-		migratedHashes += len(acc.TransactionsSender) + len(acc.TransactionsRecipient)
-		// The lists ARE the full history in the old format, so the counters
-		// are their lengths, whatever a partially-written snapshot claims.
-		acc.SentCount = int64(len(acc.TransactionsSender))
-		acc.ReceivedCount = int64(len(acc.TransactionsRecipient))
-		acc.TransactionsSender = nil
-		acc.TransactionsRecipient = nil
-		Accounts.AllAccounts[address] = acc
-		migratedAccounts++
-	}
-	if migratedAccounts > 0 {
-		logger.GetLogger().Println(fmt.Sprintf(
-			"migrated tx history of %d account(s) (%d hashes) from the state snapshot to the DB index",
-			migratedAccounts, migratedHashes))
-	}
 }

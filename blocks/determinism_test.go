@@ -11,7 +11,6 @@ package blocks
 import (
 	"bytes"
 	"reflect"
-	"sort"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -20,93 +19,16 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
-// canonicalState returns a deterministic byte string describing the current
-// consensus state: every account (sorted by address), every staking account,
-// and every DEX account, each as its own marshal. The map-iteration order of
-// the aggregate Marshal() is not deterministic (no post-state root is
-// committed), so we sort keys here to compare STATE, not wire bytes.
+// canonicalState includes the ordered native records and derived indexes.
 func canonicalState() []byte {
-	var buf bytes.Buffer
-
-	// Accounts
-	account.AccountsRWMutex.RLock()
-	addrs := make([]string, 0, len(account.Accounts.AllAccounts))
-	accs := make(map[string]account.Account, len(account.Accounts.AllAccounts))
-	for a, acc := range account.Accounts.AllAccounts {
-		key := string(a[:])
-		addrs = append(addrs, key)
-		accs[key] = acc
-	}
-	account.AccountsRWMutex.RUnlock()
-	sort.Strings(addrs)
-	for _, key := range addrs {
-		buf.WriteString(key)
-		buf.Write(accs[key].Marshal())
-		buf.WriteByte('|')
-	}
-
-	// Staking accounts
-	account.StakingRWMutex.RLock()
-	for id := range account.StakingAccounts {
-		stAddrs := make([]string, 0, len(account.StakingAccounts[id].AllStakingAccounts))
-		stMap := make(map[string]account.StakingAccount, len(account.StakingAccounts[id].AllStakingAccounts))
-		for a, sa := range account.StakingAccounts[id].AllStakingAccounts {
-			key := string(a[:])
-			stAddrs = append(stAddrs, key)
-			stMap[key] = sa
-		}
-		sort.Strings(stAddrs)
-		for _, key := range stAddrs {
-			buf.WriteByte('#')
-			buf.WriteByte(byte(id))
-			buf.WriteString(key)
-			buf.Write(stMap[key].Marshal())
-			buf.WriteByte('|')
-		}
-	}
-	account.StakingRWMutex.RUnlock()
-
-	// DEX accounts
-	account.DexRWMutex.RLock()
-	dAddrs := make([]string, 0, len(account.DexAccounts.AllDexAccounts))
-	dMap := make(map[string]account.DexAccount, len(account.DexAccounts.AllDexAccounts))
-	for a, da := range account.DexAccounts.AllDexAccounts {
-		key := string(a[:])
-		dAddrs = append(dAddrs, key)
-		dMap[key] = da
-	}
-	account.DexRWMutex.RUnlock()
-	sort.Strings(dAddrs)
-	for _, key := range dAddrs {
-		buf.WriteByte('$')
-		buf.WriteString(key)
-		buf.Write(dMap[key].Marshal())
-		buf.WriteByte('|')
-	}
-
-	return buf.Bytes()
+	return account.NativeRecordsForTest()
 }
 
 // resetConsensusState resets the singleton account/DEX/staking maps and the
 // escrow pool to a clean state, so a second replay starts from the same
 // baseline as the first.
 func resetConsensusState() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
-
-	account.DexRWMutex.Lock()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	account.DexRWMutex.Unlock()
-
-	account.StakingRWMutex.Lock()
-	account.StakingAccounts = [256]account.StakingAccountsType{}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
-	account.StakingRWMutex.Unlock()
+	account.ResetStateForTest()
 
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
 	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
@@ -149,12 +71,12 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 
 	sender1, sender2 := testAddress(1), testAddress(2)
 	recipient := testAddress(3)
-	account.Accounts.AllAccounts[sender1.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender1.ByteValue, Balance: 1_000_000_000,
-	}
-	account.Accounts.AllAccounts[sender2.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: sender2.ByteValue, Balance: 2_000_000_000,
-	}
+	})
 
 	// Mixed sequence: plain transfers, an escrow (delay=20), a staking-lock
 	// transfer to a delegated account, and a cancellation.
@@ -165,6 +87,8 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 	}
 
 	run := func() error {
+		defer account.TakeWriterForTest()()
+
 		for _, tx := range seq {
 			if err := ProcessTransaction(tx, 100, 1700000000); err != nil {
 				return err
@@ -181,12 +105,12 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 	stateA := canonicalState()
 
 	resetConsensusState()
-	account.Accounts.AllAccounts[sender1.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender1.ByteValue, Balance: 1_000_000_000,
-	}
-	account.Accounts.AllAccounts[sender2.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: sender2.ByteValue, Balance: 2_000_000_000,
-	}
+	})
 	if err := run(); err != nil {
 		t.Fatalf("second replay failed: %v", err)
 	}

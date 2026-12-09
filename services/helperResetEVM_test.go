@@ -42,23 +42,17 @@ func setEVMNonce(addrByte byte, n uint64) {
 func storeEVMChain(t *testing.T, top int64, persist func(int64) bool, changes ...int64) {
 	t.Helper()
 	blocks.InitStateDB()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+	account.ResetStateForTest()
+
 	for h := int64(0); h <= top; h++ {
 		for _, c := range changes {
 			if c == h {
 				setEVMNonce(0xAA, uint64(h))
 			}
 		}
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreDexAccounts(h))
 		storeTestBlock(t, h, 0, 0)
 		if persist(h) {
-			require.NoError(t, blocks.PersistEVMState(h))
+			require.NoError(t, blocks.PersistState(h))
 		}
 	}
 }
@@ -107,7 +101,7 @@ func TestRewindRefusedOnAHeightWithoutSC(t *testing.T) {
 	defer common.SetHeight(savedHeight)
 	common.SetHeight(10)
 
-	require.Error(t, blocks.CanRewindEVMState(5))
+	require.Error(t, blocks.CanRewindState(5))
 	ResetAccountsAndBlocksSync(5)
 	require.Equal(t, int64(4), common.GetHeight())
 	require.Equal(t, uint64(3), evmNonceAt(0xAA))
@@ -137,19 +131,20 @@ func TestStartUpWalksFromE(t *testing.T) {
 	for above := int64(6); above <= 8; above++ {
 		_, err := blocks.LoadBlock(above)
 		require.Error(t, err, "block %d above E survived the start-up", above)
-		require.False(t, account.AccountsStoredAtHeight(above))
+		_, kept := account.TotalsAt(above)
+		require.False(t, kept)
 	}
 }
 
 // Ruling 2: a native snapshot the target needs that cannot be loaded refuses
 // the rewind before anything is touched; nothing is fatal.
-func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
+func TestRewindRefusedWithoutReadableViewInputs(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	savedFatal := blocks.EVMStateFatal
+	savedFatal := blocks.StateFatal
 	fatal := 0
-	blocks.EVMStateFatal = func(string) { fatal++ }
-	t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+	blocks.StateFatal = func(string) { fatal++ }
+	t.Cleanup(func() { blocks.StateFatal = savedFatal })
 	savedHeight, savedSyncing := common.GetHeight(), common.IsSyncing.Load()
 	t.Cleanup(func() {
 		common.SetHeight(savedHeight)
@@ -175,17 +170,17 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 		name string
 		do   func(t *testing.T)
 	}{
-		{"the DEX snapshot deleted", func(t *testing.T) {
+		{"missing view inputs", func(t *testing.T) {
 			// No DEX snapshot at or below 4: every one from 0 to 4 gone.
 			for h := int64(0); h <= 4; h++ {
-				require.NoError(t, database.MainDB.Delete(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(h)...)))
+				require.NoError(t, database.MainDB.Delete(account.ViewInputsKey(h)))
 			}
 		}},
-		{"the staking snapshot corrupted", func(t *testing.T) {
+		{"corrupt view inputs", func(t *testing.T) {
 			// At every candidate from 0 to 4 (fix round 1, M3: a single
 			// unloadable candidate is skipped for the next one below).
 			for h := int64(0); h <= 4; h++ {
-				key := append(append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(h)...), 7)
+				key := account.ViewInputsKey(h)
 				require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
 			}
 		}},
@@ -198,8 +193,8 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			corrupt.do(t)
 			// The rewind is asked for 4 and no candidate at or below it
 			// loads.
-			accs, dex := account.Accounts.Marshal(), account.DexAccounts.AllDexAccounts
-			staking := account.StakingAccounts[1].AllStakingAccounts
+			accs, dex := account.AccountsSnapshotBytesForTest(), account.PoolCountForTest()
+			staking := len(account.AllStakingEntriesForTest(1))
 			keys := snapshotKeys()
 			nonce := evmNonceAt(0xAA)
 
@@ -208,12 +203,12 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 			blocks.StateMutex.Unlock()
 			resetAccountsAndBlocksSyncLocked(4, nil)
 
-			require.Equal(t, 0, fatal, "EVMStateFatal was called")
+			require.Equal(t, 0, fatal, "StateFatal was called")
 			require.Equal(t, int64(10), common.GetHeight())
 			require.True(t, common.IsSyncing.Load(), "the refusal report sets sync mode")
-			require.True(t, bytes.Equal(accs, account.Accounts.Marshal()), "accounts in memory changed")
-			require.Equal(t, len(dex), len(account.DexAccounts.AllDexAccounts))
-			require.Equal(t, len(staking), len(account.StakingAccounts[1].AllStakingAccounts))
+			require.True(t, bytes.Equal(accs, account.AccountsSnapshotBytesForTest()), "accounts in memory changed")
+			require.Equal(t, dex, account.PoolCountForTest())
+			require.Equal(t, staking, len(account.AllStakingEntriesForTest(1)))
 			require.Equal(t, nonce, evmNonceAt(0xAA))
 			blocks.StateMutex.Lock()
 			require.Equal(t, eBefore, blocks.State.Height())
@@ -223,37 +218,18 @@ func TestRewindRefusedWhenANativeSnapshotIsUnreadable(t *testing.T) {
 	}
 }
 
-// Fix round 1, M2/M3: a candidate whose DEX snapshot is not at exactly its
-// height, or whose staking snapshot is corrupt, is skipped: the rewind lands
-// on the next persist point below, never loads a lower DEX snapshot.
-func TestRewindSkipsACandidateWhoseSnapshotsDoNotLoad(t *testing.T) {
+func TestRewindSkipsCandidateWithoutViewInputs(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	savedHeight := common.GetHeight()
 	defer common.SetHeight(savedHeight)
-	for _, c := range []struct {
-		name    string
-		corrupt func(t *testing.T)
-	}{
-		{"no DEX snapshot at the target", func(t *testing.T) {
-			require.NoError(t, database.MainDB.Delete(append(common.DexAccountsDBPrefix[:], common.GetByteInt64(5)...)))
-		}},
-		{"a corrupt staking shard at the target", func(t *testing.T) {
-			key := append(append(common.StakingAccountsDBPrefix[:], common.GetByteInt64(5)...), 7)
-			require.NoError(t, database.MainDB.Put(key, []byte{0xff, 0xff, 0xff}))
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			withTempDB(t)
-			storeEVMChain(t, 10, func(int64) bool { return true }, 3, 7)
-			common.SetHeight(10)
-			c.corrupt(t)
-			require.Error(t, account.CheckSnapshotsLoadable(5))
-			ResetAccountsAndBlocksSync(5)
-			require.Equal(t, int64(4), common.GetHeight())
-			require.NoError(t, blocks.VerifyStateCommit(4))
-		})
-	}
+	withTempDB(t)
+	storeEVMChain(t, 10, func(int64) bool { return true }, 3, 7)
+	common.SetHeight(10)
+	require.NoError(t, database.MainDB.Delete(account.ViewInputsKey(5)))
+	ResetAccountsAndBlocksSync(5)
+	require.Equal(t, int64(4), common.GetHeight())
+	require.NoError(t, blocks.VerifyStateCommit(4))
 }
 
 // Fix round 1, M1: a stop between storing block 0 and the genesis persist
@@ -263,10 +239,10 @@ func TestStartUpRefusesAnUncommittedGenesis(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withTempDB(t)
-	savedFatal := blocks.EVMStateFatal
+	savedFatal := blocks.StateFatal
 	fatal := 0
-	blocks.EVMStateFatal = func(string) { fatal++ }
-	t.Cleanup(func() { blocks.EVMStateFatal = savedFatal })
+	blocks.StateFatal = func(string) { fatal++ }
+	t.Cleanup(func() { blocks.StateFatal = savedFatal })
 
 	hookRan := false
 	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
@@ -278,7 +254,7 @@ func TestStartUpRefusesAnUncommittedGenesis(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	storeEVMChain(t, 0, func(int64) bool { return false })
-	blocks.PersistEVMStateOrDie(0)
+	blocks.PersistStateOrDie(0)
 	restore()
 	require.True(t, hookRan, "the genesis persist wrote no tagged batch")
 	require.Equal(t, 1, fatal)
@@ -311,5 +287,19 @@ func TestStartUpReportsAnUnreadableChainHeight(t *testing.T) {
 	_, err := checkMainChain()
 	require.Error(t, err)
 	require.True(t, errors.Is(err, errChainHeightUnreadable), "error %v", err)
+	require.NotContains(t, err.Error(), "delete")
+}
+
+func TestGenesisMarkerReadFaultStopsStartup(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withTempDB(t)
+	storeEVMChain(t, 0, func(int64) bool { return true })
+	fault := errors.New("injected marker I/O error")
+	t.Cleanup(blocks.FailStateCommitReadForTest(func(int64) error { return fault }))
+	h, err := checkMainChain()
+	require.Equal(t, int64(-1), h)
+	require.ErrorIs(t, err, fault)
+	require.ErrorIs(t, err, errEVMStoreUnusable)
 	require.NotContains(t, err.Error(), "delete")
 }

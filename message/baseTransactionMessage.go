@@ -132,8 +132,8 @@ func (a TransactionsMessage) GetNonceTransactionsFromBytes(sigName, sigName2 str
 						// operator with an anonymous "1 unverifiable" while
 						// debugging a registration (incident 2026-09-08).
 						sigSlot := "?"
-						if sb := at.GetSignature().GetBytes(); len(sb) > 0 {
-							sigSlot = map[bool]string{true: "primary", false: "secondary"}[sb[0] == 0]
+						if p, ok := common.SignatureFlag(at.GetSignature().GetBytes()); ok {
+							sigSlot = map[bool]string{true: "primary", false: "secondary"}[p]
 						}
 						sender := at.GetSenderAddress()
 						firstFailFacts = fmt.Sprintf("; first unverifiable: hash=%s sender=%s amount=%d pubkeyBytes=%d signedWith=%s slot (paused: primary=%v secondary=%v)",

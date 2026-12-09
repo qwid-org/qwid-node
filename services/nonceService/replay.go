@@ -101,8 +101,7 @@ func acceptNonceFrom(sender, self common.Address, sendingTime, now, height, tip 
 // nonce without one cannot, whatever the registry says - so it is refused
 // before blocks.ProofCounts loads a block or verifies a signature.
 func nonceMayCount(tx *transactionsDefinition.Transaction) bool {
-	sig := tx.GetSignature().GetBytes()
-	if len(sig) > 0 && sig[0] != 0 {
+	if primary, ok := common.SignatureFlag(tx.GetSignature().GetBytes()); ok && !primary {
 		return true
 	}
 	sig2, _, ok := transactionsDefinition.NonceSecondSignature(*tx)
@@ -187,8 +186,8 @@ func nonceBuiltOn(optData, tipHash []byte) bool {
 // admitNonce decides, after a nonce's signature and its sender's role were
 // checked, whether to act on it. A nonce of another node built on a parent
 // other than our tip - validator or attester - is dropped first (AUD-M10):
-// it can never count in our next block (attestations and the fresh oracle
-// proofs of attestationCount must be on the block's parent), and claiming
+// it can never count in our next block (attestations and oracle proofs
+// must be on the block's parent), and claiming
 // its replay slots refused the same node's nonce on our tip for the same
 // height, and SaveOracleProof/SaveAttestation kept the stale one. The sender
 // is not penalised - honest nodes on a competing tip send these. Our own
@@ -203,6 +202,38 @@ func admitNonce(role nonceRole, tx *transactionsDefinition.Transaction, tipHash 
 		return slotRefused
 	}
 	return acceptNonceShaped(sender, self, sendingTime, now, height, tip, nonceMayCount(tx), counts)
+}
+
+// nonceRefusedUnjudged is admitNonce's refusals that need no judgement of
+// whether the nonce counts, decided before anything is recorded (ruling R2,
+// AUD5-3A-3): a nonce of another node off our tip (AUD-M10), outside the
+// sending-time window, already processed, or for a slot that is final - a
+// counting nonce stored, or a non-counting one and this nonce cannot count
+// (nonceMayCount). needCounts is false when admitNonce would decide without
+// asking whether the nonce counts (our own nonce on a final slot), so
+// blocks.ProofCounts runs only for a nonce that can still be acted on and
+// before its hash or slot is claimed. It reads the replay records only.
+func nonceRefusedUnjudged(tx *transactionsDefinition.Transaction, tipHash []byte, nonceHash [32]byte, sender, self common.Address, sendingTime, now, height int64) (refused, needCounts bool) {
+	own := sender.ByteValue == self.ByteValue
+	if !own {
+		if !nonceBuiltOn(tx.TxData.OptData, tipHash) {
+			return true, false
+		}
+		if d := sendingTime - now; d > common.MaxBlockForwardInTime || -d > common.MaxBlockForwardInTime {
+			return true, false
+		}
+	}
+	seenNoncesMu.Lock()
+	_, processed := seenNonces[nonceHash]
+	counted, seen := seenSenders[senderHeight{sender.ByteValue, height}]
+	seenNoncesMu.Unlock()
+	if processed {
+		return true, false
+	}
+	if seen && (counted || !nonceMayCount(tx)) {
+		return !own, false
+	}
+	return false, true
 }
 
 var (

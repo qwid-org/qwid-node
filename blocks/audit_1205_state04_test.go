@@ -53,10 +53,12 @@ func TestEscrowSettlementOrderIndependentOfInsertion(t *testing.T) {
 	lo, hi := state04Pair(t, sender, amount)
 
 	run := func(order ...transactionsDefinition.Transaction) []byte {
+		defer account.TakeWriterForTest()()
+
 		state04Setup(t)
-		account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+		account.SetAccountForTest(account.Account{
 			Address: sender.ByteValue, Balance: amount, TransactionDelay: 20,
-		}
+		})
 		for _, tx := range order {
 			if !transactionsPool.AddEscrowTransaction(tx) {
 				t.Fatalf("could not pool escrow transfer %x", tx.Hash.GetBytes()[:8])
@@ -85,6 +87,8 @@ func TestEscrowSettlementOrderIndependentOfInsertion(t *testing.T) {
 // TestEscrowSettlementSkipsUnpayableAndContinues: the first due entry cannot
 // be paid, the second can. The second settles in the same block.
 func TestEscrowSettlementSkipsUnpayableAndContinues(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)
@@ -92,12 +96,12 @@ func TestEscrowSettlementSkipsUnpayableAndContinues(t *testing.T) {
 
 	poor, rich := testAddress(43), testAddress(44)
 	const amount = int64(100_000_000)
-	account.Accounts.AllAccounts[poor.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: poor.ByteValue, Balance: amount - 1, TransactionDelay: 20,
-	}
-	account.Accounts.AllAccounts[rich.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: rich.ByteValue, Balance: amount, TransactionDelay: 20,
-	}
+	})
 	// Equal heights, and the unpayable entry has the smaller hash: first in
 	// height-then-hash order, and, pooled first at equal priority, first in
 	// the heap array too.
@@ -136,6 +140,8 @@ func TestEscrowSettlementSkipsUnpayableAndContinues(t *testing.T) {
 // escrow sender holding funds for one of them, where the EARLIER transfer has
 // the LARGER hash: the earlier one settles, whatever the hash order says.
 func TestEscrowSettlementOrderHeightBeforeHash(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	withBalanceTestDB(t)
@@ -143,9 +149,9 @@ func TestEscrowSettlementOrderHeightBeforeHash(t *testing.T) {
 
 	sender := testAddress(48)
 	const amount = int64(100_000_000)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: amount, TransactionDelay: 20,
-	}
+	})
 	atHeight := func(recipient, marker byte, height int64) transactionsDefinition.Transaction {
 		tx := transferTx(t, sender, testAddress(recipient), amount, common.EmptyHash(), marker)
 		tx.Height = height

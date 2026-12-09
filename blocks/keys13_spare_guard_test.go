@@ -20,14 +20,15 @@ import (
 
 func TestBlockChangingBothSlotsIsRefused(t *testing.T) {
 	logger.InitLogger()
+	withTempRegistry(t) // the shape rule reads the scheme records (stage 3E)
 	parent := blockWithEnc(100, falcon512(t, false), mayo5(t))
 	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), mayo5(t)), parent); err != nil {
 		t.Fatalf("setup: a pause alone was refused: %v", err)
 	}
-	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, false), falcon1024(t, true)), parent); err != nil {
+	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, false), falconPadded1024(t, true)), parent); err != nil {
 		t.Fatalf("setup: a spare replacement alone was refused: %v", err)
 	}
-	both := blockWithEnc(101, falcon512(t, true), falcon1024(t, true))
+	both := blockWithEnc(101, falcon512(t, true), falconPadded1024(t, true))
 	if _, err := checkEncryptionSlotChanges(both, parent); !isOneSlotRefusal(err) {
 		t.Fatalf("a block pausing the primary and replacing the spare: %v, want the one-slot refusal", err)
 	}
@@ -39,17 +40,18 @@ func TestBlockChangingBothSlotsIsRefused(t *testing.T) {
 
 func TestSpareReplacementWhilePrimaryPausedInTheBlockIsRefused(t *testing.T) {
 	logger.InitLogger()
+	withTempRegistry(t) // the shape rule reads the scheme records (stage 3E)
 	live := blockWithEnc(100, falcon512(t, false), mayo5(t))
 	// Paused in the block itself: the new spare would be the only live
 	// scheme, and nobody holds a key of it. The one-slot rule refuses it.
-	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falcon1024(t, true)), live); !isOneSlotRefusal(err) {
+	if _, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falconPadded1024(t, true)), live); !isOneSlotRefusal(err) {
 		t.Fatalf("a spare replacement next to a pause of the primary: %v, want the one-slot refusal", err)
 	}
 	// Paused in the parent: the spare is the live scheme. The shape rule
 	// refuses it first (a live scheme is paused before it is replaced); the
 	// explicit "primary live" rule behind it is unreachable.
 	paused := blockWithEnc(100, falcon512(t, true), mayo5(t))
-	_, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falcon1024(t, true)), paused)
+	_, err := checkEncryptionSlotChanges(blockWithEnc(101, falcon512(t, true), falconPadded1024(t, true)), paused)
 	if err == nil || !strings.Contains(err.Error(), "before replacing it") {
 		t.Fatalf("a spare replacement while the primary is paused: %v, want the shape refusal", err)
 	}
@@ -148,16 +150,14 @@ func TestProducerSpareReplacementVoteRefusedWithoutSurvivingKey(t *testing.T) {
 func TestSpareReplacementQuorumUsesEligibleStake(t *testing.T) {
 	logger.InitLogger()
 	primaryOnlyStageBKey(t)
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	stake := func(id int, op common.Address, amount int64) {
+		defer account.TakeWriterForTest()()
+
 		var a [20]byte
 		copy(a[:], op.GetBytes())
-		account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
-			StakedBalance: amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 		account.RecordOperatorCandidate(id, 0)
 	}
 	min := common.MinStakingForNode
@@ -165,11 +165,11 @@ func TestSpareReplacementQuorumUsesEligibleStake(t *testing.T) {
 	stake(2, keyedValidator(t, 2, pubkeys.Slot2), 3*min)
 	primary, spare := liveCfg(t)
 	want := replacementSpare(t)
-	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(101, primary, spare), false, 102); err == nil {
+	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(101, primary, spare), false, account.LiveView(102)); err == nil {
 		t.Fatal("a spare replacement voiding three quarters of the eligible stake's keys passed the quorum")
 	}
 	later := 100 + common.RecoveryCommitMaturityBlocks
-	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(later-1, primary, spare), false, later); err != nil {
+	if err := checkSchemeChangeKeyQuorums(want, blockWithEnc(later-1, primary, spare), false, account.LiveView(later)); err != nil {
 		t.Fatalf("the replacement a maturity period later was refused: %v", err)
 	}
 }
@@ -224,13 +224,12 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 		{"every key survives", pubkeys.Slot1, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			defer account.TakeWriterForTest()()
+
 			logger.InitLogger()
 			primaryOnlyStageBKey(t)
-			saved := account.StakingAccounts
-			t.Cleanup(func() { account.StakingAccounts = saved })
-			for i := range account.StakingAccounts {
-				account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-			}
+			t.Cleanup(account.SnapshotStateForTest())
+			account.ResetStateForTest()
 			min := common.MinStakingForNode
 			small, big := keyedValidator(t, 1, pubkeys.Slot1), keyedValidator(t, 2, c.bigKeys)
 			for id, s := range map[int]struct {
@@ -239,8 +238,7 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 			}{1: {small, min}, 2: {big, 3 * min}} {
 				var a [20]byte
 				copy(a[:], s.op.GetBytes())
-				account.StakingAccounts[id].AllStakingAccounts[a] = account.StakingAccount{
-					StakedBalance: s.amount, Address: a, OperationalAccount: true, OperationalSince: int64(id)}
+				account.SetStakingEntryForTest(id, account.StakingEntry{Stake: s.amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 				account.RecordOperatorCandidate(id, 0)
 			}
 			primary, spare := liveCfg(t)
@@ -274,20 +272,18 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 // shape rule, the spare being live in the parent). The same
 // replacement a maturity period after the keys passes.
 func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	primaryOnlyStageBKey(t)
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	min := common.MinStakingForNode
 	ops := []common.Address{keyedValidator(t, 1, pubkeys.Slot2), keyedValidator(t, 2, pubkeys.Slot2)}
 	for i, op := range ops {
 		var a [20]byte
 		copy(a[:], op.GetBytes())
-		account.StakingAccounts[i+1].AllStakingAccounts[a] = account.StakingAccount{
-			StakedBalance: 2 * min, Address: a, OperationalAccount: true, OperationalSince: int64(i + 1)}
+		account.SetStakingEntryForTest(i+1, account.StakingEntry{Stake: 2 * min, Staker: a, Operational: true, OperationalSince: int64(i + 1)})
 		account.RecordOperatorCandidate(i+1, 0)
 	}
 	primary, spare := liveCfg(t)
@@ -299,7 +295,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 	if ch, err := checkEncryptionSlotChanges(h101, h100); err != nil || !ch[0] || ch[1] {
 		t.Fatalf("the un-pause at 101: changed %v, %v", ch, err)
 	}
-	if err := checkSchemeChangeKeyQuorums(primary, h100, true, 101); err != nil {
+	if err := checkSchemeChangeKeyQuorums(primary, h100, true, account.LiveView(101)); err != nil {
 		t.Fatalf("the un-pause quorum refused keys in force: %v", err)
 	}
 	h102 := blockWithEnc(102, primary, want)
@@ -307,7 +303,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 	if ch, err := checkEncryptionSlotChanges(h102, h101); err != nil || ch[0] || !ch[1] {
 		t.Fatalf("the spare replacement at 102 as a shape: changed %v, %v", ch, err)
 	}
-	if err := checkSchemeChangeKeyQuorums(want, h101, false, 102); err == nil {
+	if err := checkSchemeChangeKeyQuorums(want, h101, false, account.LiveView(102)); err == nil {
 		t.Fatal("a spare replacement right after the un-pause, voiding every validator's primary key, passed the quorum")
 	}
 	if err := checkPauseLeavesRegisteredKey(h102, h101, want, false); err == nil {
@@ -321,7 +317,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 
 	later := 100 + common.RecoveryCommitMaturityBlocks
 	parent := blockWithEnc(later-1, primary, spare)
-	if err := checkSchemeChangeKeyQuorums(want, parent, false, later); err != nil {
+	if err := checkSchemeChangeKeyQuorums(want, parent, false, account.LiveView(later)); err != nil {
 		t.Fatalf("the replacement a maturity period after the keys was refused: %v", err)
 	}
 	hl := blockWithEnc(later, primary, want)

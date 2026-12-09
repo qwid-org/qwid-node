@@ -2,6 +2,8 @@ package syncServices
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -36,8 +38,8 @@ const (
 
 // Variables so tests can reach the state-dependent refusals.
 var (
-	isAbandonedFork         = services.IsAbandonedFork
-	readStakingSnapshotNear = account.ReadStakingSnapshotNear
+	isAbandonedFork = services.IsAbandonedFork
+	historicalView  = account.HistoricalView
 )
 
 // verifyCompetingBlock judges a peer's block that differs from ours at index
@@ -54,7 +56,7 @@ var (
 // our block index-1, so the declared difficulty, timestamp, body hash, RANDAO
 // mix and the embedded proofs and attestations (against the key registry as
 // of index-1) - and its producer is eligible in the staking snapshot of
-// index-1, read without touching the live state (account.StakingSnapshot).
+// index-1, read without touching the live state (account.HistoricalView).
 // CheckLottery alone trusted the declared difficulty and an unverified
 // attestation count: any opened account could make every node rewind.
 // Whether the branch is worth adopting is the caller's question
@@ -81,7 +83,17 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 		return forkRefused
 	}
 	header := block.GetHeader()
-	if len(header.Signature.GetBytes()) == 0 || !header.Verify(sigName, sigName2, isPaused, isPaused2) {
+	if len(header.Signature.GetBytes()) == 0 {
+		return forkInvalid
+	}
+	// A key registry this node cannot read judges nothing (AUD5-3A-3): a
+	// refusal on our state, never charged.
+	signed, fault := verifyHeaderSignature(header, sigName, sigName2, isPaused, isPaused2)
+	if fault != nil {
+		logger.GetLogger().Println("cannot judge competing block", index, "- local storage fault:", fault)
+		return forkRefused
+	}
+	if !signed {
 		return forkInvalid
 	}
 	if !bytes.Equal(header.PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
@@ -96,24 +108,67 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 
 // competingBlockValidOn is the H2 gate proper: the stateless block checks
 // against parent (which includes the lottery, now at the verified difficulty)
-// and the producer's eligibility in the staking snapshot of parent's height.
+// and, in the staking snapshot of parent's height, the producer's eligibility,
+// the attesters' authorisation (rule A4, AUD5-3A-5; only when the snapshot
+// is at parent's height, ruling R23) and a lottery that holds
+// on the attester stake that snapshot authorises - a bonus only on a
+// snapshot at parent's height (blocks.CheckLotteryEvidence, stage 3E).
 // A snapshot more than MinNumberOfBlocksInStake blocks below it is too far to
 // judge eligibility by, and the block is refused.
 //
 // On an error it also says which: a CheckBaseBlock failure is the block's own
-// (forkInvalid); a missing snapshot, or eligibility judged on our nearest
-// older one, is our state's (forkRefused, AUD-FINAL I1).
+// (forkInvalid); a missing snapshot, eligibility judged on our nearest
+// older one, or our own storage failing CheckBaseBlock's reads
+// (blocks.ErrLocalStorage, AUD5-3A-3), an attester not authorised on it, or
+// a lottery that fails on the evidence it authorises, is our state's (forkRefused, AUD-FINAL I1).
 func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
-	trie, err := blocks.CheckBaseBlock(block, parent, false)
+	trie, err := blocks.CheckBaseBlockWith(block, parent, false, checkTimes(parent))
 	trie.Destroy()
+	if errors.Is(err, blocks.ErrLocalStorage) {
+		noteSyncLocalFault(err)
+		return forkRefused, err
+	}
+	// The difficulty's anchors are no longer on our stored chain: another
+	// handler moved it (a fork rewind, a kept-suffix restore) after parent
+	// was loaded - our state, not the block's (stage 3E fix round 1). The
+	// stored source reads parent's ancestry by hash, so a difficulty it does
+	// derive is the one parent's own ancestry gives, whatever moved.
+	if errors.Is(err, blocks.ErrAnchorUnavailable) {
+		return forkRefused, err
+	}
 	if err != nil {
 		return forkInvalid, err
 	}
-	snap, err := readStakingSnapshotNear(parent.GetHeader().Height, common.MinNumberOfBlocksInStake)
+	snap, stateHeight, err := guardedHistoricalView(block.GetHeader().Height, common.MinNumberOfBlocksInStake)
 	if err != nil {
 		return forkRefused, err
 	}
 	if err := blocks.ProducerEligibleIn(snap, block); err != nil {
+		return forkRefused, err
+	}
+	// Rule A4 on the same snapshot (AUD5-3A-5, DELTA-03): CheckBaseBlock
+	// authenticated the attestations' signatures, but whether their signers
+	// attest for the accounts they name is a question of stake - judged on
+	// our snapshot, so a refusal on our state. Only on a snapshot AT the
+	// parent's height (ruling R23, final review I-3): on an older one an
+	// attester whose role changed in the gap would refuse an honest block
+	// on every attempt; there the evidence rule below, which counts only
+	// the signers the snapshot authorises, judges the block alone.
+	if stateHeight == parent.GetHeader().Height {
+		if err := blocks.AuthorizeAttestationSignersIn(snap, block.BaseBlock.Attestations, block.GetHeader().Height); err != nil {
+			return forkRefused, err
+		}
+	}
+	// The lottery CheckBaseBlock judged allows a block with attestations
+	// the full bonus (the precheck, stage 3E); the real bonus is the attested
+	// share of the eligible stake, settled only in block application, so
+	// unsigned or unauthorised attestations could buy the fork block an
+	// easier draw (AUD5-3A-5 fix round 1, ruling R13). Its lottery must also
+	// hold on the evidence our snapshot authorises - only the lottery.
+	if err, fault := judgeLotteryEvidence(block, parent, snap); fault != nil {
+		noteSyncLocalFault(fault)
+		return forkRefused, fault
+	} else if err != nil {
 		return forkRefused, err
 	}
 	return forkVerified, nil
@@ -125,59 +180,149 @@ func competingBlockValidOn(block, parent blocks.Block) (forkVerdict, error) {
 // parent, which the answer to the fork request supplies. It travels with the
 // fork request, because that answer lies at or below our height by design and
 // so cannot show by itself that the branch is longer than ours.
+//
+// deferred are the run's lowest headers (at most common.DifficultyWindow,
+// above the anchor, in height order) whose difficulty could not be judged:
+// their anchors lie below the run, on the peer's branch (stage 3E section
+// 4.2, E2). Every other check passed; tip counts them provisionally. The
+// join re-judges them with the answer's run below them (branchTipFrom) and
+// cuts tip below the first that fails; nothing that moves state reads an
+// unjudged difficulty.
 type branchEvidence struct {
-	anchor blocks.Block
-	tip    int64
+	anchor   blocks.Block
+	tip      int64
+	deferred []blocks.Block
 }
 
-// stakeSnapshots caches our staking snapshots for one branch walk.
-type stakeSnapshots map[int64]*account.StakingSnapshot
-
-// near returns our staking snapshot at or at most MinNumberOfBlocksInStake
-// below height, or nil.
-func (c stakeSnapshots) near(height int64) *account.StakingSnapshot {
-	at, ok := account.NearestStakingSnapshotHeight(height, common.MinNumberOfBlocksInStake)
-	if !ok {
-		return nil
+// A storage fault is a local refusal, independent of the peer serving the block.
+func guardedHistoricalView(height, gap int64) (v *account.DelegatedView, q int64, err error) {
+	if fault := blocks.GuardLocalFault(func() { v, q, err = historicalView(height, gap) }); fault != nil {
+		noteSyncLocalFault(fault)
+		return nil, 0, fault
 	}
-	if s, ok := c[at]; ok {
-		return s
-	}
-	s, err := account.ReadStakingSnapshotAt(at)
-	if err != nil {
-		s = nil
-	}
-	c[at] = s
-	return s
+	return
 }
+
+type stakeViews map[int64]*account.DelegatedView
+
+func (c stakeViews) near(height int64) *account.DelegatedView {
+	if v, ok := c[height]; ok {
+		return v
+	}
+	v, _, _ := guardedHistoricalView(height, common.MinNumberOfBlocksInStake)
+	c[height] = v
+	return v
+}
+
+// linkState is linkedHeader's verdict.
+type linkState int
+
+const (
+	// notLinked: the header fails a check, or cannot be judged on our state.
+	notLinked linkState = iota
+	// linked: every check passed.
+	linked
+	// linkedDeferred: every check passed but the difficulty, whose anchor
+	// the time source does not hold (blocks.ErrAnchorUnavailable) - a header
+	// low in a run whose first parent is not ours (stage 3E section 4.2).
+	// Only branchTipFrom's deeper-fork walk may count it, and only for the
+	// lowest common.DifficultyWindow headers of the run.
+	linkedDeferred
+)
+
+// anchorTimes is blocks.StoredTimes; a variable so tests can make our stored
+// chain unable to answer.
+var anchorTimes = blocks.StoredTimes
+
+// checkTimes is the stored source of the two full checks that run without
+// common.BlockMutex - the fork gate (competingBlockValidOn) and the batch
+// verify pass: blocks.StoredTimes; a variable so tests can move our chain
+// between the parent's load and the anchor read.
+var checkTimes = blocks.StoredTimes
 
 // linkedHeader reports whether block, at index on top of parent, extends an
 // authentic branch: authenticBatchHeader (hash, link, transaction list,
 // producer signature) plus the stateless lottery rules - a timestamp after the
-// parent's and not ahead of our clock, the difficulty that follows from the
-// parent's, and a nonce that wins at it - and a producer eligible in OUR
+// parent's and not ahead of our clock, the difficulty the controller derives
+// from the parent's and the anchor times holds (stage 3E section 4), and a
+// nonce that wins at it, counting only the attester stake we
+// authenticated (lotteryEvidenceHolds) - and a producer eligible in OUR
 // staking snapshot near index-1 (blocks.ProducerEligibleIn). Without that
 // last rule any registered key - Sybil keys over all 255 delegated ids - could
 // sign a long header chain above one eligible fork block. Our snapshot stands
 // in for the branch's own state, which we do not have; fork adoption is
 // shallow (common.MaxForkRewindDepth), so the two differ little, and a header
 // with no snapshot of ours within MinNumberOfBlocksInStake ends the walk.
-func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeSnapshots) bool {
+//
+// A difficulty whose anchor times does not hold gives linkedDeferred (every
+// other check passed); a failed read of our own storage for it links
+// nothing and charges nobody.
+func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeViews, times blocks.TimeSource) linkState {
 	if !authenticBatchHeader(block, index, parent) {
-		return false
+		return notLinked
 	}
-	snap := snaps.near(index - 1)
+	snap := snaps.near(index)
 	if snap == nil || blocks.ProducerEligibleIn(snap, block) != nil {
-		return false
+		return notLinked
 	}
 	ts := block.GetBlockTimeStamp()
 	if ts <= parent.GetBlockTimeStamp() || ts > common.GetCurrentTimeStampInSecond()+common.MaxBlockForwardInTime {
+		return notLinked
+	}
+	deferred := false
+	want, err := blocks.NextDifficulty(parent, times)
+	switch {
+	case errors.Is(err, blocks.ErrLocalStorage):
+		noteSyncLocalFault(err)
+		return notLinked
+	case errors.Is(err, blocks.ErrAnchorUnavailable):
+		// Without its anchor the difficulty is still one controller step
+		// from the parent's at most (fix round 1).
+		if !blocks.DifficultyWithinOneStep(block.GetHeader().Difficulty, parent.GetHeader().Difficulty, index) {
+			return notLinked
+		}
+		deferred = true
+	case err != nil:
+		return notLinked
+	case want != block.GetHeader().Difficulty:
+		return notLinked
+	}
+	if !lotteryEvidenceHolds(block, parent, snap) {
+		return notLinked
+	}
+	if deferred {
+		return linkedDeferred
+	}
+	return linked
+}
+
+// lotteryEvidenceHolds is blocks.CheckLotteryEvidence (AUD5-3A-5, DELTA-03;
+// stage 3E): the lottery counting only the attester stake authenticated on
+// our key registry and authorised on snap, a bonus only when snap is at the
+// parent's height - never blocks.CheckLottery, the precheck, which allows
+// any block with attestations the full bonus.
+// A failed read of our registry links nothing and charges nobody (AUD5-3A-3).
+func lotteryEvidenceHolds(block, parent blocks.Block, snap *account.DelegatedView) bool {
+	err, fault := judgeLotteryEvidence(block, parent, snap)
+	if fault != nil {
+		noteSyncLocalFault(fault)
 		return false
 	}
-	if !blocks.ValidDifficulty(block.GetHeader().Difficulty, parent.GetHeader().Difficulty, parent.GetBlockTimeStamp(), ts) {
-		return false
-	}
-	return blocks.CheckLottery(block, parent) == nil
+	return err == nil
+}
+
+// judgeLotteryEvidence runs blocks.CheckLotteryEvidence under
+// blocks.GuardLocalFault: err is the evidence's verdict, fault a failed read
+// of our own registry (in which case err means nothing). The registry is read
+// as of min(parent height, our height) (ruling R14): as of the parent - what
+// consensus reads - for a fork-branch header at or below our tip, and as of
+// our tip, all we hold, for a header above it.
+func judgeLotteryEvidence(block, parent blocks.Block, snap *account.DelegatedView) (err, fault error) {
+	asOf := min(parent.GetHeader().Height, common.GetHeight())
+	fault = blocks.GuardLocalFault(func() {
+		err = blocks.CheckLotteryEvidence(block, parent, snap, asOf)
+	})
+	return err, fault
 }
 
 // verifiedAheadTop is the top of the run of headers in a sync batch that
@@ -189,6 +334,10 @@ func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps st
 // evidence that makes the node "behind" (common.SetVerifiedAhead, audit
 // 2026-12-05 NETWORK-01). bodies are the transaction hashes those verified
 // headers list - the bodies whose arrival is progress on them.
+//
+// The difficulty anchors come from the run, then our stored chain below h+1
+// (stage 3E section 4.2); a header whose difficulty cannot be judged there
+// ends the run - nothing is deferred on our own chain (ruling R4).
 func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64, bodies []common.Hash) {
 	start := -1
 	for i, index := range indices {
@@ -204,10 +353,11 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 	if err != nil {
 		return h, nil
 	}
-	snaps := stakeSnapshots{}
+	below := anchorTimes(parent)
+	snaps := stakeViews{}
 	top = h
 	for i := start; i < len(blcks) && indices[i] == top+1; i++ {
-		if !linkedHeader(blcks[i], indices[i], parent, snaps) {
+		if linkedHeader(blcks[i], indices[i], parent, snaps, blocks.ChainTimes(blcks[start:i], below)) != linked {
 			break
 		}
 		top, parent = indices[i], blcks[i]
@@ -221,35 +371,107 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 // returns the highest height reached - joined with carried evidence when the
 // walk meets it: either the batch holds the carried anchor itself, or the
 // anchor sits right on top of the walk's last block.
-func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence) int64 {
-	snaps := stakeSnapshots{}
+//
+// Difficulty anchors (stage 3E section 4.2): the walk's own headers, then
+// below. below is our stored chain under blcks[from] when its parent is our
+// block (a verified fork block); nil for a run whose first parent is not
+// ours (a deeper fork), where nothing below the run is known: there the
+// lowest common.DifficultyWindow headers above blcks[from] may be linked
+// with their difficulty deferred, and they are returned. At the join the
+// carried anchor (when it lies on top of the walk) and the carried deferred
+// headers are judged again, on the walk's run below them: the carried tip
+// counts only while all of them pass - the first that fails cuts it below
+// itself, and a carried anchor that fails drops the carried evidence. A
+// header still undecidable there counts as failed, unless this walk is a
+// deeper one and it is among its own lowest headers (then it is deferred
+// again, with the new evidence).
+func branchTipFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence, below blocks.TimeSource) (tip int64, deferred []blocks.Block) {
+	snaps := stakeViews{}
+	deeper := below == nil
+	lowest := indices[from]
+	// accept judges b at height h on chain's last block, with the anchors
+	// chain holds and then below.
+	accept := func(chain []blocks.Block, b blocks.Block, h int64) bool {
+		switch linkedHeader(b, h, chain[len(chain)-1], snaps, blocks.ChainTimes(chain, below)) {
+		case linked:
+			return true
+		case linkedDeferred:
+			if deeper && h <= lowest+common.DifficultyWindow {
+				deferred = append(deferred, b)
+				return true
+			}
+		}
+		return false
+	}
 	i := from
-	for i+1 < len(blcks) && indices[i+1] == indices[i]+1 && linkedHeader(blcks[i+1], indices[i+1], blcks[i], snaps) {
+	for i+1 < len(blcks) && indices[i+1] == indices[i]+1 && accept(blcks[from:i+1], blcks[i+1], indices[i+1]) {
 		i++
 	}
-	tip := indices[i]
+	tip = indices[i]
 	if carried == nil {
-		return tip
+		return tip, deferred
 	}
 	a := carried.anchor.GetHeader().Height
+	var chain, rejudge []blocks.Block
 	switch {
-	case a >= indices[from] && a <= tip:
-		if bytes.Equal(blcks[i-int(tip-a)].BlockHash.GetBytes(), carried.anchor.BlockHash.GetBytes()) {
-			return max(tip, carried.tip)
+	case a >= lowest && a <= tip:
+		at := from + int(a-lowest)
+		if !bytes.Equal(blcks[at].BlockHash.GetBytes(), carried.anchor.BlockHash.GetBytes()) {
+			return tip, deferred
 		}
+		chain = append([]blocks.Block{}, blcks[from:at+1]...)
+		rejudge = carried.deferred
 	case a == tip+1:
-		if linkedHeader(carried.anchor, a, blcks[i], snaps) {
-			return max(tip, carried.tip)
-		}
+		chain = append([]blocks.Block{}, blcks[from:i+1]...)
+		rejudge = append([]blocks.Block{carried.anchor}, carried.deferred...)
+	default:
+		return tip, deferred
 	}
-	return tip
+	reached := chain[len(chain)-1].GetHeader().Height
+	for _, b := range rejudge {
+		h := reached + 1
+		if b.GetHeader().Height != h || !accept(chain, b, h) {
+			break
+		}
+		chain = append(chain, b)
+		reached = h
+	}
+	if reached < a {
+		// The carried anchor itself fails: the carried evidence proves nothing.
+		return tip, deferred
+	}
+	if reached == a+int64(len(carried.deferred)) {
+		return max(tip, carried.tip), deferred
+	}
+	// A carried deferred header fails: the carried branch is judged only up
+	// to the header below it.
+	return max(tip, reached), deferred
 }
 
 // evidenceFrom is the branch evidence a batch shows from blcks[from] up,
-// joined with what an earlier step of the fork walk carried.
+// joined with what an earlier step of the fork walk carried. blcks[from]'s
+// parent is not ours (a deeper fork): its lowest headers' difficulty is
+// deferred (branchTipFrom).
 func evidenceFrom(blcks []blocks.Block, indices []int64, from int, carried *branchEvidence) *branchEvidence {
-	return &branchEvidence{anchor: blcks[from], tip: branchTipFrom(blcks, indices, from, carried)}
+	tip, deferred := branchTipFrom(blcks, indices, from, carried, nil)
+	return &branchEvidence{anchor: blcks[from], tip: tip, deferred: deferred}
 }
+
+// storedTimesBelow is the time source of our stored chain up to height: the
+// anchors of a run whose first parent is our block at height. A block we
+// cannot load answers every height with a local fault.
+func storedTimesBelow(height int64) blocks.TimeSource {
+	parent, err := blocks.LoadBlock(height)
+	if err != nil {
+		return unreadableTimes{fmt.Errorf("%w: loading our block %d: %v", blocks.ErrLocalStorage, height, err)}
+	}
+	return anchorTimes(parent)
+}
+
+// unreadableTimes answers every height with err.
+type unreadableTimes struct{ err error }
+
+func (u unreadableTimes) TimestampAt(int64) (int64, error) { return 0, u.err }
 
 // forkTooDeep: a fork whose common ancestor with us, index-1 or lower, lies
 // more than common.MaxForkRewindDepth below our tip h is never adopted
@@ -311,7 +533,25 @@ func authenticBatchHeader(block blocks.Block, index int64, parent blocks.Block) 
 	if err != nil || len(header.Signature.GetBytes()) == 0 {
 		return false
 	}
-	return header.Verify(sigName, sigName2, isPaused, isPaused2)
+	// A key registry this node cannot read authenticates nothing
+	// (AUD5-3A-3): the header is not acted on - no bodies fetched, no
+	// verified-ahead record armed - and nobody is charged.
+	signed, fault := verifyHeaderSignature(header, sigName, sigName2, isPaused, isPaused2)
+	if fault != nil {
+		noteSyncLocalFault(fault)
+		return false
+	}
+	return signed
+}
+
+// verifyHeaderSignature is header.Verify under blocks.GuardLocalFault: fault
+// is a failed read of this node's key registry (blocks.ErrLocalStorage), in
+// which case signed means nothing.
+func verifyHeaderSignature(header blocks.BaseHeader, sigName, sigName2 string, isPaused, isPaused2 bool) (signed bool, fault error) {
+	fault = blocks.GuardLocalFault(func() {
+		signed = header.Verify(sigName, sigName2, isPaused, isPaused2)
+	})
+	return signed, fault
 }
 
 // merkleRoot computes the root CheckBaseBlock compares against, without a

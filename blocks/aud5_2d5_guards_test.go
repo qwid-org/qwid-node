@@ -1,5 +1,7 @@
 package blocks
 
+import "github.com/qwid-org/qwid-node/account"
+
 import (
 	"bytes"
 	"math/rand"
@@ -40,6 +42,8 @@ func keysWithPrefix(t *testing.T, p [2]byte) [][]byte {
 // EIP-6780: a contract from an earlier transaction that self-destructs keeps
 // its code, storage and nonce; only its balance moves.
 func TestSelfDestructKeepsOlderContract(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()
@@ -53,8 +57,8 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 		t.Fatalf("deploy: %v", err)
 	}
 	setBalance(addr, 5_000)
-	storeNative(t, 10)
-	if err := PersistEVMState(10); err != nil {
+
+	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
 	recBefore := storedValue(t, recordKeyOf(addr))
@@ -70,8 +74,8 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 	if balanceOf(t, addr) != 0 {
 		t.Fatal("the self-destructing contract kept its balance")
 	}
-	storeNative(t, 11)
-	if err := PersistEVMState(11); err != nil {
+
+	if err := PersistState(11); err != nil {
 		t.Fatal(err)
 	}
 	StateMutex.Lock()
@@ -106,8 +110,8 @@ func TestCreateAndDestroyInOneTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}
-	storeNative(t, 10)
-	if err := PersistEVMState(10); err != nil {
+
+	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
 	StateMutex.Lock()
@@ -252,8 +256,8 @@ func TestStateOpsMatchReference(t *testing.T) {
 	StateMutex.Unlock()
 	check("set-zero-revert")
 	height++
-	storeNative(t, height)
-	if err := PersistEVMState(height); err != nil {
+
+	if err := PersistState(height); err != nil {
 		t.Fatal(err)
 	}
 	if len(keysWithPrefix(t, common.EVMSlotDBPrefix))+len(keysWithPrefix(t, common.EVMRecordDBPrefix)) != 0 {
@@ -322,8 +326,8 @@ func TestStateOpsMatchReference(t *testing.T) {
 			snaps = map[int]refModel{}
 			StateMutex.Unlock()
 			height++
-			storeNative(t, height)
-			if err := PersistEVMState(height); err != nil {
+
+			if err := PersistState(height); err != nil {
 				t.Fatal(err)
 			}
 			persisted = cur.clone()
@@ -419,8 +423,8 @@ func TestExtCodeHashMergeRule(t *testing.T) {
 	funded := testAddress(0x77)
 	setBalance(funded, 100)
 	never := testAddress(0x78)
-	storeNative(t, 10)
-	if err := PersistEVMState(10); err != nil {
+
+	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
 	keccakEmpty := crypto.Keccak256Hash(nil)

@@ -30,7 +30,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +41,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/internal/chainparams"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -64,46 +64,6 @@ func loadTx(hash []byte) (transactionsDefinition.Transaction, error) {
 		return tx, nil
 	}
 	return transactionsDefinition.Transaction{}, lastErr
-}
-
-// applyGenesis sets, from genesis.json and without loading a wallet, the
-// parameters the scan needs: the total supply (check A) and the attestation
-// parameters, without which blocks of a chain with attestations do not decode.
-func applyGenesis() (int64, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return 0, err
-	}
-	content, err := os.ReadFile(filepath.Join(home, ".qwid", "genesis", "config", "genesis.json"))
-	if err != nil {
-		return 0, err
-	}
-	var g struct {
-		MaxTotalSupply              int64 `json:"max_total_supply"`
-		AttestationSlots            int64 `json:"attestation_slots"`
-		AttestationProducerPerMille int64 `json:"attestation_producer_per_mille"`
-		AttestationBonusDenominator int64 `json:"attestation_bonus_denominator"`
-		MinStakingForAttester       int64 `json:"min_staking_for_attester"`
-	}
-	if err := json.Unmarshal(content, &g); err != nil {
-		return 0, err
-	}
-	if g.MaxTotalSupply <= 0 {
-		return 0, fmt.Errorf("genesis.json has no positive max_total_supply")
-	}
-	common.MaxTotalSupply = g.MaxTotalSupply
-	// As genesis.applyAttestationParams.
-	common.AttestationSlots = g.AttestationSlots
-	if g.AttestationProducerPerMille != 0 {
-		common.AttestationProducerPerMille = g.AttestationProducerPerMille
-	}
-	if g.AttestationBonusDenominator != 0 {
-		common.AttestationBonusDenominator = g.AttestationBonusDenominator
-	}
-	if g.MinStakingForAttester != 0 {
-		common.MinStakingForAttester = g.MinStakingForAttester
-	}
-	return g.MaxTotalSupply, nil
 }
 
 // registeredBefore answers whether contract was a registered token in the
@@ -134,7 +94,7 @@ func registeredFor(tokens map[[20]byte]stateDB.TokenInfo, contract common.Addres
 func short(b []byte) string { return fmt.Sprintf("%x", b) }
 
 func main() {
-	supply, err := applyGenesis()
+	supply, err := chainparams.ApplyDefaultGenesis()
 	if err != nil {
 		fmt.Println("cannot read the chain parameters from genesis.json:", err)
 		os.Exit(1)
@@ -166,21 +126,19 @@ func main() {
 	}
 	fmt.Printf("scanning heights %d..%d (last stored block %d), total supply %d\n", from, to, top, supply)
 
-	// Escrow delays as of the newest account snapshot (check B).
-	accountsLoaded := false
-	if ah, err := account.LastHeightStoredInAccounts(); err == nil && ah >= 0 {
-		if err := account.LoadAccounts(ah); err == nil {
-			accountsLoaded = true
-		}
-	}
-	if !accountsLoaded {
-		fmt.Println("WARNING: no account snapshot could be loaded - check B (escrow settlements) is skipped")
-	}
-
 	// The token registry of the tip, read once (checks C and D).
 	evmState, err := stateDB.OpenStateDB(stateDB.NewDBBackend(database.MainDB))
 	if err != nil {
-		fmt.Println("UNREADABLE EVM state:", err)
+		fmt.Fprintln(os.Stderr, "UNREADABLE tip state:", err)
+		os.Exit(1)
+	}
+	if evmState.Height() != top {
+		fmt.Fprintf(os.Stderr, "UNREADABLE tip state: durable height %d, last stored block %d\n", evmState.Height(), top)
+		os.Exit(1)
+	}
+	account.BindStore(evmState.Native())
+	if err := blocks.GuardLocalFault(account.ReloadMirrors); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	tokens, err := evmState.GetAllRegisteredTokens()
@@ -230,14 +188,17 @@ func main() {
 				deployedEarlier[tx.ContractAddress.ByteValue] = true
 			}
 
-			if accountsLoaded {
-				acc, exists := account.GetAccountByAddressBytes(sender.GetBytes())
-				if exists && transactionsDefinition.HeldPoolOf(tx, acc, exists) == transactionsDefinition.HeldEscrow && !tx.IsCommitmentRegistration() {
-					settlements = append(settlements, settlement{
-						Hash: hash, Sender: sender, Recipient: tx.TxData.Recipient,
-						TxHeight: tx.GetHeight(), Due: tx.GetHeight() + acc.TransactionDelay,
-					})
-				}
+			var acc account.Account
+			if err := blocks.GuardLocalFault(func() { acc = account.GetAccount(sender.ByteValue, h) }); err != nil {
+				fmt.Printf("UNREADABLE sender %s of tx %s in block %d: %v\n", sender.GetHex(), short(hash.GetBytes()), h, err)
+				unread++
+				continue
+			}
+			if transactionsDefinition.HeldPoolOf(tx, acc) == transactionsDefinition.HeldEscrow && !tx.IsCommitmentRegistration() {
+				settlements = append(settlements, settlement{
+					Hash: hash, Sender: sender, Recipient: tx.TxData.Recipient,
+					TxHeight: tx.GetHeight(), Due: tx.GetHeight() + acc.TransactionDelay,
+				})
 			}
 		}
 		if (h-from+1)%10000 == 0 {

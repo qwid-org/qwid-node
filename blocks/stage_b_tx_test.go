@@ -35,6 +35,7 @@ func registeredStageBKey(t *testing.T) stageBKey {
 func primaryOnlyStageBKey(t *testing.T) stageBKey {
 	t.Helper()
 	withBalanceTestDB(t)
+	InitStateDB()
 	saved := pubkeys.GlobalMerkleTree
 	pubkeys.InitPermanentTrie()
 	t.Cleanup(func() { pubkeys.GlobalMerkleTree = saved })
@@ -224,12 +225,13 @@ func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 // S4-02: the escrow delay runs from the block that includes the transfer, not
 // from the Height its signer chose.
 func TestEscrowDelayCountsFromInclusion(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	withBalanceTestDB(t)
 	escrow, thief := testAddress(0x71), testAddress(0x72)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		escrow.ByteValue: {Address: escrow.ByteValue, Balance: 1_000_000, TransactionDelay: 60480},
-		thief.ByteValue:  {Address: thief.ByteValue},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: escrow.ByteValue, Balance: 1_000_000, TransactionDelay: 60480})
+	account.SetAccountForTest(account.Account{Address: thief.ByteValue})
 	t.Cleanup(func() { transactionsPool.PoolTxEscrow.Clear() })
 	backdated := transferTx(t, escrow, thief, 900_000, common.Hash{}, 2)
 	backdated.Height = 0
@@ -250,7 +252,7 @@ func TestBlockRejectsTransactionOutsideHeightWindow(t *testing.T) {
 	last := parentAt(t, blockHeight-1)
 	check := func(txHeight int64) error {
 		tx := signedTx(t, k, testAddress(0x74), 5, txHeight, txHeight)
-		_, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true)
+		_, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last))
 		return err
 	}
 	if err := check(blockHeight - 1); err != nil {

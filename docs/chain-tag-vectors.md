@@ -20,27 +20,129 @@ around them is not checked.
 ## ChainTag
 
 ```
-GenesisConfigDigest = H( canonical JSON of the genesis config, "signature" set to "" )
-ChainTag            = H( LB("QWID-chain-v1") || GenesisConfigDigest )     (32 bytes)
+ProtocolConstantsDigest = H( LB("QWID-protocol-v1") || u32BE(n) || LB(line_1) || ... || LB(line_n) )
+GenesisConfigDigest     = H( LB("QWID-genesis-v2") || H(canonical JSON of the genesis config, "signature" set to "") || ProtocolConstantsDigest )
+ChainTag                = H( LB("QWID-chain-v1") || GenesisConfigDigest )     (32 bytes)
 ```
+
+GenesisConfigDigest covers the config AND the binary's protocol constants (stage 3E): two builds
+whose compiled consensus values differ give two ChainTags for one genesis.json, so operators compare
+tags made with the same release binary (`go run ./cmd/genesisTool tag -genesis <file>` prints the tag
+and the protocol digest).
 
 The canonical JSON is Go's `encoding/json` marshal of the `genesis.Genesis`
 struct (field order of the struct, `omitempty` fields absent when empty,
 `[]byte` as base64, `<`, `>`, `&` escaped as `\u003c`, `\u003e`, `\u0026`) with the
 top-level `signature` field blanked. The digest covers this RE-MARSHAL, not the raw
-bytes of the `genesis.json` file: whitespace, key order and unknown fields do not
-change it. A tool that does not run Go must reproduce the marshal exactly (float
-fields use Go's shortest representation; `2e-8` below is
-`reward_ratio`). The pinned config below is the one pinned by
-`TestChainTagOfPinnedConfig`; its marshal, on one line, is:
+bytes of the `genesis.json` file: whitespace and key order do not change it. A config
+carrying a field stage 3E removed (`difficulty_multiplier`, `difficulty_change`,
+`max_transactions_per_block`, `max_transaction_in_pool`, `attestation_bonus_denominator`)
+is refused, not hashed. A tool that does not run Go must reproduce the marshal exactly (float
+fields use Go's shortest representation; `2e-8` below is `reward_ratio`). The pinned config
+below is the one pinned by `TestChainTagOfPinnedConfig`; its marshal, on one line, is:
 
 ```json
-{"date":1700000000,"chain_id":23,"difficulty":100,"reward_ratio":2e-8,"block_time_interval":10,"max_total_supply":2300000000000000000,"init_supply":1000000000000000000,"difficulty_multiplier":10,"difficulty_change":0.1,"max_gas_usage":13700000,"max_gas_price":100000,"max_transactions_per_block":5000,"max_transaction_in_pool":50000,"max_peers_connected":6,"number_of_hashes_in_bucket":100,"number_of_blocks_in_bucket":100,"min_staking_for_node":100000000000000,"min_staking_user":100000000000,"oracles_height_distance":6,"voting_height_distance":60,"staked_balances":[{"account":"aa","amount":5,"locked_amount":0,"released_per_block":0,"delegated_account":1,"operational_account":true,"pub_key":"bb"}],"transactions":[{"account":"cc","amount":7,"locked_amount":0,"released_per_block":0,"delegated_account":0,"pub_key":"dd","signature":"ee","escrow_transactions_delay":0,"multi_sign_number":0,"multi_sign_addresses":""}],"signature":"","operator_pub_key":"bb","max_transaction_delay":60480,"max_transaction_in_multi_sig_pool":100,"message_initialization":"CQIAAg==","max_message_size_bytes":151126018}
+{"date":1700000000,"chain_id":23,"difficulty":100,"reward_ratio":2e-8,"block_time_interval":10,"max_total_supply":2300000000000000000,"init_supply":1000000000000000000,"max_gas_usage":13700000,"max_gas_price":100000,"max_peers_connected":6,"number_of_hashes_in_bucket":100,"number_of_blocks_in_bucket":100,"min_staking_for_node":100000000000000,"min_staking_user":100000000000,"oracles_height_distance":6,"voting_height_distance":60,"staked_balances":[{"account":"aa","amount":5,"locked_amount":0,"released_per_block":0,"delegated_account":1,"operational_account":true,"pub_key":"bb"}],"transactions":[{"account":"cc","amount":7,"locked_amount":0,"released_per_block":0,"delegated_account":0,"pub_key":"dd","signature":"ee","escrow_transactions_delay":0,"multi_sign_number":0,"multi_sign_addresses":""}],"signature":"","operator_pub_key":"bb","max_transaction_delay":60480,"max_transaction_in_multi_sig_pool":100,"message_initialization":"CQIAAg==","max_message_size_bytes":151126018}
 ```
 
-genesis_config_digest: cedeb26a457429411e961ea0377f5dce15ee822d7dae236d3e738a05b0753f77
-chain_tag_preimage: 0000000d515749442d636861696e2d7631cedeb26a457429411e961ea0377f5dce15ee822d7dae236d3e738a05b0753f77
-chain_tag: 7070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6
+### Protocol constants
+
+The compiled consensus values of the binary (`genesis.ProtocolConstants`), one line
+`<name>=<value>` each, printable ASCII, sorted bytewise: integers in decimal, strings verbatim,
+lists comma-joined in sorted order, scheme configs as the lowercase hex of their 33-byte header
+encoding. `n` is the number of lines, `u32BE` a 4-byte big-endian integer. This binary's list:
+
+```text
+AttestationBonusResolution=1000
+ContractTreeTags=02,03
+DefaultScheme1=46616c636f6e2d7061646465642d35313200000081030000010500009a02000000
+DefaultScheme2=4d41594f2d3200000000000000000000000000003013000018000000ba00000000
+DexMinimumLiquidity=1000
+DexTokenCallGas=210000
+DexViewsPerOrder=2
+DifficultyGain=4
+DifficultyMaxStep=120
+DifficultyWindow=4
+EVMForks=ArrowGlacierBlock=0,BerlinBlock=0,ByzantiumBlock=0,CancunBlock=nil,ChainID=chain_id,Clique=nil,ConstantinopleBlock=0,DAOForkBlock=nil,DAOForkSupport=false,EIP150Block=0,EIP150Hash=0000000000000000000000000000000000000000000000000000000000000000,EIP155Block=0,EIP158Block=0,Ethash=set,GrayGlacierBlock=0,HomesteadBlock=0,IstanbulBlock=0,LondonBlock=0,MergeNetsplitBlock=nil,MuirGlacierBlock=0,PetersburgBlock=0,Rules.IsBerlin=true,Rules.IsByzantium=true,Rules.IsConstantinople=true,Rules.IsEIP150=true,Rules.IsEIP155=true,Rules.IsEIP158=true,Rules.IsHomestead=true,Rules.IsIstanbul=true,Rules.IsLondon=true,Rules.IsMerge=true,Rules.IsPetersburg=true,Rules.IsShanghai=false,Rules.isCancun=false,ShanghaiBlock=nil,TerminalTotalDifficulty=nil,TerminalTotalDifficultyPassed=false
+EVMGasSchedule=eb825b68a3c6755f6c96f1fcfaae2d1bbee2ae1bf6e0bd562170b122a4064d28
+EVMRules=merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails
+EcrecoverGas=3000
+FixedLengthSignatureSchemes=Dilithium2,Dilithium3,Dilithium5,Falcon-padded-1024,Falcon-padded-512,MAYO-1,MAYO-2,MAYO-3,MAYO-5,ML-DSA-44,ML-DSA-65,ML-DSA-87,OV-III,OV-III-pkc,OV-III-pkc-skc,OV-Ip,OV-Ip-pkc,OV-Ip-pkc-skc,OV-Is,OV-Is-pkc,OV-Is-pkc-skc,OV-V,OV-V-pkc,OV-V-pkc-skc,cross-rsdp-128-fast,cross-rsdp-128-small,cross-rsdp-192-fast,cross-rsdp-192-small,cross-rsdp-256-fast,cross-rsdp-256-small,cross-rsdpg-128-fast,cross-rsdpg-192-fast,cross-rsdpg-256-fast
+HeldTxFeePerWeek=100000000
+ImplicitViewGas=50000
+InitCodeWordGas=2
+MaxActiveStakingNodes=128
+MaxAttestationBudgetBytes=524288
+MaxBlockForwardInTime=15
+MaxBlockTimeInterval=2000
+MaxCodeSize=24576
+MaxDifficulty=12800
+MaxGasUsagePerBlock=150000000
+MaxInitCodeSize=49152
+MaxKeysPerIdentity=32
+MaxLockBlocks=15768000
+MaxModExpLen=1024
+MaxOracleProofBudgetBytes=4194304
+MaxOracleProofBytes=16777216
+MaxOracleProofSize=1048576
+MaxOracleProofs=255
+MaxOraclesHeightDistance=64
+MaxPrimaryPubKeyHandshakeBytes=15131
+MaxPrimarySchemeHandshakeBytes=15251
+MaxTokenDecimals=18
+MaxTokenTextBytes=64
+MaxTransactionAgeBlocks=8640
+MaxTransactionInPool=50000
+MaxTransactionsPerBlock=5000
+MinDifficulty=500
+MinNumberOfBlocksInStake=36
+ModExpLongExponentMultiplier=16
+ModExpMinGas=500
+ModExpSmallComplexity=16
+NativeRecordTag=08
+NativeTreeTags=06,07
+NativeType.account=01
+NativeType.delegated-account=03
+NativeType.dex-pool=05
+NativeType.dex-share=06
+NativeType.recovery-bind=02
+NativeType.scheme-breaks=08
+NativeType.staking-entry=04
+NativeType.supply-totals=07
+OperatorChangeDelayBlocks=8640
+PolicyCancelMarker=515749445f504f4c4943595f43414e43454c5f5631
+ProtocolVersion=3F-1
+QwidOracleGas=100
+RandaoCommitExpiry=8640
+RecordHashTag=04
+RecoveryBindDelayBlocks=360
+RecoveryBindExpiryBlocks=120960
+RecoveryCommitMaturityBlocks=60480
+RewardAccumulatorScaleBits=64
+SchemeChangeSpacingBlocks=60480
+SchemeNameFieldBytes=20
+SecondFactorKeyAgeBlocks=60480
+SigningDomains=QWID-NONCE-SIG2-v1,QWID-NONCE-v1,QWID-RAND-v1,QWID-RANDAO-commit-v1,QWID-RANDAO-mix-v1,QWID-RANDAO-seed-v1,QWID-chain-v1,QWID-genesis-v2,QWID-header-v1,QWID-identity-v1,QWID-key-pop-v1,QWID-nonce-v1,QWID-p2p-v2,QWID-protocol-v1,QWID-rpc-v1,QWID-tx-v1,qwid-address-open,qwid-address-open-payload,qwid-recovery-bind-key,qwid-recovery-commit,qwid-recovery-payload,qwid-recovery-secret,qwid-recovery-tag
+StateRootEVMSection=evm
+StateRootNativeSection=native
+StorageTreeTags=00,01
+TokenHashTag=05
+TokenSelectors=06fdde03,313ce567,6afd307b,70a08231,95d89b41
+TokenViewsPerDeploy=3
+TxMerkleTags=00,01
+```
+
+Changing a constant on purpose changes this list, the digests and every tagged vector below:
+regenerate the document with
+`go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-vectors -v`
+and paste the logged digest and tag into `genesis/chainTag_test.go`.
+
+protocol_constants_digest: 8c15477aaf167d894a45cc2e28e62a539a797d9386534c1212ed301743a73625
+genesis_config_json_hash: e77da90d5bd22d12c3e375b91fdf08e373c02f04f4eac5df217458c07a449a74
+genesis_config_digest_preimage: 0000000f515749442d67656e657369732d7632e77da90d5bd22d12c3e375b91fdf08e373c02f04f4eac5df217458c07a449a748c15477aaf167d894a45cc2e28e62a539a797d9386534c1212ed301743a73625
+genesis_config_digest: f4bbb0333bbbcaccd35a77e78bbfdb7c9bd29bfe5cbbbd2b86358eb1f9ff19dd
+chain_tag_preimage: 0000000d515749442d636861696e2d7631f4bbb0333bbbcaccd35a77e78bbfdb7c9bd29bfe5cbbbd2b86358eb1f9ff19dd
+chain_tag: 9693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2
 
 ## Signing messages
 
@@ -66,20 +168,20 @@ hashes of 32 bytes (`00..1f`, `20..3f`, `40..5f`).
 ### Transaction, kind `QWID-tx-v1`
 
 example_tx_hash: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
-tx_signing_preimage: 0000000a515749442d74782d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
-tx_signing_message: 904eb117d92fa60f6a33bb2a943b2ddbb0a4e750f125674cd0412938f0d85e12
+tx_signing_preimage: 0000000a515749442d74782d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+tx_signing_message: e5e15e6706a709b0d09b7947bb20023e59f00fcfde94f24125f34d65a9910062
 
 ### Validator nonce, kind `QWID-nonce-v1`
 
 example_nonce_hash: 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
-nonce_signing_preimage: 0000000d515749442d6e6f6e63652d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
-nonce_signing_message: 350dca1c41c7486df85c67e24583a10a543844f6a7aa0237ae260ca1596a690f
+nonce_signing_preimage: 0000000d515749442d6e6f6e63652d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+nonce_signing_message: 0637aa8bead1d4d2d652671272ea660a6fb9fdbc554ac34533f14fde0e2d7940
 
 ### Block header, kind `QWID-header-v1`
 
 example_header_hash: 404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
-header_signing_preimage: 0000000e515749442d6865616465722d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
-header_signing_message: 78d1e53657d13793a34ac5b1af2eb2f122e4a5378ef045d03740ae74cd336ad1
+header_signing_preimage: 0000000e515749442d6865616465722d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+header_signing_message: 14850be119ee7b4d36da1ae6b26727bb62980695baf4c47da167c9cf26182b91
 
 ### Signed RPC request, kind `QWID-rpc-v1`
 
@@ -88,8 +190,8 @@ The example is `LB("ACCT" || 20 bytes 0xcd)` followed by a guard (time
 
 example_rpc_request_and_guard: 0000001841434354cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd00f1536500000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5
 rpc_request_hash: c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
-rpc_signing_preimage: 0000000b515749442d7270632d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
-rpc_signing_message: 98a2fe6173cedcbd4e60ef420645260c017e7e3d96a3f4b89a33e7ff4e5989b5
+rpc_signing_preimage: 0000000b515749442d7270632d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2c40aec9dd5f764d8b55158864d88c993c7c69beca294a4548df689eee8bdae13
+rpc_signing_message: 539b945622dd6c2cc0c49e30df86918b58c99cff051a9b77fb7e0e7522fc039e
 
 ### Nonce second signature
 
@@ -100,8 +202,8 @@ nonce with that field set to `LB("")` (empty). The first signature covers the wh
 nonce, second signature included.
 
 example_nonce_core_hash: 606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
-second_signature_preimage: 00000012515749442d4e4f4e43452d534947322d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
-second_signature_message: 10c697126cc5b7cc4d5040c266943302a747504c2581190b2ebe31b6b862debe
+second_signature_preimage: 00000012515749442d4e4f4e43452d534947322d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+second_signature_message: 7807bc587d51a0d6ce973155a03031adf12bedf966d1cb36cd094ce1bef018f0
 
 ### Address opening, domain `qwid-address-open`
 
@@ -121,8 +223,8 @@ The ChainTag is LB-wrapped like the other parts. The example inputs are those fo
 addresses in that order: 20 bytes of 0x11, 0x22, 0x33 and 0x44.
 
 example_address_open_inputs: 1111111111111111111111111111111111111111222222222222222222222222222222222222222233333333333333333333333333333333333333334444444444444444444444444444444444444444
-address_open_preimage: 00000011717769642d616464726573732d6f70656e000000141111111111111111111111111111111111111111000000142222222222222222222222222222222222222222000000143333333333333333333333333333333333333333000000144444444444444444444444444444444444444444000000207070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6
-address_open_message: af39578b3297a8c95a537ba47d3cbba4010f0b4b2edab24ccf1374824f0a19ec
+address_open_preimage: 00000011717769642d616464726573732d6f70656e000000141111111111111111111111111111111111111111000000142222222222222222222222222222222222222222000000143333333333333333333333333333333333333333000000144444444444444444444444444444444444444444000000209693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2
+address_open_message: 437e9870c5e4a06c601a57670145aae157a41f46607914c3627b96cede15ab93
 
 ## Identities and key registration (stage 2B)
 
@@ -199,8 +301,8 @@ KeyPossessionMessage(identity, keyID) = H( LB("QWID-key-pop-v1") || ChainTag || 
 key_register_recipient: ffffffffffffffffffffffffffffffffffff524b
 possession_identity: d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
 possession_key_id: e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
-possession_preimage: 0000000f515749442d6b65792d706f702d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb6d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
-possession_message: ba26414619a642d5d7223e5ee7d7416a0f5e98939c3a26090cec5ed164c88b92
+possession_preimage: 0000000f515749442d6b65792d706f702d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba2d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
+possession_message: ccc9ee969cd66534c279a11264ae004927010d5dbdc45625e4e5168badf86a31
 
 ### Stored records (node database)
 
@@ -233,7 +335,7 @@ zeros; they are not secrets.
 
 example_fake_seed: 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
 example_main_address: aa00000000000000000000000000000000000000
-recovery_secret_preimage: 00000014717769642d7265636f766572792d7365637265747070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb60000004007070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707aa0000000000000000000000000000000000000000000000
-recovery_secret_n0: 7aa69480d1e8f61db17db836739a5dc55ddd993fd4616935f776c3abd11d1412
-randao_seed_preimage: 00000013515749442d52414e44414f2d736565642d76317070a41a433360a3dc37a648d5516234e19ca73236a782ce9004a4a9dafa4bb600000040070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070a00000000000000
-randao_seed_height_10: 66e1ab0e308972a9a675ab7b0fdc8a2be5dd836fc76f430a07bfe9a014bbb52f
+recovery_secret_preimage: 00000014717769642d7265636f766572792d7365637265749693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba20000004007070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707aa0000000000000000000000000000000000000000000000
+recovery_secret_n0: f8c48e3068fedb26b03f123292bc23f427ba4d8b454cf40a1512075961467b2b
+randao_seed_preimage: 00000013515749442d52414e44414f2d736565642d76319693cf49a64d1e4b1f3075e3ef830b504e0eeff35277106391a1d7b1735adba200000040070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070a00000000000000
+randao_seed_height_10: ab88208cae0c9f8bdabf9eace2dca5cc2503e6c77525df1a38c37e59da901aca

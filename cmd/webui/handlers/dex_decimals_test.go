@@ -17,17 +17,17 @@ import (
 // DEX token amounts are shown in the token's own decimals: a pool of 12345
 // base units of a 2-decimal token is 123.45 tokens, not 0.00012345.
 func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(*wallet.Wallet, common.Address) (uint8, error) { return 2, nil }
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(*wallet.Wallet, common.Address) (uint8, string, error) { return 2, "TEST", nil }
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 
-	dex := account.DexAccount{TokenPool: 12345, CoinPool: 300000000}
+	dex := account.DexView{TokenPool: 12345, CoinPool: 300000000}
 	stop := make(chan struct{})
 	go func() {
 		for {
 			select {
 			case <-clientrpc.InRPC:
-				clientrpc.OutRPC <- dex.Marshal()
+				clientrpc.OutRPC <- account.EncodeDexView(dex)
 			case <-stop:
 				return
 			}
@@ -38,11 +38,17 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 	rec := httptest.NewRecorder()
 	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
 	var resp struct {
-		Pool          map[string]float64 `json:"pool"`
-		TokenDecimals uint8              `json:"tokenDecimals"`
+		Pool     map[string]float64 `json:"pool"`
+		Holdings struct {
+			ShareLine string `json:"shareLine"`
+		} `json:"holdings"`
+		TokenDecimals uint8 `json:"tokenDecimals"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("bad response %s: %v", rec.Body.String(), err)
+	}
+	if !strings.Contains(resp.Holdings.ShareLine, " TEST now") {
+		t.Fatalf("share valuation omitted the registered symbol: %q", resp.Holdings.ShareLine)
 	}
 	if resp.Pool["tokenPool"] != 123.45 || resp.Pool["coinPool"] != 3 || resp.TokenDecimals != 2 {
 		t.Fatalf("pool %v decimals %d, want tokenPool 123.45 coinPool 3 decimals 2", resp.Pool, resp.TokenDecimals)
@@ -52,11 +58,11 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 // With the token's decimals unknown, no token amount is shown at a guessed
 // scale and no order is signed.
 func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
-	savedDec := tokenDecimalsFunc
-	tokenDecimalsFunc = func(*wallet.Wallet, common.Address) (uint8, error) {
-		return 0, errors.New("token is not registered for the DEX")
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(*wallet.Wallet, common.Address) (uint8, string, error) {
+		return 0, "", errors.New("token is not registered for the DEX")
 	}
-	t.Cleanup(func() { tokenDecimalsFunc = savedDec })
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 
 	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	w.SetPassword("dexdec-test-password")
@@ -75,14 +81,14 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 	t.Cleanup(func() { mainWallet.Store(saved) })
 
 	rpcCalls := make(chan struct{}, 16)
-	dex := account.DexAccount{TokenPool: 12345, CoinPool: 300000000}
+	dex := account.DexView{TokenPool: 12345, CoinPool: 300000000}
 	stop := make(chan struct{})
 	go func() {
 		for {
 			select {
 			case <-clientrpc.InRPC:
 				rpcCalls <- struct{}{}
-				clientrpc.OutRPC <- dex.Marshal()
+				clientrpc.OutRPC <- account.EncodeDexView(dex)
 			case <-stop:
 				return
 			}
@@ -118,5 +124,24 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 	case <-rpcCalls:
 		t.Fatal("an order for a token of unknown decimals reached the node")
 	default:
+	}
+}
+
+func TestWebUIWithdrawBuildsOperation5(t *testing.T) {
+	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"00000000000000000000000000000000000000aa","usePrimaryEncryption":true}`
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	node := startKeyNodeStub(t, "{}")
+	rec := call(ExecuteDex, "POST", "/api/dex/execute", body)
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	sent := node.sent()
+	if len(sent) != 1 {
+		t.Fatalf("sent %d orders", len(sent))
+	}
+	tx := sent[0]
+	if tx.TxData.Recipient != common.GetDelegatedAccountAddress(517) || tx.TxData.Amount != 0 || len(tx.TxData.OptData) != 8 || common.GetInt64FromByte(tx.TxData.OptData) != 9007199254740993 {
+		t.Fatalf("wrong withdrawal fields %+v", tx.TxData)
 	}
 }

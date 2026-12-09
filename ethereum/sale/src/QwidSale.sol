@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {IQwidDeliveryBridge} from "./IQwidDeliveryBridge.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
@@ -62,12 +64,27 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     event Confirmed(uint256 indexed id, bytes32 qwidTxHash);
     event Refunded(uint256 indexed id, address indexed by);
 
-    /// @dev A Pending purchase the Foundation has not accepted within this time can be refunded by its buyer.
-    uint256 public constant REFUND_TIMEOUT = 24 hours;
+    /// @dev Latest proof-confirmation time measured from purchase creation.
+    uint256 public constant REFUND_TIMEOUT = WITHDRAWAL_PERIOD + 24 hours;
 
     IERC20 public immutable usdc;
     AggregatorV3Interface public immutable ethUsdFeed;
+    AggregatorV3Interface public immutable usdcUsdFeed;
+    uint256 public constant hardCapUsd = 500_000e8;
+    uint256 public totalRaisedUsd;
+    uint64 public immutable campaignStart;
+    uint64 public immutable campaignEnd;
+    error CampaignClosed();
+    error InvalidExternalSale();
+    event ExternalSaleRecorded(bytes32 indexed referenceId, uint256 usd);
+    event ExternalSaleRefunded(bytes32 indexed referenceId, uint256 usd);
+    mapping(bytes32 => uint256) public externalSaleUsd;
+    mapping(bytes32 => bool) public externalSaleRefunded;
+    uint64 public reservedQwd;
+    uint256 public constant WITHDRAWAL_PERIOD = 14 days;
 
+    IQwidDeliveryBridge public immutable deliveryBridge;
+    error DeliveryUnproven();
     address public confirmer;
     address public treasury;
 
@@ -113,10 +130,19 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         address treasury_,
         IERC20 usdc_,
         AggregatorV3Interface ethUsdFeed_,
-        uint256 priceUsd_
+        AggregatorV3Interface usdcUsdFeed_,
+        uint256 priceUsd_, uint64 start_, uint64 end_, IQwidDeliveryBridge bridge_
     ) Ownable(owner_) EIP712("QwidSale", "1") {
         if (confirmer_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
+        if (address(bridge_).code.length == 0) revert DeliveryUnproven();
+        deliveryBridge = bridge_;
+        if (start_ >= end_ || end_ <= block.timestamp) revert CampaignClosed();
+        campaignStart = start_;
+        campaignEnd = end_;
         uint8 d = ethUsdFeed_.decimals();
+        if (d != FEED_DECIMALS) revert BadFeedDecimals(d);
+        usdcUsdFeed = usdcUsdFeed_;
+        d = usdcUsdFeed_.decimals();
         if (d != FEED_DECIMALS) revert BadFeedDecimals(d);
         confirmer = confirmer_;
         treasury = treasury_;
@@ -132,11 +158,13 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     // ---- quotes ----
 
     function quoteETH(uint256 weiAmount) external view returns (uint64) {
-        return _qwdFor(_ethToUsd(weiAmount));
+        (uint256 usd,) = _value(weiAmount, ethUsdFeed, 1e18);
+        return _qwdFor(usd);
     }
 
     function quoteUSDC(uint256 usdcAmount) external view returns (uint64) {
-        return _qwdFor(_usdcToUsd(usdcAmount));
+        (uint256 usd,) = _value(usdcAmount, usdcUsdFeed, 1e6);
+        return _qwdFor(usd);
     }
 
     // ---- purchases ----
@@ -149,9 +177,9 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         nonReentrant
         returns (uint256 id)
     {
-        uint256 usd = _ethToUsd(msg.value);
-        uint64 qwd = _checkAndReserve(qwid, usd, minQwd, voucher);
-        id = _record(qwid, Asset.ETH, msg.value, qwd, usd);
+        (uint256 usd, uint256 booked) = _value(msg.value, ethUsdFeed, 1e18);
+        uint64 qwd = _checkAndReserve(qwid, usd, booked, minQwd, voucher);
+        id = _record(qwid, Asset.ETH, msg.value, qwd, booked);
     }
 
     /// @param voucher see buyWithETH.
@@ -161,18 +189,36 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         nonReentrant
         returns (uint256 id)
     {
-        uint256 usd = _usdcToUsd(usdcAmount);
-        uint64 qwd = _checkAndReserve(qwid, usd, minQwd, voucher);
-        id = _record(qwid, Asset.USDC, usdcAmount, qwd, usd);
+        (uint256 usd, uint256 booked) = _value(usdcAmount, usdcUsdFeed, 1e6);
+        uint64 qwd = _checkAndReserve(qwid, usd, booked, minQwd, voucher);
+        id = _record(qwid, Asset.USDC, usdcAmount, qwd, booked);
         usdc.safeTransferFrom(msg.sender, address(this), usdcAmount);
     }
 
     // ---- settlement (works while paused) ----
 
-    /// @notice The Foundation commits to deliver; the buyer can no longer refund on their own.
+    /// @notice Return the original payment to its buyer throughout the withdrawal period, even when paused.
+    function cancelPurchase(uint256 id) external nonReentrant {
+        _cancel(id, payable(msg.sender));
+    }
+
+    function cancelPurchaseTo(uint256 id, address payable recipient) external nonReentrant {
+        _cancel(id, recipient);
+    }
+
+    function _cancel(uint256 id, address payable recipient) private {
+        Purchase storage p = _purchases[id];
+        if (msg.sender != p.buyer) revert NotBuyer();
+        if (p.status != Status.Pending) revert BadStatus(p.status);
+        if (block.timestamp >= uint256(p.createdAt) + WITHDRAWAL_PERIOD) revert TooLate();
+        _refund(id, p, recipient);
+    }
+
+    /// @notice Accept during the delivery window. An unconfirmed purchase remains refundable at its deadline.
     function accept(uint256 id) external onlyConfirmer {
         Purchase storage p = _purchases[id];
         if (p.status != Status.Pending) revert BadStatus(p.status);
+        if (block.timestamp < uint256(p.createdAt) + WITHDRAWAL_PERIOD) revert TooEarly();
         if (block.timestamp >= uint256(p.createdAt) + REFUND_TIMEOUT) revert TooLate();
         p.status = Status.Accepted;
         emit Accepted(id);
@@ -182,8 +228,12 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     function confirm(uint256 id, bytes32 qwidTxHash) external onlyConfirmer nonReentrant {
         Purchase storage p = _purchases[id];
         if (p.status != Status.Accepted) revert BadStatus(p.status);
+        if (block.timestamp >= uint256(p.createdAt) + REFUND_TIMEOUT) revert TooLate();
         if (usedQwidTx[qwidTxHash]) revert QwidTxReused(qwidTxHash);
+        if (qwidTxHash == 0 || !deliveryBridge.isSettled(address(this), id, qwidTxHash, p.qwid, p.qwdAmount,
+                uint64(uint256(p.createdAt) + WITHDRAWAL_PERIOD))) revert DeliveryUnproven();
         usedQwidTx[qwidTxHash] = true;
+        reservedQwd -= p.qwdAmount;
         p.status = Status.Confirmed;
         emit Confirmed(id, qwidTxHash);
         _pay(p.asset, treasury, p.amountPaid);
@@ -193,23 +243,31 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     function reject(uint256 id) external onlyConfirmer nonReentrant {
         Purchase storage p = _purchases[id];
         if (p.status != Status.Pending) revert BadStatus(p.status);
-        _refund(id, p);
+        _refund(id, p, p.buyer);
     }
 
     /// @notice Owner override for Pending or Accepted purchases (see the bot runbook for Accepted ones).
     function ownerRefund(uint256 id) external onlyOwner nonReentrant {
         Purchase storage p = _purchases[id];
         if (p.status != Status.Pending && p.status != Status.Accepted) revert BadStatus(p.status);
-        _refund(id, p);
+        _refund(id, p, p.buyer);
     }
 
-    /// @notice The buyer reclaims an unaccepted purchase after REFUND_TIMEOUT.
+    /// @notice The buyer reclaims any unconfirmed purchase at or after its deadline.
     function refund(uint256 id) external nonReentrant {
+        _expiredRefund(id, payable(msg.sender));
+    }
+
+    function refundTo(uint256 id, address payable recipient) external nonReentrant {
+        _expiredRefund(id, recipient);
+    }
+
+    function _expiredRefund(uint256 id, address payable recipient) private {
         Purchase storage p = _purchases[id];
-        if (p.status != Status.Pending) revert BadStatus(p.status);
+        if (p.status != Status.Pending && p.status != Status.Accepted) revert BadStatus(p.status);
         if (msg.sender != p.buyer) revert NotBuyer();
         if (block.timestamp < uint256(p.createdAt) + REFUND_TIMEOUT) revert TooEarly();
-        _refund(id, p);
+        _refund(id, p, recipient);
     }
 
     // ---- owner ----
@@ -219,6 +277,23 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     /// @dev Settlement and refunds depend on the owner; renouncing would strand pending funds.
     function renounceOwnership() public view override onlyOwner {
         revert RenounceDisabled();
+    }
+
+    /// @notice Book the USD value before concluding an external sale.
+    function recordExternalSale(bytes32 referenceId, uint256 usd) external onlyOwner {
+        if (referenceId == 0 || usd == 0 || externalSaleUsd[referenceId] != 0) revert InvalidExternalSale();
+        _countUsd(usd);
+        externalSaleUsd[referenceId] = usd;
+        emit ExternalSaleRecorded(referenceId, usd);
+    }
+
+    /// @notice Record a completed off-chain refund against its original booking.
+    function recordExternalRefund(bytes32 referenceId) external onlyOwner {
+        uint256 usd = externalSaleUsd[referenceId];
+        if (usd == 0 || externalSaleRefunded[referenceId]) revert InvalidExternalSale();
+        externalSaleRefunded[referenceId] = true;
+        totalRaisedUsd -= usd;
+        emit ExternalSaleRefunded(referenceId, usd);
     }
 
     function setPrice(uint256 priceUsd_) external onlyOwner {
@@ -231,7 +306,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     }
 
     function setRemainingQwd(uint64 remaining) external onlyOwner {
-        if (remaining > MAX_QWD) revert RemainingTooLarge(remaining);
+        if (uint256(remaining) + reservedQwd > MAX_QWD) revert RemainingTooLarge(remaining);
         remainingQwd = remaining;
     }
 
@@ -270,14 +345,15 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     // ---- internals ----
 
     /// @dev Effects first, then the payout; callers are nonReentrant.
-    function _refund(uint256 id, Purchase storage p) private {
+    function _refund(uint256 id, Purchase storage p, address recipient) private {
+        if (recipient == address(0) || recipient == address(this)) revert ZeroAddress();
         p.status = Status.Refunded;
-        // Saturating: an overflow here would block every refund.
-        uint256 restored = uint256(remainingQwd) + p.qwdAmount;
-        remainingQwd = restored > MAX_QWD ? MAX_QWD : uint64(restored);
+        reservedQwd -= p.qwdAmount;
+        remainingQwd += p.qwdAmount;
+        totalRaisedUsd -= _purchaseUsd[id];
         boughtUsd[p.buyer] -= _purchaseUsd[id];
         emit Refunded(id, msg.sender);
-        _pay(p.asset, p.buyer, p.amountPaid);
+        _pay(p.asset, recipient, p.amountPaid);
     }
 
     function _pay(Asset asset, address to, uint256 amount) private {
@@ -289,21 +365,23 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         }
     }
 
-    function _checkAndReserve(bytes20 qwid, uint256 usd, uint64 minQwd, bytes calldata voucher)
+    function _checkAndReserve(bytes20 qwid, uint256 usd, uint256 booked, uint64 minQwd, bytes calldata voucher)
         private
         returns (uint64 qwd)
     {
         if (qwid == bytes20(0)) revert ZeroQwidAddress();
-        if (maxUsd == 0 || usd < minUsd || usd > maxUsd) revert OutsideLimits(usd);
+        if (maxUsd == 0 || usd < minUsd || booked > maxUsd) revert OutsideLimits(usd);
         qwd = _qwdFor(usd);
         if (qwd < minQwd) revert Slippage(qwd, minQwd);
         if (qwd > remainingQwd) revert SoldOut(qwd, remainingQwd);
-        _checkVoucher(qwid, usd, voucher);
-        uint256 total = boughtUsd[msg.sender] + usd;
+        _checkVoucher(qwid, booked, voucher);
+        uint256 total = boughtUsd[msg.sender] + booked;
         uint256 cap = perAddressCapUsd;
         if (cap != 0 && total > cap) revert CapExceeded(total, cap);
         boughtUsd[msg.sender] = total;
         remainingQwd -= qwd;
+        reservedQwd += qwd;
+        _countUsd(booked);
     }
 
     function _checkVoucher(bytes20 qwid, uint256 usd, bytes calldata voucher) private {
@@ -339,16 +417,26 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         emit Purchased(id, msg.sender, qwid, asset, amountPaid, qwd);
     }
 
-    /// @dev USDC has 6 decimals, USD values 8.
-    function _usdcToUsd(uint256 usdcAmount) private pure returns (uint256) {
-        return usdcAmount * 100;
+    function _countUsd(uint256 usd) private {
+        if (block.timestamp < campaignStart || block.timestamp >= campaignEnd) revert CampaignClosed();
+        uint256 total = totalRaisedUsd + usd;
+        if (total > hardCapUsd) revert CapExceeded(total, hardCapUsd);
+        totalRaisedUsd = total;
     }
 
-    function _ethToUsd(uint256 weiAmount) private view returns (uint256) {
-        (, int256 answer,, uint256 updatedAt,) = ethUsdFeed.latestRoundData();
+    function _value(uint256 amount, AggregatorV3Interface feed, uint256 scale)
+        private view returns (uint256 usd, uint256 booked)
+    {
+        uint256 price = _usdPrice(feed);
+        usd = Math.mulDiv(amount, price, scale);
+        booked = usd + (mulmod(amount, price, scale) == 0 ? 0 : 1);
+    }
+
+    function _usdPrice(AggregatorV3Interface feed) private view returns (uint256) {
+        (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();
         if (answer <= 0) revert BadFeedAnswer();
-        if (updatedAt > block.timestamp || block.timestamp - updatedAt > maxFeedAge) revert StaleFeed();
-        return weiAmount * uint256(answer) / 1e18;
+        if (updatedAt == 0 || updatedAt > block.timestamp || block.timestamp - updatedAt > maxFeedAge) revert StaleFeed();
+        return uint256(answer);
     }
 
     /// @dev Rounds down (against the buyer); the result must fit the chain's int64 amounts.

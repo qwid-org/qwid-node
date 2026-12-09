@@ -56,8 +56,8 @@ func validateEscrowCancellation(tx transactionsDefinition.Transaction, height in
 	if !bytes.Equal(targetSender.GetBytes(), senderAddress.GetBytes()) {
 		return transactionsDefinition.Transaction{}, fmt.Errorf("only the escrow transaction owner can cancel it")
 	}
-	sender, exists := account.GetAccountByAddressBytes(senderAddress.GetBytes())
-	if !exists || sender.TransactionDelay <= 0 {
+	sender := account.GetAccount(senderAddress.ByteValue, height)
+	if sender.TransactionDelay <= 0 {
 		return transactionsDefinition.Transaction{}, fmt.Errorf("cancellation sender is not an escrow account")
 	}
 	if height >= target.GetHeight()+sender.TransactionDelay {
@@ -88,10 +88,7 @@ func validateEscrowCancellation(tx transactionsDefinition.Transaction, height in
 func CountMultiSignApprovals(mainTx transactionsDefinition.Transaction,
 	group []transactionsDefinition.Transaction) (approvals int, required int) {
 
-	acc, exists := account.GetAccountByAddressBytes(mainTx.TxParam.Sender.GetBytes())
-	if !exists {
-		return 0, 0
-	}
+	acc := account.GetAccount(mainTx.TxParam.Sender.ByteValue, common.GetHeight())
 	required = int(acc.MultiSignNumber)
 
 	notApprovedYet := append([][common.AddressLength]byte(nil), acc.MultiSignAddresses...)
@@ -126,8 +123,8 @@ func CountMultiSignApprovals(mainTx transactionsDefinition.Transaction,
 // in the past, useless as a settlement estimate.
 func EscrowMaturityHeight(tx transactionsDefinition.Transaction) int64 {
 	sender := tx.GetSenderAddress()
-	acc, exists := account.GetAccountByAddressBytes(sender.GetBytes())
-	if !exists || acc.TransactionDelay <= 0 {
+	acc := account.GetAccount(sender.ByteValue, common.GetHeight())
+	if acc.TransactionDelay <= 0 {
 		return 0
 	}
 	return tx.GetHeight() + acc.TransactionDelay
@@ -138,10 +135,11 @@ func EscrowMaturityHeight(tx transactionsDefinition.Transaction) int64 {
 var ErrDeployFromRestrictedAccount = errors.New(
 	"escrow and multi-signature accounts cannot deploy smart contracts")
 
-// isContractDeployment reports whether tx creates a contract: no recipient,
-// and code in OptData. This is the same shape EvaluateSC routes to VM.Create.
+// isContractDeployment reports whether tx creates a contract
+// (transactionsDefinition.IsContractDeployment, the shape EvaluateSC routes
+// to VM.Create).
 func isContractDeployment(tx transactionsDefinition.Transaction) bool {
-	return tx.TxData.Recipient == common.EmptyAddress() && len(tx.TxData.OptData) > 0
+	return transactionsDefinition.IsContractDeployment(tx)
 }
 
 // ValidateContractDeployment rejects a deployment from an account that cannot
@@ -167,12 +165,7 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 		return nil
 	}
 	sender := tx.GetSenderAddress()
-	senderAcc, exists := account.GetAccountByAddressBytes(sender.GetBytes())
-	if !exists {
-		// Not this rule's business: the balance checks report a missing account
-		// far more clearly than a deployment error would.
-		return nil
-	}
+	senderAcc := account.GetAccount(sender.ByteValue, common.GetHeight())
 	if senderAcc.TransactionDelay > 0 || senderAcc.MultiSignNumber > 0 {
 		return fmt.Errorf("%w (sender %s)", ErrDeployFromRestrictedAccount, sender.GetHex())
 	}
@@ -238,135 +231,163 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// The per-identity key limit as the block check counts it: keys held as
 	// of the parent plus the candidate's new keys of the sender.
 	newKeys := map[[common.AddressLength]byte]int{}
+	// A failed read of the key registry while judging a transaction is a
+	// local fault (AUD5-3A-2): the transaction is held back - left out of the
+	// candidate, kept pooled, marked nothing - and the others are judged.
+	heldBack := 0
+	var fault error
 	for _, tx := range txs {
-		if tx.IsAddressReveal() && addressRevealStale(tx, height) {
-			continue
-		}
-		// One reveal per identity (a second would fail against the consumed
-		// commitment): the oldest bind, whatever it pays (KEYS-12). A reveal
-		// that cannot apply now is left out.
-		if _, ok := reveals[tx.Hash]; tx.IsRecoveryReveal() && !ok {
-			continue
-		}
-		// Outside the height window (S4-01) the block would be rejected; a
-		// transaction that has aged out can never become valid again.
-		if !TransactionHeightInWindow(tx.GetHeight(), height) {
-			if tx.GetHeight() < height {
-				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+		// A withdrawal's draw on the staker's rewards, once taken, is
+		// returned if the judge then holds the transaction back for a local
+		// fault (AUD5-3B-9, m-7): the draw would otherwise stay reserved and
+		// hold back a later withdrawal of the same staker in the candidate.
+		drewN, drew := 0, false
+		judge := func() {
+			if tx.IsAddressReveal() && addressRevealStale(tx, height) {
+				return
 			}
-			continue
-		}
-		// A held transaction that does not pay for its slot is refused by every
-		// block check, and the account's delay cannot change: evict it. An
-		// approval whose transaction is not pending yet waits in the pool.
-		if heldPoolOf(tx) != heldNone {
-			if err := HeldTxRefusal(tx, nil); err != nil {
-				if tx.IsApproval() {
-					if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, nil, false); !ok {
-						continue
-					}
+			// One reveal per identity (a second would fail against the consumed
+			// commitment): the oldest bind, whatever it pays (KEYS-12). A reveal
+			// that cannot apply now is left out.
+			if _, ok := reveals[tx.Hash]; tx.IsRecoveryReveal() && !ok {
+				return
+			}
+			// Outside the height window (S4-01) the block would be rejected; a
+			// transaction that has aged out can never become valid again.
+			if !TransactionHeightInWindow(tx.GetHeight(), height) {
+				if tx.GetHeight() < height {
+					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				}
-				logger.GetLogger().Printf("dropping held transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				return
+			}
+			if !account.SenderKnown(tx.TxParam.Sender.ByteValue, tx.StakeReleaseID()) {
+				return
+			}
+			// A held transaction that does not pay for its slot is refused by every
+			// block check, and the account's delay cannot change: evict it. An
+			// approval whose transaction is not pending yet waits in the pool.
+			if heldPoolOf(tx) != heldNone {
+				if err := heldTxRefusal(tx, nil); err != nil {
+					if tx.IsApproval() {
+						if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, nil, false); !ok {
+							return
+						}
+					}
+					logger.GetLogger().Printf("dropping held transaction %s from pool: %v", tx.Hash.GetHex(), err)
+					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+					return
+				}
+			}
+			// A lock outside the schedule never verifies again (stage 2C).
+			if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-				continue
+				return
 			}
-		}
-		// A lock outside the schedule never verifies again (stage 2C).
-		if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
-			logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// A policy transaction of an account whose policy took force since
-		// it was pooled never applies again (stage 2C): Verify refuses it.
-		if err := PolicyChangeRefusal(tx); err != nil {
-			logger.GetLogger().Printf("dropping policy transaction %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// A lock of an account whose policy took force since it was pooled
-		// never applies again (stage 2C final, M-1): the block check refuses
-		// it (LockRefusal), and a policy in force cannot be lifted.
-		if err := LockRefusal(tx); err != nil {
-			logger.GetLogger().Printf("dropping lock %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// A deployment from an escrow or multisig account can never execute and
-		// the account cannot be converted back, so this is permanent: drop it
-		// rather than let it fail validation on every block attempt.
-		if err := ValidateContractDeployment(tx); err != nil {
-			logger.GetLogger().Printf("dropping deployment %s from pool: %v",
+			// A policy transaction of an account whose policy took force since
+			// it was pooled never applies again (stage 2C): Verify refuses it.
+			if err := PolicyChangeRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping policy transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// A lock of an account whose policy took force since it was pooled
+			// never applies again (stage 2C final, M-1): the block check refuses
+			// it (LockRefusal), and a policy in force cannot be lifted.
+			if err := LockRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping lock %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// A deployment from an escrow or multisig account can never execute and
+			// the account cannot be converted back, so this is permanent: drop it
+			// rather than let it fail validation on every block attempt.
+			if err := ValidateContractDeployment(tx); err != nil {
+				logger.GetLogger().Printf("dropping deployment %s from pool: %v",
+					tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// A DEX order naming a contract that is not a registered token is
+			// skipped by execution, its fee paid for nothing (audit 2026-12-05
+			// EVM-05): drop it, as pool admission refuses it.
+			if err := DexOrderRefusal(tx); err != nil {
+				if errors.Is(err, ErrLocalStorage) {
+					// This node could not read its state: hold the order back,
+					// it says nothing about the order.
+					logger.GetLogger().Printf("holding DEX order %s back: %v", tx.Hash.GetHex(), err)
+					return
+				}
+				logger.GetLogger().Printf("dropping DEX order %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal {
+				if !withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
+					return
+				}
+				drewN, drew = n, true
+				if afterWithdrawalDrawHookForTest != nil {
+					afterWithdrawalDrawHookForTest(tx)
+				}
+			}
+			// A key registration that can never verify again leaves the pool
+			// (final review I1): held back, it broke the next candidate.
+			if err := transactionsDefinition.KeyRegistrationDead(tx, height-1, common.IsPaused(), common.IsPaused2()); err != nil {
+				logger.GetLogger().Printf("dropping key registration %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// One own staking operation per sender and delegated account (the
+			// block check refuses a second; pacing fails it when applied): a
+			// later one waits pooled. Held, it will still be refused by pacing
+			// in the next blocks, until the first one's pacing period ends.
+			op, isOwnOp := ownStakeOp(tx)
+			if isOwnOp && ownStakeOps[op] {
+				return
+			}
+			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
+				return
+			}
+			if isOwnOp {
+				ownStakeOps[op] = true
+			}
+			target, isCancellation := tx.CancellationTarget()
+			if !isCancellation {
+				kept = append(kept, tx)
+				return
+			}
+			_, err := validateEscrowCancellation(tx, height)
+			if err == nil {
+				if cancelled[target] {
+					return
+				}
+				cancelled[target] = true
+				kept = append(kept, tx)
+				return
+			}
+			if errors.Is(err, ErrEscrowAlreadyMatured) {
+				// Unusable at every future height; keeping it would re-poison
+				// every subsequent block.
+				logger.GetLogger().Printf("dropping cancellation %s from pool: %v",
+					tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// Possibly transient (e.g. the target's block has not been processed
+			// here yet): hold it back from this block, but leave it pooled.
+			logger.GetLogger().Printf("holding back cancellation %s: %v",
 				tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
 		}
-		// A DEX order naming a contract that is not a registered token is
-		// skipped by execution, its fee paid for nothing (audit 2026-12-05
-		// EVM-05): drop it, as pool admission refuses it.
-		if err := DexOrderRefusal(tx); err != nil {
-			if errors.Is(err, ErrLocalStorage) {
-				// This node could not read its state: hold the order back,
-				// it says nothing about the order.
-				logger.GetLogger().Printf("holding DEX order %s back: %v", tx.Hash.GetHex(), err)
-				continue
+		if err := GuardLocalFault(judge); err != nil {
+			heldBack++
+			fault = err
+			if drew {
+				withdrawn.undraw(tx.GetSenderAddress().ByteValue, drewN, tx.TxData.Amount)
 			}
-			logger.GetLogger().Printf("dropping DEX order %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
 		}
-		if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal &&
-			!withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
-			continue
-		}
-		// A key registration that can never verify again leaves the pool
-		// (final review I1): held back, it broke the next candidate.
-		if err := transactionsDefinition.KeyRegistrationDead(tx, height-1, common.IsPaused(), common.IsPaused2()); err != nil {
-			logger.GetLogger().Printf("dropping key registration %s from pool: %v", tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// One own staking operation per sender and delegated account (the
-		// block check refuses a second; pacing fails it when applied): a
-		// later one waits pooled. Held, it will still be refused by pacing
-		// in the next blocks, until the first one's pacing period ends.
-		op, isOwnOp := ownStakeOp(tx)
-		if isOwnOp && ownStakeOps[op] {
-			continue
-		}
-		if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
-			continue
-		}
-		if isOwnOp {
-			ownStakeOps[op] = true
-		}
-		target, isCancellation := tx.CancellationTarget()
-		if !isCancellation {
-			kept = append(kept, tx)
-			continue
-		}
-		_, err := validateEscrowCancellation(tx, height)
-		if err == nil {
-			if cancelled[target] {
-				continue
-			}
-			cancelled[target] = true
-			kept = append(kept, tx)
-			continue
-		}
-		if errors.Is(err, ErrEscrowAlreadyMatured) {
-			// Unusable at every future height; keeping it would re-poison
-			// every subsequent block.
-			logger.GetLogger().Printf("dropping cancellation %s from pool: %v",
-				tx.Hash.GetHex(), err)
-			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-			continue
-		}
-		// Possibly transient (e.g. the target's block has not been processed
-		// here yet): hold it back from this block, but leave it pooled.
-		logger.GetLogger().Printf("holding back cancellation %s: %v",
-			tx.Hash.GetHex(), err)
 	}
+	noteProducerFilterFault(heldBack, "transaction(s)", fault)
 	return withoutRevealsOfRegistrants(kept)
 }
 
@@ -396,8 +417,16 @@ func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
 		return false
 	}
 	if _, counted := newKeys[sender]; !counted {
+		held, err := pubkeys.LoadAddressesAsOf(tx.GetSenderAddress(), asOf)
+		// A failed read is a local fault (AUD5-3A-2), raised before anything
+		// is marked: the filter's guard holds the transaction back.
+		transactionsDefinition.RaiseRegistryFault(err)
+		if err != nil && !errors.Is(err, pubkeys.ErrKeyNotFound) {
+			logger.GetLogger().Printf("holding back key registration %s: cannot read the key registry: %v", tx.Hash.GetHex(), err)
+			return false
+		}
 		newKeys[sender] = 0
-		if held, err := pubkeys.LoadAddressesAsOf(tx.GetSenderAddress(), asOf); err == nil {
+		if err == nil {
 			newKeys[sender] = len(held)
 		}
 	}
@@ -418,10 +447,10 @@ func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
 // been opened since it was pooled: it can never apply again (COORD-01).
 func addressRevealStale(tx transactionsDefinition.Transaction, height int64) bool {
 	sender := tx.GetSenderAddress()
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-	if !ok {
+	if !account.SenderKnown(sender.ByteValue, 0) {
 		return false // the block check judges it; an account may still appear
 	}
+	acc := account.GetAccount(sender.ByteValue, height-1)
 	err := transactionsDefinition.AddressOpeningRefusal(sender, acc, height-1)
 	if err == nil {
 		return false
@@ -474,11 +503,11 @@ const (
 // pool and the producer filter - like Verify.
 func heldPoolOf(tx transactionsDefinition.Transaction) int {
 	sender := tx.GetSenderAddress()
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	acc := account.GetAccount(sender.ByteValue, common.GetHeight())
 	if transactionsDefinition.OpensAccount(tx, pubkeys.NoHeightLimit) {
 		return heldNone
 	}
-	return transactionsDefinition.HeldPoolOf(tx, acc, ok)
+	return transactionsDefinition.HeldPoolOf(tx, acc)
 }
 
 // heldBlockState is what a block check knows of the multisig transactions and
@@ -529,13 +558,18 @@ func pendingMultiSigMain(hash common.Hash, st *heldBlockState, admission bool) (
 //     multisig pool or earlier in this block - comes from one of that
 //     account's signers, repeats its recipient, and is that signer's first
 //     approval of it. Anyone could send approvals before, each a pool slot.
-func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) error {
+func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) (err error) {
+	defer recoverLocalFault(&err)
+	return heldTxRefusal(tx, st)
+}
+
+func heldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) error {
 	sender := tx.GetSenderAddress()
-	acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+	acc := account.GetAccount(sender.ByteValue, common.GetHeight())
 	if heldPoolOf(tx) == heldNone {
 		return nil
 	}
-	hold := transactionsDefinition.RequiredHoldFee(tx, acc, ok)
+	hold := transactionsDefinition.RequiredHoldFee(tx, acc)
 	if !transactionsDefinition.PaysHoldFee(tx, hold) {
 		fee, _ := tx.CalcFee()
 		return fmt.Errorf("transaction %x is held in a pending pool and pays %d, needs %d (the minimum plus %d for holding)",
@@ -548,7 +582,7 @@ func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) er
 	if !found {
 		return fmt.Errorf("approval %x names no pending multisig transaction", tx.Hash.GetBytes()[:8])
 	}
-	owner, ok := account.GetAccountByAddressBytes(main.TxParam.Sender.GetBytes())
+	owner := account.GetAccount(main.TxParam.Sender.ByteValue, common.GetHeight())
 	signer := false
 	for _, a := range owner.MultiSignAddresses {
 		if a == sender.ByteValue {
@@ -556,7 +590,7 @@ func HeldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) er
 			break
 		}
 	}
-	if !ok || !signer {
+	if !signer {
 		return fmt.Errorf("approval %x comes from %s, no signer of %s", tx.Hash.GetBytes()[:8], sender.GetHex(), main.TxParam.Sender.GetHex())
 	}
 	if !bytes.Equal(tx.TxData.Recipient.GetBytes(), main.TxData.Recipient.GetBytes()) {
@@ -598,7 +632,7 @@ func takeHoldRefunds() int64 {
 // refundUnusedHold returns to a settled multisig transaction's sender the part
 // of its hold fee for the window it did not use - if it paid one.
 func refundUnusedHold(mainTx transactionsDefinition.Transaction, acc account.Account, height int64) {
-	hold := transactionsDefinition.RequiredHoldFee(mainTx, acc, true)
+	hold := transactionsDefinition.RequiredHoldFee(mainTx, acc)
 	if hold <= 0 || !transactionsDefinition.PaysHoldFee(mainTx, hold) {
 		return
 	}
@@ -633,7 +667,7 @@ func PolicyChangeRefusal(tx transactionsDefinition.Transaction) error {
 		return nil
 	}
 	sender := tx.GetSenderAddress()
-	if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok && acc.PolicyInForce() {
+	if account.GetAccount(sender.ByteValue, common.GetHeight()).PolicyInForce() {
 		return fmt.Errorf("account %s has a policy in force and cannot be modified", sender.GetHex())
 	}
 	return nil
@@ -652,8 +686,8 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 		return nil
 	}
 	sender := tx.GetSenderAddress()
-	acc, exists := account.GetAccountByAddressBytes(sender.GetBytes())
-	if exists && (acc.TransactionDelay > 0 || acc.MultiSignNumber > 0) {
+	acc := account.GetAccount(sender.ByteValue, common.GetHeight())
+	if acc.PolicyInForce() {
 		return fmt.Errorf("%w (sender %s)", ErrLockFromRestrictedAccount, sender.GetHex())
 	}
 	return nil
@@ -717,7 +751,7 @@ func (w rewardWithdrawals) draw(sender [common.AddressLength]byte, n int, amount
 	if !ok {
 		return false
 	}
-	rewards := account.GetStakingAccountByAddressBytes(sender[:], n%256).StakingRewards
+	rewards := account.Withdrawable(n%256, sender)
 	left, ok := common.AddInt64Checked(rewards, drawn)
 	if !ok || left < 0 {
 		return false
@@ -725,6 +759,24 @@ func (w rewardWithdrawals) draw(sender [common.AddressLength]byte, n int, amount
 	w[key] = drawn
 	return true
 }
+
+// undraw returns a recorded draw of amount from sender's rewards in
+// delegated account n: the producer filter held its transaction back for a
+// local fault after the draw (AUD5-3B-9).
+func (w rewardWithdrawals) undraw(sender [common.AddressLength]byte, n int, amount int64) {
+	key := senderAndDelegated{sender: sender, n: n}
+	if left := w[key] - amount; left != 0 {
+		w[key] = left
+	} else {
+		delete(w, key)
+	}
+}
+
+// afterWithdrawalDrawHookForTest, if set, is called by the producer filter
+// right after a withdrawal's successful draw. No check after the draw reads
+// the key registry for a withdrawal today; the hook makes the fault path
+// testable.
+var afterWithdrawalDrawHookForTest func(tx transactionsDefinition.Transaction)
 
 // CheckStakingTransaction judges a transaction to a delegated account
 // (1..511) against the block's state before it (stage 2C, spec section 2):
@@ -748,11 +800,6 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 	// redundant "operational" flag is a no-op. Rejecting it outright (as before)
 	// blocked a validator from adding stake in its own block and prevented a new
 	// operator from bootstrapping into operational status.
-	acc, exist := account.GetAccountByAddressBytes(address.GetBytes())
-	if !exist || !bytes.Equal(acc.Address[:], address.GetBytes()) {
-		logger.GetLogger().Println("no account found in check staking transaction: CheckStakingTransaction")
-		return false
-	}
 	total, ok := common.AddInt64Checked(fee, amount)
 	if !ok || total == math.MinInt64 {
 		logger.GetLogger().Println("fee+amount overflows: CheckStakingTransaction")
@@ -776,6 +823,10 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 	} else {
 		n, err = account.IntDelegatedAccountFromAddress(addressRecipient)
 	}
+	if !account.SenderKnown(address.ByteValue, tx.StakeReleaseID()) {
+		logger.GetLogger().Println("no account found in check staking transaction: CheckStakingTransaction")
+		return false
+	}
 	if n > 0 && n < 256 {
 		if err := LockRefusal(tx); err != nil {
 			logger.GetLogger().Println(err, ": CheckStakingTransaction")
@@ -784,7 +835,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 		// The owner's own stake and unstake obey the rules Stake and Unstake
 		// apply - pacing, locks - here already (F-TX-04).
 		if !isThirdPartyLock(tx) {
-			if err := account.StakeChangeRefusal(address.GetBytes(), amount, block.GetHeader().Height, n); err != nil {
+			if err := account.StakeChangeRefusal(address.ByteValue, n, amount, block.GetHeader().Height); err != nil {
 				logger.GetLogger().Println(err, ": CheckStakingTransaction")
 				return false
 			}
@@ -794,9 +845,14 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 		// Keys as of the parent block (S3-06): the check and apply passes see
 		// different live registries (this block's own registrations land in
 		// between), and the check used to be skipped altogether while syncing.
-		if operational && amount > 0 && !pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1) {
-			logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: CheckStakingTransaction")
-			return false
+		// A failed read is a local fault, never a refusal (AUD5-3A-2).
+		if operational && amount > 0 {
+			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1)
+			transactionsDefinition.RaiseRegistryFault(kerr)
+			if kerr != nil || !has {
+				logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: CheckStakingTransaction")
+				return false
+			}
 		}
 		if tx.GetLockedAmount() > 0 {
 
@@ -820,15 +876,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 			}
 
 		} else {
-			accStaking := account.GetStakingAccountByAddressBytes(address.GetBytes(), n)
-			if !bytes.Equal(accStaking.DelegatedAccount[:], addressRecipient.GetBytes()) {
-				if amount <= 0 {
-					logger.GetLogger().Println(n, address.GetHex(), common.Bytes2Hex(accStaking.DelegatedAccount[:]), " != ", common.Bytes2Hex(addressRecipient.GetBytes()))
-					logger.GetLogger().Println("no staking account found in check staking transaction", ": CheckStakingTransaction")
-					return false
-				}
-
-			}
+			accStaking := account.GetStakingEntry(n, address.ByteValue)
 			// The amount's minimum depends on the transaction alone - the
 			// apply pass, possibly at an escrow settlement much later, uses
 			// the same (ProcessTransaction). The balance left is judged once,
@@ -836,7 +884,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 			// lock paid in before counts), and may rest on the account
 			// already being operational: a check-only rule.
 			minStake := MinOwnStake(operational)
-			minBalance := MinOwnStake(operational || accStaking.OperationalAccount)
+			minBalance := MinOwnStake(operational || accStaking.Operational)
 			if amount < minStake && amount > 0 {
 				logger.GetLogger().Println("staking amount has to be larger than ", minStake, ": CheckStakingTransaction")
 				return false
@@ -850,11 +898,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 	}
 	if n >= 256 && n < 512 {
 
-		accStaking := account.GetStakingAccountByAddressBytes(address.GetBytes(), n%256)
-		if !bytes.Equal(accStaking.Address[:], address.GetBytes()) {
-			logger.GetLogger().Println("no staking account found in check staking transaction (rewards)", ": CheckStakingTransaction")
-			return false
-		}
+		rewards := account.Withdrawable(n%256, address.ByteValue)
 		// Only a withdrawal exists: ProcessTransaction refuses a zero amount
 		// and a positive one was applied without even charging its fee
 		// (F-TX-02, F-TX-04).
@@ -862,7 +906,7 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 			logger.GetLogger().Println("a transaction to a reward account must withdraw (negative amount): CheckStakingTransaction")
 			return false
 		}
-		if accStaking.StakingRewards+amount < 0 {
+		if rewards+amount < 0 {
 			logger.GetLogger().Println("not enough rewards balance. Rewards has to be larger than ", 0, ": CheckStakingTransaction")
 			return false
 		}
@@ -889,15 +933,15 @@ func ProcessMultiSignAndEscrow(tx transactionsDefinition.Transaction, height int
 		return fmt.Errorf("a policy rides only on its own transaction")
 	}
 	if height == 0 {
-		acc := account.SetAccountByAddressBytes(d.Recipient.ByteValue[:])
-		if d.EscrowTransactionsDelay > 0 {
-			return acc.ModifyAccountToEscrow(d.EscrowTransactionsDelay)
-		}
-		signers := make([]common.Address, len(d.MultiSignAddresses))
-		for i, s := range d.MultiSignAddresses {
-			signers[i] = common.Address{ByteValue: s}
-		}
-		return acc.ModifyAccountToMultiSign(d.MultiSignNumber, signers)
+		return account.UpdateAccount(d.Recipient.ByteValue, 0, func(a *account.Account) error {
+			if a.PolicyInForce() {
+				return fmt.Errorf("genesis account %s already has a policy", d.Recipient.GetHex())
+			}
+			a.TransactionDelay = d.EscrowTransactionsDelay
+			a.MultiSignNumber = d.MultiSignNumber
+			a.MultiSignAddresses = d.MultiSignAddresses
+			return nil
+		})
 	}
 	// Defence in depth for QWID-2026-05: escrow/multisig policy only ever
 	// modifies the signer's own account. Verify enforces this at admission, but
@@ -906,7 +950,6 @@ func ProcessMultiSignAndEscrow(tx transactionsDefinition.Transaction, height int
 	if !bytes.Equal(d.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
 		return fmt.Errorf("escrow/multisig policy may only modify the sender's own account")
 	}
-	account.SetAccountByAddressBytes(d.Recipient.ByteValue[:])
 	return account.SetPendingPolicy(d.Recipient.ByteValue, d.EscrowTransactionsDelay, d.MultiSignNumber, d.MultiSignAddresses, height)
 }
 
@@ -986,12 +1029,12 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 					if height == 0 {
 						// A genesis lock belongs to the staker itself
 						// (stage 2C): it counts as its own stake.
-						err = account.StakeLockedFor(addressRecipient.GetBytes(), amount, height, blockTime, n, tx.GetLockedAmount(), tx.GetReleasePerBlock(), addressRecipient, slots)
+						err = account.StakeLockedFor(addressRecipient.ByteValue, addressRecipient.ByteValue, n, amount, tx.GetLockedAmount(), tx.GetReleasePerBlock(), height, blockTime, slots)
 					} else if bytes.Equal(addressRecipient.GetBytes(), address.GetBytes()) {
-						err = account.StakeLocked(addressRecipient.GetBytes(), amount, height, blockTime, n, operational, tx.GetLockedAmount(), tx.GetReleasePerBlock(), slots)
+						err = account.StakeLocked(addressRecipient.ByteValue, n, amount, tx.GetLockedAmount(), tx.GetReleasePerBlock(), height, blockTime, operational, slots)
 					} else {
 						// S4-07: a lock paid into someone else's account
-						err = account.StakeLockedFor(addressRecipient.GetBytes(), amount, height, blockTime, n, tx.GetLockedAmount(), tx.GetReleasePerBlock(), address, slots)
+						err = account.StakeLockedFor(addressRecipient.ByteValue, address.ByteValue, n, amount, tx.GetLockedAmount(), tx.GetReleasePerBlock(), height, blockTime, slots)
 					}
 					if err != nil {
 						return err
@@ -1007,12 +1050,12 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 				// The minimum CheckStakingTransaction applied, from the
 				// transaction alone.
 				if amount >= MinOwnStake(operational) {
-					err := account.Stake(address.GetBytes(), amount, height, blockTime, n, operational)
+					err := account.Stake(address.ByteValue, n, amount, height, blockTime, operational)
 					if err != nil {
 						return err
 					}
 				} else if amount < 0 {
-					err := account.Unstake(address.GetBytes(), amount, height, blockTime, n)
+					err := account.Unstake(address.ByteValue, n, amount, height, blockTime)
 					if err != nil {
 						return err
 					}
@@ -1030,27 +1073,16 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 		}
 		if n >= 256 && n < 512 { // this is reward withdrawal transaction
 
-			accStaking := account.GetStakingAccountByAddressBytes(address.GetBytes(), n%256)
-			if !bytes.Equal(accStaking.Address[:], address.GetBytes()) {
-				return fmt.Errorf("no staking account found in check staking transaction (rewards): ProcessTransaction")
+			if amount >= 0 {
+				return fmt.Errorf("a reward withdrawal requires a negative amount")
 			}
-			if amount > 0 {
-				logger.GetLogger().Println("not implemented: ProcessTransaction")
-				//err := account.Reward(accStaking.Address[:], amount, height, n%256)
-				//if err != nil {
-				//	return err
-				//}
-			} else if amount < 0 {
-				err := account.WithdrawReward(accStaking.Address[:], amount, height, n%256)
-				if err != nil {
-					return err
-				}
-				err = AddBalance(address.ByteValue, -fee-amount)
-				if err != nil {
-					return err
-				}
-			} else {
-				return fmt.Errorf("wrong amount in rewarding: ProcessTransaction")
+			err := account.WithdrawReward(address.ByteValue, n%256, amount, height)
+			if err != nil {
+				return err
+			}
+			err = AddBalance(address.ByteValue, -fee)
+			if err != nil {
+				return err
 			}
 		}
 		if n >= 512 { // DEX operation - deduct gas fee from sender
@@ -1061,8 +1093,8 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 		}
 	} else { // this is not delegated account so standard transaction
 
-		senderAcc, exist := account.GetAccountByAddressBytes(address.GetBytes())
-		if !exist {
+		senderAcc := account.GetAccount(address.ByteValue, height)
+		if !account.SenderKnown(address.ByteValue, 0) {
 			return fmt.Errorf("no account found")
 		}
 		// S4-02: an escrow account's outgoing transfer is ALWAYS held at
@@ -1134,8 +1166,8 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 func applyAccountPolicy(tx transactionsDefinition.Transaction, height int64) {
 	if transactionsDefinition.IsPolicyCancel(tx) {
 		sender := tx.GetSenderAddress()
-		if acc, ok := account.GetAccountByAddressBytes(sender.GetBytes()); ok && !acc.PolicyInForce() &&
-			account.CancelPendingPolicy(sender.ByteValue) {
+		if !account.GetAccount(sender.ByteValue, height).PolicyInForce() &&
+			account.CancelPendingPolicy(sender.ByteValue, height) {
 			logger.GetLogger().Printf("transaction %x: pending account policy of %s cancelled", tx.Hash.GetBytes()[:8], sender.GetHex())
 		}
 		return
@@ -1156,6 +1188,42 @@ func loadMultiSignMainTx(hash common.Hash) (transactionsDefinition.Transaction, 
 		return t, nil
 	}
 	return transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash.GetBytes())
+}
+
+// A missing owner cannot authorize a further approval to trigger expiry.
+func expireAbsentMultisigSenders(height int64) {
+	pool := transactionsPool.PoolTxMultiSign
+	if pool == nil || height <= common.MaxTransactionInMultiSigPool {
+		return
+	}
+	entries := pool.PeekEntries(common.MaxTransactionInPool)
+	var expired map[common.Hash]bool
+	for _, entry := range entries {
+		tx := entry.Transaction
+		if tx.IsApproval() || height-tx.Height <= common.MaxTransactionInMultiSigPool || account.AccountStored(tx.TxParam.Sender.ByteValue) {
+			continue
+		}
+		if expired == nil {
+			expired = make(map[common.Hash]bool)
+		}
+		expired[tx.Hash] = true
+	}
+	if len(expired) == 0 {
+		return
+	}
+	var hashes []common.Hash
+	for _, entry := range entries {
+		if expired[transactionsPool.MultiSignPoolKeyFor(entry.Transaction)] {
+			hashes = append(hashes, entry.Transaction.Hash)
+		}
+	}
+	sort.Slice(hashes, func(i, j int) bool { return bytes.Compare(hashes[i][:], hashes[j][:]) < 0 })
+	transactionsPool.ResumePendingPoolJournal(height)
+	defer transactionsPool.EndPendingPoolJournal()
+	for _, hash := range hashes {
+		transactionsPool.RemoveMultiSignTransaction(hash[:])
+		markVoided(hash[:], height, common.VoidedExpired)
+	}
 }
 
 func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height int64, tree *transactionsPool.MerkleTree) error {
@@ -1236,10 +1304,13 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 		return nil
 	}
 
-	acc, exist := account.GetAccountByAddressBytes(mainTx.TxParam.Sender.GetBytes())
-	if !exist {
-		return fmt.Errorf("no account found: MultiSign")
+	sender := mainTx.TxParam.Sender.ByteValue
+	if !account.AccountStored(sender) {
+		// No persisted signer policy can authorize this group. Keep it
+		// pending within the expiry window checked above.
+		return nil
 	}
+	acc := account.GetAccount(sender, height)
 	if len(txs) < int(acc.MultiSignNumber) {
 		// Silent: waiting for signatures is what a multisig transaction DOES,
 		// and this fires for every pending entry on every block. The state is
@@ -1368,12 +1439,8 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 			delegatedSkipped++
 			continue
 		} else { // this is not delegated account so standard transaction
-			senderAcc, exist := account.GetAccountByAddressBytes(address.GetBytes())
-			if !exist {
-				// Skipped, stays in the pool (AUD5-STATE-04).
-				failed++
-				continue
-			}
+			// Escrow settlement judges an absent sender on the default account.
+			senderAcc := account.GetAccount(address.ByteValue, height)
 			if senderAcc.TransactionDelay > 0 && tx.GetHeight()+senderAcc.TransactionDelay > height && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
 				// Skip this one and keep going, as the delegated-account branch
 				// above already does (AC-M7). Returning here abandoned every

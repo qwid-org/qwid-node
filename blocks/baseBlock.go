@@ -8,6 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -214,9 +215,13 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 		return false
 	}
 	a := bh.OperatorAccount
-	var primary bool
-	sig := bh.Signature.GetBytes()
-	primary = sig[0] == 0
+	// The slot flag is exactly 0 or 1 (stage 3E section 5); wallet.Verify
+	// refuses any other too, but the key is chosen by it first.
+	primary, flagOK := common.SignatureFlag(bh.Signature.GetBytes())
+	if !flagOK {
+		logger.GetLogger().Println("header verify: the signature has no valid slot flag")
+		return false
+	}
 	//logger.GetLogger().Println("a:", a, "primary:", primary)
 	// Select the operator key matching the scheme this header is verified
 	// under: after a scheme change the account carries keys of both the old and
@@ -236,11 +241,15 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 	var pk common.PubKey
 	if expLen, lerr := oqs.PubKeyLength(schemeName); lerr == nil {
 		pk, err = pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(a, primary, expLen, asOf)
+		// A failed read of the registry is a local fault, never a verdict on
+		// the header (AUD5-3A-2): no fallback past it.
+		transactionsDefinition.RaiseRegistryFault(err)
 	} else {
 		err = lerr
 	}
 	if err != nil {
 		pk, err = pubkeys.LoadPubKeyWithPrimaryAsOf(a, primary, asOf)
+		transactionsDefinition.RaiseRegistryFault(err)
 	}
 	if err != nil {
 		logger.GetLogger().Println(err)

@@ -24,6 +24,8 @@ func TestPanicAfterStateWriteResetsToParent(t *testing.T) {
 	require.NotZero(t, parentBalance)
 
 	applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
+		defer account.TakeWriterForTest()()
+
 		account.SetBalance(holder, 0) // the block's partial effect
 		return blocks.CheckBlockAndTransferFunds(nil, parent, nil, false)
 	}

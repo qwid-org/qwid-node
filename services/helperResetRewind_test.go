@@ -35,18 +35,10 @@ func withTempDB(t *testing.T) {
 func storeSnapshotsUpTo(t *testing.T, height int64) {
 	t.Helper()
 	blocks.InitStateDB() // stage 2D: every height a persist point
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+
+	account.ResetStateForTest()
 	for h := int64(0); h <= height; h++ {
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreDexAccounts(h))
-		require.NoError(t, blocks.PersistEVMState(h))
+		require.NoError(t, blocks.PersistState(h))
 		// A node holds the block of every height it has state for; a rewind
 		// reads the target's signature schemes from it.
 		storeTestBlock(t, h, 0, 0)
@@ -79,25 +71,6 @@ func storeTestBlock(t *testing.T, h, supply, fees int64) {
 	}
 	bl.BlockHash = common.GetHashFromBytes([]byte{byte(h), byte(h >> 8), 0xbe, 0xef})
 	require.NoError(t, bl.StoreBlock())
-}
-
-func TestRestorableHeight(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-	withTempDB(t)
-	storeSnapshotsUpTo(t, 10)
-
-	assert.Equal(t, int64(10), restorableHeight(10), "exact height with snapshots")
-	assert.Equal(t, int64(10), restorableHeight(15), "walks down to the deepest stored snapshot")
-	assert.Equal(t, int64(3), restorableHeight(3), "height below the tip is returned as-is")
-}
-
-func TestRestorableHeightWithoutSnapshots(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-	withTempDB(t)
-
-	assert.Equal(t, int64(-1), restorableHeight(5), "no snapshots at all is reported as unrestorable")
 }
 
 // TestResetRewindsHeightWhenSnapshotMissing is the regression test for the silent
@@ -133,12 +106,8 @@ func TestResetRewindsHeightWhenSnapshotMissing(t *testing.T) {
 func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply int64, broken map[int64]bool) {
 	t.Helper()
 	blocks.InitStateDB() // stage 2D: every height a persist point
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+
+	account.ResetStateForTest()
 	addr := [common.AddressLength]byte{1, 2, 3}
 	for h := int64(0); h <= top; h++ {
 		fees := h * feePerBlock
@@ -146,13 +115,8 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 		if broken[h] {
 			balance += 2 * feePerBlock
 		}
-		account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-			addr: {Address: addr, Balance: balance},
-		}}
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreDexAccounts(h))
-		require.NoError(t, blocks.PersistEVMState(h))
+		account.SetAccountForTest(account.Account{Address: addr, Balance: balance})
+		require.NoError(t, blocks.PersistState(h))
 
 		storeTestBlock(t, h, supply, fees)
 	}
@@ -279,4 +243,25 @@ func TestResetFailsWhenTheTargetsSchemesCannotBeSet(t *testing.T) {
 	assert.True(t, common.IsSyncing.Load(), "a failed rewind leaves the node in sync mode")
 	_, err = blocks.LoadBlock(10)
 	assert.NoError(t, err, "a failed rewind removed blocks")
+}
+
+func TestSupplyInvariantDeltaFromViewInputs(t *testing.T) {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	withTempDB(t)
+	blocks.InitStateDB()
+	storeChainWithBalances(t, 5, 150000, 1000000000, map[int64]bool{})
+	totals := account.Totals()
+	block, err := blocks.LoadBlock(5)
+	require.NoError(t, err)
+	want := totals.Balances + totals.Staked + totals.Rewards + block.BlockFee - block.GetBlockSupply()
+	delta, err := SupplyInvariantDelta(5)
+	require.NoError(t, err)
+	require.Equal(t, want, delta)
+	require.NoError(t, account.RemoveViewInputsAboveForTest(4))
+	_, err = SupplyInvariantDelta(5)
+	require.ErrorIs(t, err, account.ErrNoViewInputs)
+	target, _, err := consistentRewindTarget(5)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), target)
 }

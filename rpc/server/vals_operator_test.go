@@ -15,22 +15,20 @@ import (
 // whichever staker the map hands out last. The explorer matches block
 // producers to validators by this address.
 func TestVALSNamesTheOperatorConsensusSelects(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: make(map[[common.AddressLength]byte]account.StakingAccount),
-		}
-	}
+	account.ResetStakingForTest()
 	big, small := [common.AddressLength]byte{0xB1}, [common.AddressLength]byte{0x51}
 	for k := 0; k < 30; k++ { // map order varies: try many small operational stakers
 		small[1] = byte(k)
-		account.StakingAccounts[7].AllStakingAccounts[small] = account.StakingAccount{
-			Address: small, StakedBalance: 1_000_000_000, OperationalAccount: true, OperationalSince: 1,
-		}
+		account.SetStakingEntryForTest(7, account.StakingEntry{
+			Staker: small, Stake: 1_000_000_000, Operational: true, OperationalSince: 1,
+		})
 	}
-	account.StakingAccounts[7].AllStakingAccounts[big] = account.StakingAccount{
-		Address: big, StakedBalance: common.MinStakingForNode, OperationalAccount: true, OperationalSince: 1,
-	}
+	account.SetStakingEntryForTest(7, account.StakingEntry{
+		Staker: big, Stake: common.MinStakingForNode, Operational: true, OperationalSince: 1,
+	})
 	account.RecordOperatorCandidate(7, 0)
 	resp := callVALS(t)
 	if len(resp.Validators) != 1 || resp.Validators[0].OperatorAddress != hex.EncodeToString(big[:]) {
@@ -43,9 +41,9 @@ func TestVALSNamesTheOperatorConsensusSelects(t *testing.T) {
 	// A larger operational stake is recorded: VALS keeps the operator and
 	// appends the operator to be and the height it takes effect.
 	bigger := [common.AddressLength]byte{0xB2}
-	account.StakingAccounts[7].AllStakingAccounts[bigger] = account.StakingAccount{
-		Address: bigger, StakedBalance: 2 * common.MinStakingForNode, OperationalAccount: true, OperationalSince: 2,
-	}
+	account.SetStakingEntryForTest(7, account.StakingEntry{
+		Staker: bigger, Stake: 2 * common.MinStakingForNode, Operational: true, OperationalSince: 2,
+	})
 	account.RecordOperatorCandidate(7, 50)
 	resp = callVALS(t)
 	v := resp.Validators[0]

@@ -36,14 +36,14 @@ func TestMultiSignSettlementDoesNotMutateSignerList(t *testing.T) {
 	b.ByteValue[0] = 4
 	c.ByteValue[0] = 5
 
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address:         owner.ByteValue,
 		Balance:         1_000_000,
 		MultiSignNumber: 3,
 		MultiSignAddresses: [][common.AddressLength]byte{
 			a.ByteValue, b.ByteValue, c.ByteValue,
 		},
-	}
+	})
 
 	var mainHash common.Hash
 	mainBytes := make([]byte, common.HashLength)
@@ -88,7 +88,8 @@ func TestMultiSignSettlementDoesNotMutateSignerList(t *testing.T) {
 		t.Fatalf("settlement returned an error: %v", err)
 	}
 
-	acc, ok := account.GetAccountByAddressBytes(owner.GetBytes())
+	acc := account.GetAccount(owner.ByteValue, 0)
+	ok := account.AccountStored(owner.ByteValue)
 	if !ok {
 		t.Fatal("owner account vanished")
 	}

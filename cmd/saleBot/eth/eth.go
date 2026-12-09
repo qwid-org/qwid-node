@@ -5,12 +5,15 @@
 package eth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -81,6 +84,54 @@ func NewContract(backend Backend, address ethcommon.Address, auth *bind.Transact
 		return nil, err
 	}
 	return &Contract{backend: backend, sale: sale, auth: auth, Timeout: 5 * time.Minute}, nil
+}
+
+// CheckCampaign ties the bot's signing wallet and network to this deployment
+// before it signs any native deliveries, including after a store restore.
+func CheckCampaign(ctx context.Context, backend Backend, sale *QwidSale, addr ethcommon.Address, tag [32]byte, hot [20]byte) error {
+	opts := &bind.CallOpts{Context: ctx}
+	withdrawal, err := sale.WITHDRAWALPERIOD(opts)
+	if err != nil {
+		return err
+	}
+	cutoff, err := sale.REFUNDTIMEOUT(opts)
+	if err != nil {
+		return err
+	}
+	if withdrawal.Cmp(big.NewInt(14*86400)) != 0 || cutoff.Cmp(big.NewInt(15*86400)) != 0 {
+		return errors.New("unsupported withdrawal or delivery window")
+	}
+	bridge, err := sale.DeliveryBridge(opts)
+	if err != nil {
+		return err
+	}
+	spec, err := abi.JSON(strings.NewReader(`[{"type":"function","name":"saleContract","outputs":[{"type":"address"}]},{"type":"function","name":"qwidChainTag","outputs":[{"type":"bytes32"}]},{"type":"function","name":"deliveryAccount","outputs":[{"type":"bytes20"}]}]`))
+	if err != nil {
+		return err
+	}
+	reader := bind.NewBoundContract(bridge, spec, backend, nil, nil)
+	for _, v := range []struct {
+		name string
+		want []byte
+	}{{"saleContract", addr.Bytes()}, {"qwidChainTag", tag[:]}, {"deliveryAccount", hot[:]}} {
+		var out []interface{}
+		if err := reader.Call(opts, &out, v.name); err != nil {
+			return fmt.Errorf("%s: %w", v.name, err)
+		}
+		var raw []byte
+		switch value := out[0].(type) {
+		case ethcommon.Address:
+			raw = value.Bytes()
+		case [20]byte:
+			raw = value[:]
+		case [32]byte:
+			raw = value[:]
+		}
+		if !bytes.Equal(raw, v.want) {
+			return fmt.Errorf("delivery bridge %s mismatch", v.name)
+		}
+	}
+	return nil
 }
 
 func (c *Contract) ctx() (context.Context, context.CancelFunc) {

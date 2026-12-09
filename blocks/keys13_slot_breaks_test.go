@@ -27,15 +27,17 @@ func liveCfg(t *testing.T) (primary, spare []byte) {
 // arriving paused as a replacement must.
 func replacementSpare(t *testing.T) []byte {
 	t.Helper()
-	if common.SigName() == "Falcon-1024" || common.SigName2() == "Falcon-1024" {
-		t.Skip("the test network already runs Falcon-1024")
+	if common.SigName() == "Falcon-padded-1024" || common.SigName2() == "Falcon-padded-1024" {
+		t.Skip("the test network already runs Falcon-padded-1024")
 	}
-	return falcon1024(t, true)
+	return falconPadded1024(t, true)
 }
 
 // replaceSpareAt applies the maintenance of a block at height that replaces
 // the spare while the primary stays live.
 func replaceSpareAt(t *testing.T, height int64) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	primary, spare := liveCfg(t)
 	applyRecoveryMaintenance(blockWithEnc(height, primary, replacementSpare(t)), blockWithEnc(height-1, primary, spare))
@@ -72,7 +74,7 @@ func TestPrimaryVouchedKeySurvivesASpareReplacement(t *testing.T) {
 	v := registeredStageBKey(t)
 	fund(v.addr)
 	key := rekeyed(t, v, true)
-	if got := pubkeys.VoucherSlots(key.addr.GetBytes()); got != pubkeys.Slot1 {
+	if got := mustRead(pubkeys.VoucherSlots(key.addr.GetBytes())); got != pubkeys.Slot1 {
 		t.Fatalf("voucher slot %d recorded for a primary-signed registration, want 1", got)
 	}
 	replaceSpareAt(t, 101)
@@ -86,7 +88,7 @@ func TestSpareVouchedKeyIsVoidedByASpareReplacement(t *testing.T) {
 	v := registeredStageBKey(t)
 	fund(v.addr)
 	key := rekeyed(t, v, false)
-	if got := pubkeys.VoucherSlots(key.addr.GetBytes()); got != pubkeys.Slot2 {
+	if got := mustRead(pubkeys.VoucherSlots(key.addr.GetBytes())); got != pubkeys.Slot2 {
 		t.Fatalf("voucher slot %d recorded for a spare-signed registration, want 2", got)
 	}
 	replaceSpareAt(t, 101)
@@ -121,6 +123,8 @@ func TestPauseVoidsOnlyPrimaryVouchedKeys(t *testing.T) {
 }
 
 func TestUnreadableConfigBreaksBothSlots(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	v := registeredStageBKey(t)
 	fund(v.addr)
@@ -148,9 +152,9 @@ func TestBrokenSlotsOfEachChange(t *testing.T) {
 		want        byte
 	}{
 		{"pause of the live primary", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, true), mayo5(t)), pubkeys.Slot1},
-		{"replacement of the spare", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, false), falcon1024(t, true)), pubkeys.Slot2},
-		{"replacement of a paused primary", blockWithEnc(1, falcon512(t, true), mayo5(t)), blockWithEnc(2, falcon1024(t, true), mayo5(t)), 0},
-		{"un-pause", blockWithEnc(1, falcon1024(t, true), mayo5(t)), blockWithEnc(2, falcon1024(t, false), mayo5(t)), 0},
+		{"replacement of the spare", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, false), falconPadded1024(t, true)), pubkeys.Slot2},
+		{"replacement of a paused primary", blockWithEnc(1, falcon512(t, true), mayo5(t)), blockWithEnc(2, falconPadded1024(t, true), mayo5(t)), 0},
+		{"un-pause", blockWithEnc(1, falconPadded1024(t, true), mayo5(t)), blockWithEnc(2, falconPadded1024(t, false), mayo5(t)), 0},
 		{"no change", blockWithEnc(1, falcon512(t, false), mayo5(t)), blockWithEnc(2, falcon512(t, false), mayo5(t)), 0},
 	}
 	for _, c := range cases {
@@ -167,9 +171,9 @@ func TestVouchedCommittedSpareIsVoidable(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	fund(owner.addr)
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 
 	primary, spareCfg := liveCfg(t)
 	parent := blockWithEnc(99, primary, spareCfg)
@@ -232,10 +236,10 @@ func TestRewindBelowARegistrationAndItsRevivalLeavesNothing(t *testing.T) {
 			if _, err := pubkeys.LoadPubKey(key.addr.GetBytes()); err == nil {
 				t.Fatal("the key record outlived the rewind of its registration")
 			}
-			if pubkeys.IsRegisteredUnder(v.addr, key.addr) {
+			if mustRead(pubkeys.IsRegisteredUnder(v.addr, key.addr)) {
 				t.Fatal("the list entry outlived the rewind of its registration")
 			}
-			if rec := pubkeys.RegistrationRecord(key.addr); rec != nil {
+			if rec := mustRead(pubkeys.RegistrationRecord(key.addr)); rec != nil {
 				t.Fatalf("an orphan registration record %x outlived the rewind", rec)
 			}
 			if !bytes.Equal(secondaryAsOf(t, v.addr, pubkeys.NoHeightLimit), v.spare.pub) {

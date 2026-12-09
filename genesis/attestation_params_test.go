@@ -24,7 +24,7 @@ func TestValidateAttestationParams(t *testing.T) {
 	if err := validateAttestationParams(Genesis{}); err != nil {
 		t.Fatalf("a genesis without attestations was refused: %v", err)
 	}
-	ok := Genesis{AttestationSlots: 127, AttestationProducerPerMille: 900, AttestationBonusDenominator: 254, MinStakingForAttester: 1_000_000_000}
+	ok := Genesis{AttestationSlots: 127, AttestationProducerPerMille: 900, MinStakingForAttester: 1_000_000_000}
 	if err := validateAttestationParams(ok); err != nil {
 		t.Fatalf("the spec's parameters were refused: %v", err)
 	}
@@ -33,7 +33,6 @@ func TestValidateAttestationParams(t *testing.T) {
 		"negative slots":           func(g *Genesis) { g.AttestationSlots = -1 },
 		"producer share over 1000": func(g *Genesis) { g.AttestationProducerPerMille = 1001 },
 		"no producer share":        func(g *Genesis) { g.AttestationProducerPerMille = 0 },
-		"zero denominator":         func(g *Genesis) { g.AttestationBonusDenominator = 0 },
 		"zero attester minimum":    func(g *Genesis) { g.MinStakingForAttester = 0 },
 	} {
 		g := ok
@@ -45,14 +44,14 @@ func TestValidateAttestationParams(t *testing.T) {
 }
 
 func TestApplyAttestationParams(t *testing.T) {
-	saved := [4]int64{common.AttestationSlots, common.AttestationProducerPerMille, common.AttestationBonusDenominator, common.MinStakingForAttester}
+	saved := [3]int64{common.AttestationSlots, common.AttestationProducerPerMille, common.MinStakingForAttester}
 	t.Cleanup(func() {
-		common.AttestationSlots, common.AttestationProducerPerMille, common.AttestationBonusDenominator, common.MinStakingForAttester =
-			saved[0], saved[1], saved[2], saved[3]
+		common.AttestationSlots, common.AttestationProducerPerMille, common.MinStakingForAttester =
+			saved[0], saved[1], saved[2]
 	})
-	applyAttestationParams(Genesis{AttestationSlots: 100, AttestationProducerPerMille: 800, AttestationBonusDenominator: 50, MinStakingForAttester: 7})
+	applyAttestationParams(Genesis{AttestationSlots: 100, AttestationProducerPerMille: 800, MinStakingForAttester: 7})
 	if common.AttestationSlots != 100 || common.AttestationProducerPerMille != 800 ||
-		common.AttestationBonusDenominator != 50 || common.MinStakingForAttester != 7 {
+		common.MinStakingForAttester != 7 {
 		t.Fatal("the genesis attestation parameters were not applied")
 	}
 	applyAttestationParams(Genesis{})

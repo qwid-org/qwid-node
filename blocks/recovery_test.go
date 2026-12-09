@@ -14,7 +14,7 @@ import (
 
 func rootNow(t *testing.T) common.Hash {
 	t.Helper()
-	h, err := ComputeStateRoot(4)
+	h, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,23 +22,26 @@ func rootNow(t *testing.T) common.Hash {
 }
 
 func TestStateRootCoversRecoveryState(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
+	withBalanceTestDB(t)
+	InitStateDB()
 	a := testAddress(0x31)
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		a.ByteValue: {Address: a.ByteValue, Balance: 1},
-	}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 1})
 	r0 := rootNow(t)
 
-	acc := account.Accounts.AllAccounts[a.ByteValue]
+	acc := account.GetAccount(a.ByteValue, 0)
 	acc.RecoveryPendingCommit[0] = 1
-	account.Accounts.AllAccounts[a.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	r1 := rootNow(t)
 	if r1 == r0 {
 		t.Fatal("pending recovery commitment not in the state root")
 	}
 
-	acc = account.Accounts.AllAccounts[a.ByteValue]
+	acc = account.GetAccount(a.ByteValue, 0)
 	acc.SparePendingCommit[0] = 1
-	account.Accounts.AllAccounts[a.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	r2 := rootNow(t)
 	if r2 == r1 {
 		t.Fatal("pending spare commitment not in the state root")
@@ -75,9 +78,20 @@ type recoveryFixture struct {
 	next   common.Address
 }
 
+// Use a chain long enough to contain even an expired bind.
+func setRecoveryFixtureHeight(t *testing.T) {
+	t.Helper()
+	prev := common.GetHeight()
+	if prev < common.RecoveryBindExpiryBlocks+1 {
+		common.SetHeight(common.RecoveryBindExpiryBlocks + 1)
+		t.Cleanup(func() { common.SetHeight(prev) })
+	}
+}
+
 // newRecoveryFixture: a funded identity holding both keys, whose active
 // recovery commitment opens with recoverySecret(1).
 func newRecoveryFixture(t *testing.T) recoveryFixture {
+	setRecoveryFixtureHeight(t)
 	t.Helper()
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
@@ -87,15 +101,17 @@ func newRecoveryFixture(t *testing.T) recoveryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.RecoveryCommit = c.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	return f
 }
 
 // bindFor records a bind of secret for newKey, `age` blocks old at the height
 // the next block is judged at.
 func (f recoveryFixture) bindFor(t *testing.T, secret []byte, newKey common.Address, age int64) bool {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	tag, _ := common.RecoveryTag(secret)
 	payload, _ := common.RecoveryPayload(f.owner.addr, newKey, f.next, secret)
@@ -159,6 +175,8 @@ func TestRevealRejectsExpiredBind(t *testing.T) {
 // revealed for RecoveryBindDelayBlocks, and the owner's reveal, whose bind
 // already matured, consumes the commitment first.
 func TestMempoolCopyOfSecretCannotRedirectTheReveal(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	attacker := freshPrimaryKey(t)
@@ -173,7 +191,7 @@ func TestMempoolCopyOfSecretCannotRedirectTheReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	// However long the attacker waits now, the secret opens nothing.
-	acc := account.Accounts.AllAccounts[f.owner.addr.ByteValue]
+	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 	if c, _ := common.RecoveryCommitment(f.secret); acc.EffectiveRecoveryCommit(1<<40) == c.ByteValue {
 		t.Fatal("the owner's reveal left the revealed commitment in force")
 	}
@@ -241,6 +259,8 @@ func TestBindShape(t *testing.T) {
 // address commits to - applies at once, the recovery commitment matures like
 // any change (stage 2B), and neither address gets an account of its own.
 func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	o := newOpeningIdentity(t)
 	c, _ := common.RecoveryCommitment(recoverySecret(5))
 	reg := o.opening(t, o.k1, true, o.k2.addr, &c, 31)
@@ -248,12 +268,12 @@ func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
 	if err := ProcessTransaction(reg, 100, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.SpareCommit != o.k2.addr.ByteValue || acc.RecoveryPendingCommit != c.ByteValue || acc.RecoveryPendingHeight != 100 {
 		t.Fatalf("opening commitments not applied: spare %x recovery pending %x at %d", acc.SpareCommit, acc.RecoveryPendingCommit, acc.RecoveryPendingHeight)
 	}
 	for _, a := range []common.Address{o.k2.addr, c} {
-		if _, exists := account.GetAccountByAddressBytes(a.GetBytes()); exists {
+		if account.AccountStored(a.ByteValue) {
 			t.Fatalf("an account was created for %s", a.GetHex())
 		}
 	}
@@ -265,6 +285,8 @@ func TestOpeningCommitmentsApplyWithoutCreatingAccounts(t *testing.T) {
 // Binds of one tag with different payloads sit side by side (P-03); repeating
 // a bind keeps the first, so its age cannot be reset.
 func TestBindApplyKeepsEachPayloadsFirst(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	payer := registeredStageBKey(t)
 	fund(payer.addr)
 	id := testAddress(0x77)
@@ -295,13 +317,15 @@ func TestBindApplyKeepsEachPayloadsFirst(t *testing.T) {
 }
 
 func TestRevealConsumesCommitmentAndBind(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := f.reveal(t, f.secret, f.newKey, f.newKey)
 	if err := ProcessTransaction(tx, common.GetHeight()+1, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(f.owner.addr.GetBytes())
+	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 	if acc.RecoveryCommit != f.next.ByteValue {
 		t.Fatal("reveal did not install the next commitment")
 	}
@@ -313,11 +337,13 @@ func TestRevealConsumesCommitmentAndBind(t *testing.T) {
 }
 
 func TestRevealFailsIfCommitmentChangedFirst(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := f.reveal(t, f.secret, f.newKey, f.newKey)
 	other, _ := common.RecoveryCommitment(recoverySecret(9))
-	if err := account.ConsumeAccountRecoveryCommit(f.owner.addr.ByteValue, other.ByteValue); err != nil {
+	if err := account.ConsumeAccountRecoveryCommit(f.owner.addr.ByteValue, other.ByteValue, common.GetHeight()+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := ProcessTransaction(tx, common.GetHeight()+1, 0); err == nil {
@@ -341,6 +367,8 @@ func TestRecoveryTransactionsAreNotContractCalls(t *testing.T) {
 // the live spare right after a break would be voided again by the very
 // changes that follow it (replace, un-pause), which can come blocks apart.
 func TestMaintenanceVoidsPendingOnlyOnBreakage(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	mlDSA44 := encCfg(t, "ML-DSA-44", 1312, 2560, 2420, true)
@@ -351,17 +379,16 @@ func TestMaintenanceVoidsPendingOnlyOnBreakage(t *testing.T) {
 	}{
 		{"no change", [2][]byte{falcon512(t, false), mayo5(t)}, [2][]byte{falcon512(t, false), mayo5(t)}, false},
 		{"primary paused", [2][]byte{falcon512(t, false), mayo5(t)}, [2][]byte{falcon512(t, true), mayo5(t)}, true},
-		{"paused primary replaced", [2][]byte{falcon512(t, true), mayo5(t)}, [2][]byte{falcon1024(t, true), mayo5(t)}, false},
-		{"primary un-paused", [2][]byte{falcon1024(t, true), mayo5(t)}, [2][]byte{falcon1024(t, false), mayo5(t)}, false},
+		{"paused primary replaced", [2][]byte{falcon512(t, true), mayo5(t)}, [2][]byte{falconPadded1024(t, true), mayo5(t)}, false},
+		{"primary un-paused", [2][]byte{falconPadded1024(t, true), mayo5(t)}, [2][]byte{falconPadded1024(t, false), mayo5(t)}, false},
 		{"spare replaced", [2][]byte{falcon512(t, false), mayo5(t)}, [2][]byte{falcon512(t, false), mlDSA44}, true},
 	}
 	for _, c := range cases {
 		a := testAddress(0x51)
-		account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-			a.ByteValue: {Address: a.ByteValue, RecoveryPendingCommit: [common.AddressLength]byte{1}, RecoveryPendingHeight: 100},
-		}}
+		account.ResetStateForTest()
+		account.SetAccountForTest(account.Account{Address: a.ByteValue, RecoveryPendingCommit: [common.AddressLength]byte{1}, RecoveryPendingHeight: 100})
 		applyRecoveryMaintenance(blockWithEnc(101, c.next[0], c.next[1]), blockWithEnc(100, c.parent[0], c.parent[1]))
-		voided := account.Accounts.AllAccounts[a.ByteValue].RecoveryPendingCommit == ([common.AddressLength]byte{})
+		voided := account.GetAccount(a.ByteValue, 0).RecoveryPendingCommit == ([common.AddressLength]byte{})
 		if voided != c.voids {
 			t.Errorf("%s: voided=%v, want %v", c.name, voided, c.voids)
 		}
@@ -391,13 +418,13 @@ func commitmentRegistration(t *testing.T, owner stageBKey, spare common.Address,
 
 func withAccountPolicy(t *testing.T, a common.Address, delay int64, signers ...common.Address) {
 	t.Helper()
-	acc := account.Accounts.AllAccounts[a.ByteValue]
+	acc := account.GetAccount(a.ByteValue, 0)
 	acc.TransactionDelay = delay
 	for _, s := range signers {
 		acc.MultiSignAddresses = append(acc.MultiSignAddresses, s.ByteValue)
 	}
 	acc.MultiSignNumber = uint8(len(signers))
-	account.Accounts.AllAccounts[a.ByteValue] = acc
+	account.SetAccountForTest(acc)
 }
 
 func freshPolicyPools(t *testing.T) {
@@ -410,11 +437,13 @@ func freshPolicyPools(t *testing.T) {
 
 // spareCommitAt is the spare commitment in force for a at height h.
 func spareCommitAt(a common.Address, h int64) [common.AddressLength]byte {
-	acc, _ := account.GetAccountByAddressBytes(a.GetBytes())
+	acc := account.GetAccount(a.ByteValue, 0)
 	return acc.EffectiveSpareCommit(h)
 }
 
 func TestEscrowCommitmentAppliesWhenTheDelayEnds(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -442,7 +471,7 @@ func TestEscrowCommitmentAppliesWhenTheDelayEnds(t *testing.T) {
 	if p := spareCommitAt(owner.addr, 110+common.RecoveryCommitMaturityBlocks); p != c.ByteValue {
 		t.Fatalf("the settled commitment is %x, want it to mature counting from 110", p)
 	}
-	if _, exists := account.GetAccountByAddressBytes(c.GetBytes()); exists {
+	if account.AccountStored(c.ByteValue) {
 		t.Fatal("settlement created an account for the commitment address")
 	}
 }
@@ -450,6 +479,8 @@ func TestEscrowCommitmentAppliesWhenTheDelayEnds(t *testing.T) {
 // Cancelling the escrow entry (what validateEscrowCancellation authorises
 // removes it from the pool) must leave the commitment unchanged.
 func TestCancelledEscrowCommitmentNeverApplies(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -467,6 +498,8 @@ func TestCancelledEscrowCommitmentNeverApplies(t *testing.T) {
 }
 
 func TestMultiSignCommitmentNeedsItsApprovals(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	signer := testAddress(0x61)
 	fund(owner.addr, signer)
@@ -515,9 +548,9 @@ func TestSpareCommitmentReplacesTheSecondKey(t *testing.T) {
 		t.Fatal("an account with one key and no spare commitment sent a transfer")
 	}
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	if !verifyNow(transfer) {
 		t.Fatal("an account with a key and a spare commitment could not send")
 	}
@@ -530,9 +563,9 @@ func TestCommittedSpareRegistersItselfUnderPause(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	fund(owner.addr)
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 
 	reveal := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false)
 	if !reveal.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
@@ -562,6 +595,7 @@ type addressOpening struct {
 }
 
 func newAddressOpening(t *testing.T) addressOpening {
+	setRecoveryFixtureHeight(t)
 	t.Helper()
 	registeredStageBKey(t) // fresh registry; its own key plays no part
 	// The reveal is for addresses of keys of schemes the chain retired (final
@@ -576,9 +610,11 @@ func newAddressOpening(t *testing.T) addressOpening {
 	return o
 }
 
-// retiredTestScheme stands for a scheme the chain used and replaced: plain
-// Falcon-512, which the defaults (Falcon-padded-512, MAYO-2) do not use.
-const retiredTestScheme = "Falcon-512"
+// retiredTestScheme stands for a scheme the chain used and replaced:
+// Falcon-padded-1024, which the defaults (Falcon-padded-512, MAYO-2) do not
+// use - a fixed-length scheme, as every scheme the chain can retire is (stage
+// 3E section 5; plain Falcon-512 was never in force).
+const retiredTestScheme = "Falcon-padded-1024"
 
 // retiredKey is a fresh key of retiredTestScheme.
 func retiredKey(t *testing.T) stageBKey {
@@ -614,6 +650,8 @@ func (o addressOpening) oldSignature(t *testing.T, signer stageBKey) []byte {
 }
 
 func (o addressOpening) bind(t *testing.T, oldPub []byte, newKey common.Address, age int64) bool {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	tag, _ := common.RecoveryTag(oldPub)
 	payload, _ := common.AddressOpenPayload(o.id, newKey, o.next, o.spare, oldPub)
@@ -646,6 +684,8 @@ func (o addressOpening) revealWith(t *testing.T, old stageBKey, partner common.A
 }
 
 func TestAddressRevealOpensAnUnregisteredAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	o := newAddressOpening(t)
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	tx := o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)
@@ -655,7 +695,7 @@ func TestAddressRevealOpensAnUnregisteredAccount(t *testing.T) {
 	if err := ProcessTransaction(tx, common.GetHeight()+1, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(o.id.GetBytes())
+	acc := account.GetAccount(o.id.ByteValue, 0)
 	if acc.RecoveryCommit != o.next.ByteValue || acc.SpareCommit != o.spare.ByteValue {
 		t.Fatal("the opening did not install the account's commitments")
 	}
@@ -739,7 +779,7 @@ func TestAddressRevealNeedsTheKeyBehindTheAddress(t *testing.T) {
 // commitments, never by revealing its address key again.
 func TestAddressRevealOnlyForAccountsWithoutKeys(t *testing.T) {
 	o := newAddressOpening(t)
-	registerKey(t, enclosed(t, o.old, o.id, true))
+	registerKey(t, enclosed(t, o.partner, o.id, false))
 	o.bind(t, o.old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)
 	if verifyNow(o.reveal(t, o.old, o.oldSignature(t, o.old), o.newKey)) {
 		t.Fatal("an account with a registered key was opened by address")
@@ -784,6 +824,8 @@ func TestAddressRevealIsNotBlockedByAnEarlierBind(t *testing.T) {
 // forger of the not-yet-paused scheme would otherwise plant its own
 // commitments in force, where the break's voiding cannot reach them.
 func TestFirstCommitmentsOfAPublishedKeyMature(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t) // keys registered at height 0
 	fund(owner.addr)
 	spare := secondaryKey(t)
@@ -792,7 +834,7 @@ func TestFirstCommitmentsOfAPublishedKeyMature(t *testing.T) {
 	if err := ProcessTransaction(reg, 100, 0); err != nil {
 		t.Fatal(err)
 	}
-	acc, _ := account.GetAccountByAddressBytes(owner.addr.GetBytes())
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	var zero [common.AddressLength]byte
 	if acc.EffectiveSpareCommit(100) != zero || acc.EffectiveRecoveryCommit(100) != zero {
 		t.Fatal("commitments of an identity with a published key applied at once")
@@ -801,10 +843,8 @@ func TestFirstCommitmentsOfAPublishedKeyMature(t *testing.T) {
 	if acc.EffectiveSpareCommit(at) != spare.addr.ByteValue || acc.EffectiveRecoveryCommit(at) != c.ByteValue {
 		t.Fatal("the commitments did not mature")
 	}
-	if n := account.VoidPendingRecoveryCommits(101); n != 1 {
-		t.Fatalf("a scheme break voided %d accounts' commitments, want 1", n)
-	}
-	acc, _ = account.GetAccountByAddressBytes(owner.addr.GetBytes())
+	account.RecordSchemeBreak(101)
+	acc = account.GetAccount(owner.addr.ByteValue, 0)
 	if acc.HasCommitments() {
 		t.Fatal("commitments set before a scheme break survived it")
 	}
@@ -829,11 +869,13 @@ func bindTx(t *testing.T, payer stageBKey, identity common.Address, tag, payload
 // bind that carries ITS payload, and a payload made without the secret matches
 // no reveal at all.
 func TestFrontRunBindDoesNotBlockTheReveal(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
-	acc := account.Accounts.AllAccounts[f.owner.addr.ByteValue]
+	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 	payer := registeredStageBKey(t)
-	account.Accounts.AllAccounts[payer.addr.ByteValue] = account.Account{Address: payer.addr.ByteValue, Balance: 1_000_000_000}
-	account.Accounts.AllAccounts[f.owner.addr.ByteValue] = acc
+	account.SetAccountForTest(account.Account{Address: payer.addr.ByteValue, Balance: 1_000_000_000})
+	account.SetAccountForTest(acc)
 
 	tag, _ := common.RecoveryTag(f.secret)
 	payload, _ := common.RecoveryPayload(f.owner.addr, f.newKey.addr, f.next, f.secret)
@@ -856,6 +898,8 @@ func TestFrontRunBindDoesNotBlockTheReveal(t *testing.T) {
 // signed with the scheme a break has just exposed. The break voids it too -
 // it used to settle afterwards and mature a week later.
 func TestBreakVoidsCommitmentHeldInEscrow(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -878,6 +922,8 @@ func TestBreakVoidsCommitmentHeldInEscrow(t *testing.T) {
 // Rewinding the break puts the held change back: the pools are consensus
 // state and return to the rewind target with everything else (F3-07).
 func TestRewindRestoresCommitmentVoidedInEscrow(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -895,6 +941,8 @@ func TestRewindRestoresCommitmentVoidedInEscrow(t *testing.T) {
 }
 
 func TestBreakVoidsCommitmentAwaitingApprovals(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	signer := testAddress(0x61)
 	fund(owner.addr, signer)
@@ -913,6 +961,8 @@ func TestBreakVoidsCommitmentAwaitingApprovals(t *testing.T) {
 
 // Held transfers are not commitments: the break leaves them alone.
 func TestBreakKeepsHeldTransfers(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := registeredStageBKey(t)
 	fund(owner.addr)
 	freshPolicyPools(t)
@@ -990,6 +1040,8 @@ func openingWithScheme(t *testing.T, scheme string) transactionsDefinition.Trans
 // scheme used to be whatever liboqs scheme the revealer named. Only schemes
 // this chain has used count: the two in force and the ones it retired.
 func TestAddressRevealOnlyWithASchemeTheChainUsed(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	const foreign = "ML-DSA-44"
 	if verifyNow(openingWithScheme(t, foreign)) {

@@ -45,6 +45,8 @@ func TestEmptyBalanceReturnIsAnError(t *testing.T) {
 // skipped, their fees paid, pools and balances unchanged; the block applies,
 // and applying it again after a rewind gives the same state root.
 func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	op := registeredStageBKey(t) // opens the test database
 	x := anotherRegisteredKey(t)
@@ -58,7 +60,6 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	const p = int64(100_000)
 	initTestAccounts()
 	initTestStaking()
-	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{}
 
 	// Two registered tokens in the parent's EVM state. Both accept empty
 	// calldata (the token call of an order that moves no tokens), so an order
@@ -75,37 +76,31 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	State.ResetTransient()
 	StateMutex.Unlock()
 	for _, tok := range []common.Address{reverting, empty} {
-		account.SetDexAccountByAddressBytes(tok.GetBytes(), account.DexAccount{
-			TokenAddress: tok,
-			Balances:     map[[common.AddressLength]byte]account.CoinTokenDetails{},
-		})
+		account.SetPool(tok.ByteValue, account.Pool{CoinPool: 3000, TokenPool: 3000, TotalShares: 3000})
+		account.SetShares(tok.ByteValue, x.addr.ByteValue, 2000)
 	}
 	dex := common.GetDexAccountAddress()
 	setBalance(dex, 2_000_000_000)
 	setBalance(x.addr, 1_000_000_000_000)
-	if err := account.Stake(op.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(op.addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
 
-	staked, rewarded := GetSupplyInStakedAccounts()
+	totals := account.Totals()
 	parent := parentAt(t, p-1)
-	parent.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	parent.BaseBlock.BaseHeader.Difficulty = 1
+	parent.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
+	parent.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
 	parent.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
 	parent.BaseBlock.PriceOracleData, parent.BaseBlock.RandOracleData = []byte{}, []byte{}
 	var err error
 	if parent.BlockHash, err = parent.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := parent.StoreBlock(); err != nil {
+	storeWithAnchors(t, &parent)
+	if err := PersistState(p - 1); err != nil {
 		t.Fatal(err)
-	}
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, PersistEVMState} {
-		if err := store(p - 1); err != nil {
-			t.Fatal(err)
-		}
 	}
 
 	order := func(token common.Address, nonce int64) transactionsDefinition.Transaction {
@@ -130,13 +125,8 @@ func TestDexOrderWithFailedBalanceViewSkippedInRealBlock(t *testing.T) {
 	}
 	before := balanceOf(t, x.addr)
 	dexBefore := balanceOf(t, dex)
-	// Copied: a DexAccount's Balances map is shared with the live state.
-	type pool struct{ coin, token, price, providers int64 }
-	poolOf := func(tok common.Address) pool {
-		a := account.GetDexAccountByAddressBytes(tok.GetBytes())
-		return pool{a.CoinPool, a.TokenPool, a.TokenPrice, int64(len(a.Balances))}
-	}
-	poolsBefore := map[common.Address]pool{}
+	poolOf := func(tok common.Address) account.Pool { return account.GetPool(tok.ByteValue) }
+	poolsBefore := map[common.Address]account.Pool{}
 	for _, tok := range []common.Address{reverting, empty} {
 		poolsBefore[tok] = poolOf(tok)
 	}

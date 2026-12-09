@@ -12,11 +12,11 @@ import (
 // opSelfdestruct performs (credit beneficiary, debit contract) and asserts total
 // supply is unchanged and the contract balance is zeroed.
 func TestSelfdestructConservesSupply(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 	InitStateDB()
 
 	var contract, beneficiary common.Address
@@ -24,7 +24,7 @@ func TestSelfdestructConservesSupply(t *testing.T) {
 	beneficiary.ByteValue[0] = 0x31
 	account.SetBalance(contract.ByteValue, 700)
 	account.SetBalance(beneficiary.ByteValue, 100)
-	before := GetSupplyInAccounts()
+	before := account.Totals().Balances
 
 	// The exact sequence opSelfdestruct performs (fixed: re-read balance
 	// after the credit so the debit zeroes the contract in both the
@@ -39,7 +39,7 @@ func TestSelfdestructConservesSupply(t *testing.T) {
 	if account.GetBalance(contract.ByteValue) != 0 {
 		t.Fatalf("contract balance not zeroed: %d", account.GetBalance(contract.ByteValue))
 	}
-	if after := GetSupplyInAccounts(); after != before {
+	if after := account.Totals().Balances; after != before {
 		t.Fatalf("supply changed: before=%d after=%d", before, after)
 	}
 }

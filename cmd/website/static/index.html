@@ -170,7 +170,7 @@
                     <label>Password</label>
                     <input type="password" id="auth-password" placeholder="Enter password" autocomplete="current-password">
                 </div>
-                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 test QWD.</p>
+                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 test QWD in a demo wallet whose keys this service holds. Transfer your bonus to your own QWID testnet wallet using Send. Leave enough for the network fee.</p>
                 <div class="login-btns">
                     <button class="btn-primary" onclick="login()">Login</button>
                     <button class="btn-secondary" onclick="register()">Register</button>
@@ -230,6 +230,7 @@
                     <div class="balance-display">
                         <div class="balance-amount" id="dash-balance">0.00</div>
                         <div class="balance-label">QWD Balance</div>
+                        <p><strong>Move your welcome QWD to your own wallet.</strong> This service holds the keys to this demo wallet. Use Send to transfer your welcome funds to a QWID testnet address whose keys you control. Leave enough for the network fee.</p>
                     </div>
                 </div>
                 <div class="stats-grid">
@@ -301,7 +302,8 @@
                     <h3>Register key</h3>
                     <div id="regkey-alert"></div>
                     <p>A public key travels only in a key registration. Your account is opened automatically before your first transaction; use this to open it now, or to register your second key so it can sign. Fee only.</p>
-                    <button class="btn-primary" onclick="registerKey()">Register key</button>
+                    <button class="btn-primary" onclick="registerKey('/api/register-key')">Register key</button>
+                    <button class="btn-primary" onclick="registerKey('/api/set-recovery-commitment')">Set recovery commitment</button>
                 </div>
             </div>
 
@@ -351,6 +353,9 @@
             <!-- History -->
             <div id="panel-history" class="panel">
                 <div class="card">
+                    <h3>Staking History</h3>
+                    <div id="staking-history"></div>
+                    <button id="older-staking" hidden>Older staking events</button>
                     <h3>Transaction History</h3>
                     <button class="btn-secondary" onclick="loadHistory()" style="margin-bottom:15px">Refresh</button>
                     <div id="history-loading" class="hidden">Loading...</div>
@@ -412,18 +417,21 @@
                     </div>
                     <div class="form-group">
                         <label>Operation</label>
-                        <select id="dex-liq-op">
+                        <select id="dex-liq-op" onchange="setLiquidityInputs(this.value)">
                             <option value="addLiquidity">Add Liquidity</option>
-                            <option value="withdrawToken">Withdraw Token</option>
-                            <option value="withdrawQWD">Withdraw QWD</option>
+                            <option value="withdrawShares">Withdraw Pool Shares</option>
                         </select>
                     </div>
+                    <div class="form-group" id="dex-share-fields" hidden>
+                        <label for="dex-shares">Pool shares or percentage to withdraw</label>
+                        <input type="text" id="dex-shares" placeholder="1000 or 25%">
+                    </div>
                     <div class="form-group">
-                        <label>Token Amount</label>
+                        <label for="dex-liq-token">Token amount (maximum for adding liquidity)</label>
                         <input type="number" id="dex-liq-token" placeholder="0.00" step="0.00000001" min="0">
                     </div>
                     <div class="form-group">
-                        <label>QWD Amount</label>
+                        <label for="dex-liq-qwd">QWD amount (maximum for adding liquidity)</label>
                         <input type="number" id="dex-liq-qwd" placeholder="0.00" step="0.00000001" min="0">
                     </div>
                     <button class="btn-primary" onclick="executeDex()">Execute</button>
@@ -472,12 +480,17 @@
             <div id="panel-buy" class="panel">
                 <div class="card">
                     <h3>Buy QWD</h3>
-                    <p class="balance-label">Pay with ETH or USDC from your own Ethereum wallet (for example MetaMask). USDT is not supported: pay with ETH or USDC only, and never send USDT or any other token to the sale contract directly. This website never holds your Ethereum keys. QWD arrive about 2 hours after the Foundation accepts your purchase. A purchase not accepted within 24 hours can be refunded to your wallet.</p>
+                    <p class="balance-label">Pay with ETH or USDC from your own Ethereum wallet (for example MetaMask). USDT is not supported: pay with ETH or USDC only, and never send USDT or any other token to the sale contract directly. This website never holds your Ethereum keys. Your payment stays in escrow for 14 days. During that time you can cancel for a full refund in the currency you paid. You pay Ethereum gas. The delivery window is the following 24 hours. If delivery has not been confirmed by the deadline, call refund with your purchase ID directly on Ethereum.</p>
                     <div id="sale-gate" class="balance-label"></div>
                     <div id="sale-alert"></div>
                     <div class="form-group">
-                        <label>QWD are sent to your QWID address</label>
-                        <div class="wallet-info" id="sale-qwid">-</div>
+                        <label for="sale-qwid">Your external QWID delivery address</label>
+                        <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
+                        <p>Use your own QWID wallet with both current keys. Connect your Ethereum wallet, then download the challenge. Check the addresses and sign locally within 10 minutes.</p>
+                        <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
+                        <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (replace 0 with your local wallet number).</p>
+                        <label for="sale-proof">Choose the public qwid-sale-proof.json created by the signer. Keep your wallet file and recovery phrase private.</label>
+                        <input id="sale-proof" type="file" accept=".json">
                     </div>
                     <div class="form-group">
                         <button class="btn-secondary" data-sale="connect">Connect wallet</button>
@@ -793,7 +806,7 @@ async function loadAccount() {
         details.innerHTML = '';
         if (data.stakingDetails && data.stakingDetails.length > 0) {
             data.stakingDetails.forEach(d => {
-                details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>Rewards: ${d.rewards.toFixed(8)}</span></div>`;
+                details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>${escapeHtml(d.rewardsLine)}</span></div>`;
                 // Stage 2C: the operator with a recorded change, and whose each lock is.
                 if (d.operatorNote) {
                     details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
@@ -841,10 +854,10 @@ async function sendTransaction() {
 }
 
 // --- Register key ---
-async function registerKey() {
+async function registerKey(endpoint) {
     setAlert('regkey-alert', '');
     try {
-        const data = await api('/api/register-key', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+        const data = await api(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
         setAlert('regkey-alert', data.message + ' Hash: ' + data.txHash, false);
     } catch(e) {
         setAlert('regkey-alert', e.message, true);
@@ -875,14 +888,25 @@ async function executeStaking() {
 }
 
 // --- History ---
-async function loadHistory() {
+async function loadHistory(before = '0') {
     const body = document.getElementById('history-body');
     const loading = document.getElementById('history-loading');
     body.innerHTML = '';
     loading.classList.remove('hidden');
     try {
-        const data = await api('/api/history');
-        loading.classList.add('hidden');
+        const data = await api('/api/history?before=' + encodeURIComponent(before));
+        const stakingHistory = document.getElementById('staking-history');
+                if (before === '0') stakingHistory.replaceChildren();
+                for (const row of data.history) {
+                    const line = document.createElement('p');
+                    line.textContent = 'Block ' + row.height + ' · ' + row.action + ' · ' + row.amount + ' QWD · delegated ' + row.delegated + (row.counterparty ? ' · ' + row.counterparty : '');
+                    stakingHistory.appendChild(line);
+                }
+                if (!stakingHistory.childElementCount) stakingHistory.textContent = 'No staking events';
+                const older = document.getElementById('older-staking');
+                older.hidden = data.next === '0';
+                older.onclick = () => loadHistory(data.next);
+                loading.classList.add('hidden');
         if (!data.transactions || data.transactions.length === 0) {
             body.innerHTML = '<tr><td colspan="5" style="color:#888;text-align:center">No transactions</td></tr>';
             return;
@@ -955,6 +979,8 @@ async function loadDexInfo() {
             html += `<div class="stat-item"><div class="stat-label">Token Pool</div><div class="stat-value">${tp.toFixed(8)}</div></div>`;
             html += `<div class="stat-item"><div class="stat-label">QWD Pool</div><div class="stat-value">${cp.toFixed(8)}</div></div>`;
         }
+        if (data.holdings && data.holdings.shareLine) html += '<p>' + escapeHtml(data.holdings.shareLine) + '</p>';
+        html += '<p>' + escapeHtml(data.addLiquidityNote) + '. ' + escapeHtml(data.firstDepositNote) + '.</p>';
         if (data.holdings && data.holdings.tokenBalance !== undefined) {
             html += `<div class="stat-item"><div class="stat-label">Your Token Balance</div><div class="stat-value highlight">${(data.holdings.tokenBalance || 0).toFixed(8)}</div></div>`;
         } else if (data.holdings && data.holdings.tokenBalanceError) {
@@ -987,6 +1013,20 @@ async function tradeDex() {
     }
 }
 
+async function liquidityShares(token, text) {
+    const value = text.trim();
+    if (/^[1-9][0-9]*$/.test(value)) return value;
+    if (!/^(100|[1-9][0-9]?)%$/.test(value)) throw new Error('Enter whole shares or a percentage from 1% to 100%.');
+    const info = await api('/api/dex/info?token=' + encodeURIComponent(token));
+    const burn = BigInt(info.holdings.providerShares) * BigInt(value.slice(0, -1)) / 100n;
+    if (burn === 0n) throw new Error('That percentage rounds to zero shares.');
+    return burn.toString();
+}
+function setLiquidityInputs(op) {
+    const withdrawing = op === 'withdrawShares';
+    document.getElementById('dex-share-fields').hidden = !withdrawing;
+    for (const id of ['dex-liq-token', 'dex-liq-qwd']) document.getElementById(id).disabled = withdrawing;
+}
 async function executeDex() {
     const tokenAddress = document.getElementById('dex-liq-addr').value.trim();
     const operation = document.getElementById('dex-liq-op').value;
@@ -995,10 +1035,11 @@ async function executeDex() {
     if (!tokenAddress) { setAlert('dex-liq-alert', 'Enter token address', true); return; }
     setAlert('dex-liq-alert', '');
     try {
+        const args = operation === 'withdrawShares' ? {shares: await liquidityShares(tokenAddress, document.getElementById('dex-shares').value)} : {tokenAmount, qwdAmount};
         const data = await api('/api/dex/execute', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({tokenAddress, operation, tokenAmount, qwdAmount, usePrimaryEncryption: true})
+            body: JSON.stringify({tokenAddress, operation, ...args, usePrimaryEncryption: true})
         });
         setAlert('dex-liq-alert', 'DEX operation completed! Hash: ' + data.txHash, false);
     } catch(e) {

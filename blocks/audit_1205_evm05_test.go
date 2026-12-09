@@ -114,6 +114,8 @@ func dexBuyOrder(sender, token common.Address) transactionsDefinition.Transactio
 }
 
 func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	account.AddTransactionsSender(sender.ByteValue, common.Hash{})
 	// Not a registered token: its first storage access is an SSTORE, which

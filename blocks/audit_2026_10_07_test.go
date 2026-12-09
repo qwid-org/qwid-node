@@ -14,20 +14,22 @@ import (
 // Audit 2026-10-07 F1-01: SELFDESTRUCT naming the contract itself must not
 // destroy its balance (the block supply check would reject the block).
 func TestSelfDestructToSelfKeepsSupply(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	_, _, addr, _, err := EvaluateSC(evmDeployTx(sender, deployRuntime([]byte{0x30, 0xff}), 100000, 1), bl) // ADDRESS SELFDESTRUCT
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	before := GetSupplyInAccounts()
+	before := account.Totals().Balances
 	call := evmDeployTx(sender, []byte{0x01}, 100000, 2)
 	call.TxData.Recipient = addr
 	call.TxData.Amount = 50_000_000
 	if _, _, _, _, err := EvaluateSC(call, bl); err != nil {
 		t.Fatalf("call: %v", err)
 	}
-	if after := GetSupplyInAccounts(); after != before {
+	if after := account.Totals().Balances; after != before {
 		t.Fatalf("SELFDESTRUCT(self) destroyed %d base units", before-after)
 	}
 }
@@ -55,8 +57,8 @@ func TestPrecompileErrorsAreExecutionErrors(t *testing.T) {
 // paid); the block stays valid.
 func TestUnexecutableDexOrderDoesNotInvalidateBlock(t *testing.T) {
 	k := registeredStageBKey(t)
-	fund(k.addr)
 	InitStateDB()
+	fund(k.addr)
 	last := parentAt(t, 99)
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: 1},
@@ -76,6 +78,8 @@ func TestUnexecutableDexOrderDoesNotInvalidateBlock(t *testing.T) {
 // AddBalance, the effect of a VM bug like F1-01 - is reverted and fails as an
 // execution error, so the block carrying it stays valid.
 func TestSupplyChangingExecutionIsReverted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	other := testAddress(0x82)
 	StateMutex.Lock()
@@ -133,6 +137,8 @@ func TestBadTransactionLeavesThePool(t *testing.T) {
 // Audit 2026-10-07 F2-01: a constructor sees the value it was sent
 // (CALLVALUE), not 0.
 func TestConstructorSeesCallValue(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}}
 	deploy := evmDeployTx(sender, []byte{0x34, 0x60, 0x00, 0x55, 0x00}, 100000, 1) // CALLVALUE PUSH1 0 SSTORE STOP

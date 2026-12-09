@@ -13,11 +13,13 @@
         'function buyWithUSDC(bytes20 qwid, uint256 usdcAmount, uint64 minQwd, bytes voucher) returns (uint256 id)',
         'function purchases(uint256 id) view returns (tuple(address buyer, bytes20 qwid, uint8 asset, uint256 amountPaid, uint64 qwdAmount, uint64 createdAt, uint8 status))',
         'function refund(uint256 id)',
+        'function cancelPurchase(uint256 id)',
+        'function WITHDRAWAL_PERIOD() view returns (uint256)',
         'event Purchased(uint256 indexed id, address indexed buyer, bytes20 qwid, uint8 asset, uint256 amountPaid, uint64 qwdAmount)',
         'event Accepted(uint256 indexed id)',
         'event Confirmed(uint256 indexed id, bytes32 qwidTxHash)',
         'event Refunded(uint256 indexed id, address indexed by)',
-        'error ZeroQwidAddress()', 'error StaleFeed()', 'error BadFeedAnswer()',
+        'error CampaignClosed()', 'error ZeroQwidAddress()', 'error StaleFeed()', 'error BadFeedAnswer()',
         'error OutsideLimits(uint256 usd)', 'error Slippage(uint64 qwd, uint64 minQwd)',
         'error SoldOut(uint64 qwd, uint64 remaining)', 'error ZeroQwd()', 'error BadStatus(uint8 status)',
         'error TooLate()', 'error TooEarly()', 'error NotBuyer()', 'error TransferFailed()',
@@ -32,13 +34,14 @@
     ];
     const STATUS = ['None', 'Pending', 'Accepted', 'Confirmed', 'Refunded'];
     const ERROR_TEXT = {
-        StaleFeed: 'The ETH price feed is stale - try again later or pay with USDC.',
-        BadFeedAnswer: 'The ETH price feed is unavailable - try again later or pay with USDC.',
+        CampaignClosed: 'The campaign is outside its purchase period.',
+        StaleFeed: 'The USD price feed for this currency is stale. Please try again later.',
+        BadFeedAnswer: 'The USD price feed for this currency is unavailable.',
         OutsideLimits: 'The amount is outside the purchase limits of the sale.',
         Slippage: 'The price moved by more than 1% - get a new quote and try again.',
         SoldOut: 'Not enough QWD left on offer for this amount.',
         ZeroQwd: 'The amount is too small.',
-        TooEarly: 'A purchase can be refunded only 24 hours after it was made.',
+        TooEarly: 'The requested settlement window has not opened yet.',
         TooLate: 'Too late.',
         NotBuyer: 'Only the wallet that paid can refund this purchase.',
         BadStatus: 'The purchase is no longer pending.',
@@ -47,7 +50,7 @@
         VoucherExpired: 'The KYC voucher expired - try again.',
         VoucherUsed: 'The KYC voucher was already used - try again.',
         VoucherAmount: 'The purchase is larger than the KYC voucher allows - try again.',
-        CapExceeded: 'This wallet reached its purchase cap.',
+        CapExceeded: 'This amount exceeds the remaining campaign or wallet limit.',
         EnforcedPause: 'The sale is paused.'
     };
     const POLL_MS = 15000;
@@ -55,7 +58,8 @@
     let cfg = null;          // /api/sale/config
     let account = null;      // connected Ethereum address
     let pollTimer = null;
-    let refundTimeout = 24n * 3600n;
+    const withdrawalPeriod = 14n * 86400n;
+    const refundTimeout = withdrawalPeriod + 86400n;
 
     const $ = (id) => document.getElementById(id);
 
@@ -82,7 +86,7 @@
     // The purchase list is per session QWID address (and chain/contract), so
     // one user of this browser never sees another user's purchases.
     function storageKey(c) {
-        return 'qwidSale:' + c.chainId + ':' + c.contract.toLowerCase() + ':' + c.qwidAddress;
+        return 'qwidSale:' + c.chainId + ':' + c.contract.toLowerCase() + ':' + c.historyKey;
     }
 
     function storedIds(c) {
@@ -102,7 +106,7 @@
 
     // loadConfig asks the server again, every time: the logged-in user can
     // change without a page reload (logout, another login), and the config
-    // carries the QWID address the QWD go to. On failure nothing stale stays.
+    // scopes the locally stored purchase IDs.
     async function loadConfig() {
         let res, data;
         try {
@@ -113,13 +117,13 @@
         }
         if (!res || !res.ok) {
             cfg = null;
-            $('sale-qwid').textContent = '-';
+            clearRecipient();
             $('sale-gate').textContent = '';
             $('sale-purchases').textContent = '';
             throw new Error((data && data.error) || 'The QWD sale is not available');
         }
+        if (!cfg || storageKey(cfg) !== storageKey(data)) clearRecipient();
         cfg = data;
-        $('sale-qwid').textContent = cfg.qwidAddress;
         $('sale-gate').textContent = cfg.gateOn
             ? 'This sale requires KYC approval of your account.'
             : '';
@@ -161,7 +165,7 @@
             await ensureChain();
             account = ethers.getAddress(accounts[0]);
             $('sale-account').textContent = 'Connected: ' + account;
-            try { refundTimeout = await saleContract(provider()).REFUND_TIMEOUT(); } catch (e) { /* keep 24 h */ }
+
             refreshAll();
         } catch (e) {
             setSaleAlert(errorText(e), true);
@@ -182,6 +186,9 @@
         await ensureChain();
         const { asset, amount } = readAmount();
         const sale = saleContract(provider());
+        if (await sale.WITHDRAWAL_PERIOD() !== withdrawalPeriod || await sale.REFUND_TIMEOUT() !== refundTimeout) {
+            throw new Error('Unsupported sale contract.');
+        }
         const qwd = asset === 'USDC' ? await sale.quoteUSDC(amount) : await sale.quoteETH(amount);
         $('sale-quote').textContent = 'You receive about ' + fmtQwd(qwd) + ' (at least ' + fmtQwd(qwd * 99n / 100n) + ').';
         return { asset, amount, qwd, sale };
@@ -192,24 +199,48 @@
         try { await quote(); } catch (e) { setSaleAlert(errorText(e), true); }
     }
 
-    // maxUsd for the voucher (8 decimals): exact for USDC; for ETH the USD
-    // value implied by the quote, plus 2% for the ETH price moving meanwhile.
-    async function voucherMaxUsd(asset, amount, qwd, sale) {
-        if (asset === 'USDC') return amount * 100n;
+    // Allow a 2% movement in either USD feed between quote and purchase.
+    async function voucherMaxUsd(qwd, sale) {
         const price = await sale.priceUsd();
         const usd = ((qwd + 1n) * price + 99999999n) / 100000000n;
         return usd * 102n / 100n + 1n;
     }
 
-    async function requestVoucher(maxUsd) {
-        const res = await fetch('/api/sale/voucher', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ buyer: account, maxUsd: maxUsd.toString() })
+    function clearRecipient() {
+        $('sale-qwid').value = '';
+        $('sale-proof').value = '';
+    }
+
+    async function postSale(path, body) {
+        const res = await fetch('/api/sale/' + path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not get a KYC voucher');
-        return data.voucher;
+        if (!res.ok) throw new Error(data.error || 'Sale request failed');
+        return data;
+    }
+
+    function recipient() {
+        const addr = $('sale-qwid').value.trim().replace(/^0x/i, '').toLowerCase();
+        if (!/^[0-9a-f]{40}$/.test(addr)) throw new Error('Enter your external QWID address.');
+        return '0x' + addr;
+    }
+
+    async function challenge() {
+        try {
+            await loadConfig();
+            if (!account) throw new Error('Connect your Ethereum wallet first.');
+            const data = await postSale('challenge', { buyer: account, qwid: recipient() });
+            $('sale-proof').value = '';
+            const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'qwid-sale-challenge.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setSaleAlert('Sign the downloaded challenge locally, then choose the public proof file.');
+        } catch (e) { setSaleAlert(errorText(e), true); }
     }
 
     async function buy() {
@@ -217,25 +248,27 @@
         const btn = $('sale-buy');
         btn.disabled = true;
         try {
-            // The address the buyer sees is the one QWD must go to: reload the
-            // config and refuse if the session's address is not that one.
-            const shown = $('sale-qwid').textContent;
             const c = await loadConfig();
-            if (c.qwidAddress !== shown) {
-                refreshAll();
-                throw new Error('You are now logged in as a different user: QWD would go to ' + c.qwidAddress +
-                    ', not ' + shown + '. Check the address above and press Buy again.');
+            const qwid = recipient();
+            const buyer = account;
+            const file = $('sale-proof').files[0];
+            if (!file || file.size > 1048576) throw new Error('Choose the signed public proof file.');
+            const { PublicKeys, Signatures, Schemes } = JSON.parse(await file.text());
+            if (![PublicKeys, Signatures, Schemes].every(a => Array.isArray(a) && a.length === 2 && a.every(x => typeof x === 'string'))) {
+                throw new Error('Choose qwid-sale-proof.json from the local signer.');
             }
             const { asset, amount, qwd, sale } = await quote();
             const minQwd = qwd * 99n / 100n;
-            const voucher = c.gateOn ? await requestVoucher(await voucherMaxUsd(asset, amount, qwd, sale)) : '0x';
-            const signer = await provider().getSigner();
+            const maxUsd = await voucherMaxUsd(qwd, sale);
+            const signer = await provider().getSigner(buyer);
+            const { voucher } = await postSale('checkout', { buyer, qwid, maxUsd: maxUsd.toString(), proof: { PublicKeys, Signatures, Schemes } });
+            $('sale-proof').value = '';
+            if (!cfg || storageKey(cfg) !== storageKey(c) || buyer !== account || recipient() !== qwid) throw new Error('Account or recipient changed. Download a new challenge.');
             const saleW = new ethers.Contract(c.contract, SALE_ABI, signer);
-            const qwid = '0x' + c.qwidAddress;
             let tx;
             if (asset === 'USDC') {
                 const usdc = new ethers.Contract(c.usdc, ERC20_ABI, signer);
-                const allowance = await usdc.allowance(account, c.contract);
+                const allowance = await usdc.allowance(buyer, c.contract);
                 if (allowance < amount) {
                     setSaleAlert('Approve the USDC payment in your wallet...', false);
                     await (await usdc.approve(c.contract, amount)).wait();
@@ -258,7 +291,7 @@
             }
             if (id === null) throw new Error('Purchase sent (' + tx.hash + ') but its id was not found - check the status by id below.');
             rememberId(c, id);
-            setSaleAlert('Purchase #' + id + ' is pending. QWD arrive about 2 hours after the Foundation accepts it.', false);
+            setSaleAlert('Purchase #' + id + ' is pending. You can cancel directly on Ethereum during the next 14 days.', false);
             refreshAll();
         } catch (e) {
             setSaleAlert(errorText(e), true);
@@ -267,12 +300,13 @@
         }
     }
 
-    async function refund(id) {
+    async function refund(id, cancel) {
         setSaleAlert('');
         try {
             await ensureChain();
             const signer = await provider().getSigner();
-            const tx = await saleContract(signer).refund(id);
+            const sale = saleContract(signer);
+            const tx = cancel ? await sale.cancelPurchase(id) : await sale.refund(id);
             setSaleAlert('Refunding purchase #' + id + '...', false);
             await tx.wait();
             setSaleAlert('Purchase #' + id + ' refunded.', false);
@@ -308,25 +342,23 @@
         const paid = Number(p.asset) === 1 ? ethers.formatUnits(p.amountPaid, 6) + ' USDC' : ethers.formatEther(p.amountPaid) + ' ETH';
         line(row, 'Purchase #' + id + ': ' + STATUS[status] + ' - ' + fmtQwd(p.qwdAmount) + ' for ' + paid, 'stat-value');
         line(row, 'QWID address: ' + ethers.hexlify(p.qwid).slice(2), 'stat-label');
-        if (status === 1) {
-            const refundAt = BigInt(p.createdAt) + refundTimeout;
-            const now = BigInt(Math.floor(Date.now() / 1000));
-            if (now >= refundAt) {
-                line(row, 'Not accepted within 24 hours - you can take your payment back.');
+        if (status === 1 || status === 2) {
+            const end = BigInt(p.createdAt) + withdrawalPeriod;
+            const deadline = BigInt(p.createdAt) + refundTimeout;
+            const now = BigInt((await provider().getBlock('latest')).timestamp);
+            const cancel = status === 1 && now < end;
+            if (cancel || now >= deadline) {
+                line(row, cancel ? 'Withdrawal period ends ' + new Date(Number(end) * 1000).toLocaleString() : 'Delivery confirmation deadline passed.');
                 if (account && account.toLowerCase() === p.buyer.toLowerCase()) {
                     const b = document.createElement('button');
                     b.className = 'btn-danger';
-                    b.textContent = 'Refund';
-                    b.addEventListener('click', () => refund(id));
+                    b.textContent = cancel ? 'Cancel and recover full payment' : 'Refund full payment';
+                    b.addEventListener('click', () => refund(id, cancel));
                     row.appendChild(b);
-                } else {
-                    line(row, 'Connect the wallet that paid (' + p.buyer + ') to refund.');
-                }
+                } else { line(row, 'Connect the wallet that paid to reclaim the payment.'); }
             } else {
-                line(row, 'Waiting for the Foundation to accept. Refundable from ' + new Date(Number(refundAt) * 1000).toLocaleString() + ' if not accepted.');
+                line(row, 'Awaiting delivery proof. Refund available from ' + new Date(Number(deadline) * 1000).toLocaleString() + '.');
             }
-        } else if (status === 2) {
-            line(row, 'Accepted: QWD arrive about 2 hours after acceptance.');
         } else if (status === 3) {
             // A log query from block 0: many public RPCs refuse such a range.
             // Without it, show the status without the transaction link.
@@ -423,7 +455,7 @@
         open();
     });
 
-    const ACTIONS = { connect: connect, quote: onQuote, buy: buy, track: track };
+    const ACTIONS = { connect: connect, challenge: challenge, quote: onQuote, buy: buy, track: track };
     document.addEventListener('click', (e) => {
         const el = e.target.closest('[data-sale]');
         if (!el) return;
@@ -432,6 +464,7 @@
     });
     if (window.ethereum && window.ethereum.on) {
         window.ethereum.on('accountsChanged', (accs) => {
+            $('sale-proof').value = '';
             account = accs && accs[0] ? ethers.getAddress(accs[0]) : null;
             $('sale-account').textContent = account ? 'Connected: ' + account : '';
             refreshAll();

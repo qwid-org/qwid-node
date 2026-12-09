@@ -63,7 +63,8 @@ const MaxHotSentReorgDrop = 3
 const ExpiryMarginBlocks = common.ExpiryMarginBlocks
 
 // RefundTimeout is QwidSale.REFUND_TIMEOUT.
-const RefundTimeout = 24 * time.Hour
+const WithdrawalPeriod = 14 * 24 * time.Hour
+const RefundTimeout = WithdrawalPeriod + 24*time.Hour
 
 type Config struct {
 	// HotAddress is the QWID sale account deliveries are sent from.
@@ -104,7 +105,7 @@ func (c Config) withDefaults() Config {
 // BuildFunc builds and signs one delivery (qwid.BuildDelivery bound to the
 // wallet, the current height and the sale account). Every call yields a new
 // transaction; the engine calls it at most once per purchase.
-type BuildFunc func(to common.Address, amount int64) (hash [32]byte, txBytes []byte, err error)
+type BuildFunc func(id uint64, to common.Address, amount int64) (hash [32]byte, txBytes []byte, err error)
 
 // Alerter tells a human something needs attention.
 type Alerter interface {
@@ -336,6 +337,9 @@ func (e *Engine) seen() error {
 		if !e.mayDeliver() {
 			continue // alerted once in Step / hotGuard
 		}
+		if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
+			continue
+		}
 		if now >= e.acceptDeadline(r) {
 			e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d not accepted: within %s of the refund timeout; left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
 			continue
@@ -407,6 +411,9 @@ func (e *Engine) acceptSent() error {
 			if !e.mayDeliver() {
 				continue
 			}
+			if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
+				continue
+			}
 			if now >= e.acceptDeadline(r) {
 				e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d: accept() sent but not mined, and now within %s of the refund timeout; not resending, left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
 				continue
@@ -454,6 +461,10 @@ func (e *Engine) accepted() error {
 	if len(recs) == 0 || !e.mayDeliver() {
 		return nil // alerted once in Step / hotGuard; wait as Accepted
 	}
+	now, err := e.chain.Now()
+	if err != nil {
+		return fmt.Errorf("ethereum time: %w", err)
+	}
 	tokens, err := e.q.Tokens()
 	if err != nil {
 		return fmt.Errorf("tokens: %w", err)
@@ -488,12 +499,15 @@ func (e *Engine) accepted() error {
 			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: stored accepted but contract status %d; not delivering", r.ID, st))
 			continue
 		}
+		if now >= e.acceptDeadline(r) {
+			continue
+		}
 		to := qwidAddress(r.Qwid)
 		if reason := qwid.RecipientRefusal(to, e.cfg.HotAddress, tokens); reason != "" {
 			e.alertOnce(fmt.Sprintf("refused:%d", r.ID), fmt.Sprintf("purchase %d accepted but its recipient is now refused (%s); not delivering, needs ownerRefund", r.ID, reason))
 			continue
 		}
-		hash, txBytes, err := e.build(to, r.QwdAmount)
+		hash, txBytes, err := e.build(r.ID, to, r.QwdAmount)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d build: %w", r.ID, err))
 			continue
@@ -566,6 +580,14 @@ func (e *Engine) signed() error {
 			if loc == qwid.LocInEscrow {
 				continue
 			}
+			now, err := e.chain.Now()
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if now >= e.acceptDeadline(r) {
+				continue
+			}
 			if err := e.q.Broadcast(r.QwidTxBytes); err != nil {
 				errs = append(errs, fmt.Errorf("purchase %d re-broadcast %s: %w", r.ID, h, err))
 			}
@@ -615,6 +637,13 @@ func (e *Engine) settled() error {
 		}
 		switch st {
 		case eth.StatusAccepted:
+		case eth.StatusRefunded:
+			r.State, r.Note = store.StateHalted, "payment refunded after native delivery settled"
+			if err := e.put(r); err != nil {
+				return err
+			}
+			e.al.Alert(fmt.Sprintf("purchase %d: %s", r.ID, r.Note))
+			continue
 		case eth.StatusConfirmed:
 			// confirm() was mined, then the bot stopped before storing it.
 			r.State = store.StateConfirmed
@@ -644,6 +673,15 @@ func (e *Engine) settled() error {
 		}
 		if loc != qwid.LocSettled {
 			e.alertOnce(fmt.Sprintf("unsettled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x was settled, now %s; not confirming", r.ID, r.QwidTxHash, loc))
+			continue
+		}
+		now, err := e.chain.Now()
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if now >= r.CreatedAt+int64(RefundTimeout/time.Second) {
+			e.alertOnce(fmt.Sprintf("proof-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery proof deadline passed; buyer can reclaim payment", r.ID))
 			continue
 		}
 		if err := e.chain.Confirm(r.ID, r.QwidTxHash); err != nil {

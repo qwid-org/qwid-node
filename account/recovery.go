@@ -2,7 +2,6 @@ package account
 
 import (
 	"bytes"
-	"fmt"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -11,7 +10,7 @@ import (
 var zeroCommit [common.AddressLength]byte
 
 func matured(pendingHeight, height int64) bool {
-	return height >= pendingHeight+common.RecoveryCommitMaturityBlocks
+	return height >= pendingHeight && height-pendingHeight >= common.RecoveryCommitMaturityBlocks
 }
 
 // EffectiveRecoveryCommit is the recovery commitment a reveal at `height`
@@ -92,18 +91,14 @@ func (a *Account) SetOpeningSpare(spare common.Address) {
 // same spare - maturing after RecoveryCommitMaturityBlocks and voided by a
 // break before then, like every change.
 func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64) error {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
-	if !ok {
-		return fmt.Errorf("no account %x to open", addr)
-	}
-	acc.SetOpeningSpare(common.Address{ByteValue: spare, Primary: true})
-	if c != zeroCommit {
-		acc.SetCommitments(spare, c, height, false)
-	}
-	Accounts.AllAccounts[addr] = acc
-	return nil
+	AssertWriterRole()
+	return UpdateAccount(addr, height, func(acc *Account) error {
+		acc.SetOpeningSpare(common.Address{ByteValue: spare, Primary: true})
+		if c != zeroCommit {
+			acc.SetCommitments(spare, c, height, false)
+		}
+		return nil
+	})
 }
 
 // ConsumeRecoveryCommit: a reveal is authorised by S itself, so its next
@@ -117,49 +112,19 @@ func (a *Account) ConsumeRecoveryCommit(next [common.AddressLength]byte) {
 }
 
 func SetAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64, opening bool) error {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
-	if !ok {
-		return fmt.Errorf("no account %x to set commitments on", addr)
-	}
-	acc.SetCommitments(spare, c, height, opening)
-	Accounts.AllAccounts[addr] = acc
-	return nil
+	AssertWriterRole()
+	return UpdateAccount(addr, height, func(acc *Account) error {
+		acc.SetCommitments(spare, c, height, opening)
+		return nil
+	})
 }
 
-func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte) error {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	acc, ok := Accounts.AllAccounts[addr]
-	if !ok {
-		return fmt.Errorf("no account %x to consume a recovery commitment of", addr)
-	}
-	acc.ConsumeRecoveryCommit(next)
-	Accounts.AllAccounts[addr] = acc
-	return nil
-}
-
-// VoidPendingRecoveryCommits runs when a block marks a signature scheme as
-// broken (blocks.brokenSlots). Pending commitments may have been written with
-// a key of that scheme, so only those that matured before the break survive
-// (promoted); the rest are dropped. Returns how many accounts lost some.
-func VoidPendingRecoveryCommits(height int64) int {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	dropped := 0
-	for k, acc := range Accounts.AllAccounts {
-		if acc.RecoveryPendingCommit == zeroCommit && acc.SparePendingCommit == zeroCommit {
-			continue
-		}
-		acc.promoteMatured(height)
-		if acc.RecoveryPendingCommit != zeroCommit || acc.SparePendingCommit != zeroCommit {
-			dropped++
-			acc.RecoveryPendingCommit, acc.SparePendingCommit, acc.RecoveryPendingHeight = zeroCommit, zeroCommit, 0
-		}
-		Accounts.AllAccounts[k] = acc
-	}
-	return dropped
+func ConsumeAccountRecoveryCommit(addr, next [common.AddressLength]byte, height int64) error {
+	AssertWriterRole()
+	return UpdateAccount(addr, height, func(acc *Account) error {
+		acc.ConsumeRecoveryCommit(next)
+		return nil
+	})
 }
 
 type RecoveryBind struct {
@@ -178,7 +143,7 @@ func sortedBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 }
 
 // SortRecoveryBindKeys is for the state root, which walks binds in a fixed
-// order while already holding AccountsRWMutex - so it takes no lock itself
+// order while already holding accountsRWMutex - so it takes no lock itself
 // (a nested RLock deadlocks behind a waiting writer).
 func SortRecoveryBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 	return sortedBindKeys(m)
@@ -187,41 +152,51 @@ func SortRecoveryBindKeys(m map[[32]byte]RecoveryBind) [][32]byte {
 // AddRecoveryBind keeps the FIRST bind per key (identity, tag, payload):
 // repeating a bind neither refreshes its expiry nor makes it look younger.
 func AddRecoveryBind(key [32]byte, b RecoveryBind) bool {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	if Accounts.RecoveryBinds == nil {
-		Accounts.RecoveryBinds = map[[32]byte]RecoveryBind{}
-	}
-	if _, exists := Accounts.RecoveryBinds[key]; exists {
+	AssertWriterRole()
+	if b.Height < 1 {
 		return false
 	}
-	Accounts.RecoveryBinds[key] = b
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	if _, exists := nativeAccounts.bind(key); exists {
+		return false
+	}
+	nativeAccounts.put(TypeRecoveryBind, string(key[:]), EncodeRecoveryBind(b))
+	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 	return true
 }
 
 func GetRecoveryBind(key [32]byte) (RecoveryBind, bool) {
-	AccountsRWMutex.RLock()
-	defer AccountsRWMutex.RUnlock()
-	b, ok := Accounts.RecoveryBinds[key]
+	accountsRWMutex.RLock()
+	defer accountsRWMutex.RUnlock()
+	b, ok := nativeAccounts.bind(key)
 	return b, ok
 }
 
 func DeleteRecoveryBind(key [32]byte) {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	delete(Accounts.RecoveryBinds, key)
+	AssertWriterRole()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	if b, ok := nativeAccounts.bind(key); ok {
+		nativeAccounts.bindExpiry.remove(KeyBindExpiry(b.Height, key))
+		nativeAccounts.put(TypeRecoveryBind, string(key[:]), nil)
+	}
 }
 
 // PruneRecoveryBinds bounds the store: binds cost a fee, and expire.
 func PruneRecoveryBinds(height int64) int {
-	AccountsRWMutex.Lock()
-	defer AccountsRWMutex.Unlock()
-	n := 0
-	for k, b := range Accounts.RecoveryBinds {
-		if height > b.Height+common.RecoveryBindExpiryBlocks {
-			delete(Accounts.RecoveryBinds, k)
-			n++
-		}
+	AssertWriterRole()
+	accountsRWMutex.Lock()
+	defer accountsRWMutex.Unlock()
+	if height <= common.RecoveryBindExpiryBlocks {
+		return 0
 	}
-	return n
+	bound := string(KeyBindExpiry(height-common.RecoveryBindExpiryBlocks, [32]byte{})[:8])
+	for count := 0; ; count++ {
+		k, ok := nativeAccounts.bindExpiry.popBefore(bound)
+		if !ok {
+			return count
+		}
+		nativeAccounts.put(TypeRecoveryBind, k[8:], nil)
+	}
 }

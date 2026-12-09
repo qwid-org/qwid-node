@@ -80,11 +80,11 @@ func checkKeyVectors(t *testing.T, tag [32]byte, get func(string, int) []byte, s
 	if err := pubkeys.StoreRegistration(k, 1000, pubkeys.Slot2); err != nil {
 		t.Fatal(err)
 	}
-	same("registration_record_slot2", pubkeys.RegistrationRecord(k))
+	same("registration_record_slot2", mustRead(pubkeys.RegistrationRecord(k)))
 	if err := pubkeys.StoreRegistration(k, 1000, pubkeys.NotVoidable); err != nil {
 		t.Fatal(err)
 	}
-	same("registration_record_not_voidable", pubkeys.RegistrationRecord(k))
+	same("registration_record_not_voidable", mustRead(pubkeys.RegistrationRecord(k)))
 	if err := pubkeys.DropSchemeBreaksAbove(-1); err != nil {
 		t.Fatal(err)
 	}

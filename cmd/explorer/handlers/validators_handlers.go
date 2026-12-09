@@ -2,7 +2,10 @@ package handlers
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"net/http"
 	"strconv"
 
@@ -135,4 +138,43 @@ func GetValidatorBlocks(w http.ResponseWriter, r *http.Request) {
 		"currentHeight": currentHeight,
 		"supply":        latestSupply,
 	})
+}
+
+func GetValidatorStakers(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(r.URL.Query().Get("id"), 10, 8)
+	if err != nil || id == 0 {
+		jsonError(w, "Invalid delegated account", http.StatusBadRequest)
+		return
+	}
+	var cursor [20]byte
+	if after := r.URL.Query().Get("after"); after != "" {
+		b, err := hex.DecodeString(after)
+		if err != nil || len(b) != len(cursor) {
+			jsonError(w, "Invalid staker cursor", http.StatusBadRequest)
+			return
+		}
+		copy(cursor[:], b)
+	}
+	req := append([]byte("STKR"), byte(id))
+	req = append(req, cursor[:]...)
+	req = binary.LittleEndian.AppendUint16(req, 200)
+	rows, more, err := account.DecodeStakers(clientrpc.Call(SignMessage(req)))
+	if err != nil {
+		jsonError(w, "Invalid staker page: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	type row struct {
+		Address string  `json:"address"`
+		Stake   float64 `json:"stake"`
+		Rewards string  `json:"rewardsLine"`
+	}
+	stakers := make([]row, 0, len(rows))
+	for _, entry := range rows {
+		stakers = append(stakers, row{hex.EncodeToString(entry.Staker[:]), account.Int64toFloat64(entry.Stake), keyactions.RewardsLine(entry.Rewards, entry.Accrued)})
+	}
+	var next string
+	if more {
+		next = stakers[len(stakers)-1].Address
+	}
+	jsonResponse(w, map[string]interface{}{"stakers": stakers, "next": next})
 }

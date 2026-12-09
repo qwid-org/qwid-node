@@ -41,13 +41,13 @@ func faultOnce(t *testing.T, tag string, f database.BatchFault) (ran func() bool
 	return hit.Load
 }
 
-// recordFatal replaces EVMStateFatal by a recorder.
+// recordFatal replaces StateFatal by a recorder.
 func recordFatal(t *testing.T) *[]string {
 	t.Helper()
 	msgs := &[]string{}
-	saved := blocks.EVMStateFatal
-	blocks.EVMStateFatal = func(m string) { *msgs = append(*msgs, m) }
-	t.Cleanup(func() { blocks.EVMStateFatal = saved })
+	saved := blocks.StateFatal
+	blocks.StateFatal = func(m string) { *msgs = append(*msgs, m) }
+	t.Cleanup(func() { blocks.StateFatal = saved })
 	return msgs
 }
 
@@ -87,13 +87,14 @@ func lastBlockOf(t *testing.T, h int64) blocks.Block {
 
 // TestCrashBeforePersistBatch (T5, Review Focus 3), live path: the persist
 // batch of h fails before it is written, after the native snapshots of h
-// were stored; EVMStateFatal records the stop. The restart lands on E = h-1,
+// were stored; StateFatal records the stop. The restart lands on E = h-1,
 // whose marker verifies, and re-applying h reaches the root a node without
 // the fault has. The sync-batch path is
 // TestCrashBeforePersistBatchSyncPath (services/syncService).
 func TestCrashBeforePersistBatch(t *testing.T) {
 	r := runBelowTip(t, 4)
 	h := r.Tip()
+	before := wiredchain.StateDump(t)
 	fatal := wiredchain.StopOnFatal(t)
 	ran := faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
 	require.True(t, wiredchain.RunUntilFatal(func() {
@@ -101,16 +102,17 @@ func TestCrashBeforePersistBatch(t *testing.T) {
 	}), "the failed persist did not stop the node")
 	require.True(t, ran(), "the persist batch never reached the fault hook")
 	require.Len(t, *fatal, 1)
-	require.Contains(t, (*fatal)[0], "persisting the EVM state at height")
+	require.Contains(t, (*fatal)[0], "persisting the state at height")
 	// The live site's ordering guard (blocks.CommitLiveBlock, the commit of
 	// nonceService.applyLiveBlock): the stop came after the snapshots.
-	wiredchain.RequireNativeFirst(t, h, "live block")
+	wiredchain.RequireAtomicPersistFailure(t, before, h, "live block")
 
 	require.Equal(t, h-1, restart(t), "the restart did not land on E = h-1")
 	require.NoError(t, blocks.VerifyStateCommit(h-1))
 	_, err := blocks.LoadBlock(h)
 	require.Error(t, err, "block h survived the start-up")
-	require.False(t, account.AccountsStoredAtHeight(h))
+	_, kept := account.TotalsAt(h)
+	require.False(t, kept)
 
 	r.C.Repool(t, r.Above[len(r.Above)-1])
 	_, err = wiredchain.ApplyLive(t, r.Above[len(r.Above)-1], lastBlockOf(t, h-1))
@@ -128,6 +130,7 @@ func TestKeptSuffixPersistsNativeFirst(t *testing.T) {
 	RewindForFork(r.P, ForkAdoption{Required: r.Tip() + 1, ForkBlock: bytes.Repeat([]byte{0xF0}, 32), ForkHeight: r.P + 1})
 	t.Cleanup(clearKeptSuffix)
 	r.CheckAtP(t, "after the fork rewind")
+	before := wiredchain.StateDump(t)
 	fatal := wiredchain.StopOnFatal(t)
 	ran := faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
 	require.True(t, wiredchain.RunUntilFatal(func() {
@@ -136,7 +139,7 @@ func TestKeptSuffixPersistsNativeFirst(t *testing.T) {
 	require.True(t, ran())
 	require.Len(t, *fatal, 1)
 	require.Contains(t, (*fatal)[0], fmt.Sprintf("at height %d", r.P+20))
-	wiredchain.RequireNativeFirst(t, r.P+20, "kept-suffix bucket end")
+	wiredchain.RequireAtomicPersistFailure(t, before, r.P+20, "kept-suffix bucket end")
 }
 
 // TestCrashAfterPersistBatch (T5): the persist batch of h is written but its
@@ -163,14 +166,14 @@ func TestCrashAfterPersistBatch(t *testing.T) {
 // that tip consistent.
 func TestCrashBeforeRewindBatch(t *testing.T) {
 	r := newWiredRun(t, 6)
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	fatal := recordFatal(t)
 	ran := faultOnce(t, stateDB.RewindBatchTag, database.BatchFaultBeforeWrite)
 	ResetAccountsAndBlocksSync(r.P)
 	require.True(t, ran(), "the rewind batch never reached the fault hook")
 	require.Len(t, *fatal, 1)
-	require.Contains(t, (*fatal)[0], "rewind of the EVM state")
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a failed rewind batch")
+	require.Contains(t, (*fatal)[0], "rewind of the state")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a failed rewind batch")
 
 	require.Equal(t, r.Tip(), restart(t))
 	r.CheckTip(t, "the old tip after the restart")
@@ -190,7 +193,9 @@ func TestCrashAfterRewindBatch(t *testing.T) {
 	for h := r.P + 1; h <= r.Tip(); h++ {
 		_, err := blocks.LoadBlock(h)
 		require.NoError(t, err, "setup: block %d is still stored", h)
-		require.True(t, account.AccountsStoredAtHeight(h), "setup: the snapshot of %d is still stored", h)
+		_, kept := account.TotalsAt(h)
+		require.False(t, kept)
+		require.False(t, scStored(t, h))
 	}
 
 	require.Equal(t, r.P, restart(t))
@@ -198,7 +203,8 @@ func TestCrashAfterRewindBatch(t *testing.T) {
 	for h := r.P + 1; h <= r.Tip(); h++ {
 		_, err := blocks.LoadBlock(h)
 		require.Error(t, err, "block %d survived the start-up", h)
-		require.False(t, account.AccountsStoredAtHeight(h))
+		_, kept := account.TotalsAt(h)
+		require.False(t, kept)
 	}
 	r.ReapplyLive(t, "after the restart")
 }
@@ -221,8 +227,8 @@ func takeRewindSnapshot(t *testing.T) rewindSnapshot {
 	e := blocks.State.Height()
 	blocks.StateMutex.Unlock()
 	h := common.GetHeight()
-	return rewindSnapshot{keys: wiredchain.EVMDump(t), root: wiredchain.StateRootAt(t, h),
-		dex: len(account.DexAccounts.AllDexAccounts), height: h, e: e}
+	return rewindSnapshot{keys: wiredchain.StateDump(t), root: wiredchain.StateRootAt(t, h),
+		dex: account.PoolCountForTest(), height: h, e: e}
 }
 
 // TestRewindRefusalTouchesNothing (T6 wired): a rewind refused before
@@ -249,25 +255,8 @@ func TestRewindRefusalTouchesNothing(t *testing.T) {
 				require.NoError(t, database.MainDB.Delete(snapshotKey(common.StateCommitDBPrefix, h)))
 			}
 		}},
-		{"accounts snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
-			for h := f; h <= target; h++ {
-				keys, err := database.MainDB.LoadAllKeys(snapshotKey(common.AccountsDBPrefix, h))
-				require.NoError(t, err)
-				require.NotEmpty(t, keys)
-				for _, k := range keys {
-					require.NoError(t, database.MainDB.Put(k, []byte{0xff, 0xfe}))
-				}
-			}
-		}},
-		{"staking snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
-			for h := f; h <= target; h++ {
-				require.NoError(t, database.MainDB.Put(append(snapshotKey(common.StakingAccountsDBPrefix, h), 7), []byte{0xff, 0xff, 0xff}))
-			}
-		}},
-		{"DEX snapshot unreadable", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
-			for h := f; h <= target; h++ {
-				require.NoError(t, database.MainDB.Delete(snapshotKey(common.DexAccountsDBPrefix, h)))
-			}
+		{"unreadable view inputs", func(r *wiredchain.Run, f int64) int64 { return r.P }, func(t *testing.T, r *wiredchain.Run, f, target int64) {
+			require.NoError(t, database.MainDB.Put(account.ViewInputsKey(target), []byte{0xff}))
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -294,7 +283,7 @@ func TestRewindRefusalTouchesNothing(t *testing.T) {
 			require.Equal(t, before.e, after.e)
 			require.Equal(t, before.root, after.root, "the accounts, staking, DEX or EVM state in memory changed")
 			require.Equal(t, before.dex, after.dex)
-			wiredchain.RequireSameEVMDump(t, before.keys, after.keys, "a refused rewind")
+			wiredchain.RequireSameStateDump(t, before.keys, after.keys, "a refused rewind")
 		})
 	}
 }
@@ -315,7 +304,7 @@ func TestRewindMismatchIsFatal(t *testing.T) {
 	v = append([]byte{}, v...)
 	v[oldAt+31] ^= 0x01
 	require.NoError(t, database.MainDB.Put(key, v))
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	fatal := recordFatal(t)
 
 	ResetAccountsAndBlocksSync(r.P)
@@ -325,7 +314,7 @@ func TestRewindMismatchIsFatal(t *testing.T) {
 	for _, want := range []string{"to " + itoa(r.P), "E " + itoa(r.Tip()), "recomputed root", "the journal names"} {
 		require.True(t, strings.Contains(msg, want), "the fatal message %q does not name %q", msg, want)
 	}
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a mismatched rewind")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a mismatched rewind")
 	blocks.StateMutex.Lock()
 	e := blocks.State.Height()
 	blocks.StateMutex.Unlock()

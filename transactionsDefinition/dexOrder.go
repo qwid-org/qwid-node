@@ -29,22 +29,23 @@ func DexOrderOptData(amountToken, coinLimit int64) []byte {
 	return b
 }
 
-// ParseDexOptData decodes and checks the order data of DEX operation op.
-func ParseDexOptData(optData []byte, op int) (amountToken, coinLimit int64, err error) {
-	switch len(optData) {
-	case 8:
-	case 16:
-		coinLimit = common.GetInt64FromByte(optData[8:16])
-		if coinLimit < 0 {
-			return 0, 0, fmt.Errorf("DEX price limit must not be negative, got %d", coinLimit)
-		}
-		if coinLimit > 0 && op != 3 && op != 4 {
-			return 0, 0, fmt.Errorf("a DEX price limit applies to buy and sell orders only, not operation %d", op)
-		}
-	default:
-		return 0, 0, fmt.Errorf("DEX transaction opt data must be 8 bytes (token amount) or 16 (with a coin limit), got %d", len(optData))
+// DexShapeRefusal checks the signed fields of a DEX order before admission.
+func DexShapeRefusal(optData []byte, op int, amount int64) (quantity, limit int64, hasLimit bool, err error) {
+	if len(optData) != 8 && len(optData) != 16 {
+		return 0, 0, false, fmt.Errorf("DEX transaction opt data must be 8 or 16 bytes, got %d", len(optData))
 	}
-	return common.GetInt64FromByte(optData[:8]), coinLimit, nil
+	quantity = common.GetInt64FromByte(optData[:8])
+	if len(optData) == 16 {
+		limit = common.GetInt64FromByte(optData[8:])
+		if limit < 0 || (limit > 0 && op != 3 && op != 4) {
+			return 0, 0, false, fmt.Errorf("invalid DEX price limit for operation %d", op)
+		}
+		hasLimit = limit > 0
+	}
+	if op < 2 || op > 5 || quantity <= 0 || (op == 2 && amount <= 0) || (op == 5 && amount != 0) {
+		return 0, 0, false, fmt.Errorf("invalid DEX operation %d, amount %d or quantity %d", op, amount, quantity)
+	}
+	return
 }
 
 // DexOrderFromInput converts the amount and the optional coin limit a browser
@@ -90,20 +91,27 @@ const maxDexTokenDecimals = 18
 // is not listed, or a reply that is not the token list, is an error: wallets
 // must not guess a token's scale.
 func TokenDecimalsFromLTKN(reply []byte, token common.Address) (uint8, error) {
+	decimals, _, err := TokenDisplayFromLTKN(reply, token)
+	return decimals, err
+}
+
+// TokenDisplayFromLTKN reads the scale and symbol from the same registered token.
+func TokenDisplayFromLTKN(reply []byte, token common.Address) (uint8, string, error) {
 	var tokens map[string]struct {
-		Decimals uint8 `json:"decimals"`
+		Decimals uint8  `json:"decimals"`
+		Symbol   string `json:"symbols"`
 	}
 	if err := json.Unmarshal(reply, &tokens); err != nil {
-		return 0, fmt.Errorf("could not read the node's token list")
+		return 0, "", fmt.Errorf("could not read the node's token list")
 	}
 	key := hex.EncodeToString(token.GetBytes())
 	for k, v := range tokens {
 		if strings.EqualFold(strings.TrimPrefix(k, "0x"), key) {
 			if v.Decimals > maxDexTokenDecimals {
-				return 0, fmt.Errorf("token declares %d decimals, more than %d", v.Decimals, maxDexTokenDecimals)
+				return 0, "", fmt.Errorf("token declares %d decimals, more than %d", v.Decimals, maxDexTokenDecimals)
 			}
-			return v.Decimals, nil
+			return v.Decimals, v.Symbol, nil
 		}
 	}
-	return 0, fmt.Errorf("token %s is not registered for the DEX", key)
+	return 0, "", fmt.Errorf("token %s is not registered for the DEX", key)
 }

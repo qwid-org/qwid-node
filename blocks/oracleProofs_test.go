@@ -209,15 +209,14 @@ func TestFilterAuthorizedOracleProofs(t *testing.T) {
 // takes effect OperatorChangeDelayBlocks later: until then the old
 // operator's proof stays authorised.
 func TestStakeChangingOperatorDropsItsProof(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	oldOp, newOp := stakeOperator(1), stakeOperator(2)
 	min := common.MinStakingForNode
-	assert.NoError(t, account.Stake(oldOp.GetBytes(), min, 100, 1000, 1, true))
+	assert.NoError(t, account.Stake(oldOp.ByteValue, 1, min, 100, 1000, true))
 	applyOperatorChanges(100)
 
 	txs := map[byte]*transactionsDefinition.Transaction{1: nonceTxFor(1, 3214, 100, 0)}
@@ -227,7 +226,7 @@ func TestStakeChangingOperatorDropsItsProof(t *testing.T) {
 
 	// Another wallet stakes more into delegated account 1 as an operator.
 	account.ResetOperatorTriggers()
-	assert.NoError(t, account.Stake(newOp.GetBytes(), 2*min, 200, 2000, 1, true))
+	assert.NoError(t, account.Stake(newOp.ByteValue, 1, 2*min, 200, 2000, true))
 	applyOperatorChanges(200)
 	takeover := 200 + common.OperatorChangeDelayBlocks
 	assert.NoError(t, authorizeOracleProofSigners(proofs, decoderFor(txs, 0xff), operatorOfBlockAt(takeover-1)),

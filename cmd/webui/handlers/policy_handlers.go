@@ -38,7 +38,7 @@ func CancelPendingPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var acc account.Account
-	if err := acc.Unmarshal(re); err != nil {
+	if err := acc.ReadReply(re); err != nil {
 		jsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
 		return
 	}

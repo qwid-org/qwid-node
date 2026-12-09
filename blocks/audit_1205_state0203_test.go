@@ -19,14 +19,16 @@ const state02Rewards = 1_000_000_000 // 10 QWD of staking rewards
 // rewardsFixture is a staker of delegated account 1 holding state02Rewards of
 // unwithdrawn rewards, with a parent at height 99.
 func rewardsFixture(t *testing.T) (stageBKey, Block) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	k := registeredStageBKey(t)
 	initTestStaking()
 	fundWith(k.addr, 5*common.MinStakingUser)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Reward(k.addr.GetBytes(), state02Rewards, 50, 1); err != nil {
+	if err := account.CreditReward(1, k.addr.ByteValue, state02Rewards, 50); err != nil {
 		t.Fatal(err)
 	}
 	return k, parentAt(t, 99)
@@ -37,10 +39,10 @@ func TestTwoWithdrawalsOverdrawingRewardsRefusedByCheck(t *testing.T) {
 	rewards := common.GetDelegatedAccountAddress(256 + 1)
 	a := signedTx(t, k, rewards, -state02Rewards*3/4, 99, 1)
 	b := signedTx(t, k, rewards, -state02Rewards*3/4, 99, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a single withdrawal within the rewards was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("two withdrawals overdrawing the rewards passed the check; the second fails when applied")
 	}
 	kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{a, b}, 100)
@@ -50,11 +52,13 @@ func TestTwoWithdrawalsOverdrawingRewardsRefusedByCheck(t *testing.T) {
 }
 
 func TestTwoWithdrawalsWithinRewardsAccepted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := rewardsFixture(t)
 	rewards := common.GetDelegatedAccountAddress(256 + 1)
 	a := signedTx(t, k, rewards, -state02Rewards/2, 99, 1)
 	b := signedTx(t, k, rewards, -state02Rewards/2, 99, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("two withdrawals whose sum fits the rewards were refused: %v", err)
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{a, b}, 100); len(kept) != 2 {
@@ -65,7 +69,7 @@ func TestTwoWithdrawalsWithinRewardsAccepted(t *testing.T) {
 			t.Fatalf("applying a withdrawal within the rewards failed: %v", err)
 		}
 	}
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 1).StakingRewards; got != 0 {
+	if got := account.GetStakingEntry(1, k.addr.ByteValue).Rewards; got != 0 {
 		t.Fatalf("rewards left after withdrawing all of them: %d", got)
 	}
 }
@@ -75,9 +79,9 @@ func TestTwoWithdrawalsWithinRewardsAccepted(t *testing.T) {
 func escrowCancellationFixture(t *testing.T, k stageBKey) (common.Hash, common.Hash) {
 	t.Helper()
 	fundWith(k.addr, 1_000_000_000)
-	acc := account.Accounts.AllAccounts[k.addr.ByteValue]
+	acc := account.GetAccount(k.addr.ByteValue, 0)
 	acc.TransactionDelay = 50
-	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	savedEscrow, savedMain := transactionsPool.PoolTxEscrow, transactionsPool.PoolsTx
 	t.Cleanup(func() { transactionsPool.PoolTxEscrow, transactionsPool.PoolsTx = savedEscrow, savedMain })
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
@@ -116,10 +120,10 @@ func TestTwoCancellationsOfOneEscrowRefusedByCheck(t *testing.T) {
 	last := parentAt(t, 99)
 	a := signedCancellation(t, k, target, 1)
 	b := signedCancellation(t, k, target, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a single cancellation was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("two cancellations of one escrow transfer passed the check; the second fails when applied")
 	}
 	kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{a, b}, 100)
@@ -132,12 +136,14 @@ func TestTwoCancellationsOfOneEscrowRefusedByCheck(t *testing.T) {
 }
 
 func TestCancellationsOfTwoEscrowsAccepted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	first, second := escrowCancellationFixture(t, k)
 	last := parentAt(t, 99)
 	a := signedCancellation(t, k, first, 1)
 	b := signedCancellation(t, k, second, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("cancellations of two different escrow transfers were refused: %v", err)
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{a, b}, 100); len(kept) != 2 {

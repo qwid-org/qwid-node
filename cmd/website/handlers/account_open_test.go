@@ -54,6 +54,7 @@ func TestAccountNeedsOpening(t *testing.T) {
 // keyNode is a node for the key handlers: PUBA answers puba, STAT a height,
 // DETS nothing (no account record), TRAN is decoded and recorded.
 type keyNode struct {
+	shis []byte
 	mu   sync.Mutex
 	puba string
 	acct []byte // DETS answer for an account ("AC" + record), none when nil
@@ -90,9 +91,15 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 				n.mu.Unlock()
 				reply := []byte("Timeout")
 				switch op {
+				case "PEND":
+					reply = []byte("[]")
 				case "PUBA":
 					n.mu.Lock()
 					reply = []byte(n.puba)
+					n.mu.Unlock()
+				case "SHIS":
+					n.mu.Lock()
+					reply = n.shis
 					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes
@@ -104,6 +111,9 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 					n.mu.Unlock()
 				case "DETS":
 					n.mu.Lock()
+					if len(line) == 24 {
+						reply = append([]byte("AC"), account.Account{Address: [20]byte(line[4:])}.ReplyBytes()...)
+					}
 					if n.acct != nil {
 						reply = append([]byte("AC"), n.acct...)
 					}
@@ -239,7 +249,7 @@ func TestSendCarriesNoKey(t *testing.T) {
 		hex.EncodeToString(wl.Account2.Address.GetBytes()): false,
 	}, ""))
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e12}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e12}.ReplyBytes()
 	node.mu.Unlock()
 	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true,"usePrimaryEncryption":true}`
 	rec := postAs(wl, "/api/send", body, SendTransaction)
@@ -271,5 +281,23 @@ func TestRegisterKeyHandlerSendsTheCommittedSparesOwnRegistration(t *testing.T) 
 	if len(txs) != 1 || !txs[0].IsPureRegistration() || txs[0].IsVouchedRegistration() || txs[0].SignatureSlot() != 2 ||
 		!bytes.Equal(txs[0].TxData.Pubkey.GetBytes(), wl.Account2.PublicKey.GetBytes()) {
 		t.Fatal("want the committed spare's pure registration, signed by itself")
+	}
+}
+
+func TestWebsiteSetsFileBackedRecoveryCommitment(t *testing.T) {
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	if err := wl.EnableFileRecovery(); err != nil {
+		t.Fatal(err)
+	}
+	n := startKeyNode(t, pubaJSON(map[string]bool{wl.Account1.Address.GetHex(): true}, wl.Account2.Address.GetHex()))
+	rec := postAs(wl, "/api/set-recovery-commitment", "{}", SetRecoveryCommitment)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, rec.Body.String())
+	}
+	txs := n.sent()
+	c, err := wl.RecoveryCommitmentAddress(0)
+	if err != nil || len(txs) != 1 || !txs[0].IsCommitmentRegistration() || !bytes.Equal(txs[0].TxData.OptData, append(wl.Account2.Address.GetBytes(), c.GetBytes()...)) {
+		t.Fatal("incorrect commitment change", err)
 	}
 }

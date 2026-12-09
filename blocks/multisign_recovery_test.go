@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
 
@@ -69,21 +70,14 @@ func TestProcessTransactionsMultiSignRecoversMainFromDB(t *testing.T) {
 
 	// The multisig account: 2 required signatures, so a single recovered
 	// confirmation must NOT settle - just accumulate and let the block apply.
-	account.AccountsRWMutex.Lock()
-	savedAccounts := account.Accounts
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	var sender [common.AddressLength]byte
-	account.Accounts.AllAccounts[sender] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address:            sender,
 		Balance:            1000,
 		MultiSignNumber:    2,
 		MultiSignAddresses: [][common.AddressLength]byte{{1}, {2}},
-	}
-	account.AccountsRWMutex.Unlock()
-	t.Cleanup(func() {
-		account.AccountsRWMutex.Lock()
-		account.Accounts = savedAccounts
-		account.AccountsRWMutex.Unlock()
 	})
 
 	// The main tx lives ONLY in the confirmed DB - the pool is empty.
@@ -141,5 +135,64 @@ func TestProcessTransactionsMultiSignIgnoresApprovalOfNothing(t *testing.T) {
 	}
 	if transactionsPool.PoolTxMultiSign.HasTransaction(conf.GetHash().GetBytes()) {
 		t.Fatal("the approval of nothing stayed in the multisig pool")
+	}
+}
+
+func TestAbsentMultisigSenderWaitsForExpiry(t *testing.T) {
+	defer account.TakeWriterForTest()()
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
+	prev := transactionsPool.PoolTxMultiSign
+	t.Cleanup(func() { transactionsPool.PoolTxMultiSign = prev })
+	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
+	main := msTestTx(t, 1, common.EmptyHash())
+	approval := msTestTx(t, 2, main.Hash)
+	if !transactionsPool.AddMultiSignTransaction(main) || !transactionsPool.AddMultiSignTransaction(approval) {
+		t.Fatal("could not queue multisig group")
+	}
+	other := msTestTx(t, 3, common.EmptyHash())
+	other.Height++
+	if err := other.CalcHashAndSet(); err != nil || !transactionsPool.AddMultiSignTransaction(other) {
+		t.Fatalf("could not queue younger group: %v", err)
+	}
+	last := main.Height + common.MaxTransactionInMultiSigPool
+	for _, height := range []int64{main.Height + 1, last, last + 1} {
+		if height == main.Height+1 {
+			if err := ProcessTransactionsMultiSign(approval, height, nil); err != nil {
+				t.Fatalf("height %d: %v", height, err)
+			}
+		}
+		lastBlock := parentAt(t, height-1)
+		next := lastBlock
+		next.BaseBlock.BaseHeader.Height = height
+		endOfBlockMaintenance(next, lastBlock)
+		for _, hash := range []common.Hash{main.Hash, approval.Hash} {
+			if transactionsPool.PoolTxMultiSign.HasTransaction(hash.GetBytes()) != (height <= last) {
+				t.Fatalf("unexpected pool membership at height %d for %x", height, hash)
+			}
+		}
+		if account.AccountStored(main.TxParam.Sender.ByteValue) {
+			t.Fatal("processing created the sender")
+		}
+	}
+	if !transactionsPool.PoolTxMultiSign.HasTransaction(other.Hash[:]) {
+		t.Fatal("younger group was removed")
+	}
+	for _, hash := range []common.Hash{main.Hash, approval.Hash} {
+		record, err := database.MainDB.Get(append(common.VoidedTxDBPrefix[:], hash[:]...))
+		if err != nil || !bytes.Equal(record, common.VoidedRecord(last+1, common.VoidedExpired)) {
+			t.Fatalf("expiry record %x, error %v", record, err)
+		}
+	}
+	transactionsPool.UndoPendingPoolsAbove(last)
+	for _, hash := range []common.Hash{main.Hash, approval.Hash} {
+		if !transactionsPool.PoolTxMultiSign.HasTransaction(hash[:]) {
+			t.Fatalf("rewind did not restore %x", hash)
+		}
+		if record, _ := database.MainDB.Get(append(common.VoidedTxDBPrefix[:], hash[:]...)); len(record) > 0 {
+			t.Fatalf("rewind left expiry marker for %x", hash)
+		}
 	}
 }

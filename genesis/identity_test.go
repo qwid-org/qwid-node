@@ -48,6 +48,9 @@ func identityOfHex(t *testing.T, firstHex, secondHex string) common.Address {
 // entry for op and one for every other pair.
 func identityConfig(op keyPair, others ...keyPair) Genesis {
 	g := pinnedGenesis()
+	// pinnedGenesis keeps its pinned digest; a config that loads declares a
+	// difficulty within the stage 3E bounds (500..12800).
+	g.Difficulty = 820
 	g.OperatorPubKey, g.OperatorPubKey2 = op.first, op.second
 	g.StakedBalances = []GenesisStaking{{
 		Account: op.id.GetHex(), Amount: 5, DelegatedAccount: 1, OperationalAccount: true,
@@ -214,18 +217,18 @@ func TestGenesisRegistersBothKeysUnderTheIdentity(t *testing.T) {
 		t.Fatalf("registering the operator's keys again for its staking entry failed: %v", err)
 	}
 	for _, k := range []common.PubKey{id.first, id.second} {
-		if !pubkeys.IsRegisteredUnder(op.id, k.Address) {
+		if !mustRead(pubkeys.IsRegisteredUnder(op.id, k.Address)) {
 			t.Fatalf("key %s is not in the list of %s", k.Address.GetHex(), op.id.GetHex())
 		}
 		rec, err := pubkeys.LoadPubKey(k.Address.GetBytes())
 		if err != nil || rec.MainAddress.ByteValue != op.id.ByteValue {
 			t.Fatalf("key %s: record %v names %s, want %s", k.Address.GetHex(), err, rec.MainAddress.GetHex(), op.id.GetHex())
 		}
-		if r := pubkeys.RegistrationRecord(k.Address); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
+		if r := mustRead(pubkeys.RegistrationRecord(k.Address)); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
 			t.Fatalf("key %s: registration record %x, want height 0 and no slot mask (never voidable)", k.Address.GetHex(), r)
 		}
 	}
-	if !pubkeys.HasOperatorKeysAsOf(op.id, 0) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(op.id, 0)) {
 		t.Fatal("the identity does not hold both keys as of block 0")
 	}
 	if err := pubkeys.KeyListsNameTheirOwner(); err != nil {
@@ -239,9 +242,9 @@ func TestGenesisTransactionWritesNoKeyRecord(t *testing.T) {
 	logger.InitLogger()
 	withTempRegistry(t)
 	common.SetChainTagForTest(t, [32]byte{0x6E, 0x6B})
-	savedAccounts := account.Accounts
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	t.Cleanup(func() { account.Accounts = savedAccounts })
+	restore := account.SnapshotStateForTest()
+	account.ResetStateForTest()
+	t.Cleanup(restore)
 
 	w := genesisTestWallet(t)
 	opID, err := genesisIdentityOf("operator", hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes()))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -57,8 +58,18 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	feedAddr, tx, _, err := DeployMockFeed(ownerAuth, client, big.NewInt(3000e8))
 	wait(tx, err)
 	// The owner is also the confirmer here; USDC is unused by ETH purchases.
-	saleAddr, tx, sale, err := DeployQwidSale(ownerAuth, client, owner, owner, treasury, feedAddr, feedAddr, big.NewInt(1e7))
+	bridgeAddr, tx, bridge, err := DeployMockDeliveryBridge(ownerAuth, client)
 	wait(tx, err)
+	saleAddr, tx, sale, err := DeployQwidSale(ownerAuth, client, owner, owner, treasury, feedAddr, feedAddr, feedAddr, big.NewInt(1e7), 0, ^uint64(0), bridgeAddr)
+	wait(tx, err)
+	tag, hot := [32]byte{1}, [20]byte{2}
+	wait(bridge.Configure(ownerAuth, saleAddr, tag, hot))
+	if err := CheckCampaign(ctx, client, sale, saleAddr, tag, hot); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckCampaign(ctx, client, sale, saleAddr, tag, [20]byte{3}); err == nil {
+		t.Fatal("mismatched delivery wallet allowed")
+	}
 	wait(sale.SetLimits(ownerAuth, big.NewInt(1), big.NewInt(1e15)))
 	wait(sale.SetRemainingQwd(ownerAuth, 1e17))
 
@@ -114,6 +125,12 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	if st, err := c.Status(1); err != nil || st != StatusPending {
 		t.Fatalf("Status = %d %v", st, err)
 	}
+	if err := c.Accept(1); err == nil {
+		t.Fatal("accepted during withdrawal window")
+	}
+	if err := b.AdjustTime(14 * 24 * time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Accept(1); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +147,10 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	if st, err := c.FinalizedStatus(1); err != nil || st != StatusAccepted {
 		t.Fatalf("finalized status = %d %v", st, err)
 	}
+	if err := c.Confirm(1, [32]byte{0xde, 0xad}); err == nil {
+		t.Fatal("unproven delivery paid")
+	}
+	wait(bridge.Record(ownerAuth, saleAddr, big.NewInt(1), [32]byte{0xde, 0xad}, p.Qwid, p.QwdAmount, uint64(p.CreatedAt)+14*86400))
 	if err := c.Confirm(1, [32]byte{0xde, 0xad}); err != nil {
 		t.Fatal(err)
 	}

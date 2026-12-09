@@ -52,10 +52,9 @@ func TestNonTokenShapedDeployIsNotRegistered(t *testing.T) {
 
 	// Reference: the bare deployment (EvaluateSC alone runs no view and
 	// registers nothing) on a fresh state.
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		sender.ByteValue: {Address: sender.ByteValue, Balance: 1_000_000_000},
-	}}
 	InitStateDB()
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
 	bl, tx := ivDeployBlock(t, sender, initCode, 5_000_000)
 	if _, _, _, _, err := EvaluateSC(tx, bl); err != nil {
 		t.Fatalf("setup: the bare deployment failed: %v", err)
@@ -92,8 +91,10 @@ func TestNonTokenShapedDeployIsNotRegistered(t *testing.T) {
 // opSelfdestruct moves nothing for a self beneficiary and FinaliseTx clears
 // only the EVM record. Supply-neutral: the coins stay at the address.
 func TestSelfDestructToSelfInCreationKeepsBalance(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
-	before := GetSupplyInAccounts()
+	before := account.Totals().Balances
 	tx := evmDeployTx(sender, []byte{0x30, 0xff}, 1_000_000, 1) // ADDRESS SELFDESTRUCT
 	tx.TxData.Amount = 1000
 	_, _, addr, _, err := EvaluateSC(tx, Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 10}}})
@@ -106,7 +107,7 @@ func TestSelfDestructToSelfInCreationKeepsBalance(t *testing.T) {
 	if State.GetNonce(addr) != 0 || len(State.GetCode(addr)) != 0 {
 		t.Fatal("the contract created and destroyed in one transaction kept its record")
 	}
-	if after := GetSupplyInAccounts(); after != before {
+	if after := account.Totals().Balances; after != before {
 		t.Fatalf("supply %d -> %d", before, after)
 	}
 }

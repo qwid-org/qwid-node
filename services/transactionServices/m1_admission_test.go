@@ -95,13 +95,12 @@ func m1Fund(t *testing.T, covered []common.Address, bare ...common.Address) {
 		balances[a] = 1_000_000_000_000
 	}
 	withAdmissionState(t, balances)
-	account.AccountsRWMutex.Lock()
+
 	for _, a := range covered {
-		acc := account.Accounts.AllAccounts[a.ByteValue]
+		acc := account.GetAccount(a.ByteValue, 0)
 		acc.SpareCommit = admitAddr(0xEE).ByteValue
-		account.Accounts.AllAccounts[a.ByteValue] = acc
+		account.SetAccountForTest(acc)
 	}
-	account.AccountsRWMutex.Unlock()
 }
 
 func m1Transfer(sender common.Address, amount, nonce int64) transactionsDefinition.Transaction {
@@ -223,6 +222,11 @@ func TestM1OpeningKeyRegistrationIsAdmitted(t *testing.T) {
 // yet: admission must verify it the way Verify does, not by the sender's
 // registered key.
 func TestM1RecoveryRevealIsAdmitted(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
+	previousHeight := common.GetHeight()
+	common.SetHeight(max(previousHeight, common.RecoveryBindDelayBlocks))
+	t.Cleanup(func() { common.SetHeight(previousHeight) })
 	owner, newKey := m1NewKey(t), m1NewKey(t)
 	m1Fund(t, []common.Address{owner.addr})
 	owner.register(t)
@@ -232,18 +236,21 @@ func TestM1RecoveryRevealIsAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	account.AccountsRWMutex.Lock()
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.RecoveryCommit = c.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
-	account.AccountsRWMutex.Unlock()
+	account.SetAccountForTest(acc)
+
 	tag, _ := common.RecoveryTag(secret)
 	payload, _ := common.RecoveryPayload(owner.addr, newKey.addr, next, secret)
 	bindKey := common.RecoveryBindKey(owner.addr, tag, payload)
 	account.AddRecoveryBind(bindKey, account.RecoveryBind{
 		Identity: owner.addr.ByteValue, Payload: payload, Height: common.GetHeight() + 1 - common.RecoveryBindDelayBlocks,
 	})
-	t.Cleanup(func() { account.DeleteRecoveryBind(bindKey) })
+	t.Cleanup(func() {
+		defer account.TakeWriterForTest()()
+		account.DeleteRecoveryBind(bindKey)
+	})
 
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: owner.addr, SendingTime: 1, Nonce: 11},

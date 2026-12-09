@@ -211,12 +211,12 @@ func TestAccessListRevert(t *testing.T) {
 // initNativeAccounts resets the native account map so balance bridging has a
 // clean, non-nil map to write into.
 func initNativeAccounts() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 }
 
 func TestGetBalanceReadsNative(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x10)
@@ -231,6 +231,8 @@ func TestGetBalanceReadsNative(t *testing.T) {
 }
 
 func TestEmptyConsidersBalance(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x12)
@@ -246,6 +248,8 @@ func TestEmptyConsidersBalance(t *testing.T) {
 }
 
 func TestAddSubBalanceMutatesNativeAndReverts(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x20)
@@ -268,6 +272,8 @@ func TestAddSubBalanceMutatesNativeAndReverts(t *testing.T) {
 }
 
 func TestSubBalanceFloorsAtZero(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x21)
@@ -279,6 +285,8 @@ func TestSubBalanceFloorsAtZero(t *testing.T) {
 }
 
 func TestBalanceSaturates(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a := addr(0x22)
@@ -290,6 +298,8 @@ func TestBalanceSaturates(t *testing.T) {
 	}
 
 	// An amount larger than int64 range must saturate, not wrap.
+	initNativeAccounts()
+	sa = CreateStateDB()
 	b := addr(0x23)
 	account.SetBalance(b.ByteValue, 10)
 	huge := new(big.Int).Lsh(big.NewInt(1), 70) // 2^70, far beyond int64

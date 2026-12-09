@@ -56,7 +56,7 @@ var PrecompiledContractsByzantium = map[common.Address]PrecompiledContract{
 	common.BytesToVMAddress([]byte{2}): &sha256hash{},
 	common.BytesToVMAddress([]byte{3}): &ripemd160hash{},
 	common.BytesToVMAddress([]byte{4}): &dataCopy{},
-	common.BytesToVMAddress([]byte{5}): &bigModExp{eip2565: false},
+	common.BytesToVMAddress([]byte{5}): &bigModExp{},
 	common.BytesToVMAddress([]byte{6}): &bn256AddByzantium{},
 	common.BytesToVMAddress([]byte{7}): &bn256ScalarMulByzantium{},
 	common.BytesToVMAddress([]byte{8}): &bn256PairingByzantium{},
@@ -69,7 +69,7 @@ var PrecompiledContractsIstanbul = map[common.Address]PrecompiledContract{
 	common.BytesToVMAddress([]byte{2}): &sha256hash{},
 	common.BytesToVMAddress([]byte{3}): &ripemd160hash{},
 	common.BytesToVMAddress([]byte{4}): &dataCopy{},
-	common.BytesToVMAddress([]byte{5}): &bigModExp{eip2565: false},
+	common.BytesToVMAddress([]byte{5}): &bigModExp{},
 	common.BytesToVMAddress([]byte{6}): &bn256AddIstanbul{},
 	common.BytesToVMAddress([]byte{7}): &bn256ScalarMulIstanbul{},
 	common.BytesToVMAddress([]byte{8}): &bn256PairingIstanbul{},
@@ -83,7 +83,7 @@ var PrecompiledContractsBerlin = map[common.Address]PrecompiledContract{
 	common.BytesToVMAddress([]byte{2}): &sha256hash{},
 	common.BytesToVMAddress([]byte{3}): &ripemd160hash{},
 	common.BytesToVMAddress([]byte{4}): &dataCopy{},
-	common.BytesToVMAddress([]byte{5}): &bigModExp{eip2565: true},
+	common.BytesToVMAddress([]byte{5}): &bigModExp{},
 	common.BytesToVMAddress([]byte{6}): &bn256AddIstanbul{},
 	common.BytesToVMAddress([]byte{7}): &bn256ScalarMulIstanbul{},
 	common.BytesToVMAddress([]byte{8}): &bn256PairingIstanbul{},
@@ -166,11 +166,14 @@ func (c *ecrecover) RequiredGas(input []byte) uint64 {
 }
 
 func (c *ecrecover) Run(input []byte) ([]byte, error) {
-	// This chain uses post-quantum signatures (Falcon-512/MAYO-5), not
-	// secp256k1, so ECDSA public-key recovery is not meaningful. Return an
-	// empty result rather than a deterministic garbage address, so contracts
-	// cannot rely on it (DB-C3). Gas is still charged via RequiredGas.
-	return nil, nil
+	// This chain uses post-quantum signatures (by default Falcon-padded-512
+	// and MAYO-2; a chain vote can replace either), not secp256k1: ECDSA
+	// authorises nothing here. The call FAILS for every input (stage 3E,
+	// design section 14, consensus from height 0): it returns 0 and consumes
+	// the gas forwarded to it. An empty success let Solidity's ecrecover
+	// yield address(0) for any signature, which a contract not rejecting
+	// address(0) took as that address's signature.
+	return nil, ErrEcrecoverUnavailable
 }
 
 // SHA256 implemented as a native contract.
@@ -220,68 +223,39 @@ func (c *dataCopy) Run(in []byte) ([]byte, error) {
 	return out, nil
 }
 
-// MaxModExpLen bounds each MODEXP operand length. On this chain gas is not
-// charged (DB-C4), so the EIP-2565 gas formula does not bound operand size;
-// this explicit ceiling prevents an OOM/DoS from attacker-controlled lengths.
-// 1024 bytes = 8192-bit operands, far above any realistic crypto (RSA-4096 is
-// 512 bytes), so no legitimate contract is affected. DB-M10.
+// MaxModExpLen bounds each MODEXP operand length: the chain's length cap
+// (DB-M10, EIP-7823-like), enforced in Run before any operand is allocated,
+// beside the stage 3E price (RequiredGas, design section 13). 1024 bytes =
+// 8192-bit operands, far above any realistic crypto (RSA-4096 is 512 bytes),
+// so no legitimate contract is affected.
 const MaxModExpLen = 1024
 
 var ErrModExpOperandTooLarge = errors.New("modexp operand length exceeds maximum")
 
 // bigModExp implements a native big integer exponential modular operation.
-type bigModExp struct {
-	eip2565 bool
-}
+// One configuration in every instruction set (stage 3E, design section 13).
+type bigModExp struct{}
 
 var (
-	big0      = big.NewInt(0)
-	big1      = big.NewInt(1)
-	big3      = big.NewInt(3)
-	big4      = big.NewInt(4)
-	big7      = big.NewInt(7)
-	big8      = big.NewInt(8)
-	big16     = big.NewInt(16)
-	big20     = big.NewInt(20)
-	big32     = big.NewInt(32)
-	big64     = big.NewInt(64)
-	big96     = big.NewInt(96)
-	big480    = big.NewInt(480)
-	big1024   = big.NewInt(1024)
-	big3072   = big.NewInt(3072)
-	big199680 = big.NewInt(199680)
+	big0  = big.NewInt(0)
+	big2  = big.NewInt(2)
+	big7  = big.NewInt(7)
+	big8  = big.NewInt(8)
+	big32 = big.NewInt(32)
 )
 
-// modexpMultComplexity implements bigModexp multComplexity formula, as defined in EIP-198
+// RequiredGas returns the gas required to execute the pre-compiled contract:
+// the rule of design section 13 (stage 3E, consensus from height 0 in every
+// instruction set; modelled on EIP-7883), with maxLen = max(baseLen, modLen),
+// words = ceil(maxLen / 8):
 //
-// def mult_complexity(x):
+//	mc  = ModExpSmallComplexity (16)                       when maxLen <= 32
+//	    = 2 * words^2                                      otherwise
+//	adj = msb(expHead)                                     when expLen <= 32 (0 for a zero head)
+//	    = ModExpLongExponentMultiplier (16) * (expLen - 32) + msb(expHead)  otherwise
+//	gas = max(ModExpMinGas (500), mc * max(1, adj))       no divisor; beyond uint64: MaxUint64
 //
-//	if x <= 64: return x ** 2
-//	elif x <= 1024: return x ** 2 // 4 + 96 * x - 3072
-//	else: return x ** 2 // 16 + 480 * x - 199680
-//
-// where is x is max(length_of_MODULUS, length_of_BASE)
-func modexpMultComplexity(x *big.Int) *big.Int {
-	switch {
-	case x.Cmp(big64) <= 0:
-		x.Mul(x, x) // x ** 2
-	case x.Cmp(big1024) <= 0:
-		// (x ** 2 // 4 ) + ( 96 * x - 3072)
-		x = new(big.Int).Add(
-			new(big.Int).Div(new(big.Int).Mul(x, x), big4),
-			new(big.Int).Sub(new(big.Int).Mul(big96, x), big3072),
-		)
-	default:
-		// (x ** 2 // 16) + (480 * x - 199680)
-		x = new(big.Int).Add(
-			new(big.Int).Div(new(big.Int).Mul(x, x), big16),
-			new(big.Int).Sub(new(big.Int).Mul(big480, x), big199680),
-		)
-	}
-	return x
-}
-
-// RequiredGas returns the gas required to execute the pre-compiled contract.
+// expHead is the first 32 bytes of the exponent (fewer when expLen < 32).
 func (c *bigModExp) RequiredGas(input []byte) uint64 {
 	var (
 		baseLen = new(big.Int).SetBytes(getData(input, 0, 32))
@@ -304,52 +278,34 @@ func (c *bigModExp) RequiredGas(input []byte) uint64 {
 			expHead = new(big.Int).SetBytes(getData(input, baseLen.Uint64(), expLen.Uint64()))
 		}
 	}
-	// Calculate the adjusted exponent length
+	// The iteration count
 	var msb int
 	if bitlen := expHead.BitLen(); bitlen > 0 {
 		msb = bitlen - 1
 	}
-	adjExpLen := new(big.Int)
+	iterations := new(big.Int)
 	if expLen.Cmp(big32) > 0 {
-		adjExpLen.Sub(expLen, big32)
-		adjExpLen.Mul(big8, adjExpLen)
+		iterations.Sub(expLen, big32)
+		iterations.Mul(iterations, new(big.Int).SetUint64(params.ModExpLongExponentMultiplier))
 	}
-	adjExpLen.Add(adjExpLen, big.NewInt(int64(msb)))
-	// Calculate the gas cost of the operation
-	gas := new(big.Int).Set(math.BigMax(modLen, baseLen))
-	if c.eip2565 {
-		// EIP-2565 has three changes
-		// 1. Different multComplexity (inlined here)
-		// in EIP-2565 (https://eips.ethereum.org/EIPS/eip-2565):
-		//
-		// def mult_complexity(x):
-		//    ceiling(x/8)^2
-		//
-		//where is x is max(length_of_MODULUS, length_of_BASE)
-		gas = gas.Add(gas, big7)
-		gas = gas.Div(gas, big8)
-		gas.Mul(gas, gas)
-
-		gas.Mul(gas, math.BigMax(adjExpLen, big1))
-		// 2. Different divisor (`GQUADDIVISOR`) (3)
-		gas.Div(gas, big3)
-		if gas.BitLen() > 64 {
-			return math.MaxUint64
-		}
-		// 3. Minimum price of 200 gas
-		if gas.Uint64() < 200 {
-			return 200
-		}
-		return gas.Uint64()
+	iterations.Add(iterations, big.NewInt(int64(msb)))
+	if iterations.Sign() == 0 {
+		iterations.SetInt64(1)
 	}
-	gas = modexpMultComplexity(gas)
-	gas.Mul(gas, math.BigMax(adjExpLen, big1))
-	gas.Div(gas, big20)
-
+	// The multiplication complexity
+	maxLen := math.BigMax(modLen, baseLen)
+	complexity := new(big.Int).SetUint64(params.ModExpSmallComplexity)
+	if maxLen.Cmp(big32) > 0 {
+		words := new(big.Int).Add(maxLen, big7)
+		words.Div(words, big8)
+		complexity.Mul(words, words)
+		complexity.Mul(complexity, big2)
+	}
+	gas := complexity.Mul(complexity, iterations)
 	if gas.BitLen() > 64 {
 		return math.MaxUint64
 	}
-	return gas.Uint64()
+	return max(gas.Uint64(), params.ModExpMinGas)
 }
 
 func (c *bigModExp) Run(input []byte) ([]byte, error) {
@@ -359,7 +315,7 @@ func (c *bigModExp) Run(input []byte) ([]byte, error) {
 		modLen  = new(big.Int).SetBytes(getData(input, 64, 32)).Uint64()
 	)
 	if baseLen > MaxModExpLen || expLen > MaxModExpLen || modLen > MaxModExpLen {
-		return nil, ErrModExpOperandTooLarge // DB-M10: bound operand size (gas does not bind on this chain — DB-C4)
+		return nil, ErrModExpOperandTooLarge // DB-M10: the chain's length cap, before any allocation
 	}
 	if len(input) > 96 {
 		input = input[96:]

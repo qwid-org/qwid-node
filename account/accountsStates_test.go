@@ -8,77 +8,20 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestAccountsTypeMarshalUnmarshal(t *testing.T) {
-	logger.InitLogger()
-	defer logger.CloseLogger()
-
-	t.Run("marshal and unmarshal empty accounts", func(t *testing.T) {
-		original := AccountsType{
-			AllAccounts: make(map[[common.AddressLength]byte]Account),
-			Height:      100,
-		}
-
-		data := original.Marshal()
-		assert.NotEmpty(t, data)
-
-		var restored AccountsType
-		err := restored.Unmarshal(data)
-		assert.NoError(t, err)
-		assert.Equal(t, original.Height, restored.Height)
-		assert.Equal(t, 0, len(restored.AllAccounts))
-	})
-
-	t.Run("marshal and unmarshal with accounts", func(t *testing.T) {
-		addr1 := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
-		addr2 := [common.AddressLength]byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
-
-		original := AccountsType{
-			AllAccounts: map[[common.AddressLength]byte]Account{
-				addr1: {
-					Balance: 1000000,
-					Address: addr1,
-				},
-				addr2: {
-					Balance: 2000000,
-					Address: addr2,
-				},
-			},
-			Height: 200,
-		}
-
-		data := original.Marshal()
-		var restored AccountsType
-		err := restored.Unmarshal(data)
-		assert.NoError(t, err)
-		assert.Equal(t, original.Height, restored.Height)
-		assert.Equal(t, 2, len(restored.AllAccounts))
-	})
-
-	t.Run("unmarshal with insufficient data", func(t *testing.T) {
-		var at AccountsType
-		err := at.Unmarshal([]byte{1, 2, 3})
-		// Should handle gracefully (might panic or error depending on implementation)
-		// Just check it doesn't crash for very short data
-		assert.True(t, err != nil || len(at.AllAccounts) == 0)
-	})
-}
-
 func TestSetBalance(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("set balance for new account", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 
 		// Create account first
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{Address: addr}
-		AccountsRWMutex.Unlock()
+		SetAccountForTest(Account{Address: addr})
 
 		SetBalance(addr, 5000000)
 		balance := GetBalance(addr)
@@ -86,11 +29,11 @@ func TestSetBalance(t *testing.T) {
 	})
 
 	t.Run("update existing balance", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{Address: addr, Balance: 1000}
-		AccountsRWMutex.Unlock()
+		SetAccountForTest(Account{Address: addr, Balance: 1000})
 
 		SetBalance(addr, 10000000)
 		balance := GetBalance(addr)
@@ -99,13 +42,13 @@ func TestSetBalance(t *testing.T) {
 }
 
 func TestSetBalanceSetsAddressForNewAccount(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
 	// Reset the map
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	var a [common.AddressLength]byte
 	a[0] = 0x77
@@ -114,9 +57,7 @@ func TestSetBalanceSetsAddressForNewAccount(t *testing.T) {
 
 	assert.Equal(t, int64(123), GetBalance(a))
 
-	AccountsRWMutex.RLock()
-	storedAddr := Accounts.AllAccounts[a].Address
-	AccountsRWMutex.RUnlock()
+	storedAddr := GetAccount(a, 0).Address
 
 	assert.Equal(t, a, storedAddr)
 }
@@ -126,16 +67,12 @@ func TestGetBalance(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("get balance for existing account", func(t *testing.T) {
 		addr := [common.AddressLength]byte{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{Address: addr, Balance: 7500000}
-		AccountsRWMutex.Unlock()
+		SetAccountForTest(Account{Address: addr, Balance: 7500000})
 
 		balance := GetBalance(addr)
 		assert.Equal(t, int64(7500000), balance)
@@ -154,25 +91,21 @@ func TestAddTransactionsSender(t *testing.T) {
 	withHistoryTempDB(t)
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("add transaction to existing account", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
 		hash := common.EmptyHash()
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
 		AddTransactionsSender(addr, hash)
 
-		AccountsRWMutex.RLock()
-		acc := Accounts.AllAccounts[addr]
-		AccountsRWMutex.RUnlock()
+		acc := GetAccount(addr, 0)
 
 		// The state carries only the counter; the hash lives in the DB index.
 		assert.Equal(t, int64(1), acc.SentCount)
@@ -181,21 +114,19 @@ func TestAddTransactionsSender(t *testing.T) {
 	})
 
 	t.Run("add multiple transactions", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
 		for i := 0; i < 5; i++ {
 			AddTransactionsSender(addr, common.EmptyHash())
 		}
 
-		AccountsRWMutex.RLock()
-		acc := Accounts.AllAccounts[addr]
-		AccountsRWMutex.RUnlock()
+		acc := GetAccount(addr, 0)
 
 		assert.Equal(t, int64(5), acc.SentCount)
 		assert.Equal(t, 5, len(GetTxHistorySent(addr, 0)))
@@ -209,25 +140,21 @@ func TestAddTransactionsRecipient(t *testing.T) {
 	withHistoryTempDB(t)
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("add recipient transaction", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26}
 		hash := common.EmptyHash()
 
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
 		AddTransactionsRecipient(addr, hash)
 
-		AccountsRWMutex.RLock()
-		acc := Accounts.AllAccounts[addr]
-		AccountsRWMutex.RUnlock()
+		acc := GetAccount(addr, 0)
 
 		assert.Equal(t, int64(1), acc.ReceivedCount)
 		assert.Equal(t, 0, len(acc.TransactionsRecipient))
@@ -240,9 +167,7 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	UseMemStoreForTest()
 
 	t.Run("concurrent read/write access", func(t *testing.T) {
 		done := make(chan bool, 100)
@@ -250,10 +175,14 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		// Multiple writers
 		for i := 0; i < 50; i++ {
 			go func(n int) {
+				defer TakeWriterForTest()()
+
 				addr := [common.AddressLength]byte{byte(n)}
-				AccountsRWMutex.Lock()
-				Accounts.AllAccounts[addr] = Account{Balance: int64(n)}
-				AccountsRWMutex.Unlock()
+				accountsRWMutex.Lock()
+				if err := nativeAccounts.store(Account{Address: addr, Balance: int64(n)}); err != nil {
+					t.Error(err)
+				}
+				accountsRWMutex.Unlock()
 				done <- true
 			}(i)
 		}
@@ -261,9 +190,9 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		// Multiple readers
 		for i := 0; i < 50; i++ {
 			go func() {
-				AccountsRWMutex.RLock()
-				_ = len(Accounts.AllAccounts)
-				AccountsRWMutex.RUnlock()
+				accountsRWMutex.RLock()
+				_, _ = nativeAccounts.account([20]byte{1})
+				accountsRWMutex.RUnlock()
 				done <- true
 			}()
 		}

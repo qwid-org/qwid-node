@@ -12,12 +12,17 @@ import (
 // RBND lets a wallet see whether its recovery bind is on chain and from which
 // height, so it can tell the owner when the reveal becomes possible.
 func TestRBNDReportsABind(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initTestAccountsRPC()
 	key := [32]byte{7}
 	account.AddRecoveryBind(key, account.RecoveryBind{Identity: rpcAddress(1).ByteValue, Height: 120})
-	t.Cleanup(func() { account.DeleteRecoveryBind(key) })
+	t.Cleanup(func() {
+		defer account.TakeWriterForTest()()
+		account.DeleteRecoveryBind(key)
+	})
 
 	var reply []byte
 	handleRBND(key[:], &reply)

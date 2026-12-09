@@ -46,6 +46,9 @@ func newIdentityTestWallet(t *testing.T, phrase bool) *wallet.Wallet {
 // keyNodeStub answers PUBA with puba, STAT with a height, decodes and
 // records TRAN, and answers everything else "Timeout".
 type keyNodeStub struct {
+	pend  []byte
+	vote  []byte
+	shis  []byte
 	mu    sync.Mutex
 	acct  []byte // ACCT answer, "Timeout" when nil
 	accs  []byte // ACCS answer, "Timeout" when nil
@@ -86,9 +89,27 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 					n.mu.Lock()
 					reply = []byte(n.puba)
 					n.mu.Unlock()
+				case "PEND":
+					n.mu.Lock()
+					reply = n.pend
+					if reply == nil {
+						reply = []byte("[]")
+					}
+					n.mu.Unlock()
+				case "VOTE":
+					n.mu.Lock()
+					reply = n.vote
+					n.mu.Unlock()
+				case "SHIS":
+					n.mu.Lock()
+					reply = n.shis
+					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes
 				case "ACCT", "ACCS", "VALS":
+					if op == "ACCT" && len(line) == 24 {
+						reply = account.Account{Address: [20]byte(line[4:])}.ReplyBytes()
+					}
 					n.mu.Lock()
 					if r := map[string][]byte{"ACCT": n.acct, "ACCS": n.accs, "VALS": n.vals}[op]; r != nil {
 						reply = r
@@ -300,7 +321,7 @@ func TestWebUIPolicyAccountOpensWithoutCAndSetsItAfterwards(t *testing.T) {
 	})
 	node := startKeyNodeStub(t, `{}`)
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.ReplyBytes()
 	node.mu.Unlock()
 	if rec := call(RegisterKey, "POST", "/api/register-key", "{}"); rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -331,5 +352,32 @@ func TestWebUIPolicyAccountOpensWithoutCAndSetsItAfterwards(t *testing.T) {
 	}
 	if !transactionsDefinition.PaysHoldFee(txs[0], common.HeldTxFeePerWeek) {
 		t.Fatal("the commitment change from an escrow account must pay its hold")
+	}
+}
+
+func TestWebUIReportsNodeRefusals(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	n := startKeyNodeStub(t, `{"error":"registry read failed"}`)
+	if rec := call(GetPubKeyInfo, "GET", "/api/pubkey-info", ""); rec.Code != http.StatusBadGateway {
+		t.Fatalf("PUBA: %d %s", rec.Code, rec.Body.String())
+	}
+	n.mu.Lock()
+	n.puba = pubaWith(wl.Account1.Address.GetBytes(), nil, wl.Account2.Address.GetBytes())
+	n.pend = []byte("Timeout")
+	n.vote = []byte("only the mining wallet can vote")
+	n.mu.Unlock()
+	if rec := call(SetRecoveryCommitment, "POST", "/api/set-recovery-commitment", "{}"); rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "pending transactions") || len(n.sent()) != 0 {
+		t.Fatalf("PEND: %d %s", rec.Code, rec.Body.String())
+	}
+	vote := func() *httptest.ResponseRecorder { return call(Vote, "POST", "/api/vote", `{"action":"pausePrimary"}`) }
+	if rec := vote(); rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "only the mining wallet") {
+		t.Fatalf("VOTE: %d %s", rec.Code, rec.Body.String())
+	}
+	n.mu.Lock()
+	n.vote = []byte("Voting for new encryption is successful")
+	n.mu.Unlock()
+	if rec := vote(); rec.Code != http.StatusOK {
+		t.Fatalf("accepted vote: %d %s", rec.Code, rec.Body.String())
 	}
 }

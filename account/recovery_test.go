@@ -88,18 +88,17 @@ func TestConsumeIsImmediate(t *testing.T) {
 
 func TestVoidDropsOnlyUnmatured(t *testing.T) {
 	young, old := c(0x10), c(0x20)
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{
-		young: {Address: young, SparePendingCommit: c(3), RecoveryPendingCommit: c(1), RecoveryPendingHeight: 1000},
-		old:   {Address: old, SparePendingCommit: c(4), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 1000 - D},
-	}}
-	if n := VoidPendingRecoveryCommits(1000); n != 1 {
+	ResetStateForTest()
+	SetAccountForTest(Account{Address: young, SparePendingCommit: c(3), RecoveryPendingCommit: c(1), RecoveryPendingHeight: 1000 + D})
+	SetAccountForTest(Account{Address: old, SparePendingCommit: c(4), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 1000})
+	if n := VoidPendingRecoveryCommits(1000 + D); n != 1 {
 		t.Fatalf("voided %d, want 1", n)
 	}
-	y := Accounts.AllAccounts[young]
+	y := GetAccount(young, 0)
 	if y.EffectiveSpareCommit(1000+D) != z() || y.EffectiveRecoveryCommit(1000+D) != z() {
 		t.Fatal("unmatured commitments survived a scheme break")
 	}
-	if Accounts.AllAccounts[old].SpareCommit != c(4) || Accounts.AllAccounts[old].RecoveryCommit != c(2) {
+	if GetAccount(old, 0).SpareCommit != c(4) || GetAccount(old, 0).RecoveryCommit != c(2) {
 		t.Fatal("matured commitments were not promoted")
 	}
 }
@@ -108,7 +107,7 @@ func TestCommitFieldsRoundTrip(t *testing.T) {
 	a := Account{Address: c(5), Balance: 7, RecoveryCommit: c(1), RecoveryPendingCommit: c(2), RecoveryPendingHeight: 42,
 		SpareCommit: c(3), SparePendingCommit: c(4)}
 	var b Account
-	if err := b.Unmarshal(a.Marshal()); err != nil {
+	if err := b.ReadReply(a.ReplyBytes()); err != nil {
 		t.Fatal(err)
 	}
 	if b.RecoveryCommit != a.RecoveryCommit || b.RecoveryPendingCommit != a.RecoveryPendingCommit || b.RecoveryPendingHeight != 42 ||
@@ -118,7 +117,9 @@ func TestCommitFieldsRoundTrip(t *testing.T) {
 }
 
 func TestFirstBindWins(t *testing.T) {
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
+	defer TakeWriterForTest()()
+
+	ResetStateForTest()
 	k := [32]byte{1}
 	if !AddRecoveryBind(k, RecoveryBind{Identity: c(1), Payload: [32]byte{7}, Height: 10}) {
 		t.Fatal("first bind refused")
@@ -133,7 +134,9 @@ func TestFirstBindWins(t *testing.T) {
 }
 
 func TestPruneDropsExpiredBinds(t *testing.T) {
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{}}
+	defer TakeWriterForTest()()
+
+	ResetStateForTest()
 	AddRecoveryBind([32]byte{1}, RecoveryBind{Height: 100})
 	AddRecoveryBind([32]byte{2}, RecoveryBind{Height: 200})
 	if n := PruneRecoveryBinds(100 + common.RecoveryBindExpiryBlocks + 1); n != 1 {
@@ -144,21 +147,6 @@ func TestPruneDropsExpiredBinds(t *testing.T) {
 	}
 	if _, ok := GetRecoveryBind([32]byte{2}); !ok {
 		t.Fatal("live bind pruned")
-	}
-}
-
-func TestBindsSurviveSnapshotRoundTrip(t *testing.T) {
-	at := AccountsType{
-		AllAccounts:   map[[common.AddressLength]byte]Account{c(1): {Address: c(1), Balance: 5}},
-		RecoveryBinds: map[[32]byte]RecoveryBind{{3}: {Identity: c(1), Payload: [32]byte{4}, Height: 9}},
-		Height:        77,
-	}
-	var back AccountsType
-	if err := back.Unmarshal(at.Marshal()); err != nil {
-		t.Fatal(err)
-	}
-	if back.Height != 77 || back.RecoveryBinds[[32]byte{3}] != at.RecoveryBinds[[32]byte{3}] {
-		t.Fatalf("binds lost in snapshot: %+v", back)
 	}
 }
 
@@ -196,11 +184,12 @@ func TestOpeningSpareIsInForceAndRecoveryPending(t *testing.T) {
 	// A break before maturity voids C, never the spare.
 	addr := c(0x30)
 	a.Address = addr
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{addr: a}}
+	ResetStateForTest()
+	SetAccountForTest(a)
 	if n := VoidPendingRecoveryCommits(100 + 5); n != 1 {
 		t.Fatalf("voided %d, want 1", n)
 	}
-	b := Accounts.AllAccounts[addr]
+	b := GetAccount(addr, 0)
 	if b.SpareCommit != c(7) || b.EffectiveSpareCommit(100+D) != c(7) || b.EffectiveRecoveryCommit(100+D) != z() {
 		t.Fatalf("after the break: spare %x recovery %x", b.EffectiveSpareCommit(100+D), b.EffectiveRecoveryCommit(100+D))
 	}
@@ -214,7 +203,7 @@ func TestOpeningSpareIsInForceAndRecoveryPending(t *testing.T) {
 
 	// The spare is plain account state: it round-trips through a snapshot.
 	var r Account
-	if err := r.Unmarshal(b.Marshal()); err != nil {
+	if err := r.ReadReply(b.ReplyBytes()); err != nil {
 		t.Fatal(err)
 	}
 	if r.SpareCommit != c(7) {

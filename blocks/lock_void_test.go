@@ -31,26 +31,29 @@ func pauseOf(t *testing.T, height int64) (pause, parent Block) {
 // payers p and q lock into it (p twice: slot 1 and slot 2), o locks its own;
 // all at heights below brk within the window.
 func lockVoidChain(t *testing.T, brk int64) (o, p, q common.Address) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestAccounts()
 	initTestStaking()
 	o, p, q = testAddress(0xD1), testAddress(0xD2), testAddress(0xD3)
 	min := common.MinStakingForNode
-	if err := account.Stake(o.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(o.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLockedFor(o.GetBytes(), 6_000_000, brk-10, 2, 1, 6_000_000, 100_000, p, 1); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, p.ByteValue, 1, 6_000_000, 6_000_000, 100_000, brk-10, 2, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLockedFor(o.GetBytes(), 4_000_000, brk-9, 2, 1, 4_000_000, 4_000, p, 2); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, p.ByteValue, 1, 4_000_000, 4_000_000, 4_000, brk-9, 2, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLockedFor(o.GetBytes(), 9_000_000, brk-8, 2, 1, 9_000_000, 9_000, q, 3); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, q.ByteValue, 1, 9_000_000, 9_000_000, 9_000, brk-8, 2, 3); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.StakeLocked(o.GetBytes(), min, brk-5, 2, 1, false, min, account.MinLockRelease(min), 1); err != nil {
+	if err := account.StakeLocked(o.ByteValue, 1, min, min, account.MinLockRelease(min), brk-5, 2, false, 1); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
@@ -58,15 +61,17 @@ func lockVoidChain(t *testing.T, brk int64) (o, p, q common.Address) {
 }
 
 func supplyNow() int64 {
-	staked, rewards := GetSupplyInStakedAccounts()
-	return GetSupplyInAccounts() + staked + rewards
+	totals := account.Totals()
+	return totals.Balances + totals.Staked + totals.Rewards
 }
 
 func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(1000)
 	o, p, q := lockVoidChain(t, brk)
 	before := supplyNow()
-	stakedBefore := account.StakedInDelegatedAccount(1)
+	stakedBefore := account.GetDelegated(1).Total
 	pause, parent := pauseOf(t, brk)
 	endOfBlockMaintenance(pause, parent)
 
@@ -82,16 +87,14 @@ func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
 	if got := balanceOf(t, q); got != wantQ {
 		t.Fatalf("q got %d back, want %d", got, wantQ)
 	}
-	if got := account.StakedInDelegatedAccount(1); got != stakedBefore-wantP-wantQ {
+	if got := account.GetDelegated(1).Total; got != stakedBefore-wantP-wantQ {
 		t.Fatalf("account total %d, want %d", got, stakedBefore-wantP-wantQ)
 	}
-	sa := account.GetStakingAccountByAddressBytes(o.GetBytes(), 1)
-	if len(sa.LockedAmount) != 1 || sa.LockSenderOf(0) != p.ByteValue || sa.LockSlotsOf(0) != 2 {
-		t.Fatalf("locks left %+v / %+v, want only p's slot-2 lock", sa.LockedAmount, sa.LockSlots)
+	sa := account.GetStakingEntry(1, o.ByteValue)
+	if len(sa.Locks) != 1 || sa.Locks[0].Sender != p.ByteValue || sa.Locks[0].Slots != 2 {
+		t.Fatalf("locks left %+v, want only p's slot-2 lock", sa.Locks)
 	}
-	account.StakingRWMutex.RLock()
-	changedAt := account.StakingAccounts[1].StakeChangedAt
-	account.StakingRWMutex.RUnlock()
+	changedAt := account.GetDelegated(1).StakeChangedAt
 	if got := changedAt; got != pause.GetBlockTimeStamp() {
 		t.Fatalf("StakeChangedAt %d, want the break block's time", got)
 	}
@@ -101,17 +104,16 @@ func TestSchemeBreakVoidsYoungLocks(t *testing.T) {
 // re-applying the block gives the same state root (staking entries come back
 // from the snapshot in another map order: the void does not depend on it).
 func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(1000)
 	lockVoidChain(t, brk)
-	if err := account.StoreAccounts(brk - 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.StoreStakingAccounts(brk - 1); err != nil {
+	if err := PersistState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
 	root := func() common.Hash {
 		t.Helper()
-		h, err := ComputeStateRoot(brk)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,10 +126,7 @@ func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
 	if broken == unbroken {
 		t.Fatal("setup: the break changed nothing")
 	}
-	if err := account.LoadAccounts(brk - 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := account.LoadStakingAccounts(brk - 1); err != nil {
+	if err := RewindState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
 	if root() != unbroken {
@@ -144,16 +143,18 @@ func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
 // next block on. A transfer spending them is refused in the breaking block
 // (its check reads the parent's state) and valid in the next.
 func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	const brk = int64(1000)
 	k := registeredStageBKey(t)
 	initTestStaking()
 	o := testAddress(0xD1)
 	fundWith(k.addr, 1_000_000) // the fee, not the amount
-	if err := account.Stake(o.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(o.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	const locked = int64(50_000_000_000)
-	if err := account.StakeLockedFor(o.GetBytes(), locked, brk-1, 2, 1, locked, account.MinLockRelease(locked), k.addr, 1); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, k.addr.ByteValue, 1, locked, locked, account.MinLockRelease(locked), brk-1, 2, 1); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
@@ -161,7 +162,7 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 	hashes := pooled(t, spend)
 
 	last := parentAt(t, brk-1)
-	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true); err == nil || !strings.Contains(err.Error(), "not enough funds") {
+	if _, _, err := CheckBlockTransfers(childOf(last, hashes...), last, nil, true, NoAttestationSettlement(last)); err == nil || !strings.Contains(err.Error(), "not enough funds") {
 		t.Fatalf("the breaking block's check must refuse, for want of funds, coins the break only returns at its end: %v", err)
 	}
 	pause, parent := pauseOf(t, brk)
@@ -175,7 +176,7 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 	// pause of the primary, the holder spends through a key of the live
 	// scheme (its spare) - the coins are the same.
 	next := parentAt(t, brk)
-	if _, _, err := CheckBlockTransfers(childOf(next, hashes...), next, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(next, hashes...), next, nil, true, NoAttestationSettlement(next)); err != nil {
 		t.Fatalf("the block after the break refused coins the void returned: %v", err)
 	}
 }
@@ -184,19 +185,21 @@ func TestCoinsAVoidReturnsSpendableInTheNextBlock(t *testing.T) {
 // change pending from that height - recorded after the clock restart, with
 // nothing promoted.
 func TestChangeRecordedInTheBreakingBlockPendsFromIt(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(a.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	const brk = int64(500)
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), 2*min, brk, 2, 1, true); err != nil {
+	if err := account.Stake(b.ByteValue, 1, 2*min, brk, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	pause, parent := pauseOf(t, brk)
@@ -209,17 +212,19 @@ func TestChangeRecordedInTheBreakingBlockPendsFromIt(t *testing.T) {
 // Task 4 coverage (g): an account whose operator left and was promoted to
 // "none" gives a later lone candidate the operator at once.
 func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	min := common.MinStakingForNode
 	a, b := testAddress(0xC1), testAddress(0xC2)
-	if err := account.Stake(a.GetBytes(), min, 40, 1, 1, true); err != nil {
+	if err := account.Stake(a.ByteValue, 1, min, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
 	const r = int64(100)
 	account.ResetOperatorTriggers()
-	if err := account.Unstake(a.GetBytes(), -min, r, 2, 1); err != nil {
+	if err := account.Unstake(a.ByteValue, 1, -min, r, 2); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(r)
@@ -230,7 +235,7 @@ func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
 	wantStoredOperators(t, "after the promotion", common.Address{}, common.Address{}, 0)
 	h := r + common.OperatorChangeDelayBlocks + 10
 	account.ResetOperatorTriggers()
-	if err := account.Stake(b.GetBytes(), min, h, 3, 1, true); err != nil {
+	if err := account.Stake(b.ByteValue, 1, min, h, 3, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(h)
@@ -245,17 +250,19 @@ func TestAccountPromotedToNoneGetsItsNextOperatorAtOnce(t *testing.T) {
 // break - the void leaves its matured stake as if the returned part had
 // never been deposited.
 func TestLockVoidCannotUnmatureAnAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
 	initTestStaking()
 	const brk = int64(1000)
 	o, attacker := testAddress(0xD1), testAddress(0xD5)
-	if err := account.Stake(o.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(o.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	const locked = int64(50_000_000_000)
-	if err := account.StakeLockedFor(o.GetBytes(), locked, brk-5, 2, 1, locked, locked/100, attacker, 1); err != nil {
+	if err := account.StakeLockedFor(o.ByteValue, attacker.ByteValue, 1, locked, locked, locked/100, brk-5, 2, 1); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)

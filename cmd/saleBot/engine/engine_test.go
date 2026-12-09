@@ -37,7 +37,7 @@ type fakeChain struct {
 }
 
 func newChain() *fakeChain {
-	return &fakeChain{finalized: 10, status: map[uint64]uint8{}, confirmed: map[uint64][32]byte{}, now: 1_000_000}
+	return &fakeChain{finalized: 10, status: map[uint64]uint8{}, confirmed: map[uint64][32]byte{}, now: 10_000_000}
 }
 
 // add puts p in the next block and finalizes it.
@@ -195,7 +195,7 @@ type builder struct {
 	err              error
 }
 
-func (b *builder) build(to common.Address, amount int64) ([32]byte, []byte, error) {
+func (b *builder) build(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
 	if b.err != nil {
 		return [32]byte{}, nil, b.err
 	}
@@ -292,7 +292,7 @@ func (h *harness) rec(id uint64) store.Record {
 }
 
 func (h *harness) purchase(id uint64, qwd uint64) {
-	h.chain.add(eth.Purchase{ID: id, Qwid: buyerQwid, QwdAmount: qwd, CreatedAt: h.chain.now - 60})
+	h.chain.add(eth.Purchase{ID: id, Qwid: buyerQwid, QwdAmount: qwd, CreatedAt: h.chain.now - int64(WithdrawalPeriod/time.Second) - 60})
 }
 
 // ---- tests ----
@@ -460,7 +460,7 @@ func TestRecipientCheckedAgainBeforeBuilding(t *testing.T) {
 
 func TestDoesNotAcceptNearTimeout(t *testing.T) {
 	h := newHarness(t)
-	day := int64(24 * 3600)
+	day := int64(RefundTimeout / time.Second)
 	margin := int64(4 * 3600)
 	// Exactly at the margin: too late.
 	h.chain.add(eth.Purchase{ID: 1, Qwid: buyerQwid, QwdAmount: 1e8, CreatedAt: h.chain.now - (day - margin)})
@@ -1358,5 +1358,25 @@ func TestHotGuardFirstRunWithAcceptedRecords(t *testing.T) {
 	}
 	if h.al.count("restored-store guard") != 0 {
 		t.Fatalf("history before the guard flagged: %q", h.al.msgs)
+	}
+}
+
+func TestFourteenDayWithdrawalBoundary(t *testing.T) {
+	h := newHarness(t)
+	h.chain.add(eth.Purchase{ID: 1, Qwid: buyerQwid, QwdAmount: 1e8, CreatedAt: h.chain.now})
+	h.chain.now += int64(WithdrawalPeriod/time.Second) - 1
+	h.step()
+	if h.rec(1).State != store.StateSeen || h.b.calls != 0 {
+		t.Fatal("early acceptance or delivery")
+	}
+	h.chain.now++
+	h.step()
+	if h.rec(1).State != store.StateAccepted {
+		t.Fatal("purchase not accepted at day 14")
+	}
+	h.chain.now += 86400
+	h.step()
+	if h.b.calls != 0 {
+		t.Fatal("new delivery after refund deadline")
 	}
 }

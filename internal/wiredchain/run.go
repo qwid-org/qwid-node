@@ -55,7 +55,7 @@ func NewRun(t *testing.T, m int) *Run {
 	}
 	r.ParentP = c.Next(t)
 	r.P = r.ParentP.GetHeader().Height
-	r.PDump = EVMDump(t)
+	r.PDump = StateDump(t)
 	r.PRoot = StateRootAt(t, r.P)
 
 	tok, token := c.Deploy(t, TokenInit("Wired", "WRD", 8))
@@ -90,18 +90,33 @@ func NewRun(t *testing.T, m int) *Run {
 // Tip is the height of the last block above P.
 func (r *Run) Tip() int64 { return r.P + int64(len(r.Above)) }
 
+// RequireNativeInvariants checks the still-open store at a verified checkpoint.
+func RequireNativeInvariants(t testing.TB) {
+	t.Helper()
+	blocks.StateMutex.Lock()
+	tokens, err := blocks.State.GetAllRegisteredTokens()
+	blocks.StateMutex.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := account.CheckInvariantsForTest(func(a [20]byte) bool { _, ok := tokens[a]; return ok }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // CheckAtP fails unless the node is at P with the state root of P and every
 // EVM and SC key byte-equal to the database that stopped at P; it moves the
 // fixture's tip back to P.
 func (r *Run) CheckAtP(t *testing.T, ctx string) {
 	t.Helper()
+	RequireNativeInvariants(t)
 	if h := common.GetHeight(); h != r.P {
 		t.Fatalf("%s: the node is at %d, want P = %d", ctx, h, r.P)
 	}
 	if got := StateRootAt(t, r.P); got != r.PRoot {
 		t.Fatalf("%s: the state root %x, P's is %x", ctx, got, r.PRoot)
 	}
-	RequireSameEVMDump(t, r.PDump, EVMDump(t), ctx)
+	RequireSameStateDump(t, r.PDump, StateDump(t), ctx)
 	if err := blocks.VerifyStateCommit(r.P); err != nil {
 		t.Fatalf("%s: %v", ctx, err)
 	}
@@ -129,6 +144,7 @@ func (r *Run) ReapplyLive(t *testing.T, ctx string) {
 // and EVM root.
 func (r *Run) CheckTip(t *testing.T, ctx string) {
 	t.Helper()
+	RequireNativeInvariants(t)
 	if h := common.GetHeight(); h != r.Tip() {
 		t.Fatalf("%s: the node is at %d, want the tip %d", ctx, h, r.Tip())
 	}
@@ -162,21 +178,21 @@ func Stored(t testing.TB, key []byte) bool {
 	return found
 }
 
-// StateRootAt is ComputeStateRoot(h) over the state held now.
+// StateRootAt is ComputeStateRoot() over the state held now.
 func StateRootAt(t testing.TB, h int64) common.Hash {
 	t.Helper()
-	r, err := blocks.ComputeStateRoot(h)
+	r, err := blocks.ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-// EVMDump is every key of EVMPrefixes with its value.
-func EVMDump(t testing.TB) map[string]string {
+// StateDump is every key of StatePrefixes with its value.
+func StateDump(t testing.TB) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	for _, p := range EVMPrefixes {
+	for _, p := range StatePrefixes {
 		keys, err := database.MainDB.LoadAllKeys(p[:])
 		if err != nil {
 			t.Fatal(err)
@@ -192,8 +208,8 @@ func EVMDump(t testing.TB) map[string]string {
 	return out
 }
 
-// RequireSameEVMDump fails naming the first keys that differ.
-func RequireSameEVMDump(t testing.TB, want, got map[string]string, ctx string) {
+// RequireSameStateDump fails naming the first keys that differ.
+func RequireSameStateDump(t testing.TB, want, got map[string]string, ctx string) {
 	t.Helper()
 	if d := DumpDiff(want, got); d != "" {
 		t.Fatalf("%s: the EVM and SC keys differ:\n%s", ctx, d)
@@ -223,22 +239,22 @@ func DumpDiff(want, got map[string]string) string {
 	return strings.Join(diff, "\n")
 }
 
-// FatalStop is the panic value of StopOnFatal's EVMStateFatal.
+// FatalStop is the panic value of StopOnFatal's StateFatal.
 type FatalStop struct{ Msg string }
 
-// StopOnFatal replaces blocks.EVMStateFatal by one that records the message
+// StopOnFatal replaces blocks.StateFatal by one that records the message
 // and STOPS like the real one (it panics with FatalStop; the real one exits
 // the process): nothing after a fatal persist failure runs. Run the code
 // under test through RunUntilFatal.
 func StopOnFatal(t testing.TB) *[]string {
 	t.Helper()
 	msgs := &[]string{}
-	saved := blocks.EVMStateFatal
-	blocks.EVMStateFatal = func(m string) {
+	saved := blocks.StateFatal
+	blocks.StateFatal = func(m string) {
 		*msgs = append(*msgs, m)
 		panic(FatalStop{Msg: m})
 	}
-	t.Cleanup(func() { blocks.EVMStateFatal = saved })
+	t.Cleanup(func() { blocks.StateFatal = saved })
 	return msgs
 }
 
@@ -257,21 +273,13 @@ func RunUntilFatal(f func()) (stopped bool) {
 	return false
 }
 
-// RequireNativeFirst is the ordering guard of a persist point whose EVM
-// persist batch failed (stage 2D: the native snapshots BEFORE the EVM batch
-// with SC): the accounts, staking and DEX snapshots of h are stored, SC+h
-// is not. Run after StopOnFatal stopped the persist of h - with the order
-// reversed the stop comes before any native snapshot is written.
-func RequireNativeFirst(t testing.TB, h int64, ctx string) {
+// RequireAtomicPersistFailure checks that neither marker was written.
+func RequireAtomicPersistFailure(t testing.TB, before map[string]string, h int64, ctx string) {
 	t.Helper()
-	switch {
-	case !account.AccountsStoredAtHeight(h):
-		t.Fatalf("%s: the EVM persist batch of %d ran before the accounts snapshot", ctx, h)
-	case !account.StakingAccountsStoredAtHeight(h):
-		t.Fatalf("%s: the EVM persist batch of %d ran before the staking snapshot", ctx, h)
-	case !Stored(t, append(common.DexAccountsDBPrefix[:], common.GetByteInt64(h)...)):
-		t.Fatalf("%s: the EVM persist batch of %d ran before the DEX snapshot", ctx, h)
-	case Stored(t, append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)):
-		t.Fatalf("%s: SC+%d is stored although its EVM persist batch failed", ctx, h)
+	RequireSameStateDump(t, before, StateDump(t), ctx)
+	for _, key := range [][]byte{account.ViewInputsKey(h), append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...)} {
+		if Stored(t, key) {
+			t.Fatalf("%s: failed batch left key %x", ctx, key)
+		}
 	}
 }

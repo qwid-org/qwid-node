@@ -25,7 +25,12 @@ func withSendChan(t *testing.T) chan []byte {
 	ch := make(chan []byte, 16)
 	services.SendChanTx = ch
 	services.SendMutexTx.Unlock()
+	// These tests read the answers off the channel and hold no connection
+	// to the requester, which QueueCongested reads as "no send path".
+	savedCongested := requesterCongested
+	requesterCongested = func([4]byte) bool { return false }
 	t.Cleanup(func() {
+		requesterCongested = savedCongested
 		services.SendMutexTx.Lock()
 		services.SendChanTx = saved
 		services.SendMutexTx.Unlock()

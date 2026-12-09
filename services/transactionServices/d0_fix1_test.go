@@ -117,7 +117,7 @@ func TestFullPoolAnswersAlreadyConfirmedAsKnown(t *testing.T) {
 	if err := tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
 		t.Fatal(err)
 	}
-	if got := admitToPool(tx); got != alreadyKnown {
+	if got := admitToPool(tx, nil); got != alreadyKnown {
 		t.Fatalf("a confirmed transaction resubmitted to a full pool was answered %v", got)
 	}
 	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{tx}); err != nil {
@@ -137,7 +137,7 @@ func TestSelfEvictedCandidateKeepsAnEarlierBody(t *testing.T) {
 	if err := tx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
 		t.Fatal(err)
 	}
-	if got := admitToPool(tx); got != refusedPoolFull {
+	if got := admitToPool(tx, nil); got != refusedPoolFull {
 		t.Fatalf("a self-evicted candidate was answered %v", got)
 	}
 	transactionsPool.PoolsTx.SweepReleasedBodies()

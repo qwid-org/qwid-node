@@ -9,18 +9,16 @@ import (
 )
 
 func attesterSetup(t *testing.T) (validator, attester common.Address) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: make(map[[common.AddressLength]byte]account.StakingAccount),
-		}
-	}
+	account.ResetStakingForTest()
 	validator.ByteValue[0], attester.ByteValue[0] = 0x71, 0x72
-	if err := account.Stake(validator.GetBytes(), common.MinStakingForNode, 100, 1, 1, true); err != nil {
+	if err := account.Stake(validator.ByteValue, 1, common.MinStakingForNode, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Stake(attester.GetBytes(), common.MinStakingForAttester, 100, 1, 200, true); err != nil {
+	if err := account.Stake(attester.ByteValue, 200, common.MinStakingForAttester, 100, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(100)

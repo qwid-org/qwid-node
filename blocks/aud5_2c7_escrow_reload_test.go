@@ -24,6 +24,8 @@ import (
 // effect (no fee, the void marker of the first kept), the block check refuses
 // a block carrying it, and the producer filter holds it back.
 func TestSecondCancellationInALaterBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k := registeredStageBKey(t)
 	target, _ := escrowCancellationFixture(t, k)
 	first := signedCancellation(t, k, target, 1)
@@ -50,7 +52,7 @@ func TestSecondCancellationInALaterBlock(t *testing.T) {
 	}
 
 	last := parentAt(t, 100)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, second)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, second)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a block carrying a cancellation of a transfer no longer pending passed the check")
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{second}, 101); len(kept) != 0 {
@@ -101,6 +103,8 @@ type heldTransfer struct {
 }
 
 func holdAll(t *testing.T, held []heldTransfer) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	for _, h := range held {
 		if err := h.tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
@@ -144,6 +148,8 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 	recipients := []common.Address{testAddress(72), testAddress(73), testAddress(74), testAddress(75), testAddress(76)}
 
 	run := func(t *testing.T, restart bool) escrowRun {
+		defer account.TakeWriterForTest()()
+
 		withBalanceTestDB(t)
 		resetConsensusState()
 		held := []heldTransfer{
@@ -157,12 +163,12 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		for _, h := range held[:4] {
 			fees += feeOf(t, h.tx)
 		}
-		account.Accounts.AllAccounts[poor.ByteValue] = account.Account{
+		account.SetAccountForTest(account.Account{
 			Address: poor.ByteValue, Balance: fees + 2*amount, TransactionDelay: delay,
-		}
-		account.Accounts.AllAccounts[rich.ByteValue] = account.Account{
+		})
+		account.SetAccountForTest(account.Account{
 			Address: rich.ByteValue, Balance: 10 * amount, TransactionDelay: delay,
-		}
+		})
 		holdAll(t, held)
 		if restart {
 			transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
@@ -238,15 +244,17 @@ func TestMultisigPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		state []byte
 	}
 	run := func(t *testing.T, restart bool) msRun {
+		defer account.TakeWriterForTest()()
+
 		withBalanceTestDB(t)
 		resetConsensusState()
 		transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
-		account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+		account.SetAccountForTest(account.Account{
 			Address: owner.ByteValue, Balance: 10 * amount, MultiSignNumber: 2,
 			MultiSignAddresses: [][common.AddressLength]byte{signerA.ByteValue, signerB.ByteValue},
-		}
+		})
 		for _, s := range []common.Address{signerA, signerB} {
-			account.Accounts.AllAccounts[s.ByteValue] = account.Account{Address: s.ByteValue, Balance: amount}
+			account.SetAccountForTest(account.Account{Address: s.ByteValue, Balance: amount})
 		}
 		mainTx := signedAt(t, transferTx(t, owner, recipient, amount, common.EmptyHash(), 80), 99)
 		approvalA := signedAt(t, transferTx(t, signerA, recipient, 0, mainTx.Hash, 82), 101)

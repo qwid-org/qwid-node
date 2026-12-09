@@ -14,7 +14,7 @@ func TestDropTopicConnectionDoesNotAskForRedial(t *testing.T) {
 	ChanPeer = make(chan []byte, 10)
 	t.Cleanup(func() { ChanPeer = saved })
 
-	DropTopicConnection(SyncTopic, [4]byte{203, 0, 113, 5})
+	DropTopicConnection(SyncTopic, RefOf([4]byte{203, 0, 113, 5}))
 
 	select {
 	case msg := <-ChanPeer:
@@ -45,7 +45,7 @@ func TestDropTopicConnectionClosesAndUnregisters(t *testing.T) {
 	ChanPeer = make(chan []byte, 10)
 	t.Cleanup(func() { ChanPeer = saved })
 
-	DropTopicConnection(topic, ip)
+	DropTopicConnection(topic, RefOf(ip))
 
 	PeersMutex.RLock()
 	_, stillRegistered := tcpConnections[topic][ip]
@@ -68,7 +68,7 @@ func TestRecycleTopicConnectionStillAsksForRedial(t *testing.T) {
 	ChanPeer = make(chan []byte, 10)
 	t.Cleanup(func() { ChanPeer = saved })
 
-	RecycleTopicConnection(SyncTopic, [4]byte{203, 0, 113, 6})
+	RecycleTopicConnection(SyncTopic, RefOf([4]byte{203, 0, 113, 6}))
 
 	select {
 	case <-ChanPeer:

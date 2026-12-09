@@ -1,6 +1,7 @@
 package transactionsPool
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,43 +90,13 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 	now := SweepNow()
 	var keep [][common.HashLength]byte
 	for h := range released {
-		hb := h[:]
-		// A solicited body inside its window stays released for a later
-		// sweep (AUD-FINAL I2): its block may still be applied.
-		tp.rwmutex.Lock()
-		if sb, ok := tp.solicited[h]; ok {
-			if now.Before(sb.until) {
-				keep = append(keep, h)
-				tp.rwmutex.Unlock()
-				continue
-			}
-			delete(tp.solicited, h)
+		kept, gone := tp.sweepReleased(h, now)
+		if kept {
+			keep = append(keep, h)
 		}
-		// So is the body of a live block held until its second.
-		if rec, ok := tp.held[h]; ok {
-			if now.Before(rec.until) {
-				keep = append(keep, h)
-				tp.rwmutex.Unlock()
-				continue
-			}
-			delete(tp.held, h)
+		if gone {
+			deleted++
 		}
-		tp.rwmutex.Unlock()
-		if _, included := IncludedTxHeight(hb); included ||
-			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hb) ||
-			PoolTxEscrow.HasTransaction(hb) || PoolTxMultiSign.HasTransaction(hb) {
-			continue
-		}
-		tp.rwmutex.Lock()
-		if _, pooled := tp.transactions[h]; !pooled &&
-			transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hb) {
-			if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb); err != nil {
-				logger.GetLogger().Println("sweep released pool body:", err)
-			} else {
-				deleted++
-			}
-		}
-		tp.rwmutex.Unlock()
 	}
 	tp.rwmutex.Lock()
 	for _, h := range keep {
@@ -142,6 +113,68 @@ func (tp *TransactionPool) SweepReleasedBodies() int {
 	}
 	tp.rwmutex.Unlock()
 	return deleted
+}
+
+// sweepReleased deals with one released hash for SweepReleasedBodies:
+// kept - it stays released for a later sweep; gone - its D0 record was
+// deleted. It holds the hash's body stripe throughout (before tp.rwmutex), so
+// a provisional body and its mark leave together and a verifying copy
+// written meanwhile is never deleted as the provisional body (AUD5-3A-7).
+func (tp *TransactionPool) sweepReleased(h [common.HashLength]byte, now time.Time) (kept, gone bool) {
+	hb := h[:]
+	mu := bodyStripe(hb)
+	mu.Lock()
+	defer mu.Unlock()
+	// A solicited body inside its window stays released for a later
+	// sweep (AUD-FINAL I2): its block may still be applied.
+	tp.rwmutex.Lock()
+	if sb, ok := tp.solicited[h]; ok {
+		if now.Before(sb.until) {
+			tp.rwmutex.Unlock()
+			return true, false
+		}
+		delete(tp.solicited, h)
+		// A provisional body leaves with its record (AUD5-3A-7), mark and
+		// body together under the stripe: it is never pooled or included,
+		// and nothing may read it as an ordinary body in between.
+		if _, provisional := tp.provisional[h]; provisional {
+			tp.unmarkLocked(h)
+			tp.rwmutex.Unlock()
+			if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hb) {
+				if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb); err != nil {
+					logger.GetLogger().Println("sweep provisional body:", err)
+				} else {
+					gone = true
+				}
+			}
+			return false, gone
+		}
+	}
+	// So is the body of a live block held until its second.
+	if rec, ok := tp.held[h]; ok {
+		if now.Before(rec.until) {
+			tp.rwmutex.Unlock()
+			return true, false
+		}
+		delete(tp.held, h)
+	}
+	tp.rwmutex.Unlock()
+	if _, included := IncludedTxHeight(hb); included ||
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hb) ||
+		PoolTxEscrow.HasTransaction(hb) || PoolTxMultiSign.HasTransaction(hb) {
+		return false, false
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	if _, pooled := tp.transactions[h]; !pooled &&
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hb) {
+		if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hb); err != nil {
+			logger.GetLogger().Println("sweep released pool body:", err)
+		} else {
+			gone = true
+		}
+	}
+	return false, gone
 }
 
 // maxHeldBodies bounds the held-block bookkeeping: a few blocks' hashes. A
@@ -362,6 +395,11 @@ func (tp *TransactionPool) keepSolicited(hash []byte, now time.Time, slot [4]byt
 	} else if !fromSlot {
 		sb.fromSlot = false
 	}
+	if !fromSlot {
+		// The run (or a live request) takes the body over: its mark, if
+		// provisional, moves to the run share when it has room.
+		tp.takeOverLocked(h)
+	}
 	sb.until = minTime(now.Add(common.SolicitedBodyWindow), sb.deadline)
 	tp.solicited[h] = sb
 	tp.released[h] = struct{}{} // past the cap too: bounded as said above
@@ -402,6 +440,7 @@ func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.T
 		}
 		if byRun {
 			sb.fromSlot = false
+			tp.takeOverLocked(h)
 		}
 		tp.solicited[h] = sb
 	}
@@ -429,19 +468,404 @@ func (tp *TransactionPool) EndSolicitedWindows(hashes []common.Hash, now time.Ti
 
 // ForgetSolicitedBodies drops the solicited records of transactions a block
 // just included: their bodies are confirmed (TT), so nothing is left to
-// sweep. Their releases, if any, are dropped by the next sweep.
+// sweep. Their releases, if any, are dropped by the next sweep. Their
+// provisional marks go too (AUD5-3A-7): an included body verified as of its
+// block's parent.
 func (tp *TransactionPool) ForgetSolicitedBodies(hashes []common.Hash) {
 	if tp.typePool != 0 || len(hashes) == 0 {
 		return
 	}
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
-	if len(tp.solicited) == 0 {
-		return
-	}
 	for _, hs := range hashes {
 		delete(tp.solicited, [common.HashLength]byte(hs))
+		tp.unmarkLocked([common.HashLength]byte(hs))
 	}
+}
+
+// Provisional sync bodies (AUD5-3A-7, design section 6, CRYPTOIMPL-03).
+//
+// A requested bx body that fails Verify on the node's current state is
+// stored all the same - its sender's key may register in an earlier block of
+// the batch it belongs to - but as PROVISIONAL: its hash is marked here.
+// A provisional body is never served to other nodes (st, bt), never enters a
+// pool, and when block application fails on its signature it is deleted
+// from D0 without the move to the bad-transaction DB and without a ban count
+// (DropProvisionalBody): a peer answering first with a bad signature under a
+// genuine hash used to get the genuine transaction ban-counted and the block
+// stalled. A later copy that verifies replaces it (StoreVerifiedBody); a
+// later copy that does not verify never replaces it - the first stored copy
+// stands (StoreProvisionalBody stores only into an empty D0 record).
+//
+// Bound, in two shares (fix round 1): a mark records which expectation it was
+// stored against. The verified run's share is ProvisionalRunShare() =
+// common.MaxBatchBodies(), the run's own expectation bound, RESERVED for it:
+// fallback traffic can never refuse a run body. The fallback slots' share is
+// the caller's slotLimit (transactionServices: maxFallbackClocks() x
+// MaxTransactionsPerBlock). A body that finds its share full is not stored.
+// A slot's body the run takes over (KeepSolicitedBody, RenewSolicitedBodies
+// byRun) moves to the run share when it has room, otherwise stays where it
+// is: a move never refuses or drops anything. A mark leaves with the body's
+// solicited record - inclusion (ForgetSolicitedBodies), the sweep of an
+// expired record (SweepReleasedBodies, which deletes the body with it) - or
+// when a verifying copy replaces the body (StoreVerifiedBody), or when its
+// own store fails. The bx handler records the body as solicited when it
+// stores it, so every mark has a record whose lifetime
+// (common.MaxSolicitedBodyLifetime) bounds it. Marks are in memory: the
+// start-up sweep (SweepOrphanBodies) deletes every D0 body no pool holds and
+// no block includes, so a provisional body does not survive a restart as an
+// ordinary one.
+//
+// Locking (fix round 1): no RocksDB access runs under tp.rwmutex here. The
+// D0 record of a hash and its mark change together under the hash's body
+// stripe (bodyStripe), taken BEFORE tp.rwmutex and held across the I/O;
+// tp.rwmutex is held only for the map. LoadBody reads under the stripe too,
+// so the provisional answer is the loaded bytes' own.
+
+// ProvisionalOrigin is where a provisional mark came from.
+type ProvisionalOrigin struct {
+	// FromSlot: only a fallback slot expected the body - the slot share.
+	FromSlot bool
+	// Supplier is the source address of the bx frame that carried the body
+	// (ruling R17): a re-request after its signature failed avoids it.
+	Supplier [4]byte
+	// SourceIP is the bx frame's transport IP (tcpip.RealIPForHandle of its
+	// source, the zero address for a handle with no known IP;
+	// AUD5-3B-9). Once block application dropped a body of the hash
+	// for its signature, a further copy that does not verify is not stored
+	// from that IP again. The zero address is an unknown source: never
+	// listed, never refused.
+	SourceIP [4]byte
+}
+
+// MaxBadProvisionalSources is how many source IPs a provisional mark
+// remembers as having supplied a body of its hash that block application
+// dropped for its signature (AUD5-3B-9, design section 5 item 10); a further
+// one replaces the oldest.
+const MaxBadProvisionalSources = 4
+
+// ErrRepeatedBadSupplier: StoreProvisionalBody refused a copy from a source
+// IP whose earlier body of the hash block application dropped for its
+// signature. Nothing was stored and the mark is unchanged; the caller puts
+// the expectation back, so another source's copy is still taken.
+var ErrRepeatedBadSupplier = errors.New("a body of this hash from this source failed its block's signature check before")
+
+// provisionalMark is a provisional mark: the origin of the body D0 holds
+// under it and the sources whose body of the hash was dropped, oldest first
+// (at most MaxBadProvisionalSources; it leaves with the mark).
+type provisionalMark struct {
+	ProvisionalOrigin
+	badSources [MaxBadProvisionalSources][4]byte
+	badCount   int
+}
+
+// isBadSource reports whether ip is listed as a dropped body's source.
+func (m *provisionalMark) isBadSource(ip [4]byte) bool {
+	if ip == ([4]byte{}) {
+		return false
+	}
+	for i := 0; i < m.badCount; i++ {
+		if m.badSources[i] == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// addBadSource lists ip (not the zero address, not twice); a full list drops
+// its oldest entry.
+func (m *provisionalMark) addBadSource(ip [4]byte) {
+	if ip == ([4]byte{}) || m.isBadSource(ip) {
+		return
+	}
+	if m.badCount == MaxBadProvisionalSources {
+		copy(m.badSources[:], m.badSources[1:])
+		m.badCount--
+	}
+	m.badSources[m.badCount] = ip
+	m.badCount++
+}
+
+// ProvisionalRunShare is the verified run's share of the provisional marks:
+// one batch of full blocks, as the run's expectations are bounded. A variable
+// for tests.
+var ProvisionalRunShare = common.MaxBatchBodies
+
+// bodyStripes serialise, per hash, the D0 writes and reads that must agree
+// with the hash's provisional mark (see Locking above).
+var bodyStripes [64]sync.Mutex
+
+func bodyStripe(h []byte) *sync.Mutex {
+	if len(h) == 0 {
+		return &bodyStripes[0]
+	}
+	return &bodyStripes[int(h[0])%len(bodyStripes)]
+}
+
+// WithBodyStripe runs f holding the body stripe of hash (AUD5-3B-9): a D0
+// write f makes and the hash's provisional mark then change together with
+// respect to StoreProvisionalBody, StoreVerifiedBody, DropProvisionalBody,
+// LoadBody and the sweeps, which take the same stripe. Lock order: the
+// caller may hold common.BlockMutex; f may take tp.rwmutex (IsProvisional,
+// the pools' getters, EndProvisionalLocked) but must not call LoadBody,
+// StoreProvisionalBody, StoreVerifiedBody, DropProvisionalBody or a sweep -
+// the stripe is not reentrant. The stripe is released however f ends, a
+// panic included.
+func (tp *TransactionPool) WithBodyStripe(hash []byte, f func() error) error {
+	mu := bodyStripe(hash)
+	mu.Lock()
+	defer mu.Unlock()
+	return f()
+}
+
+// EndProvisionalLocked ends the provisional state of hash, as
+// StoreVerifiedBody does after its write: the caller holds the hash's body
+// stripe (WithBodyStripe) and has just stored a validated copy in D0.
+func (tp *TransactionPool) EndProvisionalLocked(hash []byte) {
+	if len(hash) != common.HashLength {
+		return
+	}
+	tp.rwmutex.Lock()
+	tp.unmarkLocked([common.HashLength]byte(hash))
+	tp.rwmutex.Unlock()
+}
+
+// BodyStripeHeldForTest reports whether someone holds the body stripe of
+// hash (a TryLock probe). For tests only.
+func BodyStripeHeldForTest(hash []byte) bool {
+	mu := bodyStripe(hash)
+	if mu.TryLock() {
+		mu.Unlock()
+		return false
+	}
+	return true
+}
+
+// markLocked takes a mark for h from origin within its share; fresh says the
+// mark is new. A hash already marked keeps its mark and its share, records
+// the newer supplier, and is taken over by the run if origin is the run's.
+// The caller holds tp.rwmutex.
+func (tp *TransactionPool) markLocked(h [common.HashLength]byte, origin ProvisionalOrigin, slotLimit int) (fresh, ok bool) {
+	if m, marked := tp.provisional[h]; marked {
+		m.Supplier = origin.Supplier
+		m.SourceIP = origin.SourceIP
+		tp.provisional[h] = m
+		if !origin.FromSlot {
+			tp.takeOverLocked(h)
+		}
+		return false, true
+	}
+	if origin.FromSlot {
+		if tp.provisionalSlots >= slotLimit {
+			return false, false
+		}
+		tp.provisionalSlots++
+	} else if len(tp.provisional)-tp.provisionalSlots >= ProvisionalRunShare() {
+		return false, false
+	}
+	tp.provisional[h] = provisionalMark{ProvisionalOrigin: origin}
+	return true, true
+}
+
+// unmarkLocked removes the mark of h, if any. The caller holds tp.rwmutex.
+func (tp *TransactionPool) unmarkLocked(h [common.HashLength]byte) {
+	m, ok := tp.provisional[h]
+	if !ok {
+		return
+	}
+	delete(tp.provisional, h)
+	if m.FromSlot {
+		tp.provisionalSlots--
+	}
+}
+
+// takeOverLocked moves a slot share's mark of h to the run share when the
+// run has room; otherwise it stays where it is. The caller holds tp.rwmutex.
+func (tp *TransactionPool) takeOverLocked(h [common.HashLength]byte) {
+	m, ok := tp.provisional[h]
+	if !ok || !m.FromSlot || len(tp.provisional)-tp.provisionalSlots >= ProvisionalRunShare() {
+		return
+	}
+	m.FromSlot = false
+	tp.provisional[h] = m
+	tp.provisionalSlots--
+}
+
+// MarkProvisional marks hash as provisional from origin within its share
+// (slotLimit for the slot share, ProvisionalRunShare() for the run's) without
+// touching D0. false: the share is full. Only the main pool keeps marks.
+func (tp *TransactionPool) MarkProvisional(hash []byte, origin ProvisionalOrigin, slotLimit int) bool {
+	if tp.typePool != 0 || len(hash) != common.HashLength {
+		return false
+	}
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	_, ok := tp.markLocked([common.HashLength]byte(hash), origin, slotLimit)
+	return ok
+}
+
+// StoreProvisionalBody stores t - a requested sync body that did not verify
+// - in D0 as provisional, marked from origin within its share. Only into an
+// empty D0 record of a transaction not confirmed (TT): a body D0 holds - a copy that verified, or an earlier
+// provisional copy (the first stored copy stands) - is kept, stored and full
+// false. full: the share is full, nothing was stored. A mark left by a body
+// block application dropped (DropProvisionalBody) is reused, with this
+// supplier - unless origin's SourceIP supplied a dropped body of the hash
+// before: ErrRepeatedBadSupplier, nothing stored, the mark unchanged
+// (AUD5-3B-9).
+func (tp *TransactionPool) StoreProvisionalBody(t transactionsDefinition.Transaction, origin ProvisionalOrigin, slotLimit int) (stored, full bool, err error) {
+	hash := t.Hash.GetBytes()
+	if tp.typePool != 0 || len(hash) != common.HashLength {
+		return false, true, nil
+	}
+	h := [common.HashLength]byte(hash)
+	mu := bodyStripe(hash)
+	mu.Lock()
+	defer mu.Unlock()
+	// Nor for a confirmed transaction: block commit moves the body D0 -> TT
+	// and only then forgets the mark (ForgetSolicitedBodies), so a copy
+	// stored in between would stay in D0, unmarked and unverified.
+	if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash) ||
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hash) {
+		return false, false, nil
+	}
+	tp.rwmutex.Lock()
+	if m, marked := tp.provisional[h]; marked && m.isBadSource(origin.SourceIP) {
+		tp.rwmutex.Unlock()
+		return false, false, ErrRepeatedBadSupplier
+	}
+	fresh, ok := tp.markLocked(h, origin, slotLimit)
+	tp.rwmutex.Unlock()
+	if !ok {
+		return false, true, nil
+	}
+	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		if fresh {
+			tp.rwmutex.Lock()
+			tp.unmarkLocked(h)
+			tp.rwmutex.Unlock()
+		}
+		return false, false, err
+	}
+	return true, false, nil
+}
+
+// IsProvisional reports whether hash is marked provisional.
+func (tp *TransactionPool) IsProvisional(hash []byte) bool {
+	if len(hash) != common.HashLength {
+		return false
+	}
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	_, ok := tp.provisional[[common.HashLength]byte(hash)]
+	return ok
+}
+
+// ProvisionalSupplier is the source address of the frame whose body holds
+// the mark of hash (ruling R17).
+func (tp *TransactionPool) ProvisionalSupplier(hash []byte) ([4]byte, bool) {
+	if len(hash) != common.HashLength {
+		return [4]byte{}, false
+	}
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	m, ok := tp.provisional[[common.HashLength]byte(hash)]
+	return m.Supplier, ok
+}
+
+// ProvisionalCount is how many hashes are marked provisional.
+func (tp *TransactionPool) ProvisionalCount() int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return len(tp.provisional)
+}
+
+// ProvisionalShares is how many marks each share holds.
+func (tp *TransactionPool) ProvisionalShares() (run, slot int) {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return len(tp.provisional) - tp.provisionalSlots, tp.provisionalSlots
+}
+
+// LoadBody loads the D0 body of hash and says whether it is provisional,
+// under the hash's body stripe, which every write of a provisional or
+// verified body takes: the answer is the loaded bytes' own. No RocksDB read
+// runs under tp.rwmutex.
+func (tp *TransactionPool) LoadBody(hash []byte) (transactionsDefinition.Transaction, bool, error) {
+	mu := bodyStripe(hash)
+	mu.Lock()
+	defer mu.Unlock()
+	t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash)
+	if err != nil {
+		return t, false, err
+	}
+	return t, tp.IsProvisional(hash), nil
+}
+
+// StoreVerifiedBody writes t - a copy that verified - to D0 and then ends
+// the provisional state of its hash, both under the hash's body stripe, so a
+// verifying copy stored is never deleted as the provisional body it replaced
+// (DropProvisionalBody takes the stripe) and never overwritten by a
+// provisional copy (StoreProvisionalBody finds it). The write runs outside
+// tp.rwmutex.
+func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transaction) error {
+	hash := t.Hash.GetBytes()
+	mu := bodyStripe(hash)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := t.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		return err
+	}
+	if len(hash) == common.HashLength {
+		tp.rwmutex.Lock()
+		tp.unmarkLocked([common.HashLength]byte(hash))
+		tp.rwmutex.Unlock()
+	}
+	return nil
+}
+
+// DropProvisionalBody deletes the D0 body of hash after block application
+// failed on its signature - only while the hash is still provisional (a
+// verifying copy may have replaced it meanwhile), and nothing else: no copy
+// to the bad-transaction DB (the bad-DB fallback would hand the same bytes
+// back), no ban count (the hash is a genuine transaction's; only its
+// supplier's signature was bad), no pool removal (a provisional body is in
+// no pool). The mark stays until its solicited record goes or a verifying
+// copy arrives, so the sync handler can ask for the hash again and block
+// application skips the bad-transaction DB for it. The mark lists the dropped
+// body's source IP (AUD5-3B-9): a further copy from it that does not verify
+// is not stored.
+func DropProvisionalBody(hash []byte) { PoolsTx.dropProvisionalBody(hash) }
+
+func (tp *TransactionPool) dropProvisionalBody(hash []byte) {
+	if len(hash) != common.HashLength {
+		return
+	}
+	mu := bodyStripe(hash)
+	mu.Lock()
+	defer mu.Unlock()
+	h := [common.HashLength]byte(hash)
+	tp.rwmutex.Lock()
+	m, marked := tp.provisional[h]
+	if marked {
+		m.addBadSource(m.SourceIP)
+		tp.provisional[h] = m
+	}
+	tp.rwmutex.Unlock()
+	if !marked {
+		return
+	}
+	if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash); err != nil {
+		logger.GetLogger().Println("dropping a provisional body:", err)
+	}
+}
+
+// badSourceCountForTest is how many dropped bodies' sources the mark of hash
+// lists.
+func (tp *TransactionPool) badSourceCountForTest(hash []byte) int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return tp.provisional[[common.HashLength]byte(hash)].badCount
 }
 
 // SolicitedCount is how many solicited bodies are recorded.

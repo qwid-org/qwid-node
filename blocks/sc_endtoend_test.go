@@ -99,6 +99,8 @@ func TestCompiledContractQualifiesAsToken(t *testing.T) {
 }
 
 func TestDeployMintAndTransferOnRealBytecode(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initNativeAccountsBlocks()
@@ -173,6 +175,8 @@ func TestDeployMintAndTransferOnRealBytecode(t *testing.T) {
 // The contract's own require() must hold end to end: transferring more than the
 // balance has to revert and leave both sides untouched.
 func TestTransferBeyondBalanceRevertsAndChangesNothing(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initNativeAccountsBlocks()
@@ -222,6 +226,8 @@ func TestTransferBeyondBalanceRevertsAndChangesNothing(t *testing.T) {
 // Only the deployer may mint. A stranger's mint must revert, or anyone could
 // print the token the DEX prices.
 func TestOnlyMinterCanMint(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	initNativeAccountsBlocks()

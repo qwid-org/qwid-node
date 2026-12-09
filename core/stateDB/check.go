@@ -30,6 +30,16 @@ package stateDB
 //     recomputing the naive roots of the touched storage trees and of the
 //     contract tree, which must equal the root the record names for its
 //     previous height.
+//   - the native space (stage 3F Task 2; the record contents are judged by
+//     package account's checker, Task 26): every NV key names a type other
+//     than 0x00 and holds a non-empty value; the native tree held by NT,
+//     walked from EM's reference, re-hashes node by node, is canonical,
+//     holds a leaf for exactly the committed NV records (types 0x01..0x3F)
+//     with their leaf values, and every NT key is reached; the naive root
+//     of the committed records equals EM's nativeRoot; the journal replay
+//     also undoes each record's native section and checks the native root
+//     it names. Local records (0x40..0xFF) are listed, not judged. NW keys
+//     belong to package blocks and are not read.
 //
 // One corruption gives one error: an error is attributed to one key (the
 // corrupted one, as far as a single fault can be located: a node whose own
@@ -55,6 +65,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -72,6 +83,8 @@ const checkPageKeys = 256
 // cost grows with the journal times the state. The zero value is the full
 // check.
 type CheckOptions struct {
+	// NewNativeChecker supplies the protocol-specific native record checks.
+	NewNativeChecker func(height int64, registered func([20]byte) bool) NativeChecker
 	// SkipJournalReplay: check the journal chain's structure only (every
 	// record from E to F present, canonical, linked, no stray key) without
 	// undoing the records.
@@ -108,7 +121,7 @@ func CheckStore(b Backend) []error {
 func CheckStoreWith(b Backend, opts CheckOptions) CheckResult {
 	c := &checker{b: b, opts: opts, blamed: map[string]bool{},
 		contractVals: map[common.Hash]common.Hash{}, contractAddr: map[common.Hash][20]byte{},
-		codeNamed: map[common.Hash][20]byte{}, badPaths: map[common.Hash]bool{},
+		codeNamed: map[common.Hash][20]byte{}, badPaths: map[common.Hash]bool{}, nativeVals: map[common.Hash]common.Hash{},
 		replayMode: "not run: no journal (the store was never written or EM is unreadable)"}
 	c.run()
 	if c.aborted {
@@ -119,10 +132,12 @@ func CheckStoreWith(b Backend, opts CheckOptions) CheckResult {
 }
 
 type checker struct {
-	b    Backend
-	opts CheckOptions
-	errs []error
-	io   []error // read failures: the check stopped (aborted)
+	tokens map[[20]byte]bool
+	typed  NativeChecker
+	b      Backend
+	opts   CheckOptions
+	errs   []error
+	io     []error // read failures: the check stopped (aborted)
 	// aborted: a read failed; nothing more is checked.
 	aborted    bool
 	replayMode string
@@ -134,6 +149,11 @@ type checker struct {
 	faults int
 
 	meta storeMeta
+	// nativeVals: native-tree path -> leaf value of every committed NV
+	// record with a valid value (the journal replay changes it).
+	nativeVals map[common.Hash]common.Hash
+	// nativeCur: the naive native root of nativeVals (the replay's height).
+	nativeCur common.Hash
 	// contractVals: contract-tree path -> record hash of every stored,
 	// decodable record; contractAddr: path -> its address.
 	contractVals map[common.Hash]common.Hash
@@ -214,26 +234,38 @@ func (c *checker) run() {
 	if c.stopped() {
 		return
 	}
+	if c.opts.NewNativeChecker != nil {
+		c.typed = c.opts.NewNativeChecker(m.height, func(a [20]byte) bool { return c.tokens[a] })
+	}
+	c.nativePass()
+	if c.stopped() {
+		return
+	}
 	c.journalPass()
 }
 
-// storePrefixes are the prefixes of the store besides EM.
+// storePrefixes are the prefixes of the store besides EM (EVM and native).
 var storePrefixes = [][2]byte{
 	common.EVMSlotDBPrefix, common.EVMRecordDBPrefix, common.EVMCodeDBPrefix, common.EVMStorageNodeDBPrefix,
 	common.EVMContractNodeDBPrefix, common.EVMTokenIndexDBPrefix, common.EVMUndoDBPrefix,
+	common.NativeValueDBPrefix, common.NativeNodeDBPrefix,
 }
 
 // checkNeverWritten: without EM the store was never written, so no key of
 // it may exist.
 func (c *checker) checkNeverWritten() {
-	for _, p := range storePrefixes {
+	prefixes := storePrefixes
+	if c.opts.NewNativeChecker != nil {
+		prefixes = append(slices.Clone(prefixes), common.NativeViewDBPrefix, common.StateCommitDBPrefix)
+	}
+	for _, p := range prefixes {
 		keys, err := c.b.KeysAfter(p[:], nil, 1)
 		if err != nil {
 			c.ioFail(p[:], "listing: %v", err)
 			return
 		}
 		if len(keys) > 0 {
-			c.blame(metaKey(), "missing, but the database holds keys of the EVM store (first: %x)", keys[0])
+			c.blame(metaKey(), "missing, but the database holds keys of the state store (first: %x)", keys[0])
 			return
 		}
 	}
@@ -452,6 +484,12 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 		c.blame(tk, "missing: the record of %x registers a token", a)
 	case f.token == nil && tokenIndexed:
 		c.blame(tk, "the record of %x registers no token", a)
+	}
+	if f.token != nil && c.opts.NewNativeChecker != nil {
+		if c.tokens == nil {
+			c.tokens = map[[20]byte]bool{}
+		}
+		c.tokens[a] = true
 	}
 	if f.codeHash != (common.Hash{}) {
 		if _, ok := c.codeNamed[f.codeHash]; !ok {
@@ -781,6 +819,135 @@ func (c *checker) contractPass() {
 	}
 }
 
+// ---- the native space ----
+
+// nativePass checks the NV records' keys and values and the native tree
+// (see the file comment).
+func (c *checker) nativePass() {
+	type nativeVal struct {
+		key  []byte
+		leaf common.Hash // zero: invalid value (reported, not judged)
+	}
+	vals := map[common.Hash]nativeVal{}
+	before := c.faults
+	k := newCursor(c.b, common.NativeValueDBPrefix)
+	for h := k.head(); h != nil && !c.stopped(); h = k.head() {
+		k.next()
+		if len(h) < 3 || h[2] == 0 {
+			c.blame(h, "malformed native record key (no type, or type 0x00)")
+			continue
+		}
+		v, found, err := c.b.GetOptional(h)
+		if err != nil || !found {
+			c.readFailed(h, found, err)
+			return
+		}
+		typ, key := h[2], h[3:]
+		if c.typed != nil {
+			if err := c.typed.CheckRecord(typ, key, v); err != nil {
+				c.blame(h, "%v", err)
+				return
+			}
+		}
+		if len(v) == 0 {
+			c.blame(h, "holds an empty native record value")
+			if committedType(typ) {
+				vals[NativePath(typ, key)] = nativeVal{key: h}
+			}
+			continue
+		}
+		if committedType(typ) {
+			vals[NativePath(typ, key)] = nativeVal{key: h, leaf: NativeLeafValue(typ, v)}
+		}
+	}
+	if k.err != nil {
+		c.ioFail(k.prefix, "listing: %v", k.err)
+		return
+	}
+	if c.typed != nil && c.faults == before {
+		if err := c.typed.Finish(); err != nil {
+			if keyed, ok := err.(interface {
+				RecordKey() []byte
+				Unwrap() error
+			}); ok {
+				c.blame(keyed.RecordKey(), "%v", keyed.Unwrap())
+			} else {
+				c.blame(metaKey(), "%v", err)
+			}
+			return
+		}
+		c.checkHeightKeys()
+		if c.stopped() || c.faults != before {
+			return
+		}
+	}
+	nodes := map[string][]byte{}
+	k = newCursor(c.b, common.NativeNodeDBPrefix)
+	for h := k.head(); h != nil && !c.stopped(); h = k.head() {
+		k.next()
+		if !validNodeSuffix(h[2:]) {
+			c.blame(h, "malformed native-tree node key")
+			continue
+		}
+		nodes[string(h[2:])] = h
+	}
+	if k.err != nil {
+		c.ioFail(k.prefix, "listing: %v", k.err)
+		return
+	}
+	w := &treeWalk{c: c, tags: NativeTreeTags, what: "NV",
+		nodeKey: func(s []byte) []byte { return nativeNodeKey(string(s)) },
+		value: func(p common.Hash) (common.Hash, []byte, bool) {
+			v, ok := vals[p]
+			if !ok || v.leaf == (common.Hash{}) {
+				return common.Hash{}, nil, false
+			}
+			return v.leaf, v.key, true
+		},
+		known: func(p common.Hash) bool { _, ok := vals[p]; return ok },
+	}
+	w.walkRoot(c.meta.native, metaKey())
+	// A broken node can hide an entire subtree, so reachability below it is unknown.
+	if c.stopped() || c.faults != before {
+		return
+	}
+	w.unreached(func(yield func(common.Hash, []byte)) {
+		for p, v := range vals {
+			yield(p, v.key)
+		}
+	})
+	w.orphans(nodes)
+	for p, v := range vals {
+		if v.leaf != (common.Hash{}) {
+			c.nativeVals[p] = v.leaf
+		}
+	}
+	if c.faults == before {
+		c.nativeCur = ReferenceRoot(NativeTreeTags, c.nativeVals)
+		if c.nativeCur != c.meta.nativeRoot {
+			c.blame(metaKey(), "names nativeRoot %x, the NV records give %x", c.meta.nativeRoot, c.nativeCur)
+		}
+	}
+}
+
+// undoNative applies the native section of j to the replay's native values
+// and returns the naive native root of the state reached.
+func (c *checker) undoNative(j *journalRecord) common.Hash {
+	for _, it := range j.native {
+		if !committedType(it.typ) {
+			continue
+		}
+		p := NativePath(it.typ, it.key)
+		if it.old == nil {
+			delete(c.nativeVals, p)
+		} else {
+			c.nativeVals[p] = NativeLeafValue(it.typ, it.old)
+		}
+	}
+	c.nativeCur = ReferenceRoot(NativeTreeTags, c.nativeVals)
+	return c.nativeCur
+}
+
 // ---- the journal ----
 
 // journalPass walks the chain from E down to F and, unless the options or
@@ -840,6 +1007,18 @@ func (c *checker) journalPass() {
 				return
 			case got != j.prevRoot:
 				c.blame(key, "the record of %d names evmRoot %x for height %d, undoing it gives %x", h, j.prevRoot, j.prevHeight, got)
+				replay = false
+				c.replayMode += fmt.Sprintf(" (stopped at the mismatch at %d)", h)
+			}
+			if replay && len(j.native) > 0 {
+				if got := c.undoNative(&j); got != j.prevNativeRoot {
+					c.blame(key, "the record of %d names nativeRoot %x for height %d, undoing it gives %x", h, j.prevNativeRoot, j.prevHeight, got)
+					replay = false
+					c.replayMode += fmt.Sprintf(" (stopped at the mismatch at %d)", h)
+				}
+			} else if replay && j.prevNativeRoot != c.nativeCur {
+				c.blame(key, "the record of %d changes no native record but names nativeRoot %x for height %d, the state there gives %x",
+					h, j.prevNativeRoot, j.prevHeight, c.nativeCur)
 				replay = false
 				c.replayMode += fmt.Sprintf(" (stopped at the mismatch at %d)", h)
 			}

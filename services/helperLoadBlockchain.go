@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -28,9 +28,18 @@ import (
 // start-up tries (stage 2D, M4). An EVM error that is not a refusal (a read
 // failure, retried once by the walk; a broken store) wraps
 // errEVMStoreUnusable; a damaged journal wraps stateDB.ErrJournalStructure.
-func checkBlockConsistencyWith(height int64, targets *blocks.EVMRewindTargets) error {
+func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets) error {
 	if height <= 0 {
 		return nil
+	}
+	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
+	// its undo chain); its evmRoot comes from EM or the journal record above
+	// it - O(1) reads, no EVM state is loaded.
+	if err := targets.Check(height); err != nil {
+		if !errors.Is(err, stateDB.ErrRewindRefused) {
+			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
+		}
+		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
 	}
 	bl, err := blocks.LoadBlock(height)
 	if err != nil {
@@ -53,47 +62,22 @@ func checkBlockConsistencyWith(height int64, targets *blocks.EVMRewindTargets) e
 	if !bytes.Equal(hash.GetBytes(), bl.BlockHash.GetBytes()) {
 		return fmt.Errorf("stored hash of block %d does not match its content", height)
 	}
-	if !account.AccountsStoredAtHeight(height) {
-		return fmt.Errorf("no accounts snapshot for height %d", height)
-	}
-	if !account.StakingAccountsStoredAtHeight(height) {
-		return fmt.Errorf("no staking snapshot for height %d", height)
-	}
 	// The snapshot can exist and still be unusable: if it was written while the
 	// state had been rewound under an in-flight block application, balances no
 	// longer add up to the supply the block declares, and every following block
 	// is rejected on that invariant with no way out. Detect it here so startup
 	// rewinds to the last height that does add up.
 	delta, err := SupplyInvariantDelta(height)
+	if errors.Is(err, blocks.ErrLocalStorage) {
+		return fmt.Errorf("%w: reading view inputs at %d: %w", errEVMStoreUnusable, height, err)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot check supply invariant at height %d: %w", height, err)
 	}
 	if delta != 0 {
 		return fmt.Errorf("stored state at height %d breaks the block-supply invariant by %d", height, delta)
 	}
-	// Stage 2D (design sec. 7): the EVM store must reach the height (SC+h,
-	// its undo chain); its evmRoot comes from EM or the journal record above
-	// it - O(1) reads, no EVM state is loaded.
-	evmRoot, err := targets.Check(height)
-	if err != nil {
-		if !errors.Is(err, stateDB.ErrRewindRefused) {
-			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
-		}
-		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
-	}
-	// Loading the native snapshots is a side effect the caller relies on -
-	// see checkMainChain. S9-03: the commit marker is written only after
-	// every snapshot of the height landed.
-	if err := account.LoadAccounts(height); err != nil {
-		return fmt.Errorf("cannot load the accounts of height %d: %w", height, err)
-	}
-	if err := account.LoadStakingAccounts(height); err != nil {
-		return fmt.Errorf("cannot load the staking accounts of height %d: %w", height, err)
-	}
-	if err := account.LoadDexAccounts(height); err != nil {
-		return fmt.Errorf("no DEX snapshot for height %d: %w", height, err)
-	}
-	return blocks.VerifyStateCommitWithEVMRoot(height, evmRoot)
+	return nil
 }
 
 // activateWalletFromBlock selects the wallet matching the signature schemes the
@@ -123,6 +107,15 @@ func activateWalletFromBlock(height int64) {
 // stops the node instead.
 var errTipSchemesUnreadable = errors.New("cannot install the signature schemes of the tip block")
 
+// errLiboqsKnownAnswer: this liboqs does not verify the known answer of a
+// scheme the tip runs (stage 3E section 6). The database is sound; the
+// library is not the pinned release.
+var errLiboqsKnownAnswer = errors.New("the known answers of the tip block's signature schemes failed at height")
+
+// errRegistryRollback: start-up could not undo the key-registry records of
+// blocks above the height it continues from (final review I-1).
+var errRegistryRollback = errors.New("cannot undo the key registry above the start height")
+
 // errChainHeightUnreadable: start-up could not read the height of the stored
 // chain (fix round 2, B). It says nothing about the chain, so it is never
 // answered with the offer to delete the database.
@@ -133,29 +126,37 @@ var errChainHeightUnreadable = errors.New("cannot read the chain height")
 // round 1) - or start-up's own rewind was refused or failed (final review
 // m-2), which leaves no height the state belongs to. Like errChainHeightUnreadable it says nothing about the chain:
 // no rewind is proposed and the database is never offered for deletion.
-var errEVMStoreUnusable = errors.New("cannot use the EVM state store")
+var errEVMStoreUnusable = errors.New("cannot use the state store")
 
 // errEVMJournalDamaged: the start-up walk met a damaged EVM undo journal
 // record between E and F. No height below it can be reached, so no deeper
 // rewind is tried; the operator runs the offline checker.
-var errEVMJournalDamaged = errors.New("the EVM undo journal is damaged")
+var errEVMJournalDamaged = errors.New("the state undo journal is damaged")
 
 // startupStopMessage is the operator message for an error that stops
 // start-up without the delete-the-database prompt; ok is false for every
 // other error.
 func startupStopMessage(err error) (msg string, ok bool) {
 	switch {
-	case errors.Is(err, errEVMJournalDamaged):
-		return fmt.Sprint(err, " - the node stops. Run `go run ./cmd/checkEVMState` with the node stopped. ",
+	case errors.Is(err, errEVMJournalDamaged), errors.Is(err, blocks.ErrStateCommitMismatch):
+		return fmt.Sprint(err, " - the node stops. Run `go run ./cmd/checkState` with the node stopped. ",
 			"If it reports it could not read the database, the storage is failing: fix the disk or restore the database, then start the node again. ",
 			"If it reports corruption, the EVM state cannot be trusted: delete the blockchain database (not the wallets) and resync, or restore a backup."), true
 	case errors.Is(err, errEVMStoreUnusable):
 		return fmt.Sprint(err, " - the node stops; the database may be sound, only unreadable right now. Check the disk and start the node again; ",
-			"if it keeps failing, run `go run ./cmd/checkEVMState` with the node stopped."), true
+			"if it keeps failing, run `go run ./cmd/checkState` with the node stopped."), true
 	case errors.Is(err, errChainHeightUnreadable):
 		// Neither the wipe prompt nor genesis initialisation: the database
 		// may be sound, only unreadable right now.
 		return fmt.Sprint(err, " - the node stops; check the database and start it again."), true
+	case errors.Is(err, errRegistryRollback):
+		// The registry would hold keys or scheme breaks of blocks this
+		// node does not have: never run on it.
+		return fmt.Sprint(err, " - the node stops; the key registry could not be read or cleaned. Check the disk and start the node again; ",
+			"if it keeps failing, delete the blockchain database (not the wallets) and resync."), true
+	case errors.Is(err, errLiboqsKnownAnswer):
+		// Never the wipe prompt: the chain is fine, the library is not.
+		return fmt.Sprint(err, " - the node stops."), true
 	case errors.Is(err, errTipSchemesUnreadable):
 		// Not the wipe prompt below: the database may be sound and the
 		// block only unreadable to this build.
@@ -211,8 +212,26 @@ func checkMainChain() (int64, error) {
 		// genesis cannot be redone over the half-written state - the
 		// operator is asked to delete the database and start again.
 		if height == 0 {
-			if err := blocks.CanRewindEVMState(0); err != nil {
+			blocks.StateMutex.Lock()
+			e := blocks.State.Height()
+			blocks.StateMutex.Unlock()
+
+			if err := blocks.CanRewindState(0); err != nil {
+				if errors.Is(err, blocks.ErrStateCommitMismatch) {
+					return -1, err
+				}
+				if e >= 0 || !errors.Is(err, stateDB.ErrRewindRefused) {
+					return -1, fmt.Errorf("%w: %w", errEVMStoreUnusable, err)
+				}
 				return 0, fmt.Errorf("the genesis block is stored but its state was never committed (a stop during genesis) - delete the blockchain database and start the node again: %w", err)
+			}
+			if e > 0 {
+				if landed, ok := rewindAtStartup(0); !ok || landed != 0 {
+					return -1, fmt.Errorf("%w: could not rewind from %d to genesis", errEVMStoreUnusable, e)
+				}
+			}
+			if err := undoRegistryAbove(0); err != nil {
+				return 0, err
 			}
 		}
 		return height, nil
@@ -231,7 +250,7 @@ func checkMainChain() (int64, error) {
 	if lowest < 1 {
 		lowest = 1
 	}
-	targets, err := blocks.NewEVMRewindTargets()
+	targets, err := blocks.NewStateRewindTargets()
 	if err != nil {
 		return -1, fmt.Errorf("%w: %v", errEVMStoreUnusable, err)
 	}
@@ -264,6 +283,9 @@ func checkMainChain() (int64, error) {
 			// this itself.
 			transactionsPool.UndoPendingPoolsAbove(good)
 		}
+		if err := undoRegistryAbove(good); err != nil {
+			return good, err
+		}
 		if err := installTipSchemes(good); err != nil {
 			return good, err
 		}
@@ -281,6 +303,9 @@ func checkMainChain() (int64, error) {
 	if !ok {
 		return -1, fmt.Errorf("%w: the start-up rewind from %d to %d was refused or failed", errEVMStoreUnusable, height, target)
 	}
+	if err := undoRegistryAbove(h); err != nil {
+		return h, err
+	}
 	if err := installTipSchemes(h); err != nil {
 		return h, err
 	}
@@ -288,14 +313,56 @@ func checkMainChain() (int64, error) {
 	return h, nil
 }
 
+// undoRegistryAbove undoes every key-registry record above the height
+// start-up continues from: registrations (PM, key list, PR, PJ), scheme
+// breaks (PB) and retired schemes (PS) of blocks that are not stored (final
+// review I-1). Block application writes the registry before the block and
+// its persist point are stored, so a fatal stop in between - a failed
+// persist, StateResetFatal, a rewind's fatal stop (R12) - leaves records of a
+// block this node never kept; with the tip consistent no rewind runs, and a
+// start-up rewind trims only up to the pre-rewind tip. The journal is read
+// only at the heights above it up to PJ+TOP, the highest journalled height
+// (blocks.UnregisterPubKeysAboveStart, AUD5-3B-8): nothing when TOP is at or
+// below it, the whole journal once on a database written before stage 3B.
+// It runs before anything reads the registry (the tip's schemes, the
+// wallet, the pools, the services). A failure stops start-up: the node
+// never runs on a registry it could not clean.
+func undoRegistryAbove(height int64) error {
+	if err := blocks.UnregisterPubKeysAboveStart(height); err != nil {
+		return fmt.Errorf("%w %d: %v", errRegistryRollback, height, err)
+	}
+	return nil
+}
+
 // installTipSchemes installs the signature schemes of the stored block at
 // height, the one start-up continues from.
+//
+// Then it checks this liboqs against the known answers of both (stage 3E
+// section 6, CRYPTOIMPL-05) and of the schemes retired by height (ruling
+// R16): cmd/mining checked the compiled defaults before the wallet loaded,
+// and a chain may run other schemes.
 func installTipSchemes(height int64) error {
 	if err := blocks.SetEncryptionFromBlock(height); err != nil {
 		return fmt.Errorf("%w %d: %v", errTipSchemesUnreadable, height, err)
 	}
+	// Ruling R16: and of every scheme the chain retired by the tip (an
+	// address reveal and the fork gate verify under them). The registry is
+	// clean above height here (undoRegistryAbove ran first); a failed read
+	// stops start-up as the registry rollback's does.
+	names, err := blocks.KnownAnswerSchemesAsOf(height, common.SigName(), common.SigName2())
+	if err != nil {
+		return fmt.Errorf("%w %d: %v", errRegistryRollback, height, err)
+	}
+	if err := tipKnownAnswers(names...); err != nil {
+		return fmt.Errorf("%w %d: %v", errLiboqsKnownAnswer, height, err)
+	}
 	return nil
 }
+
+// tipKnownAnswers is oqs.EnsureSchemesInForce (memoised) with one line
+// naming the schemes checked, as at genesis (oqs.CheckSchemes); a variable
+// only so a test can watch and fail it.
+var tipKnownAnswers = func(schemes ...string) error { return oqs.CheckSchemes(os.Stderr, schemes...) }
 
 func SetBlockHeightAfterCheck() {
 	height, err := checkMainChain()

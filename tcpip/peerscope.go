@@ -94,6 +94,21 @@ func DiscoveredPeerDialable(ip [4]byte) bool {
 	return operatorPeers[ip]
 }
 
+// isConfiguredSource reports whether ip is an address the operator
+// configured: a WHITELIST_IP address or a CLI peer argument
+// (AddOperatorPeer). Unlike IsOperatorChosenSource it does not name the
+// peers we hold an outbound connection to, which peer discovery can make us
+// dial on a remote party's say-so (ruling R15: the reserved handshake slots).
+// It takes no PeersMutex.
+func isConfiguredSource(ip [4]byte) bool {
+	if isWhitelisted(ip) {
+		return true
+	}
+	operatorPeersMutex.RLock()
+	defer operatorPeersMutex.RUnlock()
+	return operatorPeers[ip]
+}
+
 // IsOperatorChosenSource reports whether source IP ip is one the operator
 // chose rather than one that reached us: a WHITELIST_IP address, a CLI peer
 // argument (AddOperatorPeer), or a peer this node holds an outbound

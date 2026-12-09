@@ -37,13 +37,9 @@ func TestTargetReadFaultDoesNotDropTheTip(t *testing.T) {
 	})
 	blocks.InitStateDB()
 	holder := [common.AddressLength]byte{1, 2, 3}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		holder: {Address: holder, Balance: 1_000_000_000},
-	}}
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: holder, Balance: 1_000_000_000})
+
 	prev := common.Hash{}
 	var parent blocks.Block
 	for h := int64(0); h <= 5; h++ {
@@ -51,10 +47,8 @@ func TestTargetReadFaultDoesNotDropTheTip(t *testing.T) {
 		if err := parent.StoreBlock(); err != nil {
 			t.Fatal(err)
 		}
-		for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts, blocks.PersistEVMState} {
-			if err := store(h); err != nil {
-				t.Fatal(err)
-			}
+		if err := blocks.PersistState(h); err != nil {
+			t.Fatal(err)
 		}
 		prev = parent.BlockHash
 	}
@@ -64,7 +58,9 @@ func TestTargetReadFaultDoesNotDropTheTip(t *testing.T) {
 
 	saved := liveBlockFunds
 	liveBlockFunds = func(*blocks.Block, blocks.Block, *transactionsPool.MerkleTree, bool) error {
-		return fmt.Errorf("injected block failure")
+		// Fails before any state change (AUD5-3A-4): the refused reset
+		// leaves the node on intact state and does not stop it.
+		return fmt.Errorf("%w: injected block failure", blocks.ErrNothingApplied)
 	}
 	t.Cleanup(func() { liveBlockFunds = saved })
 	var failed atomic.Int32
@@ -84,8 +80,8 @@ func TestTargetReadFaultDoesNotDropTheTip(t *testing.T) {
 	if _, err := blocks.LoadBlock(5); err != nil {
 		t.Fatalf("block 5 was dropped for a local read fault: %v", err)
 	}
-	if !account.AccountsStoredAtHeight(5) {
-		t.Fatal("the accounts snapshot of 5 was removed")
+	if _, kept := account.TotalsAt(5); !kept {
+		t.Fatal("the NW record of 5 was removed")
 	}
 	if h := common.GetHeight(); h != 5 {
 		t.Fatalf("height %d, want 5", h)

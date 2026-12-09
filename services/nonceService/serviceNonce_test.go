@@ -13,22 +13,22 @@ func TestIsEligibleProducer(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: make(map[[common.AddressLength]byte]account.StakingAccount),
-		}
-	}
+	account.ResetStakingForTest()
 	operator := func(id byte) common.Address {
 		var a common.Address
 		a.ByteValue[0] = id
 		return a
 	}
 	// 129 equally-staked operators: id 129 falls outside the top 128.
-	for id := 1; id <= 129; id++ {
-		op := operator(byte(id))
-		assert.NoError(t, account.Stake(op.GetBytes(), common.MinStakingForNode, 100, int64(1000+id), id, true))
-	}
-	account.RecordTouchedOperatorCandidates(100)
+	account.WithWriterForTest(func() {
+		defer account.TakeWriterForTest()()
+
+		for id := 1; id <= 129; id++ {
+			op := operator(byte(id))
+			assert.NoError(t, account.Stake(op.ByteValue, id, common.MinStakingForNode, 100, int64(1000+id), true))
+		}
+		account.RecordTouchedOperatorCandidates(100)
+	})
 
 	t.Run("registered top-128 operator may produce", func(t *testing.T) {
 		assert.True(t, isEligibleProducer(operator(128), 128, true, 101))

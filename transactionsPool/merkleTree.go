@@ -61,6 +61,10 @@ const (
 	merkleInnerTag byte = 0x01
 )
 
+// MerkleTags are the leaf and inner-node domain bytes of the transaction
+// Merkle tree (they enter genesis.ProtocolConstants, line TxMerkleTags).
+func MerkleTags() (leaf, inner byte) { return merkleLeafTag, merkleInnerTag }
+
 func NewMerkleTree(data [][]byte) ([]MerkleNode, error) {
 	var nodes []MerkleNode
 	for _, d := range data {

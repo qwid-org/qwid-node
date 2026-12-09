@@ -2,6 +2,7 @@ package pubkeys
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -82,9 +83,11 @@ func clonePubKey(pk common.PubKey) common.PubKey {
 }
 
 func AddPubKeyToAddress(pk common.PubKey, mainAddress common.Address) error {
+	// Read before write: a failed read writes nothing (AUD5-3A-1), only an
+	// identity without a list starts one.
 	as, err := LoadAddresses(mainAddress)
 	if err != nil {
-		if err.Error() != "key not found" {
+		if !errors.Is(err, ErrKeyNotFound) {
 			return err
 		}
 		as = []common.Address{}
@@ -121,16 +124,20 @@ func LoadPubKey(a []byte) (common.PubKey, error) {
 		return clonePubKey(cached), nil
 	}
 
-	pkb, err := database.MainDB.Get(append(common.PubKeyMarshalDBPrefix[:], a...))
+	pkb, found, err := database.MainDB.GetOptional(append(common.PubKeyMarshalDBPrefix[:], a...))
+	// Misses, failed reads and undecodable records are NOT cached: "not yet
+	// registered" is a state that changes, and caching it would hide the
+	// registration that follows.
 	if err != nil {
-		// Misses are NOT cached: "not yet registered" is a state that changes,
-		// and caching it would hide the registration that follows.
-		return common.PubKey{}, err
+		return common.PubKey{}, readError(fmt.Sprintf("key record %x", a), err)
+	}
+	if !found {
+		return common.PubKey{}, ErrKeyNotFound
 	}
 	var pk common.PubKey
 	err = json.Unmarshal(pkb, &pk)
 	if err != nil {
-		return common.PubKey{}, err
+		return common.PubKey{}, readError(fmt.Sprintf("key record %x", a), err)
 	}
 
 	pubKeyCacheMu.Lock()

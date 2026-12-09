@@ -182,7 +182,7 @@ func ownKeys(t *testing.T, w *wallet.Wallet, k wallet.RegisteredKeys) wallet.Reg
 var openKeys = wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: common.RecoveryBindAddress}
 
 func escrowAccount(w *wallet.Wallet) []byte {
-	return account.Account{Address: w.MainAddress.ByteValue, Balance: 1e12, TransactionDelay: 720}.Marshal()
+	return account.Account{Address: w.MainAddress.ByteValue, Balance: 1e12, TransactionDelay: 720}.ReplyBytes()
 }
 
 func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
@@ -190,7 +190,7 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 
-	hash, txBytes, err := BuildDelivery(w, to, 123456789, 1000, escrowAccount(w))
+	hash, txBytes, err := BuildDelivery(w, 42, to, 123456789, 1000, escrowAccount(w))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +201,9 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	}
 	if len(rest) != 0 {
 		t.Errorf("%d trailing bytes", len(rest))
+	}
+	if tx.TxParam.Nonce != 42 {
+		t.Fatalf("order nonce %d", tx.TxParam.Nonce)
 	}
 	if len(tx.TxData.OptData) != 0 {
 		t.Errorf("OptData = %x, want empty", tx.TxData.OptData)
@@ -239,22 +242,22 @@ func TestBuildDeliveryRefusals(t *testing.T) {
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 
 	withKeys(t, ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}), nil)
-	if _, _, err := BuildDelivery(w, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "spare") {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "spare") {
 		t.Errorf("unopened account: got %v, want spare-rule refusal", err)
 	}
 
 	withKeys(t, ownKeys(t, w, openKeys), nil)
-	if _, _, err := BuildDelivery(w, common.GetDexAccountAddress(), 1, 1, escrowAccount(w)); err == nil {
+	if _, _, err := BuildDelivery(w, 42, common.GetDexAccountAddress(), 1, 1, escrowAccount(w)); err == nil {
 		t.Error("special recipient accepted")
 	}
-	if _, _, err := BuildDelivery(w, to, 0, 1, escrowAccount(w)); err == nil {
+	if _, _, err := BuildDelivery(w, 42, to, 0, 1, escrowAccount(w)); err == nil {
 		t.Error("zero amount accepted")
 	}
-	if _, _, err := BuildDelivery(w, to, 1, 1, []byte("junk")); err == nil {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, []byte("junk")); err == nil {
 		t.Error("unreadable sender account accepted (hold fee would be skipped)")
 	}
-	other := account.Account{Address: [20]byte{9}, TransactionDelay: 720}.Marshal()
-	if _, _, err := BuildDelivery(w, to, 1, 1, other); err == nil {
+	other := account.Account{Address: [20]byte{9}, TransactionDelay: 720}.ReplyBytes()
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, other); err == nil {
 		t.Error("another account's bytes accepted")
 	}
 }
@@ -281,7 +284,7 @@ func TestRPCClientReads(t *testing.T) {
 	tok := bytes.Repeat([]byte{0x77}, 20)
 	f := &fakeCall{replies: map[string][]byte{
 		"STAT": st,
-		"DETS": append([]byte("AC"), acc.Marshal()...),
+		"DETS": append([]byte("AC"), acc.ReplyBytes()...),
 		"LTKN": []byte(`{"` + strings.Repeat("77", 20) + `":{"name":"T"}}`),
 		"PEND": []byte(`[{"hash":"` + strings.Repeat("ab", 32) + `","sender":"` + strings.Repeat("01", 20) +
 			`","recipient":"` + strings.Repeat("02", 20) + `","amount":1.23456789,"height":5,"pool":"escrow","maturesAt":17285}]`),
@@ -371,7 +374,7 @@ func TestBroadcastRoundTrip(t *testing.T) {
 	w := newTestWallet(t)
 	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
-	_, txBytes, err := BuildDelivery(w, to, 100, 10, escrowAccount(w))
+	_, txBytes, err := BuildDelivery(w, 42, to, 100, 10, escrowAccount(w))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +457,7 @@ func TestStampHeight(t *testing.T) {
 	w := newTestWallet(t)
 	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
-	_, txBytes, err := BuildDelivery(w, to, 100, 4321, escrowAccount(w))
+	_, txBytes, err := BuildDelivery(w, 42, to, 100, 4321, escrowAccount(w))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +606,7 @@ func TestBuildDeliveryRefusesWithoutKeyOfLiveScheme(t *testing.T) {
 		keys.HasSecondary, keys.AnySecondary = true, true
 	}
 	withKeys(t, ownKeys(t, w, keys), nil)
-	if _, _, err := BuildDelivery(w, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
 		t.Fatalf("got %v, want a missing-key refusal", err)
 	}
 	// A key of the scheme in force is registered, but it is not the wallet's
@@ -611,7 +614,7 @@ func TestBuildDeliveryRefusesWithoutKeyOfLiveScheme(t *testing.T) {
 	other := wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true, AnyPrimary: true, AnySecondary: true, SpareCommit: common.RecoveryBindAddress,
 		Keys: []wallet.RegisteredKey{{Address: [20]byte{9}, Primary: true}, {Address: [20]byte{8}, Primary: false}}}
 	withKeys(t, other, nil)
-	if _, _, err := BuildDelivery(w, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
 		t.Fatalf("got %v, want a missing-key refusal", err)
 	}
 }
@@ -646,7 +649,7 @@ func TestRPCClientSentHistory(t *testing.T) {
 	h1.Set(bytes.Repeat([]byte{0xa1}, 32))
 	h2.Set(bytes.Repeat([]byte{0xa2}, 32))
 	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000, SentCount: 2, TransactionsSender: []common.Hash{h1, h2}}
-	f := &fakeCall{replies: map[string][]byte{"DETS": append([]byte("AC"), acc.Marshal()...)}}
+	f := &fakeCall{replies: map[string][]byte{"DETS": append([]byte("AC"), acc.ReplyBytes()...)}}
 	c := &RPCClient{W: newTestWallet(t), call: f.call}
 	n, recent, err := c.SentHistory(addr(t, acc.Address[:]))
 	if err != nil || n != 2 || len(recent) != 2 || recent[0][0] != 0xa1 || recent[1][0] != 0xa2 {
@@ -658,26 +661,26 @@ func TestRPCClientSentHistory(t *testing.T) {
 		long[i].Set(bytes.Repeat([]byte{byte(i + 1)}, 32))
 	}
 	big := account.Account{Address: acc.Address, SentCount: 120, TransactionsSender: long}
-	f.replies["DETS"] = append([]byte("AC"), big.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), big.ReplyBytes()...)
 	if n, recent, err := c.SentHistory(addr(t, acc.Address[:])); err != nil || n != 120 || len(recent) != 50 || recent[49][0] != 50 {
 		t.Fatalf("long SentHistory = %d, %d hashes, %v", n, len(recent), err)
 	}
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	// More hashes than the count: a malformed answer, never trusted.
 	acc.SentCount = 1
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
 		t.Fatal("inconsistent history accepted")
 	}
 	// Fewer hashes than min(count, 50): a hole in the node's index, which
 	// would misalign the list with the counter.
 	acc.SentCount = 3
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
 		t.Fatal("short history list accepted")
 	}
 	acc.SentCount = 2
-	f.replies["DETS"] = append([]byte("AC"), acc.Marshal()...)
+	f.replies["DETS"] = append([]byte("AC"), acc.ReplyBytes()...)
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err != nil {
 		t.Fatalf("complete history refused: %v", err)
 	}

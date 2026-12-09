@@ -50,7 +50,10 @@ func Search(w http.ResponseWriter, r *http.Request) {
 				reply := clientrpc.Call(SignMessage(append([]byte("DETS"), b...)))
 				if !bytes.Equal(reply, []byte("Timeout")) && len(reply) > 2 && string(reply[:2]) == "AC" {
 					var acc account.Account
-					if err := acc.Unmarshal(reply[2:]); err == nil {
+					if err := acc.ReadReply(reply[2:]); err != nil {
+						jsonError(w, "Invalid account reply: "+err.Error(), http.StatusBadGateway)
+						return
+					} else {
 						addr := common.Address{}
 						addr.Init(acc.Address[:])
 						jsonResponse(w, map[string]interface{}{

@@ -21,6 +21,8 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 	amount := 10 * common.MinStakingUser
 	blk := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}
 	ownLock := func(a common.Address, marker byte) (bool, error) {
+		defer account.TakeWriterForTest()()
+
 		tx := transferTx(t, a, a, amount, common.EmptyHash(), marker)
 		tx.TxData.LockedAmount = amount
 		tx.TxData.ReleasePerBlock = account.MinLockRelease(amount)
@@ -38,7 +40,7 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 	} {
 		name, acc, a := c.name, c.acc, testAddress(c.addr)
 		acc.Address, acc.Balance = a.ByteValue, amount+1_000_000
-		account.Accounts.AllAccounts[a.ByteValue] = acc
+		account.SetAccountForTest(acc)
 		ok, err := ownLock(a, 2)
 		if ok {
 			t.Errorf("%s: the block check accepts a lock in the account's own stake", name)
@@ -46,12 +48,12 @@ func TestEscrowAndMultisigAccountsCreateNoLocks(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: a lock in the account's own stake was applied", name)
 		}
-		if st := account.GetStakingAccountByAddressBytes(a.GetBytes(), 1); st.StakedBalance != 0 {
-			t.Errorf("%s: %d were locked", name, st.StakedBalance)
+		if st := account.GetStakingEntry(1, a.ByteValue); st.Stake != 0 {
+			t.Errorf("%s: %d were locked", name, st.Stake)
 		}
 	}
 	plain := testAddress(44)
-	account.Accounts.AllAccounts[plain.ByteValue] = account.Account{Address: plain.ByteValue, Balance: amount + 1_000_000}
+	account.SetAccountForTest(account.Account{Address: plain.ByteValue, Balance: amount + 1_000_000})
 	if ok, err := ownLock(plain, 3); !ok || err != nil {
 		t.Fatalf("an ordinary account could not lock its own stake: check=%v apply=%v", ok, err)
 	}

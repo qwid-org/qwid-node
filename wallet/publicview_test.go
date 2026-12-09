@@ -8,12 +8,13 @@ import (
 
 func TestPublicViewRedactsEncryptionMaterial(t *testing.T) {
 	w := &Wallet{
-		Iv:           []byte("legacy-iv-bytes"),
-		KdfSalt:      []byte("argon2id-salt-16"),
-		HomePath:     "/home/user/.qwid",
-		WalletNumber: 7,
-		SigName:      "Falcon-512",
-		SigName2:     "MAYO-5",
+		Iv:                    []byte("legacy-iv-bytes"),
+		KdfSalt:               []byte("argon2id-salt-16"),
+		HomePath:              "/home/user/.qwid",
+		WalletNumber:          7,
+		EncryptedRecoveryRoot: []byte("file-root"),
+		SigName:               "Falcon-512",
+		SigName2:              "MAYO-5",
 	}
 	w.Account1.EncryptedSecretKey = []byte("ENCRYPTED-SECRET-1")
 	w.Account2.EncryptedSecretKey = []byte("ENCRYPTED-SECRET-2")
@@ -25,7 +26,7 @@ func TestPublicViewRedactsEncryptionMaterial(t *testing.T) {
 	s := string(b)
 
 	// The encryption material and local path must be absent.
-	for _, leak := range []string{"kdf_salt", "encrypted_secret_key", "\"iv\"", "home_path", "\"accounts\""} {
+	for _, leak := range []string{"encrypted_recovery_root", "kdf_salt", "encrypted_secret_key", "\"iv\"", "home_path", "\"accounts\""} {
 		if strings.Contains(s, leak) {
 			t.Fatalf("PublicView JSON leaks %q:\n%s", leak, s)
 		}

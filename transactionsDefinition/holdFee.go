@@ -22,7 +22,7 @@ func (tx Transaction) IsApproval() bool {
 }
 
 // HeldPoolOf mirrors where block application puts tx, given its sender's
-// account (exists=false: no account): the escrow pool (an escrow account's
+// account: the escrow pool (an escrow account's
 // transfer or commitment change), the multisig pool (a multisig account's, or
 // an approval), or neither. A bind, a reveal, a vouched registration
 // (KEYS-09) and a pure registration - which Verify accepts only as the
@@ -33,15 +33,13 @@ func (tx Transaction) IsApproval() bool {
 // a pause). Neither is an opening, which this function cannot tell from a
 // commitment change without the key registry: the node asks
 // blocks.heldPoolOf, a wallet ApplyHoldFeeFromAccount.
-func HeldPoolOf(tx Transaction, acc account.Account, exists bool) int {
+func HeldPoolOf(tx Transaction, acc account.Account) int {
 	if tx.IsRecoveryBind() || tx.IsRecoveryReveal() || tx.IsVouchedRegistration() ||
 		(tx.isPureRegistration() && len(tx.TxData.Pubkey.GetBytes()) > 0) {
 		return HeldNone
 	}
 	if tx.IsCommitmentRegistration() {
 		switch {
-		case !exists:
-			return HeldNone
 		case acc.TransactionDelay > 0:
 			return HeldEscrow
 		case acc.MultiSignNumber > 0:
@@ -56,7 +54,7 @@ func HeldPoolOf(tx Transaction, acc account.Account, exists bool) int {
 	if tx.GetLockedAmount() > 0 {
 		target = tx.TxData.DelegatedAccountForLocking
 	}
-	if _, err := account.IntDelegatedAccountFromAddress(target); err == nil || !exists {
+	if _, err := account.IntDelegatedAccountFromAddress(target); err == nil {
 		return HeldNone
 	}
 	approval := tx.IsApproval()
@@ -82,8 +80,8 @@ func MultiSigHoldSlots(acc account.Account) int64 {
 // the account's delay; a multisig transaction the whole approval window for
 // itself and each signer (the unused part is returned at settlement); an
 // approval nothing - its transaction paid for its slot.
-func RequiredHoldFee(tx Transaction, acc account.Account, exists bool) int64 {
-	switch HeldPoolOf(tx, acc, exists) {
+func RequiredHoldFee(tx Transaction, acc account.Account) int64 {
+	switch HeldPoolOf(tx, acc) {
 	case HeldEscrow:
 		return common.HoldFee(acc.TransactionDelay)
 	case HeldMultiSig:
@@ -149,14 +147,16 @@ func ApplyHoldFee(tx *Transaction, hold int64) error {
 // if it sends a commitment change from an escrow or multisig account this way.
 func ApplyHoldFeeFromAccount(tx *Transaction, acctReply []byte) error {
 	var acc account.Account
-	if err := acc.Unmarshal(acctReply); err != nil {
+	if err := acc.ReadReply(acctReply); err != nil {
+		return fmt.Errorf("invalid ACCT reply: %w", err)
+	}
+	if acc.Address != tx.TxParam.Sender.ByteValue {
 		return nil
 	}
-	exists := acc.Address == tx.TxParam.Sender.ByteValue
-	if tx.IsCommitmentRegistration() && (!exists || !acc.HasCommitments()) {
+	if tx.IsCommitmentRegistration() && !acc.HasCommitments() {
 		return nil
 	}
-	return ApplyHoldFee(tx, RequiredHoldFee(*tx, acc, exists))
+	return ApplyHoldFee(tx, RequiredHoldFee(*tx, acc))
 }
 
 // ApplyHoldFeeFromAccountAndKeys is ApplyHoldFeeFromAccount for a key
@@ -168,13 +168,15 @@ func ApplyHoldFeeFromAccount(tx *Transaction, acctReply []byte) error {
 // the account record alone cannot tell.
 func ApplyHoldFeeFromAccountAndKeys(tx *Transaction, acctReply []byte, keys wallet.RegisteredKeys) error {
 	var acc account.Account
-	if err := acc.Unmarshal(acctReply); err != nil {
+	if err := acc.ReadReply(acctReply); err != nil {
+		return fmt.Errorf("invalid ACCT reply: %w", err)
+	}
+	if acc.Address != tx.TxParam.Sender.ByteValue {
 		return nil
 	}
-	exists := acc.Address == tx.TxParam.Sender.ByteValue
 	opening := len(keys.Keys) == 0 && !keys.AnyPrimary && !keys.AnySecondary && !keys.HasCommitments()
 	if tx.IsCommitmentRegistration() && opening {
 		return nil
 	}
-	return ApplyHoldFee(tx, RequiredHoldFee(*tx, acc, exists))
+	return ApplyHoldFee(tx, RequiredHoldFee(*tx, acc))
 }

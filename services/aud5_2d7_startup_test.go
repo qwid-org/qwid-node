@@ -12,6 +12,7 @@ import (
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/internal/wiredchain"
+	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/wallet"
 	"github.com/stretchr/testify/require"
 )
@@ -37,14 +38,11 @@ func (f failingJournalReads) GetOptional(key []byte) ([]byte, bool, error) {
 func startupBelowTip(t *testing.T, fails int64) (*wiredchain.Run, *atomic.Int64) {
 	t.Helper()
 	r := newWiredRun(t, 4)
-	keys, err := database.MainDB.LoadAllKeys(append(common.AccountsDBPrefix[:], common.GetByteInt64(r.Tip())...))
-	require.NoError(t, err)
-	for _, k := range keys {
-		require.NoError(t, database.MainDB.Delete(k))
-	}
-	require.False(t, account.AccountsStoredAtHeight(r.Tip()))
+	require.NoError(t, database.MainDB.Delete(account.ViewInputsKey(r.Tip())))
+	_, kept := account.TotalsAt(r.Tip())
+	require.False(t, kept)
 	n := &atomic.Int64{}
-	t.Cleanup(blocks.WrapEVMBackendForTest(func(b stateDB.Backend) stateDB.Backend { return failingJournalReads{Backend: b, n: n} }))
+	t.Cleanup(blocks.WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { return failingJournalReads{Backend: b, n: n} }))
 	savedWallet := wallet.GetActiveWallet()
 	empty := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
 	wallet.SetActiveWallet(&empty)
@@ -68,36 +66,36 @@ func TestStartUpRetriesATransientJournalRead(t *testing.T) {
 // the delete prompt.
 func TestStartUpReadErrorStopsInsteadOfRewindingDeeper(t *testing.T) {
 	r, _ := startupBelowTip(t, 1<<30)
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	h, err := checkMainChain()
 	require.True(t, errors.Is(err, errEVMStoreUnusable), "error %v", err)
 	require.False(t, errors.Is(err, errChainHeightUnreadable))
 	require.Equal(t, int64(-1), h)
 	require.Equal(t, r.Tip(), common.GetHeight(), "start-up moved the height")
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a start-up stopped by a read error")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a start-up stopped by a read error")
 	_, loadErr := blocks.LoadBlock(r.Tip())
 	require.NoError(t, loadErr, "start-up removed blocks")
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
-	require.Contains(t, msg, "checkEVMState")
+	require.Contains(t, msg, "checkState")
 	require.Contains(t, msg, "unreadable right now")
 }
 
 // A damaged journal record on the walk stops start-up with its own class
-// and a message sending the operator to checkEVMState, explaining both
+// and a message sending the operator to checkState, explaining both
 // outcomes.
 func TestStartUpDamagedJournalStops(t *testing.T) {
 	r, _ := startupBelowTip(t, 0)
 	require.NoError(t, database.MainDB.Delete(undoKey(r.Tip())))
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	h, err := checkMainChain()
 	require.True(t, errors.Is(err, errEVMJournalDamaged), "error %v", err)
 	require.Equal(t, int64(-1), h)
 	require.Equal(t, r.Tip(), common.GetHeight())
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "a start-up stopped by a damaged journal")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "a start-up stopped by a damaged journal")
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
-	for _, want := range []string{"go run ./cmd/checkEVMState", "could not read", "corruption", "resync"} {
+	for _, want := range []string{"go run ./cmd/checkState", "could not read", "corruption", "resync"} {
 		require.Contains(t, msg, want)
 	}
 }
@@ -107,7 +105,7 @@ func TestStartUpDamagedJournalStops(t *testing.T) {
 func TestStartUpBrokenStoreIsItsOwnClass(t *testing.T) {
 	r := newWiredRun(t, 2)
 	ran := faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
-	require.Error(t, blocks.PersistEVMState(r.Tip()+1))
+	require.Error(t, blocks.PersistState(r.Tip()+1))
 	require.True(t, ran())
 	h, err := checkMainChain()
 	require.True(t, errors.Is(err, errEVMStoreUnusable), "error %v", err)
@@ -116,4 +114,35 @@ func TestStartUpBrokenStoreIsItsOwnClass(t *testing.T) {
 	msg, stop := startupStopMessage(err)
 	require.True(t, stop)
 	require.NotContains(t, msg, "cannot read the chain height")
+}
+
+func TestStartupUnreadableViewKeepsTip(t *testing.T) {
+	r := newWiredRun(t, 3)
+	require.NoError(t, database.MainDB.Put(account.ViewInputsKey(r.Tip()), []byte{0xff}))
+	h, err := checkMainChain()
+	require.ErrorIs(t, err, errEVMStoreUnusable)
+	require.Equal(t, int64(-1), h)
+	require.Equal(t, r.Tip(), blocks.State.Height())
+	_, err = blocks.LoadBlock(r.Tip())
+	require.NoError(t, err)
+}
+
+func TestStartupGenesisOnlyRewindsBothTrees(t *testing.T) {
+	logger.InitLogger()
+	t.Cleanup(logger.CloseLogger)
+	savedHeight := common.GetHeight()
+	t.Cleanup(func() { common.SetHeight(savedHeight) })
+	withTempDB(t)
+	storeChainWithBalances(t, 1, 1, 100, nil)
+	require.NoError(t, database.MainDB.Delete(append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(1)...)))
+	blocks.InitStateDB()
+	require.Equal(t, int64(99), account.Totals().Balances)
+	h, err := checkMainChain()
+	require.NoError(t, err)
+	require.Zero(t, h)
+	require.Zero(t, blocks.State.Height())
+	require.Equal(t, int64(100), account.Totals().Balances)
+	require.NoError(t, blocks.VerifyStateCommit(0))
+	_, kept := account.TotalsAt(1)
+	require.False(t, kept)
 }

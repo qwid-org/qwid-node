@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -29,17 +30,27 @@ import (
 type Key struct {
 	s    oqs.Signature
 	Addr common.Address
+	// Pub is the key as registered (MainAddress = Addr).
+	Pub common.PubKey
 }
 
 // NewKey generates a primary-scheme key and registers it for its own
 // address (height 0).
-func NewKey(t testing.TB) *Key {
+func NewKey(t testing.TB) *Key { return newKey(t, nil) }
+
+func newKey(t testing.TB, seed []byte) *Key {
 	t.Helper()
 	k := &Key{}
 	if err := k.s.Init(common.SigName(), nil); err != nil {
 		t.Skipf("liboqs unavailable: %v", err)
 	}
-	pub, err := k.s.GenerateKeyPair()
+	var pub []byte
+	var err error
+	if seed == nil {
+		pub, err = k.s.GenerateKeyPair()
+	} else {
+		pub, _, err = k.s.GenerateKeyPairFromSeed(seed)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +68,7 @@ func NewKey(t testing.TB) *Key {
 	if err := blocks.StorePubKeyInPatriciaTrie(pk, common.SigName(), common.SigName2()); err != nil {
 		t.Fatal(err)
 	}
+	k.Pub = pk
 	return k
 }
 
@@ -87,6 +99,19 @@ func (k *Key) SignTx(t testing.TB, tx *transactionsDefinition.Transaction) {
 	tx.Signature = k.sign(t, msg)
 }
 
+// SignNonce sets tx's hash and signs it as a validator nonce (KindNonce).
+func (k *Key) SignNonce(t testing.TB, tx *transactionsDefinition.Transaction) {
+	t.Helper()
+	if err := tx.CalcHashAndSet(); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := common.SigningMessage(common.KindNonce, tx.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Signature = k.sign(t, msg)
+}
+
 // Base is the height of the chain's tip when New returns: blocks 0..Base
 // are stored, the operator's stake (height 40) has matured.
 const Base = int64(80)
@@ -110,8 +135,17 @@ type Chain struct {
 // the database, the operator's stake and the sender's balance, and the
 // blocks 0..Base stored, each with every snapshot and its persist point. The
 // globals it replaces are restored by t.Cleanup.
-func New(t *testing.T) *Chain {
+func New(t *testing.T) *Chain { return newChain(t, nil, nil) }
+
+// NewSeeded fixes both account addresses for state-root regression vectors.
+func NewSeeded(t *testing.T) *Chain {
+	return newChain(t, bytes.Repeat([]byte{1}, 64), bytes.Repeat([]byte{2}, 64))
+}
+
+func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 	t.Helper()
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
 	if _, err := common.ChainTag(); err != nil {
 		common.SetChainTagForTest(t, [32]byte{0x3D, 0x7E, 'w', 'i', 'r', 'e', 'd'})
 	}
@@ -130,20 +164,13 @@ func New(t *testing.T) *Chain {
 	})
 	blocks.InitStateDB()
 
-	c := &Chain{Op: NewKey(t), X: NewKey(t), txs: map[common.Hash]transactionsDefinition.Transaction{}}
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = map[[common.AddressLength]byte]account.Account{
-		c.X.Addr.ByteValue: {Address: c.X.Addr.ByteValue, Balance: 1_000_000_000_000,
-			SpareCommit: [common.AddressLength]byte{0x5A, 0x5A}},
-		c.Op.Addr.ByteValue: {Address: c.Op.Addr.ByteValue, Balance: 2 * common.MinStakingForNode},
-	}
-	account.AccountsRWMutex.Unlock()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
+	c := &Chain{Op: newKey(t, operatorSeed), X: newKey(t, senderSeed), txs: map[common.Hash]transactionsDefinition.Transaction{}}
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: c.X.Addr.ByteValue, Balance: 1_000_000_000_000,
+		SpareCommit: [common.AddressLength]byte{0x5A, 0x5A}})
+	account.SetAccountForTest(account.Account{Address: c.Op.Addr.ByteValue, Balance: 2 * common.MinStakingForNode})
 	account.ResetOperatorTriggers()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	if err := account.Stake(c.Op.Addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(c.Op.Addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(40)
@@ -163,8 +190,8 @@ func New(t *testing.T) *Chain {
 	// Blocks 0..Base: the stored chain is contiguous from genesis, as the
 	// node's (LastHeightStoredInBlocks counts from 0); every height a
 	// persist point with the same native state.
-	staked, rewarded := blocks.GetSupplyInStakedAccounts()
-	supply := blocks.GetSupplyInAccounts() + staked + rewarded
+	totals := account.Totals()
+	supply := totals.Balances + totals.Staked + totals.Rewards
 	now := common.GetCurrentTimeStampInSecond()
 	prev := common.EmptyHash()
 	// The blocks below the operator's first carry a placeholder signature:
@@ -176,7 +203,7 @@ func New(t *testing.T) *Chain {
 	var base blocks.Block
 	for h := int64(0); h <= Base; h++ {
 		base = blocks.Block{BaseBlock: blocks.BaseBlock{
-			BaseHeader: blocks.BaseHeader{PreviousHash: prev, Height: h, Difficulty: 1, Encryption1: enc1, Encryption2: enc2,
+			BaseHeader: blocks.BaseHeader{PreviousHash: prev, Height: h, Difficulty: common.MinDifficulty, Encryption1: enc1, Encryption2: enc2,
 				SignatureMessage: []byte{1}, Signature: placeholder},
 			Supply:          supply,
 			BlockTimeStamp:  now - 3000 - 10*(Base-h),
@@ -189,8 +216,7 @@ func New(t *testing.T) *Chain {
 		if err := base.StoreBlock(); err != nil {
 			t.Fatal(err)
 		}
-		StoreSnapshots(t, h)
-		if err := blocks.PersistEVMState(h); err != nil {
+		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
 		prev = base.BlockHash
@@ -198,16 +224,6 @@ func New(t *testing.T) *Chain {
 	common.SetHeight(Base)
 	c.Tip = base
 	return c
-}
-
-// StoreSnapshots stores the accounts, staking and DEX snapshots of h.
-func StoreSnapshots(t testing.TB, h int64) {
-	t.Helper()
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts} {
-		if err := store(h); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 // Tx is a transaction of X to recipient carrying data, signed, at the tip's
@@ -280,6 +296,8 @@ func (c *Chain) Repool(t testing.TB, bls ...blocks.Block) {
 // the RANDAO fields; it is signed and hashed. It applies nothing.
 func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefinition.Transaction) blocks.Block {
 	t.Helper()
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
 	h := parent.GetHeader().Height + 1
 	hashes := c.Pool(t, txs...)
 	raw := make([][]byte, 0, len(hashes))
@@ -292,21 +310,32 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	}
 	root := common.GetHashFromBytes(tree.GetRootHash())
 	tree.Destroy()
-	stateRoot, err := blocks.ComputeStateRoot(parent.GetHeader().Height)
+	stateRoot, err := blocks.ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	reveal := c.reveal
 	c.seed++
 	next := bytes.Repeat([]byte{c.seed}, 32)
-	ts := parent.GetBlockTimeStamp() + 10
+	// The difficulty controller's value on parent (stage 3E section 4) and
+	// the first second after parent's that wins at it - no lottery hook: at
+	// the floor 500 about a quarter of all seconds win.
+	d, err := blocks.NextDifficulty(parent, blocks.StoredTimes(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegated := common.GetDelegatedAccountAddress(1)
+	ts, won := blocks.WinningSecond(parent, delegated, h, parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+1_000_000, 0, d)
+	if !won {
+		t.Fatalf("no winning second within 10^6 seconds after block %d at difficulty %d", h-1, d)
+	}
 	bl := blocks.Block{
 		BaseBlock: blocks.BaseBlock{
 			BaseHeader: blocks.BaseHeader{
 				PreviousHash:     parent.BlockHash,
-				Difficulty:       blocks.AdjustDifficulty(parent.GetHeader().Difficulty, ts-parent.GetBlockTimeStamp()),
+				Difficulty:       d,
 				Height:           h,
-				DelegatedAccount: common.GetDelegatedAccountAddress(1),
+				DelegatedAccount: delegated,
 				OperatorAccount:  c.Op.Addr,
 				RootMerkleTree:   root,
 				Encryption1:      parent.GetHeader().Encryption1,
@@ -315,7 +344,7 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 			},
 			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
-			Supply:           parent.GetBlockSupply() + blocks.MintedReward(account.GetReward(parent.GetBlockSupply()), 0),
+			Supply:           parent.GetBlockSupply() + blocks.NoAttestationSettlement(parent).Minted,
 			PriceOracle:      parent.BaseBlock.PriceOracle,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},
@@ -330,9 +359,48 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	return bl
 }
 
+// LiveSecond is a second in which delegated wins the lottery for the block
+// at height on parent at difficulty d (no bonus), recent enough for the live
+// handler to apply a block stamped with it at once (not more than 10 s ago,
+// not in the future: nonceService.liveAdoption). The difficulty is one value
+// per block (stage 3E section 4), so when no second of the last ten wins it
+// waits for the clock's next ones - about a quarter of all seconds win at
+// the floor; t.Fatal after two minutes.
+func LiveSecond(t testing.TB, parent blocks.Block, delegated common.Address, height int64, d int32) int64 {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		now := common.GetCurrentTimeStampInSecond()
+		for s := now; s >= now-10 && s > parent.GetBlockTimeStamp(); s-- {
+			if at, ok := blocks.WinningSecond(parent, delegated, height, s, s, 0, d); ok {
+				return at
+			}
+		}
+		time.Sleep(time.Until(time.Unix(now+1, 0)))
+	}
+	t.Fatalf("no winning second for block %d at difficulty %d within two minutes", height, d)
+	return 0
+}
+
+// Restamp moves bl, built on parent, to second ts (its nonce message
+// follows) and reseals it by Op; the difficulty does not depend on the
+// second.
+func (c *Chain) Restamp(t testing.TB, bl *blocks.Block, parent blocks.Block, ts int64) {
+	t.Helper()
+	bl.BaseBlock.BlockTimeStamp = ts
+	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, bl.GetHeader().DelegatedAccount, parent, bl.GetHeader().Height)
+	c.Reseal(t, bl)
+}
+
 // Reseal recomputes bl's body hash, header signature (by Op), header hash
 // and block hash after its fields changed.
 func (c *Chain) Reseal(t testing.TB, bl *blocks.Block) {
+	t.Helper()
+	ResealBy(t, bl, c.Op)
+}
+
+// ResealBy is Reseal with the header signed by k instead of Op.
+func ResealBy(t testing.TB, bl *blocks.Block, k *Key) {
 	t.Helper()
 	body, err := bl.BaseBlock.CalcBodyHash()
 	if err != nil {
@@ -343,7 +411,7 @@ func (c *Chain) Reseal(t testing.TB, bl *blocks.Block) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bl.BaseBlock.BaseHeader.Signature = c.Op.sign(t, digest)
+	bl.BaseBlock.BaseHeader.Signature = k.sign(t, digest)
 	if bl.BaseBlock.BlockHeaderHash, err = bl.BaseBlock.BaseHeader.CalcHash(); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +431,8 @@ func (c *Chain) Reseal(t testing.TB, bl *blocks.Block) {
 // may be partly applied - the caller rewinds, as the node does.
 func ApplyLive(t testing.TB, bl, parent blocks.Block) (blocks.Block, error) {
 	t.Helper()
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
 	tree, err := blocks.CheckBaseBlock(bl, parent, true)
 	defer tree.Destroy()
 	if err != nil {
@@ -500,12 +570,13 @@ func dispatcher(cases []struct{ sel, data []byte }) []byte {
 
 // ---------------------------------------------------------------- state
 
-// EVMPrefixes are the prefixes of the EVM store and the state commit
+// StatePrefixes are the prefixes of the EVM store and the state commit
 // markers: what a rewind must restore byte for byte.
-var EVMPrefixes = [][2]byte{
+var StatePrefixes = [][2]byte{
 	common.EVMSlotDBPrefix, common.EVMRecordDBPrefix, common.EVMCodeDBPrefix,
 	common.EVMStorageNodeDBPrefix, common.EVMContractNodeDBPrefix, common.EVMTokenIndexDBPrefix,
 	common.EVMMetaDBPrefix, common.EVMUndoDBPrefix, common.StateCommitDBPrefix,
+	common.NativeValueDBPrefix, common.NativeNodeDBPrefix, common.NativeViewDBPrefix,
 }
 
 // EVMRoot is the EVM state's root now.

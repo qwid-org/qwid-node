@@ -26,11 +26,11 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 			TransactionsRecipient: []common.Hash{},
 		}
 
-		data := original.Marshal()
+		data := original.ReplyBytes()
 		assert.NotEmpty(t, data)
 
 		var restored Account
-		err := restored.Unmarshal(data)
+		err := restored.ReadReply(data)
 		assert.NoError(t, err)
 		assert.Equal(t, original.Balance, restored.Balance)
 		assert.Equal(t, original.Address, restored.Address)
@@ -51,9 +51,9 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 			TransactionsRecipient: []common.Hash{},
 		}
 
-		data := original.Marshal()
+		data := original.ReplyBytes()
 		var restored Account
-		err := restored.Unmarshal(data)
+		err := restored.ReadReply(data)
 		assert.NoError(t, err)
 		assert.Equal(t, original.TransactionDelay, restored.TransactionDelay)
 	})
@@ -76,9 +76,9 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 			TransactionsRecipient: []common.Hash{},
 		}
 
-		data := original.Marshal()
+		data := original.ReplyBytes()
 		var restored Account
-		err := restored.Unmarshal(data)
+		err := restored.ReadReply(data)
 		assert.NoError(t, err)
 		assert.Equal(t, original.MultiSignNumber, restored.MultiSignNumber)
 		assert.Equal(t, len(original.MultiSignAddresses), len(restored.MultiSignAddresses))
@@ -86,7 +86,7 @@ func TestAccountMarshalUnmarshal(t *testing.T) {
 
 	t.Run("unmarshal with insufficient data", func(t *testing.T) {
 		var acc Account
-		err := acc.Unmarshal([]byte{1, 2, 3})
+		err := acc.ReadReply([]byte{1, 2, 3})
 		assert.Error(t, err)
 	})
 }
@@ -175,13 +175,11 @@ func TestModifyAccountToEscrow(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize accounts map
-	AccountsRWMutex.Lock()
-	if Accounts.AllAccounts == nil {
-		Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	}
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("modify to escrow with valid delay", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 		acc := Account{
 			Balance:          1000000,
@@ -236,13 +234,11 @@ func TestModifyAccountToMultiSign(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize accounts map
-	AccountsRWMutex.Lock()
-	if Accounts.AllAccounts == nil {
-		Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	}
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
 	t.Run("modify to multisig with valid params", func(t *testing.T) {
+		defer TakeWriterForTest()()
+
 		addr := [common.AddressLength]byte{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
 		acc := Account{
 			Balance:         1000000,
@@ -305,31 +301,27 @@ func TestSetAccountByAddressBytes(t *testing.T) {
 	defer logger.CloseLogger()
 
 	// Initialize accounts map
-	AccountsRWMutex.Lock()
-	Accounts.AllAccounts = make(map[[common.AddressLength]byte]Account)
-	AccountsRWMutex.Unlock()
+	ResetStateForTest()
 
-	t.Run("create new account", func(t *testing.T) {
+	t.Run("read absent account", func(t *testing.T) {
 		addr := []byte{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29}
-		acc := SetAccountByAddressBytes(addr)
+		acc := setAccountByAddressBytes(addr)
 
 		assert.Equal(t, int64(0), acc.Balance)
-		assert.NotNil(t, acc.TransactionsSender)
-		assert.NotNil(t, acc.TransactionsRecipient)
+		assert.Equal(t, [20]byte(addr), acc.Address)
+		assert.False(t, AccountStored(acc.Address))
 	})
 
 	t.Run("get existing account", func(t *testing.T) {
 		addr := [common.AddressLength]byte{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30}
 
 		// Create account first
-		AccountsRWMutex.Lock()
-		Accounts.AllAccounts[addr] = Account{
+		SetAccountForTest(Account{
 			Balance: 5000,
 			Address: addr,
-		}
-		AccountsRWMutex.Unlock()
+		})
 
-		acc := SetAccountByAddressBytes(addr[:])
+		acc := setAccountByAddressBytes(addr[:])
 		assert.Equal(t, int64(5000), acc.Balance)
 	})
 }

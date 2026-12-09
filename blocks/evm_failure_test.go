@@ -25,6 +25,7 @@ func TestIsEVMExecutionError(t *testing.T) {
 		{"insufficient balance", vm.ErrInsufficientBalance, true},
 		{"addr collision", vm.ErrContractAddressCollision, true},
 		{"max code size", vm.ErrMaxCodeSizeExceeded, true},
+		{"max initcode size", vm.ErrMaxInitCodeSizeExceeded, true},
 		{"invalid jump", vm.ErrInvalidJump, true},
 		{"write protection", vm.ErrWriteProtection, true},
 		{"return data oob", vm.ErrReturnDataOutOfBounds, true},
@@ -47,11 +48,11 @@ func TestIsEVMExecutionError(t *testing.T) {
 }
 
 func TestEvaluateSCRevertingCreateIsExecutionError(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 	InitStateDB()
 
 	var sender common.Address
@@ -87,11 +88,11 @@ func TestEvaluateSCRevertingCreateIsExecutionError(t *testing.T) {
 // non-execution errors stay block-fatal). The always-running coverage is
 // TestIsEVMExecutionError + TestEvaluateSCRevertingCreateIsExecutionError.
 func TestEvaluateSCForBlockNotRejectedOnRevert(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	defer logger.CloseLogger()
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 	InitStateDB()
 
 	var sender common.Address

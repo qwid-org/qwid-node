@@ -21,15 +21,13 @@ func policyHot() common.Address {
 }
 
 func TestGenesisPolicyMakesTheRecipientEscrowFromHeightZero(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withTempRegistry(t)
 	transactionsPool.InitPermanentTrie()
-	savedStaking, savedAccounts := account.StakingAccounts, account.Accounts
-	t.Cleanup(func() { account.StakingAccounts, account.Accounts = savedStaking, savedAccounts })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 
 	w := genesisTestWallet(t)
 	first, second := hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes())
@@ -46,10 +44,11 @@ func TestGenesisPolicyMakesTheRecipientEscrowFromHeightZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer trie.Destroy()
-	if _, err := blocks.ProcessBlockTransfers(bl, bl, account.GetReward(common.InitSupply), trie); err != nil {
+	if _, err := blocks.ProcessBlockTransfers(bl, bl, blocks.GenesisSettlement(account.GetReward(common.InitSupply)), trie); err != nil {
 		t.Fatal(err)
 	}
-	acc, ok := account.GetAccountByAddressBytes(hot.GetBytes())
+	acc := account.GetAccount(hot.ByteValue, 0)
+	ok := account.AccountStored(hot.ByteValue)
 	if !ok || acc.TransactionDelay != 17280 || acc.HasPendingPolicy() || acc.Balance != 1_000 {
 		t.Fatalf("genesis recipient: %+v", acc)
 	}

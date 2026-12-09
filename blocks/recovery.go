@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -36,8 +37,8 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 		if err != nil {
 			return true, err
 		}
-		acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-		if !ok || acc.HasCommitments() {
+		acc := account.GetAccount(sender.ByteValue, height)
+		if acc.HasCommitments() {
 			return true, fmt.Errorf("%s was opened before its address reveal applied", sender.GetHex())
 		}
 		tag, err := common.RecoveryTag(r.OldPub)
@@ -62,14 +63,14 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 		if err != nil {
 			return true, err
 		}
-		acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
+		acc := account.GetAccount(sender.ByteValue, height)
 		c, err := common.RecoveryCommitment(secret)
 		if err != nil {
 			return true, err
 		}
 		// Verified against the parent; re-check against the state this block
 		// has built so far.
-		if !ok || c.ByteValue != acc.EffectiveRecoveryCommit(height) {
+		if c.ByteValue != acc.EffectiveRecoveryCommit(height) {
 			return true, fmt.Errorf("recovery commitment of %s changed before its reveal applied", sender.GetHex())
 		}
 		tag, err := common.RecoveryTag(secret)
@@ -81,7 +82,7 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 			return true, err
 		}
 		account.AddTransactionsSender(sender.ByteValue, tx.GetHash())
-		if err := account.ConsumeAccountRecoveryCommit(sender.ByteValue, next.ByteValue); err != nil {
+		if err := account.ConsumeAccountRecoveryCommit(sender.ByteValue, next.ByteValue, height); err != nil {
 			return true, err
 		}
 		account.DeleteRecoveryBind(common.RecoveryBindKey(sender, tag, payload))
@@ -105,10 +106,7 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 		// maturity then counts from settlement (settleCommitment), not from
 		// inclusion. The fee is paid up front, as for every escrow and
 		// multisig transaction.
-		acc, ok := account.GetAccountByAddressBytes(sender.GetBytes())
-		if !ok {
-			return true, fmt.Errorf("no account %s for a recovery commitment", sender.GetHex())
-		}
+		acc := account.GetAccount(sender.ByteValue, height)
 		account.AddTransactionsSender(sender.ByteValue, tx.GetHash())
 		switch {
 		case opensAccount(sender, height):
@@ -142,10 +140,23 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 // without a key in force can send no other commitment registration (a
 // commitment change carries a registered key), so this is exactly the
 // registrations Verify accepted as openings - every one of a block, whatever
-// the earlier ones of the block applied.
+// the earlier ones of the block applied. A failed read of the registry is a
+// local fault (AUD5-3A-2), never an answer: the opening decides the key's
+// voidability and where the commitments go.
 func opensAccount(sender common.Address, height int64) bool {
 	_, err := pubkeys.LoadAddressesAsOf(sender, height-1)
-	return err != nil
+	transactionsDefinition.RaiseRegistryFault(err)
+	return errors.Is(err, pubkeys.ErrKeyNotFound)
+}
+
+// raiseRegistryWriterFault fails the block being applied as a local storage
+// fault when a writer of the key registry could not read its record
+// (pubkeys.ErrRegistryRead): it wrote nothing, and a block applied without
+// its scheme break or retired scheme would leave this node's registry apart
+// from the chain's. CheckBlockAndTransferFunds recovers the panic, the state
+// goes back to the parent, and nobody is judged (AUD5-3A-1).
+func raiseRegistryWriterFault(err error) {
+	transactionsDefinition.RaiseRegistryFault(err)
 }
 
 // settleCommitment makes a commitment change take effect: its spare address
@@ -163,19 +174,20 @@ func settleCommitment(tx transactionsDefinition.Transaction, height int64) error
 // of a broken slot - either may have been written with a key of that scheme.
 func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 	h := newBlock.GetHeader().Height
+	slots := brokenSlots(newBlock, lastBlock)
+	if slots != 0 {
+		account.RecordSchemeBreak(h)
+	}
+	account.PromoteDuePolicies(h)
 	account.PruneRecoveryBinds(h)
 	recordRetiredSchemes(newBlock, lastBlock)
-	if slots := brokenSlots(newBlock, lastBlock); slots != 0 {
+	recordSchemeChange(newBlock, lastBlock)
+	if slots != 0 {
 		// Keys that joined an identity on a signature of a broken slot within
 		// the same period are void from this block on (P-01, KEYS-13).
 		if err := pubkeys.RecordSchemeBreak(h, slots); err != nil {
+			raiseRegistryWriterFault(err)
 			logger.GetLogger().Printf("ERROR: cannot record the scheme break at block %d: %v", h, err)
-		}
-		// Commitments do not record the slot that signed them: any break
-		// voids the unmatured ones (conservative; nobody halts on a voided
-		// commitment).
-		if n := account.VoidPendingRecoveryCommits(h); n > 0 {
-			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d unmatured recovery commitment(s)", h, n)
 		}
 		if n := voidHeldCommitmentRegistrations(h); n > 0 {
 			logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d commitment change(s) held in escrow or awaiting approvals", h, n)
@@ -200,29 +212,6 @@ func applyRecoveryMaintenance(newBlock, lastBlock Block) {
 		if n := account.RestartPendingOperatorChanges(h); n > 0 {
 			logger.GetLogger().Printf("signature scheme marked broken at block %d: restarted %d pending operator change(s)", h, n)
 		}
-	}
-}
-
-// applyPolicyMaintenance is the end-of-block step for account policies
-// (stage 2C, spec section 4). In a normal block the pending policies whose
-// last waiting block this is (recorded RecoveryCommitMaturityBlocks - 1
-// blocks before it, or earlier) take force. A block that marks a scheme as
-// broken promotes NONE: every policy still pending is voided, also one whose
-// last waiting block is the break block - the boundary of recovery
-// commitments and pending operator changes (fix round 1, I1). A pending
-// policy may have been signed with a key of the broken scheme; the account
-// stays a plain account. A policy in force - promoted at the end of an
-// earlier block - is never touched. Nothing here is journalled: the policies
-// live in the account state, which a rewind restores from its snapshot. It
-// never fails the block.
-func applyPolicyMaintenance(newBlock, lastBlock Block) {
-	h := newBlock.GetHeader().Height
-	if brokenSlots(newBlock, lastBlock) == 0 {
-		account.PromoteDuePolicies(h)
-		return
-	}
-	if n := account.VoidPendingPolicies(h); n > 0 {
-		logger.GetLogger().Printf("signature scheme marked broken at block %d: voided %d pending account policy(ies)", h, n)
 	}
 }
 
@@ -275,9 +264,61 @@ func recordRetiredSchemes(newBlock, lastBlock Block) {
 			continue
 		}
 		if err := pubkeys.RecordRetiredScheme(nh.Height, cur.SigName); err != nil {
+			raiseRegistryWriterFault(err)
 			logger.GetLogger().Printf("ERROR: cannot record the retired scheme %q at block %d: %v", cur.SigName, nh.Height, err)
 		}
 	}
+}
+
+// recordSchemeChange notes the slot change of newBlock, if any, in the PC
+// record (stage 3E section 7): a spare replacement is spaced after it. A
+// block changes at most one slot (checkEncryptionSlotChanges); a slot whose
+// config cannot be read records nothing (such a block is refused by the
+// shape rule before it is applied).
+func recordSchemeChange(newBlock, lastBlock Block) {
+	nh, lh := newBlock.GetHeader(), lastBlock.GetHeader()
+	for _, primary := range []bool{true, false} {
+		curB, nextB := lh.Encryption1, nh.Encryption1
+		if !primary {
+			curB, nextB = lh.Encryption2, nh.Encryption2
+		}
+		if bytes.Equal(curB, nextB) {
+			continue
+		}
+		cur, cerr := oqs.FromBytesToEncryptionConfig(curB)
+		next, nerr := oqs.FromBytesToEncryptionConfig(nextB)
+		if cerr != nil || nerr != nil {
+			continue
+		}
+		kind := schemeChangeKind(cur, next, primary)
+		if kind == 0 {
+			continue
+		}
+		if err := pubkeys.RecordSchemeChange(nh.Height, kind); err != nil {
+			raiseRegistryWriterFault(err)
+			logger.GetLogger().Printf("ERROR: cannot record the scheme change at block %d: %v", nh.Height, err)
+		}
+	}
+}
+
+// schemeChangeKind classifies one slot's change from cur to next
+// (pubkeys.SchemeChange*), 0 when it is none of them. The secondary's pause
+// flag is derived from the primary's, so the spare changes only by a
+// replacement.
+func schemeChangeKind(cur, next oqs.ConfigEnc, primary bool) byte {
+	switch {
+	case !primary && next.SigName != cur.SigName:
+		return pubkeys.SchemeChangeReplaceSpare
+	case !primary:
+		return 0
+	case next.SigName != cur.SigName:
+		return pubkeys.SchemeChangeReplacePrimary
+	case next.IsPaused && !cur.IsPaused:
+		return pubkeys.SchemeChangePausePrimary
+	case !next.IsPaused && cur.IsPaused:
+		return pubkeys.SchemeChangeUnpausePrimary
+	}
+	return 0
 }
 
 // schemeBroken reports whether newBlock marks a scheme as broken

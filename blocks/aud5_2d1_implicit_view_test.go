@@ -219,17 +219,16 @@ func ivPool(t *testing.T, tx *transactionsDefinition.Transaction) {
 // deployed address and the state root after it.
 func ivApplyFresh(t *testing.T, sender common.Address, initCode []byte) (bool, common.Address, common.Hash) {
 	t.Helper()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		sender.ByteValue: {Address: sender.ByteValue, Balance: 1_000_000_000},
-	}}
 	InitStateDB()
+	account.ResetStateForTest()
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000})
 	bl, _ := ivDeployBlock(t, sender, initCode, 5_000_000)
 	ok, _, addrs, _, _ := EvaluateSCForBlock(bl)
 	var addr common.Address
 	for _, a := range addrs {
 		addr = a
 	}
-	root, err := ComputeStateRoot(10)
+	root, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +385,6 @@ func TestFailedDecimalsNoLongerRegistersWithZero(t *testing.T) {
 // leaves nothing behind - a skipped order leaves the state root unchanged.
 func TestImplicitViewLeavesNoState(t *testing.T) {
 	sender := evmTestSender(t)
-	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{}
 	token := ivDeploy(t, sender, ivRuntime(ivTokenCases(ivRuns(common.SelectorBalanceOf, callPriceOracle))), 1)
 	StateMutex.Lock()
 	State.RegisterNewToken(token, "T", "T", 8, 0)
@@ -394,7 +392,7 @@ func TestImplicitViewLeavesNoState(t *testing.T) {
 	StateMutex.Unlock()
 
 	storeTipBlock(t, 10) // so that the old tip-reading balance view ran too
-	before, err := ComputeStateRoot(10)
+	before, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +402,7 @@ func TestImplicitViewLeavesNoState(t *testing.T) {
 	if ok, _, _, _, _ := EvaluateSCForBlock(bl); !ok {
 		t.Fatal("the block is invalid; the order is skipped")
 	}
-	after, err := ComputeStateRoot(10)
+	after, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +414,7 @@ func TestImplicitViewLeavesNoState(t *testing.T) {
 	if _, _, err := implicitView(token, append(append([]byte{}, common.SelectorBalanceOf...), addressArg(sender)...), bl); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := ComputeStateRoot(10); again != before {
+	if again, _ := ComputeStateRoot(); again != before {
 		t.Fatal("an implicit view changed the state root")
 	}
 }
@@ -491,6 +489,8 @@ func TestBalanceViewSeesAppliedBlock(t *testing.T) {
 // The DEX order passes its block to the balance views: a sell of exactly the
 // block number of tokens is covered by a balanceOf returning NUMBER.
 func TestDexOrderBalanceViewUsesItsBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	sender := evmTestSender(t)
 	saved := common.GetHeight()
 	common.SetHeight(10) // no block 10 stored
@@ -499,9 +499,7 @@ func TestDexOrderBalanceViewUsesItsBlock(t *testing.T) {
 	StateMutex.Lock()
 	State.RegisterNewToken(token, "T", "T", 0, 0)
 	StateMutex.Unlock()
-	account.DexAccounts.AllDexAccounts = map[[common.AddressLength]byte]account.DexAccount{
-		token.ByteValue: {CoinPool: 1_000_000_000, TokenPool: 1_000_000_000, TokenAddress: token},
-	}
+	account.SetPoolForTest(token.ByteValue, account.Pool{CoinPool: 1_000_000_000, TokenPool: 1_000_000_000})
 	dex := common.GetDexAccountAddress()
 	account.SetBalance(dex.ByteValue, 1_000_000_000)
 	bl := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 11}}}

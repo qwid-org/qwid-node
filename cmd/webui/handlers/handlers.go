@@ -57,15 +57,15 @@ type StatsResponse struct {
 }
 
 type AccountResponse struct {
-	Address         string          `json:"address"`
-	Balance         float64         `json:"balance"`
-	StakedAmount    float64         `json:"stakedAmount"`
-	LockedAmount    float64         `json:"lockedAmount"`
-	RewardsAmount   float64         `json:"rewardsAmount"`
-	TotalHoldings   float64         `json:"totalHoldings"`
-	StakingDetails  []StakingDetail `json:"stakingDetails"`
-	EscrowDelay     int64           `json:"escrowDelay"`
-	MultiSignNumber uint8           `json:"multiSignNumber"`
+	Address          string          `json:"address"`
+	Balance          float64         `json:"balance"`
+	StakedAmount     float64         `json:"stakedAmount"`
+	LockedAmount     float64         `json:"lockedAmount"`
+	RewardsAmount    float64         `json:"rewardsAmount"`
+	TotalHoldings    float64         `json:"totalHoldings"`
+	StakingPositions []StakingDetail `json:"stakingDetails"`
+	EscrowDelay      int64           `json:"escrowDelay"`
+	MultiSignNumber  uint8           `json:"multiSignNumber"`
 	// Which addresses may co-sign. Without this the threshold alone is
 	// unactionable: an owner whose transfer sits unapproved cannot tell
 	// whether the address that signed is authorised at all.
@@ -82,6 +82,10 @@ type AccountResponse struct {
 // StakingDetail is one staking position: per delegated account, never per
 // deposit height (the node's per-height deposit records are not shown).
 type StakingDetail struct {
+	Settled          float64 `json:"settled"`
+	Accrued          float64 `json:"accrued"`
+	Withdrawable     float64 `json:"withdrawable"`
+	RewardsLine      string  `json:"rewardsLine"`
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
@@ -109,7 +113,7 @@ var (
 // stakingDetailsOf reads the staker's positions (ACCS) with their locks as of
 // the node's height (STAT) and the operators (VALS); a reply the node does
 // not give leaves its part out.
-func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, rewards, locks float64) {
+func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, rewards, locks float64, readErr error) {
 	height := int64(0)
 	var st statistics.Stats
 	if err := common.Unmarshal(accountViewStat.Get(func() []byte { return clientrpc.Call(SignMessage(wl, []byte("STAT"))) }),
@@ -122,7 +126,11 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 	}
 	accs := clientrpc.Call(SignMessage(wl, append([]byte("ACCS"), wl.MainAddress.GetBytes()...)))
 	details = []StakingDetail{}
-	for _, p := range keyactions.StakePositions(accs, height, ops) {
+	positions, err := keyactions.ReadStakePositions(accs, wl.MainAddress.ByteValue, height, ops)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	for _, p := range positions {
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)
@@ -130,6 +138,10 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 			DelegatedAddress:    p.DelegatedAddress,
 			Staked:              account.Int64toFloat64(p.Staked),
 			Rewards:             account.Int64toFloat64(p.Rewards),
+			Settled:             account.Int64toFloat64(p.Settled),
+			Accrued:             account.Int64toFloat64(p.Accrued),
+			Withdrawable:        account.Int64toFloat64(p.Rewards),
+			RewardsLine:         keyactions.RewardsLine(p.Settled, p.Accrued),
 			Locked:              account.Int64toFloat64(p.Locked),
 			Locks:               p.Locks,
 			Operator:            p.Operator,
@@ -138,7 +150,7 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 			OperatorNote:        p.OperatorNote,
 		})
 	}
-	return details, stake, rewards, locks
+	return details, stake, rewards, locks, nil
 }
 
 type WalletInfoResponse struct {
@@ -252,6 +264,10 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 
 	sigName, sigName2, err := SetCurrentEncryptions()
 	if err != nil {
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			jsonError(w, r.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		jsonError(w, "Error retrieving encryption", http.StatusInternalServerError)
 		return
 	}
@@ -363,6 +379,10 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 	// spare key is required even though its scheme is paused: paused means
 	// "held in reserve", and a wallet without it cannot sign once the primary
 	// is paused.
+	if err := wl.EnableFileRecovery(); err != nil {
+		jsonError(w, "Failed to create wallet recovery material", http.StatusInternalServerError)
+		return
+	}
 	if err := wl.GenerateIdentityAccounts(); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to generate the wallet's keys: %v", err), http.StatusInternalServerError)
 		return
@@ -470,14 +490,18 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var acc account.Account
-	if err := acc.Unmarshal(re); err != nil {
+	if err := acc.ReadReply(re); err != nil {
 		jsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
 		return
 	}
 
 	conf := acc.GetBalanceConfirmedFloat()
 	// One ACCS call returns the stake across all delegated accounts at once.
-	stakingDetails, stake, rewards, locks := stakingDetailsOf(wl)
+	stakingDetails, stake, rewards, locks, err := stakingDetailsOf(wl)
+	if err != nil {
+		jsonError(w, "Invalid staking positions: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 
 	signers := make([]string, 0, len(acc.MultiSignAddresses))
 	for _, a := range acc.MultiSignAddresses {
@@ -494,7 +518,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		LockedAmount:       locks,
 		RewardsAmount:      rewards,
 		TotalHoldings:      conf + stake + rewards,
-		StakingDetails:     stakingDetails,
+		StakingPositions:   stakingDetails,
 		EscrowDelay:        acc.TransactionDelay,
 		MultiSignNumber:    acc.MultiSignNumber,
 		MultiSignAddresses: signers,
@@ -1106,7 +1130,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var acc account.Account
-	if err := acc.Unmarshal(re); err != nil {
+	if err := acc.ReadReply(re); err != nil {
 		jsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
 		return
 	}
@@ -1172,9 +1196,24 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var before int64
+	if raw := r.URL.Query().Get("before"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			jsonError(w, "Invalid history cursor", http.StatusBadRequest)
+			return
+		}
+		before = n
+	}
+	history, next, err := keyactions.StakingHistoryPage(wl.MainAddress.ByteValue, before, func(req []byte) []byte { return clientrpc.Call(SignMessage(wl, req)) })
+	if err != nil {
+		jsonError(w, "Invalid staking history: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 	jsonResponse(w, map[string]interface{}{
 		"transactions": transactions,
-		"address":      wl.MainAddress.GetHex(),
+		"history":      history, "next": strconv.FormatInt(next, 10),
+		"address": wl.MainAddress.GetHex(),
 	})
 }
 
@@ -1235,7 +1274,7 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 		})
 	case "AC":
 		var acc account.Account
-		if err := acc.Unmarshal(reply[2:]); err != nil {
+		if err := acc.ReadReply(reply[2:]); err != nil {
 			jsonError(w, "Failed to parse account", http.StatusInternalServerError)
 			return
 		}
@@ -1353,15 +1392,15 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]interface{}{"tokens": tokens})
 }
 
-// tokenDecimalsFunc returns a DEX token's decimals from the node's registered
+// tokenDisplayFunc returns a DEX token's decimals and symbol from the node's registered
 // token list (LTKN). Token amounts are scaled by them, never by the coin's 8
 // decimals. A variable so tests can stand in for the node.
-var tokenDecimalsFunc = func(wl *wallet.Wallet, token common.Address) (uint8, error) {
+var tokenDisplayFunc = func(wl *wallet.Wallet, token common.Address) (uint8, string, error) {
 	reply := clientrpc.Call(SignMessage(wl, []byte("LTKN")))
 	if bytes.Equal(reply, []byte("Timeout")) {
-		return 0, fmt.Errorf("the node did not answer the token list request")
+		return 0, "", fmt.Errorf("the node did not answer the token list request")
 	}
-	return transactionsDefinition.TokenDecimalsFromLTKN(reply, token)
+	return transactionsDefinition.TokenDisplayFromLTKN(reply, token)
 }
 
 func GetPools(w http.ResponseWriter, r *http.Request) {
@@ -1404,12 +1443,20 @@ func planKeyAction(wl *wallet.Wallet, recovery bool) (keyPlan, error) {
 		// One commitment change at a time (final fix wave C5): a second one
 		// while the first waits would pay a second fee (and hold).
 		pend := clientrpc.Call(SignMessage(wl, append([]byte("PEND"), wl.MainAddress.GetBytes()...)))
-		if h, ok := keyactions.PendingCommitmentChange(pend, wl.MainAddress); ok {
+		h, pendErr := keyactions.PendingCommitmentChange(pend, wl.MainAddress)
+		if pendErr != nil {
+			return keyPlan{}, pendErr
+		}
+		if h != "" {
 			return keyPlan{keys: keys, acct: acct}, fmt.Errorf("%s", keyactions.PendingCommitmentRefusal(h))
 		}
 		act, err = keyactions.SetRecoveryCommitment(wl, keys, common.IsPaused(), common.IsPaused2())
 	} else {
-		act, err = keyactions.RegisterKey(wl, keys, keyactions.PolicyAccount(acct, wl.MainAddress), common.IsPaused(), common.IsPaused2())
+		policy, decodeErr := keyactions.PolicyAccount(acct, wl.MainAddress)
+		if decodeErr != nil {
+			return keyPlan{}, decodeErr
+		}
+		act, err = keyactions.RegisterKey(wl, keys, policy, common.IsPaused(), common.IsPaused2())
 	}
 	return keyPlan{act: act, keys: keys, acct: acct}, err
 }
@@ -1540,7 +1587,7 @@ func sendKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 func sendRefusal(wl *wallet.Wallet, tx *transactionsDefinition.Transaction, signPrimary bool) string {
 	keys, err := nodeKeys(wl)
 	if err != nil {
-		return ""
+		return tx.WalletShape().FieldRefusal()
 	}
 	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
 	return wallet.SendRefusal(keys, len(tx.TxData.Pubkey.GetBytes()) > 0, tx.IsKeyRegistration(), signingPaused,
@@ -1561,8 +1608,12 @@ func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var resp map[string]interface{}
-	if err := json.Unmarshal(reply, &resp); err != nil {
-		jsonError(w, "Failed to parse pubkey info", http.StatusInternalServerError)
+	if _, err := wallet.ParsePUBA(reply); err != nil {
+		jsonError(w, "The node did not return registered key information. Try again.", http.StatusBadGateway)
+		return
+	}
+	if err := json.Unmarshal(reply, &resp); err != nil || resp == nil {
+		jsonError(w, "Failed to parse pubkey info", http.StatusBadGateway)
 		return
 	}
 
@@ -1676,6 +1727,14 @@ func Vote(w http.ResponseWriter, r *http.Request) {
 	// with a different wallet is told so instead of silently overwriting it.
 	vote := append([]byte("VOTE"), wl.MainAddress.GetBytes()...)
 	reply := clientrpc.Call(SignMessage(wl, append(vote, enb...)))
+	if string(reply) == "Timeout" {
+		jsonError(w, "Vote request timed out", http.StatusGatewayTimeout)
+		return
+	}
+	if string(reply) != "Voting for new encryption is successful" {
+		jsonError(w, "Vote refused: "+string(reply), http.StatusBadRequest)
+		return
+	}
 
 	jsonResponse(w, map[string]string{
 		"success": "true",
@@ -2110,25 +2169,35 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	// Get DEX account info
 	m := []byte("ADEX")
 	m = append(m, coinAddr.GetBytes()...)
+	if walletReady(wl) && isAuthed(r) {
+		m = append(m, wl.MainAddress.GetBytes()...)
+	}
 	reply := clientrpc.Call(SignMessage(wl, m))
 
 	// Token amounts are shown in the token's own decimals; when they are
 	// unknown (unregistered token, no node answer) no token amount is shown
 	// rather than one at the wrong scale.
-	decimals, decErr := tokenDecimalsFunc(wl, coinAddr)
+	decimals, symbol, decErr := tokenDisplayFunc(wl, coinAddr)
 
 	poolInfo := map[string]interface{}{}
-	if len(reply) > 8 {
-		dexAcc := account.DexAccount{}
-		if err := dexAcc.Unmarshal(reply); err == nil {
-			if decErr == nil {
-				poolInfo["tokenPool"] = account.Int64toFloat64ByDecimals(dexAcc.TokenPool, decimals)
-			}
-			poolInfo["coinPool"] = account.Int64toFloat64(dexAcc.CoinPool)
+	dexAcc, decodeErr := account.DecodeDexView(reply)
+	if decodeErr != nil {
+		jsonError(w, "DEX pool unavailable", http.StatusBadGateway)
+		return
+	}
+	{
+		if decErr == nil {
+			poolInfo["tokenPool"] = account.Int64toFloat64ByDecimals(dexAcc.TokenPool, decimals)
 		}
+		poolInfo["coinPool"] = account.Int64toFloat64(dexAcc.CoinPool)
 	}
 
-	holdings := map[string]interface{}{}
+	holdings := map[string]interface{}{"shares": fmt.Sprint(dexAcc.ProviderShares), "shareCoin": account.Int64toFloat64(dexAcc.ProviderCoin), "providerShares": fmt.Sprint(dexAcc.ProviderShares), "totalShares": fmt.Sprint(dexAcc.TotalShares), "providerCoin": account.Int64toFloat64(dexAcc.ProviderCoin)}
+	if decErr == nil {
+		holdings["providerToken"] = account.Int64toFloat64ByDecimals(dexAcc.ProviderToken, decimals)
+		holdings["shareToken"] = holdings["providerToken"]
+		holdings["shareLine"] = keyactions.PoolShareLine(dexAcc.ProviderShares, dexAcc.TotalShares, dexAcc.ProviderCoin, dexAcc.ProviderToken, symbol, decimals)
+	}
 	// S8-01: this endpoint needs no session, so any web page can reach it with
 	// a referrer-less GET. The balance lookup runs a view on a contract the
 	// caller names; only an authenticated session (whose SameSite=Strict
@@ -2150,6 +2219,7 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]interface{}{
+		"addLiquidityNote": keyactions.AddLiquidityNote, "firstDepositNote": keyactions.FirstDepositNote,
 		"pool":     poolInfo,
 		"holdings": holdings,
 	}
@@ -2177,11 +2247,12 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		TokenAddress         string  `json:"tokenAddress"`
-		Operation            string  `json:"operation"` // addLiquidity, withdrawToken, withdrawQWD, trade
-		TokenAmount          float64 `json:"tokenAmount"`
-		QwdAmount            float64 `json:"qwdAmount"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
+		TokenAddress         string      `json:"tokenAddress"`
+		Operation            string      `json:"operation"`
+		Shares               json.Number `json:"shares"`
+		TokenAmount          float64     `json:"tokenAmount"`
+		QwdAmount            float64     `json:"qwdAmount"`
+		UsePrimaryEncryption bool        `json:"usePrimaryEncryption"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -2201,34 +2272,47 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	switch req.Operation {
 	case "addLiquidity":
 		operation = 2
-	case "withdrawToken":
+	case "withdrawShares":
 		operation = 5
-	case "withdrawQWD":
-		operation = 6
+
 	default:
 		jsonError(w, "Invalid operation", http.StatusBadRequest)
 		return
 	}
 
-	qwdAm, err := common.CoinToBaseUnitsChecked(req.QwdAmount)
-	if err != nil {
-		jsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
-		jsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
-		return
-	}
-	// The token amount is in the token's own decimals, not the coin's.
-	decimals, err := tokenDecimalsFunc(wl, coinAddr)
-	if err != nil {
-		jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	tokenAm, err := common.ToBaseUnitsChecked(req.TokenAmount, decimals)
-	if err != nil {
-		jsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
-		return
+	var qwdAm, tokenAm int64
+	if operation == 5 {
+		tokenAm, err = req.Shares.Int64()
+		if err != nil || tokenAm <= 0 || req.QwdAmount != 0 || req.TokenAmount != 0 {
+			jsonError(w, "Enter a positive whole number of shares to withdraw", http.StatusBadRequest)
+			return
+		}
+	} else {
+		qwdAm, err = common.CoinToBaseUnitsChecked(req.QwdAmount)
+		if err != nil {
+			jsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
+			jsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
+			return
+		}
+		// The token amount is in the token's own decimals, not the coin's.
+		decimals, _, err := tokenDisplayFunc(wl, coinAddr)
+		if err != nil {
+			jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		tokenAm, err = common.ToBaseUnitsChecked(req.TokenAmount, decimals)
+		if err != nil {
+			jsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		if tokenAm <= 0 || qwdAm <= 0 {
+			jsonError(w, "Both deposit amounts must be positive", http.StatusBadRequest)
+			return
+		}
 	}
 
 	sender := common.Address{}
@@ -2364,7 +2448,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	decimals, err := tokenDecimalsFunc(wl, coinAddr)
+	decimals, _, err := tokenDisplayFunc(wl, coinAddr)
 	if err != nil {
 		jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 		return

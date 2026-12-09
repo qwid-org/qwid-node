@@ -22,12 +22,12 @@ import (
 //
 // The commitment survives a restart or rewind as state (snapshot encoding).
 func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57, 'h'})
-	saved := account.StakingAccounts
-	t.Cleanup(func() { account.StakingAccounts = saved })
-	for i := range account.StakingAccounts {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
+	t.Cleanup(account.SnapshotStateForTest())
+	withTempDB(t)
+	blocks.InitStateDB()
 	oldOp := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{1}, 64), nil)
 	newOp := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{2}, 64), nil)
 	seed := func(w *wallet.Wallet, h int64) []byte {
@@ -39,6 +39,8 @@ func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
 		return s
 	}
 	commitOf := func(w *wallet.Wallet, h int64) {
+		defer account.TakeWriterForTest()()
+
 		t.Helper()
 		var c [common.HashLength]byte
 		copy(c[:], blocks.RandaoCommitment(seed(w, h)).GetBytes())
@@ -58,14 +60,11 @@ func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
 		t.Fatal("the old operator's last block does not commit to its next seed")
 	}
 	// Restart: the commitment is state; the decoded account gives the same.
-	account.StakingRWMutex.Lock()
-	enc := account.StakingAccounts[1].Marshal()
-	account.StakingAccounts[1] = account.StakingAccountsType{}
-	err = account.StakingAccounts[1].Unmarshal(enc)
-	account.StakingRWMutex.Unlock()
-	if err != nil {
+
+	if err := blocks.PersistState(99); err != nil {
 		t.Fatal(err)
 	}
+	blocks.InitStateDB()
 	if again, _, _, _, err := randaoForBlockOf(oldOp, 1, parent, 100); err != nil || !bytes.Equal(again, reveal) {
 		t.Fatalf("after a restart: reveal %x err %v", again, err)
 	}

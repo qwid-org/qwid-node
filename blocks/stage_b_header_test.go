@@ -11,8 +11,25 @@ import (
 )
 
 // signedTestBlock builds a fully valid block at height h on top of parent,
-// produced by k: body hash, state root, header signature, header hash.
+// produced by k: body hash, state root, header signature, header hash. It
+// declares the difficulty the controller derives on parent (stage 3E section
+// 4; anchors from testTimesFor) and is stamped at the first second from
+// parent's + 10 that wins the lottery at it.
 func signedTestBlock(t *testing.T, k stageBKey, h int64, parent Block, stateRoot common.Hash) Block {
+	t.Helper()
+	if h == 0 {
+		return signedTestBlockAt(t, k, 0, parent, stateRoot, common.MinDifficulty, parent.GetBlockTimeStamp()+10)
+	}
+	d, err := NextDifficulty(parent, testTimesFor(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := minedSecond(t, parent, common.GetDelegatedAccountAddress(1), h, parent.GetBlockTimeStamp()+10, d)
+	return signedTestBlockAt(t, k, h, parent, stateRoot, d, ts)
+}
+
+// signedTestBlockAt is signedTestBlock declaring difficulty d, stamped ts.
+func signedTestBlockAt(t *testing.T, k stageBKey, h int64, parent Block, stateRoot common.Hash, d int32, ts int64) Block {
 	t.Helper()
 	enc1, _ := oqs.GenerateBytesFromParams(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), common.IsPaused())
 	enc2, _ := oqs.GenerateBytesFromParams(common.SigName2(), common.PubKeyLength2(), common.PrivateKeyLength2(), common.SignatureLength2(), common.IsPaused2())
@@ -20,7 +37,7 @@ func signedTestBlock(t *testing.T, k stageBKey, h int64, parent Block, stateRoot
 		BaseBlock: BaseBlock{
 			BaseHeader: BaseHeader{
 				PreviousHash:     parent.BlockHash,
-				Difficulty:       1,
+				Difficulty:       d,
 				Height:           h,
 				DelegatedAccount: common.GetDelegatedAccountAddress(1),
 				OperatorAccount:  k.addr,
@@ -29,7 +46,7 @@ func signedTestBlock(t *testing.T, k stageBKey, h int64, parent Block, stateRoot
 				Encryption2:      enc2,
 				StateRoot:        stateRoot,
 			},
-			BlockTimeStamp:   parent.GetBlockTimeStamp() + 10,
+			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
 			Supply:           parent.GetBlockSupply() + account.GetReward(parent.GetBlockSupply()),
 			PriceOracleData:  []byte{},
@@ -77,8 +94,9 @@ func headerTestSetup(t *testing.T) (stageBKey, Block) {
 	saved := transactionsPool.GlobalMerkleTree
 	transactionsPool.InitPermanentTrie()
 	t.Cleanup(func() { transactionsPool.GlobalMerkleTree = saved })
-	parent := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 9}, BlockTimeStamp: 1_700_000_000, Supply: 1_000_000_000_000}}
-	parent.BlockHash, _ = parent.CalcBlockHash()
+	// Our stored chain 0..9 (stage 3E section 4: the difficulty's anchors
+	// are read from it), the parent at its top.
+	parent := storeSpacedChain(t, 9, 1_700_000_000, 820)[9]
 	resealParents[parent.BlockHash] = parent
 	return k, parent
 }
@@ -143,17 +161,20 @@ func TestStateRootIsDeterministicAndSensitive(t *testing.T) {
 			}
 			m[x.ByteValue] = account.Account{Address: x.ByteValue, Balance: bal}
 		}
-		account.Accounts = account.AccountsType{AllAccounts: m}
+		account.ResetStateForTest()
+		for _, a := range m {
+			account.SetAccountForTest(a)
+		}
 	}
 	set([]common.Address{a, b}, 100)
-	r1, err := ComputeStateRoot(4)
+	r1, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	set([]common.Address{b, a}, 100)
-	r2, _ := ComputeStateRoot(4)
+	r2, _ := ComputeStateRoot()
 	set([]common.Address{a, b}, 101)
-	r3, _ := ComputeStateRoot(4)
+	r3, _ := ComputeStateRoot()
 	if r1 != r2 {
 		t.Fatal("the state root depends on map order")
 	}
@@ -166,8 +187,8 @@ func TestStateRootIsDeterministicAndSensitive(t *testing.T) {
 func TestVerifyStateRootRejectsMismatch(t *testing.T) {
 	withBalanceTestDB(t)
 	InitStateDB()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	ours, err := ComputeStateRoot(4)
+	account.ResetStateForTest()
+	ours, err := ComputeStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -90,11 +90,15 @@ func (k RegisteredKeys) NewestKey(primary bool) ([common.AddressLength]byte, boo
 	return [common.AddressLength]byte{}, false
 }
 
-// ParsePUBA reads the node's PUBA reply.
+// ParsePUBA reads the node's PUBA reply. A reply carrying a non-empty
+// "error" field - the node could not read its key registry (AUD5-3A) - is an
+// error, never "no keys": read as no keys, a wallet would plan an opening for
+// an opened account.
 func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 	var resp struct {
-		HasPrimary   bool `json:"hasPrimary"`
-		HasSecondary bool `json:"hasSecondary"`
+		Error        string `json:"error"`
+		HasPrimary   bool   `json:"hasPrimary"`
+		HasSecondary bool   `json:"hasSecondary"`
 		Addresses    []struct {
 			Address string `json:"address"`
 			Primary bool   `json:"primary"`
@@ -107,6 +111,9 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 	}
 	if err := json.Unmarshal(reply, &resp); err != nil {
 		return RegisteredKeys{}, err
+	}
+	if resp.Error != "" {
+		return RegisteredKeys{}, fmt.Errorf("node did not answer which keys are registered - try again: %s", resp.Error)
 	}
 	k := RegisteredKeys{HasPrimary: resp.HasPrimary, HasSecondary: resp.HasSecondary}
 	for _, a := range resp.Addresses {
@@ -170,6 +177,7 @@ func (k RegisteredKeys) HasCommitments() bool {
 // lock fields and the account policy it carries (stage 2C). The zero value
 // is a transaction with neither.
 type TxShape struct {
+	DeploymentError    error
 	LockedAmount       int64
 	ReleasePerBlock    int64
 	EscrowDelay        int64
@@ -181,12 +189,15 @@ func (s TxShape) hasPolicy() bool {
 	return s.EscrowDelay != 0 || s.MultiSignNumber != 0 || len(s.MultiSignAddresses) != 0
 }
 
-// shapeRefusal mirrors the stage 2C validity rules on a transaction's own
+// FieldRefusal mirrors the stage 2C validity rules on a transaction's own
 // fields, with the node's words: a lock releases in full within
 // common.MaxLockBlocks (account.LockScheduleRefusal), and a policy is
 // escrow or multisig with distinct signers its threshold can reach
 // (account.PolicyShapeRefusal), riding on no lock.
-func (s TxShape) shapeRefusal() string {
+func (s TxShape) FieldRefusal() string {
+	if s.DeploymentError != nil {
+		return s.DeploymentError.Error()
+	}
 	if err := account.LockScheduleRefusal(s.LockedAmount, s.ReleasePerBlock); err != nil {
 		return "Lock: " + err.Error()
 	}
@@ -227,7 +238,7 @@ func (s TxShape) shapeRefusal() string {
 // spare's own pure registration (CommittedSpareRegistration): consensus
 // authorises it by the address match, whatever is paused (final fix wave C5).
 func SendRefusal(keys RegisteredKeys, carriesKey, pureRegistration, signingPaused bool, commitmentOpt []byte, committedSpare bool, shape TxShape) string {
-	if r := shape.shapeRefusal(); r != "" {
+	if r := shape.FieldRefusal(); r != "" {
 		return r
 	}
 	opening := carriesKey && commitmentOpt != nil && !keys.AnyPrimary && !keys.AnySecondary &&

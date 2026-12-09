@@ -74,9 +74,7 @@ func TestHandlesNeverCollideUnderNodeIDFlood(t *testing.T) {
 func TestHandleSpaceExhaustionEvictsInsteadOfSharing(t *testing.T) {
 	resetHandles(t)
 	defer resetHandles(t)
-	saved := handleSpace
-	handleSpace = 8
-	defer func() { handleSpace = saved }()
+	setHandleSpaceForTest(t, 8)
 	for i := uint32(0); i < 50; i++ {
 		HandleForPeer(nodeIDn(i), [4]byte{192, 0, 2, byte(i)})
 		checkHandleInvariant(t)

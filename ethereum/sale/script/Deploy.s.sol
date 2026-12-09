@@ -4,6 +4,9 @@ pragma solidity ^0.8.24;
 import {Script, console} from "forge-std/Script.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+import {QwidDeliveryBridge} from "../src/QwidDeliveryBridge.sol";
+import {IQwidDeliveryBridge} from "../src/IQwidDeliveryBridge.sol";
+import {MockDeliveryBridge} from "../test/mocks/MockDeliveryBridge.sol";
 import {QwidSale} from "../src/QwidSale.sol";
 import {MockFeed} from "../test/mocks/MockFeed.sol";
 import {MockUSDC} from "../test/mocks/MockUSDC.sol";
@@ -12,6 +15,12 @@ import {MockUSDC} from "../test/mocks/MockUSDC.sol";
 /// the sale stays closed until the owner (the Safe) configures it.
 ///   OWNER, CONFIRMER, TREASURY, USDC, ETH_USD_FEED, PRICE_USD (8 decimals)
 contract Deploy is Script {
+    function _date(string memory key) internal view returns (uint64) {
+        uint256 n = vm.envUint(key);
+        require(n <= type(uint64).max);
+        return uint64(n);
+    }
+
     function run() external returns (QwidSale sale) {
         address owner = vm.envAddress("OWNER");
         address confirmer = vm.envAddress("CONFIRMER");
@@ -21,9 +30,23 @@ contract Deploy is Script {
         uint256 price = vm.envUint("PRICE_USD");
 
         vm.startBroadcast();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(usdc), AggregatorV3Interface(feed), price);
+        sale = new QwidSale(
+            owner,
+            confirmer,
+            treasury,
+            IERC20(usdc),
+            AggregatorV3Interface(feed),
+            AggregatorV3Interface(vm.envAddress("USDC_USD_FEED")),
+            price,
+            _date("CAMPAIGN_START"),
+            _date("CAMPAIGN_END"),
+            IQwidDeliveryBridge(vm.envAddress("QWID_BRIDGE"))
+        );
         vm.stopBroadcast();
 
+        require(
+            QwidDeliveryBridge(address(sale.deliveryBridge())).saleContract() == address(sale), "wrong sale in bridge"
+        );
         console.log("QwidSale deployed at", address(sale));
     }
 }
@@ -35,12 +58,26 @@ contract DeployLocal is Script {
         address owner = vm.envAddress("OWNER");
         address confirmer = vm.envAddress("CONFIRMER");
         address treasury = vm.envAddress("TREASURY");
+        require(block.chainid == 31337, "local chain only");
         uint256 price = vm.envOr("PRICE_USD", uint256(1e7));
 
         vm.startBroadcast();
         feed = new MockFeed(2000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), price);
+        sale = new QwidSale(
+            owner,
+            confirmer,
+            treasury,
+            IERC20(address(usdc)),
+            AggregatorV3Interface(address(feed)),
+            AggregatorV3Interface(address(new MockFeed(1e8))),
+            price,
+            uint64(block.timestamp),
+            uint64(block.timestamp + 365 days),
+            new MockDeliveryBridge()
+        );
+        MockDeliveryBridge(address(sale.deliveryBridge()))
+            .configure(address(sale), vm.envBytes32("QWID_CHAIN_TAG"), bytes20(vm.envAddress("QWID_HOT_ACCOUNT")));
         vm.stopBroadcast();
 
         console.log("MockFeed", address(feed));

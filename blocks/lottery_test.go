@@ -72,7 +72,7 @@ func TestIntegerLotteryMatchesTheFormerRule(t *testing.T) {
 			and[j] = h[j] & h[j+16]
 		}
 		f, _ := new(big.Float).SetInt(new(big.Int).SetBytes(and)).Float64()
-		old := math.Log2(f) <= 128.0-float64(d/10)/float64(common.DifficultyMultiplier)
+		old := math.Log2(f) <= 128.0-float64(d/10)/10 // the former difficulty_multiplier, 10
 		if math.Abs(math.Log2(f)-(128.0-float64(d/10)/10)) < 1e-9 {
 			continue
 		}
@@ -84,23 +84,22 @@ func TestIntegerLotteryMatchesTheFormerRule(t *testing.T) {
 
 func TestWinningSecondIsTheEarliestThatWins(t *testing.T) {
 	_, parent := headerTestSetup(t)
-	parent.BaseBlock.BaseHeader.Difficulty = 600 // a few winners per hundred seconds
+	const d = int32(600) // a few winners per hundred seconds
 	del := common.GetDelegatedAccountAddress(1)
 	from, to := parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+400
-	ts, diff, ok := WinningSecond(parent, del, 10, from, to, 0)
+	ts, ok := WinningSecond(parent, del, 10, from, to, 0, d)
 	if !ok {
 		t.Skip("no winning second in the range for this key; cannot tell")
 	}
 	for s := from; s < ts; s++ {
-		d := AdjustDifficulty(600, s-parent.GetBlockTimeStamp())
 		if validProof(lotteryHash(NonceMessage(s, del, parent, 10)), d) {
 			t.Fatalf("second %d wins but %d was chosen", s, ts)
 		}
 	}
-	if diff != AdjustDifficulty(600, ts-parent.GetBlockTimeStamp()) {
-		t.Fatalf("difficulty %d is not the one the chosen second implies", diff)
+	if !validProof(lotteryHash(NonceMessage(ts, del, parent, 10)), d) {
+		t.Fatalf("the chosen second %d does not win at difficulty %d", ts, d)
 	}
-	if _, _, ok := WinningSecond(parent, del, 10, parent.GetBlockTimeStamp(), parent.GetBlockTimeStamp(), 0); ok {
+	if _, ok := WinningSecond(parent, del, 10, parent.GetBlockTimeStamp(), parent.GetBlockTimeStamp(), 0, d); ok {
 		t.Fatal("the parent's own second was offered")
 	}
 }
@@ -109,11 +108,13 @@ func TestWinningSecondIsTheEarliestThatWins(t *testing.T) {
 // produce: the producer of the previous block knows the RANDAO mix and could
 // otherwise fund, just in time, the account whose ticket wins next.
 func TestFreshlyFundedAccountCannotProduce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	initTestStaking()
 	var staker [common.AddressLength]byte
 	staker[0] = 0x31
-	if err := account.Stake(staker[:], common.MinStakingForNode, 100, 1, 3, false); err != nil {
+	if err := account.Stake(staker, 3, common.MinStakingForNode, 100, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if ProducerStakeMatured(3, 101) {

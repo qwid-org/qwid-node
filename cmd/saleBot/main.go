@@ -32,6 +32,7 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/wallet"
 	"golang.org/x/term"
@@ -72,6 +73,10 @@ func run(cfg config) error {
 		return fmt.Errorf("store %s: %w", cfg.Store, err)
 	}
 
+	// Stage 3E section 6: the version gate; the schemes the node's ENCR
+	// names are checked in RefreshEncryption (a failure stops the bot).
+	oqs.RequireLibraryVersion()
+	oqs.StopProcessOnKnownAnswerFailure()
 	// QWID side: the node's live schemes first (ENCR needs no wallet), so
 	// the wallet loads the keys of the schemes in force.
 	go clientrpc.ConnectRPC(cfg.Node)
@@ -125,6 +130,14 @@ func run(cfg config) error {
 		return err
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+	tag, err := common.ChainTag()
+	if err == nil {
+		err = eth.CheckCampaign(ctx, client, sale, cfg.Contract, tag, hot.ByteValue)
+	}
+	if err != nil {
+		cancel()
+		return fmt.Errorf("sale campaign: %w", err)
+	}
 	onChain, err := sale.Confirmer(&bind.CallOpts{Context: ctx})
 	cancel()
 	if err != nil {
@@ -132,6 +145,9 @@ func run(cfg config) error {
 	}
 	if r := confirmerRefusal(crypto.PubkeyToAddress(key.PublicKey), onChain); r != "" {
 		return fmt.Errorf("refusing to start: %s", r)
+	}
+	if err := st.PinCampaign(chainID.String() + "/" + cfg.Contract.Hex()); err != nil {
+		return err
 	}
 	auth, err := bind.NewKeyedTransactorWithChainID(key, chainID)
 	if err != nil {
@@ -144,7 +160,7 @@ func run(cfg config) error {
 
 	// A delivery is signed with the wallet, at the QWID height and against
 	// the hot account as they are when it is built.
-	build := func(to common.Address, amount int64) ([32]byte, []byte, error) {
+	build := func(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
 		if err := clientrpc.EnsureChainTag(); err != nil {
 			return [32]byte{}, nil, err
 		}
@@ -156,7 +172,7 @@ func run(cfg config) error {
 		if err != nil {
 			return [32]byte{}, nil, err
 		}
-		return qwid.BuildDelivery(w, to, amount, h, acc)
+		return qwid.BuildDelivery(w, id, to, amount, h, acc)
 	}
 	eng := engine.New(engine.Config{
 		HotAddress:          hot,

@@ -16,6 +16,8 @@ func testCommit(b byte) [common.HashLength]byte {
 }
 
 func TestRandCommitIsTheDelegatedAccounts(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	initTestStakingAccounts()
 	// No staking entry is needed: the commitment is the account's.
 	if err := SetRandCommit(9, testCommit(0xAB), 10); err != nil {
@@ -40,7 +42,7 @@ func TestRandCommitIsTheDelegatedAccounts(t *testing.T) {
 // the operator fields; an encoding without it decodes with none.
 func TestRandCommitMarshalsWithTheDelegatedAccount(t *testing.T) {
 	at := StakingAccountsType{
-		AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{},
+		AllStakingAccounts: map[[common.AddressLength]byte]legacyStakingAccount{},
 		Operator:           opAddr(1).ByteValue,
 		PendingSince:       77,
 		RandCommit:         testCommit(0xCD),
@@ -65,20 +67,18 @@ func TestRandCommitMarshalsWithTheDelegatedAccount(t *testing.T) {
 
 // A rewind restores the commitment with the rest of the account's state.
 func TestRandCommitRestoredByRewind(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	withStakingTestDB(t)
 	initTestStakingAccounts()
 	if err := SetRandCommit(9, testCommit(1), 50); err != nil {
 		t.Fatal(err)
 	}
-	if err := StoreStakingAccounts(50); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent := SnapshotStateForTest()
 	if err := SetRandCommit(9, testCommit(2), 51); err != nil {
 		t.Fatal(err)
 	}
-	if err := LoadStakingAccounts(50); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent()
 	if c, h := GetRandCommit(9); c != testCommit(1) || h != 50 {
 		t.Fatalf("after the rewind: %x at %d", c[:1], h)
 	}
@@ -88,6 +88,8 @@ func TestRandCommitRestoredByRewind(t *testing.T) {
 // change that would have been promoted in the breaking block is not, and
 // counts its day from the break.
 func TestRestartPendingOperatorChanges(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, b := opAddr(1), opAddr(2)
 	c.block(40, c.stake(a, big, true))
@@ -105,9 +107,7 @@ func TestRestartPendingOperatorChanges(t *testing.T) {
 	c.wantAt(brk+1, a)
 	c.wantAt(brk+opD, b)
 	// An account without a pending change is left alone.
-	StakingRWMutex.RLock()
-	other := StakingAccounts[c.n+1]
-	StakingRWMutex.RUnlock()
+	other := GetDelegated(c.n + 1)
 	if other.PendingSince != 0 {
 		t.Fatal("a pending change appeared in an account that had none")
 	}
@@ -130,9 +130,7 @@ func TestOperatorFirstOneAtOnceJudgedOnTheParent(t *testing.T) {
 	} {
 		c := newOpChain(t)
 		c.block(100, order(c)...)
-		StakingRWMutex.RLock()
-		got := StakingAccounts[c.n]
-		StakingRWMutex.RUnlock()
+		got := GetDelegated(c.n)
 		if got.Operator != a.ByteValue || got.PendingSince != 0 {
 			t.Fatalf("%s: operator %x pending since %d, want the candidate at once", name, got.Operator[:1], got.PendingSince)
 		}

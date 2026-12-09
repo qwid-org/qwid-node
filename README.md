@@ -36,11 +36,19 @@ Measured on the current public testnet (reset 2026-11-27):
 - **Genesis:** the live public testnet runs on `genesis/config/genesis.json`,
   the only config shipped (see below). A node with any other genesis file is
   on a different chain and cannot sync. How a config is built and signed:
-  `docs/genesis-procedure.md`.
+  `docs/genesis-procedure.md`. **This version (stage 3E) does not load the
+  shipped file**: it is the pre-3E testnet config, and the node refuses a
+  config that still carries `difficulty_multiplier`, `difficulty_change`,
+  `max_transactions_per_block`, `max_transaction_in_pool` or
+  `attestation_bonus_denominator`. The owner restarts the testnet from a new,
+  regenerated config (`docs/genesis-procedure.md`, "Stage 3E"); until it is in
+  the repository, run the release that matches the live testnet.
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
-  excluded). Wallets and tools that sign (Qt wallet, web UI, website,
+  excluded) and, since stage 3E, of the binary's compiled protocol constants (sizes,
+  delays, gas constants, the EVM gas schedule and fork set) -
+  two builds that would judge blocks differently are two networks. Wallets and tools that sign (Qt wallet, web UI, website,
   sendingTransaction, recoverKey, saleBot) take the tag from a reachable node of
   the same network and refuse to sign until they have it; they stop signing if
   their node moves to another network (restart them). The node takes the tag from
@@ -74,7 +82,18 @@ Install RocksDB:
     sudo make install-static
     sudo ldconfig
 
-Install OQS library:
+Install OQS library - exactly the 0.13.0 release (the tag, not a commit of
+`main`): every node of a network must verify signatures the same way. Every
+binary that verifies chain signatures (the node, genesisTool, recoverKey,
+saleBot, the Qt wallet, the web UI, the website) checks the library at start:
+a version below 0.13.0 stops it ("liboqs X is older than the pinned 0.13.0"),
+`0.13.0-dev` or a newer release only gives a `WARNING:`, and the known answers
+in `crypto/oqs/testdata/kat.json` decide - a scheme in force whose stored
+signature does not verify (or whose one-bit-flipped signature does) gives
+"this liboqs does not implement <scheme> as the pinned release does - install
+liboqs 0.13.0 and restart". The node, genesisTool, recoverKey and saleBot then
+stop; the web UI and the Qt wallet stay up but sign nothing; the website stays
+up for its open pages without its paying wallet (no login or registration).
 
     git clone https://github.com/open-quantum-safe/liboqs.git
     cd liboqs/
@@ -146,12 +165,19 @@ install go modules
     mkdir -p ~/.qwid/genesis/config
 
 To join the live public testnet, copy its genesis config, the only one in
-`genesis/config/`, and check its tag:
+`genesis/config/`, and check its tag. **The file shipped now is the pre-3E
+testnet config and this version REFUSES it** (`genesisTool tag` and the node
+name the first removed key) until the owner regenerates and signs the stage 3E
+config (docs/genesis-procedure.md, "Stage 3E") and replaces it here; until then
+run the release that matches the live testnet:
 
     cp genesis/config/genesis.json ~/.qwid/genesis/config/genesis.json
     go run ./cmd/genesisTool tag -genesis ~/.qwid/genesis/config/genesis.json
 
-The node logs the same `chain tag` at start-up (run it with `-log`), and so
+It prints the `chain tag` and the `protocol digest` of the binary it was built
+from: compare both with the other operators using the SAME release build - a
+different tag means a different file or a different build. The node logs the
+same `chain tag` at start-up (run it with `-log`), and so
 does every other node of the network; a node with another config is refused in
 the sync handshake. Start on an empty database (`~/.qwid/db`): a node whose
 stored block 0 came from another config refuses to start.
@@ -225,6 +251,61 @@ this version; details and function names in CLAUDE.md):
   restarts the week; a break of a signature scheme voids every pending policy.
   A policy in force never changes. Only a policy set in the genesis config is
   in force at once.
+
+Node safety (stage 3A: no new genesis and no wire change; stage 3B below
+changes the handshake, so every node upgrades together):
+
+- **A new stop: `FATAL: the state could not be reset to height N after a
+  failed block: ...`.** The node stops when a block failed after it had
+  already changed the node's state and the reset to the previous block was
+  refused; it never goes on from a half-applied state. Restart the node: it
+  starts again from its last saved state. If the same stop repeats, stop the
+  node and run `go run ./cmd/checkState`; exit 2 (corruption) means delete
+  the blockchain database (never the wallets) and resync.
+- **Start-up cleans the key registry.** Keys and scheme marks written for a
+  block the node stopped before saving are undone when it starts again. If
+  it says `cannot undo the key registry above the start height`, the disk
+  could not be read: check it and start again; if it keeps failing, delete
+  the blockchain database (never the wallets) and resync.
+- **Bans grow with repetition.** A peer banned again is banned twice as long
+  as the last time: 60 s, 2 min, 4 min, ... up to 1 hour; every hour without a
+  ban halves the next one. `WHITELIST_IP`, peers given on the command line and
+  any peer your node dialled keep a flat 60 s, and `WHITELIST_IP` is never
+  banned. A ban for opening connections too fast is always 60 s (two nodes
+  behind one address can trip it).
+- **Port 17023 (self-nonce) accepts only your own node.** Nothing to
+  configure. It carries your node's own nonces and, since stage 3B, its own
+  blocks back to it: while the link is down the node neither receives its
+  own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
+  while it is down and logs `no self-nonce link` at most once a minute. If the log says
+  `self-nonce address ... is answered by another node`, or keeps saying
+  `outbound handshake failed with <your address>:17023 : EOF` (another
+  node of this version answers that address and refuses us), or the host
+  sits behind a NAT that cannot reach its own public address, set
+  `NODE_IP_SELF_NONCE=127.0.0.1` and restart.
+
+P2P handshake v2 (stage 3B: no new genesis and no database change, but a
+new handshake on the wire - **a flag day: upgrade every node of a network
+together**):
+
+- **A node of this version and a node of an earlier version cannot
+  connect, in either direction.** Nobody is banned for it. Stop every node,
+  upgrade them all, start them again; the database stays (its first start
+  takes a little longer, once). Wallets, the web UI, the website, the
+  explorer and the saleBot need no change. Before upgrading a network, try
+  two upgraded nodes against each other (two hosts, two network namespaces
+  or the Docker 3-node harness with `ALLOW_PRIVATE_PEERS=true`).
+- `WARNING: inbound handshake from <ip> refused: handshake: peer speaks
+  another handshake version - upgrade it`: the node at that address runs
+  another version (your own dials to it fail with `outbound handshake failed
+  with <ip:port> : EOF`). Upgrade whichever side is behind.
+- `WARNING: inbound handshake from <ip> refused: handshake: peer is on
+  another network`: that node runs another genesis config (another chain
+  tag); compare its `genesis.json` with yours.
+- Each kind of refusal is logged at most once per address every 10 minutes.
+- A wallet action answered with `request was signed before this node
+  started - send it again` was signed just before the node restarted:
+  repeat it. Transactions are never refused or resent by this.
 
 Ports TCP needed to be opened:
 
@@ -342,7 +423,7 @@ used decides what your backup is:
   is far too large to encode as one (CW-M2). Back up their AES-256-GCM /
   Argon2id-encrypted wallet file instead.
 - If the chain votes in a new signature scheme, a wallet **with** a phrase
-  derives the new key from it automatically. A wallet **without** one refuses,
+  derives the new key from it automatically. A legacy wallet **without** a phrase or a file recovery root refuses,
   loudly, instead of minting a random replacement identity: the node keeps
   following the chain but cannot sign under the new scheme until you restore the
   wallet from a phrase or a wallet-file backup.
@@ -385,6 +466,64 @@ Encryption schemes summary:
     ├───────────────────────────┼───────┼─────────┼───────────┼────────┼─────────┤
     │ MAYO-5                    │ 5554  │ 964     │ 214,33    │ 4 666  │ 467,9   │
     └───────────────────────────┴───────┴─────────┴───────────┴────────┴─────────┘
+
+### Signature schemes a chain may use (from the next genesis)
+
+From the next genesis (audit 2026-12-05, stage 3E) only a signature scheme whose every signature has
+exactly one length may be a genesis default or be voted in as a replacement: the schemes of
+`oqs.FixedLengthSignatureSchemes` (`crypto/oqs/fixedLength.go`, liboqs 0.13.0) whose name fits a block
+header. liboqs offers 54 fixed-length schemes; a header holds a scheme name of at most 20 bytes, so the
+21 with longer names (every SPHINCS+ variant, the cross-*-balanced variants and cross-rsdpg-*-small)
+cannot be used, which leaves the 33 below. Falcon-512 and
+Falcon-1024 are not among them (their signatures vary in length); their padded forms are. The list is
+part of the protocol - adding a scheme is a consensus change.
+
+Sizes in bytes. "Primary" says whether the scheme fits the primary slot: the node's primary key and
+signature travel in the P2P handshake, so a primary scheme needs a public key of at most 15,131 bytes
+and public key + signature of at most 15,251 bytes. The secondary (spare) slot has no such bound. A
+replacement is also refused when its public-key length equals that of the scheme it replaces or of a
+scheme the chain retired earlier (e.g. Dilithium2 -> ML-DSA-44, or one CROSS variant for another of the
+same family and level), and the two slots never run schemes of one public-key length. A replacement of
+the spare is also refused within 60,480 blocks (about a week) after the chain's previous scheme change of
+any kind. Every signature is one flag byte (0x00 primary slot, 0x01 secondary) followed by exactly the
+scheme's signature length; any other encoding is invalid. Only the 21 schemes other than the OV variants
+have a known answer (above); producers never propose a scheme without one.
+
+| Scheme | Public key | Signature | Primary |
+|---|---:|---:|:---:|
+| cross-rsdp-128-fast | 77 | 18,432 | no |
+| cross-rsdp-128-small | 77 | 12,432 | yes |
+| cross-rsdp-192-fast | 115 | 41,406 | no |
+| cross-rsdp-192-small | 115 | 28,391 | no |
+| cross-rsdp-256-fast | 153 | 74,590 | no |
+| cross-rsdp-256-small | 153 | 50,818 | no |
+| cross-rsdpg-128-fast | 54 | 11,980 | yes |
+| cross-rsdpg-192-fast | 83 | 26,772 | no |
+| cross-rsdpg-256-fast | 106 | 48,102 | no |
+| Dilithium2 | 1,312 | 2,420 | yes |
+| Dilithium3 | 1,952 | 3,293 | yes |
+| Dilithium5 | 2,592 | 4,595 | yes |
+| Falcon-padded-1024 | 1,793 | 1,280 | yes |
+| Falcon-padded-512 | 897 | 666 | yes |
+| MAYO-1 | 1,420 | 454 | yes |
+| MAYO-2 | 4,912 | 186 | yes |
+| MAYO-3 | 2,986 | 681 | yes |
+| MAYO-5 | 5,554 | 964 | yes |
+| ML-DSA-44 | 1,312 | 2,420 | yes |
+| ML-DSA-65 | 1,952 | 3,309 | yes |
+| ML-DSA-87 | 2,592 | 4,627 | yes |
+| OV-III | 1,225,440 | 200 | no |
+| OV-III-pkc | 189,232 | 200 | no |
+| OV-III-pkc-skc | 189,232 | 200 | no |
+| OV-Ip | 278,432 | 128 | no |
+| OV-Ip-pkc | 43,576 | 128 | no |
+| OV-Ip-pkc-skc | 43,576 | 128 | no |
+| OV-Is | 412,160 | 96 | no |
+| OV-Is-pkc | 66,576 | 96 | no |
+| OV-Is-pkc-skc | 66,576 | 96 | no |
+| OV-V | 2,869,440 | 260 | no |
+| OV-V-pkc | 446,992 | 260 | no |
+| OV-V-pkc-skc | 446,992 | 260 | no |
 
 ## Oracles in smart contracts
 
@@ -435,6 +574,26 @@ static solc release and the `paris` EVM target, exactly as the web UI does:
 
     solc --evm-version paris --bin --abi smartContracts/oracleDemo.sol
 
+### EVM differences that matter to contracts (stage 3E)
+
+- **`ecrecover` fails.** The precompile at address `0x01` returns an error
+  for every input ("ecrecover is not available on this chain"): a call to it
+  returns 0 (failure) and consumes the gas forwarded to it, so Solidity's
+  `ecrecover` reverts. ECDSA is not quantum-resistant and authorises nothing
+  on this chain - contracts must not rely on it (on Ethereum-ported code that
+  checks signatures, replace that check). Before stage 3E it returned
+  `address(0)` for any signature.
+- **Initcode limit (EIP-3860).** A deployment's initcode, and the initcode
+  of CREATE/CREATE2, is at most 49,152 bytes and pays 2 gas per 32-byte word;
+  a larger deployment transaction is refused by the node, a larger
+  CREATE/CREATE2 fails its frame.
+- **MODEXP (`0x05`) is priced higher than on Ethereum** (an EIP-7883-like
+  rule): at least 500 gas, complexity 16 for operands up to 32 bytes, else
+  2 x ceil(len/8)^2 (len = the longer of base and modulus), multiplied by
+  the iteration count - msb of the exponent's first 32 bytes, plus 16 x
+  (exponent length - 32) when the exponent is longer than 32 bytes, at least
+  1; no divisor. Operands longer than 1,024 bytes fail.
+
 ## Tests and CI
 
 With the prerequisites above installed, run the test suite:
@@ -477,8 +636,7 @@ registered on chain, before you can use your account under it.
    derived later, per network, by a tool that has fetched the tag from its node.
    Write the 24 words down and keep them offline: the phrase is the only backup
    that can recreate your keys for any future scheme. Wallets created in the web
-   UI or on the public website have **no** phrase and cannot use the recovery
-   below.
+   UI or on the public website use their encrypted wallet file and password for recovery.
 2. **Open your account.** In the web UI, on the Send tab, press
    **Register Key** ("Check what will be sent" shows the transaction and its
    recipient first). This one registration publishes one of the two keys
@@ -487,7 +645,7 @@ registered on chain, before you can use your account under it.
    - your **spare key's address** (`spareCommit`): the spare's public key
      stays unpublished;
    - your **recovery commitment** (`recoveryCommit`): a hash of a one-time
-     secret derived from your phrase.
+     secret derived from your phrase or file recovery root.
 
    Until the account has a spare (committed or registered) it can send
    nothing but key registrations. You can see both commitments in the web
@@ -499,7 +657,26 @@ registered on chain, before you can use your account under it.
 An **escrow** or **multi-signature** account opens with the spare's address
 only (the node refuses a recovery commitment in such an opening); set the
 recovery commitment afterwards with **Set Recovery Commitment** in the web
-UI (or the Qt wallet's Send tab), a commitment change.
+UI, the website or the Qt wallet’s Send tab.
+
+New web wallets keep a random 32-byte recovery root encrypted in the wallet file.
+The root also derives replacement signing keys if the network changes schemes.
+The original identity keys and the root travel together in a wallet-file backup.
+
+For an existing phrase-less web wallet, stop the application that uses the file.
+To opt in, run the following command locally and enter its current password at the prompt.
+
+```sh
+go run ./cmd/resetWallet file-recovery /path/to/wallet0.json /backup/new-wallet0.json
+```
+
+Choose a new backup filename in an existing private directory. The tool writes and
+syncs the upgraded backup before replacing the original. Both files keep the same
+identity, password and recovery root. Keep the new backup offline. Earlier copies
+lack this root. Reopen the wallet. An unopened account attaches the commitment on
+registration when eligible. For an already opened account, choose **Set recovery
+commitment** and wait for confirmation and maturity. Migration alone changes only
+the local wallet files.
 
 On an **escrow** account a commitment change waits for the escrow delay (and
 can be cancelled during it); on a **multi-signature** account it needs the
@@ -688,3 +865,9 @@ consent.
   the account must wait until one of its registered keys works again.
 - Opening an account that never registered a key (Case 3) needs the old key:
   keep the phrase or the wallet file of every address that may receive funds.
+
+## Running a 3F-1 network
+
+Start all nodes from the same newly signed 3E+3F genesis using matching wallets, explorer and tools. Older databases require a fresh sync. Follow [the genesis procedure](docs/genesis-procedure.md). After the first day stop the node and run `go run ./cmd/checkState` to verify both roots and the undo journal. Exit 0 means the check passed, 1 means incomplete and 2 means corruption. Preserve wallets when restoring or rebuilding the blockchain database. `checkSupply` verifies retained heights and reports older heights as “not kept”.
+
+`PersistStateOrDie` commits native records (`NV`), tree nodes (`NT`) and historical view inputs (`NW`) alongside EVM state. `HistoricalView` reads retained inputs, and `HK` indexes local staking history. Withdrawable staking rewards include settled and accrued amounts. DEX liquidity is held in pool shares, with `DexMinimumLiquidity` of 1,000 permanently reserved on the first deposit. A liquidity withdrawal burns shares for the corresponding fractions of both reserves.

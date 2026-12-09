@@ -13,15 +13,9 @@ import (
 
 func withFreshDex(t *testing.T) {
 	t.Helper()
-	DexRWMutex.Lock()
-	saved := DexAccounts
-	DexAccounts = DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]DexAccount{}}
-	DexRWMutex.Unlock()
-	t.Cleanup(func() {
-		DexRWMutex.Lock()
-		DexAccounts = saved
-		DexRWMutex.Unlock()
-	})
+	restore := SnapshotStateForTest()
+	ResetStateForTest()
+	t.Cleanup(restore)
 }
 
 func dexAddr(marker byte) common.Address {
@@ -144,15 +138,13 @@ func TestDexAccountUnmarshalRejectsTruncatedInput(t *testing.T) {
 // GetCoinLiquidityInDex feeds the supply invariant: coin sitting in DEX pools
 // has to be counted somewhere or the chain looks like it lost money.
 func TestCoinLiquiditySumsEveryPool(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	withFreshDex(t)
 
 	for i, amount := range map[byte]int64{1: 1_000, 2: 2_500, 3: 300} {
 		addr := dexAddr(i)
-		SetDexAccountByAddressBytes(addr.GetBytes(), DexAccount{
-			CoinPool:     amount,
-			TokenAddress: addr,
-			Balances:     map[[common.AddressLength]byte]CoinTokenDetails{},
-		})
+		SetPool(addr.ByteValue, Pool{CoinPool: amount})
 	}
 
 	if got := GetCoinLiquidityInDex(); got != 3_800 {
@@ -174,23 +166,22 @@ func TestUnknownTokenGivesAnEmptyDexAccount(t *testing.T) {
 	withFreshDex(t)
 
 	unknown := dexAddr(99)
-	acc := GetDexAccountByAddressBytes(unknown.GetBytes())
-	if acc.CoinPool != 0 || acc.TokenPool != 0 || acc.TokenPrice != 0 {
+	acc := GetPool(unknown.ByteValue)
+	if acc.CoinPool != 0 || acc.TokenPool != 0 {
 		t.Fatalf("unknown token returned a populated account: %+v", acc)
-	}
-	if len(acc.Balances) != 0 {
-		t.Fatalf("unknown token returned %d balances", len(acc.Balances))
 	}
 }
 
 func TestSetDexAccountReplacesInPlace(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	withFreshDex(t)
 	addr := dexAddr(7)
 
-	SetDexAccountByAddressBytes(addr.GetBytes(), DexAccount{CoinPool: 100, TokenAddress: addr})
-	SetDexAccountByAddressBytes(addr.GetBytes(), DexAccount{CoinPool: 250, TokenAddress: addr})
+	SetPool(addr.ByteValue, Pool{CoinPool: 100})
+	SetPool(addr.ByteValue, Pool{CoinPool: 250})
 
-	if got := GetDexAccountByAddressBytes(addr.GetBytes()).CoinPool; got != 250 {
+	if got := GetPool(addr.ByteValue).CoinPool; got != 250 {
 		t.Fatalf("CoinPool = %d, want the replacement 250", got)
 	}
 	if got := GetCoinLiquidityInDex(); got != 250 {

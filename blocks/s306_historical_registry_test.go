@@ -72,7 +72,7 @@ func TestS306_RegistryAnswersAsOfHeight(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	d := pk.Address.GetBytes()
-	if h := pubkeys.RegistrationHeight(d); h != 5 {
+	if h := mustRead(pubkeys.RegistrationHeight(d)); h != 5 {
 		t.Fatalf("registration height = %d, want 5", h)
 	}
 	if _, err := pubkeys.LoadPubKeyAsOf(d, 4); err == nil {
@@ -104,7 +104,7 @@ func TestS306_DuplicateRegistrationKeepsOriginalHeight(t *testing.T) {
 	if err := registerPubKeyAtHeight(pk, 9, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("re-register at 9: %v", err)
 	}
-	if h := pubkeys.RegistrationHeight(pk.Address.GetBytes()); h != 5 {
+	if h := mustRead(pubkeys.RegistrationHeight(pk.Address.GetBytes())); h != 5 {
 		t.Fatalf("registration height = %d after a duplicate, want 5", h)
 	}
 	if keys, _ := database.MainDB.LoadAllKeys(append(common.PubKeyRegistrationJournalDBPrefix[:], common.GetByteInt64(9)...)); len(keys) != 0 {
@@ -131,7 +131,7 @@ func TestS306_RewindDropsRegistrationHeight(t *testing.T) {
 	if err := registerPubKeyAtHeight(pk, 12, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("re-register: %v", err)
 	}
-	if h := pubkeys.RegistrationHeight(pk.Address.GetBytes()); h != 12 {
+	if h := mustRead(pubkeys.RegistrationHeight(pk.Address.GetBytes())); h != 12 {
 		t.Fatalf("registration height = %d, want 12", h)
 	}
 }
@@ -147,13 +147,13 @@ func TestS306_OperatorKeysAsOfParent(t *testing.T) {
 	if err := registerPubKeyAtHeight(testKey(t, id, 0x02, false), 6, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register secondary: %v", err)
 	}
-	if pubkeys.HasOperatorKeysAsOf(id, 5) {
+	if mustRead(pubkeys.HasOperatorKeysAsOf(id, 5)) {
 		t.Fatal("secondary key registered at 6 must not count as of 5")
 	}
-	if !pubkeys.HasOperatorKeysAsOf(id, 6) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, 6)) {
 		t.Fatal("both keys exist as of 6")
 	}
-	if !pubkeys.HasOperatorKeysAsOf(id, pubkeys.NoHeightLimit) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, pubkeys.NoHeightLimit)) {
 		t.Fatal("both keys exist now")
 	}
 }

@@ -23,20 +23,15 @@ func TestWebsiteStakingViewShowsLocksAndOperatorChange(t *testing.T) {
 	node := startKeyNode(t, `{}`)
 	var grantor [common.AddressLength]byte
 	grantor[0] = 0x33
-	da := common.GetDelegatedAccountAddress(2)
-	sa := account.StakingAccount{
-		StakedBalance: 1000, LockedAmount: []int64{600}, ReleasePerBlock: []int64{1}, LockedInitBlock: []int64{5},
-		LockSender: []common.Address{{ByteValue: grantor}}, LockSlots: []byte{2},
-		Address: wl.MainAddress.ByteValue, DelegatedAccount: da.ByteValue,
-	}
-	blob := append(sa.Marshal(), common.GetByteInt64(595)...)
+
+	position := account.StakingPosition{ID: 2, Locked: 595, Entry: account.StakingEntry{Stake: 1000, Locks: []account.Lock{{Amount: 600, Release: 1, InitBlock: 5, Sender: grantor, Slots: 2}}}}
 	pend := strings.Repeat("00", common.AddressLength)
 	vals, _ := json.Marshal(map[string]interface{}{"validators": []map[string]interface{}{
 		{"id": 2, "operatorAddress": hex.EncodeToString(grantor[:]), "pendingOperatorAddress": pend, "pendingOperatorFrom": 700},
 	}})
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 5}.Marshal()
-	node.accs = append(common.GetByteInt32(1), common.BytesToLenAndBytes(blob)...)
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 5}.ReplyBytes()
+	node.accs = account.EncodePositions([]account.StakingPosition{position})
 	node.vals = vals
 	node.mu.Unlock()
 
@@ -86,7 +81,8 @@ func TestWebsiteAccountViewCachesStatAndVals(t *testing.T) {
 	node := startKeyNode(t, `{}`)
 	vals, _ := json.Marshal(map[string]interface{}{"validators": []map[string]interface{}{}})
 	node.mu.Lock()
-	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.Marshal()
+	node.acct = account.Account{Address: wl.MainAddress.ByteValue}.ReplyBytes()
+	node.accs = account.EncodePositions(nil)
 	node.vals = vals
 	node.mu.Unlock()
 	for i := 0; i < 10; i++ {

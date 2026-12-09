@@ -20,7 +20,9 @@ func TestOperatorStakeNeedsOnlyTheAttesterMinimum(t *testing.T) {
 	blk := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}
 	amount := common.MinStakingForAttester
 	stake := func(marker byte, operator bool) (bool, error) {
-		account.Accounts.AllAccounts[k.addr.ByteValue] = account.Account{Address: k.addr.ByteValue, Balance: 100 * common.MinStakingUser}
+		defer account.TakeWriterForTest()()
+
+		account.SetAccountForTest(account.Account{Address: k.addr.ByteValue, Balance: 100 * common.MinStakingUser})
 		initTestStaking()
 		tx := transferTx(t, k.addr, common.GetDelegatedAccountAddress(200), amount, common.EmptyHash(), marker)
 		if operator {
@@ -34,7 +36,7 @@ func TestOperatorStakeNeedsOnlyTheAttesterMinimum(t *testing.T) {
 	if ok, err := stake(1, true); !ok || err != nil {
 		t.Fatalf("an operator stake at the attester minimum was refused: check=%v apply=%v", ok, err)
 	}
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 200).StakedBalance; got != amount {
+	if got := account.GetStakingEntry(200, k.addr.ByteValue).Stake; got != amount {
 		t.Fatalf("staked %d, want %d", got, amount)
 	}
 	if ok, err := stake(2, false); ok || err == nil {

@@ -20,6 +20,14 @@ type overlayNodes struct {
 	b     Backend
 	nodes map[string]nodeEntry
 	key   func(suffix string) []byte
+	space string // names the store in errors; "" is "evm store"
+}
+
+func (o overlayNodes) label() string {
+	if o.space == "" {
+		return "evm store"
+	}
+	return o.space
 }
 
 func (o overlayNodes) GetNode(depth uint16, path common.Hash) (Ref, Ref, bool, error) {
@@ -33,14 +41,14 @@ func (o overlayNodes) GetNode(depth uint16, path common.Hash) (Ref, Ref, bool, e
 	key := o.key(suffix)
 	v, found, err := o.b.GetOptional(key)
 	if err != nil {
-		return Ref{}, Ref{}, false, fmt.Errorf("evm store: reading %x: %w", key, err)
+		return Ref{}, Ref{}, false, fmt.Errorf("%s: reading %x: %w", o.label(), key, err)
 	}
 	if !found {
 		return Ref{}, Ref{}, false, nil
 	}
 	l, r, err := decodeNode(v)
 	if err != nil {
-		return Ref{}, Ref{}, false, fmt.Errorf("evm store: key %x: %w", key, err)
+		return Ref{}, Ref{}, false, fmt.Errorf("%s: key %x: %w", o.label(), key, err)
 	}
 	return l, r, true, nil
 }

@@ -24,7 +24,7 @@ func TestEVMStatePersistsAcrossReload(t *testing.T) {
 	State.ResetTransient()
 	StateMutex.Unlock()
 
-	if err := PersistEVMState(100); err != nil {
+	if err := PersistState(100); err != nil {
 		t.Fatal(err)
 	}
 	// Drop the in-memory state, then reopen the store over the database.

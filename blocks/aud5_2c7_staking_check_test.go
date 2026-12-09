@@ -25,9 +25,9 @@ func stakeTx(t *testing.T, k stageBKey, n int16, amount, nonce int64) transactio
 
 // setBalance puts addr's liquid balance at balance, keeping other accounts.
 func setBalance(addr common.Address, balance int64) {
-	acc := account.Accounts.AllAccounts[addr.ByteValue]
+	acc := account.GetAccount(addr.ByteValue, 0)
 	acc.Address, acc.Balance = addr.ByteValue, balance
-	account.Accounts.AllAccounts[addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 }
 
 // stakingFixture: k funded with 5 x MinStakingUser, an empty staking state,
@@ -46,6 +46,8 @@ func stakingFixture(t *testing.T) (stageBKey, Block) {
 
 // applyAll applies txs in order as the block at height 100 does.
 func applyAll(t *testing.T, txs ...transactionsDefinition.Transaction) {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	for _, tx := range txs {
 		if err := ProcessTransaction(tx, 100, 1); err != nil {
@@ -59,23 +61,25 @@ func applyAll(t *testing.T, txs ...transactionsDefinition.Transaction) {
 // account 1's entry: the "remainder" was 2 x min - 1.5 x min, below the
 // minimum and not 0, and the block was refused although both apply.
 func TestStakeAndUnstakeInTwoDelegatedAccountsInOneBlock(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser*3/2, 40, 1, 2, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 2, common.MinStakingUser*3/2, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	stake := stakeTx(t, k, 1, 2*common.MinStakingUser, 1)
 	unstake := stakeTx(t, k, 2, -common.MinStakingUser*3/2, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, stake, unstake)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, stake, unstake)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a stake into account 1 and a full unstake from account 2 in one block were refused: %v", err)
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{stake, unstake}, 100); len(kept) != 2 {
 		t.Fatalf("the producer filter kept %d of the two operations on two delegated accounts", len(kept))
 	}
 	applyAll(t, stake, unstake)
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 1).StakedBalance; got != 2*common.MinStakingUser {
+	if got := account.GetStakingEntry(1, k.addr.ByteValue).Stake; got != 2*common.MinStakingUser {
 		t.Errorf("account 1 holds %d, want %d", got, 2*common.MinStakingUser)
 	}
-	if got := account.GetStakingAccountByAddressBytes(k.addr.GetBytes(), 2).StakedBalance; got != 0 {
+	if got := account.GetStakingEntry(2, k.addr.ByteValue).Stake; got != 0 {
 		t.Errorf("account 2 holds %d, want 0", got)
 	}
 }
@@ -86,7 +90,7 @@ func TestStakesIntoTwoDelegatedAccountsInOneBlock(t *testing.T) {
 	k, last := stakingFixture(t)
 	a := stakeTx(t, k, 1, common.MinStakingUser, 1)
 	b := stakeTx(t, k, 2, common.MinStakingUser, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("stakes into two delegated accounts in one block were refused: %v", err)
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{a, b}, 100); len(kept) != 2 {
@@ -100,10 +104,12 @@ func TestStakesIntoTwoDelegatedAccountsInOneBlock(t *testing.T) {
 // it back (pooled, not evicted) instead of building a block the check
 // refuses.
 func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
 	a := stakeTx(t, k, 1, common.MinStakingUser, 1)
 	b := stakeTx(t, k, 1, common.MinStakingUser, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, a, b)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("two own stakes into one delegated account passed the check; the second fails when applied")
 	}
 	b2 := stakeTx(t, k, 1, common.MinStakingUser, 3)
@@ -126,6 +132,8 @@ func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
 // judged the remainder against the amount's minimum (MinStakingUser) and
 // refused a transaction application accepts.
 func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
 	saved := common.AttestationSlots
 	common.AttestationSlots = 127
@@ -133,28 +141,28 @@ func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
 	if common.MinStakingForAttester >= common.MinStakingUser {
 		t.Skip("needs MinStakingForAttester below MinStakingUser")
 	}
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	// With attestations on, a block mints the producer share (no
 	// attestations embedded here).
 	attestedChild := func(last Block, txs ...transactionsDefinition.Transaction) Block {
 		b := childOf(last, pooled(t, txs...)...)
-		b.BaseBlock.Supply = last.GetBlockSupply() + MintedReward(account.GetReward(last.GetBlockSupply()), 0)
+		b.BaseBlock.Supply = last.GetBlockSupply() + NoAttestationSettlement(last).Minted
 		return b
 	}
 	unstake := stakeTx(t, k, 1, -(common.MinStakingUser - common.MinStakingForAttester), 1)
-	if _, _, err := CheckBlockTransfers(attestedChild(last, unstake), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(attestedChild(last, unstake), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("an operator unstake leaving MinStakingForAttester was refused: %v", err)
 	}
 	applyAll(t, unstake)
 	// Below the attester minimum and not zero: refused by the check.
 	k2, last2 := stakingFixture(t)
-	if err := account.Stake(k2.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, true); err != nil {
+	if err := account.Stake(k2.addr.ByteValue, 1, common.MinStakingUser, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	tooMuch := stakeTx(t, k2, 1, -(common.MinStakingUser - common.MinStakingForAttester + 1), 2)
-	if _, _, err := CheckBlockTransfers(attestedChild(last2, tooMuch), last2, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(attestedChild(last2, tooMuch), last2, nil, true, NoAttestationSettlement(last2)); err == nil {
 		t.Fatal("an unstake leaving less than the attester minimum passed the check")
 	}
 }
@@ -163,10 +171,12 @@ func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
 // unstake after it: application sees it, so the check judges the remainder
 // on the same entry.
 func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	y, last := stakingFixture(t)
 	x := anotherRegisteredKey(t)
 	setBalance(x.addr, 5*common.MinStakingUser)
-	if err := account.Stake(y.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+	if err := account.Stake(y.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	lockAmount := common.MinStakingUser
@@ -179,11 +189,11 @@ func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
 	x.sign(t, &lock)
 	// Y keeps half the minimum of its own: with the lock, 1.5 x min.
 	unstake := stakeTx(t, y, 1, -common.MinStakingUser/2, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, lock, unstake)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, lock, unstake)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("an unstake judged without the lock paid into the same entry earlier in the block: %v", err)
 	}
 	applyAll(t, lock, unstake)
-	if got := account.GetStakingAccountByAddressBytes(y.addr.GetBytes(), 1).StakedBalance; got != common.MinStakingUser*3/2 {
+	if got := account.GetStakingEntry(1, y.addr.ByteValue).Stake; got != common.MinStakingUser*3/2 {
 		t.Errorf("Y holds %d, want %d", got, common.MinStakingUser*3/2)
 	}
 }
@@ -193,22 +203,24 @@ func TestThirdPartyLockEarlierInBlockCountsForTheRemainder(t *testing.T) {
 // The check compared the fee (and the rewards plus fee) with the STORED
 // balance and refused both.
 func TestReleaseWithNoLiquidBalancePaysItsOwnFee(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	k, last := stakingFixture(t)
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := account.Reward(k.addr.GetBytes(), state02Rewards, 50, 1); err != nil {
+	if err := account.CreditReward(1, k.addr.ByteValue, state02Rewards, 50); err != nil {
 		t.Fatal(err)
 	}
 	setBalance(k.addr, 0)
 	withdraw := stakeTx(t, k, 256+1, -state02Rewards, 1)
 	unstake := stakeTx(t, k, 1, -common.MinStakingUser, 2)
 	for _, tx := range []transactionsDefinition.Transaction{withdraw, unstake} {
-		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true); err != nil {
+		if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 			t.Fatalf("%x: a release paying its fee from what it releases was refused: %v", tx.Hash.GetBytes()[:8], err)
 		}
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, withdraw, unstake)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, withdraw, unstake)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a withdrawal and an unstake with no liquid balance were refused together: %v", err)
 	}
 	applyAll(t, withdraw, unstake)
@@ -225,10 +237,10 @@ func TestStakeRefusedOnTheRunningBalance(t *testing.T) {
 	setBalance(k.addr, common.MinStakingUser+1_000_000)
 	spend := signedTx(t, k, testAddress(9), 1_000_000, 99, 1)
 	stake := stakeTx(t, k, 1, common.MinStakingUser, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, stake)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, stake)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a payable stake was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, spend, stake)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, spend, stake)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a stake whose fee+amount the running balance no longer covers passed the check")
 	}
 }
@@ -266,10 +278,12 @@ func thirdPartyLock(t *testing.T, x stageBKey, y common.Address, amount, nonce i
 // The control: the same pair in the other order passes.
 func TestUnstakeBeforeTheThirdPartyLockIsRefused(t *testing.T) {
 	setup := func(t *testing.T) (stageBKey, stageBKey, Block) {
+		defer account.TakeWriterForTest()()
+
 		y, last := stakingFixture(t)
 		x := anotherRegisteredKey(t)
 		setBalance(x.addr, 5*common.MinStakingUser)
-		if err := account.Stake(y.addr.GetBytes(), common.MinStakingUser, 40, 1, 1, false); err != nil {
+		if err := account.Stake(y.addr.ByteValue, 1, common.MinStakingUser, 40, 1, false); err != nil {
 			t.Fatal(err)
 		}
 		return x, y, last
@@ -286,7 +300,7 @@ func TestUnstakeBeforeTheThirdPartyLockIsRefused(t *testing.T) {
 	if !CheckStakingTransaction(unstake, 2*common.MinStakingUser, 5*common.MinStakingUser, blk) {
 		t.Fatal("setup: the unstake is refused for a reason other than its remainder")
 	}
-	_, _, err := CheckBlockTransfers(childOf(last, pooled(t, unstake, lock)...), last, nil, true)
+	_, _, err := CheckBlockTransfers(childOf(last, pooled(t, unstake, lock)...), last, nil, true, NoAttestationSettlement(last))
 	if err == nil || !strings.Contains(err.Error(), "staking transactions checking fails") {
 		t.Fatalf("an unstake placed before the lock that makes its remainder valid: %v, want the staking check's refusal", err)
 	}
@@ -294,7 +308,7 @@ func TestUnstakeBeforeTheThirdPartyLockIsRefused(t *testing.T) {
 	x2, y2, last2 := setup(t)
 	lock2 := thirdPartyLock(t, x2, y2.addr, common.MinStakingUser, 3)
 	unstake2 := stakeTx(t, y2, 1, -common.MinStakingUser/2, 4)
-	if _, _, err := CheckBlockTransfers(childOf(last2, pooled(t, lock2, unstake2)...), last2, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last2, pooled(t, lock2, unstake2)...), last2, nil, true, NoAttestationSettlement(last2)); err != nil {
 		t.Fatalf("the same pair with the lock first was refused: %v", err)
 	}
 }
@@ -308,14 +322,14 @@ func TestLockCreatingTheEntryThenTheOwnersStake(t *testing.T) {
 	setBalance(x.addr, 5*common.MinStakingUser)
 	lock := thirdPartyLock(t, x, y.addr, common.MinStakingUser, 1)
 	stake := stakeTx(t, y, 1, common.MinStakingUser, 2)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, lock, stake)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, lock, stake)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a lock creating the entry followed by the owner's own stake was refused: %v", err)
 	}
 	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{lock, stake}, 100); len(kept) != 2 {
 		t.Fatalf("the producer filter kept %d of the lock and the owner's stake", len(kept))
 	}
 	applyAll(t, lock, stake)
-	if got := account.GetStakingAccountByAddressBytes(y.addr.GetBytes(), 1).StakedBalance; got != 2*common.MinStakingUser {
+	if got := account.GetStakingEntry(1, y.addr.ByteValue).Stake; got != 2*common.MinStakingUser {
 		t.Errorf("Y holds %d, want %d", got, 2*common.MinStakingUser)
 	}
 }

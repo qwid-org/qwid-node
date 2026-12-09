@@ -2,14 +2,16 @@ package syncServices
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"runtime/debug"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/logger"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/message"
@@ -375,6 +377,36 @@ func peersAhead(height int64) (targets []peerTarget, live int) {
 	return targets, live
 }
 
+// otherSyncPeer is a sync peer to ask again for a transaction body whose
+// provisional copy failed its signature (AUD5-3A-7, ruling R17): a live
+// claim (ClaimExpiryDuration) above height - our tip: a peer ahead of us,
+// as escalation asks (peersAhead) - from a source not in exclude (the batch's server and the bodies'
+// suppliers). Claims cost nothing to make, so the highest is NOT preferred
+// (an attacker claiming the highest height would be asked on every round):
+// the candidates, in address order, are taken in turn (reRequestRotation).
+// false when there is none.
+func otherSyncPeer(height int64, exclude map[[4]byte]bool) ([4]byte, bool) {
+	peerHeightClaimsMutex.RLock()
+	now := time.Now()
+	var candidates [][4]byte
+	for addr, claim := range peerHeightClaims {
+		if exclude[addr] || claim.height <= height || now.Sub(claim.timestamp) > ClaimExpiryDuration || tcpip.IsSelfIP(addr) {
+			continue
+		}
+		candidates = append(candidates, addr)
+	}
+	peerHeightClaimsMutex.RUnlock()
+	if len(candidates) == 0 {
+		return [4]byte{}, false
+	}
+	sort.Slice(candidates, func(i, j int) bool { return bytes.Compare(candidates[i][:], candidates[j][:]) < 0 })
+	n := atomic.AddUint64(&reRequestRotation, 1) - 1
+	return candidates[n%uint64(len(candidates))], true
+}
+
+// reRequestRotation turns otherSyncPeer's choice over the candidates.
+var reRequestRotation uint64
+
 // requestHeadersFromPeersAhead asks every peer whose live claim is above height
 // for the next batch, and reports how many requests went out and how many live
 // claims exist.
@@ -399,6 +431,24 @@ func requestHeadersFromPeersAhead(height int64) (sent int, live int) {
 	return sent, live
 }
 
+// withoutHashes is hashes without those in drop.
+func withoutHashes(hashes, drop [][]byte) [][]byte {
+	if len(drop) == 0 {
+		return hashes
+	}
+	skip := make(map[string]struct{}, len(drop))
+	for _, d := range drop {
+		skip[string(d)] = struct{}{}
+	}
+	out := hashes[:0:0]
+	for _, h := range hashes {
+		if _, ok := skip[string(h)]; !ok {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // applyBlockFunds applies a verified sync block's transfers and state; a
 // variable so tests can drive whole batches through the handler with fixture
 // blocks that carry no state commitment.
@@ -407,6 +457,33 @@ var applyBlockFunds = blocks.CheckBlockAndTransferFunds
 // penalizeBatchSource charges the sender of a sync batch for a fault of the
 // batch itself (a header whose transaction list CheckBaseBlock refuses).
 var penalizeBatchSource = tcpip.ReduceAndCheckIfBanIP
+
+// shHeadersDecoded counts the sh header items decoded (X-2): a test reads
+// it to see that an unsolicited batch is dropped before any decode.
+var shHeadersDecoded atomic.Uint64
+
+// penalizePeer charges a sync peer for a fault of its own message; a
+// variable so a test can count the charges.
+var penalizePeer = tcpip.ReduceAndCheckIfBanIP
+
+// syncLocalFaultLogInterval bounds the sync handler's local-fault line to one
+// a minute.
+const syncLocalFaultLogInterval = time.Minute
+
+// lastSyncLocalFaultLog is when that line was last logged (unix nanoseconds).
+var lastSyncLocalFaultLog atomic.Int64
+
+// noteSyncLocalFault logs, at most once a minute, that a batch (or a header,
+// or a competing block) was left unjudged because this node could not read
+// its own storage (blocks.ErrLocalStorage, AUD5-3A-3).
+func noteSyncLocalFault(err error) {
+	now := time.Now().UnixNano()
+	last := lastSyncLocalFaultLog.Load()
+	if now-last < int64(syncLocalFaultLogInterval) || !lastSyncLocalFaultLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Println("LOCAL STORAGE FAULT in sync - left unjudged, nobody charged:", err)
+}
 
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
 // logs the block individually, so a pathological block is visible by height.
@@ -518,6 +595,11 @@ func cleanupExpiredClaims() {
 func OnMessage(addr [4]byte, m []byte) {
 
 	h := common.GetHeight()
+	// The sender's key with the node id it belongs to now (stage 3B, design
+	// section 5 item 4): a drop, a recycle or a fallback request this message
+	// leads to acts only while the handle is still that node's, never on a
+	// node the handle was handed to meanwhile.
+	ref := tcpip.RefOf(addr)
 
 	//logger.GetLogger().Println("New message nonce from:", addr)
 	//common.BlockMutex.Lock()
@@ -533,7 +615,7 @@ func OnMessage(addr [4]byte, m []byte) {
 	isValid, amsg := message.CheckValidMessage(m)
 	if isValid == false {
 		logger.GetLogger().Println("sync msg validation fails")
-		tcpip.ReduceAndCheckIfBanIP(addr)
+		penalizePeer(addr)
 		return
 	}
 	tcpip.ValidRegisterPeer(addr)
@@ -564,7 +646,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("WARNING: dropping sync connection to %v: %s "+
 					"(further drops of this peer are not logged for %v)", addr, reason, genesisRejectionLogInterval)
 			}
-			tcpip.DropTopicConnection(tcpip.SyncTopic, addr)
+			tcpip.DropTopicConnection(tcpip.SyncTopic, ref)
 			return
 		}
 
@@ -718,60 +800,57 @@ func OnMessage(addr [4]byte, m []byte) {
 		h = common.GetHeight()
 
 		txn := amsg.(message.TransactionsMessage).GetTransactionsBytes()
-		blcks := []blocks.Block{}
+		// X-2 (AUD5-3A-10): the indices are read and the headers only
+		// counted; the request check runs before a single header is decoded,
+		// so a batch we never asked this peer for costs a map lookup. An
+		// unsolicited batch is dropped without a charge: an honest answer
+		// arrives "unsolicited" once its request's TTL lapsed or a fifth
+		// request pushed it out (maxOutstandingHeaderRequests).
 		indices := []int64{}
-		for k, tx := range txn {
-			for _, t := range tx {
-				if k == [2]byte{'I', 'H'} {
-					// GetInt64FromByte panics on a slice shorter than 8 bytes;
-					// skip a malformed index item rather than crash the handler
-					// (QWID-2026-17).
-					if len(t) < 8 {
-						logger.GetLogger().Printf("malformed sh from %v: short index item (%d bytes); skipping", addr, len(t))
-						continue
-					}
-					index := common.GetInt64FromByte(t)
-					indices = append(indices, index)
-				} else if k == [2]byte{'H', 'V'} {
-					block := blocks.Block{
-						BaseBlock:          blocks.BaseBlock{},
-						TransactionsHashes: nil,
-						BlockHash:          common.Hash{},
-					}
-					block, err := block.GetFromBytes(t)
-					if err != nil {
-						logger.GetLogger().Println("cannot unmarshal header:", err)
-						return
-					}
-					blcks = append(blcks, block)
-				}
+		for _, t := range txn[[2]byte{'I', 'H'}] {
+			// GetInt64FromByte panics on a slice shorter than 8 bytes;
+			// skip a malformed index item rather than crash the handler
+			// (QWID-2026-17).
+			if len(t) < 8 {
+				logger.GetLogger().Printf("malformed sh from %v: short index item (%d bytes); skipping", addr, len(t))
+				continue
 			}
+			indices = append(indices, common.GetInt64FromByte(t))
 		}
+		headerItems := txn[[2]byte{'H', 'V'}]
 		hmax := common.GetHeightMax()
 		forkAnswer := false
 		// carried: what this peer showed of its branch before we asked it for
 		// the headers that locate the fork point (audit 2026-12-04 H2).
 		var carried *branchEvidence
-		if len(indices) > 0 && len(indices) == len(blcks) {
+		// requestAt: when the request this answer matched was made; only an
+		// answer to a request made since the catch-up grace opened may end
+		// it (stage 3B ruling R16).
+		var requestAt time.Time
+		if len(indices) > 0 && len(indices) == len(headerItems) {
 			first, last := indices[0], indices[0]
 			for _, i := range indices {
 				first, last = min(first, i), max(last, i)
 			}
 			// S2-01: act only on the answer to a request we sent this peer.
 			var ok bool
-			ok, forkAnswer, carried = takeHeaderRequestWithEvidence(addr, first, last)
+			ok, forkAnswer, carried, requestAt = takeHeaderRequestWithEvidence(addr, first, last)
 			if !ok {
 				logger.GetLogger().Printf("ignoring unsolicited sh from %s (heights %d..%d)", tcpip.PeerLabel(addr), first, last)
 				return
 			}
 		}
-		if len(indices) == 0 || len(blcks) == 0 || len(indices) != len(blcks) {
+		if len(indices) == 0 || len(headerItems) == 0 || len(indices) != len(headerItems) {
 			logger.GetLogger().Println("empty blocks received from peer - possible fake height claim")
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			// An empty answer to our request from the peer the catch-up
-			// grace waits for: it has nothing above us (NETWORK-01).
-			if takeAnyHeaderRequest(addr) {
-				common.EndCatchUpGraceFrom(addr)
+			// grace waits for: it has nothing above us (NETWORK-01) - but
+			// only for a request made since the grace opened (stage 3B
+			// design section 5 item 3). Matched to an older request the
+			// answer may be stale or delayed: the record is used up, the
+			// grace keeps running.
+			if at, ok := takeAnyHeaderRequest(addr); ok {
+				common.EndCatchUpGraceAnswering(addr, at)
 			}
 			// Exit sync if we have no progress
 			if !common.IsBehindNetwork() {
@@ -779,12 +858,23 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			return
 		}
+		// Only now, for the answer to our request, are the headers decoded.
+		blcks := make([]blocks.Block, 0, len(headerItems))
+		for _, t := range headerItems {
+			shHeadersDecoded.Add(1)
+			block, err := blocks.Block{}.GetFromBytes(t)
+			if err != nil {
+				logger.GetLogger().Println("cannot unmarshal header:", err)
+				return
+			}
+			blcks = append(blcks, block)
+		}
 		// F-SYNC-01: a batch is one run of consecutive heights. The passes
 		// below decide by height what was verified, so a repeated or
 		// unordered index let a block that failed verification be applied.
 		if len(indices) > 0 && len(indices) == len(blcks) && !batchIndicesConsecutive(indices) {
 			logger.GetLogger().Printf("sh from %s lists heights out of order - dropping the batch", tcpip.PeerLabel(addr))
-			tcpip.ReduceAndCheckIfBanIP(addr)
+			penalizePeer(addr)
 			return
 		}
 		// The answer to a fork-resolution request lies below our tip by design:
@@ -796,15 +886,19 @@ func OnMessage(addr [4]byte, m []byte) {
 		if indices[len(indices)-1] == h && !forkAnswer && betterTipAtOurHeight(blcks[len(blcks)-1], h) {
 			logger.GetLogger().Printf("block %d from %s wins over ours at equal height - rewinding one block to take it",
 				h, tcpip.PeerLabel(addr))
-			services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes(), ForkHeight: h})
+			// A refused rewind touched nothing: the fork is abandoned, the
+			// node goes on at h (AUD5-3A-4, never a stop).
+			_ = services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes(), ForkHeight: h})
 			return
 		}
 		if indices[len(indices)-1] <= h && !forkAnswer {
 			logger.GetLogger().Println("shorter other chain")
 			// Peer claimed higher but sent lower blocks - suspicious. If it is
 			// the peer the catch-up grace waits for, this answer to our request
-			// shows it has nothing above us: the catch-up is over (NETWORK-01).
-			common.EndCatchUpGraceFrom(addr)
+			// shows it has nothing above us: the catch-up is over (NETWORK-01)
+			// - if the request was made since the grace opened (ruling R16);
+			// a late answer to an earlier one leaves it running.
+			common.EndCatchUpGraceAnswering(addr, requestAt)
 			if !common.IsBehindNetwork() {
 				common.IsSyncing.Store(false)
 			}
@@ -873,7 +967,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				if err != nil {
 					services.AdjustShiftInPastInReset(hmax)
 					common.ShiftToPastMutex.RLock()
-					services.ResetAccountsAndBlocksSync(index - common.ShiftToPastInReset)
+					// Nothing was applied here: a refused rewind leaves the
+					// state intact and is never a stop (AUD5-3A-4).
+					_ = services.ResetAccountsAndBlocksSync(index - common.ShiftToPastInReset)
 					common.ShiftToPastMutex.RUnlock()
 					logger.GetLogger().Println("cannot load block hash at index", index, "- reset done")
 					return
@@ -897,14 +993,22 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				switch verifyCompetingBlock(block, index) {
 				case forkVerified:
-					peerTip := branchTipFrom(blcks, indices, i, carried)
+					// The walk's difficulty anchors below the fork block
+					// are ours: it sits on our block index-1. Nothing is
+					// deferred here, so the tip rests on judged difficulty
+					// only (stage 3E section 4.2).
+					peerTip, _ := branchTipFrom(blcks, indices, i, carried, storedTimesBelow(index-1))
 					adopt, stronger := strongerBranch(block, index, peerTip, h)
 					if !stronger {
 						logger.GetLogger().Printf("competing branch from %s at %d reaches only %d, not stronger than ours at %d - not rewinding",
 							tcpip.PeerLabel(addr), index, peerTip, h)
 						return
 					}
-					services.RewindForFork(index-1, adopt)
+					if !services.RewindForFork(index-1, adopt) {
+						// Refused before anything was touched: the state is
+						// intact, the fork abandoned (AUD5-3A-4).
+						return
+					}
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
 				case forkDeeper:
 					ev := evidenceFrom(blcks, indices, i, carried)
@@ -1047,7 +1151,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
 		}
 		if top, bodies := aheadTop, aheadBodies; top > h {
-			common.SetVerifiedAhead(top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
+			common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 			if common.VerifiedAhead() > 0 {
 				common.IsSyncing.Store(true)
 				syncModeFromEvidence.Store(true)
@@ -1060,10 +1164,10 @@ func OnMessage(addr [4]byte, m []byte) {
 		// peers when the batch sender keeps not answering (missingtx.go).
 		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
 			if len(hashesMissingAll) > 0 {
-				requestMissingTxs(addr, hashesMissingAll, h)
+				requestMissingTxs(ref, hashesMissingAll, h)
 			}
 			if len(fallbackMissingHashes) > 0 {
-				requestFallbackTxs(addr, fallbackHeader, fallbackMissingHashes, h)
+				requestFallbackTxs(ref, fallbackHeader, fallbackMissingHashes, h)
 			}
 			if completeUpTo <= h {
 				logger.GetLogger().Println("Waiting for missing transactions before continuing sync")
@@ -1080,6 +1184,12 @@ func OnMessage(addr [4]byte, m []byte) {
 			clearMissingTxFor(addr, listedAll)
 		}
 
+		// The run of batch blocks verified so far starts at batchRunStart,
+		// on our stored block below it (batchBelow).
+		var (
+			batchRunStart int
+			batchBelow    blocks.TimeSource
+		)
 		for i := 0; i < len(blcks); i++ {
 			header := blcks[i].GetHeader()
 			index := indices[i]
@@ -1104,6 +1214,12 @@ func OnMessage(addr [4]byte, m []byte) {
 					return
 				}
 				was = true
+				// The batch's difficulty anchors: its own blocks above
+				// our stored block index-1, then our stored chain (stage
+				// 3E section 4.2) - block k+1 is judged before block k is
+				// stored.
+				batchRunStart = i
+				batchBelow = checkTimes(oldBlock)
 			}
 
 			// Special logging for second block
@@ -1150,13 +1266,35 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("ERROR: Height mismatch - Block header height: %d, Expected index: %d", header.Height, index)
 				// S2-01: a mislabelled header is the sender's error, not evidence
 				// about our chain - never a reason to rewind.
-				tcpip.ReduceAndCheckIfBanIP(addr)
+				penalizePeer(addr)
 				return
 			}
 
 			verifyStart := time.Now()
-			merkleTrie, err := blocks.CheckBaseBlock(block, oldBlock, false)
+			merkleTrie, err := blocks.CheckBaseBlockWith(block, oldBlock, false, blocks.ChainTimes(blcks[batchRunStart:i], batchBelow))
 			timing.verify += time.Since(verifyStart)
+			// This node could not read its own storage (AUD5-3A-3), or its
+			// stored chain moved under the batch (another handler's fork
+			// rewind or kept-suffix restore, ErrAnchorUnavailable from the
+			// stored source; stage 3E fix round 1): the block is left
+			// unjudged - nobody charged, no fork request - and the batch
+			// stops here; the verified prefix applies and the next round
+			// judges this block again.
+			if errors.Is(err, blocks.ErrLocalStorage) || errors.Is(err, blocks.ErrAnchorUnavailable) {
+				merkleTrie.Destroy()
+				why := "local storage fault"
+				if errors.Is(err, blocks.ErrLocalStorage) {
+					noteSyncLocalFault(err)
+				} else {
+					why = "our stored chain moved"
+					logger.GetLogger().Printf("block %d: our stored chain moved under the batch (%v) - judged again in the next round", index, err)
+				}
+				if verifiedUpTo > h {
+					logger.GetLogger().Printf("stopping batch at block %d (%s) - applying verified blocks up to %d first", index, why, verifiedUpTo)
+					break
+				}
+				return
+			}
 			if err != nil {
 				merkleTrie.Destroy()
 				logger.GetLogger().Printf("ERROR: Base block verification failed for block %d: %v", index, err)
@@ -1181,7 +1319,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					logger.GetLogger().Printf("block %d does not link to our tip %d - asking %s for headers from %d", index, index-1, tcpip.PeerLabel(addr), from)
 					sendForkHeaderRequest(addr, from, index, evidenceFrom(blcks, indices, i, carried))
 				} else {
-					tcpip.ReduceAndCheckIfBanIP(addr)
+					penalizePeer(addr)
 				}
 				return
 
@@ -1231,29 +1369,12 @@ func OnMessage(addr [4]byte, m []byte) {
 				return
 			}
 			phase := time.Now()
-			if err := account.StoreAccounts(hNow); err != nil {
-				logger.GetLogger().Println(err)
-			}
-			timing.accounts += time.Since(phase)
-
-			phase = time.Now()
-			if err := account.StoreStakingAccounts(hNow); err != nil {
-				logger.GetLogger().Println(err)
-			}
-			timing.staking += time.Since(phase)
-
-			// Same cadence as accounts/staking/EVM: batch-end heights are the
-			// restorable rewind targets, so the DEX snapshot must exist at every
-			// one of them (QWID-2026-12).
-			if err := account.StoreDexAccounts(hNow); err != nil {
-				logger.GetLogger().Println(err)
-			}
 			// Stage 2D: the EVM persist batch, carrying the state commit
 			// marker SC (S9-03), is written LAST - the batch end is a persist
 			// point, every restorable rewind target is one. Its failure stops
 			// the node (R1/R5).
 			phase = time.Now()
-			blocks.PersistEVMStateOrDie(hNow)
+			blocks.PersistStateOrDie(hNow)
 			timing.evm += time.Since(phase)
 
 			logger.GetLogger().Println("sync batch timing:", timing.summary())
@@ -1304,19 +1425,31 @@ func OnMessage(addr [4]byte, m []byte) {
 			})
 			if fundsErr != nil {
 				logger.GetLogger().Printf("ERROR: Fund transfer failed for block %d: %v", index, fundsErr)
-				hashesMissing := blocks.IsAllTransactions(block)
+				// Provisional bodies whose signature failed (AUD5-3A-7):
+				// dropped without a ban by block application, asked for
+				// again from another peer; the block's server is not
+				// charged, and the block is retried when they arrive.
+				var sigErr *blocks.TxSignatureError
+				var reRequested [][]byte
+				if errors.As(fundsErr, &sigErr) {
+					reRequested = reRequestProvisional(ref, sigErr, h)
+				}
+				hashesMissing := withoutHashes(blocks.IsAllTransactions(block), reRequested)
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
 						len(hashesMissing), hashesMissing[0][:8])
-					requestMissingTxs(addr, hashesMissing, h)
+					requestMissingTxs(ref, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.
-				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
+				// A refused reset after a state change stops the node
+				// (AUD5-3A-4); nothing of the batch is stored after it.
+				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fundsErr)
 				return
 			}
 			if storeErr != nil {
 				logger.GetLogger().Printf("ERROR: Failed to store block %d: %v", index, storeErr)
-				services.ResetAccountsAndBlocksSyncLocked(oldBlock.GetHeader().Height)
+				// The block was applied: always a state change.
+				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fmt.Errorf("storing the block: %w", storeErr))
 				return
 			}
 

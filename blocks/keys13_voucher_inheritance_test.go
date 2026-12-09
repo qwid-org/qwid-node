@@ -33,7 +33,7 @@ func TestVouchingThroughAVoidableKeyInheritsItsSlots(t *testing.T) {
 		fund(v.addr)
 		kx := rekeyed(t, v, false) // 100, vouched for by the spare: mask 2
 		ky := chainedPrimary(t, v.addr, kx, 150)
-		if got := pubkeys.VoucherSlots(ky.addr.GetBytes()); got != pubkeys.BothSlots {
+		if got := mustRead(pubkeys.VoucherSlots(ky.addr.GetBytes())); got != pubkeys.BothSlots {
 			t.Fatalf("a key vouched for by a young spare-vouched key carries slots %d, want 3", got)
 		}
 		replaceSpareAt(t, 151)
@@ -51,7 +51,7 @@ func TestVouchingThroughAVoidableKeyInheritsItsSlots(t *testing.T) {
 		kx := rekeyed(t, v, false)
 		at := 100 + common.RecoveryCommitMaturityBlocks
 		ky := chainedPrimary(t, v.addr, kx, at)
-		if got := pubkeys.VoucherSlots(ky.addr.GetBytes()); got != pubkeys.Slot1 {
+		if got := mustRead(pubkeys.VoucherSlots(ky.addr.GetBytes())); got != pubkeys.Slot1 {
 			t.Fatalf("a key vouched for by a matured key carries slots %d, want 1", got)
 		}
 		replaceSpareAt(t, at+1)
@@ -69,14 +69,14 @@ func TestVouchingThroughAVoidableKeyInheritsItsSlots(t *testing.T) {
 		kx := rekeyed(t, v, false)
 		at := 100 + common.RecoveryCommitMaturityBlocks - 1
 		ky := chainedPrimary(t, v.addr, kx, at)
-		if got := pubkeys.VoucherSlots(ky.addr.GetBytes()); got != pubkeys.BothSlots {
+		if got := mustRead(pubkeys.VoucherSlots(ky.addr.GetBytes())); got != pubkeys.BothSlots {
 			t.Fatalf("a key vouched for by a voucher at maturity-1 carries slots %d, want 3", got)
 		}
 		replaceSpareAt(t, at+1)
 		if got := primaryAsOf(t, v.addr, at+1); bytes.Equal(got, ky.pub) {
 			t.Fatal("a spare replacement left standing a key vouched for by a voucher one block short of maturity")
 		}
-		if !pubkeys.VoidedAsOf(ky.addr.GetBytes(), at+1) || pubkeys.VoidedAsOf(kx.addr.GetBytes(), at+1) {
+		if !mustRead(pubkeys.VoidedAsOf(ky.addr.GetBytes(), at+1)) || mustRead(pubkeys.VoidedAsOf(kx.addr.GetBytes(), at+1)) {
 			t.Fatal("want the chained key void and its matured voucher standing")
 		}
 	})
@@ -84,7 +84,7 @@ func TestVouchingThroughAVoidableKeyInheritsItsSlots(t *testing.T) {
 		v := registeredStageBKey(t)
 		fund(v.addr)
 		ky := chainedPrimary(t, v.addr, v, 150) // v's own key: no record, never voidable
-		if got := pubkeys.VoucherSlots(ky.addr.GetBytes()); got != pubkeys.Slot1 {
+		if got := mustRead(pubkeys.VoucherSlots(ky.addr.GetBytes())); got != pubkeys.Slot1 {
 			t.Fatalf("a key vouched for by a non-voidable key carries slots %d, want 1", got)
 		}
 	})
@@ -133,7 +133,7 @@ func TestRewindRestoresTheRevivedKeysSlotsExactly(t *testing.T) {
 	fund(v.addr)
 	kx := rekeyed(t, v, false)
 	ky := chainedPrimary(t, v.addr, kx, 150)
-	before := pubkeys.RegistrationRecord(ky.addr)
+	before := mustRead(pubkeys.RegistrationRecord(ky.addr))
 	if len(before) != 9 || before[8] != pubkeys.BothSlots {
 		t.Fatalf("setup: record %x, want height 150 with slots 3", before)
 	}
@@ -142,7 +142,7 @@ func TestRewindRestoresTheRevivedKeysSlotsExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 	UnregisterPubKeysAboveHeight(151, 200)
-	if after := pubkeys.RegistrationRecord(ky.addr); !bytes.Equal(after, before) {
+	if after := mustRead(pubkeys.RegistrationRecord(ky.addr)); !bytes.Equal(after, before) {
 		t.Fatalf("after the rewind the record is %x, want %x", after, before)
 	}
 }

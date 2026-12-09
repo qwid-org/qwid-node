@@ -71,25 +71,6 @@ func AccountDetailsToString(acc account.Account) string {
 	//	}
 	//}
 	//txt += "\n\n"
-	//lastSt.Heights = 0
-	//
-	//histState := acc.GetHistoryState(lastSt.Heights, st.Heights)
-	//histRewards := acc.GetHistoryUnconfirmedRewards(lastSt.Heights, st.Heights)
-	//histConfirmed := acc.GetHistoryConfirmedTransaction(lastSt.Heights, st.Heights)
-	//
-	//histStake := acc.GetHistoryStake(lastSt.Heights, st.Heights)
-	//for i := st.Heights - 1; i >= lastSt.Heights; i-- {
-	//	txt += fmt.Sprintln(i, "/", st.Heights, ":")
-	//	txt += fmt.Sprintln("Balance:", account.Int64toFloat64(histState[i]))
-	//	txt += fmt.Sprintln("Staked:", account.Int64toFloat64(histStake[i]))
-	//	txt += fmt.Sprintln("Unconfirmed reward Main Chain:", account.Int64toFloat64(histRewards[i]))
-	//
-	//	for k, v := range histConfirmed[i] {
-	//		if v != 0 {
-	//			txt += fmt.Sprintln("Confirmed", k, account.Int64toFloat64(v))
-	//		}
-	//	}
-	//}
 	textHistoryDetails = ""
 	return AddNewHistoryItemDetails(txt)
 }
@@ -136,7 +117,7 @@ func GetDetails(h string) string {
 			TransactionsSender:    make([]common.Hash, 0),
 			TransactionsRecipient: make([]common.Hash, 0),
 		}
-		err = (&acc).Unmarshal(reply[2:])
+		err = (&acc).ReadReply(reply[2:])
 		if err != nil {
 			logger.GetLogger().Println(err)
 			return ""

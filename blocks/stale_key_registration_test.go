@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/account"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -188,12 +189,15 @@ func TestSecondOpeningWithThePausedKeyLeavesThePool(t *testing.T) {
 // candidate holds back the victim's opening with K1; that opening must not
 // mark the identity as opened, so the victim's opening with K2 still goes in.
 func TestOpeningHeldBackByTheKeyRuleDoesNotBlockTheOther(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	o := newOpeningIdentity(t)
 	squatter := anotherRegisteredKey(t)
 	fund(squatter.addr)
 	squat := vouchedBy(t, squatter.addr, o.k1, true, squatter, true)
 	withK1 := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
 	withK2 := o.opening(t, o.k2, false, o.k1.addr, nil, 2)
+	account.SetBalance(withK1.TxParam.Sender.ByteValue, 1_000_000_000)
 	for _, tx := range []transactionsDefinition.Transaction{squat, withK1, withK2} {
 		if !verifyNow(tx) {
 			t.Fatalf("setup: %x does not verify alone", tx.Hash.GetBytes()[:8])

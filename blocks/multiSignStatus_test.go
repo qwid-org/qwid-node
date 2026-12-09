@@ -27,12 +27,12 @@ func multiSignFixture(t *testing.T, required uint8, signers []common.Address) (t
 	for i, s := range signers {
 		addrs[i] = s.ByteValue
 	}
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address:            owner.ByteValue,
 		Balance:            1_000_000,
 		MultiSignNumber:    required,
 		MultiSignAddresses: addrs,
-	}
+	})
 
 	mainTx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{Sender: owner},
@@ -119,7 +119,7 @@ func TestCountMultiSignApprovalsLeavesSignerListIntact(t *testing.T) {
 	group := []transactionsDefinition.Transaction{mainTx, approval(b, recipient)}
 	CountMultiSignApprovals(mainTx, group)
 
-	acc, _ := account.GetAccountByAddressBytes(owner.GetBytes())
+	acc := account.GetAccount(owner.ByteValue, 0)
 	want := [][common.AddressLength]byte{a.ByteValue, b.ByteValue, c.ByteValue}
 	for i := range want {
 		if acc.MultiSignAddresses[i] != want[i] {

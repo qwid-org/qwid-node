@@ -65,9 +65,9 @@ func registerWalletKey(t *testing.T, w *wallet.Wallet, primary bool, height int6
 }
 
 func policyAccount(w *wallet.Wallet) account.Account {
-	acc := account.Accounts.AllAccounts[w.MainAddress.ByteValue]
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	acc.TransactionDelay = 10
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	return acc
 }
 
@@ -80,12 +80,15 @@ func TestFrontEndOpeningOfAPolicyAccountVerifies(t *testing.T) {
 	fund(w.MainAddress)
 	acc := policyAccount(w)
 
-	policy := keyactions.PolicyAccount(acc.Marshal(), w.MainAddress)
+	policy, err := keyactions.PolicyAccount(acc.ReplyBytes(), w.MainAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a, err := keyactions.AccountOpening(w, wallet.RegisteredKeys{}, policy, common.IsPaused(), common.IsPaused2())
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := frontEndTx(t, w, a, wallet.RegisteredKeys{}, acc.Marshal())
+	tx := frontEndTx(t, w, a, wallet.RegisteredKeys{}, acc.ReplyBytes())
 	if len(tx.TxData.OptData) != common.AddressLength {
 		t.Fatalf("the opening of a policy account carries %d bytes, want the partner only", len(tx.TxData.OptData))
 	}
@@ -97,7 +100,7 @@ func TestFrontEndOpeningOfAPolicyAccountVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verifyNow(frontEndTx(t, w, withC, wallet.RegisteredKeys{}, acc.Marshal())) {
+	if verifyNow(frontEndTx(t, w, withC, wallet.RegisteredKeys{}, acc.ReplyBytes())) {
 		t.Fatal("setup: an opening of a policy account carrying C was accepted")
 	}
 }
@@ -111,7 +114,7 @@ func TestFrontEndRecoveryCommitmentOfAPartnerOnlyOpeningVerifies(t *testing.T) {
 	fund(w.MainAddress)
 	acc := policyAccount(w)
 	acc.SpareCommit = w.Account2.Address.ByteValue
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	registerWalletKey(t, w, true, 5)
 
 	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: w.Account2.Address,
@@ -120,7 +123,7 @@ func TestFrontEndRecoveryCommitmentOfAPartnerOnlyOpeningVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := frontEndTx(t, w, a, keys, acc.Marshal())
+	tx := frontEndTx(t, w, a, keys, acc.ReplyBytes())
 	if !tx.IsCommitmentRegistration() || len(tx.TxData.OptData) != 2*common.AddressLength {
 		t.Fatal("not a commitment change carrying C")
 	}
@@ -137,9 +140,9 @@ func TestFrontEndCommittedSpareRegistrationIsNotVoidable(t *testing.T) {
 	freshKeyRegistry(t)
 	w := frontEndWallet(t)
 	fund(w.MainAddress)
-	acc := account.Accounts.AllAccounts[w.MainAddress.ByteValue]
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
 	acc.SpareCommit = w.Account2.Address.ByteValue
-	account.Accounts.AllAccounts[w.MainAddress.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	registerWalletKey(t, w, true, 5)
 
 	keys := wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: w.Account2.Address,
@@ -151,7 +154,7 @@ func TestFrontEndCommittedSpareRegistrationIsNotVoidable(t *testing.T) {
 	if a.Kind != keyactions.CommittedSpare {
 		t.Fatalf("kind %s, want the committed spare's own registration", a.Kind)
 	}
-	tx := frontEndTx(t, w, a, keys, nil)
+	tx := frontEndTx(t, w, a, keys, acc.ReplyBytes())
 	if !verifyNow(tx) {
 		t.Fatal("the node refused the committed spare's registration")
 	}

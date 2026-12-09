@@ -25,21 +25,25 @@ type WalletInfoResponse struct {
 }
 
 type AccountResponse struct {
-	Address        string          `json:"address"`
-	Balance        float64         `json:"balance"`
-	StakedAmount   float64         `json:"stakedAmount"`
-	LockedAmount   float64         `json:"lockedAmount"`
-	RewardsAmount  float64         `json:"rewardsAmount"`
-	TotalHoldings  float64         `json:"totalHoldings"`
-	StakingDetails []StakingDetail `json:"stakingDetails"`
-	EscrowDelay    int64           `json:"escrowDelay"`
-	SentCount      int             `json:"sentCount"`
-	ReceivedCount  int             `json:"receivedCount"`
+	Address          string          `json:"address"`
+	Balance          float64         `json:"balance"`
+	StakedAmount     float64         `json:"stakedAmount"`
+	LockedAmount     float64         `json:"lockedAmount"`
+	RewardsAmount    float64         `json:"rewardsAmount"`
+	TotalHoldings    float64         `json:"totalHoldings"`
+	StakingPositions []StakingDetail `json:"stakingDetails"`
+	EscrowDelay      int64           `json:"escrowDelay"`
+	SentCount        int             `json:"sentCount"`
+	ReceivedCount    int             `json:"receivedCount"`
 }
 
 // StakingDetail is one staking position: per delegated account, never per
 // deposit height (the node's per-height deposit records are not shown).
 type StakingDetail struct {
+	Settled          float64 `json:"settled"`
+	Accrued          float64 `json:"accrued"`
+	Withdrawable     float64 `json:"withdrawable"`
+	RewardsLine      string  `json:"rewardsLine"`
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
@@ -122,7 +126,12 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		ops = nil
 	}
 	accs := clientrpc.Call(SignMessage(append([]byte("ACCS"), me.GetBytes()...)))
-	for _, p := range keyactions.StakePositions(accs, height, ops) {
+	positions, err := keyactions.ReadStakePositions(accs, me.ByteValue, height, ops)
+	if err != nil {
+		JsonError(w, "Invalid staking positions: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	for _, p := range positions {
 		stake += account.Int64toFloat64(p.Staked)
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)
@@ -130,6 +139,10 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 			DelegatedAddress:    p.DelegatedAddress,
 			Staked:              account.Int64toFloat64(p.Staked),
 			Rewards:             account.Int64toFloat64(p.Rewards),
+			Settled:             account.Int64toFloat64(p.Settled),
+			Accrued:             account.Int64toFloat64(p.Accrued),
+			Withdrawable:        account.Int64toFloat64(p.Rewards),
+			RewardsLine:         keyactions.RewardsLine(p.Settled, p.Accrued),
 			Locked:              account.Int64toFloat64(p.Locked),
 			Locks:               p.Locks,
 			PendingOperatorFrom: p.PendingOperatorFrom,
@@ -138,16 +151,16 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := AccountResponse{
-		Address:        me.GetHex(),
-		Balance:        conf,
-		StakedAmount:   stake,
-		LockedAmount:   locks,
-		RewardsAmount:  rewards,
-		TotalHoldings:  conf + stake + rewards,
-		StakingDetails: stakingDetails,
-		EscrowDelay:    acc.TransactionDelay,
-		SentCount:      int(acc.SentCount),
-		ReceivedCount:  int(acc.ReceivedCount),
+		Address:          me.GetHex(),
+		Balance:          conf,
+		StakedAmount:     stake,
+		LockedAmount:     locks,
+		RewardsAmount:    rewards,
+		TotalHoldings:    conf + stake + rewards,
+		StakingPositions: stakingDetails,
+		EscrowDelay:      acc.TransactionDelay,
+		SentCount:        int(acc.SentCount),
+		ReceivedCount:    int(acc.ReceivedCount),
 	}
 	JsonResponse(w, resp)
 }
@@ -163,6 +176,11 @@ func GetMnemonic(w http.ResponseWriter, r *http.Request) {
 func ChangePassword(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// It re-encrypts the wallet file: refused, like login and registration,
+	// while this process's liboqs failed a known answer (final wave D2).
+	if knownAnswerRefused(w) {
 		return
 	}
 

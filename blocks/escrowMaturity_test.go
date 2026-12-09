@@ -26,11 +26,11 @@ func TestEscrowMaturityHeightUsesAccountDelay(t *testing.T) {
 
 	var owner common.Address
 	owner.ByteValue[0] = 1
-	account.Accounts.AllAccounts[owner.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address:          owner.ByteValue,
 		Balance:          1_000_000,
 		TransactionDelay: 20,
-	}
+	})
 
 	// An ordinary transfer out of the escrow account: no delay field on it.
 	tx := transactionsDefinition.Transaction{
@@ -72,11 +72,11 @@ func TestEscrowMaturityHeightZeroForNonEscrowAccount(t *testing.T) {
 
 	var plain common.Address
 	plain.ByteValue[0] = 2
-	account.Accounts.AllAccounts[plain.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address:          plain.ByteValue,
 		Balance:          500,
 		TransactionDelay: 0,
-	}
+	})
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{Sender: plain},
 		Height:  100,

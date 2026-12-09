@@ -28,9 +28,9 @@ func TestCommittedSpareFromAPolicyAccountIsNotHeld(t *testing.T) {
 			withAccountPolicy(t, owner.addr, 0, signer)
 		}
 		spare := secondaryKey(t)
-		acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+		acc := account.GetAccount(owner.addr.ByteValue, 0)
 		acc.SpareCommit = spare.addr.ByteValue
-		account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+		account.SetAccountForTest(acc)
 
 		reg := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false)
 		if !reg.Verify(common.SigName(), common.SigName2(), primaryPaused, secondaryLive) {
@@ -39,7 +39,7 @@ func TestCommittedSpareFromAPolicyAccountIsNotHeld(t *testing.T) {
 		if heldPoolOf(reg) != heldNone {
 			t.Fatalf("%s: the committed spare's registration is classed as held", policy)
 		}
-		if hold := transactionsDefinition.RequiredHoldFee(reg, acc, true); hold != 0 {
+		if hold := transactionsDefinition.RequiredHoldFee(reg, acc); hold != 0 {
 			t.Fatalf("%s: the committed spare's registration owes a hold fee of %d", policy, hold)
 		}
 		if err := HeldTxRefusal(reg, nil); err != nil {

@@ -39,6 +39,8 @@ func newOpChain(t *testing.T) *opChain {
 // block applies ops at height, then the end-of-block step, and returns the
 // accounts promoted.
 func (c *opChain) block(height int64, ops ...func(h int64) error) []int {
+	defer TakeWriterForTest()()
+
 	c.t.Helper()
 	ResetOperatorTriggers()
 	for _, op := range ops {
@@ -52,27 +54,31 @@ func (c *opChain) block(height int64, ops ...func(h int64) error) []int {
 
 func (c *opChain) stake(a common.Address, amount int64, operational bool) func(int64) error {
 	return func(h int64) error {
-		return Stake(a.GetBytes(), amount, h, 1000+h, c.n, operational)
+		defer TakeWriterForTest()()
+
+		return Stake(a.ByteValue, c.n, amount, h, 1000+h, operational)
 	}
 }
 
 func (c *opChain) unstake(a common.Address, amount int64) func(int64) error {
 	return func(h int64) error {
-		return Unstake(a.GetBytes(), -amount, h, 1000+h, c.n)
+		defer TakeWriterForTest()()
+
+		return Unstake(a.ByteValue, c.n, -amount, h, 1000+h)
 	}
 }
 
 func (c *opChain) lockFor(owner, payer common.Address, amount int64) func(int64) error {
 	return func(h int64) error {
-		return StakeLockedFor(owner.GetBytes(), amount, h, 1000+h, c.n, amount, MinLockRelease(amount), payer, 1)
+		defer TakeWriterForTest()()
+
+		return StakeLockedFor(owner.ByteValue, payer.ByteValue, c.n, amount, amount, MinLockRelease(amount), h, 1000+h, 1)
 	}
 }
 
 func (c *opChain) wantStored(op, pending common.Address, since int64) {
 	c.t.Helper()
-	StakingRWMutex.RLock()
-	got := StakingAccounts[c.n]
-	StakingRWMutex.RUnlock()
+	got := GetDelegated(c.n)
 	if got.Operator != op.ByteValue || got.PendingOperator != pending.ByteValue || got.PendingSince != since {
 		c.t.Fatalf("stored operator %x pending %x since %d, want %x pending %x since %d",
 			got.Operator[:2], got.PendingOperator[:2], got.PendingSince, op.ByteValue[:2], pending.ByteValue[:2], since)
@@ -103,18 +109,20 @@ func TestOperatorFirstOneAtOnce(t *testing.T) {
 // A delegator's stake (not operational) records nothing; a reward is no
 // trigger.
 func TestOperatorDelegatorsAndRewardsDoNotRecord(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, d := opAddr(1), opAddr(2)
 	c.block(40, c.stake(a, big, true))
 	c.block(50, c.stake(d, 3*big, false))
 	c.wantStored(a, noOp, 0)
 	ResetOperatorTriggers()
-	if err := Reward(a.GetBytes(), 5, 60, c.n); err != nil {
+	if err := CreditReward(c.n, a.ByteValue, 5, 60); err != nil {
 		t.Fatal(err)
 	}
-	StakingRWMutex.RLock()
+	stakingRWMutex.RLock()
 	touched := operatorTouched[c.n]
-	StakingRWMutex.RUnlock()
+	stakingRWMutex.RUnlock()
 	if touched {
 		t.Fatal("a reward triggers an operator recording")
 	}
@@ -275,9 +283,9 @@ func TestOperatorWithZeroStakeStillOperates(t *testing.T) {
 	if IsTop128StakingNode(c.n, a, 100+opD) || IsEligibleDelegatedAccount(c.n, 100+opD) {
 		t.Fatal("the account still has an operator after the change to none")
 	}
-	_, _, op := GetStakedInDelegatedAccount(c.n, 101)
+	_, _, op := getStakedInDelegatedAccount(c.n, 101)
 	if op.Address != a.ByteValue || op.Balance != 0 {
-		t.Fatalf("GetStakedInDelegatedAccount operator %x balance %d", op.Address[:2], op.Balance)
+		t.Fatalf("getStakedInDelegatedAccount operator %x balance %d", op.Address[:2], op.Balance)
 	}
 }
 
@@ -290,16 +298,17 @@ func TestOperatorSnapshotBelowAPromotion(t *testing.T) {
 	const p = int64(100)
 	c.block(p, c.stake(b, 3*big, true))
 	c.block(p + opD - 10)
-	snap := snapshotOfLive(p + opD - 10)
+	records := liveStaking.delegated
 	c.block(p + opD - 1)
 	for _, tc := range []struct {
 		h  int64
 		op common.Address
 	}{{p + opD - 1, a}, {p + opD, b}, {p + opD + 1, b}} {
-		if !snap.IsTop128StakingNode(c.n, tc.op, tc.h) {
-			t.Fatalf("snapshot at %d: %x does not operate at %d", snap.Height, tc.op.ByteValue[:2], tc.h)
+		snap := NewDelegatedView(&records, tc.h)
+		if !snap.IsTop128StakingNode(c.n, tc.op) {
+			t.Fatalf("snapshot at %d: %x does not operate at %d", p+opD-10, tc.op.ByteValue[:2], tc.h)
 		}
-		if got := snap.OperatorAt(c.n, tc.h); got != tc.op {
+		if got := snap.Operator(c.n); got.ByteValue != tc.op.ByteValue {
 			t.Fatalf("snapshot OperatorAt(%d) = %x", tc.h, got.ByteValue[:2])
 		}
 		if live := OperatorAt(c.n, tc.h); tc.h >= p+opD && live != tc.op {
@@ -308,26 +317,11 @@ func TestOperatorSnapshotBelowAPromotion(t *testing.T) {
 	}
 }
 
-func snapshotOfLive(height int64) *StakingSnapshot {
-	StakingRWMutex.RLock()
-	defer StakingRWMutex.RUnlock()
-	var cp [256]StakingAccountsType
-	for i := range StakingAccounts {
-		cp[i] = StakingAccounts[i]
-		m := make(map[[common.AddressLength]byte]StakingAccount, len(StakingAccounts[i].AllStakingAccounts))
-		for k, v := range StakingAccounts[i].AllStakingAccounts {
-			m[k] = v
-		}
-		cp[i].AllStakingAccounts = m
-	}
-	return &StakingSnapshot{Height: height, accounts: &cp}
-}
-
 // The three fields are marshalled (snapshots, rewind) and an old encoding
 // decodes with no operator.
 func TestOperatorFieldsMarshal(t *testing.T) {
 	at := StakingAccountsType{
-		AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{},
+		AllStakingAccounts: map[[common.AddressLength]byte]legacyStakingAccount{},
 		StakeChangedAt:     7,
 		Operator:           opAddr(1).ByteValue,
 		PendingOperator:    opAddr(2).ByteValue,
@@ -351,14 +345,10 @@ func TestOperatorRewindAcrossAPromotion(t *testing.T) {
 	c.block(40, c.stake(a, 2*big, true))
 	const p = int64(100)
 	c.block(p, c.stake(b, 3*big, true))
-	if err := StoreStakingAccounts(p + opD - 2); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent := SnapshotStateForTest()
 	c.block(p + opD - 1)
 	c.wantStored(b, noOp, 0)
-	if err := LoadStakingAccounts(p + opD - 2); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent()
 	c.wantStored(a, b, p)
 	c.wantAt(p+opD-1, a)
 	c.block(p + opD - 1)
@@ -369,12 +359,12 @@ func TestOperatorRewindAcrossAPromotion(t *testing.T) {
 // pending; recording at height 0 is always immediate, even over an operator
 // recorded before.
 func TestOperatorAtGenesisIsImmediate(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, b := opAddr(1), opAddr(2)
 	put := func(x common.Address, amount int64) {
-		StakingAccounts[c.n].AllStakingAccounts[x.ByteValue] = StakingAccount{
-			StakedBalance: amount, OperationalAccount: true, Address: x.ByteValue,
-		}
+		SetStakingEntryForTest(c.n, StakingEntry{Staker: x.ByteValue, Stake: amount, Operational: true})
 	}
 	put(a, big)
 	RecordOperatorCandidate(c.n, 0)
@@ -412,9 +402,11 @@ func TestOperatorFirstOneWaitsWhenOthersHoldStake(t *testing.T) {
 // A genesis account with stake but no operational staker has no operator;
 // a later candidate waits the delay.
 func TestOperatorGenesisWithoutOperatorThenACandidate(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	d, a := opAddr(4), opAddr(1)
-	StakingAccounts[c.n].AllStakingAccounts[d.ByteValue] = StakingAccount{StakedBalance: 3 * big, Address: d.ByteValue}
+	SetStakingEntryForTest(c.n, StakingEntry{Staker: d.ByteValue, Stake: 3 * big})
 	RecordOperatorCandidate(c.n, 0)
 	c.wantStored(noOp, noOp, 0)
 	c.block(100, c.stake(a, big, true))
@@ -466,6 +458,8 @@ func TestOperatorDepartedRestakesThenCandidateChangeRestarts(t *testing.T) {
 
 // M-2: promotion catches up when the state is several blocks past due.
 func TestOperatorPromotionCatchesUp(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	c := newOpChain(t)
 	a, b := opAddr(1), opAddr(2)
 	c.block(40, c.stake(a, big, true))
@@ -481,7 +475,7 @@ func TestOperatorPromotionCatchesUp(t *testing.T) {
 // and keeps StakeChangedAt.
 func TestOperatorFieldsAbsentInAnOldEncoding(t *testing.T) {
 	at := StakingAccountsType{
-		AllStakingAccounts: map[[common.AddressLength]byte]StakingAccount{opAddr(1).ByteValue: {StakedBalance: 5, Address: opAddr(1).ByteValue}},
+		AllStakingAccounts: map[[common.AddressLength]byte]legacyStakingAccount{opAddr(1).ByteValue: {StakingAccount: StakingAccount{StakedBalance: 5, Address: opAddr(1).ByteValue}}},
 		StakeChangedAt:     7,
 		Operator:           opAddr(1).ByteValue,
 		PendingOperator:    opAddr(2).ByteValue,

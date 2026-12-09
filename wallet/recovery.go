@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,14 +14,62 @@ import (
 const recoverySecretDomain = "qwid-recovery-secret"
 
 // ErrNoRecoveryPhrase is what RecoverySecret returns for a wallet without a
-// recovery phrase. It is the ONLY derivation failure that lets an account open
+// phrase or a file recovery root. It is the ONLY derivation failure that lets an account open
 // without a recovery commitment (OpeningCommitments): any other one, the
 // unset ChainTag above all, stops the opening.
 var ErrNoRecoveryPhrase = errors.New("wallet has no recovery phrase: recovery secrets cannot be derived")
 
+// EnableFileRecovery adds an independent encrypted root to a phrase-less wallet.
+// Persist it before using the wallet to register a commitment.
+func (w *Wallet) EnableFileRecovery() error {
+	m := w.lock()
+	m.Lock()
+	defer m.Unlock()
+	if len(w.EncryptedMnemonic) > 0 || len(w.seed) > 0 {
+		return fmt.Errorf("wallet already has a recovery phrase")
+	}
+	if len(w.EncryptedRecoveryRoot) > 0 {
+		return fmt.Errorf("wallet already has a file recovery root")
+	}
+	root := make([]byte, 32)
+	defer ZeroBytes(root)
+	if _, err := rand.Read(root); err != nil {
+		return err
+	}
+	enc, err := w.encrypt(root)
+	if err == nil {
+		w.EncryptedRecoveryRoot = enc
+	}
+	return err
+}
+
+func (w *Wallet) HasRecoveryMaterial() bool {
+	return w.HasSeed() || len(w.EncryptedRecoveryRoot) > 0
+}
+
+func (w *Wallet) fileRecoveryRoot() ([]byte, error) {
+	root, err := w.decrypt(w.EncryptedRecoveryRoot)
+	if err != nil || len(root) != 32 {
+		ZeroBytes(root)
+		return nil, fmt.Errorf("cannot read the wallet recovery root")
+	}
+	return root, nil
+}
+
+func (w *Wallet) reencryptRecoveryRoot(key []byte) ([]byte, error) {
+	if len(w.EncryptedRecoveryRoot) == 0 {
+		return nil, nil
+	}
+	root, err := w.fileRecoveryRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer ZeroBytes(root)
+	return w.encryptWithKey(key, root)
+}
+
 // RecoverySecret is S_n, the n-th one-time recovery secret of this identity
-// (CLAUDE.md "Recovery commitment"). It is derived from the BIP39 seed and
-// never stored: the phrase is its only backup. There is deliberately no
+// (CLAUDE.md "Recovery commitment"). It is derived from the BIP39 seed or the encrypted file recovery root. There is deliberately no
 // fallback to a secret key - breaking a signature scheme can expose secret
 // keys, and S must survive exactly that.
 //
@@ -34,7 +83,16 @@ func (w *Wallet) RecoverySecret(n uint32) ([]byte, error) {
 	m := w.lock()
 	m.RLock()
 	defer m.RUnlock()
-	if len(w.seed) == 0 {
+	material := w.seed
+	if len(w.EncryptedRecoveryRoot) > 0 {
+		root, err := w.fileRecoveryRoot()
+		if err != nil {
+			return nil, err
+		}
+		defer ZeroBytes(root)
+		material = root
+	}
+	if len(material) == 0 {
 		return nil, ErrNoRecoveryPhrase
 	}
 	tag, err := common.ChainTag()
@@ -43,7 +101,7 @@ func (w *Wallet) RecoverySecret(n uint32) ([]byte, error) {
 	}
 	b := common.BytesToLenAndBytes([]byte(recoverySecretDomain))
 	b = append(b, tag[:]...)
-	b = append(b, common.BytesToLenAndBytes(w.seed)...)
+	b = append(b, common.BytesToLenAndBytes(material)...)
 	b = append(b, w.MainAddress.GetBytes()...)
 	b = binary.BigEndian.AppendUint32(b, n)
 	h, err := common.CalcHashToByte(b)
@@ -82,7 +140,7 @@ func (w *Wallet) FindRecoveryIndex(c common.Address, limit uint32) (uint32, erro
 // (Account2 while the primary is paused, Account1 otherwise), which signs the
 // opening itself; partner, the other identity key's id, which with key makes
 // the wallet's address (common.ProvesIdentity) and becomes the spare in force;
-// and recovery, C_0 (nil only for a wallet without a phrase). The caller turns
+// and recovery, C_0 (nil only for a wallet without recovery material). The caller turns
 // partner and recovery into the transaction's Recipient and OptData with
 // transactionsDefinition.CommitmentRegistration. For an identity that is
 // already open the same shape is a commitment change, whose key must be
@@ -257,13 +315,14 @@ func (w *Wallet) SignWithAddressKey(msg []byte, schemes []string, primaryPaused 
 			}
 			var signer oqs.Signature
 			ierr := signer.Init(name, secret)
-			ZeroBytes(secret)
 			if ierr != nil {
+				ZeroBytes(secret)
 				signer.Clean()
 				continue
 			}
 			s, serr := signer.Sign(msg)
 			signer.Clean()
+			ZeroBytes(secret)
 			return name, a.PublicKey.GetBytes(), s, serr
 		}
 	}

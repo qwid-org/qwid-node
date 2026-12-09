@@ -11,6 +11,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -35,15 +36,15 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 	JsonResponse(w, map[string]interface{}{"tokens": tokens})
 }
 
-// tokenDecimalsFunc returns a DEX token's decimals from the node's registered
+// tokenDisplayFunc returns a DEX token's decimals and symbol from the node's registered
 // token list (LTKN). Token amounts are scaled by them, never by the coin's 8
 // decimals. A variable so tests can stand in for the node.
-var tokenDecimalsFunc = func(token common.Address) (uint8, error) {
+var tokenDisplayFunc = func(token common.Address) (uint8, string, error) {
 	reply := clientrpc.Call(SignMessage([]byte("LTKN")))
 	if bytes.Equal(reply, []byte("Timeout")) {
-		return 0, fmt.Errorf("the node did not answer the token list request")
+		return 0, "", fmt.Errorf("the node did not answer the token list request")
 	}
-	return transactionsDefinition.TokenDecimalsFromLTKN(reply, token)
+	return transactionsDefinition.TokenDisplayFromLTKN(reply, token)
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {
@@ -66,26 +67,37 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 
 	m := []byte("ADEX")
 	m = append(m, coinAddr.GetBytes()...)
+	sess := GetSession(r.Context())
+	if sess != nil && sess.Wallet != nil {
+		m = append(m, sess.Wallet.MainAddress.GetBytes()...)
+	}
 	reply := clientrpc.Call(SignMessage(m))
 
 	// Token amounts are shown in the token's own decimals; when they are
 	// unknown (unregistered token, no node answer) no token amount is shown
 	// rather than one at the wrong scale.
-	decimals, decErr := tokenDecimalsFunc(coinAddr)
+	decimals, symbol, decErr := tokenDisplayFunc(coinAddr)
 
 	poolInfo := map[string]interface{}{}
-	if len(reply) > 8 {
-		dexAcc := account.DexAccount{}
-		if err := dexAcc.Unmarshal(reply); err == nil {
-			if decErr == nil {
-				poolInfo["tokenPool"] = account.Int64toFloat64ByDecimals(dexAcc.TokenPool, decimals)
-			}
-			poolInfo["coinPool"] = account.Int64toFloat64(dexAcc.CoinPool)
+	dexAcc, decodeErr := account.DecodeDexView(reply)
+	if decodeErr != nil {
+		JsonError(w, "DEX pool unavailable", http.StatusBadGateway)
+		return
+	}
+	{
+		if decErr == nil {
+			poolInfo["tokenPool"] = account.Int64toFloat64ByDecimals(dexAcc.TokenPool, decimals)
 		}
+		poolInfo["coinPool"] = account.Int64toFloat64(dexAcc.CoinPool)
 	}
 
-	holdings := map[string]interface{}{}
-	sess := GetSession(r.Context())
+	holdings := map[string]interface{}{"shares": fmt.Sprint(dexAcc.ProviderShares), "shareCoin": account.Int64toFloat64(dexAcc.ProviderCoin), "providerShares": fmt.Sprint(dexAcc.ProviderShares), "totalShares": fmt.Sprint(dexAcc.TotalShares), "providerCoin": account.Int64toFloat64(dexAcc.ProviderCoin)}
+	if decErr == nil {
+		holdings["providerToken"] = account.Int64toFloat64ByDecimals(dexAcc.ProviderToken, decimals)
+		holdings["shareToken"] = holdings["providerToken"]
+		holdings["shareLine"] = keyactions.PoolShareLine(dexAcc.ProviderShares, dexAcc.TotalShares, dexAcc.ProviderCoin, dexAcc.ProviderToken, symbol, decimals)
+	}
+
 	if decErr == nil && sess != nil && sess.Wallet != nil {
 		wl := sess.Wallet
 		m = []byte("GTBL")
@@ -103,6 +115,7 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]interface{}{
+		"addLiquidityNote": keyactions.AddLiquidityNote, "firstDepositNote": keyactions.FirstDepositNote,
 		"pool":     poolInfo,
 		"holdings": holdings,
 	}
@@ -167,7 +180,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	decimals, err := tokenDecimalsFunc(coinAddr)
+	decimals, _, err := tokenDisplayFunc(coinAddr)
 	if err != nil {
 		JsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 		return
@@ -282,11 +295,12 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		TokenAddress         string  `json:"tokenAddress"`
-		Operation            string  `json:"operation"`
-		TokenAmount          float64 `json:"tokenAmount"`
-		QwdAmount            float64 `json:"qwdAmount"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
+		TokenAddress         string      `json:"tokenAddress"`
+		Operation            string      `json:"operation"`
+		Shares               json.Number `json:"shares"`
+		TokenAmount          float64     `json:"tokenAmount"`
+		QwdAmount            float64     `json:"qwdAmount"`
+		UsePrimaryEncryption bool        `json:"usePrimaryEncryption"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -305,34 +319,47 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	switch req.Operation {
 	case "addLiquidity":
 		operation = 2
-	case "withdrawToken":
+	case "withdrawShares":
 		operation = 5
-	case "withdrawQWD":
-		operation = 6
+
 	default:
 		JsonError(w, "Invalid operation", http.StatusBadRequest)
 		return
 	}
 
-	qwdAm, err := common.CoinToBaseUnitsChecked(req.QwdAmount)
-	if err != nil {
-		JsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
-		JsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
-		return
-	}
-	// The token amount is in the token's own decimals, not the coin's.
-	decimals, err := tokenDecimalsFunc(coinAddr)
-	if err != nil {
-		JsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	tokenAm, err := common.ToBaseUnitsChecked(req.TokenAmount, decimals)
-	if err != nil {
-		JsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
-		return
+	var qwdAm, tokenAm int64
+	if operation == 5 {
+		tokenAm, err = req.Shares.Int64()
+		if err != nil || tokenAm <= 0 || req.QwdAmount != 0 || req.TokenAmount != 0 {
+			JsonError(w, "Enter a positive whole number of shares to withdraw", http.StatusBadRequest)
+			return
+		}
+	} else {
+		qwdAm, err = common.CoinToBaseUnitsChecked(req.QwdAmount)
+		if err != nil {
+			JsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
+			JsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
+			return
+		}
+		// The token amount is in the token's own decimals, not the coin's.
+		decimals, _, err := tokenDisplayFunc(coinAddr)
+		if err != nil {
+			JsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		tokenAm, err = common.ToBaseUnitsChecked(req.TokenAmount, decimals)
+		if err != nil {
+			JsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		if tokenAm <= 0 || qwdAm <= 0 {
+			JsonError(w, "Both deposit amounts must be positive", http.StatusBadRequest)
+			return
+		}
 	}
 
 	sender := common.Address{}

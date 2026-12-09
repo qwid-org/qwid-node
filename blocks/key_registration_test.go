@@ -174,6 +174,8 @@ func TestProofOfPossessionIgnoresPause(t *testing.T) {
 }
 
 func TestVouchedRegistrationIsFeeOnly(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner := primaryOnlyStageBKey(t) // no spare cover: only key registrations
 	fund(owner.addr)
 	x := secondaryKey(t)
@@ -190,18 +192,18 @@ func TestVouchedRegistrationIsFeeOnly(t *testing.T) {
 		{Address: owner.addr.ByteValue, Balance: 1_000_000_000, TransactionDelay: 60480},
 		{Address: owner.addr.ByteValue, Balance: 1_000_000_000, MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{testAddress(0x01).ByteValue}},
 	} {
-		if got := transactionsDefinition.HeldPoolOf(tx, acc, true); got != transactionsDefinition.HeldNone {
+		if got := transactionsDefinition.HeldPoolOf(tx, acc); got != transactionsDefinition.HeldNone {
 			t.Fatalf("a vouched registration would be held (pool %d)", got)
 		}
-		if hold := transactionsDefinition.RequiredHoldFee(tx, acc, true); hold != 0 {
+		if hold := transactionsDefinition.RequiredHoldFee(tx, acc); hold != 0 {
 			t.Fatalf("a vouched registration owes a hold fee of %d", hold)
 		}
 	}
 
 	// Applied, it costs the fee and moves nothing.
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.TransactionDelay = 60480
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	t.Cleanup(func() { transactionsPool.PoolTxEscrow.Clear() })
 	heldBefore := transactionsPool.PoolTxEscrow.NumberOfTransactions()
 	before := balanceOf(t, owner.addr)
@@ -212,7 +214,7 @@ func TestVouchedRegistrationIsFeeOnly(t *testing.T) {
 	if got := balanceOf(t, owner.addr); got != before-fee {
 		t.Fatalf("balance %d after a vouched registration, want %d (fee only)", got, before-fee)
 	}
-	if _, ok := account.GetAccountByAddressBytes(common.KeyRegisterAddress.GetBytes()); ok {
+	if account.AccountStored(common.KeyRegisterAddress.ByteValue) {
 		t.Fatal("a vouched registration created an account at the key-register address")
 	}
 	if transactionsPool.PoolTxEscrow.NumberOfTransactions() != heldBefore {
@@ -231,7 +233,7 @@ func TestBlockRegisteringOneKeyTwiceIsRefused(t *testing.T) {
 		t.Fatal("each registration alone must verify against the parent")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, first, second)...), last, nil, true); err == nil ||
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, first, second)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 		!strings.Contains(err.Error(), "an earlier transaction") {
 		t.Fatalf("a block registering one key in two transactions was not refused for it: %v", err)
 	}
@@ -239,7 +241,7 @@ func TestBlockRegisteringOneKeyTwiceIsRefused(t *testing.T) {
 	if len(kept) != 1 || kept[0].Hash != first.Hash {
 		t.Fatalf("the producer filter kept %d registrations of one key, want the first only", len(kept))
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, first.Hash), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, first.Hash), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a block registering the key once was refused: %v", err)
 	}
 }
@@ -258,7 +260,7 @@ func TestTwoOpeningsOfOneKeyInABlockAreRefused(t *testing.T) {
 		t.Fatal("each opening alone must verify against the parent")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, owners, forged)...), last, nil, true); err == nil ||
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, owners, forged)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 		!strings.Contains(err.Error(), "an earlier transaction") {
 		t.Fatalf("a block with two openings of one key was not refused for it: %v", err)
 	}
@@ -289,7 +291,7 @@ func TestCommitmentChangeIsNoRegistration(t *testing.T) {
 		t.Fatal("a commitment change counts as a registration of its key")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, change(1), change(2))...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, change(1), change(2))...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("two commitment changes were refused as registrations of one key: %v", err)
 	}
 }
@@ -303,16 +305,16 @@ func TestCommittedSpareAndVouchedOfOneKeyInABlock(t *testing.T) {
 	owner := primaryOnlyStageBKey(t)
 	fund(owner.addr)
 	spare := secondaryKey(t)
-	acc := account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc := account.GetAccount(owner.addr.ByteValue, 0)
 	acc.SpareCommit = spare.addr.ByteValue
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	pure := pureRegistration(t, owner.addr, enclosed(t, spare, owner.addr, false), spare, false)
 	vouched := vouch(t, owner, spare, false)
 	if !verifyNow(pure) || !verifyNow(vouched) {
 		t.Fatal("setup: each registration alone must verify against the parent")
 	}
 	last := parentAt(t, common.GetHeight())
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, pure, vouched)...), last, nil, true); err == nil ||
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, pure, vouched)...), last, nil, true, NoAttestationSettlement(last)); err == nil ||
 		!strings.Contains(err.Error(), "an earlier transaction") {
 		t.Fatalf("a block registering the committed spare twice was not refused for it: %v", err)
 	}
@@ -333,7 +335,7 @@ func TestCommittedSpareAndVouchedOfOneKeyInABlock(t *testing.T) {
 	if pooledNow(vouched) {
 		t.Fatal("the vouched duplicate stayed pooled after the pure registration applied")
 	}
-	if got := pubkeys.VoucherSlots(spare.addr.GetBytes()); got != pubkeys.NotVoidable {
+	if got := mustRead(pubkeys.VoucherSlots(spare.addr.GetBytes())); got != pubkeys.NotVoidable {
 		t.Fatalf("the committed spare registered with slots %d, want never voidable", got)
 	}
 }

@@ -23,9 +23,7 @@ import (
 // reason instead of silence.
 
 func initTestAccountsRPC() {
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts = make(map[[common.AddressLength]byte]account.Account)
-	account.AccountsRWMutex.Unlock()
+	account.ResetStateForTest()
 }
 
 func rpcAddress(marker byte) common.Address {
@@ -50,9 +48,9 @@ func TestSubmissionFromEscrowAccountIsRefused(t *testing.T) {
 	initTestAccountsRPC()
 
 	sender := rpcAddress(1)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000, TransactionDelay: 20,
-	}
+	})
 
 	err := rejectUnacceptableTransactions([]transactionsDefinition.Transaction{deployment(sender)})
 	if err == nil {
@@ -69,9 +67,9 @@ func TestSubmissionFromMultiSignAccountIsRefused(t *testing.T) {
 	initTestAccountsRPC()
 
 	sender := rpcAddress(2)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000, MultiSignNumber: 2,
-	}
+	})
 
 	if err := rejectUnacceptableTransactions([]transactionsDefinition.Transaction{deployment(sender)}); err == nil {
 		t.Fatal("a deployment from a multi-signature account was accepted for submission")
@@ -84,9 +82,9 @@ func TestOrdinarySubmissionsAreAccepted(t *testing.T) {
 	initTestAccountsRPC()
 
 	sender := rpcAddress(3)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000,
-	}
+	})
 
 	transfer := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{Sender: sender},
@@ -108,12 +106,12 @@ func TestOneBadTransactionRefusesTheWholeBatch(t *testing.T) {
 
 	good := rpcAddress(5)
 	bad := rpcAddress(6)
-	account.Accounts.AllAccounts[good.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: good.ByteValue, Balance: 1_000,
-	}
-	account.Accounts.AllAccounts[bad.ByteValue] = account.Account{
+	})
+	account.SetAccountForTest(account.Account{
 		Address: bad.ByteValue, Balance: 1_000, TransactionDelay: 20,
-	}
+	})
 
 	txs := []transactionsDefinition.Transaction{deployment(good), deployment(bad)}
 	if err := rejectUnacceptableTransactions(txs); err == nil {
@@ -129,9 +127,9 @@ func TestRefusalMessageNamesTheReason(t *testing.T) {
 	initTestAccountsRPC()
 
 	sender := rpcAddress(7)
-	account.Accounts.AllAccounts[sender.ByteValue] = account.Account{
+	account.SetAccountForTest(account.Account{
 		Address: sender.ByteValue, Balance: 1_000, TransactionDelay: 20,
-	}
+	})
 
 	err := rejectUnacceptableTransactions([]transactionsDefinition.Transaction{deployment(sender)})
 	if err == nil {

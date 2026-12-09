@@ -59,13 +59,15 @@ func TestVerifyRequiresALockSchedule(t *testing.T) {
 
 // The block check applies the rule itself, as the apply pass does.
 func TestBlockCheckRefusesALockWithoutSchedule(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
 	initTestAccounts()
 	initTestStaking()
 	amount := 10 * common.MinStakingUser
 	payer := testAddress(0xA2)
-	account.Accounts.AllAccounts[payer.ByteValue] = account.Account{Address: payer.ByteValue, Balance: amount + 1_000_000}
+	account.SetAccountForTest(account.Account{Address: payer.ByteValue, Balance: amount + 1_000_000})
 	blk := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: 100}}}
 	for i, release := range []int64{0, account.MinLockRelease(amount) - 1} {
 		tx := transferTx(t, payer, payer, amount, common.EmptyHash(), byte(i+2))
@@ -83,11 +85,11 @@ func TestBlockCheckRefusesALockWithoutSchedule(t *testing.T) {
 
 func lockOf(t *testing.T, owner common.Address, i int) (common.Address, byte) {
 	t.Helper()
-	sa := account.GetStakingAccountByAddressBytes(owner.GetBytes(), 1)
-	if len(sa.LockSender) <= i || len(sa.LockSlots) <= i {
-		t.Fatalf("%s has %d lock records, want more than %d", owner.GetHex(), len(sa.LockSender), i)
+	sa := account.GetStakingEntry(1, owner.ByteValue)
+	if len(sa.Locks) <= i {
+		t.Fatalf("%s has %d lock records, want more than %d", owner.GetHex(), len(sa.Locks), i)
 	}
-	return sa.LockSender[i], sa.LockSlots[i]
+	return common.Address{ByteValue: sa.Locks[i].Sender}, sa.Locks[i].Slots
 }
 
 // The mask is the slot of the transaction's signature together with what its
@@ -95,6 +97,8 @@ func lockOf(t *testing.T, owner common.Address, i int) (common.Address, byte) {
 // ProcessBlockPubKey reads it); a third-party lock into an address with no
 // staking entry records its payer.
 func TestLocksRecordSenderAndSignatureSlots(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	v := registeredStageBKey(t)
 	initTestStaking()
@@ -146,6 +150,8 @@ func TestLocksRecordSenderAndSignatureSlots(t *testing.T) {
 
 // A genesis lock (height 0) belongs to the staker itself and carries mask 0.
 func TestGenesisTransactionLockBelongsToTheStaker(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	v := registeredStageBKey(t)
 	initTestStaking()
@@ -160,7 +166,7 @@ func TestGenesisTransactionLockBelongsToTheStaker(t *testing.T) {
 	if sender, slots := lockOf(t, staker, 0); sender.ByteValue != staker.ByteValue || slots != pubkeys.NotVoidable {
 		t.Fatalf("genesis lock recorded %s / %d, want the staker / 0", sender.GetHex(), slots)
 	}
-	sa := account.GetStakingAccountByAddressBytes(staker.GetBytes(), 1)
+	sa := account.GetStakingEntry(1, staker.ByteValue)
 	if got := sa.OwnStake(0); got != amount {
 		t.Fatalf("OwnStake of a genesis lock = %d, want %d", got, amount)
 	}
@@ -168,17 +174,20 @@ func TestGenesisTransactionLockBelongsToTheStaker(t *testing.T) {
 
 // The state root commits to each lock's sender and mask.
 func TestStateRootCoversLockRecords(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withBalanceTestDB(t)
+	InitStateDB()
 	initTestAccounts()
 	initTestStaking()
 	owner, payer := testAddress(0xA7), testAddress(0xA8)
-	if err := account.StakeLockedFor(owner.GetBytes(), 1000, 5, 1, 1, 1000, 1000, payer, pubkeys.Slot1); err != nil {
+	if err := account.StakeLockedFor(owner.ByteValue, payer.ByteValue, 1, 1000, 1000, 1000, 5, 1, pubkeys.Slot1); err != nil {
 		t.Fatal(err)
 	}
 	root := func() common.Hash {
 		t.Helper()
-		h, err := ComputeStateRoot(5)
+		h, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,11 +195,9 @@ func TestStateRootCoversLockRecords(t *testing.T) {
 	}
 	base := root()
 	set := func(sender common.Address, slots byte) {
-		account.StakingRWMutex.Lock()
-		sa := account.StakingAccounts[1].AllStakingAccounts[owner.ByteValue]
-		sa.LockSender[0], sa.LockSlots[0] = sender, slots
-		account.StakingAccounts[1].AllStakingAccounts[owner.ByteValue] = sa
-		account.StakingRWMutex.Unlock()
+		e := account.GetStakingEntry(1, owner.ByteValue)
+		e.Locks[0].Sender, e.Locks[0].Slots = sender.ByteValue, slots
+		account.SetStakingEntryForTest(1, e)
 	}
 	set(payer, pubkeys.Slot2)
 	if root() == base {

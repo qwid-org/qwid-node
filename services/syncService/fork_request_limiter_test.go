@@ -6,13 +6,13 @@ import "testing"
 // fork-resolution request's slot - that starved fork recovery forever.
 func TestForkHeaderRequestHasItsOwnLimiter(t *testing.T) {
 	addr := [4]byte{198, 51, 100, 77}
-	if !allowHeaderRequest(addr) {
+	if _, ok := allowHeaderRequest(addr); !ok {
 		t.Fatal("first routine request refused")
 	}
-	if !allowForkHeaderRequest(addr, 100) {
+	if _, ok := allowForkHeaderRequest(addr, 100); !ok {
 		t.Fatal("the fork request was refused because a routine request was just sent")
 	}
-	if allowForkHeaderRequest(addr, 100) {
+	if _, ok := allowForkHeaderRequest(addr, 100); ok {
 		t.Fatal("fork requests are not rate-limited at all")
 	}
 }
@@ -55,14 +55,14 @@ func TestTakeHeaderRequestReportsForkRequests(t *testing.T) {
 func TestForkWalkBackIsNotThrottled(t *testing.T) {
 	addr := [4]byte{198, 51, 100, 79}
 	for _, from := range []int64{99, 78, 57, 36} {
-		if !allowForkHeaderRequest(addr, from) {
+		if _, ok := allowForkHeaderRequest(addr, from); !ok {
 			t.Fatalf("walk-back step from %d refused", from)
 		}
 	}
-	if allowForkHeaderRequest(addr, 36) {
+	if _, ok := allowForkHeaderRequest(addr, 36); ok {
 		t.Fatal("a repeated request was not limited")
 	}
-	if allowForkHeaderRequest(addr, 99) {
+	if _, ok := allowForkHeaderRequest(addr, 99); ok {
 		t.Fatal("a shallower request was not limited")
 	}
 }

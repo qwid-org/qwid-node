@@ -20,7 +20,7 @@ func TestRPCClientReadsRefusedOffNetwork(t *testing.T) {
 	}{77}, common.StatDBPrefix)
 	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000}
 	moved := fmt.Errorf("%w (test)", clientrpc.ErrNodeOnAnotherNetwork)
-	replies := map[string][]byte{"STAT": st, "DETS": append([]byte("AC"), acc.Marshal()...)}
+	replies := map[string][]byte{"STAT": st, "DETS": append([]byte("AC"), acc.ReplyBytes()...)}
 
 	// Refused before the call: nothing is even asked.
 	f := &fakeCall{replies: replies}

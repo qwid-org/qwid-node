@@ -33,28 +33,9 @@ func switchDB(t *testing.T) {
 	InitStateDB()
 	initNativeAccountsBlocks()
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 }
 
 // storeNative stores the accounts, staking and DEX snapshots of h.
-func storeNative(t *testing.T, h int64) {
-	t.Helper()
-	for _, store := range []func(int64) error{account.StoreAccounts, account.StoreStakingAccounts, account.StoreDexAccounts} {
-		if err := store(h); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// loadNative loads the accounts, staking and DEX snapshots of h.
-func loadNative(t *testing.T, h int64) {
-	t.Helper()
-	for _, load := range []func(int64) error{account.LoadAccounts, account.LoadStakingAccounts, account.LoadDexAccounts} {
-		if err := load(h); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
 
 // evmKeys is every stored E* and SC key with its value.
 func evmKeys(t *testing.T) map[string]string {
@@ -102,13 +83,13 @@ func lockedEVMRoot(t *testing.T) common.Hash {
 	return r
 }
 
-// replaceFatal makes EVMStateFatal record its message instead of stopping.
+// replaceFatal makes StateFatal record its message instead of stopping.
 func replaceFatal(t *testing.T) *[]string {
 	t.Helper()
 	msgs := &[]string{}
-	saved := EVMStateFatal
-	EVMStateFatal = func(msg string) { *msgs = append(*msgs, msg) }
-	t.Cleanup(func() { EVMStateFatal = saved })
+	saved := StateFatal
+	StateFatal = func(msg string) { *msgs = append(*msgs, msg) }
+	t.Cleanup(func() { StateFatal = saved })
 	return msgs
 }
 
@@ -162,6 +143,8 @@ type switchChain struct {
 }
 
 func newSwitchChain(t *testing.T) *switchChain {
+	defer account.TakeWriterForTest()()
+
 	t.Helper()
 	logger.InitLogger()
 	opA := registeredStageBKey(t) // opens the test database
@@ -174,9 +157,8 @@ func newSwitchChain(t *testing.T) *switchChain {
 	withFreshHeldPools(t)
 	initTestAccounts()
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	setBalance(x.addr, 1_000_000_000_000)
-	if err := account.Stake(opA.addr.GetBytes(), common.MinStakingForNode, 40, 1, 1, true); err != nil {
+	if err := account.Stake(opA.addr.ByteValue, 1, common.MinStakingForNode, 40, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	applyOperatorChanges(40)
@@ -186,22 +168,25 @@ func newSwitchChain(t *testing.T) *switchChain {
 
 func (c *switchChain) sealParent(t *testing.T) {
 	t.Helper()
-	staked, rewarded := GetSupplyInStakedAccounts()
+	c.sealParentAt(t, common.GetCurrentTimeStampInSecond()-600)
+}
+
+func (c *switchChain) sealParentAt(t *testing.T, timestamp int64) {
+	t.Helper()
+	totals := account.Totals()
 	grand := parentAt(t, c.p-2)
-	grand.BaseBlock.Supply = GetSupplyInAccounts() + staked + rewarded
-	grand.BaseBlock.BaseHeader.Difficulty = 1
-	grand.BaseBlock.BlockTimeStamp = common.GetCurrentTimeStampInSecond() - 600
+	grand.BaseBlock.Supply = totals.Balances + totals.Staked + totals.Rewards
+	grand.BaseBlock.BaseHeader.Difficulty = common.MinDifficulty
+	grand.BaseBlock.BlockTimeStamp = timestamp
 	grand.BaseBlock.RandMix = common.GetHashFromBytes([]byte(strings.Repeat("m", 32)))
 	grand.BaseBlock.PriceOracleData, grand.BaseBlock.RandOracleData = []byte{}, []byte{}
 	var err error
 	if grand.BlockHash, err = grand.CalcBlockHash(); err != nil {
 		t.Fatal(err)
 	}
-	if err := grand.StoreBlock(); err != nil {
-		t.Fatal(err)
-	}
-	storeNative(t, c.p-2)
-	if err := PersistEVMState(c.p - 2); err != nil {
+	storeWithAnchors(t, &grand)
+
+	if err := PersistState(c.p - 2); err != nil {
 		t.Fatal(err)
 	}
 	c.parent = grand
@@ -249,13 +234,18 @@ func TestStateRootEVMSectionIsTheTreeRoot(t *testing.T) {
 	a := testAddress(0x51)
 	setBalance(a, 77)
 	expected := func(evmRoot common.Hash) common.Hash {
-		var native recordingHash
-		writeNativeSections(rootWriter{h: &native}, 5)
+		native, err := State.NativeRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
 		h, err := blake2b.New256(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.Write(native.Bytes())
+		h.Write(common.GetByteInt64(6))
+		h.Write([]byte("native"))
+		h.Write(common.GetByteInt64(32))
+		h.Write(native[:])
 		h.Write(common.GetByteInt64(3))
 		h.Write([]byte("evm"))
 		h.Write(common.GetByteInt64(32))
@@ -284,10 +274,11 @@ func TestStateRootEVMSectionIsTheTreeRoot(t *testing.T) {
 }
 
 func TestExistenceRule(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
 	var precompile common.Address
 	precompile.ByteValue[common.AddressLength-2] = 0x01 // 0x...0100, the price oracle
 	fresh := testAddress(0x5A)
@@ -310,8 +301,8 @@ func TestExistenceRule(t *testing.T) {
 	if after := lockedEVMRoot(t); after != before {
 		t.Fatalf("a CALL to a precompile or a fresh address changed the EVM root: %x -> %x", before, after)
 	}
-	storeNative(t, 11)
-	if err := PersistEVMState(11); err != nil {
+
+	if err := PersistState(11); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range []common.Address{precompile, fresh} {
@@ -324,8 +315,8 @@ func TestExistenceRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeNative(t, 12)
-	if err := PersistEVMState(12); err != nil {
+
+	if err := PersistState(12); err != nil {
 		t.Fatal(err)
 	}
 	StateMutex.Lock()
@@ -349,8 +340,8 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	State.SetNonce(a, 1)
 	State.ResetTransient()
 	StateMutex.Unlock()
-	storeNative(t, 3)
-	if err := PersistEVMState(3); err != nil {
+
+	if err := PersistState(3); err != nil {
 		t.Fatal(err)
 	}
 	sc, err := database.MainDB.Get(stateCommitKey(3))
@@ -365,7 +356,7 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	State.SetNonce(a, 2)
 	State.ResetTransient()
 	StateMutex.Unlock()
-	storeNative(t, 4)
+
 	snapshot := evmKeys(t)
 	hookRan := false
 	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
@@ -377,13 +368,13 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	msgs := replaceFatal(t)
-	PersistEVMStateOrDie(4)
+	PersistStateOrDie(4)
 	restore()
 	if !hookRan {
 		t.Fatal("the fault hook never ran: the persist wrote no tagged batch")
 	}
 	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "4") {
-		t.Fatalf("a failed persist reached EVMStateFatal with %q, want one message naming height 4", *msgs)
+		t.Fatalf("a failed persist reached StateFatal with %q, want one message naming height 4", *msgs)
 	}
 	if stored(t, stateCommitKey(4)) {
 		t.Fatal("SC+4 exists after a failed persist")
@@ -400,24 +391,29 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 }
 
 func TestRewindOrder(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	sender := evmTestSender(t)
 	initTestStaking()
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
-	storeNative(t, 2)
-	if err := PersistEVMState(2); err != nil {
+
+	if err := PersistState(2); err != nil {
 		t.Fatal(err)
 	}
 
 	// A refusal comes before the native loads and touches nothing.
-	beforeAcc := account.Accounts.Marshal()
-	if err := CanRewindEVMState(5); err == nil {
+	beforeAcc := account.AccountsSnapshotBytesForTest()
+	if err := CanRewindState(5); err == nil {
 		t.Fatal("a rewind to a height without SC was not refused")
 	}
-	if !bytes.Equal(account.Accounts.Marshal(), beforeAcc) {
+	if !bytes.Equal(account.AccountsSnapshotBytesForTest(), beforeAcc) {
 		t.Fatal("a refused rewind check changed the accounts")
 	}
 
+	want := map[[common.AddressLength]byte]int64{}
+	for _, acc := range account.AllAccountsForTest() {
+		want[acc.Address] = acc.Balance
+	}
 	// Block 3: its last transaction moves value through the EVM and leaves
 	// its journal behind.
 	fresh := testAddress(0x5B)
@@ -433,18 +429,15 @@ func TestRewindOrder(t *testing.T) {
 	}
 
 	// The rewind: native state of 2 loaded, then the EVM state.
-	loadNative(t, 2)
-	want := map[[common.AddressLength]byte]int64{}
-	for k, acc := range account.Accounts.AllAccounts {
-		want[k] = acc.Balance
-	}
-	if err := CanRewindEVMState(2); err != nil {
+
+	if err := CanRewindState(2); err != nil {
 		t.Fatal(err)
 	}
-	if err := RewindEVMState(2); err != nil {
+	if err := RewindState(2); err != nil {
 		t.Fatal(err)
 	}
-	for k, acc := range account.Accounts.AllAccounts {
+	for _, acc := range account.AllAccountsForTest() {
+		k := acc.Address
 		if acc.Balance != want[k] {
 			t.Fatalf("the rewind changed the loaded balance of %x: %d -> %d (a transaction journal was replayed)", k, want[k], acc.Balance)
 		}
@@ -562,7 +555,7 @@ func TestInitStateDBNeedsADatabase(t *testing.T) {
 	msgs := replaceFatal(t)
 	InitStateDB()
 	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "no database") {
-		t.Fatalf("InitStateDB without a database: %q, want EVMStateFatal", *msgs)
+		t.Fatalf("InitStateDB without a database: %q, want StateFatal", *msgs)
 	}
 }
 

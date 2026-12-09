@@ -25,6 +25,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
 	serverrpc "github.com/qwid-org/qwid-node/rpc/server"
 	nonceService "github.com/qwid-org/qwid-node/services/nonceService"
@@ -32,32 +33,6 @@ import (
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/tcpip"
 )
-
-// shutdownLockWait bounds how long a shutdown store waits for the block lock.
-const shutdownLockWait = 3 * time.Second
-
-// lockBlocksForShutdown takes common.BlockMutex for a shutdown store, but only
-// if it becomes free quickly. The lock matters because Store*(-1) writes the
-// live state under common.GetHeight(): running it while a block is being applied
-// would persist a half-applied state as that height's snapshot, and the node
-// would then reject every following block on the supply invariant. Waiting for
-// it unconditionally is just as wrong - a sync batch holds the lock for its
-// whole run, so Ctrl-C would appear to hang. Skipping the store is safe: every
-// applied block already wrote its own snapshot.
-func lockBlocksForShutdown(what string) bool {
-	deadline := time.Now().Add(shutdownLockWait)
-	for {
-		if common.BlockMutex.TryLock() {
-			return true
-		}
-		if time.Now().After(deadline) {
-			logger.GetLogger().Println("a block is still being applied - skipping the shutdown store of",
-				what, "; the snapshot of the last applied block stands")
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
 
 func main() {
 	var err error
@@ -71,6 +46,14 @@ func main() {
 	}
 	logger.InitLogger()
 	defer logger.CloseLogger()
+	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
+	// pin, before anything else. The known answers checked are those of the
+	// schemes in force at the tip (installTipSchemes) and of every scheme a
+	// block or a rewind installs - the compiled defaults only without a
+	// chain (genesis below); a scheme only verified (a peer's key, a vote) is
+	// never checked (ruling R12). Any known-answer failure stops the node.
+	oqs.RequireLibraryVersion()
+	oqs.StopProcessOnKnownAnswerFailure()
 	// The net/http/pprof import registers its handlers on the default mux.
 	// Loopback-only, and opt-in with -pprof (S10-01): left always on, any
 	// local user - or a DNS-rebinding page in the operator's browser - could
@@ -107,88 +90,6 @@ func main() {
 
 	// Load accounts
 	logger.GetLogger().Println("Loading accounts...")
-	err = account.LoadAccounts(-1)
-	if err != nil {
-		// A brand-new database starts from EMPTY state. It used to be seeded
-		// with this node's wallet address - a zero-balance account plus a
-		// zero staking entry in every delegated account - but that is
-		// consensus state: ComputeStateRoot hashes every entry, zero or not,
-		// so each node's state after genesis depended on its own wallet and
-		// a second node rejected block 1 ("state root does not match").
-		account.Accounts = account.AccountsType{AllAccounts: map[[20]byte]account.Account{}}
-		err = account.StoreAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to store accounts:", err)
-		}
-
-		// Initialize DEX accounts
-		logger.GetLogger().Println("Initializing DEX accounts...")
-		allDexAccounts := map[[20]byte]account.DexAccount{}
-		account.DexAccounts = account.DexAccountsType{AllDexAccounts: allDexAccounts}
-		err = account.StoreDexAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to store DEX accounts:", err)
-		}
-
-		// Initialize staking accounts
-		logger.GetLogger().Println("Setting up staking accounts...")
-		for i := 1; i < 256; i++ {
-			account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[20]byte]account.StakingAccount{}}
-		}
-		err = account.StoreStakingAccounts(0)
-		if err != nil {
-			logger.GetLogger().Fatal("Failed to store staking accounts:", err)
-		}
-	}
-
-	// Load accounts
-	logger.GetLogger().Println("Loading accounts...")
-	err = account.LoadAccounts(-1)
-	if err != nil {
-		logger.GetLogger().Fatal("Failed to load accounts:", err)
-	}
-	defer func() {
-		common.IsSyncing.Store(true)
-		logger.GetLogger().Println("Storing accounts...")
-		if !lockBlocksForShutdown("accounts") {
-			return
-		}
-		defer common.BlockMutex.Unlock()
-		account.StoreAccounts(-1)
-	}()
-
-	// Load DEX accounts
-	logger.GetLogger().Println("Loading DEX accounts...")
-	err = account.LoadDexAccounts(-1)
-	if err != nil {
-		logger.GetLogger().Fatal("Failed to load DEX accounts:", err)
-	}
-	defer func() {
-		common.IsSyncing.Store(true)
-		logger.GetLogger().Println("Storing DEX accounts...")
-		if !lockBlocksForShutdown("DEX accounts") {
-			return
-		}
-		defer common.BlockMutex.Unlock()
-		account.StoreDexAccounts(-1)
-	}()
-
-	// Load staking accounts
-	logger.GetLogger().Println("Loading staking accounts...")
-	err = account.LoadStakingAccounts(-1)
-	if err != nil {
-		logger.GetLogger().Fatal("Failed to load staking accounts:", err)
-	}
-	defer func() {
-		common.IsSyncing.Store(true)
-		logger.GetLogger().Println("Storing staking accounts...")
-		if !lockBlocksForShutdown("staking accounts") {
-			return
-		}
-		defer common.BlockMutex.Unlock()
-		account.StoreStakingAccounts(-1)
-	}()
-
 	// Initialize state database
 	logger.GetLogger().Println("Initializing state database...")
 	blocks.InitStateDB()
@@ -213,6 +114,8 @@ func main() {
 	if common.GetHeight() < 0 {
 		// Initialize genesis block
 		logger.GetLogger().Println("Initializing genesis block with processing transactions...")
+		// No chain yet: the genesis runs the compiled defaults.
+		oqs.RequireKnownAnswers(oqs.DefaultSchemes()...)
 		genesis.InitGenesis(true)
 	}
 
@@ -257,10 +160,27 @@ func main() {
 	logger.GetLogger().Println("Initializing nonce service...")
 	nonceService.InitNonceService()
 	go nonceService.StartSubscribingNonceMsgSelf()
-	go nonceService.StartSubscribingNonceMsg(tcpip.MyIP)
-
-	go transactionServices.StartSubscribingTransactionMsg(tcpip.MyIP)
-	go syncServices.StartSubscribingSyncMsg(tcpip.MyIP)
+	// Final review I-2: the self-nonce link is the production trigger; a
+	// lost reconnect notification must not leave it down until restart.
+	// Every 15 s the supervisor starts the same subscription again while no
+	// link and no lifecycle exist. Stopped when main returns (this defer
+	// runs before the shutdown stores registered above).
+	selfLinkTicker := time.NewTicker(tcpip.SelfNonceSuperviseInterval)
+	selfLinkDone := make(chan struct{})
+	defer func() {
+		close(selfLinkDone)
+		selfLinkTicker.Stop()
+	}()
+	go tcpip.SuperviseSelfNonceLink(selfLinkTicker.C, selfLinkDone, func() {
+		go nonceService.StartSubscribingNonceMsgSelf()
+	})
+	// Stage 3B: no dials to tcpip.MyIP on the nonce, transaction and sync
+	// topics. Handshake v2 refuses this node's own key on every topic but
+	// the self-nonce one (ErrHandshakeSelf), and broadcasts skip our own
+	// address. What used to come back over the own nonce-topic dial - the
+	// block this node produces, which only the `bl` handler applies - now
+	// travels to this node over the self-nonce link (services.BroadcastBlock,
+	// ruling R18).
 
 	time.Sleep(time.Second)
 
@@ -291,8 +211,7 @@ func main() {
 	go tcpip.LookUpForNewPeersToConnect(tcpip.ChanPeer)
 	topic := [2]byte{}
 	ip := [4]byte{}
-	lastReconnect := make(map[[6]byte]time.Time)
-	reconnectCooldown := 10 * time.Second
+	reconnects := newReconnectGate(10 * time.Second)
 
 	logger.GetLogger().Println("Entering main loop...")
 QF:
@@ -304,11 +223,10 @@ QF:
 			copy(ip[:], topicip[2:])
 			var key [6]byte
 			copy(key[:], topicip[:6])
-			if time.Since(lastReconnect[key]) < reconnectCooldown {
+			if !reconnects.allow(key, time.Now()) {
 				logger.GetLogger().Printf("Reconnect cooldown for %c%c %v, skipping", topic[0], topic[1], ip)
 				continue
 			}
-			lastReconnect[key] = time.Now()
 			if topic[0] == 'T' {
 				go transactionServices.StartSubscribingTransactionMsg(ip)
 			}
@@ -383,10 +301,8 @@ func warnIfNotOperator() {
 		return
 	}
 	next := common.GetHeight() + 1
-	account.StakingRWMutex.RLock()
-	op, ok := account.OperatorOfLocked(n, next)
-	pending, from, hasPending := account.PendingOperatorOfLocked(n)
-	account.StakingRWMutex.RUnlock()
+	op, ok := account.OperatorOf(n, next)
+	pending, from, hasPending := account.PendingOperatorOf(n)
 	if msg := operatorMismatch(n, w.MainAddress.ByteValue, op, ok, common.GetHeight()); msg != "" {
 		logger.GetLogger().Println(msg)
 	}
@@ -538,9 +454,10 @@ func (d *dialer) connectToPeer(ip [4]byte) {
 // arrive — so once every connection drops, nothing reconnects on its own and the
 // command-line peers are the only route back.
 //
-// The self-connection does not count. It is present on the sync topic even on a
-// node that is completely alone, and counting it made this check answer "we are
-// connected" while the only chain data reaching us was our own.
+// There is no self-connection on the sync topic any more (stage 3B: the
+// handshake refuses this node's own key there); CountPeersOnTopic skips our
+// own addresses all the same, so a stray one could never make a node that is
+// alone answer "we are connected".
 func needsBootstrap() bool {
 	return tcpip.GetPeersCount() == 0 || tcpip.CountPeersOnTopic(tcpip.SyncTopic) == 0
 }

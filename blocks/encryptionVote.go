@@ -113,9 +113,98 @@ func parentSlotConfig(parent Block, primary bool) (oqs.ConfigEnc, error) {
 // decode to the same config (GOV-01, audit 2026-12-04).
 var errAliasedEncryption = errors.New("encryption config differs from the parent's in its bytes but not in its value")
 
-// checkEncryptionChangeShape validates one header slot against the parent's
-// config and reports whether it proposes a change. Nothing here reads the
-// node's own config or sync mode.
+// errVariableLengthScheme: a replacement by a scheme outside
+// oqs.FixedLengthSignatureSchemes (stage 3E section 5). Such a scheme has no
+// exact signature length, so its signatures would have more than one encoding;
+// only fixed-length schemes are ever in force.
+var errVariableLengthScheme = errors.New("not a fixed-length signature scheme")
+
+// errPrimaryHandshakeBound: a primary replacement by a scheme whose public
+// key, or key and signature, do not fit one P2P handshake frame (stage 3E
+// section 8a): every honest pair of nodes would refuse each other's
+// handshake.
+var errPrimaryHandshakeBound = errors.New("does not fit the P2P handshake as the primary scheme")
+
+// errUsedKeyLength: a replacement by a scheme whose public-key length is the
+// replaced scheme's, the other slot's or that of a scheme the chain retired
+// (stage 3E section 8b, E3). A key's slot and scheme are told by its length
+// (common.PubKeyInSlots), so a length in use, or once in use, would let a key
+// of one scheme pass for a key of another.
+var errUsedKeyLength = errors.New("public-key length already used on this chain")
+
+// ErrSpareReplacementSpaced: a replacement of the spare within
+// SchemeChangeSpacingBlocks after the previous scheme change of any slot
+// (stage 3E section 7, KEYS-10).
+var ErrSpareReplacementSpaced = errors.New("spare replacement too soon after the previous scheme change")
+
+// PrimaryHandshakeBoundRefusal applies the two handshake bounds to a primary
+// scheme of public-key length pub and signature length sig: the one rule for
+// a voted primary (checkEncryptionChangeShape) and the genesis default
+// (genesis.genesisSchemesRefusal, ruling R10).
+func PrimaryHandshakeBoundRefusal(name string, pub, sig int) error {
+	if pub > common.MaxPrimaryPubKeyHandshakeBytes {
+		return fmt.Errorf("scheme %q: %w: a public key of %d bytes, at most %d",
+			name, errPrimaryHandshakeBound, pub, common.MaxPrimaryPubKeyHandshakeBytes)
+	}
+	if pub+sig > common.MaxPrimarySchemeHandshakeBytes {
+		return fmt.Errorf("scheme %q: %w: a public key and signature of %d bytes, at most %d",
+			name, errPrimaryHandshakeBound, pub+sig, common.MaxPrimarySchemeHandshakeBytes)
+	}
+	return nil
+}
+
+// usedKeyLengthRefusal refuses next when its public-key length equals the
+// replaced scheme's (cur), the other slot's or that of any scheme retired as
+// of block asOf. A scheme unknown to liboqs is refused all the same: its
+// length cannot be told apart (every retired name passed VerifyEncConfig,
+// so this build knows it). A failed read of the retired schemes is a local
+// fault (the StorageError panic).
+func usedKeyLengthRefusal(next, cur, other string, asOf int64) error {
+	refuse := func(role, name string) error {
+		return fmt.Errorf("replacement scheme %q: %w: it has the public-key length of %s %q", next, errUsedKeyLength, role, name)
+	}
+	if sameKeyLength(next, cur) {
+		return refuse("the replaced scheme", cur)
+	}
+	if sameKeyLength(next, other) {
+		return refuse("the other slot's scheme", other)
+	}
+	retired, err := pubkeys.RetiredSchemeNamesAsOf(asOf)
+	transactionsDefinition.RaiseRegistryFault(err)
+	if err != nil {
+		return err
+	}
+	for _, name := range retired {
+		if sameKeyLength(next, name) {
+			return refuse("the retired scheme", name)
+		}
+	}
+	return nil
+}
+
+// spareReplacementSpacingRefusal refuses a spare replacement at height h
+// within SchemeChangeSpacingBlocks after the latest scheme change of any
+// slot up to the parent (pubkeys.LastSchemeChangeAsOf(h-1); none, 0, spaces
+// nothing). A failed read of the PC record is a local fault.
+func spareReplacementSpacingRefusal(h int64) error {
+	c, err := pubkeys.LastSchemeChangeAsOf(h - 1)
+	transactionsDefinition.RaiseRegistryFault(err)
+	if err != nil {
+		return err
+	}
+	if c > 0 && h-c < common.SchemeChangeSpacingBlocks {
+		return fmt.Errorf("%w: the last change was at block %d, a spare replacement is possible from block %d",
+			ErrSpareReplacementSpaced, c, c+common.SchemeChangeSpacingBlocks)
+	}
+	return nil
+}
+
+// checkEncryptionChangeShape validates one header slot of the block at
+// height against the parent's config and reports whether it proposes a
+// change. Nothing here reads the node's own config or sync mode; the key
+// registry's scheme records (PS, PC) are read as of the parent, a failed
+// read being a local fault (the StorageError panic, under GuardLocalFault or
+// block application's recover).
 //
 // A slot either repeats the parent's bytes exactly or changes the decoded
 // config. Bytes that differ but decode to the same config (another non-zero
@@ -124,7 +213,7 @@ var errAliasedEncryption = errors.New("encryption config differs from the parent
 // ProcessBlockEncryption compares raw bytes and took them for a scheme change
 // - flushing every node's pool and resetting every operator's standing scheme
 // vote, so one producer could suppress scheme governance (GOV-01).
-func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool) (bool, error) {
+func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool, height int64) (bool, error) {
 	parentBytes := parent.GetHeader().Encryption1
 	if !primary {
 		parentBytes = parent.GetHeader().Encryption2
@@ -160,17 +249,43 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool) (bo
 		return false, fmt.Errorf("both slots cannot hold %q", next.SigName)
 	}
 	if next.SigName != cur.SigName {
+		// Only a fixed-length scheme is voted in (stage 3E section 5),
+		// whatever else the replacement is: judged first, so the refusal is
+		// the same at every site.
+		if !oqs.IsFixedLengthSignatureScheme(next.SigName) {
+			return false, fmt.Errorf("replacement scheme %q: %w", next.SigName, errVariableLengthScheme)
+		}
+		// Only slot 1 travels in the P2P handshake (stage 3E section 8a).
+		if primary {
+			pub, perr := oqs.PubKeyLength(next.SigName)
+			sig, serr := oqs.SignatureLengthOf(next.SigName)
+			if perr != nil || serr != nil {
+				return false, fmt.Errorf("replacement scheme %q: unknown lengths: %v %v", next.SigName, perr, serr)
+			}
+			if err := PrimaryHandshakeBoundRefusal(next.SigName, pub, sig); err != nil {
+				return false, fmt.Errorf("replacement %w", err)
+			}
+		}
 		// A key's slot is told by its length (common.PubKeyInSlots, GOV-04):
 		// a scheme of the other slot's key length would leave one slot's keys
-		// unregistrable. A rule from genesis, which refuses such defaults.
-		if sameKeyLength(next.SigName, other.SigName) {
-			return false, fmt.Errorf("replacement scheme %q has the public-key length of %q in the other slot", next.SigName, other.SigName)
+		// unregistrable - a rule from genesis, which refuses such defaults.
+		// The replaced scheme's and every retired scheme's length are refused
+		// too (stage 3E section 8b): a key of the old scheme would pass for
+		// one of the new (A -> B -> A' included).
+		if err := usedKeyLengthRefusal(next.SigName, cur.SigName, other.SigName, height-1); err != nil {
+			return false, err
 		}
 		if !cur.IsPaused {
 			return false, fmt.Errorf("pause %q before replacing it with %q", cur.SigName, next.SigName)
 		}
 		if !next.IsPaused {
 			return false, fmt.Errorf("replacement scheme %q has to start paused", next.SigName)
+		}
+		// Only a replacement of the spare is spaced (stage 3E section 7).
+		if !primary {
+			if err := spareReplacementSpacingRefusal(height); err != nil {
+				return false, err
+			}
 		}
 	}
 	return true, nil
@@ -236,7 +351,7 @@ func checkEncryptionSlotChanges(newBlock, lastBlock Block) ([2]bool, error) {
 		if !primary {
 			slot = newBlock.GetHeader().Encryption2
 		}
-		c, err := checkEncryptionChangeShape(slot, lastBlock, primary)
+		c, err := checkEncryptionChangeShape(slot, lastBlock, primary, newBlock.GetHeader().Height)
 		if err != nil {
 			return changed, fmt.Errorf("encryption %d: %w", i+1, err)
 		}
@@ -320,22 +435,26 @@ func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, tot
 // not void.
 func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, bool, int) bool {
 	return func(op common.Address, primary bool, keyLen int) bool {
-		return pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+		has, err := pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+		// A failed read decides no quorum: a local fault (AUD5-3A-2).
+		transactionsDefinition.RaiseRegistryFault(err)
+		return err == nil && has
 	}
 }
 
 // checkSchemeChangeKeyQuorums runs the stake quorums of a scheme change: an
 // un-pause (checkUnpauseKeyQuorum) and a spare replacement
-// (checkSpareReplacementKeyQuorum), against the parent's staking state.
-func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, height int64) error {
-	total := account.GetStakedInEligibleDelegatedAccounts(height)
+// (checkSpareReplacementKeyQuorum), against view, the parent's staking state
+// for the changing block's height.
+func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, view *account.DelegatedView) error {
+	total := view.EligibleStake()
 	parentHeight := parent.GetHeader().Height
 	if err := checkUnpauseKeyQuorum(want, parent, primary, total,
-		stakeAndOperatorOfDelegated(height), operatorHasKeyAsOf(parentHeight)); err != nil {
+		stakeAndOperatorOfDelegated(view), operatorHasKeyAsOf(parentHeight)); err != nil {
 		return err
 	}
 	return checkSpareReplacementKeyQuorum(want, parent, primary, total,
-		stakeAndOperatorOfDelegated(height), operatorHasKeySurvivingSpareBreak(parentHeight, height))
+		stakeAndOperatorOfDelegated(view), operatorHasKeySurvivingSpareBreak(parentHeight, view.Height()))
 }
 
 // checkUnpauseKeyQuorum: un-pausing a scheme makes it the one every following
@@ -377,20 +496,17 @@ func checkUnpauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
 }
 
 // stakeAndOperatorOfDelegated counts only delegated accounts that can vote in
-// the block at height, like the total it is weighed against
+// the view's block, like the total it is weighed against
 // (GetStakedInEligibleDelegatedAccounts), each with its operator for that
 // block (account.OperatorAt, stage 2C): the whole account's stake, even when
 // the operator itself holds none. An account without an operator cannot vote
 // and counts 0.
-func stakeAndOperatorOfDelegated(height int64) func(id int) (int64, common.Address) {
+func stakeAndOperatorOfDelegated(view *account.DelegatedView) func(id int) (int64, common.Address) {
 	return func(id int) (int64, common.Address) {
-		var a common.Address
-		if !account.IsEligibleDelegatedAccount(id, height) {
-			return 0, a
+		if !view.IsEligible(id) {
+			return 0, common.Address{}
 		}
-		_, staked, op := account.GetStakedInDelegatedAccount(id, height)
-		_ = a.Init(op.Address[:])
-		return staked, a
+		return view.Total(id), view.Operator(id)
 	}
 }
 
@@ -399,18 +515,28 @@ func stakeAndOperatorOfDelegated(height int64) func(id int) (int64, common.Addre
 func operatorHasKeyAsOf(asOf int64) func(common.Address, bool, int) bool {
 	return func(op common.Address, primary bool, keyLen int) bool {
 		_, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, keyLen, asOf)
+		// A failed read decides no quorum: a local fault (AUD5-3A-2).
+		transactionsDefinition.RaiseRegistryFault(err)
 		return err == nil
 	}
 }
 
-func stakeOfDelegated(id int) int64 {
-	return account.StakedInDelegatedAccount(id)
+// stakeOfDelegated weighs a vote by the whole stake of its delegated account
+// in view (StakedInDelegatedAccount; a vote names an id in 1..255).
+func stakeOfDelegated(view *account.DelegatedView) func(id int) int64 {
+	return view.Total
 }
 
 // VerifyEncryptionVotes rejects a block whose header changes a signature
 // scheme without enough stake voting for it in the block's own proofs. It
 // must run against the parent's staking snapshot (VerifyStakeDependent).
 func VerifyEncryptionVotes(newBlock, lastBlock Block) error {
+	return verifyEncryptionVotesOn(account.LiveView(newBlock.GetHeader().Height), newBlock, lastBlock)
+}
+
+// verifyEncryptionVotesOn is VerifyEncryptionVotes on view, the parent's
+// staking state for newBlock's height.
+func verifyEncryptionVotesOn(view *account.DelegatedView, newBlock, lastBlock Block) error {
 	changed, err := checkEncryptionSlotChanges(newBlock, lastBlock)
 	if err != nil {
 		return err
@@ -432,11 +558,11 @@ func VerifyEncryptionVotes(newBlock, lastBlock Block) error {
 			return err
 		}
 		if err := encryptionChangeAuthorised(newBlock.BaseBlock.OracleProofs, lastBlock, want, primary,
-			newBlock.GetHeader().Height, account.GetStakedInEligibleDelegatedAccounts(newBlock.GetHeader().Height), decodeProof, stakeOfDelegated,
+			newBlock.GetHeader().Height, view.EligibleStake(), decodeProof, stakeOfDelegated(view),
 			func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {
 			return err
 		}
-		if err := checkSchemeChangeKeyQuorums(want, lastBlock, primary, newBlock.GetHeader().Height); err != nil {
+		if err := checkSchemeChangeKeyQuorums(want, lastBlock, primary, view); err != nil {
 			return err
 		}
 	}
@@ -459,8 +585,20 @@ var errNoChange = fmt.Errorf("no change from the parent's config")
 // be the parent's. That a block changes at most one slot
 // (checkEncryptionSlotChanges) is the caller's to keep: it adopts at most one
 // change (services.ownSchemeVotes).
-func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) error {
-	changed, err := checkEncryptionChangeShape(want, lastBlock, primary)
+//
+// A failed read of the key registry is returned wrapped in ErrLocalStorage
+// (AUD5-3A-2): the producer proposes no change on it.
+func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) (refusal error) {
+	if err := GuardLocalFault(func() {
+		refusal = encryptionChangeRefusal(proofs, lastBlock, want, primary, height, operator)
+	}); err != nil {
+		return err
+	}
+	return refusal
+}
+
+func encryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, primary bool, height int64, operator common.Address) error {
+	changed, err := checkEncryptionChangeShape(want, lastBlock, primary, height)
 	if errors.Is(err, errAliasedEncryption) {
 		// The producer's vote is the parent's config in other bytes: nothing
 		// to change, and the header must keep the parent's bytes.
@@ -476,13 +614,13 @@ func EncryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, prim
 	if err := checkPauseLeavesRegisteredKey(asBuilt, lastBlock, want, primary); err != nil {
 		return err
 	}
-	total := account.GetStakedInEligibleDelegatedAccounts(height)
+	view := account.LiveView(height)
 	if err := encryptionChangeAuthorised(proofs, lastBlock, want, primary, height,
-		total, decodeProof, stakeOfDelegated,
+		view.EligibleStake(), decodeProof, stakeOfDelegated(view),
 		func(tx *transactionsDefinition.Transaction) bool { return ProofCounts(tx, lastBlock) }); err != nil {
 		return err
 	}
-	return checkSchemeChangeKeyQuorums(want, lastBlock, primary, height)
+	return checkSchemeChangeKeyQuorums(want, lastBlock, primary, view)
 }
 
 // IsNoChange reports whether a refusal only means the vote equals the parent.

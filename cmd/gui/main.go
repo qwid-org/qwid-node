@@ -9,6 +9,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/cmd/gui/qtwidgets"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/tcpip"
@@ -24,6 +25,11 @@ func main() {
 	} else {
 		ip = "127.0.0.1"
 	}
+	// Stage 3E section 6: the version gate. The schemes the node's ENCR
+	// names are checked when its answer arrives (SetCurrentEncryptions), the
+	// compiled defaults only when no node answers; a known-answer failure
+	// leaves the process up, refusing to sign (oqs.KnownAnswerRefusal).
+	oqs.RequireLibraryVersion()
 	statistics.InitStatsManager()
 	go clientrpc.ConnectRPC(ip)
 	time.Sleep(time.Second)
@@ -41,7 +47,15 @@ func main() {
 		strconv.Itoa(int(common.NumericalDelegatedAccountAddress(common.GetDelegatedAccount()))))
 	sigName, sigName2, err := qtwidgets.SetCurrentEncryptions()
 	if err != nil {
-		widgets.QMessageBox_Information(nil, "Warning", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		if r := oqs.KnownAnswerRefusal(); r != nil {
+			widgets.QMessageBox_Information(nil, "Warning", r.Error(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		} else {
+			widgets.QMessageBox_Information(nil, "Warning", "error with retrieving current encryption", widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			// No node answer: this wallet works with the compiled defaults.
+			if kerr := oqs.CheckProvisionalSchemes(os.Stdout, oqs.DefaultSchemes()...); kerr != nil {
+				widgets.QMessageBox_Information(nil, "Warning", kerr.Error(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			}
+		}
 	}
 	// Stage 2A: the network every signature is bound to comes from the node.
 	// Without it the wallet still opens; signing is refused (and the fetch

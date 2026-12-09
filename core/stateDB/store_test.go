@@ -420,7 +420,7 @@ func mustRoot(t *testing.T, s *Store) common.Hash {
 
 func mustPersist(t *testing.T, s *Store, h int64) {
 	t.Helper()
-	if err := s.Persist(h, nil); err != nil {
+	if err := s.Persist(h, nil, nil); err != nil {
 		t.Fatalf("Persist(%d): %v", h, err)
 	}
 }

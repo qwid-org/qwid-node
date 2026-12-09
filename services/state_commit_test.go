@@ -6,6 +6,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/stretchr/testify/require"
 )
@@ -16,20 +17,13 @@ import (
 func storeLinkedChain(t *testing.T, top int64, commit func(h int64) bool) {
 	t.Helper()
 	blocks.InitStateDB()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+	account.ResetStateForTest()
+
 	addr := [common.AddressLength]byte{9, 9, 9}
 	const supply = 1_000_000_000
 	prev := common.Hash{}
 	for h := int64(0); h <= top; h++ {
-		account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-			addr: {Address: addr, Balance: supply},
-		}}
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
-		require.NoError(t, account.StoreDexAccounts(h))
+		account.SetAccountForTest(account.Account{Address: addr, Balance: supply})
 		sig, err := common.GetSignatureFromBytes(make([]byte, common.SignatureLength()), common.EmptyAddress())
 		require.NoError(t, err)
 		bl := blocks.Block{
@@ -47,7 +41,7 @@ func storeLinkedChain(t *testing.T, top int64, commit func(h int64) bool) {
 		// Stage 2D: SC is written in the EVM persist batch; a height
 		// without it was never a persist point.
 		if commit(h) {
-			require.NoError(t, blocks.PersistEVMState(h))
+			require.NoError(t, blocks.PersistState(h))
 		}
 	}
 }
@@ -70,12 +64,7 @@ func TestStartupConsistencyRequiresStateCommit(t *testing.T) {
 
 	withTempDB(t)
 	storeLinkedChain(t, 5, func(int64) bool { return true })
-	// A DEX snapshot that is not the state the height committed to (e.g. a
-	// write torn by a crash, then an older marker) is caught by the root.
-	pool := [common.AddressLength]byte{0xD, 0xE, 0x7}
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{
-		pool: {CoinPool: 5, TokenPool: 7},
-	}}
-	require.NoError(t, account.StoreDexAccounts(5))
+	// A marker from a different state must fail even when the height is present.
+	require.NoError(t, database.MainDB.Put(append(common.StateCommitDBPrefix[:], common.GetByteInt64(5)...), make([]byte, 32)))
 	require.Error(t, checkBlockConsistency(5), "DEX snapshot differs from the committed state")
 }

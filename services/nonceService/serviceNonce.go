@@ -84,6 +84,11 @@ func InitNonceService() {
 // sends no nonce (already warned about, at most once a minute).
 var errNoSigningKey = errors.New("no registered key of a live signature scheme")
 
+// errSigningKeyUnreadable: the node could not read its own key registry, so
+// it sends no nonce this round (AUD5-3A-3; logged where it arises, at most
+// once a minute, services.NoteLocalSigningFault).
+var errSigningKeyUnreadable = services.ErrSigningKeyUnreadable
+
 var lastNoSigningKeyWarning atomic.Int64
 
 func shouldWarnNoSigningKey() bool {
@@ -101,12 +106,12 @@ var errNoTipHash = errors.New("cannot read the hash of the tip block - not sendi
 var lastNoTipHashWarning atomic.Int64
 
 // shouldWarnNonceError says whether a nonce path logs err from
-// generateNonceMsg: errNoSigningKey never (it is warned where it arises, at
-// most once a minute), errNoTipHash at most once a minute - the paths try
+// generateNonceMsg: errNoSigningKey and errSigningKeyUnreadable never (they
+// are warned where they arise, at most once a minute), errNoTipHash at most once a minute - the paths try
 // about once a second - and any other error always.
 func shouldWarnNonceError(err error) bool {
 	switch err {
-	case errNoSigningKey:
+	case errNoSigningKey, errSigningKeyUnreadable:
 		return false
 	case errNoTipHash:
 		now := time.Now().Unix()
@@ -173,7 +178,13 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 	// unverifiable nonce reads as a forgery and gets this node banned, cutting
 	// it off from the chain it can still follow.
 	pubkey := common.PubKey{}
-	slot, ok := services.SigningSlot(sender, primary, w.Account1.PublicKey.GetBytes(), w.Account2.PublicKey.GetBytes())
+	slot, ok, serr := services.SigningSlotChecked(sender, primary, w.Account1.PublicKey.GetBytes(), w.Account2.PublicKey.GetBytes())
+	if serr != nil {
+		// This node's registry could not be read (AUD5-3A-3): no nonce this
+		// round, logged at most once a minute.
+		services.NoteLocalSigningFault(serr)
+		return message.TransactionsMessage{}, errSigningKeyUnreadable
+	}
 	if !ok {
 		if shouldWarnNoSigningKey() {
 			logger.GetLogger().Println("WARNING: this node holds no registered key of a live signature scheme - " +
@@ -203,7 +214,18 @@ func generateNonceMsg(topic [2]byte) (message.TransactionsMessage, error) {
 	// With the primary live, the spare signs the nonce too: a validator holding
 	// an eligible spare key counts (vote and price) only with both signatures,
 	// so breaking one scheme no longer forges its vote (blocks.ProofCounts).
-	if primary && !common.IsPaused() && ownKeyRegistered(sender, false, w.Account2.PublicKey.GetBytes()) {
+	// A registry that cannot be read sends no nonce: one without the second
+	// signature would not count where it should (AUD5-3A-3).
+	spareRegistered := false
+	if primary && !common.IsPaused() {
+		reg, rerr := ownKeyRegistered(sender, false, w.Account2.PublicKey.GetBytes())
+		if rerr != nil {
+			services.NoteLocalSigningFault(rerr)
+			return message.TransactionsMessage{}, errSigningKeyUnreadable
+		}
+		spareRegistered = reg
+	}
+	if spareRegistered {
 		if msg, merr := transactionsDefinition.NonceSecondSignatureMessage(nonceTransaction); merr == nil {
 			if sig2, serr := w.Sign(msg, false); serr == nil {
 				_ = transactionsDefinition.SetNonceSecondSignature(&nonceTransaction, sig2.GetBytes())
@@ -278,20 +300,28 @@ func canProduce() bool {
 		return false
 	}
 	operator := w.MainAddress
-	_, pkErr := pubkeys.LoadPubKeyWithPrimary(operator, true)
+	registered, ok := operatorKeyRegistered(operator)
+	if !ok {
+		return false
+	}
 	delID, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
 	if err != nil {
 		return false
 	}
-	return isEligibleProducer(operator, delID, pkErr == nil, common.GetHeight()+1)
+	return isEligibleProducer(operator, delID, registered, common.GetHeight()+1)
 }
 
 // mayEmitNonce: a node that is behind, syncing, or neither a registered,
 // staked producer nor a registered attester must not emit nonces - neither in
 // the send loop nor as a reply (S2-09). An attester's nonce is an attestation
-// (docs/SPEC_attestation_difficulty.md).
+// (docs/SPEC_attestation_difficulty.md). Nor while a fork rewind holds own
+// production (services.ProductionHeld, AUD5-3A-4): no own nonce, attestations
+// included (ruling R4).
 func mayEmitNonce() bool {
 	if common.IsBehindNetwork() || common.IsSyncing.Load() {
+		return false
+	}
+	if services.ProductionHeld(time.Now()) {
 		return false
 	}
 	return canEmit()
@@ -304,12 +334,28 @@ func canEmit() bool {
 		return false
 	}
 	operator := w.MainAddress
-	_, pkErr := pubkeys.LoadPubKeyWithPrimary(operator, true)
+	registered, ok := operatorKeyRegistered(operator)
+	if !ok {
+		return false
+	}
 	delID, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
 	if err != nil {
 		return false
 	}
-	return isEligibleEmitter(operator, delID, pkErr == nil, common.GetHeight()+1)
+	return isEligibleEmitter(operator, delID, registered, common.GetHeight()+1)
+}
+
+// operatorKeyRegistered reports whether operator has a primary key
+// registered; ok is false when the registry could not be read (AUD5-3A-3):
+// nothing is emitted this round, the fault is logged at most once a minute
+// (services.NoteLocalSigningFault), and nothing is judged.
+func operatorKeyRegistered(operator common.Address) (registered, ok bool) {
+	_, err := pubkeys.LoadPubKeyWithPrimary(operator, true)
+	if errors.Is(err, pubkeys.ErrRegistryRead) {
+		services.NoteLocalSigningFault(err)
+		return false, false
+	}
+	return err == nil, true
 }
 
 // isEligibleEmitter is the testable core of canEmit: a registered operator
@@ -337,13 +383,45 @@ const (
 // is to a node about to receive the block at height, in the current
 // (parent) staking state.
 func nonceSenderRole(n int, sender common.Address, height int64) nonceRole {
-	if account.IsTop128StakingNode(n, sender, height) {
+	view := roleView(height)
+	if view.IsTop128StakingNode(n, sender) {
 		return roleValidator
 	}
-	if common.AttestationsEnabled() && account.IsAttester(n, sender, height) {
+	if common.AttestationsEnabled() && view.IsAttester(n, sender) {
 		return roleAttester
 	}
 	return roleNone
+}
+
+// roleMemo is the staking view nonceSenderRole last judged on, with the
+// height and staking generation it was built for (stage 3E section 2,
+// DELTA-06, ruling R3: only the nonce service memoises a view). Every nonce
+// of a height is judged on it until the staking state changes.
+var roleMemo struct {
+	sync.Mutex
+	view       *account.DelegatedView
+	height     int64
+	generation uint64
+}
+
+// roleView is the live staking state's view for height, memoised on
+// (height, account.StakingGeneration()). The generation is read before and
+// after the view is built: it moves, under the staking write lock, with every
+// change of the state, so a view built while one ran is not kept.
+func roleView(height int64) *account.DelegatedView {
+	roleMemo.Lock()
+	defer roleMemo.Unlock()
+	gen := account.StakingGeneration()
+	if roleMemo.view != nil && roleMemo.height == height && roleMemo.generation == gen {
+		return roleMemo.view
+	}
+	view := account.LiveView(height)
+	if account.StakingGeneration() == gen {
+		roleMemo.view, roleMemo.height, roleMemo.generation = view, height, gen
+	} else {
+		roleMemo.view = nil
+	}
+	return view
 }
 
 func sendNonceMsg(ip [4]byte, topic [2]byte) bool {
@@ -361,6 +439,42 @@ func sendNonceMsg(ip [4]byte, topic [2]byte) bool {
 		logger.GetLogger().Println("could not send nonce message")
 		return false
 	}
+	noteOwnNonceSent()
+	return true
+}
+
+// lastAttestationSentLog is when the attestation-sent line was last logged
+// (unix nanoseconds).
+var lastAttestationSentLog atomic.Int64
+
+// noteOwnNonceSent logs, at most once a minute, that this node sent an
+// attestation - its nonce while its delegated account cannot produce at the
+// next height (Task 13 F5: an attester logged nothing).
+func noteOwnNonceSent() {
+	w := wallet.GetActiveWallet()
+	if w == nil {
+		return
+	}
+	delID, err := account.IntDelegatedAccountFromAddress(common.GetDelegatedAccount())
+	if err != nil {
+		return
+	}
+	height := common.GetHeight() + 1
+	noteAttestationSent(nonceSenderRole(delID, w.MainAddress, height), height, delID, time.Now())
+}
+
+// noteAttestationSent is noteOwnNonceSent's testable core; it reports whether
+// it logged.
+func noteAttestationSent(role nonceRole, height int64, delID int, now time.Time) bool {
+	if role != roleAttester {
+		return false
+	}
+	t := now.UnixNano()
+	last := lastAttestationSentLog.Load()
+	if t-last < int64(nonceLocalFaultLogInterval) || !lastAttestationSentLog.CompareAndSwap(last, t) {
+		return false
+	}
+	logger.GetLogger().Printf("attestation sent for height %d (delegated account %d)", height, delID)
 	return true
 }
 
@@ -492,6 +606,7 @@ func sendReply(addr [4]byte) {
 	}
 	if Send(addr, n.GetBytes()) {
 		logger.GetLogger().Println("send reply sent to", tcpip.PeerLabel(addr))
+		noteOwnNonceSent()
 	}
 }
 
@@ -525,22 +640,11 @@ func StartSubscribingNonceMsgSelf() {
 }
 
 // ownKeyRegistered reports whether own - this node's key of the given slot -
-// is registered to addr and in force.
-func ownKeyRegistered(addr common.Address, primary bool, own []byte) bool {
+// is registered to addr and in force. A registry that cannot be read is an
+// error (services.ErrSigningKeyUnreadable), never "not registered".
+func ownKeyRegistered(addr common.Address, primary bool, own []byte) (bool, error) {
 	if len(own) == 0 {
-		return false
+		return false, nil
 	}
-	addrs, err := pubkeys.LoadAddressesAsOf(addr, pubkeys.NoHeightLimit)
-	if err != nil {
-		return false
-	}
-	for _, a := range addrs {
-		if a.Primary != primary {
-			continue
-		}
-		if pk, err := pubkeys.LoadPubKey(a.GetBytes()); err == nil && bytes.Equal(pk.GetBytes(), own) {
-			return true
-		}
-	}
-	return false
+	return services.OwnKeyInForce(addr, own, primary)
 }

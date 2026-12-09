@@ -10,7 +10,10 @@ import (
 	"github.com/qwid-org/qwid-node/genesis"
 )
 
-var shippedGenesis = filepath.Join("..", "..", "genesis", "config", "genesis.json")
+// shippedGenesis is the unsigned stage-3E genesis test fixture: the shipped
+// genesis/config/genesis.json is the owner's signed testnet config and is not
+// read by the tests.
+var shippedGenesis = filepath.Join("..", "..", "genesis", "testdata", "genesis-3e.json")
 
 // Stage 2A: recoverKey takes the tag from its node; when no node answers, from
 // genesis.json, and it says which source it used.

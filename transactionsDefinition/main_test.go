@@ -2,6 +2,7 @@ package transactionsDefinition
 
 import (
 	"fmt"
+	"github.com/qwid-org/qwid-node/account"
 	"os"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 // sets from genesis. A test that needs another tag, or none, uses
 // common.SetChainTagForTest / ClearChainTagForTest, which restore this one.
 func TestMain(m *testing.M) {
+	account.UseMemStoreForTest()
 	if err := common.SetChainTag([32]byte{0x7E, 0x57, 0x7A, 0x67}); err != nil {
 		fmt.Fprintln(os.Stderr, "cannot set the test chain tag:", err)
 		os.Exit(1)

@@ -9,13 +9,7 @@ import (
 
 func accsEntry(t *testing.T, id int16, staked, rewards, locked int64) []byte {
 	t.Helper()
-	var sa account.StakingAccount
-	sa.StakedBalance = staked
-	sa.StakingRewards = rewards
-	da := common.GetDelegatedAccountAddress(id)
-	copy(sa.DelegatedAccount[:], da.GetBytes())
-	blob := append(sa.Marshal(), common.GetByteInt64(locked)...)
-	return common.BytesToLenAndBytes(blob)
+	return account.EncodePosition(account.StakingPosition{ID: int(id), Locked: locked, Entry: account.StakingEntry{Stake: staked, Rewards: rewards}})
 }
 
 // The account page used to ask the node about delegated accounts 1-4 only,
@@ -26,7 +20,10 @@ func TestStakingFromACCSCoversHighDelegatedAccounts(t *testing.T) {
 	reply = append(reply, accsEntry(t, 2, 5e8, 1e8, 0)...)
 	reply = append(reply, accsEntry(t, 200, 10e8, 3e8, 2e8)...)
 
-	stake, rewards, locks, details := stakingFromACCS(reply)
+	stake, rewards, locks, details, err := stakingFromACCS(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if stake != 15 || rewards != 4 || locks != 2 {
 		t.Fatalf("totals stake=%v rewards=%v locks=%v, want 15 4 2", stake, rewards, locks)
 	}
@@ -41,7 +38,10 @@ func TestStakingFromACCSCoversHighDelegatedAccounts(t *testing.T) {
 
 func TestStakingFromACCSToleratesBadReply(t *testing.T) {
 	for _, reply := range [][]byte{nil, []byte("Timeout"), {0, 0, 0, 5, 1}} {
-		stake, rewards, locks, details := stakingFromACCS(reply)
+		stake, rewards, locks, details, err := stakingFromACCS(reply)
+		if err == nil {
+			t.Fatal("invalid reply accepted")
+		}
 		if stake != 0 || rewards != 0 || locks != 0 || len(details) != 0 {
 			t.Fatalf("reply %q: want nothing, got %v %v %v %v", reply, stake, rewards, locks, details)
 		}

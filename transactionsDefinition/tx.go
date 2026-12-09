@@ -76,6 +76,19 @@ func (md TxData) GetPubKey() common.PubKey {
 func (md Transaction) GetLockedAmount() int64 {
 	return md.TxData.LockedAmount
 }
+// StakeReleaseID returns the delegated account paying for an unstake or
+// reward withdrawal. Other transactions require an existing native sender.
+func (tx Transaction) StakeReleaseID() int {
+	if tx.TxData.Amount >= 0 || tx.GetLockedAmount() > 0 {
+		return 0
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+	if err != nil || n <= 0 || n >= 512 {
+		return 0
+	}
+	return n % 256
+}
+
 func (md Transaction) GetReleasePerBlock() int64 {
 	return md.TxData.ReleasePerBlock
 }

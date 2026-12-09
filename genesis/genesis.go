@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
@@ -50,30 +52,26 @@ type GenesisTransactions struct {
 
 // Genesis represents the genesis file.
 type Genesis struct {
-	Timestamp               int64                 `json:"date"`
-	ChainID                 int16                 `json:"chain_id"`   // The chain id represents an unique id for this running instance.
-	Difficulty              int32                 `json:"difficulty"` // How difficult it needs to be to solve the work problem.
-	RewardRatio             float64               `json:"reward_ratio"`
-	BlockTimeInterval       float32               `json:"block_time_interval"`
-	MaxTotalSupply          int64                 `json:"max_total_supply"`
-	InitSupply              int64                 `json:"init_supply"`
-	DifficultyMultiplier    int32                 `json:"difficulty_multiplier"`
-	DifficultyChange        float32               `json:"difficulty_change"`
-	MaxGasUsage             int64                 `json:"max_gas_usage"`
-	MaxGasPrice             int64                 `json:"max_gas_price"`
-	MaxTransactionsPerBlock int16                 `json:"max_transactions_per_block"`
-	MaxTransactionInPool    int                   `json:"max_transaction_in_pool"`
-	MaxPeersConnected       int                   `json:"max_peers_connected"`
-	NumberOfHashesInBucket  int64                 `json:"number_of_hashes_in_bucket"`
-	NumberOfBlocksInBucket  int64                 `json:"number_of_blocks_in_bucket"`
-	MinStakingForNode       int64                 `json:"min_staking_for_node"`
-	MinStakingUser          int64                 `json:"min_staking_user"`
-	OraclesHeightDistance   int64                 `json:"oracles_height_distance"`
-	VotingHeightDistance    int64                 `json:"voting_height_distance"`
-	StakedBalances          []GenesisStaking      `json:"staked_balances"`
-	Transactions            []GenesisTransactions `json:"transactions"`
-	Signature               string                `json:"signature"`
-	OperatorPubKey          string                `json:"operator_pub_key"`
+	Timestamp              int64                 `json:"date"`
+	ChainID                int16                 `json:"chain_id"`   // The chain id represents an unique id for this running instance.
+	Difficulty             int32                 `json:"difficulty"` // How difficult it needs to be to solve the work problem.
+	RewardRatio            float64               `json:"reward_ratio"`
+	BlockTimeInterval      int64                 `json:"block_time_interval"`
+	MaxTotalSupply         int64                 `json:"max_total_supply"`
+	InitSupply             int64                 `json:"init_supply"`
+	MaxGasUsage            int64                 `json:"max_gas_usage"`
+	MaxGasPrice            int64                 `json:"max_gas_price"`
+	MaxPeersConnected      int                   `json:"max_peers_connected"`
+	NumberOfHashesInBucket int64                 `json:"number_of_hashes_in_bucket"`
+	NumberOfBlocksInBucket int64                 `json:"number_of_blocks_in_bucket"`
+	MinStakingForNode      int64                 `json:"min_staking_for_node"`
+	MinStakingUser         int64                 `json:"min_staking_user"`
+	OraclesHeightDistance  int64                 `json:"oracles_height_distance"`
+	VotingHeightDistance   int64                 `json:"voting_height_distance"`
+	StakedBalances         []GenesisStaking      `json:"staked_balances"`
+	Transactions           []GenesisTransactions `json:"transactions"`
+	Signature              string                `json:"signature"`
+	OperatorPubKey         string                `json:"operator_pub_key"`
 	// The operator's second key. Required (stage 2B): the operator's
 	// identity is IdentityAddress of the ids of operator_pub_key and this key.
 	// omitempty only keeps the digest of configs without it (the pinned test
@@ -88,30 +86,84 @@ type Genesis struct {
 	// absent attestation_slots leaves attestations off.
 	AttestationSlots            int64 `json:"attestation_slots,omitempty"`
 	AttestationProducerPerMille int64 `json:"attestation_producer_per_mille,omitempty"`
-	AttestationBonusDenominator int64 `json:"attestation_bonus_denominator,omitempty"`
 	MinStakingForAttester       int64 `json:"min_staking_for_attester,omitempty"`
 }
 
+// genesisDigestKind is the domain of GenesisConfigDigest (v2: with the
+// binary's protocol constants, stage 3E section 11).
+const genesisDigestKind = "QWID-genesis-v2"
+
 // GenesisConfigDigest hashes the whole genesis configuration - consensus
 // parameters, staking allocation, genesis transactions - except the header
-// signature, which signs over this digest (S9-01). It is stored as the
-// genesis block's StateRoot, so it enters the genesis BlockHash that peers
-// compare in the hi handshake (GB): a node started from a different
-// genesis.json has a different chain identity and is refused, instead of
-// syncing and then forking on the first block the two configs judge apart.
-// Genesis has no parent state to commit to, so the field is free at height 0
-// (VerifyStateRoot skips it).
+// signature, which signs over this digest (S9-01), together with the
+// binary's protocol constants (stage 3E section 11, DOCS-03):
+//
+//	H( LB("QWID-genesis-v2") || H(canonical JSON, signature blanked) || ProtocolConstantsDigest )
+//
+// so it covers the config AND the compiled consensus values: two builds that
+// judge blocks differently give two digests, two ChainTags, two networks. It
+// is stored as the genesis block's StateRoot, so it enters the genesis
+// BlockHash that peers compare in the hi handshake (GB): a node started from
+// a different genesis.json - or another build - has a different chain
+// identity and is refused, instead of syncing and then forking on the first
+// block the two judge apart. Genesis has no parent state to commit to, so the
+// field is free at height 0 (VerifyStateRoot skips it).
 func GenesisConfigDigest(g Genesis) (common.Hash, error) {
 	g.Signature = ""
 	b, err := json.Marshal(g)
 	if err != nil {
 		return common.Hash{}, err
 	}
-	h, err := common.CalcHashToByte(b)
+	configHash, err := common.CalcHashToByte(b)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	pd := ProtocolConstantsDigest()
+	pre := common.BytesToLenAndBytes([]byte(genesisDigestKind))
+	pre = append(pre, configHash...)
+	pre = append(pre, pd[:]...)
+	h, err := common.CalcHashToByte(pre)
 	if err != nil {
 		return common.Hash{}, err
 	}
 	return common.GetHashFromBytes(h), nil
+}
+
+// ErrRemovedGenesisField: a genesis config carries a field stage 3E removed.
+var ErrRemovedGenesisField = errors.New("genesis config carries a removed field")
+
+// removedGenesisFields are the genesis.json keys stage 3E removed (rollout
+// table, ruling R1): the difficulty controller's constants and the block and
+// pool sizes are compiled (sections 4 and 11), the attestation bonus is
+// stake-weighted (section 1). A config still carrying one is refused rather
+// than read with the value silently ignored.
+var removedGenesisFields = []struct{ key, why string }{
+	{"difficulty_multiplier", "the difficulty controller's constants are compiled"},
+	{"difficulty_change", "the difficulty controller's constants are compiled"},
+	{"max_transactions_per_block", "the block size is a compiled protocol constant (5000)"},
+	{"max_transaction_in_pool", "the pool size is a compiled protocol constant (50000)"},
+	{"attestation_bonus_denominator", "the attestation bonus is stake-weighted"},
+}
+
+// DecodeConfig decodes a genesis.json as every reader of one does (the
+// node's Load, ChainTagFromFile, genesisTool): a config carrying a removed
+// field is refused, naming it.
+func DecodeConfig(content []byte) (Genesis, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(content, &keys); err != nil {
+		return Genesis{}, err
+	}
+	for _, f := range removedGenesisFields {
+		if _, ok := keys[f.key]; ok {
+			return Genesis{}, fmt.Errorf("%w: %q is no longer a genesis field (%s); remove it and sign the "+
+				"config again (docs/genesis-procedure.md)", ErrRemovedGenesisField, f.key, f.why)
+		}
+	}
+	var g Genesis
+	if err := json.Unmarshal(content, &g); err != nil {
+		return Genesis{}, err
+	}
+	return g, nil
 }
 
 // genesisIdentity is an identity genesis registers keys for. Its address is
@@ -149,11 +201,21 @@ func genesisSigName(primary bool) string {
 }
 
 // genesisSchemesRefusal says why genesis cannot start on these two schemes
-// (nil when it can): a key's slot is told by its length
+// (nil when it can): each must be a fixed-length scheme
+// (oqs.FixedLengthSignatureSchemes, stage 3E section 5), the primary must fit
+// the P2P handshake (blocks.PrimaryHandshakeBoundRefusal, ruling R10), and a key's slot is
+// told by its length
 // (common.PubKeyInSlots), so the two slots never run schemes of one
 // public-key length - slot 2 would be unregistrable. Scheme replacements keep
 // the rule (blocks.checkEncryptionChangeShape).
 func genesisSchemesRefusal(sigName, sigName2 string) error {
+	// Only fixed-length schemes are ever in force (stage 3E section 5): one
+	// signature length, so one encoding per signature.
+	for _, s := range []struct{ slot, name string }{{"primary", sigName}, {"secondary", sigName2}} {
+		if !oqs.IsFixedLengthSignatureScheme(s.name) {
+			return fmt.Errorf("genesis %s scheme %q is not a fixed-length signature scheme", s.slot, s.name)
+		}
+	}
 	l1, err := oqs.PubKeyLength(sigName)
 	if err != nil {
 		return fmt.Errorf("genesis primary scheme %q: %w", sigName, err)
@@ -164,6 +226,15 @@ func genesisSchemesRefusal(sigName, sigName2 string) error {
 	}
 	if l1 == l2 {
 		return fmt.Errorf("genesis schemes %q and %q have one public-key length (%d): the slots must differ in it", sigName, sigName2, l1)
+	}
+	// The primary key and its signature travel in the P2P handshake: the
+	// bounds a voted primary obeys hold for the default too (ruling R10).
+	sig1, err := oqs.SignatureLengthOf(sigName)
+	if err != nil {
+		return fmt.Errorf("genesis primary scheme %q: %w", sigName, err)
+	}
+	if err := blocks.PrimaryHandshakeBoundRefusal(sigName, l1, sig1); err != nil {
+		return fmt.Errorf("genesis primary %w", err)
 	}
 	return nil
 }
@@ -326,26 +397,6 @@ func deriveGenesisIdentities(g Genesis) (genesisIdentity, map[int]genesisIdentit
 	return op, stakers, nil
 }
 
-// genesisStakingAccount is the staking entry genesis writes for allocation
-// stkTx of addr in delegated account delAddr: its lock slot (0/0 without a
-// lock) belongs to the staker itself, mask 0 - never voided (stage 2C).
-func genesisStakingAccount(stkTx GenesisStaking, addr, delAddr [common.AddressLength]byte, timestamp int64, details map[int64][]account.StakingDetail) account.StakingAccount {
-	return account.StakingAccount{
-		StakedBalance:      stkTx.Amount,
-		StakingRewards:     0,
-		DelegatedAccount:   delAddr,
-		Address:            addr,
-		OperationalAccount: stkTx.OperationalAccount,
-		OperationalSince:   timestamp,
-		LockedInitBlock:    []int64{0},
-		LockedAmount:       []int64{stkTx.LockedAmount},
-		ReleasePerBlock:    []int64{stkTx.ReleasedPerBlock},
-		LockSender:         []common.Address{{ByteValue: addr}},
-		LockSlots:          []byte{0},
-		StakingDetails:     details,
-	}
-}
-
 // initGenesisOperators sets each delegated account's operator to the
 // candidate of the genesis staking allocation (stage 2C), from height 0,
 // nothing pending; none when no operational staker holds stake in it. A
@@ -366,6 +417,29 @@ func isDexAccountHex(acc string) bool {
 	}
 	a, err := common.BytesToAddress(b)
 	return err == nil && a.ByteValue == common.GetDexAccountAddress().ByteValue
+}
+
+// validateGenesisStakePositions checks the same address and delegated id used
+// as the staking key, before allocating supply or registering identities.
+func validateGenesisStakePositions(g Genesis) error {
+	type position struct {
+		addr [common.AddressLength]byte
+		id   int16
+	}
+	seen := make(map[position]int, len(g.StakedBalances))
+	for i, allocation := range g.StakedBalances {
+		addr, err := hex.DecodeString(allocation.Account)
+		if err != nil {
+			return fmt.Errorf("staked_balances[%d]: invalid account: %w", i, err)
+		}
+		key := position{id: allocation.DelegatedAccount}
+		copy(key.addr[:], addr)
+		if previous, ok := seen[key]; ok {
+			return fmt.Errorf("staked_balances[%d] duplicates staked_balances[%d] for account %x in delegated account %d", i, previous, key.addr, key.id)
+		}
+		seen[key] = i
+	}
+	return nil
 }
 
 // validateGenesisLocks refuses a genesis allocation or transaction whose
@@ -412,6 +486,9 @@ func registerGenesisIdentity(id genesisIdentity) error {
 }
 
 func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
+	if err := validateGenesisStakePositions(genesis); err != nil {
+		logger.GetLogger().Fatal("genesis: ", err)
+	}
 	initSupplyWithoutStaked := common.InitSupply
 	for _, balance := range genesis.StakedBalances {
 		initSupplyWithoutStaked -= balance.Amount
@@ -424,10 +501,7 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		logger.GetLogger().Fatalf("genesis: %v", err)
 	}
 	addressOp1 := op.address
-	accDel1 := account.Accounts.AllAccounts[addressOp1.ByteValue]
-	accDel1.Balance = initSupplyWithoutStaked
-	accDel1.Address = addressOp1.ByteValue
-	account.Accounts.AllAccounts[addressOp1.ByteValue] = accDel1
+	account.SetBalance(addressOp1.ByteValue, initSupplyWithoutStaked)
 
 	walletNonce := int64(0)
 	blockTransactionsHashesBytes := [][]byte{}
@@ -454,30 +528,16 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 		}
 		addrb := [common.AddressLength]byte{}
 		copy(addrb[:], ab)
-		delAddrb := [common.AddressLength]byte{}
-		firstDel := common.GetDelegatedAccountAddress(stkTx.DelegatedAccount)
-		copy(delAddrb[:], firstDel.GetBytes())
-		sd := account.StakingDetail{
-			Amount:      stkTx.Amount,
-			Reward:      0,
-			LastUpdated: genesis.Timestamp,
-		}
-		sds := map[int64][]account.StakingDetail{}
-		sds[0] = []account.StakingDetail{sd}
-		as := genesisStakingAccount(stkTx, addrb, delAddrb, genesis.Timestamp, sds)
 		if id, ok := stakers[i]; ok {
 			if err := registerGenesisIdentity(id); err != nil {
 				logger.GetLogger().Fatalf("genesis: %v", err)
 			}
 		}
-		account.StakingAccounts[stkTx.DelegatedAccount].AllStakingAccounts[addrb] = as
-		account.StakingAccounts[stkTx.DelegatedAccount].StakeChangedAt = genesis.Timestamp
+		if err := account.SetGenesisStake(addrb, int(stkTx.DelegatedAccount), stkTx.Amount, stkTx.LockedAmount, stkTx.ReleasedPerBlock, genesis.Timestamp, stkTx.OperationalAccount); err != nil {
+			logger.GetLogger().Fatalf("genesis: %v", err)
+		}
 	}
 	initGenesisOperators()
-	err = account.StoreStakingAccounts(0)
-	if err != nil {
-		logger.GetLogger().Fatalln("cannot store staking accounts")
-	}
 	genesisMerkleTrie, err := transactionsPool.BuildMerkleTree(0, blockTransactionsHashesBytes, transactionsPool.GlobalMerkleTree.DB)
 	if err != nil {
 		logger.GetLogger().Fatalf("cannot generate genesis merkleTrie %v", err)
@@ -506,7 +566,17 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	if err == nil {
 		bh.Signature = signature
 	}
-	if err != nil || !bh.Verify(genesisSigName(true), genesisSigName(false), false, false) {
+	headerOK := false
+	if err == nil {
+		var verr error
+		headerOK, verr = guardedVerify("the genesis header signature", func() bool {
+			return bh.Verify(genesisSigName(true), genesisSigName(false), false, false)
+		})
+		if verr != nil {
+			logger.GetLogger().Fatalf("genesis: %v - the node stops; check the disk and start it again", verr)
+		}
+	}
+	if !headerOK {
 		myWallet := wallet.GetActiveWallet()
 		if myWallet != nil && bytes.Equal(myWallet.MainAddress.GetBytes(), addressOp1.GetBytes()) {
 			// The genesis header signs the tagged message like every header
@@ -725,12 +795,22 @@ func validateGenesisPolicies(g Genesis) error {
 	return nil
 }
 
+// guardedVerify runs a signature check of genesis creation under
+// blocks.GuardLocalFault (AUD5-3B-9, design section 5 item 8): a failed read
+// of the key registry is an error naming it, never a raw panic and never a
+// verdict on the config.
+func guardedVerify(what string, verify func() bool) (bool, error) {
+	ok := false
+	if err := blocks.GuardLocalFault(func() { ok = verify() }); err != nil {
+		return false, fmt.Errorf("cannot read the key registry while verifying %s: %w", what, err)
+	}
+	return ok, nil
+}
+
 // GenesisTransaction rebuilds a genesis transaction from the config and
 // verifies its signature. It registers no key (stage 2B): the recipient of a
 // genesis transaction is a bare address its owner opens on chain.
 func GenesisTransaction(sender common.Address, recipient common.Address, genTx GenesisTransactions, walletNonce int64, timestamp int64) transactionsDefinition.Transaction {
-	account.SetAccountByAddressBytes(recipient.GetBytes())
-
 	t, err := buildGenesisTransaction(sender, recipient, genTx, walletNonce, timestamp)
 	if err != nil {
 		logger.GetLogger().Fatal("genesis: ", err)
@@ -743,7 +823,13 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 	}
 	t.Signature = signature
 
-	if t.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false) == false {
+	verified, verr := guardedVerify("a genesis transaction", func() bool {
+		return t.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false)
+	})
+	if verr != nil {
+		logger.GetLogger().Fatalf("genesis: %v - the node stops; check the disk and start it again", verr)
+	}
+	if !verified {
 		// As for the header: only the operator's own node prints the
 		// signature genesis.json needs (S9-06).
 		myWallet := wallet.GetActiveWallet()
@@ -856,6 +942,11 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 		database.MainDB, pubkeys.GlobalMerkleTree = savedDB, savedTrie
 	}()
 	database.MainDB = pdb
+	store, err := stateDB.OpenStore(stateDB.NewDBBackend(pdb))
+	if err != nil {
+		return fmt.Errorf("open temporary genesis state: %w", err)
+	}
+	defer account.BindTemporaryStore(store.Native())()
 	pubkeys.InitPermanentTrie()
 	if err := registerGenesisIdentity(op); err != nil {
 		return err
@@ -873,7 +964,13 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 		if tx.Signature, err = common.GetSignatureFromString(genTx.Signature, op.address); err != nil {
 			return fmt.Errorf("transactions[%d]: signature: %w", i, err)
 		}
-		if !tx.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false) {
+		verified, verr := guardedVerify(fmt.Sprintf("transactions[%d]", i), func() bool {
+			return tx.VerifyGenesis(genesisSigName(true), genesisSigName(false), false, false)
+		})
+		if verr != nil {
+			return verr
+		}
+		if !verified {
 			return fmt.Errorf("transactions[%d] (account %s) does not verify as the node verifies it "+
 				"(is the recipient an ordinary address, not a delegated, reward or DEX account?)", i, genTx.Account)
 		}
@@ -894,7 +991,13 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 	if bh.Signature, err = common.GetSignatureFromString(g.Signature, op.address); err != nil {
 		return fmt.Errorf("header signature: %w", err)
 	}
-	if !bh.Verify(genesisSigName(true), genesisSigName(false), false, false) {
+	verified, verr := guardedVerify("the genesis header signature", func() bool {
+		return bh.Verify(genesisSigName(true), genesisSigName(false), false, false)
+	})
+	if verr != nil {
+		return verr
+	}
+	if !verified {
 		return fmt.Errorf("the genesis header signature does not verify as the node verifies it")
 	}
 	return nil
@@ -914,6 +1017,20 @@ func genesisMerkleRoot(hashes [][]byte) (common.Hash, error) {
 	return root, nil
 }
 
+func checkGenesisSupply(totals account.SupplyTotals, fee, expected int64) error {
+	actual := totals.Balances
+	for _, v := range []int64{totals.Staked, totals.Rewards, fee} {
+		var ok bool
+		if actual, ok = common.AddInt64Checked(actual, v); !ok {
+			return fmt.Errorf("genesis: state totals overflow")
+		}
+	}
+	if actual != expected {
+		return fmt.Errorf("genesis: the state totals %d differ from the supply %d", actual, expected)
+	}
+	return nil
+}
+
 // InitGenesis sets initial values written in genesis conf file
 func InitGenesis(processTransactions bool) {
 	pathhome, err := os.UserHomeDir()
@@ -929,6 +1046,8 @@ func InitGenesis(processTransactions bool) {
 		setInitParams(genesis)
 	} else {
 		setInitParams(genesis)
+		common.BlockMutex.Lock()
+		defer common.BlockMutex.Unlock()
 		genesisBlock := CreateBlockFromGenesis(genesis)
 
 		merkleTrie, err := blocks.CheckBaseBlock(genesisBlock, genesisBlock, false)
@@ -957,11 +1076,15 @@ func InitGenesis(processTransactions bool) {
 
 		}
 		reward := account.GetReward(common.InitSupply)
-		_, err = blocks.ProcessBlockTransfers(genesisBlock, genesisBlock, reward, merkleTrie)
+		_, err = blocks.ProcessBlockTransfers(genesisBlock, genesisBlock, blocks.GenesisSettlement(reward), merkleTrie)
 		if err != nil {
 			logger.GetLogger().Fatalf("cannot process transactions in genesis block %v", err)
 		}
 		blocks.ApplyGenesisOperatorChanges()
+		if err := checkGenesisSupply(account.Totals(), genesisBlock.BlockFee, genesisBlock.GetBlockSupply()); err != nil {
+			logger.GetLogger().Fatal(err)
+			return
+		}
 		err = genesisBlock.StoreBlock()
 
 		if err != nil {
@@ -971,7 +1094,7 @@ func InitGenesis(processTransactions bool) {
 		// staking and its own DEX snapshot AT 0 (a rewind to 0 needs no
 		// fallback), then the EVM persist batch with SC+0, last; any
 		// failure is fatal.
-		blocks.StorePersistPoint(genesisBlock.GetHeader().Height, func(err error) { logger.GetLogger().Fatal(err) })
+		blocks.StorePersistPoint(genesisBlock.GetHeader().Height)
 	}
 }
 
@@ -994,6 +1117,9 @@ func setInitParams(genesisConfig Genesis) {
 // applyGenesisParams checks the consensus parameters of a genesis config and
 // sets them - everything setInitParams does but the ChainTag.
 func applyGenesisParams(genesisConfig Genesis) error {
+	if err := validateGenesisStakePositions(genesisConfig); err != nil {
+		return err
+	}
 	if err := validateGenesisLocks(genesisConfig); err != nil {
 		return err
 	}
@@ -1010,6 +1136,9 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateOraclesHeightDistance(genesisConfig); err != nil {
 		return err
 	}
+	if err := validateDifficultyParams(genesisConfig); err != nil {
+		return err
+	}
 	common.SetHeight(0)
 	common.SetChainID(genesisConfig.ChainID)
 	common.RewardRatio = genesisConfig.RewardRatio
@@ -1018,12 +1147,8 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	common.BlockTimeInterval = genesisConfig.BlockTimeInterval
 	common.MaxTotalSupply = genesisConfig.MaxTotalSupply
 	common.InitSupply = genesisConfig.InitSupply
-	common.DifficultyMultiplier = genesisConfig.DifficultyMultiplier
-	common.DifficultyChange = genesisConfig.DifficultyChange
 	common.MaxGasUsage = genesisConfig.MaxGasUsage
 	common.MaxGasPrice = genesisConfig.MaxGasPrice
-	common.MaxTransactionsPerBlock = genesisConfig.MaxTransactionsPerBlock
-	common.MaxTransactionInPool = genesisConfig.MaxTransactionInPool
 	common.MaxPeersConnected = genesisConfig.MaxPeersConnected
 	common.NumberOfHashesInBucket = genesisConfig.NumberOfHashesInBucket
 	common.NumberOfBlocksInBucket = genesisConfig.NumberOfBlocksInBucket
@@ -1051,10 +1176,12 @@ func Load(path string) (Genesis, error) {
 		return Genesis{}, err
 	}
 
-	var genesis Genesis
-	err = json.Unmarshal(content, &genesis)
+	genesis, err := DecodeConfig(content)
 	if err != nil {
-		return Genesis{}, err
+		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)
+	}
+	if err := validateDifficultyParams(genesis); err != nil {
+		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)
 	}
 
 	op, _, err := deriveGenesisIdentities(genesis)
@@ -1141,9 +1268,6 @@ func validateAttestationParams(g Genesis) error {
 	if g.AttestationProducerPerMille <= 0 || g.AttestationProducerPerMille > 1000 {
 		return fmt.Errorf("attestation_producer_per_mille %d must be in 1..1000", g.AttestationProducerPerMille)
 	}
-	if g.AttestationBonusDenominator <= 0 {
-		return fmt.Errorf("attestation_bonus_denominator %d must be positive", g.AttestationBonusDenominator)
-	}
 	if g.MinStakingForAttester <= 0 {
 		return fmt.Errorf("min_staking_for_attester %d must be positive", g.MinStakingForAttester)
 	}
@@ -1157,9 +1281,6 @@ func applyAttestationParams(g Genesis) {
 	common.AttestationSlots = g.AttestationSlots
 	if g.AttestationProducerPerMille != 0 {
 		common.AttestationProducerPerMille = g.AttestationProducerPerMille
-	}
-	if g.AttestationBonusDenominator != 0 {
-		common.AttestationBonusDenominator = g.AttestationBonusDenominator
 	}
 	if g.MinStakingForAttester != 0 {
 		common.MinStakingForAttester = g.MinStakingForAttester

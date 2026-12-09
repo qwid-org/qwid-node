@@ -189,6 +189,10 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 		GasUsage:  0,
 	}
 
+	if err := transactionsDefinition.InitCodeSizeRefusal(tx); err != nil {
+		JsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	// Get current height
 	reply := clientrpc.Call(SignMessage([]byte("STAT")))
 	if bytes.Equal(reply, []byte("Timeout")) {

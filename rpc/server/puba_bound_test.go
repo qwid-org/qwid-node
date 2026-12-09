@@ -3,6 +3,7 @@ package serverrpc
 import (
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 
 	"github.com/qwid-org/qwid-node/wallet"
@@ -31,5 +32,36 @@ func TestPUBANamesKeysBoundElsewhere(t *testing.T) {
 	}
 	if keys := ask(owner.addr); len(keys.BoundElsewhere) != 0 {
 		t.Fatalf("PUBA for the key's own identity names it bound elsewhere: %x", keys.BoundElsewhere)
+	}
+}
+
+func TestPUBANormalised(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
+	owner := m1RPCNewKey(t)
+	m1RPCState(t, owner)
+	t.Cleanup(account.SnapshotStateForTest())
+	h := max(common.GetHeight(), int64(2))
+	a := account.GetAccount(owner.addr.ByteValue, h)
+	a.RecoveryPendingHeight = h
+	a.RecoveryPendingCommit = [20]byte{7}
+	a.SparePendingCommit = [20]byte{8}
+	account.SetAccountForTest(a)
+	query := func() wallet.RegisteredKeys {
+		var reply []byte
+		handlePUBA(wallet.PUBAPayload(owner.addr, owner.addr), &reply)
+		keys, err := wallet.ParsePUBA(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	if query().RecoveryPending.ByteValue != a.RecoveryPendingCommit {
+		t.Fatal("pending commitment missing before break")
+	}
+	account.RecordSchemeBreak(h)
+	after := query()
+	if after.RecoveryPending.ByteValue != ([20]byte{}) || after.SparePending.ByteValue != ([20]byte{}) {
+		t.Fatal("PUBA returned a voided pending commitment")
 	}
 }

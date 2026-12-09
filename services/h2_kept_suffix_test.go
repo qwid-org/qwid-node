@@ -22,25 +22,16 @@ import (
 // staking snapshots at every height, and returns their hashes.
 func storeKeptTestChain(t *testing.T, top int64, tag byte) [][]byte {
 	t.Helper()
-	for i := 0; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{
-			AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{},
-		}
-	}
+	account.ResetStateForTest()
 	const supply = int64(1_000_000_000)
 	holder := [common.AddressLength]byte{1, 2, 3}
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{
-		holder: {Address: holder, Balance: supply},
-	}}
-	account.DexAccounts = account.DexAccountsType{AllDexAccounts: map[[common.AddressLength]byte]account.DexAccount{}}
+	account.SetAccountForTest(account.Account{Address: holder, Balance: supply})
+
 	hashes := make([][]byte, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
-		require.NoError(t, account.StoreAccounts(h))
-		require.NoError(t, account.StoreStakingAccounts(h))
 		// Stage 2D: every height a persist point.
-		require.NoError(t, account.StoreDexAccounts(h))
-		require.NoError(t, blocks.PersistEVMState(h))
+		require.NoError(t, blocks.PersistState(h))
 		bl := linkedBlock(t, h, prev, supply, tag)
 		require.NoError(t, bl.StoreBlock())
 		hashes = append(hashes, bl.BlockHash.GetBytes())

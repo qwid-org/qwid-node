@@ -2,9 +2,10 @@ package blocks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
-	"math/big"
+
 	"runtime"
 	"runtime/debug"
 	"sync"
@@ -22,9 +23,13 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
+// validateBlockTimestamp applies the timestamp rules from block 1 (stage 3E
+// section 4.1, Q13): block 1 used to be exempt, so a block 1 stamped in the
+// future could hold block 2 back. Block 1's lower bound is the genesis
+// timestamp (the config's date).
 func validateBlockTimestamp(newBlock Block, lastBlock Block, shouldCheck bool) error {
 
-	if newBlock.GetHeader().Height < 2 {
+	if newBlock.GetHeader().Height < 1 {
 		return nil
 	}
 	blockTime := newBlock.GetBlockTimeStamp()
@@ -72,8 +77,27 @@ func validateBlockTimestamp(newBlock Block, lastBlock Block, shouldCheck bool) e
 // reflect height-1 (the block's parent). Running these inside CheckBaseBlock
 // was wrong for batched sync, where every batched block was verified against
 // the same start-of-batch snapshot and registry instead of its own parent's.
+//
+// It reads the staking state through one view of the live state
+// (account.LiveView) and judges the attestations first (BindAttestations:
+// authentication, A4 and the settlement); block application builds the
+// view itself, binds the attestations before its mutation mark (stage 3E
+// section 1.5) and calls verifyStakeDependentOn.
 func VerifyStakeDependent(newBlock, lastBlock Block) error {
+	view := account.LiveView(newBlock.GetHeader().Height)
+	if _, err := BindAttestations(view, newBlock, lastBlock); err != nil {
+		return err
+	}
+	return verifyStakeDependentOn(newBlock, lastBlock, view)
+}
+
+// verifyStakeDependentOn is VerifyStakeDependent on view, the parent's staking
+// state for this block's height (stage 3E section 2: one view per block).
+func verifyStakeDependentOn(newBlock, lastBlock Block, view *account.DelegatedView) error {
 	blockHeight := newBlock.GetHeader().Height
+	if view == nil || view.Height() != blockHeight {
+		return fmt.Errorf("%w: the staking view is for height %d, the block is at %d", ErrLocalStorage, view.Height(), blockHeight)
+	}
 	// H1: CheckBaseBlock's run of these, in the first pass of batched sync,
 	// saw the registry from before the batch - a key that an earlier block of
 	// the batch superseded or voided still verified, and a spare it registered
@@ -87,36 +111,23 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 	}
 	// GENESIS-03: every proof names this block's ancestry, read from the
 	// stored chain (every ancestor is stored here). Attestations are bound to
-	// the parent already (freshNonceAccountOf).
+	// the parent already (freshNonceAccountOf), and judged - authentication,
+	// A4, the settlement - by BindAttestations before this runs.
 	if err := verifyProofAncestry(newBlock, lastBlock); err != nil {
 		return fmt.Errorf("oracle proof authentication fails: %w", err)
 	}
-	if err := AuthenticateAttestations(newBlock, lastBlock, asOf); err != nil {
-		return fmt.Errorf("attestation authentication fails: %w", err)
+	if blockHeight > 0 {
+		if err := producerEligibilityRefusal(newBlock, view); err != nil {
+			return err
+		}
 	}
-	// Stage 2C: the header's operator must be the account's operator for
-	// this block (account.OperatorAt), read from the parent's state.
-	if blockHeight > 0 && !account.IsTop128StakingNode(
-		mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount),
-		newBlock.GetHeader().OperatorAccount,
-		blockHeight,
-	) {
-		return fmt.Errorf("block producer is not an eligible top-128 staking node")
-	}
-	if blockHeight > 0 && !ProducerStakeMatured(mustDelegatedAccountID(newBlock.GetHeader().DelegatedAccount), blockHeight) {
-		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
-			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
-	}
-	if err := AuthorizeOracleProofSigners(newBlock.BaseBlock.OracleProofs, blockHeight); err != nil {
+	if err := AuthorizeOracleProofSigners(view, newBlock.BaseBlock.OracleProofs); err != nil {
 		return fmt.Errorf("oracle proof authorization fails: %w", err)
 	}
-	if err := AuthorizeAttestationSigners(newBlock.BaseBlock.Attestations, blockHeight); err != nil {
-		return fmt.Errorf("attestation authorization fails: %w", err)
-	}
-	if err := VerifyEncryptionVotes(newBlock, lastBlock); err != nil {
+	if err := verifyEncryptionVotesOn(view, newBlock, lastBlock); err != nil {
 		return fmt.Errorf("scheme vote fails: %w", err)
 	}
-	totalStaked := account.GetStakedInEligibleDelegatedAccounts(blockHeight)
+	totalStaked := view.EligibleStake()
 	// S4-06: a price that cannot be established carries the parent's forward,
 	// so a producer embedding too few proofs can at most freeze it, never
 	// publish 0.
@@ -135,22 +146,104 @@ func VerifyStakeDependent(newBlock, lastBlock Block) error {
 // checks (VerifyStakeDependent) and the producer's operator check that both
 // apply paths make: the delegated account holds the node minimum and the
 // header's operator is its operator for this block (account.OperatorAt;
-// none is never a producer).
-func checkBlockProducer(newBlock, lastBlock Block) error {
-	if err := VerifyStakeDependent(newBlock, lastBlock); err != nil {
+// none is never a producer). view is the parent's staking state for this
+// block's height.
+func checkBlockProducer(newBlock, lastBlock Block, view *account.DelegatedView) error {
+	if err := verifyStakeDependentOn(newBlock, lastBlock, view); err != nil {
 		return err
 	}
+	return producerOperatorRefusal(newBlock)
+}
+
+// producerEligibilityRefusal is VerifyStakeDependent's producer rule, read
+// from view, the current staking state (the parent's) for this block's
+// height: the header's operator operates an eligible top-128 delegated
+// account for this block (stage 2C: account.OperatorAt) and the account's
+// stake has matured (ProducerStakeMatured's rule, view.Matured).
+func producerEligibilityRefusal(newBlock Block, view *account.DelegatedView) error {
+	head := newBlock.GetHeader()
+	id := mustDelegatedAccountID(head.DelegatedAccount)
+	if !view.IsTop128StakingNode(id, head.OperatorAccount) {
+		return fmt.Errorf("block producer is not an eligible top-128 staking node")
+	}
+	if view.Matured(id) < common.MinStakingForNode {
+		return fmt.Errorf("%w: the producer's delegated account needs the node minimum staked for %d blocks",
+			ErrStakeNotMatured, common.MinNumberOfBlocksInStake)
+	}
+	return nil
+}
+
+// producerOperatorRefusal is checkBlockProducer's operator rule, read from
+// the current staking state (the parent's): a valid delegated account
+// holding the node minimum, whose operator for this block is the header's
+// (none is never a producer).
+func producerOperatorRefusal(newBlock Block) error {
 	n, err := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
 	if err != nil || n < 1 || n > 255 {
 		return fmt.Errorf("wrong delegated account")
 	}
 	opAccBlockAddr := newBlock.GetHeader().OperatorAccount
-	if _, sumStaked, opAcc := account.GetStakedInDelegatedAccount(n, newBlock.GetHeader().Height); sumStaked < common.MinStakingForNode || opAcc.Address == ([common.AddressLength]byte{}) || !bytes.Equal(opAcc.Address[:], opAccBlockAddr.GetBytes()) {
+	sumStaked := account.GetDelegated(n).Total
+	operator := account.OperatorAt(n, newBlock.GetHeader().Height).ByteValue
+	if sumStaked < common.MinStakingForNode || operator == ([common.AddressLength]byte{}) || operator != opAccBlockAddr.ByteValue {
 		return fmt.Errorf("not enough staked coins to be a node or not valid operational account %v %v %x %x",
-			sumStaked, common.MinStakingForNode, opAcc.Address[:5], opAccBlockAddr.GetBytes()[:5])
+			sumStaked, common.MinStakingForNode, operator[:5], opAccBlockAddr.GetBytes()[:5])
 	}
 	return nil
 }
+
+// LiveProducerRefusal judges, before a live block is applied, the facts of
+// its producer that block application judges (design section 5, AUD5-3A-6,
+// COORD-02), in this order: the header signature verifies as of the parent
+// (verifyBlockHeaderSignature, application's first check), the delegated
+// account is valid and its operator for this block is the header's
+// (producerOperatorRefusal, checkBlockProducer's rule), and the producer is
+// eligible for its delegated account at this height with matured stake
+// (producerEligibilityRefusal, VerifyStakeDependent's rule), and then the
+// exact lottery: the block's attestation settlement on the same view
+// (SettleAttestations - CheckBaseBlock authenticated the signatures on this
+// parent) and CheckLotteryWeighted with its q (stage 3E section 1.5). The
+// lottery does not name the operator and the
+// header is verified against the key of the operator it names, so without
+// the producer rules any registered key could sign a lottery-valid block.
+//
+// It must run on the live state of lastBlock - the node's tip, which the
+// live path checks - so its verdict is application's: a block refused here
+// is one application refuses, never the reverse. Nothing else of
+// VerifyStakeDependent runs here (ruling R5). A failed read of the key
+// registry raises the local-fault panic; the caller runs it under
+// GuardLocalFault. A parent whose scheme configuration cannot be read is
+// this node's state, not the block's: that error wraps ErrLocalStorage.
+//
+// The header signature is checked FIRST and its failure wraps
+// ErrLiveHeaderSignature: it is judged against the key registry as of the
+// parent, not against staking state, so the caller charges it without a
+// state-root comparison (ruling R16). The producer rules come after it; their
+// refusals read our staking state.
+func LiveProducerRefusal(newBlock *Block, lastBlock Block) error {
+	if _, _, _, _, err := lastBlock.GetSigNames(); err != nil {
+		return fmt.Errorf("%w: the tip's scheme configuration: %w", ErrLocalStorage, err)
+	}
+	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
+		return fmt.Errorf("%w: %w", ErrLiveHeaderSignature, err)
+	}
+	if err := producerOperatorRefusal(*newBlock); err != nil {
+		return err
+	}
+	view := account.LiveView(newBlock.GetHeader().Height)
+	if err := producerEligibilityRefusal(*newBlock, view); err != nil {
+		return err
+	}
+	settlement, err := SettleAttestations(view, *newBlock, lastBlock)
+	if err != nil {
+		return err
+	}
+	return CheckLotteryWeighted(*newBlock, lastBlock, settlement.Q)
+}
+
+// ErrLiveHeaderSignature marks LiveProducerRefusal's refusal of a header
+// signature that does not verify as of the parent.
+var ErrLiveHeaderSignature = errors.New("live block header signature")
 
 // validateBlockTxHashes rejects a transaction-hash list that repeats a hash or
 // exceeds the per-block maximum.
@@ -183,7 +276,39 @@ func validateBlockTxHashes(txs []common.Hash) error {
 	return nil
 }
 
-func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*transactionsPool.MerkleTree, error) {
+// CheckBaseBlock checks newBlock on lastBlock before any state changes and
+// returns its transaction merkle tree. A failed read of this node's storage
+// during the check - the key registry's StorageError panic - is returned
+// wrapped in ErrLocalStorage, with no tree (AUD5-3A-2): no verdict on the
+// block, nothing to charge. The difficulty's anchor is read from our stored
+// chain (StoredTimes): lastBlock must be our stored block at its height,
+// else the block is refused (ErrAnchorUnavailable) - a block on another
+// chain is judged with CheckBaseBlockWith and that chain's times.
+func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (tree *transactionsPool.MerkleTree, err error) {
+	return CheckBaseBlockWith(newBlock, lastBlock, forceShouldCheck, StoredTimes(lastBlock))
+}
+
+// CheckBaseBlockWith is CheckBaseBlock with the difficulty's anchor read
+// from times (stage 3E section 4.2): a sync batch's block k+1 is judged
+// before block k is stored, with ChainTimes over the batch's earlier blocks
+// above StoredTimes of our tip. An ErrAnchorUnavailable from times refuses
+// the block; an error wrapping ErrLocalStorage is a local fault.
+func CheckBaseBlockWith(newBlock Block, lastBlock Block, forceShouldCheck bool, times TimeSource) (tree *transactionsPool.MerkleTree, err error) {
+	var built *transactionsPool.MerkleTree
+	if gerr := GuardLocalFault(func() {
+		tree, err = checkBaseBlock(newBlock, lastBlock, forceShouldCheck, times, &built)
+	}); gerr != nil {
+		if built != nil {
+			built.Destroy()
+		}
+		return nil, fmt.Errorf("%w: CheckBaseBlock at height %d", gerr, newBlock.GetHeader().Height)
+	}
+	return tree, err
+}
+
+// checkBaseBlock is CheckBaseBlock without the guard; built receives the
+// merkle tree as soon as it exists, so the guard can release it.
+func checkBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool, times TimeSource, built **transactionsPool.MerkleTree) (*transactionsPool.MerkleTree, error) {
 	blockHeight := newBlock.GetHeader().Height
 	if newBlock.GetBlockSupply() > common.MaxTotalSupply {
 		return nil, fmt.Errorf("supply is too high")
@@ -203,7 +328,19 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 		logger.GetLogger().Println("lastBlock.BlockHash", lastBlock.BlockHash.GetHex(), newBlock.GetHeader().PreviousHash.GetHex())
 		return nil, fmt.Errorf("last block hash not match to one stored in new block")
 	}
-	// The block nonce wins the lottery (F-CONS-01).
+	// The declared difficulty is the one the controller derives from the
+	// parent and one ancestor timestamp (stage 3E section 4) - judged before
+	// the lottery, which runs at it. Without this a producer could declare
+	// an arbitrarily low difficulty (consensus). Genesis has no parent to
+	// derive one from (InitGenesis checks it against itself).
+	if blockHeight > 0 {
+		if err := checkDeclaredDifficulty(newBlock, lastBlock, times); err != nil {
+			return nil, err
+		}
+	}
+	// The block nonce wins the lottery (F-CONS-01) - the precheck, with the
+	// largest bonus the block could have (stage 3E section 1.5); block
+	// application judges it with the block's settlement.
 	if err := CheckLottery(newBlock, lastBlock); err != nil {
 		return nil, err
 	}
@@ -249,6 +386,7 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 		txsBytes = append(txsBytes, hash)
 	}
 	merkleTrie, err := transactionsPool.BuildMerkleTree(blockHeight, txsBytes, transactionsPool.GlobalMerkleTree.DB)
+	*built = merkleTrie
 	if err != nil {
 		return nil, err
 	}
@@ -274,8 +412,8 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 	if err := precheckProofAncestry(newBlock, lastBlock); err != nil {
 		return nil, fmt.Errorf("oracle proof authentication fails: %w", err)
 	}
-	// Attestations (docs/SPEC_attestation_difficulty.md): every one valid, or
-	// the block is - CheckLottery already counted them by structure.
+	// Attestations (stage 3E section 1): every one valid, or the block is
+	// not - a precheck; block application binds them (BindAttestations).
 	if err := AuthenticateAttestations(newBlock, lastBlock, lastBlock.GetHeader().Height); err != nil {
 		return nil, fmt.Errorf("attestation authentication fails: %w", err)
 	}
@@ -285,19 +423,6 @@ func CheckBaseBlock(newBlock Block, lastBlock Block, forceShouldCheck bool) (*tr
 	err = validateBlockTimestamp(newBlock, lastBlock, forceShouldCheck)
 	if err != nil {
 		return nil, err
-	}
-	// Recompute the expected difficulty from the parent block and the committed
-	// timestamps and reject any block that declares a different value. Without
-	// this a producer could declare an arbitrarily low difficulty (consensus).
-	// Genesis has no parent to derive a difficulty from (InitGenesis checks it
-	// against itself); every later block must match its parent's.
-	if blockHeight > 0 && !ValidDifficulty(
-		newBlock.GetHeader().Difficulty,
-		lastBlock.GetHeader().Difficulty,
-		lastBlock.GetBlockTimeStamp(),
-		newBlock.GetBlockTimeStamp(),
-	) {
-		return nil, fmt.Errorf("declared difficulty does not match expected difficulty derived from parent block")
 	}
 	// Signature-scheme changes are judged against the PARENT block's config,
 	// on every path (S3-06): neither the node's own config nor IsSyncing - which
@@ -355,7 +480,10 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	parentHeight, height := lastBlock.GetHeader().Height, newBlock.GetHeader().Height
 	if isUnpause(cur, next) {
 		// The un-paused scheme signs this producer's next blocks.
-		if _, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight); kerr != nil {
+		// A failed read of the registry is a local fault (AUD5-3A-2).
+		_, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight)
+		transactionsDefinition.RaiseRegistryFault(kerr)
+		if kerr != nil {
 			return fmt.Errorf("refusing to un-pause %q: operator %s has no registered key of it - register it first, then un-pause",
 				next.SigName, op.GetHex())
 		}
@@ -366,7 +494,9 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 		if err != nil {
 			return err
 		}
-		if !pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2) {
+		has, kerr := pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2)
+		transactionsDefinition.RaiseRegistryFault(kerr)
+		if kerr != nil || !has {
 			return fmt.Errorf("refusing to replace the spare %q: operator %s has no key of the live primary %q that outlives the replacement - "+
 				"a primary key registered with a spare signature within the last %d blocks is voided by it",
 				cur.SigName, op.GetHex(), live.SigName, common.RecoveryCommitMaturityBlocks)
@@ -384,7 +514,9 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	// a key this very pause does not void (P-01, KEYS-13): a spare vouched for
 	// by the scheme being paused less than a maturity period ago is gone after
 	// this block.
-	if !pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary)) {
+	has, kerr := pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary))
+	transactionsDefinition.RaiseRegistryFault(kerr)
+	if kerr != nil || !has {
 		return fmt.Errorf("refusing to pause %q: operator %s has no key of %q, the scheme that becomes active, that outlives the pause - "+
 			"a spare registered with a signature of the paused scheme within the last %d blocks is voided by it; commit to the spare when opening the account, or register it earlier",
 			cur.SigName, op.GetHex(), becomesActive.SigName, common.RecoveryCommitMaturityBlocks)
@@ -398,13 +530,28 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 // first can apply, and the others used to fail in the apply pass, after
 // ProcessBlockPubKey had registered the block's keys. Honest producers never
 // build such a block (FilterUnbuildableTransactions).
+//
+// It also refuses, walking the block in order, an address reveal whose sender
+// sent a commitment registration (an opening) earlier in the block (stage 3E,
+// KEYS-08 residual): the reveal is verified against the parent, where the
+// account is unopened, but applied after the opening it finds the account
+// opened and fails - a block the check accepted. The other order, reveal
+// first, applies and stays valid.
 func checkOneRevealPerIdentity(txs []transactionsDefinition.Transaction) error {
 	seen := map[[common.AddressLength]byte]bool{}
+	registrants := map[[common.AddressLength]byte]bool{}
 	for _, tx := range txs {
+		if tx.IsCommitmentRegistration() {
+			registrants[tx.GetSenderAddress().ByteValue] = true
+			continue
+		}
 		if !tx.IsRecoveryReveal() {
 			continue
 		}
 		s := tx.GetSenderAddress()
+		if tx.IsAddressReveal() && registrants[s.ByteValue] {
+			return fmt.Errorf("address reveal of %s after its commitment registration in the same block", s.GetHex())
+		}
 		if seen[s.ByteValue] {
 			return fmt.Errorf("block carries more than one recovery reveal of %s", s.GetHex())
 		}
@@ -462,7 +609,173 @@ func findTxInMemoryPools(hash []byte) (transactionsDefinition.Transaction, bool)
 	return transactionsDefinition.Transaction{}, false
 }
 
-func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool) (int64, int64, error) {
+// recoverBodyHookForTest, if set, is called by recoverBodyUnderStripe right
+// after it stored the recovered body in D0, under the hash's body stripe.
+var recoverBodyHookForTest func(hash []byte)
+
+// recoverBodyUnderStripe is phase 1's recovery of a body D0 does not hold
+// (CheckBlockTransfers): the confirmed DB, else the bad-transaction DB
+// (never for a provisional hash) or the in-memory pools, a recovered body
+// verified against the parent; the body is then written back to D0. It runs
+// under the hash's body stripe (AUD5-3B-9, design section 5 item 2; order
+// BlockMutex -> body stripe -> tp.rwmutex, the caller holding BlockMutex),
+// and the D0 write ends the hash's provisional mark as StoreVerifiedBody
+// does: a provisional store racing it finds the validated copy and stores
+// nothing, and a later DropProvisionalBody cannot delete it. The verdicts and
+// errors are the ones the inline code gave.
+//
+// The caller's LoadBody read D0 outside the stripe, so a body may have been
+// stored since (a provisional sync body, a verified copy): D0 is read again
+// under the stripe first, and a body found there is used exactly as the
+// normal path uses it - with its provisional state - instead of being
+// deleted by the recovery's first step (final review m4).
+func recoverBodyUnderStripe(hash []byte, i int, lastBlock Block, tree *transactionsPool.MerkleTree) (transactionsDefinition.Transaction, bool, error) {
+	var poolTx transactionsDefinition.Transaction
+	isProvisional := false
+	err := transactionsPool.PoolsTx.WithBodyStripe(hash, func() error {
+		var err error
+		if poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash); err == nil {
+			isProvisional = transactionsPool.PoolsTx.IsProvisional(hash)
+			return nil
+		}
+		transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash)
+		poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash)
+		if err != nil {
+			// Try to recover from bad transaction DB during sync - never
+			// for a provisional hash (AUD5-3A-7): its body was dropped
+			// for a bad signature and is being fetched again; a
+			// bad-transaction DB copy is not the genuine one either.
+			if !transactionsPool.PoolsTx.IsProvisional(hash) {
+				poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
+			}
+			if err != nil {
+				// Last resort: the in-memory pools. A transaction can sit
+				// there without a loadable pool-DB entry (e.g. escrow/
+				// multisig pools persist under their own prefixes), and
+				// IsAllTransactions counts those as PRESENT — so no
+				// missing-tx request ever fired while this loop failed
+				// forever with "NOT FOUND in any DB" (sync stall,
+				// incident 2026-09-08).
+				if memTx, ok := findTxInMemoryPools(hash); ok {
+					poolTx = memTx
+				} else {
+					logger.GetLogger().Printf("  tx[%d] %x NOT FOUND in any DB", i, hash[:8])
+					return err
+				}
+			}
+			// Validate the recovered bad transaction against the scheme
+			// config and key registry in force for THIS block - the
+			// parent's (S3-06). This used to run under the node's current
+			// config and registry, which differ from the block's while
+			// syncing, so it was skipped then (incident 2026-09-08); since
+			// IsSyncing can be forced by a peer (S2-03), that also let a
+			// live node apply an unverified body.
+			if !verifyAgainstParent(&poolTx, lastBlock) {
+				logger.GetLogger().Printf("  tx[%d] %x from badTx FAILED validation", i, hash[:8])
+				return txSignatureFailure{
+					msg: fmt.Sprintf("bad transaction failed validation: %x", hash[:8]),
+					sig: &TxSignatureError{Height: lastBlock.GetHeader().Height, Hashes: [][]byte{append([]byte(nil), hash...)}},
+				}
+			}
+			// Store to confirmed DB so re-adding to pool DB below succeeds
+			err = poolTx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
+			if err != nil {
+				return err
+			}
+		} else {
+			// TX was found in confirmed DB — check if it is already in a Merkle tree.
+			// If so, return the error immediately WITHOUT re-adding to pool DB.
+			// Re-adding first (old behaviour) left a stale pool DB entry that caused
+			// every subsequent block containing the same tx to also fail.
+			if checkErr := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree); checkErr != nil {
+				return checkErr
+			}
+		}
+		err = poolTx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:])
+		if err != nil {
+			return err
+		}
+		if recoverBodyHookForTest != nil {
+			recoverBodyHookForTest(hash)
+		}
+		transactionsPool.PoolsTx.EndProvisionalLocked(hash)
+		return nil
+	})
+	return poolTx, isProvisional, err
+}
+
+// CheckBlockTransfers checks the block's transactions against the parent's
+// state. A failed read of this node's storage during the check - the key
+// registry's StorageError panic included - is returned wrapped in
+// ErrLocalStorage (AUD5-3A-2): no verdict on the block, nothing to charge.
+// s is the block's attestation settlement (BindAttestations, or the
+// producer's CandidateSettlement): the supply rule is supply(lastBlock) +
+// s.Minted == supply(block), and reward is s.Minted.
+func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, s AttestationSettlement) (reward int64, fee int64, err error) {
+	if gerr := GuardLocalFault(func() {
+		reward, fee, err = checkBlockTransfers(block, lastBlock, tree, onlyCheck, s)
+	}); gerr != nil {
+		return 0, 0, fmt.Errorf("%w: CheckBlockTransfers at height %d", gerr, block.GetHeader().Height)
+	}
+	return reward, fee, err
+}
+
+// checkBlockTransfers is judgeBlockTransfers with the bad transactions it
+// found taken out of the pools and ban-counted (RemoveBadTransactionByHash)
+// once it ends - unless it ends on a local fault (ErrLocalStorage, or the
+// StorageError panic, which skips this): a verdict on one transaction stands
+// only if the block was judged to the end. Before (AUD5-3A-3), a transaction
+// marked bad on successful reads stayed marked when a later read of the same
+// loop failed and the block became a local fault. A PROVISIONAL sync body
+// whose signature failed (AUD5-3A-7) is only deleted from D0
+// (transactionsPool.DropProvisionalBody): no bad-transaction DB copy, no ban
+// count - the hash is a genuine transaction's, its supplier's signature was
+// bad.
+func checkBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, s AttestationSettlement) (int64, int64, error) {
+	var bad, dropProvisional [][]byte
+	reward, fee, err := judgeBlockTransfers(block, lastBlock, tree, onlyCheck, s, &bad, &dropProvisional)
+	if errors.Is(err, ErrLocalStorage) {
+		return reward, fee, err
+	}
+	for _, hash := range bad {
+		transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+	}
+	for _, hash := range dropProvisional {
+		transactionsPool.DropProvisionalBody(hash)
+	}
+	return reward, fee, err
+}
+
+// TxSignatureError is a block whose transactions fail signature verification
+// as of its parent (AUD5-3A-7): Height is the parent's, Hashes every such
+// transaction (phase 3's) or the one recovered from the bad-transaction DB
+// that failed (phase 1's). Block application fails exactly where it failed
+// before; only the type is new. The error CheckBlockTransfers returns keeps
+// its text and wraps this (errors.As): the sync handler asks again, from
+// another peer, for the hashes whose body was provisional.
+type TxSignatureError struct {
+	Height int64
+	Hashes [][]byte
+}
+
+func (e *TxSignatureError) Error() string {
+	return fmt.Sprintf("transaction(s) fail signature verification as of block %d", e.Height)
+}
+
+// txSignatureFailure is the error CheckBlockTransfers returns for a
+// signature failure: the text it always had, wrapping the TxSignatureError.
+type txSignatureFailure struct {
+	msg string
+	sig *TxSignatureError
+}
+
+func (f txSignatureFailure) Error() string { return f.msg }
+func (f txSignatureFailure) Unwrap() error { return f.sig }
+
+// judgeBlockTransfers is the check proper; the bad transactions it finds are
+// appended to bad, for checkBlockTransfers to remove, except provisional
+// bodies whose signature failed, appended to dropProvisional.
+func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, s AttestationSettlement, bad, dropProvisional *[][]byte) (int64, int64, error) {
 	txs := block.TransactionsHashes
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
@@ -534,56 +847,14 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		pass, block.GetHeader().Height, len(txs), lastSupply)
 	// Phase 1: load every transaction of the block.
 	loaded := make([]transactionsDefinition.Transaction, 0, len(txs))
+	// provisional[i]: loaded[i] is a provisional sync body (AUD5-3A-7), read
+	// with its body under one lock.
+	provisional := make([]bool, 0, len(txs))
 	for i, tx := range txs {
 		hash := tx.GetBytes()
-		poolTx, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash)
+		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
-			transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], hash)
-			poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash)
-			if err != nil {
-				// Try to recover from bad transaction DB during sync
-				poolTx, err = transactionsDefinition.LoadFromDBPoolTx(common.BadTransactionDBPrefix[:], hash)
-				if err != nil {
-					// Last resort: the in-memory pools. A transaction can sit
-					// there without a loadable pool-DB entry (e.g. escrow/
-					// multisig pools persist under their own prefixes), and
-					// IsAllTransactions counts those as PRESENT — so no
-					// missing-tx request ever fired while this loop failed
-					// forever with "NOT FOUND in any DB" (sync stall,
-					// incident 2026-09-08).
-					if memTx, ok := findTxInMemoryPools(hash); ok {
-						poolTx = memTx
-					} else {
-						logger.GetLogger().Printf("  tx[%d] %x NOT FOUND in any DB", i, hash[:8])
-						return 0, 0, err
-					}
-				}
-				// Validate the recovered bad transaction against the scheme
-				// config and key registry in force for THIS block - the
-				// parent's (S3-06). This used to run under the node's current
-				// config and registry, which differ from the block's while
-				// syncing, so it was skipped then (incident 2026-09-08); since
-				// IsSyncing can be forced by a peer (S2-03), that also let a
-				// live node apply an unverified body.
-				if !verifyAgainstParent(&poolTx, lastBlock) {
-					logger.GetLogger().Printf("  tx[%d] %x from badTx FAILED validation", i, hash[:8])
-					return 0, 0, fmt.Errorf("bad transaction failed validation: %x", hash[:8])
-				}
-				// Store to confirmed DB so re-adding to pool DB below succeeds
-				err = poolTx.StoreToDBPoolTx(common.TransactionDBPrefix[:])
-				if err != nil {
-					return 0, 0, err
-				}
-			} else {
-				// TX was found in confirmed DB — check if it is already in a Merkle tree.
-				// If so, return the error immediately WITHOUT re-adding to pool DB.
-				// Re-adding first (old behaviour) left a stale pool DB entry that caused
-				// every subsequent block containing the same tx to also fail.
-				if checkErr := transactionsPool.CheckTransactionInDBAndInMarkleTrie(hash, tree); checkErr != nil {
-					return 0, 0, checkErr
-				}
-			}
-			err = poolTx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:])
+			poolTx, isProvisional, err = recoverBodyUnderStripe(hash, i, lastBlock, tree)
 			if err != nil {
 				return 0, 0, err
 			}
@@ -593,6 +864,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			return 0, 0, err
 		}
 		loaded = append(loaded, poolTx)
+		provisional = append(provisional, isProvisional)
 	}
 	if err := checkOneRevealPerIdentity(loaded); err != nil {
 		return 0, 0, err
@@ -610,19 +882,31 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	verified := verifyBlockTransactions(loaded, lastBlock)
 
 	// Phase 3: per-transaction checks.
+	var sigErr *TxSignatureError
 	for i := range loaded {
 		poolTx := loaded[i]
 		hash := poolTx.GetHash().GetBytes()
 		var err error
 		if !verified[i] {
-			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			if provisional[i] {
+				*dropProvisional = append(*dropProvisional, hash)
+			} else {
+				*bad = append(*bad, hash)
+			}
+			if sigErr == nil {
+				sigErr = &TxSignatureError{Height: lastBlock.GetHeader().Height}
+			}
+			sigErr.Hashes = append(sigErr.Hashes, append([]byte(nil), hash...))
 			if badTxErr == nil {
-				badTxErr = fmt.Errorf("transaction %x fails signature verification as of block %d", hash[:8], lastBlock.GetHeader().Height)
+				badTxErr = txSignatureFailure{
+					msg: fmt.Sprintf("transaction %x fails signature verification as of block %d", hash[:8], lastBlock.GetHeader().Height),
+					sig: sigErr,
+				}
 			}
 			continue
 		}
 		if !TransactionHeightInWindow(poolTx.GetHeight(), block.GetHeader().Height) {
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x height %d outside the window for block %d", hash[:8], poolTx.GetHeight(), block.GetHeader().Height)
 			}
@@ -631,15 +915,15 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 
 		if pool := heldPoolOf(poolTx); pool != heldNone {
 			if heldRoom[pool] <= 0 {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("transaction %x would be held in a full %s pool",
 						hash[:8], map[int]string{heldEscrow: "escrow", heldMultiSig: "multisig"}[pool])
 				}
 				continue
 			}
-			if err := HeldTxRefusal(poolTx, held); err != nil {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			if err := heldTxRefusal(poolTx, held); err != nil {
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = err
 				}
@@ -665,18 +949,31 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		}
 		if pk := poolTx.TxData.Pubkey; len(pk.GetBytes()) > 0 {
 			sender := poolTx.GetSenderAddress()
-			if pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary); aerr == nil &&
-				!pubkeys.IsRegisteredUnder(sender, pkAddr) {
+			pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+			var listed bool
+			if aerr == nil {
+				// A failed read is a local fault: the block is not judged, its
+				// transaction not marked bad (AUD5-3A-2).
+				var lerr error
+				if listed, lerr = pubkeys.IsRegisteredUnder(sender, pkAddr); lerr != nil {
+					return 0, 0, fmt.Errorf("%w: transaction %x: %w", ErrLocalStorage, hash[:8], lerr)
+				}
+			}
+			if aerr == nil && !listed {
 				held := 0
-				if cur, lerr := pubkeys.LoadAddressesAsOf(sender, lastBlock.GetHeader().Height); lerr == nil {
+				// A failed read is a local fault, as above.
+				cur, lerr := pubkeys.LoadAddressesAsOf(sender, lastBlock.GetHeader().Height)
+				if lerr == nil {
 					held = len(cur)
+				} else if !errors.Is(lerr, pubkeys.ErrKeyNotFound) {
+					return 0, 0, fmt.Errorf("%w: transaction %x: %w", ErrLocalStorage, hash[:8], lerr)
 				}
 				if newKeys[sender.ByteValue] == nil {
 					newKeys[sender.ByteValue] = map[[common.AddressLength]byte]bool{}
 				}
 				newKeys[sender.ByteValue][pkAddr.ByteValue] = true
 				if held+len(newKeys[sender.ByteValue]) > common.MaxKeysPerIdentity {
-					transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+					*bad = append(*bad, hash)
 					if badTxErr == nil {
 						badTxErr = fmt.Errorf("transaction %x registers a key beyond the %d keys of %s",
 							hash[:8], common.MaxKeysPerIdentity, sender.GetHex())
@@ -716,7 +1013,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		// pass the running-balance check below as a credit.
 		total_amount, sumOK := common.AddInt64Checked(fee, amount)
 		if !sumOK {
-			transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+			*bad = append(*bad, hash)
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x: fee+amount overflows: CheckBlockTransfers", hash[:8])
 			}
@@ -749,7 +1046,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		}
 		if op, isOwn := ownStakeOp(poolTx); isOwn {
 			if ownStakeOps[op] {
-				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+				*bad = append(*bad, poolTx.Hash.GetBytes())
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("second staking operation of %s on delegated account %d in one block: CheckBlockTransfers", address.GetHex(), n)
 				}
@@ -762,8 +1059,8 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			running := int64(0)
 			if a, ok := accounts[address.ByteValue]; ok {
 				running = a.Balance
-			} else if a, ok := account.GetAccountByAddressBytes(address.GetBytes()); ok {
-				running = a.Balance
+			} else {
+				running = account.GetAccount(address.ByteValue, lastBlock.GetHeader().Height).Balance
 			}
 			var entry senderAndDelegated
 			staked := int64(0)
@@ -775,7 +1072,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				}
 				var seen bool
 				if staked, seen = stakedInBlock[entry]; !seen {
-					staked = account.GetStakingAccountByAddressBytes(entry.sender[:], n).StakedBalance
+					staked = account.GetStakingEntry(n, entry.sender).Stake
 				}
 			}
 			if !CheckStakingTransaction(poolTx, staked, running, block) {
@@ -783,7 +1080,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				// (S4-04): returning here purged one invalid staking transaction
 				// per production attempt, so a flood of them stalled production.
 				// The block is still rejected through badTxErr.
-				transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+				*bad = append(*bad, poolTx.Hash.GetBytes())
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("staking transactions checking fails: CheckBlockTransfers")
 				}
@@ -792,7 +1089,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			if isStaking {
 				after, ok := common.AddInt64Checked(staked, amount)
 				if !ok {
-					transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+					*bad = append(*bad, hash)
 					if badTxErr == nil {
 						badTxErr = fmt.Errorf("transaction %x: staking sum overflows: CheckBlockTransfers", hash[:8])
 					}
@@ -801,25 +1098,25 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				stakedInBlock[entry] = after
 			}
 			if wn, isWithdrawal := isRewardWithdrawal(poolTx); isWithdrawal && !withdrawn.draw(address.ByteValue, wn, amount) {
-				transactionsPool.RemoveBadTransactionByHash(hash, block.GetHeader().Height, tree)
+				*bad = append(*bad, hash)
 				if badTxErr == nil {
 					badTxErr = fmt.Errorf("reward withdrawals of %s from delegated account %d exceed its rewards in one block: CheckBlockTransfers", address.GetHex(), wn)
 				}
 				continue
 			}
 		}
-		acc, exist := account.GetAccountByAddressBytes(address.GetBytes())
-		if !exist || !bytes.Equal(acc.Address[:], address.GetBytes()) {
+		acc := account.GetAccount(address.ByteValue, lastBlock.GetHeader().Height)
+		if !account.SenderKnown(address.ByteValue, poolTx.StakeReleaseID()) || acc.Address != address.ByteValue {
 			// Sender account does not exist: drop+ban and keep scanning so the
 			// whole flood is purged in one pass (see badTxErr).
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("no account found in check block transafer: CheckBlockTransfers")
 			}
 			continue
 		}
 		if bytes.Equal(poolTx.TxParam.MultiSignTx.GetBytes(), ZerosHash) == false && (poolTx.TxData.Amount > 0 || len(poolTx.TxData.OptData) > 0 || poolTx.TxData.LockedAmount > 0 || poolTx.TxData.MultiSignNumber > 0) {
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
 			}
@@ -837,7 +1134,7 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			// funds. Drop+ban it and SKIP WITHOUT debiting, so other transactions
 			// from the same sender are still judged against the true balance.
 			// Keep scanning to purge every unpayable tx this pass (see badTxErr).
-			transactionsPool.RemoveBadTransactionByHash(poolTx.Hash.GetBytes(), block.GetHeader().Height, tree)
+			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("not enough funds on account: CheckBlockTransfers")
 			}
@@ -854,10 +1151,10 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	if badTxErr != nil {
 		return 0, 0, badTxErr
 	}
-	// With attestations on, the block mints the producer share plus one slot
-	// per embedded attestation (docs/SPEC_attestation_difficulty.md); the
+	// The block mints what its attestation settlement says - the producer's
+	// share plus the counting attestations' pay (stage 3E section 1.4); the
 	// returned reward is what it minted and payBlockRewards pays.
-	reward := MintedReward(account.GetReward(lastSupply), len(block.BaseBlock.Attestations))
+	reward := s.Minted
 
 	if lastSupply+reward != block.GetBlockSupply() {
 		logger.GetLogger().Println("lastSupply:", lastSupply, "block.GetBlockSupply()", block.GetBlockSupply())
@@ -872,9 +1169,11 @@ func CheckBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 // they leave the fees the chain holds, so the caller lowers the block's
 // BlockFee by them. lastBlock is block's parent: a lock records the slots of
 // its signing key as of it (stage 2C).
-func ProcessBlockTransfers(block Block, lastBlock Block, reward int64, tree *transactionsPool.MerkleTree) (int64, error) {
+// s is the block's attestation settlement, the one CheckBlockTransfers
+// judged the supply by: payBlockRewards pays exactly it.
+func ProcessBlockTransfers(block Block, lastBlock Block, s AttestationSettlement, tree *transactionsPool.MerkleTree) (int64, error) {
 	takeHoldRefunds()
-	err := processBlockTransfers(block, lastBlock, reward, tree)
+	err := processBlockTransfers(block, lastBlock, s, tree)
 	return takeHoldRefunds(), err
 }
 
@@ -905,7 +1204,7 @@ func ownBlock(block Block) bool {
 		h.OperatorAccount.ByteValue == w.MainAddress.ByteValue
 }
 
-func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *transactionsPool.MerkleTree) error {
+func processBlockTransfers(block Block, lastBlock Block, s AttestationSettlement, tree *transactionsPool.MerkleTree) error {
 	// Escrow settlement runs at the END of this function, not the start
 	// (QWID-2026-37). It moves balances and then removes the escrow entry from
 	// the pool and its DB mirror; running it first meant that when a LATER
@@ -952,7 +1251,7 @@ func processBlockTransfers(block Block, lastBlock Block, reward int64, tree *tra
 			return err
 		}
 	}
-	if err := payBlockRewards(block, reward); err != nil {
+	if err := payBlockRewards(block, s); err != nil {
 		return err
 	}
 	// The block's RANDAO commitment becomes its delegated account's live one
@@ -985,9 +1284,13 @@ var recoveryMaintenance = applyRecoveryMaintenance
 // maintenance makes is recorded in the same block and a clock it restarts is
 // seen before promotion. It returns the delegated accounts promoted.
 func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
-	applyPolicyMaintenance(newBlock, lastBlock)
+	expireAbsentMultisigSenders(newBlock.GetHeader().Height)
 	recoveryMaintenance(newBlock, lastBlock)
-	return applyOperatorChanges(newBlock.GetHeader().Height)
+	height := newBlock.GetHeader().Height
+	promoted := applyOperatorChanges(height)
+	account.ExpirePacing(height)
+	account.CleanYoungLockIndex(height)
+	return promoted
 }
 
 // ApplyGenesisOperatorChanges is the operator step for the genesis block,
@@ -1113,12 +1416,37 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 	workers := min(runtime.NumCPU(), len(txs))
 	next := make(chan int)
 	var wg sync.WaitGroup
+	// A registry read fault raised in a worker (the StorageError panic,
+	// AUD5-3A-2) would crash the process there: no caller's recover reaches
+	// another goroutine. The worker keeps it, goes on with the next item, and
+	// it is raised again here, on the caller's goroutine, after every worker
+	// has returned - a local fault before any other panic, so a block that
+	// met one is never judged. Another panic (a bug) is raised there too,
+	// where block application's recover turns it into the block's error.
+	var mu sync.Mutex
+	var fault, other any
+	verifyOne := func(i int) {
+		defer func() {
+			if r := recover(); r != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				if _, isFault := storageErrorOf(r); isFault {
+					if fault == nil {
+						fault = r
+					}
+				} else if other == nil {
+					other = fmt.Errorf("panic verifying transaction %d of the block: %v\n%s", i, r, debug.Stack())
+				}
+			}
+		}()
+		ok[i] = txs[i].VerifyAsOf(sigName, sigName2, isPaused, isPaused2, asOf)
+	}
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				ok[i] = txs[i].VerifyAsOf(sigName, sigName2, isPaused, isPaused2, asOf)
+				verifyOne(i)
 			}
 		}()
 	}
@@ -1127,6 +1455,12 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 	}
 	close(next)
 	wg.Wait()
+	if fault != nil {
+		panic(fault)
+	}
+	if other != nil {
+		panic(other)
+	}
 	return ok
 }
 
@@ -1146,7 +1480,19 @@ const slowApplyThreshold = 300 * time.Millisecond
 // token lookup that failed) is returned wrapped in ErrLocalStorage: the
 // caller resets to the parent like for any error, but must not treat the
 // block as invalid, ban-count its transactions or penalise its peer.
+//
+// An error from before the first state change - the header signature and
+// the state root, a local fault or a panic there included - wraps
+// ErrNothingApplied (AUD5-3A-4): the state is still the parent's
+// (StateChanged is false). Everything after the state root counts as
+// state-changing (conservative, ruling R3).
 func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) (err error) {
+	var mutating bool
+	defer func() {
+		if err != nil && !mutating {
+			err = markNothingApplied(err)
+		}
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			height := int64(-1)
@@ -1166,10 +1512,13 @@ func CheckBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 			err = fmt.Errorf("panic in block application at height %d: %v: CheckBlockAndTransferFunds", height, r)
 		}
 	}()
-	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync)
+	return checkBlockAndTransferFunds(newBlock, lastBlock, merkleTrie, checkWhenNotSync, &mutating)
 }
 
-func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool) error {
+// checkBlockAndTransferFunds sets *mutating once it passes the last check
+// that changes nothing (the state root); from there on a failure may have
+// changed the state.
+func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, checkWhenNotSync bool, mutating *bool) error {
 
 	applyStart := time.Now()
 	var tStakeDep, tTransfers, tSC, tSupply, tPubKeys, tHeader, tProcess, tTxStore time.Duration
@@ -1207,18 +1556,36 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := VerifyStateRoot(*newBlock); err != nil {
 		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
+	// The parent's staking state, read once for every stake-dependent check
+	// of this block (stage 3E section 2, DELTA-06), before anything changes.
+	view := account.LiveView(newBlock.GetHeader().Height)
+	// The attestations on that view - authenticated, A4, the counting set,
+	// the bonus and the pay (stage 3E section 1.5) - and the exact lottery
+	// with their bonus. CheckBaseBlock judged the lottery with the largest
+	// bonus the block could have; a block that wins only with more than its
+	// attestations give fails here, before anything changes.
+	settlement, err := BindAttestations(view, *newBlock, lastBlock)
+	if err != nil {
+		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
+	}
+	if err := CheckLotteryWeighted(*newBlock, lastBlock, settlement.Q); err != nil {
+		return fmt.Errorf("%w with the attestation bonus %d: CheckBlockAndTransferFunds", err, settlement.Q)
+	}
+	// The mutation mark (AUD5-3A-4): every failure from here on may leave
+	// the state half applied.
+	*mutating = true
 	tHeader = time.Since(phase)
 
 	// Stake-snapshot-dependent checks, run against the parent (height-1) state
 	// that is in memory before this block's transactions are applied.
 	phase = time.Now()
-	if err := checkBlockProducer(*newBlock, lastBlock); err != nil {
+	if err := checkBlockProducer(*newBlock, lastBlock, view); err != nil {
 		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
 	}
 	tStakeDep = time.Since(phase)
 
 	phase = time.Now()
-	reward, totalFee, err := CheckBlockTransfers(*newBlock, lastBlock, merkleTrie, false)
+	reward, totalFee, err := CheckBlockTransfers(*newBlock, lastBlock, merkleTrie, false, settlement)
 	if err != nil {
 		return err
 	}
@@ -1232,19 +1599,17 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	tSC = time.Since(phase)
 
 	phase = time.Now()
-	staked, rewarded := GetSupplyInStakedAccounts()
-	//coinsInDex := account.GetCoinLiquidityInDex()
-	supplyInAccounts := GetSupplyInAccounts()
+	totals := account.Totals()
 	// AC-H7 invariant (pre-distribution path): ProcessBlockTransfers is called
 	// later in this function, so the block reward has NOT yet been added to any
 	// balance. It is added here explicitly.
-	calculatedSupply := supplyInAccounts + staked + rewarded + reward + lastBlock.BlockFee
+	calculatedSupply := totals.Balances + totals.Staked + totals.Rewards + reward + lastBlock.BlockFee
 	expectedSupply := newBlock.GetBlockSupply()
 	if calculatedSupply != expectedSupply {
 		logger.GetLogger().Println("=== SUPPLY MISMATCH DEBUG ===")
-		logger.GetLogger().Println("GetSupplyInAccounts():", supplyInAccounts)
-		logger.GetLogger().Println("staked:", staked)
-		logger.GetLogger().Println("rewarded:", rewarded)
+		logger.GetLogger().Println("balances:", totals.Balances)
+		logger.GetLogger().Println("staked:", totals.Staked)
+		logger.GetLogger().Println("rewarded:", totals.Rewards)
 		logger.GetLogger().Println("reward:", reward)
 		logger.GetLogger().Println("lastBlock.BlockFee:", lastBlock.BlockFee)
 		logger.GetLogger().Println("totalFee:", totalFee)
@@ -1260,12 +1625,17 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	hashes := newBlock.GetBlockTransactionsHashes()
 	logger.GetLogger().Println("Number of transactions in block: ", len(hashes))
 	if common.AttestationsEnabled() {
-		logger.GetLogger().Printf("Attestations in block %d: %d embedded, %d fresh nonces counted for the lottery",
-			newBlock.GetHeader().Height, len(newBlock.BaseBlock.Attestations), attestationCount(*newBlock, lastBlock))
+		logger.GetLogger().Printf("Attestations in block %d: %d embedded, %d counting, bonus q = %d/1000",
+			newBlock.GetHeader().Height, len(newBlock.BaseBlock.Attestations), len(settlement.Payees), settlement.Q)
 	}
 	phase = time.Now()
 	err = ProcessBlockPubKey(*newBlock, lastBlock)
 	if err != nil {
+		// A registration that could not read the registry wrote nothing
+		// (AUD5-3A-1): a local fault, not a verdict on the block.
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			return fmt.Errorf("%w at height %d: registering the block's keys: %v", ErrLocalStorage, newBlock.GetHeader().Height, err)
+		}
 		return err
 	}
 	tPubKeys = time.Since(phase)
@@ -1276,7 +1646,7 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err != nil {
 		return err
 	}
-	refunds, err := ProcessBlockTransfers(*newBlock, lastBlock, reward, merkleTrie)
+	refunds, err := ProcessBlockTransfers(*newBlock, lastBlock, settlement, merkleTrie)
 	if err != nil {
 		return err
 	}
@@ -1346,108 +1716,50 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	return nil
 }
 
-// payBlockRewards pays the reward a block minted (docs/SPEC_attestation_difficulty.md):
-// one slot to each embedded attestation's account, the producer's share to
-// the producer's. With attestations off - or at genesis - the producer's
-// account gets all of minted, as before.
-func payBlockRewards(block Block, minted int64) error {
-	height := block.GetHeader().Height
-	producerReward := minted
-	if common.AttestationsEnabled() && height > 0 {
-		payees, err := attestationPayees(block.BaseBlock.Attestations)
-		if err != nil {
+// payBlockRewards distributes the minted amount using post-transaction stake.
+// A payee whose stake has left contributes its portion to the producer.
+func payBlockRewards(block Block, s AttestationSettlement) error {
+	h := block.GetHeader()
+	n, err := account.IntDelegatedAccountFromAddress(h.DelegatedAccount)
+	if err != nil || n < 1 || n > 255 {
+		return fmt.Errorf("invalid producer delegated account")
+	}
+	pct := int64(block.GetRewardPercentage())
+	if pct < 0 || pct > 500 {
+		return fmt.Errorf("invalid producer reward percentage %d", pct)
+	}
+	remaining := s.Minted
+	for _, p := range s.Payees {
+		if p.Pay < 0 || p.Pay > remaining || p.ID < 1 || p.ID > 255 {
+			return fmt.Errorf("invalid attestation payout for delegated account %d", p.ID)
+		}
+		remaining -= p.Pay
+	}
+	if remaining < 0 {
+		return fmt.Errorf("negative minted reward %d", s.Minted)
+	}
+	for _, p := range s.Payees {
+		if account.GetDelegated(p.ID).Total == 0 {
+			remaining += p.Pay
+			continue
+		}
+		if err := account.DistributeReward(p.ID, p.Pay, h.Height); err != nil {
 			return err
 		}
-		// The supply check (CheckBlockTransfers) fixed minted as
-		// MintedReward(GetReward(lastSupply), len(payees)); the parent's
-		// supply is the block's minus it.
-		p, perSlot := AttestationRewardSplit(account.GetReward(block.GetBlockSupply() - minted))
-		if p+int64(len(payees))*perSlot != minted {
-			return fmt.Errorf("block mints %d, not the producer share %d plus %d attestation slots of %d",
-				minted, p, len(payees), perSlot)
-		}
-		producerReward = p
-		for _, pay := range payees {
-			// No operator fee on attestation rewards (spec D-2). A slot an
-			// account can no longer take - its stake left in this very
-			// block - goes to the producer, so the minted amount is paid
-			// in full.
-			left, err := distributeReward(pay.id, perSlot, pay.signer, 0, height, false)
-			if err != nil {
-				return err
-			}
-			producerReward += left
-		}
 	}
-	addr := block.BaseBlock.BaseHeader.OperatorAccount.ByteValue
-	n, err := account.IntDelegatedAccountFromAddress(block.BaseBlock.BaseHeader.DelegatedAccount)
-	if err != nil || n < 1 || n > 255 {
-		return fmt.Errorf("wrong delegated account in block: ProcessBlockTransfers")
+	return payProducerReward(n, h.OperatorAccount.ByteValue, remaining, pct, h.Height)
+}
+
+func payProducerReward(n int, operator [20]byte, amount, perMille, height int64) error {
+	if account.GetDelegated(n).Total == 0 {
+		return account.CreditReward(n, operator, amount, height)
 	}
-	rewardPerc := block.GetRewardPercentage()
-	if rewardPerc > 500 {
-		return fmt.Errorf("reward has to be smaller than 50")
-	}
-	left, err := distributeReward(n, producerReward, addr, int64(rewardPerc), height, true)
+	cut, rest, err := account.RewardCut(amount, perMille)
 	if err != nil {
 		return err
 	}
-	if left != 0 {
-		return fmt.Errorf("no staked amount in delegated account which was rewarded: ProcessBlockTransfers")
+	if err := account.DistributeReward(n, rest, height); err != nil {
+		return err
 	}
-	return nil
-}
-
-// distributeReward pays amount into delegated account n: operator first takes
-// perMille/1000 of it, the rest goes to n's stakers pro rata to their stake,
-// and the rounding remainder to the operator. It returns what it could not
-// pay - all of amount when n holds no stake or operator is not one of its
-// stakers. recordZero keeps the producer's payout exactly as it always was -
-// a zero operator fee and every staker's zero share recorded as a staking
-// detail; attestation payouts record only what they pay.
-//
-// AC-H5/AC-M9: exact integer arithmetic. Floating point lost precision above
-// 2^53 and was a non-determinism risk; big.Int also keeps reward*balance from
-// overflowing int64 before the divide.
-func distributeReward(n int, amount int64, operator [common.AddressLength]byte, perMille int64, height int64, recordZero bool) (int64, error) {
-	if amount <= 0 && !recordZero {
-		return 0, nil
-	}
-	staked, sum, _ := account.GetStakedInDelegatedAccount(n, height)
-	if sum <= 0 {
-		return amount, nil
-	}
-	if op := account.GetStakingAccountByAddressBytes(operator[:], n); !bytes.Equal(op.Address[:], operator[:]) {
-		return amount, nil
-	}
-	pay := func(a []byte, r int64) error {
-		if r == 0 && !recordZero {
-			return nil
-		}
-		return account.Reward(a, r, height, n)
-	}
-	rewardOper := amount * perMille / 1000
-	if err := pay(operator[:], rewardOper); err != nil {
-		return 0, err
-	}
-	rest := amount - rewardOper
-	bigReward := big.NewInt(rest)
-	bigSum := big.NewInt(sum)
-	for _, acc := range staked {
-		if acc.Balance <= 0 {
-			continue
-		}
-		userReward := new(big.Int).Div(new(big.Int).Mul(bigReward, big.NewInt(acc.Balance)), bigSum).Int64()
-		if err := pay(acc.Address[:], userReward); err != nil {
-			return 0, err
-		}
-		rest -= userReward
-	}
-	if rest < 0 {
-		return 0, fmt.Errorf("reward distribution overpaid delegated account %d", n)
-	}
-	if rest == 0 {
-		return 0, nil // the former code recorded no zero remainder either
-	}
-	return 0, pay(operator[:], rest)
+	return account.CreditReward(n, operator, cut, height)
 }

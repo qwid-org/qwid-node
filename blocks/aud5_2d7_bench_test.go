@@ -113,7 +113,7 @@ func (st *slotStore) persist(tb testing.TB) {
 	if _, err := st.s.EVMRoot(); err != nil {
 		tb.Fatal(err)
 	}
-	if err := st.s.Persist(st.height, nil); err != nil {
+	if err := st.s.Persist(st.height, nil, nil); err != nil {
 		tb.Fatal(err)
 	}
 	st.height++
@@ -274,21 +274,13 @@ func TestRootCostIndependentOfTotalSlots(t *testing.T) {
 // accounts against the EVM root of a 10-slot block on a 10^5-slot store.
 // No threshold: the number goes into the task report.
 func BenchmarkStateRootNativeSections(b *testing.B) {
-	account.AccountsRWMutex.Lock()
-	saved := account.Accounts.AllAccounts
-	accs := make(map[[common.AddressLength]byte]account.Account, 50_000)
+	b.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
 	for i := 0; i < 50_000; i++ {
 		var a [common.AddressLength]byte
 		binary.BigEndian.PutUint64(a[:8], uint64(i)*0x9E3779B97F4A7C15)
-		accs[a] = account.Account{Balance: int64(i) + 1, Address: a}
+		account.SetAccountForTest(account.Account{Balance: int64(i) + 1, Address: a})
 	}
-	account.Accounts.AllAccounts = accs
-	account.AccountsRWMutex.Unlock()
-	b.Cleanup(func() {
-		account.AccountsRWMutex.Lock()
-		account.Accounts.AllAccounts = saved
-		account.AccountsRWMutex.Unlock()
-	})
 	st := slotStoreOf(b, 100_000)
 	var native, evm time.Duration
 	b.ResetTimer()
@@ -296,7 +288,7 @@ func BenchmarkStateRootNativeSections(b *testing.B) {
 		t0 := time.Now()
 		st.block(b, 5000+i)
 		t1 := time.Now()
-		if _, err := computeStateRootWithEVMRoot(100, common.Hash{}, nil); err != nil {
+		if _, err := State.NativeRoot(); err != nil {
 			b.Fatal(err)
 		}
 		native += time.Since(t1)

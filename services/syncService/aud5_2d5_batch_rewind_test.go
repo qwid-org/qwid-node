@@ -24,6 +24,11 @@ func batchSCStored(t *testing.T, h int64) bool {
 // sync handler: the sync cadence, one persist point at the batch end.
 func withSyncedBatch(t *testing.T) ([]blocks.Block, []blocks.Block, *h2Key) {
 	t.Helper()
+	return withSyncedBatchTip(t, nil)
+}
+
+func withSyncedBatchTip(t *testing.T, chooseTip func(*h2Key, []blocks.Block)) ([]blocks.Block, []blocks.Block, *h2Key) {
+	t.Helper()
 	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
 	withN01Node(t)
 	withFreshMissingTx(t)
@@ -33,6 +38,9 @@ func withSyncedBatch(t *testing.T) ([]blocks.Block, []blocks.Block, *h2Key) {
 		statistics.InitStatsManager()
 	}
 	batch := h2Branch(t, k, chain[60], 5, 0) // 61..65
+	if chooseTip != nil {
+		chooseTip(k, batch)
+	}
 	recordHeaderRequest(requestedPeer, 60, 70)
 	OnMessage(requestedPeer, shMessage(heightsFrom(60, 6), append([]blocks.Block{chain[60]}, batch...)))
 	if h := common.GetHeight(); h != 65 {
@@ -77,21 +85,19 @@ func TestRewindTargetInsideASyncBatch(t *testing.T) {
 	// the batch start (64 is no persist point), and the node then takes the
 	// competing block after re-applying 61..64.
 	t.Run("one-block rewind at the batch tip", func(t *testing.T) {
-		chain, batch, k := withSyncedBatch(t)
-		ours := batch[4]
 		var rival blocks.Block
-		for s := byte(1); ; s++ {
-			rival = ours
-			seed := bytes.Repeat([]byte{s}, 32)
+		chain, batch, _ := withSyncedBatchTip(t, func(k *h2Key, batch []blocks.Block) {
+			rival = batch[4]
+			seed := bytes.Repeat([]byte{0xab}, 32)
 			rival.BaseBlock.RandCommit, rival.BaseBlock.RandMix, rival.BaseBlock.RandOracle = blocks.RandaoFields(batch[3], 65, nil, seed)
 			sealH2Block(t, k, &rival)
-			if blocks.BetterAtEqualHeight(rival, ours, batch[3]) {
-				break
+			if !blocks.BetterAtEqualHeight(rival, batch[4], batch[3]) {
+				rival, batch[4] = batch[4], rival
 			}
-			if s == 200 {
-				t.Fatal("no competing block wins the equal-height order")
+			if !blocks.BetterAtEqualHeight(rival, batch[4], batch[3]) {
+				t.Fatal("the two fixture tips compare equal")
 			}
-		}
+		})
 		recordHeaderRequest(requestedPeer, 65, 75)
 		OnMessage(requestedPeer, shMessage([]int64{65}, []blocks.Block{rival}))
 		if h := common.GetHeight(); h != 60 {

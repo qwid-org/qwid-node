@@ -95,8 +95,15 @@ type TransactionPool struct {
 	solicited map[[common.HashLength]byte]solicitedBody
 	// held holds, per body a live block held until its second lists, its
 	// hold record (HoldBodies).
-	held    map[[common.HashLength]byte]heldBody
-	rwmutex sync.RWMutex
+	held map[[common.HashLength]byte]heldBody
+	// provisional holds the hashes whose D0 body is a sync body that did
+	// not verify when it arrived, with the origin of the mark (AUD5-3A-7,
+	// StoreProvisionalBody); provisionalSlots counts the marks of the slot
+	// share (FromSlot), the rest are the run's. A mark also lists the
+	// sources whose body of the hash block application dropped (AUD5-3B-9).
+	provisional      map[[common.HashLength]byte]provisionalMark
+	provisionalSlots int
+	rwmutex          sync.RWMutex
 }
 
 // txSpend is TxSpend for the pending-spend accounting (0 when it fails).
@@ -164,6 +171,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		released:           make(map[[common.HashLength]byte]struct{}),
 		solicited:          make(map[[common.HashLength]byte]solicitedBody),
 		held:               make(map[[common.HashLength]byte]heldBody),
+		provisional:        make(map[[common.HashLength]byte]provisionalMark),
 		typePool:           typePool,
 		maxTransactions:    maxTransactions,
 	}
@@ -491,6 +499,16 @@ func (tp *TransactionPool) BlockTransactionByHash(hash []byte) {
 	tp.rwmutex.Lock()
 	defer tp.rwmutex.Unlock()
 	tp.bannedTransactions[h] = common.NumberWhenWillBan
+}
+
+// BanCount is how many times hash was ban-counted (BanTransactionByHash;
+// NumberWhenWillBan once blocked), 0 for a hash never banned.
+func (tp *TransactionPool) BanCount(hash []byte) int {
+	h := [common.HashLength]byte{}
+	copy(h[:], hash)
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return tp.bannedTransactions[h]
 }
 
 func (tp *TransactionPool) TransactionExists(hash []byte) bool {

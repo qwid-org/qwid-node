@@ -5,7 +5,7 @@ package stateDB
 // shares nothing with UpdateTree but the hash primitives the specification
 // names (LeafHash, InnerHash); bits are read here by their own expression.
 // It is the generator of testdata/smt_vectors.json and the oracle of the
-// property tests, and cmd/checkEVMState recomputes roots with it.
+// property tests, and cmd/checkState recomputes roots with it.
 
 import (
 	"bytes"

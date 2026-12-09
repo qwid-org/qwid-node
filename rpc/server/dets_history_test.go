@@ -1,6 +1,8 @@
 package serverrpc
 
 import (
+	"bytes"
+	"github.com/qwid-org/qwid-node/wallet"
 	"path/filepath"
 	"testing"
 
@@ -15,6 +17,8 @@ import (
 // does - the regression here was a details view showing only the counters and
 // no individual transactions.
 func TestHandleDETSFillsTxHistory(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	db := &database.BlockchainDB{}
 	pdb, err := db.InitPermanent(filepath.Join(t.TempDir(), "blockchain"))
 	if err != nil {
@@ -27,21 +31,15 @@ func TestHandleDETSFillsTxHistory(t *testing.T) {
 		database.MainDB = savedDB
 	})
 
-	account.AccountsRWMutex.Lock()
-	savedAccounts := account.Accounts
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	account.AccountsRWMutex.Unlock()
-	t.Cleanup(func() {
-		account.AccountsRWMutex.Lock()
-		account.Accounts = savedAccounts
-		account.AccountsRWMutex.Unlock()
-	})
+	restore := account.SnapshotStateForTest()
+	account.ResetStateForTest()
+
+	t.Cleanup(restore)
 
 	var addr [common.AddressLength]byte
 	addr[0] = 0xDE
-	account.AccountsRWMutex.Lock()
-	account.Accounts.AllAccounts[addr] = account.Account{Address: addr, Balance: 42}
-	account.AccountsRWMutex.Unlock()
+
+	account.SetAccountForTest(account.Account{Address: addr, Balance: 42})
 
 	sent := common.Hash{}
 	sent[0] = 0x11
@@ -57,7 +55,7 @@ func TestHandleDETSFillsTxHistory(t *testing.T) {
 		t.Fatalf("DETS reply = %q, expected the AC prefix", reply[:2])
 	}
 	acc := account.Account{}
-	if err := acc.Unmarshal(reply[2:]); err != nil {
+	if err := acc.ReadReply(reply[2:]); err != nil {
 		t.Fatalf("Unmarshal odpowiedzi DETS: %v", err)
 	}
 	if len(acc.TransactionsSender) != 1 || acc.TransactionsSender[0] != sent {
@@ -69,5 +67,47 @@ func TestHandleDETSFillsTxHistory(t *testing.T) {
 	}
 	if acc.SentCount != 1 || acc.ReceivedCount != 1 {
 		t.Fatalf("counters = %d/%d, expected 1/1", acc.SentCount, acc.ReceivedCount)
+	}
+}
+
+func TestUnknownAddressIsZeroAccount(t *testing.T) {
+	owner := m1RPCNewKey(t)
+	m1RPCState(t, owner)
+	addr := rpcAddress(0x43)
+	var reply []byte
+	handleACCT(addr.GetBytes(), &reply)
+	key, a, sent, received, err := account.DecodeAccountReply(reply)
+	if err != nil || key != addr.ByteValue || a.Balance != 0 || a.HasCommitments() || a.PolicyInForce() || sent != 0 || received != 0 {
+		t.Fatalf("default account: key %x, account %+v, error %v", key, a, err)
+	}
+}
+
+func TestRepliesAreNormalised(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
+	owner := m1RPCNewKey(t)
+	m1RPCState(t, owner)
+	h := max(common.GetHeight(), int64(1))
+	a := account.GetAccount(owner.addr.ByteValue, h)
+	before := func() [][]byte {
+		var acct, dets, puba []byte
+		handleACCT(owner.addr.GetBytes(), &acct)
+		handleDETS(owner.addr.GetBytes(), &dets)
+		handlePUBA(wallet.PUBAPayload(owner.addr, owner.addr), &puba)
+		return [][]byte{acct, dets, puba}
+	}
+	want := before()
+	a.RecoveryPendingCommit = [20]byte{18}
+	a.SparePendingCommit = [20]byte{15}
+	a.RecoveryPendingHeight = h
+	a.PendingTransactionDelay = 20
+	a.PolicyPendingHeight = h
+	account.SetAccountForTest(a)
+	account.RecordSchemeBreak(h)
+	got := before()
+	for i := range want {
+		if !bytes.Equal(want[i], got[i]) {
+			t.Fatalf("reply %d exposed a voided group", i)
+		}
 	}
 }

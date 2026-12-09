@@ -2,6 +2,7 @@ package serverrpc
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -94,6 +95,10 @@ func ListenRPC() {
 		bindHost = "127.0.0.1"
 	}
 	var address = bindHost + ":" + strconv.Itoa(tcpip.Ports[tcpip.RPCTopic])
+	// GENESIS-06 remainder (stage 3B): signed requests from before this second
+	// are refused, so a request captured before a restart cannot be replayed
+	// against the memory-only replay cache after it.
+	markRPCStart(time.Now().Unix())
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		logger.GetLogger().Fatalf("Error resolving TCP address: %v", err)
@@ -241,7 +246,15 @@ func activeWalletKeys() []wallet.WalletPublicKeys {
 // unencrypted in the wallet files, so the node needs no password to know them.
 func candidateVerificationKeys(operation string, payload []byte, primary bool) [][]byte {
 	if addr, named := requestAccountAddress(operation, payload); named {
-		if pk, err := lookupRegisteredPubKey(addr, primary); err == nil {
+		pk, err := lookupRegisteredPubKey(addr, primary)
+		if errors.Is(err, pubkeys.ErrRegistryRead) {
+			// The node cannot read its key registry (AUD5-3A-3): no key, so
+			// the request is refused - never authenticated by a local
+			// wallet in place of the account's on-chain key.
+			logger.GetLogger().Println("RPC request refused: cannot read the key registry:", err)
+			return nil
+		}
+		if err == nil {
 			if b := pk.GetBytes(); len(b) > 0 {
 				return [][]byte{b}
 			}
@@ -385,7 +398,12 @@ func (l *Listener) Send(lineBeg []byte, reply *[]byte) error {
 			*reply = []byte("Invalid signature: " + err.Error())
 			return nil
 		}
-		primary := signatureBytes[0] == 0
+		// The slot flag is exactly 0 or 1 (stage 3E section 5).
+		primary, flagOK := common.SignatureFlag(signatureBytes)
+		if !flagOK {
+			*reply = []byte("Invalid signature")
+			return nil
+		}
 		signed := false
 		for _, pubKey := range candidateVerificationKeys(operation, byt, primary) {
 			if len(pubKey) == 0 {
@@ -450,6 +468,10 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleDETS(byt, reply)
 	case "STAK":
 		handleSTAK(byt, reply)
+	case "SHIS":
+		handleSHIS(byt, reply)
+	case "STKR":
+		handleSTKR(byt, reply)
 	case "ACCS":
 		handleACCS(byt, reply)
 	case "ADEX":
@@ -576,7 +598,10 @@ func handleMINE(line []byte, reply *[]byte) {
 		started := startMiningOnce(func() {
 			nonceServices.InitNonceService()
 			go nonceServices.StartSubscribingNonceMsgSelf()
-			go nonceServices.StartSubscribingNonceMsg(tcpip.MyIP)
+			// Stage 3B: no nonce-topic dial to tcpip.MyIP - the
+			// handshake refuses this node's own key there. The node's
+			// own blocks come back to it over the self-nonce link
+			// (services.BroadcastBlock, ruling R18).
 		})
 		if bytes.Equal(ip[:], []byte{0, 0, 0, 0}) == false {
 			go nonceServices.StartSubscribingNonceMsg(ip)
@@ -756,14 +781,20 @@ func buildLTKN() ([]byte, uint64, error) {
 }
 
 func handleADEX(byt []byte, reply *[]byte) {
-	// NP-H8: validate length before slicing (unauthenticated, network-reachable).
-	if len(byt) < common.AddressLength {
+	if len(byt) != 20 && len(byt) != 40 {
 		*reply = []byte("invalid ADEX request length")
 		return
 	}
-	dexAcc := account.GetDexAccountByAddressBytes(byt[:common.AddressLength])
-	marshal := dexAcc.Marshal()
-	*reply = marshal
+	var provider *[20]byte
+	if len(byt) == 40 {
+		provider = (*[20]byte)(byt[20:])
+	}
+	v, err := blocks.DexViewOf(common.Address{ByteValue: [20]byte(byt[:20])}, provider)
+	if err != nil {
+		*reply = []byte(err.Error())
+		return
+	}
+	*reply = account.EncodeDexView(v)
 }
 
 func handleVIEW(line []byte, reply *[]byte) {
@@ -863,16 +894,14 @@ func handleDETS(line []byte, reply *[]byte) {
 	case common.AddressLength:
 		byt := [common.AddressLength]byte{}
 		copy(byt[:], line)
-		account.AccountsRWMutex.RLock()
-		acc := account.Accounts.AllAccounts[byt]
-		account.AccountsRWMutex.RUnlock()
+		acc := account.GetAccount(byt, common.GetHeight()+1)
 		// Same as handleACCT: the state no longer carries the history lists,
 		// so fill the transport slices from the DB index - the address-details
 		// views (webui explorer, tx history) are built from this reply. The
 		// lists end at THIS snapshot's counters (WithTxHistory), so a block
 		// applied meanwhile cannot shift them against SentCount.
 		acc = account.WithTxHistory(acc, byt, 50)
-		am := acc.Marshal()
+		am := account.EncodeAccountReply(byt, acc, acc.SentCount, acc.ReceivedCount)
 		*reply = append([]byte("AC"), am...)
 		break
 	case common.HashLength:
@@ -939,83 +968,57 @@ func handleACCT(line []byte, reply *[]byte) {
 	}
 	byt := [common.AddressLength]byte{}
 	copy(byt[:], line[:common.AddressLength])
-	account.AccountsRWMutex.RLock()
-	acc := account.Accounts.AllAccounts[byt] // value copy
-	account.AccountsRWMutex.RUnlock()
+	acc := account.GetAccount(byt, common.GetHeight()+1)
 	// The state no longer carries the history lists - fill the transport
 	// slices with the last 50 hashes from the DB index. SentCount and
 	// ReceivedCount travel alongside, so clients see the true totals even
 	// though the lists are capped.
 	acc = account.WithTxHistory(acc, byt, 50)
-	am := acc.Marshal()
+	am := account.EncodeAccountReply(byt, acc, acc.SentCount, acc.ReceivedCount)
 
 	*reply = am
 }
 
 func handleSTAK(line []byte, reply *[]byte) {
-	// NP-H7: need the address plus the 1-byte delegated-account index
-	// (unauthenticated, network-reachable). n is a byte, so it always indexes
-	// StakingAccounts (len 256) safely.
-	if len(line) < common.AddressLength+1 {
-		*reply = []byte("invalid STAK request length")
+	if len(line) != 21 || line[20] == 0 {
+		*reply = []byte("invalid STAK request")
 		return
 	}
-	byt := [common.AddressLength]byte{}
-	copy(byt[:], line[:common.AddressLength])
-	n := int(line[common.AddressLength])
-	// StakingAccount is copied by value, but StakingDetails is a map. A value
-	// copy therefore still points at the live map and it must be marshalled while
-	// holding the read lock. Unlocking before Marshal allowed block processing to
-	// update StakingDetails concurrently, causing the runtime fatal error
-	// "concurrent map iteration and map write".
-	account.StakingRWMutex.RLock()
-	acc := account.StakingAccounts[n].AllStakingAccounts[byt]
-	am := acc.Marshal()
-	account.StakingRWMutex.RUnlock()
-	// GetLockedAmount acquires StakingRWMutex internally — must be called outside our lock
-	locked, _ := account.GetLockedAmount(byt[:], common.GetHeight(), n)
-	*reply = append(am, common.GetByteInt64(locked)...)
+	*reply = account.EncodePosition(account.PositionOf(int(line[20]), [20]byte(line[:20])))
 }
-
-// handleACCS returns an address's staking accounts across ALL delegated accounts
-// in a single response, so clients need one RPC instead of 255 STAK calls.
-// Response: a 4-byte little-endian entry count, then per entry a length-prefixed
-// blob = marshaled StakingAccount followed by its 8-byte locked amount.
 func handleACCS(line []byte, reply *[]byte) {
-	if len(line) < common.AddressLength {
+	if len(line) != 20 {
 		*reply = []byte("invalid ACCS request length")
 		return
 	}
-	byt := [common.AddressLength]byte{}
-	copy(byt[:], line[:common.AddressLength])
-
-	// StakingDetails is a map, so Marshal must run under the read lock (see
-	// handleSTAK). GetLockedAmount takes the lock itself, so collect the marshaled
-	// accounts first and query locked amounts after releasing the lock.
-	type stakeEntry struct {
-		id        int
-		marshaled []byte
+	*reply = account.EncodePositions(account.StakingOf([20]byte(line)))
+}
+func handleSHIS(line []byte, reply *[]byte) {
+	if len(line) != 30 {
+		*reply = []byte("invalid SHIS request length")
+		return
 	}
-	entries := []stakeEntry{}
-	account.StakingRWMutex.RLock()
-	for i := 1; i < 256; i++ {
-		acc := account.StakingAccounts[i].AllStakingAccounts[byt]
-		if acc.StakedBalance > 0 || acc.StakingRewards > 0 {
-			entries = append(entries, stakeEntry{id: i, marshaled: acc.Marshal()})
-		}
+	before := int64(binary.LittleEndian.Uint64(line[20:28]))
+	limit := int(binary.LittleEndian.Uint16(line[28:]))
+	events, seqs, next, err := account.ReadStakingEvents([20]byte(line[:20]), before, limit)
+	if err != nil {
+		*reply = []byte(err.Error())
+		return
 	}
-	account.StakingRWMutex.RUnlock()
-
-	h := common.GetHeight()
-	out := common.GetByteInt32(int32(len(entries)))
-	for _, e := range entries {
-		locked, _ := account.GetLockedAmount(byt[:], h, e.id)
-		blob := make([]byte, 0, len(e.marshaled)+8)
-		blob = append(blob, e.marshaled...)
-		blob = append(blob, common.GetByteInt64(locked)...)
-		out = append(out, common.BytesToLenAndBytes(blob)...)
+	*reply = account.EncodeStakingEvents(events, seqs, next)
+}
+func handleSTKR(line []byte, reply *[]byte) {
+	if len(line) != 23 || line[0] == 0 {
+		*reply = []byte("invalid STKR request")
+		return
 	}
-	*reply = out
+	limit := int(binary.LittleEndian.Uint16(line[21:]))
+	if limit < 1 || limit > 200 {
+		*reply = []byte("invalid STKR limit")
+		return
+	}
+	rows, more := account.StakerPage(int(line[0]), [20]byte(line[1:21]), limit)
+	*reply = account.EncodeStakers(rows, more)
 }
 
 // rejectUnacceptableTransactions returns the first reason a submitted batch
@@ -1219,18 +1222,21 @@ func handleCNCL(byt []byte, reply *[]byte) {
 
 func handleSTAT(byt []byte, reply *[]byte) {
 	sm := statistics.GetStatsManager()
-	// Update pending transactions count in real-time
+	// Copy the statistics under their lock so another refresh cannot change the reply during marshaling.
 	sm.Mu.Lock()
-	sm.Stats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
-	sm.Stats.Height = common.GetHeight()
-	sm.Stats.HeightMax = common.GetHeightMax()
-	sm.Stats.Syncing = common.IsSyncing.Load()
-	lastBlock, err := blocks.LoadBlock(sm.Stats.Height)
-	if err == nil {
-		sm.Stats.Difficulty = lastBlock.BaseBlock.BaseHeader.Difficulty
-	}
+	replyStats := *sm.Stats
 	sm.Mu.Unlock()
-	msb, err := common.Marshal(sm.Stats, common.StatDBPrefix)
+	replyStats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
+	replyStats.Height = common.GetHeight()
+	replyStats.HeightMax = common.GetHeightMax()
+	replyStats.Syncing = common.IsSyncing.Load()
+	lastBlock, err := blocks.LoadBlock(replyStats.Height)
+	if err == nil {
+		replyStats.Difficulty = lastBlock.BaseBlock.BaseHeader.Difficulty
+	}
+	totals := account.Totals()
+	replyStats.Balances, replyStats.Staked, replyStats.Rewards = totals.Balances, totals.Staked, totals.Rewards
+	msb, err := common.Marshal(replyStats, common.StatDBPrefix)
 	if err != nil {
 		logger.GetLogger().Println(err)
 		return
@@ -1443,6 +1449,12 @@ func handlePUBA(line []byte, reply *[]byte) {
 	}
 
 	resp := PubKeyResponse{}
+	// A key registry the node cannot read is an error reply, never "no
+	// keys" (AUD5-3A-3): a wallet that read "no keys" would offer to open
+	// an opened account.
+	registryFault := func() {
+		*reply = []byte("{\"error\":\"the node could not read its key registry - try again\"}")
+	}
 	// Key ids after the identity (wallet.PUBAPayload): those bound to ANOTHER
 	// identity, in force or voided (stage 2B, KEYS-01). Consensus never
 	// registers them for this one, so a wallet refuses to publish a reveal
@@ -1450,13 +1462,24 @@ func handlePUBA(line []byte, reply *[]byte) {
 	ids := line[common.AddressLength:]
 	for i := 0; i+common.AddressLength <= len(ids) && i < maxPUBAKeyIDs*common.AddressLength; i += common.AddressLength {
 		var id common.Address
-		if id.Init(ids[i:i+common.AddressLength]) == nil &&
-			pubkeys.BoundElsewhereAsOf(id, addr, pubkeys.NoHeightLimit) {
+		if id.Init(ids[i:i+common.AddressLength]) != nil {
+			continue
+		}
+		bound, err := pubkeys.BoundElsewhereAsOf(id, addr, pubkeys.NoHeightLimit)
+		if err != nil {
+			registryFault()
+			return
+		}
+		if bound {
 			resp.BoundElsewhere = append(resp.BoundElsewhere, id.GetHex())
 		}
 	}
 	// Keys in force only: one a scheme break voided is of no use to the wallet.
 	addresses, err := pubkeys.LoadAddressesAsOf(addr, pubkeys.NoHeightLimit)
+	if errors.Is(err, pubkeys.ErrRegistryRead) {
+		registryFault()
+		return
+	}
 	if err == nil {
 		for _, a := range addresses {
 			resp.Addresses = append(resp.Addresses, PubKeyAddrInfo{
@@ -1472,29 +1495,31 @@ func handlePUBA(line []byte, reply *[]byte) {
 	// looks occupied while nothing can actually verify a signature made under
 	// the new scheme — the UI reported "Registered" for a key the node could not
 	// use. Same mistake as the retired CHCK once made.
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength()); err == nil {
-		resp.HasPrimary = true
+	_, perr := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength())
+	_, serr := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2())
+	if errors.Is(perr, pubkeys.ErrRegistryRead) || errors.Is(serr, pubkeys.ErrRegistryRead) {
+		registryFault()
+		return
 	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2()); err == nil {
-		resp.HasSecondary = true
-	}
+	resp.HasPrimary = perr == nil
+	resp.HasSecondary = serr == nil
 
-	if acc, ok := account.GetAccountByAddressBytes(addr.GetBytes()); ok {
-		var zero [common.AddressLength]byte
-		eff := acc.EffectiveRecoveryCommit(common.GetHeight() + 1)
-		if eff != zero {
-			resp.RecoveryCommit = hex.EncodeToString(eff[:])
-		}
-		if acc.RecoveryPendingCommit != zero && acc.RecoveryPendingCommit != eff {
-			resp.RecoveryPending = hex.EncodeToString(acc.RecoveryPendingCommit[:])
-		}
-		spare := acc.EffectiveSpareCommit(common.GetHeight() + 1)
-		if spare != zero {
-			resp.SpareCommit = hex.EncodeToString(spare[:])
-		}
-		if acc.SparePendingCommit != zero && acc.SparePendingCommit != spare {
-			resp.SparePending = hex.EncodeToString(acc.SparePendingCommit[:])
-		}
+	height := common.GetHeight() + 1
+	acc := account.GetAccount(addr.ByteValue, height)
+	var zero [common.AddressLength]byte
+	eff := acc.EffectiveRecoveryCommit(height)
+	if eff != zero {
+		resp.RecoveryCommit = hex.EncodeToString(eff[:])
+	}
+	if acc.RecoveryPendingCommit != zero && acc.RecoveryPendingCommit != eff {
+		resp.RecoveryPending = hex.EncodeToString(acc.RecoveryPendingCommit[:])
+	}
+	spare := acc.EffectiveSpareCommit(height)
+	if spare != zero {
+		resp.SpareCommit = hex.EncodeToString(spare[:])
+	}
+	if acc.SparePendingCommit != zero && acc.SparePendingCommit != spare {
+		resp.SparePending = hex.EncodeToString(acc.SparePendingCommit[:])
 	}
 
 	result, err := json.Marshal(resp)
@@ -1550,29 +1575,22 @@ func handleVALS(line []byte, reply *[]byte) {
 		Validators  []ValidatorInfo `json:"validators"`
 	}
 
-	totalStaked := account.GetStakedInAllDelegatedAccounts()
+	records := account.DelegatedAccounts()
+	totalStaked := records[0].Total
 
 	validators := []ValidatorInfo{}
 	// The operator of the next block: what this node would accept now.
 	nextHeight := common.GetHeight() + 1
-	account.StakingRWMutex.RLock()
 	for i := 1; i < 256; i++ {
-		stakers := account.StakingAccounts[i].AllStakingAccounts
-		if len(stakers) == 0 {
-			continue
+		d := records[i]
+		totalStaked += d.Total
+		sum := d.Total
+		activeStakers := int(d.Stakers)
+		operatorAddr := d.Operator
+		effective := d.PendingSince + common.OperatorChangeDelayBlocks
+		if d.PendingSince > 0 && nextHeight >= effective {
+			operatorAddr = d.PendingOperator
 		}
-		sum := int64(0)
-		activeStakers := 0
-		for _, sa := range stakers {
-			if sa.StakedBalance > 0 {
-				sum += sa.StakedBalance
-				activeStakers++
-			}
-		}
-		// The operator consensus stores for the next block (stage 2C,
-		// account.OperatorAt): the explorer matches block producers to
-		// validators by this address.
-		operatorAddr, hasOperator := account.OperatorOfLocked(i, nextHeight)
 		if sum == 0 {
 			continue
 		}
@@ -1583,18 +1601,16 @@ func handleVALS(line []byte, reply *[]byte) {
 			OperatorAddress:  hex.EncodeToString(operatorAddr[:]),
 			TotalStaked:      account.Int64toFloat64(sum),
 			StakerCount:      activeStakers,
-			IsOperational:    hasOperator,
+			IsOperational:    operatorAddr != ([20]byte{}),
 		}
 		// A recorded change is never in force yet for the next block: it is
 		// promoted at the end of the block before it takes effect.
-		if pending, from, ok := account.PendingOperatorOfLocked(i); ok {
-			info.PendingOperatorAddress = hex.EncodeToString(pending[:])
-			info.PendingOperatorFrom = from
+		if d.PendingSince > 0 {
+			info.PendingOperatorAddress = hex.EncodeToString(d.PendingOperator[:])
+			info.PendingOperatorFrom = effective
 		}
 		validators = append(validators, info)
 	}
-	account.StakingRWMutex.RUnlock()
-	// Marshal outside the lock — JSON encoding can be slow for large data sets.
 
 	resp := VALSResponse{
 		TotalStaked: account.Int64toFloat64(totalStaked),
@@ -1616,12 +1632,33 @@ var (
 	rpcGuardSeen = map[[common.RPCGuardLength]byte]int64{} // guard -> request time
 )
 
+// rpcStartSec is the second (unix time) the RPC listener started; 0 = not
+// recorded (tests and tools that never run ListenRPC), and then the rule below
+// is off. Stage 3B, GENESIS-06 remainder (design section 4).
+var rpcStartSec atomic.Int64
+
+// markRPCStart records the second the RPC listener starts.
+func markRPCStart(sec int64) { rpcStartSec.Store(sec) }
+
+// errRPCSignedBeforeStart refuses a signed request whose guard time is at or
+// before the RPC listener's start: the replay cache is memory-only, so a
+// request captured before a restart could otherwise be replayed after it. The
+// comparison is <= because guards carry whole seconds: a request of the start
+// second may have been signed before the restart. One legitimate request is
+// refused - signed and queued while the client reconnected across the restart -
+// and the user sends it again (a TRAN carries no guard and is never resent).
+var errRPCSignedBeforeStart = errors.New("request was signed before this node started - send it again")
+
 // acceptRPCGuard admits a signed request's guard once, and only while it is
-// fresh: within common.RPCGuardMaxAge seconds of now.
+// fresh: within common.RPCGuardMaxAge seconds of now and after the second the
+// RPC listener started.
 func acceptRPCGuard(guard []byte, now int64) error {
 	t := common.RPCGuardTime(guard)
 	if t < now-common.RPCGuardMaxAge || t > now+common.RPCGuardMaxAge {
 		return fmt.Errorf("request expired or from the future (check the clock)")
+	}
+	if s := rpcStartSec.Load(); s > 0 && t <= s {
+		return errRPCSignedBeforeStart
 	}
 	var k [common.RPCGuardLength]byte
 	copy(k[:], guard)

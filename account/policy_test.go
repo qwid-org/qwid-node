@@ -21,17 +21,16 @@ func policyAddr(b byte) [common.AddressLength]byte {
 // freshPolicyAccounts installs a new account map holding plain accounts
 // for the given markers.
 func freshPolicyAccounts(markers ...byte) {
-	all := map[[common.AddressLength]byte]Account{}
+	ResetStateForTest()
 	for _, m := range markers {
 		a := policyAddr(m)
-		all[a] = Account{Address: a, Balance: 1000}
+		SetAccountForTest(Account{Address: a, Balance: 1000})
 	}
-	Accounts = AccountsType{AllAccounts: all}
 }
 
 func accountOf(t *testing.T, a [common.AddressLength]byte) Account {
 	t.Helper()
-	acc, ok := GetAccountByAddressBytes(a[:])
+	acc, ok := getAccountByAddressBytes(a[:])
 	if !ok {
 		t.Fatalf("no account %x", a)
 	}
@@ -39,6 +38,8 @@ func accountOf(t *testing.T, a [common.AddressLength]byte) Account {
 }
 
 func TestPolicyRecordedPendingAndPromotedAtTheEndOfItsLastWaitingBlock(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 17280, 0, nil, 100); err != nil {
@@ -70,6 +71,8 @@ func TestPolicyRecordedPendingAndPromotedAtTheEndOfItsLastWaitingBlock(t *testin
 }
 
 func TestMultiSignPolicyPromotedWithItsOwnSigners(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	signers := [][common.AddressLength]byte{policyAddr(8), policyAddr(9)}
@@ -88,6 +91,8 @@ func TestMultiSignPolicyPromotedWithItsOwnSigners(t *testing.T) {
 }
 
 func TestNewerPolicyReplacesThePendingOneAndRestartsTheWeek(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 0, 1, [][common.AddressLength]byte{policyAddr(8)}, 100); err != nil {
@@ -111,6 +116,8 @@ func TestNewerPolicyReplacesThePendingOneAndRestartsTheWeek(t *testing.T) {
 }
 
 func TestPolicyRefusedOverOneInForce(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	acc := accountOf(t, a)
@@ -129,6 +136,8 @@ func TestPolicyRefusedOverOneInForce(t *testing.T) {
 }
 
 func TestPendingPolicyLeavesTheAccountModifiable(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 20, 0, nil, 100); err != nil {
@@ -140,12 +149,14 @@ func TestPendingPolicyLeavesTheAccountModifiable(t *testing.T) {
 }
 
 func TestCancelClearsThePendingPolicy(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1, 2)
 	a := policyAddr(1)
 	if err := SetPendingPolicy(a, 20, 0, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	if !CancelPendingPolicy(a) {
+	if !CancelPendingPolicy(a, 100) {
 		t.Fatal("cancel reported nothing cleared")
 	}
 	acc := accountOf(t, a)
@@ -156,10 +167,10 @@ func TestCancelClearsThePendingPolicy(t *testing.T) {
 	if accountOf(t, a).PolicyInForce() {
 		t.Fatal("a cancelled policy took force")
 	}
-	if CancelPendingPolicy(policyAddr(2)) {
+	if CancelPendingPolicy(policyAddr(2), 100) {
 		t.Fatal("cancel without anything pending reported a change")
 	}
-	if CancelPendingPolicy(policyAddr(3)) {
+	if CancelPendingPolicy(policyAddr(3), 100) {
 		t.Fatal("cancel of an unknown account reported a change")
 	}
 }
@@ -168,6 +179,8 @@ func TestCancelClearsThePendingPolicy(t *testing.T) {
 // the break block (recorded at brk-W+1), like a recovery commitment recorded
 // then - and touches no policy in force (stage 2C fix round 1, I1).
 func TestVoidDropsEveryPendingPolicy(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	freshPolicyAccounts(1, 2, 3)
 	const brk = int64(100_000)
 	last, young, inForce := policyAddr(1), policyAddr(2), policyAddr(3)
@@ -194,14 +207,14 @@ func TestVoidDropsEveryPendingPolicy(t *testing.T) {
 	}
 }
 
-func TestPolicyFieldsRoundTripAndOldEncodingHasNothingPending(t *testing.T) {
+func TestPolicyFieldsReplyRoundTrip(t *testing.T) {
 	a := Account{Address: policyAddr(1), Balance: 5,
 		PendingTransactionDelay: 0, PendingMultiSignNumber: 2,
 		PendingMultiSignAddresses: [][common.AddressLength]byte{policyAddr(8), policyAddr(9)},
 		PolicyPendingHeight:       77}
 	a.SpareCommit = policyAddr(4)
 	var b Account
-	if err := b.Unmarshal(a.Marshal()); err != nil {
+	if err := b.ReadReply(a.ReplyBytes()); err != nil {
 		t.Fatal(err)
 	}
 	if b.PendingMultiSignNumber != 2 || len(b.PendingMultiSignAddresses) != 2 || b.PendingMultiSignAddresses[1] != policyAddr(9) ||
@@ -210,31 +223,23 @@ func TestPolicyFieldsRoundTripAndOldEncodingHasNothingPending(t *testing.T) {
 	}
 	e := Account{Address: policyAddr(1), PendingTransactionDelay: 99, PolicyPendingHeight: 3}
 	var f Account
-	if err := f.Unmarshal(e.Marshal()); err != nil || f.PendingTransactionDelay != 99 || f.PolicyPendingHeight != 3 {
+	if err := f.ReadReply(e.ReplyBytes()); err != nil || f.PendingTransactionDelay != 99 || f.PolicyPendingHeight != 3 {
 		t.Fatalf("escrow pending round trip: %+v %v", f, err)
 	}
-	// An encoding from before the pending fields ends after the spare
-	// commitments.
-	old := a.Marshal()
-	old = old[:len(old)-(8+1+1+2*common.AddressLength+8)]
-	var o Account
-	if err := o.Unmarshal(old); err != nil {
-		t.Fatal(err)
-	}
-	if o.HasPendingPolicy() || o.PolicyPendingHeight != 0 || o.SpareCommit != policyAddr(4) {
-		t.Fatalf("an old encoding decoded with something pending: %+v", o)
-	}
-	// A count beyond the bytes present is an error, not a panic.
-	bad := a.Marshal()
-	bad[len(bad)-8-2*common.AddressLength-1] = 200
-	if err := (&Account{}).Unmarshal(bad); err == nil {
-		t.Fatal("a pending signer count beyond the data decoded")
+	// Truncating a policy record must fail even when there are no history hashes.
+	blob := a.ReplyBytes()
+	for cut := 0; cut < len(blob); cut++ {
+		if err := (&Account{}).ReadReply(blob[:cut]); err == nil {
+			t.Fatalf("accepted truncation at %d", cut)
+		}
 	}
 }
 
 // The index of accounts with a pending policy is derived: an account map
 // installed wholesale (a snapshot load, a reset) is indexed afresh.
 func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
+	defer TakeWriterForTest()()
+
 	logger.InitLogger()
 	withHistoryTempDB(t)
 	freshPolicyAccounts(1, 2)
@@ -242,19 +247,15 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	if err := SetPendingPolicy(a, 20, 0, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := StoreAccounts(100); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent := SnapshotStateForTest()
 	// After the snapshot the policy is cancelled and another account
 	// records one; loading the snapshot must forget the latter and find
 	// the former.
-	CancelPendingPolicy(a)
+	CancelPendingPolicy(a, 100)
 	if err := SetPendingPolicy(policyAddr(2), 30, 0, nil, 101); err != nil {
 		t.Fatal(err)
 	}
-	if err := LoadAccounts(100); err != nil {
-		t.Fatal(err)
-	}
+	restoreParent()
 	if n := PromoteDuePolicies(101 + W); n != 1 {
 		t.Fatalf("%d promoted after the load, want 1 (the snapshot's)", n)
 	}
@@ -264,13 +265,5 @@ func TestPendingPolicyIndexFollowsTheLoadedState(t *testing.T) {
 	if accountOf(t, policyAddr(2)).PolicyInForce() {
 		t.Fatal("a policy from after the snapshot took force")
 	}
-	// A map assigned directly (tests, start-up) is indexed too.
-	freshPolicyAccounts(5)
-	acc := accountOf(t, policyAddr(5))
-	acc.PendingTransactionDelay, acc.PolicyPendingHeight = 7, 9
-	Accounts.AllAccounts[policyAddr(5)] = acc
-	Accounts = AccountsType{AllAccounts: map[[common.AddressLength]byte]Account{policyAddr(5): acc}}
-	if n := PromoteDuePolicies(9 + W - 1); n != 1 {
-		t.Fatalf("%d promoted from a directly installed map, want 1", n)
-	}
+
 }

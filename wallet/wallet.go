@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,12 +77,13 @@ type Wallet struct {
 	// Argon2id key as the secret keys. The phrase is stored rather than the seed
 	// because PBKDF2 is one-way: from a seed the words cannot be shown again.
 	// omitempty keeps pre-existing wallet files byte-identical.
-	EncryptedMnemonic []byte         `json:"encrypted_mnemonic,omitempty"`
-	Iv                []byte         `json:"iv"`
-	KdfSalt           []byte         `json:"kdf_salt"`
-	HomePath          string         `json:"home_path"`
-	WalletNumber      uint8          `json:"wallet_number"`
-	MainAddress       common.Address `json:"main_address"`
+	EncryptedRecoveryRoot []byte         `json:"encrypted_recovery_root,omitempty"`
+	EncryptedMnemonic     []byte         `json:"encrypted_mnemonic,omitempty"`
+	Iv                    []byte         `json:"iv"`
+	KdfSalt               []byte         `json:"kdf_salt"`
+	HomePath              string         `json:"home_path"`
+	WalletNumber          uint8          `json:"wallet_number"`
+	MainAddress           common.Address `json:"main_address"`
 	// IdentityKeys are the key ids of the slot-1 and slot-2 keys the wallet
 	// was created (or restored) with; MainAddress is their
 	// common.IdentityAddress (stage 2B). Kept in the file and never
@@ -337,6 +339,7 @@ func (w *Wallet) SetMnemonic(mnemonic []byte) error {
 	ZeroBytes(w.seed)
 	w.seed = seed
 	w.EncryptedMnemonic = enc
+	w.EncryptedRecoveryRoot = nil
 	return nil
 }
 
@@ -479,6 +482,24 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 		return fmt.Errorf("password cannot be empty")
 	}
 
+	if len(w.EncryptedRecoveryRoot) > 0 {
+		acc, err := w.fileSchemeAccount(sigName, primary)
+		if err != nil {
+			return err
+		}
+		if primary {
+			releaseSigner(&w.Account1.signer)
+			w.Account1 = acc
+			w.SigName = sigName
+		} else {
+			releaseSigner(&w.Account2.signer)
+			w.Account2 = acc
+			w.SigName2 = sigName
+		}
+		w.normalizeAccountRoles()
+		w.setArchivedAccount(sigName, acc)
+		return nil
+	}
 	var signer oqs.Signature
 	ew := EmptyWallet(w.WalletNumber, sigName, sigName)
 	// ignore potential errors everywhere
@@ -743,6 +764,7 @@ func (w *Wallet) RestoreSecretKeyFromMnemonic(mnemonic string, primary bool) err
 	// Every step above succeeded — commit atomically.
 	ZeroBytes(w.seed)
 	w.seed = seed
+	w.EncryptedRecoveryRoot = nil
 	w.EncryptedMnemonic = enc
 	w.Account1 = acc1
 	w.Account2 = acc2
@@ -793,6 +815,12 @@ func (w *Wallet) SetIdentityFromAccounts() {
 func (w *Wallet) setArchivedAccount(sigName string, acc Account) {
 	if w.Accounts == nil {
 		w.Accounts = map[string]Account{}
+	}
+	// The archive owns ciphertext. Keeping the live signer's pointers here
+	// would leave this entry aliased to a key cleansed during a scheme change.
+	if len(acc.EncryptedSecretKey) > 0 {
+		acc.signer = oqs.Signature{}
+		acc.secretKey = common.PrivKey{}
 	}
 	w.Accounts[sigName] = acc
 }
@@ -1085,6 +1113,32 @@ func LoadJSONFromDir(walletDir string, walletNumber uint8, password string, sigN
 	return loadWalletFromStruct(&w, walletFile, walletDir, password, sigName, sigName2, nil)
 }
 
+// ErrSchemesUnknown: a wallet load was asked under an empty scheme name.
+var ErrSchemesUnknown = errors.New("the signature schemes in force are not known - no wallet is loaded")
+
+// StoredSchemesOfWallet is the pair of schemes wallet walletNumber's file was
+// stored under (its sig_name / sig_name_2), read without its password and
+// without loading it: what a front end loads it under when it cannot learn
+// the schemes in force, so the file is never rewritten for a scheme change.
+func StoredSchemesOfWallet(walletNumber uint8) (string, string, error) {
+	ew := EmptyWallet(walletNumber, "", "")
+	data, err := os.ReadFile(filepath.Join(ew.HomePath, "wallet"+strconv.Itoa(int(walletNumber))+".json"))
+	if err != nil {
+		return "", "", err
+	}
+	var stored struct {
+		SigName  string `json:"sig_name"`
+		SigName2 string `json:"sig_name_2"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return "", "", err
+	}
+	if stored.SigName == "" || stored.SigName2 == "" {
+		return "", "", fmt.Errorf("wallet %d names no signature schemes", walletNumber)
+	}
+	return stored.SigName, stored.SigName2, nil
+}
+
 // LoadJSON if height >= 0 current wallet will be replaced by latest but not larger than height
 func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*Wallet, error) {
 	if len(password) == 0 {
@@ -1115,6 +1169,14 @@ func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*W
 // without identity keys is moved to the identity of its two stored keys,
 // after a copy of srcFile is kept (stage 2B).
 func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigName2 string, fill func(*Wallet) error) (*Wallet, error) {
+	// An empty scheme name is no scheme (stage 3E section 6, fix round 2): a
+	// front end that does not know the schemes in force - its node silent,
+	// or its liboqs refused - must not load, or the scheme-change branch
+	// below would take "" for the chain's new scheme. Nothing is read or
+	// written.
+	if sigName == "" || sigName2 == "" {
+		return nil, ErrSchemesUnknown
+	}
 	// A file without a kdf_salt predates the Argon2id migration and may hold
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
@@ -1184,6 +1246,15 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 			w.Account1 = acc
 			copy(w.Account1.EncryptedSecretKey[:], acc.EncryptedSecretKey[:])
 			w.setArchivedAccount(sigName, acc)
+		} else if len(w.EncryptedRecoveryRoot) > 0 {
+			acc, err := w.fileSchemeAccount(sigName, true)
+			if err != nil {
+				return nil, err
+			}
+			acc.signer.Clean()
+			acc.secretKey.Cleanse()
+			w.Account1 = acc
+			w.setArchivedAccount(sigName, acc)
 		} else if a, ok := w.Accounts[sigName]; ok {
 			w.Account1 = a
 			copy(w.Account1.EncryptedSecretKey[:], a.EncryptedSecretKey[:])
@@ -1220,6 +1291,15 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 			}
 			w.Account2 = acc
 			copy(w.Account2.EncryptedSecretKey[:], acc.EncryptedSecretKey[:])
+			w.setArchivedAccount(sigName2, acc)
+		} else if len(w.EncryptedRecoveryRoot) > 0 {
+			acc, err := w.fileSchemeAccount(sigName2, false)
+			if err != nil {
+				return nil, err
+			}
+			acc.signer.Clean()
+			acc.secretKey.Cleanse()
+			w.Account2 = acc
 			w.setArchivedAccount(sigName2, acc)
 		} else if a, ok := w.Accounts[sigName2]; ok {
 			w.Account2 = a
@@ -1414,6 +1494,11 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	// Fresh Argon2id salt + key for the new password (KdfSalt left nil so
 	// SetPassword generates one).
 	w2.SetPassword(newPassword)
+	root, rootErr := w.reencryptRecoveryRoot(w2.passwordBytes)
+	if rootErr != nil {
+		return rootErr
+	}
+	w2.EncryptedRecoveryRoot = root
 
 	// Re-encrypt the per-scheme key archive under the new key. OB-55: the write
 	// back is an assignment, not `copy(w2.Accounts[k].EncryptedSecretKey, se)` —
@@ -1555,6 +1640,7 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	w.Iv = loaded.Iv
 	w.KdfSalt = loaded.KdfSalt
 	w.Accounts = loaded.Accounts
+	w.EncryptedRecoveryRoot = loaded.EncryptedRecoveryRoot
 	w.EncryptedMnemonic = loaded.EncryptedMnemonic
 	ZeroBytes(w.seed) // the old seed (if any) is superseded by loaded.seed below
 	w.seed = loaded.seed
@@ -1582,6 +1668,10 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	// blobs are re-encrypted (below), so decryption of old blobs still works.
 	newSalt := newKdfSalt()
 	newPasswordBytes := argon2Key(newPassword, newSalt)
+	root, rootErr := w.reencryptRecoveryRoot(newPasswordBytes)
+	if rootErr != nil {
+		return rootErr
+	}
 
 	// Re-encrypt the per-scheme key archive under the new key. w.passwordBytes is
 	// still the OLD key throughout this loop (it is swapped only after every blob
@@ -1694,6 +1784,7 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 
 	// Now update to new password
 	w.password = []byte(newPassword)
+	w.EncryptedRecoveryRoot = root
 	w.passwordBytes = newPasswordBytes
 	w.KdfSalt = newSalt
 
@@ -1705,7 +1796,20 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	return nil
 }
 
+// Sign signs a chain message (a transaction, a nonce, a header, a key's proof
+// of possession, ...). After a known-answer failure of this process's liboqs
+// (oqs.KnownAnswerRefusal, stage 3E section 6) it signs nothing until the
+// process restarts: a wallet front end stays up for read-only views, but no
+// signature this library makes can be trusted. The node's RPC request
+// signature (SignRPCRequest), local to this host, is not refused.
 func (w *Wallet) Sign(data []byte, primary bool) (*common.Signature, error) {
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		return nil, err
+	}
+	return w.sign(data, primary)
+}
+
+func (w *Wallet) sign(data []byte, primary bool) (*common.Signature, error) {
 	// Read-lock the live signer against a concurrent Wipe (website re-login) or
 	// scheme-change rewrite (AddNewEncryptionToActiveWallet during block apply),
 	// either of which would otherwise free or replace the CGO signer context
@@ -1753,10 +1857,41 @@ func (w *Wallet) Sign(data []byte, primary bool) (*common.Signature, error) {
 	return nil, fmt.Errorf("input data are empty")
 }
 
+// SignatureEncodingRefusal says why sig is not the canonical encoding of a
+// QWID signature under the slot schemes sigName (primary) and sigName2
+// (secondary), or nil when it is (stage 3E section 5, CRYPTOIMPL-02): the flag
+// byte exactly 0 or 1 (common.SignatureFlag) and the body exactly the signature
+// length of the flagged slot's scheme (oqs.SignatureLengthOf - only schemes of
+// the fixed-length list have one). liboqs alone accepted a Falcon-padded
+// signature with its trailing zeros removed and read every non-zero flag as
+// the secondary slot, so one signature had many accepted encodings.
+func SignatureEncodingRefusal(sig []byte, sigName, sigName2 string) error {
+	primary, ok := common.SignatureFlag(sig)
+	if !ok {
+		if len(sig) == 0 {
+			return fmt.Errorf("empty signature")
+		}
+		return fmt.Errorf("signature flag %d is neither 0 (primary) nor 1 (secondary)", sig[0])
+	}
+	scheme := sigName
+	if !primary {
+		scheme = sigName2
+	}
+	want, err := oqs.SignatureLengthOf(scheme)
+	if err != nil {
+		return fmt.Errorf("signature of the %s slot: %w", map[bool]string{true: "primary", false: "secondary"}[primary], err)
+	}
+	if len(sig)-1 != want {
+		return fmt.Errorf("signature body is %d bytes, %s signatures are exactly %d", len(sig)-1, scheme, want)
+	}
+	return nil
+}
+
 func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isPaused, isPaused2 bool) bool {
-	// CW-M1: reject empty signature before indexing; this path is reachable
-	// from untrusted network input and must not panic.
-	if len(sig) < 1 {
+	// One encoding per signature (stage 3E section 5): the flag and the exact
+	// length first. It also rejects an empty signature before any indexing
+	// (CW-M1: reachable from untrusted network input, must not panic).
+	if SignatureEncodingRefusal(sig, sigName, sigName2) != nil {
 		return false
 	}
 	if len(msg) < 1 { // CW-M1: empty message would panic the underlying oqs Verify
@@ -1767,7 +1902,7 @@ func Verify(msg []byte, sig []byte, pubkey []byte, sigName, sigName2 string, isP
 	// tolerate a never-initialized (nil) context, so an unconditional defer is safe.
 	defer verifier.Clean()
 	var err error
-	primary := sig[0] == 0
+	primary, _ := common.SignatureFlag(sig) // settled by SignatureEncodingRefusal
 	sig = sig[1:]
 	//logger.GetLogger().Println("Primary:", primary)
 	if primary && !isPaused {

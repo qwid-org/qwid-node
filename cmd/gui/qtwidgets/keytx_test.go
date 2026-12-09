@@ -55,12 +55,17 @@ func fakeNodeWithAccount(t *testing.T, puba string, acct []byte) func([]byte) []
 	}
 	return func(line []byte) []byte {
 		switch {
+		case bytes.HasPrefix(line, []byte("PEND")):
+			return []byte("[]")
 		case bytes.HasPrefix(line, []byte("PUBA")):
 			return []byte(puba)
 		case bytes.HasPrefix(line, []byte("STAT")):
 			return statBytes
-		case bytes.HasPrefix(line, []byte("ACCT")) && acct != nil:
-			return acct
+		case bytes.HasPrefix(line, []byte("ACCT")) && len(line) == 24:
+			if acct != nil {
+				return acct
+			}
+			return account.Account{Address: [20]byte(line[4:])}.ReplyBytes()
 		}
 		return []byte("Timeout")
 	}
@@ -167,7 +172,7 @@ func TestQtKeyStatusMessage(t *testing.T) {
 func TestQtPolicyOpeningAndRecoveryCommitment(t *testing.T) {
 	w := qtWallet(t, true)
 	common.SetChainTagForTest(t, [32]byte{0x7E, 0x57})
-	acct := account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.Marshal()
+	acct := account.Account{Address: w.MainAddress.ByteValue, TransactionDelay: common.MaxTransactionDelay}.ReplyBytes()
 	_, tx, err := registerKeyTransaction(w, fakeNodeWithAccount(t, `{}`, acct), false, true)
 	if err != nil {
 		t.Fatal(err)

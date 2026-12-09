@@ -79,13 +79,14 @@ func (t *TokenInfo) UnmarshalJSON(b []byte) error {
 // panic with a StorageError, which block application and the RPC view
 // recover and turn into a local fault.
 type StateAccount struct {
-	store       *Store
-	journal     []changeEntry
-	logs        []*types.Log                                        // transient
-	suicided    map[[common.AddressLength]byte]bool                 // transient
-	accessAddrs map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
-	accessSlots map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
-	refund      uint64                                              // transient
+	viewBalances map[[common.AddressLength]byte]int64
+	store        *Store
+	journal      []changeEntry
+	logs         []*types.Log                                        // transient
+	suicided     map[[common.AddressLength]byte]bool                 // transient
+	accessAddrs  map[[common.AddressLength]byte]bool                 // transient, EIP-2929 warm addresses
+	accessSlots  map[[common.AddressLength]byte]map[common.Hash]bool // transient, EIP-2929 warm slots
+	refund       uint64                                              // transient
 	// originStorage holds each slot's value at the start of the transaction,
 	// recorded on its first write: GetCommittedState must answer it for the
 	// SSTORE gas rules of EIP-2200/3529 (S6-06).
@@ -152,13 +153,42 @@ func (sa *StateAccount) EVMRoot() (common.Hash, error) {
 	return st.EVMRoot()
 }
 
-// Persist writes the persist point of height in one batch with extra.
-func (sa *StateAccount) Persist(height int64, extra []KV) error {
+// Native is the store's native key space (nil: the state was never
+// opened).
+func (sa *StateAccount) Native() *NativeSpace {
+	if sa.store == nil {
+		return nil
+	}
+	return sa.store.Native()
+}
+
+// NativeRoot is the root of the native tree over the current native state
+// (Store.NativeRoot).
+func (sa *StateAccount) NativeRoot() (common.Hash, error) {
+	st, err := sa.st()
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return st.NativeRoot()
+}
+
+// NativeRootAtE is the native root of the last persist point E, from EM
+// (zero: the state was never opened). Same caveat as Height.
+func (sa *StateAccount) NativeRootAtE() common.Hash {
+	if sa.store == nil {
+		return common.Hash{}
+	}
+	return sa.store.NativeRootAtE()
+}
+
+// Persist writes the persist point of height in one batch with
+// extraDeletes and, last, extraPuts (Store.Persist).
+func (sa *StateAccount) Persist(height int64, extraPuts []KV, extraDeletes [][]byte) error {
 	st, err := sa.st()
 	if err != nil {
 		return err
 	}
-	return st.Persist(height, extra)
+	return st.Persist(height, extraPuts, extraDeletes)
 }
 
 // Discard drops the transient state and the overlay: the state is E's.
@@ -198,11 +228,12 @@ func (sa *StateAccount) Stats() StoreStats {
 	return sa.store.Stats()
 }
 
-// RootAt is the evmRoot at a persist point (journal headers only).
-func (sa *StateAccount) RootAt(height int64) (common.Hash, error) {
+// RootAt is the pair (evmRoot, nativeRoot) at a persist point
+// (Store.RootAt).
+func (sa *StateAccount) RootAt(height int64) (evmRoot, nativeRoot common.Hash, err error) {
 	st, err := sa.st()
 	if err != nil {
-		return common.Hash{}, err
+		return common.Hash{}, common.Hash{}, err
 	}
 	return st.RootAt(height)
 }
@@ -228,11 +259,11 @@ func (sa *StateAccount) RewindTargets() (*RewindTargets, error) {
 
 // PrepareRewind drops the transient state and prepares the rewind to target
 // in memory (Store.PrepareRewind).
-func (sa *StateAccount) PrepareRewind(target int64) (common.Hash, []int64, error) {
+func (sa *StateAccount) PrepareRewind(target int64) (evmRoot, nativeRoot common.Hash, undone []int64, err error) {
 	sa.ResetTransient()
 	st, err := sa.st()
 	if err != nil {
-		return common.Hash{}, nil, err
+		return common.Hash{}, common.Hash{}, nil, err
 	}
 	return st.PrepareRewind(target)
 }
@@ -318,12 +349,9 @@ func (sa *StateAccount) GetAllRegisteredTokens() (map[[common.AddressLength]byte
 // StorageError is the panic value of a state read that failed inside an EVM
 // run, where vm.StateDB has no error return. Block application and the RPC
 // view recover it and turn it into a local fault (blocks.ErrLocalStorage):
-// never a verdict about the block, the transaction or the peer.
-type StorageError struct{ Err error }
-
-func (e StorageError) Error() string { return "evm state storage: " + e.Err.Error() }
-
-func (e StorageError) Unwrap() error { return e.Err }
+// never a verdict about the block, the transaction or the peer. An alias of
+// common.StorageError (stage 3F, D15), which package account raises too.
+type StorageError = common.StorageError
 
 // ---- vm.StateDB ----
 
@@ -351,22 +379,55 @@ func bigToBaseUnits(amount *big.Int) (v int64, ok bool) {
 	return amount.Int64(), true
 }
 
+// BeginView isolates native balance changes for a single EVM query. The
+// caller owns the StateAccount for the duration of the view.
+func (sa *StateAccount) BeginView() {
+	if sa.viewBalances != nil {
+		panic("EVM view already active")
+	}
+	sa.viewBalances = make(map[[common.AddressLength]byte]int64)
+}
+
+func (sa *StateAccount) EndView() {
+	if sa.viewBalances == nil {
+		panic("no active EVM view")
+	}
+	sa.viewBalances = nil
+}
+
+func (sa *StateAccount) balance(addr [common.AddressLength]byte) int64 {
+	if v, ok := sa.viewBalances[addr]; ok {
+		return v
+	}
+	return account.GetBalance(addr)
+}
+
+func (sa *StateAccount) changeBalance(addr [common.AddressLength]byte, prev, next int64) {
+	if prev == next {
+		return
+	}
+	if sa.viewBalances != nil {
+		old, exists := sa.viewBalances[addr]
+		sa.journal = append(sa.journal, viewBalanceChange{addr: addr, prev: old, exists: exists})
+		sa.viewBalances[addr] = next
+		return
+	}
+	sa.journal = append(sa.journal, balanceChange{addr: addr, prev: prev})
+	account.SetBalance(addr, next)
+}
+
 func (sa *StateAccount) AddBalance(a common.Address, amount *big.Int) {
 	amt, ok := bigToBaseUnits(amount)
 	if !ok {
 		logger.GetLogger().Println("EVM AddBalance: amount exceeds int64 range, saturating", a.GetHex())
 		amt = math.MaxInt64
 	}
-	prev := account.GetBalance(a.ByteValue)
+	prev := sa.balance(a.ByteValue)
 	next := prev + amt
 	if next < prev { // int64 overflow => saturate
 		next = math.MaxInt64
 	}
-	if next == prev {
-		return
-	}
-	sa.journal = append(sa.journal, balanceChange{addr: a.ByteValue, prev: prev})
-	account.SetBalance(a.ByteValue, next)
+	sa.changeBalance(a.ByteValue, prev, next)
 }
 
 func (sa *StateAccount) SubBalance(a common.Address, amount *big.Int) {
@@ -375,7 +436,7 @@ func (sa *StateAccount) SubBalance(a common.Address, amount *big.Int) {
 		logger.GetLogger().Println("EVM SubBalance: amount exceeds int64 range, saturating", a.GetHex())
 		amt = math.MaxInt64
 	}
-	prev := account.GetBalance(a.ByteValue)
+	prev := sa.balance(a.ByteValue)
 	// amt is non-negative (EVM balances are uint256-derived) and both operands
 	// are in [0, MaxInt64], so prev-amt cannot int64-underflow; a negative
 	// result just means "insufficient balance" => floor at 0 (a native balance
@@ -384,15 +445,11 @@ func (sa *StateAccount) SubBalance(a common.Address, amount *big.Int) {
 	if next < 0 {
 		next = 0
 	}
-	if next == prev {
-		return
-	}
-	sa.journal = append(sa.journal, balanceChange{addr: a.ByteValue, prev: prev})
-	account.SetBalance(a.ByteValue, next)
+	sa.changeBalance(a.ByteValue, prev, next)
 }
 
 func (sa *StateAccount) GetBalance(a common.Address) *big.Int {
-	return new(big.Int).SetInt64(account.GetBalance(a.ByteValue))
+	return new(big.Int).SetInt64(sa.balance(a.ByteValue))
 }
 
 func (sa *StateAccount) record(a common.Address) Record {

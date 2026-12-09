@@ -61,14 +61,14 @@ func TestSolicitedBodyStoredAfterVerifiedAheadLapses(t *testing.T) {
 	// record and the sync loop cleared IsSyncing.
 	common.SetHeight(100)
 	solicited := unverifiableTx(t, 0xE1)
-	common.SetVerifiedAhead(120, now.Add(common.VerifiedAheadTTL), solicited.Hash)
+	common.SetVerifiedAhead(common.VerifiedAheadNow(), 120, now.Add(common.VerifiedAheadTTL), solicited.Hash)
 	now = now.Add(common.VerifiedBodyFetchLimit + time.Second)
 	if common.VerifiedAhead() != 0 {
 		t.Fatal("the record did not lapse")
 	}
 	common.IsSyncing.Store(false)
 	// The same headers cannot re-arm it while our height stands still.
-	common.SetVerifiedAhead(120, now.Add(common.VerifiedAheadTTL), solicited.Hash)
+	common.SetVerifiedAhead(common.VerifiedAheadNow(), 120, now.Add(common.VerifiedAheadTTL), solicited.Hash)
 	if common.VerifiedAhead() != 0 {
 		t.Fatal("precondition: the same batch re-armed the lapsed record")
 	}

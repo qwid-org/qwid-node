@@ -78,8 +78,9 @@ func (w *Wallet) ArchivedAccount(sigName string, primary bool) (Account, error) 
 // fileKeys is what a wallet file holds that must never be dropped silently:
 // its public keys (live and archived) and whether it has a recovery phrase.
 type fileKeys struct {
-	EncryptedMnemonic []byte `json:"encrypted_mnemonic"`
-	Account1          struct {
+	EncryptedRecoveryRoot []byte `json:"encrypted_recovery_root"`
+	EncryptedMnemonic     []byte `json:"encrypted_mnemonic"`
+	Account1              struct {
 		PublicKey struct {
 			ByteValue []byte `json:"byte_value"`
 		} `json:"public_key"`
@@ -125,7 +126,7 @@ func dropsKeys(old []byte, w *Wallet) bool {
 			return true
 		}
 	}
-	return len(f.EncryptedMnemonic) > 0 && len(w.EncryptedMnemonic) == 0
+	return len(f.EncryptedMnemonic) > 0 && len(w.EncryptedMnemonic) == 0 || len(f.EncryptedRecoveryRoot) > 0 && len(w.EncryptedRecoveryRoot) == 0
 }
 
 // backupBeforeReplacing keeps a copy of the file at path before w replaces

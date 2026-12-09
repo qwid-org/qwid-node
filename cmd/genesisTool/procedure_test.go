@@ -57,26 +57,22 @@ func loadOperatorWallet(t *testing.T, n uint8, password string) *wallet.Wallet {
 // and a bare address.
 func procedureConfig(op, second genesis.WalletKeys, bare common.Address) genesis.Genesis {
 	return genesis.Genesis{
-		Timestamp:               1_765_000_000,
-		ChainID:                 23,
-		Difficulty:              10,
-		RewardRatio:             2e-08,
-		BlockTimeInterval:       10,
-		MaxTotalSupply:          230000000000000000,
-		InitSupply:              23000000000000000,
-		DifficultyMultiplier:    10,
-		DifficultyChange:        10,
-		MaxGasUsage:             13700000,
-		MaxGasPrice:             100000,
-		MaxTransactionsPerBlock: 5000,
-		MaxTransactionInPool:    50000,
-		MaxPeersConnected:       6,
-		NumberOfHashesInBucket:  20,
-		NumberOfBlocksInBucket:  20,
-		MinStakingForNode:       100000000000000,
-		MinStakingUser:          100000000000,
-		OraclesHeightDistance:   6,
-		VotingHeightDistance:    60,
+		Timestamp:              1_765_000_000,
+		ChainID:                23,
+		Difficulty:             820, // stage 3E: within 500..12800
+		RewardRatio:            2e-08,
+		BlockTimeInterval:      10,
+		MaxTotalSupply:         230000000000000000,
+		InitSupply:             23000000000000000,
+		MaxGasUsage:            13700000,
+		MaxGasPrice:            100000,
+		MaxPeersConnected:      6,
+		NumberOfHashesInBucket: 20,
+		NumberOfBlocksInBucket: 20,
+		MinStakingForNode:      100000000000000,
+		MinStakingUser:         100000000000,
+		OraclesHeightDistance:  6,
+		VotingHeightDistance:   60,
 		StakedBalances: []genesis.GenesisStaking{
 			{Account: op.Account, Amount: 100000000000000, DelegatedAccount: 1, OperationalAccount: true, PubKey: op.PubKey, PubKey2: op.PubKey2},
 			{Account: second.Account, Amount: 100000000000000, DelegatedAccount: 2, OperationalAccount: true, PubKey: second.PubKey, PubKey2: second.PubKey2},
@@ -104,19 +100,16 @@ func openNodeState(t *testing.T, dir string) {
 		t.Skipf("RocksDB unavailable: %v", err)
 	}
 	savedDB, savedTrie, savedPool := database.MainDB, pubkeys.GlobalMerkleTree, transactionsPool.GlobalMerkleTree
-	savedAccounts, savedStaking := account.Accounts, account.StakingAccounts
+	restore := account.SnapshotStateForTest()
 	t.Cleanup(func() {
 		pdb.Close()
 		database.MainDB, pubkeys.GlobalMerkleTree, transactionsPool.GlobalMerkleTree = savedDB, savedTrie, savedPool
-		account.Accounts, account.StakingAccounts = savedAccounts, savedStaking
+		restore()
 	})
 	database.MainDB = pdb
 	pubkeys.InitPermanentTrie()
 	transactionsPool.InitPermanentTrie()
-	account.Accounts = account.AccountsType{AllAccounts: map[[common.AddressLength]byte]account.Account{}}
-	for i := 1; i < 256; i++ {
-		account.StakingAccounts[i] = account.StakingAccountsType{AllStakingAccounts: map[[common.AddressLength]byte]account.StakingAccount{}}
-	}
+	account.ResetStateForTest()
 	blocks.InitStateDB()
 }
 
@@ -210,18 +203,18 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 	for _, w := range []*wallet.Wallet{w0, w1} {
 		for _, acc := range []wallet.Account{w.Account1, w.Account2} {
 			kid := acc.PublicKey.Address
-			if !pubkeys.IsRegisteredUnder(w.MainAddress, kid) {
+			if !mustRead(pubkeys.IsRegisteredUnder(w.MainAddress, kid)) {
 				t.Fatalf("key %s is not in the list of %s", kid.GetHex(), w.MainAddress.GetHex())
 			}
 			rec, err := pubkeys.LoadPubKey(kid.GetBytes())
 			if err != nil || rec.MainAddress.ByteValue != w.MainAddress.ByteValue || !bytes.Equal(rec.GetBytes(), acc.PublicKey.GetBytes()) {
 				t.Fatalf("key %s: record (%v) names %s", kid.GetHex(), err, rec.MainAddress.GetHex())
 			}
-			if r := pubkeys.RegistrationRecord(kid); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
+			if r := mustRead(pubkeys.RegistrationRecord(kid)); len(r) != 8 || common.GetInt64FromByte(r) != 0 {
 				t.Fatalf("key %s: registration record %x, want height 0, slot mask 0", kid.GetHex(), r)
 			}
 		}
-		if !pubkeys.HasOperatorKeysAsOf(w.MainAddress, 0) {
+		if !mustRead(pubkeys.HasOperatorKeysAsOf(w.MainAddress, 0)) {
 			t.Fatalf("%s does not hold both keys as of block 0", w.MainAddress.GetHex())
 		}
 	}
@@ -232,7 +225,7 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 	if _, err := pubkeys.LoadAddresses(bare); err == nil {
 		t.Fatal("the bare genesis recipient was given a key list")
 	}
-	if acc := account.Accounts.AllAccounts[bare.ByteValue]; acc.Balance != 500000000000 {
+	if acc := account.GetAccount(bare.ByteValue, 0); acc.Balance != 500000000000 {
 		t.Fatalf("the bare recipient holds %d, want 500000000000", acc.Balance)
 	}
 

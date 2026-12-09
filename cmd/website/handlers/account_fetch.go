@@ -30,7 +30,7 @@ func fetchAccount(addr common.Address) (acc account.Account, raw []byte, err err
 		return acc, nil, fmt.Errorf("unexpected account reply: %.40q", reply)
 	}
 	raw = reply[2:]
-	if err := acc.Unmarshal(raw); err != nil {
+	if err := acc.ReadReply(raw); err != nil {
 		return acc, nil, err
 	}
 	return acc, raw, nil

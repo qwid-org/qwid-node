@@ -5,8 +5,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/internal/lockrank"
 	"math"
-	"sync"
 )
 
 func Int64toFloat64(value int64) float64 {
@@ -17,7 +17,7 @@ func Int64toFloat64ByDecimals(value int64, decimals uint8) float64 {
 	return float64(value) * math.Pow10(-int(decimals))
 }
 
-var StakingRWMutex sync.RWMutex
+var stakingRWMutex = lockrank.NewRWMutex(lockrank.Mirror)
 
 func IntDelegatedAccountFromAddress(a common.Address) (int, error) {
 	n := binary.BigEndian.Uint16(a.GetBytes())

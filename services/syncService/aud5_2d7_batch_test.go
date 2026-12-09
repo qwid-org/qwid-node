@@ -156,7 +156,7 @@ func TestFailedBlockInBatchDropsTheBatch(t *testing.T) {
 	bad := r.Above[4]
 	bad.BaseBlock.BaseHeader.StateRoot = common.GetHashFromBytes([]byte("not the state after block P+4..."))
 	r.C.Reseal(t, &bad)
-	before := wiredchain.EVMDump(t)
+	before := wiredchain.StateDump(t)
 	r.C.Repool(t, r.Above[:4]...)
 	syncBatch(t, append(append([]blocks.Block{}, r.Above[:4]...), bad))
 
@@ -164,7 +164,7 @@ func TestFailedBlockInBatchDropsTheBatch(t *testing.T) {
 		t.Fatalf("after the failed batch the node is at %d, want the batch start %d", h, r.P)
 	}
 	r.CheckAtP(t, "after the failed batch")
-	wiredchain.RequireSameEVMDump(t, before, wiredchain.EVMDump(t), "the failed batch")
+	wiredchain.RequireSameStateDump(t, before, wiredchain.StateDump(t), "the failed batch")
 	for h := r.P + 1; h <= r.P+5; h++ {
 		if _, err := blocks.LoadBlock(h); err == nil {
 			t.Fatalf("block %d of the failed batch is stored", h)
@@ -179,12 +179,13 @@ func TestFailedBlockInBatchDropsTheBatch(t *testing.T) {
 // TestCrashBeforePersistBatchSyncPath (T5, Review Focus 3), sync-batch path:
 // the persist batch at the end of the second batch fails before it is
 // written, after the batch's blocks and the native snapshots of its end
-// were stored; EVMStateFatal records the stop. The restart lands on the
+// were stored; StateFatal records the stop. The restart lands on the
 // previous batch end, whose marker verifies, and the batch synced again
 // reaches the root a node without the fault has.
 func TestCrashBeforePersistBatchSyncPath(t *testing.T) {
 	r := syncWiredRun(t, 42)
 	syncAbove(t, r, 0, 21)
+	before := wiredchain.StateDump(t)
 	fatalMsgs := wiredchain.StopOnFatal(t)
 	var hit atomic.Bool
 	restore := database.SetBatchFaultForTest(func(tag string) database.BatchFault {
@@ -205,7 +206,7 @@ func TestCrashBeforePersistBatchSyncPath(t *testing.T) {
 	// The sync site's ordering guard: the fatal stop (the handler's recover
 	// ends the message like the process exit would) came after the native
 	// snapshots of the batch end.
-	wiredchain.RequireNativeFirst(t, end, "sync batch end")
+	wiredchain.RequireAtomicPersistFailure(t, before, end, "sync batch end")
 
 	// The restart: the EVM state reopened, the start-up chain check.
 	savedWallet := wallet.GetActiveWallet()

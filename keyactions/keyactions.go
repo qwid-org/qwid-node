@@ -61,12 +61,12 @@ const (
 // escrow or multisig policy. An opening from such an account carries the
 // partner only (transactionsDefinition openingRefusal). No record, or one of
 // another address, has no policy.
-func PolicyAccount(acctReply []byte, sender common.Address) bool {
+func PolicyAccount(acctReply []byte, sender common.Address) (bool, error) {
 	var acc account.Account
-	if err := acc.Unmarshal(acctReply); err != nil || acc.Address != sender.ByteValue {
-		return false
+	if err := acc.ReadReply(acctReply); err != nil {
+		return false, err
 	}
-	return acc.TransactionDelay > 0 || acc.MultiSignNumber > 0
+	return acc.Address == sender.ByteValue && acc.PolicyInForce(), nil
 }
 
 // Action is one key registration, ready to be built.
@@ -153,7 +153,7 @@ func recoveryCommitment(w *wallet.Wallet) ([]byte, error) {
 // primary is paused), or the other identity key when the node reports that
 // one bound to another identity (a squatted key: the owner opens with its
 // other key). Its partner id is the other identity key. C_0 is attached only
-// when the signing key's scheme is live, the wallet has a phrase and the
+// when the signing key's scheme is live, the wallet has recovery material and the
 // account has no escrow or multisig policy (policy, from PolicyAccount): the
 // node refuses an opening of a policy account carrying C - set it afterwards
 // with SetRecoveryCommitment. An opening by a paused slot's key whose partner
@@ -202,7 +202,7 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primar
 			") as the spare without publishing that key"
 		if rec != nil {
 			note += ", and attaches your recovery commitment"
-		} else if policy && w.HasSeed() {
+		} else if policy && w.HasRecoveryMaterial() {
 			note += "; an escrow or multisig account opens without its recovery commitment - set it afterwards with \"Set recovery commitment\""
 		}
 		return Action{Kind: Opening, Key: key, SignPrimary: key.Primary, Recipient: recipient, OptData: opt,
@@ -307,7 +307,7 @@ func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPa
 // pending, and the wallet has a phrase to derive one from.
 func NeedsRecoveryCommitment(w *wallet.Wallet, keys wallet.RegisteredKeys) bool {
 	var zero [common.AddressLength]byte
-	return !Unopened(keys) && w.HasSeed() &&
+	return !Unopened(keys) && w.HasRecoveryMaterial() &&
 		keys.RecoveryCommit.ByteValue == zero && keys.RecoveryPending.ByteValue == zero
 }
 
@@ -322,8 +322,8 @@ func SetRecoveryCommitment(w *wallet.Wallet, keys wallet.RegisteredKeys, primary
 	if Unopened(keys) {
 		return Action{}, fmt.Errorf("the account is not open yet: open it with \"Register key\" first")
 	}
-	if !w.HasSeed() {
-		return Action{}, fmt.Errorf("this wallet has no recovery phrase, so it has no recovery commitment to set")
+	if !w.HasRecoveryMaterial() {
+		return Action{}, fmt.Errorf("this wallet has no recovery phrase or file recovery root")
 	}
 	if !NeedsRecoveryCommitment(w, keys) {
 		return Action{}, fmt.Errorf("this account already has a recovery commitment (in force or maturing)")

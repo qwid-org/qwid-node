@@ -39,6 +39,8 @@ func containsTx(txs []transactionsDefinition.Transaction, h common.Hash) bool {
 }
 
 func TestCandidateTakesRevealsBeforePricedTransactions(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	if !f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks) {
 		t.Fatal("setup: bind not stored")
@@ -47,6 +49,7 @@ func TestCandidateTakesRevealsBeforePricedTransactions(t *testing.T) {
 	reveal.GasUsage = reveal.MinGasUsage()              // what the tools declare
 	signIn(t, &reveal, f.newKey, true)
 	freshMainPool(t)
+	account.SetBalance(testAddress(0xA0).ByteValue, 1_000_000_000)
 
 	// Better-paying transfers that alone fill the block's gas budget, best
 	// first, as the pool serves them; the reveal comes last.
@@ -137,9 +140,9 @@ func TestRevealLaneOnlyForUsableReveals(t *testing.T) {
 	g.bindFor(t, g.secret, g.newKey.addr, common.RecoveryBindDelayBlocks)
 	dead := g.reveal(t, g.secret, g.newKey, g.newKey)
 	freshMainPool(t, dead)
-	acc := account.Accounts.AllAccounts[g.owner.addr.ByteValue]
+	acc := account.GetAccount(g.owner.addr.ByteValue, 0)
 	acc.RecoveryCommit = g.next.ByteValue // consumed by another reveal
-	account.Accounts.AllAccounts[g.owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	if got := AssembleCandidate([]transactionsDefinition.Transaction{dead}, common.GetHeight()+1); len(got) != 0 {
 		t.Fatal("a reveal of a consumed commitment was put in the candidate")
 	}
@@ -182,6 +185,8 @@ func TestRevealLaneHoldsAtMostMaxRevealsPerBlock(t *testing.T) {
 // only one that produces - the identity's other pooled reveal leaves the
 // pool: it can never apply, and it must not hold a protected place.
 func TestDeadRevealsSweptOnEveryNode(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	copier := freshPrimaryKey(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks+40)
@@ -203,12 +208,15 @@ func TestDeadRevealsSweptOnEveryNode(t *testing.T) {
 // A lane reveal declaring more gas than its estimate, or past the lane's
 // share of the block gas, gets no priority; priced transactions still enter.
 func TestRevealLaneGasShare(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	heavy := f.reveal(t, f.secret, f.newKey, f.newKey)
 	heavy.GasUsage = common.MaxGasUsage // a reveal runs no EVM
 	signIn(t, &heavy, f.newKey, true)
 	freshMainPool(t)
+	account.SetBalance(testAddress(0xA0).ByteValue, 1_000_000_000)
 	big := common.MaxGasUsagePerBlock / 12
 	var txs []transactionsDefinition.Transaction
 	for i := 0; i < 12; i++ {

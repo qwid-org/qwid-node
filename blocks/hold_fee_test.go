@@ -26,12 +26,12 @@ func TestPaidEscrowTransferPassesTheCheck(t *testing.T) {
 	k := registeredStageBKey(t)
 	fund(k.addr)
 	withFreshHeldPools(t)
-	acc := account.Accounts.AllAccounts[k.addr.ByteValue]
+	acc := account.GetAccount(k.addr.ByteValue, 0)
 	acc.TransactionDelay = common.MaxTransactionDelay / 10
-	account.Accounts.AllAccounts[k.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	last := parentAt(t, 99)
 	tx := paidTx(t, k, testAddress(0x71), 5, 1, common.HoldFee(acc.TransactionDelay), common.Hash{})
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, tx)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a paid escrow transfer was refused: %v", err)
 	}
 }
@@ -42,41 +42,43 @@ func multisigSetup(t *testing.T) (owner, signer stageBKey, acc account.Account) 
 	signer = secondIdentity(t)
 	fund(owner.addr, signer.addr)
 	withFreshHeldPools(t)
-	acc = account.Accounts.AllAccounts[owner.addr.ByteValue]
+	acc = account.GetAccount(owner.addr.ByteValue, 0)
 	acc.MultiSignNumber = 1
 	acc.MultiSignAddresses = [][common.AddressLength]byte{signer.addr.ByteValue}
-	account.Accounts.AllAccounts[owner.addr.ByteValue] = acc
+	account.SetAccountForTest(acc)
 	return owner, signer, acc
 }
 
 func TestMultiSigApprovalRules(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner, signer, acc := multisigSetup(t)
 	last := parentAt(t, 99)
 	recipient := testAddress(0x74)
-	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc, true)
+	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc)
 	main := paidTx(t, owner, recipient, 5, 1, hold, common.Hash{})
 	approval := paidTx(t, signer, recipient, 0, 2, 0, main.Hash)
 
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("an approval of a transaction that is not pending passed the check")
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, main, approval)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, main, approval)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("a paid multisig transaction with its approval later in the block was refused: %v", err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval, main)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval, main)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("an approval placed before its transaction passed the check; it would approve nothing when applied")
 	}
 	if err := ProcessTransaction(main, 99, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true); err != nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, approval)...), last, nil, true, NoAttestationSettlement(last)); err != nil {
 		t.Fatalf("an approval of a pending transaction was refused: %v", err)
 	}
 	if err := ProcessTransaction(approval, 99, 1); err != nil {
 		t.Fatal(err)
 	}
 	again := paidTx(t, signer, recipient, 0, 3, 0, main.Hash)
-	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, again)...), last, nil, true); err == nil {
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, again)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
 		t.Fatal("a second approval by the same signer passed the check")
 	}
 }
@@ -84,9 +86,11 @@ func TestMultiSigApprovalRules(t *testing.T) {
 // The multisig transaction paid for the whole window; settled early, it gets
 // the unused part back, taken from the fees the chain holds.
 func TestSettledMultiSigTransactionGetsTheUnusedHoldBack(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	owner, signer, acc := multisigSetup(t)
 	recipient := testAddress(0x75)
-	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc, true)
+	hold := transactionsDefinition.RequiredHoldFee(transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: recipient, Amount: 5}}, acc)
 	main := paidTx(t, owner, recipient, 5, 1, hold, common.Hash{})
 	approval := paidTx(t, signer, recipient, 0, 2, 0, main.Hash)
 	if err := ProcessTransaction(main, 100, 1); err != nil {

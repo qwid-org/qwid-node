@@ -89,18 +89,20 @@ func TestAttestationsAreRefusedWhileSwitchedOff(t *testing.T) {
 // The signer must be the attester of the account it names, in the parent's
 // staking state.
 func TestAuthorizeAttestationSigners(t *testing.T) {
+	defer account.TakeWriterForTest()()
+
 	logger.InitLogger()
 	withAttestationsEnabled(t)
 	k := registeredStageBKey(t)
 	initTestStaking()
-	if err := account.Stake(k.addr.GetBytes(), common.MinStakingForAttester, 50, 1, 5, true); err != nil {
+	if err := account.Stake(k.addr.ByteValue, 5, common.MinStakingForAttester, 50, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	account.RecordTouchedOperatorCandidates(50)
-	if err := AuthorizeAttestationSigners([][]byte{attestationFor(t, k, 5, 100, common.Hash{0x11})}, 100); err != nil {
+	if err := AuthorizeAttestationSigners(account.LiveView(100), [][]byte{attestationFor(t, k, 5, 100, common.Hash{0x11})}); err != nil {
 		t.Fatalf("the attester of account 5 was refused: %v", err)
 	}
-	if err := AuthorizeAttestationSigners([][]byte{attestationFor(t, k, 6, 100, common.Hash{0x11})}, 100); err == nil {
+	if err := AuthorizeAttestationSigners(account.LiveView(100), [][]byte{attestationFor(t, k, 6, 100, common.Hash{0x11})}); err == nil {
 		t.Fatal("an attestation for an account the signer does not operate was accepted")
 	}
 }
