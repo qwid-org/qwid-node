@@ -53,13 +53,21 @@ func NewItem(tx transactionsDefinition.Transaction, priority int64) *Item {
 	}
 }
 
+type stakeSlot struct {
+	sender    [common.AddressLength]byte
+	delegated int
+}
 type approvalSlot struct {
 	main   common.Hash
 	signer [common.AddressLength]byte
 }
 
 type TransactionPool struct {
+	seenBinds map[[common.AddressLength]byte]seenBind
+	bindOrder []seenBind
+	nextBind  int
 	// Number of entries per approval. Only main-pool admission enforces uniqueness.
+	ownStakes    map[stakeSlot]bool
 	approvals    map[approvalSlot]int
 	transactions map[[common.HashLength]byte]transactionsDefinition.Transaction
 	// items maps a transaction hash to its live heap entry. The heap keeps
@@ -146,6 +154,11 @@ func TxSpend(tx transactionsDefinition.Transaction) (int64, bool) {
 // pool contents. Both assume tp.rwmutex is already held.
 func (tp *TransactionPool) addPendingLocked(tx transactionsDefinition.Transaction) {
 	sk := tx.GetSenderAddress()
+	if tp.typePool == 0 {
+		if n := tx.OwnStakeID(); n != 0 {
+			tp.ownStakes[stakeSlot{sk.ByteValue, n}] = true
+		}
+	}
 	tp.pendingBySender[sk.ByteValue] += txSpend(tx)
 	if tx.IsApproval() {
 		tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, sk.ByteValue}]++
@@ -155,6 +168,11 @@ func (tp *TransactionPool) addPendingLocked(tx transactionsDefinition.Transactio
 func (tp *TransactionPool) subPendingLocked(tx transactionsDefinition.Transaction) {
 	sk := tx.GetSenderAddress()
 	k := sk.ByteValue
+	if tp.typePool == 0 {
+		if n := tx.OwnStakeID(); n != 0 {
+			delete(tp.ownStakes, stakeSlot{k, n})
+		}
+	}
 	if tx.IsApproval() {
 		slot := approvalSlot{tx.TxParam.MultiSignTx, k}
 		if tp.approvals[slot] <= 1 {
@@ -187,8 +205,25 @@ func (tp *TransactionPool) PendingSpend(sender []byte) int64 {
 	return tp.pendingBySender[k]
 }
 
+// PendingSpendForAdmission accounts for the reveal that a valid replacement
+// would remove from this sender's pending spend.
+func (tp *TransactionPool) PendingSpendForAdmission(tx transactionsDefinition.Transaction) int64 {
+	id := tx.TxParam.Sender.ByteValue
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	spend := tp.pendingBySender[id]
+	if tx.IsRecoveryReveal() {
+		if prev := tp.revealOf[id]; prev != nil {
+			spend -= txSpend(prev.Transaction)
+		}
+	}
+	return spend
+}
+
 func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 	return &TransactionPool{
+		seenBinds:          make(map[[common.AddressLength]byte]seenBind),
+		ownStakes:          make(map[stakeSlot]bool),
 		approvals:          make(map[approvalSlot]int),
 		transactions:       make(map[[common.HashLength]byte]transactionsDefinition.Transaction),
 		bannedTransactions: make(map[[common.HashLength]byte]int),
@@ -222,6 +257,7 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	var evicted []byte
 	copy(hash[:], tx.GetHash().GetBytes())
 	// A reveal's bind height, read before the lock: it reads account state.
+	var revealHeight int64
 	bindHeight, isReveal, eligible := int64(0), false, false
 	if tp.typePool == 0 && tx.IsRecoveryReveal() {
 		bh, err := RevealBindHeightOf(tx)
@@ -229,6 +265,7 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 			return false, nil
 		}
 		if err == nil {
+			revealHeight = common.GetHeight()
 			bindHeight, isReveal = bh, true
 			eligible = transactionsDefinition.RevealLaneEligible(tx)
 		}
@@ -253,6 +290,10 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 		}
 	}
 	if _, exists := tp.transactions[hash]; !exists {
+		if tp.typePool == 0 && tp.ownStakes[stakeSlot{tx.TxParam.Sender.ByteValue, tx.OwnStakeID()}] {
+			tp.rwmutex.Unlock()
+			return false, nil
+		}
 		if tp.typePool == 0 && tx.IsApproval() {
 			if _, occupied := tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, tx.TxParam.Sender.ByteValue}]; occupied {
 				tp.rwmutex.Unlock()
@@ -261,9 +302,15 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 		}
 		if isReveal {
 			// One reveal per identity, the oldest bind (KEYS-12).
-			cand := &Item{value: hash, bindHeight: bindHeight, eligible: eligible}
+			id := tx.TxParam.Sender.ByteValue
+			if tp.youngerSeen(id, bindHeight, revealHeight) {
+				tp.rwmutex.Unlock()
+				return true, hash[:]
+			}
+			tp.rememberBind(id, bindHeight, revealHeight)
+			cand := &Item{value: hash, priority: tx.GetGasPrice(), bindHeight: bindHeight, eligible: eligible}
 			cur := tp.revealOf[tx.GetSenderAddress().ByteValue]
-			if eligible && (cur == nil || !cur.protected) && !tp.wouldProtect(cand) {
+			if cur == nil && !tp.wouldProtect(cand) && !tp.admitsPriorityLocked(tx.GetGasPrice()) {
 				tp.rwmutex.Unlock()
 				return true, hash[:]
 			}
@@ -275,11 +322,7 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 				evicted = append([]byte(nil), cur.value[:]...)
 				tp.dropItemLocked(cur)
 			}
-			if eligible && len(tp.protectedQ) == tp.protectCap() {
-				worst := tp.protectedQ[0]
-				evicted = append([]byte(nil), worst.value[:]...)
-				tp.dropItemLocked(worst)
-			}
+
 		}
 		tp.transactions[hash] = tx
 		tp.addPendingLocked(tx)
@@ -360,6 +403,10 @@ func (tp *TransactionPool) Clear() int {
 	}
 	tp.transactions = make(map[[common.HashLength]byte]transactionsDefinition.Transaction)
 	clear(tp.approvals)
+	clear(tp.ownStakes)
+	clear(tp.seenBinds)
+	tp.bindOrder = nil
+	tp.nextBind = 0
 	tp.items = map[[common.HashLength]byte]*Item{}
 	tp.priorityQueue = make(PriorityQueue, 0)
 	tp.minQueue = make(minQueue, 0)

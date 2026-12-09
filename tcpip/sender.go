@@ -351,7 +351,7 @@ func (s *connSender) run() {
 		err := writeEncodedFrame(s.conn, f.b)
 
 		senderMutex.Lock()
-		if f.counted() > 0 && err == nil && time.Since(started).Seconds()*float64(writeMinRate) <= float64(len(f.b)) {
+		if len(f.b) >= 1<<20 && err == nil && time.Since(started).Seconds()*float64(writeMinRate) <= float64(len(f.b)) {
 			s.healthyUntil = time.Now().Add(time.Minute)
 		}
 		s.frames--

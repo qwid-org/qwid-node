@@ -72,7 +72,7 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if badKeyPossession(t) {
 		return true
 	}
-	if uncertainScheme(t.Height) {
+	if common.VerifiedSchemeChangeAhead() {
 		return false
 	}
 	scheme := common.SigName()
@@ -133,11 +133,6 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	return true
 }
 
-func uncertainScheme(txHeight int64) bool {
-	h := common.GetHeight()
-	return txHeight > h || common.IsSyncing.Load() || common.VerifiedAhead() > h || common.GetSyncTarget() > h
-}
-
 // badKeyPossession reports a transaction to the key-register address whose
 // proof of possession is missing or does not verify (stage 2B, KEYS-09): like
 // a bad signature it depends on the transaction's bytes alone. A key whose
@@ -151,7 +146,7 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 	if len(pk.GetBytes()) == 0 || len(t.TxData.OptData) < 2 {
 		return true
 	}
-	if uncertainScheme(t.Height) {
+	if common.VerifiedSchemeChangeAhead() {
 		return false
 	}
 	scheme := common.SigName()

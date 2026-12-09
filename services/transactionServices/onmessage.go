@@ -388,7 +388,7 @@ func OnMessage(addr [4]byte, m []byte) {
 							// replaces ends its provisional state, atomically
 							// with block application's drop.
 							if fromSlot {
-								stored, full, storeErr := transactionsPool.PoolsTx.StoreFallbackBody(t, slot, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
+								stored, full, storeErr := transactionsPool.PoolsTx.StoreFallbackBody(t, slot, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow(), operatorChosenSource(slot))
 								err = storeErr
 								if full {
 									rearm()
@@ -493,7 +493,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr, SourceIP: sourceIP}
 						var stored, full bool
 						if fromSlot {
-							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, slot, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow())
+							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, slot, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow(), operatorChosenSource(slot))
 						} else {
 							stored, full, err = transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
 						}
@@ -725,7 +725,6 @@ const (
 	refusedDexToken
 	refusedRevealSuperseded
 	refusedRevealCapacity
-	refusedRevealQueueFull
 	refusedLocalFault
 	// refusedVerifyBudget: the gossip source spent its verification
 	// budget (LEDGER-08, AUD5-3A-10); nothing was verified or charged.
@@ -807,8 +806,7 @@ func (a admission) String() string {
 		return "the node could not read its own state to check the transaction; try again later"
 	case refusedRevealCapacity:
 		return transactionsDefinition.ErrRevealKeyLimit.Error()
-	case refusedRevealQueueFull:
-		return transactionsPool.ErrRevealQueueFull.Error()
+
 	case refusedRevealSuperseded:
 		return "a recovery reveal of this identity whose bind is older is already pooled"
 	case refusedStore:
@@ -872,8 +870,7 @@ func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) 
 		case nil:
 		case transactionsPool.ErrRevealSuperseded:
 			reason = refusedRevealSuperseded
-		case transactionsPool.ErrRevealQueueFull:
-			reason = refusedRevealQueueFull
+
 		case transactionsDefinition.ErrRevealKeyLimit:
 			reason = refusedRevealCapacity
 		default:
@@ -942,7 +939,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if !costOK || !account.SenderKnown(senderAddr.ByteValue, t.StakeReleaseID()) {
 		return refusedUnpayable
 	}
-	if total, ok := common.AddInt64Checked(transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes()), cost); !ok || total > sacc.Balance {
+	if total, ok := common.AddInt64Checked(transactionsPool.PoolsTx.PendingSpendForAdmission(t), cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
 	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
@@ -977,6 +974,9 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	hadBody := !provisional && transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
 	if !added {
+		if t.OwnStakeID() != 0 && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
+			return refusedState
+		}
 		if t.IsApproval() && transactionsPool.PoolsTx.HasApproval(t.TxParam.MultiSignTx, t.TxParam.Sender) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
 			return refusedHeld
 		}

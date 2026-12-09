@@ -85,7 +85,7 @@ contract QwidSaleSettlementTest is Test {
         vm.etch(address(bridge), type(MockDeliveryBridge).runtimeCode);
         feed = new MockFeed(3000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
         vm.startPrank(owner);
         sale.setLimits(10e8, 1_000_000e8);
         sale.setRemainingQwd(uint64(START_REMAINING));
@@ -565,12 +565,12 @@ contract QwidSaleSettlementTest is Test {
     function test_constructor_feedWith18Decimals_reverts() public {
         MockFeedDecimals f18 = new MockFeedDecimals(18);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.BadFeedDecimals.selector, uint8(18)));
-        new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f18)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+        new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f18)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
     }
 
     function test_constructor_feedWith8Decimals_ok() public {
         MockFeedDecimals f8 = new MockFeedDecimals(8);
-        QwidSale s = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f8)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+        QwidSale s = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(f8)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
         assertEq(address(s.ethUsdFeed()), address(f8));
     }
 
@@ -580,9 +580,9 @@ contract QwidSaleSettlementTest is Test {
         IERC20 u = IERC20(address(usdc));
         AggregatorV3Interface f = AggregatorV3Interface(address(feed));
         vm.expectRevert(QwidSale.ZeroAddress.selector);
-        new QwidSale(owner, address(0), treasury, u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+        new QwidSale(owner, address(0), treasury, u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
         vm.expectRevert(QwidSale.ZeroAddress.selector);
-        new QwidSale(owner, confirmer, address(0), u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+        new QwidSale(owner, confirmer, address(0), u, f, AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
     }
 
     function test_setters_zeroAddress_revert() public {

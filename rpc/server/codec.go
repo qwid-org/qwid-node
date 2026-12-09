@@ -7,10 +7,13 @@ import (
 	"io"
 	"net"
 	"net/rpc"
+	"time"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // A request can carry a full transaction message plus its RPC envelope.
-const maxRPCPayload = 16 << 20
+var maxRPCPayload = int(common.MaxMsgSizeRPC)
 
 // gobReader preserves the standard net/rpc wire format. Decode reads one
 // length-prefixed gob message at a time. Implementing ReadByte prevents
@@ -40,20 +43,32 @@ func (r *gobReader) Read(p []byte) (int, error) {
 }
 
 type limitedCodec struct {
-	conn   net.Conn
-	input  *gobReader
-	dec    *gob.Decoder
-	enc    *gob.Encoder
-	output *bufio.Writer
+	conn    net.Conn
+	input   *gobReader
+	dec     *gob.Decoder
+	enc     *gob.Encoder
+	output  *bufio.Writer
+	pending chan struct{}
 }
 
 func newLimitedCodec(conn net.Conn) *limitedCodec {
 	input := &gobReader{Reader: bufio.NewReader(conn)}
 	output := bufio.NewWriter(conn)
-	return &limitedCodec{conn, input, gob.NewDecoder(input), gob.NewEncoder(output), output}
+	return &limitedCodec{conn, input, gob.NewDecoder(input), gob.NewEncoder(output), output, make(chan struct{}, 4)}
 }
 func (c *limitedCodec) ReadRequestHeader(h *rpc.Request) error {
-	c.input.left = maxRPCPayload + 65536
+	c.pending <- struct{}{}
+	if err := c.conn.SetReadDeadline(time.Now().Add(rpcReadIdleTimeout)); err != nil {
+		return err
+	}
+	// Wait for the first byte under the idle deadline, then cap the full request.
+	if _, err := c.input.Peek(1); err != nil {
+		return err
+	}
+	if err := c.conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return err
+	}
+	c.input.left = int64(maxRPCPayload) + 1024 // gob envelope
 	return c.dec.Decode(h)
 }
 func (c *limitedCodec) ReadRequestBody(body any) error {
@@ -64,6 +79,10 @@ func (c *limitedCodec) ReadRequestBody(body any) error {
 	return err
 }
 func (c *limitedCodec) WriteResponse(h *rpc.Response, body any) error {
+	defer func() { <-c.pending }()
+	if err := c.conn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return err
+	}
 	if err := c.enc.Encode(h); err != nil {
 		return err
 	}

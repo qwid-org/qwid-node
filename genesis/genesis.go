@@ -52,6 +52,7 @@ type GenesisTransactions struct {
 
 // Genesis represents the genesis file.
 type Genesis struct {
+	ConsensusRules         string                `json:"consensus_rules,omitempty"`
 	Timestamp              int64                 `json:"date"`
 	ChainID                int16                 `json:"chain_id"`   // The chain id represents an unique id for this running instance.
 	Difficulty             int32                 `json:"difficulty"` // How difficult it needs to be to solve the work problem.
@@ -109,6 +110,9 @@ const genesisDigestKind = "QWID-genesis-v2"
 // block the two judge apart. Genesis has no parent state to commit to, so the
 // field is free at height 0 (VerifyStateRoot skips it).
 func GenesisConfigDigest(g Genesis) (common.Hash, error) {
+	if g.ConsensusRules != "" && g.ConsensusRules != common.ConsensusRulesV2 {
+		return common.Hash{}, fmt.Errorf("unknown consensus_rules %q", g.ConsensusRules)
+	}
 	g.Signature = ""
 	b, err := json.Marshal(g)
 	if err != nil {
@@ -118,7 +122,7 @@ func GenesisConfigDigest(g Genesis) (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, err
 	}
-	pd := ProtocolConstantsDigest()
+	pd := g.ProtocolDigest()
 	pre := common.BytesToLenAndBytes([]byte(genesisDigestKind))
 	pre = append(pre, configHash...)
 	pre = append(pre, pd[:]...)
@@ -1120,6 +1124,18 @@ func setInitParams(genesisConfig Genesis) {
 // applyGenesisParams checks the consensus parameters of a genesis config and
 // sets them - everything setInitParams does but the ChainTag.
 func applyGenesisParams(genesisConfig Genesis) error {
+	if genesisConfig.ConsensusRules != "" {
+		if genesisConfig.ConsensusRules != common.ConsensusRulesV2 {
+			return fmt.Errorf("unknown consensus_rules %q", genesisConfig.ConsensusRules)
+		}
+		if genesisConfig.AttestationSlots > 0 && genesisConfig.MinStakingForAttester < common.MinAttesterStakeV2 {
+			return fmt.Errorf("consensus_rules v2 requires an attester minimum of at least 1000 QWD")
+		}
+		c1, c2 := genesisSchemes()
+		if err := blocks.NonceSignatureBudgetRefusal(c1.SignatureLength, c2.SignatureLength); err != nil {
+			return err
+		}
+	}
 	if err := validateGenesisStakePositions(genesisConfig); err != nil {
 		return err
 	}
@@ -1142,6 +1158,7 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateDifficultyParams(genesisConfig); err != nil {
 		return err
 	}
+	common.ConsensusRules = genesisConfig.ConsensusRules
 	common.SetHeight(0)
 	common.SetChainID(genesisConfig.ChainID)
 	common.RewardRatio = genesisConfig.RewardRatio

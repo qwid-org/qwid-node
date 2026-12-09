@@ -929,9 +929,9 @@ async function loadHistory(before = '0') {
 }
 
 // --- DEX ---
-async function loadTokens() {
+async function loadTokens(after = '') {
     try {
-        const data = await api('/api/dex/tokens');
+        const data = await api('/api/dex/tokens?after=' + encodeURIComponent(after));
         const el = document.getElementById('dex-tokens');
         if (!data.tokens || Object.keys(data.tokens).length === 0) {
             el.innerHTML = '<div style="color:#888">No tokens found</div>';
@@ -952,6 +952,12 @@ async function loadTokens() {
         }
         html += '</tbody></table>';
         el.innerHTML = html;
+        if (data.next) {
+            const next = document.createElement('button');
+            next.textContent = 'Next tokens';
+            next.addEventListener('click', () => loadTokens(data.next));
+            el.appendChild(next);
+        }
         el.querySelectorAll('.dex-token-pick').forEach(td => td.addEventListener('click', () => {
             const a = td.dataset.addr;
             for (const id of ['dex-trade-addr', 'dex-token-addr', 'dex-liq-addr']) {

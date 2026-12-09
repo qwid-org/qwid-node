@@ -2,6 +2,8 @@ package logger
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -67,9 +69,46 @@ func newCappedLog(f *os.File) *cappedLog {
 	}
 	return w
 }
+
+// Keep three previous segments. Snapshot via a temporary file before
+// truncating the active inode, which is also owned by the daily log writer.
+func (w *cappedLog) archive() error {
+	path := w.f.Name()
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".log-segment-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.CopyN(tmp, src, w.size)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	segment := func(i int) string { return fmt.Sprintf("%s.%d.log", strings.TrimSuffix(path, ".log"), i) }
+	for i := 3; i > 1; i-- {
+		if err := os.Rename(segment(i-1), segment(i)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return os.Rename(tmp.Name(), segment(1))
+}
+
 func (w *cappedLog) Write(p []byte) (int, error) {
 	original := len(p)
 	if w.size+int64(original) > maxLogFileBytes {
+		if w.size > 0 {
+			if err := w.archive(); err != nil {
+				return 0, err
+			}
+		}
 		if err := w.f.Truncate(0); err != nil {
 			return 0, err
 		}

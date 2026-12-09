@@ -175,6 +175,9 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 			return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
 		}
 	} else if !unopened {
+		if len(tx.TxData.OptData) > 2*common.AddressLength {
+			return fmt.Errorf("witnessed opening requires an unopened identity")
+		}
 		if !inForce {
 			return fmt.Errorf("%s is opened and key %s is not registered to it: no opening, no commitment change",
 				sender.GetHex(), keyID.GetHex())

@@ -785,6 +785,8 @@ contract Coin {
                     paused, and sets your next recovery commitment.
                 </p>
                 <p id="recoveryRevealInfo" style="font-family:monospace;margin-bottom:10px;"></p>
+                <label for="recoveryGasPrice">Reveal gas price</label> <input type="number" id="recoveryGasPrice" min="1" max="100000" value="100">
+                <button type="button" id="recoveryRaise" hidden>Apply higher gas price</button>
                 <button class="btn-primary" id="recoveryRevealButton" onclick="recoveryReveal()">Send reveal</button>
             </div>
         </div>
@@ -1122,15 +1124,22 @@ contract Coin {
         }
 
         let trackingRecovery = false;
+        let requestedRevealPrice;
+        document.getElementById('recoveryRaise').onclick = () => {
+            requestedRevealPrice = document.getElementById('recoveryGasPrice').value;
+        };
         async function recoveryReveal() {
             if (trackingRecovery) return;
             trackingRecovery = true;
             try {
-                let res = await api('/api/recovery/reveal', 'POST', {});
+                let res = await api('/api/recovery/reveal?gasPrice=' + encodeURIComponent(document.getElementById('recoveryGasPrice').value), 'POST', {});
                 while (res.pending) {
+                    document.getElementById('recoveryRaise').hidden = false;
                     document.getElementById('recoveryRevealInfo').textContent = res.message + '. Keep this tab open. ' + res.txHash;
                     await new Promise(resolve => setTimeout(resolve, 10000));
-                    res = await api('/api/recovery/reveal?hash=' + encodeURIComponent(res.txHash), 'POST', {});
+                    const priceQuery = requestedRevealPrice ? '&gasPrice=' + encodeURIComponent(requestedRevealPrice) : '';
+                    requestedRevealPrice = undefined;
+                    res = await api('/api/recovery/reveal?hash=' + encodeURIComponent(res.txHash) + priceQuery, 'POST', {});
                 }
                 if (res.error) {
                     showMessage(res.error, 'error');
@@ -1142,6 +1151,8 @@ contract Coin {
                 showMessage('Recovery tracking interrupted: ' + e.message + '. Open Recovery and press Send reveal to resume.', 'error');
             } finally {
                 trackingRecovery = false;
+                requestedRevealPrice = undefined;
+                document.getElementById('recoveryRaise').hidden = true;
             }
         }
 

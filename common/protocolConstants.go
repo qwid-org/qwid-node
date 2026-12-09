@@ -15,6 +15,12 @@ import (
 // import common, so common cannot. Here: the two hand-bumped values and the
 // digest formula.
 
+// ConsensusRules is set from the signed genesis before block processing.
+const ConsensusRulesV2 = "v2"
+const MinAttesterStakeV2 int64 = 100_000_000_000
+
+var ConsensusRules string
+
 // ProtocolVersion is bumped by hand with a consensus rule change that no
 // listed value captures.
 const ProtocolVersion = "3F-2"

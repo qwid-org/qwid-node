@@ -50,7 +50,7 @@ const (
 	RecoveryRevealGasPrice int64 = 100
 	// MaxProtectedReveals bounds the pooled recovery reveals exempt from
 	// eviction by price - the oldest binds, one reveal per identity (KEYS-12).
-	// Other eligible reveals retry as places open.
+	// Other eligible reveals compete for ordinary pool entries by price.
 	MaxProtectedReveals = 1000
 )
 

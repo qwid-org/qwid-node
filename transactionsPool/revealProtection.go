@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
@@ -14,15 +15,8 @@ import (
 
 // Recovery reveals in the main pool (audit 2026-12-05 KEYS-12), pool policy:
 //
-//   - One reveal per identity: of two reveals of one sender a lane-eligible
-//     one (transactionsDefinition.RevealLaneEligible) beats one that is not,
-//     and between two of a kind the older bind stays (ties: the smaller
-//     hash); the other is refused or released. Many binds of one identity
-//     collapse to one pool entry.
-//   - Every admitted lane-eligible reveal is protected. At capacity a
-//     better-ranked reveal replaces the worst protected reveal. Other
-//     identities can retry when a place opens. Gas price never decides
-//     which eligible reveal stays.
+// Keep the oldest verified bind of an identity ahead of younger binds. The
+// oldest eligible reveals have price protection. Others compete by price.
 
 // RevealBindHeightOf reads a reveal's bind height against the current state;
 // a variable so pool tests need no chain state.
@@ -35,7 +29,11 @@ func revealLeavesPool(tx transactionsDefinition.Transaction, asOf int64) bool {
 	if asOf+1-tx.Height > common.MaxTransactionAgeBlocks || tx.Height > asOf+1 {
 		return true
 	}
-	_, err := transactionsDefinition.RevealBindHeight(tx, asOf)
+	fee, err := tx.CalcFee()
+	if err != nil || account.GetBalance(tx.TxParam.Sender.ByteValue) < fee {
+		return true
+	}
+	_, err = transactionsDefinition.RevealBindHeight(tx, asOf)
 	return err != nil
 }
 
@@ -47,15 +45,47 @@ func revealBetter(a, b *Item) bool {
 	return bytes.Compare(a.value[:], b.value[:]) < 0
 }
 
-// revealPreferred decides between two reveals of ONE identity: a
-// lane-eligible one beats one that is not, whatever the binds; between two of
-// a kind the older bind (revealBetter). An ineligible reveal would otherwise
-// hold the identity's single pool entry without ever taking the lane.
+// Within one identity, bind age precedes lane eligibility and price.
 func revealPreferred(a, b *Item) bool {
+	if a.bindHeight != b.bindHeight {
+		return a.bindHeight < b.bindHeight
+	}
 	if a.eligible != b.eligible {
 		return a.eligible
 	}
+	if a.priority != b.priority {
+		return a.priority > b.priority
+	}
 	return revealBetter(a, b)
+}
+
+type seenBind struct {
+	identity     [common.AddressLength]byte
+	bind, height int64
+}
+
+// Keep a bounded FIFO even when all remembered reveals have left the pool.
+func (tp *TransactionPool) youngerSeen(id [common.AddressLength]byte, bind, height int64) bool {
+	seen, ok := tp.seenBinds[id]
+	return ok && height >= seen.height && height-seen.height <= common.RecoveryBindDelayBlocks && bind > seen.bind
+}
+
+func (tp *TransactionPool) rememberBind(id [common.AddressLength]byte, bind, height int64) {
+	if prev, ok := tp.seenBinds[id]; ok && height >= prev.height && height-prev.height <= common.RecoveryBindDelayBlocks && prev.bind == bind {
+		return
+	}
+	seen := seenBind{id, bind, height}
+	if len(tp.bindOrder) < max(1, tp.maxTransactions) {
+		tp.bindOrder = append(tp.bindOrder, seen)
+	} else {
+		oldest := tp.bindOrder[tp.nextBind]
+		if tp.seenBinds[oldest.identity] == oldest {
+			delete(tp.seenBinds, oldest.identity)
+		}
+		tp.bindOrder[tp.nextBind] = seen
+		tp.nextBind = (tp.nextBind + 1) % len(tp.bindOrder)
+	}
+	tp.seenBinds[id] = seen
 }
 
 // revealWorstFirst holds the protected reveals, the youngest bind on top.
@@ -103,8 +133,13 @@ func (tp *TransactionPool) addRevealLocked(it *Item) {
 	sender := it.Transaction.GetSenderAddress().ByteValue
 	tp.revealOf[sender] = it
 	it.rIndex = -1
-	if !it.eligible {
+	if !tp.wouldProtect(it) {
 		return // an ordinary priced entry: never protected nor promoted
+	}
+	if len(tp.protectedQ) == tp.protectCap() {
+		displaced := heap.Pop(&tp.protectedQ).(*Item)
+		displaced.protected = false
+		heap.Fix(&tp.minQueue, displaced.minIndex)
 	}
 	it.protected = true
 	heap.Push(&tp.protectedQ, it)
@@ -150,7 +185,6 @@ func (tp *TransactionPool) admitsPriorityLocked(priority int64) bool {
 
 var (
 	ErrRevealSuperseded = errors.New("a preferred reveal of this identity is already pooled")
-	ErrRevealQueueFull  = errors.New("protected recovery places are occupied by earlier-ranked binds; retry after a block")
 	errPricedPoolFull   = errors.New("full priced pool")
 )
 
@@ -158,13 +192,17 @@ var (
 // single registry lookup. A different signature/body still goes through Verify.
 func (tp *TransactionPool) RevealAdmission(tx transactionsDefinition.Transaction) error {
 	bh, err := RevealBindHeightOf(tx)
+	height := common.GetHeight()
 	tp.rwmutex.RLock()
 	defer tp.rwmutex.RUnlock()
 	if errors.Is(err, transactionsDefinition.ErrRevealKeyLimit) {
 		return err
 	}
 	if err == nil {
-		cand := &Item{value: tx.Hash, bindHeight: bh, eligible: transactionsDefinition.RevealLaneEligible(tx)}
+		if tp.youngerSeen(tx.TxParam.Sender.ByteValue, bh, height) {
+			return ErrRevealSuperseded
+		}
+		cand := &Item{value: tx.Hash, priority: tx.GetGasPrice(), bindHeight: bh, eligible: transactionsDefinition.RevealLaneEligible(tx)}
 		if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
 			if cur.value == cand.value {
 				return nil
@@ -172,14 +210,9 @@ func (tp *TransactionPool) RevealAdmission(tx transactionsDefinition.Transaction
 			if !revealPreferred(cand, cur) {
 				return ErrRevealSuperseded
 			}
-			if cur.protected || !cand.eligible {
-				return nil
-			}
+			return nil // replacing the identity uses no additional pool slot
 		}
-		if cand.eligible {
-			if !tp.wouldProtect(cand) {
-				return ErrRevealQueueFull
-			}
+		if tp.wouldProtect(cand) {
 			return nil
 		}
 	}

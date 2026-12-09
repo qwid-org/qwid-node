@@ -53,7 +53,7 @@ contract QwidSaleCampaignTest is Test {
             1e8,
             START,
             END,
-            new MockDeliveryBridge(), address(0)
+            new MockDeliveryBridge(), address(0), 0
         );
         sale.setRemainingQwd(1_000_000e8);
         sale.setLimits(1, 500_000e8);
@@ -153,7 +153,7 @@ contract QwidSaleCampaignTest is Test {
             1e8,
             START,
             END,
-            bridge, address(0)
+            bridge, address(0), 0
         );
         assertEq(address(campaign), predicted);
         campaign.setRemainingQwd(10000e8);

@@ -95,7 +95,7 @@ func chainTagAtStart(g Genesis, stored func() (common.Hash, bool, error)) ([32]b
 		return ChainTagFromDigest(fileDigest)
 	}
 	if storedDigest != fileDigest {
-		pd := ProtocolConstantsDigest()
+		pd := g.ProtocolDigest()
 		return [32]byte{}, fmt.Errorf("genesis.json does not match the stored chain: its config digest is %x, "+
 			"block 0 of the database was made from config digest %x - the binary's protocol constants or the "+
 			"genesis.json differ (protocol digest %x). Run the release binary the chain was started with and "+

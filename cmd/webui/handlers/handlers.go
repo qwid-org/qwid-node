@@ -1384,6 +1384,10 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if string(reply) == common.RPCViewBusyReply {
+		jsonError(w, "Token registry busy, retry shortly", http.StatusServiceUnavailable)
+		return
+	}
 	var tokens map[string]interface{}
 	if err := json.Unmarshal(reply, &tokens); err != nil {
 		jsonResponse(w, map[string]interface{}{"tokens": map[string]interface{}{}})

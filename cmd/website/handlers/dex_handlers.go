@@ -22,12 +22,38 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 	if !chainTagReady(w) {
 		return
 	}
-	reply := clientrpc.Call(SignMessage([]byte("LTKN")))
+	request := []byte("LTKN")
+	paged := r.URL.Query().Has("after")
+	if paged {
+		cursor, err := hex.DecodeString(r.URL.Query().Get("after"))
+		if err != nil || (len(cursor) != 0 && len(cursor) != common.AddressLength) {
+			JsonError(w, "Invalid token cursor", 400)
+			return
+		}
+		request = append(append(request, 'P'), cursor...)
+	}
+	reply := clientrpc.Call(SignMessage(request))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		JsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
 	}
 
+	if string(reply) == common.RPCViewBusyReply {
+		JsonError(w, "Token registry busy, retry shortly", http.StatusServiceUnavailable)
+		return
+	}
+	if paged {
+		var page struct {
+			Tokens map[string]json.RawMessage `json:"tokens"`
+			Next   string                     `json:"next"`
+		}
+		if err := json.Unmarshal(reply, &page); err != nil || page.Tokens == nil {
+			JsonError(w, "Could not read token registry page", 502)
+			return
+		}
+		JsonResponse(w, page)
+		return
+	}
 	var tokens map[string]interface{}
 	if err := json.Unmarshal(reply, &tokens); err != nil {
 		JsonResponse(w, map[string]interface{}{"tokens": map[string]interface{}{}})

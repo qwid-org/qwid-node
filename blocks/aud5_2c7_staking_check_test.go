@@ -118,8 +118,8 @@ func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
 	if len(kept) != 1 || kept[0].Hash != a.Hash {
 		t.Fatalf("the producer filter kept %d transactions, want only the first stake", len(kept))
 	}
-	if !transactionsPool.PoolsTx.HasTransaction(b2.Hash.GetBytes()) {
-		t.Error("the producer filter evicted the second stake; it is only held back")
+	if transactionsPool.PoolsTx.HasTransaction(b2.Hash.GetBytes()) {
+		t.Error("the main pool admitted a second operation on the same position")
 	}
 	applyAll(t, a)
 	if err := ProcessTransaction(b2, 100, 1); err == nil {
@@ -162,6 +162,12 @@ func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	tooMuch := stakeTx(t, k2, 1, -(common.MinStakingUser - common.MinStakingForAttester + 1), 2)
+	if err := PoolStateRefusal(tooMuch, 100); err == nil {
+		t.Fatal("pool admitted a below-minimum remainder")
+	}
+	if got := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{tooMuch}, 100); len(got) != 0 {
+		t.Fatal("producer kept a below-minimum remainder")
+	}
 	if _, _, err := CheckBlockTransfers(attestedChild(last2, tooMuch), last2, nil, true, NoAttestationSettlement(last2)); err == nil {
 		t.Fatal("an unstake leaving less than the attester minimum passed the check")
 	}

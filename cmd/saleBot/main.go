@@ -200,7 +200,7 @@ func run(cfg config) error {
 
 	// A delivery is signed with the wallet, at the QWID height and against
 	// the hot account as they are when it is built.
-	checkDelivery := func(rec store.Record) error {
+	checkOrder := func(rec store.Record, confirm bool) error {
 		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
 		defer done()
 		intent, err := sale.AcceptIntent(&bind.CallOpts{Context: checkCtx, BlockNumber: big.NewInt(int64(rpc.FinalizedBlockNumber))}, new(big.Int).SetUint64(rec.ID))
@@ -209,6 +209,9 @@ func run(cfg config) error {
 		}
 		if !rec.ReleasedByOperator && rec.AcceptIntent != intent {
 			return errors.New("finalized delivery intent changed")
+		}
+		if confirm {
+			return deployment.CheckConfirmation(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent, rec.QwidTxHash, cfg.Contract, onChain)
 		}
 		return deployment.CheckDelivery(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent)
 	}
@@ -232,7 +235,8 @@ func run(cfg config) error {
 			defer cancel()
 			return deployment.Live(ctx, witness)
 		},
-		CheckDelivery:       checkDelivery,
+		CheckDelivery:       func(r store.Record) error { return checkOrder(r, false) },
+		CheckConfirmation:   func(r store.Record) error { return checkOrder(r, true) },
 		HotAddress:          hot,
 		AcceptMargin:        cfg.AcceptMargin,
 		SettleConfirmations: cfg.Confirmations,

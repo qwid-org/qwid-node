@@ -599,12 +599,12 @@ func TestLiveExpectationsFollowCandidateAndTip(t *testing.T) {
 	oldHeight := common.GetHeight()
 	t.Cleanup(func() { clearLiveExpected(); common.SetHeight(oldHeight) })
 	a, b := common.Hash{1}, common.Hash{2}
-	TrackLiveCandidate(a)
+	TrackLiveCandidate(a, [4]byte{1}, [][]byte{a[:]})
 	expectLiveBodies([][]byte{a[:]})
-	TrackLiveCandidate(b)
+	TrackLiveCandidate(b, [4]byte{2}, [][]byte{b[:]})
 	expectLiveBodies([][]byte{b[:]})
-	if liveExpected(a[:]) || !liveExpected(b[:]) {
-		t.Fatal("superseded candidate retained")
+	if !liveExpected(a[:]) || !liveExpected(b[:]) {
+		t.Fatal("competing candidate forgotten")
 	}
 	DiscardLiveCandidate(a)
 	if !liveExpected(b[:]) {

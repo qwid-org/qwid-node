@@ -12,7 +12,7 @@ func TestDrainingPeerCanUseReservedBytes(t *testing.T) {
 	isolateSenders(t)
 	key := [4]byte{127, 0, 0, 42}
 	conn, received := readingPeer(t, SyncTopic, key)
-	payload := bytes.Repeat([]byte{7}, smallFrameBytes+1)
+	payload := bytes.Repeat([]byte{7}, 1<<20)
 	deliver := func() {
 		t.Helper()
 		dispatch(SyncTopic, unicastMsg(key, payload))

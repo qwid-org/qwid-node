@@ -206,11 +206,19 @@ func chainTagOfBytes(b []byte) ([32]byte, error) {
 // digest of this binary (stage 3E section 11): a different tag between two
 // operators means a different file or a different build.
 func printFileTag(w io.Writer, path string) error {
-	tag, err := genesis.ChainTagFromFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	pd := genesis.ProtocolConstantsDigest()
+	g, err := genesis.DecodeConfig(data)
+	if err != nil {
+		return err
+	}
+	tag, err := genesis.ChainTagOf(g)
+	if err != nil {
+		return err
+	}
+	pd := g.ProtocolDigest()
 	_, err = fmt.Fprintf(w, "chain tag: %x\nprotocol digest: %x\n", tag, pd)
 	return err
 }

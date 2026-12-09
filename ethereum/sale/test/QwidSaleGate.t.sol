@@ -36,7 +36,7 @@ contract QwidSaleGateTest is Test {
         vm.etch(address(bridge), type(MockDeliveryBridge).runtimeCode);
         feed = new MockFeed(3000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), 1e7, 0, type(uint64).max, bridge, address(0));
+        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), 1e7, 0, type(uint64).max, bridge, address(0), 0);
         vm.startPrank(owner);
         sale.setLimits(10e8, 1_000_000e8);
         sale.setRemainingQwd(10_000_000e8);
@@ -49,7 +49,7 @@ contract QwidSaleGateTest is Test {
 
     function testCampaignRequiresVouchersEvenAfterOwnerRotation() public {
         bytes memory init = bytes.concat(vm.getCode("QwidSale.sol:QwidSale"), abi.encode(owner,confirmer,treasury,usdc,feed,
-            usdFeed,uint256(1e7),uint64(0),type(uint64).max,bridge,signer));
+            usdFeed,uint256(1e7),uint64(0),type(uint64).max,bridge,signer,uint256(1000e8)));
         bytes32 salt = keccak256("campaign");
         address predicted = address(uint160(uint256(keccak256(abi.encodePacked(hex"ff",address(this),salt,keccak256(init))))));
         MockDeliveryBridge(address(bridge)).configure(predicted,bytes32("network"),bytes20(address(1)));
@@ -58,6 +58,9 @@ contract QwidSaleGateTest is Test {
         QwidSale campaign = QwidSale(deployed);
         assertEq(address(campaign),predicted);
         vm.startPrank(owner);
+        assertEq(campaign.perAddressCapUsd(),1000e8);
+        vm.expectRevert(QwidSale.InvalidBuyerCap.selector);
+        campaign.setPerAddressCapUsd(0);
         campaign.setVoucherSigner(address(21));
         vm.expectRevert(QwidSale.VoucherRequired.selector);
         campaign.setVoucherSigner(address(0));

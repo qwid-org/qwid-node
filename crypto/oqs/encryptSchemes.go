@@ -19,6 +19,8 @@ const (
 	totalLength           int = sigNameLength + pubKeyLengthBytes + privateKeyLengthBytes + signatureLengthBytes + isPausedByte
 )
 
+func EncryptionConfigBytes() int { return totalLength }
+
 // SchemeNameFieldBytes is the length of a block header's scheme-name field
 // (sigNameLength): a scheme with a longer name can never be in force (it
 // enters genesis.ProtocolConstants).

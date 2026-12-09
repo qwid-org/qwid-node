@@ -71,6 +71,13 @@ func attestationBudgetError(atts [][]byte) error {
 	return nil
 }
 
+func attestationSchemeBlock(candidate, parent *Block) *Block {
+	if common.ConsensusRules == common.ConsensusRulesV2 {
+		return parent
+	}
+	return candidate
+}
+
 // AuthenticateAttestations checks a block's attestations without the staking
 // state (rules A1-A3 and A5 of the spec): within the budget, each one a
 // signed nonce of a live scheme for this block's height and parent, one per
@@ -100,7 +107,7 @@ func AuthenticateAttestations(newBlock, lastBlock Block, asOf int64) error {
 	if err != nil {
 		return fmt.Errorf("block names no delegated account: %w", err)
 	}
-	sigName, sigName2, _, _, err := newBlock.GetSigNames()
+	sigName, sigName2, _, _, err := attestationSchemeBlock(&newBlock, &lastBlock).GetSigNames()
 	if err != nil {
 		return fmt.Errorf("cannot resolve signature schemes for attestations: %w", err)
 	}
@@ -166,14 +173,20 @@ func AuthorizeAttestationSigners(view *account.DelegatedView, atts [][]byte) err
 // attestation: the candidate carries none rather than one this node could not
 // judge, and the fault is logged at most once a minute.
 func AuthorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock Block, height int64, producerID int) (kept [][]byte) {
-	if err := GuardLocalFault(func() { kept = authorizedAttestations(view, atts, lastBlock, height, producerID) }); err != nil {
+	return AuthorizedCandidateAttestations(view, atts, lastBlock, lastBlock, height, producerID)
+}
+
+// AuthorizedCandidateAttestations authenticates using the candidate's declared
+// scheme names, while the parent supplies the pause flags and staking context.
+func AuthorizedCandidateAttestations(view *account.DelegatedView, atts [][]byte, lastBlock, candidate Block, height int64, producerID int) (kept [][]byte) {
+	if err := GuardLocalFault(func() { kept = authorizedAttestations(view, atts, lastBlock, candidate, height, producerID) }); err != nil {
 		noteProducerFilterFault(len(atts), "attestation(s)", err)
 		return [][]byte{}
 	}
 	return kept
 }
 
-func authorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock Block, height int64, producerID int) [][]byte {
+func authorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock, candidateBlock Block, height int64, producerID int) [][]byte {
 	if !common.AttestationsEnabled() || view == nil || view.Height() != height {
 		return nil
 	}
@@ -181,7 +194,7 @@ func authorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBloc
 	// H1b: re-verify each stored nonce against the parent's key registry, as
 	// AuthenticateAttestations will - a key the parent superseded or voided
 	// would otherwise get every candidate rejected.
-	sigName, sigName2, _, _, serr := lastBlock.GetSigNames()
+	sigName, sigName2, _, _, serr := attestationSchemeBlock(&candidateBlock, &lastBlock).GetSigNames()
 	if serr != nil {
 		return nil
 	}

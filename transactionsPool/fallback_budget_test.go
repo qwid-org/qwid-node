@@ -17,7 +17,9 @@ func TestFallbackStorageBudgetAndExpiry(t *testing.T) {
 	now := time.Now()
 	for _, verified := range []bool{false, true} {
 		origin := ProvisionalOrigin{FromSlot: true, SourceIP: source}
-		store := func() (bool, bool, error) { return PoolsTx.StoreFallbackBody(tx, source, origin, verified, 10, now) }
+		store := func() (bool, bool, error) {
+			return PoolsTx.StoreFallbackBody(tx, source, origin, verified, 10, now, false)
+		}
 		PoolsTx.fallbackBySource[source] = fallbackSourceBytes - size + 1
 		if stored, full, err := store(); stored || !full || err != nil {
 			t.Fatalf("source budget: %v %v %v", stored, full, err)

@@ -59,3 +59,22 @@ func TestApplyAttestationParams(t *testing.T) {
 		t.Fatal("a genesis without attestation_slots left attestations on")
 	}
 }
+
+func TestConsensusRulesSelectNetwork(t *testing.T) {
+	legacy := Genesis{}
+	upgraded := Genesis{ConsensusRules: common.ConsensusRulesV2}
+	if legacy.ProtocolDigest() == upgraded.ProtocolDigest() {
+		t.Fatal("identical protocol digests")
+	}
+	a, err := ChainTagOf(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ChainTagOf(upgraded)
+	if err != nil || a == b {
+		t.Fatalf("v2 chain tag %x: %v", b, err)
+	}
+	if _, err := ChainTagOf(Genesis{ConsensusRules: "unknown"}); err == nil {
+		t.Fatal("accepted unknown rules")
+	}
+}

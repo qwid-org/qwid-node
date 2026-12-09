@@ -500,30 +500,34 @@ func batchProducerOK(addr [4]byte, batch []blocks.Block, indices []int64, h int6
 		if err != nil || b.GetHeader().PreviousHash != parent.BlockHash {
 			return false
 		}
-		var refusal, rootErr error
-		fault := blocks.GuardLocalFault(func() {
-			refusal = blocks.LiveProducerRefusal(&b, parent)
-			if refusal != nil && !errors.Is(refusal, blocks.ErrLiveHeaderSignature) && !errors.Is(refusal, blocks.ErrLocalStorage) {
-				rootErr = blocks.CheckParentStateRoot(b)
-			}
-		})
-		if fault != nil {
-			noteSyncLocalFault(fault)
-			return false
-		}
-		if errors.Is(refusal, blocks.ErrLocalStorage) {
-			noteSyncLocalFault(refusal)
-			return false
-		}
-		if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
-			noteSyncLocalFault(rootErr)
-		}
-		if refusal != nil && rootErr == nil {
-			penalizePeer(addr)
-		}
-		return refusal == nil
+		return producerOK(addr, b, parent)
 	}
 	return false
+}
+
+func producerOK(addr [4]byte, b, parent blocks.Block) bool {
+	var refusal, rootErr error
+	fault := blocks.GuardLocalFault(func() {
+		refusal = blocks.LiveProducerRefusal(&b, parent)
+		if refusal != nil && !errors.Is(refusal, blocks.ErrLiveHeaderSignature) && !errors.Is(refusal, blocks.ErrLocalStorage) {
+			rootErr = blocks.CheckParentStateRoot(b)
+		}
+	})
+	if fault != nil {
+		noteSyncLocalFault(fault)
+		return false
+	}
+	if errors.Is(refusal, blocks.ErrLocalStorage) {
+		noteSyncLocalFault(refusal)
+		return false
+	}
+	if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
+		noteSyncLocalFault(rootErr)
+	}
+	if refusal != nil && rootErr == nil {
+		penalizePeer(addr)
+	}
+	return refusal == nil
 }
 
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
@@ -1198,7 +1202,26 @@ func OnMessage(addr [4]byte, m []byte) {
 				if !batchProducerOK(addr, blcks, indices, h) {
 					return false
 				}
-				common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
+				parent, err := blocks.LoadBlock(h)
+				if err != nil {
+					noteSyncLocalFault(err)
+					return false
+				}
+				var change int64
+				for i, index := range indices {
+					if index <= h {
+						continue
+					}
+					if index > top {
+						break
+					}
+					next := blcks[i]
+					if !bytes.Equal(next.GetHeader().Encryption1, parent.GetHeader().Encryption1) || !bytes.Equal(next.GetHeader().Encryption2, parent.GetHeader().Encryption2) {
+						change = index
+					}
+					parent = next
+				}
+				common.SetVerifiedAheadWithSchemeChange(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), change, bodies...)
 				if common.VerifiedAhead() > 0 {
 					common.IsSyncing.Store(true)
 					syncModeFromEvidence.Store(true)
@@ -1466,6 +1489,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				was = true
 			}
 
+			if index != h+1 && !producerOK(addr, block, oldBlock) {
+				return
+			}
 			blockStart := time.Now()
 			var fundsDur time.Duration
 			fundsErr, storeErr := timing.applyBlock(&block, oldBlock, func() error {

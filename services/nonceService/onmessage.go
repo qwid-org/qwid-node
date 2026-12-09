@@ -280,21 +280,6 @@ func OnMessage(addr [4]byte, m []byte) {
 				if ip, ok := tcpip.RealIPForHandle(addr); ok {
 					source = ip
 				}
-				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
-				defer merkleTrie.Destroy()
-				if errors.Is(err, blocks.ErrLocalStorage) {
-					// This node could not read its own storage (AUD5-3A-3):
-					// the block is left unjudged - no penalty, no reset - and
-					// comes back through the normal paths (a later
-					// broadcast, or sync).
-					noteNonceLocalFault(err)
-					return
-				}
-				if err != nil {
-					logger.GetLogger().Println(err)
-					penalizePeer(addr)
-					return
-				}
 				// The producer and the header signature, judged before
 				// anything is applied (AUD5-3A-6, COORD-02): the lottery
 				// needs no stake, so anyone could otherwise make the node
@@ -359,6 +344,21 @@ func OnMessage(addr [4]byte, m []byte) {
 					}
 					return
 				}
+				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
+				defer merkleTrie.Destroy()
+				if errors.Is(err, blocks.ErrLocalStorage) {
+					// This node could not read its own storage (AUD5-3A-3):
+					// the block is left unjudged - no penalty, no reset - and
+					// comes back through the normal paths (a later
+					// broadcast, or sync).
+					noteNonceLocalFault(err)
+					return
+				}
+				if err != nil {
+					logger.GetLogger().Println(err)
+					penalizePeer(addr)
+					return
+				}
 				if wait > 0 {
 					// The decoder's byte slices alias the wire. Give the held block
 					// its own backing so other envelope items can be collected.
@@ -369,10 +369,11 @@ func OnMessage(addr [4]byte, m []byte) {
 					holdLiveBlock(owned, wait, func() { OnMessage(addr, services.GenerateBlockMessage(owned).GetBytes()) })
 					return
 				}
-				transactionServices.TrackLiveCandidate(newBlock.BlockHash)
 				hashesMissing := liveMissingBodies(newBlock)
 				if len(hashesMissing) > 0 {
-					requestLiveBodies(addr, hashesMissing, "st")
+					if transactionServices.TrackLiveCandidate(newBlock.BlockHash, source, hashesMissing) {
+						requestLiveBodies(addr, hashesMissing, "st")
+					}
 					return
 				}
 
@@ -684,12 +685,14 @@ func producerTransactions(height int64, limit int) ([]transactionsDefinition.Tra
 }
 
 func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Block, height int64) {
-	// First proposal, one fresh selection after validation prunes the pool,
-	// then a fully validated empty proposal if transactions still prevent it.
-	for attempt := 0; attempt < 3; attempt++ {
+	// Re-select while validation removes named candidates and there is still
+	// time in this production turn. Stop retrying an unchanged selection.
+	deadline := time.Now().Add(time.Second)
+	empty := false
+	for {
 		var txs []transactionsDefinition.Transaction
 		var err error
-		if attempt < 2 {
+		if !empty {
 			txs, err = producerTransactions(height, int(common.MaxTransactionsPerBlock))
 			if err != nil {
 				noteNonceLocalFault(err)
@@ -728,6 +731,15 @@ func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Bl
 		logger.GetLogger().Println("new block is not valid:", err)
 		if len(txs) == 0 || !errors.Is(err, services.ErrCandidateTransfers) {
 			return
+		}
+		empty = true
+		if time.Now().Before(deadline) {
+			for _, tx := range txs {
+				if !transactionsPool.PoolsTx.HasTransaction(tx.Hash.GetBytes()) {
+					empty = false
+					break
+				}
+			}
 		}
 	}
 }

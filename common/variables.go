@@ -35,6 +35,7 @@ var syncTarget int64
 // reaches it, which may open the catch-up grace (StartCatchUpGrace).
 // verifiedAheadArmedAt is our height when it was set (see SetVerifiedAhead).
 var verifiedAhead int64
+var verifiedSchemeChangeHeight int64
 var verifiedAheadUntil time.Time
 var verifiedAheadArmedAt int64
 
@@ -190,6 +191,11 @@ func SetSyncTarget(h int64) {
 // after the grace opened (stage 3B ruling R16) - a late answer to an earlier
 // request may show a chain the network has since extended.
 func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
+	SetVerifiedAheadWithSchemeChange(requestAt, h, until, 0, bodies...)
+}
+
+// SetVerifiedAheadWithSchemeChange records the last transition in this verified prefix.
+func SetVerifiedAheadWithSchemeChange(requestAt time.Time, h int64, until time.Time, change int64, bodies ...Hash) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	if h <= height {
@@ -199,6 +205,7 @@ func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...H
 		return
 	}
 	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = h, until, height
+	verifiedSchemeChangeHeight = change
 	verifiedAheadBodyCeiling = verifiedAheadClock().Add(VerifiedBodyFetchLimit)
 	limit := maxVerifiedAheadBodies()
 	verifiedAheadBodies = make(map[Hash]struct{}, min(len(bodies), limit))
@@ -353,6 +360,12 @@ func liveVerifiedAhead() int64 {
 		return 0
 	}
 	return verifiedAhead
+}
+
+func VerifiedSchemeChangeAhead() bool {
+	heightMutex.RLock()
+	defer heightMutex.RUnlock()
+	return liveVerifiedAhead() > height && verifiedSchemeChangeHeight > height
 }
 
 // ClearVerifiedAhead forgets the verified-ahead record, refusal memory

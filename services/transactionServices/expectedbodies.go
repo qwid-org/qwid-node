@@ -45,6 +45,7 @@ func (s *expectedSet) expect(hashes [][]byte) [][]byte {
 	defer s.mu.Unlock()
 	if s == liveBodies && liveHeight != common.GetHeight() {
 		clear(s.m)
+		clear(liveCandidates)
 		liveHeight = common.GetHeight()
 	}
 	now := expectedBodiesNow()
@@ -247,28 +248,77 @@ func expectLiveBodies(hashes [][]byte) [][]byte { return liveBodies.expect(hashe
 func liveExpected(h []byte) bool                { return liveBodies.lookup(h, false) }
 func takeLiveExpected(h []byte) bool            { return liveBodies.lookup(h, true) }
 
-// candidate and height are protected by liveBodies.mu. Only the currently
-// requested live block may admit unsolicited-pool tx replies via st.
-var liveCandidate common.Hash
+// Keep independent requests for competing live candidates until their tip
+// advances or the request expires. Peers share requests for a known block.
+type liveRequest struct {
+	peer   [4]byte
+	hashes []common.Hash
+	at     time.Time
+}
+
+var liveCandidates = make(map[common.Hash]liveRequest)
 var liveHeight int64
 
-func TrackLiveCandidate(hash common.Hash) {
+func TrackLiveCandidate(hash common.Hash, peer [4]byte, missing [][]byte) bool {
 	liveBodies.mu.Lock()
 	defer liveBodies.mu.Unlock()
-	if hash != liveCandidate || liveHeight != common.GetHeight() {
+	now := expectedBodiesNow()
+	if h := common.GetHeight(); liveHeight != h {
+		clear(liveCandidates)
 		clear(liveBodies.m)
+		liveHeight = h
 	}
-	liveHeight = common.GetHeight()
-	liveCandidate = hash
+	count := 0
+	for k, c := range liveCandidates {
+		if now.Sub(c.at) > expectedBodyForget {
+			delete(liveCandidates, k)
+			continue
+		}
+		if c.peer == peer {
+			count++
+		}
+	}
+	if _, known := liveCandidates[hash]; known {
+		return true
+	}
+	if count >= 2 || len(liveCandidates) >= 8 || len(missing) > int(common.MaxTransactionsPerBlock) {
+		return false
+	}
+	c := liveRequest{peer: peer, at: now, hashes: make([]common.Hash, 0, len(missing))}
+	for _, raw := range missing {
+		if len(raw) == common.HashLength {
+			c.hashes = append(c.hashes, common.Hash(raw))
+		}
+	}
+	liveCandidates[hash] = c
+	return true
 }
 func DiscardLiveCandidate(hash common.Hash) {
 	liveBodies.mu.Lock()
 	defer liveBodies.mu.Unlock()
-	if hash == liveCandidate {
-		clear(liveBodies.m)
+	c, ok := liveCandidates[hash]
+	if !ok {
+		return
+	}
+	delete(liveCandidates, hash)
+	shared := make(map[common.Hash]bool)
+	for _, other := range liveCandidates {
+		for _, h := range other.hashes {
+			shared[h] = true
+		}
+	}
+	for _, h := range c.hashes {
+		if !shared[h] {
+			delete(liveBodies.m, h)
+		}
 	}
 }
-func clearLiveExpected() { liveBodies.clear() }
+func clearLiveExpected() {
+	liveBodies.mu.Lock()
+	defer liveBodies.mu.Unlock()
+	clear(liveCandidates)
+	clear(liveBodies.m)
+}
 
 // TakeExpectedForTest exposes takeExpected to other packages' tests.
 func TakeExpectedForTest(h []byte) bool { return takeExpected(h) }

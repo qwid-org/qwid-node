@@ -17,6 +17,22 @@ import {MockUSDC} from "../test/mocks/MockUSDC.sol";
 /// the sale stays closed until the owner (the Safe) configures it.
 ///   OWNER, CONFIRMER, TREASURY, USDC, ETH_USD_FEED, PRICE_USD (8 decimals)
 contract Deploy is Script {
+    // Set only after independent verification of the full campaign artifacts.
+    // Header and genesis component image IDs do not authorize a delivery.
+    bytes32 internal constant APPROVED_CAMPAIGN_COMMITMENT = bytes32(0);
+
+    function _programs() private view returns (QwidLightClient.Programs memory) {
+        return QwidLightClient.Programs(vm.envBytes32("QWID_GENESIS_PROGRAM"), vm.envBytes32("QWID_BLOCK_PROGRAM"),
+            vm.envBytes32("QWID_BATCH_PROGRAM"), vm.envBytes32("QWID_SETTLEMENT_PROGRAM"));
+    }
+
+    function _requireApprovedCampaign() private view {
+        require(APPROVED_CAMPAIGN_COMMITMENT != 0, "paid deployment awaits reviewed proof artifacts");
+        bytes32 commitment = keccak256(abi.encode(_programs(), vm.envBytes32("QWID_GENESIS"),
+            vm.envBytes32("QWID_GENESIS_CONTEXT"), vm.envBytes32("VERIFIER_CODEHASH"), vm.envBytes32("PROOF_BACKEND_CODEHASH"),
+            vm.envBytes32("CLIENT_CODEHASH"), vm.envBytes32("BRIDGE_CODEHASH"), vm.envBytes32("QWID_CHAIN_TAG")));
+        require(commitment == APPROVED_CAMPAIGN_COMMITMENT, "campaign artifacts differ from reviewed set");
+    }
     function _date(string memory key) internal view returns (uint64) {
         uint256 n = vm.envUint(key);
         require(n <= type(uint64).max);
@@ -24,6 +40,7 @@ contract Deploy is Script {
     }
 
     function run() external returns (QwidSale sale) {
+        _requireApprovedCampaign();
         address owner = vm.envAddress("OWNER");
         address confirmer = vm.envAddress("CONFIRMER");
         address treasury = vm.envAddress("TREASURY");
@@ -44,7 +61,12 @@ contract Deploy is Script {
         require(lc.contextRoot(lc.genesis()) == vm.envBytes32("QWID_GENESIS_CONTEXT"), "genesis context");
         address backend = QwidValidityVerifier(verifier).implementation();
         require(backend.code.length > 0 && backend.codehash == vm.envBytes32("PROOF_BACKEND_CODEHASH"), "proof backend");
-        require(lc.program() == vm.envBytes32("QWID_PROGRAM") && lc.genesis() == vm.envBytes32("QWID_GENESIS"), "consensus program");
+        {
+            QwidLightClient.Programs memory p = _programs();
+            require(lc.genesisProgram() == p.genesis && lc.blockProgram() == p.blockTransition &&
+                lc.batchProgram() == p.batch && lc.settlementProgram() == p.settlement, "proof programs");
+        }
+        require(lc.genesis() == vm.envBytes32("QWID_GENESIS"), "genesis");
         require(lc.qwidChainTag() == bridge.qwidChainTag(), "client network");
         require(bridge.confirmations() == vm.envUint("QWID_CONFIRMATIONS"), "confirmation depth");
         require(bridge.qwidChainTag() == vm.envBytes32("QWID_CHAIN_TAG"), "chain tag");
@@ -60,7 +82,7 @@ contract Deploy is Script {
             price,
             _date("CAMPAIGN_START"),
             _date("CAMPAIGN_END"),
-            bridge, signer
+            bridge, signer, vm.envUint("BUYER_CAP_USD")
         );
         vm.stopBroadcast();
 
@@ -94,7 +116,7 @@ contract DeployLocal is Script {
             price,
             uint64(block.timestamp),
             uint64(block.timestamp + 365 days),
-            new MockDeliveryBridge(), address(0)
+            new MockDeliveryBridge(), address(0), 0
         );
         MockDeliveryBridge(address(sale.deliveryBridge()))
             .configure(address(sale), vm.envBytes32("QWID_CHAIN_TAG"), bytes20(vm.envAddress("QWID_HOT_ACCOUNT")));

@@ -148,12 +148,8 @@ func TestProtectedRevealsCapped(t *testing.T) {
 		p.AddTransaction(revealFrom(uint16(i+1), uint16(i+1), 1), common.Hash{})
 	}
 	youngest := revealFrom(uint16(n), uint16(n), common.MaxGasPrice)
-	if p.NumberOfTransactions() != common.MaxProtectedReveals || p.AdmitsReveal(youngest) || p.TransactionExists(youngest.Hash.GetBytes()) {
-		t.Fatal("only the oldest binds should remain, independently of price")
-	}
-	p.DropTransactionByHash(revealFrom(1, 1, 1).Hash.GetBytes())
-	if !p.AdmitsReveal(youngest) || !p.AddTransaction(youngest, common.Hash{}) || len(p.ProtectedReveals()) != common.MaxProtectedReveals {
-		t.Fatal("retry did not take the released protected place")
+	if p.NumberOfTransactions() != n || !p.TransactionExists(youngest.Hash.GetBytes()) || len(p.ProtectedReveals()) != common.MaxProtectedReveals {
+		t.Fatal("displaced reveal should remain in the priced pool")
 	}
 }
 
@@ -201,9 +197,9 @@ func TestOverEstimateRevealIsNotProtected(t *testing.T) {
 }
 
 func TestEligibleRevealReplacesIneligibleOfSameIdentity(t *testing.T) {
-	fakeBinds(t, map[uint16]int64{1: 10, 2: 100, 3: 5})
+	fakeBinds(t, map[uint16]int64{1: 10, 2: 10, 3: 12})
 	p := NewTransactionPool(100, 0)
-	old := overEstimate(revealFrom(7, 1, 1)) // the older bind, but ineligible
+	old := overEstimate(revealFrom(7, 1, 1)) // same bind, without lane eligibility
 	p.AddTransaction(old, common.Hash{})
 	eligible := revealFrom(7, 2, 1)
 	if p.RevealSuperseded(eligible) {
@@ -215,13 +211,14 @@ func TestEligibleRevealReplacesIneligibleOfSameIdentity(t *testing.T) {
 	if p.NumberOfTransactions() != 1 || !p.TransactionExists(eligible.Hash.GetBytes()) {
 		t.Fatal("the identity's pool entry is not the eligible reveal")
 	}
-	// An ineligible reveal, even with an older bind, does not displace it.
+	// Evicting the owner does not admit a younger bind.
+	p.DropTransactionByHash(eligible.Hash.GetBytes())
 	older := overEstimate(revealFrom(7, 3, 1))
 	if !p.RevealSuperseded(older) {
 		t.Fatal("an ineligible reveal is not superseded by the identity's eligible one")
 	}
 	p.AddTransaction(older, common.Hash{})
-	if !p.TransactionExists(eligible.Hash.GetBytes()) || p.TransactionExists(older.Hash.GetBytes()) {
+	if p.TransactionExists(older.Hash.GetBytes()) || !p.AdmitsReveal(eligible) {
 		t.Fatal("an ineligible reveal displaced the identity's eligible one")
 	}
 }

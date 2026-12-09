@@ -139,6 +139,18 @@ var errUsedKeyLength = errors.New("public-key length already used on this chain"
 // (stage 3E section 7, KEYS-10).
 var ErrSpareReplacementSpaced = errors.New("spare replacement too soon after the previous scheme change")
 
+// NonceSignatureBudgetRefusal checks the framed size of a dual-signed
+// nonce including two nonempty votes, against the oracle proof section.
+func NonceSignatureBudgetRefusal(first, second int) error {
+	tx := transactionsDefinition.Transaction{}
+	tx.TxData.OptData = make([]byte, oracleOptDataMinLen+3*4+2*oqs.EncryptionConfigBytes())
+	size := int64(4 + len(tx.GetBytes()) + first + second + 2)
+	if 4+int64(MaxOracleProofs)*size > int64(common.MaxOracleProofBudgetBytes) {
+		return fmt.Errorf("signed nonce of %d framed bytes exceeds the per-block evidence budget at full participation", size)
+	}
+	return nil
+}
+
 // PrimaryHandshakeBoundRefusal applies the two handshake bounds to a primary
 // scheme of public-key length pub and signature length sig: the one rule for
 // a voted primary (checkEncryptionChangeShape) and the genesis default
@@ -256,6 +268,11 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool, hei
 		// the same at every site.
 		if !oqs.IsFixedLengthSignatureScheme(next.SigName) {
 			return false, fmt.Errorf("replacement scheme %q: %w", next.SigName, errVariableLengthScheme)
+		}
+		if common.ConsensusRules == common.ConsensusRulesV2 {
+			if err := NonceSignatureBudgetRefusal(next.SignatureLength, other.SignatureLength); err != nil {
+				return false, err
+			}
 		}
 		// Only slot 1 travels in the P2P handshake (stage 3E section 8a).
 		if primary {

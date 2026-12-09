@@ -76,6 +76,23 @@ func (md TxData) GetPubKey() common.PubKey {
 func (md Transaction) GetLockedAmount() int64 {
 	return md.TxData.LockedAmount
 }
+
+// OwnStakeID identifies an operation paced on the sender's own staking position.
+func (tx Transaction) OwnStakeID() int {
+	target := tx.TxData.Recipient
+	if tx.GetLockedAmount() > 0 {
+		if target != tx.GetSenderAddress() {
+			return 0
+		}
+		target = tx.TxData.DelegatedAccountForLocking
+	}
+	n, err := account.IntDelegatedAccountFromAddress(target)
+	if err != nil || n < 1 || n > 255 {
+		return 0
+	}
+	return n
+}
+
 // StakeReleaseID returns the delegated account paying for an unstake or
 // reward withdrawal. Other transactions require an existing native sender.
 func (tx Transaction) StakeReleaseID() int {

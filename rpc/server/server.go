@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/rpc"
 	"os"
+	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -66,24 +67,13 @@ func releaseRPCSlot() { atomic.AddInt64(&rpcConnCount, -1) }
 // client may connect long before it first calls. A var so tests need not wait.
 var rpcReadIdleTimeout = 10 * time.Minute
 
-// idleDeadlineConn arms a fresh read deadline before every Read.
-type idleDeadlineConn struct {
-	net.Conn
-	idle time.Duration
-}
-
-func (c idleDeadlineConn) Read(b []byte) (int, error) {
-	_ = c.Conn.SetReadDeadline(time.Now().Add(c.idle))
-	return c.Conn.Read(b)
-}
-
 // serveRPCConn serves one connection and always closes it and frees its slot.
 func serveRPCConn(c net.Conn, ip string) {
 	defer releaseRPCSlot()
 	defer c.Close()
 	srv := rpc.NewServer()
 	srv.Register(&Listener{remoteIP: ip})
-	srv.ServeCodec(newLimitedCodec(idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout}))
+	srv.ServeCodec(newLimitedCodec(c))
 }
 
 func ListenRPC() {
@@ -720,10 +710,12 @@ func handleGTBL(byt []byte, reply *[]byte) {
 // registered (also in the open overlay of a sync batch) - and StateMutex is
 // held only while rebuilding. Concurrent callers wait on mu for one rebuild.
 var ltknCache struct {
-	mu    sync.Mutex
-	valid bool
-	gen   uint64
-	reply []byte // nil: no token registered (the reply is left as it is)
+	mu     sync.Mutex
+	valid  bool
+	gen    uint64
+	reply  []byte // legacy full-list response, encoded lazily
+	keys   []string
+	tokens map[string]stateDB.TokenInfo
 }
 
 // ltknRebuilds counts the rebuilds of the LTKN reply (tests).
@@ -733,23 +725,62 @@ func handleLTKN(line []byte, reply *[]byte) {
 	ltknCache.mu.Lock()
 	defer ltknCache.mu.Unlock()
 	if !ltknCache.valid || ltknCache.gen != stateDB.TokenListGeneration() {
-		r, gen, err := buildLTKN()
-		if err != nil {
-			*reply = []byte(fmt.Sprint(err))
+		if !common.BlockMutex.TryLock() {
+			*reply = []byte(common.RPCViewBusyReply)
 			return
 		}
-		ltknCache.valid, ltknCache.gen, ltknCache.reply = true, gen, r
+		tokens, gen, err := func() (map[string]stateDB.TokenInfo, uint64, error) {
+			defer common.BlockMutex.Unlock()
+			return buildLTKN()
+		}()
+		if err != nil {
+			*reply = []byte(err.Error())
+			return
+		}
+		keys := make([]string, 0, len(tokens))
+		for addr := range tokens {
+			keys = append(keys, addr)
+		}
+		sort.Strings(keys)
+		ltknCache.valid, ltknCache.gen, ltknCache.tokens, ltknCache.keys, ltknCache.reply = true, gen, tokens, keys, nil
 	}
-	if ltknCache.reply != nil {
-		*reply = append([]byte(nil), ltknCache.reply...)
+	if len(line) == 0 {
+		if ltknCache.reply == nil && len(ltknCache.keys) > 0 {
+			ltknCache.reply, _ = json.Marshal(ltknCache.tokens)
+		}
+		*reply = ltknCache.reply
+		return
 	}
+	// Page starts strictly after the cursor. A zero-length cursor starts at the first key.
+	if line[0] != 'P' || (len(line) != 1 && len(line) != 1+common.AddressLength) {
+		*reply = []byte("invalid LTKN cursor")
+		return
+	}
+	keys := ltknCache.keys
+	if len(line) > 1 {
+		cursor := hex.EncodeToString(line[1:])
+		keys = keys[sort.Search(len(keys), func(i int) bool { return keys[i] > cursor }):]
+	}
+	end := min(len(keys), 128)
+	page := make(map[string]stateDB.TokenInfo, end)
+	for _, k := range keys[:end] {
+		page[k] = ltknCache.tokens[k]
+	}
+	next := ""
+	if end < len(keys) {
+		next = keys[end-1]
+	}
+	*reply, _ = json.Marshal(struct {
+		Tokens map[string]stateDB.TokenInfo `json:"tokens"`
+		Next   string                       `json:"next"`
+	}{page, next})
 }
 
 // buildLTKN reads the token registry (records persisted and in the open
 // overlay) and encodes it: a JSON object keyed by the hex address, keys in
 // sorted order, so equal states give equal bytes. It returns the
 // generation read together with the registry, under the same lock.
-func buildLTKN() ([]byte, uint64, error) {
+func buildLTKN() (map[string]stateDB.TokenInfo, uint64, error) {
 	ltknRebuilds.Add(1)
 	// Exclusively: every store call needs it, reads included (stage 2D); the
 	// records read stay out of the overlay.
@@ -770,11 +801,7 @@ func buildLTKN() ([]byte, uint64, error) {
 	for k, v := range tokens {
 		newAccs[hex.EncodeToString(k[:])] = v
 	}
-	am, err := json.Marshal(newAccs) // map keys are written sorted
-	if err != nil {
-		return nil, 0, err
-	}
-	return am, gen, nil
+	return newAccs, gen, nil
 }
 
 func handleADEX(byt []byte, reply *[]byte) {

@@ -12,6 +12,8 @@ import (
 	ec "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // Deployment pins deployed runtime code, including Solidity immutables.
@@ -21,10 +23,11 @@ type Deployment struct {
 	Bridge, Client, Verifier, ProofBackend                           ec.Address
 	ChainGenesis                                                     ec.Hash
 	DeliveryBudgetSeconds                                            uint64
+	ProvingAndRelaySeconds                                           uint64
 }
 
 func (d Deployment) Budget() (time.Duration, error) {
-	if d.DeliveryBudgetSeconds == 0 || d.DeliveryBudgetSeconds >= 86400 {
+	if d.ProvingAndRelaySeconds == 0 || d.ProvingAndRelaySeconds >= 86400 || d.DeliveryBudgetSeconds < uint64(qwid.EscrowDelayBlocks*common.BlockTimeInterval)+d.ProvingAndRelaySeconds || d.DeliveryBudgetSeconds >= 86400 {
 		return 0, fmt.Errorf("measured delivery budget must fit in the 24-hour delivery window")
 	}
 	return time.Duration(d.DeliveryBudgetSeconds) * time.Second, nil
@@ -80,6 +83,21 @@ func (d Deployment) Check(ctx context.Context, b Backend, sale *QwidSale, addr e
 			return fmt.Errorf("unexpected %s", link.method)
 		}
 	}
+	confirmations, err := readWord(ctx, b, d.Bridge, "confirmations()")
+	if err != nil {
+		return err
+	}
+	contest, err := readWord(ctx, b, d.Client, "contestInterval()")
+	if err != nil {
+		return err
+	}
+	minimum := new(big.Int).Add(new(big.Int).SetBytes(confirmations), big.NewInt(qwid.EscrowDelayBlocks))
+	minimum.Mul(minimum, big.NewInt(common.BlockTimeInterval))
+	minimum.Add(minimum, new(big.Int).SetBytes(contest))
+	minimum.Add(minimum, new(big.Int).SetUint64(d.ProvingAndRelaySeconds))
+	if minimum.Cmp(new(big.Int).SetUint64(d.DeliveryBudgetSeconds)) > 0 {
+		return fmt.Errorf("delivery budget below minimum of %s seconds", minimum)
+	}
 	return nil
 }
 
@@ -108,6 +126,28 @@ func (d Deployment) Live(ctx context.Context, b Backend) error {
 // CheckDelivery compares the exact order against an independent finalized
 // Ethereum view immediately before signing the native transfer.
 func (d Deployment) CheckDelivery(ctx context.Context, b Backend, sale *QwidSale, id uint64, to [20]byte, amount int64, intent [32]byte) error {
+	return d.checkOrder(ctx, b, sale, id, to, amount, intent, d.DeliveryBudgetSeconds)
+}
+
+// CheckConfirmation uses the same witness up to the confirmation deadline.
+// The delivery time budget applies only before sending native QWD.
+func (d Deployment) CheckConfirmation(ctx context.Context, b Backend, sale *QwidSale, id uint64, to [20]byte, amount int64, intent, txHash [32]byte, saleAddress, confirmer ec.Address) error {
+	if err := d.checkOrder(ctx, b, sale, id, to, amount, intent, 0); err != nil {
+		return err
+	}
+	abi, err := QwidSaleMetaData.GetAbi()
+	if err != nil {
+		return err
+	}
+	data, err := abi.Pack("confirm", new(big.Int).SetUint64(id), txHash)
+	if err != nil {
+		return err
+	}
+	_, err = b.CallContract(ctx, ethereum.CallMsg{From: confirmer, To: &saleAddress, Data: data}, nil)
+	return err
+}
+
+func (d Deployment) checkOrder(ctx context.Context, b Backend, sale *QwidSale, id uint64, to [20]byte, amount int64, intent [32]byte, reserve uint64) error {
 	if err := d.Live(ctx, b); err != nil {
 		return err
 	}
@@ -141,7 +181,7 @@ func (d Deployment) CheckDelivery(ctx context.Context, b Backend, sale *QwidSale
 		}
 		created = p.CreatedAt
 	}
-	if now.Time < created || now.Time-created < 14*86400 || now.Time-created >= 15*86400-d.DeliveryBudgetSeconds {
+	if now.Time < created || now.Time-created < 14*86400 || now.Time-created >= 15*86400-reserve {
 		return fmt.Errorf("purchase %d outside measured delivery window", id)
 	}
 	return nil

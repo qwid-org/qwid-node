@@ -28,11 +28,11 @@ contract GenesisTest {
         vm.warp(h.timestamp);
         address target = address(new RiscZeroGroth16Verifier(ControlID.CONTROL_ROOT, ControlID.BN254_CONTROL_ID));
         QwidValidityVerifier adapter = new QwidValidityVerifier(QwidValidityVerifier.System.RiscZero, target, target.codehash);
-        QwidLightClient client = new QwidLightClient(adapter, image, tag, h, 600, 60, seal);
+        QwidLightClient client = new QwidLightClient(adapter, QwidLightClient.Programs(image,"block","batch","settlement"), tag, h, 600, 60, seal);
         require(client.genesis() == h.hash && client.tip() == h.hash && client.contextRoot(h.hash) == h.context);
 
         h.state ^= bytes32(uint256(1));
         vm.expectRevert(QwidLightClient.InvalidCheckpoint.selector);
-        new QwidLightClient(adapter, image, tag, h, 600, 60, seal);
+        new QwidLightClient(adapter, QwidLightClient.Programs(image,"block","batch","settlement"), tag, h, 600, 60, seal);
     }
 }

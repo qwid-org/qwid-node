@@ -33,10 +33,11 @@ func ApplyGenesisFile(path string) (int64, error) {
 		return 0, err
 	}
 	var g struct {
-		MaxTotalSupply              int64 `json:"max_total_supply"`
-		AttestationSlots            int64 `json:"attestation_slots"`
-		AttestationProducerPerMille int64 `json:"attestation_producer_per_mille"`
-		MinStakingForAttester       int64 `json:"min_staking_for_attester"`
+		ConsensusRules              string `json:"consensus_rules"`
+		MaxTotalSupply              int64  `json:"max_total_supply"`
+		AttestationSlots            int64  `json:"attestation_slots"`
+		AttestationProducerPerMille int64  `json:"attestation_producer_per_mille"`
+		MinStakingForAttester       int64  `json:"min_staking_for_attester"`
 	}
 	if err := json.Unmarshal(content, &g); err != nil {
 		return 0, err
@@ -44,6 +45,10 @@ func ApplyGenesisFile(path string) (int64, error) {
 	if g.MaxTotalSupply <= 0 {
 		return 0, fmt.Errorf("genesis.json has no positive max_total_supply")
 	}
+	if g.ConsensusRules != "" && g.ConsensusRules != common.ConsensusRulesV2 {
+		return 0, fmt.Errorf("unknown consensus_rules %q", g.ConsensusRules)
+	}
+	common.ConsensusRules = g.ConsensusRules
 	common.MaxTotalSupply = g.MaxTotalSupply
 	common.AttestationSlots = g.AttestationSlots
 	if g.AttestationProducerPerMille != 0 {

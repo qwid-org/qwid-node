@@ -92,6 +92,14 @@ func TestDailyLogRetainsErrorsAtSizeBoundary(t *testing.T) {
 	if _, err := w.Write(msg); err != nil {
 		t.Fatal(err)
 	}
+	archives, _ := filepath.Glob(filepath.Join(filepath.Dir(f.Name()), "*.1.log"))
+	if len(archives) != 1 {
+		t.Fatal("missing archived log")
+	}
+	info, err := os.Stat(archives[0])
+	if err != nil || info.Size() != maxLogFileBytes-1 {
+		t.Fatal("incomplete log archive", err)
+	}
 	got, err := os.ReadFile(f.Name())
 	if err != nil || string(got) != string(msg) {
 		t.Fatalf("after size rollover: %q, %v", got, err)

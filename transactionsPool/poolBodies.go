@@ -350,8 +350,9 @@ const fallbackSourceBytes = 16 << 20
 const fallbackTotalBytes = 8 * fallbackSourceBytes
 
 type fallbackCharge struct {
-	source [4]byte
-	bytes  int
+	source   [4]byte
+	bytes    int
+	reserved bool
 }
 
 func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
@@ -369,16 +370,21 @@ func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
 
 // setFallbackSizeLocked adjusts the reservation for a body, including a
 // verified replacement whose signature has a different encoded length.
-func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, source [4]byte, size int) bool {
+func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, source [4]byte, size int, reserved bool) bool {
 	old := tp.fallbackCharges[h]
 	if old.bytes > 0 {
 		source = old.source
+		reserved = old.reserved
 	}
 	delta := size - old.bytes
-	if tp.fallbackTotal+delta > fallbackTotalBytes || tp.fallbackBySource[source]+delta > fallbackSourceBytes {
+	limit := fallbackTotalBytes
+	if !reserved {
+		limit -= fallbackSourceBytes
+	}
+	if delta > 0 && (tp.fallbackTotal+delta > limit || tp.fallbackBySource[source]+delta > fallbackSourceBytes) {
 		return false
 	}
-	tp.fallbackCharges[h] = fallbackCharge{source, size}
+	tp.fallbackCharges[h] = fallbackCharge{source, size, reserved}
 	tp.fallbackTotal += delta
 	tp.fallbackBySource[source] += delta
 	return true
@@ -386,7 +392,7 @@ func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, sour
 
 // StoreFallbackBody reserves before I/O, under the same body stripe used by the
 // sweeper. A failed or duplicate write returns its reservation.
-func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transaction, source [4]byte, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
+func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transaction, source [4]byte, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time, reserved bool) (bool, bool, error) {
 	h := [common.HashLength]byte(t.Hash)
 	mu := bodyStripe(h[:])
 	mu.Lock()
@@ -399,7 +405,7 @@ func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transactio
 	}
 	size := len(t.GetBytes())
 	tp.rwmutex.Lock()
-	if !tp.setFallbackSizeLocked(h, source, size) {
+	if !tp.setFallbackSizeLocked(h, source, size, reserved) {
 		tp.rwmutex.Unlock()
 		return false, true, nil
 	}
@@ -885,7 +891,7 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 	h := [common.HashLength]byte(t.Hash)
 	tp.rwmutex.Lock()
 	charge, charged := tp.fallbackCharges[h]
-	if charged && !tp.setFallbackSizeLocked(h, charge.source, max(charge.bytes, len(t.GetBytes()))) {
+	if charged && !tp.setFallbackSizeLocked(h, charge.source, max(charge.bytes, len(t.GetBytes())), charge.reserved) {
 		tp.rwmutex.Unlock()
 		return errors.New("fallback body exceeds the retention budget")
 	}
@@ -898,7 +904,7 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 		}
 		tp.rwmutex.Lock()
 		if _, ok := tp.fallbackCharges[h]; ok {
-			tp.setFallbackSizeLocked(h, charge.source, size)
+			tp.setFallbackSizeLocked(h, charge.source, size, charge.reserved)
 		}
 		tp.rwmutex.Unlock()
 	}

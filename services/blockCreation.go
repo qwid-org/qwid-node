@@ -146,11 +146,34 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// every staking question of this candidate (stage 3E section 2).
 	view := account.LiveView(heightTransaction)
 	oracleProofs := blocks.AuthorizedOracleProofsOn(view, oracles.GenerateOracleProofs(heightTransaction), lastBlock)
+	common.BlockMutex.Lock()
+	// S4-05: our vote goes into the header only if the proofs in this very
+	// block carry enough stake for it; otherwise repeat the parent's config.
+	// Validators run the same tally, so a block is never built to be rejected.
+	// A vote this node could not judge (its key registry unreadable,
+	// AUD5-3A-3) builds no block: the header would not carry the vote.
+	var voteFault error
+	encryption1, encryption2 = ownSchemeVotes(lastBlock, encryption1, encryption2,
+		func(vote []byte, primary bool) []byte {
+			cfg, ferr := ownSchemeVote(oracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
+			if ferr != nil && voteFault == nil {
+				voteFault = ferr
+			}
+			return cfg
+		})
+	common.BlockMutex.Unlock()
+	if voteFault != nil {
+		noteLocalSigningFault(voteFault)
+		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("%w: %w", ErrSigningKeyUnreadable, voteFault)
+	}
+	candidateSchemes := lastBlock
+	candidateSchemes.BaseBlock.BaseHeader.Encryption1 = encryption1
+	candidateSchemes.BaseBlock.BaseHeader.Encryption2 = encryption2
 	// The attestations by matured stake, heaviest first, within the slots
 	// and the budget (stage 3E section 1.6), and the settlement validators
 	// will compute for them on the same parent state: the bonus the winning
 	// second is judged with and what the block mints.
-	attestations := blocks.AuthorizedAttestations(view, oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID)
+	attestations := blocks.AuthorizedCandidateAttestations(view, oracles.GenerateAttestations(heightTransaction), lastBlock, candidateSchemes, heightTransaction, delID)
 	settlement, err := blocks.CandidateSettlement(view, lastBlock, heightTransaction, common.GetDelegatedAccount(), attestations)
 	if err != nil {
 		return blocks.Block{}, blocks.AttestationSettlement{}, err
@@ -220,28 +243,11 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("height moved to %d while building on %d", common.GetHeight(), lastBlock.GetHeader().Height)
 	}
 	stateRoot, err := blocks.ComputeStateRoot()
-	// S4-05: our vote goes into the header only if the proofs in this very
-	// block carry enough stake for it; otherwise repeat the parent's config.
-	// Validators run the same tally, so a block is never built to be rejected.
-	// A vote this node could not judge (its key registry unreadable,
-	// AUD5-3A-3) builds no block: the header would not carry the vote.
-	var voteFault error
-	encryption1, encryption2 = ownSchemeVotes(lastBlock, encryption1, encryption2,
-		func(vote []byte, primary bool) []byte {
-			cfg, ferr := ownSchemeVote(bb.OracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
-			if ferr != nil && voteFault == nil {
-				voteFault = ferr
-			}
-			return cfg
-		})
 	common.BlockMutex.Unlock()
 	if err != nil {
 		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
-	if voteFault != nil {
-		noteLocalSigningFault(voteFault)
-		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("%w: %w", ErrSigningKeyUnreadable, voteFault)
-	}
+
 	bh := blocks.BaseHeader{
 		PreviousHash:     lastBlock.GetBlockHash(),
 		Difficulty:       diff,
@@ -305,6 +311,18 @@ var ErrCandidateTransfers = errors.New("candidate transfers refused")
 // means validators applying the block on lastBlock's state reach the same
 // verdicts; an error wrapping blocks.ErrLocalStorage is this node's storage.
 func CheckOwnCandidate(bl, lastBlock blocks.Block, tree *transactionsPool.MerkleTree, s blocks.AttestationSettlement) error {
+	var authErr error
+	if fault := blocks.GuardLocalFault(func() {
+		authErr = blocks.AuthenticateAttestations(bl, lastBlock, lastBlock.GetHeader().Height)
+		if authErr == nil {
+			authErr = blocks.AuthenticateOracleProofs(bl, lastBlock, lastBlock.GetHeader().Height)
+		}
+	}); fault != nil {
+		return fault
+	}
+	if authErr != nil {
+		return authErr
+	}
 	if err := blocks.CheckLotteryWeighted(bl, lastBlock, s.Q); err != nil {
 		return err
 	}

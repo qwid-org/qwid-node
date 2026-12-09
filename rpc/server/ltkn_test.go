@@ -109,8 +109,12 @@ func TestLTKNCache(t *testing.T) {
 				t.Fatalf("%s: call %d differs", name, i)
 			}
 		}
-		if n := rebuilds() - before; n != 1 {
-			t.Fatalf("%s: %d rebuilds for 5 calls, want 1", name, n)
+		wantRebuilds := int64(1)
+		if name == "block persisted" {
+			wantRebuilds = 0
+		}
+		if n := rebuilds() - before; n != wantRebuilds {
+			t.Fatalf("%s: %d rebuilds for 5 calls, want %d", name, n, wantRebuilds)
 		}
 		var m map[string]json.RawMessage
 		if len(first) > 0 {
@@ -176,5 +180,25 @@ func TestLTKNConcurrent(t *testing.T) {
 	wg.Wait()
 	if got := callLTKN(t); bytes.Count(got, []byte("reg_height")) != 52 {
 		t.Fatalf("after the writer: %d tokens", bytes.Count(got, []byte("reg_height")))
+	}
+}
+
+func TestTokenPageDuringBlockAndAfterCursor(t *testing.T) {
+	ltknState(t)
+	common.BlockMutex.Lock()
+	var reply []byte
+	handleLTKN([]byte{'P'}, &reply)
+	common.BlockMutex.Unlock()
+	if string(reply) != common.RPCViewBusyReply {
+		t.Fatalf("expected busy, got %q", reply)
+	}
+	first := ltknToken(1)
+	handleLTKN(append([]byte{'P'}, first.GetBytes()...), &reply)
+	var page struct {
+		Tokens map[string]json.RawMessage
+		Next   string
+	}
+	if err := json.Unmarshal(reply, &page); err != nil || len(page.Tokens) != 1 || page.Tokens[ltknHex(2)] == nil || page.Next != "" {
+		t.Fatalf("unexpected page: %s (%v)", reply, err)
 	}
 }

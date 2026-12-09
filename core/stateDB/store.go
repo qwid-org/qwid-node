@@ -308,12 +308,14 @@ var tokenListGeneration atomic.Uint64
 // a Store (Tokens) may have changed. Readers cache what they built from
 // Tokens under the number they read together with it (both under the
 // caller's lock): an equal number later means an equal list. It may change
-// without the list changing (every persist point changes it).
+// without the list changing (discard and rewind invalidate it). Persisting
+// the same token view does not invalidate readers.
 func TokenListGeneration() uint64 { return tokenListGeneration.Load() }
 
 // clearOverlay drops the EVM overlay and the native one (Discard, a
 // prepared rewind, OpenStore).
 func (s *Store) clearOverlay() {
+	tokenListGeneration.Add(1)
 	s.clearEVMOverlay()
 	if s.native != nil {
 		s.native.discard()
@@ -323,7 +325,6 @@ func (s *Store) clearOverlay() {
 // clearEVMOverlay drops the EVM overlay and a prepared rewind; the native
 // space is left to its caller (Persist and CommitRewind fold it).
 func (s *Store) clearEVMOverlay() {
-	tokenListGeneration.Add(1)
 	s.contract = s.meta.contract
 	s.contractNodes = map[string]nodeEntry{}
 	s.addrs = map[[20]byte]*addrEntry{}

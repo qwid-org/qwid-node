@@ -62,7 +62,7 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	// The owner is also the confirmer here; USDC is unused by ETH purchases.
 	bridgeAddr, tx, bridge, err := DeployMockDeliveryBridge(ownerAuth, client)
 	wait(tx, err)
-	saleAddr, tx, sale, err := DeployQwidSale(ownerAuth, client, owner, owner, treasury, usdc, feedAddr, feedAddr, big.NewInt(1e7), 0, ^uint64(0), bridgeAddr, ethcommon.Address{})
+	saleAddr, tx, sale, err := DeployQwidSale(ownerAuth, client, owner, owner, treasury, usdc, feedAddr, feedAddr, big.NewInt(1e7), 0, ^uint64(0), bridgeAddr, ethcommon.Address{}, big.NewInt(0))
 	wait(tx, err)
 	tag, hot := [32]byte{1}, [20]byte{2}
 	wait(bridge.Configure(ownerAuth, saleAddr, tag, hot))

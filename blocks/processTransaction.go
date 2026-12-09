@@ -353,6 +353,10 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			// later one waits pooled. Held, it will still be refused by pacing
 			// in the next blocks, until the first one's pacing period ends.
 			op, isOwnOp := ownStakeOp(tx)
+			if err := pooledStakeAmountRefusal(tx, op, isOwnOp); err != nil {
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
 			if isOwnOp && (ownStakeOps[op] || account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height) != nil) {
 				return
 			}
@@ -749,23 +753,49 @@ func (m blockLockCounts) reserve(tx transactionsDefinition.Transaction, height i
 // pace per staking entry. A lock paid into someone else's stake is not one
 // (StakeLockedFor is not paced).
 func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool) {
-	var n int
-	var err error
+	n := tx.OwnStakeID()
+	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, n != 0
+}
+
+// stakeAmountRefusal uses the running position balance when validating a block.
+func stakeAmountRefusal(tx transactionsDefinition.Transaction, staked int64, wasOperational bool) error {
+	amount := tx.TxData.Amount
+	if locked := tx.GetLockedAmount(); locked > 0 {
+		if amount <= 0 || amount < common.MinStakingUser || locked > amount {
+			return errors.New("invalid staking lock amount")
+		}
+		return transactionsDefinition.LockScheduleRefusal(locked, tx.GetReleasePerBlock())
+	}
+	operational := len(tx.TxData.OptData) > 0
+	if amount > 0 && amount < MinOwnStake(operational) {
+		return errors.New("stake below minimum")
+	}
+	left, ok := common.AddInt64Checked(staked, amount)
+	if !ok || (left != 0 && left < MinOwnStake(operational || wasOperational)) {
+		return errors.New("remaining stake below minimum")
+	}
+	return nil
+}
+
+func pooledStakeAmountRefusal(tx transactionsDefinition.Transaction, op senderAndDelegated, own bool) error {
 	if tx.GetLockedAmount() > 0 {
-		n, err = account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
-	} else {
-		n, err = account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+		return stakeAmountRefusal(tx, 0, false)
 	}
-	if err != nil || n <= 0 || n >= 256 || isThirdPartyLock(tx) {
-		return senderAndDelegated{}, false
+	if own {
+		entry := account.GetStakingEntry(op.n, op.sender)
+		return stakeAmountRefusal(tx, entry.Stake, entry.Operational)
 	}
-	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
+	return nil
 }
 
 // PoolStateRefusal checks height-dependent execution conditions before a
 // verified transaction reserves main-pool space. They may change next block.
 func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error {
-	if op, ok := ownStakeOp(tx); ok {
+	op, ok := ownStakeOp(tx)
+	if err := pooledStakeAmountRefusal(tx, op, ok); err != nil {
+		return err
+	}
+	if ok {
 		return account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height)
 	}
 	if n, ok := isRewardWithdrawal(tx); ok && !(rewardWithdrawals{}).draw(tx.TxParam.Sender.ByteValue, n, tx.TxData.Amount) {
@@ -914,46 +944,13 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 				return false
 			}
 		}
-		if tx.GetLockedAmount() > 0 {
-
-			if amount <= 0 {
-				logger.GetLogger().Println("when locking no withdrawals allows: CheckStakingTransaction")
-				return false
-			}
-
-			if amount < common.MinStakingUser && amount > 0 {
-				logger.GetLogger().Println("staking amount has to be larger than ", common.MinStakingUser, ": CheckStakingTransaction")
-				return false
-			}
-			if tx.GetLockedAmount() > amount {
-				logger.GetLogger().Println("locked amount has to be less or equal than ", amount, ": CheckStakingTransaction")
-				return false
-			}
-			// The schedule rule the apply pass applies (stage 2C).
-			if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
-				logger.GetLogger().Println(err, ": CheckStakingTransaction")
-				return false
-			}
-
-		} else {
-			accStaking := account.GetStakingEntry(n, address.ByteValue)
-			// The amount's minimum depends on the transaction alone - the
-			// apply pass, possibly at an escrow settlement much later, uses
-			// the same (ProcessTransaction). The balance left is judged once,
-			// on the entry as the block's earlier transactions leave it (a
-			// lock paid in before counts), and may rest on the account
-			// already being operational: a check-only rule.
-			minStake := MinOwnStake(operational)
-			minBalance := MinOwnStake(operational || accStaking.Operational)
-			if amount < minStake && amount > 0 {
-				logger.GetLogger().Println("staking amount has to be larger than ", minStake, ": CheckStakingTransaction")
-				return false
-			}
-			left, ok := common.AddInt64Checked(staked, amount)
-			if !ok || (left < minBalance && left != 0) {
-				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", minBalance, ": CheckStakingTransaction")
-				return false
-			}
+		wasOperational := false
+		if tx.GetLockedAmount() <= 0 {
+			wasOperational = account.GetStakingEntry(n, address.ByteValue).Operational
+		}
+		if err := stakeAmountRefusal(tx, staked, wasOperational); err != nil {
+			logger.GetLogger().Println(err, ": CheckStakingTransaction")
+			return false
 		}
 	}
 	if n >= 256 && n < 512 {
