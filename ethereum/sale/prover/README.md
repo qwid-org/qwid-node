@@ -48,13 +48,16 @@ cmp /tmp/signed-genesis.witness.go-journal /tmp/signed-genesis.receipt.journal
 
 ### Wykonanie genesis sieci testowej
 
-Tryb `-execute-genesis` obsługuje podpisaną sieć testową o ChainTag
-`b9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07`.
-Obraz przypina konfigurację wejściową tej sieci. Program w zkVM odtwarza nagłówek
-i jego pola konsensusu, sprawdza podpis operatora, odtwarza hashe wszystkich
-czterech przelewów i sprawdza ich podpisy oraz kolejność. Z podaży początkowej
-finansuje dwie pozycje stakingowe i wypłaty, ustawia polityki escrow i multisig
-odbiorców oraz nalicza nagrodę delegowaną. Buduje drzewo rekordów natywnych,
+Tryb `-execute-genesis` obsługuje dwa podpisane genesis:
+
+| Sieć | ChainTag | Operacje w bloku 0 |
+|---|---|---|
+| Referencyjna | `b9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07` | Dwie pozycje stakingowe i cztery przelewy, w tym polityki escrow i multisig |
+| Działający testnet | `304ece61725f23c7e6f33d6c1901c3f4636616cc8c3fe0d8d4bda5192dfa3854` | Jedna pozycja stakingowa i jeden przelew z polityką escrow |
+
+Program w zkVM sprawdza ChainTag konfiguracji, nagłówek i podpis operatora,
+odtwarza hashe przelewów i sprawdza ich podpisy oraz kolejność. Rozlicza
+staking, wypłaty, polityki odbiorców i nagrodę delegowaną. Buduje drzewo rekordów natywnych,
 łączy je z pustym drzewem EVM tego bloku i wylicza początkowy kontekst
 z rejestru kluczy. Dziennikiem jest 32-bajtowy digest ABI wymagany przez
 konstruktor `QwidLightClient`, z zerowym biletem loterii dla bloku 0.
@@ -64,6 +67,9 @@ go run ./ethereum/sale/prover/export -execute-genesis -db "$DB" -genesis "$GENES
 ethereum/sale/prover/host/target/release/qwid-envelope-host /tmp/exec-genesis.witness /tmp/exec-genesis.receipt
 cmp /tmp/exec-genesis.witness.go-journal /tmp/exec-genesis.receipt.journal
 ```
+
+Wejście dla działającego testnetu znajduje się w `header/tests/data/live-genesis.witness`.
+Można je podać bezpośrednio do programu hosta i porównać wynik z `live-genesis.journal`.
 
 Repozytorium zawiera też pełne wejście testowe w `header/tests/data/signed-genesis.witness`.
 Aby odtworzyć sam dowód bez archiwum Go, skopiuj plik i zmień pierwszy bajt

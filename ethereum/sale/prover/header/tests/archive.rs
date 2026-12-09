@@ -87,3 +87,11 @@ fn executed_genesis_matches_ethereum_journal_from_go_node() {
     witness[date + 9] = b'2';
     assert!(verify(&witness).is_err());
 }
+
+#[test]
+fn live_genesis_matches_node_checkpoint() {
+    assert_eq!(
+        verify(include_bytes!("data/live-genesis.witness")).unwrap(),
+        include_bytes!("data/live-genesis.journal")
+    );
+}

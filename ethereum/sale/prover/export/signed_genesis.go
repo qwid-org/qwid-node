@@ -105,7 +105,10 @@ func exportSignedGenesis(dbPath, configPath, output string, execute bool) error 
 	witness := append([]byte{'J'}, common.BytesToLenAndBytes(canonical)...)
 	witness = append(witness, common.BytesToLenAndBytes(wire)...)
 	if execute {
-		if hex.EncodeToString(tag[:]) != "b9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07" {
+		switch hex.EncodeToString(tag[:]) {
+		case "b9728369e4f6229e57f2b4dc268978719ae9ed08fd0837b576471d22e8205a07",
+			"304ece61725f23c7e6f33d6c1901c3f4636616cc8c3fe0d8d4bda5192dfa3854":
+		default:
 			return errors.New("unsupported execution genesis")
 		}
 		sc, err := db.Get(append(common.StateCommitDBPrefix[:], common.GetByteInt64(0)...))
