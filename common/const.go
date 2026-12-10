@@ -693,8 +693,8 @@ const MaxLockBlocks int64 = 15768000
 // staking position (account.LockCounts.CanAdd), the second those paid by other
 // addresses (R4-STATE-01, protocol 3F-3: 64/63 before). A position is one
 // native record holding all its locks, and every write journals the whole old
-// value: at 8 a touch journals ~470 B, so a block of 5,000 touches stays
-// within the undo window stage 2D documents.
+// value: at 8 a touch journals about 457 B (TestJournalPerTouchAtLockCap), so
+// a block of 5,000 touches stays within the undo window stage 2D documents.
 const MaxActiveLocks = 8
 const MaxForeignLocks = 7
 const LockExpiryCleanupPerBlock = 64

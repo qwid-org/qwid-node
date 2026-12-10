@@ -234,9 +234,12 @@ In the case you are the first who run blockchain and generate genesis block you 
   delegated account) holds at most 8 unreleased locks, at most 7 of them paid
   by other addresses (`common.MaxActiveLocks`, `common.MaxForeignLocks`);
   fully released locks do not count. An eighth grantor uses another delegated
-  account or waits until a lock releases. Filling a position's 7 foreign
-  slots costs 7 x 1,000 QWD paid into its owner's stake, and holds them at
-  most 15,768,000 blocks.
+  account or waits until a lock releases. Holding a position's 7 foreign
+  slots for the longest time, 15,768,000 blocks (about five years), costs an
+  outsider 7 x max(`min_staking_user`, 15,768,000 base units) (7 x 1,000 QWD
+  on the shipped configs) plus fees, paid into the owner's stake: the part
+  not locked is the owner's at once, and the locked part is released into
+  the owner's stake over time.
 - **One own staking operation per delegated account per block:** a second
   stake, unstake or own lock of the same sender on the same delegated account
   waits for the next block (a lock paid into someone else's stake is not

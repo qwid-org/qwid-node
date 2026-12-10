@@ -282,7 +282,13 @@ same rule as on chain, `account.LockScheduleRefusal`):
   (about 5 years at 10 s a block); there are no permanent locks. The refusal
   names the minimum rate (`account.MinLockRelease`);
 - a lock never names the DEX pool account (`common.GetDexAccountAddress`) as
-  its staker.
+  its staker;
+- a staking position (staker and delegated account) holds at most 8 locks
+  (`common.MaxActiveLocks`, protocol 3F-3; 64 before), counted over
+  `staked_balances` and `transactions` together; the ninth is refused and
+  named. Every genesis lock is the staker's own, so the chain's bound of 7
+  locks paid by other addresses (`common.MaxForeignLocks`) does not arise at
+  load.
 
 Example: a lock of 10,000,000,000,000,000 base units (100,000,000 QWD) needs
 at least ceil(10^16 / 15,768,000) = **634,195,840 base units (6.3419584 QWD)
