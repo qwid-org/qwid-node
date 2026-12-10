@@ -345,7 +345,8 @@ func OnMessage(addr [4]byte, m []byte) {
 					holdLiveBlock(owned, wait, func() { OnMessage(addr, services.GenerateBlockMessage(owned).GetBytes()) })
 					return
 				}
-				transactionServices.TrackLiveCandidate(newBlock.BlockHash)
+				producer, _ := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
+				transactionServices.TrackLiveCandidate(producer, newBlock.BlockHash)
 				hashesMissing := liveMissingBodies(newBlock)
 				if len(hashesMissing) > 0 {
 					requestLiveBodies(addr, hashesMissing, "st")

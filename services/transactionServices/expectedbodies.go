@@ -47,8 +47,7 @@ func (s *expectedSet) expect(hashes [][]byte) [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s == liveBodies && liveHeight != common.GetHeight() {
-		clear(s.m)
-		liveHeight = common.GetHeight()
+		resetLiveLocked(common.GetHeight())
 	}
 	now := expectedBodiesNow()
 	for k, at := range s.m {
@@ -69,6 +68,11 @@ func (s *expectedSet) expect(hashes [][]byte) [][]byte {
 		}
 		s.m[k] = now
 		taken = append(taken, h)
+		if s == liveBodies {
+			if e := liveEntries[liveTracked]; e != nil {
+				e.hashes[k] = struct{}{}
+			}
+		}
 	}
 	return taken
 }
@@ -84,7 +88,7 @@ func (s *expectedSet) lookup(h []byte, consume bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s == liveBodies && liveHeight != common.GetHeight() {
-		clear(s.m)
+		resetLiveLocked(common.GetHeight())
 		return false
 	}
 	at, ok := s.m[k]
@@ -112,6 +116,10 @@ func (s *expectedSet) clear() {
 	defer s.mu.Unlock()
 	for k := range s.m {
 		delete(s.m, k)
+	}
+	if s == liveBodies {
+		clear(liveEntries)
+		liveTracked = -1
 	}
 }
 
@@ -244,25 +252,82 @@ func expectLiveBodies(hashes [][]byte) [][]byte { return liveBodies.expect(hashe
 func liveExpected(h []byte) bool                { return liveBodies.lookup(h, false) }
 func takeLiveExpected(h []byte) bool            { return liveBodies.lookup(h, true) }
 
-// candidate and height are protected by liveBodies.mu. Only the currently
-// requested live block may admit unsolicited-pool tx replies via st.
-var liveCandidate common.Hash
-var liveHeight int64
+// Live candidates (R4-NETWORK-04): the st expectations are kept per
+// producing delegated account at the current height - one entry, the block
+// it tracked last and the hashes asked for it. A new block of the same
+// account (one producer's variants) replaces its entry and forgets the
+// hashes no other entry lists; another account's block leaves it alone
+// (binding the whole set to one candidate let any later candidate at the
+// height drop an honest block's expectations). Only blocks that passed the
+// live producer facts and the exact lottery are tracked, so the set holds
+// at most one entry per eligible account holding a winning second at the
+// height. A height change clears everything; the MaxBatchBodies cap of the
+// set is unchanged. Protected by liveBodies.mu.
+type liveEntry struct {
+	hash   common.Hash
+	hashes map[[common.HashLength]byte]struct{}
+}
 
-func TrackLiveCandidate(hash common.Hash) {
+var (
+	liveHeight  int64
+	liveEntries = map[int]*liveEntry{}
+	liveTracked = -1 // the account whose block was tracked last: expect records on it
+)
+
+// resetLiveLocked empties the live set for height h.
+func resetLiveLocked(h int64) {
+	clear(liveBodies.m)
+	clear(liveEntries)
+	liveTracked = -1
+	liveHeight = h
+}
+
+// dropLiveEntryLocked removes id's entry and forgets its hashes no other
+// entry lists.
+func dropLiveEntryLocked(id int) {
+	e := liveEntries[id]
+	if e == nil {
+		return
+	}
+	delete(liveEntries, id)
+	for k := range e.hashes {
+		listed := false
+		for _, o := range liveEntries {
+			if _, ok := o.hashes[k]; ok {
+				listed = true
+				break
+			}
+		}
+		if !listed {
+			delete(liveBodies.m, k)
+		}
+	}
+}
+
+// TrackLiveCandidate makes hash the live candidate of delegated account id:
+// the st requests that follow are recorded on its entry.
+func TrackLiveCandidate(id int, hash common.Hash) {
 	liveBodies.mu.Lock()
 	defer liveBodies.mu.Unlock()
-	if hash != liveCandidate || liveHeight != common.GetHeight() {
-		clear(liveBodies.m)
+	if liveHeight != common.GetHeight() {
+		resetLiveLocked(common.GetHeight())
 	}
-	liveHeight = common.GetHeight()
-	liveCandidate = hash
+	if e := liveEntries[id]; e == nil || e.hash != hash {
+		dropLiveEntryLocked(id)
+		liveEntries[id] = &liveEntry{hash: hash, hashes: map[[common.HashLength]byte]struct{}{}}
+	}
+	liveTracked = id
 }
+
+// DiscardLiveCandidate drops the entry tracking hash (its block is applied
+// or refused), keeping the hashes another entry lists.
 func DiscardLiveCandidate(hash common.Hash) {
 	liveBodies.mu.Lock()
 	defer liveBodies.mu.Unlock()
-	if hash == liveCandidate {
-		clear(liveBodies.m)
+	for id, e := range liveEntries {
+		if e.hash == hash {
+			dropLiveEntryLocked(id)
+		}
 	}
 }
 func clearLiveExpected() { liveBodies.clear() }
