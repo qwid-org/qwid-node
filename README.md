@@ -514,8 +514,11 @@ scheme's signature length; any other encoding is invalid. Producers require a kn
 
 ## Oracles in smart contracts
 
-Every QWID block seals two consensus oracle values: the price, a median of
-staked-node submissions verified by oracle proofs, and RAND, the block's RANDAO
+Every QWID block seals two consensus oracle values: the price, which a majority
+of the eligible validator stake must support among the staked-node
+submissions verified by oracle proofs (more than half of that stake reports it
+or lower and more than half reports it or higher; a block without such a
+majority carries its parent's price), and RAND, the block's RANDAO
 value built from the producers' committed-then-revealed seeds
 (`docs/oracle-randomness-limitation.md`). Smart contracts read them through two
 precompiled contracts:
@@ -530,7 +533,9 @@ For now every node submits a fixed QWD/USD price of 0.1 USD per QWD (`oracles.Fi
 Calling convention: input is ignored; the return value is one 32-byte word
 holding the value sealed in the block that contains YOUR transaction
 (deterministic on every node). A value of 0 means the oracle is not
-established yet (e.g. the first blocks after genesis). Each read costs a
+established yet (e.g. the first blocks after genesis). A carried price looks
+the same as a fresh one: the precompile returns only the value, so a contract
+cannot tell how many blocks ago it was established. Each read costs a
 fixed 100 gas.
 
 Solidity example:

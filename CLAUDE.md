@@ -565,7 +565,11 @@ F-CONS-02: each delegated account no longer counts once, which let a few
 minimum-stake accounts set the price) and measured against T, not the embedded
 stake: the median of what a producer chose to embed let one holding just over a
 third of T set the price. Setting a price outside every honest report now takes
-more than half of T; less can at most hold the parent's price in its own blocks.
+more than half of T. Freezing it takes less, as before: a minority withholding a
+third of T or more (offline, not reporting, or proofs that do not count under
+`ProofCounts`) keeps every block below the 2/3 bar, and one holding half of T
+that reports another price leaves no majority - either way every block, not only
+its own, carries the parent's price (price review Low-2).
 A dispersed market feed would often freeze the price: a live feed needs a common
 price grid before it is enabled (fix plan 04, owner question 5).
 

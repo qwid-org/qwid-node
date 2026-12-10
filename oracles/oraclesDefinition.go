@@ -262,8 +262,9 @@ func PriceFromData(priceData []byte, totalStaked int64) (int64, error) {
 // embedded let a producer holding just over a third of T set the price: it
 // embedded its own submissions and only as much honest stake as the 2/3 bar
 // needed. Measured against T, moving the price outside every honest report
-// takes more than half of T; with less, a producer can at most hold the
-// parent's price in its own block. Every term is at most the supply (below
+// takes more than half of T. Freezing it takes less, as before: a third of T
+// withheld keeps every block below the 2/3 bar, and half of T reporting
+// another price leaves no majority. Every term is at most the supply (below
 // 2^58), so the doubled sums fit an int64.
 func majorityPrice(subs map[uint8]PriceOracle, embedded, total int64) (int64, error) {
 	type entry struct{ price, stake int64 }
