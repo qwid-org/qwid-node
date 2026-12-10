@@ -120,8 +120,9 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := email
-	// WH-M1: enforce the shared minimum password strength (8+ chars).
-	if err := wallet.ValidatePasswordStrength(req.Password); err != nil {
+	// WH-M1/WEB-10: the shared minimum strength and bcrypt's 72-byte bound,
+	// before any lookup, directory or KDF: every refusal takes the same time.
+	if err := websitePassword(req.Password); err != nil {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -154,15 +155,27 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Create user wallet directory
+	// Create user wallet directory; a registration that fails after this
+	// removes the directory it made (WEB-10), never one that was there.
 	walletDir := UserWalletDir(WebsiteBasePath, username)
+	_, statErr := os.Stat(walletDir)
 	if err := os.MkdirAll(walletDir, 0700); err != nil {
 		JsonError(w, "Failed to create wallet directory", http.StatusInternalServerError)
 		return
 	}
+	registered := false
+	if os.IsNotExist(statErr) {
+		defer func() {
+			if !registered {
+				_ = os.RemoveAll(walletDir)
+			}
+		}()
+	}
 
-	// S7-03: key generation, Argon2id and bcrypt run in a bounded number of slots.
-	if !acquireKDF(r.Context()) {
+	// S7-03: key generation, Argon2id and bcrypt run in a bounded number of
+	// slots; registration never takes the reserved one (WEB-04).
+	releaseKDF := acquireKDF(r.Context(), false)
+	if releaseKDF == nil {
 		JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}
@@ -207,6 +220,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Registration could not be completed. Please try different details.", http.StatusBadRequest)
 		return
 	}
+	registered = true
 
 	// The welcome QWD waits for the confirmed address: mail the link. A mail
 	// that cannot go out does not fail the registration - the user can ask
@@ -243,9 +257,6 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := getClientIP(r)
-	if refuseLimited(w, loginLimiter.allowSource(ip, 10, 10*time.Minute), "Too many login attempts. Try again later.") {
-		return
-	}
 
 	var req struct {
 		Username string `json:"username"`
@@ -267,16 +278,47 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	}
 	// WEB-02: a login name is at most an address long (normalizeEmail's
 	// bound); a longer one names no account and reaches no table, lock or KDF.
-	if len(strings.TrimSpace(req.Username)) > maxLoginNameBytes {
+	// WEB-10: bcrypt takes at most 72 bytes, so a longer password is no
+	// account's either.
+	if len(strings.TrimSpace(req.Username)) > maxLoginNameBytes || len(req.Password) > maxPasswordBytes {
 		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
 	req.Username = loginKey(req.Username)
+	loginName := req.Username
 
-	// WH-M11/S7-04: reject logins from a source that has hit the failed-attempt
-	// limit for this account, or once the account's overall ceiling is hit.
-	if refuseLimited(w, loginLockedOut(req.Username, ip), "Account temporarily locked due to failed login attempts. Try again later.") {
-		return
+	// WEB-01: a browser that logged in to this account before skips the
+	// per-source limiter and the account-wide ceiling, and has its own
+	// lockout; every other source keeps both (WH-M11/S7-04): a source that
+	// hit the failed-attempt limit for this account, or the account's
+	// overall ceiling, is refused.
+	const lockedMsg = "Account temporarily locked due to failed login attempts. Try again later."
+	deviceLock, trusted := trustedDevice(r, loginName)
+	if trusted {
+		if refuseLimited(w, deviceLockout.lockout(deviceLock, maxFailedLogins), lockedMsg) {
+			return
+		}
+	} else {
+		if refuseLimited(w, loginLimiter.allowSource(ip, 10, 10*time.Minute), "Too many login attempts. Try again later.") {
+			return
+		}
+		if refuseLimited(w, loginLockedOut(loginName, ip), lockedMsg) {
+			return
+		}
+	}
+	recordFailure := func() {
+		if trusted {
+			deviceLockout.recordFailure(deviceLock)
+		} else {
+			recordLoginFailure(loginName, ip)
+		}
+	}
+	clearFailures := func() {
+		if trusted {
+			deviceLockout.clearFailures(deviceLock)
+		} else {
+			clearLoginFailures(loginName, ip)
+		}
 	}
 
 	// AUD-M3: one credential operation per account at a time. A login reads
@@ -289,17 +331,18 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	// such entry takes the password, an entry released from that address when
 	// a new registrant took it over (credentials are never released with the
 	// address). The session runs under the id that matched.
-	loginName := req.Username
 	var (
 		entry      *UserEntry
 		viaPending bool
 		unlockCred func()
 		matchedID  string
+		releaseKDF func()
 	)
 	for _, cand := range append([]string{loginName}, Users.ReleasedIDs(loginName)...) {
 		unlock := credLock(cand)
-		// S7-03: bcrypt + Argon2id run in a bounded number of slots.
-		if !acquireKDF(r.Context()) {
+		// S7-03: bcrypt + Argon2id run in a bounded number of slots; a
+		// trusted device may take the reserved one (WEB-04).
+		if releaseKDF = acquireKDF(r.Context(), trusted); releaseKDF == nil {
 			unlock()
 			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 			return
@@ -314,7 +357,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 	if entry == nil {
-		recordLoginFailure(loginName, ip)
+		recordFailure()
 		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
@@ -339,7 +382,8 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		// Logged in without a wallet: the account's state can be seen,
 		// nothing can be sent (every sending handler needs the wallet).
 		if matchedID == loginName {
-			clearLoginFailures(loginName, ip)
+			clearFailures()
+			setDeviceCookie(w, loginName)
 		}
 		Sessions.DeleteByUsername(req.Username)
 		token, terr := Sessions.Create(req.Username, nil)
@@ -365,7 +409,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			// An interrupted rotation (AUD-M3): both hashes are accepted, but
 			// only the password the wallet file is under opens it. This one
 			// does not; the other one will, and settles the rotation.
-			recordLoginFailure(loginName, ip)
+			recordFailure()
 			JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 			return
 		}
@@ -378,7 +422,8 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	// A released account's login says nothing about the address's current
 	// owner: it must not reset the owner's failure counters (AUD-M5).
 	if matchedID == loginName {
-		clearLoginFailures(loginName, ip)
+		clearFailures()
+		setDeviceCookie(w, loginName)
 	}
 
 	// Settle an interrupted rotation by the password that opened the wallet:

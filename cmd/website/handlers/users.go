@@ -69,19 +69,48 @@ type UserRegistry struct {
 	mu       sync.RWMutex
 	users    map[string]*UserEntry
 	filePath string
+	// emailIndex maps a mailbox (emailKey) to the entry holding it, so the
+	// uniqueness check is a lookup, not a scan (WEB-04). Kept under mu by
+	// every write that sets or moves an Email; built at load.
+	emailIndex map[string]string
 }
 
 var Users *UserRegistry
 
 func InitUserRegistry(basePath string) error {
 	Users = &UserRegistry{
-		users:    make(map[string]*UserEntry),
-		filePath: filepath.Join(basePath, "users.json"),
+		users:      make(map[string]*UserEntry),
+		filePath:   filepath.Join(basePath, "users.json"),
+		emailIndex: make(map[string]string),
 	}
 	if err := os.MkdirAll(basePath, 0755); err != nil {
 		return err
 	}
+	// The trusted-device key (WEB-01) - not in the known-answer refusing
+	// state, which refuses every login and writes nothing.
+	if oqs.KnownAnswerRefusal() == nil {
+		if err := loadDeviceKey(basePath); err != nil {
+			return err
+		}
+	}
 	return Users.load()
+}
+
+// indexEmailsLocked rebuilds emailIndex. Two entries of one mailbox (only
+// possible in a registry from before emailKey folding) keep the mailbox
+// taken; the WARNING names them.
+func (u *UserRegistry) indexEmailsLocked() {
+	u.emailIndex = make(map[string]string, len(u.users))
+	for name, e := range u.users {
+		if e.Email == "" {
+			continue
+		}
+		k := emailKey(e.Email)
+		if other, dup := u.emailIndex[k]; dup {
+			logger.GetLogger().Println("WARNING: users.json: accounts", other, "and", name, "share one mailbox")
+		}
+		u.emailIndex[k] = name
+	}
 }
 
 func (u *UserRegistry) load() error {
@@ -95,6 +124,7 @@ func (u *UserRegistry) load() error {
 	if err := json.Unmarshal(data, &u.users); err != nil {
 		return err
 	}
+	u.indexEmailsLocked()
 	u.warnMissingWalletDirs()
 	// Every stored address becomes its wallet's identity address before
 	// anything (the welcome payment above all) is sent to it. Not after a
@@ -129,19 +159,24 @@ func (u *UserRegistry) Exists(username string) bool {
 }
 
 func (u *UserRegistry) Create(username, password, walletDir, address, email string) error {
+	// WEB-04: bcrypt runs before the lock, so a registration never holds
+	// every login and session lookup for its ~0.2 s.
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		return err
+	}
+
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.emailIndex == nil { // a registry not made by InitUserRegistry
+		u.indexEmailsLocked()
+	}
 
 	if _, ok := u.users[username]; ok {
 		return fmt.Errorf("user already exists")
 	}
 	if email != "" && u.emailTakenLocked(email) {
 		return fmt.Errorf("email already registered")
-	}
-
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
-	if err != nil {
-		return err
 	}
 
 	u.users[username] = &UserEntry{
@@ -155,6 +190,9 @@ func (u *UserRegistry) Create(username, password, walletDir, address, email stri
 		delete(u.users, username) // not persisted: do not keep a ghost account
 		return err
 	}
+	if email != "" {
+		u.emailIndex[emailKey(email)] = username
+	}
 	return nil
 }
 
@@ -167,13 +205,8 @@ func (u *UserRegistry) EmailTaken(email string) bool {
 }
 
 func (u *UserRegistry) emailTakenLocked(email string) bool {
-	key := emailKey(email)
-	for _, e := range u.users {
-		if e.Email != "" && emailKey(e.Email) == key && !staleUnverified(e) {
-			return true
-		}
-	}
-	return false
+	name, ok := u.emailIndex[emailKey(email)]
+	return ok && u.users[name] != nil && !staleUnverified(u.users[name])
 }
 
 // staleUnverified: a signup nobody confirmed within verificationTTL (AUD-M5).
@@ -268,6 +301,7 @@ func (u *UserRegistry) expireOne(name string) error {
 		}
 		return err
 	}
+	u.indexEmailsLocked()
 	logger.GetLogger().Printf("AUD-M5: released the account of %s as %s (wallet %s); its owner logs in with that id as the username",
 		e.Email, newID, moved.WalletDir)
 	// The old account's sessions hold its wallet and name: left alive they

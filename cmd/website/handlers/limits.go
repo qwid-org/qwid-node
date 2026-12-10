@@ -2,10 +2,19 @@ package handlers
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/qwid-org/qwid-node/internal/clientip"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
 // S7-02: /api/stats and /api/details are public and each request costs the
@@ -27,29 +36,43 @@ func PublicReadRateLimit(next http.HandlerFunc) http.HandlerFunc {
 // S7-03: registration, login and password change each run bcrypt and
 // Argon2id (64 MiB). Per-IP limits do not bound the total, so parallel
 // requests from many addresses could exhaust the process's memory. At most
-// maxConcurrentKDF run at once; the rest wait, or give up with the request.
+// maxConcurrentKDF run at once. WEB-04: one of the slots is reserved for
+// sessions (ChangePassword) and trusted-device logins (WEB-01), which may wait
+// kdfWaitLimit for a slot; every other caller waits at most generalKDFWait
+// and then gets 503, so a flood of strangers cannot queue ahead of an owner.
 const (
 	maxConcurrentKDF = 4
 	kdfWaitLimit     = 15 * time.Second
+	generalKDFWait   = 2 * time.Second
 )
 
-var kdfSlots = make(chan struct{}, maxConcurrentKDF)
+var (
+	kdfGeneral  = make(chan struct{}, maxConcurrentKDF-1)
+	kdfReserved = make(chan struct{}, 1)
+)
 
-func acquireKDF(ctx context.Context) bool {
+// acquireKDF takes a KDF slot - a general one, or for a reserved caller
+// either kind - and returns its release, or nil when none was free in time.
+func acquireKDF(ctx context.Context, reserved bool) func() {
 	if ctx.Err() != nil {
-		return false
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, kdfWaitLimit)
-	defer cancel()
+	wait, res := generalKDFWait, chan struct{}(nil) // a nil channel never sends
+	if reserved {
+		wait, res = kdfWaitLimit, kdfReserved
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
 	select {
-	case kdfSlots <- struct{}{}:
-		return true
+	case kdfGeneral <- struct{}{}:
+		return func() { <-kdfGeneral }
+	case res <- struct{}{}:
+		return func() { <-kdfReserved }
 	case <-ctx.Done():
-		return false
+	case <-t.C:
 	}
+	return nil
 }
-
-func releaseKDF() { <-kdfSlots }
 
 // S7-03: change-password verifies the current password, so it is a guessing
 // oracle for whoever holds a session; limit it per user.
@@ -139,4 +162,110 @@ func sessionOrSourceTake(r *http.Request, rl *rateLimiter, perMinute int) limitV
 		return rl.take([]string{accountKey(sess.Username)}, []int{perMinute}, time.Minute)
 	}
 	return rl.allowSource(getClientIP(r), perMinute, time.Minute)
+}
+
+// WEB-01: a browser that logged in to an account before holds a trusted-device
+// cookie for it. A login from it skips the per-source login limiter and the
+// account-wide failure ceiling (which strangers can fill with wrong
+// passwords) and may wait for the reserved KDF slot; it has its own lockout,
+// maxFailedLogins per lockoutWindow per (account, cookie). The cookie is
+// base64url(issued u64 BE || first 16 bytes of HMAC-SHA256(deviceKey,
+// "qwid-device-v1" || accountKey || issued)); deviceKey is 32 random bytes in
+// <basePath>/device_key, made at start - deleting the file revokes every
+// cookie. One cookie per browser: logging in to another account replaces it.
+const (
+	deviceCookieName   = "qwid_device"
+	deviceCookieMaxAge = 180 * 24 * time.Hour
+	deviceKeyFile      = "device_key"
+)
+
+var (
+	deviceKey     []byte
+	deviceLockout = newRateLimiter()
+)
+
+// loadDeviceKey reads <basePath>/device_key, or makes it (mode 0600).
+func loadDeviceKey(basePath string) error {
+	p := filepath.Join(basePath, deviceKeyFile)
+	k, err := os.ReadFile(p)
+	if os.IsNotExist(err) {
+		k = make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(p, k, 0600); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if len(k) != 32 {
+		return fmt.Errorf("%s holds %d bytes, want 32: delete it to make a new one (every trusted-device cookie is revoked)", p, len(k))
+	}
+	deviceKey = k
+	return nil
+}
+
+func deviceMAC(loginName string, issued uint64) []byte {
+	m := hmac.New(sha256.New, deviceKey)
+	m.Write([]byte("qwid-device-v1"))
+	m.Write([]byte(accountKey(loginName)))
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], issued)
+	m.Write(b[:])
+	return m.Sum(nil)[:16]
+}
+
+// setDeviceCookie marks this browser as trusted for loginName.
+func setDeviceCookie(w http.ResponseWriter, loginName string) {
+	if deviceKey == nil {
+		return
+	}
+	issued := uint64(time.Now().Unix())
+	v := binary.BigEndian.AppendUint64(nil, issued)
+	http.SetCookie(w, &http.Cookie{
+		Name:     deviceCookieName,
+		Value:    base64.RawURLEncoding.EncodeToString(append(v, deviceMAC(loginName, issued)...)),
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   os.Getenv("COOKIE_INSECURE") != "true",
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(deviceCookieMaxAge.Seconds()),
+	})
+}
+
+// trustedDevice reports whether r carries a device cookie for loginName
+// issued within deviceCookieMaxAge, and the key of its own lockout. It is the
+// one gate for the lockout, the login limiter and the KDF reservation.
+func trustedDevice(r *http.Request, loginName string) (string, bool) {
+	c, err := r.Cookie(deviceCookieName)
+	if err != nil || deviceKey == nil {
+		return "", false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(c.Value)
+	if err != nil || len(b) != 24 {
+		return "", false
+	}
+	issued := binary.BigEndian.Uint64(b[:8])
+	age := time.Now().Unix() - int64(issued)
+	if age < -60 || age > int64(deviceCookieMaxAge.Seconds()) || !hmac.Equal(b[8:], deviceMAC(loginName, issued)) {
+		return "", false
+	}
+	return "d:" + accountKey(loginName + "|" + c.Value)[2:], true
+}
+
+// maxPasswordBytes is bcrypt's input bound (WEB-10).
+const maxPasswordBytes = 72
+
+// websitePassword is the website's password rule: the shared minimum
+// strength, and at most maxPasswordBytes (bcrypt refuses longer input, which
+// used to fail a registration only after its KDF work - a timing oracle).
+func websitePassword(p string) error {
+	if err := wallet.ValidatePasswordStrength(p); err != nil {
+		return err
+	}
+	if len(p) > maxPasswordBytes {
+		return fmt.Errorf("password must be at most %d bytes", maxPasswordBytes)
+	}
+	return nil
 }
