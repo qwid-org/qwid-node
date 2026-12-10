@@ -1630,6 +1630,16 @@ func handlePUBA(line []byte, reply *[]byte) {
 // 32-byte key (common.RecoveryBindKey), from which height, and when its reveal
 // becomes possible - so a wallet can tell the owner where the recovery stands.
 // The key is a hash; it reveals nothing about the secret.
+//
+// KEYS-12: it also reports the identity's recovery state at the next block -
+// the bind's identity, or the 20 bytes after the key when no bind is stored -
+// so a wallet decides whether a bind can still count: the commitment in force
+// (commit), the block a pending one replaces it (pendingAt), and the bind epoch
+// (epochCommit, epochStart, windowEnd = start+W, nextEpochAt = start+W+expiry,
+// the first block a bind can start a new epoch of that commitment). inWindow:
+// the bind lies in [epochStart, windowEnd). The node cannot tell which
+// commitment a bind is for (the record holds no tag): the wallet compares
+// epochCommit with RecoveryCommitmentOfTag of its bind's tag.
 func handleRBND(line []byte, reply *[]byte) {
 	if len(line) < 32 {
 		*reply = []byte("{\"error\":\"invalid bind key length\"}")
@@ -1638,15 +1648,48 @@ func handleRBND(line []byte, reply *[]byte) {
 	var key [32]byte
 	copy(key[:], line[:32])
 	resp := struct {
-		Exists    bool  `json:"exists"`
-		Height    int64 `json:"height,omitempty"`
-		ReadyAt   int64 `json:"readyAt,omitempty"`
-		ExpiresAt int64 `json:"expiresAt,omitempty"`
+		Exists      bool   `json:"exists"`
+		Height      int64  `json:"height,omitempty"`
+		ReadyAt     int64  `json:"readyAt,omitempty"`
+		ExpiresAt   int64  `json:"expiresAt,omitempty"`
+		Identity    string `json:"identity,omitempty"`
+		Commit      string `json:"commit,omitempty"`
+		PendingAt   int64  `json:"pendingAt,omitempty"`
+		EpochCommit string `json:"epochCommit,omitempty"`
+		EpochStart  int64  `json:"epochStart,omitempty"`
+		WindowEnd   int64  `json:"windowEnd,omitempty"`
+		NextEpochAt int64  `json:"nextEpochAt,omitempty"`
+		InWindow    bool   `json:"inWindow,omitempty"`
 	}{}
+	var identity [common.AddressLength]byte
+	known := false
 	if b, ok := account.GetRecoveryBind(key); ok {
 		resp.Exists, resp.Height = true, b.Height
 		resp.ReadyAt = b.Height + common.RecoveryBindDelayBlocks
 		resp.ExpiresAt = b.Height + common.RecoveryBindExpiryBlocks
+		identity, known = b.Identity, true
+	} else if len(line) >= 32+common.AddressLength {
+		copy(identity[:], line[32:32+common.AddressLength])
+		known = true
+	}
+	if known {
+		next := common.GetHeight() + 1
+		acc := account.GetAccount(identity, next)
+		var zero [common.AddressLength]byte
+		resp.Identity = hex.EncodeToString(identity[:])
+		if c := acc.EffectiveRecoveryCommit(next); c != zero {
+			resp.Commit = hex.EncodeToString(c[:])
+		}
+		if acc.RecoveryPendingCommit != zero && acc.EffectiveRecoveryCommit(next) != acc.RecoveryPendingCommit {
+			resp.PendingAt = acc.RecoveryPendingHeight + common.RecoveryCommitMaturityBlocks
+		}
+		if acc.RecoveryEpochCommit != zero {
+			resp.EpochCommit = hex.EncodeToString(acc.RecoveryEpochCommit[:])
+			resp.EpochStart = acc.RecoveryEpochHeight
+			resp.WindowEnd = acc.RecoveryEpochHeight + common.RecoveryBindWindowBlocks
+			resp.NextEpochAt = resp.WindowEnd + common.RecoveryBindExpiryBlocks
+			resp.InWindow = resp.Exists && resp.EpochStart <= resp.Height && resp.Height < resp.WindowEnd
+		}
 	}
 	out, _ := json.Marshal(resp)
 	*reply = out

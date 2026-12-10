@@ -31,6 +31,11 @@ type Plan struct {
 	BindData    []byte   // OptData of the bind transaction
 	BindKey     [32]byte // where the bind is stored on chain
 
+	// Commit is the commitment in force that the reveal opens: its bind counts
+	// only inside the window of the commitment's bind epoch (KEYS-12). Zero
+	// for an address opening, whose bind has no window (BindState.Verdict).
+	Commit common.Address
+
 	// Address opening: the account never registered a key, so one of the two
 	// keys its address is the identity of - of a scheme the chain retired -
 	// opens it, naming the other key's id as its partner.
@@ -77,6 +82,9 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 		return r, err
 	}
 	var zero common.Address
+	if keys.RecoveryCommit == zero && keys.RecoveryPending != zero {
+		return r, ErrCommitmentPending
+	}
 	if keys.RecoveryCommit == zero {
 		return r, fmt.Errorf("the identity has no effective recovery commitment")
 	}
@@ -101,8 +109,13 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 	}
 	r.BindData = transactionsDefinition.BuildRecoveryBindOptData(w.MainAddress, tag, payload)
 	r.BindKey = common.RecoveryBindKey(w.MainAddress, tag, payload)
+	r.Commit = keys.RecoveryCommit
 	return r, nil
 }
+
+// ErrCommitmentPending: the identity's recovery commitment is still maturing.
+// A bind made now starts no epoch and its reveal cannot apply (KEYS-12).
+var ErrCommitmentPending = errors.New("your recovery commitment is still maturing: recovery is possible once it is in force")
 
 // planAddressOpening opens an account that never registered a key and whose
 // address commits to two keys of schemes the chain retired: the new key is

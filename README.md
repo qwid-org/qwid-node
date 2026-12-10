@@ -35,7 +35,11 @@ Reference measurements from the public testnet reset on 2026-11-27:
 - **Genesis:** obtain the signed `genesis.json` and expected ChainTag from the
   operators of the network you intend to join. Nodes synchronize only with
   peers on the same chain. To create a network, follow the
-  [genesis procedure](docs/genesis-procedure.md).
+  [genesis procedure](docs/genesis-procedure.md). This release (protocol
+  3F-3, the recovery bind epoch) changes the ChainTag of every `genesis.json`,
+  so every network - the live testnet included - restarts from a newly signed
+  genesis and a fresh database; this version refuses to start on a database
+  of an earlier genesis.
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
@@ -687,32 +691,72 @@ phrase.
 you whether your account needs recovering and by which route, then walks you
 through both steps: **Send bind** (paid by another wallet on the same
 machine, whose number and password you enter there; it is opened only to sign)
-and, once the bind is old enough, **Send reveal**. Your phrase and the
-recovery secret never leave the machine running the web UI.
+and, once the bind is old enough, **Send reveal**. It also shows where your
+bind window (step 3 below) stands. Keep the tab open while the bind is sent:
+it raises the bind's gas price until a block includes it. When the window has
+closed and a new bind must wait for the next one (about 14 days), the web UI
+sends nothing and gives you the `recoverKey bind` command that waits for it.
+Your phrase and the recovery secret never leave the machine running the web UI.
 
 **From the command line**, the same steps are:
 
 1. **Prepare.** The tool derives your new key and the recovery secret from the
-   phrase and prints the bind data:
+   phrase, says where your bind window (step 3) stands and prints the bind
+   data:
 
        go run cmd/recoverKey/main.go prepare -wallet <N>
+
+   It refuses while your recovery commitment is still maturing and names the
+   block from which recovery is possible.
 
 2. **Bind.** Send the printed data from any funded wallet `<P>` that can
    send under the current schemes: yours if it still can, or a friend's or
    operator's wallet on the same machine. The bind reveals nothing about your
    secret:
 
-       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1>
+       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1> -max-bind-spend <QWD> [-max-gas-price M]
+
+   It signs the bind in advance at gas prices doubling from 10 up to `M`
+   (default 100,000) while all copies of this run together cost at most
+   `-max-bind-spend` QWD and `<P>`'s balance pays them: each copy is its own
+   transaction, and every copy a block includes pays its fee - copies of an
+   earlier run still waiting in the pool too. Without `-max-bind-spend` it
+   signs nothing and prints what the copies could cost (up to about 63 QWD).
+   It prints what they cost within your limit and the last block by which the
+   bind must be included, and sends it until a block includes it: at double
+   the price after every 3 blocks. The web UI asks for the same limit and shows
+   that cost before it sends anything. **Keep it
+   running until it says the bind is on chain.** When the window of your
+   commitment has closed, it holds the signed bind and sends it at the block
+   the next window can open (it prints that block: up to about 14 days later)
+   - keep it running and online until then, or run it again before that
+   block. It refuses a bind that could no longer count.
 
 3. **Wait** at least 360 blocks (about one hour) after the bind is included
-   in a block.
+   in a block. The bind must also lie in your commitment's **bind window**:
+   the first bind for your commitment in force opens a window of 231 blocks
+   (about 38 minutes), and only a bind included inside it can be revealed.
+   A bind included after the window closed is not stored (its fee is paid)
+   and can never be revealed: every node refuses the reveal, and your secret
+   stays private. Bind again once that window has run its course (231 +
+   120,960 blocks, about 14 days after it opened) - the same bind data counts
+   then; `bind` waits for that block. A bind of a commitment that is not in
+   force yet (still maturing, or a change still waiting in escrow or for its
+   approvals) is not stored (its fee is paid) and counts for nothing: bind
+   once the commitment is in force (`prepare`, `bind` and the web UI refuse
+   to plan it before then). One case slips through: if you recover again right after
+   an address opening and a reorganisation places your new bind before that
+   opening, the bind is stored but can never be revealed, and its bind data
+   is held for about 14 days or more; a bind for another new key still
+   works.
 
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:
 
        go run cmd/recoverKey/main.go reveal -wallet <N> [-gas-price P] [-max-gas-price M]
 
-   Keep it running until it reports the key registered. While the reveal
+   It signs nothing for a bind outside its window. Keep it running until it
+   reports the key registered. While the reveal
    waits, the tool signs it again at double the gas price every 3 blocks, from
    `P` (default 100) up to `M` (default 100,000) and what your account's
    balance pays - your account pays the fee, so fund it first with the amount
@@ -740,7 +784,7 @@ account would hold only a key that cannot sign - and points here. Run the
 same three steps:
 
     go run cmd/recoverKey/main.go prepare -wallet <N>
-    go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare>
+    go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare> -max-bind-spend <QWD>
     # wait at least 360 blocks
     go run cmd/recoverKey/main.go reveal -wallet <N>
 
@@ -755,10 +799,18 @@ password. Someone who copies your revealed secret from the network cannot
 redirect the recovery to a key of theirs: your bind names your new key and
 next commitment, and a reveal counts only with a bind of exactly its own
 content. They can bind their own content beside yours - binds are kept per
-account, secret and content, not "first one wins" - but theirs is 360 blocks
-from usable, and nodes prefer the reveal with the older bind, so your reveal
-goes first as long as you send it once your bind has matured and keep the
-tool running.
+account, secret and content, not "first one wins" - but a bind made after
+your secret became public lies outside your bind window (your reveal is
+possible 360 blocks after your bind at the earliest, the window closes 231
+blocks after it opened, and a node never rewinds more than 128 blocks), so
+every node refuses their reveal. This narrows the race, it does not close it:
+someone who has seen your bind's tag can open the next window when a window
+has run its course, at a moment you are offline, so your new bind misses it
+and you wait another two weeks - `recoverKey bind`, left running with the
+bind signed in advance, sends it at the first block of the next window; an address reveal (Case 3) still relies on
+nodes preferring the reveal with the older bind; the known limits of the bind
+epoch in CLAUDE.md list the other cases. Send your reveal once your bind has
+matured and keep the tool running.
 
 ### Restoring a wallet from its phrase
 
@@ -774,8 +826,9 @@ identity.
 
 ### Who can attach a key to your account
 
-**Your recovery commitment.** The commitment is `C = H(S)`, where the
-one-time secret `S` is derived from your phrase and your address. `S` is never
+**Your recovery commitment.** The commitment is `C = H(tag(S))`, a hash of
+the tag your bind carries, where the one-time secret `S` is derived from your
+phrase and your address. `S` is never
 stored anywhere: it is recomputed from the phrase when needed, and only the
 hash `C` is on chain. A recovery reveals `S` once, and the same transaction
 sets your next commitment, made from the next secret.

@@ -38,9 +38,19 @@ const (
 	// can attach its own spare to a validator; it must keep the break hidden
 	// this long before that spare counts, and a pause within the maturity
 	// period voids it anyway.
-	SecondFactorKeyAgeBlocks    int64 = 60480
-	RecoveryBindDelayBlocks     int64 = 360    // ~1 h: minimum age of a bind before its reveal
-	RecoveryBindExpiryBlocks    int64 = 120960 // ~2 weeks: binds older than this are pruned
+	SecondFactorKeyAgeBlocks int64 = 60480
+	RecoveryBindDelayBlocks  int64 = 360    // ~1 h: minimum age of a bind before its reveal
+	RecoveryBindExpiryBlocks int64 = 120960 // ~2 weeks: binds older than this are pruned
+	// RecoveryBindWindowBlocks W: a commitment reveal counts only with a bind
+	// made in the first W blocks of its commitment's bind epoch (KEYS-12; the
+	// epoch starts at the first bind whose tag opens the effective
+	// commitment). W = RecoveryBindDelayBlocks - MaxForkRewindDepth - 1 (pinned
+	// by TestBindWindowBelowDelayMinusRewind; MaxForkRewindDepth is a var): the
+	// secret is public from tip bind+359 at the earliest, a fork the node
+	// adopts after that shares its blocks up to tip-128 (MaxForkRewindDepth),
+	// so a copier's bind lands at epoch+232 or later: past the window's first
+	// outside height epoch+W, a block of margin (review F7 b).
+	RecoveryBindWindowBlocks    int64 = 231
 	RecoverySecretLength              = 32
 	RecoveryBindOptDataLength         = AddressLength + 32 + 32
 	RecoveryRevealOptDataLength       = RecoverySecretLength + AddressLength
@@ -123,7 +133,7 @@ const keyPossessionDomain = "QWID-key-pop-v1"
 
 // The domains of the recovery and address-opening hashes (recoveryHash).
 const (
-	recoveryCommitDomain     = "qwid-recovery-commit"
+	recoveryCommitDomain     = "qwid-recovery-commit-v2"
 	recoveryTagDomain        = "qwid-recovery-tag"
 	recoveryPayloadDomain    = "qwid-recovery-payload"
 	recoveryBindKeyDomain    = "qwid-recovery-bind-key"
@@ -161,19 +171,29 @@ func recoveryHash(size int, domain string, parts ...[]byte) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// RecoveryCommitment is C = H160(S), carried in a registration's Recipient.
+// RecoveryCommitment is C = RecoveryCommitmentOfTag(RecoveryTag(S)), carried
+// in a commitment registration's OptData.
 func RecoveryCommitment(secret []byte) (Address, error) {
 	if len(secret) != RecoverySecretLength {
 		return Address{}, fmt.Errorf("recovery secret must be %d bytes, got %d", RecoverySecretLength, len(secret))
 	}
-	b, err := recoveryHash(20, recoveryCommitDomain, secret)
+	tag, err := RecoveryTag(secret)
 	if err != nil {
 		return Address{}, err
 	}
+	return RecoveryCommitmentOfTag(tag), nil
+}
+
+// RecoveryCommitmentOfTag is C = H160( LB("qwid-recovery-commit-v2") ||
+// LB(tag) ): the commitment a bind's tag opens (KEYS-12). Derived from the
+// tag, so consensus can tell, when a bind is applied, whether it is a bind
+// for the identity's effective commitment and start its bind epoch.
+func RecoveryCommitmentOfTag(tag [32]byte) Address {
+	b, _ := recoveryHash(20, recoveryCommitDomain, tag[:])
 	var a Address
 	copy(a.ByteValue[:], b)
 	a.Primary = true
-	return a, nil
+	return a
 }
 
 // RecoveryTag identifies S in a bind without revealing it. The tag itself is

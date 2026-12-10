@@ -27,9 +27,12 @@ func processRecoveryTransaction(tx transactionsDefinition.Transaction, height, f
 			return true, err
 		}
 		account.AddTransactionsSender(sender.ByteValue, tx.GetHash())
-		// A repeated bind changes nothing but still pays.
-		account.AddRecoveryBind(common.RecoveryBindKey(identity, tag, payload),
-			account.RecoveryBind{Identity: identity.ByteValue, Payload: payload, Height: height})
+		// KEYS-12: stored unless it lies in its commitment's epoch tail, a
+		// repeat keeps the first's height, and only a stored bind of the
+		// effective commitment starts its epoch. Every bind pays.
+		if _, err := account.ApplyRecoveryBind(identity, tag, payload, height); err != nil {
+			return true, err
+		}
 		return true, AddBalance(sender.ByteValue, -fee)
 
 	case tx.IsAddressReveal():

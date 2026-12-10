@@ -2,7 +2,6 @@ package recoveryplan
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -25,9 +24,13 @@ type Submission struct {
 	Identity, Key common.Address
 	Primary       bool
 	Bind          [32]byte
-	Height        int64
-	Hash          string
-	Message       []byte
+	// Commit is the commitment the reveal opens, zero for an address
+	// opening: a commitment reveal is sent only while its bind counts
+	// (KEYS-12, BindState.Verdict).
+	Commit  common.Address
+	Height  int64
+	Hash    string
+	Message []byte
 
 	Price, GasUsage, MaxPrice, PricedAt int64
 	Resign                              func(price, height int64) (hash string, msg []byte, err error)
@@ -75,18 +78,22 @@ func (s *Submission) poll(call func(string, []byte) []byte) (pending bool, messa
 	if s.Resign == nil && next-s.Height > common.MaxTransactionAgeBlocks {
 		return false, "", errors.New("The signed recovery transaction expired")
 	}
-	var b struct {
-		Exists             *bool
-		ReadyAt, ExpiresAt int64
+	b, err := ReadBind(call, s.Bind, s.Identity)
+	if err != nil {
+		return true, "Waiting for the node's recovery bind record: " + err.Error(), nil
 	}
-	if err := json.Unmarshal(call("RBND", s.Bind[:]), &b); err != nil || b.Exists == nil {
-		return true, "Waiting for the node's recovery bind record", nil
-	}
-	if !*b.Exists {
+	if !b.Exists {
 		return true, "Waiting for the recovery bind to appear on chain", nil
 	}
 	if next > b.ExpiresAt {
 		return false, "", errors.New("the recovery bind expired")
+	}
+	// KEYS-12: a reveal whose bind cannot count is never sent nor signed
+	// again - it would publish S for nothing.
+	if v := b.Verdict(s.Commit, next); v != BindCounts {
+		clear(s.Message)
+		s.Message = nil
+		return false, "", fmt.Errorf("the reveal was not sent: %s", b.Describe(v, s.Commit, next))
 	}
 	if next < b.ReadyAt || next < s.Height {
 		return true, fmt.Sprintf("Waiting for the bind and signed transaction to mature (next block %d)", next), nil

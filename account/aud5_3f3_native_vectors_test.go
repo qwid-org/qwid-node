@@ -207,6 +207,12 @@ func signerList(n int, seed byte) [][20]byte {
 var notEncoded = map[string]bool{"Address": true, "Staker": true, "TransactionsSender": true,
 	"TransactionsRecipient": true, "SentCount": true, "ReceivedCount": true}
 
+// absentWhenZero: fields of a record group the encoding omits while zero (the
+// account's recovery bind epoch, KEYS-12, appended after the file was
+// frozen); the view omits them while zero too, so the file's vectors - none
+// of which starts an epoch - stay byte-identical.
+var absentWhenZero = map[string]bool{"RecoveryEpochCommit": true, "RecoveryEpochHeight": true}
+
 var u128Type = reflect.TypeOf(account.U128{})
 
 func u128Big(u account.U128) *big.Int {
@@ -242,7 +248,7 @@ func recordView(v reflect.Value) any {
 	case reflect.Struct:
 		out := map[string]any{}
 		for i := 0; i < v.NumField(); i++ {
-			if f := v.Type().Field(i); !notEncoded[f.Name] {
+			if f := v.Type().Field(i); !notEncoded[f.Name] && !(absentWhenZero[f.Name] && v.Field(i).IsZero()) {
 				out[f.Name] = recordView(v.Field(i))
 			}
 		}
@@ -363,8 +369,11 @@ func recordFromView(view any, v reflect.Value) error {
 			if notEncoded[f.Name] {
 				continue
 			}
-			want++
 			fv, ok := obj[f.Name]
+			if !ok && absentWhenZero[f.Name] {
+				continue
+			}
+			want++
 			if !ok {
 				return fmt.Errorf("field %s missing", f.Name)
 			}

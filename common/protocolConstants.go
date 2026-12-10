@@ -23,7 +23,7 @@ var ConsensusRules string
 
 // ProtocolVersion is bumped by hand with a consensus rule change that no
 // listed value captures.
-const ProtocolVersion = "3F-2"
+const ProtocolVersion = "3F-3"
 
 // EVMRules names the EVM rules in force; bumped by hand with any change under
 // params/ or core/evm (stage 3E: EIP-3860 initcode limit, EIP-6780

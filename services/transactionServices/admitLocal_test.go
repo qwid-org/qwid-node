@@ -181,3 +181,23 @@ func TestAdmitLocalChecksRewardCoverBeforeReservingSpace(t *testing.T) {
 		t.Fatal("withdrawal reserved a pool entry")
 	}
 }
+
+// Delta review M1: the wallets stamp a bind that counts now at the block
+// after the tip. Local admission (RPC TRAN) takes that stamp; one block
+// further is refused as outside the window.
+func TestAdmitLocalTakesABindStampedAtTheNextBlock(t *testing.T) {
+	rich := admitSender(t, 1_000_000_000)
+	bind := func(height int64) transactionsDefinition.Transaction {
+		tx := admitTx(rich.addr, common.RecoveryBindAddress, 0, height, 1)
+		tx.TxData.OptData = transactionsDefinition.BuildRecoveryBindOptData(admitAddr(9), [32]byte{1}, [32]byte{2})
+		tx.GasUsage = tx.GasUsageEstimate()
+		_ = tx.CalcHashAndSet()
+		return rich.signed(t, tx)
+	}
+	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{bind(common.GetHeight() + 2)}); err == nil || !strings.Contains(err.Error(), "height") {
+		t.Fatalf("a bind stamped two blocks ahead was answered %v", err)
+	}
+	if err := AdmitLocalTransactions([]transactionsDefinition.Transaction{bind(common.GetHeight() + 1)}); err != nil {
+		t.Fatalf("a bind stamped at the next block was refused: %v", err)
+	}
+}
