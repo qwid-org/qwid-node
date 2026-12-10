@@ -20,11 +20,18 @@ import (
 // identity, chosen as the pool keeps it (transactionsDefinition.RevealPreferred,
 // the oldest bind first) - and fill the rest by price.
 //
-// Producer POLICY only: no validity rule changes, so a block ordering or
-// omitting reveals otherwise stays valid, and the head start holds only while
-// honest producers make the blocks. A consensus "oldest bind wins" rule would
-// not help: bind tags are public in the mempool, so an attacker could pre-bind
-// a copied tag and hold the older bind.
+// The lane is producer POLICY: a block ordering or omitting reveals otherwise
+// stays valid. Since the bind epoch (KEYS-12, consensus) it no longer decides
+// the copier's race for a commitment reveal: a bind made after S could be
+// public lies outside its epoch's window (common.RecoveryBindWindowBlocks),
+// so the copier's reveal is invalid on every node, never-apply here and in
+// the pool (transactionsDefinition.ErrRevealBindOutsideEpoch). That narrows
+// the class, it does not close it: address reveals, a minority-branch reveal,
+// a lockout renewed at each epoch end and the other cases CLAUDE.md lists
+// still rest on this policy. A consensus "oldest bind wins" rule would not
+// help: bind tags are public in the mempool, so an attacker could pre-bind a
+// copied tag and hold the older bind - the window instead admits only binds
+// made before S could be public.
 
 // MaxRevealsPerBlock bounds the reveals a producer places ahead of the
 // priced transactions.

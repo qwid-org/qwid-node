@@ -705,7 +705,16 @@ recovery secret never leave the machine running the web UI.
        go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1>
 
 3. **Wait** at least 360 blocks (about one hour) after the bind is included
-   in a block.
+   in a block. The bind must also lie in your commitment's **bind window**:
+   the first bind for your commitment in force opens a window of 231 blocks
+   (about 38 minutes), and only a bind included inside it can be revealed.
+   A bind outside it - a window opened earlier and since closed to new binds,
+   or a bind made while your commitment was still maturing - can never be
+   revealed: every node refuses the reveal, and your secret stays private.
+   Bind again once that window has run its course (231 + 120,960 blocks,
+   about 14 days after it opened); a bind of exactly the same content keeps
+   the block it was first included in, so the new bind must name another new
+   key or next commitment.
 
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:
@@ -755,10 +764,17 @@ password. Someone who copies your revealed secret from the network cannot
 redirect the recovery to a key of theirs: your bind names your new key and
 next commitment, and a reveal counts only with a bind of exactly its own
 content. They can bind their own content beside yours - binds are kept per
-account, secret and content, not "first one wins" - but theirs is 360 blocks
-from usable, and nodes prefer the reveal with the older bind, so your reveal
-goes first as long as you send it once your bind has matured and keep the
-tool running.
+account, secret and content, not "first one wins" - but a bind made after
+your secret became public lies outside your bind window (your reveal is
+possible 360 blocks after your bind at the earliest, the window closes 231
+blocks after it opened, and a node never rewinds more than 128 blocks), so
+every node refuses their reveal. This narrows the race, it does not close it:
+someone who has seen your bind's tag can open the next window when a window
+has run its course, at a moment you are offline, so your new bind misses it
+and you wait another two weeks; an address reveal (Case 3) still relies on
+nodes preferring the reveal with the older bind; the known limits of the bind
+epoch in CLAUDE.md list the other cases. Send your reveal once your bind has
+matured and keep the tool running.
 
 ### Restoring a wallet from its phrase
 
@@ -774,8 +790,9 @@ identity.
 
 ### Who can attach a key to your account
 
-**Your recovery commitment.** The commitment is `C = H(S)`, where the
-one-time secret `S` is derived from your phrase and your address. `S` is never
+**Your recovery commitment.** The commitment is `C = H(tag(S))`, a hash of
+the tag your bind carries, where the one-time secret `S` is derived from your
+phrase and your address. `S` is never
 stored anywhere: it is recomputed from the phrase when needed, and only the
 hash `C` is on chain. A recovery reveals `S` once, and the same transaction
 sets your next commitment, made from the next secret.
