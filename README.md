@@ -187,8 +187,8 @@ Copy env file and change accordingly.
 
 Edit ~/.qwid/.env
 
-    DELEGATED_ACCOUNT= any larger rather than 5 but less than 255
-    REWARD_PERCENTAGE= any value 0 <= x <= 500    500 ==> means 50% reward to operator
+    DELEGATED_ACCOUNT= the delegated account this node produces for, an integer in 1..255 (1 for the genesis node); the node refuses to start otherwise
+    REWARD_PERCENTAGE= an integer 0 <= x <= 500    500 ==> means 50% reward to operator; the node refuses to start otherwise
     NODE_IP= your external IP
     WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer.
     HEIGHT_OF_NETWORK= sync target while the local chain is below it. Set it at or above the true network height: a value that is too low lets the node declare itself synced early and fork

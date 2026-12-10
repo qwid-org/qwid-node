@@ -498,6 +498,21 @@ func GetNodeSignPrimary(height int64) bool {
 	return true
 }
 
+// operatorEnv reads the node's DELEGATED_ACCOUNT (1..255) and
+// REWARD_PERCENTAGE (0..500, 500 = 50%) from .env, range-checked before the
+// int16 cast (HOSTSUPPLY-11): 65,736 wrapped to 200 and -1 was accepted.
+func operatorEnv(da, rp string) (int16, int16, error) {
+	d, err := strconv.Atoi(da)
+	if err != nil || d < 1 || d > 255 {
+		return 0, 0, fmt.Errorf("DELEGATED_ACCOUNT in ~/.qwid/.env must be an integer in 1..255, got %q", da)
+	}
+	r, err := strconv.Atoi(rp)
+	if err != nil || r < 0 || r > 500 {
+		return 0, 0, fmt.Errorf("REWARD_PERCENTAGE in ~/.qwid/.env must be an integer in 0..500 (500 = 50%%), got %q", rp)
+	}
+	return int16(d), int16(r), nil
+}
+
 func GetDelegatedAccount() Address {
 	return delegatedAccount
 }
@@ -529,21 +544,12 @@ func init() {
 	if err != nil {
 		logger.GetLogger().Fatal("Error loading .env file", err)
 	}
-	da, err := strconv.Atoi(os.Getenv("DELEGATED_ACCOUNT"))
+	da, rp, err := operatorEnv(os.Getenv("DELEGATED_ACCOUNT"), os.Getenv("REWARD_PERCENTAGE"))
 	if err != nil {
-		logger.GetLogger().Fatal("Error getting DELEGATED_ACCOUNT")
+		logger.GetLogger().Fatal(err)
 	}
-	delegatedAccount = GetDelegatedAccountAddress(int16(da))
-
-	//DefaultPercentageReward int16 = 500 // 50 %
-	v, err := strconv.Atoi(os.Getenv("REWARD_PERCENTAGE"))
-	if err != nil {
-		logger.GetLogger().Fatal("Error getting REWARD_PERCENTAGE")
-	}
-	rewardPercentage = int16(v)
-	if rewardPercentage > 500 {
-		logger.GetLogger().Fatal("reward for operational account has to be less than 50%")
-	}
+	delegatedAccount = GetDelegatedAccountAddress(da)
+	rewardPercentage = rp
 	ch, err := strconv.Atoi(os.Getenv("HEIGHT_OF_NETWORK"))
 	if err != nil {
 		logger.GetLogger().Panicln("Warning no declaration of HEIGHT_OF_NETWORK")

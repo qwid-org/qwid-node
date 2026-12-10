@@ -1023,7 +1023,7 @@ size rules (`nonceShapeError`, `oracleProofBudgetError`, GENESIS-04).
 
 Runtime config in `~/.qwid/.env`:
 ```
-DELEGATED_ACCOUNT=1          # Staking account (1-254, use 1 for genesis node)
+DELEGATED_ACCOUNT=1          # Staking account (1-255, use 1 for genesis node; checked at start with REWARD_PERCENTAGE 0-500)
 REWARD_PERCENTAGE=200        # Operator reward (0-500, where 500=50%)
 NODE_IP=<your_external_ip>
 WHITELIST_IP=<optional_ip>   # IP to EXEMPT from banning/rate-limiting (never banned)
