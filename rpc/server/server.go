@@ -12,6 +12,7 @@ import (
 	"net/rpc"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -133,16 +134,59 @@ func serveRPCConn(c *limitedCodec, ip string) {
 	srv.ServeCodec(c)
 }
 
-func ListenRPC() {
-	// NP-C4: bind the wallet-node RPC to loopback by default so unauthenticated
-	// operations (e.g. TRAN) are not exposed to the network. Operators who
-	// deliberately run the wallet on a separate host can override the bind host
-	// via RPC_BIND_ADDRESS (understanding the exposure).
-	bindHost := os.Getenv("RPC_BIND_ADDRESS")
-	if bindHost == "" {
-		bindHost = "127.0.0.1"
+// rpcBindHost is the RPC listener's host: RPC_BIND_ADDRESS, loopback by
+// default (NP-C4), so unauthenticated operations (e.g. TRAN) are not exposed.
+func rpcBindHost() string {
+	if h := os.Getenv("RPC_BIND_ADDRESS"); h != "" {
+		return h
 	}
-	var address = bindHost + ":" + strconv.Itoa(tcpip.Ports[tcpip.RPCTopic])
+	return "127.0.0.1"
+}
+
+// rpcAllowedIPs reads RPC_ALLOWED_IPS (comma-separated): the non-loopback
+// sources served (LEDGER-07).
+func rpcAllowedIPs() map[string]bool {
+	m := map[string]bool{}
+	for _, s := range strings.Split(os.Getenv("RPC_ALLOWED_IPS"), ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			m[ip.String()] = true
+		} else {
+			logger.GetLogger().Printf("WARNING: RPC_ALLOWED_IPS entry %q is not an IP address; ignored", s)
+		}
+	}
+	return m
+}
+
+// acceptRPC judges a new connection's source before it takes a slot
+// (LEDGER-07: loopback, or an address RPC_ALLOWED_IPS lists), then admits
+// and serves it.
+func acceptRPC(conn net.Conn, allowed map[string]bool) {
+	remoteIP := extractRemoteIP(conn.RemoteAddr().String())
+	if ip := net.ParseIP(remoteIP); ip == nil || !(ip.IsLoopback() || allowed[ip.String()]) {
+		logger.GetLogger().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
+		conn.Close()
+		return
+	}
+	// NP-H6, HOSTSUPPLY-04: bound concurrent RPC connections.
+	cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout})
+	if !admitRPCConn(cc, time.Now()) {
+		logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
+		conn.Close()
+		return
+	}
+	go serveRPCConn(cc, remoteIP)
+}
+
+func ListenRPC() {
+	bindHost := rpcBindHost()
+	allowed := rpcAllowedIPs()
+	if ip := net.ParseIP(bindHost); (ip == nil || !ip.IsLoopback()) && bindHost != "localhost" && len(allowed) == 0 {
+		logger.GetLogger().Printf("WARNING: RPC_BIND_ADDRESS=%s is not loopback and RPC_ALLOWED_IPS is empty: only local connections are served", bindHost)
+	}
+	var address = net.JoinHostPort(bindHost, strconv.Itoa(tcpip.Ports[tcpip.RPCTopic]))
 	// GENESIS-06 remainder (stage 3B): signed requests from before this second
 	// are refused, so a request captured before a restart cannot be replayed
 	// against the memory-only replay cache after it.
@@ -159,15 +203,7 @@ func ListenRPC() {
 			logger.GetLogger().Printf("RPC accept error: %v", err)
 			continue
 		}
-		// NP-H6, HOSTSUPPLY-04: bound concurrent RPC connections.
-		cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout})
-		if !admitRPCConn(cc, time.Now()) {
-			logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
-			conn.Close()
-			continue
-		}
-		remoteIP := extractRemoteIP(conn.RemoteAddr().String())
-		go serveRPCConn(cc, remoteIP)
+		acceptRPC(conn, allowed)
 	}
 }
 
