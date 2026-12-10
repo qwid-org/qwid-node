@@ -329,6 +329,9 @@ func OnMessage(addr [4]byte, m []byte) {
 					return
 				}
 				if refusal != nil {
+					// CheckBaseBlock bound BlockHash to the block: only now
+					// may it name the candidate to drop.
+					discardLiveCandidate(newBlock.BlockHash)
 					refuseLiveBlock(addr, source, newBlock, lastBlock, refusal)
 					return
 				}
@@ -378,8 +381,11 @@ func OnMessage(addr [4]byte, m []byte) {
 // bad header signature always (ruling R16); a producer or lottery refusal
 // only when the block commits to our state root (liveRefusalRoot, ruling
 // R15). Called under BlockMutex.
+//
+// It does not drop the live candidate: before CheckBaseBlock the block's
+// BlockHash is the sender's claim, which could name another block's
+// candidate.
 func refuseLiveBlock(addr, source [4]byte, newBlock, lastBlock blocks.Block, refusal error) {
-	transactionServices.DiscardLiveCandidate(newBlock.BlockHash)
 	if errors.Is(refusal, blocks.ErrLiveHeaderSignature) {
 		// The header signature, checked first against the key registry as
 		// of the parent - the same blocks as our tip, not staking state:
@@ -435,9 +441,13 @@ func liveRefusalRoot(newBlock blocks.Block) (rootErr, fault error) {
 	return rootErr, nil
 }
 
-// checkLiveBase is the live handler's blocks.CheckBaseBlock; a variable only
-// so a test can count the calls.
-var checkLiveBase = blocks.CheckBaseBlock
+// checkLiveBase and discardLiveCandidate are the live handler's
+// blocks.CheckBaseBlock and transactionServices.DiscardLiveCandidate;
+// variables only so a test can count the calls.
+var (
+	checkLiveBase        = blocks.CheckBaseBlock
+	discardLiveCandidate = transactionServices.DiscardLiveCandidate
+)
 
 // verifyLiveStateRoot is liveRefusalRoot's root step (blocks.CheckParentStateRoot);
 // a variable only so a test can count the root computations.

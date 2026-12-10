@@ -2,7 +2,12 @@ package nonceServices
 
 // Run 4's TestResearchR4LiveRefusalWritesNoDump (lane r4-consensus,
 // research_r4_consensus_forgery_cost_test.go), kept passing under fix plan 03
-// (R2-NETWORK-02): the live refusal writes no state dump.
+// (R2-NETWORK-02): the live refusal writes no state dump. Since that fix it
+// cannot fail: the fixture's VerifyStateRoot at h+1 and the call at h+7 raise
+// the process's highest dumped height, so nothing at h+1 is dumped again (its
+// "guard removed" line, logged only, shows no file either). The live path
+// writes none by construction (CheckParentStateRoot, no diagnostics); the
+// dump rule itself is tested in blocks/fixplan03_mismatch_dump_test.go.
 
 import (
 	"os"

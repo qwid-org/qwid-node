@@ -150,3 +150,33 @@ func TestLiveGarbageHeaderRefusedWithoutPanic(t *testing.T) {
 		})
 	}
 }
+
+// TestForgedBlockHashDropsNoLiveCandidate: before CheckBaseBlock a block's
+// BlockHash is only the sender's claim. A stake-less key's block refused by
+// the producer facts, carrying another block's hash, must not drop that
+// block's live candidate (its st expectations).
+func TestForgedBlockHashDropsNoLiveCandidate(t *testing.T) {
+	c, charges := wiredNode(t)
+	h := c.Tip.GetHeader().Height
+	candidate := common.Hash{0xCA, 0xFE}
+	for _, otherRoot := range []bool{true, false} {
+		bl := forgedLiveBlock(t, c, otherKeyAsOperator, otherRoot)
+		bl.BlockHash = candidate
+		var dropped []common.Hash
+		saved := discardLiveCandidate
+		discardLiveCandidate = func(hash common.Hash) { dropped = append(dropped, hash); saved(hash) }
+		n := countLive(t)
+		before := *charges
+		clear(refusalCooldown)
+		OnMessage(faultPeer, services.GenerateBlockMessage(bl).GetBytes())
+		discardLiveCandidate = saved
+		if len(dropped) != 0 {
+			t.Errorf("other root %v: a refused block naming hash %x dropped live candidate(s) %x", otherRoot, candidate[:2], dropped)
+		}
+		want := 0
+		if !otherRoot {
+			want = 1
+		}
+		requireRefused(t, h, n, *charges-before, want)
+	}
+}
