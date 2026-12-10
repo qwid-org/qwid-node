@@ -136,26 +136,51 @@ func isAllowedOrigin(origin string) bool {
 }
 
 // isSameOriginRequest implements the WH-C4 CSRF defense: for state-changing
-// requests, the Origin (or Referer) must match the request Host or a configured
-// allowed origin. Browsers always send Origin on cross-origin-capable methods, so
-// this blocks cross-site POSTs without requiring a token round-trip in the SPA.
+// requests, the Origin (or the Referer's origin) must be the site's own origin
+// (ownOrigin) or a configured allowed origin. Browsers always send Origin on
+// cross-origin-capable methods, so this blocks cross-site POSTs without
+// requiring a token round-trip in the SPA. WEB-09: scheme and host are
+// compared, so a plain-HTTP page of the same host does not pass.
 func isSameOriginRequest(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
-		origin = r.Header.Get("Referer")
+		ref := r.Header.Get("Referer")
+		if ref == "" {
+			// Cannot verify provenance of a state-changing request -> reject.
+			return false
+		}
+		u, err := url.Parse(ref)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		origin = u.Scheme + "://" + u.Host
 	}
-	if origin == "" {
-		// Cannot verify provenance of a state-changing request -> reject.
-		return false
+	return origin == ownOrigin(r) || isAllowedOrigin(origin)
+}
+
+// ownOrigin is the site's origin: WEBSITE_PUBLIC_URL's when it is set,
+// otherwise the scheme this request arrived on - https only on a TLS
+// connection to this process, so behind a TLS proxy without the variable a
+// state-changing request is refused (fails closed) - and its Host.
+func ownOrigin(r *http.Request) string {
+	if o := PublicOrigin(); o != "" {
+		return o
 	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
 	}
-	if u.Host == r.Host {
-		return true
+	return scheme + "://" + r.Host
+}
+
+// PublicOrigin is the origin (scheme://host) of WEBSITE_PUBLIC_URL, "" when it
+// is unset or not an http(s) URL with a host.
+func PublicOrigin() string {
+	u, err := url.Parse(publicURLFunc())
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
 	}
-	return isAllowedOrigin(u.Scheme + "://" + u.Host)
+	return u.Scheme + "://" + strings.ToLower(u.Host)
 }
 
 func isSafeMethod(m string) bool {

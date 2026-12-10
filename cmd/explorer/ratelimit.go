@@ -46,6 +46,10 @@ const (
 	defaultContactLimit  = 5
 	defaultContactWindow = 10 * time.Minute
 
+	// Every source together: accepted contact mails per hour (WEB-08).
+	contactSiteLimit  = 60
+	contactSiteWindow = time.Hour
+
 	// Upper bound on tracked clients, so the limiter itself cannot be made to
 	// exhaust memory by spraying requests from forged or botnet addresses.
 	maxTrackedClients = 50000
@@ -57,10 +61,11 @@ type bucket struct {
 }
 
 type rateLimiter struct {
-	mu      sync.Mutex
-	limit   int
-	window  time.Duration
-	buckets map[string]*bucket
+	mu         sync.Mutex
+	limit      int
+	window     time.Duration
+	buckets    map[string]*bucket
+	failClosed bool
 }
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {
@@ -73,31 +78,41 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 
 // allow records a request from ip and reports whether it is within the limit.
 func (rl *rateLimiter) allow(ip string) bool {
+	return rl.allowKeys([]string{ip}, []int{rl.limit})
+}
+
+// allowKeys charges every key at once when each is under its limit. A table
+// full of live windows serves a new key (fail open: the per-key ceilings on
+// the keys already tracked still hold, and nginx or the network layer is the
+// right place to answer a distributed flood of reads) unless the limiter
+// fails closed - the contact form's, where a request is a mail (WEB-08).
+func (rl *rateLimiter) allowKeys(keys []string, limits []int) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
 	now := time.Now()
-	b, ok := rl.buckets[ip]
-	if !ok || now.Sub(b.start) >= rl.window {
-		if !ok && len(rl.buckets) >= maxTrackedClients {
-			rl.sweepLocked(now)
-			if len(rl.buckets) >= maxTrackedClients {
-				// Still full of live entries: this is a genuine flood from
-				// many addresses. Serve the request rather than locking out
-				// the whole internet — the per-IP ceiling on the addresses
-				// already tracked still holds, and nginx or the network layer
-				// is the right place to answer a distributed flood.
-				return true
-			}
+	newKeys := 0
+	for i, k := range keys {
+		b, ok := rl.buckets[k]
+		if !ok {
+			newKeys++
+		} else if now.Sub(b.start) < rl.window && b.count >= limits[i] {
+			return false
 		}
-		rl.buckets[ip] = &bucket{count: 1, start: now}
-		return true
 	}
-
-	if b.count >= rl.limit {
-		return false
+	if newKeys > 0 && len(rl.buckets)+newKeys > maxTrackedClients {
+		rl.sweepLocked(now)
+		if len(rl.buckets)+newKeys > maxTrackedClients {
+			return !rl.failClosed
+		}
 	}
-	b.count++
+	for _, k := range keys {
+		if b, ok := rl.buckets[k]; ok && now.Sub(b.start) < rl.window {
+			b.count++
+		} else {
+			rl.buckets[k] = &bucket{count: 1, start: now}
+		}
+	}
 	return true
 }
 
@@ -189,6 +204,8 @@ func rateLimit(next http.Handler) http.Handler {
 	apiLimiter := newRateLimiter(envLimit("RATE_LIMIT_API", defaultAPILimit), time.Minute)
 	staticLimiter := newRateLimiter(envLimit("RATE_LIMIT_STATIC", defaultStaticLimit), time.Minute)
 	contactLimiter := newRateLimiter(envLimit("RATE_LIMIT_CONTACT", defaultContactLimit), defaultContactWindow)
+	contactLimiter.failClosed = true
+	contactSite := newRateLimiter(contactSiteLimit, contactSiteWindow)
 
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
@@ -197,6 +214,7 @@ func rateLimit(next http.Handler) http.Handler {
 			apiLimiter.sweep()
 			staticLimiter.sweep()
 			contactLimiter.sweep()
+			contactSite.sweep()
 		}
 	}()
 
@@ -205,26 +223,40 @@ func rateLimit(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			limiter = apiLimiter
 		}
+		ip := clientIP(r)
+		key := ip
+		allowed := true
 		// Only the POST is charged to the contact budget. The CORS preflight
 		// that precedes it is not an email, and counting it would halve a
-		// legitimate visitor's allowance.
+		// legitimate visitor's allowance. WEB-08: per source as the website
+		// keys it (an IPv4 address; an IPv6 /64, and its /48 at four times
+		// the limit), then the whole site.
 		if r.URL.Path == "/api/contact" && r.Method == http.MethodPost {
-			limiter = contactLimiter
+			keys := clientip.Keys(ip)
+			limits := []int{contactLimiter.limit, 4 * contactLimiter.limit}[:len(keys)]
+			limiter, key = contactLimiter, keys[0]
+			allowed = contactLimiter.allowKeys(keys, limits)
+			if allowed && !contactSite.allow("site") {
+				limiter, key, allowed = contactSite, "site", false
+			}
+		} else {
+			allowed = limiter.allow(ip)
 		}
-
-		ip := clientIP(r)
-		if !limiter.allow(ip) {
-			w.Header().Set("Retry-After", strconv.Itoa(limiter.retryAfter(ip)))
+		if !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(limiter.retryAfter(key)))
 			// A throttled request never reaches corsMiddleware, so the
 			// cross-origin headers it would have set must be repeated here.
 			// Without them a rate-limited caller on qwid.org sees an opaque
 			// CORS failure instead of the 429 explaining what happened.
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+			setCORS(w, r)
 			// Written as JSON because /api/* is the path that realistically
 			// trips this, and its callers parse JSON.
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
+			if r.URL.Path == "/api/contact" {
+				w.Write([]byte(`{"error":"Too many messages right now. Try again later, or write to support@qwid.org directly."}`))
+				return
+			}
 			w.Write([]byte(`{"error":"Too many requests"}`))
 			return
 		}

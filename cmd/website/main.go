@@ -221,6 +221,9 @@ func main() {
 	// TLS at a reverse proxy and set BIND_ADDRESS=127.0.0.1 so plaintext HTTP is
 	// never exposed directly on the network.
 	bindHost := os.Getenv("BIND_ADDRESS")
+	if handlers.PublicOrigin() == "" && !loopbackBind(bindHost) {
+		fmt.Printf("WARNING: WEBSITE_PUBLIC_URL is not set and the website listens on %q: behind a TLS proxy every form POST is refused as cross-origin (WEB-09); set WEBSITE_PUBLIC_URL to the site's public https URL\n", bindHost+":"+port)
+	}
 	server := &http.Server{
 		Addr:    bindHost + ":" + port,
 		Handler: mux,
@@ -263,6 +266,9 @@ func main() {
 func staticSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		if strings.HasPrefix(handlers.PublicOrigin(), "https://") {
+			h.Set("Strict-Transport-Security", "max-age=31536000") // LEDGER-11
+		}
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; "+
 				"script-src 'self' 'unsafe-inline'; "+
@@ -279,6 +285,15 @@ func staticSecurityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// loopbackBind reports whether the listener's host is a loopback address.
+func loopbackBind(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // startMode is how the website runs (stage 3E section 6).

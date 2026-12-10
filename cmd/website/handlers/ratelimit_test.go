@@ -19,7 +19,7 @@ const limitTestHost = "wallet.example.test"
 func limitPost(h http.HandlerFunc, path, body, ip string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("POST", "http://"+limitTestHost+path, strings.NewReader(body))
 	r.Host = limitTestHost
-	r.Header.Set("Origin", "http://"+limitTestHost)
+	r.Header.Set("Origin", ownOrigin(r)) // the site's own page (WEBSITE_PUBLIC_URL's origin when a test sets it)
 	r.Header.Set("Content-Type", "application/json")
 	r.RemoteAddr = ip + ":40000"
 	w := httptest.NewRecorder()
