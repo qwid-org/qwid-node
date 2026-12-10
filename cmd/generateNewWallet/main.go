@@ -206,6 +206,8 @@ func main() {
 	defer wallet.ZeroBytes(mnemonic)
 
 	w.SetPassword(string(password))
+	wallet.ZeroBytes(password) // CRYPTOIMPL-09: the wallet keeps its own copy
+	defer w.Wipe()             // and its keys, password and seed go at exit
 	w.Iv = wallet.GenerateNewIv()
 
 	// A derivation failure here must stop everything: the operator has already

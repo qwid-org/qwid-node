@@ -69,7 +69,7 @@ func main() {
 			sigName, sigName2 = s1, s2
 		}
 	}
-	wallet.InitActiveWallet(0, string(password), sigName, sigName2)
+	wallet.InitActiveWallet(0, password, sigName, sigName2) // zeroes password
 	MainWallet = wallet.GetActiveWallet()
 
 	var wg sync.WaitGroup

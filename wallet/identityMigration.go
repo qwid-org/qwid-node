@@ -399,7 +399,9 @@ func CompleteIdentityKeys(walletDir string, walletNumber uint8, password, sigNam
 		w.setArchivedAccount(name, acc)
 		return nil
 	}
-	return loadWalletFromStruct(&w, walletFile, walletDir, password, sigName, sigName2, fill)
+	p := []byte(password)
+	defer ZeroBytes(p)
+	return loadWalletFromStruct(&w, walletFile, walletDir, p, sigName, sigName2, fill)
 }
 
 // Notice is the one-time message about the move, for the operator.

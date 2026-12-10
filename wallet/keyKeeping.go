@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 )
@@ -51,7 +52,7 @@ func (w *Wallet) ArchivedAccount(sigName string, primary bool) (Account, error) 
 	if !ok || len(acc.EncryptedSecretKey) == 0 {
 		return Account{}, fmt.Errorf("the wallet's key archive holds no %s key", sigName)
 	}
-	ds, err := w.decrypt(acc.EncryptedSecretKey)
+	ds, err := w.decryptSecretKey(acc.EncryptedSecretKey, sigName)
 	if err != nil {
 		return Account{}, fmt.Errorf("the archived %s key does not open with this password: %w", sigName, err)
 	}
@@ -60,19 +61,118 @@ func (w *Wallet) ArchivedAccount(sigName string, primary bool) (Account, error) 
 		ZeroBytes(ds)
 		return Account{}, fmt.Errorf("the archived %s key is not a %s key: %w", sigName, sigName, err)
 	}
-	if n := signer.Details().LengthSecretKey; len(ds) > n {
-		ds = ds[:n]
-		signer.Clean()
-		if err := signer.Init(sigName, ds); err != nil {
-			return Account{}, err
-		}
-	}
 	if err := acc.secretKey.Init(ds, acc.Address, primary); err != nil {
 		signer.Clean()
 		return Account{}, err
 	}
 	acc.signer = signer
 	return acc, nil
+}
+
+// decryptSecretKey opens a secret-key blob of the wallet file for scheme
+// sigName (CRYPTOIMPL-07, LEDGER-23): every secret-key load from a file goes
+// through it. A plaintext shorter than the scheme's secret key is a damaged
+// (or edited) file - an error, never a slice past its end; a longer one is
+// cut to the key, as the load always did.
+func (w *Wallet) decryptSecretKey(blob []byte, sigName string) ([]byte, error) {
+	ds, err := w.decrypt(blob)
+	if err != nil {
+		return nil, err
+	}
+	var s oqs.Signature
+	if err := s.Init(sigName, nil); err != nil {
+		ZeroBytes(ds)
+		return nil, err
+	}
+	n := s.Details().LengthSecretKey
+	s.Clean()
+	if len(ds) < n {
+		ZeroBytes(ds)
+		return nil, fmt.Errorf("wallet file damaged: its %s secret key has %d bytes, not %d", sigName, len(ds), n)
+	}
+	ZeroBytes(ds[n:])
+	return ds[:n:n], nil
+}
+
+// heldKeyMessage is what checkHeldKeys signs; never sent anywhere.
+var heldKeyMessage = []byte("QWID wallet file key check")
+
+// keyMakesItsOwnFile: acc's address is its public key's id, and its secret
+// key signs what its public key verifies (raw liboqs, no pause or slot
+// rules: a paused scheme's key is still the wallet's).
+func keyMakesItsOwnFile(acc Account, sigName string, primary bool) error {
+	if id, err := common.PubKeyToAddress(acc.PublicKey.GetBytes(), primary); err != nil || id.ByteValue != acc.Address.ByteValue {
+		return fmt.Errorf("its %s key's address %s is not the id of its public key", sigName, acc.Address.GetHex())
+	}
+	sig, err := acc.signer.Sign(heldKeyMessage)
+	if err != nil {
+		return fmt.Errorf("its %s key does not sign: %w", sigName, err)
+	}
+	var v oqs.Signature
+	if err := v.Init(sigName, nil); err != nil {
+		return err
+	}
+	ok, _ := v.Verify(heldKeyMessage, sig, acc.PublicKey.GetBytes())
+	v.Clean()
+	if !ok {
+		return fmt.Errorf("its %s secret key does not belong to the public key %s the file shows", sigName, common.HexPrefix(acc.PublicKey.GetHex(), 16))
+	}
+	return nil
+}
+
+// checkHeldKeys (CRYPTOIMPL-08): every live key makes its own file entry,
+// and each identity key is a live or archived key that does. The address
+// and public keys of a wallet file are plain JSON beside the ciphertexts:
+// without this, a file rewritten with another identity's public side loads
+// under the right password and presents that identity as its own. live1 is
+// whether Account1 was unlocked (it may not be while the primary is paused).
+func (w *Wallet) checkHeldKeys(live1 bool) error {
+	refuse := func(err error) error {
+		return fmt.Errorf("wallet %d: %v; the file was edited or damaged - restore it from a backup or its recovery phrase", w.WalletNumber, err)
+	}
+	type held struct {
+		acc     Account
+		name    string
+		primary bool
+	}
+	var live []held
+	if live1 {
+		live = append(live, held{w.Account1, w.SigName, true})
+	}
+	live = append(live, held{w.Account2, w.SigName2, false})
+	for _, h := range live {
+		if err := keyMakesItsOwnFile(h.acc, h.name, h.primary); err != nil {
+			return refuse(err)
+		}
+	}
+	for i, id := range w.IdentityKeys {
+		if id.ByteValue == ([common.AddressLength]byte{}) {
+			continue // a legacy file before its migration; the live keys decide
+		}
+		found := false
+		for _, h := range live {
+			found = found || h.acc.Address.ByteValue == id.ByteValue
+		}
+		for name, a := range w.Accounts {
+			if found {
+				break
+			}
+			if a.Address.ByteValue != id.ByteValue {
+				continue
+			}
+			acc, err := w.ArchivedAccount(name, i == 0)
+			if err != nil {
+				continue
+			}
+			found = keyMakesItsOwnFile(acc, name, i == 0) == nil
+			acc.signer.Clean()
+			acc.secretKey.Cleanse()
+		}
+		if !found {
+			return refuse(fmt.Errorf("it holds no key of its identity key %s", id.GetHex()))
+		}
+	}
+	return nil
 }
 
 // fileKeys is what a wallet file holds that must never be dropped silently:

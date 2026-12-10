@@ -45,6 +45,7 @@ func algorithmPtr(randomArray *C.uint8_t, bytesToRead C.size_t) {
 	// the pointer one past the allocation after the last byte, which checkptr
 	// (-race) rejects and the GC rules leave undefined.
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(randomArray)), n), result)
+	clear(result) // CRYPTOIMPL-09: the bytes may become key material
 }
 
 /**************** END Callbacks ****************/
