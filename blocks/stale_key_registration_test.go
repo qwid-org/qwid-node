@@ -246,3 +246,131 @@ func TestRegistrationPastTheKeyLimitIsHeldThenDropped(t *testing.T) {
 		t.Fatal("a registration past the key limit stayed pooled")
 	}
 }
+
+// TestWitnessedSecondOpeningLeavesThePool is lane r4-keys'
+// TestResearchR4KeysWitnessedOpeningWithTheOpenedKeyIsNotDead (R4-KEYS-02):
+// two openings of one identity with the same key, the second carrying the
+// partner's witness. Once the first applies the second never verifies again
+// (a witness is valid only on an opening); it is dead, leaves the pool after
+// the block and stays out of the next candidate.
+func TestWitnessedSecondOpeningLeavesThePool(t *testing.T) {
+	o := newOpeningIdentity(t)
+	first := o.opening(t, o.k1, true, o.k2.addr, nil, 1)
+	second := o.partnerOpening(t, true, 2) // k1 again, witnessed by k2
+	if !verifyWith(first, false, false) || !verifyWith(second, false, false) {
+		t.Fatal("setup: each opening alone must verify")
+	}
+	h := common.GetHeight()
+	applyAt(t, first, h+1)
+	poolIt(t, second)
+	if verifyWith(second, false, false) {
+		t.Fatal("setup: the witnessed opening still verifies after the first applied")
+	}
+	if transactionsDefinition.KeyRegistrationDead(second, h+1, false, false) == nil {
+		t.Fatal("a witnessed opening of an opened identity is not reported dead")
+	}
+	afterBlockPoolCleanup(h + 1)
+	if pooledNow(second) {
+		t.Fatal("the post-block cleanup left the dead witnessed opening in the pool")
+	}
+	poolIt(t, second)
+	if kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{second}, h+2); len(kept) != 0 {
+		t.Fatal("the candidate carries a witnessed opening that can no longer verify")
+	}
+}
+
+// TestKeyRegistrationDeadAgreesWithVerify (R4-KEYS-02 parity): for opening
+// shapes before and after the identity opens, KeyRegistrationDead reports
+// dead exactly where Verify refuses at that tip (every refusal here is for
+// good).
+func TestKeyRegistrationDeadAgreesWithVerify(t *testing.T) {
+	o := newOpeningIdentity(t)
+	shapes := func(nonce int64) map[string]transactionsDefinition.Transaction {
+		return map[string]transactionsDefinition.Transaction{
+			"opening with k1":            o.opening(t, o.k1, true, o.k2.addr, nil, nonce),
+			"opening with k2":            o.opening(t, o.k2, false, o.k1.addr, nil, nonce+1),
+			"k1 opening witnessed by k2": o.partnerOpening(t, true, nonce+2),
+			"k2 opening witnessed by k1": o.partnerOpening(t, false, nonce+3),
+		}
+	}
+	check := func(when string, h int64, txs map[string]transactionsDefinition.Transaction) {
+		t.Helper()
+		for name, tx := range txs {
+			verifies := verifyWith(tx, false, false)
+			dead := transactionsDefinition.KeyRegistrationDead(tx, h, false, false)
+			if verifies == (dead != nil) {
+				t.Errorf("%s, %s: Verify %v, dead %v", when, name, verifies, dead)
+			}
+		}
+	}
+	h := common.GetHeight()
+	check("unopened", h, shapes(10))
+	applyAt(t, o.opening(t, o.k1, true, o.k2.addr, nil, 1), h+1)
+	check("opened with k1", h+1, shapes(20))
+}
+
+// witnessedOpening is an opening of o enclosing signer (slot primary),
+// naming partnerID, whose witness is pub ‖ sig with sig made by witness over
+// the partner message of the transaction (flag = the witness slot byte).
+func witnessedOpening(t *testing.T, o openingIdentity, signer stageBKey, primary bool, partnerID common.Address,
+	pub []byte, witness stageBKey, flag byte, nonce int64) transactionsDefinition.Transaction {
+	t.Helper()
+	tx := o.opening(t, signer, primary, partnerID, nil, nonce)
+	msg, err := transactionsDefinition.OpeningPartnerMessage(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := witness.s.Sign(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.TxData.OptData = transactionsDefinition.OpeningPartnerData(partnerID.GetBytes(), pub, append([]byte{flag}, raw...))
+	signIn(t, &tx, signer, primary)
+	return tx
+}
+
+// TestPartnerWitnessForgeriesRefused (lane r4-keys, kept as the control of
+// R4-KEYS-02): a forger of the PAUSED primary
+// holds the victim's primary key k1 and its own live secondary key kf; it
+// does not hold the victim's secondary k2. Every witness it can make is
+// refused; the owner's genuine one is accepted. Bypass attempt for R3-KEYS-02.
+func TestPartnerWitnessForgeriesRefused(t *testing.T) {
+	o := newOpeningIdentity(t)
+	kf := secondaryKey(t)
+
+	genuine := o.partnerOpening(t, true, 1)
+	if !verifyWith(genuine, true, false) {
+		t.Fatal("control: the owner's paused-primary opening with k2's witness was refused")
+	}
+	// The genuine witness moved to an otherwise identical opening with another
+	// nonce (and so another hash), re-signed by k1 (the forger holds k1).
+	moved := o.opening(t, o.k1, true, o.k2.addr, nil, 7)
+	moved.TxData.OptData = append([]byte(nil), genuine.TxData.OptData...)
+	signIn(t, &moved, o.k1, true)
+
+	cases := []struct {
+		name string
+		tx   transactionsDefinition.Transaction
+	}{
+		{"bare paused opening, no witness", o.opening(t, o.k1, true, o.k2.addr, nil, 2)},
+		{"witness: forger's key and signature under the victim's partner id",
+			witnessedOpening(t, o, o.k1, true, o.k2.addr, kf.pub, kf, 1, 3)},
+		{"witness: victim's partner key, forger's signature",
+			witnessedOpening(t, o, o.k1, true, o.k2.addr, o.k2.pub, kf, 1, 4)},
+		{"witness: forger's own key named as the partner",
+			witnessedOpening(t, o, o.k1, true, kf.addr, kf.pub, kf, 1, 5)},
+		{"witness: the paused key witnessing itself in the primary slot",
+			witnessedOpening(t, o, o.k1, true, o.k2.addr, o.k1.pub, o.k1, 0, 6)},
+		{"genuine witness moved to another nonce", moved},
+	}
+	for _, c := range cases {
+		ok := verifyWith(c.tx, true, false)
+		t.Logf("%-70s verifies with the primary paused: %v", c.name, ok)
+		if ok {
+			t.Errorf("BYPASS (R3-KEYS-02): %s opens the victim's address", c.name)
+		}
+	}
+	// The same witness by a live key over an opening by a live key still
+	// stands with nothing paused (the wallet builds it only for a paused key).
+	t.Logf("live opening with witness verifies with nothing paused: %v", verifyWith(genuine, false, false))
+}

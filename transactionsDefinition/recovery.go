@@ -30,6 +30,13 @@ func (tx *Transaction) IsCommitmentRegistration() bool {
 	return tx.verifyCommitmentShape() == nil
 }
 
+// carriesPartnerWitness says whether tx is a commitment registration carrying
+// the partner's witness after P and C: valid only as an opening (Verify), so
+// dead once its identity is opened (KeyRegistrationDead, R4-KEYS-02).
+func (tx *Transaction) carriesPartnerWitness() bool {
+	return tx.IsCommitmentRegistration() && len(tx.TxData.OptData) > 2*common.AddressLength
+}
+
 // verifyCommitmentShape: a transaction to the commitment address is a
 // commitment registration and nothing else.
 func (tx *Transaction) verifyCommitmentShape() error {

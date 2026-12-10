@@ -227,7 +227,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// does, the later one is dead and leaves the pool (KeyRegistrationDead,
 	// here and in the post-block cleanup), except the sender's own
 	// commitment registration with the key, which applies later as a
-	// commitment change.
+	// commitment change - unless it carries the partner's witness, which
+	// only an opening may (R4-KEYS-02): then it is dead too.
 	registering := map[[common.AddressLength]byte]common.Address{}
 	openedWith := map[[common.AddressLength]byte][common.AddressLength]byte{}
 	// What the kept transactions commit from each sender

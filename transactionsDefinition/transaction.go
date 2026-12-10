@@ -904,7 +904,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// signature is the enclosed key's own. A paused key also needs
 		// the live partner to sign the same opening.
 		opening := tx.IsCommitmentRegistration() && IdentityUnopened(senderAddr, asOf)
-		hasProof := tx.IsCommitmentRegistration() && len(tx.TxData.OptData) > 2*common.AddressLength
+		hasProof := tx.carriesPartnerWitness()
 		if hasProof && (!opening || !tx.partnerProofValid(primary, sigName, sigName2, isPausedTmp, isPaused2Tmp)) {
 			return false
 		}
