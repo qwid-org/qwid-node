@@ -242,12 +242,15 @@ type BindLadder struct {
 	sentAt           int64
 }
 
-// SignBindLadder signs the bind at startPrice and each double up to maxPrice
-// and what balance pays for gas, all at height from.
+// SignBindLadder signs the bind at startPrice and each double up to maxPrice,
+// while balance pays the fees of all the copies together, all at height from.
 func SignBindLadder(identity, commit common.Address, key [32]byte, from, gas, startPrice, maxPrice, balance int64,
 	sign func(price, height int64) ([]byte, error)) (*BindLadder, error) {
 	l := &BindLadder{Identity: identity, Commit: commit, Key: key, From: from, Gas: gas}
-	for p := startPrice; gas > 0 && p > 0 && p <= maxPrice && p <= balance/gas; p *= 2 {
+	// The pool admits a copy only if the payer's balance pays it beside the
+	// copies already pooled (pending spend), so the fees are capped together.
+	for p, total := startPrice, int64(0); gas > 0 && p > 0 && p <= maxPrice && p <= (balance-total)/gas; p *= 2 {
+		total += p * gas
 		body, err := sign(p, from)
 		if err != nil {
 			l.Wipe()

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/recoveryplan"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -61,6 +62,8 @@ func startRecoveryNode(t *testing.T, c0 common.Address, tip int64) *recoveryNode
 					`"epochStart":1000,"windowEnd":%d,"nextEpochAt":%d,"inWindow":%v}`, exists, h, h+common.RecoveryBindDelayBlocks,
 					h+common.RecoveryBindExpiryBlocks, line[4+32:4+32+common.AddressLength], c0.GetBytes(), c0.GetBytes(),
 					end, end+common.RecoveryBindExpiryBlocks, exists && h >= 1000 && h < end))
+			case op == "ACCT" && len(line) == 4+common.AddressLength:
+				reply = account.Account{Address: [20]byte(line[4:]), Balance: 1 << 50}.ReplyBytes()
 			case op == "TRAN":
 				n.trans++
 				reply = []byte("transaction sent")
@@ -124,5 +127,45 @@ func TestWebUIRecoveryFollowsTheBindWindow(t *testing.T) {
 	rec = call(RecoveryReveal, "POST", "/api/recovery/reveal", "{}")
 	if rec.Code != 200 || node.sent() != 1 {
 		t.Fatalf("reveal for a bind inside its window: %d %s, sent %d", rec.Code, rec.Body.String(), node.sent())
+	}
+}
+
+// KEYS-12 point 3, the web UI: inside the window of the commitment's epoch the
+// Bind step signs the bind's copies, sends the first, keeps sending on
+// ?poll=1 and stops once the node shows the bind on chain.
+func TestWebUIBindSentUntilOnChain(t *testing.T) {
+	wl := newIdentityTestWallet(t, true)
+	useWallet(t, wl)
+	c0, err := wl.RecoveryCommitmentAddress(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := recoveryplan.Make(wl, wallet.RegisteredKeys{RecoveryCommit: c0}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := startRecoveryNode(t, c0, 1100)
+	t.Cleanup(clearRecoverySubmission)
+	body := fmt.Sprintf(`{"payerWallet":%d,"payerPassword":""}`, wl.WalletNumber)
+	rec := call(RecoveryBind, "POST", "/api/recovery/bind", body)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"pending":true`) || !strings.Contains(rec.Body.String(), "block 1230") || node.sent() != 1 {
+		t.Fatalf("bind inside the window: %d %s, sent %d", rec.Code, rec.Body.String(), node.sent())
+	}
+	rec = call(RecoveryBind, "POST", "/api/recovery/bind?poll=1", "{}")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"pending":true`) || node.sent() != 2 {
+		t.Fatalf("bind poll: %d %s, sent %d", rec.Code, rec.Body.String(), node.sent())
+	}
+	node.mu.Lock()
+	node.binds[first.BindKey] = 1101
+	node.mu.Unlock()
+	rec = call(RecoveryBind, "POST", "/api/recovery/bind?poll=1", "{}")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"pending":false`) || node.sent() != 2 {
+		t.Fatalf("bind on chain: %d %s, sent %d", rec.Code, rec.Body.String(), node.sent())
+	}
+	activeRecovery.Lock()
+	left := activeRecovery.bind
+	activeRecovery.Unlock()
+	if left != nil {
+		t.Fatal("the signed copies were kept after the bind was on chain")
 	}
 }

@@ -218,7 +218,7 @@ func TestBindLadder(t *testing.T) {
 	sign := func(price, height int64) ([]byte, error) { return []byte(fmt.Sprintf("bind%d@%d", price, height)), nil }
 	ladder := func(n *epochNode, from int64) *BindLadder {
 		t.Helper()
-		l, err := SignBindLadder(id, c, key, from, 1000, 10, common.MaxGasPrice, 1000*50, sign)
+		l, err := SignBindLadder(id, c, key, from, 1000, 10, common.MaxGasPrice, 1000*70, sign)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,6 +243,11 @@ func TestBindLadder(t *testing.T) {
 	l := ladder(n, 100)
 	if fmt.Sprint(l.Prices) != "[10 20 40]" {
 		t.Fatalf("prices %v", l.Prices)
+	}
+	// The pool counts the payer's pooled copies together (pending spend):
+	// every copy must still fit beside the cheaper ones already sent.
+	if short, err := SignBindLadder(id, c, key, 100, 1000, 10, common.MaxGasPrice, 1000*69, sign); err != nil || fmt.Sprint(short.Prices) != "[10 20]" {
+		t.Fatalf("a balance of 69 fees: prices %v, err %v; want [10 20], whose sum it pays", short.Prices, err)
 	}
 	poll(n, l, 100, true, false, "bind10@100")
 	poll(n, l, 102, true, false, "bind10@100")
