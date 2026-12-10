@@ -130,6 +130,45 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck $(cat ci-pkgs.txt)
 
+  secrets:
+    # HOSTSUPPLY-02: gitleaks over every pushed range (a pull request: its
+    # commits; a push: before..after; a manual run, or a push whose "before"
+    # is not in the history - a new branch, a force push: everything
+    # reachable). Pinned version, installed through the Go checksum database;
+    # the public test data is allowed in .gitleaks.toml. --redact keeps a
+    # finding's value out of the log.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Scan the pushed commits for secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          go install github.com/zricethezav/gitleaks/v8@v8.18.4
+          case "$EVENT" in
+            pull_request) range="$PR_BASE..$PR_HEAD" ;;
+            push)
+              if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                range="$BEFORE..$AFTER"
+              else
+                range="$AFTER"
+              fi ;;
+            *) range="$AFTER" ;;
+          esac
+          echo "scanning $range"
+          "$(go env GOPATH)/bin/gitleaks" detect --source . --log-opts="$range" --redact --no-banner --exit-code 1
+
   sale:
     runs-on: ubuntu-24.04
     defaults:

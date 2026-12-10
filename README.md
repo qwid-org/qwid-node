@@ -580,7 +580,11 @@ Continuous integration (`.github/workflows/ci.yml`) runs `go build`, `go vet`
 and `go test` on every push and pull request to `main` and `dev`. It builds
 RocksDB v10.4.2 (static) and liboqs 0.13.0 (shared) from source into a cached
 prefix, sets the matching `CGO_CFLAGS`/`CGO_LDFLAGS`/`PKG_CONFIG_PATH`, and
-excludes the Qt commands.
+excludes the Qt commands. It installs solc 0.8.24, so the test that compiles
+`smartContracts/contract.sol` runs there (under `CI` a missing solc fails it;
+locally it skips). A second job scans every pushed range of commits for
+secrets with gitleaks (`.gitleaks.toml`: the default rules, less the public
+test vectors).
 
 ## Key recovery after a signature-scheme change
 

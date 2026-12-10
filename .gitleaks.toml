@@ -1,0 +1,14 @@
+# Secret scan of every push range in CI (HOSTSUPPLY-02): gitleaks' default
+# rules, less the public test data - known-answer vectors, genesis configs
+# and fixtures hold public keys and signatures, which the generic rule takes
+# for API keys.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "public keys, signatures and test vectors"
+paths = [
+  '''(^|/)testdata/''',
+  '''^genesis/config/''',
+  '''^docs/chain-tag-vectors\.md$''',
+]
