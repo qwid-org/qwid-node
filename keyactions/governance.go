@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"math/rand"
 	"strconv"
 	"strings"
 
@@ -142,8 +141,8 @@ func PolicyRefusal(delay int64, number int, signers [][common.AddressLength]byte
 
 // PolicyCancel is the hashed, unsigned transaction that cancels sender's
 // pending policy (transactionsDefinition.IsPolicyCancel), for a block after
-// height.
-func PolicyCancel(sender common.Address, height int64) (transactionsDefinition.Transaction, error) {
+// height, at gas price price (0: DefaultGasPrice).
+func PolicyCancel(sender common.Address, height, price int64) (transactionsDefinition.Transaction, error) {
 	tx := transactionsDefinition.Transaction{
 		TxData: transactionsDefinition.TxData{
 			Recipient: sender,
@@ -155,7 +154,7 @@ func PolicyCancel(sender common.Address, height int64) (transactionsDefinition.T
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       common.RandomNonce(),
 		},
-		GasPrice: int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice: priceOrDefault(price),
 		Height:   height,
 	}
 	tx.GasUsage = tx.GasUsageEstimate()

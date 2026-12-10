@@ -62,6 +62,8 @@ type keyNode struct {
 	vals []byte // VALS answer, "Timeout" when nil
 	tran []transactionsDefinition.Transaction
 	ops  []string
+	// tranReply, when set, answers every TRAN and records nothing.
+	tranReply []byte
 }
 
 func startKeyNode(t *testing.T, puba string) *keyNode {
@@ -119,6 +121,13 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 					}
 					n.mu.Unlock()
 				case "TRAN":
+					n.mu.Lock()
+					override := n.tranReply
+					n.mu.Unlock()
+					if override != nil {
+						reply = override
+						break
+					}
 					reply = []byte("transaction rejected: undecodable")
 					if ok, amsg := message.CheckValidMessage(line[4:]); ok {
 						if tm, ok := amsg.(message.TransactionsMessage); ok {

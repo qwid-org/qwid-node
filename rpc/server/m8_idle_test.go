@@ -2,15 +2,13 @@ package serverrpc
 
 import (
 	"net"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // AUD-M8: an idle connection is closed after the read deadline and its slot freed.
 func TestIdleConnectionIsClosedAndSlotFreed(t *testing.T) {
-	atomic.StoreInt64(&rpcConnCount, 0)
-	defer atomic.StoreInt64(&rpcConnCount, 0)
+	emptyRPCTable(t)
 	saved := rpcReadIdleTimeout
 	rpcReadIdleTimeout = 150 * time.Millisecond
 	defer func() { rpcReadIdleTimeout = saved }()
@@ -25,11 +23,12 @@ func TestIdleConnectionIsClosedAndSlotFreed(t *testing.T) {
 		if err != nil {
 			return
 		}
-		if !tryAcquireRPCSlot() {
+		cc := newLimitedCodec(&idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout})
+		if !admitRPCConn(cc, time.Now()) {
 			c.Close()
 			return
 		}
-		serveRPCConn(c, "127.0.0.1")
+		serveRPCConn(cc, "127.0.0.1")
 	}()
 
 	cl, err := net.Dial("tcp", ln.Addr().String())
@@ -39,10 +38,10 @@ func TestIdleConnectionIsClosedAndSlotFreed(t *testing.T) {
 	defer cl.Close()
 
 	deadline := time.Now().Add(3 * time.Second)
-	for atomic.LoadInt64(&rpcConnCount) != 1 && time.Now().Before(deadline) {
+	for rpcSlotsInUse() != 1 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if atomic.LoadInt64(&rpcConnCount) != 1 {
+	if rpcSlotsInUse() != 1 {
 		t.Fatal("slot was never taken")
 	}
 	// The client sends nothing; the server must drop it and free the slot.
@@ -53,10 +52,10 @@ func TestIdleConnectionIsClosedAndSlotFreed(t *testing.T) {
 		t.Fatal("server did not close the idle connection in time")
 	}
 	deadline = time.Now().Add(3 * time.Second)
-	for atomic.LoadInt64(&rpcConnCount) != 0 && time.Now().Before(deadline) {
+	for rpcSlotsInUse() != 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if c := atomic.LoadInt64(&rpcConnCount); c != 0 {
+	if c := rpcSlotsInUse(); c != 0 {
 		t.Fatalf("slot not freed after idle close: %d", c)
 	}
 }

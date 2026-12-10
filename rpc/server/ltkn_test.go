@@ -12,11 +12,9 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
-// Stage 2D, Task 6: LTKN lists the token records (persisted and in the open
-// overlay) with their registration height, from a cached snapshot rebuilt at
-// most once per state change (block persisted, rewind, discard, token
-// registered) - never one database read per token per call under the
-// exclusive StateMutex.
+// LTKN answers one token or a page of tokens from the records of the last
+// persist point (R4-STATE-02); the token-registration height and the
+// byte-exact name and symbol travel with it (stage 2D, Task 6).
 
 func ltknToken(b byte) common.Address {
 	a := common.Address{}
@@ -48,22 +46,44 @@ func ltknHex(b byte) string {
 	return hex.EncodeToString(a.GetBytes())
 }
 
+// callLTKN asks for the first page of 256 tokens.
 func callLTKN(t *testing.T) []byte {
 	t.Helper()
 	var reply []byte
-	handleLTKN(nil, &reply)
+	handleLTKN([]byte{'P', 1, 0}, &reply)
 	return reply
+}
+
+func ltknCount(t *testing.T, reply []byte) int {
+	t.Helper()
+	if len(reply) == 0 {
+		return 0
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(reply, &m); err != nil {
+		t.Fatalf("reply %q: %v", reply, err)
+	}
+	return len(m)
 }
 
 func TestLTKNShape(t *testing.T) {
 	ltknState(t)
+	if n := ltknCount(t, callLTKN(t)); n != 1 {
+		t.Fatalf("%d tokens listed before the overlay token's persist point, want 1", n)
+	}
+	blocks.StateMutex.Lock()
+	err := blocks.State.Persist(2, nil, nil)
+	blocks.StateMutex.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	reply := callLTKN(t)
 	var got map[string]map[string]any
 	if err := json.Unmarshal(reply, &got); err != nil {
 		t.Fatalf("reply %q: %v", reply, err)
 	}
 	if len(got) != 2 {
-		t.Fatalf("%d tokens listed, want 2 (one persisted, one in the overlay): %s", len(got), reply)
+		t.Fatalf("%d tokens listed, want 2: %s", len(got), reply)
 	}
 	for _, k := range []string{"name", "symbols", "name_b64", "symbols_b64", "decimals", "reg_height"} {
 		for addr, fields := range got {
@@ -73,76 +93,71 @@ func TestLTKNShape(t *testing.T) {
 		}
 	}
 	two := got[ltknHex(2)]
-	if two == nil || two["reg_height"] != float64(2) || two["decimals"] != float64(6) {
-		t.Fatalf("the overlay token: %v", two)
+	if two == nil || two["reg_height"] != float64(2) || two["decimals"] != float64(6) || two["name_b64"] != "VHf/bw==" {
+		t.Fatalf("token 2: %v", two)
 	}
 	if one := got[ltknHex(1)]; one == nil || one["reg_height"] != float64(1) {
-		t.Fatalf("the persisted token: %v", one)
-	}
-	if d, err := transactionsDefinition.TokenDecimalsFromLTKN(reply, ltknToken(2)); err != nil || d != 6 {
-		t.Fatalf("TokenDecimalsFromLTKN: %d, %v", d, err)
+		t.Fatalf("token 1: %v", one)
 	}
 	if again := callLTKN(t); !bytes.Equal(again, reply) {
 		t.Fatal("two calls on one state differ")
 	}
+	// One token: the same entry alone; an unknown one: nil.
+	var single []byte
+	tok := ltknToken(2)
+	handleLTKN(tok.GetBytes(), &single)
+	if d, err := transactionsDefinition.TokenDecimalsFromLTKN(single, tok); err != nil || d != 6 || ltknCount(t, single) != 1 {
+		t.Fatalf("single lookup %q: %d, %v", single, d, err)
+	}
+	single = nil
+	unknown := ltknToken(99)
+	handleLTKN(unknown.GetBytes(), &single)
+	if single != nil {
+		t.Fatalf("unknown token answered %q", single)
+	}
+	// Pages: one token a page, the cursor moves past the last address.
+	var page []byte
+	handleLTKN([]byte{'P', 0, 1}, &page)
+	if ltknCount(t, page) != 1 || !bytes.Contains(page, []byte(ltknHex(1))) {
+		t.Fatalf("first page of 1: %s", page)
+	}
+	one := ltknToken(1)
+	page = nil
+	handleLTKN(append([]byte{'P', 0, 1}, one.GetBytes()...), &page)
+	if ltknCount(t, page) != 1 || !bytes.Contains(page, []byte(ltknHex(2))) {
+		t.Fatalf("page after token 1: %s", page)
+	}
+	page = nil
+	handleLTKN(append([]byte{'P', 0, 1}, tok.GetBytes()...), &page)
+	if page != nil {
+		t.Fatalf("page after the last token: %s", page)
+	}
+	// The wallets' walk reads both.
+	walked, err := transactionsDefinition.WalkLTKN(func(p []byte) []byte {
+		var r []byte
+		handleLTKN(p, &r)
+		return r
+	})
+	if err != nil || !bytes.Equal(walked, reply) {
+		t.Fatalf("walk %s, %v; want %s", walked, err, reply)
+	}
 }
 
-// TestLTKNCache: N calls on one state rebuild once; a persisted block, a
-// rewind and a discard each cause exactly one more; the bytes are stable.
-func TestLTKNCache(t *testing.T) {
+// TestLTKNRefusesOtherShapes: an empty request (the old full list) and a
+// page outside 1..256 are answered with the usage text.
+func TestLTKNRefusesOtherShapes(t *testing.T) {
 	ltknState(t)
-	rebuilds := func() int64 { return ltknRebuilds.Load() }
-	step := func(name string, change func(), wantTokens int) []byte {
-		t.Helper()
-		if change != nil {
-			blocks.StateMutex.Lock()
-			change()
-			blocks.StateMutex.Unlock()
+	for _, req := range [][]byte{nil, {}, make([]byte, 19), make([]byte, 21), {'P', 0, 0}, {'P', 1, 1}, {'P', 0}, append([]byte{'P', 0, 1}, make([]byte, 19)...), {'Q', 0, 1}} {
+		var reply []byte
+		handleLTKN(req, &reply)
+		if string(reply) != ltknUsage {
+			t.Fatalf("request %x answered %q", req, reply)
 		}
-		before := rebuilds()
-		var first []byte
-		for i := 0; i < 5; i++ {
-			r := callLTKN(t)
-			if i == 0 {
-				first = r
-			} else if !bytes.Equal(r, first) {
-				t.Fatalf("%s: call %d differs", name, i)
-			}
-		}
-		if n := rebuilds() - before; n != 1 {
-			t.Fatalf("%s: %d rebuilds for 5 calls, want 1", name, n)
-		}
-		var m map[string]json.RawMessage
-		if len(first) > 0 {
-			if err := json.Unmarshal(first, &m); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if len(m) != wantTokens {
-			t.Fatalf("%s: %d tokens, want %d", name, len(m), wantTokens)
-		}
-		return first
-	}
-	must := func(err error) {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	base := step("first", func() { _ = blocks.State.Discard() }, 1) // drops the overlay token
-	step("token registered", func() { must(blocks.State.RegisterNewToken(ltknToken(2), "Two", "TWO", 6, 2)) }, 2)
-	step("block persisted", func() { must(blocks.State.Persist(2, nil, nil)) }, 2)
-	step("rewind", func() {
-		if _, _, _, err := blocks.State.PrepareRewind(1); err != nil {
-			t.Fatal(err)
-		}
-		must(blocks.State.CommitRewind(1, nil))
-	}, 1)
-	if again := step("discard", func() { must(blocks.State.Discard()) }, 1); !bytes.Equal(again, base) {
-		t.Fatalf("equal state, different bytes:\n%s\n%s", again, base)
 	}
 }
 
-// TestLTKNConcurrent: concurrent calls and state changes do not race.
+// TestLTKNConcurrent: pages read while tokens are registered and persisted
+// do not race, and list every persisted token at the end.
 func TestLTKNConcurrent(t *testing.T) {
 	ltknState(t)
 	var wg sync.WaitGroup
@@ -151,9 +166,7 @@ func TestLTKNConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 50; i++ {
-				var reply []byte
-				handleLTKN(nil, &reply)
-				if len(reply) == 0 {
+				if len(callLTKN(t)) == 0 {
 					t.Error("empty reply")
 					return
 				}
@@ -165,7 +178,10 @@ func TestLTKNConcurrent(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 50; i++ {
 			blocks.StateMutex.Lock()
-			err := blocks.State.RegisterNewToken(ltknToken(byte(10+i)), "T", "T", 0, 2)
+			err := blocks.State.RegisterNewToken(ltknToken(byte(10+i)), "T", "T", 0, int64(2+i))
+			if err == nil {
+				err = blocks.State.Persist(int64(2+i), nil, nil)
+			}
 			blocks.StateMutex.Unlock()
 			if err != nil {
 				t.Error(err)
@@ -174,7 +190,7 @@ func TestLTKNConcurrent(t *testing.T) {
 		}
 	}()
 	wg.Wait()
-	if got := callLTKN(t); bytes.Count(got, []byte("reg_height")) != 52 {
-		t.Fatalf("after the writer: %d tokens", bytes.Count(got, []byte("reg_height")))
+	if n := ltknCount(t, callLTKN(t)); n != 52 {
+		t.Fatalf("after the writer: %d tokens, want 52", n)
 	}
 }

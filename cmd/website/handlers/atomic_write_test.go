@@ -115,18 +115,18 @@ func TestVerificationsTakeSaveFailure(t *testing.T) {
 	if err := InitEmailVerifications(dir); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := Verifications.issue("u", "u@example.com", "g")
+	tok, err := Verifications.issue(tokenConfirm, "u", "u@example.com", "g")
 	if err != nil {
 		t.Fatal(err)
 	}
 	atomicBeforeRename = func() error { return errors.New("io") }
-	_, ok, err := Verifications.take(tok)
+	_, ok, err := Verifications.takeToken(tokenConfirm, tok)
 	atomicBeforeRename = nil
 	if err == nil || ok {
 		t.Fatalf("take must fail on save error: ok=%v err=%v", ok, err)
 	}
 	// The token was not consumed, so a retry works.
-	if p, ok, err := Verifications.take(tok); !ok || err != nil || p.Username != "u" {
+	if p, ok, err := Verifications.takeToken(tokenConfirm, tok); !ok || err != nil || p.Username != "u" {
 		t.Fatalf("retry: %v %v", ok, err)
 	}
 	// Reload: old file loadable.

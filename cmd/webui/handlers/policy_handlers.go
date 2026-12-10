@@ -28,6 +28,10 @@ func CancelPendingPolicy(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
+	price, quote, ok := bodyGasPrice(w, r)
+	if !ok {
+		return
+	}
 	if !chainTagReady(w) {
 		return
 	}
@@ -52,7 +56,7 @@ func CancelPendingPolicy(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Failed to get network stats", http.StatusInternalServerError)
 		return
 	}
-	tx, err := keyactions.PolicyCancel(wl.MainAddress, st.Height)
+	tx, err := keyactions.PolicyCancel(wl.MainAddress, st.Height, price)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -61,6 +65,10 @@ func CancelPendingPolicy(w http.ResponseWriter, r *http.Request) {
 	signPrimary := !common.IsPaused()
 	if refusal := sendRefusal(wl, &tx, signPrimary); refusal != "" {
 		jsonError(w, refusal, http.StatusBadRequest)
+		return
+	}
+	if quote {
+		jsonResponse(w, keyactions.Quote(tx))
 		return
 	}
 	if err := tx.SignTx(wl, signPrimary); err != nil {
@@ -73,7 +81,7 @@ func CancelPendingPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 	jsonResponse(w, map[string]string{

@@ -122,7 +122,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 			Hash:      common.Hash{},
 			Signature: common.Signature{},
 			Height:    0,
-			GasPrice:  int64(rand.Intn(0x0000000f)),
+			GasPrice:  keyactions.DefaultGasPrice,
 			GasUsage:  0,
 		}
 		clientrpc.InRPC <- SignMessage([]byte("STAT"))

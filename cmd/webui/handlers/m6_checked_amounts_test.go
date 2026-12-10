@@ -56,6 +56,10 @@ func TestTradeDexRefusesBadAmounts(t *testing.T) {
 		"limit negative":    `"amount":1,"limit":-1`,
 		"amount negative":   `"amount":-5,"limit":0`,
 		"amount huge":       `"amount":1e12`,
+		"amount letters":    `"amount":"abc"`,
+		"amount empty":      `"amount":""`,
+		"amount exponent":   `"amount":"1e3"`,
+		"limit letters":     `"amount":"1","limit":"x"`,
 	}
 	for name, body := range cases {
 		req := httptest.NewRequest("POST", "/api/dex/trade",

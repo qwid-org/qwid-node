@@ -136,7 +136,7 @@ func broadcastTransactionsMsgInLoop() {
 		}
 
 		sentAnything := false
-		txs := transactionsPool.PoolsTx.PeekTransactions(int(common.MaxTransactionsPerBlock), 0)
+		txs := relayCandidates(transactionsPool.PoolsTx)
 		pruneSeen(seen, txs)                       // NP-H10: drop mined/expired entries
 		newTxs := selectNewTransactions(txs, seen) // NP-H10: send only the delta
 		if len(newTxs) > 0 {
@@ -212,19 +212,24 @@ func broadcastTransactionsMsgInLoop() {
 	}
 }
 
-func SendTransactionMsg(ip [4]byte, topic [2]byte) bool {
-	isync := common.IsSyncing.Load()
-	if isync == true {
-		return true
+// relayCandidates is what the relay loop offers its peers: every pooled
+// recovery reveal first, the oldest bind first, then the best-paying
+// MaxTransactionsPerBlock entries not among them (fix plan 02, R4-KEYS-01
+// gap 5, review F3). A reveal below the best-paying entries left the node it
+// was sent to only with a block, and a receiver's verification budget
+// (GossipVerifyBudget) drops a frame's tail, so the reveals go in front.
+func relayCandidates(p *transactionsPool.TransactionPool) []transactionsDefinition.Transaction {
+	txs := p.PeekRecoveryReveals()
+	first := make(map[common.Hash]bool, len(txs))
+	for _, tx := range txs {
+		first[tx.Hash] = true
 	}
-	txs := transactionsPool.PoolsTx.PeekTransactions(int(common.MaxTransactionsPerBlock), 0)
-	for _, n := range GenerateTransactionMsgs(txs, []byte("tx"), topic) {
-		if !Send(ip, n.GetBytes()) {
-			logger.GetLogger().Println("could not send standard transaction")
-			return false
+	for _, tx := range p.PeekTransactions(int(common.MaxTransactionsPerBlock), 0) {
+		if !first[tx.Hash] {
+			txs = append(txs, tx)
 		}
 	}
-	return true
+	return txs
 }
 
 func SendGT(ip [4]byte, txsHashes [][]byte, syncPre string) {

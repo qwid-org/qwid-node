@@ -1,0 +1,99 @@
+# Website runbook (`cmd/website`)
+
+Operating the multi-user public wallet website. Environment variables are listed in CLAUDE.md
+("Service/web env vars").
+
+## Starting it
+
+    go run cmd/website/main.go <node_ip> <port> <wallet_num>
+    go run cmd/website/main.go 127.0.0.1 9090 1
+
+- `<wallet_num>` is the paying wallet (welcome payments). Use a dedicated wallet, made with
+  `go run cmd/generateNewWallet/main.go` under its own number and funded with the faucet budget only.
+  It must not be the node's wallet (wallet 0, which produces and stakes) or the operator of any
+  delegated account: the website asks its node (`WALL`, `VALS`) at start and refuses to run
+  ("Refusing to start: wallet N is the node's own wallet ..." / "... an operator of delegated account
+  D ..."). A node that does not answer both also stops the start. The paying wallet stays in the node's
+  wallet directory (`~/.qwid/wallet/<n>/`): the node verifies the website's signed requests against its
+  local wallet files. The website first sends a request naming its wallet's address, which makes a node
+  that listed its wallets before this one was made list them again; if the start still stops with
+  `the node did not answer which wallet it runs (WALL: "Invalid signature")` while the node runs,
+  restart the node (wallet made after it started).
+- Welcome payments are signed at gas price `WELCOME_GAS_PRICE` (empty: 10; a whole number from 1
+  to 100000, anything else stops the start). Raise it when the node's pool is full of transactions
+  paying more: the paying wallet must then hold the welcome amount plus that larger fee.
+- The website listens on 127.0.0.1 and expects a TLS reverse proxy in front (`TRUST_PROXY=true`
+  there). Set `WEBSITE_PUBLIC_URL` to the site's public https URL, or have the proxy set
+  `X-Forwarded-Proto` and pass the public Host (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`
+  and `proxy_set_header Host $host;`): without either, every form POST (login, registration, sends)
+  is refused as cross-origin. To serve the network directly set `BIND_ADDRESS=0.0.0.0` and
+  `WEBSITE_PUBLIC_URL`. Start-up warns whenever `WEBSITE_PUBLIC_URL` is unset.
+
+## Files
+
+Under `~/.qwid/website/`:
+
+| File | What it is |
+|---|---|
+| `users.json` | the account registry (login name, password hash, wallet directory, address, email state) |
+| `users/<address>#g<unix>/wallet0.json` | one user's wallet file, encrypted with the user's password |
+| `email_verifications.json` | pending confirmation and release links (SHA-256 of each token) |
+| `faucet.json` | the lifetime welcome budget spent so far |
+| `device_key` | the trusted-device key (below) |
+
+Back up the whole directory. The wallet files are encrypted with their users' passwords; the server
+cannot open them and holds no recovery phrase for them.
+
+## Trusted-device cookies (`device_key`)
+
+A browser that logged in to an account successfully gets the `qwid_device` cookie (180 days, HttpOnly,
+SameSite=Strict). It is an HMAC of the account, the account's generation (its creation time) and the
+issue time under the 32 random bytes in
+`~/.qwid/website/device_key`, which the website makes at its first start (mode 0600). A login carrying
+a valid cookie for its account skips the per-source login limiter and the account-wide failure ceiling
+(50 failures per 15 minutes, which strangers can fill with wrong passwords) and has its own bounds: 5
+failures per 15 minutes per account and cookie, and 10 login attempts per cookie, 20 per account and 60
+per source address (IPv6: per /64, 240 per /48) in that window, successful ones included (each is
+charged before the password is checked).
+
+- **Revoke every cookie** (key leaked, server copied, or as routine): stop the website, delete
+  `device_key`, start it. A new key is made; every browser falls back to the untrusted limits until
+  its next successful login.
+- A `device_key` that is not exactly 32 bytes stops the start with a message saying to delete it.
+- There is no per-account revocation: a password change does not revoke the account's cookies. A
+  released unconfirmed sign-up's cookies are void for the account registered after it under the same
+  address (another generation). Cookies issued before this rule (version 1) are void: each browser
+  falls back to the untrusted limits until its next successful login.
+  A cookie only relaxes rate limits; it is no credential - every login still needs the password.
+
+## Recovering a website account
+
+Website accounts are created without a 24-word recovery phrase (the phrase would have to cross the
+network). The wallet file and its password are the backup. Each website wallet file also holds an
+encrypted file recovery root, from which the account's recovery commitment was derived when the account
+opened on chain; it opens only with the user's password.
+
+The website itself has no recovery flow: when a user's keys must be replaced (a signature scheme of the
+chain is broken) or the user wants the account outside the website, the user does it with the web UI
+or `recoverKey`, on a copy of their wallet file:
+
+1. Find the account in `users.json` (its login name, or its address) and note its wallet directory
+   `users/<address>#g<unix>`.
+2. Give the user a copy of `users/<address>#g<unix>/wallet0.json` over a channel you would trust with
+   the encrypted file (it is useless without the password, but it is the offline-guessing material).
+   Never ask for the password.
+3. On the user's machine, with its own node: place the file as wallet `<n>`, a number not used
+   there, as `~/.qwid/wallet/<n>/wallet<n>.json` (the file's own `wallet_number` does not matter; the
+   file is read and written back under `<n>`).
+4. Load it with the user's password: web UI "Load wallet" `<n>` (`go run cmd/webui/main.go`), or
+   `go run ./cmd/recoverKey prepare -wallet <n>`. The address shown must be the account's address in
+   `users.json`. The web UI's recovery page (bind, then reveal) and `recoverKey prepare|bind|reveal`
+   use the file recovery root as they would a phrase.
+5. Leave the website's own file untouched.
+
+Walk-through on a copy (2026-12-09, branch `fix/r4-web`): a wallet made as registration makes it
+(`EnableFileRecovery`, `GenerateIdentityAccounts`, `StoreJSON` in `users/alice@example.org#g1700000000`)
+was copied to `~/.qwid/wallet/7/wallet7.json` of another HOME and loaded with `wallet.LoadJSON(7, ...)`
+- what the web UI's "Load wallet" and `recoverKey -wallet 7` call: a wrong password was refused, the
+right one gave the same address and the same recovery commitment, the copy signed, and the website's
+file was unchanged.

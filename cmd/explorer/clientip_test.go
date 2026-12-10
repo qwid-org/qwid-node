@@ -18,6 +18,14 @@ func TestClientIPUsesProxyAppendedAddress(t *testing.T) {
 	if got := clientIP(r); got != "198.51.100.8" {
 		t.Fatalf("X-Real-IP from the proxy must win, got %q", got)
 	}
+	// WEB-03: a proxy that adds its own header line is read too.
+	two := httptest.NewRequest("GET", "/api/stats", nil)
+	two.RemoteAddr = "127.0.0.1:5555"
+	two.Header.Add("X-Forwarded-For", "192.0.2.66")
+	two.Header.Add("X-Forwarded-For", "198.51.100.7")
+	if got := clientIP(two); got != "198.51.100.7" {
+		t.Fatalf("WEB-03: clientIP = %q, want the proxy's line 198.51.100.7", got)
+	}
 	direct := httptest.NewRequest("GET", "/api/stats", nil)
 	direct.RemoteAddr = "203.0.113.5:4444"
 	direct.Header.Set("X-Forwarded-For", "1.2.3.4")

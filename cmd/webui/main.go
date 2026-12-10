@@ -142,7 +142,7 @@ func main() {
 
 	// Serve static files
 	staticFS, _ := fs.Sub(staticFiles, "static")
-	mux.Handle("/", http.FileServer(http.FS(staticFS)))
+	mux.Handle("/", staticSecurityHeaders(http.FileServer(http.FS(staticFS))))
 
 	fmt.Printf("\n===========================================\n")
 	fmt.Printf("  QWID Wallet Web UI\n")
@@ -182,78 +182,45 @@ func main() {
 	fmt.Println("Server stopped")
 }
 
-// isAllowedOrigin permits only loopback origins (this is a local wallet UI).
-// WH-C2: replaces the wildcard Access-Control-Allow-Origin, which let any
-// website issue authenticated-by-cookie/localhost requests and drain the wallet.
-func isAllowedOrigin(origin string) bool {
-	if origin == "" {
-		return false
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	host := u.Hostname()
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
-}
-
 // maxRequestBodyBytes bounds request bodies (WH-H9). 2 MiB covers JSON and the
 // 512 KB contract-compile payload.
 const maxRequestBodyBytes = 2 << 20
 
-// rejectCrossSite refuses requests that provably come from another web origin
-// (QWID-2026-28). The old middleware only WITHHELD CORS headers from foreign
-// origins, which stops a page from reading responses but not from SENDING
-// no-preflight requests — and the wallet-establishing endpoints need no
-// session, so a drive-by page could fire wallet/create blind, or a
-// DNS-rebound origin could talk to us with same-origin credentials. Origin
-// (and Referer as fallback) catches the drive-by; the Host check catches
-// rebinding, whose whole trick is a foreign hostname resolving here — a
-// browser always sends that hostname in Host.
-func rejectCrossSite(w http.ResponseWriter, r *http.Request) bool {
-	hostOnly := r.Host
-	if h, _, err := net.SplitHostPort(r.Host); err == nil {
-		hostOnly = h
+// sameOrigin is the web UI's one origin rule (WEB-07): the request names
+// this UI by a loopback name (127.0.0.1, ::1 or localhost - a DNS-rebound
+// name is another Host), and its Origin - or, without one, its Referer's
+// origin - is exactly "http://" + r.Host, port included, so a page another
+// local program serves on another port does not pass. GET, HEAD and OPTIONS
+// may carry neither header; every other method needs one.
+func sameOrigin(r *http.Request) bool {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
 	}
-	if hostOnly != "localhost" && hostOnly != "127.0.0.1" && hostOnly != "::1" {
-		if ip := net.ParseIP(hostOnly); ip == nil || !ip.IsLoopback() {
-			jsonError(w, "requests must address the wallet UI via localhost", http.StatusForbidden)
-			return true
-		}
+	if host != "127.0.0.1" && host != "::1" && host != "localhost" {
+		return false
 	}
-	src := r.Header.Get("Origin")
-	if src == "" {
-		src = r.Header.Get("Referer")
+	own := "http://" + r.Host
+	if o := r.Header.Get("Origin"); o != "" {
+		return o == own
 	}
-	if src != "" {
-		if u, err := url.Parse(src); err != nil || u.Hostname() == "" || !isLoopbackHost(u.Hostname()) {
-			jsonError(w, "cross-site requests to the wallet UI are refused", http.StatusForbidden)
-			return true
-		}
+	if ref := r.Header.Get("Referer"); ref != "" {
+		u, err := url.Parse(ref)
+		return err == nil && u.Scheme+"://"+u.Host == own
 	}
-	return false
+	return r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
 }
 
-func isLoopbackHost(h string) bool {
-	if h == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
-}
-
+// corsMiddleware refuses every request sameOrigin refuses (QWID-2026-28,
+// WEB-07) and sets no Access-Control-Allow-Origin: the UI's own page needs
+// none, and no other origin is served.
 func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if rejectCrossSite(w, r) {
+		if !sameOrigin(r) {
+			jsonError(w, "cross-site requests to the wallet UI are refused", http.StatusForbidden)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes) // WH-H9
-		if origin := r.Header.Get("Origin"); isAllowedOrigin(origin) {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
-		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		// WH-H5: basic hardening headers.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -265,6 +232,22 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// staticSecurityHeaders (LEDGER-11): the page may load only from this UI and
+// be framed by nobody. 'unsafe-inline' stays for the page's inline script,
+// style and on* handlers. Referrer-Policy same-origin, not no-referrer: under
+// no-referrer a browser sends "Origin: null" on the page's own POSTs, which
+// sameOrigin refuses.
+func staticSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func jsonResponse(w http.ResponseWriter, data interface{}) {

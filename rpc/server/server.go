@@ -12,6 +12,7 @@ import (
 	"net/rpc"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,19 +47,57 @@ func extractRemoteIP(addr string) string {
 	return host
 }
 
-var rpcConnCount int64 // NP-H6: current in-flight RPC connections
+// The RPC slot table (NP-H6, HOSTSUPPLY-04): at most
+// common.MaxConcurrentRPCConnections connections, keyed by their codec, with
+// the time each was accepted. A connection's slot is freed by identity, so an
+// evicted connection's own exit frees nothing.
+var (
+	rpcTableMu sync.Mutex
+	rpcTable   = map[*limitedCodec]time.Time{}
+)
 
-// tryAcquireRPCSlot atomically reserves a connection slot if under the cap,
-// returning true on success (a rejected acquire rolls the counter back). NP-H6.
-func tryAcquireRPCSlot() bool {
-	if atomic.AddInt64(&rpcConnCount, 1) > int64(common.MaxConcurrentRPCConnections) {
-		atomic.AddInt64(&rpcConnCount, -1)
-		return false
+// A connection at the cap may be evicted for a new one once it has no request
+// read or in flight and was never used within rpcEvictUnusedAfter of accept
+// (twice the client's 5 s probe) or has been idle rpcEvictIdleAfter since its
+// last reply (the client's own idleRedialAfter: no client sends on a
+// connection idle that long). Vars so tests need not wait.
+var (
+	rpcEvictUnusedAfter = 10 * time.Second
+	rpcEvictIdleAfter   = 5 * time.Minute
+)
+
+// admitRPCConn takes a slot for c. At the cap it evicts the longest-idle
+// evictable connection, handing its slot to c under the table lock;
+// with none evictable c is refused.
+func admitRPCConn(c *limitedCodec, now time.Time) bool {
+	rpcTableMu.Lock()
+	var victim *limitedCodec
+	if len(rpcTable) >= common.MaxConcurrentRPCConnections {
+		var since time.Time
+		for o, accepted := range rpcTable {
+			if t, ok := o.evictableSince(accepted, now); ok && (victim == nil || t.Before(since)) {
+				victim, since = o, t
+			}
+		}
+		if victim == nil {
+			rpcTableMu.Unlock()
+			return false
+		}
+		delete(rpcTable, victim)
+	}
+	rpcTable[c] = now
+	rpcTableMu.Unlock()
+	if victim != nil {
+		victim.conn.Close()
 	}
 	return true
 }
 
-func releaseRPCSlot() { atomic.AddInt64(&rpcConnCount, -1) }
+func releaseRPCSlot(c *limitedCodec) {
+	rpcTableMu.Lock()
+	delete(rpcTable, c)
+	rpcTableMu.Unlock()
+}
 
 // rpcReadIdleTimeout (AUD-M8): how long a connection may sit without sending a
 // byte before the server closes it and frees its slot. Idle clients would
@@ -66,36 +105,88 @@ func releaseRPCSlot() { atomic.AddInt64(&rpcConnCount, -1) }
 // client may connect long before it first calls. A var so tests need not wait.
 var rpcReadIdleTimeout = 10 * time.Minute
 
-// idleDeadlineConn arms a fresh read deadline before every Read.
+// idleDeadlineConn arms a read deadline before every Read: the request's
+// own deadline while one is being read (until, set by the codec; R4-RPC-02),
+// else a fresh idle deadline - a client trickling one request can no longer
+// re-arm it forever.
 type idleDeadlineConn struct {
 	net.Conn
-	idle time.Duration
+	idle  time.Duration
+	until atomic.Int64 // unix nanoseconds; 0: between requests
 }
 
-func (c idleDeadlineConn) Read(b []byte) (int, error) {
-	_ = c.Conn.SetReadDeadline(time.Now().Add(c.idle))
+func (c *idleDeadlineConn) Read(b []byte) (int, error) {
+	d := time.Now().Add(c.idle)
+	if u := c.until.Load(); u != 0 {
+		d = time.Unix(0, u)
+	}
+	_ = c.Conn.SetReadDeadline(d)
 	return c.Conn.Read(b)
 }
 
-// serveRPCConn serves one connection and always closes it and frees its slot.
-func serveRPCConn(c net.Conn, ip string) {
-	defer releaseRPCSlot()
+// serveRPCConn serves one admitted connection and always closes it and frees
+// its slot.
+func serveRPCConn(c *limitedCodec, ip string) {
+	defer releaseRPCSlot(c)
 	defer c.Close()
 	srv := rpc.NewServer()
 	srv.Register(&Listener{remoteIP: ip})
-	srv.ServeCodec(newLimitedCodec(idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout}))
+	srv.ServeCodec(c)
+}
+
+// rpcBindHost is the RPC listener's host: RPC_BIND_ADDRESS, loopback by
+// default (NP-C4), so unauthenticated operations (e.g. TRAN) are not exposed.
+func rpcBindHost() string {
+	if h := os.Getenv("RPC_BIND_ADDRESS"); h != "" {
+		return h
+	}
+	return "127.0.0.1"
+}
+
+// rpcAllowedIPs reads RPC_ALLOWED_IPS (comma-separated): the non-loopback
+// sources served (LEDGER-07).
+func rpcAllowedIPs() map[string]bool {
+	m := map[string]bool{}
+	for _, s := range strings.Split(os.Getenv("RPC_ALLOWED_IPS"), ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			m[ip.String()] = true
+		} else {
+			logger.GetLogger().Printf("WARNING: RPC_ALLOWED_IPS entry %q is not an IP address; ignored", s)
+		}
+	}
+	return m
+}
+
+// acceptRPC judges a new connection's source before it takes a slot
+// (LEDGER-07: loopback, or an address RPC_ALLOWED_IPS lists), then admits
+// and serves it.
+func acceptRPC(conn net.Conn, allowed map[string]bool) {
+	remoteIP := extractRemoteIP(conn.RemoteAddr().String())
+	if ip := net.ParseIP(remoteIP); ip == nil || !(ip.IsLoopback() || allowed[ip.String()]) {
+		logger.GetLogger().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
+		conn.Close()
+		return
+	}
+	// NP-H6, HOSTSUPPLY-04: bound concurrent RPC connections.
+	cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout})
+	if !admitRPCConn(cc, time.Now()) {
+		logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
+		conn.Close()
+		return
+	}
+	go serveRPCConn(cc, remoteIP)
 }
 
 func ListenRPC() {
-	// NP-C4: bind the wallet-node RPC to loopback by default so unauthenticated
-	// operations (e.g. TRAN) are not exposed to the network. Operators who
-	// deliberately run the wallet on a separate host can override the bind host
-	// via RPC_BIND_ADDRESS (understanding the exposure).
-	bindHost := os.Getenv("RPC_BIND_ADDRESS")
-	if bindHost == "" {
-		bindHost = "127.0.0.1"
+	bindHost := rpcBindHost()
+	allowed := rpcAllowedIPs()
+	if ip := net.ParseIP(bindHost); (ip == nil || !ip.IsLoopback()) && bindHost != "localhost" && len(allowed) == 0 {
+		logger.GetLogger().Printf("WARNING: RPC_BIND_ADDRESS=%s is not loopback and RPC_ALLOWED_IPS is empty: only local connections are served", bindHost)
 	}
-	var address = bindHost + ":" + strconv.Itoa(tcpip.Ports[tcpip.RPCTopic])
+	var address = net.JoinHostPort(bindHost, strconv.Itoa(tcpip.Ports[tcpip.RPCTopic]))
 	// GENESIS-06 remainder (stage 3B): signed requests from before this second
 	// are refused, so a request captured before a restart cannot be replayed
 	// against the memory-only replay cache after it.
@@ -112,14 +203,7 @@ func ListenRPC() {
 			logger.GetLogger().Printf("RPC accept error: %v", err)
 			continue
 		}
-		// NP-H6: bound concurrent RPC connections.
-		if !tryAcquireRPCSlot() {
-			logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
-			conn.Close()
-			continue
-		}
-		remoteIP := extractRemoteIP(conn.RemoteAddr().String())
-		go serveRPCConn(conn, remoteIP)
+		acceptRPC(conn, allowed)
 	}
 }
 
@@ -352,7 +436,7 @@ func everyLocalWalletKey(primary bool) [][]byte {
 }
 
 func (l *Listener) Send(lineBeg []byte, reply *[]byte) error {
-	if len(lineBeg) > maxRPCPayload {
+	if len(lineBeg) > int(common.MaxMsgSizeRPC) {
 		return errors.New("RPC request too large")
 	}
 	if len(lineBeg) < 4 {
@@ -494,6 +578,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleRBND(byt, reply)
 	case "HELO":
 		handleHELO(byt, reply)
+	case "BHAT":
+		handleBHAT(byt, reply)
 	case "VALS":
 		handleVALS(byt, reply)
 	default:
@@ -573,6 +659,33 @@ func handleCHTG(reply *[]byte) {
 	*reply = append([]byte(nil), tag[:]...)
 }
 
+// handleBHAT answers the hash of the block this node stores at a height
+// (payload: the height, 8 bytes little-endian, common.GetByteInt64): 32 bytes,
+// or a text - every text is longer than 32 bytes, so a 32-byte reply is a
+// hash (gap G2, the saleBot's final-node cross-check of plan 08).
+func handleBHAT(line []byte, reply *[]byte) {
+	if len(line) != 8 {
+		*reply = []byte("BHAT needs an 8-byte little-endian height")
+		return
+	}
+	h := common.GetInt64FromByte(line)
+	if database.MainDB == nil {
+		*reply = []byte("BHAT: the node has no block database open")
+		return
+	}
+	hash, found, err := database.MainDB.GetOptional(append(common.BlockByHeightDBPrefix[:], line...))
+	switch {
+	case err != nil:
+		*reply = []byte(fmt.Sprintf("BHAT: cannot read the block hash at height %d: %v", h, err))
+	case !found:
+		*reply = []byte(fmt.Sprintf("BHAT: no block is stored at height %d", h))
+	case len(hash) != common.HashLength:
+		*reply = []byte(fmt.Sprintf("BHAT: the block hash stored at height %d has %d bytes", h, len(hash)))
+	default:
+		*reply = append([]byte(nil), hash...)
+	}
+}
+
 func handleHELO(line []byte, reply *[]byte) {
 	if common.IsPaused() {
 		*reply = []byte("Hi1")
@@ -582,45 +695,17 @@ func handleHELO(line []byte, reply *[]byte) {
 	}
 }
 
-// miningStarted makes MINE idempotent (S7-06): InitNonceService starts the
-// nonce listeners, and a second Listen on their bound ports panicked the node.
-var miningStarted atomic.Bool
-
-func startMiningOnce(start func()) bool {
-	if !miningStarted.CompareAndSwap(false, true) {
-		return false
-	}
-	start()
-	return true
-}
-
+// handleMINE (HOSTSUPPLY-03): cmd/mining starts the nonce service at
+// start-up, so MINE starts nothing - starting it again bound the nonce ports
+// a second time and panicked the node. It only dials the nonce peer it is
+// given (four bytes, not all zero).
 func handleMINE(line []byte, reply *[]byte) {
-	ip := [4]byte{0, 0, 0, 0}
-	if len(line) == 4 {
+	if len(line) == 4 && !bytes.Equal(line, []byte{0, 0, 0, 0}) {
+		var ip [4]byte
 		copy(ip[:], line)
+		go nonceServices.StartSubscribingNonceMsg(ip)
 	}
-	firstDel := common.GetDelegatedAccountAddress(1)
-	if firstDel.GetHex() != common.GetDelegatedAccount().Hex() {
-		started := startMiningOnce(func() {
-			nonceServices.InitNonceService()
-			go nonceServices.StartSubscribingNonceMsgSelf()
-			// Stage 3B: no nonce-topic dial to tcpip.MyIP - the
-			// handshake refuses this node's own key there. The node's
-			// own blocks come back to it over the self-nonce link
-			// (services.BroadcastBlock, ruling R18).
-		})
-		if bytes.Equal(ip[:], []byte{0, 0, 0, 0}) == false {
-			go nonceServices.StartSubscribingNonceMsg(ip)
-		}
-		if !started {
-			*reply = []byte("Mining already running")
-			return
-		}
-		*reply = []byte("Mining initiated")
-	} else {
-		*reply = []byte("First delegated account just automatically mines")
-	}
-
+	*reply = []byte("mining runs from start-up")
 }
 
 // handleVOTE records the node's vote on a signature-scheme change.
@@ -711,70 +796,60 @@ func handleGTBL(byt []byte, reply *[]byte) {
 	}
 }
 
-// ltknCache is the LTKN reply built from the token records, with the
-// stateDB.TokenListGeneration it was built at (audit stage 2D, Task 5 review
-// M5): reading the registry takes one record read per token under the
-// EXCLUSIVE StateMutex, so a client polling LTKN would hold up block
-// application O(tokens) reads per call. The reply is rebuilt only when the
-// generation moved - a block persisted, a rewind, a discard, a token
-// registered (also in the open overlay of a sync batch) - and StateMutex is
-// held only while rebuilding. Concurrent callers wait on mu for one rebuild.
-var ltknCache struct {
-	mu    sync.Mutex
-	valid bool
-	gen   uint64
-	reply []byte // nil: no token registered (the reply is left as it is)
-}
+// ltknUsage answers an LTKN request of another shape.
+const ltknUsage = "LTKN needs a 20-byte token address or a page request ('P', limit 1-256, optional cursor)"
 
-// ltknRebuilds counts the rebuilds of the LTKN reply (tests).
-var ltknRebuilds atomic.Int64
-
+// handleLTKN answers one token (payload: its 20-byte address) or a page of
+// tokens ('P' ‖ uint16 BE limit 1..256 ‖ optional 20-byte cursor: the
+// tokens above the cursor, ascending) from the records of the last persist
+// point, read with neither BlockMutex nor StateMutex (R4-STATE-02). The
+// reply is a JSON object keyed by hex address (encoding/json sorts the
+// keys), or nil when nothing matches; a read fault is an error text.
 func handleLTKN(line []byte, reply *[]byte) {
-	ltknCache.mu.Lock()
-	defer ltknCache.mu.Unlock()
-	if !ltknCache.valid || ltknCache.gen != stateDB.TokenListGeneration() {
-		r, gen, err := buildLTKN()
+	var tokens []stateDB.AddrToken
+	switch {
+	case len(line) == 20:
+		t, found, err := blocks.PersistedToken(common.Address{ByteValue: [20]byte(line)})
 		if err != nil {
-			*reply = []byte(fmt.Sprint(err))
+			*reply = []byte(fmt.Sprintf("cannot read the token registry: %v", err))
 			return
 		}
-		ltknCache.valid, ltknCache.gen, ltknCache.reply = true, gen, r
-	}
-	if ltknCache.reply != nil {
-		*reply = append([]byte(nil), ltknCache.reply...)
-	}
-}
-
-// buildLTKN reads the token registry (records persisted and in the open
-// overlay) and encodes it: a JSON object keyed by the hex address, keys in
-// sorted order, so equal states give equal bytes. It returns the
-// generation read together with the registry, under the same lock.
-func buildLTKN() ([]byte, uint64, error) {
-	ltknRebuilds.Add(1)
-	// Exclusively: every store call needs it, reads included (stage 2D); the
-	// records read stay out of the overlay.
-	blocks.StateMutex.Lock()
-	gen := stateDB.TokenListGeneration()
-	tokens, err := blocks.State.GetAllRegisteredTokens()
-	if derr := blocks.State.DropCleanReads(); err == nil {
-		err = derr
-	}
-	blocks.StateMutex.Unlock()
-	if err != nil {
-		return nil, 0, fmt.Errorf("cannot read the token registry: %w", err)
+		if found {
+			tokens = []stateDB.AddrToken{{Address: [20]byte(line), Token: t}}
+		}
+	case (len(line) == 3 || len(line) == 23) && line[0] == 'P':
+		limit := int(binary.BigEndian.Uint16(line[1:3]))
+		if limit < 1 || limit > 256 {
+			*reply = []byte(ltknUsage)
+			return
+		}
+		var after *[20]byte
+		if len(line) == 23 {
+			after = (*[20]byte)(line[3:23])
+		}
+		page, err := blocks.PersistedTokenPage(after, limit)
+		if err != nil {
+			*reply = []byte(fmt.Sprintf("cannot read the token registry: %v", err))
+			return
+		}
+		tokens = page
+	default:
+		*reply = []byte(ltknUsage)
+		return
 	}
 	if len(tokens) == 0 {
-		return nil, gen, nil
+		return
 	}
-	newAccs := make(map[string]stateDB.TokenInfo, len(tokens))
-	for k, v := range tokens {
-		newAccs[hex.EncodeToString(k[:])] = v
+	m := make(map[string]stateDB.TokenInfo, len(tokens))
+	for _, t := range tokens {
+		m[hex.EncodeToString(t.Address[:])] = stateDB.TokenInfoOf(t.Token)
 	}
-	am, err := json.Marshal(newAccs) // map keys are written sorted
+	am, err := json.Marshal(m)
 	if err != nil {
-		return nil, 0, err
+		*reply = []byte(fmt.Sprintf("cannot encode the token list: %v", err))
+		return
 	}
-	return am, gen, nil
+	*reply = am
 }
 
 func handleADEX(byt []byte, reply *[]byte) {
@@ -848,6 +923,22 @@ func voidedState(hash []byte) string {
 	return common.VoidedReason(record)
 }
 
+// genesisTransaction: block 0 lists h. Genesis stores its transactions'
+// bodies in TT but writes no IX (StoreBlock marks heights above 0), so DETS
+// reads block 0's list. Display only: admission never consults it.
+func genesisTransaction(h []byte) (bool, error) {
+	bl, found, err := blocks.LoadBlockOptional(0)
+	if err != nil || !found {
+		return false, err
+	}
+	for _, g := range bl.TransactionsHashes {
+		if bytes.Equal(g.GetBytes(), h) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func txLocation(inConfirmed, inPoolDB, inMain, inEscrow, inMultisig bool, voided string) string {
 	// Being voided outranks every other state. The transaction is on the chain
 	// and it has left its pool, so the checks below would call it confirmed —
@@ -865,11 +956,14 @@ func txLocation(inConfirmed, inPoolDB, inMain, inEscrow, inMultisig bool, voided
 		}
 		return "confirmed_db"
 	}
+	// A pooled transaction also has its D0 body: it is waiting in the main
+	// pool (R2-WEB-02). pool_db is a D0 body in no pool - held for a block,
+	// solicited, or released and not yet swept.
 	switch {
-	case inPoolDB:
-		return "pool_db"
 	case inMain:
 		return "memory_main"
+	case inPoolDB:
+		return "pool_db"
 	case inEscrow:
 		return "memory_escrow"
 	case inMultisig:
@@ -895,19 +989,28 @@ func handleDETS(line []byte, reply *[]byte) {
 		*reply = append([]byte("AC"), am...)
 		break
 	case common.HashLength:
-		var tx transactionsDefinition.Transaction
-		var err error
+		// Confirmed = a block of our stored chain carried it: its inclusion
+		// mark IX, or block 0's list (genesis writes no IX). The TT body
+		// archive outlives a rewind, so a body there whose block was rewound
+		// is no confirmation (R2-COORD-01); TT is read for the bytes only.
+		_, inConfirmed, err := transactionsPool.LookupIncludedTxHeight(line)
+		tx, ttErr := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], line)
+		if err == nil && !inConfirmed && ttErr == nil {
+			inConfirmed, err = genesisTransaction(line)
+		}
+		if err != nil {
+			// Never a "TX" reply: a bare one reads as "unknown", which
+			// would make the website and the saleBot pay again.
+			logger.GetLogger().Println("DETS: cannot read the transaction index:", err)
+			*reply = []byte("the node could not read its transaction index - try again")
+			return
+		}
 
-		// Check confirmed DB (TT)
-		tx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], line)
-		inConfirmed := err == nil
-
-		// Check pool DB (D0). Only needed for the transaction bytes when the
-		// confirmed DB did not have them.
-		inPoolDB := false
-		if !inConfirmed {
-			tx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], line)
-			inPoolDB = err == nil
+		// Check pool DB (D0); its body when TT has none.
+		d0, d0Err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], line)
+		inPoolDB := d0Err == nil
+		if ttErr != nil {
+			tx = d0
 		}
 
 		// Pool membership is checked unconditionally: a confirmed transaction
@@ -1213,9 +1316,12 @@ func handleCNCL(byt []byte, reply *[]byte) {
 func handleSTAT(byt []byte, reply *[]byte) {
 	sm := statistics.GetStatsManager()
 	// Copy the statistics under their lock so another refresh cannot change the reply during marshaling.
-	sm.Mu.Lock()
-	replyStats := *sm.Stats
-	sm.Mu.Unlock()
+	// Unlocked by defer, so a panic (nil Stats) cannot leave it held (HOSTSUPPLY-13).
+	replyStats := func() statistics.Stats {
+		sm.Mu.Lock()
+		defer sm.Mu.Unlock()
+		return *sm.Stats
+	}()
 	replyStats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
 	replyStats.Height = common.GetHeight()
 	replyStats.HeightMax = common.GetHeightMax()

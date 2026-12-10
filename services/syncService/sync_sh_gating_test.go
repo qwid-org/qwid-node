@@ -396,13 +396,11 @@ func TestSignedHeaderWithSwappedTxListDoesNotFeedMissingTx(t *testing.T) {
 
 // Authentic headers keep working: their missing transactions are requested.
 func TestAuthenticHeaderFeedsMissingTx(t *testing.T) {
-	chain := withChainAt30(t)
-	withPubKeyTrie(t)
-	withFreshMissingTx(t)
-	b := signedForkBlockWithTxs(t, 31, chain[30], bogusHashes(3, 0xF3))
-	recordHeaderRequest(requestedPeer, 30, 40)
+	chain, k, _ := withBodyFetch(t)
+	b := fallbackOnlyBlock(t, k, chain[60], bogusHashes(3, 0xF3))
+	recordHeaderRequest(requestedPeer, 60, 70)
 
-	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
+	OnMessage(requestedPeer, shMessage([]int64{61}, []blocks.Block{b}))
 
 	if n := pendingBodyRequestCount(); n != 3 {
 		t.Fatalf("missing-tx bookkeeping holds %d hashes, want the block's 3", n)

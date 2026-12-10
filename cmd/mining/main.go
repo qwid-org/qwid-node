@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	_ "net/http/pprof"
@@ -35,16 +37,13 @@ import (
 )
 
 func main() {
+	hardenErr := hardenProcess() // HOSTSUPPLY-16: before the password is read
 	var err error
-	// Check for -log flag to enable logging
-	logger.LoggingEnabled = false
-	for _, arg := range os.Args[1:] {
-		if arg == "-log" || arg == "--log" {
-			logger.LoggingEnabled = true
-			break
-		}
-	}
+	// Logging is always on (DEVNET-04); -log is accepted and ignored.
 	logger.InitLogger()
+	if hardenErr != nil {
+		logger.GetLogger().Println("WARNING: cannot keep the wallet out of core dumps:", hardenErr)
+	}
 	defer logger.CloseLogger()
 	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
 	// pin, before anything else. The known answers checked are those of the
@@ -73,14 +72,19 @@ func main() {
 	pubkeys.InitTrie()
 	// Now you can use log functions as usual
 	logger.GetLogger().Println("Application started")
-	logger.GetLogger().Println("Password:")
-	password, err := term.ReadPassword(int(os.Stdin.Fd()))
+	var password []byte
+	if path := passwordFileArg(os.Args[1:]); path != "" {
+		password, err = readPasswordFile(path) // HOSTSUPPLY-15: unattended start
+	} else {
+		logger.GetLogger().Println("Password:")
+		password, err = term.ReadPassword(int(os.Stdin.Fd()))
+	}
 	if err != nil {
 		logger.GetLogger().Fatal(err)
 	}
 	// Initialize wallet
 	logger.GetLogger().Println("Initializing wallet...")
-	wallet.InitActiveWallet(0, string(password), common.SigName(), common.SigName2())
+	wallet.InitActiveWallet(0, password, common.SigName(), common.SigName2()) // zeroes password (LEDGER-10)
 
 	printGenesisKeys()
 
@@ -484,6 +488,44 @@ func keepBootstrapPeersConnected(peers [][4]byte, d *dialer) {
 }
 
 // pprofRequested reports whether the operator asked for the profiling server.
+// passwordFileArg is the path of -password-file=<path>, or "" (one
+// argument, so parsePeerIPs skips it as a flag).
+func passwordFileArg(args []string) string {
+	for _, a := range args {
+		if path, ok := strings.CutPrefix(a, "-password-file="); ok {
+			return path
+		}
+	}
+	return ""
+}
+
+// readPasswordFile reads wallet 0's password from a regular file no one but
+// its owner may read or write (HOSTSUPPLY-15), one trailing newline
+// stripped. There is no environment-variable source: without the flag the
+// node asks on the terminal.
+func readPasswordFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("password file %s is not a regular file", path)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("password file %s has mode %v: no one but its owner may read or write it (chmod 600)", path, fi.Mode().Perm())
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b, []byte("\n")), nil
+}
+
 func pprofRequested(args []string) bool {
 	for _, a := range args {
 		if a == "-pprof" || a == "--pprof" {

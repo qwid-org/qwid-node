@@ -102,11 +102,12 @@ func ParseDETSLocation(reply []byte) (Location, error) {
 // RecipientRefusal says why a plain transfer must not go to addr, or "" when
 // it may. Each refused address is one where a plain transfer stakes, withdraws,
 // trades, runs the EVM or vanishes instead of delivering. tokens are the DEX's
-// registered token contracts (RPC LTKN); hot is the sale account itself.
+// registered token contracts (RPC LTKN); isToken says whether addr is one
+// (Client.IsToken); hot is the sale account itself.
 //
 // Arbitrary contracts that are not registered tokens cannot be recognised
 // through the node's RPC; that residual risk is accepted (design spec).
-func RecipientRefusal(addr, hot common.Address, tokens map[common.Address]bool) string {
+func RecipientRefusal(addr, hot common.Address, isToken bool) string {
 	b := addr.GetBytes()
 	if len(b) != common.AddressLength {
 		return "not a 20-byte address"
@@ -134,12 +135,8 @@ func RecipientRefusal(addr, hot common.Address, tokens map[common.Address]bool) 
 	if common.IsRecoveryAddress(addr) {
 		return "a key-recovery address"
 	}
-	// By bytes: Address also carries a Primary flag, which says nothing about
-	// where a transfer goes, so a map lookup could miss a token.
-	for t, registered := range tokens {
-		if registered && t.ByteValue == addr.ByteValue {
-			return "a registered DEX token contract"
-		}
+	if isToken {
+		return "a registered DEX token contract"
 	}
 	if bytes.Equal(b, hot.GetBytes()) {
 		return "the sale account itself"
@@ -188,7 +185,7 @@ func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64,
 		return hash, nil, fmt.Errorf("amount must be positive, got %d", amount)
 	}
 	sender := w.MainAddress
-	if r := RecipientRefusal(to, sender, nil); r != "" {
+	if r := RecipientRefusal(to, sender, false); r != "" {
 		return hash, nil, fmt.Errorf("refused recipient %x: %s", to.GetBytes(), r)
 	}
 	var acc account.Account
@@ -320,7 +317,9 @@ type Client interface {
 	Location(hash [32]byte) (Location, error)
 	Broadcast(txBytes []byte) error
 	PendingFrom(common.Address) ([]PendingTx, error)
-	Tokens() (map[common.Address]bool, error)
+	// IsToken says whether a is a registered DEX token (RPC LTKN ‖ a). An
+	// error is no answer: the caller delivers nothing to a on it.
+	IsToken(a common.Address) (bool, error)
 }
 
 // RPCClient is Client over the node's wallet RPC (clientrpc.ConnectRPC must be
@@ -624,32 +623,22 @@ func qwdToBaseUnits(n json.Number) (int64, error) {
 	return q.Int64(), nil
 }
 
-// Tokens returns the DEX's registered token contracts. An empty reply is the
-// node's answer for "none"; anything that is not that or a JSON object is an
-// error, never an empty set.
-func (c *RPCClient) Tokens() (map[common.Address]bool, error) {
-	reply, err := c.request([]byte("LTKN"))
+// IsToken asks the node whether a is a registered DEX token (LTKN ‖ a,
+// R4-STATE-02). An empty reply is "not registered"; a JSON object is
+// "registered" when it holds a (an older node answers the whole list);
+// anything else is an error, never "not a token".
+func (c *RPCClient) IsToken(a common.Address) (bool, error) {
+	reply, err := c.request(append([]byte("LTKN"), a.GetBytes()...))
 	if err != nil {
-		return nil, fmt.Errorf("LTKN: %w", err)
+		return false, fmt.Errorf("LTKN: %w", err)
 	}
-	out := map[common.Address]bool{}
 	if len(reply) == 0 {
-		return out, nil
+		return false, nil
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(reply, &raw); err != nil {
-		return nil, fmt.Errorf("LTKN: %w (reply %.40q)", err, reply)
+		return false, fmt.Errorf("LTKN: %w (reply %.40q)", err, reply)
 	}
-	for k := range raw {
-		b, err := hex.DecodeString(k)
-		if err != nil {
-			return nil, fmt.Errorf("LTKN: bad token address %q", k)
-		}
-		var a common.Address
-		if err := a.Init(b); err != nil {
-			return nil, fmt.Errorf("LTKN: bad token address %q: %w", k, err)
-		}
-		out[a] = true
-	}
-	return out, nil
+	_, found := raw[hex.EncodeToString(a.GetBytes())]
+	return found, nil
 }

@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"math/big"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -294,6 +295,11 @@ func TestTokenSourceRefusesNegativeAmounts(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	if _, err := exec.LookPath("solc"); err != nil {
+		// CI installs solc (LEDGER-05): there a missing solc is a failure,
+		// never a silent skip.
+		if os.Getenv("CI") != "" {
+			t.Fatal("solc not installed, and CI must run this test")
+		}
 		t.Skip("solc not installed")
 	}
 	src := filepath.Join("..", "smartContracts", "contract.sol")

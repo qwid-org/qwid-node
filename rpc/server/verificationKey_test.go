@@ -296,4 +296,13 @@ func TestAWalletCreatedAfterStartCanSignForItsAccount(t *testing.T) {
 	if len(got) != 1 || got[0][0] != 0x0F {
 		t.Fatalf("the wallet created after start was not found: %v", got)
 	}
+	// The rescan serves the requests that name no account too: the website
+	// names its address before its WALL for this (final review WEB-5).
+	found := false
+	for _, k := range candidateVerificationKeys("WALL", nil, true) {
+		found = found || k[0] == 0x0F
+	}
+	if !found {
+		t.Fatal("WALL does not verify with the wallet the named request found")
+	}
 }

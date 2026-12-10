@@ -308,7 +308,8 @@ func TestFullPoolRefusalSpendsNoBudget(t *testing.T) {
 	}
 }
 
-// A confirmed (TT) transaction is known too: no verification, no budget.
+// A confirmed transaction (on our chain: IX, R2-COORD-01) is known too: no
+// verification, no budget.
 func TestConfirmedTransactionSpendsNoBudget(t *testing.T) {
 	f := withBudgetFixture(t)
 	src := [4]byte{198, 51, 100, 26}
@@ -316,6 +317,7 @@ func TestConfirmedTransactionSpendsNoBudget(t *testing.T) {
 	if err := tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
 		t.Fatal(err)
 	}
+	transactionsPool.MarkTxIncluded(tx.Hash.GetBytes(), 1)
 	OnMessage(src, txFrame(tx))
 	verifyBudgetMutex.Lock()
 	_, spent := verifyBudgets[src]

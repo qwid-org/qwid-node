@@ -100,9 +100,9 @@ func TestStakesIntoTwoDelegatedAccountsInOneBlock(t *testing.T) {
 }
 
 // A second own operation of one sender on ONE delegated account always fails
-// when applied (pacing): the check refuses it, and the producer filter holds
-// it back (pooled, not evicted) instead of building a block the check
-// refuses.
+// when applied (pacing): the check refuses it, the main pool does not take it
+// while the first is pooled (fix plan 01 C2), and the producer filter, given
+// both, holds the second back instead of building a block the check refuses.
 func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
 	defer account.TakeWriterForTest()()
 
@@ -118,8 +118,8 @@ func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
 	if len(kept) != 1 || kept[0].Hash != a.Hash {
 		t.Fatalf("the producer filter kept %d transactions, want only the first stake", len(kept))
 	}
-	if !transactionsPool.PoolsTx.HasTransaction(b2.Hash.GetBytes()) {
-		t.Error("the producer filter evicted the second stake; it is only held back")
+	if transactionsPool.PoolsTx.HasTransaction(b2.Hash.GetBytes()) {
+		t.Error("the pool holds two own operations on one staking position")
 	}
 	applyAll(t, a)
 	if err := ProcessTransaction(b2, 100, 1); err == nil {

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -53,15 +54,20 @@ func nodeKeys(wl *wallet.Wallet) (wallet.RegisteredKeys, error) {
 	return wallet.ParsePUBA(clientrpc.Call(SignMessage(keyactions.PUBARequest(wl))))
 }
 
-// submitKeyAction builds act for wl (keyactions.Build: proof of possession,
-// gas, hold fee from the sender's public account record and keys), signs it
-// in act's slot and hands it to the node. It returns the transaction hash.
-func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (string, error) {
+// buildKeyAction builds act for wl (keyactions.Build: proof of possession,
+// gas, hold fee from the sender's public account record and keys), unsigned.
+func buildKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (transactionsDefinition.Transaction, error) {
 	height, err := nodeHeight()
 	if err != nil {
-		return "", fmt.Errorf("failed to get network stats")
+		return transactionsDefinition.Transaction{}, fmt.Errorf("failed to get network stats")
 	}
-	tx, err := keyactions.Build(wl, act, keys, height, acctRaw)
+	return keyactions.Build(wl, act, keys, height, acctRaw)
+}
+
+// submitKeyAction builds act (buildKeyAction), signs it in act's slot and
+// hands it to the node. It returns the transaction hash.
+func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (string, error) {
+	tx, err := buildKeyAction(wl, act, keys, acctRaw)
 	if err != nil {
 		return "", err
 	}
@@ -73,7 +79,8 @@ func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.Regis
 		return "", fmt.Errorf("failed to generate message")
 	}
 	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		return "", fmt.Errorf("key registration rejected by node: %v", err)
+		text, _ := keyactions.SubmitFailure(err) // says whether sending again is safe (COORD-04)
+		return "", errors.New("key registration: " + text)
 	}
 	return tx.Hash.GetHex(), nil
 }
@@ -90,46 +97,121 @@ func accountRecord(wl *wallet.Wallet) []byte {
 // (keyactions.AccountOpening: the identity key of a live scheme, its partner
 // id and, when permitted, the wallet recovery commitment). It returns
 // the hash of the registration sent now or still pending ("" when the account
-// is open, or when the node cannot say - consensus decides then).
-func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
+// is open, or when the node cannot say - consensus decides then). It is signed
+// at price, the gas price of the request that needs it (0: the default,
+// COORD-04).
+func ensureAccountOpen(wl *wallet.Wallet, price int64) (string, error) {
 	keys, err := nodeKeys(wl)
 	if err != nil || !accountNeedsOpening(keys) {
 		return "", nil
 	}
-
-	openingMu.Lock()
-	defer openingMu.Unlock()
-	if rec, ok := openingInFlight[wl.MainAddress.ByteValue]; ok && time.Since(rec.at) < openingRetryAfter {
-		return rec.hash, nil
+	hash, err := openOnce(wl.MainAddress.ByteValue, func() (string, error) {
+		act, raw, err := openingAction(wl, keys, price)
+		if err != nil {
+			return "", err
+		}
+		return submitKeyAction(wl, act, keys, raw)
+	})
+	if err == nil && hash != "" {
+		logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)
 	}
+	return hash, err
+}
 
+// openingAction plans the opening registration of wl at price
+// (keyactions.AccountOpening), with the sender's account record.
+func openingAction(wl *wallet.Wallet, keys wallet.RegisteredKeys, price int64) (keyactions.Action, []byte, error) {
 	SetCurrentEncryptions()
 	raw := accountRecord(wl)
 	policy, err := keyactions.PolicyAccount(raw, wl.MainAddress)
 	if err != nil {
-		return "", err
+		return keyactions.Action{}, nil, err
 	}
 	act, err := keyactions.AccountOpening(wl, keys, policy, common.IsPaused(), common.IsPaused2())
-	if err != nil {
-		return "", err
+	act.GasPrice = price
+	return act, raw, err
+}
+
+// openGate is requireOpenAccount for a request that may be a quote
+// (COORD-04): a quote sends nothing, and for an account that still needs
+// opening it answers the opening's quote ("opening": true) - the registration
+// the real request sends first, at the same price.
+func openGate(w http.ResponseWriter, wl *wallet.Wallet, price int64, quote bool) bool {
+	if !quote {
+		return requireOpenAccount(w, wl, price)
 	}
-	hash, err := submitKeyAction(wl, act, keys, raw)
-	if err != nil {
-		return "", err
+	if !chainTagReady(w) {
+		return false
 	}
-	openingInFlight[wl.MainAddress.ByteValue] = openingRecord{hash: hash, at: time.Now()}
-	logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)
-	return hash, nil
+	keys, err := nodeKeys(wl)
+	if err != nil || !accountNeedsOpening(keys) {
+		return true
+	}
+	act, raw, err := openingAction(wl, keys, price)
+	var tx transactionsDefinition.Transaction
+	if err == nil {
+		tx, err = buildKeyAction(wl, act, keys, raw)
+	}
+	if err != nil {
+		JsonError(w, "Your account is not yet registered on the chain and could not be registered: "+err.Error(),
+			http.StatusBadRequest)
+		return false
+	}
+	q := keyactions.Quote(tx)
+	q["opening"] = true
+	JsonResponse(w, q)
+	return false
+}
+
+// errOpeningInFlight: another request of the identity is sending its opening.
+var errOpeningInFlight = errors.New("its key registration is being sent now")
+
+// openOnce runs send for identity id unless an opening of it is being sent or
+// was sent within openingRetryAfter (then: that one's hash). WEB-13:
+// openingMu covers only the map - a placeholder marks the opening in flight -
+// so one identity's node calls never hold another's.
+func openOnce(id [common.AddressLength]byte, send func() (string, error)) (string, error) {
+	openingMu.Lock()
+	if rec, ok := openingInFlight[id]; ok && time.Since(rec.at) < openingRetryAfter {
+		openingMu.Unlock()
+		if rec.hash == "" {
+			return "", errOpeningInFlight
+		}
+		return rec.hash, nil
+	}
+	openingInFlight[id] = openingRecord{at: time.Now()}
+	openingMu.Unlock()
+	hash := ""
+	defer func() { // also on a panic: a failed send leaves no placeholder
+		openingMu.Lock()
+		if hash == "" {
+			delete(openingInFlight, id)
+		} else {
+			openingInFlight[id] = openingRecord{hash: hash, at: time.Now()}
+		}
+		openingMu.Unlock()
+	}()
+	hash, err := send()
+	if err != nil {
+		hash = ""
+	}
+	return hash, err
 }
 
 // requireOpenAccount is the gate in front of every transaction a user sends:
 // true when the account may send; otherwise it has answered the request with
-// what happened (registration sent or pending, or why it cannot be).
-func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet) bool {
+// what happened (registration sent or pending, or why it cannot be). An
+// opening is signed at price, the request's own gas price.
+func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet, price int64) bool {
 	if !chainTagReady(w) {
 		return false
 	}
-	hash, err := ensureAccountOpen(wl)
+	hash, err := ensureAccountOpen(wl, price)
+	if errors.Is(err, errOpeningInFlight) {
+		JsonError(w, "Your account's key registration is being sent. Wait about 20 seconds, then repeat this operation.",
+			http.StatusConflict)
+		return false
+	}
 	if err != nil {
 		JsonError(w, "Your account is not yet registered on the chain and could not be registered: "+err.Error(),
 			http.StatusBadRequest)
@@ -170,6 +252,10 @@ func registerKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	if !chainTagReady(w) {
 		return
 	}
+	price, ok := bodyGasPrice(w, r)
+	if !ok {
+		return
+	}
 	wl := sess.Wallet
 	keys, err := nodeKeys(wl)
 	if err != nil {
@@ -205,7 +291,7 @@ func registerKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	}
 	if act.Kind == keyactions.Opening {
 		// One opening at a time, shared with the automatic one.
-		hash, err := ensureAccountOpen(wl)
+		hash, err := ensureAccountOpen(wl, price)
 		if err != nil {
 			JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)
 			return
@@ -218,6 +304,7 @@ func registerKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 			"message": act.Note + " Wait about 20 seconds until it is in a block before sending QWD."})
 		return
 	}
+	act.GasPrice = price
 	hash, err := submitKeyAction(wl, act, keys, raw)
 	if err != nil {
 		JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)

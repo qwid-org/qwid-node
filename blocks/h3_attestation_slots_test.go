@@ -82,11 +82,11 @@ func TestH3ProducerSelectsOnlyTheSlots(t *testing.T) {
 	parent := parentAt(t, 99)
 	parent.BlockHash = common.Hash{0x11}
 	atts := [][]byte{attestationFor(t, k, 5, 100, parent.BlockHash), attestationFor(t, k, 6, 100, parent.BlockHash)}
-	if got := AuthorizedAttestations(account.LiveView(100), atts, parent, 100, 1); len(got) != 2 {
+	if got := AuthorizedAttestations(account.LiveView(100), atts, parent, 100, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 2 {
 		t.Fatalf("control: with 127 slots the filter kept %d of 2", len(got))
 	}
 	common.AttestationSlots = 1
-	if got := AuthorizedAttestations(account.LiveView(100), atts, parent, 100, 1); len(got) != 1 || string(got[0]) != string(atts[1]) {
+	if got := AuthorizedAttestations(account.LiveView(100), atts, parent, 100, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 1 || string(got[0]) != string(atts[1]) {
 		t.Fatalf("with 1 slot the filter kept %d attestations, want the heavier account 6's", len(got))
 	}
 }

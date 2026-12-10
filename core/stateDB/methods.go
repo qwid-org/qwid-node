@@ -296,7 +296,8 @@ func (sa *StateAccount) JournalFloor() int64 {
 
 // ---- tokens ----
 
-func tokenInfoOf(t TokenRecord) TokenInfo {
+// TokenInfoOf is the RPC view of a token record.
+func TokenInfoOf(t TokenRecord) TokenInfo {
 	return TokenInfo{Name: string(t.Name), Symbols: string(t.Symbol), Decimals: t.Decimals, RegHeight: t.RegHeight}
 }
 
@@ -325,7 +326,7 @@ func (sa *StateAccount) TokenOf(a common.Address) (TokenInfo, bool, error) {
 	if r.Token == nil {
 		return TokenInfo{}, false, nil
 	}
-	return tokenInfoOf(*r.Token), true, nil
+	return TokenInfoOf(*r.Token), true, nil
 }
 
 // GetAllRegisteredTokens returns every registered token. The error is a
@@ -341,7 +342,7 @@ func (sa *StateAccount) GetAllRegisteredTokens() (map[[common.AddressLength]byte
 	}
 	out := make(map[[common.AddressLength]byte]TokenInfo, len(ts))
 	for a, t := range ts {
-		out[a] = tokenInfoOf(t)
+		out[a] = TokenInfoOf(t)
 	}
 	return out, nil
 }

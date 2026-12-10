@@ -12,6 +12,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/logger"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/message"
@@ -495,35 +496,108 @@ func batchProducerOK(addr [4]byte, batch []blocks.Block, indices []int64, h int6
 		if index != h+1 {
 			continue
 		}
-		b := batch[i]
 		parent, err := blocks.LoadBlock(h)
-		if err != nil || b.GetHeader().PreviousHash != parent.BlockHash {
+		if err != nil || batch[i].GetHeader().PreviousHash != parent.BlockHash {
 			return false
 		}
-		var refusal, rootErr error
-		fault := blocks.GuardLocalFault(func() {
-			refusal = blocks.LiveProducerRefusal(&b, parent)
-			if refusal != nil && !errors.Is(refusal, blocks.ErrLiveHeaderSignature) && !errors.Is(refusal, blocks.ErrLocalStorage) {
-				rootErr = blocks.CheckParentStateRoot(b)
-			}
-		})
-		if fault != nil {
-			noteSyncLocalFault(fault)
-			return false
-		}
-		if errors.Is(refusal, blocks.ErrLocalStorage) {
-			noteSyncLocalFault(refusal)
-			return false
-		}
-		if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
-			noteSyncLocalFault(rootErr)
-		}
-		if refusal != nil && rootErr == nil {
-			penalizePeer(addr)
-		}
-		return refusal == nil
+		return judgeBatchBlock(addr, batch[i], parent)
 	}
 	return false
+}
+
+// judgeBatchBlock judges b's producer with blocks.LiveProducerRefusal on the
+// live state, which must be the state after parent - b's parent, our tip -
+// so the verdict is application's own (ruling R5): a block refused here is
+// one CheckBlockAndTransferFunds refuses on the same state, never the
+// reverse. In the sync batch the attestations were authenticated by the
+// verify pass on the registry from before the batch; LiveProducerRefusal only
+// settles them, and application authenticates them again before it settles
+// on the same view, so this still refuses nothing application accepts.
+// Charged (addr): a bad header signature always (ruling R16), another
+// refusal only when b declares our state root (ruling R15); a local fault
+// refuses and charges nobody. Runs with BlockMutex held. A variable so tests
+// whose fixture blocks are not real can stub it.
+var judgeBatchBlock = func(addr [4]byte, b, parent blocks.Block) bool {
+	var refusal, rootErr error
+	fault := blocks.GuardLocalFault(func() {
+		refusal = blocks.LiveProducerRefusal(&b, parent)
+		if refusal != nil && !errors.Is(refusal, blocks.ErrLiveHeaderSignature) && !errors.Is(refusal, blocks.ErrLocalStorage) {
+			rootErr = blocks.CheckParentStateRoot(b)
+		}
+	})
+	if fault != nil {
+		noteSyncLocalFault(fault)
+		return false
+	}
+	if errors.Is(refusal, blocks.ErrLocalStorage) {
+		noteSyncLocalFault(refusal)
+		return false
+	}
+	if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
+		noteSyncLocalFault(rootErr)
+	}
+	if refusal != nil {
+		logger.GetLogger().Printf("sync block %d refused before application: %v", b.GetHeader().Height, refusal)
+	}
+	if refusal != nil && rootErr == nil {
+		penalizePeer(addr)
+	}
+	return refusal == nil
+}
+
+// fallbackProducer gates a fallback slot (R2-NETWORK-04): the h+1 header's
+// producer must be one application admits on our live tip state, its parent
+// state - blocks.ProducerEligibleIn on account.LiveView(h+1), the operator,
+// node-minimum, top-128 and maturity rules of LiveProducerRefusal (the header
+// signature is authenticBatchHeader's). Lottery, timestamp and difficulty
+// stay out: they are what the fallback exists for. It decides what this node
+// fetches, never what is valid. A refusal charges nobody; a local fault
+// refuses. id is the header's delegated account, the payer of its bodies.
+func fallbackProducer(addr [4]byte, b blocks.Block, h int64) (id int, ok bool) {
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
+	if common.GetHeight() != h {
+		return 0, false
+	}
+	var refusal error
+	if fault := blocks.GuardLocalFault(func() {
+		refusal = blocks.ProducerEligibleIn(account.LiveView(h+1), b)
+	}); fault != nil {
+		noteSyncLocalFault(fault)
+		return 0, false
+	}
+	if refusal != nil {
+		if logIneligibleFallback(addr) {
+			logger.GetLogger().Printf("h+1 header from %s: producer not eligible on our tip (%v) - not fetching its bodies",
+				tcpip.PeerLabel(addr), refusal)
+		}
+		return 0, false
+	}
+	id, _ = account.IntDelegatedAccountFromAddress(b.GetHeader().DelegatedAccount)
+	return id, true
+}
+
+// ineligibleFallbackLog bounds fallbackProducer's refusal line to one per
+// source per minute; entries older than that leave at the next call.
+var ineligibleFallbackLog = struct {
+	sync.Mutex
+	at map[[4]byte]time.Time
+}{at: map[[4]byte]time.Time{}}
+
+func logIneligibleFallback(addr [4]byte) bool {
+	now := time.Now()
+	ineligibleFallbackLog.Lock()
+	defer ineligibleFallbackLog.Unlock()
+	for a, t := range ineligibleFallbackLog.at {
+		if now.Sub(t) >= time.Minute {
+			delete(ineligibleFallbackLog.at, a)
+		}
+	}
+	if _, logged := ineligibleFallbackLog.at[addr]; logged {
+		return false
+	}
+	ineligibleFallbackLog.at[addr] = now
+	return true
 }
 
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
@@ -1111,11 +1185,12 @@ func OnMessage(addr [4]byte, m []byte) {
 				break
 			}
 			// Stage 2C task 9: bodies are fetched for the header right above
-			// our tip on the check above alone - our staking snapshot may be
-			// unable to judge its producer, and without its bodies we could
-			// never advance - and above it only for the run of headers that
-			// pass linkedHeader (lottery, eligible producer). Anything else
-			// any registered key could sign.
+			// our tip on the check above and its producer's eligibility on
+			// our live tip state (fallbackProducer, R2-NETWORK-04) - our
+			// snapshots above the tip may be unable to judge later producers
+			// or the lottery, and without its bodies we could never advance -
+			// and above it only for the run of headers that pass linkedHeader
+			// (lottery, eligible producer).
 			if !aheadKnown {
 				aheadTop, aheadBodies = verifiedAheadTop(blcks, indices, h)
 				aheadKnown = true
@@ -1130,10 +1205,16 @@ func OnMessage(addr [4]byte, m []byte) {
 			// full) only matters when something is missing: a complete
 			// header needs no expectation (fix round 2).
 			slotRefusal := transactionServices.FallbackTaken
+			eligible := true
 			if fallback {
-				slotRefusal = transactionServices.RegisterFallbackBodies(addr, block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: parent.BlockHash}, block.TransactionsHashes)
+				// R2-NETWORK-04: only a header whose producer application
+				// would admit on our tip state opens a slot.
+				var payer int
+				if payer, eligible = fallbackProducer(addr, block, h); eligible {
+					slotRefusal = transactionServices.RegisterFallbackBodies(addr, block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: parent.BlockHash}, payer, block.TransactionsHashes)
+				}
 			}
-			slotted := fallback && slotRefusal == transactionServices.FallbackTaken
+			slotted := fallback && eligible && slotRefusal == transactionServices.FallbackTaken
 			if fallback && !slotted {
 				// Refused: addr's request record goes unless it is for the
 				// header its slot still serves (fix round 4).
@@ -1155,6 +1236,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 			hashesMissing := blocks.IsAllTransactions(block)
 			if len(hashesMissing) > 0 {
+				if fallback && !eligible {
+					break // logged by fallbackProducer
+				}
 				if fallback && !slotted {
 					logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its %d missing transaction(s)",
 						index, tcpip.PeerLabel(addr), slotRefusal, len(hashesMissing))
@@ -1466,6 +1550,16 @@ func OnMessage(addr [4]byte, m []byte) {
 				was = true
 			}
 
+			// Every block above our height+1 (judged by batchProducerOK
+			// before IsSyncing was set) is judged on its parent state - the
+			// previous batch block, applied - before it is applied
+			// (R2-NETWORK-01): a refused producer stops the batch here, with
+			// no reset; the deferred persist keeps the blocks applied
+			// before it.
+			if index > h+1 && !judgeBatchBlock(addr, block, oldBlock) {
+				logger.GetLogger().Printf("stopping batch at block %d - its producer is refused; keeping the blocks applied before it", index)
+				break
+			}
 			blockStart := time.Now()
 			var fundsDur time.Duration
 			fundsErr, storeErr := timing.applyBlock(&block, oldBlock, func() error {
