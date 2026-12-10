@@ -55,8 +55,8 @@ func mustOutsideEpoch(t *testing.T, err error, what string) {
 // not stored (review F1), so a reveal of its payload finds no bind.
 func mustFindNoBind(t *testing.T, err error, what string) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "no recovery bind") {
-		t.Fatalf("%s: %v, want no recovery bind", what, err)
+	if err == nil || !strings.Contains(err.Error(), "no recovery bind") || !transactionsDefinition.RevealCanNeverApply(err) {
+		t.Fatalf("%s: %v, want a never-apply no recovery bind", what, err)
 	}
 }
 

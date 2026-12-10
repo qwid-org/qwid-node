@@ -45,6 +45,35 @@ func (c *keys12Chain) block(t *testing.T, h int64, txs ...transactionsDefinition
 // blockWith is block with the primary slot's config enc1 in the header.
 func (c *keys12Chain) blockWith(t *testing.T, h int64, enc1 []byte, txs ...transactionsDefinition.Transaction) ([]transactionsDefinition.Transaction, error) {
 	t.Helper()
+	next, kept, checkErr := c.judge(t, h, enc1, txs...)
+	last := c.last
+	last.BaseBlock.BaseHeader.Height = h - 1
+	var s AttestationSettlement
+	if err := ProcessBlockPubKey(next, last); err != nil {
+		t.Fatalf("block %d: the accepted block fails registering its keys: %v", h, err)
+	}
+	if _, err := ProcessBlockTransfers(next, last, s, nil); err != nil {
+		t.Fatalf("block %d: the accepted block fails at application: %v", h, err)
+	}
+	endOfBlockMaintenance(next, last)
+	c.last = next
+	return kept, checkErr
+}
+
+// judgeOnly is the check's and the producer's verdict on block h, which is
+// not applied.
+func (c *keys12Chain) judgeOnly(t *testing.T, h int64, txs ...transactionsDefinition.Transaction) ([]transactionsDefinition.Transaction, error) {
+	t.Helper()
+	_, kept, err := c.judge(t, h, c.last.BaseBlock.BaseHeader.Encryption1, txs...)
+	return kept, err
+}
+
+// judge builds block h on the last block, judges txs as the check and the
+// producer do (their verdicts must agree, and the check must pass the
+// producer's block) and returns that block, what the producer kept and the
+// check's verdict on txs. The block mints nothing (a zero settlement).
+func (c *keys12Chain) judge(t *testing.T, h int64, enc1 []byte, txs ...transactionsDefinition.Transaction) (Block, []transactionsDefinition.Transaction, error) {
+	t.Helper()
 	atTip(t, h-1)
 	last := c.last
 	last.BaseBlock.BaseHeader.Height = h - 1
@@ -73,15 +102,7 @@ func (c *keys12Chain) blockWith(t *testing.T, h int64, enc1 []byte, txs ...trans
 	if err := check(kept); err != nil {
 		t.Fatalf("block %d: the block the producer builds is refused: %v", h, err)
 	}
-	if err := ProcessBlockPubKey(next, last); err != nil {
-		t.Fatalf("block %d: the accepted block fails registering its keys: %v", h, err)
-	}
-	if _, err := ProcessBlockTransfers(next, last, s, nil); err != nil {
-		t.Fatalf("block %d: the accepted block fails at application: %v", h, err)
-	}
-	endOfBlockMaintenance(next, last)
-	c.last = next
-	return kept, checkErr
+	return next, kept, checkErr
 }
 
 // apply is block for a block that must be accepted whole.
@@ -354,10 +375,19 @@ func TestKeys12MaturityAtBlockOnBlockPath(t *testing.T) {
 	c.at(t, h)
 	key3 := freshPrimaryKey(t)
 	bind := f.fixtureBindTx(t, payer, s2, key3.addr, 3)
+	oldReveal := f.reveal(t, f.secret, f.newKey, f.newKey)
 	earlyReveal := f.reveal(t, s2, early, early)
 	earlyReveal.TxParam.Nonce = 12
 	signIn(t, &earlyReveal, early, true)
-	kept, err := c.block(t, h, bind, f.reveal(t, f.secret, f.newKey, f.newKey), earlyReveal)
+	for _, r := range []transactionsDefinition.Transaction{oldReveal, earlyReveal} {
+		if err := revealVerdict(t, r); err == nil {
+			t.Fatalf("a reveal of %x was accepted for the maturity block", r.Hash.GetBytes()[:8])
+		}
+		if kept, err := c.judgeOnly(t, h, r); err == nil || len(kept) != 0 {
+			t.Fatalf("the check (%v) or the producer (kept %d) accepted a reveal for the maturity block", err, len(kept))
+		}
+	}
+	kept, err := c.block(t, h, bind, oldReveal, earlyReveal)
 	if err == nil || len(kept) != 1 || kept[0].Hash != bind.Hash {
 		t.Fatalf("a reveal of the commitment that matured out, or of a bind made while its commitment was pending, was accepted: %v, kept %d", err, len(kept))
 	}
