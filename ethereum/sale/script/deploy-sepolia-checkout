@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Deploy the Sepolia-only purchase/cancellation fixture with Foundry.
+set -euo pipefail
+
+case "${1:-}" in
+  simulate) [[ $# == 1 ]] || { echo "usage: $0 simulate" >&2; exit 2; } ;;
+  broadcast) [[ $# == 2 ]] || { echo "usage: $0 broadcast KEYSTORE_NAME" >&2; exit 2; } ;;
+  *) echo "usage: $0 simulate | broadcast KEYSTORE_NAME" >&2; exit 2 ;;
+esac
+: "${OWNER:?Set OWNER to the Sepolia deployer/owner address}"
+: "${CONFIRMER:?Set CONFIRMER to the Ethereum confirmer address}"
+export OWNER CONFIRMER DEPLOYER="$OWNER" TREASURY="${TREASURY:-$OWNER}"
+export USDC="${USDC:-0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238}"
+export ETH_USD_FEED="${ETH_USD_FEED:-0x694AA1769357215DE4FAC081bf1f309aDC325306}"
+export USDC_USD_FEED="${USDC_USD_FEED:-0xA2F78ab2355fe2f984D808B5CeE7FD0A93D5270E}"
+export PRICE_USD="${PRICE_USD:-10000000}"
+export VOUCHER_SIGNER="${VOUCHER_SIGNER:-0x0000000000000000000000000000000000000000}"
+export CAMPAIGN_START="${CAMPAIGN_START:-$(date +%s)}"
+export CAMPAIGN_END="${CAMPAIGN_END:-$((CAMPAIGN_START + 30*86400))}"
+rpc="${SEPOLIA_RPC_URL:-https://ethereum-sepolia-rpc.publicnode.com}"
+cd -- "$(dirname -- "$0")/.."
+[[ "$(cast chain-id --rpc-url "$rpc")" == 11155111 ]] || { echo "Expected Ethereum Sepolia" >&2; exit 1; }
+args=(script/DeploySepoliaCheckout.s.sol:DeploySepoliaCheckout --sender "$DEPLOYER" --rpc-url "$rpc")
+if [[ $1 == simulate ]]; then
+    height=$(cast block finalized --field number --rpc-url "$rpc")
+    args+=(--fork-block-number "$height")
+else
+    args+=(--account "$2" --broadcast --slow)
+fi
+exec forge script "${args[@]}"

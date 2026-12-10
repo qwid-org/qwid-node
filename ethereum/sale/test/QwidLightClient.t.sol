@@ -6,10 +6,10 @@ import {Test} from "forge-std/Test.sol";
 import {QwidLightClient, IQwidValidityVerifier} from "../src/QwidLightClient.sol";
 
 contract JournalFixture is IQwidValidityVerifier {
-    mapping(bytes32 => bool) public approved;
-    function allow(bytes32 expected) external { approved[expected] = true; }
+    mapping(bytes32 => bytes32) public approved;
+    function allow(bytes32 image, bytes32 expected) external { approved[expected] = image; }
     function verify(bytes32 program, bytes32 journal, bytes calldata proof) external view returns (bool) {
-        return program == bytes32("program") && approved[journal] && keccak256(proof) == keccak256("test");
+        return program != 0 && program == approved[journal] && keccak256(proof) == keccak256("test");
     }
 }
 
@@ -23,13 +23,13 @@ contract QwidLightClientTest is Test {
         vm.warp(1000);
         verifier = new JournalFixture();
         QwidLightClient.Header memory initial = QwidLightClient.Header(G,G,G,0,10);
-        verifier.allow(keccak256(abi.encode("QwidSale/genesis/v2", TAG, initial)));
-        client = new QwidLightClient(verifier, bytes32("program"), TAG, initial, 100,10,"test");
+        verifier.allow("genesis", keccak256(abi.encode("QwidSale/genesis/v2", TAG, initial)));
+        client = new QwidLightClient(verifier, QwidLightClient.Programs("genesis","block","batch","receipt"), TAG, initial, 100,10,"test");
     }
 
     function add(bytes32 parent, bytes32 hash, uint32 height, uint64 ts, bytes32 ticket) private {
         QwidLightClient.Header memory h = QwidLightClient.Header(hash,hash,hash,ticket,ts);
-        verifier.allow(keccak256(abi.encode("QwidSale/block/v2",TAG,G,parent,parent,parent,height,h)));
+        verifier.allow("block", keccak256(abi.encode("QwidSale/block/v2",TAG,G,parent,parent,parent,height,h)));
         client.submitHeader(parent,h,"test");
     }
 
@@ -41,7 +41,7 @@ contract QwidLightClientTest is Test {
         assertTrue(client.confirmedAnchor(a,1));
         assertFalse(client.confirmedAnchor(a,2));
         bytes32 statement = keccak256("order");
-        verifier.allow(keccak256(abi.encode("QwidSale/receipt/v2",TAG,G,a,a,a,statement)));
+        verifier.allow("receipt", keccak256(abi.encode("QwidSale/receipt/v2",TAG,G,a,a,a,statement)));
         assertTrue(client.verifySettlement(a,statement,"test"));
         assertFalse(client.verifySettlement(a,bytes32("different"),"test"));
         add(G,b,1,994,0);
@@ -69,19 +69,19 @@ contract QwidLightClientTest is Test {
     function testContextBoundAtGenesisAndOnEachBranch() public {
         QwidLightClient.Header memory initial = QwidLightClient.Header(G,G,bytes32("other"),0,10);
         vm.expectRevert(QwidLightClient.InvalidCheckpoint.selector);
-        new QwidLightClient(verifier, bytes32("program"), TAG, initial, 100,10,"test");
+        new QwidLightClient(verifier, QwidLightClient.Programs("genesis","block","batch","receipt"), TAG, initial, 100,10,"test");
         QwidLightClient.Header memory h = QwidLightClient.Header(bytes32("b"),G,bytes32("new context"),0,999);
-        verifier.allow(keccak256(abi.encode("QwidSale/block/v2",TAG,G,G,G,bytes32("other"),uint32(1),h)));
+        verifier.allow("block", keccak256(abi.encode("QwidSale/block/v2",TAG,G,G,G,bytes32("other"),uint32(1),h)));
         vm.expectRevert(QwidLightClient.InvalidCheckpoint.selector);
         client.submitHeader(G,h,"test");
-        verifier.allow(keccak256(abi.encode("QwidSale/block/v2",TAG,G,G,G,G,uint32(1),h)));
+        verifier.allow("block", keccak256(abi.encode("QwidSale/block/v2",TAG,G,G,G,G,uint32(1),h)));
         client.submitHeader(G,h,"test");
         assertEq(client.contextRoot(h.hash), h.context);
         assertEq(client.contextRoot(G), G);
     }
 
     function allowBatch(QwidLightClient.Header[] memory hs) private {
-        verifier.allow(keccak256(abi.encode("QwidSale/batch/v1",TAG,G,G,G,G,uint32(0),keccak256(abi.encode(hs)))));
+        verifier.allow("batch", keccak256(abi.encode("QwidSale/batch/v1",TAG,G,G,G,G,uint32(0),keccak256(abi.encode(hs)))));
     }
 
     function testBatchOverlapForkAndIntermediateAnchors() public {
@@ -99,7 +99,7 @@ contract QwidLightClientTest is Test {
         bytes32 txHash = bytes32("native payment");
         bytes20 recipient = bytes20(address(12));
         bytes32 statement = bridge.statementOf(9,txHash,recipient,100,900);
-        verifier.allow(keccak256(abi.encode("QwidSale/receipt/v2",TAG,G,old,old,old,statement)));
+        verifier.allow("receipt", keccak256(abi.encode("QwidSale/receipt/v2",TAG,G,old,old,old,statement)));
         bridge.submit(9,txHash,recipient,100,900,old,"test");
         assertTrue(bridge.isSettled(address(this),9,txHash,recipient,100,900));
         hs[1] = QwidLightClient.Header(bytes32("fork"),G,G,0,985);
@@ -109,6 +109,7 @@ contract QwidLightClientTest is Test {
         allowBatch(hs);
         client.submitBatch(G,hs,"test");
         assertEq(client.tip(),hs[2].hash);
+        assertTrue(client.confirmedAnchor(hs[0].hash,2));
         assertFalse(client.confirmedAnchor(hs[1].hash,1));
         vm.warp(1022);
         assertTrue(client.confirmedAnchor(hs[1].hash,1));

@@ -250,3 +250,21 @@ func ProtocolConstants() []string {
 func ProtocolConstantsDigest() [32]byte {
 	return protocolDigest
 }
+
+// ProtocolDigest selects the rules signed by this genesis. Legacy configurations
+// retain their original compiled digest.
+func (g Genesis) ProtocolDigest() [32]byte {
+	if g.ConsensusRules == common.ConsensusRulesV2 {
+		return protocolDigestV2
+	}
+	return ProtocolConstantsDigest()
+}
+
+func protocolConstantsV2() []protocolConstant {
+	return append(protocolConstantTable(),
+		protocolConstant{"ConsensusRules", common.ConsensusRulesV2, []string{"common.ConsensusRulesV2"}},
+		protocolConstant{"MinimumAttesterFloor", itoa(common.MinAttesterStakeV2), []string{"common.MinAttesterStakeV2"}},
+	)
+}
+
+var _, protocolDigestV2 = buildProtocolConstants(protocolConstantsV2())

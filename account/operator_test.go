@@ -492,3 +492,19 @@ func TestOperatorFieldsAbsentInAnOldEncoding(t *testing.T) {
 		t.Fatalf("old encoding decoded as %+v", back)
 	}
 }
+
+func TestValidatorSizedAccountRequiresOperatorOwnStakeV2(t *testing.T) {
+	c := newOpChain(t)
+	saved := common.ConsensusRules
+	common.ConsensusRules = common.ConsensusRulesV2
+	t.Cleanup(func() { common.ConsensusRules = saved })
+	operator, delegator := opAddr(17), opAddr(18)
+	c.block(100, c.stake(operator, common.MinStakingForNode, true))
+	c.wantAt(101, operator)
+	c.block(200, c.stake(delegator, common.MinStakingForNode, false))
+	c.block(10000, c.unstake(operator, common.MinStakingForNode))
+	c.wantAt(10001, common.Address{})
+	if LiveView(10001).IsEligible(c.n) {
+		t.Fatal("delegator stake kept the account eligible")
+	}
+}

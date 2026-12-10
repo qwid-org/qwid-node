@@ -129,17 +129,15 @@ func AuthenticateAttestations(newBlock, lastBlock Block, asOf int64) error {
 	return nil
 }
 
-// AttestationSchemeNames is the one rule for the scheme names an attestation
-// is verified under in a child of parent whose header carries the slot
-// configs enc1 and enc2 (fix plan 03, R4-CONSENSUS-01 (a)): the child's own
-// names, decoded as Block.GetSigNames decodes them - the rule validators
-// apply today (AuthenticateAttestations), the producer's selection
-// (AuthorizedAttestations, with the candidate's slots) and the lottery
-// evidence. parent is unused until the next reset, where the rule becomes
-// the parent's names (plan 03 (b), a validity change).
+// AttestationSchemeNames selects the signing schemes for verification,
+// producer selection and lottery evidence. Legacy networks use the
+// candidate header. Networks opting into v2 use the parent header.
 func AttestationSchemeNames(enc1, enc2 []byte, parent Block) (sigName, sigName2 string, err error) {
-	child := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Encryption1: enc1, Encryption2: enc2}}}
-	sigName, sigName2, _, _, err = child.GetSigNames()
+	source := parent
+	if common.ConsensusRules != common.ConsensusRulesV2 {
+		source = Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Encryption1: enc1, Encryption2: enc2}}}
+	}
+	sigName, sigName2, _, _, err = source.GetSigNames()
 	return sigName, sigName2, err
 }
 

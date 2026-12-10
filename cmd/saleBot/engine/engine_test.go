@@ -341,6 +341,11 @@ func TestHappyPath(t *testing.T) {
 		t.Fatal("confirmed before 6 blocks")
 	}
 	h.q.height = settle + 6
+	h.e.cfg.CheckConfirmation = func(store.Record) error { return errors.New("confirmation witness unavailable") }
+	if h.e.Step() == nil || len(h.chain.confirmed) != 0 || h.rec(1).State != store.StateSettled {
+		t.Fatal("confirmation must wait for independent witness")
+	}
+	h.e.cfg.CheckConfirmation = nil
 	h.step()
 	if got := h.chain.confirmed[1]; got != r.QwidTxHash {
 		t.Fatalf("confirmed with %x, want %x", got, r.QwidTxHash)

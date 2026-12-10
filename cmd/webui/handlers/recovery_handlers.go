@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -152,16 +153,17 @@ func signedRecoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byt
 // which sends it and signs it again at a higher price while it waits (fix
 // plan 02) - for as long as this session holds the wallet: logout, idle
 // expiry or another session clears it (clearRecoverySubmission).
-func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool, bind *[32]byte) (string, error) {
+func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool, bind *[32]byte, price int64) (string, error) {
 	h, err := chainHeight(signer)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the chain height: %v", err)
 	}
-	tx, msg, err := signedRecoveryTx(signer, recipient, opt, pk, primary, recoveryGasPrice(recipient), h)
+	tx, msg, err := signedRecoveryTx(signer, recipient, opt, pk, primary, price, h)
 	if err != nil {
 		return "", err
 	}
 	if bind != nil {
+		clear(activeRecovery.submission.Message)
 		activeRecovery.submission = recoveryplan.Submission{Identity: signer.MainAddress, Key: pk.Address, Primary: primary, Bind: *bind,
 			Height: h, Hash: tx.Hash.GetHex(), Message: msg, Price: tx.GasPrice, GasUsage: tx.GasUsage, MaxPrice: common.MaxGasPrice,
 			Resign: func(price, height int64) (string, []byte, error) {
@@ -238,7 +240,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "The paying wallet is this same identity; choose a wallet that can still send", http.StatusBadRequest)
 		return
 	}
-	txHash, err := recoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, !common.IsPaused(), nil)
+	txHash, err := recoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, !common.IsPaused(), nil, recoveryGasPrice(common.RecoveryBindAddress))
 	if err != nil {
 		msg := "The bind was refused: " + err.Error()
 		if payerNotice != "" {
@@ -287,19 +289,29 @@ func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	activeRecovery.Lock()
 	defer activeRecovery.Unlock()
+	price := common.RecoveryRevealGasPrice
+	if raw := r.URL.Query().Get("gasPrice"); raw != "" {
+		var err error
+		price, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || price < 1 || price > common.MaxGasPrice {
+			jsonError(w, "Invalid reveal gas price", 400)
+			return
+		}
+	}
 	hash := r.URL.Query().Get("hash")
 	s := &activeRecovery.submission
 	if hash != "" && (s.Hash != hash || s.Identity != wl.MainAddress) {
 		jsonError(w, "The tracked reveal is no longer in this wallet session", http.StatusConflict)
 		return
 	}
-	if hash == "" && (s.Hash == "" || s.Identity != wl.MainAddress) {
+	bump := r.URL.Query().Has("gasPrice") && hash != "" && price > s.Price
+	if bump || (hash == "" && (s.Hash == "" || s.Identity != wl.MainAddress)) {
 		p, err := planForMainWallet(wl)
 		if err != nil {
 			jsonError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if _, err := recoveryTx(wl, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey, p.SlotPrimary, &p.BindKey); err != nil {
+		if _, err := recoveryTx(wl, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey, p.SlotPrimary, &p.BindKey, price); err != nil {
 			jsonError(w, err.Error(), http.StatusBadGateway)
 			return
 		}

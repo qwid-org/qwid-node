@@ -366,7 +366,7 @@ rebuild, is planned for the same genesis):
    would make a block about every 4.2 s until the controller raises it.
 3. **`block_time_interval`** is the controller's target in whole seconds, an
    integer in 1..3600: keep **10**.
-4. **Attestations.** Keep `attestation_slots` **254** (the switch, 0 or absent
+4. **Attestations.** For a new network set `"consensus_rules": "v2"` before signing. This selects parent-scheme attestations, a full-participation nonce size bound and a minimum own stake for the operator of a validator-sized account. Omitting the field retains the existing network rules. Keep `attestation_slots` **254** (the switch, 0 or absent
    = off, and the cap per block) and `attestation_producer_per_mille` **900**,
    and set `min_staking_for_attester` to **100000000000** (1,000 QWD, the
    owner's choice). Why: the attestation share (S = 4.14 QWD a block on the

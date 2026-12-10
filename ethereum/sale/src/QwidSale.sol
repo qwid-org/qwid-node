@@ -59,6 +59,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     error OnlySelf();
     mapping(uint256 => uint256) public refundDue;
     event RefundClaimed(uint256 indexed id, address indexed recipient, uint256 amount);
+    error InvalidBuyerCap();
     error VoucherRequired();
     error BadVoucher();
     error VoucherExpired();
@@ -141,7 +142,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         IERC20 usdc_,
         AggregatorV3Interface ethUsdFeed_,
         AggregatorV3Interface usdcUsdFeed_,
-        uint256 priceUsd_, uint64 start_, uint64 end_, IQwidDeliveryBridge bridge_, address campaignSigner
+        uint256 priceUsd_, uint64 start_, uint64 end_, IQwidDeliveryBridge bridge_, address campaignSigner, uint256 buyerCapUsd
     ) Ownable(owner_) EIP712("QwidSale", "1") {
         if (confirmer_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         if (address(bridge_).code.length == 0) revert DeliveryUnproven();
@@ -149,6 +150,7 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         deliveryBridge = bridge_;
         voucherRequired = campaignSigner != address(0);
         voucherSigner = campaignSigner;
+        _setBuyerCap(buyerCapUsd);
         if (start_ >= end_ || end_ <= block.timestamp) revert CampaignClosed();
         campaignStart = start_;
         campaignEnd = end_;
@@ -346,6 +348,11 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
 
     /// @notice 0 switches the per-address cap off.
     function setPerAddressCapUsd(uint256 cap) external onlyOwner {
+        _setBuyerCap(cap);
+    }
+
+    function _setBuyerCap(uint256 cap) private {
+        if (voucherRequired && (cap == 0 || cap >= hardCapUsd)) revert InvalidBuyerCap();
         perAddressCapUsd = cap;
     }
 

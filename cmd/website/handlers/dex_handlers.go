@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -25,6 +27,38 @@ func ltknCall(p []byte) []byte { return clientrpc.Call(SignMessage(append([]byte
 
 func GetTokens(w http.ResponseWriter, r *http.Request) {
 	if !chainTagReady(w) {
+		return
+	}
+	if r.URL.Query().Has("after") {
+		cursor, err := hex.DecodeString(r.URL.Query().Get("after"))
+		if err != nil || (len(cursor) != 0 && len(cursor) != common.AddressLength) {
+			JsonError(w, "Invalid token cursor", http.StatusBadRequest)
+			return
+		}
+		// Request one extra record to tell whether another page exists.
+		const pageSize = 128
+		request := binary.BigEndian.AppendUint16([]byte{'P'}, pageSize+1)
+		reply := ltknCall(append(request, cursor...))
+		if bytes.Equal(reply, []byte("Timeout")) {
+			JsonError(w, "Timeout", http.StatusGatewayTimeout)
+			return
+		}
+		page := map[string]json.RawMessage{}
+		if len(reply) > 0 && (json.Unmarshal(reply, &page) != nil || page == nil || len(page) > pageSize+1) {
+			JsonError(w, "Could not read token registry page", http.StatusBadGateway)
+			return
+		}
+		next := ""
+		if len(page) > pageSize {
+			keys := make([]string, 0, len(page))
+			for key := range page {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			next = keys[pageSize-1]
+			delete(page, keys[pageSize])
+		}
+		JsonResponse(w, map[string]interface{}{"tokens": page, "next": next})
 		return
 	}
 	tokens, err := tokenList.List(ltknCall)

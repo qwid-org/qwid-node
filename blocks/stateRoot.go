@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"sync"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 
@@ -119,6 +120,7 @@ func verifyStateRoot(block Block, dumpMismatch func() bool) error {
 // between dumps with the same E.
 var (
 	highestDumpedMismatch int64 = -1
+	lastMismatchTime      time.Time
 	dumpedMismatchMu      sync.Mutex
 )
 
@@ -127,9 +129,10 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	name := fmt.Sprintf("state-%d.txt", height)
 	if mismatch {
 		dumpedMismatchMu.Lock()
-		done := height <= highestDumpedMismatch
+		done := height <= highestDumpedMismatch || time.Since(lastMismatchTime) < time.Minute
 		if !done {
 			highestDumpedMismatch = height
+			lastMismatchTime = time.Now()
 		}
 		dumpedMismatchMu.Unlock()
 		if done {

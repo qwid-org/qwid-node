@@ -36,7 +36,7 @@ contract QwidSaleTest is Test {
         vm.etch(address(bridge), type(MockDeliveryBridge).runtimeCode);
         feed = new MockFeed(3000e8);
         usdc = new MockUSDC();
-        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+        sale = new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
         vm.startPrank(owner);
         sale.setLimits(10e8, 1_000_000e8);
         sale.setRemainingQwd(10_000_000e8);
@@ -133,7 +133,7 @@ contract QwidSaleTest is Test {
 
     function test_revert_unconfiguredLimits() public {
         QwidSale fresh =
-            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
         vm.prank(buyer);
         vm.expectRevert(abi.encodeWithSelector(QwidSale.OutsideLimits.selector, 3000e8));
         fresh.buyWithETH{value: 1 ether}(qwid, 0, "");
@@ -141,7 +141,7 @@ contract QwidSaleTest is Test {
 
     function test_revert_unconfiguredRemaining() public {
         QwidSale fresh =
-            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0));
+            new QwidSale(owner, confirmer, treasury, IERC20(address(usdc)), AggregatorV3Interface(address(feed)), AggregatorV3Interface(address(usdFeed)), PRICE, 0, type(uint64).max, bridge, address(0), 0);
         vm.prank(owner);
         fresh.setLimits(10e8, 1_000_000e8);
         vm.prank(buyer);

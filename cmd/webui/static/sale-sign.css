@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+main { max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.5rem; }
+dt { margin-top: .8rem; font-weight: 600; }
+dd { margin: .2rem 0; overflow-wrap: anywhere; font-family: monospace; }
+fieldset { margin: 1rem 0; }
+label { display: block; margin: .5rem 0; }
+input, button { padding: .5rem; }

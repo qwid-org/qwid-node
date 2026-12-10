@@ -47,6 +47,7 @@ func protocolExclusions() map[string]string {
 		}
 	}
 	// common
+	add(whyGenesisSet, "common", "ConsensusRules")
 	add(whyGenesisSet, "common", `MaxTotalSupply InitSupply RewardRatio RewardRatioPerE10 BlockTimeInterval
 		MaxGasUsage MaxGasPrice MaxPeersConnected NumberOfHashesInBucket NumberOfBlocksInBucket MinStakingForNode
 		MinStakingUser AttestationSlots AttestationProducerPerMille MinStakingForAttester OraclesHeightDistance
@@ -191,7 +192,7 @@ func exportedValues(t *testing.T, pkg, dir string) []string {
 // source and every exclusion must name a value that exists.
 func TestProtocolConstantsCoverCompiledConsensusValues(t *testing.T) {
 	listed := map[string]string{}
-	for _, c := range protocolConstantTable() {
+	for _, c := range protocolConstantsV2() {
 		for _, src := range c.from {
 			listed[src] = c.name
 		}

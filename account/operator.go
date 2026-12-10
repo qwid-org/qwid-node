@@ -130,6 +130,23 @@ func recordLiveOperatorCandidate(n int, height int64, before *parentStakers) {
 	d := liveStaking.delegated[n]
 	candidate := liveStaking.candidate(n, height)
 	var none [20]byte
+	// Do this during the state transition so historical views and live
+	// eligibility both see the effective operator for the following block.
+	if common.ConsensusRules == common.ConsensusRulesV2 && d.Total >= common.MinStakingForNode {
+		eligible := func(addr [20]byte) bool {
+			if addr == none {
+				return false
+			}
+			entry := liveStaking.entry(n, addr)
+			return entry.Operational && entry.OwnStake(height) >= common.MinStakingForNode
+		}
+		if !eligible(candidate) {
+			candidate = none
+		}
+		if !eligible(d.Operator) {
+			d.Operator = none
+		}
+	}
 	count, held := d.Stakers, candidate != none
 	if before != nil {
 		count = before.count

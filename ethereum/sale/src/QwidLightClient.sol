@@ -21,40 +21,54 @@ contract QwidLightClient is IQwidLightClient {
     struct Node {
         Header header;
         uint32 height;
-        uint64 submittedAt;
-        bytes32[32] ancestor;
+        uint64 canonicalSince;
+        bytes32 parent;
+        // Ancestor at height h & (h - 1). At odd heights the parent suffices.
+        bytes32 skip;
     }
 
     IQwidValidityVerifier public immutable verifier;
-    bytes32 public immutable program;
+    struct Programs {
+        bytes32 genesis;
+        bytes32 blockTransition;
+        bytes32 batch;
+        bytes32 settlement;
+    }
+    bytes32 public immutable genesisProgram;
+    bytes32 public immutable blockProgram;
+    bytes32 public immutable batchProgram;
+    bytes32 public immutable settlementProgram;
     bytes32 public immutable qwidChainTag;
     bytes32 public immutable genesis;
     uint64 public immutable maxTipAge;
     uint64 public immutable contestInterval;
     mapping(bytes32 => Node) private nodes;
     bytes32 public tip;
-    uint256 public contestedAt;
+    uint32 public constant MAX_REWIND = 128;
 
     error InvalidCheckpoint();
     event Checkpoint(bytes32 indexed hash, bytes32 indexed parent, uint32 height);
     event TipChanged(bytes32 indexed hash);
 
-    constructor(IQwidValidityVerifier verifier_, bytes32 program_, bytes32 tag, Header memory initial,
+    constructor(IQwidValidityVerifier verifier_, Programs memory programs, bytes32 tag, Header memory initial,
         uint64 maxAge, uint64 contest, bytes memory genesisProof) {
-        if (address(verifier_).code.length == 0 || program_ == 0 || tag == 0 || initial.hash == 0 ||
+        if (address(verifier_).code.length == 0 || programs.genesis == 0 || programs.blockTransition == 0 ||
+            programs.batch == 0 || programs.settlement == 0 || tag == 0 || initial.hash == 0 ||
             initial.state == 0 || initial.context == 0 || initial.timestamp > block.timestamp || maxAge == 0 || contest == 0) revert InvalidCheckpoint();
         bytes32 journal = keccak256(abi.encode("QwidSale/genesis/v2", tag, initial));
-        if (!verifier_.verify(program_, journal, genesisProof)) revert InvalidCheckpoint();
+        if (!verifier_.verify(programs.genesis, journal, genesisProof)) revert InvalidCheckpoint();
         verifier = verifier_;
-        program = program_;
+        genesisProgram = programs.genesis;
+        blockProgram = programs.blockTransition;
+        batchProgram = programs.batch;
+        settlementProgram = programs.settlement;
         genesis = initial.hash;
         qwidChainTag = tag;
         maxTipAge = maxAge;
         contestInterval = contest;
         nodes[initial.hash].header = initial;
-        nodes[initial.hash].submittedAt = uint64(block.timestamp);
+        nodes[initial.hash].canonicalSince = uint64(block.timestamp);
         tip = initial.hash;
-        contestedAt = block.timestamp;
     }
 
     function submitHeader(bytes32 parent, Header calldata h, bytes calldata proof) external {
@@ -63,7 +77,7 @@ contract QwidLightClient is IQwidLightClient {
             h.state == 0 || h.context == 0 || h.timestamp > block.timestamp) revert InvalidCheckpoint();
         uint32 height = p.height + 1;
         bytes32 journal = keccak256(abi.encode("QwidSale/block/v2", qwidChainTag, genesis, parent, p.header.state, p.header.context, height, h));
-        if (!verifier.verify(program, journal, proof)) revert InvalidCheckpoint();
+        if (!verifier.verify(blockProgram, journal, proof)) revert InvalidCheckpoint();
         _append(parent, height, h);
     }
 
@@ -76,7 +90,7 @@ contract QwidLightClient is IQwidLightClient {
         uint32 height = p.height;
         bytes32 journal = keccak256(abi.encode("QwidSale/batch/v1", qwidChainTag, genesis, parent,
             p.header.state, p.header.context, height, keccak256(abi.encode(headers))));
-        if (!verifier.verify(program, journal, proof)) revert InvalidCheckpoint();
+        if (!verifier.verify(batchProgram, journal, proof)) revert InvalidCheckpoint();
         for (uint256 i; i < headers.length; ++i) {
             Header calldata h = headers[i];
             ++height;
@@ -84,7 +98,7 @@ contract QwidLightClient is IQwidLightClient {
             Node storage known = nodes[h.hash];
             if (known.header.hash == 0) {
                 _append(parent, height, h);
-            } else if (known.height != height || known.ancestor[0] != parent ||
+            } else if (known.height != height || known.parent != parent ||
                 known.header.state != h.state || known.header.context != h.context ||
                 known.header.ticket != h.ticket || known.header.timestamp != h.timestamp) {
                 revert InvalidCheckpoint();
@@ -97,26 +111,55 @@ contract QwidLightClient is IQwidLightClient {
         Node storage child = nodes[h.hash];
         child.header = h;
         child.height = height;
-        child.submittedAt = uint64(block.timestamp);
-        child.ancestor[0] = parent;
-        for (uint256 i = 1; (uint256(1) << i) <= height; ++i) {
-            child.ancestor[i] = nodes[child.ancestor[i-1]].ancestor[i-1];
-        }
+        child.parent = parent;
+        if ((height & 1) == 0) child.skip = _ancestorAt(parent, height & (height - 1));
         emit Checkpoint(h.hash, parent, height);
         uint32 oldHeight = nodes[tip].height;
         if (height > oldHeight || (height == oldHeight && _winsTie(h.hash, tip))) {
-            if (parent != tip) contestedAt = block.timestamp;
+            // Only the newly canonical suffix starts a new contest. A common
+            // ancestor keeps its original confirmation time.
+            bytes32 old = tip;
+            bytes32 fresh = h.hash;
+            if (height > oldHeight) fresh = parent;
+            bytes32 fork = fresh;
+            uint32 rewind;
+            while (fork != old) {
+                if (++rewind > MAX_REWIND) revert InvalidCheckpoint();
+                fork = nodes[fork].parent;
+                old = nodes[old].parent;
+            }
+            fresh = h.hash;
+            while (fresh != fork) {
+                nodes[fresh].canonicalSince = uint64(block.timestamp);
+                fresh = nodes[fresh].parent;
+            }
             tip = h.hash;
             emit TipChanged(h.hash);
         }
     }
 
+    function _ancestorAt(bytes32 hash, uint32 target) private view returns (bytes32) {
+        uint32 height = nodes[hash].height;
+        while (height > target) {
+            uint32 skipHeight = height & (height - 1);
+            if ((height & 1) == 0 && skipHeight >= target) {
+                hash = nodes[hash].skip;
+                height = skipHeight;
+            } else {
+                hash = nodes[hash].parent;
+                --height;
+            }
+        }
+        return hash;
+    }
+
     // BetterAtEqualHeight compares the first differing blocks on the common parent.
     function _winsTie(bytes32 a, bytes32 b) private view returns (bool) {
-        for (uint256 i = 32; i > 0; --i) {
-            bytes32 x = nodes[a].ancestor[i-1];
-            bytes32 y = nodes[b].ancestor[i-1];
+        while (nodes[a].parent != nodes[b].parent) {
+            bytes32 x = nodes[a].skip;
+            bytes32 y = nodes[b].skip;
             if (x != y) { a = x; b = y; }
+            else { a = nodes[a].parent; b = nodes[b].parent; }
         }
         Header storage xh = nodes[a].header;
         Header storage yh = nodes[b].header;
@@ -133,7 +176,7 @@ contract QwidLightClient is IQwidLightClient {
 
     function isLive() public view returns (bool) {
         return tip != genesis && block.timestamp <= uint256(nodes[tip].header.timestamp) + maxTipAge &&
-            block.timestamp >= contestedAt + contestInterval;
+            block.timestamp >= uint256(nodes[genesis].canonicalSince) + contestInterval;
     }
 
     function confirmedAnchor(bytes32 anchor, uint32 depth) external view returns (bool) {
@@ -141,19 +184,14 @@ contract QwidLightClient is IQwidLightClient {
         bytes32 hash = tip;
         uint32 h = nodes[hash].height;
         uint32 target = nodes[anchor].height;
-        if (block.timestamp < uint256(nodes[anchor].submittedAt) + contestInterval) return false;
+        if (block.timestamp < uint256(nodes[anchor].canonicalSince) + contestInterval) return false;
         if (target > h || h - target < depth) return false;
-        uint32 delta = h - target;
-        for (uint256 i; delta != 0; ++i) {
-            if (delta & 1 != 0) hash = nodes[hash].ancestor[i];
-            delta >>= 1;
-        }
-        return hash == anchor;
+        return _ancestorAt(hash, target) == anchor;
     }
 
     function verifySettlement(bytes32 anchor, bytes32 statement, bytes calldata proof) external view returns (bool) {
         if (anchor == 0 || nodes[anchor].header.hash == 0) return false;
         bytes32 journal = keccak256(abi.encode("QwidSale/receipt/v2", qwidChainTag, genesis, anchor, nodes[anchor].header.state, nodes[anchor].header.context, statement));
-        return verifier.verify(program, journal, proof);
+        return verifier.verify(settlementProgram, journal, proof);
     }
 }

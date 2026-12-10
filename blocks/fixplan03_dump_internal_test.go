@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -14,14 +15,22 @@ import (
 func ResetMismatchDumpsForTest(t *testing.T) {
 	t.Helper()
 	dumpedMismatchMu.Lock()
-	saved := highestDumpedMismatch
+	saved, savedTime := highestDumpedMismatch, lastMismatchTime
+	lastMismatchTime = time.Time{}
 	highestDumpedMismatch = -1
 	dumpedMismatchMu.Unlock()
 	t.Cleanup(func() {
 		dumpedMismatchMu.Lock()
-		highestDumpedMismatch = saved
+		highestDumpedMismatch, lastMismatchTime = saved, savedTime
 		dumpedMismatchMu.Unlock()
 	})
+}
+
+// ElapseMismatchIntervalForTest moves the last dump outside the rate limit.
+func ElapseMismatchIntervalForTest() {
+	dumpedMismatchMu.Lock()
+	defer dumpedMismatchMu.Unlock()
+	lastMismatchTime = lastMismatchTime.Add(-time.Minute)
 }
 
 // TestResearchR3StateMismatchDumpSize is run 3's r3-state test

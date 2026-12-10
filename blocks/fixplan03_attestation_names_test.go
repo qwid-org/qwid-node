@@ -309,3 +309,21 @@ func TestAttestationNamesEvidenceParity(t *testing.T) {
 		t.Fatal("degenerate: the evidence accepted no row")
 	}
 }
+
+func TestAttestationNamesV2UseParentDuringReplacement(t *testing.T) {
+	old := common.ConsensusRules
+	common.ConsensusRules = common.ConsensusRulesV2
+	t.Cleanup(func() { common.ConsensusRules = old })
+	parent := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{
+		Encryption1: slotBytes(t, "Falcon-padded-512", false),
+		Encryption2: slotBytes(t, "MAYO-2", false),
+	}}}
+	want1, want2, _, _, err := parent.GetSigNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got1, got2, err := AttestationSchemeNames(slotBytes(t, "Falcon-padded-1024", false), parent.GetHeader().Encryption2, parent)
+	if err != nil || got1 != want1 || got2 != want2 {
+		t.Fatalf("v2 names = (%s, %s, %v), want parent (%s, %s)", got1, got2, err, want1, want2)
+	}
+}

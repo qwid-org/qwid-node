@@ -103,6 +103,11 @@ func TestMismatchDumpNeverRewritten(t *testing.T) {
 	}
 	at(h + 1)
 	at(h + 2)
+	if got := mismatchDumps(t, dir); len(got) != 1 {
+		t.Fatalf("dumps during cooldown: %v, want 1", got)
+	}
+	blocks.ElapseMismatchIntervalForTest()
+	at(h + 2)
 	files := mismatchDumps(t, dir)
 	if len(files) != 2 {
 		t.Fatalf("dumps %v, want 2", files)
@@ -118,6 +123,7 @@ func TestMismatchDumpNeverRewritten(t *testing.T) {
 		}
 		fh.Close()
 	}
+	blocks.ElapseMismatchIntervalForTest()
 	at(h + 1)
 	at(h + 2)
 	if got := mismatchDumps(t, dir); len(got) != 2 {

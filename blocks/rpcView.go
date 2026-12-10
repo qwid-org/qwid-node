@@ -12,7 +12,7 @@ import (
 // answers busy while a due periodic sweep waits for BlockMutex, so a stream
 // of views cannot starve the sweep (R2-KEYSEVM-04).
 func RPCViewAt(contract common.Address, data []byte, height *int64) (string, error) {
-	if transactionsPool.SweepWaiting() || !common.BlockMutex.TryLock() {
+	if transactionsPool.SweepWaiting() || !common.BlockMutex.TryLockForView() {
 		return "", ErrRPCViewBusy
 	}
 	defer common.BlockMutex.Unlock()

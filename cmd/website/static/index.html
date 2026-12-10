@@ -4,149 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>QWID Wallet</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-            min-height: 100vh;
-            color: #e0e0e0;
-        }
-        .header {
-            background: rgba(0,0,0,0.3);
-            padding: 15px 20px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid rgba(255,255,255,0.1);
-        }
-        .header h1 { color: #00d4ff; font-size: 24px; }
-        .header-right { display: flex; align-items: center; gap: 15px; }
-        .header-info { font-size: 14px; color: #888; }
-        .user-menu { position: relative; }
-        .user-btn {
-            background: rgba(255,255,255,0.1);
-            border: 1px solid rgba(255,255,255,0.2);
-            color: #fff;
-            padding: 8px 16px;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-        }
-        .user-dropdown {
-            display: none;
-            position: absolute;
-            right: 0;
-            top: 100%;
-            margin-top: 5px;
-            background: #1a1a2e;
-            border: 1px solid rgba(255,255,255,0.1);
-            border-radius: 8px;
-            min-width: 200px;
-            z-index: 100;
-            overflow: hidden;
-        }
-        .user-dropdown.show { display: block; }
-        .user-dropdown a {
-            display: block;
-            padding: 12px 16px;
-            color: #e0e0e0;
-            text-decoration: none;
-            cursor: pointer;
-            font-size: 14px;
-        }
-        .user-dropdown a:hover { background: rgba(255,255,255,0.05); }
-        .user-dropdown a.danger { color: #ff4757; }
-        .tabs {
-            display: flex;
-            background: rgba(0,0,0,0.2);
-            overflow-x: auto;
-            border-bottom: 1px solid rgba(255,255,255,0.1);
-        }
-        .tab {
-            padding: 12px 20px;
-            cursor: pointer;
-            border: none;
-            background: transparent;
-            color: #888;
-            font-size: 14px;
-            white-space: nowrap;
-            transition: all 0.3s;
-        }
-        .tab:hover { background: rgba(255,255,255,0.05); color: #fff; }
-        .tab.active { background: rgba(0,212,255,0.1); color: #00d4ff; border-bottom: 2px solid #00d4ff; }
-        .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
-        .panel { display: none; background: rgba(255,255,255,0.05); border-radius: 10px; padding: 20px; margin-top: 20px; }
-        .panel.active { display: block; }
-        .card { background: rgba(0,0,0,0.3); border-radius: 8px; padding: 20px; margin-bottom: 15px; }
-        .card h3 { color: #00d4ff; margin-bottom: 15px; font-size: 16px; }
-        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; }
-        .stat-item { background: rgba(0,0,0,0.2); padding: 15px; border-radius: 8px; }
-        .stat-label { font-size: 12px; color: #888; margin-bottom: 5px; }
-        .stat-value { font-size: 20px; font-weight: bold; color: #fff; }
-        .stat-value.highlight { color: #00d4ff; }
-        input, select, textarea {
-            width: 100%;
-            padding: 12px;
-            border: 1px solid rgba(255,255,255,0.1);
-            border-radius: 6px;
-            background: rgba(0,0,0,0.3);
-            color: #fff;
-            font-size: 14px;
-            margin-bottom: 10px;
-        }
-        input:focus, select:focus, textarea:focus { outline: none; border-color: #00d4ff; }
-        input::placeholder, textarea::placeholder { color: #666; }
-        button {
-            padding: 12px 24px;
-            border: none;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-            font-weight: 500;
-            transition: all 0.3s;
-        }
-        .btn-primary { background: linear-gradient(135deg, #00d4ff 0%, #0099cc 100%); color: #000; }
-        .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 5px 20px rgba(0,212,255,0.3); }
-        .btn-secondary { background: rgba(255,255,255,0.1); color: #fff; }
-        .btn-secondary:hover { background: rgba(255,255,255,0.2); }
-        .btn-danger { background: linear-gradient(135deg, #ff4757 0%, #cc0000 100%); color: #fff; }
-        .alert { padding: 12px 15px; border-radius: 6px; margin-bottom: 15px; }
-        .alert-success { background: rgba(0,255,100,0.1); border: 1px solid rgba(0,255,100,0.3); color: #00ff64; }
-        .alert-error { background: rgba(255,0,0,0.1); border: 1px solid rgba(255,0,0,0.3); color: #ff4757; }
-        .wallet-info { font-family: monospace; word-break: break-all; background: rgba(0,0,0,0.3); padding: 10px; border-radius: 4px; font-size: 12px; }
-        .balance-display { text-align: center; padding: 30px; }
-        .balance-amount { font-size: 48px; font-weight: bold; color: #00d4ff; }
-        .balance-label { font-size: 14px; color: #888; margin-top: 5px; }
-        .form-group { margin-bottom: 15px; }
-        .form-group label { display: block; margin-bottom: 5px; color: #888; font-size: 12px; }
-        .hidden { display: none !important; }
-        .syncing-indicator { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #ffc800; animation: pulse 1s infinite; margin-right: 5px; }
-        .syncing-indicator.synced { background: #00ff64; animation: none; }
-        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
-        .staking-details { margin-top: 15px; }
-        .staking-row { display: flex; justify-content: space-between; padding: 10px; background: rgba(0,0,0,0.2); border-radius: 4px; margin-bottom: 5px; }
-        #message { position: fixed; top: 20px; right: 20px; padding: 15px 25px; border-radius: 8px; z-index: 1000; display: none; }
-        .tx-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-        .tx-table th, .tx-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.05); font-size: 13px; }
-        .tx-table th { color: #888; font-weight: normal; font-size: 12px; }
-        .tx-type-sent { color: #ff4757; }
-        .tx-type-received { color: #00ff64; }
-        .copy-btn { cursor: pointer; background: rgba(0,212,255,0.2); border: none; color: #00d4ff; padding: 4px 8px; border-radius: 4px; font-size: 12px; margin-left: 8px; }
-        .copy-btn:hover { background: rgba(0,212,255,0.4); }
-        .login-container { max-width: 400px; margin: 80px auto; padding: 0 20px; }
-        .login-card { background: rgba(255,255,255,0.05); border-radius: 12px; padding: 40px 30px; text-align: center; }
-        .login-card h2 { color: #00d4ff; margin-bottom: 10px; }
-        .login-card p { color: #888; margin-bottom: 25px; font-size: 14px; }
-        .login-btns { display: flex; gap: 10px; }
-        .login-btns button { flex: 1; }
-        .checkbox-group { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-        .checkbox-group input[type="checkbox"] { width: auto; margin: 0; }
-        .checkbox-group label { margin: 0; color: #e0e0e0; font-size: 14px; }
-        .inline-form { display: flex; gap: 10px; align-items: flex-end; }
-        .inline-form .form-group { flex: 1; }
-        .inline-form button { margin-bottom: 10px; }
-    </style>
+    <link rel="stylesheet" href="wallet.css">
+    <link rel="stylesheet" href="brand.css">
+    <link rel="icon" href="favicon.ico" sizes="any">
 </head>
 <body>
     <div id="message"></div>
@@ -154,7 +14,7 @@
     <!-- Login/Register Screen -->
     <div id="auth-screen">
         <div class="header">
-            <h1>QWID Wallet</h1>
+            <h1 class="header-brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="nav-logo-text">QW<span>ID</span></span> <span class="header-sub">Wallet</span></h1>
             <span class="header-info">Quantum-Resistant Blockchain</span>
         </div>
         <div class="login-container">
@@ -163,11 +23,11 @@
                 <p>Login or create an account to manage your QWID wallet</p>
                 <div id="auth-alert"></div>
                 <div class="form-group">
-                    <label>Email</label>
+                    <label for="auth-username">Email</label>
                     <input type="email" id="auth-username" placeholder="you@example.com" autocomplete="username">
                 </div>
                 <div class="form-group">
-                    <label>Password</label>
+                    <label for="auth-password">Password</label>
                     <input type="password" id="auth-password" placeholder="Enter password" autocomplete="current-password">
                 </div>
                 <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 test QWD in a demo wallet whose keys this service holds. Transfer your bonus to your own QWID testnet wallet using Send. Leave enough for the network fee.</p>
@@ -175,7 +35,7 @@
                     <button class="btn-primary" onclick="login()">Login</button>
                     <button class="btn-secondary" onclick="register()">Register</button>
                 </div>
-                <p style="opacity:.75;font-size:.85em;border-top:1px solid rgba(255,255,255,.1);padding-top:10px"><strong>Testnet demo wallet.</strong> Test QWD have no monetary value and do not carry over to mainnet. This wallet is <strong>custodial</strong>: your keys are generated and stored on this server, encrypted with your password, and the server uses them while you are logged in. Do not use it for anything of value. To hold your own keys, generate a wallet locally with the open-source CLI or desktop app (<a href="https://github.com/qwid-org/qwid-node" target="_blank" rel="noopener">github.com/qwid-org/qwid-node</a>).</p>
+                <p style="opacity:.75;font-size:.85em;border-top:1px solid var(--line);padding-top:10px"><strong>Testnet demo wallet.</strong> Test QWD have no monetary value and do not carry over to mainnet. This wallet is <strong>custodial</strong>: your keys are generated and stored on this server, encrypted with your password, and the server uses them while you are logged in. Do not use it for anything of value. To hold your own keys, generate a wallet locally with the open-source CLI or desktop app (<a href="https://github.com/qwid-org/qwid-node" target="_blank" rel="noopener">github.com/qwid-org/qwid-node</a>).</p>
             </div>
         </div>
     </div>
@@ -183,7 +43,7 @@
     <!-- Main App Screen (hidden until login) -->
     <div id="app-screen" class="hidden">
         <div class="header">
-            <h1>QWID Wallet</h1>
+            <h1 class="header-brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="nav-logo-text">QW<span>ID</span></span> <span class="header-sub">Wallet</span></h1>
             <div class="header-right">
                 <span class="header-info">
                     <span class="syncing-indicator" id="sync-dot"></span>
@@ -458,7 +318,7 @@
             <div id="panel-tokens" class="panel">
                 <div class="card">
                     <h3>Create Token</h3>
-                    <p style="color:#888; margin-bottom:15px">Deploy a new standard token. 1,000,000 tokens will be minted to your address.</p>
+                    <p style="color:var(--quiet); margin-bottom:15px">Deploy a new standard token. 1,000,000 tokens will be minted to your address.</p>
                     <div id="token-alert"></div>
                     <div class="form-group">
                         <label>Token Name</label>
@@ -476,7 +336,7 @@
                 </div>
                 <div class="card">
                     <h3>Your Tokens</h3>
-                    <p style="color:#888; margin-bottom:15px">Tokens you created will appear in the DEX token list after the transaction is included in a block.</p>
+                    <p style="color:var(--quiet); margin-bottom:15px">Tokens you created will appear in the DEX token list after the transaction is included in a block.</p>
                     <div id="token-result"></div>
                 </div>
             </div>
@@ -485,7 +345,7 @@
             <div id="panel-explorer" class="panel">
                 <div class="card">
                     <h3>Explorer</h3>
-                    <p style="color:#888; margin-bottom:15px">Search by transaction hash, block height, or account address</p>
+                    <p style="color:var(--quiet); margin-bottom:15px">Search by transaction hash, block height, or account address</p>
                     <div class="inline-form">
                         <div class="form-group">
                             <input type="text" id="explorer-query" placeholder="Tx hash, block height, or address">
@@ -506,11 +366,14 @@
                     <div class="form-group">
                         <label for="sale-qwid">Your external QWID delivery address</label>
                         <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
-                        <p>Use your own QWID wallet with both current keys. Connect your Ethereum wallet, then download the challenge. Check the addresses and sign locally within 10 minutes.</p>
-                        <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
-                        <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (replace 0 with your local wallet number).</p>
-                        <label for="sale-proof">Choose the public qwid-sale-proof.json created by the signer. Keep your wallet file and recovery phrase private.</label>
-                        <input id="sale-proof" type="file" accept=".json">
+                        <button class="btn-secondary" data-sale="sign">Sign in local QWID wallet</button>
+                        <span id="sale-sign-status" role="status"></span>
+                        <details><summary>Sign using a file</summary>
+                            <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
+                            <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (use your local wallet number).</p>
+                            <label for="sale-proof">Choose the signed qwid-sale-proof.json</label>
+                            <input id="sale-proof" type="file" accept=".json">
+                        </details>
                     </div>
                     <div class="form-group">
                         <button class="btn-secondary" data-sale="connect">Connect wallet</button>
@@ -551,7 +414,7 @@
     <div id="mnemonic-modal" class="hidden" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);z-index:200;display:flex;align-items:center;justify-content:center;">
         <div class="card" style="max-width:500px;width:90%;">
             <h3>Recovery Mnemonic</h3>
-            <p style="color:#888;margin-bottom:15px;font-size:13px">Write these words down and keep them safe. They can restore your wallet.</p>
+            <p style="color:var(--quiet);margin-bottom:15px;font-size:13px">Write these words down and keep them safe. They can restore your wallet.</p>
             <div class="wallet-info" id="mnemonic-primary" style="margin-bottom:10px"></div>
             <div class="wallet-info" id="mnemonic-secondary"></div>
             <button class="btn-secondary" style="margin-top:15px" onclick="closeMnemonic()">Close</button>
@@ -592,7 +455,7 @@ function showMessage(text, isError) {
     const el = document.getElementById('message');
     el.textContent = text;
     el.style.display = 'block';
-    el.style.background = isError ? 'rgba(255,0,0,0.9)' : 'rgba(0,200,100,0.9)';
+    el.style.background = isError ? '#963641' : '#28603e';
     el.style.color = '#fff';
     setTimeout(() => el.style.display = 'none', 4000);
 }
@@ -844,10 +707,10 @@ async function loadAccount() {
                 details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>${escapeHtml(d.rewardsLine)}</span></div>`;
                 // Stage 2C: the operator with a recorded change, and whose each lock is.
                 if (d.operatorNote) {
-                    details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
+                    details.innerHTML += `<div style="font-size:11px;color:var(--quiet);margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
                 }
                 (d.locks || []).forEach(l => {
-                    details.innerHTML += `<div style="font-size:11px;color:#888;margin:0 0 5px 10px;word-break:break-all">Locked ${l.remaining.toFixed(8)} QWD, fully released at block ${escapeHtml(l.releasedAt)} - ${l.own ? 'your own lock' : escapeHtml(l.note)}</div>`;
+                    details.innerHTML += `<div style="font-size:11px;color:var(--quiet);margin:0 0 5px 10px;word-break:break-all">Locked ${l.remaining.toFixed(8)} QWD, fully released at block ${escapeHtml(l.releasedAt)} - ${l.own ? 'your own lock' : escapeHtml(l.note)}</div>`;
                 });
             });
         }
@@ -935,7 +798,7 @@ async function loadHistory(before = '0') {
                 older.onclick = () => loadHistory(data.next);
                 loading.classList.add('hidden');
         if (!data.transactions || data.transactions.length === 0) {
-            body.innerHTML = '<tr><td colspan="5" style="color:#888;text-align:center">No transactions</td></tr>';
+            body.innerHTML = '<tr><td colspan="5" style="color:var(--quiet);text-align:center">No transactions</td></tr>';
             return;
         }
         data.transactions.forEach(tx => {
@@ -951,17 +814,17 @@ async function loadHistory(before = '0') {
         });
     } catch(e) {
         loading.classList.add('hidden');
-        body.innerHTML = '<tr><td colspan="5" style="color:#ff4757;text-align:center">' + escapeHtml(e.message) + '</td></tr>';
+        body.innerHTML = '<tr><td colspan="5" style="color:#963641;text-align:center">' + escapeHtml(e.message) + '</td></tr>';
     }
 }
 
 // --- DEX ---
-async function loadTokens() {
+async function loadTokens(after = '') {
     try {
-        const data = await api('/api/dex/tokens');
+        const data = await api('/api/dex/tokens?after=' + encodeURIComponent(after));
         const el = document.getElementById('dex-tokens');
         if (!data.tokens || Object.keys(data.tokens).length === 0) {
-            el.innerHTML = '<div style="color:#888">No tokens found</div>';
+            el.innerHTML = '<div style="color:var(--quiet)">No tokens found</div>';
             return;
         }
         let html = '<table class="tx-table"><thead><tr><th>Token</th><th>Address</th></tr></thead><tbody>';
@@ -979,6 +842,12 @@ async function loadTokens() {
         }
         html += '</tbody></table>';
         el.innerHTML = html;
+        if (data.next) {
+            const next = document.createElement('button');
+            next.textContent = 'Next tokens';
+            next.addEventListener('click', () => loadTokens(data.next));
+            el.appendChild(next);
+        }
         el.querySelectorAll('.dex-token-pick').forEach(td => td.addEventListener('click', () => {
             const a = td.dataset.addr;
             for (const id of ['dex-trade-addr', 'dex-token-addr', 'dex-liq-addr']) {
@@ -987,7 +856,7 @@ async function loadTokens() {
             }
         }));
     } catch(e) {
-        document.getElementById('dex-tokens').innerHTML = '<div style="color:#ff4757">' + escapeHtml(e.message) + '</div>';
+        document.getElementById('dex-tokens').innerHTML = '<div style="color:#963641">' + escapeHtml(e.message) + '</div>';
     }
 }
 
@@ -1016,7 +885,7 @@ async function loadDexInfo() {
         html += '</div>';
         el.innerHTML = html;
     } catch(e) {
-        document.getElementById('dex-pool-info').innerHTML = '<div style="color:#ff4757">' + escapeHtml(e.message) + '</div>';
+        document.getElementById('dex-pool-info').innerHTML = '<div style="color:#963641">' + escapeHtml(e.message) + '</div>';
     }
 }
 
@@ -1080,11 +949,11 @@ async function createToken() {
         setAlert('token-alert', data.message, false);
         const el = document.getElementById('token-result');
         const prev = el.innerHTML;
-        el.innerHTML = `<div class="card" style="margin-top:10px;background:rgba(0,212,255,0.05);border:1px solid rgba(0,212,255,0.2)">
-            <div style="font-weight:600;color:#00d4ff">${escapeHtml(name)} (${escapeHtml(symbol)})</div>
-            <div style="font-size:12px;color:#888;margin-top:5px">Supply: 1,000,000 | Decimals: 8</div>
-            <div style="font-size:11px;color:#888;margin-top:5px;font-family:monospace">TX: ${data.txHash}</div>
-            <div style="font-size:11px;color:#666;margin-top:3px">Waiting for block inclusion...</div>
+        el.innerHTML = `<div class="card" style="margin-top:10px;background:rgba(152,71,47,0.05);border:1px solid rgba(152,71,47,0.2)">
+            <div style="font-weight:600;color:var(--clay)">${escapeHtml(name)} (${escapeHtml(symbol)})</div>
+            <div style="font-size:12px;color:var(--quiet);margin-top:5px">Supply: 1,000,000 | Decimals: 8</div>
+            <div style="font-size:11px;color:var(--quiet);margin-top:5px;font-family:monospace">TX: ${data.txHash}</div>
+            <div style="font-size:11px;color:var(--quiet);margin-top:3px">Waiting for block inclusion...</div>
         </div>` + prev;
     } catch(e) {
         setAlert('token-alert', e.message, true);
@@ -1096,14 +965,14 @@ async function searchExplorer() {
     const query = document.getElementById('explorer-query').value.trim();
     if (!query) return;
     const el = document.getElementById('explorer-result');
-    el.innerHTML = '<div style="color:#888">Searching...</div>';
+    el.innerHTML = '<div style="color:var(--quiet)">Searching...</div>';
     try {
         const data = await api('/api/details?hash=' + encodeURIComponent(query));
         let html = '<div class="card" style="margin-top:15px">';
         html += `<h3>Result: ${data.type}</h3>`;
         if (data.type === 'transaction') {
-            html += `<div style="color:#888;font-size:12px;margin-bottom:5px">Location: ${data.location || '-'}</div>`;
-            html += `<pre style="background:rgba(0,0,0,0.3);padding:15px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;font-size:12px;color:#e0e0e0">${escapeHtml(typeof data.data === 'string' ? data.data : JSON.stringify(data.data, null, 2))}</pre>`;
+            html += `<div style="color:var(--quiet);font-size:12px;margin-bottom:5px">Location: ${data.location || '-'}</div>`;
+            html += `<pre style="background:var(--paper);padding:15px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;font-size:12px;color:var(--ink)">${escapeHtml(typeof data.data === 'string' ? data.data : JSON.stringify(data.data, null, 2))}</pre>`;
         } else if (data.type === 'account') {
             html += `<div class="stats-grid">`;
             html += `<div class="stat-item"><div class="stat-label">Address</div><div style="font-family:monospace;font-size:11px;word-break:break-all">${data.address || '-'}</div></div>`;
@@ -1121,9 +990,9 @@ async function searchExplorer() {
                 html += `</tbody></table>`;
             }
         } else if (data.type === 'block') {
-            html += `<pre style="background:rgba(0,0,0,0.3);padding:15px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;font-size:12px;color:#e0e0e0">${escapeHtml(typeof data.data === 'string' ? data.data : JSON.stringify(data.data, null, 2))}</pre>`;
+            html += `<pre style="background:var(--paper);padding:15px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;font-size:12px;color:var(--ink)">${escapeHtml(typeof data.data === 'string' ? data.data : JSON.stringify(data.data, null, 2))}</pre>`;
         } else {
-            html += `<pre style="background:rgba(0,0,0,0.3);padding:15px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;font-size:12px;color:#e0e0e0">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
+            html += `<pre style="background:var(--paper);padding:15px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;font-size:12px;color:var(--ink)">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
         }
         html += '</div>';
         el.innerHTML = html;

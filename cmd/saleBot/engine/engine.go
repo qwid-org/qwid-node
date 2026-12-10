@@ -69,8 +69,9 @@ const RefundTimeout = WithdrawalPeriod + 24*time.Hour
 
 type Config struct {
 	// Production hooks verify the independent Ethereum RPC before spending.
-	CheckProofClient func() error
-	CheckDelivery    func(store.Record) error
+	CheckProofClient  func() error
+	CheckDelivery     func(store.Record) error
+	CheckConfirmation func(store.Record) error
 
 	// HotAddress is the QWID sale account deliveries are sent from.
 	HotAddress common.Address
@@ -732,6 +733,12 @@ func (e *Engine) settled() error {
 		if now >= r.CreatedAt+int64(RefundTimeout/time.Second) {
 			e.alertOnce(fmt.Sprintf("proof-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery proof deadline passed; buyer can reclaim payment", r.ID))
 			continue
+		}
+		if e.cfg.CheckConfirmation != nil {
+			if err := e.cfg.CheckConfirmation(r); err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d confirmation witness: %w", r.ID, err))
+				continue
+			}
 		}
 		if err := e.chain.Confirm(r.ID, r.QwidTxHash); err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d confirm: %w", r.ID, err))
