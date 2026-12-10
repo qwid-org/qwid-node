@@ -303,7 +303,7 @@ To create account and manage wallet:
 
 Run Node:
 
-    go run cmd/mining/main.go 178.182.254.9
+    go run ./cmd/mining 178.182.254.9
 
 It asks for wallet 0's password on the terminal. To run it unattended - started
 at boot and restarted after a stop - use `docs/systemd/qwid-node.service`: it

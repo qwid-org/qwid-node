@@ -209,8 +209,9 @@ an earlier run is another network.
      stops it). A failed known answer of a scheme in force - or of one the
      chain retired - stops the node ("this liboqs does not implement <scheme>
      as the pinned release does - install liboqs 0.13.0 and restart"); a
-     scheme without a vector only warns.
-   - The node is started as `go run cmd/mining/main.go <peer_ip>`; it always
+     roster scheme without a vector fails the same way, and only a scheme
+     outside the roster (an OV variant) warns.
+   - The node is started as `go run ./cmd/mining <peer_ip>`; it always
      logs to `~/.qwid/logs` (the `GENESIS KEYS` printout, the `chain tag`
      line, the operator warning below), and the reason of a refused start is
      also in `~/.qwid/logs/stops.log`. It then asks for the password of wallet 0 on the
