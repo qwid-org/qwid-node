@@ -590,7 +590,11 @@ TRAN at the largest scheme pair, is about 290 KB) and must arrive whole within
 30 s of its first byte; a connection may sit idle for at most 10 minutes
 between requests; at most 4 requests of one connection are read or handled at
 once - the next waits unread; a reply must be written within 30 s, else the
-connection is closed. The client redials before
+connection is closed. RPC `BHAT` (no wallet, in `ConnectionsWithoutVerification`;
+gap G2, the saleBot's final-node cross-check): payload the height as 8 bytes
+little-endian (`common.GetByteInt64`), reply the 32-byte hash of the block this
+node stores at that height, or a text - always longer than 32 bytes - when none
+is stored, the read fails or the payload is not 8 bytes. The client redials before
 a call after 5 minutes idle and answers "Timeout" if that redial fails - a
 `TRAN` is never resent (AUD-M8).
 

@@ -502,6 +502,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleRBND(byt, reply)
 	case "HELO":
 		handleHELO(byt, reply)
+	case "BHAT":
+		handleBHAT(byt, reply)
 	case "VALS":
 		handleVALS(byt, reply)
 	default:
@@ -579,6 +581,33 @@ func handleCHTG(reply *[]byte) {
 		return
 	}
 	*reply = append([]byte(nil), tag[:]...)
+}
+
+// handleBHAT answers the hash of the block this node stores at a height
+// (payload: the height, 8 bytes little-endian, common.GetByteInt64): 32 bytes,
+// or a text - every text is longer than 32 bytes, so a 32-byte reply is a
+// hash (gap G2, the saleBot's final-node cross-check of plan 08).
+func handleBHAT(line []byte, reply *[]byte) {
+	if len(line) != 8 {
+		*reply = []byte("BHAT needs an 8-byte little-endian height")
+		return
+	}
+	h := common.GetInt64FromByte(line)
+	if database.MainDB == nil {
+		*reply = []byte("BHAT: the node has no block database open")
+		return
+	}
+	hash, found, err := database.MainDB.GetOptional(append(common.BlockByHeightDBPrefix[:], line...))
+	switch {
+	case err != nil:
+		*reply = []byte(fmt.Sprintf("BHAT: cannot read the block hash at height %d: %v", h, err))
+	case !found:
+		*reply = []byte(fmt.Sprintf("BHAT: no block is stored at height %d", h))
+	case len(hash) != common.HashLength:
+		*reply = []byte(fmt.Sprintf("BHAT: the block hash stored at height %d has %d bytes", h, len(hash)))
+	default:
+		*reply = append([]byte(nil), hash...)
+	}
 }
 
 func handleHELO(line []byte, reply *[]byte) {
