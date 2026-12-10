@@ -542,6 +542,145 @@ type frameAssembler struct {
 	// a frame end, so the bytes left over belong to a new frame.
 	started  time.Time
 	boundary bool
+	// winStart, winCur and winPrev count the bytes received in the current
+	// and the previous partialWindow (the partial-frame budget's victim
+	// choice, NETWORK-05).
+	winStart        time.Time
+	winCur, winPrev int64
+}
+
+// partialWindow is the window of frameAssembler's byte counters; a partial
+// frame younger than it is never closed for the budget.
+const partialWindow = 10 * time.Second
+
+// noteBytes counts n bytes received at now.
+func (fa *frameAssembler) noteBytes(n int, now time.Time) {
+	if fa.winStart.IsZero() {
+		fa.winStart = now
+	}
+	if d := now.Sub(fa.winStart); d >= partialWindow {
+		k := d / partialWindow
+		fa.winPrev = 0
+		if k == 1 {
+			fa.winPrev = fa.winCur
+		}
+		fa.winCur = 0
+		fa.winStart = fa.winStart.Add(k * partialWindow)
+	}
+	fa.winCur += int64(n)
+}
+
+// lastFullWindow is what the counters say was received in the last full
+// window before now.
+func lastFullWindow(winStart time.Time, cur, prev int64, now time.Time) int64 {
+	switch d := now.Sub(winStart); {
+	case d < partialWindow:
+		return prev
+	case d < 2*partialWindow:
+		return cur
+	default:
+		return 0
+	}
+}
+
+// Partial-frame budget (NETWORK-05, fix plan 06). Per topic, the buffers of
+// the partial frames accepted connections hold - those above smallFrameBytes
+// - sum to at most topicByteBudget(topic), the send side's budget (8 frame
+// caps). After a read or a timeout of an accepted loop finds its topic above
+// it, the connection whose partial frame started more than partialWindow ago
+// and received the fewest bytes in the last full window is closed, as an
+// overdue frame is (no penalty), until the topic is within the budget or no
+// such frame is left. A frame younger than partialWindow is never closed, so
+// memory exceeds the budget at most by what such frames received in their
+// first window. Outbound links (at most MaxPeersConnected) are not counted.
+type partialHolder struct {
+	key             [4]byte
+	buffered        int64 // the partial frame's buffer when above smallFrameBytes, else 0
+	started         time.Time
+	winStart        time.Time
+	winCur, winPrev int64
+	closed          bool
+	close           func()
+}
+
+var partialFrames = struct {
+	sync.Mutex
+	holders map[[2]byte]map[*partialHolder]struct{}
+	sum     map[[2]byte]int64
+}{holders: map[[2]byte]map[*partialHolder]struct{}{}, sum: map[[2]byte]int64{}}
+
+// notePartial records fa's partial frame for h and reports whether the
+// budget closed h meanwhile.
+func notePartial(topic [2]byte, h *partialHolder, fa *frameAssembler) (closed bool) {
+	var buffered int64
+	if fa.inFrame() && cap(fa.buf) > smallFrameBytes {
+		buffered = int64(cap(fa.buf))
+	}
+	partialFrames.Lock()
+	defer partialFrames.Unlock()
+	if h.closed {
+		return true
+	}
+	if partialFrames.holders[topic] == nil {
+		partialFrames.holders[topic] = map[*partialHolder]struct{}{}
+	}
+	partialFrames.holders[topic][h] = struct{}{}
+	partialFrames.sum[topic] += buffered - h.buffered
+	h.buffered, h.started = buffered, fa.started
+	h.winStart, h.winCur, h.winPrev = fa.winStart, fa.winCur, fa.winPrev
+	return false
+}
+
+// releasePartial takes h out of the budget (its loop returned).
+func releasePartial(topic [2]byte, h *partialHolder) {
+	partialFrames.Lock()
+	defer partialFrames.Unlock()
+	if _, ok := partialFrames.holders[topic][h]; ok {
+		delete(partialFrames.holders[topic], h)
+		partialFrames.sum[topic] -= h.buffered
+	}
+	h.buffered, h.closed = 0, true
+}
+
+// enforcePartialBudget closes the slowest old partial frames of topic until
+// it is within its budget, and reports whether it closed self.
+func enforcePartialBudget(topic [2]byte, self *partialHolder, now time.Time) (closedSelf bool) {
+	type victim struct {
+		h       *partialHolder
+		last    int64
+		started time.Time
+		sum     int64
+	}
+	var victims []victim
+	partialFrames.Lock()
+	for partialFrames.sum[topic] > topicByteBudget(topic) {
+		var pick *partialHolder
+		var pickLast int64
+		for h := range partialFrames.holders[topic] {
+			if h.buffered == 0 || h.started.IsZero() || now.Sub(h.started) <= partialWindow {
+				continue
+			}
+			last := lastFullWindow(h.winStart, h.winCur, h.winPrev, now)
+			if pick == nil || last < pickLast || (last == pickLast && h.started.Before(pick.started)) {
+				pick, pickLast = h, last
+			}
+		}
+		if pick == nil {
+			break
+		}
+		victims = append(victims, victim{pick, pickLast, pick.started, partialFrames.sum[topic]})
+		delete(partialFrames.holders[topic], pick)
+		partialFrames.sum[topic] -= pick.buffered
+		pick.buffered, pick.closed = 0, true
+	}
+	partialFrames.Unlock()
+	for _, v := range victims {
+		logger.GetLogger().Printf("partial frames on topic %c%c buffer %d bytes, above the budget %d - closing %s (frame started %v ago, %d bytes in the last %v)",
+			topic[0], topic[1], v.sum, topicByteBudget(topic), PeerLabel(v.h.key), now.Sub(v.started).Truncate(time.Second), v.last, partialWindow)
+		v.h.close()
+		closedSelf = closedSelf || v.h == self
+	}
+	return closedSelf
 }
 
 // Partial-frame deadline (NETWORK-05). A frame an accepted connection has
@@ -729,6 +868,20 @@ func (fa *frameAssembler) push(r []byte) (payloads [][]byte, violation bool) {
 func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID common.Address, conn net.Conn) {
 	handler := topicHandler(topic)
 	fa := frameAssembler{topic: topic}
+	// closeConn closes the connection, also when it was no send path; the
+	// partial-frame budget calls it from another connection's loop.
+	closeConn := func() {
+		PeersMutex.Lock()
+		CloseAndRemoveConnection(conn)
+		if stored, ok := acceptedConnections[topic][key]; ok && stored == conn {
+			delete(acceptedConnections[topic], key)
+		}
+		PeersMutex.Unlock()
+		conn.Close()
+		stopSender(conn)
+	}
+	partial := &partialHolder{key: key, close: closeConn}
+	defer releasePartial(topic, partial)
 	// closeOverdue closes the connection whose partial frame missed its
 	// deadline and reports whether it did.
 	closeOverdue := func() bool {
@@ -738,15 +891,13 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 		size, known := fa.declaredSize()
 		logger.GetLogger().Printf("%s on topic %c%c left a frame incomplete past its deadline (declared %d bytes, header complete %v) - connection closed",
 			PeerLabel(key), topic[0], topic[1], size, known)
-		PeersMutex.Lock()
-		CloseAndRemoveConnection(conn)
-		if stored, ok := acceptedConnections[topic][key]; ok && stored == conn {
-			delete(acceptedConnections[topic], key)
-		}
-		PeersMutex.Unlock()
-		conn.Close() // also when it was no send path
-		stopSender(conn)
+		closeConn()
 		return true
+	}
+	// overBudget runs the partial-frame budget after a read or a timeout and
+	// reports whether it closed this connection.
+	overBudget := func() bool {
+		return notePartial(topic, partial, &fa) || enforcePartialBudget(topic, partial, frameNow())
 	}
 	// lastNote throttles the shared inbound-activity record to ~1/s; this loop
 	// sees one call per KB fragment. Recorded under KEY (the handle), because
@@ -760,8 +911,12 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 			return
 		default:
 		}
-		// Wake up for the partial frame's deadline, not only every idle wait.
+		// Wake up for the partial frame's deadline, not only every idle wait,
+		// and at least once a window while it counts against the budget.
 		wait := acceptedIdleReadWait
+		if fa.inFrame() && cap(fa.buf) > smallFrameBytes {
+			wait = min(wait, partialWindow)
+		}
 		if due, ok := fa.dueBy(); ok {
 			if rem := due.Sub(frameNow()) + 10*time.Millisecond; rem < wait {
 				wait = max(rem, 50*time.Millisecond)
@@ -769,7 +924,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 		}
 		r := receiveWithin(conn, wait)
 		if r == nil {
-			if closeOverdue() {
+			if closeOverdue() || overBudget() {
 				return
 			}
 			continue
@@ -808,6 +963,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 			stopSender(conn) // a broken stream is no send path either
 			return
 		}
+		fa.noteBytes(len(r), frameNow())
 		payloads, violation := fa.push(r)
 		if violation {
 			PeersMutex.Lock()
@@ -851,7 +1007,7 @@ func acceptedReceiveLoop(topic [2]byte, key [4]byte, realIP [4]byte, peerID comm
 			}
 		}
 		fa.noteClock(frameNow())
-		if closeOverdue() {
+		if closeOverdue() || overBudget() {
 			return
 		}
 	}
