@@ -309,9 +309,9 @@ It asks for wallet 0's password on the terminal. To run it unattended - started
 at boot and restarted after a stop - use `docs/systemd/qwid-node.service`: it
 passes `-password-file=<path>` to the node, which reads the password from that
 file and refuses one that anyone but its owner may read or write (`chmod 600`).
-The unit keeps the password in a root-only file (`/etc/qwid/wallet-password`)
-and hands it to the node through systemd's credentials; root can read it, as
-root can read the node's memory anyway. The node writes no core file and is not
+The unit reads it from `/etc/qwid/wallet-password`, owned by the node's user
+`qwid` with mode 600; root can read it, as root can read the node's memory
+anyway. The node writes no core file and is not
 dumpable (Linux), and the unit keeps it out of swap (`MemorySwapMax=0`).
  
 Run GUI (requires Qt5):
