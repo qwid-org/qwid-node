@@ -237,8 +237,10 @@ func main() {
 	// TLS at a reverse proxy and set BIND_ADDRESS=127.0.0.1 so plaintext HTTP is
 	// never exposed directly on the network.
 	bindHost := websiteBindHost()
-	if handlers.PublicOrigin() == "" && !loopbackBind(bindHost) {
-		fmt.Printf("WARNING: WEBSITE_PUBLIC_URL is not set and the website listens on %q: behind a TLS proxy every form POST is refused as cross-origin (WEB-09); set WEBSITE_PUBLIC_URL to the site's public https URL\n", bindHost+":"+port)
+	// Final review WEB-4: whatever the bind - the default loopback one sits
+	// behind a TLS proxy too.
+	if handlers.PublicOrigin() == "" {
+		fmt.Println("WARNING: WEBSITE_PUBLIC_URL is not set: behind a TLS proxy every form POST is refused as cross-origin (WEB-09) unless TRUST_PROXY=true and the proxy sets X-Forwarded-Proto; set WEBSITE_PUBLIC_URL to the site's public https URL")
 	}
 	server := &http.Server{
 		Addr:    bindHost + ":" + port,
@@ -311,15 +313,6 @@ func websiteBindHost() string {
 		return h
 	}
 	return "127.0.0.1"
-}
-
-// loopbackBind reports whether the listener's host is a loopback address.
-func loopbackBind(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // startMode is how the website runs (stage 3E section 6).

@@ -92,3 +92,29 @@ func TestSameOriginComparesSchemeAndPublicURL(t *testing.T) {
 		}
 	}
 }
+
+// WEB-4 (final review): behind a TLS proxy trusted with TRUST_PROXY and no
+// WEBSITE_PUBLIC_URL, the scheme is the proxy's X-Forwarded-Proto; without
+// TRUST_PROXY the header is ignored, and the scheme is still compared.
+func TestOwnOriginTakesForwardedProtoBehindTrustedProxy(t *testing.T) {
+	saved := publicURLFunc
+	t.Cleanup(func() { publicURLFunc = saved })
+	publicURLFunc = func() string { return "" }
+	req := func(origin string) *http.Request {
+		r := httptest.NewRequest("POST", "http://wallet.example/api/login", nil)
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		return r
+	}
+	t.Setenv("TRUST_PROXY", "")
+	if isSameOriginRequest(req("https://wallet.example")) {
+		t.Fatal("X-Forwarded-Proto taken without TRUST_PROXY")
+	}
+	t.Setenv("TRUST_PROXY", "true")
+	if !isSameOriginRequest(req("https://wallet.example")) {
+		t.Fatal("WEB-4: the https origin of the site behind its trusted TLS proxy is refused")
+	}
+	if isSameOriginRequest(req("http://wallet.example")) {
+		t.Fatal("WEB-4: a plain-HTTP origin passes behind the trusted TLS proxy")
+	}
+}

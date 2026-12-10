@@ -20,8 +20,11 @@ Operating the multi-user public wallet website. Environment variables are listed
   to 100000, anything else stops the start). Raise it when the node's pool is full of transactions
   paying more: the paying wallet must then hold the welcome amount plus that larger fee.
 - The website listens on 127.0.0.1 and expects a TLS reverse proxy in front (`TRUST_PROXY=true`
-  there). To serve the network directly set `BIND_ADDRESS=0.0.0.0` and `WEBSITE_PUBLIC_URL`
-  (start-up warns when the bind is not loopback and the URL is unset).
+  there). Set `WEBSITE_PUBLIC_URL` to the site's public https URL, or have the proxy set
+  `X-Forwarded-Proto` (e.g. nginx `proxy_set_header X-Forwarded-Proto $scheme;`): without either,
+  every form POST (login, registration, sends) is refused as cross-origin. To serve the network
+  directly set `BIND_ADDRESS=0.0.0.0` and `WEBSITE_PUBLIC_URL`. Start-up warns whenever
+  `WEBSITE_PUBLIC_URL` is unset.
 
 ## Files
 
