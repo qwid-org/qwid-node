@@ -34,11 +34,15 @@ func TestGenesisContextMatchesRiscZeroFixture(t *testing.T) {
 	if err := exportContext(input, out); err != nil {
 		t.Fatal(err)
 	}
-	skipFixtureOfPreviousProtocol(t, witness[1:], expected)
+	// The witness encoding does not depend on the protocol digest: it is
+	// checked before the skip (delta review L2).
 	for _, check := range []struct {
 		path string
 		want []byte
 	}{{out, witness}, {out + ".go-journal", expected}} {
+		if check.path != out {
+			skipFixtureOfPreviousProtocol(t, witness[1:], expected)
+		}
 		got, err := os.ReadFile(check.path)
 		if err != nil {
 			t.Fatal(err)
