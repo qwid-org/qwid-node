@@ -366,7 +366,7 @@ rebuild, is planned for the same genesis):
    would make a block about every 4.2 s until the controller raises it.
 3. **`block_time_interval`** is the controller's target in whole seconds, an
    integer in 1..3600: keep **10**.
-4. **Attestations.** For a new network set `"consensus_rules": "v2"` before signing. This selects parent-scheme attestations, a full-participation nonce size bound and a minimum own stake for the operator of a validator-sized account. Omitting the field retains the existing network rules. Keep `attestation_slots` **254** (the switch, 0 or absent
+4. **Attestations.** For a new network set `"consensus_rules": "v2"` before signing. This selects parent-scheme attestations, a full-participation nonce size bound and a minimum own stake for the operator of a validator-sized account. Omitting the field keeps the legacy attestation rules. Either way the recovery bind epoch (KEYS-12) applies, and a config signed under an earlier protocol must be signed again (see "Stage 3F"). Keep `attestation_slots` **254** (the switch, 0 or absent
    = off, and the cap per block) and `attestation_producer_per_mille` **900**,
    and set `min_staking_for_attester` to **100000000000** (1,000 QWD, the
    owner's choice). Why: the attestation share (S = 4.14 QWD a block on the
@@ -439,7 +439,7 @@ signed).
 
 ## Stage 3F
 
-The network owner regenerates the genesis for protocol `3F-2` and signs it once. The protocol version changes the ChainTag. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
+The network owner regenerates the genesis for protocol `3F-3` and signs it once. The protocol version changes the ChainTag. Protocol `3F-3` (the recovery bind epoch, KEYS-12, which applies with and without `consensus_rules`) changes the protocol digest of every configuration, legacy ones included - they no longer keep the digest they were signed under - so every network, the live testnet included, needs a new signed genesis for this release; a node of this build stops at start on a database of the old genesis. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
 
 ### Reguły nowego genesis 3F-2
 

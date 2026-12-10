@@ -104,7 +104,7 @@ func TestWebUIRecoveryFollowsTheBindWindow(t *testing.T) {
 		t.Fatalf("bind after the window closed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// The first attempt's bind landed outside the window and has matured.
+	// The bind landed outside the window and has matured.
 	node.mu.Lock()
 	node.binds[first.BindKey], node.tip = end, end+common.RecoveryBindDelayBlocks+5
 	node.mu.Unlock()

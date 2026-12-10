@@ -4,8 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
-	"sync/atomic"
-	"testing"
 )
 
 // Protocol constants in the genesis digest (stage 3E section 11, DOCS-03).
@@ -23,57 +21,9 @@ const MinAttesterStakeV2 int64 = 100_000_000_000
 
 var ConsensusRules string
 
-// consensusRulesKnown: this process learned its chain's rule set - from the
-// signed genesis (the node, offline tools) or from its node's ENCR answer
-// (wallets). The zero ConsensusRules is the legacy set, so a process that
-// never learned it would be guessing (KEYS-12 under v2 derives recovery
-// commitments differently).
-var consensusRulesKnown atomic.Bool
-
-// SetConsensusRules installs the chain's rule set ("" legacy, ConsensusRulesV2)
-// and marks it known; any other value is refused and changes nothing.
-func SetConsensusRules(rules string) error {
-	if rules != "" && rules != ConsensusRulesV2 {
-		return fmt.Errorf("unknown consensus_rules %q", rules)
-	}
-	ConsensusRules = rules
-	consensusRulesKnown.Store(true)
-	return nil
-}
-
-// ConsensusRulesKnown reports whether SetConsensusRules ran since the last
-// answer that did not say (ApplyChainParams of a node from before KEYS-12).
-func ConsensusRulesKnown() bool { return consensusRulesKnown.Load() }
-
-// SetConsensusRulesForTest runs one test under rules ("" legacy,
-// ConsensusRulesV2), known, and restores the previous rule set and its known
-// state when the test ends. Tests that change it must not run in parallel.
-func SetConsensusRulesForTest(t testing.TB, rules string) {
-	t.Helper()
-	saved, known := ConsensusRules, consensusRulesKnown.Load()
-	if err := SetConsensusRules(rules); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ConsensusRules = saved; consensusRulesKnown.Store(known) })
-}
-
-// ClearConsensusRulesForTest leaves the rule set unknown for one test (to
-// check that a wallet path refuses without it) and restores it afterwards.
-func ClearConsensusRulesForTest(t testing.TB) {
-	t.Helper()
-	known := consensusRulesKnown.Load()
-	consensusRulesKnown.Store(false)
-	t.Cleanup(func() { consensusRulesKnown.Store(known) })
-}
-
-// ConsensusRulesBytes is the rule set as the node's ENCR answer carries it,
-// length-prefixed after the chain parameters (ApplyChainParams): an empty
-// string is the legacy set, sent explicitly - an absent field means unknown.
-func ConsensusRulesBytes() []byte { return BytesToLenAndBytes([]byte(ConsensusRules)) }
-
 // ProtocolVersion is bumped by hand with a consensus rule change that no
 // listed value captures.
-const ProtocolVersion = "3F-2"
+const ProtocolVersion = "3F-3"
 
 // EVMRules names the EVM rules in force; bumped by hand with any change under
 // params/ or core/evm (stage 3E: EIP-3860 initcode limit, EIP-6780

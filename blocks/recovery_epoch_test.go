@@ -74,28 +74,6 @@ func commitOf(t *testing.T, secret []byte) common.Address {
 	return c
 }
 
-// bindAt records a bind of secret for newKey made at height h, with its
-// effect on the identity's bind epoch, as bind apply records both.
-func (f recoveryFixture) bindAt(t *testing.T, secret []byte, newKey common.Address, h int64) bool {
-	t.Helper()
-	tag, _ := common.RecoveryTag(secret)
-	payload, _ := common.RecoveryPayload(f.owner.addr, newKey, f.next, secret)
-	return f.bindPayloadAt(t, tag, payload, h)
-}
-
-// bindPayloadAt is bindAt for any payload under tag - a junk bind of a
-// copied tag, say. It reports whether the bind was stored.
-func (f recoveryFixture) bindPayloadAt(t *testing.T, tag, payload [32]byte, h int64) bool {
-	defer account.TakeWriterForTest()()
-
-	t.Helper()
-	ok, err := account.ApplyRecoveryBind(f.owner.addr, tag, payload, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ok
-}
-
 // fundedPayer is a funded identity holding both keys, registered in the
 // test's registry as it stands (registeredStageBKey would start a fresh
 // database), that sends binds for others.
@@ -132,7 +110,6 @@ func (f recoveryFixture) fixtureBindTx(t *testing.T, payer stageBKey, secret []b
 // after the owner's, in the epoch's tail, and is not stored. Its reveal finds
 // no bind and the block check refuses it; the owner's is not refused.
 func TestCopierBindOutsideEpochRefused(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -159,7 +136,6 @@ func TestCopierBindOutsideEpochRefused(t *testing.T) {
 // The window is [e, e+W): a bind at e+W-1 counts; one at e+W lies in the
 // epoch's tail and is not stored.
 func TestWindowBoundary(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -187,7 +163,6 @@ func TestWindowBoundary(t *testing.T) {
 // earliest bind is at the next height - one block past the window. With W = D
 // it would count.
 func TestCopierBindOnForkOutsideWindow(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -219,7 +194,6 @@ func TestCopierBindOnForkOutsideWindow(t *testing.T) {
 // its bind starts the epoch, and every bind of the window counts - the owner's
 // included, even at the window's last block.
 func TestFrontRunBindKeepsOwnerInWindow(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -248,7 +222,6 @@ func TestFrontRunBindKeepsOwnerInWindow(t *testing.T) {
 // to e+W-1+X, a bind in the tail before e+W+X is not stored, and only a bind
 // at e+W+X or later starts the next epoch.
 func TestEpochEndsAfterBindExpiry(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -282,7 +255,6 @@ func TestEpochEndsAfterBindExpiry(t *testing.T) {
 // A bind whose tag opens nothing of the identity - not the effective
 // commitment - starts no epoch and writes nothing to the identity's record.
 func TestMismatchedTagStartsNoEpoch(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -307,7 +279,6 @@ func TestMismatchedTagStartsNoEpoch(t *testing.T) {
 // bind starts no epoch (the account holds no commitment), and any matured,
 // unexpired bind with the reveal's payload counts, however late.
 func TestAddressRevealBindsUnchanged(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	o := newAddressOpening(t)
@@ -327,7 +298,6 @@ func TestAddressRevealBindsUnchanged(t *testing.T) {
 // and inside the epoch, for a bind made before the epoch's start too (one the
 // commitment was pending at, say).
 func TestRevealWindowSameInVerifyAndBindHeight(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -390,7 +360,6 @@ func judgeBlock(t *testing.T, h int64, txs ...transactionsDefinition.Transaction
 // on the parent's epoch; a bind of the block changes the epoch only where the
 // parent had none running, so the reveal already failed there.
 func TestEpochOnApplyMatchesCheck(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	t.Run("commitment maturing at the block", func(t *testing.T) {
 		defer account.TakeWriterForTest()()
 		f := newRecoveryFixture(t)
@@ -596,7 +565,6 @@ func TestEpochOnApplyMatchesCheck(t *testing.T) {
 // the owner's reveal became public at, then the copier's bind at the first
 // new height, outside the window.
 func TestRewindAcrossRecoveryEpoch(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t) // a fresh database, its registry and state
@@ -701,7 +669,6 @@ func TestRewindAcrossRecoveryEpoch(t *testing.T) {
 // an earlier owner bind does - leaves the pool at the next prune, is not
 // protected when pooled again, and never reaches the reveal lane.
 func TestRevealOutsideWindowLeavesPoolAndLane(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)

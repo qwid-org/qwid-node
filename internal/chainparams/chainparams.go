@@ -46,9 +46,10 @@ func ApplyGenesisFile(path string) (int64, error) {
 	if err := common.MaxTotalSupplyRefusal(g.MaxTotalSupply, g.InitSupply); err != nil {
 		return 0, fmt.Errorf("genesis.json: %w", err)
 	}
-	if err := common.SetConsensusRules(g.ConsensusRules); err != nil {
-		return 0, err
+	if g.ConsensusRules != "" && g.ConsensusRules != common.ConsensusRulesV2 {
+		return 0, fmt.Errorf("unknown consensus_rules %q", g.ConsensusRules)
 	}
+	common.ConsensusRules = g.ConsensusRules
 	common.MaxTotalSupply = g.MaxTotalSupply
 	common.AttestationSlots = g.AttestationSlots
 	if g.AttestationProducerPerMille != 0 {

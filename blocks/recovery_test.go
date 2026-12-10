@@ -108,16 +108,36 @@ func newRecoveryFixture(t *testing.T) recoveryFixture {
 }
 
 // bindFor records a bind of secret for newKey, `age` blocks old at the height
-// the next block is judged at.
+// the next block is judged at, as its apply does: the first bind for the
+// effective commitment starts its bind epoch (KEYS-12), so a fixture's binds
+// are made oldest first.
 func (f recoveryFixture) bindFor(t *testing.T, secret []byte, newKey common.Address, age int64) bool {
 	defer account.TakeWriterForTest()()
 
 	t.Helper()
+	return f.bindAt(t, secret, newKey, common.GetHeight()+1-age)
+}
+
+// bindAt records a bind of secret for newKey made at height h, with its
+// effect on the identity's bind epoch, as bind apply records both.
+func (f recoveryFixture) bindAt(t *testing.T, secret []byte, newKey common.Address, h int64) bool {
+	t.Helper()
 	tag, _ := common.RecoveryTag(secret)
 	payload, _ := common.RecoveryPayload(f.owner.addr, newKey, f.next, secret)
-	return account.AddRecoveryBind(common.RecoveryBindKey(f.owner.addr, tag, payload), account.RecoveryBind{
-		Identity: f.owner.addr.ByteValue, Payload: payload, Height: common.GetHeight() + 1 - age,
-	})
+	return f.bindPayloadAt(t, tag, payload, h)
+}
+
+// bindPayloadAt is bindAt for any payload under tag - a junk bind of a
+// copied tag, say. It reports whether the bind was stored.
+func (f recoveryFixture) bindPayloadAt(t *testing.T, tag, payload [32]byte, h int64) bool {
+	defer account.TakeWriterForTest()()
+
+	t.Helper()
+	ok, err := account.ApplyRecoveryBind(f.owner.addr, tag, payload, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
 }
 
 func (f recoveryFixture) reveal(t *testing.T, secret []byte, key, signer stageBKey) transactionsDefinition.Transaction {
@@ -171,17 +191,18 @@ func TestRevealRejectsExpiredBind(t *testing.T) {
 }
 
 // The attacker sees S in the owner's reveal in the mempool and binds its own
-// key. That bind is valid - it was made with S - but it is new: it cannot be
-// revealed for RecoveryBindDelayBlocks, and the owner's reveal, whose bind
-// already matured, consumes the commitment first.
+// key. That bind is valid - it was made with S - but it lands at least
+// RecoveryBindDelayBlocks after the owner's, in the epoch's tail, and is not
+// stored (KEYS-12); the owner's reveal, whose bind already matured, consumes
+// the commitment first.
 func TestMempoolCopyOfSecretCannotRedirectTheReveal(t *testing.T) {
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
 	f.bindFor(t, f.secret, f.newKey.addr, common.RecoveryBindDelayBlocks)
 	attacker := freshPrimaryKey(t)
-	if !f.bindFor(t, f.secret, attacker.addr, 0) {
-		t.Fatal("setup: the attacker's bind was not stored")
+	if f.bindFor(t, f.secret, attacker.addr, 0) {
+		t.Fatal("the attacker's bind in the epoch's tail was stored")
 	}
 	theft := f.reveal(t, f.secret, attacker, attacker)
 	if verifyNow(theft) {
@@ -655,9 +676,11 @@ func (o addressOpening) bind(t *testing.T, oldPub []byte, newKey common.Address,
 	t.Helper()
 	tag, _ := common.RecoveryTag(oldPub)
 	payload, _ := common.AddressOpenPayload(o.id, newKey, o.next, o.spare, oldPub)
-	return account.AddRecoveryBind(common.RecoveryBindKey(o.id, tag, payload), account.RecoveryBind{
-		Identity: o.id.ByteValue, Payload: payload, Height: common.GetHeight() + 1 - age,
-	})
+	ok, err := account.ApplyRecoveryBind(o.id, tag, payload, common.GetHeight()+1-age)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
 }
 
 func (o addressOpening) reveal(t *testing.T, old stageBKey, oldSig []byte, newKey stageBKey) transactionsDefinition.Transaction {

@@ -35,7 +35,11 @@ Reference measurements from the public testnet reset on 2026-11-27:
 - **Genesis:** obtain the signed `genesis.json` and expected ChainTag from the
   operators of the network you intend to join. Nodes synchronize only with
   peers on the same chain. To create a network, follow the
-  [genesis procedure](docs/genesis-procedure.md).
+  [genesis procedure](docs/genesis-procedure.md). This release (protocol
+  3F-3, the recovery bind epoch) changes the ChainTag of every `genesis.json`,
+  so every network - the live testnet included - restarts from a newly signed
+  genesis and a fresh database; this version refuses to start on a database
+  of an earlier genesis.
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
@@ -703,9 +707,7 @@ Your phrase and the recovery secret never leave the machine running the web UI.
        go run cmd/recoverKey/main.go prepare -wallet <N>
 
    It refuses while your recovery commitment is still maturing and names the
-   block from which recovery is possible. If an earlier bind of yours landed
-   outside its window, it picks another next commitment by itself, so the new
-   bind differs from the burned one.
+   block from which recovery is possible.
 
 2. **Bind.** Send the printed data from any funded wallet `<P>` that can
    send under the current schemes: yours if it still can, or a friend's or
@@ -728,14 +730,13 @@ Your phrase and the recovery secret never leave the machine running the web UI.
    in a block. The bind must also lie in your commitment's **bind window**:
    the first bind for your commitment in force opens a window of 231 blocks
    (about 38 minutes), and only a bind included inside it can be revealed.
-   A bind outside it - a window opened earlier and since closed to new binds,
-   or a bind made while your commitment was still maturing - can never be
-   revealed: every node refuses the reveal, and your secret stays private.
-   Bind again once that window has run its course (231 + 120,960 blocks,
-   about 14 days after it opened); a bind of exactly the same content keeps
-   the block it was first included in, so the new bind must name another new
-   key or next commitment - `prepare` and the web UI do this by themselves,
-   and `bind` waits for that block.
+   A bind included after the window closed is not stored (its fee is paid)
+   and can never be revealed: every node refuses the reveal, and your secret
+   stays private. Bind again once that window has run its course (231 +
+   120,960 blocks, about 14 days after it opened) - the same bind data counts
+   then; `bind` waits for that block. Never bind while your commitment is
+   still maturing: such a bind can never be revealed and blocks that bind
+   data until it expires (`prepare` and the web UI refuse to plan it).
 
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:

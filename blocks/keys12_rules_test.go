@@ -8,17 +8,20 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 )
 
-// KEYS-12 is a consensus_rules v2 rule. On a legacy chain the copier's race
-// is what it was before: a bind made with S read from the owner's reveal is
-// stored like any, writes nothing to the identity's account, and its reveal
-// applies once the bind matured - the block check accepts it - unless the
-// owner's reveal consumed the commitment first. Under v2 the same bind lies
-// in the epoch's tail: it is not stored, the account records the epoch, and
-// the copier's reveal is refused everywhere.
-func TestKeys12FollowsConsensusRules(t *testing.T) {
+// KEYS-12 holds under both rule sets: under legacy and v2 alike a bind made
+// with S read from the owner's reveal lies in the epoch's tail - it is not
+// stored, the account records the epoch, and the copier's reveal is refused
+// by Verify and the block check; a reveal of a bind stored outside the window
+// is refused; the owner's reveal applies. And the
+// rule set still decides what it decided before KEYS-12: here the schemes an
+// attestation is verified under (the candidate's on legacy, the parent's on
+// v2, AttestationSchemeNames).
+func TestKeys12HoldsUnderBothRuleSets(t *testing.T) {
 	for _, rules := range []string{"", common.ConsensusRulesV2} {
 		t.Run("rules="+rules, func(t *testing.T) {
-			common.SetConsensusRulesForTest(t, rules)
+			saved := common.ConsensusRules
+			common.ConsensusRules = rules
+			t.Cleanup(func() { common.ConsensusRules = saved })
 			defer account.TakeWriterForTest()()
 
 			f := newRecoveryFixture(t)
@@ -36,44 +39,31 @@ func TestKeys12FollowsConsensusRules(t *testing.T) {
 			freshMainPool(t)
 			last := parentAt(t, tip)
 			_, _, checkErr := CheckBlockTransfers(childOf(last, pooled(t, theft)...), last, nil, true, NoAttestationSettlement(last))
-			if rules == "" {
-				if !stored || !untouched || verdict != nil || checkErr != nil {
-					t.Fatalf("legacy: copier's bind stored %v, account untouched %v, its reveal %v, block check %v - want the rules before KEYS-12",
-						stored, untouched, verdict, checkErr)
-				}
-			} else {
-				if stored || untouched || checkErr == nil {
-					t.Fatalf("v2: copier's bind stored %v, account untouched %v, block check %v", stored, untouched, checkErr)
-				}
-				mustFindNoBind(t, verdict, "v2: the copier's reveal")
+			if stored || untouched || checkErr == nil {
+				t.Fatalf("copier's bind stored %v, account untouched %v, block check %v", stored, untouched, checkErr)
 			}
+			mustFindNoBind(t, verdict, "the copier's reveal")
+			// A bind stored outside the window (as a bind made while the
+			// commitment was pending ends up) gives a reveal refused too.
+			outside := freshPrimaryKey(t)
+			tag, _ := common.RecoveryTag(f.secret)
+			payload, _ := common.RecoveryPayload(f.owner.addr, outside.addr, f.next, f.secret)
+			account.AddRecoveryBind(common.RecoveryBindKey(f.owner.addr, tag, payload),
+				account.RecoveryBind{Identity: f.owner.addr.ByteValue, Payload: payload, Height: o + epochW})
+			mustOutsideEpoch(t, revealVerdict(t, f.reveal(t, f.secret, outside, outside)), "a bind stored outside the window")
 			if err := revealVerdict(t, f.reveal(t, f.secret, f.newKey, f.newKey)); err != nil {
 				t.Fatalf("the owner's reveal was refused: %v", err)
 			}
+
+			parent := Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{
+				Encryption1: slotBytes(t, "Falcon-padded-512", false),
+				Encryption2: slotBytes(t, "MAYO-2", false),
+			}}}
+			got1, _, err := AttestationSchemeNames(slotBytes(t, "Falcon-padded-1024", false), parent.GetHeader().Encryption2, parent)
+			want := map[string]string{"": "Falcon-padded-1024", common.ConsensusRulesV2: "Falcon-padded-512"}[rules]
+			if err != nil || got1 != want {
+				t.Fatalf("attestation primary scheme %q (%v), want %q", got1, err, want)
+			}
 		})
-	}
-}
-
-// A legacy chain's owner may commit to any 20 bytes - also to the v2
-// commitment of its tag. Its binds still follow the legacy rules: each is
-// stored and none writes a bind epoch, whatever the tag opens.
-func TestLegacyBindIgnoresATagMatchingTheCommitment(t *testing.T) {
-	common.SetConsensusRulesForTest(t, "")
-	defer account.TakeWriterForTest()()
-
-	f := newRecoveryFixture(t)
-	tag, _ := common.RecoveryTag(f.secret)
-	acc := account.GetAccount(f.owner.addr.ByteValue, 0)
-	acc.RecoveryCommit = common.RecoveryCommitmentOfTag(tag).ByteValue
-	account.SetAccountForTest(acc)
-	before := account.EncodeAccount(account.GetAccount(f.owner.addr.ByteValue, 0))
-	o := common.GetHeight() + 1 - 2*epochD
-	for i, h := range []int64{o, o + epochW, o + epochD} {
-		if !f.bindAt(t, f.secret, freshPrimaryKey(t).addr, h) {
-			t.Fatalf("legacy bind %d at %d was not stored", i, h)
-		}
-	}
-	if !bytes.Equal(before, account.EncodeAccount(account.GetAccount(f.owner.addr.ByteValue, 0))) {
-		t.Fatal("a legacy bind wrote to the identity's account")
 	}
 }

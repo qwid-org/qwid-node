@@ -11,7 +11,6 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
-	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -112,12 +111,14 @@ func (st BindState) Describe(v Verdict, c common.Address, next int64) string {
 		}
 		return fmt.Sprintf("the bind is on chain since block %d, inside its bind window: the reveal is possible from block %d", st.Height, st.ReadyAt)
 	case BindBurned:
-		from := "at once"
-		if st.EpochCommit == hex.EncodeToString(c.GetBytes()) && st.NextEpochAt > next {
-			from = fmt.Sprintf("from block %d (%s)", st.NextEpochAt, inBlocks(st.NextEpochAt-next))
+		// A bind of the same payload again keeps this one's height until it
+		// expires; only then can one count, in an epoch that can start.
+		from := max(st.ExpiresAt+1, next)
+		if st.EpochCommit == hex.EncodeToString(c.GetBytes()) && st.NextEpochAt > from {
+			from = st.NextEpochAt
 		}
 		return fmt.Sprintf("the bind on chain since block %d lies outside its commitment's bind window: its reveal can never apply "+
-			"(nothing was revealed); prepare again for a new bind, which counts %s", st.Height, from)
+			"(nothing was revealed); a bind of it counts again only from block %d (%s), once this one expired", st.Height, from, inBlocks(from-next))
 	case BindNotInForce:
 		if st.Commit == hex.EncodeToString(c.GetBytes()) {
 			return fmt.Sprintf("a pending recovery commitment replaces yours at block %d, before a reveal could apply: recover once it is in force", st.PendingAt)
@@ -149,70 +150,9 @@ func inBlocks(n int64) string {
 	return fmt.Sprintf("about %s", d.Round(time.Minute))
 }
 
-// maxBindAttempts bounds the bind payloads tried for one commitment. Each
-// attempt names another next commitment (SetAttempt): a bind of the same
-// payload again keeps the first one's height, so a bind that landed outside
-// the window burns its payload. ponytail: at most one attempt per epoch
-// (~14 days), so 16 cover months; raise it if that ever runs out.
-const maxBindAttempts = 16
-
-// SetAttempt makes p the plan of bind attempt k (1, 2, ...): its next
-// commitment is C_{Index+k}, which changes the bind's payload and key. The
-// reveal installs that commitment; FindRecoveryIndex finds it later as any.
-func (p *Plan) SetAttempt(w *wallet.Wallet, k uint32) error {
-	if p.AddressMode || k < 1 {
-		return fmt.Errorf("no bind attempt %d for this plan", k)
-	}
-	next, err := w.RecoveryCommitmentAddress(p.Index + k)
-	if err != nil {
-		return err
-	}
-	tag, err := common.RecoveryTag(p.Secret)
-	if err != nil {
-		return err
-	}
-	payload, err := common.RecoveryPayload(w.MainAddress, p.NewKey.Address, next, p.Secret)
-	if err != nil {
-		return err
-	}
-	p.Attempt, p.Next = k, next
-	p.BindData = transactionsDefinition.BuildRecoveryBindOptData(w.MainAddress, tag, payload)
-	p.BindKey = common.RecoveryBindKey(w.MainAddress, tag, payload)
-	return nil
-}
-
-// Locate picks the bind attempt to use at block next from the chain: one whose
-// bind counts, else the first whose payload is unused. Every attempt is asked:
-// an earlier one may have expired while a later one is live.
-func Locate(w *wallet.Wallet, p *Plan, call func(string, []byte) []byte, next int64) (BindState, error) {
-	if p.AddressMode {
-		return ReadBind(call, p.BindKey, w.MainAddress)
-	}
-	free := uint32(0)
-	var freeState BindState
-	for k := uint32(1); k <= maxBindAttempts; k++ {
-		if err := p.SetAttempt(w, k); err != nil {
-			return BindState{}, err
-		}
-		st, err := ReadBind(call, p.BindKey, w.MainAddress)
-		if err != nil {
-			return st, err
-		}
-		if st.Verdict(p.Commit, next) == BindCounts {
-			return st, nil
-		}
-		if !st.Exists && free == 0 {
-			free, freeState = k, st
-		}
-	}
-	if free == 0 {
-		return BindState{}, fmt.Errorf("all %d bind attempts of this commitment are on chain outside their window; try again once they expired", maxBindAttempts)
-	}
-	return freeState, p.SetAttempt(w, free)
-}
-
-// Prepare plans the recovery (Make) and picks its bind attempt (Locate) at
-// block next.
+// Prepare plans the recovery (Make) and reads where its bind stands (RBND).
+// A plan has one bind payload: only a bind inside its epoch's window is
+// stored, so no copy of it can sit on chain where it never counts.
 func Prepare(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defaultSchemes []string,
 	call func(string, []byte) []byte, next int64) (Plan, BindState, error) {
 	p, err := Make(w, keys, primaryPaused, defaultSchemes)
@@ -224,7 +164,7 @@ func Prepare(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, d
 	if err != nil {
 		return p, BindState{}, err
 	}
-	st, err := Locate(w, &p, call, next)
+	st, err := ReadBind(call, p.BindKey, w.MainAddress)
 	return p, st, err
 }
 

@@ -659,10 +659,9 @@ func ChainParamsBytes() []byte {
 func ApplyChainParams(b []byte) error {
 	if len(b) == 0 {
 		AttestationSlots = 0
-		consensusRulesKnown.Store(false)
 		return nil
 	}
-	v, rest, err := BytesWithLenToBytes(b)
+	v, _, err := BytesWithLenToBytes(b)
 	if err != nil {
 		return fmt.Errorf("chain parameters: %w", err)
 	}
@@ -674,21 +673,6 @@ func ApplyChainParams(b []byte) error {
 	AttestationSlots = GetInt64FromByte(v[0:8])
 	AttestationProducerPerMille = GetInt64FromByte(v[8:16])
 	MinStakingForAttester = GetInt64FromByte(v[16:24])
-	// The rule set follows (ConsensusRulesBytes): a node from before KEYS-12
-	// sends none, and then this process does not know it - it never guesses.
-	if len(rest) == 0 {
-		consensusRulesKnown.Store(false)
-		return nil
-	}
-	rules, _, err := BytesWithLenToBytes(rest)
-	if err != nil {
-		consensusRulesKnown.Store(false)
-		return fmt.Errorf("consensus rules: %w", err)
-	}
-	if err := SetConsensusRules(string(rules)); err != nil {
-		consensusRulesKnown.Store(false)
-		return err
-	}
 	return nil
 }
 

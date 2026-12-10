@@ -156,45 +156,6 @@ func TestRevealNeverSentOutsideItsWindow(t *testing.T) {
 	}
 }
 
-// Points 2 and 4: an attempt whose bind landed outside the window burns its
-// payload, so the plan moves to the next attempt - another next commitment,
-// another payload and key - and a bind of it counts once a new epoch can
-// start. A later attempt that counts is found even when an earlier one
-// expired.
-func TestLocateTakesAFreshPayloadAfterABurnedBind(t *testing.T) {
-	wl := wallet.NewTestRecoveryWallet(bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{3}, common.PubKeyLength()))
-	c0, _ := wl.RecoveryCommitmentAddress(0)
-	keys := wallet.RegisteredKeys{HasSecondary: true, AnySecondary: true, RecoveryCommit: c0}
-	first, err := Make(wl, keys, false, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := newEpochNode(wl.MainAddress, c0)
-	n.epoch(c0, 1000)
-	n.binds[first.BindKey] = 1000 + win // outside
-	n.tip = 1000 + win + expiry - 1
-	p, st, err := Prepare(wl, keys, false, nil, n.call, n.tip+1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c2, _ := wl.RecoveryCommitmentAddress(2)
-	if p.Attempt != 2 || p.Next != c2 || p.BindKey == first.BindKey || bytes.Equal(p.BindData, first.BindData) {
-		t.Fatalf("attempt %d, next %v: the burned payload was not left behind", p.Attempt, p.Next)
-	}
-	if v := st.Verdict(p.Commit, n.tip+1); v != BindSend {
-		t.Fatalf("attempt 2 at a new epoch: %v", v)
-	}
-	// The second attempt's bind starts a new epoch; the first's has expired.
-	delete(n.binds, first.BindKey)
-	n.epoch(c0, 1000+win+expiry)
-	n.binds[p.BindKey] = 1000 + win + expiry + 3
-	n.tip = 1000 + win + expiry + 3 + delay
-	got, st, err := Prepare(wl, keys, false, nil, n.call, n.tip+1)
-	if err != nil || got.Attempt != 2 || got.BindKey != p.BindKey || st.Verdict(got.Commit, n.tip+1) != BindCounts {
-		t.Fatalf("the bind that counts was not found: attempt %d, err %v", got.Attempt, err)
-	}
-}
-
 // Point 1: no bind is planned while the commitment is still maturing; the
 // refusal names the block it takes force at.
 func TestPrepareRefusesAPendingCommitment(t *testing.T) {

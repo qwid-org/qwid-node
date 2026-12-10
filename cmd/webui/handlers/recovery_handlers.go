@@ -110,7 +110,6 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 	resp["bind"] = st
 	resp["verdict"] = v.String()
 	resp["bindNote"] = st.Describe(v, p.Commit, next)
-	resp["attempt"] = p.Attempt
 	gas := (&transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: common.RecoveryRevealAddress,
 		OptData: p.RevealOptData(), Pubkey: p.NewKey}}).GasUsageEstimate()
 	resp["fundingAdvice"] = recoveryplan.FundingAdvice(wl.MainAddress, gas, common.RecoveryRevealGasPrice, common.MaxGasPrice)

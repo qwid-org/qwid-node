@@ -31,11 +31,10 @@ type Plan struct {
 	BindData    []byte   // OptData of the bind transaction
 	BindKey     [32]byte // where the bind is stored on chain
 
-	// Commitment mode (KEYS-12): the commitment C_Index in force, which the
-	// reveal opens, and the bind attempt (SetAttempt): Next is C_{Index+Attempt}.
-	Commit  common.Address
-	Index   uint32
-	Attempt uint32
+	// Commit is the commitment in force that the reveal opens: its bind counts
+	// only inside the window of the commitment's bind epoch (KEYS-12). Zero
+	// for an address opening, whose bind has no window (BindState.Verdict).
+	Commit common.Address
 
 	// Address opening: the account never registered a key, so one of the two
 	// keys its address is the identity of - of a scheme the chain retired -
@@ -96,9 +95,22 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 	if r.Secret, err = w.RecoverySecret(n); err != nil {
 		return r, err
 	}
+	if r.Next, err = w.RecoveryCommitmentAddress(n + 1); err != nil {
+		return r, err
+	}
 	r.NewKey.MainAddress = w.MainAddress
-	r.Commit, r.Index = keys.RecoveryCommit, n
-	return r, r.SetAttempt(w, 1)
+	tag, err := common.RecoveryTag(r.Secret)
+	if err != nil {
+		return r, err
+	}
+	payload, err := common.RecoveryPayload(w.MainAddress, r.NewKey.Address, r.Next, r.Secret)
+	if err != nil {
+		return r, err
+	}
+	r.BindData = transactionsDefinition.BuildRecoveryBindOptData(w.MainAddress, tag, payload)
+	r.BindKey = common.RecoveryBindKey(w.MainAddress, tag, payload)
+	r.Commit = keys.RecoveryCommit
+	return r, nil
 }
 
 // ErrCommitmentPending: the identity's recovery commitment is still maturing.

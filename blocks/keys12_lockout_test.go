@@ -16,7 +16,6 @@ import (
 // bind. The replay is not stored, so the owner's bind of the same payload in
 // the next window is, and its reveal counts - round after round.
 func TestReplayedBindInEpochTailLocksNobodyOut(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -60,7 +59,6 @@ func TestReplayedBindInEpochTailLocksNobodyOut(t *testing.T) {
 // last bind is stored until the end of the block a new epoch can start, and a
 // repeat of it there leaves the running epoch alone.
 func TestRebindAfterTheEpochCounts(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)
@@ -99,7 +97,6 @@ func TestRebindAfterTheEpochCounts(t *testing.T) {
 // stored, the owner's bind in the next window is stored and its reveal
 // counts, and a repeat at the boundary starts no epoch.
 func TestReplayedBindThroughBlockPath(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	f := newRecoveryFixture(t)

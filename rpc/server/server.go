@@ -644,9 +644,6 @@ func handleENCR(line []byte, reply *[]byte) {
 	// (attestations): clients do not read the genesis. Older clients read the
 	// two configs and ignore the rest.
 	enb = append(enb, common.ChainParamsBytes()...)
-	// Then the chain's rule set, sent even when legacy: a wallet derives
-	// recovery commitments by it (KEYS-12) and refuses while it does not know.
-	enb = append(enb, common.ConsensusRulesBytes()...)
 	*reply = enb
 }
 
@@ -1634,8 +1631,7 @@ func handlePUBA(line []byte, reply *[]byte) {
 // becomes possible - so a wallet can tell the owner where the recovery stands.
 // The key is a hash; it reveals nothing about the secret.
 //
-// KEYS-12 (consensus_rules v2 only; a legacy node answers the four fields
-// above alone): it also reports the identity's recovery state at the next block -
+// KEYS-12: it also reports the identity's recovery state at the next block -
 // the bind's identity, or the 20 bytes after the key when no bind is stored -
 // so a wallet decides whether a bind can still count: the commitment in force
 // (commit), the block a pending one replaces it (pendingAt), and the bind epoch
@@ -1676,7 +1672,7 @@ func handleRBND(line []byte, reply *[]byte) {
 		copy(identity[:], line[32:32+common.AddressLength])
 		known = true
 	}
-	if known && common.ConsensusRules == common.ConsensusRulesV2 {
+	if known {
 		next := common.GetHeight() + 1
 		acc := account.GetAccount(identity, next)
 		var zero [common.AddressLength]byte

@@ -17,7 +17,6 @@ import (
 // height, lags, or rewinds at start-up can adopt a deeper branch - a limit
 // the docs list.
 func TestForkDepthBoundaryKeepsCopierOutsideRecoveryWindow(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	const tip = 10_000
 	r := common.MaxForkRewindDepth
 	if forkTooDeep(tip-r+1, tip) {

@@ -167,7 +167,6 @@ func keys12BindStored(f recoveryFixture, secret []byte, newKey common.Address) b
 // commitment in force apply as the check judged them, and the settled change
 // is pending from that block.
 func TestKeys12EscrowSettlementOnBlockPath(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 	t.Cleanup(account.SnapshotStateForTest())
 
@@ -219,7 +218,6 @@ func TestKeys12EscrowSettlementOnBlockPath(t *testing.T) {
 // commitment in the same block, before or after the approval, starts its
 // epoch, and the reveal D blocks later counts.
 func TestKeys12MultisigSettlementOnBlockPath(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	for _, approvalFirst := range []bool{false, true} {
 		name := "bind before the approval"
 		if approvalFirst {
@@ -287,7 +285,6 @@ func TestKeys12MultisigSettlementOnBlockPath(t *testing.T) {
 // the commitment in force in the next block applies, and the voided change
 // never settles.
 func TestKeys12SchemeBreakOnBlockPath(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 	t.Cleanup(account.SnapshotStateForTest())
 
@@ -352,7 +349,6 @@ func TestKeys12SchemeBreakOnBlockPath(t *testing.T) {
 // the new one was pending are refused; a bind of the new one starts its
 // epoch, and its reveal D blocks later counts.
 func TestKeys12MaturityAtBlockOnBlockPath(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 	t.Cleanup(account.SnapshotStateForTest())
 
@@ -413,7 +409,6 @@ func TestKeys12MaturityAtBlockOnBlockPath(t *testing.T) {
 // block prunes it, and the owner's bind in the next block is stored and
 // starts the new epoch.
 func TestReplayedBindOnFullBlockPath(t *testing.T) {
-	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 	t.Cleanup(account.SnapshotStateForTest())
 

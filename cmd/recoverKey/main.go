@@ -227,9 +227,6 @@ func prepare(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 		fmt.Println("run 'reveal' (from that block on)")
 		return nil
 	}
-	if p.Attempt > 1 {
-		fmt.Printf("bind attempt %d: an earlier bind of this commitment landed outside its window, so this one names another next commitment\n", p.Attempt)
-	}
 	fmt.Println("bind data (pass to 'bind' with a funded payer wallet):")
 	fmt.Println(hex.EncodeToString(p.BindData))
 	if v == recoveryplan.BindHold {
