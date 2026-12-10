@@ -96,6 +96,9 @@ func TestBindVerdict(t *testing.T) {
 		{"a new epoch can start", running, c, 1000 + win + expiry, BindSend},
 		{"the epoch of another commitment", with(func(s *BindState) { s.EpochCommit = hex.EncodeToString(other.GetBytes()) }), c, 1000 + win, BindSend},
 		{"bind inside the window", bound(1000+win-1, true), c, 1000 + win + delay, BindCounts},
+		{"bind inside the window, last block before it expires", bound(1000, true), c, 1000 + expiry, BindCounts},
+		{"bind inside the window, expired but not yet pruned", bound(1000, true), c, 1000 + expiry + 1, BindHold},
+		{"address opening, bind expired but not yet pruned", BindState{Exists: true, Height: 3, ExpiresAt: 3 + expiry}, common.Address{}, 4 + expiry, BindSend},
 		{"bind outside the window", bound(1000+win, false), c, 1000 + win + delay, BindBurned},
 		{"bind of another commitment's epoch", with(func(s *BindState) {
 			*s = bound(1000, true)
@@ -107,7 +110,7 @@ func TestBindVerdict(t *testing.T) {
 		{"pending replaces it after a reveal", with(func(s *BindState) { s.PendingAt = 1100 + delay + 1 }), c, 1100, BindSend},
 		{"pending replaces it before the bind matures", with(func(s *BindState) { *s = bound(1100, true); s.PendingAt = 1100 + delay }), c, 1200, BindNotInForce},
 		{"address opening, no bind", BindState{}, common.Address{}, 5, BindSend},
-		{"address opening, bind on chain", BindState{Exists: true, Height: 3}, common.Address{}, 5, BindCounts},
+		{"address opening, bind on chain", BindState{Exists: true, Height: 3, ExpiresAt: 3 + expiry}, common.Address{}, 5, BindCounts},
 	} {
 		if got := tc.st.Verdict(tc.c, tc.next); got != tc.want {
 			t.Errorf("%s: verdict %v, want %v", tc.name, got, tc.want)

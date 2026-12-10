@@ -78,6 +78,10 @@ func (v Verdict) String() string { return verdictNames[v] }
 // Verdict judges a bind for commitment c - zero for an address opening - at
 // block next.
 func (st BindState) Verdict(c common.Address, next int64) Verdict {
+	if st.Exists && next > st.ExpiresAt {
+		// Expired, pruned only at the end of the next block: no bind (review L3).
+		st.Exists, st.InWindow = false, false
+	}
 	if c == (common.Address{}) {
 		if st.Exists {
 			return BindCounts

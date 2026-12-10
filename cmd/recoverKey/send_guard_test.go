@@ -227,7 +227,7 @@ func TestBindHeldUntilANewEpochCanStart(t *testing.T) {
 		t.Fatalf("a held bind was sent before a new epoch can start: pending %v, err %v, sent %d", pending, err, sent)
 	}
 
-	rbnd = `{"exists":true,"height":1300,` + epoch + `}`
+	rbnd = fmt.Sprintf(`{"exists":true,"height":1300,"expiresAt":%d,`, 1300+common.RecoveryBindExpiryBlocks) + epoch + `}`
 	if l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, 1<<40, node); err == nil || l != nil || !strings.Contains(err.Error(), "outside") {
 		t.Fatalf("a bind on chain outside its window: ladder signed %v, err %v", l != nil, err)
 	}
