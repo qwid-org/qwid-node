@@ -166,14 +166,18 @@ func TestWebUIBindSentUntilOnChain(t *testing.T) {
 	body = fmt.Sprintf(`{"payerWallet":%d,"payerPassword":"","maxBindSpend":"0.1","confirm":true}`, wl.WalletNumber)
 	rec = call(RecoveryBind, "POST", "/api/recovery/bind", body)
 	activeRecovery.Lock()
-	total, top := int64(0), int64(0)
+	total, top, from := int64(0), int64(0), int64(0)
 	if l := activeRecovery.bind; l != nil {
 		for _, p := range l.Prices {
 			total += p * l.Gas
 		}
-		top = l.Prices[len(l.Prices)-1]
+		top, from = l.Prices[len(l.Prices)-1], l.From
 	}
 	activeRecovery.Unlock()
+	// Delta review M1: stamped at the next block, never at the tip.
+	if from != 1101 {
+		t.Fatalf("the copies are stamped at block %d; want 1101, the block after the tip", from)
+	}
 	// The payer holds 2^50: only the user's 0.1 QWD stops the ladder short.
 	if top == 0 || top >= common.MaxGasPrice || total > 10_000_000 {
 		t.Fatalf("the copies (top price %d) cost %d base units in total; the user allowed 0.1 QWD", top, total)

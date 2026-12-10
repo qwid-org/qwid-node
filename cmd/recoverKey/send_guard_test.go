@@ -226,6 +226,13 @@ func TestBindHeldUntilANewEpochCanStart(t *testing.T) {
 	if pending, _, err := l.Poll(node); !pending || err != nil || sent != 0 {
 		t.Fatalf("a held bind was sent before a new epoch can start: pending %v, err %v, sent %d", pending, err, sent)
 	}
+	// Delta review M1: a bind that counts now is stamped at the next block,
+	// never at the tip, where its commitment may still be pending.
+	rbnd = fmt.Sprintf(`{"exists":false,"identity":"%x","commit":"%x"}`, w.MainAddress.GetBytes(), c.GetBytes())
+	if l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, 1<<40, node); err != nil || l == nil || l.From != end+51 {
+		t.Fatalf("a bind that counts now: ladder signed %v, err %v, stamped %v; want block %d", l != nil, err, l, end+51)
+	}
+	sent = 0
 
 	rbnd = fmt.Sprintf(`{"exists":true,"height":1300,"expiresAt":%d,`, 1300+common.RecoveryBindExpiryBlocks) + epoch + `}`
 	if l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, 1<<40, node); err == nil || l != nil || !strings.Contains(err.Error(), "outside") {

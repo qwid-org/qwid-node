@@ -300,7 +300,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 				". A copy at a higher price is sent every 3 blocks while none is on chain; each copy a block includes pays its fee."})
 		return
 	}
-	l, err := recoveryplan.SignBindLadder(wl.MainAddress, p.Commit, p.BindKey, next-1, gas, start, common.MaxGasPrice, budget,
+	l, err := recoveryplan.SignBindLadder(wl.MainAddress, p.Commit, p.BindKey, next, gas, start, common.MaxGasPrice, budget,
 		func(price, height int64) ([]byte, error) {
 			_, msg, err := signedRecoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, primary, price, height)
 			return msg, err

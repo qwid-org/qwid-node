@@ -1348,7 +1348,9 @@ The epoch narrows the copier's race; it does not close it. Not covered:
    again once the epoch ran its course. A bind made while its commitment was still pending is stored,
    starts nothing and, once the commitment takes force, lies outside every window until it expires; a
    bind of the same payload keeps its height meanwhile. Only the owner can make it (the tag of a pending
-   commitment is not public), and no wallet binds for a pending commitment.
+   commitment is not public), and no wallet binds for a pending commitment: they refuse while it
+   matures and stamp a bind at the block after the tip, never at the tip, where a replacement block
+   could still find the commitment pending.
 9. The epoch record survives a commitment change (F5): were an earlier commitment committed again
    within `RecoveryBindExpiryBlocks` of its old epoch, its binds in that old epoch's tail would not be
    stored until the tail ends. No wallet re-commits an earlier index, and a forger able to sign

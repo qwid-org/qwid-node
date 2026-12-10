@@ -258,7 +258,7 @@ func nextBlock(call func(string, []byte) []byte) (int64, error) {
 // signBind signs the bind of dataHex, paid by payer, in advance at doubling
 // gas prices up to maxGasPrice, all copies together costing at most maxSpend
 // base units (recoveryplan.BindLadder, KEYS-12): stamped at
-// the tip when a bind counts now, at the block a new bind epoch can start
+// the next block when a bind counts now, at the block a new bind epoch can start
 // when the window of the commitment's epoch has closed. It signs nothing for
 // a bind already on chain (nil ladder) or one that cannot count.
 func signBind(payer *wallet.Wallet, dataHex string, maxGasPrice, maxSpend int64) (*recoveryplan.BindLadder, error) {
@@ -307,7 +307,10 @@ func planBind(payer *wallet.Wallet, dataHex string, maxGasPrice, maxSpend int64,
 		c = common.RecoveryCommitmentOfTag(tag)
 	}
 	v := st.Verdict(c, next)
-	from := next - 1
+	// Stamped at next, never the tip: a replacement block at the tip could
+	// include it while the commitment the node reports for next is still
+	// pending there - stored, outside every window (delta review M1).
+	from := next
 	switch v {
 	case recoveryplan.BindCounts:
 		fmt.Println("already on chain:", st.Describe(v, c, next))
