@@ -209,7 +209,7 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 
 	// S7-03: the current-password check is a guessing oracle; limit it per user
 	// and run the KDFs in a bounded number of slots.
-	if !changePasswordLimiter.allow(sess.Username, maxPasswordChangeAttempts, passwordChangeWindow) {
+	if !changePasswordLimiter.allow(accountKey(sess.Username), maxPasswordChangeAttempts, passwordChangeWindow) {
 		JsonError(w, "Too many password change attempts. Try again later.", http.StatusTooManyRequests)
 		return
 	}

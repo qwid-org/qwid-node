@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/qwid-org/qwid-node/internal/clientip"
 )
 
 // S7-02: /api/stats and /api/details are public and each request costs the
@@ -11,12 +13,11 @@ import (
 // client address.
 const publicReadPerMinute = 60
 
-var publicReadLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+var publicReadLimiter = newRateLimiter()
 
 func PublicReadRateLimit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !publicReadLimiter.allow(getClientIP(r), publicReadPerMinute, time.Minute) {
-			JsonError(w, "Too many requests. Please slow down.", http.StatusTooManyRequests)
+		if refuseLimited(w, publicReadLimiter.allowSource(getClientIP(r), publicReadPerMinute, time.Minute), "Too many requests. Please slow down.") {
 			return
 		}
 		next(w, r)
@@ -57,30 +58,40 @@ const (
 	passwordChangeWindow      = 15 * time.Minute
 )
 
-var changePasswordLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+var changePasswordLimiter = newRateLimiter()
 
 // S7-04: a lockout keyed by username alone let anyone keep a chosen account
 // locked. Failures now lock out the (account, source) pair; a much higher
 // per-account ceiling still stops guessing spread over many addresses.
 const maxFailedLoginsGlobal = 50
 
-var loginLockoutGlobal = &rateLimiter{entries: make(map[string][]time.Time)}
+var loginLockoutGlobal = newRateLimiter()
 
-func lockoutKey(username, ip string) string { return username + "\x00" + ip }
+// maxLoginNameBytes bounds a login name (WEB-02), as normalizeEmail bounds
+// an address.
+const maxLoginNameBytes = 254
 
-func loginLockedOut(username, ip string) bool {
-	return loginLockout.lockedOutAfter(lockoutKey(username, ip), maxFailedLogins) ||
-		loginLockoutGlobal.lockedOutAfter(username, maxFailedLoginsGlobal)
+// lockoutKey is the (account, source) pair - the account's key and the
+// source's narrowest key (its /64 for IPv6) - hashed to 34 bytes (WEB-02).
+func lockoutKey(username, ip string) string {
+	return "l:" + accountKey(username + "|" + clientip.Keys(ip)[0])[2:]
+}
+
+func loginLockedOut(username, ip string) limitVerdict {
+	if v := loginLockout.lockout(lockoutKey(username, ip), maxFailedLogins); v != limitOK {
+		return v
+	}
+	return loginLockoutGlobal.lockout(accountKey(username), maxFailedLoginsGlobal)
 }
 
 func recordLoginFailure(username, ip string) {
 	loginLockout.recordFailure(lockoutKey(username, ip))
-	loginLockoutGlobal.recordFailure(username)
+	loginLockoutGlobal.recordFailure(accountKey(username))
 }
 
 func clearLoginFailures(username, ip string) {
 	loginLockout.clearFailures(lockoutKey(username, ip))
-	loginLockoutGlobal.clearFailures(username)
+	loginLockoutGlobal.clearFailures(accountKey(username))
 }
 
 // Audit 2026-12-05 WEB-05: every /api/dex/info call makes the node run a
@@ -92,16 +103,11 @@ func clearLoginFailures(username, ip string) {
 // are purged with the other limiters'.
 const dexViewsPerMinute = 30
 
-var dexViewLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+var dexViewLimiter = newRateLimiter()
 
 func DexViewRateLimit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := "ip\x00" + getClientIP(r)
-		if sess := GetSession(r.Context()); sess != nil {
-			key = "user\x00" + sess.Username
-		}
-		if !dexViewLimiter.allow(key, dexViewsPerMinute, time.Minute) {
-			JsonError(w, "Too many requests. Please slow down.", http.StatusTooManyRequests)
+		if refuseLimited(w, sessionOrSourceTake(r, dexViewLimiter, dexViewsPerMinute), "Too many requests. Please slow down.") {
 			return
 		}
 		next(w, r)
@@ -115,18 +121,22 @@ func DexViewRateLimit(next http.HandlerFunc) http.HandlerFunc {
 // below the limit.
 const accountViewsPerMinute = 60
 
-var accountViewLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+var accountViewLimiter = newRateLimiter()
 
 func AccountViewRateLimit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := "ip\x00" + getClientIP(r)
-		if sess := GetSession(r.Context()); sess != nil {
-			key = "user\x00" + sess.Username
-		}
-		if !accountViewLimiter.allow(key, accountViewsPerMinute, time.Minute) {
-			JsonError(w, "Too many requests. Please slow down.", http.StatusTooManyRequests)
+		if refuseLimited(w, sessionOrSourceTake(r, accountViewLimiter, accountViewsPerMinute), "Too many requests. Please slow down.") {
 			return
 		}
 		next(w, r)
 	}
+}
+
+// sessionOrSourceTake charges a view to the session's account, or, without a
+// session, to the request's source keys.
+func sessionOrSourceTake(r *http.Request, rl *rateLimiter, perMinute int) limitVerdict {
+	if sess := GetSession(r.Context()); sess != nil {
+		return rl.take([]string{accountKey(sess.Username)}, []int{perMinute}, time.Minute)
+	}
+	return rl.allowSource(getClientIP(r), perMinute, time.Minute)
 }

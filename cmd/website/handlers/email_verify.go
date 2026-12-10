@@ -37,7 +37,7 @@ const (
 	maxVerificationMailsPerUser = 3
 )
 
-var verificationMailLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+var verificationMailLimiter = newRateLimiter()
 
 // publicURLFunc is the site's public base URL the link points to, from
 // WEBSITE_PUBLIC_URL. Never from the request's Host header: a forged one would
@@ -285,7 +285,7 @@ func sendVerificationMail(username, email string) error {
 // Only a transaction the node does not know AND whose height window has
 // passed (it can no longer be included) frees the account.
 func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
-	if !welcomeReconcileLimiter.allow("user:"+username, 6, time.Hour) {
+	if !welcomeReconcileLimiter.allow(accountKey(username), 6, time.Hour) {
 		return false, "Too many checks. Try again later."
 	}
 	raw, err := hex.DecodeString(e.WelcomeTxHash)
@@ -476,7 +476,7 @@ func ResendVerification(w http.ResponseWriter, r *http.Request) {
 		JsonResponse(w, map[string]interface{}{"success": true, "message": tryPayWelcome(sess.Username)})
 		return
 	}
-	if !verificationMailLimiter.allow("user:"+sess.Username, maxVerificationMailsPerUser, time.Hour) {
+	if !verificationMailLimiter.allow(accountKey(sess.Username), maxVerificationMailsPerUser, time.Hour) {
 		JsonError(w, "Too many confirmation mails. Try again later.", http.StatusTooManyRequests)
 		return
 	}

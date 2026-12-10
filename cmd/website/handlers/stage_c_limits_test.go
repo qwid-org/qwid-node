@@ -12,7 +12,7 @@ import (
 
 // S7-02: the public, unauthenticated read endpoints are rate limited per IP.
 func TestPublicReadRateLimit(t *testing.T) {
-	publicReadLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	publicReadLimiter = newRateLimiter()
 	h := PublicReadRateLimit(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	call := func(ip string) int {
 		r := httptest.NewRequest("GET", "/api/details?hash=1", nil)
@@ -77,7 +77,7 @@ func TestKDFSlotsBoundConcurrency(t *testing.T) {
 
 // S7-03: password-change attempts are limited per user.
 func TestChangePasswordAttemptsAreLimited(t *testing.T) {
-	changePasswordLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	changePasswordLimiter = newRateLimiter()
 	for i := 0; i < maxPasswordChangeAttempts; i++ {
 		if !changePasswordLimiter.allow("alice", maxPasswordChangeAttempts, passwordChangeWindow) {
 			t.Fatalf("attempt %d refused", i)
@@ -92,21 +92,21 @@ func TestChangePasswordAttemptsAreLimited(t *testing.T) {
 // everyone; a much higher per-account ceiling still stops distributed
 // guessing.
 func TestLoginLockoutIsPerSourceWithGlobalCeiling(t *testing.T) {
-	loginLockout = &rateLimiter{entries: make(map[string][]time.Time)}
-	loginLockoutGlobal = &rateLimiter{entries: make(map[string][]time.Time)}
+	loginLockout = newRateLimiter()
+	loginLockoutGlobal = newRateLimiter()
 	for i := 0; i < maxFailedLogins; i++ {
 		recordLoginFailure("bob", "203.0.113.1")
 	}
-	if !loginLockedOut("bob", "203.0.113.1") {
+	if loginLockedOut("bob", "203.0.113.1") == limitOK {
 		t.Fatal("the guessing source must be locked out")
 	}
-	if loginLockedOut("bob", "203.0.113.2") {
+	if loginLockedOut("bob", "203.0.113.2") != limitOK {
 		t.Fatal("the account owner from another address must still get in")
 	}
 	for i := 0; i < maxFailedLoginsGlobal; i++ {
 		recordLoginFailure("bob", "203.0.113.9")
 	}
-	if !loginLockedOut("bob", "203.0.113.3") {
+	if loginLockedOut("bob", "203.0.113.3") == limitOK {
 		t.Fatal("distributed guessing must hit the per-account ceiling")
 	}
 	clearLoginFailures("bob", "203.0.113.2")

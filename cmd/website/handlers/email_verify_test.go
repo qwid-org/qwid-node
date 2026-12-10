@@ -70,9 +70,9 @@ func newEmailTestEnv(t *testing.T) *emailTestEnv {
 		t.Fatal(err)
 	}
 	runAsync = func(f func()) { f() }
-	registerLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
-	welcomeLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
-	verificationMailLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	registerLimiter = newRateLimiter()
+	welcomeLimiter = newRateLimiter()
+	verificationMailLimiter = newRateLimiter()
 	env := &emailTestEnv{}
 	sendMailFunc = func(to, subject, body string) error {
 		env.mu.Lock()
@@ -274,7 +274,7 @@ func TestResendVerificationAndRetryPayment(t *testing.T) {
 	if env.paidCount() != 0 || Users.GetEntry("alice@example.com").WelcomePaid {
 		t.Fatal("paid despite the hourly cap")
 	}
-	welcomeLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	welcomeLimiter = newRateLimiter()
 	if rr := resend(); rr.Code != http.StatusOK || env.paidCount() != 1 {
 		t.Fatalf("retry after the cap: status %d, paid %d", rr.Code, env.paidCount())
 	}

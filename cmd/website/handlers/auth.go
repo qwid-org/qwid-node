@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/rand"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/internal/clientip"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -24,23 +24,17 @@ import (
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
-// Rate limiting
-type rateLimiter struct {
-	mu      sync.Mutex
-	entries map[string][]time.Time
-}
-
 var (
-	registerLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
-	loginLimiter    = &rateLimiter{entries: make(map[string][]time.Time)}
+	registerLimiter = newRateLimiter()
+	loginLimiter    = newRateLimiter()
 	// WH-M11: per-account failed-login lockout (independent of the IP limiter,
 	// which WH-M10 also hardens).
-	loginLockout = &rateLimiter{entries: make(map[string][]time.Time)}
+	loginLockout = newRateLimiter()
 	// WH-M3: rate limiter for financial endpoints (send/stake/trade).
-	financialLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	financialLimiter = newRateLimiter()
 	// WH-H2: global cap on welcome-transaction issuance, so an attacker with many
 	// IPs cannot farm unlimited welcome funds via registration.
-	welcomeLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	welcomeLimiter = newRateLimiter()
 )
 
 const maxWelcomePerHour = 50
@@ -64,131 +58,35 @@ func registrationLock(username string) *sync.Mutex {
 	return &registrationLocks[h.Sum32()%registrationLockShards]
 }
 
-// FinancialRateLimit limits state-changing money operations per client IP.
+// FinancialRateLimit limits state-changing money operations: 20 a minute per
+// account and per source key (WEB-02).
 func FinancialRateLimit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !financialLimiter.allow(getClientIP(r), 20, time.Minute) {
-			JsonError(w, "Too many requests. Please slow down.", http.StatusTooManyRequests)
+		keys, limits := sourceLimits(getClientIP(r), financialPerMinute)
+		if sess := GetSession(r.Context()); sess != nil {
+			keys, limits = append(keys, accountKey(sess.Username)), append(limits, financialPerMinute)
+		}
+		if refuseLimited(w, financialLimiter.take(keys, limits, time.Minute), "Too many requests. Please slow down.") {
 			return
 		}
 		next(w, r)
 	}
 }
 
+const financialPerMinute = 20
+
 const (
 	maxFailedLogins = 5
 	lockoutWindow   = 15 * time.Minute
 )
 
-// recordFailure logs a failed login for username. clearFailures resets them on
-// a successful login. isLockedOut reports whether the account is currently locked.
-func (rl *rateLimiter) recordFailure(username string) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	rl.entries[username] = append(rl.entries[username], time.Now())
-}
-
-func (rl *rateLimiter) clearFailures(username string) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	delete(rl.entries, username)
-}
-
-func (rl *rateLimiter) isLockedOut(username string) bool {
-	return rl.lockedOutAfter(username, maxFailedLogins)
-}
-
-func (rl *rateLimiter) lockedOutAfter(key string, limit int) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	cutoff := time.Now().Add(-lockoutWindow)
-	var valid []time.Time
-	for _, t := range rl.entries[key] {
-		if t.After(cutoff) {
-			valid = append(valid, t)
-		}
-	}
-	rl.entries[key] = valid
-	return len(valid) >= limit
-}
-
-// cleanup drops keys whose timestamps are all older than maxAge, so the map does
-// not grow unboundedly with one entry per IP/username ever seen (WH-M8).
-func (rl *rateLimiter) cleanup(maxAge time.Duration) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	cutoff := time.Now().Add(-maxAge)
-	for k, times := range rl.entries {
-		var valid []time.Time
-		for _, t := range times {
-			if t.After(cutoff) {
-				valid = append(valid, t)
-			}
-		}
-		if len(valid) == 0 {
-			delete(rl.entries, k)
-		} else {
-			rl.entries[k] = valid
-		}
-	}
-}
-
-func init() {
-	// WH-M8: periodically purge stale rate-limiter/lockout entries.
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			for _, rl := range []*rateLimiter{registerLimiter, loginLimiter, loginLockout, loginLockoutGlobal, financialLimiter, welcomeLimiter, publicReadLimiter, changePasswordLimiter, dexViewLimiter, accountViewLimiter} {
-				rl.cleanup(time.Hour)
-			}
-		}
-	}()
-}
-
-func (rl *rateLimiter) allow(ip string, maxCount int, window time.Duration) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	now := time.Now()
-	cutoff := now.Add(-window)
-
-	// Clean old entries
-	var valid []time.Time
-	for _, t := range rl.entries[ip] {
-		if t.After(cutoff) {
-			valid = append(valid, t)
-		}
-	}
-	rl.entries[ip] = valid
-
-	if len(valid) >= maxCount {
-		return false
-	}
-	rl.entries[ip] = append(rl.entries[ip], now)
-	return true
-}
-
 // getClientIP returns the client IP for rate limiting. WH-M10: X-Forwarded-For
 // is attacker-controlled and is only trusted when TRUST_PROXY=true (i.e. the app
 // really is behind a proxy that sets it). Otherwise the real transport peer
 // address is used, so an attacker cannot rotate the header to bypass limits.
+// WEB-03: every header line is read (clientip.FromRequest).
 func getClientIP(r *http.Request) string {
-	if os.Getenv("TRUST_PROXY") == "true" {
-		// The proxy APPENDS the address it saw; earlier entries are whatever
-		// the client sent, so the last one is the only trustworthy one.
-		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-			parts := strings.Split(fwd, ",")
-			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-				return last
-			}
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return clientip.FromRequest(r, os.Getenv("TRUST_PROXY") == "true")
 }
 
 func Register(w http.ResponseWriter, r *http.Request) {
@@ -201,8 +99,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := getClientIP(r)
-	if !registerLimiter.allow(ip, 5, 10*time.Minute) {
-		JsonError(w, "Too many registration attempts. Try again later.", http.StatusTooManyRequests)
+	if refuseLimited(w, registerLimiter.allowSource(ip, 5, 10*time.Minute), "Too many registration attempts. Try again later.") {
 		return
 	}
 
@@ -346,8 +243,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := getClientIP(r)
-	if !loginLimiter.allow(ip, 10, 10*time.Minute) {
-		JsonError(w, "Too many login attempts. Try again later.", http.StatusTooManyRequests)
+	if refuseLimited(w, loginLimiter.allowSource(ip, 10, 10*time.Minute), "Too many login attempts. Try again later.") {
 		return
 	}
 
@@ -369,12 +265,17 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	if req.Email != "" {
 		req.Username = req.Email
 	}
+	// WEB-02: a login name is at most an address long (normalizeEmail's
+	// bound); a longer one names no account and reaches no table, lock or KDF.
+	if len(strings.TrimSpace(req.Username)) > maxLoginNameBytes {
+		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
+		return
+	}
 	req.Username = loginKey(req.Username)
 
 	// WH-M11/S7-04: reject logins from a source that has hit the failed-attempt
 	// limit for this account, or once the account's overall ceiling is hit.
-	if loginLockedOut(req.Username, ip) {
-		JsonError(w, "Account temporarily locked due to failed login attempts. Try again later.", http.StatusTooManyRequests)
+	if refuseLimited(w, loginLockedOut(req.Username, ip), "Account temporarily locked due to failed login attempts. Try again later.") {
 		return
 	}
 
@@ -616,7 +517,7 @@ func welcomeLock(username string) func() {
 }
 
 // welcomeReconcileLimiter bounds the node lookups a resend can cause per user.
-var welcomeReconcileLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+var welcomeReconcileLimiter = newRateLimiter()
 
 func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.Transaction, error) {
 	var tx transactionsDefinition.Transaction

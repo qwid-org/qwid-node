@@ -282,10 +282,10 @@ func TestM5ReleasedLoginKeepsOwnerLockoutCounters(t *testing.T) {
 		t.Fatalf("released login: %d", code)
 	}
 	t.Cleanup(func() { Sessions.DeleteByUsername(s.Username) })
-	if n := len(loginLockoutGlobal.entries["vic@example.com"]); n != 3 {
+	if n := loginLockoutGlobal.count(accountKey("vic@example.com")); n != 3 {
 		t.Fatalf("global failures after released login: %d, want 3", n)
 	}
-	if n := len(loginLockout.entries[lockoutKey("vic@example.com", ip)]); n != 3 {
+	if n := loginLockout.count(lockoutKey("vic@example.com", ip)); n != 3 {
 		t.Fatalf("pair failures after released login: %d, want 3", n)
 	}
 }
@@ -344,7 +344,7 @@ func TestM5ReleasedCapDoesNotBlockRegistration(t *testing.T) {
 	}
 	// The address's counters are untouched by the id login (2 failures: the
 	// recorded one and the rejected login above).
-	if n := len(loginLockoutGlobal.entries["vic@example.com"]); n != 2 {
+	if n := loginLockoutGlobal.count(accountKey("vic@example.com")); n != 2 {
 		t.Fatalf("address failures after released-id login: %d, want 2", n)
 	}
 }

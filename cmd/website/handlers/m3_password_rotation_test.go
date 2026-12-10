@@ -33,7 +33,7 @@ func newRotationEnv(t *testing.T) {
 		loginLimiter, loginLockout, loginLockoutGlobal, changePasswordLimiter = savedLogin, savedLock, savedGlobal, savedCP
 		rotationStageHook, loginBeforeLoadHook = savedStage, savedLoad
 	})
-	fresh := func() *rateLimiter { return &rateLimiter{entries: make(map[string][]time.Time)} }
+	fresh := func() *rateLimiter { return newRateLimiter() }
 	loginLimiter, loginLockout, loginLockoutGlobal, changePasswordLimiter = fresh(), fresh(), fresh(), fresh()
 	rotationStageHook, loginBeforeLoadHook = nil, nil
 }

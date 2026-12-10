@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/qwid-org/qwid-node/internal/clientip"
 )
 
 // Per-IP request limiting for the public explorer.
@@ -166,14 +168,9 @@ func clientIP(r *http.Request) string {
 		return real
 	}
 	// S8-02: the client controls everything it sent in X-Forwarded-For; our
-	// proxy APPENDS the address it saw. Take the last entry, never the first.
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		parts := strings.Split(fwd, ",")
-		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-			return last
-		}
-	}
-	return host
+	// proxy APPENDS the address it saw. Take the last entry, never the first,
+	// over every header line (WEB-03).
+	return clientip.FromRequest(r, true)
 }
 
 // envLimit reads a per-minute override, falling back to def.
