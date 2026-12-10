@@ -270,8 +270,10 @@ func TestM2PastWindowWithoutMarginDoesNotRetry(t *testing.T) {
 	}
 }
 
-func TestM2VoidedOrStaleBodyNeedsSupport(t *testing.T) {
-	for _, loc := range []string{"cancelled", "expired", "pool_db"} {
+// A voided payment needs support. A pool_db body is pending, then absent once
+// it can no longer be included (R2-WEB-02, welcome_pending_test.go).
+func TestM2VoidedNeedsSupport(t *testing.T) {
+	for _, loc := range []string{"cancelled", "expired"} {
 		e := newM2Env(t)
 		m2Verified(t, "eve")
 		e.submitErr = errors.New("Timeout")

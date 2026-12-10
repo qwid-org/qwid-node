@@ -369,8 +369,9 @@ func sendReleaseMail(name, email, gen string) error {
 // reconcileWelcome handles a resend for an account already marked paid whose
 // transaction hash is stored (AUD-M2). It reports whether the account is free
 // to be paid again (the claim was released) and the message for the user.
-// Only a transaction the node does not know AND whose height window has
-// passed (it can no longer be included) frees the account.
+// Only a transaction the node does not know (or holds only as a pool-database
+// body, pool_db) AND whose height window has passed (it can no longer be
+// included) frees the account.
 func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
 	if !welcomeReconcileLimiter.allow(accountKey(username), 6, time.Hour) {
 		return false, "Too many checks. Try again later."
@@ -387,10 +388,13 @@ func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
 		return false, "The welcome payment is being checked. Try again later."
 	}
 	switch loc {
-	case "":
-	case "cancelled", "expired", "pool_db":
-		// Voided, or only a stale pool-database body: the value did not move
-		// and may never. Never repaid automatically.
+	case "", "pool_db":
+		// Unknown, or a body waiting in the node's pool database for a
+		// block (R2-WEB-02): pending inside its window, absent after it, when
+		// it can no longer be included.
+	case "cancelled", "expired":
+		// Voided: the value did not move and may never. Never repaid
+		// automatically.
 		logger.GetLogger().Println("welcome tx of", username, "is", loc, "- operator check needed")
 		return false, "Your welcome payment needs a manual check. Please contact support."
 	default:
