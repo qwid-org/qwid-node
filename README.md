@@ -360,7 +360,7 @@ Public website deployment (security)
 
 When running `cmd/website` on a public host, terminate TLS at a reverse proxy and set:
 
-    BIND_ADDRESS=127.0.0.1                  # bind the HTTP listener to loopback so plaintext HTTP is never exposed directly (put TLS on the proxy). Default: all interfaces.
+    BIND_ADDRESS=127.0.0.1                  # the HTTP listener's host; the website's default since LEDGER-24, so plaintext HTTP is never exposed directly (put TLS on the proxy). Serving the network directly needs BIND_ADDRESS=0.0.0.0.
     TRUST_PROXY=true                        # trust the X-Forwarded-For client IP — ONLY set this when actually behind a trusted proxy, otherwise clients can spoof their IP to evade rate limits.
     CORS_ALLOWED_ORIGINS=https://your.site  # comma-separated allowlist; only these origins are reflected in CORS responses. Default: none.
     COOKIE_INSECURE=true                    # ONLY for local HTTP development. Leave unset in production so the session cookie is marked Secure.
