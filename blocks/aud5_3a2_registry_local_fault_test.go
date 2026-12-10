@@ -143,12 +143,12 @@ func TestRegistryFaultAtEveryBlocksEntryPoint(t *testing.T) {
 			stop := failReadsFor(t, p)
 			require.NotPanics(t, func() {
 				require.Empty(t, AuthorizedOracleProofs([][]byte{proof.GetBytes()}, parent), "fault on %s", p)
-				require.Empty(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1), "fault on %s", p)
+				require.Empty(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2), "fault on %s", p)
 			}, "a registry fault on %s escaped the producer's proof filters", p)
 			stop()
 		}
 		require.Len(t, AuthorizedOracleProofs([][]byte{proof.GetBytes()}, parent), 1, "control")
-		require.Len(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1), 1, "control")
+		require.Len(t, AuthorizedAttestations(account.LiveView(102), [][]byte{att}, parent, 102, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2), 1, "control")
 	})
 }
 

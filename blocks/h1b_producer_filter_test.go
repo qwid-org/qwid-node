@@ -59,10 +59,10 @@ func TestH1bProducerDropsAttestationWithKeySupersededByParent(t *testing.T) {
 	stale := attestationFor(t, v, 5, 102, parent.BlockHash)
 	fresh := attestationFor(t, asIdentity(k2, v.addr), 5, 102, parent.BlockHash)
 
-	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{stale}, parent, 102, 1); len(got) != 0 {
+	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{stale}, parent, 102, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 0 {
 		t.Fatal("the producer filter kept an attestation signed with a key the parent superseded")
 	}
-	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{fresh}, parent, 102, 1); len(got) != 1 {
+	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{fresh}, parent, 102, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 1 {
 		t.Fatal("control: the producer filter dropped an attestation signed with the key in force")
 	}
 }

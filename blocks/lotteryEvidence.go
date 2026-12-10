@@ -98,11 +98,11 @@ func authenticatedBonusWins(bl, parent Block, s *account.DelegatedView, asOf int
 	if !common.AttestationsEnabled() || s == nil || s.StateHeight() != parent.GetHeader().Height || s.Height() != bl.GetHeader().Height {
 		return false
 	}
-	sigName, sigName2, _, _, err := bl.GetSigNames()
+	h := bl.GetHeader()
+	sigName, sigName2, err := AttestationSchemeNames(h.Encryption1, h.Encryption2, parent)
 	if err != nil {
 		return false
 	}
-	h := bl.GetHeader()
 	producer, err := common.GetIDFromDelegatedAccountAddress(h.DelegatedAccount)
 	if err != nil {
 		producer = -1

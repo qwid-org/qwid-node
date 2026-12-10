@@ -87,6 +87,20 @@ func noteProducerDifficultyFault(height int64, err error) {
 	logger.GetLogger().Printf("no block attempted at height %d: its difficulty cannot be derived: %v", height, err)
 }
 
+// attestationsSelectedForTest, when set, replaces the attestations a
+// candidate embeds after AuthorizedAttestations chose them: the seam for an
+// item the producer's selection keeps and the validator refuses (fix plan 01
+// G16). Nil in production.
+var attestationsSelectedForTest func([][]byte) [][]byte
+
+// SetAttestationsSelectedForTest installs that seam until the returned
+// restore runs. Tests only.
+func SetAttestationsSelectedForTest(f func([][]byte) [][]byte) (restore func()) {
+	saved := attestationsSelectedForTest
+	attestationsSelectedForTest = f
+	return func() { attestationsSelectedForTest = saved }
+}
+
 // CreateBlockFromNonceMessage builds this node's candidate block on lastBlock
 // and returns it with its attestation settlement - the one block application
 // will compute for it (blocks.BindAttestations), which the caller's own
@@ -95,6 +109,45 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	lastBlock blocks.Block,
 	merkleTrie *transactionsPool.MerkleTree,
 	txs []common.Hash) (blocks.Block, blocks.AttestationSettlement, error) {
+	return createCandidate(nonceTx, lastBlock, merkleTrie, txs, false)
+}
+
+// CreateBareBlockFromNonceMessage is CreateBlockFromNonceMessage embedding no
+// oracle proof and no attestation: the header repeats the parent's schemes
+// (a vote needs the proofs' stake), the price is carried forward and the
+// block wins only without a bonus. The producer's one rebuild after its own
+// check refused a candidate's body (ErrCandidateBody, fix plan 01 F7): an
+// embedded item its selection kept and validators refuse costs the items,
+// not the slot.
+func CreateBareBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
+	lastBlock blocks.Block,
+	merkleTrie *transactionsPool.MerkleTree,
+	txs []common.Hash) (blocks.Block, blocks.AttestationSettlement, error) {
+	return createCandidate(nonceTx, lastBlock, merkleTrie, txs, true)
+}
+
+// tipIs reports, under common.BlockMutex held by the caller, whether
+// lastBlock is still our stored tip: its height our height and its hash the
+// stored one there. A failed read of that hash wraps blocks.ErrLocalStorage.
+func tipIs(lastBlock blocks.Block) error {
+	h := lastBlock.GetHeader().Height
+	if tip := common.GetHeight(); tip != h {
+		return fmt.Errorf("%w: our tip is at %d, the candidate builds on %d", ErrCandidateStale, tip, h)
+	}
+	stored, err := blocks.LoadHashOfBlock(h)
+	if err != nil {
+		return fmt.Errorf("%w: reading the hash of our tip %d: %w", blocks.ErrLocalStorage, h, err)
+	}
+	if !bytes.Equal(stored, lastBlock.GetBlockHash().GetBytes()) {
+		return fmt.Errorf("%w: our block %d is no longer the candidate's parent", ErrCandidateStale, h)
+	}
+	return nil
+}
+
+func createCandidate(nonceTx []transactionsDefinition.Transaction,
+	lastBlock blocks.Block,
+	merkleTrie *transactionsPool.MerkleTree,
+	txs []common.Hash, bare bool) (blocks.Block, blocks.AttestationSettlement, error) {
 
 	encryption1 := []byte{}
 	encryption2 := []byte{}
@@ -145,12 +198,49 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	// One view of the staking state (the tip's, the candidate's parent) for
 	// every staking question of this candidate (stage 3E section 2).
 	view := account.LiveView(heightTransaction)
-	oracleProofs := blocks.AuthorizedOracleProofsOn(view, oracles.GenerateOracleProofs(heightTransaction), lastBlock)
+	var oracleProofs [][]byte
+	if !bare {
+		oracleProofs = blocks.AuthorizedOracleProofsOn(view, oracles.GenerateOracleProofs(heightTransaction), lastBlock)
+	}
+	// S4-05: our vote goes into the header only if the proofs in this very
+	// block carry enough stake for it; otherwise repeat the parent's config.
+	// Validators run the same tally, so a block is never built to be rejected.
+	// A vote this node could not judge (its key registry unreadable,
+	// AUD5-3A-3) builds no block: the header would not carry the vote.
+	// Decided before the attestations (fix plan 01 G1): validators verify
+	// those under the names of the block's own header slots, so the producer
+	// selects them under the same (blocks.AttestationSchemeNames). Under
+	// BlockMutex, on lastBlock while it is our stored tip.
+	common.BlockMutex.Lock()
+	if err := tipIs(lastBlock); err != nil {
+		common.BlockMutex.Unlock()
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
+	}
+	var voteFault error
+	encryption1, encryption2 = ownSchemeVotes(lastBlock, encryption1, encryption2,
+		func(vote []byte, primary bool) []byte {
+			cfg, ferr := ownSchemeVote(oracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
+			if ferr != nil && voteFault == nil {
+				voteFault = ferr
+			}
+			return cfg
+		})
+	common.BlockMutex.Unlock()
+	if voteFault != nil {
+		noteLocalSigningFault(voteFault)
+		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("%w: %w", ErrSigningKeyUnreadable, voteFault)
+	}
 	// The attestations by matured stake, heaviest first, within the slots
 	// and the budget (stage 3E section 1.6), and the settlement validators
 	// will compute for them on the same parent state: the bonus the winning
 	// second is judged with and what the block mints.
-	attestations := blocks.AuthorizedAttestations(view, oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID)
+	var attestations [][]byte
+	if !bare {
+		attestations = blocks.AuthorizedAttestations(view, oracles.GenerateAttestations(heightTransaction), lastBlock, heightTransaction, delID, encryption1, encryption2)
+		if attestationsSelectedForTest != nil {
+			attestations = attestationsSelectedForTest(attestations)
+		}
+	}
 	settlement, err := blocks.CandidateSettlement(view, lastBlock, heightTransaction, common.GetDelegatedAccount(), attestations)
 	if err != nil {
 		return blocks.Block{}, blocks.AttestationSettlement{}, err
@@ -220,27 +310,9 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("height moved to %d while building on %d", common.GetHeight(), lastBlock.GetHeader().Height)
 	}
 	stateRoot, err := blocks.ComputeStateRoot()
-	// S4-05: our vote goes into the header only if the proofs in this very
-	// block carry enough stake for it; otherwise repeat the parent's config.
-	// Validators run the same tally, so a block is never built to be rejected.
-	// A vote this node could not judge (its key registry unreadable,
-	// AUD5-3A-3) builds no block: the header would not carry the vote.
-	var voteFault error
-	encryption1, encryption2 = ownSchemeVotes(lastBlock, encryption1, encryption2,
-		func(vote []byte, primary bool) []byte {
-			cfg, ferr := ownSchemeVote(bb.OracleProofs, lastBlock, vote, primary, heightTransaction, myWallet.MainAddress)
-			if ferr != nil && voteFault == nil {
-				voteFault = ferr
-			}
-			return cfg
-		})
 	common.BlockMutex.Unlock()
 	if err != nil {
 		return blocks.Block{}, blocks.AttestationSettlement{}, err
-	}
-	if voteFault != nil {
-		noteLocalSigningFault(voteFault)
-		return blocks.Block{}, blocks.AttestationSettlement{}, fmt.Errorf("%w: %w", ErrSigningKeyUnreadable, voteFault)
 	}
 	bh := blocks.BaseHeader{
 		PreviousHash:     lastBlock.GetBlockHash(),
@@ -296,23 +368,29 @@ func CreateBlockFromNonceMessage(nonceTx []transactionsDefinition.Transaction,
 	return bl, settlement, nil
 }
 
-// ErrCandidateTransfers distinguishes transfer validation from a lottery refusal.
-var ErrCandidateTransfers = errors.New("candidate transfers refused")
+// The classes of CheckOwnCandidate's refusals (blocks.CheckCandidate).
+var (
+	ErrCandidateTransfers = blocks.ErrCandidateTransfers
+	ErrCandidateBody      = blocks.ErrCandidateBody
+	ErrCandidateStale     = blocks.ErrCandidateStale
+)
 
 // CheckOwnCandidate is the producer's last check of its own candidate before
-// broadcasting it (stage 3E section 1.5): the exact lottery with the
-// candidate's settlement and the transfers with the supply it mints. nil
-// means validators applying the block on lastBlock's state reach the same
-// verdicts; an error wrapping blocks.ErrLocalStorage is this node's storage.
+// broadcasting it: under common.BlockMutex, on lastBlock while it is still
+// our stored tip, the code validators run before they change anything
+// (blocks.CheckCandidate, fix plan 01 C5) - CheckBaseBlock, then block
+// application's prefix up to the transfer check, with the candidate's own
+// settlement s. nil means validators applying the block on lastBlock's state
+// reach no refusal before its mutating part; an error wrapping
+// blocks.ErrLocalStorage is this node's storage; ErrCandidateStale means the
+// tip moved. It takes common.BlockMutex itself: never call it holding it.
 func CheckOwnCandidate(bl, lastBlock blocks.Block, tree *transactionsPool.MerkleTree, s blocks.AttestationSettlement) error {
-	if err := blocks.CheckLotteryWeighted(bl, lastBlock, s.Q); err != nil {
+	common.BlockMutex.Lock()
+	defer common.BlockMutex.Unlock()
+	if err := tipIs(lastBlock); err != nil {
 		return err
 	}
-	_, _, err := blocks.CheckBlockTransfers(bl, lastBlock, tree, false, s)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrCandidateTransfers, err)
-	}
-	return nil
+	return blocks.CheckCandidate(bl, lastBlock, tree, s)
 }
 
 func GenerateBlockMessage(bl blocks.Block) message.TransactionsMessage {

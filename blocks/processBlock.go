@@ -1479,6 +1479,82 @@ func verifyBlockTransactions(txs []transactionsDefinition.Transaction, lastBlock
 	return ok
 }
 
+// applyPhases are the wall times of judgeBeforeApply's phases, for the
+// slow-apply log of checkBlockAndTransferFunds.
+type applyPhases struct{ header, stakeDep, transfers time.Duration }
+
+// transfersError carries an error of CheckBlockTransfers out of
+// judgeBeforeApply with its text and its wrapped errors unchanged.
+type transfersError struct{ err error }
+
+func (e transfersError) Error() string { return e.err.Error() }
+func (e transfersError) Unwrap() error { return e.err }
+
+// judgeBeforeApply is block application's prefix, moved unchanged out of
+// checkBlockAndTransferFunds (fix plan 01 C5): the header signature, the
+// state root, the staking view and the attestation settlement, the exact
+// lottery, the mutation mark, the producer and stake-dependent checks, the
+// known answers of the block's schemes and the transfer check. It returns the
+// settlement application pays and the reward and fees the transfer check
+// computed. It writes no state; CheckBlockTransfers purges the transactions
+// it refuses from the pools, as it always did. CheckCandidate runs it for the
+// producer's own candidate, so the producer judges what validators judge.
+// newBlock is not changed.
+func judgeBeforeApply(newBlock *Block, lastBlock Block, merkleTrie *transactionsPool.MerkleTree, mutating *bool, ph *applyPhases) (AttestationSettlement, int64, int64, error) {
+	var none AttestationSettlement
+	phase := time.Now()
+	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
+		return none, 0, 0, fmt.Errorf("%v: CheckBlockAndTransferFunds", err)
+	}
+	// S3-05: the block must be built on the state we hold - checked before
+	// anything is applied, so a divergence is caught here, one block after it
+	// happened, instead of never.
+	if err := VerifyStateRoot(*newBlock); err != nil {
+		return none, 0, 0, fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
+	}
+	// The parent's staking state, read once for every stake-dependent check
+	// of this block (stage 3E section 2, DELTA-06), before anything changes.
+	view := account.LiveView(newBlock.GetHeader().Height)
+	// The attestations on that view - authenticated, A4, the counting set,
+	// the bonus and the pay (stage 3E section 1.5) - and the exact lottery
+	// with their bonus. CheckBaseBlock judged the lottery with the largest
+	// bonus the block could have; a block that wins only with more than its
+	// attestations give fails here, before anything changes.
+	settlement, err := BindAttestations(view, *newBlock, lastBlock)
+	if err != nil {
+		return none, 0, 0, fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
+	}
+	if err := CheckLotteryWeighted(*newBlock, lastBlock, settlement.Q); err != nil {
+		return none, 0, 0, fmt.Errorf("%w with the attestation bonus %d: CheckBlockAndTransferFunds", err, settlement.Q)
+	}
+	// The mutation mark (AUD5-3A-4): every failure from here on may leave
+	// the state half applied.
+	*mutating = true
+	ph.header = time.Since(phase)
+
+	// Stake-snapshot-dependent checks, run against the parent (height-1) state
+	// that is in memory before this block's transactions are applied.
+	phase = time.Now()
+	if err := checkBlockProducer(*newBlock, lastBlock, view); err != nil {
+		return none, 0, 0, fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
+	}
+	if err := installedSchemesKnownAnswers(*newBlock, lastBlock); err != nil {
+		*mutating = false
+		return none, 0, 0, fmt.Errorf("%w: signature scheme self-test: %w", ErrLocalStorage, err)
+	}
+	ph.stakeDep = time.Since(phase)
+
+	phase = time.Now()
+	reward, totalFee, err := CheckBlockTransfers(*newBlock, lastBlock, merkleTrie, false, settlement)
+	if err != nil {
+		// The text callers log and match stays CheckBlockTransfers' own;
+		// CheckCandidate tells it apart (fix plan 01 C5).
+		return none, 0, 0, transfersError{err}
+	}
+	ph.transfers = time.Since(phase)
+	return settlement, reward, totalFee, nil
+}
+
 // slowApplyThreshold is the per-block apply wall time above which the sub-phase
 // breakdown below is logged. The sync batch summary only splits verify/funds;
 // this names WHERE inside the funds phase a slow block spends its time.
@@ -1561,57 +1637,15 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	// (QWID-2026-07): a forged candidate must not reach transaction lookup, EVM
 	// execution, pool mutation, or the persistent public-key writes below. The
 	// operator key is resolved from the registry (pre-block state).
-	phase := time.Now()
-	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
-		return fmt.Errorf("%v: CheckBlockAndTransferFunds", err)
-	}
-	// S3-05: the block must be built on the state we hold - checked before
-	// anything is applied, so a divergence is caught here, one block after it
-	// happened, instead of never.
-	if err := VerifyStateRoot(*newBlock); err != nil {
-		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
-	}
-	// The parent's staking state, read once for every stake-dependent check
-	// of this block (stage 3E section 2, DELTA-06), before anything changes.
-	view := account.LiveView(newBlock.GetHeader().Height)
-	// The attestations on that view - authenticated, A4, the counting set,
-	// the bonus and the pay (stage 3E section 1.5) - and the exact lottery
-	// with their bonus. CheckBaseBlock judged the lottery with the largest
-	// bonus the block could have; a block that wins only with more than its
-	// attestations give fails here, before anything changes.
-	settlement, err := BindAttestations(view, *newBlock, lastBlock)
-	if err != nil {
-		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
-	}
-	if err := CheckLotteryWeighted(*newBlock, lastBlock, settlement.Q); err != nil {
-		return fmt.Errorf("%w with the attestation bonus %d: CheckBlockAndTransferFunds", err, settlement.Q)
-	}
-	// The mutation mark (AUD5-3A-4): every failure from here on may leave
-	// the state half applied.
-	*mutating = true
-	tHeader = time.Since(phase)
-
-	// Stake-snapshot-dependent checks, run against the parent (height-1) state
-	// that is in memory before this block's transactions are applied.
-	phase = time.Now()
-	if err := checkBlockProducer(*newBlock, lastBlock, view); err != nil {
-		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
-	}
-	if err := installedSchemesKnownAnswers(*newBlock, lastBlock); err != nil {
-		*mutating = false
-		return fmt.Errorf("%w: signature scheme self-test: %w", ErrLocalStorage, err)
-	}
-	tStakeDep = time.Since(phase)
-
-	phase = time.Now()
-	reward, totalFee, err := CheckBlockTransfers(*newBlock, lastBlock, merkleTrie, false, settlement)
+	var ph applyPhases
+	settlement, reward, totalFee, err := judgeBeforeApply(newBlock, lastBlock, merkleTrie, mutating, &ph)
+	tHeader, tStakeDep, tTransfers = ph.header, ph.stakeDep, ph.transfers
 	if err != nil {
 		return err
 	}
-	tTransfers = time.Since(phase)
 	newBlock.BlockFee = totalFee + lastBlock.BlockFee
 
-	phase = time.Now()
+	phase := time.Now()
 	if EvaluateSmartContracts(newBlock, lastBlock) == false {
 		return fmt.Errorf("evaluation of smart contracts in block fails: CheckBlockAndTransferFunds")
 	}

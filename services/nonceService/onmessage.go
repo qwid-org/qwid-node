@@ -686,6 +686,8 @@ func producerTransactions(height int64, limit int) ([]transactionsDefinition.Tra
 func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Block, height int64) {
 	// First proposal, one fresh selection after validation prunes the pool,
 	// then a fully validated empty proposal if transactions still prevent it.
+	create := services.CreateBlockFromNonceMessage
+	bareRebuilt := false
 	for attempt := 0; attempt < 3; attempt++ {
 		var txs []transactionsDefinition.Transaction
 		var err error
@@ -707,7 +709,7 @@ func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Bl
 			noteNonceLocalFault(err)
 			return
 		}
-		bl, settlement, err := services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{nonce}, parent, tree, hashes)
+		bl, settlement, err := create([]transactionsDefinition.Transaction{nonce}, parent, tree, hashes)
 		if err != nil {
 			tree.Destroy()
 			if !errors.Is(err, blocks.ErrNoWinningSecond) && !errors.Is(err, blocks.ErrStakeNotMatured) && !errors.Is(err, services.ErrRandaoSeedUnavailable) && !errors.Is(err, services.ErrSigningKeyUnreadable) {
@@ -726,6 +728,19 @@ func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Bl
 			return
 		}
 		logger.GetLogger().Println("new block is not valid:", err)
+		if errors.Is(err, services.ErrCandidateBody) && attempt < 2 {
+			// An embedded item our selection kept and the validators'
+			// check refuses (fix plan 01 F7): rebuild once without oracle
+			// proofs and attestations - checked like any candidate - rather
+			// than lose the slot. The rebuild uses no transaction attempt.
+			if bareRebuilt {
+				return
+			}
+			bareRebuilt = true
+			create = services.CreateBareBlockFromNonceMessage
+			attempt--
+			continue
+		}
 		if len(txs) == 0 || !errors.Is(err, services.ErrCandidateTransfers) {
 			return
 		}

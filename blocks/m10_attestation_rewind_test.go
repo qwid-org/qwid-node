@@ -36,7 +36,7 @@ func TestM10ProducerUsesTheReplacementAttestationAfterARewind(t *testing.T) {
 	if err := oracles.SaveAttestation(a5, 100, attestationFor(t, k, 5, 100, parent.BlockHash)); err != nil {
 		t.Fatal(err)
 	}
-	if got := AuthorizedAttestations(account.LiveView(100), oracles.GenerateAttestations(100), parent, 100, 1); len(got) != 1 {
+	if got := AuthorizedAttestations(account.LiveView(100), oracles.GenerateAttestations(100), parent, 100, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 1 {
 		t.Fatalf("the producer embeds %d attestations, want the replacement", len(got))
 	}
 }
