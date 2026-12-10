@@ -56,7 +56,7 @@ func TestFallbackEntryOfEvictedHandleRemoved(t *testing.T) {
 	ref, toB := handleOfA(t)
 	hs := bogusHashes(2, 0xD6)
 	header := hs[0]
-	if !transactionServices.ExpectFallbackBodies(staleHandle, header, transactionServices.FallbackTip{Height: 70}, hs) {
+	if !transactionServices.ExpectFallbackBodies(staleHandle, header, transactionServices.FallbackTip{Height: 70}, 1, hs) {
 		t.Fatal("slot refused")
 	}
 	missing := [][]byte{hs[0].GetBytes(), hs[1].GetBytes()}

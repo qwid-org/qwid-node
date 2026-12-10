@@ -1209,8 +1209,9 @@ func OnMessage(addr [4]byte, m []byte) {
 			if fallback {
 				// R2-NETWORK-04: only a header whose producer application
 				// would admit on our tip state opens a slot.
-				if _, eligible = fallbackProducer(addr, block, h); eligible {
-					slotRefusal = transactionServices.RegisterFallbackBodies(addr, block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: parent.BlockHash}, block.TransactionsHashes)
+				var payer int
+				if payer, eligible = fallbackProducer(addr, block, h); eligible {
+					slotRefusal = transactionServices.RegisterFallbackBodies(addr, block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: parent.BlockHash}, payer, block.TransactionsHashes)
 				}
 			}
 			slotted := fallback && eligible && slotRefusal == transactionServices.FallbackTaken

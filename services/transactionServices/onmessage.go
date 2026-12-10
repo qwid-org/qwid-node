@@ -344,10 +344,12 @@ func OnMessage(addr [4]byte, m []byte) {
 							return
 						}
 						// H5: only a body this node asked for is stored.
-						expected, slot, fromSlot, rearm := false, [4]byte{}, false, func() {}
+						var listing []transactionsPool.FallbackPayer
+						expected, rearm := false, func() {}
 						if !inD0 {
-							expected, slot, fromSlot, rearm = takeExpectedBody(h)
+							expected, listing, rearm = takeExpectedBody(h)
 						}
+						fromSlot := len(listing) > 0
 						if !expected && !provisional {
 							resMutex.Lock()
 							unsolicited++
@@ -388,7 +390,7 @@ func OnMessage(addr [4]byte, m []byte) {
 							// replaces ends its provisional state, atomically
 							// with block application's drop.
 							if fromSlot {
-								stored, full, storeErr := transactionsPool.PoolsTx.StoreFallbackBody(t, slot, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
+								stored, full, storeErr := transactionsPool.PoolsTx.StoreFallbackBody(t, listing, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
 								err = storeErr
 								if full {
 									rearm()
@@ -493,7 +495,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						origin := transactionsPool.ProvisionalOrigin{FromSlot: fromSlot, Supplier: addr, SourceIP: sourceIP}
 						var stored, full bool
 						if fromSlot {
-							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, slot, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow())
+							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, listing, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow())
 						} else {
 							stored, full, err = transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
 						}

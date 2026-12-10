@@ -376,7 +376,7 @@ func TestRunPruneIgnoresFallbackSlots(t *testing.T) {
 		for _, h := range first[p*per : (p+1)*per] {
 			slot = append(slot, common.GetHashFromBytes(h))
 		}
-		transactionServices.ExpectFallbackBodies([4]byte{198, 18, 1, byte(p)}, slot[0], transactionServices.FallbackTip{Height: 60}, slot)
+		transactionServices.ExpectFallbackBodies([4]byte{198, 18, 1, byte(p)}, slot[0], transactionServices.FallbackTip{Height: 60}, 1, slot)
 	}
 	next := txHash(0x78)
 	if due, _, _ := dueMissingTxRequests([][]byte{next}, now); len(due) != 1 {
@@ -477,7 +477,7 @@ func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
 	hs := bogusHashes(2, 0xC1)
 	header := hs[0]
 	tip := transactionServices.FallbackTip{Height: 60}
-	if !transactionServices.ExpectFallbackBodies(x, header, tip, hs) {
+	if !transactionServices.ExpectFallbackBodies(x, header, tip, 1, hs) {
 		t.Fatal("slot refused")
 	}
 	missing := [][]byte{hs[0].GetBytes(), hs[1].GetBytes()}
@@ -505,7 +505,7 @@ func TestFallbackRequestThrottlesOnlyItsOwnPeer(t *testing.T) {
 	}
 	// The slot takes the next header (our tip moved): x's request is gone.
 	next := bogusHashes(1, 0xC2)
-	if !transactionServices.ExpectFallbackBodies(x, next[0], transactionServices.FallbackTip{Height: 61}, next) {
+	if !transactionServices.ExpectFallbackBodies(x, next[0], transactionServices.FallbackTip{Height: 61}, 1, next) {
 		t.Fatal("next header refused")
 	}
 	if fallbackRequestPending(x) {
