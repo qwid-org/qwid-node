@@ -70,9 +70,9 @@ func newEmailTestEnv(t *testing.T) *emailTestEnv {
 		t.Fatal(err)
 	}
 	runAsync = func(f func()) { f() }
-	registerLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
-	welcomeLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
-	verificationMailLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	registerLimiter = newRateLimiter()
+	welcomeLimiter = newRateLimiter()
+	verificationMailLimiter = newRateLimiter()
 	env := &emailTestEnv{}
 	sendMailFunc = func(to, subject, body string) error {
 		env.mu.Lock()
@@ -109,10 +109,34 @@ func postRegister(t *testing.T, body string) *httptest.ResponseRecorder {
 
 var tokenInLink = regexp.MustCompile(`/api/verify-email\?token=([0-9a-f]{64})`)
 
+var releaseInLink = regexp.MustCompile(`/api/release-email\?token=([0-9a-f]{64})`)
+
+// linkPost presses a mailed link's button: the POST its page's form makes.
+func linkPost(h http.HandlerFunc, path, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("token="+token))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rr := httptest.NewRecorder()
+	h(rr, req)
+	return rr
+}
+
+// verify presses the confirmation link's button (a POST: a GET confirms
+// nothing, DELTA-07).
 func verify(t *testing.T, token string) *httptest.ResponseRecorder {
 	t.Helper()
+	return linkPost(VerifyEmail, "/api/verify-email", token)
+}
+
+// release presses the release link's button.
+func release(t *testing.T, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	return linkPost(ReleaseEmail, "/api/release-email", token)
+}
+
+// linkGet opens a mailed link, as a mail client or a gateway scanning links does.
+func linkGet(h http.HandlerFunc, path, token string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	VerifyEmail(rr, httptest.NewRequest(http.MethodGet, "/api/verify-email?token="+token, nil))
+	h(rr, httptest.NewRequest(http.MethodGet, path+"?token="+token, nil))
 	return rr
 }
 
@@ -212,9 +236,12 @@ func TestVerifiedEmailIsPaidOnce(t *testing.T) {
 // One address, one account: a second registration with the same address (in
 // any case) is refused with the generic message, so it is no oracle either.
 func TestAnEmailRegistersOnlyOnce(t *testing.T) {
-	newEmailTestEnv(t)
+	env := newEmailTestEnv(t)
 	if rr := postRegister(t, `{"email":"alice@example.com","password":"password123"}`); rr.Code != http.StatusOK {
 		t.Fatalf("first registration failed: %d", rr.Code)
+	}
+	if rr := verify(t, tokenOf(t, env)); rr.Code != http.StatusOK {
+		t.Fatalf("confirmation failed: %d", rr.Code)
 	}
 	rr := postRegister(t, `{"email":"ALICE@example.com","password":"password123"}`)
 	if rr.Code != http.StatusBadRequest {
@@ -274,7 +301,7 @@ func TestResendVerificationAndRetryPayment(t *testing.T) {
 	if env.paidCount() != 0 || Users.GetEntry("alice@example.com").WelcomePaid {
 		t.Fatal("paid despite the hourly cap")
 	}
-	welcomeLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	welcomeLimiter = newRateLimiter()
 	if rr := resend(); rr.Code != http.StatusOK || env.paidCount() != 1 {
 		t.Fatalf("retry after the cap: status %d, paid %d", rr.Code, env.paidCount())
 	}
@@ -302,7 +329,8 @@ func TestEmailAliasesShareOneAccount(t *testing.T) {
 	if rr := postRegister(t, `{"email":"alice@gmail.com","password":"password123"}`); rr.Code != http.StatusOK {
 		t.Fatalf("first registration failed: %d", rr.Code)
 	}
-	if rr := postRegister(t, `{"email":"a.lice+2@gmail.com","password":"password123"}`); rr.Code != http.StatusBadRequest {
-		t.Fatalf("an alias of a registered address registered again: status %d", rr.Code)
+	postRegister(t, `{"email":"a.lice+2@gmail.com","password":"password123"}`)
+	if Users.Exists("a.lice+2@gmail.com") {
+		t.Fatal("an alias of a registered address registered again")
 	}
 }

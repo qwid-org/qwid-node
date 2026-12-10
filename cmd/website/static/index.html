@@ -832,11 +832,11 @@ function copyAddress() {
 // --- Send ---
 async function sendTransaction() {
     const recipient = document.getElementById('send-recipient').value.trim();
-    const amount = parseFloat(document.getElementById('send-amount').value);
+    const amount = document.getElementById('send-amount').value.trim(); // the typed text (R2-WEB-05)
     const usePrimary = document.getElementById('send-primary').checked;
 
     if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
-    if (!amount || amount <= 0) { setAlert('send-alert', 'Enter valid amount', true); return; }
+    if (!amount || !(Number(amount) > 0)) { setAlert('send-alert', 'Enter valid amount', true); return; }
     setAlert('send-alert', '');
 
     try {
@@ -868,10 +868,10 @@ async function registerKey(endpoint) {
 async function executeStaking() {
     const action = document.getElementById('stk-action').value;
     const delegatedAccount = document.getElementById('stk-delegated').value.trim();
-    const amount = parseFloat(document.getElementById('stk-amount').value);
+    const amount = document.getElementById('stk-amount').value.trim();
     const usePrimary = document.getElementById('stk-primary').checked;
 
-    if (!amount || amount <= 0) { setAlert('staking-alert', 'Enter valid amount', true); return; }
+    if (!amount || !(Number(amount) > 0)) { setAlert('staking-alert', 'Enter valid amount', true); return; }
     setAlert('staking-alert', '');
 
     try {
@@ -996,10 +996,10 @@ async function loadDexInfo() {
 async function tradeDex() {
     const tokenAddress = document.getElementById('dex-trade-addr').value.trim();
     const action = document.getElementById('dex-action').value;
-    const amount = parseFloat(document.getElementById('dex-amount').value);
-    const limit = parseFloat(document.getElementById('dex-limit').value) || 0;
+    const amount = document.getElementById('dex-amount').value.trim();
+    const limit = document.getElementById('dex-limit').value.trim();
     if (!tokenAddress) { setAlert('dex-alert', 'Enter token address', true); return; }
-    if (!amount || amount <= 0) { setAlert('dex-alert', 'Enter valid amount', true); return; }
+    if (!amount || !(Number(amount) > 0)) { setAlert('dex-alert', 'Enter valid amount', true); return; }
     setAlert('dex-alert', '');
     try {
         const data = await api('/api/dex/trade', {
@@ -1030,8 +1030,8 @@ function setLiquidityInputs(op) {
 async function executeDex() {
     const tokenAddress = document.getElementById('dex-liq-addr').value.trim();
     const operation = document.getElementById('dex-liq-op').value;
-    const tokenAmount = parseFloat(document.getElementById('dex-liq-token').value) || 0;
-    const qwdAmount = parseFloat(document.getElementById('dex-liq-qwd').value) || 0;
+    const tokenAmount = document.getElementById('dex-liq-token').value.trim();
+    const qwdAmount = document.getElementById('dex-liq-qwd').value.trim();
     if (!tokenAddress) { setAlert('dex-liq-alert', 'Enter token address', true); return; }
     setAlert('dex-liq-alert', '');
     try {

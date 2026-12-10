@@ -10,7 +10,6 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
-	"github.com/qwid-org/qwid-node/wallet"
 )
 
 type WalletInfoResponse struct {
@@ -202,14 +201,14 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Enforce the documented minimum (8) at the HTTP boundary too, so the error
 	// is clear rather than surfacing from deep in ChangePasswordInPlace
 	// (QWID-2026-30).
-	if err := wallet.ValidatePasswordStrength(req.NewPassword); err != nil {
+	if err := websitePassword(req.NewPassword); err != nil {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	// S7-03: the current-password check is a guessing oracle; limit it per user
 	// and run the KDFs in a bounded number of slots.
-	if !changePasswordLimiter.allow(sess.Username, maxPasswordChangeAttempts, passwordChangeWindow) {
+	if !changePasswordLimiter.allow(accountKey(sess.Username), maxPasswordChangeAttempts, passwordChangeWindow) {
 		JsonError(w, "Too many password change attempts. Try again later.", http.StatusTooManyRequests)
 		return
 	}
@@ -226,7 +225,8 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !acquireKDF(r.Context()) {
+	releaseKDF := acquireKDF(r.Context(), true) // a session: the reserved slot (WEB-04)
+	if releaseKDF == nil {
 		JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}

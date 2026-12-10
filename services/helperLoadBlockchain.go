@@ -114,7 +114,13 @@ func activateWalletFromBlock(height int64) {
 		logger.GetLogger().Println("cannot load wallet for signature schemes of block", height, ":", err)
 		return
 	}
+	old := wallet.GetActiveWallet()
 	wallet.SetActiveWallet(cw)
+	// CRYPTOIMPL-09: the wallet it replaces is not used again (start-up,
+	// before any service signs; cw holds its own copy of the password).
+	if old != nil && old != cw {
+		old.Wipe()
+	}
 }
 
 // errTipSchemesUnreadable: start-up could not install the signature schemes

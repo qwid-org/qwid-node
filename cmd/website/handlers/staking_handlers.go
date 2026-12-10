@@ -35,12 +35,12 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Action               string  `json:"action"`
-		DelegatedAccount     string  `json:"delegatedAccount"`
-		Amount               float64 `json:"amount"`
-		IntendOperator       bool    `json:"intendOperator"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
-		TargetOperator       string  `json:"targetOperator"`
+		Action               string             `json:"action"`
+		DelegatedAccount     string             `json:"delegatedAccount"`
+		Amount               common.DecimalText `json:"amount"`
+		IntendOperator       bool               `json:"intendOperator"`
+		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		TargetOperator       string             `json:"targetOperator"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -72,19 +72,14 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Amount <= 0 {
-		JsonError(w, "Amount must be greater than 0", http.StatusBadRequest)
+	am, err := common.ParseUnits(string(req.Amount), common.Decimals) // R2-WEB-04: exact, the typed text
+	if err != nil {
+		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	am, err := common.CoinToBaseUnitsChecked(req.Amount)
-
-	if err != nil {
-
-		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
-
+	if am <= 0 {
+		JsonError(w, "Amount must be greater than 0", http.StatusBadRequest)
 		return
-
 	}
 
 	// An operator stake may go down to the attester minimum; the node

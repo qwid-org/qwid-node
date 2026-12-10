@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math"
 	"math/rand"
 	"net/http"
 
@@ -147,13 +146,13 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	wl := sess.Wallet
 
 	var req struct {
-		TokenAddress         string  `json:"tokenAddress"`
-		Action               string  `json:"action"`
-		Amount               float64 `json:"amount"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
+		TokenAddress         string             `json:"tokenAddress"`
+		Action               string             `json:"action"`
+		Amount               common.DecimalText `json:"amount"`
+		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
 		// Limit (QWD, optional, S7-07): most to pay for a buy, least to
 		// receive for a sell. The order is not executed beyond it.
-		Limit float64 `json:"limit"`
+		Limit common.DecimalText `json:"limit"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -300,12 +299,12 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		TokenAddress         string      `json:"tokenAddress"`
-		Operation            string      `json:"operation"`
-		Shares               json.Number `json:"shares"`
-		TokenAmount          float64     `json:"tokenAmount"`
-		QwdAmount            float64     `json:"qwdAmount"`
-		UsePrimaryEncryption bool        `json:"usePrimaryEncryption"`
+		TokenAddress         string             `json:"tokenAddress"`
+		Operation            string             `json:"operation"`
+		Shares               json.Number        `json:"shares"`
+		TokenAmount          common.DecimalText `json:"tokenAmount"`
+		QwdAmount            common.DecimalText `json:"qwdAmount"`
+		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -335,18 +334,18 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	var qwdAm, tokenAm int64
 	if operation == 5 {
 		tokenAm, err = req.Shares.Int64()
-		if err != nil || tokenAm <= 0 || req.QwdAmount != 0 || req.TokenAmount != 0 {
+		if err != nil || tokenAm <= 0 || nonZeroText(req.QwdAmount) || nonZeroText(req.TokenAmount) {
 			JsonError(w, "Enter a positive whole number of shares to withdraw", http.StatusBadRequest)
 			return
 		}
 	} else {
-		qwdAm, err = common.CoinToBaseUnitsChecked(req.QwdAmount)
+		qwdAm, err = common.ParseUnits(string(req.QwdAmount), common.Decimals)
 		if err != nil {
 			JsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
-			JsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
+		if err := req.TokenAmount.CheckShape(); err != nil || req.TokenAmount == "" {
+			JsonError(w, "TokenAmount: enter digits with an optional decimal point", http.StatusBadRequest)
 			return
 		}
 		// The token amount is in the token's own decimals, not the coin's.
@@ -355,7 +354,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 			JsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		tokenAm, err = common.ToBaseUnitsChecked(req.TokenAmount, decimals)
+		tokenAm, err = common.ParseUnits(string(req.TokenAmount), decimals)
 		if err != nil {
 			JsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
 			return
@@ -447,4 +446,10 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		"txHash":  tx.Hash.GetHex(),
 		"message": "DEX operation completed",
 	})
+}
+
+// nonZeroText: an amount a share withdrawal must leave out (or send as 0).
+func nonZeroText(d common.DecimalText) bool {
+	v, err := d.Units(common.Decimals)
+	return err != nil || v != 0
 }

@@ -78,7 +78,7 @@ func newSaleTestEnv(t *testing.T) *saleTestEnv {
 	t.Setenv("SALE_CHAIN_ID", "31337")
 	t.Setenv("SALE_USDC", saleTestUSDC)
 	t.Setenv("SALE_VOUCHER_KEY_FILE", keyFile)
-	financialLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	financialLimiter = newRateLimiter()
 
 	return &saleTestEnv{
 		cookie:  &http.Cookie{Name: sessionCookieName, Value: token},

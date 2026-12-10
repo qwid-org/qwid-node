@@ -48,7 +48,7 @@ func newM2Env(t *testing.T) *m2Env {
 		e.submits++
 		return e.submitErr
 	}
-	welcomeReconcileLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	welcomeReconcileLimiter = newRateLimiter()
 	welcomeLookupFunc = func(h common.Hash) (string, int64, error) {
 		e.mu.Lock()
 		e.lookups++

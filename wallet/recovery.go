@@ -309,7 +309,7 @@ func (w *Wallet) SignWithAddressKey(msg []byte, schemes []string, primaryPaused 
 			if a.Address.ByteValue != id {
 				continue
 			}
-			secret, derr := w.decrypt(a.EncryptedSecretKey)
+			secret, derr := w.decryptSecretKey(a.EncryptedSecretKey, name)
 			if derr != nil {
 				continue
 			}

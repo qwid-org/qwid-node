@@ -30,7 +30,35 @@ func tokenOf(t *testing.T, env *emailTestEnv) string {
 	return m[1]
 }
 
-func TestM5AbandonedSignupNoLongerBlocks(t *testing.T) {
+// releaseByMailbox registers addr again, as a newcomer: that mails the
+// holder's mailbox a release link, and the mailbox presses its button
+// (R2-WEB-01). The newcomer's registration itself creates nothing.
+func releaseByMailbox(t *testing.T, addr string) {
+	t.Helper()
+	registerLimiter, verificationMailLimiter = newRateLimiter(), newRateLimiter()
+	var tok string
+	saved := sendMailFunc
+	sendMailFunc = func(to, subject, body string) error {
+		if m := releaseInLink.FindStringSubmatch(body); m != nil {
+			tok = m[1]
+		}
+		return saved(to, subject, body)
+	}
+	holder, _ := Users.EmailHolder(addr)
+	rr := postRegister(t, `{"email":"`+addr+`","password":"newcomer-pw-00"}`)
+	sendMailFunc = saved
+	if rr.Code != http.StatusOK || tok == "" {
+		t.Fatalf("registration of a held address: %d %s, release link %q", rr.Code, rr.Body.String(), tok)
+	}
+	if !Users.Exists(holder) {
+		t.Fatal("the newcomer's registration released the holder")
+	}
+	if rr := release(t, tok); rr.Code != http.StatusOK {
+		t.Fatalf("release: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestM5MailboxReleasesUnconfirmedSignup(t *testing.T) {
 	newRotationEnv(t)
 	var oldTok string
 	sendMailFunc = func(_, _, body string) error {
@@ -41,7 +69,7 @@ func TestM5AbandonedSignupNoLongerBlocks(t *testing.T) {
 	}
 	m3Register(t, "vic@example.com", "squatter-pw1")
 	oldDir := Users.GetEntry("vic@example.com").WalletDir
-	// The squatter holds a live session of the soon-to-be-stale account.
+	// The squatter holds a live session of the account the mailbox discards.
 	code, oldSess := m3Login(t, "vic@example.com", "squatter-pw1")
 	if code != 200 {
 		t.Fatalf("squatter login: %d", code)
@@ -50,15 +78,12 @@ func TestM5AbandonedSignupNoLongerBlocks(t *testing.T) {
 	if err != nil || len(oldCT) == 0 {
 		t.Fatalf("old wallet unreadable: %v", err)
 	}
-	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
-
-	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
-		t.Fatalf("owner registration blocked: %d %s", rr.Code, rr.Body.String())
-	}
+	releaseByMailbox(t, "vic@example.com")
+	mustRegister(t, "vic@example.com", "owner-pw-22")
 	t.Cleanup(func() { Sessions.DeleteByUsername("vic@example.com") })
 	// The old session is gone: it cannot rotate the password of the new account.
 	if Sessions.Holds(oldSess) {
-		t.Fatal("old session survived the expiry")
+		t.Fatal("old session survived the release")
 	}
 	if rr := m3ChangePassword(oldSess, "squatter-pw1", "taken-over-33"); rr.Code == 200 {
 		t.Fatal("old session changed the new account's password")
@@ -69,24 +94,25 @@ func TestM5AbandonedSignupNoLongerBlocks(t *testing.T) {
 	if _, _, err := Users.Authenticate("vic@example.com", "taken-over-33"); err == nil {
 		t.Fatal("new account's password was replaced")
 	}
-	// The old wallet is kept byte for byte under the released id.
+	// The old wallet stays byte for byte where it was, under the released id
+	// (R2-WEB-06: nothing is renamed).
 	ids := Users.ReleasedIDs("vic@example.com")
 	if len(ids) != 1 {
 		t.Fatalf("released ids: %v", ids)
 	}
 	rel := Users.GetEntry(ids[0])
-	if rel.Email != "" || rel.EmailVerified || rel.WelcomePaid || rel.ReleasedEmail != "vic@example.com" {
+	if rel.Email != "" || rel.EmailVerified || rel.WelcomePaid || rel.ReleasedEmail != "vic@example.com" || rel.WalletDir != oldDir {
 		t.Fatalf("released entry: %+v", rel)
 	}
-	if got, err := os.ReadFile(filepath.Join(rel.WalletDir, "wallet0.json")); err != nil || string(got) != string(oldCT) {
+	if got, err := os.ReadFile(filepath.Join(oldDir, "wallet0.json")); err != nil || string(got) != string(oldCT) {
 		t.Fatalf("archived wallet changed or missing: %v", err)
 	}
-	if _, err := os.Stat(oldDir + "/wallet0.json"); err != nil {
-		// the NEW account's wallet sits at the old path: it must differ
-		t.Fatalf("new wallet missing: %v", err)
+	newDir := Users.GetEntry("vic@example.com").WalletDir
+	if newDir == oldDir {
+		t.Fatal("new account reuses the released wallet directory")
 	}
-	if nw, _ := os.ReadFile(oldDir + "/wallet0.json"); string(nw) == string(oldCT) {
-		t.Fatal("new account reuses the old wallet")
+	if nw, err := os.ReadFile(filepath.Join(newDir, "wallet0.json")); err != nil || string(nw) == string(oldCT) {
+		t.Fatalf("new wallet missing or the old one: %v", err)
 	}
 	// The old token cannot verify the new account.
 	if rr := verify(t, oldTok); rr.Code == 200 {
@@ -103,10 +129,8 @@ func TestM5ReleasedAccountKeepsCredentials(t *testing.T) {
 	newRotationEnv(t)
 	m3Register(t, "vic@example.com", "squatter-pw1")
 	oldAddr := Users.GetEntry("vic@example.com").Address
-	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
-	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
-		t.Fatalf("owner registration: %d", rr.Code)
-	}
+	releaseByMailbox(t, "vic@example.com")
+	mustRegister(t, "vic@example.com", "owner-pw-22")
 	newAddr := Users.GetEntry("vic@example.com").Address
 	if newAddr == oldAddr {
 		t.Fatal("new account has the old address")
@@ -148,13 +172,12 @@ func TestM5ReleasedAccountKeepsCredentials(t *testing.T) {
 }
 
 // A token issued for an earlier account of the same name never verifies the
-// account that replaced it, even if it survived the expiry.
+// account that replaced it, even if it survived the release.
 func TestM5TokenBoundToAccountGeneration(t *testing.T) {
 	env := newEmailTestEnv(t)
 	mustRegister(t, "vic@example.com", "squatter-pw1")
 	oldTok := tokenOf(t, env)
-	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
-	// Keep the old token alive: the expiry's token cleanup fails or is raced.
+	// Keep the old token alive: the release's token cleanup fails or is raced.
 	saved := Verifications
 	snapshot := map[string]pendingVerification{}
 	saved.mu.Lock()
@@ -162,10 +185,9 @@ func TestM5TokenBoundToAccountGeneration(t *testing.T) {
 		snapshot[k] = v
 	}
 	saved.mu.Unlock()
-	time.Sleep(1100 * time.Millisecond) // CreatedAt has second resolution; real expiry is 24 h
-	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
-		t.Fatalf("owner registration: %d", rr.Code)
-	}
+	time.Sleep(1100 * time.Millisecond) // CreatedAt has second resolution
+	releaseByMailbox(t, "vic@example.com")
+	mustRegister(t, "vic@example.com", "owner-pw-22")
 	saved.mu.Lock()
 	for k, v := range snapshot {
 		saved.pending[k] = v
@@ -179,27 +201,42 @@ func TestM5TokenBoundToAccountGeneration(t *testing.T) {
 	}
 }
 
-func TestM5AliasOfStaleEntryReleased(t *testing.T) {
-	newEmailTestEnv(t)
+// A sign-up under an alias holds the mailbox; the release link goes to the
+// alias it registered, and frees the mailbox for the plain address.
+func TestM5AliasHolderReleasedByItsMailbox(t *testing.T) {
+	env := newEmailTestEnv(t)
 	mustRegister(t, "vic+x@example.com", "squatter-pw1")
-	ageEntry(t, "vic+x@example.com", verificationTTL+time.Hour)
-	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 200 {
-		t.Fatalf("blocked: %d", rr.Code)
+	releaseByMailbox(t, "vic@example.com")
+	if m := env.lastMail(t); m.to != "vic+x@example.com" || !strings.Contains(m.body, "/api/release-email?token=") {
+		t.Fatalf("release mail: %+v", m)
 	}
 	if Users.Exists("vic+x@example.com") || len(Users.ReleasedIDs("vic+x@example.com")) != 1 {
-		t.Fatal("stale alias entry not re-keyed")
+		t.Fatal("alias entry not re-keyed")
 	}
+	mustRegister(t, "vic@example.com", "owner-pw-22")
 }
 
-func TestM5YoungUnverifiedStillBlocks(t *testing.T) {
-	newEmailTestEnv(t)
+// An unconfirmed sign-up holds its address at any age: only its mailbox
+// releases it, a registration never does (R2-WEB-01).
+func TestM5UnconfirmedHeldAtAnyAge(t *testing.T) {
+	env := newEmailTestEnv(t)
 	mustRegister(t, "vic@example.com", "squatter-pw1")
-	ageEntry(t, "vic@example.com", verificationTTL-time.Hour)
-	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 400 {
-		t.Fatalf("young unverified did not block: %d", rr.Code)
+	ageEntry(t, "vic@example.com", 10*verificationTTL)
+	rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a link") {
+		t.Fatalf("registration of a held address: %d %s", rr.Code, rr.Body.String())
+	}
+	if m := env.lastMail(t); m.to != "vic@example.com" || releaseInLink.FindStringSubmatch(m.body) == nil {
+		t.Fatalf("no release link mailed: %+v", m)
 	}
 	if _, _, err := Users.Authenticate("vic@example.com", "squatter-pw1"); err != nil {
 		t.Fatal("entry was replaced")
+	}
+	if _, _, err := Users.Authenticate("vic@example.com", "owner-pw-22"); err == nil {
+		t.Fatal("the newcomer's password opens the address")
+	}
+	if ids := Users.ReleasedIDs("vic@example.com"); len(ids) != 0 {
+		t.Fatalf("released: %v", ids)
 	}
 }
 
@@ -210,18 +247,22 @@ func TestM5VerifiedStillBlocks(t *testing.T) {
 		t.Fatal("verify")
 	}
 	ageEntry(t, "vic@example.com", 10*verificationTTL)
+	mails := len(env.mails)
 	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 400 {
 		t.Fatalf("verified account did not block: %d", rr.Code)
 	}
 	if Users.EmailTaken("vic@example.com") != true {
 		t.Fatal("EmailTaken false for verified")
 	}
-	// Welcome-paid but flagged unverified (inconsistent) is never archived either.
+	// Welcome-paid but flagged unverified (inconsistent) is never released either.
 	Users.mu.Lock()
 	Users.users["vic@example.com"].EmailVerified = false
 	Users.mu.Unlock()
 	if rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`); rr.Code != 400 {
 		t.Fatalf("welcome-paid entry was replaced: %d", rr.Code)
+	}
+	if len(env.mails) != mails {
+		t.Fatal("a release link was mailed for a confirmed account")
 	}
 }
 
@@ -270,7 +311,7 @@ func mustRegister(t *testing.T, email, pw string) {
 func TestM5ReleasedLoginKeepsOwnerLockoutCounters(t *testing.T) {
 	newRotationEnv(t)
 	m3Register(t, "vic@example.com", "squatter-pw1")
-	ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
+	releaseByMailbox(t, "vic@example.com")
 	mustRegister(t, "vic@example.com", "owner-pw-22")
 	t.Cleanup(func() { Sessions.DeleteByUsername("vic@example.com") })
 	ip := "203.0.113.9"
@@ -282,15 +323,15 @@ func TestM5ReleasedLoginKeepsOwnerLockoutCounters(t *testing.T) {
 		t.Fatalf("released login: %d", code)
 	}
 	t.Cleanup(func() { Sessions.DeleteByUsername(s.Username) })
-	if n := len(loginLockoutGlobal.entries["vic@example.com"]); n != 3 {
+	if n := loginLockoutGlobal.count(accountKey("vic@example.com")); n != 3 {
 		t.Fatalf("global failures after released login: %d, want 3", n)
 	}
-	if n := len(loginLockout.entries[lockoutKey("vic@example.com", ip)]); n != 3 {
+	if n := loginLockout.count(lockoutKey("vic@example.com", ip)); n != 3 {
 		t.Fatalf("pair failures after released login: %d, want 3", n)
 	}
 }
 
-// Registration is never refused for the number of released entries; login by
+// A release is never refused for the number of released entries; login by
 // address tries only the newest ones, older ones log in by exact released id.
 func TestM5ReleasedCapDoesNotBlockRegistration(t *testing.T) {
 	newRotationEnv(t)
@@ -298,8 +339,8 @@ func TestM5ReleasedCapDoesNotBlockRegistration(t *testing.T) {
 	for i := 0; i <= n; i++ {
 		mustRegister(t, "vic@example.com", "pw-generation-"+string(rune('a'+i)))
 		if i < n {
-			ageEntry(t, "vic@example.com", verificationTTL+time.Hour)
 			time.Sleep(1100 * time.Millisecond) // distinct release ids
+			releaseByMailbox(t, "vic@example.com")
 		}
 	}
 	t.Cleanup(func() { Sessions.DeleteByUsername("vic@example.com") })
@@ -344,7 +385,7 @@ func TestM5ReleasedCapDoesNotBlockRegistration(t *testing.T) {
 	}
 	// The address's counters are untouched by the id login (2 failures: the
 	// recorded one and the rejected login above).
-	if n := len(loginLockoutGlobal.entries["vic@example.com"]); n != 2 {
+	if n := loginLockoutGlobal.count(accountKey("vic@example.com")); n != 2 {
 		t.Fatalf("address failures after released-id login: %d, want 2", n)
 	}
 }

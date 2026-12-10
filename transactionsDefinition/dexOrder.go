@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -51,20 +50,19 @@ func DexShapeRefusal(optData []byte, op int, amount int64) (quantity, limit int6
 }
 
 // DexOrderFromInput converts the amount and the optional coin limit a browser
-// sends (as floats) into the token amount and the signed OptData of a DEX
-// order. The amount is in TOKENS and is scaled by the token's own decimals
-// (common.ToBaseUnitsChecked), as the Qt wallet does; scaling it by the
-// coin's 8 decimals made a 2-decimal token trade 10^6 times the typed amount.
-// The limit is in QWD (common.CoinToBaseUnitsChecked, AUD-M6): a limit that is
-// NaN, negative, too large or positive but below one base unit is refused
-// instead of silently becoming 0 ("no limit"); an explicit 0 or omitted limit
-// stays "no limit". A negative or unrepresentable amount is refused.
-func DexOrderFromInput(amount, limit float64, tokenDecimals uint8) (am int64, optData []byte, err error) {
-	am, err = common.ToBaseUnitsChecked(amount, tokenDecimals)
+// sends, as typed text (R2-WEB-04), into the token amount and the signed
+// OptData of a DEX order. The amount is in TOKENS and is scaled by the
+// token's own decimals, as the Qt wallet does; scaling it by the coin's 8
+// decimals made a 2-decimal token trade 10^6 times the typed amount. The
+// limit is in QWD; an empty limit or 0 is "no limit". Parsing is exact
+// (common.ParseUnits): anything but digits with at most the asset's decimals
+// is refused, never rounded.
+func DexOrderFromInput(amount, limit common.DecimalText, tokenDecimals uint8) (am int64, optData []byte, err error) {
+	am, err = common.ParseUnits(string(amount), tokenDecimals)
 	if err != nil {
 		return 0, nil, fmt.Errorf("DEX amount: %w", err)
 	}
-	lim, err := common.CoinToBaseUnitsChecked(limit)
+	lim, err := limit.Units(common.Decimals)
 	if err != nil {
 		return 0, nil, fmt.Errorf("DEX limit: %w", err)
 	}
@@ -72,13 +70,17 @@ func DexOrderFromInput(amount, limit float64, tokenDecimals uint8) (am int64, op
 }
 
 // DexOrderPrecheck refuses, before any node query, an order whose limit is
-// unusable or whose amount is not a non-negative number. The amount's own
-// scaling needs the token's decimals and is checked by DexOrderFromInput.
-func DexOrderPrecheck(amount, limit float64) error {
-	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 {
-		return fmt.Errorf("DEX amount: must be a non-negative number")
+// unusable or whose amount is not digits with an optional fraction. The
+// amount's own scaling needs the token's decimals and is checked by
+// DexOrderFromInput.
+func DexOrderPrecheck(amount, limit common.DecimalText) error {
+	if amount == "" {
+		return fmt.Errorf("DEX amount: enter an amount")
 	}
-	if _, err := common.CoinToBaseUnitsChecked(limit); err != nil {
+	if err := amount.CheckShape(); err != nil {
+		return fmt.Errorf("DEX amount: %w", err)
+	}
+	if _, err := limit.Units(common.Decimals); err != nil {
 		return fmt.Errorf("DEX limit: %w", err)
 	}
 	return nil

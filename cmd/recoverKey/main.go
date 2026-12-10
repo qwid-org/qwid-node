@@ -154,7 +154,7 @@ func loadWallet(n uint8) *wallet.Wallet {
 	if err != nil {
 		logger.GetLogger().Fatal(err)
 	}
-	wallet.InitActiveWallet(n, string(pass), enc1.SigName, enc2.SigName)
+	wallet.InitActiveWallet(n, pass, enc1.SigName, enc2.SigName) // zeroes pass
 	return wallet.GetActiveWallet()
 }
 

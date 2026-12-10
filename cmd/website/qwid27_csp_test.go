@@ -150,3 +150,39 @@ func TestSaleConfirmedLookupHasFallback(t *testing.T) {
 		t.Error("no catch falling back to the Delivered text")
 	}
 }
+
+// LEDGER-11: Strict-Transport-Security on the page when WEBSITE_PUBLIC_URL is
+// https, never otherwise.
+func TestStaticHSTSFollowsPublicURL(t *testing.T) {
+	handler := staticSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for public, want := range map[string]string{
+		"https://wallet.example": "max-age=31536000",
+		"http://wallet.example":  "",
+		"":                       "",
+	} {
+		t.Setenv("WEBSITE_PUBLIC_URL", public)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if got := rec.Header().Get("Strict-Transport-Security"); got != want {
+			t.Errorf("WEBSITE_PUBLIC_URL %q: Strict-Transport-Security %q, want %q", public, got, want)
+		}
+	}
+	for host, want := range map[string]bool{"127.0.0.1": true, "::1": true, "localhost": true, "": false, "0.0.0.0": false, "192.0.2.1": false} {
+		if loopbackBind(host) != want {
+			t.Errorf("loopbackBind(%q) != %v", host, want)
+		}
+	}
+}
+
+// LEDGER-24: the website listens on loopback unless BIND_ADDRESS says
+// otherwise.
+func TestDefaultBindIsLoopback(t *testing.T) {
+	t.Setenv("BIND_ADDRESS", "")
+	if h := websiteBindHost(); h != "127.0.0.1" || !loopbackBind(h) {
+		t.Fatalf("default bind host %q", h)
+	}
+	t.Setenv("BIND_ADDRESS", "0.0.0.0")
+	if h := websiteBindHost(); h != "0.0.0.0" {
+		t.Fatalf("BIND_ADDRESS=0.0.0.0 gave %q", h)
+	}
+}

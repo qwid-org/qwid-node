@@ -12,7 +12,7 @@ import (
 
 // S7-02: the public, unauthenticated read endpoints are rate limited per IP.
 func TestPublicReadRateLimit(t *testing.T) {
-	publicReadLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	publicReadLimiter = newRateLimiter()
 	h := PublicReadRateLimit(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	call := func(ip string) int {
 		r := httptest.NewRequest("GET", "/api/details?hash=1", nil)
@@ -35,6 +35,8 @@ func TestPublicReadRateLimit(t *testing.T) {
 }
 
 // S7-03: no more than maxConcurrentKDF password hashings run at once.
+// WEB-04: one slot is reserved - a general caller gives up after
+// generalKDFWait while a reserved caller still gets it.
 func TestKDFSlotsBoundConcurrency(t *testing.T) {
 	var running, peak atomic.Int32
 	var wg sync.WaitGroup
@@ -42,11 +44,12 @@ func TestKDFSlotsBoundConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if !acquireKDF(context.Background()) {
+			release := acquireKDF(context.Background(), true)
+			if release == nil {
 				t.Error("slot not granted")
 				return
 			}
-			defer releaseKDF()
+			defer release()
 			n := running.Add(1)
 			for {
 				p := peak.Load()
@@ -62,22 +65,36 @@ func TestKDFSlotsBoundConcurrency(t *testing.T) {
 	if peak.Load() > maxConcurrentKDF {
 		t.Fatalf("%d KDFs ran concurrently, limit %d", peak.Load(), maxConcurrentKDF)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	for i := 0; i < maxConcurrentKDF; i++ {
-		acquireKDF(context.Background())
+
+	var held []func()
+	for i := 0; i < maxConcurrentKDF-1; i++ {
+		held = append(held, acquireKDF(context.Background(), false))
 	}
+	start := time.Now()
+	if acquireKDF(context.Background(), false) != nil {
+		t.Fatal("a general caller took the reserved slot")
+	}
+	if waited := time.Since(start); waited < generalKDFWait || waited > generalKDFWait+time.Second {
+		t.Fatalf("a general caller waited %v, want about %v", waited, generalKDFWait)
+	}
+	reservedRelease := acquireKDF(context.Background(), true)
+	if reservedRelease == nil {
+		t.Fatal("a reserved caller did not get the reserved slot")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if acquireKDF(ctx) {
+	if acquireKDF(ctx, true) != nil {
 		t.Fatal("a cancelled request must not wait for a slot")
 	}
-	for i := 0; i < maxConcurrentKDF; i++ {
-		releaseKDF()
+	reservedRelease()
+	for _, r := range held {
+		r()
 	}
 }
 
 // S7-03: password-change attempts are limited per user.
 func TestChangePasswordAttemptsAreLimited(t *testing.T) {
-	changePasswordLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	changePasswordLimiter = newRateLimiter()
 	for i := 0; i < maxPasswordChangeAttempts; i++ {
 		if !changePasswordLimiter.allow("alice", maxPasswordChangeAttempts, passwordChangeWindow) {
 			t.Fatalf("attempt %d refused", i)
@@ -92,21 +109,21 @@ func TestChangePasswordAttemptsAreLimited(t *testing.T) {
 // everyone; a much higher per-account ceiling still stops distributed
 // guessing.
 func TestLoginLockoutIsPerSourceWithGlobalCeiling(t *testing.T) {
-	loginLockout = &rateLimiter{entries: make(map[string][]time.Time)}
-	loginLockoutGlobal = &rateLimiter{entries: make(map[string][]time.Time)}
+	loginLockout = newRateLimiter()
+	loginLockoutGlobal = newRateLimiter()
 	for i := 0; i < maxFailedLogins; i++ {
 		recordLoginFailure("bob", "203.0.113.1")
 	}
-	if !loginLockedOut("bob", "203.0.113.1") {
+	if loginLockedOut("bob", "203.0.113.1") == limitOK {
 		t.Fatal("the guessing source must be locked out")
 	}
-	if loginLockedOut("bob", "203.0.113.2") {
+	if loginLockedOut("bob", "203.0.113.2") != limitOK {
 		t.Fatal("the account owner from another address must still get in")
 	}
 	for i := 0; i < maxFailedLoginsGlobal; i++ {
 		recordLoginFailure("bob", "203.0.113.9")
 	}
-	if !loginLockedOut("bob", "203.0.113.3") {
+	if loginLockedOut("bob", "203.0.113.3") == limitOK {
 		t.Fatal("distributed guessing must hit the per-account ceiling")
 	}
 	clearLoginFailures("bob", "203.0.113.2")

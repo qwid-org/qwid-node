@@ -286,6 +286,11 @@ func TestWalletWhoseAddressIsNotItsIdentityIsRefused(t *testing.T) {
 func TestIdentityKeptAcrossSchemeChangeLivePath(t *testing.T) {
 	w := identityTestWallet(t, 237)
 	keys, addr := w.IdentityKeys, w.MainAddress
+	// A running wallet was loaded from its file, whose write archived its
+	// keys; the reload below needs the identity key held (CRYPTOIMPL-08).
+	if err := w.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
 	withSchemeChangeTarget(t)
 	if err := w.AddNewEncryptionToActiveWallet(schemeChangeTarget, true); err != nil {
 		t.Fatal(err)

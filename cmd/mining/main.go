@@ -84,8 +84,7 @@ func main() {
 	}
 	// Initialize wallet
 	logger.GetLogger().Println("Initializing wallet...")
-	wallet.InitActiveWallet(0, string(password), common.SigName(), common.SigName2())
-	clear(password)
+	wallet.InitActiveWallet(0, password, common.SigName(), common.SigName2()) // zeroes password (LEDGER-10)
 
 	printGenesisKeys()
 

@@ -2,13 +2,12 @@ package handlers
 
 import (
 	"testing"
-	"time"
 )
 
 // TestAccountLockout verifies WH-M11: an account locks after maxFailedLogins
 // failures and unlocks after a successful login clears the counter.
 func TestAccountLockout(t *testing.T) {
-	rl := &rateLimiter{entries: make(map[string][]time.Time)}
+	rl := newRateLimiter()
 	user := "alice"
 
 	if rl.isLockedOut(user) {

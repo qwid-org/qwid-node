@@ -122,9 +122,13 @@ type AnyWallet interface {
 	GetWallet() Wallet
 }
 
-func InitActiveWallet(walletNumber uint8, password string, sigName, sigName2 string) {
+// InitActiveWallet loads the process's wallet. password is zeroed before it
+// returns (G12, LEDGER-10): the wallet keeps its own copy, and no string copy
+// of it is made on the way.
+func InitActiveWallet(walletNumber uint8, password []byte, sigName, sigName2 string) {
+	defer ZeroBytes(password)
 	var err error
-	w, err := LoadJSON(walletNumber, password, sigName, sigName2)
+	w, err := loadJSON(walletNumber, password, sigName, sigName2)
 	activeWallet = w
 	if err != nil {
 		logger.GetLogger().Println("cannot load wallet", walletNumber, ":", err)
@@ -144,7 +148,7 @@ func InitActiveWallet(walletNumber uint8, password string, sigName, sigName2 str
 func GetCurrentWallet(sigName, sigName2 string) (*Wallet, error) {
 	aw := GetActiveWallet()
 	var err error
-	w, err := LoadJSON(aw.WalletNumber, string(aw.password), sigName, sigName2)
+	w, err := loadJSON(aw.WalletNumber, aw.password, sigName, sigName2)
 	currentWallet := w
 	if err != nil {
 		logger.GetLogger().Println("wrong password: GetCurrentWallet")
@@ -158,8 +162,16 @@ func GetCurrentWallet(sigName, sigName2 string) (*Wallet, error) {
 }
 
 func (w *Wallet) SetPassword(password string) {
-	(*w).password = []byte(password)
-	(*w).passwordBytes = w.deriveKey(password)
+	p := []byte(password)
+	w.setPassword(p)
+	ZeroBytes(p)
+}
+
+// setPassword keeps a copy of password, never the caller's slice: the
+// caller may zero it (InitActiveWallet does).
+func (w *Wallet) setPassword(password []byte) {
+	w.password = append([]byte(nil), password...)
+	w.passwordBytes = w.deriveKey(password)
 }
 
 // VerifyPassword reports whether password matches this wallet's password, using
@@ -169,7 +181,7 @@ func (w *Wallet) VerifyPassword(password string) bool {
 	if len(w.passwordBytes) == 0 {
 		return false
 	}
-	return subtle.ConstantTimeCompare(w.passwordBytes, w.deriveKey(password)) == 1
+	return subtle.ConstantTimeCompare(w.passwordBytes, w.deriveKey([]byte(password))) == 1
 }
 
 // Wipe zeroes the plaintext password and derived key in memory. Call it when a
@@ -209,7 +221,7 @@ func (w *Wallet) Wipe() {
 // wallet's stored salt (CW-C3). If the wallet has no salt yet (new wallet or a
 // legacy wallet being migrated), a fresh random salt is generated and stored so
 // the next StoreJSON persists it.
-func (w *Wallet) deriveKey(password string) []byte {
+func (w *Wallet) deriveKey(password []byte) []byte {
 	if len(w.KdfSalt) == 0 {
 		w.KdfSalt = newKdfSalt()
 	}
@@ -231,8 +243,8 @@ func ValidatePasswordStrength(password string) error {
 }
 
 // argon2Key derives a 32-byte key from a password and an explicit salt.
-func argon2Key(password string, salt []byte) []byte {
-	return argon2.IDKey([]byte(password), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
+func argon2Key(password []byte, salt []byte) []byte {
+	return argon2.IDKey(password, salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
 }
 
 func newKdfSalt() []byte {
@@ -1110,7 +1122,9 @@ func LoadJSONFromDir(walletDir string, walletNumber uint8, password string, sigN
 	}
 	w.HomePath = walletDir
 	w.WalletNumber = walletNumber
-	return loadWalletFromStruct(&w, walletFile, walletDir, password, sigName, sigName2, nil)
+	p := []byte(password)
+	defer ZeroBytes(p)
+	return loadWalletFromStruct(&w, walletFile, walletDir, p, sigName, sigName2, nil)
 }
 
 // ErrSchemesUnknown: a wallet load was asked under an empty scheme name.
@@ -1141,6 +1155,14 @@ func StoredSchemesOfWallet(walletNumber uint8) (string, string, error) {
 
 // LoadJSON if height >= 0 current wallet will be replaced by latest but not larger than height
 func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*Wallet, error) {
+	p := []byte(password)
+	defer ZeroBytes(p)
+	return loadJSON(walletNumber, p, sigName, sigName2)
+}
+
+// loadJSON is LoadJSON with the password as bytes; it never zeroes or keeps
+// the caller's slice.
+func loadJSON(walletNumber uint8, password []byte, sigName, sigName2 string) (*Wallet, error) {
 	if len(password) == 0 {
 		return nil, fmt.Errorf("password cannot be empty")
 	}
@@ -1168,7 +1190,7 @@ func LoadJSON(walletNumber uint8, password string, sigName, sigName2 string) (*W
 // identity check (CompleteIdentityKeys adds a missing key there). A file
 // without identity keys is moved to the identity of its two stored keys,
 // after a copy of srcFile is kept (stage 2B).
-func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigName2 string, fill func(*Wallet) error) (*Wallet, error) {
+func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, sigName, sigName2 string, fill func(*Wallet) error) (*Wallet, error) {
 	// An empty scheme name is no scheme (stage 3E section 6, fix round 2): a
 	// front end that does not know the schemes in force - its node silent,
 	// or its liboqs refused - must not load, or the scheme-change branch
@@ -1180,7 +1202,7 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 	// A file without a kdf_salt predates the Argon2id migration and may hold
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
-	w.SetPassword(password)
+	w.setPassword(password)
 
 	// Recover the seed before anything can need it: the scheme-change branches
 	// below generate keys, and with a seed those must be derived, not random.
@@ -1323,19 +1345,15 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 	// Try to init Account1 - always try, tolerate failure if encryption is paused
 	account1OK := false
 	if len(w.Account1.EncryptedSecretKey) > 0 {
-		ds, err := w.decrypt(w.Account1.EncryptedSecretKey)
+		ds, err := w.decryptSecretKey(w.Account1.EncryptedSecretKey, w.SigName)
 		if err == nil {
 			var signer oqs.Signature
 			err = signer.Init(w.SigName, ds)
 			if err == nil {
-				ds = ds[:signer.Details().LengthSecretKey]
-				err = signer.Init(w.SigName, ds)
+				w.Account1.signer = signer
+				err = w.Account1.secretKey.Init(ds, w.Account1.Address, true)
 				if err == nil {
-					w.Account1.signer = signer
-					err = w.Account1.secretKey.Init(ds, w.Account1.Address, true)
-					if err == nil {
-						account1OK = true
-					}
+					account1OK = true
 				}
 			}
 		}
@@ -1353,19 +1371,15 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 	// Try to init Account2 - always try, tolerate failure if encryption is paused
 	account2OK := false
 	if len(w.Account2.EncryptedSecretKey) > 0 {
-		ds, err := w.decrypt(w.Account2.EncryptedSecretKey)
+		ds, err := w.decryptSecretKey(w.Account2.EncryptedSecretKey, w.SigName2)
 		if err == nil {
 			var signer2 oqs.Signature
 			err = signer2.Init(w.SigName2, ds)
 			if err == nil {
-				ds = ds[:signer2.Details().LengthSecretKey]
-				err = signer2.Init(w.SigName2, ds)
+				w.Account2.signer = signer2
+				err = w.Account2.secretKey.Init(ds, w.Account2.Address, false)
 				if err == nil {
-					w.Account2.signer = signer2
-					err = w.Account2.secretKey.Init(ds, w.Account2.Address, false)
-					if err == nil {
-						account2OK = true
-					}
+					account2OK = true
 				}
 			}
 		}
@@ -1385,6 +1399,15 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath, password, sigName, sigNa
 
 	if !account1OK && !account2OK {
 		return nil, fmt.Errorf("failed to load both accounts")
+	}
+	// CRYPTOIMPL-08: the public side of the file is not under the password.
+	// Before anything is written, every live key must make its own address
+	// and sign under its own public key, and every identity key must be one
+	// the wallet holds. Skipped while liboqs is refused (nothing signs then).
+	if oqs.KnownAnswerRefusal() == nil {
+		if err := w.checkHeldKeys(account1OK); err != nil {
+			return nil, err
+		}
 	}
 
 	w.MainAddress.Primary = true
@@ -1462,7 +1485,7 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	if err := ValidatePasswordStrength(newPassword); err != nil {
 		return err
 	}
-	if !bytes.Equal(w.deriveKey(password), w.passwordBytes) {
+	if !bytes.Equal(w.deriveKey([]byte(password)), w.passwordBytes) {
 		return fmt.Errorf("current password is not valid")
 	}
 
@@ -1657,7 +1680,7 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	if err := ValidatePasswordStrength(newPassword); err != nil {
 		return err
 	}
-	if !bytes.Equal(w.deriveKey(password), w.passwordBytes) {
+	if !bytes.Equal(w.deriveKey([]byte(password)), w.passwordBytes) {
 		return fmt.Errorf("current password is not valid")
 	}
 
@@ -1667,7 +1690,7 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	// Fresh Argon2id salt for the new password; applied to w only after all
 	// blobs are re-encrypted (below), so decryption of old blobs still works.
 	newSalt := newKdfSalt()
-	newPasswordBytes := argon2Key(newPassword, newSalt)
+	newPasswordBytes := argon2Key([]byte(newPassword), newSalt)
 	root, rootErr := w.reencryptRecoveryRoot(newPasswordBytes)
 	if rootErr != nil {
 		return rootErr
