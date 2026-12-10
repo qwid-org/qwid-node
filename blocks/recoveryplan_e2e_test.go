@@ -184,6 +184,41 @@ func TestPlannedRecoveryAppliesInABlock(t *testing.T) {
 	requireRevealApplied(t, w, p, tx, true)
 }
 
+// KEYS-12 point 4: a second bind attempt - another next commitment, so
+// another payload, after the first landed outside its window - gives a reveal
+// that consensus accepts and applies, installing C_2.
+func TestPlannedSecondBindAttemptAppliesInABlock(t *testing.T) {
+	logger.InitLogger()
+	freshKeyRegistry(t)
+	w := identityAddressWallet(t)
+	fund(w.MainAddress)
+	primary := w.Account1.PublicKey
+	primary.MainAddress = w.MainAddress
+	registerKey(t, primary)
+	c0, err := w.RecoveryCommitmentAddress(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
+	acc.RecoveryCommit = c0.ByteValue
+	account.SetAccountForTest(acc)
+
+	p, err := recoveryplan.Make(w, wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, RecoveryCommit: c0}, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := p.BindKey
+	if err := p.SetAttempt(w, 2); err != nil {
+		t.Fatal(err)
+	}
+	c2, _ := w.RecoveryCommitmentAddress(2)
+	if p.BindKey == first || p.Next != c2 {
+		t.Fatal("the second attempt keeps the first one's payload")
+	}
+	tx := planReveal(t, w, p)
+	requireRevealApplied(t, w, p, tx, true)
+}
+
 // Stage 2C task 1, I-2: an address committing to a key of a retired primary
 // scheme and a key of the secondary scheme still in force opens by the
 // address reveal recoveryplan builds - signed with the retired key - and

@@ -22,7 +22,8 @@ func TestRetrySignedRecovery(t *testing.T) {
 			out, _ := common.Marshal(map[string]int64{"height": height}, common.StatDBPrefix)
 			return out
 		case "RBND":
-			return []byte(`{"exists":true,"readyAt":102,"expiresAt":110}`)
+			// An address opening (no Commit): the bind has no window.
+			return []byte(fmt.Sprintf(`{"exists":true,"readyAt":102,"expiresAt":110,"identity":"%x"}`, s.Identity.GetBytes()))
 		case "PUBA":
 			return []byte(keys)
 		case "TRAN":
@@ -76,7 +77,7 @@ func (h *resignHarness) call(op string, data []byte) []byte {
 		out, _ := common.Marshal(map[string]int64{"height": h.tip}, common.StatDBPrefix)
 		return out
 	case "RBND":
-		return []byte(fmt.Sprintf(`{"exists":true,"readyAt":%d,"expiresAt":%d}`, h.readyAt, h.readyAt+common.RecoveryBindExpiryBlocks))
+		return []byte(fmt.Sprintf(`{"exists":true,"readyAt":%d,"expiresAt":%d,"identity":"%x"}`, h.readyAt, h.readyAt+common.RecoveryBindExpiryBlocks, h.identity.GetBytes()))
 	case "PUBA":
 		return []byte(`{"addresses":[]}`)
 	case "ACCT":

@@ -31,6 +31,12 @@ type Plan struct {
 	BindData    []byte   // OptData of the bind transaction
 	BindKey     [32]byte // where the bind is stored on chain
 
+	// Commitment mode (KEYS-12): the commitment C_Index in force, which the
+	// reveal opens, and the bind attempt (SetAttempt): Next is C_{Index+Attempt}.
+	Commit  common.Address
+	Index   uint32
+	Attempt uint32
+
 	// Address opening: the account never registered a key, so one of the two
 	// keys its address is the identity of - of a scheme the chain retired -
 	// opens it, naming the other key's id as its partner.
@@ -77,6 +83,9 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 		return r, err
 	}
 	var zero common.Address
+	if keys.RecoveryCommit == zero && keys.RecoveryPending != zero {
+		return r, ErrCommitmentPending
+	}
 	if keys.RecoveryCommit == zero {
 		return r, fmt.Errorf("the identity has no effective recovery commitment")
 	}
@@ -87,22 +96,14 @@ func Make(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPaused bool, defa
 	if r.Secret, err = w.RecoverySecret(n); err != nil {
 		return r, err
 	}
-	if r.Next, err = w.RecoveryCommitmentAddress(n + 1); err != nil {
-		return r, err
-	}
 	r.NewKey.MainAddress = w.MainAddress
-	tag, err := common.RecoveryTag(r.Secret)
-	if err != nil {
-		return r, err
-	}
-	payload, err := common.RecoveryPayload(w.MainAddress, r.NewKey.Address, r.Next, r.Secret)
-	if err != nil {
-		return r, err
-	}
-	r.BindData = transactionsDefinition.BuildRecoveryBindOptData(w.MainAddress, tag, payload)
-	r.BindKey = common.RecoveryBindKey(w.MainAddress, tag, payload)
-	return r, nil
+	r.Commit, r.Index = keys.RecoveryCommit, n
+	return r, r.SetAttempt(w, 1)
 }
+
+// ErrCommitmentPending: the identity's recovery commitment is still maturing.
+// A bind made now starts no epoch and its reveal cannot apply (KEYS-12).
+var ErrCommitmentPending = errors.New("your recovery commitment is still maturing: recovery is possible once it is in force")
 
 // planAddressOpening opens an account that never registered a key and whose
 // address commits to two keys of schemes the chain retired: the new key is
