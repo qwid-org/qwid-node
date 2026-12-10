@@ -180,8 +180,11 @@ func fitCandidate(txs []transactionsDefinition.Transaction, gasLimit int64) []tr
 // or whose identity no longer holds their fee and amount, leave (KEYS-12,
 // R4-KEYS-03; at most MaxProtectedReveals protected and as many unprotected
 // ones checked per block), so do key
-// registrations that can never verify again (final review I1, as many), then
-// the released D0 bodies are swept. The caller holds common.BlockMutex.
+// registrations that can never verify again (final review I1, as many), and
+// entries no block above height can include for their age - the producer
+// filter's own rule, so a non-producer's pool ages out too (POOL-1, POOL-2;
+// as many) - then the released D0 bodies are swept. The caller holds
+// common.BlockMutex.
 //
 // A failed read of the key registry while judging (AUD5-3A-2) ends that
 // prune with nothing more evicted - a transaction it could not judge stays
@@ -197,5 +200,9 @@ func afterBlockPoolCleanup(height int64) {
 	}); err != nil {
 		noteFilterFaultLine("LOCAL STORAGE FAULT in the post-block pool cleanup - pruning of dead key registrations stopped, nothing more evicted: %v", err)
 	}
+	next := height + 1
+	transactionsPool.PoolsTx.PruneAged(func(h int64) bool {
+		return h < next && !TransactionHeightInWindow(h, next)
+	}, common.MaxProtectedReveals)
 	transactionsPool.SweepAfterBlock()
 }

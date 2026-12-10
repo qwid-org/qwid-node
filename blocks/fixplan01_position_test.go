@@ -72,3 +72,67 @@ func TestStakePositionSlotFreedOnEveryExit(t *testing.T) {
 	take("an unstake after the flush", op(position, -3, 6), true)
 	take("a withdrawal after the flush", op(reward, -3, 7), true)
 }
+
+// POOL-1/POOL-2 (final review): every node, not only a producer, drops after
+// a block the pooled entries no later block can include for their age
+// (afterBlockPoolCleanup, the producer filter's rule), releasing their D0
+// bodies. A staking position held by such an entry is freed and the next
+// operation is taken; an entry inside the window, or stamped above the next
+// height, stays.
+func TestAgedPoolEntryLeavesOnEveryNode(t *testing.T) {
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	saved, savedHeight := transactionsPool.PoolsTx, common.GetHeight()
+	transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 0)
+	t.Cleanup(func() { transactionsPool.PoolsTx = saved; common.SetHeight(savedHeight) })
+	pool := transactionsPool.PoolsTx
+	applied := int64(20_000)
+	common.SetHeight(applied)
+	next := applied + 1
+
+	sender := common.Address{ByteValue: [common.AddressLength]byte{0x5A, 0x02}}
+	op := func(recipient common.Address, amount, nonce, height int64) transactionsDefinition.Transaction {
+		tx := transactionsDefinition.Transaction{
+			TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sender, SendingTime: 1, Nonce: nonce},
+			TxData:  transactionsDefinition.TxData{Recipient: recipient, Amount: amount},
+			Height:  height, GasPrice: 1,
+		}
+		tx.GasUsage = tx.MinGasUsage()
+		if err := tx.CalcHashAndSet(); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	position := common.GetDelegatedAccountAddress(3)
+	other := common.Address{ByteValue: [common.AddressLength]byte{0x42}}
+	aged := op(position, -1, 1, next-common.MaxTransactionAgeBlocks-1)
+	nextOp := op(position, -2, 2, applied)
+	edge := op(other, 5, 3, next-common.MaxTransactionAgeBlocks)
+	ahead := op(other, 5, 4, next+1)
+	for _, tx := range []transactionsDefinition.Transaction{aged, edge, ahead} {
+		if !pool.AddTransaction(tx, tx.Hash) {
+			t.Fatalf("setup: the pool did not take %s", tx.Hash.GetHex())
+		}
+	}
+	if err := aged.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		t.Fatal(err)
+	}
+	if pool.AddTransaction(nextOp, nextOp.Hash) {
+		t.Fatal("setup: the position held by the aged unstake took a second operation")
+	}
+
+	afterBlockPoolCleanup(applied)
+
+	if pool.HasTransaction(aged.Hash.GetBytes()) || pool.HasStakePosition(sender, 3) {
+		t.Fatal("POOL-2: an entry no block can include any more still holds its staking position after the block")
+	}
+	if transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], aged.Hash.GetBytes()) {
+		t.Error("POOL-1: the aged entry's D0 body was not released")
+	}
+	if !pool.AddTransaction(nextOp, nextOp.Hash) {
+		t.Error("POOL-2: the next operation on the freed position was not taken")
+	}
+	if !pool.HasTransaction(edge.Hash.GetBytes()) || !pool.HasTransaction(ahead.Hash.GetBytes()) {
+		t.Error("an entry inside the window, or stamped above the next height, left the pool")
+	}
+}
