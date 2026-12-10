@@ -1,6 +1,7 @@
 package clientrpc
 
 import (
+	"bytes"
 	"net"
 	"net/rpc"
 	"sync/atomic"
@@ -17,6 +18,10 @@ type fakeListener struct {
 type fakeRPC struct{ f *fakeListener }
 
 func (r *fakeRPC) Send(line []byte, reply *[]byte) error {
+	if bytes.Equal(line, heloProbe) {
+		*reply = []byte("Hi0")
+		return nil
+	}
 	r.f.sends.Add(1)
 	if r.f.dropAll.Load() {
 		select {} // never answers; the connection is closed by the server loop below

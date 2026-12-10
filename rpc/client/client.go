@@ -3,13 +3,16 @@ package clientrpc
 import (
 	"errors"
 	"fmt"
-	"github.com/qwid-org/qwid-node/logger"
-	"github.com/qwid-org/qwid-node/tcpip"
+	"net"
 	"net/rpc"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/tcpip"
 )
 
 const (
@@ -87,8 +90,10 @@ func freshDirect() (c *rpc.Client, ok bool) {
 		return c, true
 	}
 	if err := connectDirect(addr); err != nil {
-		logger.GetLogger().Printf("RPC redial after idle failed: %v", err)
-		return nil, false
+		// R2-LEDGER-01: the working connection is kept; at worst the
+		// node dropped it and the call answers "Timeout", as a failed
+		// redial did.
+		logger.GetLogger().Printf("RPC redial after idle failed, keeping the connection: %v", err)
 	}
 	directMu.RLock()
 	c = direct
@@ -96,8 +101,40 @@ func freshDirect() (c *rpc.Client, ok bool) {
 	return c, true
 }
 
+// heloProbe is the request dialWorking sends; probeTimeout bounds the dial
+// and its answer.
+var (
+	heloProbe    = common.BytesToLenAndBytes([]byte("HELO"))
+	probeTimeout = 5 * time.Second
+)
+
+// dialWorking dials the node and returns the connection only once the node
+// has answered a HELO on it (R2-LEDGER-01): the node accepts every TCP
+// connection before it refuses one over its slot cap, so a connect alone
+// proves nothing. A failed probe closes only the new connection.
+func dialWorking(addr string) (*rpc.Client, error) {
+	conn, err := net.DialTimeout("tcp", addr, probeTimeout)
+	if err != nil {
+		return nil, err
+	}
+	c := rpc.NewClient(conn)
+	var reply []byte
+	call := c.Go("Listener.Send", heloProbe, &reply, make(chan *rpc.Call, 1))
+	select {
+	case d := <-call.Done:
+		if d.Error == nil {
+			return c, nil
+		}
+		err = fmt.Errorf("RPC server at %s did not answer on a new connection: %w", addr, d.Error)
+	case <-time.After(probeTimeout):
+		err = fmt.Errorf("RPC server at %s did not answer on a new connection within %v", addr, probeTimeout)
+	}
+	c.Close()
+	return nil, err
+}
+
 func connectDirect(addr string) error {
-	c, err := rpc.Dial("tcp", addr)
+	c, err := dialWorking(addr)
 	if err != nil {
 		return err
 	}
@@ -190,7 +227,7 @@ func ConnectRPC(ip string) {
 	var err error
 	backoff := initialBackoff
 	for {
-		client, err = rpc.Dial("tcp", address)
+		client, err = dialWorking(address)
 		if err == nil {
 			break
 		}
@@ -217,7 +254,7 @@ func ConnectRPC(ip string) {
 		muRPC.Lock()
 		if nowFunc().Sub(lastUse) > idleRedialAfter {
 			// AUD-M8: replace an idle connection before writing to it.
-			if nc, derr := rpc.Dial("tcp", address); derr == nil {
+			if nc, derr := dialWorking(address); derr == nil {
 				client.Close()
 				client = nc
 				markTagStale()
@@ -230,7 +267,7 @@ func ConnectRPC(ip string) {
 			OutRPC <- []byte("Timeout")
 			reconnectBackoff := initialBackoff
 			for {
-				client, err = rpc.Dial("tcp", address)
+				client, err = dialWorking(address)
 				if err == nil {
 					markTagStale()
 					break
