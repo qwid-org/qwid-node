@@ -137,7 +137,8 @@ func TestR3Sweep_WalletFileForeignIdentity(t *testing.T) {
 
 // G12: InitActiveWallet zeroes the caller's password buffer, and the wallet
 // keeps a copy of its own - the start-up reload (GetCurrentWallet, which
-// activateWalletFromBlock runs) still opens the file with it.
+// activateWalletFromBlock runs) still opens the file with it, and the wipe of
+// the replaced wallet leaves the reloaded one intact.
 func TestInitActiveWalletZeroesTheCallersPassword(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	w := EmptyWallet(7, common.SigName(), common.SigName2())
@@ -159,7 +160,21 @@ func TestInitActiveWalletZeroesTheCallersPassword(t *testing.T) {
 	if !GetActiveWallet().VerifyPassword("g12-test-password") {
 		t.Fatal("the loaded wallet does not know its password")
 	}
-	if _, err := GetCurrentWallet(common.SigName(), common.SigName2()); err != nil {
+	cw, err := GetCurrentWallet(common.SigName(), common.SigName2())
+	if err != nil {
 		t.Fatalf("the wallet's own copy of the password no longer opens its file: %v", err)
+	}
+	// What activateWalletFromBlock does (CRYPTOIMPL-09): wiping the replaced
+	// wallet must not reach the one that replaces it.
+	GetActiveWallet().Wipe()
+	if !cw.VerifyPassword("g12-test-password") {
+		t.Fatal("wiping the replaced wallet wiped the new one's password")
+	}
+	if _, err := cw.Sign(make([]byte, 32), true); err != nil {
+		t.Fatalf("the new wallet does not sign after the old one was wiped: %v", err)
+	}
+	SetActiveWallet(cw) // a later scheme change reloads with cw's password
+	if _, err := GetCurrentWallet(common.SigName(), common.SigName2()); err != nil {
+		t.Fatalf("after the old wallet's wipe the new one no longer reopens its file: %v", err)
 	}
 }
