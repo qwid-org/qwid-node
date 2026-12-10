@@ -36,7 +36,6 @@ var (
 func startTestRPC(t *testing.T) {
 	t.Helper()
 	testRPCOnce.Do(func() {
-		logger.LoggingEnabled = false // the accept loop logs every refused connection
 		logger.InitLogger()
 		tcpip.Ports[tcpip.RPCTopic] = testRPCPort
 		go ListenRPC()
