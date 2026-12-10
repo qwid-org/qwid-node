@@ -577,7 +577,7 @@ messages are cut to `MaxTxMessageBytes` (12 MB) by the sender
 (`transactionServices.GenerateTransactionMsgs`) and the topic's frame cap is
 `MaxMsgSizeTx` (16 MB + 64 KB), no longer the global 151 MB. Produced blocks travel on the nonce topic, whose cap `MaxMsgSizeNonce` counts the transaction hashes plus `MaxOracleProofBudgetBytes` (4 MB) for the embedded oracle proofs; producers keep the proofs within that budget (`blocks.FitOracleProofs`, in `AuthorizedOracleProofs`), and a block whose proofs exceed it is invalid (`oracleProofBudgetError`, first check of `AuthenticateOracleProofs`, so on the live and sync paths). Each proof is also at most `blocks.MaxOracleProofSize` (1 MiB) in both - no longer only in the block decoder (GENESIS-04); attestations keep the decoder's per-item cap, and their own budget (`MaxAttestationBudgetBytes`, 512 KiB, `attestationBudgetError`) is below it. A panic in an RPC
 handler becomes an error reply (`serverrpc.safeDispatch`). Contract views for
-wallets (RPC `GTBL`, `VIEW`) run through `blocks.RPCViewAt` (its unexported `viewForRPC` is the only other entry)
+wallets (RPC `GTBL`, `VIEW`) run through `blocks.RPCViewAt` (its unexported `viewForRPC` is the only other entry; it takes `common.BlockMutex` with TryLock, so a view never runs during a block's application, and answers busy while a due periodic sweep waits for that mutex - `transactionsPool.SweepWaiting`, R2-KEYSEVM-04 - so a stream of views cannot starve the sweep)
 (audit 2026-12-05 WEB-05/EVM-01): `common.RPCViewGasLimit` (1M) gas, every
 journalled change and the transient state reverted on every exit, and at most
 `common.RPCViewConcurrency` (2) running or waiting for `StateMutex` - a further

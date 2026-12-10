@@ -2,13 +2,17 @@ package blocks
 
 import (
 	"fmt"
+
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // RPCViewAt reads the block context and executes the view between block writes.
-// A nil height selects the current tip, including for its EVM context.
+// A nil height selects the current tip, including for its EVM context. It
+// answers busy while a due periodic sweep waits for BlockMutex, so a stream
+// of views cannot starve the sweep (R2-KEYSEVM-04).
 func RPCViewAt(contract common.Address, data []byte, height *int64) (string, error) {
-	if !common.BlockMutex.TryLock() {
+	if transactionsPool.SweepWaiting() || !common.BlockMutex.TryLock() {
 		return "", ErrRPCViewBusy
 	}
 	defer common.BlockMutex.Unlock()
