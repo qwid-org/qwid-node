@@ -1,7 +1,13 @@
 package transactionsDefinition
 
 import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"math"
+	"sort"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -65,6 +71,64 @@ func TestTokenDecimalsFromLTKN(t *testing.T) {
 	for _, bad := range [][]byte{nil, []byte("Timeout"), []byte(`{"00000000000000000000000000000000000000aa":{"decimals":19}}`)} {
 		if _, err := TokenDecimalsFromLTKN(bad, addr); err == nil {
 			t.Fatalf("reply %q must be refused", bad)
+		}
+	}
+}
+
+// TestWalkLTKN: the wallets' walk of the paged token list (R4-STATE-02)
+// reads every page, stops at a short page, and also stops on an older node
+// that answers the whole list whatever the payload.
+func TestWalkLTKN(t *testing.T) {
+	list := func(n int) map[string]json.RawMessage {
+		m := map[string]json.RawMessage{}
+		for i := 0; i < n; i++ {
+			m[fmt.Sprintf("%038x%02x", i/256, i%256)] = json.RawMessage(`{"decimals":2}`)
+		}
+		return m
+	}
+	all := list(600)
+	keys := make([]string, 0, len(all))
+	for k := range all {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	calls := 0
+	paged := func(p []byte) []byte {
+		calls++
+		if len(p) < 3 || p[0] != 'P' {
+			t.Fatalf("payload %x", p)
+		}
+		limit := int(binary.BigEndian.Uint16(p[1:3]))
+		after := hex.EncodeToString(p[3:])
+		page := map[string]json.RawMessage{}
+		for _, k := range keys {
+			if (len(p) == 3 || k > after) && len(page) < limit {
+				page[k] = all[k]
+			}
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		b, _ := json.Marshal(page)
+		return b
+	}
+	got, err := WalkLTKN(paged)
+	var m map[string]json.RawMessage
+	if err != nil || json.Unmarshal(got, &m) != nil || len(m) != 600 || calls != 3 {
+		t.Fatalf("paged walk: %d tokens in %d calls, %v", len(m), calls, err)
+	}
+	old, _ := json.Marshal(list(300))
+	calls = 0
+	got, err = WalkLTKN(func([]byte) []byte { calls++; return old })
+	if err != nil || !bytes.Equal(got, old) || calls != 2 {
+		t.Fatalf("older node: %d calls, %v", calls, err)
+	}
+	if got, err := WalkLTKN(func([]byte) []byte { return nil }); got != nil || err != nil {
+		t.Fatalf("no tokens: %q %v", got, err)
+	}
+	for _, bad := range []string{"Timeout", "cannot read the token registry: x", `{"zz":{}}`} {
+		if _, err := WalkLTKN(func([]byte) []byte { return []byte(bad) }); err == nil {
+			t.Fatalf("reply %q accepted", bad)
 		}
 	}
 }

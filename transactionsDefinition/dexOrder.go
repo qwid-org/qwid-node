@@ -1,6 +1,8 @@
 package transactionsDefinition
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -95,8 +97,12 @@ func TokenDecimalsFromLTKN(reply []byte, token common.Address) (uint8, error) {
 	return decimals, err
 }
 
-// TokenDisplayFromLTKN reads the scale and symbol from the same registered token.
+// TokenDisplayFromLTKN reads the scale and symbol from the same registered
+// token. An empty reply is the node's answer for "not registered".
 func TokenDisplayFromLTKN(reply []byte, token common.Address) (uint8, string, error) {
+	if len(reply) == 0 {
+		return 0, "", fmt.Errorf("token %s is not registered for the DEX", hex.EncodeToString(token.GetBytes()))
+	}
 	var tokens map[string]struct {
 		Decimals uint8  `json:"decimals"`
 		Symbol   string `json:"symbols"`
@@ -114,4 +120,60 @@ func TokenDisplayFromLTKN(reply []byte, token common.Address) (uint8, string, er
 		}
 	}
 	return 0, "", fmt.Errorf("token %s is not registered for the DEX", key)
+}
+
+// ltknPageSize is the page a wallet asks LTKN for (the node's maximum).
+const ltknPageSize = 256
+
+// maxLTKNPages bounds one walk of the token list.
+// ponytail: wallets list at most 256 x 256 tokens; plan 07's LTKN cache and
+// rate limit decide the real bound.
+const maxLTKNPages = 256
+
+// LTKNPage is the payload (after "LTKN") of a page request: 'P', the page
+// size (uint16 BE) and, after the first page, the last address seen.
+func LTKNPage(after []byte) []byte {
+	p := binary.BigEndian.AppendUint16([]byte{'P'}, ltknPageSize)
+	return append(p, after...)
+}
+
+// WalkLTKN reads the node's registered tokens a page at a time (call sends
+// one LTKN payload and returns the reply) and returns them as one JSON
+// object keyed by hex address - the shape TokenDisplayFromLTKN reads - or
+// nil when there are none. A reply that is neither empty nor such an object
+// ("Timeout", an error text) is an error. A short page ends the walk, and so
+// does a page that does not move past the cursor (an older node answering
+// the whole list whatever the payload).
+func WalkLTKN(call func(payload []byte) []byte) ([]byte, error) {
+	all := map[string]json.RawMessage{}
+	var after []byte
+	for page := 0; page < maxLTKNPages; page++ {
+		reply := call(LTKNPage(after))
+		if len(reply) == 0 {
+			break
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(reply, &m); err != nil {
+			return nil, fmt.Errorf("could not read the node's token list: %.60q", reply)
+		}
+		last := ""
+		for k, v := range m {
+			all[k] = v
+			if k > last {
+				last = k
+			}
+		}
+		next, err := hex.DecodeString(last)
+		if err != nil || len(next) != common.AddressLength {
+			return nil, fmt.Errorf("could not read the node's token list: bad token address %q", last)
+		}
+		if len(m) < ltknPageSize || (after != nil && bytes.Compare(next, after) <= 0) {
+			break
+		}
+		after = next
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(all)
 }

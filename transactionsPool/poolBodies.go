@@ -975,7 +975,14 @@ const PeriodicSweepInterval = time.Minute
 var (
 	periodicSweepMu   sync.Mutex
 	lastPeriodicSweep time.Time
+	// sweepWaiting is set while a due periodic sweep could not take
+	// common.BlockMutex; RPC views yield to it (R2-KEYSEVM-04).
+	sweepWaiting atomic.Bool
 )
+
+// SweepWaiting says a due periodic sweep is waiting for common.BlockMutex:
+// RPC views answer busy until it gets it.
+func SweepWaiting() bool { return sweepWaiting.Load() }
 
 // PeriodicSweep sweeps the main pool's released bodies if the last periodic
 // sweep is at least PeriodicSweepInterval old, the sweep can take
@@ -989,9 +996,11 @@ func PeriodicSweep(now time.Time) (int, bool) {
 		return 0, false
 	}
 	if !common.BlockMutex.TryLock() {
+		sweepWaiting.Store(true)
 		return 0, false
 	}
 	defer common.BlockMutex.Unlock()
+	sweepWaiting.Store(false)
 	if blockBatchDepth.Load() > 0 {
 		return 0, false
 	}
@@ -1003,6 +1012,7 @@ func PeriodicSweep(now time.Time) (int, bool) {
 func ResetPeriodicSweepForTest() {
 	periodicSweepMu.Lock()
 	lastPeriodicSweep = time.Time{}
+	sweepWaiting.Store(false)
 	periodicSweepMu.Unlock()
 }
 

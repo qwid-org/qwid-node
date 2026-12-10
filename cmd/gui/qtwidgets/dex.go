@@ -316,10 +316,12 @@ func ShowDexPage() *widgets.QTabWidget {
 }
 
 func GetAllTokens() map[string]stateDB.TokenInfo {
-	clientrpc.InRPC <- SignMessage([]byte("LTKN"))
-	var reply []byte
-	reply = <-clientrpc.OutRPC
-	if string(reply) == "Timeout" {
+	reply, err := transactionsDefinition.WalkLTKN(func(p []byte) []byte {
+		clientrpc.InRPC <- SignMessage(append([]byte("LTKN"), p...))
+		return <-clientrpc.OutRPC
+	})
+	if err != nil {
+		logger.GetLogger().Println("Can not read list of tokens", err)
 		return map[string]stateDB.TokenInfo{}
 	}
 	ts := map[string]stateDB.TokenInfo{}

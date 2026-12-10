@@ -33,6 +33,10 @@ func (r *tagNodeRPC) Send(line []byte, reply *[]byte) error {
 		*reply = append([]byte(nil), r.n.tag[:]...)
 		return nil
 	}
+	if bytes.Equal(line, heloProbe) {
+		*reply = []byte("Hi0")
+		return nil
+	}
 	r.n.lines = append(r.n.lines, append([]byte(nil), line...))
 	*reply = []byte("ok")
 	return nil

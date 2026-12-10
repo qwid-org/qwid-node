@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -23,7 +24,7 @@ func TestRPCRequestBudgetResetsOnReusedConnection(t *testing.T) {
 	c := rpc.NewClient(client)
 	defer c.Close()
 	// Two individually valid frames exceed one request's budget together.
-	payload := make([]byte, maxRPCPayload/2+1024)
+	payload := make([]byte, int(common.MaxMsgSizeRPC)/2+1024)
 	for i := 0; i < 2; i++ {
 		var reply []byte
 		if err := c.Call("Listener.Send", payload, &reply); err != nil {
@@ -43,7 +44,7 @@ func TestRPCRejectsOversizeRequest(t *testing.T) {
 	c := rpc.NewClient(client)
 	defer c.Close()
 	var reply []byte
-	if err := c.Call("Listener.Send", make([]byte, maxRPCPayload+(128<<10)), &reply); err == nil {
+	if err := c.Call("Listener.Send", make([]byte, int(common.MaxMsgSizeRPC)+(128<<10)), &reply); err == nil {
 		t.Fatal("request above wire limit accepted")
 	}
 }

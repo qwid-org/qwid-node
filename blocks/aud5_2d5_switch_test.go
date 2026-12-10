@@ -488,7 +488,7 @@ func TestStorageErrorFailsTheBlock(t *testing.T) {
 
 	// An RPC view reading the same slot answers an error.
 	var viewErr error
-	if p := panicOf(func() { _, _, _, _, _, viewErr = GetViewFunctionReturnsRPC(contract, nil, c.parent) }); p != nil {
+	if p := panicOf(func() { _, _, _, _, _, viewErr = viewForRPC(contract, nil, c.parent) }); p != nil {
 		t.Fatalf("the RPC view panicked: %v", p)
 	}
 	if !errors.Is(viewErr, ErrLocalStorage) {

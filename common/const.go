@@ -136,7 +136,7 @@ var (
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
 	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG")}
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG"), []byte("BHAT")}
 	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this

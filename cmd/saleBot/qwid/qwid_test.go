@@ -85,7 +85,6 @@ func delegated(n uint16) []byte {
 func TestRecipientRefusal(t *testing.T) {
 	hot := addr(t, bytes.Repeat([]byte{0x42}, 20))
 	token := addr(t, bytes.Repeat([]byte{0x77}, 20))
-	tokens := map[common.Address]bool{token: true}
 
 	precompile := make([]byte, 20)
 	precompile[18], precompile[19] = 0x01, 0x00
@@ -104,11 +103,10 @@ func TestRecipientRefusal(t *testing.T) {
 		"recovery bind":    common.RecoveryBindAddress,
 		"recovery reveal":  common.RecoveryRevealAddress,
 		"key register":     common.KeyRegisterAddress,
-		"token":            token,
 		"hot":              hot,
 	}
 	for name, a := range refused {
-		if r := RecipientRefusal(a, hot, tokens); r == "" {
+		if r := RecipientRefusal(a, hot, false); r == "" {
 			t.Errorf("%s (%x): not refused", name, a.GetBytes())
 		}
 	}
@@ -120,19 +118,15 @@ func TestRecipientRefusal(t *testing.T) {
 		"n>=1 with non-zero tail": addr(t, nonZeroTail),
 	}
 	for name, a := range accepted {
-		if r := RecipientRefusal(a, hot, tokens); r != "" {
+		if r := RecipientRefusal(a, hot, false); r != "" {
 			t.Errorf("%s (%x): refused: %s", name, a.GetBytes(), r)
 		}
 	}
-	// The Primary flag does not hide a token.
-	flagged := token
-	flagged.Primary = !flagged.Primary
-	if r := RecipientRefusal(flagged, hot, tokens); r == "" {
-		t.Error("token with the other Primary flag not refused")
+	if r := RecipientRefusal(token, hot, true); r == "" {
+		t.Error("registered token not refused")
 	}
-	// A nil token map is no tokens.
-	if r := RecipientRefusal(token, hot, nil); r != "" {
-		t.Errorf("token with nil map refused: %s", r)
+	if r := RecipientRefusal(token, hot, false); r != "" {
+		t.Errorf("address that is no token refused: %s", r)
 	}
 }
 
@@ -298,9 +292,15 @@ func TestRPCClientReads(t *testing.T) {
 	if b, err := c.Balance(addr(t, acc.Address[:])); err != nil || b != 5000 {
 		t.Errorf("Balance = %d %v", b, err)
 	}
-	toks, err := c.Tokens()
-	if err != nil || !toks[addr(t, tok)] || len(toks) != 1 {
-		t.Errorf("Tokens = %v %v", toks, err)
+	if is, err := c.IsToken(addr(t, tok)); err != nil || !is {
+		t.Errorf("IsToken(token) = %v %v", is, err)
+	}
+	if sent := f.sent[len(f.sent)-1]; !bytes.Contains(sent, append([]byte("LTKN"), tok...)) {
+		t.Errorf("IsToken did not ask LTKN for the address: %x", sent)
+	}
+	// An older node answers the whole list: another address is no token.
+	if is, err := c.IsToken(addr(t, bytes.Repeat([]byte{0x78}, 20))); err != nil || is {
+		t.Errorf("IsToken(other) = %v %v", is, err)
 	}
 	p, err := c.PendingFrom(addr(t, bytes.Repeat([]byte{1}, 20)))
 	if err != nil || len(p) != 1 {
@@ -316,17 +316,17 @@ func TestRPCClientReads(t *testing.T) {
 		t.Errorf("Location = %v %v", l, err)
 	}
 
-	// Empty LTKN answer: the node registered no tokens.
+	// Empty LTKN answer: the address is not a registered token.
 	f.replies["LTKN"] = nil
-	if toks, err := c.Tokens(); err != nil || len(toks) != 0 {
-		t.Errorf("empty Tokens = %v %v", toks, err)
+	if is, err := c.IsToken(addr(t, tok)); err != nil || is {
+		t.Errorf("empty IsToken = %v %v", is, err)
 	}
 	// Errors are errors, never "no tokens" or "nothing pending".
 	for _, op := range []string{"LTKN", "PEND", "STAT", "DETS"} {
 		f.replies[op] = []byte("Timeout")
 	}
-	if _, err := c.Tokens(); err == nil {
-		t.Error("Tokens: Timeout not an error")
+	if _, err := c.IsToken(addr(t, tok)); err == nil {
+		t.Error("IsToken: Timeout not an error")
 	}
 	if _, err := c.PendingFrom(addr(t, acc.Address[:])); err == nil {
 		t.Error("PendingFrom: Timeout not an error")
