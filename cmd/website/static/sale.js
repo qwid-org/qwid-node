@@ -8,6 +8,8 @@
         'function quoteETH(uint256 weiAmount) view returns (uint64)',
         'function quoteUSDC(uint256 usdcAmount) view returns (uint64)',
         'function priceUsd() view returns (uint256)',
+        'function minUsd() view returns (uint256)',
+        'function maxUsd() view returns (uint256)',
         'function REFUND_TIMEOUT() view returns (uint256)',
         'function buyWithETH(bytes20 qwid, uint64 minQwd, bytes voucher) payable returns (uint256 id)',
         'function buyWithUSDC(bytes20 qwid, uint256 usdcAmount, uint64 minQwd, bytes voucher) returns (uint256 id)',
@@ -75,10 +77,33 @@
         el.appendChild(div);
     }
 
-    function errorText(e) {
-        if (e && e.revert && e.revert.name) return ERROR_TEXT[e.revert.name] || ('The sale refused: ' + e.revert.name);
+    function errorText(e, limits) {
         if (e && (e.code === 'ACTION_REJECTED' || (e.info && e.info.error && e.info.error.code === 4001))) return 'Cancelled in your wallet.';
-        return (e && (e.shortMessage || e.message)) || String(e);
+        let revert = e?.revert;
+        if (!revert?.name) {
+            const rpcData = e?.info?.error?.data;
+            const iface = new ethers.Interface(SALE_ABI);
+            for (const data of [e?.data, rpcData, rpcData?.data, rpcData?.originalError?.data]) {
+                if (typeof data !== 'string' || !/^0x[0-9a-f]{8,}$/i.test(data)) continue;
+                try { revert = iface.parseError(data); } catch { continue; }
+                if (revert) break;
+            }
+        }
+        if (revert?.name === 'OutsideLimits' && revert.args?.length) {
+            const value = revert.args[0];
+            const payment = 'The contract valued your payment at $' + ethers.formatUnits(value, 8) + '. ';
+            if (!limits) return payment + ERROR_TEXT.OutsideLimits;
+            const action = value < limits.minUsd ? 'Increase the amount' :
+                value > limits.maxUsd ? 'Reduce the amount' : 'Adjust the amount';
+            return payment + action + ' to stay within the purchase range of $' +
+                ethers.formatUnits(limits.minUsd, 8) + ' to $' + ethers.formatUnits(limits.maxUsd, 8) + '.';
+        }
+        if (revert?.name) return ERROR_TEXT[revert.name] || ('The sale refused: ' + revert.name);
+        const message = (e && (e.shortMessage || e.message)) || String(e);
+        if (/unknown custom error|missing revert data/i.test(message)) {
+            return 'The contract call failed. Your wallet did not report a specific reason.';
+        }
+        return message;
     }
 
     function fmtQwd(base) {
@@ -191,9 +216,14 @@
         if (await sale.WITHDRAWAL_PERIOD() !== withdrawalPeriod || await sale.REFUND_TIMEOUT() !== refundTimeout) {
             throw new Error('Unsupported sale contract.');
         }
-        const qwd = asset === 'USDC' ? await sale.quoteUSDC(amount) : await sale.quoteETH(amount);
-        $('sale-quote').textContent = 'You receive about ' + fmtQwd(qwd) + ' (at least ' + fmtQwd(qwd * 99n / 100n) + ').';
-        return { asset, amount, qwd, sale };
+        const [qwd, minUsd, maxUsd] = await Promise.all([
+            asset === 'USDC' ? sale.quoteUSDC(amount) : sale.quoteETH(amount),
+            sale.minUsd(), sale.maxUsd()
+        ]);
+        if (maxUsd === 0n) throw new Error('Purchases are closed.');
+        $('sale-quote').textContent = 'You receive about ' + fmtQwd(qwd) + ' (at least ' + fmtQwd(qwd * 99n / 100n) +
+            '). Purchase limits: $' + ethers.formatUnits(minUsd, 8) + ' to $' + ethers.formatUnits(maxUsd, 8) + '.';
+        return { asset, amount, qwd, sale, minUsd, maxUsd };
     }
 
     async function onQuote() {
@@ -317,6 +347,7 @@
         setSaleAlert('');
         const btn = $('sale-buy');
         btn.disabled = true;
+        let limits;
         try {
             const c = await loadConfig();
             const qwid = recipient();
@@ -335,7 +366,8 @@
             if (![PublicKeys, Signatures, Schemes].every(a => Array.isArray(a) && a.length === 2 && a.every(x => typeof x === 'string'))) {
                 throw new Error('Choose qwid-sale-proof.json from the local signer.');
             }
-            const { asset, amount, qwd, sale } = await quote();
+            limits = await quote();
+            const { asset, amount, qwd, sale } = limits;
             const minQwd = qwd * 99n / 100n;
             const maxUsd = await voucherMaxUsd(qwd, sale);
             const signer = await provider().getSigner(buyer);
@@ -372,7 +404,7 @@
             setSaleAlert('Purchase #' + id + ' is pending. You can cancel directly on Ethereum during the next 14 days.', false);
             refreshAll();
         } catch (e) {
-            setSaleAlert(errorText(e), true);
+            setSaleAlert(errorText(e, limits), true);
         } finally {
             btn.disabled = false;
         }
