@@ -744,7 +744,11 @@ Your phrase and the recovery secret never leave the machine running the web UI.
    force yet (still maturing, or a change still waiting in escrow or for its
    approvals) is not stored (its fee is paid) and counts for nothing: bind
    once the commitment is in force (`prepare`, `bind` and the web UI refuse
-   to plan it before then).
+   to plan it before then). One case slips through: if you recover again right after
+   an address opening and a reorganisation places your new bind before that
+   opening, the bind is stored but can never be revealed, and its bind data
+   is held for about 14 days or more; a bind for another new key still
+   works.
 
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:

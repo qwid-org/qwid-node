@@ -1356,7 +1356,10 @@ The epoch narrows the copier's race; it does not close it. Not covered:
    later bind of the same payload a repeat outside every window for one to two `RecoveryBindExpiryBlocks`
    periods (the tag is public once that bind was pooled, so a junk bind can time an epoch to close as
    the copy expires; a bind for another new key counts). Only the owner knows such a tag, and no wallet makes such a
-   bind: `prepare`, `bind` and the web UI plan one only for the commitment in force.
+   bind: `prepare`, `bind` and the web UI plan one only for the commitment in force. The exception
+   (re-check R2): a wallet's bind of an address reveal's `Next`, made right after the reveal, that a
+   reorg (or a re-pooled reveal) places before the reveal is stored the same way and holds its payload
+   for X (a copier can extend it); a bind for another new key still works.
 
 ## Rollout of stage 3F
 
