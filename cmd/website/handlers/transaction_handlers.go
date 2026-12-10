@@ -223,12 +223,18 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	wl := sess.Wallet
 
 	var req struct {
-		Recipient            string  `json:"recipient"`
-		Amount               float64 `json:"amount"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
+		Recipient            string             `json:"recipient"`
+		Amount               common.DecimalText `json:"amount"`
+		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	// R2-WEB-04: exact, from the typed text, before anything is sent.
+	am, err := common.ParseUnits(string(req.Amount), common.Decimals)
+	if err != nil {
+		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -256,25 +262,10 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.Amount < 0 {
-		JsonError(w, "Amount cannot be negative", http.StatusBadRequest)
-		return
-	}
-
 	// Reject regular transfers to delegated accounts — use staking API instead
 	if n, err := account.IntDelegatedAccountFromAddress(ar); err == nil && n > 0 {
 		JsonError(w, "Cannot send regular transfer to delegated account. Use staking operations instead.", http.StatusBadRequest)
 		return
-	}
-
-	am, err := common.CoinToBaseUnitsChecked(req.Amount)
-
-	if err != nil {
-
-		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
-
-		return
-
 	}
 
 	pk := common.PubKey{}

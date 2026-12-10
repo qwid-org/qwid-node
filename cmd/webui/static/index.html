@@ -1617,9 +1617,10 @@ contract Coin {
         // Send transaction
         async function sendTransaction() {
             const recipient = document.getElementById('recipientAddress').value;
-            const amount = parseFloat(document.getElementById('sendAmount').value) || 0;
-            const lockedAmount = parseFloat(document.getElementById('sendLockedAmount').value) || 0;
-            const releasePerBlock = parseFloat(document.getElementById('releasePerBlock').value) || 0;
+            // The typed text, parsed exactly by the server (R2-WEB-05); empty amount is 0.
+            const amount = document.getElementById('sendAmount').value.trim() || '0';
+            const lockedAmount = document.getElementById('sendLockedAmount').value.trim();
+            const releasePerBlock = document.getElementById('releasePerBlock').value.trim();
             const delegatedAccountForLocking = document.getElementById('delegatedAccountForLocking').value || '1';
             const multiSigTxHash = document.getElementById('multiSigTxHash').value || '';
             const smartContractData = document.getElementById('smartContractData').value || '';
@@ -1628,11 +1629,11 @@ contract Coin {
                 showMessage('Please enter recipient address', 'error');
                 return;
             }
-            if (amount < 0) {
+            if (Number(amount) < 0) {
                 showMessage('Amount cannot be negative', 'error');
                 return;
             }
-            if (lockedAmount > 0 && releasePerBlock <= 0) {
+            if (Number(lockedAmount) > 0 && !(Number(releasePerBlock) > 0)) {
                 showMessage(uiTexts.lockBound || 'A lock needs a release per block', 'error');
                 return;
             }
@@ -1688,10 +1689,10 @@ contract Coin {
         async function executeStaking() {
             const action = document.querySelector('input[name="stakingAction"]:checked').value;
             const delegatedAccount = document.getElementById('stakingDelegatedAccount').value || '1';
-            const amount = parseFloat(document.getElementById('stakingAmount').value) || 0;
+            const amount = document.getElementById('stakingAmount').value.trim();
             const intendOperator = document.getElementById('intendOperator').checked;
 
-            if (amount <= 0) {
+            if (!(Number(amount) > 0)) {
                 showMessage('Please enter a valid amount', 'error');
                 return;
             }
@@ -2298,8 +2299,8 @@ function setLiquidityInputs(op) {
         async function executeDexOperation() {
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const operation = document.querySelector('input[name="dexOperation"]:checked').value;
-            const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
-            const qwdAmount = parseFloat(document.getElementById('dexQwdAmount').value) || 0;
+            const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
+            const qwdAmount = document.getElementById('dexQwdAmount').value.trim();
 
             if (!tokenAddr) {
                 showMessage('Please select a token', 'error');
@@ -2325,9 +2326,9 @@ function setLiquidityInputs(op) {
             document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
             setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
-            const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
+            const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
 
-            if (!tokenAddr || tokenAmount <= 0) {
+            if (!tokenAddr || !(Number(tokenAmount) > 0)) {
                 showMessage('Select token and enter amount', 'error');
                 return;
             }
@@ -2337,7 +2338,7 @@ function setLiquidityInputs(op) {
                     tokenAddress: tokenAddr,
                     action: 'buy',
                     amount: tokenAmount,
-                    limit: parseFloat(document.getElementById('dexLimit').value) || 0
+                    limit: document.getElementById('dexLimit').value.trim()
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');
@@ -2353,9 +2354,9 @@ function setLiquidityInputs(op) {
             document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
             setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
-            const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
+            const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
 
-            if (!tokenAddr || tokenAmount <= 0) {
+            if (!tokenAddr || !(Number(tokenAmount) > 0)) {
                 showMessage('Select token and enter amount', 'error');
                 return;
             }
@@ -2365,7 +2366,7 @@ function setLiquidityInputs(op) {
                     tokenAddress: tokenAddr,
                     action: 'sell',
                     amount: tokenAmount,
-                    limit: parseFloat(document.getElementById('dexLimit').value) || 0
+                    limit: document.getElementById('dexLimit').value.trim()
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');

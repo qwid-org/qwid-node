@@ -213,14 +213,14 @@ func main() {
 	fmt.Printf("===========================================\n")
 	fmt.Printf("  Node IP: %s\n", ipStr.String())
 	fmt.Printf("  Node Account: %d\n", handlers.DelegatedAccount)
-	fmt.Printf("  Website: http://0.0.0.0:%s\n", port)
+	fmt.Printf("  Website: http://%s\n", net.JoinHostPort(websiteBindHost(), port))
 	fmt.Printf("  Press Ctrl+C to stop\n")
 	fmt.Printf("===========================================\n\n")
 
 	// WH-M6: bind address is configurable. Public deployments should terminate
 	// TLS at a reverse proxy and set BIND_ADDRESS=127.0.0.1 so plaintext HTTP is
 	// never exposed directly on the network.
-	bindHost := os.Getenv("BIND_ADDRESS")
+	bindHost := websiteBindHost()
 	if handlers.PublicOrigin() == "" && !loopbackBind(bindHost) {
 		fmt.Printf("WARNING: WEBSITE_PUBLIC_URL is not set and the website listens on %q: behind a TLS proxy every form POST is refused as cross-origin (WEB-09); set WEBSITE_PUBLIC_URL to the site's public https URL\n", bindHost+":"+port)
 	}
@@ -285,6 +285,16 @@ func staticSecurityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// websiteBindHost is the listener's host: BIND_ADDRESS, by default 127.0.0.1
+// (LEDGER-24) - a public site sits behind a TLS reverse proxy; serving the
+// network directly needs BIND_ADDRESS=0.0.0.0.
+func websiteBindHost() string {
+	if h := os.Getenv("BIND_ADDRESS"); h != "" {
+		return h
+	}
+	return "127.0.0.1"
 }
 
 // loopbackBind reports whether the listener's host is a loopback address.

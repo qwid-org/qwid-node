@@ -1,9 +1,11 @@
 package common
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -73,26 +75,77 @@ func ToBaseUnitsChecked(amount float64, decimals uint8) (int64, error) {
 	if amount == 0 {
 		return 0, nil
 	}
-	s := strconv.FormatFloat(amount, 'f', -1, 64)
-	whole, frac, _ := strings.Cut(s, ".")
+	v, err := ParseUnits(strconv.FormatFloat(amount, 'f', -1, 64), decimals)
+	if err == nil && v <= 0 {
+		return 0, fmt.Errorf("amount is below the smallest unit (1e-%d)", int(decimals))
+	}
+	return v, err
+}
+
+// unitsText is the one amount shape ParseUnits accepts.
+var unitsText = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// ParseUnits converts an amount as typed into a browser (R2-WEB-04) into the
+// integer base units of an asset with the given decimals, exactly - no float
+// on the way: digits with an optional fractional part, at most decimals
+// fractional digits, within int64. Anything else - empty, a sign, an
+// exponent, a comma, spaces - is refused. "0" is 0.
+func ParseUnits(text string, decimals uint8) (int64, error) {
+	if !unitsText.MatchString(text) {
+		return 0, fmt.Errorf("amount must be digits with an optional decimal point, e.g. 1.5")
+	}
+	whole, frac, _ := strings.Cut(text, ".")
 	if len(frac) > int(decimals) {
 		if decimals == 0 {
 			return 0, fmt.Errorf("amount must be a whole number")
 		}
 		return 0, fmt.Errorf("amount has more than %d decimals", int(decimals))
 	}
-	digits := whole + frac + strings.Repeat("0", int(decimals)-len(frac))
-	v, ok := new(big.Int).SetString(digits, 10)
-	if !ok {
-		return 0, fmt.Errorf("amount is not a number")
-	}
-	if !v.IsInt64() {
+	v, ok := new(big.Int).SetString(whole+frac+strings.Repeat("0", int(decimals)-len(frac)), 10)
+	if !ok || !v.IsInt64() {
 		return 0, fmt.Errorf("amount is too large")
 	}
-	if v.Sign() <= 0 {
-		return 0, fmt.Errorf("amount is below the smallest unit (1e-%d)", int(decimals))
-	}
 	return v.Int64(), nil
+}
+
+// DecimalText is an amount field of a browser request (R2-WEB-04, R2-WEB-05):
+// a JSON string, or a JSON number kept as the literal text it was sent as -
+// never read into a float64. An absent or null field is "".
+type DecimalText string
+
+func (d *DecimalText) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*d = DecimalText(s)
+		return nil
+	}
+	if string(b) == "null" {
+		*d = ""
+		return nil
+	}
+	*d = DecimalText(b)
+	return nil
+}
+
+// Units is ParseUnits of the text; an empty text (the field left out) is 0,
+// for the fields where 0 means "none" (a DEX limit, a lock).
+func (d DecimalText) Units(decimals uint8) (int64, error) {
+	if d == "" {
+		return 0, nil
+	}
+	return ParseUnits(string(d), decimals)
+}
+
+// CheckShape refuses a non-empty text that is not digits with an optional
+// fractional part, before the asset's decimals are known.
+func (d DecimalText) CheckShape() error {
+	if d != "" && !unitsText.MatchString(string(d)) {
+		return fmt.Errorf("amount must be digits with an optional decimal point, e.g. 1.5")
+	}
+	return nil
 }
 
 // AddInt64Checked returns a+b, and false when the sum does not fit an int64

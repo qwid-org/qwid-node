@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -546,13 +545,13 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Recipient                  string  `json:"recipient"`
-		Amount                     float64 `json:"amount"`
-		LockedAmount               float64 `json:"lockedAmount"`
-		ReleasePerBlock            float64 `json:"releasePerBlock"`
-		DelegatedAccountForLocking string  `json:"delegatedAccountForLocking"`
-		MultiSigTxHash             string  `json:"multiSigTxHash"`
-		SmartContractData          string  `json:"smartContractData"`
+		Recipient                  string             `json:"recipient"`
+		Amount                     common.DecimalText `json:"amount"`
+		LockedAmount               common.DecimalText `json:"lockedAmount"`
+		ReleasePerBlock            common.DecimalText `json:"releasePerBlock"`
+		DelegatedAccountForLocking string             `json:"delegatedAccountForLocking"`
+		MultiSigTxHash             string             `json:"multiSigTxHash"`
+		SmartContractData          string             `json:"smartContractData"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -580,52 +579,38 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Reject regular transfers to delegated accounts — use staking operations instead
-	if n, err := account.IntDelegatedAccountFromAddress(ar); err == nil && n > 0 {
-		isStakingOp := req.LockedAmount > 0 || req.Amount < 0 || len(req.SmartContractData) > 0 || req.MultiSigTxHash != ""
-		if !isStakingOp {
-			jsonError(w, "Cannot send regular transfer to delegated account. Use staking operations instead.", http.StatusBadRequest)
-			return
-		}
-	}
-
-	// Validate and convert amounts
-	if req.Amount < 0 {
-		jsonError(w, "Amount cannot be negative", http.StatusBadRequest)
-		return
-	}
-	am, err := common.CoinToBaseUnitsChecked(req.Amount)
+	// Validate and convert amounts: exact, from the typed text (R2-WEB-04).
+	am, err := common.ParseUnits(string(req.Amount), common.Decimals)
 	if err != nil {
 		jsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	if req.LockedAmount < 0 {
-		jsonError(w, "Locked amount cannot be negative", http.StatusBadRequest)
-		return
-	}
-	if req.LockedAmount > req.Amount {
-		jsonError(w, "Locked amount cannot be larger than amount", http.StatusBadRequest)
-		return
-	}
-	lam, err := common.CoinToBaseUnitsChecked(req.LockedAmount)
+	lam, err := req.LockedAmount.Units(common.Decimals)
 	if err != nil {
 		jsonError(w, "LockedAmount: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	if req.ReleasePerBlock < 0 {
-		jsonError(w, "Release per block cannot be negative", http.StatusBadRequest)
+	if lam > am {
+		jsonError(w, "Locked amount cannot be larger than amount", http.StatusBadRequest)
 		return
 	}
-	if req.ReleasePerBlock > req.LockedAmount {
-		jsonError(w, "Release per block cannot be larger than locked amount", http.StatusBadRequest)
-		return
-	}
-	rlam, err := common.CoinToBaseUnitsChecked(req.ReleasePerBlock)
+	rlam, err := req.ReleasePerBlock.Units(common.Decimals)
 	if err != nil {
 		jsonError(w, "ReleasePerBlock: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	if rlam > lam {
+		jsonError(w, "Release per block cannot be larger than locked amount", http.StatusBadRequest)
+		return
+	}
+
+	// Reject regular transfers to delegated accounts — use staking operations instead
+	if n, err := account.IntDelegatedAccountFromAddress(ar); err == nil && n > 0 {
+		isStakingOp := lam > 0 || len(req.SmartContractData) > 0 || req.MultiSigTxHash != ""
+		if !isStakingOp {
+			jsonError(w, "Cannot send regular transfer to delegated account. Use staking operations instead.", http.StatusBadRequest)
+			return
+		}
 	}
 	// Stage 2C: a lock releases in full within MaxLockBlocks.
 	if err := transactionsDefinition.LockScheduleRefusal(lam, rlam); err != nil {
@@ -894,11 +879,11 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Action           string  `json:"action"` // stake, unstake, withdraw
-		DelegatedAccount string  `json:"delegatedAccount"`
-		Amount           float64 `json:"amount"`
-		IntendOperator   bool    `json:"intendOperator"`
-		TargetOperator   string  `json:"targetOperator"` // Address to stake FOR (optional)
+		Action           string             `json:"action"` // stake, unstake, withdraw
+		DelegatedAccount string             `json:"delegatedAccount"`
+		Amount           common.DecimalText `json:"amount"`
+		IntendOperator   bool               `json:"intendOperator"`
+		TargetOperator   string             `json:"targetOperator"` // Address to stake FOR (optional)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -931,20 +916,15 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate and convert amount
-	if req.Amount <= 0 {
-		jsonError(w, "Amount must be greater than 0", http.StatusBadRequest)
+	// Validate and convert amount: exact, from the typed text (R2-WEB-04).
+	am, err := common.ParseUnits(string(req.Amount), common.Decimals)
+	if err != nil {
+		jsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	am, err := common.CoinToBaseUnitsChecked(req.Amount)
-
-	if err != nil {
-
-		jsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
-
+	if am <= 0 {
+		jsonError(w, "Amount must be greater than 0", http.StatusBadRequest)
 		return
-
 	}
 
 	// Check minimum staking
@@ -2247,12 +2227,12 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		TokenAddress         string      `json:"tokenAddress"`
-		Operation            string      `json:"operation"`
-		Shares               json.Number `json:"shares"`
-		TokenAmount          float64     `json:"tokenAmount"`
-		QwdAmount            float64     `json:"qwdAmount"`
-		UsePrimaryEncryption bool        `json:"usePrimaryEncryption"`
+		TokenAddress         string             `json:"tokenAddress"`
+		Operation            string             `json:"operation"`
+		Shares               json.Number        `json:"shares"`
+		TokenAmount          common.DecimalText `json:"tokenAmount"`
+		QwdAmount            common.DecimalText `json:"qwdAmount"`
+		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -2283,18 +2263,18 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	var qwdAm, tokenAm int64
 	if operation == 5 {
 		tokenAm, err = req.Shares.Int64()
-		if err != nil || tokenAm <= 0 || req.QwdAmount != 0 || req.TokenAmount != 0 {
+		if err != nil || tokenAm <= 0 || nonZeroText(req.QwdAmount) || nonZeroText(req.TokenAmount) {
 			jsonError(w, "Enter a positive whole number of shares to withdraw", http.StatusBadRequest)
 			return
 		}
 	} else {
-		qwdAm, err = common.CoinToBaseUnitsChecked(req.QwdAmount)
+		qwdAm, err = common.ParseUnits(string(req.QwdAmount), common.Decimals)
 		if err != nil {
 			jsonError(w, "QwdAmount: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if math.IsNaN(req.TokenAmount) || req.TokenAmount < 0 {
-			jsonError(w, "TokenAmount: amount must not be negative", http.StatusBadRequest)
+		if err := req.TokenAmount.CheckShape(); err != nil || req.TokenAmount == "" {
+			jsonError(w, "TokenAmount: enter digits with an optional decimal point", http.StatusBadRequest)
 			return
 		}
 		// The token amount is in the token's own decimals, not the coin's.
@@ -2303,7 +2283,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		tokenAm, err = common.ToBaseUnitsChecked(req.TokenAmount, decimals)
+		tokenAm, err = common.ParseUnits(string(req.TokenAmount), decimals)
 		if err != nil {
 			jsonError(w, "TokenAmount: "+err.Error(), http.StatusBadRequest)
 			return
@@ -2410,13 +2390,13 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		TokenAddress         string  `json:"tokenAddress"`
-		Action               string  `json:"action"` // buy or sell
-		Amount               float64 `json:"amount"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
+		TokenAddress         string             `json:"tokenAddress"`
+		Action               string             `json:"action"` // buy or sell
+		Amount               common.DecimalText `json:"amount"`
+		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
 		// Limit (QWD, optional, S7-07): most to pay for a buy, least to
 		// receive for a sell. The order is not executed beyond it.
-		Limit float64 `json:"limit"`
+		Limit common.DecimalText `json:"limit"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -2791,4 +2771,10 @@ func getLogLines(path, filter string, offset, limit int) ([]string, int, error) 
 
 func readLogLines(path, filter string, offset, limit int) ([]string, int, error) {
 	return logger.ReadLogFile(path, filter, offset, limit)
+}
+
+// nonZeroText: an amount a share withdrawal must leave out (or send as 0).
+func nonZeroText(d common.DecimalText) bool {
+	v, err := d.Units(common.Decimals)
+	return err != nil || v != 0
 }

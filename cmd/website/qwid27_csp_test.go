@@ -173,3 +173,16 @@ func TestStaticHSTSFollowsPublicURL(t *testing.T) {
 		}
 	}
 }
+
+// LEDGER-24: the website listens on loopback unless BIND_ADDRESS says
+// otherwise.
+func TestDefaultBindIsLoopback(t *testing.T) {
+	t.Setenv("BIND_ADDRESS", "")
+	if h := websiteBindHost(); h != "127.0.0.1" || !loopbackBind(h) {
+		t.Fatalf("default bind host %q", h)
+	}
+	t.Setenv("BIND_ADDRESS", "0.0.0.0")
+	if h := websiteBindHost(); h != "0.0.0.0" {
+		t.Fatalf("BIND_ADDRESS=0.0.0.0 gave %q", h)
+	}
+}
