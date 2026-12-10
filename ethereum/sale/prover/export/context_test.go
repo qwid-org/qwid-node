@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/genesis"
 )
 
 func TestGenesisContextMatchesRiscZeroFixture(t *testing.T) {
@@ -30,6 +34,7 @@ func TestGenesisContextMatchesRiscZeroFixture(t *testing.T) {
 	if err := exportContext(input, out); err != nil {
 		t.Fatal(err)
 	}
+	skipFixtureOfPreviousProtocol(t, witness[1:], expected)
 	for _, check := range []struct {
 		path string
 		want []byte
@@ -75,5 +80,41 @@ func TestExecutedGenesisCheckpoint(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("checkpoint journal %x, fixture %x", got, want)
+	}
+}
+
+// previousProtocolDigestHex is genesis.ProtocolConstantsDigest() of protocol
+// 3F-2, the one the fixtures were made under (header/src/genesis.rs pins it
+// too). KEYS-12 bumped ProtocolVersion; drop this skip once the fixtures are
+// regenerated from the owner's re-signed genesis.
+const previousProtocolDigestHex = "e19299010804ec06a6e1a1ec78d3298c6a8f6ddca72fc437a035ffe98888a77a"
+
+// skipFixtureOfPreviousProtocol skips while the fixture journal's config
+// digest is H(LB("QWID-genesis-v2") || H(config) || previous protocol digest)
+// rather than this binary's (genesis.GenesisConfigDigest).
+func skipFixtureOfPreviousProtocol(t *testing.T, config, journal []byte) {
+	t.Helper()
+	const prefix = len("QWID/genesis-context/v1")
+	if len(journal) < prefix+64 {
+		return
+	}
+	stored := journal[prefix+32 : prefix+64]
+	g, err := genesis.DecodeConfig(config)
+	if err != nil {
+		return
+	}
+	if now, err := genesis.GenesisConfigDigest(g); err != nil || bytes.Equal(now.GetBytes(), stored) {
+		return
+	}
+	pd, _ := hex.DecodeString(previousProtocolDigestHex)
+	configHash, err := common.CalcHashToByte(config)
+	if err != nil {
+		return
+	}
+	pre := append(common.BytesToLenAndBytes([]byte("QWID-genesis-v2")), configHash...)
+	before, err := common.CalcHashToByte(append(pre, pd...))
+	if err == nil && bytes.Equal(before, stored) {
+		t.Skipf("the RISC Zero fixtures were made under the previous protocol digest %s (ProtocolVersion now %s): "+
+			"regenerate them from the owner's re-signed genesis", previousProtocolDigestHex, common.ProtocolVersion)
 	}
 }

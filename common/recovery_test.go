@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"testing"
 )
@@ -84,5 +85,39 @@ func TestAddressOpenMessageBoundToTag(t *testing.T) {
 	ClearChainTagForTest(t)
 	if _, err := AddressOpenMessage(id, nk, next, spare); !errors.Is(err, ErrChainTagUnset) {
 		t.Fatalf("address-opening message without a tag: err = %v, want ErrChainTagUnset", err)
+	}
+}
+
+// KEYS-12: the commitment is derived from the tag, so consensus can see at a
+// bind's apply whether its tag opens the identity's commitment. Pinned: a
+// change of the derivation or its domain is a consensus change.
+func TestRecoveryCommitmentOfTagMatches(t *testing.T) {
+	s := secretOf(1)
+	c, err := RecoveryCommitment(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, _ := RecoveryTag(s)
+	if RecoveryCommitmentOfTag(tag) != c {
+		t.Fatal("RecoveryCommitment(S) is not RecoveryCommitmentOfTag(RecoveryTag(S))")
+	}
+	want, _ := recoveryHash(20, "qwid-recovery-commit-v2", tag[:])
+	if !bytes.Equal(c.GetBytes(), want) {
+		t.Fatal("C is not H160(LB(qwid-recovery-commit-v2) || LB(tag))")
+	}
+	const pinned = "fa26117f4d0bcf7e2227e5f557a66f239b0e2058"
+	if got := hex.EncodeToString(c.GetBytes()); got != pinned {
+		t.Fatalf("RecoveryCommitment(0x01 x 32) = %s, pinned %s", got, pinned)
+	}
+}
+
+// Review F7 (b): a copier's bind on a fork adopted after the secret became
+// public lands at least one block past the window, with a block to spare.
+func TestBindWindowBelowDelayMinusRewind(t *testing.T) {
+	if RecoveryBindWindowBlocks != RecoveryBindDelayBlocks-MaxForkRewindDepth-1 || RecoveryBindWindowBlocks != 231 {
+		t.Fatalf("W = %d, want RecoveryBindDelayBlocks - MaxForkRewindDepth - 1 = 231", RecoveryBindWindowBlocks)
+	}
+	if !(RecoveryBindWindowBlocks+MaxForkRewindDepth < RecoveryBindDelayBlocks) {
+		t.Fatal("W + MaxForkRewindDepth must stay below RecoveryBindDelayBlocks")
 	}
 }
