@@ -447,10 +447,9 @@ func verifyPage(w http.ResponseWriter, status int, msg string) {
 	w.WriteHeader(status)
 	fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8">`+
 		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>QWID - email confirmation</title>`+
-		`<style>body{font-family:system-ui,sans-serif;background:#1a1a2e;color:#e6e6f0;display:flex;`+
-		`align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}`+
-		`main{max-width:480px;text-align:center}a{color:#00d4ff}</style></head>`+
-		`<body><main><h1>QWID</h1><p>%s</p><p><a href="/">Go to your wallet</a></p></main></body></html>`,
+		`<link rel="icon" href="/favicon.ico"><link rel="stylesheet" href="/wallet.css"><link rel="stylesheet" href="/brand.css"></head>`+
+		`<body class="verification"><main class="login-card"><h1 class="header-brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="nav-logo-text">QW<span>ID</span></span> <span class="header-sub">Wallet</span></h1>`+
+		`<p>%s</p><p><a href="/">Go to your wallet</a></p></main></body></html>`,
 		html.EscapeString(msg))
 }
 

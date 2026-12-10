@@ -110,7 +110,12 @@ jobs:
           # shellcheck disable=SC2046
           go build $(cat ci-pkgs.txt)
           go vet $(cat ci-pkgs.txt)
-          go test -count=1 $(cat ci-pkgs.txt)
+          test_log="$RUNNER_TEMP/go-test.log"
+          if ! go test -count=1 $(cat ci-pkgs.txt) 2>&1 | tee "$test_log"; then
+            echo 'Go test failures:'
+            grep -aE -A 8 '^[[:blank:]]*--- FAIL:|^panic:|^fatal error:|^FAIL[[:blank:]]' "$test_log" || true
+            exit 1
+          fi
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck $(cat ci-pkgs.txt)
 
