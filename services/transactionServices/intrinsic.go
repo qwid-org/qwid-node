@@ -112,11 +112,13 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 		return false // a key this node does not know: state
 	}
 	// A body not of the exact length of the scheme of a key we hold for the
-	// sender is wrong in its own bytes (stage 3E section 5). Judged only here,
-	// after a key of that scheme was found: a node behind a scheme change does
-	// not know the scheme the signature was made under.
+	// sender is wrong in its own bytes (stage 3E section 5) - unless it has
+	// the length of another protocol scheme: then it may be honest under a
+	// scheme replacement this node and the relay have not both applied
+	// (R3-NETWORK-04). Judged only here, after a key of that scheme was
+	// found. Either way it is refused before any liboqs work.
 	if wallet.SignatureEncodingRefusal(sig, common.SigName(), common.SigName2()) != nil {
-		return true
+		return !protocolSignatureLength(len(sig) - 1)
 	}
 	// The message Verify checks (stage 2A): on the bare hash every honest
 	// transaction would look intrinsically broken. Without a tag nothing can
@@ -200,4 +202,15 @@ func intrinsicBodyFailure(t transactionsDefinition.Transaction) (intrinsic bool)
 		return false
 	}
 	return intrinsic
+}
+
+// protocolSignatureLength reports whether n is the signature length of a
+// scheme a chain may have in force (oqs.ProtocolSchemes).
+func protocolSignatureLength(n int) bool {
+	for _, s := range oqs.ProtocolSchemes() {
+		if l, err := oqs.SignatureLengthOf(s); err == nil && l == n {
+			return true
+		}
+	}
+	return false
 }

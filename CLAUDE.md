@@ -737,7 +737,7 @@ possession proofs, genesis signatures, signed RPC requests, the P2P handshake, r
 `common.SignatureFlag(sig)` for every reader of the flag (`common.Signature.Init` refuses a flag >= 2
 at decode). The address reveal's old signature (raw liboqs, no flag) must have exactly the named
 retired scheme's length. A bad flag or length is an intrinsic failure of gossip (charged as before; a
-length only once a key of that scheme is known for the sender). So a Falcon-padded-512 signature with its
+length only once a key of that scheme is known for the sender, and only when no scheme of `oqs.ProtocolSchemes` has that length - another scheme's length may be honest across a replacement one side has not applied, R3-NETWORK-04). So a Falcon-padded-512 signature with its
 trailing zeros removed (which liboqs accepts) and the 254 other flags of a secondary signature are
 refused (`TestSignatureFlagMustBeZeroOrOne`, `TestTrimmedFalconPaddedRefused`); every signer already
 produces the canonical form. The liboqs build itself is checked at start (see "Required System
