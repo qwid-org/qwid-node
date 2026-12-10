@@ -309,7 +309,8 @@ func planBind(payer *wallet.Wallet, dataHex string, maxGasPrice, maxSpend int64,
 	v := st.Verdict(c, next)
 	// Stamped at next, never the tip: a replacement block at the tip could
 	// include it while the commitment the node reports for next is still
-	// pending there - stored, outside every window (delta review M1).
+	// pending there - its fee paid for a bind that is not stored (delta
+	// review M1).
 	from := next
 	switch v {
 	case recoveryplan.BindCounts:

@@ -154,23 +154,28 @@ func (a Account) inRecoveryEpochTail(c [common.AddressLength]byte, height int64)
 // ApplyRecoveryBind is a bind's effect at height (KEYS-12), judged on the
 // state the block has built so far. It refuses no bind - the caller takes the
 // fee either way - and reports whether the bind was stored:
-//   - a bind whose tag opens the identity's effective commitment, in the tail
-//     of that commitment's running epoch, is not stored: no reveal could ever
-//     use it (past this window, below the next epoch's start), and a stored
-//     copy would turn the owner's later bind of the same payload into a repeat
-//     outside every window (review F1);
-//   - so is a bind whose tag opens the identity's still-pending commitment: it
-//     starts no epoch, lies outside every window of that commitment once in
-//     force, and a stored copy would hold the payload for one to two expiry
-//     periods (delta review M1);
-//   - otherwise the first bind per (identity, tag, payload) is stored
-//     (AddRecoveryBind), and only a stored bind may start the commitment's
-//     epoch - a repeat starts nothing (review F2).
+//   - an identity with commitments (HasCommitments, the notion the address
+//     reveal is refused by) stores only a bind whose tag opens its effective
+//     commitment at height: only such a bind can ever be revealed. A bind of
+//     any other commitment - still pending, a change still held in escrow or
+//     multisig, a next commitment a fork has not installed - starts no epoch,
+//     lies outside every window of that commitment once in force, and a
+//     stored copy would hold the payload for one to two expiry periods (delta
+//     review M1, re-check R1);
+//   - a bind of the effective commitment in the tail of its running epoch is
+//     not stored either: no reveal could ever use it (past this window, below
+//     the next epoch's start), and a stored copy would turn the owner's later
+//     bind of the same payload into a repeat outside every window (review F1);
+//   - otherwise - an identity without commitments (the address reveal's
+//     case), or a bind of the effective commitment - the first bind per
+//     (identity, tag, payload) is stored (AddRecoveryBind), and only a stored
+//     bind may start the commitment's epoch - a repeat starts nothing (review
+//     F2).
 func ApplyRecoveryBind(identity common.Address, tag, payload [32]byte, height int64) (bool, error) {
 	AssertWriterRole()
 	c := common.RecoveryCommitmentOfTag(tag).ByteValue
 	a := GetAccount(identity.ByteValue, height) // normalised: a pending commitment here has not matured
-	if a.inRecoveryEpochTail(c, height) || (c == a.RecoveryPendingCommit && c != a.EffectiveRecoveryCommit(height)) {
+	if a.HasCommitments() && (c != a.EffectiveRecoveryCommit(height) || a.inRecoveryEpochTail(c, height)) {
 		return false, nil
 	}
 	if !AddRecoveryBind(common.RecoveryBindKey(identity, tag, payload),

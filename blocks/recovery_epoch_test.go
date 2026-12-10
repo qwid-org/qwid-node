@@ -490,8 +490,8 @@ func TestEpochOnApplyMatchesCheck(t *testing.T) {
 		if got := account.GetAccount(f.owner.addr.ByteValue, matured).EffectiveRecoveryCommit(matured); got != commitOf(t, f.secret).ByteValue {
 			t.Fatal("setup: the break did not void the pending commitment")
 		}
-		if !f.bindAt(t, s2, freshPrimaryKey(t).addr, matured) {
-			t.Fatal("setup: a bind of the voided commitment was not stored")
+		if f.bindAt(t, s2, freshPrimaryKey(t).addr, matured) { // R1: not the commitment in force
+			t.Fatal("a bind of the voided commitment was stored")
 		}
 		if c, _ := epochOf(f.owner.addr); c == commitOf(t, s2).ByteValue {
 			t.Fatal("a voided commitment started an epoch")
