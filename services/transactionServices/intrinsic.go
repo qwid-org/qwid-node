@@ -135,9 +135,20 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	return true
 }
 
+// uncertainScheme reports that a transaction stamped txHeight may be under
+// a scheme this node has not applied: it is stamped above our height, or our
+// state may lag the chain (uncertainState).
 func uncertainScheme(txHeight int64) bool {
-	h := common.GetHeight()
-	return txHeight > h || common.IsSyncing.Load() || common.VerifiedAhead() > h || common.GetSyncTarget() > h
+	return txHeight > common.GetHeight() || uncertainState()
+}
+
+// uncertainState reports that this node may lag the chain: it is syncing, it
+// verified headers above its tip, it is below the operator's
+// HEIGHT_OF_NETWORK or in the catch-up grace (common.IsBehindNetwork). No
+// peer's height claim counts (R4-NETWORK-02): two lying 'hi' messages used to
+// exempt every forged signature from the charge.
+func uncertainState() bool {
+	return common.IsSyncing.Load() || common.VerifiedAhead() > common.GetHeight() || common.IsBehindNetwork()
 }
 
 // badKeyPossession reports a transaction to the key-register address whose

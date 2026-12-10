@@ -127,6 +127,10 @@ func OnMessage(addr [4]byte, m []byte) {
 			tcpip.ReduceAndCheckIfBanIP(addr)
 			return
 		}
+		// A verdict this source's earlier frame left for our next height
+		// (R4-NETWORK-02).
+		src := verifyBudgetSource(addr)
+		deferredIntrinsic := deferredChargeDue(src)
 		belowMinStaking := 0
 		unpayable := 0
 		unverifiable := 0
@@ -166,6 +170,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				if !intrinsic && intrinsicChecks < maxIntrinsicChecksPerFrame {
 					intrinsicChecks++
 					intrinsic = intrinsicVerifyFailure(t)
+					if !intrinsic && t.Height > common.GetHeight() && !uncertainState() {
+						deferCharge(src, t)
+					}
 				}
 			case refusedPoolFull:
 				poolFull++
@@ -182,7 +189,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		// a failure that holds in any chain state (intrinsicVerifyFailure) -
 		// a relay forwarding what this lagging node cannot verify yet is
 		// honest.
-		if intrinsic {
+		if intrinsic || deferredIntrinsic {
 			penalizeSource(addr)
 		}
 		// A full pool is a STATE that persists for as long as it takes the
