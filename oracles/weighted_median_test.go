@@ -9,9 +9,10 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 )
 
-// Audit 2026-11-12 F-CONS-02: the chain price is the STAKE-weighted median of
-// the embedded submissions. Counting every delegated account once let a few
-// minimum-stake accounts outvote the stake.
+// Audit 2026-11-12 F-CONS-02: the chain price is weighed by STAKE. Counting
+// every delegated account once let a few minimum-stake accounts outvote the
+// stake. Since R2-SALE-07 it needs more than half of the eligible stake on
+// each side (price_majority_test.go).
 
 type sub struct {
 	id    uint8
