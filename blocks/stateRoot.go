@@ -52,11 +52,15 @@ var ErrStateRootMismatch = errors.New("state root mismatch")
 
 // VerifyStateRoot checks a block's StateRoot against this node's current
 // state, which must be the state after the block's parent. Height 0 has no
-// parent state and carries none.
-func VerifyStateRoot(block Block) error { return verifyStateRoot(block, true) }
+// parent state and carries none. It writes the diagnostics below for any
+// block; block application dumps a mismatch only for an eligible producer's
+// block (verifyStateRoot with its own predicate).
+func VerifyStateRoot(block Block) error {
+	return verifyStateRoot(block, func() bool { return true })
+}
 
 // CheckParentStateRoot compares the live state for peer attribution without writing diagnostics.
-func CheckParentStateRoot(block Block) error { return verifyStateRoot(block, false) }
+func CheckParentStateRoot(block Block) error { return verifyStateRoot(block, nil) }
 
 // ParentStateMismatch carries the computed root for short-lived refusal accounting.
 type ParentStateMismatch struct {
@@ -70,7 +74,12 @@ func (e *ParentStateMismatch) Error() string {
 }
 func (e *ParentStateMismatch) Unwrap() error { return ErrStateRootMismatch }
 
-func verifyStateRoot(block Block, diagnostics bool) error {
+// verifyStateRoot compares block's StateRoot with our state. With
+// dumpMismatch nil it writes nothing; otherwise it writes the opt-in
+// pre-block dump and, on a mismatch, the mismatch dump when dumpMismatch()
+// holds (a local fault while asking: no dump). The answer never depends on
+// dumpMismatch.
+func verifyStateRoot(block Block, dumpMismatch func() bool) error {
 	if block.GetHeader().Height == 0 {
 		return nil
 	}
@@ -78,11 +87,12 @@ func verifyStateRoot(block Block, diagnostics bool) error {
 	if err != nil {
 		return err
 	}
-	if diagnostics {
+	if dumpMismatch != nil {
 		dumpStateIfAsked(block.GetHeader().Height, false)
 	}
 	if !bytes.Equal(ours.GetBytes(), block.GetHeader().StateRoot.GetBytes()) {
-		if diagnostics {
+		var dump bool
+		if dumpMismatch != nil && GuardLocalFault(func() { dump = dumpMismatch() }) == nil && dump {
 			dumpStateIfAsked(block.GetHeader().Height, true)
 		}
 		return &ParentStateMismatch{LocalRoot: ours, height: block.GetHeader().Height, declared: block.GetHeader().StateRoot}
@@ -92,7 +102,12 @@ func verifyStateRoot(block Block, diagnostics bool) error {
 
 // State dumps for diagnosing a state root mismatch. On a mismatch the state
 // the block was checked against is written to the log directory as
-// state-<height>-mismatch.txt (once per height); with QWID_STATE_DUMP_DIR set,
+// state-<height>-mismatch.txt - by block application only for a block whose
+// producer passes the operator and eligibility rules, and once, at a height
+// above every one this process dumped before, so no file is ever rewritten
+// (R2-NETWORK-02: a stake-less key cannot make the node write; after a
+// rewind a lower height is dumped again only after a restart); with
+// QWID_STATE_DUMP_DIR set,
 // the state before every verified block is written there as state-<height>.txt,
 // so a diverged node can be diffed against a healthy one at the same height.
 // The EVM part is the evmRoot and the slots and records changed since the
@@ -103,8 +118,8 @@ func verifyStateRoot(block Block, diagnostics bool) error {
 // lists differ even when their states agree; the lists are comparable only
 // between dumps with the same E.
 var (
-	lastMismatchHeight int64 = -1
-	dumpedMismatchMu   sync.Mutex
+	highestDumpedMismatch int64 = -1
+	dumpedMismatchMu      sync.Mutex
 )
 
 func dumpStateIfAsked(height int64, mismatch bool) {
@@ -112,8 +127,10 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	name := fmt.Sprintf("state-%d.txt", height)
 	if mismatch {
 		dumpedMismatchMu.Lock()
-		done := height == lastMismatchHeight
-		lastMismatchHeight = height
+		done := height <= highestDumpedMismatch
+		if !done {
+			highestDumpedMismatch = height
+		}
 		dumpedMismatchMu.Unlock()
 		if done {
 			return

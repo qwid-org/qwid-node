@@ -1593,15 +1593,20 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
 		return fmt.Errorf("%v: CheckBlockAndTransferFunds", err)
 	}
-	// S3-05: the block must be built on the state we hold - checked before
-	// anything is applied, so a divergence is caught here, one block after it
-	// happened, instead of never.
-	if err := VerifyStateRoot(*newBlock); err != nil {
-		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
-	}
 	// The parent's staking state, read once for every stake-dependent check
 	// of this block (stage 3E section 2, DELTA-06), before anything changes.
 	view := account.LiveView(newBlock.GetHeader().Height)
+	// S3-05: the block must be built on the state we hold - checked before
+	// anything is applied, so a divergence is caught here, one block after it
+	// happened, instead of never. A mismatch is dumped only for a producer
+	// that passes the operator and eligibility rules on that view
+	// (R2-NETWORK-02); the operator rule first, producerEligibilityRefusal
+	// relies on its delegated id.
+	if err := verifyStateRoot(*newBlock, func() bool {
+		return producerOperatorRefusal(*newBlock) == nil && producerEligibilityRefusal(*newBlock, view) == nil
+	}); err != nil {
+		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
+	}
 	// The attestations on that view - authenticated, A4, the counting set,
 	// the bonus and the pay (stage 3E section 1.5) - and the exact lottery
 	// with their bonus. CheckBaseBlock judged the lottery with the largest
