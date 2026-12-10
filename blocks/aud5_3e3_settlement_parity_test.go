@@ -208,7 +208,7 @@ func TestProducerSettlementEqualsValidator(t *testing.T) {
 	t.Cleanup(func() { common.MaxAttestationBudgetBytes = savedBudget })
 
 	view := account.LiveView(h)
-	sel := blocks.AuthorizedAttestations(view, stored, parent, h, 1)
+	sel := blocks.AuthorizedAttestations(view, stored, parent, h, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2)
 	want := make([]int, 0, 208)
 	for id := 2; id <= 209; id++ {
 		want = append(want, id)
@@ -324,7 +324,7 @@ func TestNonCountingAttestationBlockApplies(t *testing.T) {
 	withEligibleSpare(t, dual)
 	stakeFromOperator(t, c, dual, 5, 10*common.MinStakingForAttester)
 	atts := [][]byte{attestation(t, dual, 5, parent)}
-	if got := blocks.AuthorizedAttestations(account.LiveView(h), atts, parent, h, 1); len(got) != 0 {
+	if got := blocks.AuthorizedAttestations(account.LiveView(h), atts, parent, h, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 0 {
 		t.Fatal("the producer selected an attestation that does not count")
 	}
 	bl := candidate(t, c, parent, atts, blocks.NoAttestationSettlement(parent))

@@ -44,12 +44,12 @@ func TestCandidateDeclaresNextDifficulty(t *testing.T) {
 	if err := blocks.CheckLottery(bl, tip); err != nil {
 		t.Fatalf("the candidate's second does not win at its difficulty: %v", err)
 	}
+	savedTree := transactionsPool.GlobalMerkleTree
+	transactionsPool.InitPermanentTrie() // the checks build the block's tree
+	t.Cleanup(func() { transactionsPool.GlobalMerkleTree = savedTree })
 	if err := services.CheckOwnCandidate(bl, tip, nil, s); err != nil {
 		t.Fatalf("the own-candidate check refuses the candidate: %v", err)
 	}
-	savedTree := transactionsPool.GlobalMerkleTree
-	transactionsPool.InitPermanentTrie() // the check builds the block's tree
-	t.Cleanup(func() { transactionsPool.GlobalMerkleTree = savedTree })
 	tree, err := blocks.CheckBaseBlock(bl, tip, false)
 	if err != nil {
 		t.Fatalf("CheckBaseBlock refuses the candidate: %v", err)

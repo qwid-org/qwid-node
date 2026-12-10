@@ -209,7 +209,6 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 // The chosen reveal of an identity may still be left out by a later rule
 // (height window, say); that identity then waits for the next attempt.
 func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
-	kept := txs[:0]
 	held := newHeldBlockState()
 	room := map[int]int{heldEscrow: transactionsPool.PoolTxEscrow.FreeSlots(), heldMultiSig: transactionsPool.PoolTxMultiSign.FreeSlots()}
 	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
@@ -228,9 +227,16 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// does, the later one is dead and leaves the pool (KeyRegistrationDead,
 	// here and in the post-block cleanup), except the sender's own
 	// commitment registration with the key, which applies later as a
-	// commitment change.
+	// commitment change - unless it carries the partner's witness, which
+	// only an opening may (R4-KEYS-02): then it is dead too.
 	registering := map[[common.AddressLength]byte]common.Address{}
 	openedWith := map[[common.AddressLength]byte][common.AddressLength]byte{}
+	// What the kept transactions commit from each sender
+	// (transactionsPool.TxSpend: no credit for a release), against its
+	// balance at the tip (fix plan 01 C3, D6). The block check debits the
+	// same transactions and credits releases, so it accepts a candidate
+	// within this.
+	spent := map[[common.AddressLength]byte]int64{}
 	// The per-identity key limit as the block check counts it: keys held as
 	// of the parent plus the candidate's new keys of the sender.
 	newKeys := map[[common.AddressLength]byte]int{}
@@ -239,7 +245,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// candidate, kept pooled, marked nothing - and the others are judged.
 	heldBack := 0
 	var fault error
-	for _, tx := range txs {
+	// The chosen reveals are judged first, so a transaction of the same
+	// identity - a forger's transfer, a registration filling its key limit -
+	// is the one held back where both do not fit (fix plan 02); the candidate
+	// keeps the given order.
+	keep := make([]bool, len(txs))
+	for _, i := range revealsJudgedFirst(txs, reveals) {
+		tx := txs[i]
 		// A withdrawal's draw on the staker's rewards, once taken, is
 		// returned if the judge then holds the transaction back for a local
 		// fault (AUD5-3B-9, m-7): the draw would otherwise stay reserved and
@@ -264,6 +276,26 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				return
 			}
 			if !account.SenderKnown(tx.TxParam.Sender.ByteValue, tx.StakeReleaseID()) {
+				return
+			}
+			// A transaction its sender's balance no longer covers on its own
+			// (the balance fell after admission, P01-4) is refused by the
+			// block check: evict it. One that only does not fit beside the
+			// sender's other kept transactions waits pooled (review F9): a
+			// later cut of the candidate may drop those.
+			sender := tx.GetSenderAddress().ByteValue
+			txSpend, spendOK := transactionsPool.TxSpend(tx)
+			balance := account.GetAccount(sender, height-1).Balance
+			if !spendOK || txSpend > balance {
+				logger.GetLogger().Printf("dropping transaction %s from pool: fee+amount %d exceeds its sender's balance %d", tx.Hash.GetHex(), txSpend, balance)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// The block check refuses an approval carrying anything but its
+			// approval, whatever the state (P01-2): evict it.
+			if err := ApprovalShapeRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping approval %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
 			// A held transaction that does not pay for its slot is refused by every
@@ -332,6 +364,25 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			// A staking transaction the block check refuses on the tip is
+			// evicted (fix plan 01 C3): dust-left unstakes, stakes and locks
+			// below their minima, a lock naming no delegated account,
+			// withdrawals over the rewards, a pacing a landed operation set.
+			// Judged alone on the tip entry: a kept third-party lock into the
+			// same entry may still be cut after this filter (revealsFirst,
+			// fitCandidate). An own operation paced only by a fork rewind
+			// waits (review F8).
+			op, isOwnOp := ownStakeOp(tx)
+			if IsStakingTx(tx) {
+				if isOwnOp && pacedByRewind(tx, op, height) {
+					return
+				}
+				if err := stakingRefusalAtTip(tx, height); err != nil {
+					logger.GetLogger().Printf("dropping staking transaction %s from pool: %v", tx.Hash.GetHex(), err)
+					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+					return
+				}
+			}
 			if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal {
 				if !withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
 					return
@@ -350,10 +401,19 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			// One own staking operation per sender and delegated account (the
 			// block check refuses a second; pacing fails it when applied): a
-			// later one waits pooled. Held, it will still be refused by pacing
-			// in the next blocks, until the first one's pacing period ends.
-			op, isOwnOp := ownStakeOp(tx)
-			if isOwnOp && (ownStakeOps[op] || account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height) != nil) {
+			// later one waits pooled. The main pool holds one per position
+			// (fix plan 01 C2), so this guards a caller passing more.
+			if isOwnOp && ownStakeOps[op] {
+				return
+			}
+			// Held back pooled, before any mark below, when the sender's
+			// kept spend leaves too little (its spend is reserved where it
+			// joins the candidate).
+			if spent[sender]+txSpend > balance {
+				if drew {
+					withdrawn.undraw(sender, drewN, tx.TxData.Amount)
+					drew = false
+				}
 				return
 			}
 			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
@@ -367,11 +427,12 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			target, isCancellation := tx.CancellationTarget()
 			if !isCancellation {
+				spent[sender] += txSpend
 				if pool != heldNone {
 					held.note(tx, pool)
 					room[pool]--
 				}
-				kept = append(kept, tx)
+				keep[i] = true
 				return
 			}
 			_, err := validateEscrowCancellation(tx, height)
@@ -380,7 +441,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 					return
 				}
 				cancelled[target] = true
-				kept = append(kept, tx)
+				spent[sender] += txSpend
+				keep[i] = true
 				return
 			}
 			if errors.Is(err, ErrEscrowAlreadyMatured) {
@@ -405,7 +467,27 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 		}
 	}
 	noteProducerFilterFault(heldBack, "transaction(s)", fault)
+	kept := txs[:0]
+	for i, tx := range txs {
+		if keep[i] {
+			kept = append(kept, tx)
+		}
+	}
 	return withoutRevealsOfRegistrants(kept)
+}
+
+// revealsJudgedFirst is the order filterUnbuildable judges txs in: the chosen
+// reveals, then the rest, each in the given order.
+func revealsJudgedFirst(txs []transactionsDefinition.Transaction, reveals map[common.Hash]int64) []int {
+	order := make([]int, 0, len(txs))
+	for pass := 0; pass < 2; pass++ {
+		for i, tx := range txs {
+			if _, chosen := reveals[tx.Hash]; chosen == (pass == 0) {
+				order = append(order, i)
+			}
+		}
+	}
+	return order
 }
 
 // admitKeyRegistration reports whether tx may join the candidate under the
@@ -748,7 +830,67 @@ func (m blockLockCounts) reserve(tx transactionsDefinition.Transaction, height i
 // is the sender's own stake, unstake or lock - the operations Stake/Unstake
 // pace per staking entry. A lock paid into someone else's stake is not one
 // (StakeLockedFor is not paced).
+// Its set is StakePosition's 1..255 (fix plan 01 C2).
 func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool) {
+	n, ok := tx.StakePosition()
+	if !ok || n > 255 {
+		return senderAndDelegated{}, false
+	}
+	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
+}
+
+// ApprovalShapeRefusal is the block check's shape rule for a transaction
+// naming a multisig main transaction (P01-2): it carries no positive amount,
+// no OptData, no lock and no signer count. Pool admission and the producer
+// filter call it too (fix plan 01 C3).
+func ApprovalShapeRefusal(tx transactionsDefinition.Transaction) error {
+	if bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
+		return nil
+	}
+	if tx.TxData.Amount > 0 || len(tx.TxData.OptData) > 0 || tx.TxData.LockedAmount > 0 || tx.TxData.MultiSignNumber > 0 {
+		return fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
+	}
+	return nil
+}
+
+// pacedByRewind: tx, an own stake operation, is paced at height while no
+// operation of its position landed above our tip when tx entered the pool
+// (review F8). Admission refused a paced operation, so the tip has fallen
+// since (a fork rewind) and the pacing lapses within
+// MinNumberOfBlocksInStake blocks: the filter holds tx back. An operation
+// of the position that landed above that tip makes tx stale: it is judged
+// and evicted. A tx the main pool does not hold on its position is taken
+// as admitted at its own stamp less one (a wallet stamps at most the
+// height after its node's tip).
+func pacedByRewind(tx transactionsDefinition.Transaction, op senderAndDelegated, height int64) bool {
+	last := account.GetStakingEntry(op.n, op.sender).LastStakeHeight
+	if height >= last+common.MinNumberOfBlocksInStake {
+		return false
+	}
+	tip, ok := transactionsPool.PoolsTx.StakePositionTip(tx)
+	if !ok {
+		tip = tx.GetHeight() - 1
+	}
+	return last <= tip
+}
+
+// IsStakingTx: tx is a transaction the block check judges with
+// StakingRefusal - a lock, or one to a delegated account or its reward
+// account (1..511). A lock naming an account outside 1..255 is one too:
+// StakingRefusal refuses it, as the check does.
+func IsStakingTx(tx transactionsDefinition.Transaction) bool {
+	if tx.GetLockedAmount() > 0 {
+		return true
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+	return err == nil && n < 512
+}
+
+// stakingEntryOf is the staking entry the block check reads for tx's staked
+// balance: the recipient's for a lock paid into someone else's stake, the
+// sender's otherwise; none (staked 0) for a reward withdrawal or a lock
+// naming no delegated account 1..255.
+func stakingEntryOf(tx transactionsDefinition.Transaction) (senderAndDelegated, bool) {
 	var n int
 	var err error
 	if tx.GetLockedAmount() > 0 {
@@ -756,20 +898,47 @@ func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool
 	} else {
 		n, err = account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
 	}
-	if err != nil || n <= 0 || n >= 256 || isThirdPartyLock(tx) {
+	if err != nil || n < 1 || n > 255 {
 		return senderAndDelegated{}, false
 	}
-	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
+	entry := senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}
+	if isThirdPartyLock(tx) {
+		entry.sender = tx.TxData.Recipient.ByteValue
+	}
+	return entry, true
+}
+
+// stakingRefusalAtTip is StakingRefusal for tx alone in a block at height on
+// the tip: the entry's stake and the sender's balance as the tip leaves
+// them. Pool admission and the producer filter judge with it (fix plan 01
+// C1, C3); the block check, which also counts the block's earlier
+// transactions, accepts every transaction it accepts in any block where
+// that entry changes only by third-party locks (each at least
+// MinStakingUser, so a balance it allows stays allowed) and the sender's
+// balance only by credits. It raises the registry fault: call it under
+// GuardLocalFault.
+func stakingRefusalAtTip(tx transactionsDefinition.Transaction, height int64) error {
+	staked := int64(0)
+	if entry, ok := stakingEntryOf(tx); ok {
+		staked = account.GetStakingEntry(entry.n, entry.sender).Stake
+	}
+	balance := account.GetAccount(tx.GetSenderAddress().ByteValue, height-1).Balance
+	return StakingRefusal(tx, staked, balance, height)
 }
 
 // PoolStateRefusal checks height-dependent execution conditions before a
 // verified transaction reserves main-pool space. They may change next block.
+// A staking transaction must pass the block check's own rule on the tip
+// (stakingRefusalAtTip, fix plan 01 C1): the pacing of an own stake change,
+// the minima, the rewards a withdrawal draws on - what admission judged
+// before, plus every other refusal of the check, which a transaction pooled
+// here used to meet only in a candidate. It raises the registry fault: call
+// it under GuardLocalFault (admitToPool does).
 func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error {
-	if op, ok := ownStakeOp(tx); ok {
-		return account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height)
-	}
-	if n, ok := isRewardWithdrawal(tx); ok && !(rewardWithdrawals{}).draw(tx.TxParam.Sender.ByteValue, n, tx.TxData.Amount) {
-		return fmt.Errorf("reward withdrawal exceeds available rewards")
+	if IsStakingTx(tx) {
+		if err := stakingRefusalAtTip(tx, height); err != nil {
+			return err
+		}
 	}
 	if _, ok := tx.CancellationTarget(); ok {
 		_, err := validateEscrowCancellation(tx, height)
@@ -789,13 +958,10 @@ func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error
 type rewardWithdrawals map[senderAndDelegated]int64
 
 // isRewardWithdrawal reports the delegated account (256..511) a reward
-// withdrawal draws from.
+// withdrawal draws from: StakePosition's 256..511 (fix plan 01 C2).
 func isRewardWithdrawal(tx transactionsDefinition.Transaction) (int, bool) {
-	if tx.GetLockedAmount() > 0 || tx.TxData.Amount >= 0 {
-		return 0, false
-	}
-	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
-	if err != nil || n < 256 || n >= 512 {
+	n, ok := tx.StakePosition()
+	if !ok || n < 256 {
 		return 0, false
 	}
 	return n, true
@@ -845,12 +1011,31 @@ var afterWithdrawalDrawHookForTest func(tx transactionsDefinition.Transaction)
 // else's stake - after the block's earlier transactions (0 for a reward
 // withdrawal), and balance is the sender's running balance after them.
 // fee+amount must fit balance: a release (negative amount) pays its fee out
-// of what it releases, as application does in one step.
+// of what it releases, as application does in one step. It is StakingRefusal
+// at the block's height, the refusal logged.
 func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64, balance int64, block Block) bool {
+	if err := StakingRefusal(tx, staked, balance, block.GetHeader().Height); err != nil {
+		logger.GetLogger().Println(err, ": CheckStakingTransaction")
+		return false
+	}
+	return true
+}
+
+// StakingRefusal is the block check's staking rule (fix plan 01 C1): why
+// the block at height may not carry tx, with staked and balance as
+// CheckStakingTransaction takes them, or nil. Pool admission and the
+// producer filter call it too, so the three layers refuse alike. It logs
+// nothing (admission calls it at gossip rate). The operator-key read raises
+// the registry fault (transactionsDefinition.RaiseRegistryFault): call it
+// under GuardLocalFault.
+//
+// The body is CheckStakingTransaction's at 731543a, moved unchanged - the
+// same reads in the same order, each refusal returning its former log text
+// (TestStakingRefusalMatchesFrozenCheck compares it with a frozen copy).
+func StakingRefusal(tx transactionsDefinition.Transaction, staked int64, balance int64, height int64) error {
 	fee, err := tx.CalcFee()
 	if err != nil {
-		logger.GetLogger().Println("invalid fee: CheckStakingTransaction:", err)
-		return false
+		return fmt.Errorf("invalid fee: %w", err)
 	}
 	amount := tx.TxData.Amount
 	address := tx.GetSenderAddress()
@@ -862,42 +1047,36 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 	// operator from bootstrapping into operational status.
 	total, ok := common.AddInt64Checked(fee, amount)
 	if !ok || total == math.MinInt64 {
-		logger.GetLogger().Println("fee+amount overflows: CheckStakingTransaction")
-		return false
+		return fmt.Errorf("fee+amount overflows")
 	}
 	// CheckBlockTransfers repeats this check for every transaction on the
 	// same running balance; it stays here so this function judges a staking
 	// transaction completely on its own.
 	if left, ok := common.AddInt64Checked(balance, -total); !ok || left < 0 {
-		logger.GetLogger().Println("not enough funds on account to cover fee and amount: CheckStakingTransaction")
-		return false
+		return fmt.Errorf("not enough funds on account to cover fee and amount")
 	}
 	addressRecipient := tx.TxData.Recipient
 	var n int
 	if tx.GetLockedAmount() > 0 {
 		n, err = account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
 		if n <= 0 || n >= 256 || err != nil {
-			fmt.Println("DelegatedAccountForLocking must be a delegated account less than 256: CheckStakingTransaction")
-			return false
+			return fmt.Errorf("DelegatedAccountForLocking must be a delegated account less than 256")
 		}
 	} else {
 		n, err = account.IntDelegatedAccountFromAddress(addressRecipient)
 	}
 	if !account.SenderKnown(address.ByteValue, tx.StakeReleaseID()) {
-		logger.GetLogger().Println("no account found in check staking transaction: CheckStakingTransaction")
-		return false
+		return fmt.Errorf("no account found in check staking transaction")
 	}
 	if n > 0 && n < 256 {
 		if err := LockRefusal(tx); err != nil {
-			logger.GetLogger().Println(err, ": CheckStakingTransaction")
-			return false
+			return err
 		}
 		// The owner's own stake and unstake obey the rules Stake and Unstake
 		// apply - pacing, locks - here already (F-TX-04).
 		if !isThirdPartyLock(tx) {
-			if err := account.StakeChangeRefusal(address.ByteValue, n, amount, block.GetHeader().Height); err != nil {
-				logger.GetLogger().Println(err, ": CheckStakingTransaction")
-				return false
+			if err := account.StakeChangeRefusal(address.ByteValue, n, amount, height); err != nil {
+				return err
 			}
 		}
 		// If the sender intends to be an operator, verify both pubkeys are registered
@@ -907,32 +1086,27 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 		// between), and the check used to be skipped altogether while syncing.
 		// A failed read is a local fault, never a refusal (AUD5-3A-2).
 		if operational && amount > 0 {
-			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1)
+			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), height-1)
 			transactionsDefinition.RaiseRegistryFault(kerr)
 			if kerr != nil || !has {
-				logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: CheckStakingTransaction")
-				return false
+				return fmt.Errorf("operator must have both primary and secondary pubkeys registered")
 			}
 		}
 		if tx.GetLockedAmount() > 0 {
 
 			if amount <= 0 {
-				logger.GetLogger().Println("when locking no withdrawals allows: CheckStakingTransaction")
-				return false
+				return fmt.Errorf("when locking no withdrawals allows")
 			}
 
 			if amount < common.MinStakingUser && amount > 0 {
-				logger.GetLogger().Println("staking amount has to be larger than ", common.MinStakingUser, ": CheckStakingTransaction")
-				return false
+				return fmt.Errorf("staking amount has to be larger than %d", common.MinStakingUser)
 			}
 			if tx.GetLockedAmount() > amount {
-				logger.GetLogger().Println("locked amount has to be less or equal than ", amount, ": CheckStakingTransaction")
-				return false
+				return fmt.Errorf("locked amount has to be less or equal than %d", amount)
 			}
 			// The schedule rule the apply pass applies (stage 2C).
 			if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
-				logger.GetLogger().Println(err, ": CheckStakingTransaction")
-				return false
+				return err
 			}
 
 		} else {
@@ -946,13 +1120,11 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 			minStake := MinOwnStake(operational)
 			minBalance := MinOwnStake(operational || accStaking.Operational)
 			if amount < minStake && amount > 0 {
-				logger.GetLogger().Println("staking amount has to be larger than ", minStake, ": CheckStakingTransaction")
-				return false
+				return fmt.Errorf("staking amount has to be larger than %d", minStake)
 			}
 			left, ok := common.AddInt64Checked(staked, amount)
 			if !ok || (left < minBalance && left != 0) {
-				logger.GetLogger().Println("not enough staked balance. Staking has to be larger than ", minBalance, ": CheckStakingTransaction")
-				return false
+				return fmt.Errorf("not enough staked balance. Staking has to be larger than %d: unstake everything or leave at least that much", minBalance)
 			}
 		}
 	}
@@ -963,15 +1135,13 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 		// and a positive one was applied without even charging its fee
 		// (F-TX-02, F-TX-04).
 		if amount >= 0 {
-			logger.GetLogger().Println("a transaction to a reward account must withdraw (negative amount): CheckStakingTransaction")
-			return false
+			return fmt.Errorf("a transaction to a reward account must withdraw (negative amount)")
 		}
 		if rewards+amount < 0 {
-			logger.GetLogger().Println("not enough rewards balance. Rewards has to be larger than ", 0, ": CheckStakingTransaction")
-			return false
+			return fmt.Errorf("not enough rewards balance. Rewards has to be larger than 0")
 		}
 	}
-	return true
+	return nil
 }
 
 // ProcessMultiSignAndEscrow applies the escrow/multisig settings tx carries

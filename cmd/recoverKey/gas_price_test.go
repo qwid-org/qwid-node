@@ -13,12 +13,12 @@ func TestRevealGasPriceFlag(t *testing.T) {
 		t.Fatalf("default reveal gas price %d, want 100", common.RecoveryRevealGasPrice)
 	}
 	for _, p := range []int64{1, common.RecoveryRevealGasPrice, common.MaxGasPrice} {
-		if err := checkGasPrice(p); err != nil {
+		if err := checkGasPrice("-gas-price", p); err != nil {
 			t.Fatalf("gas price %d refused: %v", p, err)
 		}
 	}
 	for _, p := range []int64{0, -1, common.MaxGasPrice + 1} {
-		if checkGasPrice(p) == nil {
+		if checkGasPrice("-gas-price", p) == nil {
 			t.Fatalf("gas price %d accepted", p)
 		}
 	}

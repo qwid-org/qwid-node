@@ -44,13 +44,16 @@ const (
 	RecoverySecretLength              = 32
 	RecoveryBindOptDataLength         = AddressLength + 32 + 32
 	RecoveryRevealOptDataLength       = RecoverySecretLength + AddressLength
-	// RecoveryRevealGasPrice is the gas price the recovery tools send a reveal
-	// at by default (audit 2026-12-05 KEYS-12). Producers place usable reveals
-	// first whatever they pay; the price matters at producers that do not.
+	// RecoveryRevealGasPrice is the gas price the recovery tools start a reveal
+	// at (audit 2026-12-05 KEYS-12); they re-sign it at a higher price while
+	// it waits (fix plan 02). Producers place usable reveals first whatever
+	// they pay; the price matters at producers that do not, and for a reveal
+	// the pool does not protect.
 	RecoveryRevealGasPrice int64 = 100
 	// MaxProtectedReveals bounds the pooled recovery reveals exempt from
 	// eviction by price - the oldest binds, one reveal per identity (KEYS-12).
-	// Other eligible reveals retry as places open.
+	// Other eligible reveals are pooled as priced entries and take a place
+	// when one frees (fix plan 02).
 	MaxProtectedReveals = 1000
 )
 

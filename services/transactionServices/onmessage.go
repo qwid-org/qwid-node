@@ -131,7 +131,6 @@ func OnMessage(addr [4]byte, m []byte) {
 		// (R4-NETWORK-02).
 		src := verifyBudgetSource(addr)
 		deferredIntrinsic := deferredChargeDue(src)
-		belowMinStaking := 0
 		unpayable := 0
 		unverifiable := 0
 		poolFull := 0
@@ -163,8 +162,6 @@ func OnMessage(addr [4]byte, m []byte) {
 			switch res {
 			case refusedHeight, refusedUnpayable:
 				unpayable++ // counted together, as before the refactor
-			case refusedBelowMinStaking:
-				belowMinStaking++
 			case refusedSignature:
 				unverifiable++
 				if !intrinsic && intrinsicChecks < maxIntrinsicChecksPerFrame {
@@ -207,9 +204,6 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		if total := noteUnverifiableDropped(unverifiable); total > 0 {
 			logger.GetLogger().Printf("rejected %d gossiped transaction(s) over the last ~%s: signature does not verify or the sender may not send it (Verify)", total, unpayableLogPeriod)
-		}
-		if belowMinStaking > 0 {
-			logger.GetLogger().Printf("rejected %d transfer(s) to a delegated account below the minimum staking amount", belowMinStaking)
 		}
 		if total := noteUnpayableDropped(unpayable); total > 0 {
 			logger.GetLogger().Printf("rejected %d transaction(s) at admission over the last ~%s: sender has insufficient funds (fee+amount)", total, unpayableLogPeriod)
@@ -723,7 +717,6 @@ const (
 	admitted admission = iota
 	alreadyKnown
 	refusedHeight
-	refusedBelowMinStaking
 	refusedUnpayable
 	refusedStore
 	refusedHeld
@@ -734,7 +727,6 @@ const (
 	refusedDexToken
 	refusedRevealSuperseded
 	refusedRevealCapacity
-	refusedRevealQueueFull
 	refusedLocalFault
 	// refusedVerifyBudget: the gossip source spent its verification
 	// budget (LEDGER-08, AUD5-3A-10); nothing was verified or charged.
@@ -750,9 +742,9 @@ var poolAdmitsPriority = func(priority int64) bool {
 
 // poolAdmits is the full-pool guard for t: its price outbids the cheapest
 // entry not protected, or it is a recovery reveal the pool would keep - one
-// replacing its identity's reveal with an older bind, or one among the
-// oldest-bind reveals protected from eviction by price (audit 2026-12-05
-// KEYS-12, transactionsPool.AdmitsReveal). A reveal passing the guard of a
+// replacing its identity's worse reveal, or one among the oldest-bind
+// reveals protected from eviction by price (audit 2026-12-05 KEYS-12, fix
+// plan 02; transactionsPool.AdmitsReveal). A reveal passing the guard of a
 // full pool costs Verify only its state checks unless a matured bind with its
 // exact payload exists - a bind paid for and RecoveryBindDelayBlocks old.
 func poolAdmits(t transactionsDefinition.Transaction) bool {
@@ -796,8 +788,6 @@ func (a admission) String() string {
 	switch a {
 	case refusedHeight:
 		return "transaction height is outside the admission window (stamp it with the node's current height)"
-	case refusedBelowMinStaking:
-		return "transfer to a delegated account below the minimum staking amount"
 	case refusedUnpayable:
 		return "sender has insufficient funds (fee+amount, including its transactions already pooled)"
 	case refusedPoolFull:
@@ -805,7 +795,11 @@ func (a admission) String() string {
 	case refusedSignature:
 		return "transaction does not verify: bad signature or hash, a key not registered, or a transaction the sender may not send yet (the node log names the reason)"
 	case refusedState:
-		return "the current chain state does not allow this stake change, reward withdrawal, cancellation or deployment"
+		return fmt.Sprintf("the current chain state does not allow this stake change, lock, reward withdrawal, cancellation or deployment "+
+			"(minimum stake %d base units, %d for an operator; an unstake leaves nothing or at least that minimum; "+
+			"minimum lock %d; a withdrawal at most the rewards; one own operation per staking position is pooled - "+
+			"send the next one after it is included; the node log names the rule)",
+			blocks.MinOwnStake(false), blocks.MinOwnStake(true), common.MinStakingUser)
 	case refusedLock:
 		return "escrow and multisig accounts cannot create locked stakes"
 	case refusedHeld:
@@ -816,10 +810,8 @@ func (a admission) String() string {
 		return "the node could not read its own state to check the transaction; try again later"
 	case refusedRevealCapacity:
 		return transactionsDefinition.ErrRevealKeyLimit.Error()
-	case refusedRevealQueueFull:
-		return transactionsPool.ErrRevealQueueFull.Error()
 	case refusedRevealSuperseded:
-		return "a recovery reveal of this identity whose bind is older is already pooled"
+		return "a preferred recovery reveal of this identity is already pooled (an older bind, or the same bind paying more or signed later)"
 	case refusedStore:
 		return "the node could not store the transaction"
 	case refusedVerifyBudget:
@@ -874,15 +866,13 @@ func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) 
 	// (count >= capacity) takes only a transaction that outbids its cheapest
 	// entry, or a recovery reveal while a priced entry is left (KEYS-12). One already pooled or confirmed answers "already known", as
 	// below.
-	// One reveal per identity in the pool (KEYS-12): the oldest bind stays.
+	// One reveal per identity in the pool (KEYS-12): the preferred one stays.
 	reason := admitted
 	if t.IsRecoveryReveal() {
 		switch transactionsPool.PoolsTx.RevealAdmission(t) {
 		case nil:
 		case transactionsPool.ErrRevealSuperseded:
 			reason = refusedRevealSuperseded
-		case transactionsPool.ErrRevealQueueFull:
-			reason = refusedRevealQueueFull
 		case transactionsDefinition.ErrRevealKeyLimit:
 			reason = refusedRevealCapacity
 		default:
@@ -926,14 +916,6 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
 		return alreadyKnown
 	}
-	// Reject non-staking transactions to delegated accounts.
-	if n, err := account.IntDelegatedAccountFromAddress(t.TxData.Recipient); err == nil && n > 0 && n < 256 {
-		// The block rule's minimum (blocks.MinOwnStake): with attestations on,
-		// an operator stake needs only MinStakingForAttester.
-		if t.TxData.Amount > 0 && t.TxData.Amount < blocks.MinOwnStake(len(t.TxData.OptData) > 0) && t.GetLockedAmount() == 0 {
-			return refusedBelowMinStaking
-		}
-	}
 	// DDoS defense: reject an unpayable transaction at pool ADMISSION so a
 	// flood of insufficient-funds txs from one address can never fill the pool
 	// and starve good transactions. CUMULATIVE affordability: the sender's
@@ -951,8 +933,19 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if !costOK || !account.SenderKnown(senderAddr.ByteValue, t.StakeReleaseID()) {
 		return refusedUnpayable
 	}
-	if total, ok := common.AddInt64Checked(transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes()), cost); !ok || total > sacc.Balance {
+	// A reveal replaces its identity's pooled one: that one's spend is not
+	// counted (fix plan 02, R4-KEYS-01).
+	pending := transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes())
+	if t.IsRecoveryReveal() {
+		pending = transactionsPool.PoolsTx.PendingSpendReplacingReveal(t)
+	}
+	if total, ok := common.AddInt64Checked(pending, cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
+	}
+	// The block check's shape rule for an approval (P01-2, fix plan 01 C3).
+	if err := blocks.ApprovalShapeRefusal(t); err != nil {
+		logger.GetLogger().Println("pool admission:", err)
+		return refusedHeld
 	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
 	// holds nothing a block must refuse.
@@ -963,8 +956,15 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		logger.Limited().Println("pool admission:", err)
 		return refusedHeld
 	}
+	// A staking transaction passes the block check's staking rule on the tip
+	// (blocks.StakingRefusal, fix plan 01 C1) - the minima of a stake, a lock
+	// and the balance an unstake leaves among them, which a check here of its
+	// own used to judge as refusedBelowMinStaking.
 	if err := blocks.PoolStateRefusal(t, common.GetHeight()+1); err != nil {
 		logger.Limited().Println("pool admission:", err)
+		if errors.Is(err, blocks.ErrLockFromRestrictedAccount) {
+			return refusedLock
+		}
 		return refusedState
 	}
 	if err := blocks.LockRefusal(t); err != nil {
@@ -988,6 +988,13 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if !added {
 		if t.IsApproval() && transactionsPool.PoolsTx.HasApproval(t.TxParam.MultiSignTx, t.TxParam.Sender) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
 			return refusedHeld
+		}
+		// The pool holds another transaction on this staking position (fix
+		// plan 01 C2): not charged, the sender sends this one after that
+		// one is included.
+		if n, ok := t.StakePosition(); ok && transactionsPool.PoolsTx.HasStakePosition(senderAddr, n) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
+			logger.GetLogger().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
+			return refusedState
 		}
 		return alreadyKnown
 	}

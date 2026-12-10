@@ -26,6 +26,9 @@ func cancellationFixture(t *testing.T, targetHeight, delay int64) (transactionsD
 
 	var owner common.Address
 	owner.ByteValue[0] = 1
+	// Not the address of reward account 256 (01 00 ... 00), which the block
+	// check and, since fix plan 01 C3, the producer filter judge as staking.
+	owner.ByteValue[19] = 0x77
 	account.SetAccountForTest(account.Account{
 		Address:          owner.ByteValue,
 		Balance:          1_000_000,
@@ -111,9 +114,14 @@ func TestFilterUnbuildableKeepsUnknownTargetInPool(t *testing.T) {
 // Ordinary transactions must pass through untouched.
 func TestFilterUnbuildableIgnoresNonCancellations(t *testing.T) {
 	_, owner := cancellationFixture(t, 100, 20)
+	// From a plain account: the owner's escrow would hold a transfer
+	// (it then owes the hold fee).
+	var payer common.Address
+	payer.ByteValue[19] = 0x78
+	account.SetAccountForTest(account.Account{Address: payer.ByteValue, Balance: 1_000_000})
 
 	plain := transactionsDefinition.Transaction{
-		TxParam: transactionsDefinition.TxParam{Sender: owner},
+		TxParam: transactionsDefinition.TxParam{Sender: payer},
 		TxData:  transactionsDefinition.TxData{Recipient: owner, Amount: 5},
 	}
 

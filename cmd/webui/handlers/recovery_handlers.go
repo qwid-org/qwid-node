@@ -5,12 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"sync"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/recoveryplan"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -105,49 +105,72 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["bindData"] = hex.EncodeToString(p.BindData)
 	resp["bind"] = bindOnChain(wl, p.BindKey)
+	gas := (&transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: common.RecoveryRevealAddress,
+		OptData: p.RevealOptData(), Pubkey: p.NewKey}}).GasUsageEstimate()
+	resp["fundingAdvice"] = recoveryplan.FundingAdvice(wl.MainAddress, gas, common.RecoveryRevealGasPrice, common.MaxGasPrice)
 	jsonResponse(w, resp)
 }
 
-// recoveryGasPrice: a bind goes at a random low gas price, a reveal at
+// recoveryGasPrice: a bind goes at the wallets' default gas price
+// (keyactions.GasPrice, G7), a reveal starts at
 // common.RecoveryRevealGasPrice (audit 2026-12-05 KEYS-12), so a producer
 // that orders by price alone does not leave it behind cheap traffic.
 func recoveryGasPrice(recipient common.Address) int64 {
 	if bytes.Equal(recipient.GetBytes(), common.RecoveryRevealAddress.GetBytes()) {
 		return common.RecoveryRevealGasPrice
 	}
-	return int64(rand.Intn(0x0000000f)) + 1
+	p, _ := keyactions.GasPrice("")
+	return p
+}
+
+// signedRecoveryTx signs a recovery transaction at price for height with
+// signer's key in slot primary and returns it with its TRAN body.
+func signedRecoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool, price, height int64) (transactionsDefinition.Transaction, []byte, error) {
+	tx := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: signer.MainAddress,
+			SendingTime: common.GetCurrentTimeStampInSecond(), Nonce: common.RandomNonce()},
+		TxData:   transactionsDefinition.TxData{Recipient: recipient, OptData: opt, Pubkey: pk},
+		Height:   height,
+		GasPrice: price,
+	}
+	tx.GasUsage = tx.GasUsageEstimate()
+	if err := tx.CalcHashAndSet(); err != nil {
+		return tx, nil, err
+	}
+	if err := tx.SignTx(signer, primary); err != nil {
+		return tx, nil, err
+	}
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		return tx, nil, err
+	}
+	return tx, msg.GetBytes(), nil
 }
 
 // recoveryTx builds, signs with signer's key in slot primary and submits a
-// recovery transaction.
+// recovery transaction. A reveal (bind set) is handed to activeRecovery,
+// which sends it and signs it again at a higher price while it waits (fix
+// plan 02) - for as long as this session holds the wallet: logout, idle
+// expiry or another session clears it (clearRecoverySubmission).
 func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool, bind *[32]byte) (string, error) {
 	h, err := chainHeight(signer)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the chain height: %v", err)
 	}
-	tx := transactionsDefinition.Transaction{
-		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: signer.MainAddress,
-			SendingTime: common.GetCurrentTimeStampInSecond(), Nonce: common.RandomNonce()},
-		TxData:   transactionsDefinition.TxData{Recipient: recipient, OptData: opt, Pubkey: pk},
-		Height:   h,
-		GasPrice: recoveryGasPrice(recipient),
-	}
-	tx.GasUsage = tx.GasUsageEstimate()
-	if err := tx.CalcHashAndSet(); err != nil {
-		return "", err
-	}
-	if err := tx.SignTx(signer, primary); err != nil {
-		return "", err
-	}
-	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	tx, msg, err := signedRecoveryTx(signer, recipient, opt, pk, primary, recoveryGasPrice(recipient), h)
 	if err != nil {
 		return "", err
 	}
 	if bind != nil {
-		activeRecovery.submission = recoveryplan.Submission{Identity: signer.MainAddress, Key: pk.Address, Primary: primary, Bind: *bind, Height: h, Hash: tx.Hash.GetHex(), Message: msg.GetBytes()}
+		activeRecovery.submission = recoveryplan.Submission{Identity: signer.MainAddress, Key: pk.Address, Primary: primary, Bind: *bind,
+			Height: h, Hash: tx.Hash.GetHex(), Message: msg, Price: tx.GasPrice, GasUsage: tx.GasUsage, MaxPrice: common.MaxGasPrice,
+			Resign: func(price, height int64) (string, []byte, error) {
+				t, m, err := signedRecoveryTx(signer, recipient, opt, pk, primary, price, height)
+				return t.Hash.GetHex(), m, err
+			}}
 		return tx.Hash.GetHex(), nil
 	}
-	if err := clientrpc.SubmitTransaction(SignMessage(signer, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+	if err := clientrpc.SubmitTransaction(SignMessage(signer, append([]byte("TRAN"), msg...))); err != nil {
 		return "", err
 	}
 	return tx.Hash.GetHex(), nil
@@ -281,8 +304,8 @@ func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	hash = s.Hash
 	pending, status, err := s.Poll(wl)
+	hash = s.Hash // the body Poll signed again, if it did: the page polls with it next
 	if !pending {
 		clear(s.Message)
 		*s = recoveryplan.Submission{}

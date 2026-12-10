@@ -50,7 +50,9 @@ func TestCandidateTakesRevealsBeforePricedTransactions(t *testing.T) {
 	reveal.GasUsage = reveal.MinGasUsage()              // what the tools declare
 	signIn(t, &reveal, f.newKey, true)
 	freshMainPool(t)
-	account.SetBalance(testAddress(0xA0).ByteValue, 1_000_000_000)
+	// Funds for all twenty: the producer filter evicts a transfer its sender
+	// cannot pay (fix plan 01 C3, D6), which would leave nothing to skip.
+	account.SetBalance(testAddress(0xA0).ByteValue, 100_000_000_000)
 
 	// Better-paying transfers that alone fill the block's gas budget, best
 	// first, as the pool serves them; the reveal comes last.
@@ -217,7 +219,9 @@ func TestRevealLaneGasShare(t *testing.T) {
 	heavy.GasUsage = common.MaxGasUsage // a reveal runs no EVM
 	signIn(t, &heavy, f.newKey, true)
 	freshMainPool(t)
-	account.SetBalance(testAddress(0xA0).ByteValue, 1_000_000_000)
+	// Funds for all twelve: the producer filter evicts a transfer its
+	// sender cannot pay (fix plan 01 C3, D6).
+	account.SetBalance(testAddress(0xA0).ByteValue, 100_000_000_000)
 	big := common.MaxGasUsagePerBlock / 12
 	var txs []transactionsDefinition.Transaction
 	for i := 0; i < 12; i++ {
@@ -281,7 +285,7 @@ func TestProtectedRevealsAreLaneEligible(t *testing.T) {
 	binds := map[common.Hash]int64{}
 	saved := transactionsPool.RevealBindHeightOf
 	t.Cleanup(func() { transactionsPool.RevealBindHeightOf = saved })
-	transactionsPool.RevealBindHeightOf = func(tx transactionsDefinition.Transaction) (int64, error) {
+	transactionsPool.RevealBindHeightOf = func(tx transactionsDefinition.Transaction, _ int64) (int64, error) {
 		return binds[tx.Hash], nil
 	}
 	pool := transactionsPool.NewTransactionPool(40, 0) // protects 20
