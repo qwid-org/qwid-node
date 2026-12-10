@@ -489,8 +489,10 @@ func TestUnverifiedBatchBodiesDoNotRenew(t *testing.T) {
 	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
 	assertBehindAndSyncing(t, "after the verified batch", true)
 
-	forger := newH2Key(t) // registered, not staked
-	fake, fakeBodies := bodyBatch(t, forger, chain[60], 2, 0x41)
+	// The producer's h+1 header that does not link (another difficulty):
+	// fetched as the fallback, not verified.
+	fakeBodies := []transactionsDefinition.Transaction{n01Body(t, 0x41)}
+	fake := []blocks.Block{fallbackOnlyBlock(t, k, chain[60], []common.Hash{fakeBodies[0].Hash})}
 	other := [4]byte{203, 0, 113, 214}
 	forgetHeaderRequests(other)
 	t.Cleanup(func() { forgetHeaderRequests(other) })

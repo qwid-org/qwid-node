@@ -32,15 +32,12 @@ func pendingMissing(t *testing.T, want int, why string) {
 }
 
 func TestIneligibleHeaderAboveTipPlusOneRequestsNoBodies(t *testing.T) {
-	chain := withChainAt30(t)
-	withPubKeyTrie(t)
-	withFreshMissingTx(t)
-	transactionServices.ClearExpectedTxBodies()
-	first := signedForkBlockWithTxs(t, 31, chain[30], bogusHashes(3, 0xB1))
-	second := signedForkBlockWithTxs(t, 32, first, bogusHashes(3, 0xB2)) // signed, not eligible
-	recordHeaderRequest(requestedPeer, 30, 40)
+	chain, k, _ := withBodyFetch(t)
+	first := fallbackOnlyBlock(t, k, chain[60], bogusHashes(3, 0xB1))
+	second := signedForkBlockWithTxs(t, 62, first, bogusHashes(3, 0xB2)) // signed, not eligible
+	recordHeaderRequest(requestedPeer, 60, 70)
 
-	OnMessage(requestedPeer, shMessage([]int64{31, 32}, []blocks.Block{first, second}))
+	OnMessage(requestedPeer, shMessage([]int64{61, 62}, []blocks.Block{first, second}))
 
 	pendingMissing(t, 3, "a signed, ineligible header above h+1")
 }
@@ -240,7 +237,7 @@ func TestFallbackFloodDoesNotStallHonestRequests(t *testing.T) {
 	}
 	n := int(common.MaxTransactionsPerBlock)
 	for round := 0; round <= int(common.NumberOfHashesInBucket); round++ {
-		fake := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(n, byte(0x10+round)))
+		fake := fallbackOnlyBlock(t, k, chain[60], bogusHashes(n, byte(0x10+round)))
 		recordHeaderRequest(attacker, 60, 70)
 		OnMessage(attacker, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], fake}))
 	}
@@ -251,7 +248,7 @@ func TestFallbackFloodDoesNotStallHonestRequests(t *testing.T) {
 		t.Error("an early different header replaced the attacker's slot")
 	}
 
-	signedOnly := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(2, 0xE1))
+	signedOnly := fallbackOnlyBlock(t, k, chain[60], bogusHashes(2, 0xE1))
 	recordHeaderRequest(honest, 60, 70)
 	OnMessage(honest, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], signedOnly}))
 	if !transactionServices.BodyExpected(signedOnly.TransactionsHashes[0].GetBytes()) {
@@ -290,9 +287,7 @@ func TestMalformedHashListChargesThePeer(t *testing.T) {
 // Fix round 1, item 5: a batch with nothing missing clears only the
 // bookkeeping of the hashes it lists, not the expectations of other batches.
 func TestCompleteBatchClearsOnlyItsOwnBookkeeping(t *testing.T) {
-	chain := withChainAt30(t)
-	withPubKeyTrie(t)
-	withFreshMissingTx(t)
+	chain, k, _ := withBodyFetch(t)
 	transactionServices.ClearExpectedTxBodies()
 	t.Cleanup(transactionServices.ClearExpectedTxBodies)
 	other := txHash(0x77)
@@ -305,10 +300,10 @@ func TestCompleteBatchClearsOnlyItsOwnBookkeeping(t *testing.T) {
 		}
 	}
 	dueMissingTxRequests([][]byte{listed[0].GetBytes()}, time.Now())
-	b := signedForkBlockWithTxs(t, 31, chain[30], listed)
-	recordHeaderRequest(requestedPeer, 30, 40)
+	b := fallbackOnlyBlock(t, k, chain[60], listed)
+	recordHeaderRequest(requestedPeer, 60, 70)
 
-	OnMessage(requestedPeer, shMessage([]int64{31}, []blocks.Block{b}))
+	OnMessage(requestedPeer, shMessage([]int64{61}, []blocks.Block{b}))
 
 	if !transactionServices.BodyExpected(other) {
 		t.Fatal("a complete batch wiped another batch's expectation")
@@ -320,7 +315,7 @@ func TestCompleteBatchClearsOnlyItsOwnBookkeeping(t *testing.T) {
 // node expects bodies for lists it. Its peer's next fallback header ends
 // its window; a header above the fallback that lists it renews nothing.
 func TestBodyListedOnlyByUnexpectedHeaderIsNotRenewed(t *testing.T) {
-	chain, _, _ := withBodyFetch(t)
+	chain, k, _ := withBodyFetch(t)
 	now := withSweepClocks(t)
 	a, b := [4]byte{203, 0, 113, 93}, [4]byte{203, 0, 113, 94}
 	for _, p := range [][4]byte{a, b} {
@@ -329,7 +324,7 @@ func TestBodyListedOnlyByUnexpectedHeaderIsNotRenewed(t *testing.T) {
 		t.Cleanup(func() { forgetHeaderRequests(p) })
 	}
 	x := n01Body(t, 0xD1)
-	first := signedForkBlockWithTxs(t, 61, chain[60], []common.Hash{x.Hash})
+	first := fallbackOnlyBlock(t, k, chain[60], []common.Hash{x.Hash})
 	recordHeaderRequest(a, 60, 70)
 	OnMessage(a, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], first}))
 	transactionServices.OnMessage(bodyServer, n01Bx(x))
@@ -338,10 +333,10 @@ func TestBodyListedOnlyByUnexpectedHeaderIsNotRenewed(t *testing.T) {
 	}
 
 	*now = now.Add(time.Minute)
-	next := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(1, 0xD2))
+	next := fallbackOnlyBlock(t, k, chain[60], bogusHashes(1, 0xD2))
 	recordHeaderRequest(a, 60, 70)
 	OnMessage(a, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], next}))
-	other := signedForkBlockWithTxs(t, 61, chain[60], bogusHashes(1, 0xD3))
+	other := fallbackOnlyBlock(t, k, chain[60], bogusHashes(1, 0xD3))
 	above := signedForkBlockWithTxs(t, 62, other, []common.Hash{x.Hash})
 	recordHeaderRequest(b, 60, 70)
 	OnMessage(b, shMessage(heightsFrom(60, 3), []blocks.Block{chain[60], other, above}))
@@ -446,7 +441,14 @@ func TestFallbackCatchUpIsNeverDelayed(t *testing.T) {
 	batch := []blocks.Block{chain[60], b61, b62}
 	recordHeaderRequest(requestedPeer, 60, 70)
 	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
-	transactionServices.OnMessage(bodyServer, n01Bx(a))
+	// R2-NETWORK-04: no eligible producer on our tip, no fallback slot;
+	// the body is here anyway.
+	if transactionServices.BodyExpected(a.Hash.GetBytes()) {
+		t.Fatal("a fallback slot opened without an eligible producer on our tip")
+	}
+	if err := a.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+		t.Fatal(err)
+	}
 	recordHeaderRequest(requestedPeer, 60, 70)
 	OnMessage(requestedPeer, shMessage(heightsFrom(60, 3), batch))
 	if common.GetHeight() != 60 {
