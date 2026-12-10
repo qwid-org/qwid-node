@@ -687,22 +687,42 @@ phrase.
 you whether your account needs recovering and by which route, then walks you
 through both steps: **Send bind** (paid by another wallet on the same
 machine, whose number and password you enter there; it is opened only to sign)
-and, once the bind is old enough, **Send reveal**. Your phrase and the
-recovery secret never leave the machine running the web UI.
+and, once the bind is old enough, **Send reveal**. It also shows where your
+bind window (step 3 below) stands. Keep the tab open while the bind is sent:
+it raises the bind's gas price until a block includes it. When the window has
+closed and a new bind must wait for the next one (about 14 days), the web UI
+sends nothing and gives you the `recoverKey bind` command that waits for it.
+Your phrase and the recovery secret never leave the machine running the web UI.
 
 **From the command line**, the same steps are:
 
 1. **Prepare.** The tool derives your new key and the recovery secret from the
-   phrase and prints the bind data:
+   phrase, says where your bind window (step 3) stands and prints the bind
+   data:
 
        go run cmd/recoverKey/main.go prepare -wallet <N>
+
+   It refuses while your recovery commitment is still maturing and names the
+   block from which recovery is possible. If an earlier bind of yours landed
+   outside its window, it picks another next commitment by itself, so the new
+   bind differs from the burned one.
 
 2. **Bind.** Send the printed data from any funded wallet `<P>` that can
    send under the current schemes: yours if it still can, or a friend's or
    operator's wallet on the same machine. The bind reveals nothing about your
    secret:
 
-       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1>
+       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1> [-max-gas-price M]
+
+   It signs the bind in advance at gas prices doubling from 10 up to `M`
+   (default 100,000) and what `<P>`'s balance pays, prints what that can cost
+   and the last block by which the bind must be included, and sends it until a
+   block includes it: at double the price after every 3 blocks. **Keep it
+   running until it says the bind is on chain.** When the window of your
+   commitment has closed, it holds the signed bind and sends it at the block
+   the next window can open (it prints that block: up to about 14 days later)
+   - keep it running and online until then, or run it again before that
+   block. It refuses a bind that could no longer count.
 
 3. **Wait** at least 360 blocks (about one hour) after the bind is included
    in a block. The bind must also lie in your commitment's **bind window**:
@@ -714,14 +734,16 @@ recovery secret never leave the machine running the web UI.
    Bind again once that window has run its course (231 + 120,960 blocks,
    about 14 days after it opened); a bind of exactly the same content keeps
    the block it was first included in, so the new bind must name another new
-   key or next commitment.
+   key or next commitment - `prepare` and the web UI do this by themselves,
+   and `bind` waits for that block.
 
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:
 
        go run cmd/recoverKey/main.go reveal -wallet <N> [-gas-price P] [-max-gas-price M]
 
-   Keep it running until it reports the key registered. While the reveal
+   It signs nothing for a bind outside its window. Keep it running until it
+   reports the key registered. While the reveal
    waits, the tool signs it again at double the gas price every 3 blocks, from
    `P` (default 100) up to `M` (default 100,000) and what your account's
    balance pays - your account pays the fee, so fund it first with the amount
@@ -771,7 +793,8 @@ blocks after it opened, and a node never rewinds more than 128 blocks), so
 every node refuses their reveal. This narrows the race, it does not close it:
 someone who has seen your bind's tag can open the next window when a window
 has run its course, at a moment you are offline, so your new bind misses it
-and you wait another two weeks; an address reveal (Case 3) still relies on
+and you wait another two weeks - `recoverKey bind`, left running with the
+bind signed in advance, sends it at the first block of the next window; an address reveal (Case 3) still relies on
 nodes preferring the reveal with the older bind; the known limits of the bind
 epoch in CLAUDE.md list the other cases. Send your reveal once your bind has
 matured and keep the tool running.
