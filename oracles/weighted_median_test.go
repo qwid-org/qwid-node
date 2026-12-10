@@ -1,6 +1,7 @@
 package oracles
 
 import (
+	"errors"
 	"math/rand"
 	"sort"
 	"testing"
@@ -59,8 +60,9 @@ func TestPriceIsTheStakeWeightedMedian(t *testing.T) {
 }
 
 // A producer may leave out proofs worth up to a third of the stake (it alone
-// knows which nonces it received). With the weighted median that can move the
-// price only among what the honest stake reported.
+// knows which nonces it received). That can move the price only among what
+// the honest stake reported, or leave it not established (R2-SALE-07: the
+// block then carries the parent's price).
 func TestOmittingUpToAThirdOfTheStakeKeepsThePriceAmongHonestReports(t *testing.T) {
 	honest := []sub{
 		{1, 40_000_000, 59_900}, {2, 30_000_000, 59_950}, {3, 25_000_000, 60_000},
@@ -87,6 +89,9 @@ func TestOmittingUpToAThirdOfTheStakeKeepsThePriceAmongHonestReports(t *testing.
 			}
 			resetPrice(t)
 			price, err := PriceFromData(priceDataOf(t, kept), total)
+			if errors.Is(err, ErrPriceNotEstablished) {
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -97,8 +102,11 @@ func TestOmittingUpToAThirdOfTheStakeKeepsThePriceAmongHonestReports(t *testing.
 	}
 }
 
-// With equal stakes the weighted median is the ordinary median - which is what
-// the former rule (drop the lowest and the highest, then the median) gave too.
+// With equal stakes the price is the ordinary median - which is what the
+// former rule (drop the lowest and the highest, then the median) gave too -
+// except where the stake splits exactly in half between two prices (an even
+// count whose middle two differ): no price is established (R2-SALE-07), where
+// the former rule took their midpoint.
 func TestEqualStakesGiveTheFormerResult(t *testing.T) {
 	r := rand.New(rand.NewSource(7))
 	for n := 1; n <= 12; n++ {
@@ -118,6 +126,12 @@ func TestEqualStakesGiveTheFormerResult(t *testing.T) {
 			}
 			want := Median(old)
 			got, err := PriceFromData(priceDataOf(t, subs), totalOf(subs))
+			if n%2 == 0 && prices[n/2-1] != prices[n/2] {
+				if !errors.Is(err, ErrPriceNotEstablished) {
+					t.Fatalf("n=%d prices %v split in half: %d, %v; want not established", n, prices, got, err)
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,14 +142,17 @@ func TestEqualStakesGiveTheFormerResult(t *testing.T) {
 	}
 }
 
-func TestStakeSplitExactlyInHalfTakesTheMidpoint(t *testing.T) {
+// R2-SALE-07: 1000 of 2000 at or below 150 and the rest at 300 - no price has
+// more than half of the stake on each side. The former rule took the midpoint,
+// 225, a price nobody reported.
+func TestStakeSplitExactlyInHalfIsNotEstablished(t *testing.T) {
 	resetPrice(t)
 	subs := []sub{{1, 700, 100}, {2, 300, 150}, {3, 1_000, 300}}
-	got, err := PriceFromData(priceDataOf(t, subs), totalOf(subs))
-	if err != nil {
-		t.Fatal(err)
+	data := priceDataOf(t, subs)
+	if got, err := PriceFromData(data, totalOf(subs)); !errors.Is(err, ErrPriceNotEstablished) {
+		t.Fatalf("price = %d, %v; want not established", got, err)
 	}
-	if got != 225 { // 1000 of 2000 at or below 150, the rest at 300: (150+300)/2
-		t.Fatalf("price = %d, want 225", got)
+	if !VerifyPriceOracle(100, totalOf(subs), 7, data, 7) || VerifyPriceOracle(100, totalOf(subs), 225, data, 7) {
+		t.Fatal("an exact half split must carry the parent's price, never the midpoint")
 	}
 }

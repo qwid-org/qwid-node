@@ -1,6 +1,7 @@
 package oracles
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -10,9 +11,11 @@ import (
 
 // The PRICE oracle turns independent submissions into one number the chain
 // commits to. It is the stake-weighted median (audit 2026-11-12 F-CONS-02,
-// weighted_median_test.go). These tests stake every account equally, where the
-// weighted median equals the former trimmed median (drop the lowest and the
-// highest, then the median of the rest), and pin those results.
+// weighted_median_test.go), established only with more than half of the
+// eligible stake on each side of it (R2-SALE-07, price_majority_test.go).
+// These tests stake every account equally, where it equals the former trimmed
+// median (drop the lowest and the highest, then the median of the rest) but
+// for an exact half split, which sets no price, and pin those results.
 
 func resetPrice(t *testing.T) {
 	t.Helper()
@@ -131,17 +134,14 @@ func TestOutlierIsTrimmedFromThreeSubmissions(t *testing.T) {
 	}
 }
 
-// Four submissions: after trimming, two remain and the result is their mean.
-func TestFourSubmissionsAverageTheMiddleTwo(t *testing.T) {
+// Four equal submissions split the stake in half between 200 and 300: no
+// price is established (R2-SALE-07; the former rule took their mean, 250).
+func TestFourSubmissionsSplitInHalfSetNoPrice(t *testing.T) {
 	resetPrice(t)
 	total := submitPrices(t, 100, map[int16]int64{13: 100, 14: 200, 15: 300, 16: 400})
 
-	price, _, err := CalculatePriceOracle(100, total)
-	if err != nil {
-		t.Fatalf("CalculatePriceOracle: %v", err)
-	}
-	if price != 250 { // (200 + 300) / 2
-		t.Fatalf("price = %d, want 250", price)
+	if price, _, err := CalculatePriceOracle(100, total); !errors.Is(err, ErrPriceNotEstablished) {
+		t.Fatalf("price = %d, %v; want not established", price, err)
 	}
 }
 
@@ -160,14 +160,12 @@ func TestBelowThreeSubmissionsNothingIsTrimmed(t *testing.T) {
 		t.Fatalf("price = %d, want the single submission verbatim", price)
 	}
 
+	// Two equal submissions split the stake in half: no price (R2-SALE-07;
+	// the former rule took their mean, 500,049).
 	resetPrice(t)
 	total = submitPrices(t, 100, map[int16]int64{18: 100, 19: 999_999})
-	price, _, err = CalculatePriceOracle(100, total)
-	if err != nil {
-		t.Fatalf("CalculatePriceOracle: %v", err)
-	}
-	if price != 500_049 { // (100 + 999999) / 2, no trimming at two entries
-		t.Fatalf("price = %d, want the untrimmed mean of two", price)
+	if price, _, err = CalculatePriceOracle(100, total); !errors.Is(err, ErrPriceNotEstablished) {
+		t.Fatalf("price = %d, %v; want not established", price, err)
 	}
 }
 
@@ -253,7 +251,7 @@ func TestPriceOracleRejectsWhenNobodySubmitted(t *testing.T) {
 
 func TestVerifyAcceptsWhatCalculatePriceProduced(t *testing.T) {
 	resetPrice(t)
-	total := submitPrices(t, 100, map[int16]int64{40: 100, 41: 105, 42: 110, 43: 115})
+	total := submitPrices(t, 100, map[int16]int64{40: 100, 41: 105, 42: 110})
 
 	price, priceData, err := CalculatePriceOracle(100, total)
 	if err != nil {
@@ -266,7 +264,7 @@ func TestVerifyAcceptsWhatCalculatePriceProduced(t *testing.T) {
 
 func TestVerifyRejectsATamperedPrice(t *testing.T) {
 	resetPrice(t)
-	total := submitPrices(t, 100, map[int16]int64{44: 100, 45: 105, 46: 110, 47: 115})
+	total := submitPrices(t, 100, map[int16]int64{44: 100, 45: 105, 46: 110})
 
 	price, priceData, err := CalculatePriceOracle(100, total)
 	if err != nil {

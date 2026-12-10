@@ -551,14 +551,23 @@ operates its delegated account at the block's height
 (`blocks.AuthorizedOracleProofs`, `operatorOfBlockAt`): an operator change
 taking effect would otherwise leave a stale proof in every candidate and
 halt the chain. A price that cannot be established (proofs
-carry at most 2/3 of the stake) is the parent's carried forward, never 0. Contracts executing in a block read, through the 0x100
+carry at most 2/3 of the stake, or no price has the majority below) is the parent's carried forward, never 0 (`oracles.ErrPriceNotEstablished`; data that does not parse refuses the block). Contracts executing in a block read, through the 0x100
 precompile, the price its PARENT established (`Block.withContractPrice`, set by
 `EvaluateSmartContracts(bl, lastBlock)`; F-CONS-02): the producer decides
 whether its own block updates the price and orders its transactions. RPC views
-on a stored block see that block's own price. Nodes currently submit a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000, the default of `oracles.StartPriceFeed`; `FetchBTCUSD` is the old test-network market feed). The price is the STAKE-weighted median of the embedded
-submissions (`oracles.stakeWeightedMedian`, audit 2026-11-12 F-CONS-02; at an
-exact half split, the midpoint of the two prices) - each delegated account no
-longer counts once, which let a few minimum-stake accounts set the price.
+on a stored block see that block's own price. Nodes currently submit a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000, the default of `oracles.StartPriceFeed`; `FetchBTCUSD` is the old test-network market feed). The price is the submitted price with more than half of the ELIGIBLE stake T
+at or below it and more than half of T at or above it - the lowest price L with
+2 x W(<= L) > T, established only when 2 x (E - W(< L)) > T, E the embedded
+stake (`oracles.PriceFromData`/`majorityPrice`, R2-SALE-07, protocol 3F-3;
+one rule for the producer and `VerifyPriceOracle`; an exact half split sets no
+price, where the midpoint used to be taken) - weighed by stake (audit 2026-11-12
+F-CONS-02: each delegated account no longer counts once, which let a few
+minimum-stake accounts set the price) and measured against T, not the embedded
+stake: the median of what a producer chose to embed let one holding just over a
+third of T set the price. Setting a price outside every honest report now takes
+more than half of T; less can at most hold the parent's price in its own blocks.
+A dispersed market feed would often freeze the price: a live feed needs a common
+price grid before it is enabled (fix plan 04, owner question 5).
 
 RAND is a RANDAO accumulator (`blocks/randao.go`, S4-06), not the validators'
 proposals: each block carries its producer's `RandReveal` (the seed behind the
