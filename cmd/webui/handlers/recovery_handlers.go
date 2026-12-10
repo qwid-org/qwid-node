@@ -220,9 +220,19 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PayerWallet   int    `json:"payerWallet"`
 		PayerPassword string `json:"payerPassword"`
+		MaxBindSpend  string `json:"maxBindSpend"` // QWD: the most every copy of the bind may cost together
+		Confirm       bool   `json:"confirm"`      // false: only say what the bind can cost
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PayerWallet < 0 || req.PayerWallet > 255 {
 		jsonError(w, "Give the number (0-255) and password of the wallet that pays for the bind", http.StatusBadRequest)
+		return
+	}
+	// Every copy a block includes pays its fee (review L1): the user sets the
+	// total, sees what the copies cost within it and confirms before any is sent.
+	spendF, err := strconv.ParseFloat(req.MaxBindSpend, 64)
+	maxSpend, err2 := common.CoinToBaseUnitsChecked(spendF)
+	if err != nil || err2 != nil || maxSpend <= 0 {
+		jsonError(w, "Give the most the bind may cost in total, in QWD", http.StatusBadRequest)
 		return
 	}
 	p, st, next, err := planForMainWallet(wl)
@@ -236,7 +246,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		return
 	case recoveryplan.BindHold:
 		jsonError(w, "Nothing sent: "+st.Describe(v, p.Commit, next)+". The web UI cannot keep a bind waiting that long: on this machine run "+
-			"go run ./cmd/recoverKey bind -wallet <paying wallet> -data "+hex.EncodeToString(p.BindData)+
+			"go run ./cmd/recoverKey bind -wallet <paying wallet> -max-bind-spend <QWD> -data "+hex.EncodeToString(p.BindData)+
 			" - it signs the bind now and sends it at that block - and keep it running until the bind is on chain.", http.StatusConflict)
 		return
 	case recoveryplan.BindBurned, recoveryplan.BindNotInForce:
@@ -278,8 +288,19 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	}
 	primary := !common.IsPaused()
 	probe := transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: common.RecoveryBindAddress, OptData: p.BindData}}
-	l, err := recoveryplan.SignBindLadder(wl.MainAddress, p.Commit, p.BindKey, next-1, probe.GasUsageEstimate(),
-		recoveryGasPrice(common.RecoveryBindAddress), common.MaxGasPrice, acc.Balance,
+	gas, start, budget := probe.GasUsageEstimate(), recoveryGasPrice(common.RecoveryBindAddress), min(acc.Balance, maxSpend)
+	if !req.Confirm {
+		prices, total := recoveryplan.LadderPrices(gas, start, common.MaxGasPrice, budget)
+		if len(prices) == 0 {
+			jsonError(w, "Nothing sent: one copy of the bind costs more than the paying account holds or your limit allows", http.StatusBadRequest)
+			return
+		}
+		jsonResponse(w, map[string]interface{}{"success": true, "confirm": true, "payer": payer.MainAddress.GetHex(),
+			"message": "Nothing sent yet. The bind is " + recoveryplan.LadderCost(gas, prices, total) +
+				". A copy at a higher price is sent every 3 blocks while none is on chain; each copy a block includes pays its fee."})
+		return
+	}
+	l, err := recoveryplan.SignBindLadder(wl.MainAddress, p.Commit, p.BindKey, next-1, gas, start, common.MaxGasPrice, budget,
 		func(price, height int64) ([]byte, error) {
 			_, msg, err := signedRecoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, primary, price, height)
 			return msg, err

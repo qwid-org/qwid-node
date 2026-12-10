@@ -774,6 +774,11 @@ contract Coin {
                     <label>Paying wallet password</label>
                     <input type="password" id="recoveryPayerPassword" autocomplete="off">
                 </div>
+                <div class="form-group">
+                    <label>Most the bind may cost in total (QWD)</label>
+                    <input type="text" id="recoveryBindSpend" inputmode="decimal" placeholder="e.g. 0.1">
+                    <small style="color:#888;">Each copy a block includes pays its fee. You see what the copies can cost and confirm before any is sent.</small>
+                </div>
                 <button class="btn-primary" onclick="recoveryBind()">Send bind</button>
                 <details style="margin-top:15px;color:#888;">
                     <summary style="cursor:pointer;">Or send it from another device</summary>
@@ -1124,12 +1129,21 @@ contract Coin {
         async function recoveryBind() {
             const payerWallet = parseInt(document.getElementById('recoveryPayerWallet').value, 10);
             const payerPassword = document.getElementById('recoveryPayerPassword').value;
-            if (isNaN(payerWallet) || !payerPassword) {
-                showMessage('Give the paying wallet number and its password', 'error');
+            const maxBindSpend = document.getElementById('recoveryBindSpend').value.trim();
+            if (isNaN(payerWallet) || !payerPassword || !maxBindSpend) {
+                showMessage('Give the paying wallet number, its password and the most the bind may cost', 'error');
                 return;
             }
             try {
-                let res = await api('/api/recovery/bind', 'POST', { payerWallet, payerPassword });
+                let res = await api('/api/recovery/bind', 'POST', { payerWallet, payerPassword, maxBindSpend });
+                if (!res.error && res.confirm) {
+                    if (!window.confirm(res.message + '\n\nSend the bind?')) {
+                        document.getElementById('recoveryPayerPassword').value = '';
+                        showMessage('Nothing sent.');
+                        return;
+                    }
+                    res = await api('/api/recovery/bind', 'POST', { payerWallet, payerPassword, maxBindSpend, confirm: true });
+                }
                 document.getElementById('recoveryPayerPassword').value = '';
                 const plan = res.plan || '';
                 while (!res.error && res.pending) {

@@ -210,6 +210,15 @@ func TestBindLadder(t *testing.T) {
 	if short, err := SignBindLadder(id, c, key, 100, 1000, 10, common.MaxGasPrice, 1000*69, sign); err != nil || fmt.Sprint(short.Prices) != "[10 20]" {
 		t.Fatalf("a balance of 69 fees: prices %v, err %v; want [10 20], whose sum it pays", short.Prices, err)
 	}
+	// Review L1: the budget - the user's total, or the balance if smaller -
+	// bounds every copy together, and the preview gives that total.
+	if prices, total := LadderPrices(1000, 10, common.MaxGasPrice, 1000*70); fmt.Sprint(prices) != "[10 20 40]" || total != 70_000 ||
+		!strings.Contains(LadderCost(1000, prices, total), "at most 0.00070000 QWD") {
+		t.Fatalf("ladder preview: prices %v, total %d, %q", prices, total, LadderCost(1000, prices, total))
+	}
+	if none, err := SignBindLadder(id, c, key, 100, 1000, 10, common.MaxGasPrice, 1000*9, sign); err == nil || none != nil {
+		t.Fatal("a budget below one copy's fee signed a ladder")
+	}
 	poll(n, l, 100, true, false, "bind10@100")
 	poll(n, l, 102, true, false, "bind10@100")
 	poll(n, l, 103, true, false, "bind20@100")

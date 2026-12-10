@@ -714,12 +714,17 @@ Your phrase and the recovery secret never leave the machine running the web UI.
    operator's wallet on the same machine. The bind reveals nothing about your
    secret:
 
-       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1> [-max-gas-price M]
+       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1> -max-bind-spend <QWD> [-max-gas-price M]
 
    It signs the bind in advance at gas prices doubling from 10 up to `M`
-   (default 100,000) while `<P>`'s balance pays for all copies together, prints what that can cost
-   and the last block by which the bind must be included, and sends it until a
-   block includes it: at double the price after every 3 blocks. **Keep it
+   (default 100,000) while all copies together cost at most `-max-bind-spend`
+   QWD and `<P>`'s balance pays them: each copy is its own transaction, and
+   every copy a block includes pays its fee. Without `-max-bind-spend` it
+   signs nothing and prints what the copies could cost (up to about 63 QWD).
+   It prints what they cost within your limit and the last block by which the
+   bind must be included, and sends it until a block includes it: at double
+   the price after every 3 blocks. The web UI asks for the same limit and shows
+   that cost before it sends anything. **Keep it
    running until it says the bind is on chain.** When the window of your
    commitment has closed, it holds the signed bind and sends it at the block
    the next window can open (it prints that block: up to about 14 days later)

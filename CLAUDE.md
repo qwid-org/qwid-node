@@ -1323,7 +1323,9 @@ The epoch narrows the copier's race; it does not close it. Not covered:
    the next junk bind. No lockout: a replay of the owner's payload in an epoch's tail is not stored, so
    the owner's bind in a later window always counts. The first epoch is no different: whoever copies
    the tag from the owner's pooled bind can start it at once. The wallets shorten the race (not the
-   consensus rule): they re-price the bind until it is on chain, and `recoverKey bind` keeps a signed
+   consensus rule): they re-price the bind until it is on chain, within a total spend the user sets
+   first (`recoverKey bind -max-bind-spend`, the web UI's confirmed limit; every copy a block includes
+   pays its fee), and `recoverKey bind` keeps a signed
    bind ready for the epoch boundary - only while it runs and its node is online (a copier's bind at
    the boundary then shares the window with it). The web UI cannot hold a bind that long.
 2. The fork bound is per rewind (`forkTooDeep` judges the ancestor against the height at that rewind):

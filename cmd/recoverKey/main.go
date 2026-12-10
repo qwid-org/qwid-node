@@ -1,9 +1,10 @@
 // recoverKey runs hash-only key recovery (CLAUDE.md "Recovery commitment"):
 //
 //	recoverKey prepare -wallet N [-node IP]          print bind data for identity wallet N
-//	recoverKey bind -wallet P -data HEX [-node IP] [-max-gas-price M]
+//	recoverKey bind -wallet P -data HEX -max-bind-spend Q [-node IP] [-max-gas-price M]
 //	                                                 send the bind from payer wallet P: signed
 //	                                                 in advance at doubling prices up to M,
+//	                                                 every copy together costing at most Q QWD,
 //	                                                 sent until it is on chain - held until a
 //	                                                 new bind epoch can start when the window
 //	                                                 of the commitment's epoch closed (KEYS-12)
@@ -27,6 +28,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -62,6 +64,7 @@ func main() {
 	node := fs.String("node", "127.0.0.1", "node IP")
 	gasPrice := fs.Int64("gas-price", common.RecoveryRevealGasPrice, "starting gas price of the reveal (reveal only)")
 	maxGasPrice := fs.Int64("max-gas-price", common.MaxGasPrice, "highest gas price the bind and the reveal are signed at")
+	maxBindSpend := fs.String("max-bind-spend", "", "most all signed copies of the bind may cost together, in QWD (bind only, required)")
 	genesisPath := fs.String("genesis", defaultGenesisPath(), "genesis.json to take the network tag from when the node does not answer")
 	_ = fs.Parse(os.Args[2:])
 	if *num < 0 || *num > 255 {
@@ -75,6 +78,11 @@ func main() {
 	}
 	if *maxGasPrice < *gasPrice {
 		fmt.Println("error: -max-gas-price is below -gas-price")
+		os.Exit(2)
+	}
+	spend, err := bindSpend(*maxBindSpend)
+	if err != nil {
+		fmt.Println("error: -max-bind-spend:", err)
 		os.Exit(2)
 	}
 	defaultSchemes = []string{common.SigName(), common.SigName2()} // before the chain's are installed
@@ -93,7 +101,7 @@ func main() {
 		err = prepare(w, *gasPrice, *maxGasPrice)
 	case "bind":
 		var l *recoveryplan.BindLadder
-		if l, err = signBind(w, *data, *maxGasPrice); err == nil && l != nil {
+		if l, err = signBind(w, *data, *maxGasPrice, spend); err == nil && l != nil {
 			w.Wipe() // the copies are signed: no key stays in memory while they wait
 			err = sendBind(l)
 		}
@@ -142,7 +150,7 @@ func defaultGenesisPath() string {
 }
 
 func usage() {
-	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P] [-max-gas-price M] [-genesis PATH]")
+	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-max-bind-spend QWD] [-node IP] [-gas-price P] [-max-gas-price M] [-genesis PATH]")
 	os.Exit(2)
 }
 
@@ -227,7 +235,7 @@ func prepare(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 		fmt.Println("run 'reveal' (from that block on)")
 		return nil
 	}
-	fmt.Println("bind data (pass to 'bind' with a funded payer wallet):")
+	fmt.Println("bind data (pass to 'bind' with a funded payer wallet and the most it may spend, -max-bind-spend):")
 	fmt.Println(hex.EncodeToString(p.BindData))
 	if v == recoveryplan.BindHold {
 		fmt.Printf("'bind' signs it now and holds it until block %d; keep it running until the bind is on chain\n", st.NextEpochAt)
@@ -248,20 +256,33 @@ func nextBlock(call func(string, []byte) []byte) (int64, error) {
 }
 
 // signBind signs the bind of dataHex, paid by payer, in advance at doubling
-// gas prices up to maxGasPrice (recoveryplan.BindLadder, KEYS-12): stamped at
+// gas prices up to maxGasPrice, all copies together costing at most maxSpend
+// base units (recoveryplan.BindLadder, KEYS-12): stamped at
 // the tip when a bind counts now, at the block a new bind epoch can start
 // when the window of the commitment's epoch has closed. It signs nothing for
 // a bind already on chain (nil ladder) or one that cannot count.
-func signBind(payer *wallet.Wallet, dataHex string, maxGasPrice int64) (*recoveryplan.BindLadder, error) {
+func signBind(payer *wallet.Wallet, dataHex string, maxGasPrice, maxSpend int64) (*recoveryplan.BindLadder, error) {
 	if err := clientrpc.EnsureChainTag(); err != nil {
 		return nil, fmt.Errorf("nothing sent: %w", err)
 	}
-	return planBind(payer, dataHex, maxGasPrice, noWallet)
+	return planBind(payer, dataHex, maxGasPrice, maxSpend, noWallet)
+}
+
+// bindSpend reads -max-bind-spend: QWD, 0 when not given.
+func bindSpend(s string) (int64, error) {
+	if s == "" {
+		return 0, nil
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, err
+	}
+	return common.CoinToBaseUnitsChecked(f)
 }
 
 // planBind is signBind once the node's tag is confirmed, asking the node
 // through call.
-func planBind(payer *wallet.Wallet, dataHex string, maxGasPrice int64, call func(string, []byte) []byte) (*recoveryplan.BindLadder, error) {
+func planBind(payer *wallet.Wallet, dataHex string, maxGasPrice, maxSpend int64, call func(string, []byte) []byte) (*recoveryplan.BindLadder, error) {
 	opt, err := hex.DecodeString(dataHex)
 	if err != nil {
 		return nil, err
@@ -304,7 +325,14 @@ func planBind(payer *wallet.Wallet, dataHex string, maxGasPrice int64, call func
 	primary := !common.IsPaused()
 	probe := newTx(payer.MainAddress, common.RecoveryBindAddress, opt, common.PubKey{})
 	gas := probe.GasUsageEstimate()
-	l, err := recoveryplan.SignBindLadder(identity, c, key, from, gas, start, maxGasPrice, acc.Balance,
+	if maxSpend <= 0 {
+		// Every copy a block includes pays its fee (review L1): the user sets
+		// the total, after seeing what the copies could cost without one.
+		prices, total := recoveryplan.LadderPrices(gas, start, maxGasPrice, acc.Balance)
+		return nil, fmt.Errorf("nothing signed: give -max-bind-spend <QWD>, the most all copies of the bind may cost together; "+
+			"limited only by the paying account's balance, the bind %s", recoveryplan.LadderCost(gas, prices, total))
+	}
+	l, err := recoveryplan.SignBindLadder(identity, c, key, from, gas, start, maxGasPrice, min(acc.Balance, maxSpend),
 		func(price, height int64) ([]byte, error) {
 			tx := newTx(payer.MainAddress, common.RecoveryBindAddress, opt, common.PubKey{})
 			tx.GasPrice = price

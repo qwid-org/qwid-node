@@ -182,24 +182,50 @@ type BindLadder struct {
 	sentAt           int64
 }
 
-// SignBindLadder signs the bind at startPrice and each double up to maxPrice,
-// while balance pays the fees of all the copies together, all at height from.
-func SignBindLadder(identity, commit common.Address, key [32]byte, from, gas, startPrice, maxPrice, balance int64,
-	sign func(price, height int64) ([]byte, error)) (*BindLadder, error) {
-	l := &BindLadder{Identity: identity, Commit: commit, Key: key, From: from, Gas: gas}
-	// The pool admits a copy only if the payer's balance pays it beside the
-	// copies already pooled (pending spend), so the fees are capped together.
-	for p, total := startPrice, int64(0); gas > 0 && p > 0 && p <= maxPrice && p <= (balance-total)/gas; p *= 2 {
+// LadderPrices are the gas prices a bind ladder is signed at - startPrice and
+// each double up to maxPrice, while budget pays the fees of all the copies
+// together - and that total: what the bind costs if every copy is included
+// (each copy a block includes pays its fee). budget is the smaller of the
+// payer's balance and the total the user allows.
+func LadderPrices(gas, startPrice, maxPrice, budget int64) (prices []int64, total int64) {
+	for p := startPrice; gas > 0 && p > 0 && p <= maxPrice && p <= (budget-total)/gas; p *= 2 {
 		total += p * gas
+		prices = append(prices, p)
+	}
+	return prices, total
+}
+
+// LadderCost says what a ladder of these prices costs, before anything is
+// signed or sent.
+func LadderCost(gas int64, prices []int64, total int64) string {
+	if len(prices) == 0 {
+		return "no copy fits"
+	}
+	return fmt.Sprintf("signed at gas prices %d to %d (%s to %s a copy), it costs at most %s if every copy is included",
+		prices[0], prices[len(prices)-1], qwd(prices[0]*gas), qwd(prices[len(prices)-1]*gas), qwd(total))
+}
+
+func qwd(units int64) string {
+	return fmt.Sprintf("%.8f QWD", float64(units)/math.Pow10(int(common.Decimals)))
+}
+
+// SignBindLadder signs the bind at the prices LadderPrices gives for budget,
+// all at height from.
+func SignBindLadder(identity, commit common.Address, key [32]byte, from, gas, startPrice, maxPrice, budget int64,
+	sign func(price, height int64) ([]byte, error)) (*BindLadder, error) {
+	prices, _ := LadderPrices(gas, startPrice, maxPrice, budget)
+	if len(prices) == 0 {
+		return nil, fmt.Errorf("the bind's fee at gas price %d (%s) is more than the paying account holds or the spending limit allows (%s)",
+			startPrice, qwd(startPrice*gas), qwd(budget))
+	}
+	l := &BindLadder{Identity: identity, Commit: commit, Key: key, From: from, Gas: gas}
+	for _, p := range prices {
 		body, err := sign(p, from)
 		if err != nil {
 			l.Wipe()
 			return nil, err
 		}
 		l.Prices, l.Bodies = append(l.Prices, p), append(l.Bodies, body)
-	}
-	if len(l.Bodies) == 0 {
-		return nil, fmt.Errorf("the paying account cannot pay the bind's fee at gas price %d", startPrice)
 	}
 	return l, nil
 }
@@ -217,13 +243,9 @@ func (l *BindLadder) Wipe() {
 func (l *BindLadder) Plan(st BindState, next int64) string {
 	sum := int64(0)
 	for _, p := range l.Prices {
-		sum += p
+		sum += p * l.Gas
 	}
-	fee := func(p int64) string {
-		return fmt.Sprintf("%.8f QWD", float64(p*l.Gas)/math.Pow10(int(common.Decimals)))
-	}
-	s := fmt.Sprintf("The bind is signed at gas prices %d to %d (%s to %s; %s if every copy were included).",
-		l.Prices[0], l.Prices[len(l.Prices)-1], fee(l.Prices[0]), fee(l.Prices[len(l.Prices)-1]), fee(sum))
+	s := "The bind is " + LadderCost(l.Gas, l.Prices, sum) + "."
 	if l.Commit == (common.Address{}) {
 		return s + " Keep this running until the bind is on chain."
 	}

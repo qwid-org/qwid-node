@@ -113,7 +113,7 @@ func TestRecoverKeySendsNothingUntilTheNodeConfirmsTheFileTag(t *testing.T) {
 	// bind signs its copies and sends the first (KEYS-12: it then keeps
 	// sending until the bind is on chain; one poll is enough here).
 	bind := func(w *wallet.Wallet, data string) error {
-		l, err := signBind(w, data, common.MaxGasPrice)
+		l, err := signBind(w, data, common.MaxGasPrice, 1<<40)
 		if err != nil || l == nil {
 			return err
 		}
@@ -211,7 +211,12 @@ func TestBindHeldUntilANewEpochCanStart(t *testing.T) {
 		t.Fatalf("unexpected %s", op)
 		return nil
 	}
-	l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, node)
+	// Review L1: no total, nothing signed - only what the copies could cost.
+	if l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, 0, node); l != nil || err == nil ||
+		!strings.Contains(err.Error(), "-max-bind-spend") || !strings.Contains(err.Error(), "costs at most") {
+		t.Fatalf("a bind without a total spend: ladder signed %v, err %v", l != nil, err)
+	}
+	l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, 1<<40, node)
 	if err != nil || l == nil || l.From != nextEpoch {
 		t.Fatalf("bind after the window closed: ladder signed %v, err %v", l != nil, err)
 	}
@@ -223,7 +228,7 @@ func TestBindHeldUntilANewEpochCanStart(t *testing.T) {
 	}
 
 	rbnd = `{"exists":true,"height":1300,` + epoch + `}`
-	if l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, node); err == nil || l != nil || !strings.Contains(err.Error(), "outside") {
+	if l, err := planBind(w, hex.EncodeToString(bindData), common.MaxGasPrice, 1<<40, node); err == nil || l != nil || !strings.Contains(err.Error(), "outside") {
 		t.Fatalf("a bind on chain outside its window: ladder signed %v, err %v", l != nil, err)
 	}
 	if sent != 0 {

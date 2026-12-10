@@ -99,7 +99,7 @@ func TestWebUIRecoveryFollowsTheBindWindow(t *testing.T) {
 	end := 1000 + common.RecoveryBindWindowBlocks
 	node := startRecoveryNode(t, c0, end+50)
 
-	rec := call(RecoveryBind, "POST", "/api/recovery/bind", `{"payerWallet":1,"payerPassword":"x"}`)
+	rec := call(RecoveryBind, "POST", "/api/recovery/bind", `{"payerWallet":1,"payerPassword":"x","maxBindSpend":"1"}`)
 	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "recoverKey bind") || !strings.Contains(rec.Body.String(), hex.EncodeToString(first.BindData)) {
 		t.Fatalf("bind after the window closed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -132,7 +132,9 @@ func TestWebUIRecoveryFollowsTheBindWindow(t *testing.T) {
 
 // KEYS-12 point 3, the web UI: inside the window of the commitment's epoch the
 // Bind step signs the bind's copies, sends the first, keeps sending on
-// ?poll=1 and stops once the node shows the bind on chain.
+// ?poll=1 and stops once the node shows the bind on chain. Review L1: nothing
+// is signed or sent before the user has set a total and confirmed what the
+// copies cost within it, and all copies together stay within that total.
 func TestWebUIBindSentUntilOnChain(t *testing.T) {
 	wl := newIdentityTestWallet(t, true)
 	useWallet(t, wl)
@@ -147,7 +149,35 @@ func TestWebUIBindSentUntilOnChain(t *testing.T) {
 	node := startRecoveryNode(t, c0, 1100)
 	t.Cleanup(clearRecoverySubmission)
 	body := fmt.Sprintf(`{"payerWallet":%d,"payerPassword":""}`, wl.WalletNumber)
+	if rec := call(RecoveryBind, "POST", "/api/recovery/bind", body); rec.Code != 400 || node.sent() != 0 {
+		t.Fatalf("bind without a total: %d %s, sent %d", rec.Code, rec.Body.String(), node.sent())
+	}
+	body = fmt.Sprintf(`{"payerWallet":%d,"payerPassword":"","maxBindSpend":"0.1"}`, wl.WalletNumber)
 	rec := call(RecoveryBind, "POST", "/api/recovery/bind", body)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"confirm":true`) || !strings.Contains(rec.Body.String(), "costs at most") || node.sent() != 0 {
+		t.Fatalf("bind before the user confirmed: %d %s, sent %d", rec.Code, rec.Body.String(), node.sent())
+	}
+	activeRecovery.Lock()
+	signedEarly := activeRecovery.bind != nil
+	activeRecovery.Unlock()
+	if signedEarly {
+		t.Fatal("copies were signed before the user confirmed")
+	}
+	body = fmt.Sprintf(`{"payerWallet":%d,"payerPassword":"","maxBindSpend":"0.1","confirm":true}`, wl.WalletNumber)
+	rec = call(RecoveryBind, "POST", "/api/recovery/bind", body)
+	activeRecovery.Lock()
+	total, top := int64(0), int64(0)
+	if l := activeRecovery.bind; l != nil {
+		for _, p := range l.Prices {
+			total += p * l.Gas
+		}
+		top = l.Prices[len(l.Prices)-1]
+	}
+	activeRecovery.Unlock()
+	// The payer holds 2^50: only the user's 0.1 QWD stops the ladder short.
+	if top == 0 || top >= common.MaxGasPrice || total > 10_000_000 {
+		t.Fatalf("the copies (top price %d) cost %d base units in total; the user allowed 0.1 QWD", top, total)
+	}
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"pending":true`) || !strings.Contains(rec.Body.String(), "block 1230") || node.sent() != 1 {
 		t.Fatalf("bind inside the window: %d %s, sent %d", rec.Code, rec.Body.String(), node.sent())
 	}
