@@ -41,16 +41,16 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 		}
 		return fmt.Errorf("no EVM persist point at height %d: %w", height, err)
 	}
-	bl, err := blocks.LoadBlock(height)
+	bl, err := loadStoredBlock(height)
 	if err != nil {
-		return fmt.Errorf("cannot load block %d: %w", height, err)
+		return err
 	}
 	if bl.GetHeader().Height != height {
 		return fmt.Errorf("block stored at %d declares height %d", height, bl.GetHeader().Height)
 	}
-	parent, err := blocks.LoadBlock(height - 1)
+	parent, err := loadStoredBlock(height - 1)
 	if err != nil {
-		return fmt.Errorf("cannot load parent block %d: %w", height-1, err)
+		return err
 	}
 	if !bytes.Equal(bl.GetHeader().PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
 		return fmt.Errorf("block %d does not link to block %d", height, height-1)
@@ -80,6 +80,22 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	return nil
 }
 
+// loadStoredBlock loads a block for the start-up check: a read failure wraps
+// errBlockStoreUnreadable (start-up stops), a block missing or undecodable is
+// an inconsistency (start-up tries a lower height).
+func loadStoredBlock(height int64) (blocks.Block, error) {
+	bl, found, err := blocks.LoadBlockOptional(height)
+	switch {
+	case errors.Is(err, blocks.ErrLocalStorage):
+		return bl, fmt.Errorf("%w: %w", errBlockStoreUnreadable, err)
+	case err != nil:
+		return bl, fmt.Errorf("cannot load block %d: %w", height, err)
+	case !found:
+		return bl, fmt.Errorf("no block stored at height %d", height)
+	}
+	return bl, nil
+}
+
 // activateWalletFromBlock selects the wallet matching the signature schemes the
 // chain is using at `height`.
 func activateWalletFromBlock(height int64) {
@@ -98,7 +114,13 @@ func activateWalletFromBlock(height int64) {
 		logger.GetLogger().Println("cannot load wallet for signature schemes of block", height, ":", err)
 		return
 	}
+	old := wallet.GetActiveWallet()
 	wallet.SetActiveWallet(cw)
+	// CRYPTOIMPL-09: the wallet it replaces is not used again (start-up,
+	// before any service signs; cw holds its own copy of the password).
+	if old != nil && old != cw {
+		old.Wipe()
+	}
 }
 
 // errTipSchemesUnreadable: start-up could not install the signature schemes
@@ -128,6 +150,11 @@ var errChainHeightUnreadable = errors.New("cannot read the chain height")
 // no rewind is proposed and the database is never offered for deletion.
 var errEVMStoreUnusable = errors.New("cannot use the state store")
 
+// errBlockStoreUnreadable: start-up could not read a stored block it checks
+// (HOSTSUPPLY-10). Like errEVMStoreUnusable it says nothing about the chain:
+// no rewind, no offer to delete the database.
+var errBlockStoreUnreadable = errors.New("cannot read the stored blocks")
+
 // errEVMJournalDamaged: the start-up walk met a damaged EVM undo journal
 // record between E and F. No height below it can be reached, so no deeper
 // rewind is tried; the operator runs the offline checker.
@@ -145,6 +172,8 @@ func startupStopMessage(err error) (msg string, ok bool) {
 	case errors.Is(err, errEVMStoreUnusable):
 		return fmt.Sprint(err, " - the node stops; the database may be sound, only unreadable right now. Check the disk and start the node again; ",
 			"if it keeps failing, run `go run ./cmd/checkState` with the node stopped."), true
+	case errors.Is(err, errBlockStoreUnreadable):
+		return fmt.Sprint(err, " - the node stops; the database may be sound, only unreadable right now. Check the disk and start the node again."), true
 	case errors.Is(err, errChainHeightUnreadable):
 		// Neither the wipe prompt nor genesis initialisation: the database
 		// may be sound, only unreadable right now.
@@ -260,7 +289,7 @@ func checkMainChain() (int64, error) {
 			// reason to try lower heights: nothing below is reachable or
 			// judged any better, and a deeper rewind would drop blocks for
 			// a local fault.
-			if errors.Is(err, errEVMStoreUnusable) {
+			if errors.Is(err, errEVMStoreUnusable) || errors.Is(err, errBlockStoreUnreadable) {
 				return -1, err
 			}
 			if errors.Is(err, stateDB.ErrJournalStructure) {

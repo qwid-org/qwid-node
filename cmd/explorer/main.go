@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -203,14 +204,31 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// setCORS: the read API is deliberately public - qwid.org fetches live
+// network figures from it - so it overrides the same-origin resource policy
+// securityHeaders applies to the rest of the site and answers every origin.
+// The contact form, where a request is a mail, answers only an origin listed
+// in CORS_ALLOWED_ORIGINS (WEB-08).
+func setCORS(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
+	if r.URL.Path != "/api/contact" {
+		h.Set("Access-Control-Allow-Origin", "*")
+		return
+	}
+	h.Add("Vary", "Origin")
+	origin := r.Header.Get("Origin")
+	for _, a := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		if a = strings.TrimSpace(a); a != "" && a == origin {
+			h.Set("Access-Control-Allow-Origin", origin)
+			return
+		}
+	}
+}
+
 func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// The API is deliberately public — qwid.org fetches live network
-		// figures from it — so it must override the same-origin resource
-		// policy that securityHeaders applies to the rest of the site.
-		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		setCORS(w, r)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		w.Header().Set("Content-Type", "application/json")

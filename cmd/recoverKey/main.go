@@ -2,8 +2,10 @@
 //
 //	recoverKey prepare -wallet N [-node IP]          print bind data for identity wallet N
 //	recoverKey bind -wallet P -data HEX [-node IP]   send the bind from payer wallet P
-//	recoverKey reveal -wallet N [-node IP] [-gas-price P]
-//	                                                 send the reveal (after the bind matured)
+//	recoverKey reveal -wallet N [-node IP] [-gas-price P] [-max-gas-price M]
+//	                                                 send the reveal (after the bind matured);
+//	                                                 while it waits it is signed again at a
+//	                                                 doubling price, up to M and the balance
 //
 // Every command takes [-genesis PATH]: the genesis.json whose ChainTag is used
 // when the node does not answer CHTG (default ~/.qwid/genesis/config/genesis.json).
@@ -25,6 +27,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/recoveryplan"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -50,14 +53,21 @@ func main() {
 	num := fs.Int("wallet", -1, "wallet number")
 	data := fs.String("data", "", "bind data hex (bind only)")
 	node := fs.String("node", "127.0.0.1", "node IP")
-	gasPrice := fs.Int64("gas-price", common.RecoveryRevealGasPrice, "gas price of the reveal (reveal only)")
+	gasPrice := fs.Int64("gas-price", common.RecoveryRevealGasPrice, "starting gas price of the reveal (reveal only)")
+	maxGasPrice := fs.Int64("max-gas-price", common.MaxGasPrice, "highest gas price the reveal is signed again at (reveal only)")
 	genesisPath := fs.String("genesis", defaultGenesisPath(), "genesis.json to take the network tag from when the node does not answer")
 	_ = fs.Parse(os.Args[2:])
 	if *num < 0 || *num > 255 {
 		usage()
 	}
-	if err := checkGasPrice(*gasPrice); err != nil {
-		fmt.Println("error:", err)
+	for _, err := range []error{checkGasPrice("-gas-price", *gasPrice), checkGasPrice("-max-gas-price", *maxGasPrice)} {
+		if err != nil {
+			fmt.Println("error:", err)
+			os.Exit(2)
+		}
+	}
+	if *maxGasPrice < *gasPrice {
+		fmt.Println("error: -max-gas-price is below -gas-price")
 		os.Exit(2)
 	}
 	defaultSchemes = []string{common.SigName(), common.SigName2()} // before the chain's are installed
@@ -73,14 +83,16 @@ func main() {
 	w := loadWallet(uint8(*num))
 	switch os.Args[1] {
 	case "prepare":
-		err = prepare(w)
+		err = prepare(w, *gasPrice, *maxGasPrice)
 	case "bind":
 		err = bind(w, *data)
 	case "reveal":
-		err = reveal(w, *gasPrice)
+		err = reveal(w, *gasPrice, *maxGasPrice)
 	default:
+		w.Wipe()
 		usage()
 	}
+	w.Wipe() // the reveal's polling ended: nothing signs any more (G7, review F4 d)
 	if err != nil {
 		fmt.Println("error:", err)
 		os.Exit(1)
@@ -119,7 +131,7 @@ func defaultGenesisPath() string {
 }
 
 func usage() {
-	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P] [-genesis PATH]")
+	fmt.Println("usage: recoverKey prepare|bind|reveal -wallet N [-data HEX] [-node IP] [-gas-price P] [-max-gas-price M] [-genesis PATH]")
 	os.Exit(2)
 }
 
@@ -154,7 +166,7 @@ func loadWallet(n uint8) *wallet.Wallet {
 	if err != nil {
 		logger.GetLogger().Fatal(err)
 	}
-	wallet.InitActiveWallet(n, string(pass), enc1.SigName, enc2.SigName)
+	wallet.InitActiveWallet(n, pass, enc1.SigName, enc2.SigName) // zeroes pass
 	return wallet.GetActiveWallet()
 }
 
@@ -181,7 +193,7 @@ func keysOf(w *wallet.Wallet) (wallet.RegisteredKeys, error) {
 		w.IdentityKeys[0], w.IdentityKeys[1])))
 }
 
-func prepare(w *wallet.Wallet) error {
+func prepare(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 	keys, err := keysOf(w)
 	if err != nil {
 		return err
@@ -194,6 +206,8 @@ func prepare(w *wallet.Wallet) error {
 	fmt.Println("bind data (pass to 'bind' with a funded payer wallet):")
 	fmt.Println(hex.EncodeToString(p.BindData))
 	fmt.Printf("then wait %d blocks after the bind is included and run 'reveal'\n", common.RecoveryBindDelayBlocks)
+	tx := newTx(w.MainAddress, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey)
+	fmt.Println(recoveryplan.FundingAdvice(w.MainAddress, tx.GasUsageEstimate(), gasPrice, maxGasPrice))
 	return nil
 }
 
@@ -206,18 +220,19 @@ func bind(payer *wallet.Wallet, dataHex string) error {
 		return err
 	}
 	tx := newTx(payer.MainAddress, common.RecoveryBindAddress, opt, common.PubKey{})
+	tx.GasPrice, _ = keyactions.GasPrice("") // the wallets' default, as the web UI's bind (G7)
 	return signAndSend(payer, &tx, !common.IsPaused(), nil)
 }
 
 // checkGasPrice refuses a gas price no node admits.
-func checkGasPrice(p int64) error {
+func checkGasPrice(flag string, p int64) error {
 	if p < 1 || p > common.MaxGasPrice {
-		return fmt.Errorf("-gas-price must be between 1 and %d, got %d", common.MaxGasPrice, p)
+		return fmt.Errorf("%s must be between 1 and %d, got %d", flag, common.MaxGasPrice, p)
 	}
 	return nil
 }
 
-func reveal(w *wallet.Wallet, gasPrice int64) error {
+func reveal(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 	keys, err := keysOf(w)
 	if err != nil {
 		return err
@@ -234,7 +249,15 @@ func reveal(w *wallet.Wallet, gasPrice int64) error {
 	// must not leave the reveal behind cheap traffic. The node refuses it if
 	// the account cannot pay the fee.
 	tx.GasPrice = gasPrice
-	return signAndSend(w, &tx, p.SlotPrimary, &p.BindKey)
+	track := &recoveryplan.Submission{Identity: w.MainAddress, Key: p.NewKey.Address, Primary: p.SlotPrimary, Bind: p.BindKey,
+		MaxPrice: maxGasPrice,
+		Resign: func(price, height int64) (string, []byte, error) {
+			t := newTx(w.MainAddress, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey)
+			t.GasPrice = price
+			msg, err := signed(w, &t, p.SlotPrimary, height)
+			return t.Hash.GetHex(), msg, err
+		}}
+	return signAndSend(w, &tx, p.SlotPrimary, track)
 }
 
 func newTx(sender, recipient common.Address, opt []byte, pk common.PubKey) transactionsDefinition.Transaction {
@@ -250,7 +273,10 @@ func newTx(sender, recipient common.Address, opt []byte, pk common.PubKey) trans
 // clientrpc.EnsureChainTag first, so a tag taken from genesis.json is
 // confirmed by the node (or refused: unreachable, another network) before a
 // bind or a reveal - which carries the recovery secret in clear - leaves.
-func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, primary bool, bindKey *[32]byte) error {
+//
+// With track (a reveal) the signed body goes to track, which polls - at
+// least once per block (review F2) - and sends, signing again as it says.
+func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, primary bool, track *recoveryplan.Submission) error {
 	if err := clientrpc.EnsureChainTag(); err != nil {
 		return fmt.Errorf("nothing sent: %w", err)
 	}
@@ -258,23 +284,15 @@ func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, prima
 	if err := common.Unmarshal(noWallet("STAT", nil), common.StatDBPrefix, &st); err != nil {
 		return fmt.Errorf("cannot read node height: %w", err)
 	}
-	tx.Height = st.Height
-	tx.GasUsage = tx.GasUsageEstimate()
-	if err := tx.CalcHashAndSet(); err != nil {
-		return err
-	}
-	if err := tx.SignTx(w, primary); err != nil {
-		return err
-	}
-	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{*tx}, []byte("tx"), [2]byte{'T', 'T'})
+	msg, err := signed(w, tx, primary, st.Height)
 	if err != nil {
 		return err
 	}
-	if bindKey != nil {
-		s := recoveryplan.Submission{Identity: w.MainAddress, Key: tx.TxData.Pubkey.Address, Primary: primary, Bind: *bindKey, Height: tx.Height, Hash: tx.Hash.GetHex(), Message: msg.GetBytes()}
-		fmt.Println("Tracking recovery:", s.Hash)
+	if track != nil {
+		track.Height, track.Hash, track.Message, track.Price, track.GasUsage = tx.Height, tx.Hash.GetHex(), msg, tx.GasPrice, tx.GasUsage
+		fmt.Println("Tracking recovery:", track.Hash)
 		for {
-			pending, status, err := s.Poll(w)
+			pending, status, err := track.Poll(w)
 			if err != nil {
 				return err
 			}
@@ -282,15 +300,33 @@ func signAndSend(w *wallet.Wallet, tx *transactionsDefinition.Transaction, prima
 			if !pending {
 				return nil
 			}
-			time.Sleep(10 * time.Second)
+			time.Sleep(5 * time.Second)
 		}
 	}
-	reply := noWallet("TRAN", msg.GetBytes())
+	reply := noWallet("TRAN", msg)
 	if !bytes.Equal(reply, []byte("transaction sent")) {
 		return fmt.Errorf("node refused: %s", reply)
 	}
 	fmt.Println("sent:", tx.Hash.GetHex())
 	return nil
+}
+
+// signed signs tx at height with w's key of slot primary and returns its
+// TRAN body.
+func signed(w *wallet.Wallet, tx *transactionsDefinition.Transaction, primary bool, height int64) ([]byte, error) {
+	tx.Height = height
+	tx.GasUsage = tx.GasUsageEstimate()
+	if err := tx.CalcHashAndSet(); err != nil {
+		return nil, err
+	}
+	if err := tx.SignTx(w, primary); err != nil {
+		return nil, err
+	}
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{*tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		return nil, err
+	}
+	return msg.GetBytes(), nil
 }
 
 // defaultSchemes are the built-in schemes, captured before the chain's are

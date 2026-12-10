@@ -5,12 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"strconv"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -30,20 +30,26 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wl := sess.Wallet
-	if !requireOpenAccount(w, wl) {
-		return
-	}
 
 	var req struct {
-		Action               string  `json:"action"`
-		DelegatedAccount     string  `json:"delegatedAccount"`
-		Amount               float64 `json:"amount"`
-		IntendOperator       bool    `json:"intendOperator"`
-		UsePrimaryEncryption bool    `json:"usePrimaryEncryption"`
-		TargetOperator       string  `json:"targetOperator"`
+		GasPrice             string             `json:"gasPrice"`
+		Quote                bool               `json:"quote"`
+		Action               string             `json:"action"`
+		DelegatedAccount     string             `json:"delegatedAccount"`
+		Amount               common.DecimalText `json:"amount"`
+		IntendOperator       bool               `json:"intendOperator"`
+		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		TargetOperator       string             `json:"targetOperator"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
+		return
+	}
+	if !openGate(w, wl, price, req.Quote) {
 		return
 	}
 
@@ -72,19 +78,14 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Amount <= 0 {
-		JsonError(w, "Amount must be greater than 0", http.StatusBadRequest)
+	am, err := common.ParseUnits(string(req.Amount), common.Decimals) // R2-WEB-04: exact, the typed text
+	if err != nil {
+		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	am, err := common.CoinToBaseUnitsChecked(req.Amount)
-
-	if err != nil {
-
-		JsonError(w, "Amount: "+err.Error(), http.StatusBadRequest)
-
+	if am <= 0 {
+		JsonError(w, "Amount must be greater than 0", http.StatusBadRequest)
 		return
-
 	}
 
 	// An operator stake may go down to the attester minimum; the node
@@ -155,7 +156,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  price,
 		GasUsage:  0,
 	}
 
@@ -179,6 +180,11 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		JsonResponse(w, keyactions.Quote(tx))
+		return
+	}
+
 	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
@@ -192,7 +198,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 
 	tmm := msg.GetBytes()
 	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), tmm...))); err != nil {
-		JsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 

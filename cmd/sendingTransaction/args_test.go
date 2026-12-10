@@ -22,7 +22,14 @@ func TestParseLoadArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.count != 7 || cfg.workers != 2 || cfg.node != "10.0.0.5" || cfg.recipient.GetHex() != to {
+	if cfg.count != 7 || cfg.workers != 2 || cfg.node != "10.0.0.5" || cfg.recipient.GetHex() != to || cfg.gasPrice != 10 {
 		t.Fatalf("cfg = %+v", cfg)
+	}
+	// COORD-04: -gas-price goes through keyactions.GasPrice.
+	if cfg, err := parseLoadArgs([]string{"-testnet", "-to", to, "-gas-price", "500"}); err != nil || cfg.gasPrice != 500 {
+		t.Fatalf("-gas-price 500: %+v %v", cfg, err)
+	}
+	if _, err := parseLoadArgs([]string{"-testnet", "-to", to, "-gas-price", "0"}); err == nil {
+		t.Fatal("accepted gas price 0")
 	}
 }

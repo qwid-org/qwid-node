@@ -316,10 +316,12 @@ func ShowDexPage() *widgets.QTabWidget {
 }
 
 func GetAllTokens() map[string]stateDB.TokenInfo {
-	clientrpc.InRPC <- SignMessage([]byte("LTKN"))
-	var reply []byte
-	reply = <-clientrpc.OutRPC
-	if string(reply) == "Timeout" {
+	reply, err := transactionsDefinition.WalkLTKN(func(p []byte) []byte {
+		clientrpc.InRPC <- SignMessage(append([]byte("LTKN"), p...))
+		return <-clientrpc.OutRPC
+	})
+	if err != nil {
+		logger.GetLogger().Println("Can not read list of tokens", err)
 		return map[string]stateDB.TokenInfo{}
 	}
 	ts := map[string]stateDB.TokenInfo{}
@@ -554,7 +556,7 @@ func MakeTransaction(sender, coinAddr common.Address, primary bool) {
 			Hash:            common.Hash{},
 			Signature:       common.Signature{},
 			Height:          0,
-			GasPrice:        0,
+			GasPrice:        keyactions.DefaultGasPrice,
 			GasUsage:        0,
 			ContractAddress: coinAddr,
 			OutputLogs:      nil,
@@ -664,7 +666,7 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 			Hash:            common.Hash{},
 			Signature:       common.Signature{},
 			Height:          0,
-			GasPrice:        0,
+			GasPrice:        keyactions.DefaultGasPrice,
 			GasUsage:        0,
 			ContractAddress: coinAddr,
 			OutputLogs:      nil,

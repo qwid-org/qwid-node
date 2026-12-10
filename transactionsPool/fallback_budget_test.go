@@ -14,18 +14,17 @@ func TestFallbackStorageBudgetAndExpiry(t *testing.T) {
 	size := len(tx.GetBytes())
 	h := [common.HashLength]byte(tx.Hash)
 	source := [4]byte{127, 0, 0, 1}
+	listing := []FallbackPayer{{Payer: 1, Slot: source}}
 	now := time.Now()
 	for _, verified := range []bool{false, true} {
 		origin := ProvisionalOrigin{FromSlot: true, SourceIP: source}
-		store := func() (bool, bool, error) {
-			return PoolsTx.StoreFallbackBody(tx, source, origin, verified, 10, now, false)
-		}
-		PoolsTx.fallbackBySource[source] = fallbackSourceBytes - size + 1
+		store := func() (bool, bool, error) { return PoolsTx.StoreFallbackBody(tx, listing, origin, verified, 10, now) }
+		PoolsTx.fallbackByPayer[1] = FallbackPayerBytes() - size + 1
 		if stored, full, err := store(); stored || !full || err != nil {
-			t.Fatalf("source budget: %v %v %v", stored, full, err)
+			t.Fatalf("payer budget: %v %v %v", stored, full, err)
 		}
-		PoolsTx.fallbackBySource[source] = 0
-		PoolsTx.fallbackTotal = fallbackTotalBytes - size + 1
+		delete(PoolsTx.fallbackByPayer, 1)
+		PoolsTx.fallbackTotal = fallbackTotalBytes() - size + 1
 		if stored, full, err := store(); stored || !full || err != nil {
 			t.Fatalf("global budget: %v %v %v", stored, full, err)
 		}
@@ -33,14 +32,14 @@ func TestFallbackStorageBudgetAndExpiry(t *testing.T) {
 		if stored, full, err := store(); !stored || full || err != nil {
 			t.Fatalf("store: %v %v %v", stored, full, err)
 		}
-		if PoolsTx.fallbackTotal != size || PoolsTx.fallbackBySource[source] != size {
+		if PoolsTx.fallbackTotal != size || PoolsTx.fallbackByPayer[1] != size {
 			t.Fatal("incorrect stored byte count")
 		}
 		PoolsTx.RenewSolicitedBodies([]common.Hash{tx.Hash}, now.Add(common.SolicitedBodyWindow/2), false)
 		if kept, gone := PoolsTx.sweepReleased(h, now.Add(common.SolicitedBodyWindow)); kept || !gone {
 			t.Fatalf("sweep: kept %v, deleted %v", kept, gone)
 		}
-		if PoolsTx.fallbackTotal != 0 || len(PoolsTx.fallbackBySource) != 0 {
+		if PoolsTx.fallbackTotal != 0 || len(PoolsTx.fallbackByPayer) != 0 {
 			t.Fatal("sweep retained the reservation")
 		}
 	}

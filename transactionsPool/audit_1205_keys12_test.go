@@ -21,7 +21,7 @@ func fakeBinds(t *testing.T, binds map[uint16]int64) {
 	t.Helper()
 	saved := RevealBindHeightOf
 	t.Cleanup(func() { RevealBindHeightOf = saved })
-	RevealBindHeightOf = func(tx transactionsDefinition.Transaction) (int64, error) {
+	RevealBindHeightOf = func(tx transactionsDefinition.Transaction, _ int64) (int64, error) {
 		h, ok := binds[binary.BigEndian.Uint16(tx.Hash.GetBytes())]
 		if !ok {
 			return 0, fmt.Errorf("no bind")
@@ -135,6 +135,10 @@ func TestFullPoolWithProtectedRevealsStillAdmitsByPrice(t *testing.T) {
 	}
 }
 
+// Fix plan 02 (R4-KEYS-01) changed this test: the reveal displaced from its
+// protected place used to leave the pool, and a later one was refused
+// (ErrRevealQueueFull); now it is demoted to a priced entry and promoted back
+// when a place frees.
 func TestProtectedRevealsCapped(t *testing.T) {
 	n := common.MaxProtectedReveals + 1
 	binds := map[uint16]int64{}
@@ -147,9 +151,13 @@ func TestProtectedRevealsCapped(t *testing.T) {
 	for i := n - 1; i >= 0; i-- {
 		p.AddTransaction(revealFrom(uint16(i+1), uint16(i+1), 1), common.Hash{})
 	}
-	youngest := revealFrom(uint16(n), uint16(n), common.MaxGasPrice)
-	if p.NumberOfTransactions() != n || !p.TransactionExists(youngest.Hash.GetBytes()) || len(p.ProtectedReveals()) != common.MaxProtectedReveals {
-		t.Fatal("displaced reveal should remain in the priced pool")
+	youngest := revealFrom(uint16(n), uint16(n), 1)
+	if p.NumberOfTransactions() != n || len(p.ProtectedReveals()) != common.MaxProtectedReveals || isProtected(p, uint16(n)) {
+		t.Fatal("the oldest binds should hold the protected places, the youngest pooled as a priced entry")
+	}
+	p.DropTransactionByHash(revealFrom(1, 1, 1).Hash.GetBytes())
+	if !isProtected(p, uint16(n)) || len(p.ProtectedReveals()) != common.MaxProtectedReveals || !p.TransactionExists(youngest.Hash.GetBytes()) {
+		t.Fatal("the released protected place did not go to the demoted reveal")
 	}
 }
 
@@ -196,10 +204,14 @@ func TestOverEstimateRevealIsNotProtected(t *testing.T) {
 	}
 }
 
+// Fix plan 02 (R4-KEYS-01) changed this test: eligibility used to outrank
+// the bind, so a copier's eligible reveal on a younger bind replaced the
+// owner's ineligible one. The bind comes first; eligibility decides at an
+// equal bind.
 func TestEligibleRevealReplacesIneligibleOfSameIdentity(t *testing.T) {
-	fakeBinds(t, map[uint16]int64{1: 10, 2: 10, 3: 12})
+	fakeBinds(t, map[uint16]int64{1: 10, 2: 10, 3: 5})
 	p := NewTransactionPool(100, 0)
-	old := overEstimate(revealFrom(7, 1, 1)) // same bind, without lane eligibility
+	old := overEstimate(revealFrom(7, 1, 1)) // the same bind, but ineligible
 	p.AddTransaction(old, common.Hash{})
 	eligible := revealFrom(7, 2, 1)
 	if p.RevealSuperseded(eligible) {
@@ -211,14 +223,14 @@ func TestEligibleRevealReplacesIneligibleOfSameIdentity(t *testing.T) {
 	if p.NumberOfTransactions() != 1 || !p.TransactionExists(eligible.Hash.GetBytes()) {
 		t.Fatal("the identity's pool entry is not the eligible reveal")
 	}
-	// Evicting the owner does not admit a younger bind.
-	p.DropTransactionByHash(eligible.Hash.GetBytes())
+	// An ineligible reveal with an older bind displaces it: only the owner
+	// holds the older bind.
 	older := overEstimate(revealFrom(7, 3, 1))
-	if !p.RevealSuperseded(older) {
-		t.Fatal("an ineligible reveal is not superseded by the identity's eligible one")
+	if p.RevealSuperseded(older) {
+		t.Fatal("an older-bind reveal is superseded by the identity's eligible one")
 	}
 	p.AddTransaction(older, common.Hash{})
-	if p.TransactionExists(older.Hash.GetBytes()) || !p.AdmitsReveal(eligible) {
-		t.Fatal("an ineligible reveal displaced the identity's eligible one")
+	if p.TransactionExists(eligible.Hash.GetBytes()) || !p.TransactionExists(older.Hash.GetBytes()) {
+		t.Fatal("an older-bind reveal did not displace the identity's eligible one")
 	}
 }

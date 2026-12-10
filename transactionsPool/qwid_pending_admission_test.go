@@ -120,7 +120,10 @@ func TestPendingSpendCountsNoCreditForReleases(t *testing.T) {
 	spend := specTx(1, 5) // fee 5 + amount 1
 	big := releaseTx(2, -1000)
 	small := releaseTx(3, -2) // releases less than its fee 5
+	// Another position: the main pool holds one own operation per staking
+	// position (fix plan 01 C2).
 	small.TxData.Recipient = common.GetDelegatedAccountAddress(2)
+	_ = small.CalcHashAndSet()
 	for _, tx := range []transactionsDefinition.Transaction{spend, big, small} {
 		pool.AddTransaction(tx, tx.Hash)
 	}

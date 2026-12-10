@@ -60,14 +60,15 @@ func TestBadProofIsIntrinsic(t *testing.T) {
 	tx := vouched(proofBy(x, admitAddr(0x51)), 3)
 	wasSyncing := common.IsSyncing.Swap(true)
 	defer common.IsSyncing.Store(wasSyncing)
-	if !intrinsicVerifyFailure(tx) {
-		t.Fatal("sync flag alone suppressed verification")
+	if intrinsicVerifyFailure(tx) || intrinsicBodyFailure(tx) {
+		t.Fatal("scheme-dependent refusal attributed during sync")
 	}
+	common.IsSyncing.Store(false)
 	common.ClearVerifiedAhead()
 	t.Cleanup(common.ClearVerifiedAhead)
 	h := common.GetHeight()
 	now := common.VerifiedAheadNow()
-	common.SetVerifiedAheadWithSchemeChange(now, h+2, now.Add(time.Minute), h+1)
+	common.SetVerifiedAhead(now, h+2, now.Add(time.Minute))
 	if intrinsicVerifyFailure(tx) || intrinsicBodyFailure(tx) {
 		t.Fatal("scheme-dependent refusal attributed during sync")
 	}

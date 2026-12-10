@@ -446,23 +446,9 @@ func sendBodyRequests(peer tcpip.PeerRef, due, escalate [][]byte, recycle bool, 
 	logger.GetLogger().Printf("Sync incomplete - requesting %d missing transaction(s) from %s, first: %x",
 		len(due), tcpip.PeerLabel(addr), due[0][:8])
 
-	// Pacing: 5 chunks/s of MaxNumberTransactionInChunk txs each (~2500 tx/s).
-	// The ceiling is the peer's per-IP sync-class message budget
-	// (MessageRateLimit per MessageRateWindowSeconds = 10 msgs/s), shared with
-	// hi/gh/sh - 5 bt requests a second leaves half the budget for those. The
-	// previous 100-tx chunks at one per 500ms capped recovery at 200 tx/s,
-	// which a network doing 100 TPS could never catch up through.
+	paceBodyRequests(addr, due)
+
 	maxChunk := common.MaxNumberTransactionInChunk
-	for i := 0; i < len(due); i += maxChunk {
-		end := i + maxChunk
-		if end > len(due) {
-			end = len(due)
-		}
-		transactionServices.SendGT(addr, due[i:end], "bt")
-		if end < len(due) {
-			time.Sleep(200 * time.Millisecond)
-		}
-	}
 
 	if len(escalate) > 0 {
 		targets, _ := peersAhead(height)
@@ -485,7 +471,7 @@ func sendBodyRequests(peer tcpip.PeerRef, due, escalate [][]byte, recycle bool, 
 				if end > len(escalate) {
 					end = len(escalate)
 				}
-				transactionServices.SendGT(t.addr, escalate[i:end], "bt")
+				sendGT(t.addr, escalate[i:end], "bt")
 			}
 		}
 	}
@@ -510,4 +496,82 @@ func sendBodyRequests(peer tcpip.PeerRef, due, escalate [][]byte, recycle bool, 
 		}
 	}
 	return len(due)
+}
+
+// sendGT sends a bt request (a variable so tests can watch the requests).
+var sendGT = transactionServices.SendGT
+
+// bodyPaceInterval paces bt requests: one chunk of MaxNumberTransactionInChunk
+// hashes per interval and destination, 5 a second (~2500 tx/s). The ceiling
+// is the peer's per-IP sync-class message budget (MessageRateLimit per
+// MessageRateWindowSeconds = 10 msgs/s), shared with hi/gh/sh - 5 bt
+// requests a second leave half the budget for those. The previous 100-tx
+// chunks at one per 500ms capped recovery at 200 tx/s, which a network doing
+// 100 TPS could never catch up through.
+const bodyPaceInterval = 200 * time.Millisecond
+
+// bodyPacer queues bt requests per destination; one goroutine per
+// destination sends them at the pace above, outside syncProcessMutex
+// (R2-NETWORK-07: the sh handler used to sleep between chunks while holding
+// it - 1.8 s for one full header, 42 s for a verified run of 21 full
+// blocks). One sender per destination keeps the rate rule in one place.
+var bodyPacer = struct {
+	sync.Mutex
+	queues map[[4]byte]*pacerQueue
+	wg     sync.WaitGroup
+}{queues: map[[4]byte]*pacerQueue{}}
+
+type pacerQueue struct {
+	hashes [][]byte
+	queued map[string]struct{}
+}
+
+// paceBodyRequests queues due for addr, skipping hashes already queued and
+// any beyond MaxBatchBodies (the 30 s missing-tx retry asks again), and
+// starts addr's sender if none runs.
+func paceBodyRequests(addr [4]byte, due [][]byte) {
+	bodyPacer.Lock()
+	defer bodyPacer.Unlock()
+	q, running := bodyPacer.queues[addr]
+	if !running {
+		q = &pacerQueue{queued: map[string]struct{}{}}
+		bodyPacer.queues[addr] = q
+	}
+	for _, h := range due {
+		if len(q.hashes) >= common.MaxBatchBodies() {
+			break
+		}
+		if _, dup := q.queued[string(h)]; dup {
+			continue
+		}
+		q.queued[string(h)] = struct{}{}
+		q.hashes = append(q.hashes, h)
+	}
+	if !running {
+		bodyPacer.wg.Add(1)
+		go runBodyPacer(addr, q)
+	}
+}
+
+// runBodyPacer sends addr's queue a chunk per bodyPaceInterval until it is
+// empty; a destination that lost its transaction-topic link drops its
+// queue, as a failed send did.
+func runBodyPacer(addr [4]byte, q *pacerQueue) {
+	defer bodyPacer.wg.Done()
+	for {
+		bodyPacer.Lock()
+		if len(q.hashes) == 0 || !tcpip.HasConnection(tcpip.TransactionTopic, addr) {
+			delete(bodyPacer.queues, addr)
+			bodyPacer.Unlock()
+			return
+		}
+		chunk := q.hashes[:min(len(q.hashes), common.MaxNumberTransactionInChunk)]
+		q.hashes = q.hashes[len(chunk):]
+		for _, h := range chunk {
+			delete(q.queued, string(h))
+		}
+		bodyPacer.Unlock()
+		sendGT(addr, chunk, "bt")
+		time.Sleep(bodyPaceInterval)
+	}
 }

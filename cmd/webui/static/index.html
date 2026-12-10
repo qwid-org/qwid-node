@@ -293,6 +293,10 @@
             <div class="card" id="walletInfoCard" style="display:none;">
                 <h3>Wallet Information</h3>
                 <div id="walletDetails"></div>
+                <div class="form-group">
+                    <label for="gasPrice">Gas price of every transaction (empty: 10; 1 to 100000) - each fee is shown before signing</label>
+                    <input type="text" id="gasPrice" placeholder="10" inputmode="numeric">
+                </div>
             </div>
 
             <div class="card">
@@ -1079,6 +1083,9 @@ contract Coin {
                 } else {
                     html += 'Bind: not sent yet';
                 }
+                if (res.fundingAdvice) {
+                    html += '<br>' + escapeHtml(res.fundingAdvice);
+                }
                 box.innerHTML = html;
                 document.getElementById('recoveryBindAddress').textContent = res.bindAddress;
                 document.getElementById('recoveryBindData').textContent = res.bindData;
@@ -1135,8 +1142,8 @@ contract Coin {
                 let res = await api('/api/recovery/reveal?gasPrice=' + encodeURIComponent(document.getElementById('recoveryGasPrice').value), 'POST', {});
                 while (res.pending) {
                     document.getElementById('recoveryRaise').hidden = false;
-                    document.getElementById('recoveryRevealInfo').textContent = res.message + '. Keep this tab open. ' + res.txHash;
-                    await new Promise(resolve => setTimeout(resolve, 10000));
+                    document.getElementById('recoveryRevealInfo').textContent = res.message + '. Keep this tab open and stay logged in for automatic fee increases. ' + res.txHash;
+                    await new Promise(resolve => setTimeout(resolve, 5000));
                     const priceQuery = requestedRevealPrice ? '&gasPrice=' + encodeURIComponent(requestedRevealPrice) : '';
                     requestedRevealPrice = undefined;
                     res = await api('/api/recovery/reveal?hash=' + encodeURIComponent(res.txHash) + priceQuery, 'POST', {});
@@ -1171,6 +1178,19 @@ contract Coin {
             if (body) options.body = JSON.stringify(body);
             const res = await fetch(API_BASE + endpoint, options);
             return res.json();
+        }
+
+        // COORD-04: a transaction is quoted first (its gas price, declared gas
+        // and fee; nothing signed or sent) and signed only once the user
+        // accepts the fee. A failed send says itself whether sending it again
+        // is safe.
+        function gasPrice() { return document.getElementById('gasPrice').value.trim(); }
+        async function apiSigned(endpoint, body) {
+            body.gasPrice = gasPrice();
+            const q = await api(endpoint, 'POST', Object.assign({}, body, { quote: true }));
+            if (q.error || !q.quote) return q;
+            if (!confirm('Fee: at most ' + q.fee + '. Sign and send?')) return { error: 'Not sent.' };
+            return api(endpoint, 'POST', body);
         }
 
         // Load wallet
@@ -1601,7 +1621,7 @@ contract Coin {
 
         async function setRecoveryCommitment() {
             try {
-                const res = await api('/api/set-recovery-commitment', 'POST', {});
+                const res = await apiSigned('/api/set-recovery-commitment', {});
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1614,7 +1634,7 @@ contract Coin {
 
         async function registerKey() {
             try {
-                const res = await api('/api/register-key', 'POST', {});
+                const res = await apiSigned('/api/register-key', {});
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1628,9 +1648,10 @@ contract Coin {
         // Send transaction
         async function sendTransaction() {
             const recipient = document.getElementById('recipientAddress').value;
-            const amount = parseFloat(document.getElementById('sendAmount').value) || 0;
-            const lockedAmount = parseFloat(document.getElementById('sendLockedAmount').value) || 0;
-            const releasePerBlock = parseFloat(document.getElementById('releasePerBlock').value) || 0;
+            // The typed text, parsed exactly by the server (R2-WEB-05); empty amount is 0.
+            const amount = document.getElementById('sendAmount').value.trim() || '0';
+            const lockedAmount = document.getElementById('sendLockedAmount').value.trim();
+            const releasePerBlock = document.getElementById('releasePerBlock').value.trim();
             const delegatedAccountForLocking = document.getElementById('delegatedAccountForLocking').value || '1';
             const multiSigTxHash = document.getElementById('multiSigTxHash').value || '';
             const smartContractData = document.getElementById('smartContractData').value || '';
@@ -1639,17 +1660,17 @@ contract Coin {
                 showMessage('Please enter recipient address', 'error');
                 return;
             }
-            if (amount < 0) {
+            if (Number(amount) < 0) {
                 showMessage('Amount cannot be negative', 'error');
                 return;
             }
-            if (lockedAmount > 0 && releasePerBlock <= 0) {
+            if (Number(lockedAmount) > 0 && !(Number(releasePerBlock) > 0)) {
                 showMessage(uiTexts.lockBound || 'A lock needs a release per block', 'error');
                 return;
             }
 
             try {
-                const res = await api('/api/send', 'POST', {
+                const res = await apiSigned('/api/send', {
                     recipient,
                     amount,
                     lockedAmount,
@@ -1683,7 +1704,7 @@ contract Coin {
             }
 
             try {
-                const res = await api('/api/cancel', 'POST', { txHash });
+                const res = await apiSigned('/api/cancel', { txHash });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1699,16 +1720,16 @@ contract Coin {
         async function executeStaking() {
             const action = document.querySelector('input[name="stakingAction"]:checked').value;
             const delegatedAccount = document.getElementById('stakingDelegatedAccount').value || '1';
-            const amount = parseFloat(document.getElementById('stakingAmount').value) || 0;
+            const amount = document.getElementById('stakingAmount').value.trim();
             const intendOperator = document.getElementById('intendOperator').checked;
 
-            if (amount <= 0) {
+            if (!(Number(amount) > 0)) {
                 showMessage('Please enter a valid amount', 'error');
                 return;
             }
 
             try {
-                const res = await api('/api/staking/execute', 'POST', {
+                const res = await apiSigned('/api/staking/execute', {
                     action,
                     delegatedAccount,
                     amount,
@@ -2025,7 +2046,7 @@ contract Coin {
             const multiSigAddresses = document.getElementById('multiSigAddresses').value;
 
             try {
-                const res = await api('/api/escrow/modify', 'POST', {
+                const res = await apiSigned('/api/escrow/modify', {
                     escrowDelay,
                     multiSigNumber,
                     multiSigAddresses
@@ -2042,7 +2063,7 @@ contract Coin {
 
         async function cancelPendingPolicy() {
             try {
-                const res = await api('/api/escrow/cancel-pending', 'POST', {});
+                const res = await apiSigned('/api/escrow/cancel-pending', {});
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -2309,8 +2330,8 @@ function setLiquidityInputs(op) {
         async function executeDexOperation() {
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const operation = document.querySelector('input[name="dexOperation"]:checked').value;
-            const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
-            const qwdAmount = parseFloat(document.getElementById('dexQwdAmount').value) || 0;
+            const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
+            const qwdAmount = document.getElementById('dexQwdAmount').value.trim();
 
             if (!tokenAddr) {
                 showMessage('Please select a token', 'error');
@@ -2321,7 +2342,7 @@ function setLiquidityInputs(op) {
                 const args = operation === 'withdrawShares'
                     ? { shares: await liquidityShares(tokenAddr, document.getElementById('dex-shares').value) }
                     : { tokenAmount, qwdAmount };
-                const res = await api('/api/dex/execute', 'POST', { tokenAddress: tokenAddr, operation, ...args });
+                const res = await apiSigned('/api/dex/execute', { tokenAddress: tokenAddr, operation, ...args });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -2336,19 +2357,19 @@ function setLiquidityInputs(op) {
             document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
             setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
-            const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
+            const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
 
-            if (!tokenAddr || tokenAmount <= 0) {
+            if (!tokenAddr || !(Number(tokenAmount) > 0)) {
                 showMessage('Select token and enter amount', 'error');
                 return;
             }
 
             try {
-                const res = await api('/api/dex/trade', 'POST', {
+                const res = await apiSigned('/api/dex/trade', {
                     tokenAddress: tokenAddr,
                     action: 'buy',
                     amount: tokenAmount,
-                    limit: parseFloat(document.getElementById('dexLimit').value) || 0
+                    limit: document.getElementById('dexLimit').value.trim()
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');
@@ -2364,19 +2385,19 @@ function setLiquidityInputs(op) {
             document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
             setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
-            const tokenAmount = parseFloat(document.getElementById('dexTokenAmount').value) || 0;
+            const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
 
-            if (!tokenAddr || tokenAmount <= 0) {
+            if (!tokenAddr || !(Number(tokenAmount) > 0)) {
                 showMessage('Select token and enter amount', 'error');
                 return;
             }
 
             try {
-                const res = await api('/api/dex/trade', 'POST', {
+                const res = await apiSigned('/api/dex/trade', {
                     tokenAddress: tokenAddr,
                     action: 'sell',
                     amount: tokenAmount,
-                    limit: parseFloat(document.getElementById('dexLimit').value) || 0
+                    limit: document.getElementById('dexLimit').value.trim()
                 });
                 if (res.error) {
                     showMessage(res.error, 'error');

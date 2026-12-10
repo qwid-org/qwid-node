@@ -38,12 +38,23 @@ func TestNonceShape(t *testing.T) {
 		"truncated vote": func(tx *Transaction) { tx.TxData.OptData = tx.TxData.OptData[:len(tx.TxData.OptData)-1] },
 		"locked amount":  func(tx *Transaction) { tx.TxData.LockedAmount = 1 },
 		"multisig":       func(tx *Transaction) { tx.TxParam.MultiSignTx = common.Hash{1} },
+		// NP-C7 (LEDGER-12): data shorter than the 8 + 32 + 16-byte head.
+		"empty data":    func(tx *Transaction) { tx.TxData.OptData = nil },
+		"one data byte": func(tx *Transaction) { tx.TxData.OptData = tx.TxData.OptData[:1] },
+		"55 data bytes": func(tx *Transaction) { tx.TxData.OptData = tx.TxData.OptData[:8+common.HashLength+15] },
 	} {
 		tx := canonicalNonce()
 		edit(&tx)
-		if nonceShapeError(tx) == nil {
-			t.Errorf("a nonce with a non-canonical %s is accepted", name)
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("a nonce with %s panics the shape check: %v", name, r)
+				}
+			}()
+			if nonceShapeError(tx) == nil {
+				t.Errorf("a nonce with a non-canonical %s is accepted", name)
+			}
+		}()
 	}
 }
 

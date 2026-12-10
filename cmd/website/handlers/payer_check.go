@@ -158,12 +158,12 @@ func logPayerMissing(addr common.Address, missing []string) {
 const welcomeDeferredMessage = "The welcome payment is deferred: the site's paying wallet is not ready yet. " +
 	"Log in later and use \"Claim welcome QWD\"."
 
-// welcomeMaxFee is the highest fee a welcome payment declares: its gas
-// estimate at the highest gas price buildWelcomeTransaction draws (M-5).
+// welcomeMaxFee is the fee a welcome payment declares: its gas estimate at
+// welcomeGasPrice (M-5).
 func welcomeMaxFee() int64 {
 	var to common.Address
 	to.ByteValue[0] = 1 // an ordinary address: a plain transfer
 	tx := transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: to,
 		Amount: int64(welcomeAmountQWD) * 100_000_000}}
-	return welcomeMaxGasPrice * tx.GasUsageEstimate()
+	return welcomeGasPrice * tx.GasUsageEstimate()
 }

@@ -274,10 +274,10 @@ func TestProducerLeavesOutPaddedAttestation(t *testing.T) {
 		t.Fatal(err)
 	}
 	padded.OutputLogs = []byte{1}
-	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{padded.GetBytes()}, parent, 102, 1); len(got) != 0 {
+	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{padded.GetBytes()}, parent, 102, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 0 {
 		t.Fatal("the producer filter kept an attestation carrying OutputLogs")
 	}
-	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{clean}, parent, 102, 1); len(got) != 1 {
+	if got := AuthorizedAttestations(account.LiveView(102), [][]byte{clean}, parent, 102, 1, parent.GetHeader().Encryption1, parent.GetHeader().Encryption2); len(got) != 1 {
 		t.Fatal("control: the producer filter dropped the clean attestation")
 	}
 	blk := h1Block(parent, v, nil, [][]byte{padded.GetBytes()})

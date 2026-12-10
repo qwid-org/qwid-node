@@ -11,13 +11,15 @@ import (
 )
 
 // onChain is the reload check of a persisted escrow or multisig entry: a block
-// carried it - its signed original is in the confirmed transaction DB. Its
-// signature is NOT re-verified. It was verified when its block was applied,
-// and re-judging it under the node's scheme of the moment made a node that
-// restarted after a scheme change skip settlements every other node performs
-// (audit 2026-11-12 F-POOL-02).
+// of our stored chain carried it - its inclusion mark IX (R2-COORD-01; the TT
+// body archive outlives a rewind). A failed read does not load it: the entry
+// stays quarantined. Its signature is NOT re-verified. It was verified when
+// its block was applied, and re-judging it under the node's scheme of the
+// moment made a node that restarted after a scheme change skip settlements
+// every other node performs (audit 2026-11-12 F-POOL-02).
 func onChain(tx *transactionsDefinition.Transaction) bool {
-	return transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], tx.GetHash().GetBytes())
+	_, included, err := LookupIncludedTxHeight(tx.GetHash().GetBytes())
+	return err == nil && included
 }
 
 var verifyPersistedEscrow = onChain

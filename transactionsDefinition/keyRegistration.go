@@ -127,7 +127,8 @@ func (tx *Transaction) RegisteredKeyID(asOf int64) (common.Address, bool) {
 //     a commitment change, which stays alive);
 //   - a commitment registration from an identity that is no longer unopened,
 //     enclosing a key not in force for it (the identity's second opening
-//     with its other key, once the first applied);
+//     with its other key, once the first applied), or carrying the partner's
+//     witness, which only an opening may (R4-KEYS-02);
 //   - a commitment registration from an opened identity signed in a paused
 //     slot (a commitment change is not pause-exempt; only an opening is);
 //   - a new key for an identity that already holds MaxKeysPerIdentity keys.
@@ -175,8 +176,8 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 			return fmt.Errorf("key %s is already registered to %s", keyID.GetHex(), sender.GetHex())
 		}
 	} else if !unopened {
-		if len(tx.TxData.OptData) > 2*common.AddressLength {
-			return fmt.Errorf("witnessed opening requires an unopened identity")
+		if tx.carriesPartnerWitness() {
+			return fmt.Errorf("%s is opened: a registration carrying the partner's witness is no opening", sender.GetHex())
 		}
 		if !inForce {
 			return fmt.Errorf("%s is opened and key %s is not registered to it: no opening, no commitment change",

@@ -180,6 +180,12 @@ func (bl Block) StoreBlock() error {
 	if err := database.MainDB.CommitBatch(batch); err != nil {
 		return fmt.Errorf("%w: storing block %d: %w", ErrLocalStorage, height, err)
 	}
+	if height > 0 {
+		// Admission refuses a hash only once IX holds it: a gossip copy
+		// pooled between application's pool removal and this batch
+		// leaves now, with its D0 body (POOL-1).
+		RemoveAllTransactionsRelatedToBlock(bl)
+	}
 	return nil
 }
 
@@ -248,6 +254,32 @@ func LoadHashOfBlock(height int64) ([]byte, error) {
 		return nil, err
 	}
 	return hashb, nil
+}
+
+// LoadBlockOptional reads the block stored at height. found is false when no
+// block is indexed or stored there; a read failure is an error wrapping
+// ErrLocalStorage, never "not found" (HOSTSUPPLY-10); a stored block that
+// does not decode is another error.
+func LoadBlockOptional(height int64) (Block, bool, error) {
+	hb, found, err := database.MainDB.GetOptional(append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(height)...))
+	if err != nil {
+		return Block{}, false, fmt.Errorf("%w: reading the hash of block %d: %v", ErrLocalStorage, height, err)
+	}
+	if !found {
+		return Block{}, false, nil
+	}
+	abl, found, err := database.MainDB.GetOptional(append(common.BlocksDBPrefix[:], hb...))
+	if err != nil {
+		return Block{}, false, fmt.Errorf("%w: reading block %d: %v", ErrLocalStorage, height, err)
+	}
+	if !found {
+		return Block{}, false, nil
+	}
+	b, err := (&Block{}).GetFromBytes(abl)
+	if err != nil {
+		return Block{}, true, err
+	}
+	return b, true, nil
 }
 
 func LoadBlock(height int64) (Block, error) {

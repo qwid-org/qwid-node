@@ -20,6 +20,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -69,7 +70,7 @@ func main() {
 			sigName, sigName2 = s1, s2
 		}
 	}
-	wallet.InitActiveWallet(0, string(password), sigName, sigName2)
+	wallet.InitActiveWallet(0, password, sigName, sigName2) // zeroes password
 	MainWallet = wallet.GetActiveWallet()
 
 	var wg sync.WaitGroup
@@ -122,7 +123,7 @@ func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand2.Intn(0x0000000f) + 1),
+		GasPrice:  cfg.gasPrice,
 		GasUsage:  0,
 	}
 	t.GasUsage = t.GasUsageEstimate()
@@ -240,6 +241,7 @@ type loadConfig struct {
 	count     int64
 	workers   int
 	node      string
+	gasPrice  int64
 }
 
 func parseLoadArgs(args []string) (loadConfig, error) {
@@ -250,8 +252,13 @@ func parseLoadArgs(args []string) (loadConfig, error) {
 	workers := fs.Int("workers", 1, "parallel workers")
 	node := fs.String("node", "127.0.0.1", "node RPC address")
 	testnet := fs.Bool("testnet", false, "acknowledge this spends wallet 0 funds on a test network")
+	gasPrice := fs.String("gas-price", "", "gas price of every transaction (default 10, 1..100000)")
 	if err := fs.Parse(args); err != nil {
 		return loadConfig{}, err
+	}
+	price, err := keyactions.GasPrice(*gasPrice)
+	if err != nil {
+		return loadConfig{}, fmt.Errorf("-gas-price: %w", err)
 	}
 	if !*testnet {
 		return loadConfig{}, fmt.Errorf("refusing to run without -testnet: this tool spends wallet 0's funds")
@@ -267,5 +274,5 @@ func parseLoadArgs(args []string) (loadConfig, error) {
 	if err != nil {
 		return loadConfig{}, err
 	}
-	return loadConfig{recipient: recv, count: *count, workers: *workers, node: *node}, nil
+	return loadConfig{recipient: recv, count: *count, workers: *workers, node: *node, gasPrice: price}, nil
 }

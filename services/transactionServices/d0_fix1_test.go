@@ -117,6 +117,7 @@ func TestFullPoolAnswersAlreadyConfirmedAsKnown(t *testing.T) {
 	if err := tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
 		t.Fatal(err)
 	}
+	transactionsPool.MarkTxIncluded(tx.Hash.GetBytes(), 1) // on our chain (R2-COORD-01)
 	if got := admitToPool(tx, nil); got != alreadyKnown {
 		t.Fatalf("a confirmed transaction resubmitted to a full pool was answered %v", got)
 	}

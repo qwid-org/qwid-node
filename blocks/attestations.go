@@ -71,13 +71,6 @@ func attestationBudgetError(atts [][]byte) error {
 	return nil
 }
 
-func attestationSchemeBlock(candidate, parent *Block) *Block {
-	if common.ConsensusRules == common.ConsensusRulesV2 {
-		return parent
-	}
-	return candidate
-}
-
 // AuthenticateAttestations checks a block's attestations without the staking
 // state (rules A1-A3 and A5 of the spec): within the budget, each one a
 // signed nonce of a live scheme for this block's height and parent, one per
@@ -107,7 +100,7 @@ func AuthenticateAttestations(newBlock, lastBlock Block, asOf int64) error {
 	if err != nil {
 		return fmt.Errorf("block names no delegated account: %w", err)
 	}
-	sigName, sigName2, _, _, err := attestationSchemeBlock(&newBlock, &lastBlock).GetSigNames()
+	sigName, sigName2, err := AttestationSchemeNames(h.Encryption1, h.Encryption2, lastBlock)
 	if err != nil {
 		return fmt.Errorf("cannot resolve signature schemes for attestations: %w", err)
 	}
@@ -134,6 +127,18 @@ func AuthenticateAttestations(newBlock, lastBlock Block, asOf int64) error {
 		}
 	}
 	return nil
+}
+
+// AttestationSchemeNames selects the signing schemes for verification,
+// producer selection and lottery evidence. Legacy networks use the
+// candidate header. Networks opting into v2 use the parent header.
+func AttestationSchemeNames(enc1, enc2 []byte, parent Block) (sigName, sigName2 string, err error) {
+	source := parent
+	if common.ConsensusRules != common.ConsensusRulesV2 {
+		source = Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Encryption1: enc1, Encryption2: enc2}}}
+	}
+	sigName, sigName2, _, _, err = source.GetSigNames()
+	return sigName, sigName2, err
 }
 
 // AuthorizeAttestationSigners checks rule A4 against view, the parent's
@@ -167,34 +172,32 @@ func AuthorizeAttestationSigners(view *account.DelegatedView, atts [][]byte) err
 // taken and the encoding fits MaxAttestationBudgetBytes (one that does not
 // fit is skipped, the next tried). view is the parent's staking state for
 // height (the producer builds one view per candidate); a view of another
-// height selects nothing.
+// height selects nothing. enc1 and enc2 are the candidate's header slots:
+// signatures are verified under AttestationSchemeNames of them, the names
+// validators verify the block's attestations under (fix plan 03 (a)) - at a
+// spare replacement they differ from the parent's.
 //
 // A failed read of the key registry while selecting (AUD5-3A-2) keeps no
 // attestation: the candidate carries none rather than one this node could not
 // judge, and the fault is logged at most once a minute.
-func AuthorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock Block, height int64, producerID int) (kept [][]byte) {
-	return AuthorizedCandidateAttestations(view, atts, lastBlock, lastBlock, height, producerID)
-}
-
-// AuthorizedCandidateAttestations authenticates using the candidate's declared
-// scheme names, while the parent supplies the pause flags and staking context.
-func AuthorizedCandidateAttestations(view *account.DelegatedView, atts [][]byte, lastBlock, candidate Block, height int64, producerID int) (kept [][]byte) {
-	if err := GuardLocalFault(func() { kept = authorizedAttestations(view, atts, lastBlock, candidate, height, producerID) }); err != nil {
+func AuthorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock Block, height int64, producerID int, enc1, enc2 []byte) (kept [][]byte) {
+	if err := GuardLocalFault(func() { kept = authorizedAttestations(view, atts, lastBlock, height, producerID, enc1, enc2) }); err != nil {
 		noteProducerFilterFault(len(atts), "attestation(s)", err)
 		return [][]byte{}
 	}
 	return kept
 }
 
-func authorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock, candidateBlock Block, height int64, producerID int) [][]byte {
+func authorizedAttestations(view *account.DelegatedView, atts [][]byte, lastBlock Block, height int64, producerID int, enc1, enc2 []byte) [][]byte {
 	if !common.AttestationsEnabled() || view == nil || view.Height() != height {
 		return nil
 	}
 	primaryPaused, isPaused2 := proofPauseFlags(lastBlock)
 	// H1b: re-verify each stored nonce against the parent's key registry, as
 	// AuthenticateAttestations will - a key the parent superseded or voided
-	// would otherwise get every candidate rejected.
-	sigName, sigName2, _, _, serr := attestationSchemeBlock(&candidateBlock, &lastBlock).GetSigNames()
+	// would otherwise get every candidate rejected - and under the names it
+	// will use: the candidate's (fix plan 03 (a)).
+	sigName, sigName2, serr := AttestationSchemeNames(enc1, enc2, lastBlock)
 	if serr != nil {
 		return nil
 	}

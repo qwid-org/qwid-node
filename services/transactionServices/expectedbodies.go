@@ -1,7 +1,10 @@
 package transactionServices
 
 import (
+	"bytes"
+	"cmp"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -44,9 +47,7 @@ func (s *expectedSet) expect(hashes [][]byte) [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s == liveBodies && liveHeight != common.GetHeight() {
-		clear(s.m)
-		clear(liveCandidates)
-		liveHeight = common.GetHeight()
+		resetLiveLocked(common.GetHeight())
 	}
 	now := expectedBodiesNow()
 	for k, at := range s.m {
@@ -67,6 +68,11 @@ func (s *expectedSet) expect(hashes [][]byte) [][]byte {
 		}
 		s.m[k] = now
 		taken = append(taken, h)
+		if s == liveBodies {
+			if e := liveEntries[liveTracked]; e != nil {
+				e.hashes[k] = struct{}{}
+			}
+		}
 	}
 	return taken
 }
@@ -82,7 +88,7 @@ func (s *expectedSet) lookup(h []byte, consume bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s == liveBodies && liveHeight != common.GetHeight() {
-		clear(s.m)
+		resetLiveLocked(common.GetHeight())
 		return false
 	}
 	at, ok := s.m[k]
@@ -111,6 +117,10 @@ func (s *expectedSet) clear() {
 	for k := range s.m {
 		delete(s.m, k)
 	}
+	if s == liveBodies {
+		clear(liveEntries)
+		liveTracked = -1
+	}
 }
 
 // ExpectTxBodies records that the bodies of these hashes were requested (bt)
@@ -129,13 +139,12 @@ func BodyExpected(h []byte) bool {
 	if expectedBodies.lookup(h, false) {
 		return true
 	}
-	_, ok := fallbackBodies.contains(h)
-	return ok
+	return len(fallbackBodies.payersListing(h)) > 0
 }
 
 // RunBodyExpected reports whether h is in the verified-run set alone.
 // Decisions about the run's bookkeeping use this, never BodyExpected:
-// fallback slots - which any registered key fills - must not keep run
+// fallback slots - which any eligible producer fills - must not keep run
 // entries alive (stage 2C task 9, fix round 2).
 func RunBodyExpected(h []byte) bool { return expectedBodies.lookup(h, false) }
 
@@ -164,28 +173,23 @@ func SetBodyClockForTest(now func() time.Time) func() {
 	return func() { expectedBodiesNow = saved }
 }
 
-// takeExpected reports whether the hash was requested with bt (and not yet
-// forgotten), and consumes a run expectation. A fallback slot's hashes stay
-// expected while the slot stands: the slot is its source's one header.
-// fromSlot and slot say that only a fallback slot - that of source IP slot -
-// expected it.
-func takeExpectedFrom(h []byte) (ok bool, slot [4]byte, fromSlot bool) {
-	ok, slot, fromSlot, _ = takeExpectedBody(h)
-	return ok, slot, fromSlot
-}
-
-// takeExpectedBody is takeExpectedFrom with the way back: rearm puts a
-// consumed run expectation back with the time it was taken at, for a body
-// that was not stored (AUD5-3A-7: bad by itself, or the provisional set
-// full), so the honest answer is still taken and the expectation's lifetime
-// is not renewed by bad answers. A fallback slot's expectation was not
-// consumed (the slot keeps its header): its rearm does nothing.
-func takeExpectedBody(h []byte) (ok bool, slot [4]byte, fromSlot bool, rearm func()) {
+// takeExpectedBody reports whether the hash was requested with bt (and not
+// yet forgotten), and consumes a run expectation. A fallback slot's hashes
+// stay expected while the slot stands: the slot is its source's one header.
+// listing is non-empty when only fallback slots expected it: every standing
+// slot listing it, the payers that may be charged for it (R4-NETWORK-01).
+// rearm puts a consumed run expectation back with the time it was taken at,
+// for a body that was not stored (AUD5-3A-7: bad by itself, or the
+// provisional set full), so the honest answer is still taken and the
+// expectation's lifetime is not renewed by bad answers. A fallback slot's
+// expectation was not consumed (the slot keeps its header): its rearm does
+// nothing.
+func takeExpectedBody(h []byte) (ok bool, listing []transactionsPool.FallbackPayer, rearm func()) {
 	if at, taken := expectedBodies.take(h); taken {
-		return true, slot, false, func() { expectedBodies.restore(h, at) }
+		return true, nil, func() { expectedBodies.restore(h, at) }
 	}
-	slot, ok = fallbackBodies.contains(h)
-	return ok, slot, ok, func() {}
+	listing = fallbackBodies.payersListing(h)
+	return len(listing) > 0, listing, func() {}
 }
 
 // take consumes the expectation of h and returns when it was recorded;
@@ -248,90 +252,98 @@ func expectLiveBodies(hashes [][]byte) [][]byte { return liveBodies.expect(hashe
 func liveExpected(h []byte) bool                { return liveBodies.lookup(h, false) }
 func takeLiveExpected(h []byte) bool            { return liveBodies.lookup(h, true) }
 
-// Keep independent requests for competing live candidates until their tip
-// advances or the request expires. Peers share requests for a known block.
-type liveRequest struct {
-	peer   [4]byte
-	hashes []common.Hash
-	at     time.Time
+// Live candidates (R4-NETWORK-04): the st expectations are kept per
+// producing delegated account at the current height - one entry, the block
+// it tracked last and the hashes asked for it. A new block of the same
+// account (one producer's variants) replaces its entry and forgets the
+// hashes no other entry lists; another account's block leaves it alone
+// (binding the whole set to one candidate let any later candidate at the
+// height drop an honest block's expectations). Only blocks that passed the
+// live producer facts and the exact lottery are tracked, so the set holds
+// at most one entry per eligible account holding a winning second at the
+// height. A height change clears everything; the MaxBatchBodies cap of the
+// set is unchanged. Protected by liveBodies.mu.
+type liveEntry struct {
+	hash   common.Hash
+	hashes map[[common.HashLength]byte]struct{}
 }
 
-var liveCandidates = make(map[common.Hash]liveRequest)
-var liveHeight int64
+var (
+	liveHeight  int64
+	liveEntries = map[int]*liveEntry{}
+	liveTracked = -1 // the account whose block was tracked last: expect records on it
+)
 
-func TrackLiveCandidate(hash common.Hash, peer [4]byte, missing [][]byte) bool {
+// resetLiveLocked empties the live set for height h.
+func resetLiveLocked(h int64) {
+	clear(liveBodies.m)
+	clear(liveEntries)
+	liveTracked = -1
+	liveHeight = h
+}
+
+// dropLiveEntryLocked removes id's entry and forgets its hashes no other
+// entry lists.
+func dropLiveEntryLocked(id int) {
+	e := liveEntries[id]
+	if e == nil {
+		return
+	}
+	delete(liveEntries, id)
+	for k := range e.hashes {
+		listed := false
+		for _, o := range liveEntries {
+			if _, ok := o.hashes[k]; ok {
+				listed = true
+				break
+			}
+		}
+		if !listed {
+			delete(liveBodies.m, k)
+		}
+	}
+}
+
+// TrackLiveCandidate makes hash the live candidate of delegated account id:
+// the st requests that follow are recorded on its entry.
+func TrackLiveCandidate(id int, hash common.Hash) {
 	liveBodies.mu.Lock()
 	defer liveBodies.mu.Unlock()
-	now := expectedBodiesNow()
-	if h := common.GetHeight(); liveHeight != h {
-		clear(liveCandidates)
-		clear(liveBodies.m)
-		liveHeight = h
+	if liveHeight != common.GetHeight() {
+		resetLiveLocked(common.GetHeight())
 	}
-	count := 0
-	for k, c := range liveCandidates {
-		if now.Sub(c.at) > expectedBodyForget {
-			delete(liveCandidates, k)
-			continue
-		}
-		if c.peer == peer {
-			count++
-		}
+	if e := liveEntries[id]; e == nil || e.hash != hash {
+		dropLiveEntryLocked(id)
+		liveEntries[id] = &liveEntry{hash: hash, hashes: map[[common.HashLength]byte]struct{}{}}
 	}
-	if _, known := liveCandidates[hash]; known {
-		return true
-	}
-	if count >= 2 || len(liveCandidates) >= 8 || len(missing) > int(common.MaxTransactionsPerBlock) {
-		return false
-	}
-	c := liveRequest{peer: peer, at: now, hashes: make([]common.Hash, 0, len(missing))}
-	for _, raw := range missing {
-		if len(raw) == common.HashLength {
-			c.hashes = append(c.hashes, common.Hash(raw))
-		}
-	}
-	liveCandidates[hash] = c
-	return true
+	liveTracked = id
 }
+
+// DiscardLiveCandidate drops the entry tracking hash (its block is applied
+// or refused), keeping the hashes another entry lists.
 func DiscardLiveCandidate(hash common.Hash) {
 	liveBodies.mu.Lock()
 	defer liveBodies.mu.Unlock()
-	c, ok := liveCandidates[hash]
-	if !ok {
-		return
-	}
-	delete(liveCandidates, hash)
-	shared := make(map[common.Hash]bool)
-	for _, other := range liveCandidates {
-		for _, h := range other.hashes {
-			shared[h] = true
-		}
-	}
-	for _, h := range c.hashes {
-		if !shared[h] {
-			delete(liveBodies.m, h)
+	for id, e := range liveEntries {
+		if e.hash == hash {
+			dropLiveEntryLocked(id)
 		}
 	}
 }
-func clearLiveExpected() {
-	liveBodies.mu.Lock()
-	defer liveBodies.mu.Unlock()
-	clear(liveCandidates)
-	clear(liveBodies.m)
-}
+func clearLiveExpected() { liveBodies.clear() }
 
 // TakeExpectedForTest exposes takeExpected to other packages' tests.
 func TakeExpectedForTest(h []byte) bool { return takeExpected(h) }
 
-// takeExpected is takeExpectedFrom without the source.
+// takeExpected is takeExpectedBody without the payers.
 func takeExpected(h []byte) bool {
-	ok, _, _ := takeExpectedFrom(h)
+	ok, _, _ := takeExpectedBody(h)
 	return ok
 }
 
 // Fallback slots (stage 2C task 9, fix rounds 1-2). The header right above
-// our tip is requested on its signature and link alone (the stall fallback),
-// so any registered key can make one. Its expectations are kept apart from
+// our tip is requested on its signature, link and producer alone (the stall
+// fallback, R2-NETWORK-04), so any eligible producer can make one. Its expectations are kept apart from
 // the capped verified-run set, per SOURCE IP address (all node ids and
 // connections behind one IP share it - node ids are free to mint, and one IP
 // may hold several connections; WHITELIST_IP sources too, since a slot is a
@@ -348,6 +360,7 @@ type fallbackSlot struct {
 	hashes map[[common.HashLength]byte]struct{}
 	list   []common.Hash
 	at     time.Time
+	payer  int // the header producer's delegated account (R4-NETWORK-01)
 }
 
 // FallbackTip is our tip a fallback header extends: its height and hash
@@ -488,7 +501,7 @@ func (r FallbackRefusal) String() string {
 // connection, a different header within fallbackReplaceInterval on our
 // unchanged tip, and a new source IP the operator did not choose while
 // maxFallbackClocks records stand.
-func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) FallbackRefusal {
+func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip, payer int, hashes []common.Hash) FallbackRefusal {
 	ip := sourceIP(peer)
 	now := expectedBodiesNow()
 	if len(hashes) > int(common.MaxTransactionsPerBlock) {
@@ -547,7 +560,7 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip
 	}
 	f.clocks[ip] = replaceClock{header: header, tip: tip, since: since}
 	nsl := &fallbackSlot{hashes: make(map[[common.HashLength]byte]struct{}, len(hashes)),
-		list: append([]common.Hash(nil), hashes...), at: since}
+		list: append([]common.Hash(nil), hashes...), at: since, payer: payer}
 	for _, h := range hashes {
 		nsl.hashes[[common.HashLength]byte(h)] = struct{}{}
 	}
@@ -566,15 +579,17 @@ func (f *fallbackSet) register(peer [4]byte, header common.Hash, tip FallbackTip
 	return FallbackTaken
 }
 
-// contains reports whether a standing slot expects h, and whose (its
-// source IP).
-func (f *fallbackSet) contains(h []byte) (slot [4]byte, found bool) {
+// payersListing is every standing slot that expects h - its payer and
+// source IP - by ascending payer, then IP: any of them may be charged for
+// the body (R4-NETWORK-01).
+func (f *fallbackSet) payersListing(h []byte) []transactionsPool.FallbackPayer {
 	if len(h) != common.HashLength {
-		return slot, false
+		return nil
 	}
 	k := [common.HashLength]byte(h)
 	now := expectedBodiesNow()
 	var dropped []endedSlot
+	var listing []transactionsPool.FallbackPayer
 	f.mu.Lock()
 	for p, sl := range f.slots {
 		if _, ok := sl.hashes[k]; !ok {
@@ -583,13 +598,18 @@ func (f *fallbackSet) contains(h []byte) (slot [4]byte, found bool) {
 		live, gone := f.liveLocked(p, sl, now)
 		dropped = append(dropped, gone...)
 		if live {
-			slot, found = p, true
-			break
+			listing = append(listing, transactionsPool.FallbackPayer{Payer: sl.payer, Slot: p})
 		}
 	}
 	f.mu.Unlock()
 	f.endUnheld(dropped, now)
-	return slot, found
+	slices.SortFunc(listing, func(a, b transactionsPool.FallbackPayer) int {
+		if a.Payer != b.Payer {
+			return cmp.Compare(a.Payer, b.Payer)
+		}
+		return bytes.Compare(a.Slot[:], b.Slot[:])
+	})
+	return listing
 }
 
 func (f *fallbackSet) count() int {
@@ -645,21 +665,23 @@ func fallbackClockCount() int {
 }
 
 // ExpectFallbackBodies gives the fallback slot of peer's source IP to the
-// h+1 header listing hashes - one that passed only the signature-and-link
+// h+1 header listing hashes - one that passed only the signature, link and producer
 // check - replacing the header it held. It returns false, and expects
 // nothing (the slot keeps what it held), when that source holds no sync
 // connection, when the header differs from the slot's and our tip (height
 // and hash) is the one it was given its header on less than
 // fallbackReplaceInterval ago, or when maxFallbackClocks other source IPs
 // hold replacement records and the operator did not choose this one.
-func ExpectFallbackBodies(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) bool {
-	return RegisterFallbackBodies(peer, header, tip, hashes) == FallbackTaken
+// payer is the delegated account the header's producer operates, charged
+// for the bodies (R4-NETWORK-01).
+func ExpectFallbackBodies(peer [4]byte, header common.Hash, tip FallbackTip, payer int, hashes []common.Hash) bool {
+	return RegisterFallbackBodies(peer, header, tip, payer, hashes) == FallbackTaken
 }
 
 // RegisterFallbackBodies is ExpectFallbackBodies reporting why a header was
 // refused (for the sync log).
-func RegisterFallbackBodies(peer [4]byte, header common.Hash, tip FallbackTip, hashes []common.Hash) FallbackRefusal {
-	return fallbackBodies.register(peer, header, tip, hashes)
+func RegisterFallbackBodies(peer [4]byte, header common.Hash, tip FallbackTip, payer int, hashes []common.Hash) FallbackRefusal {
+	return fallbackBodies.register(peer, header, tip, payer, hashes)
 }
 
 // fallbackReplaceInterval is how long a source's slot keeps its header

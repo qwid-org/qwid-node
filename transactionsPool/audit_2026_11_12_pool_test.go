@@ -46,6 +46,7 @@ func TestPersistedHeldEntryOnTheChainLoadsWhateverTheScheme(t *testing.T) {
 	if err := onChain.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
 		t.Fatal(err)
 	}
+	MarkTxIncluded(onChain.GetHash().GetBytes(), 7) // its block is on our chain (R2-COORD-01)
 	notOnChain := buildEscrowTx(82)
 	for _, tx := range []transactionsDefinition.Transaction{onChain, notOnChain} {
 		if err := tx.StoreToDBPoolTx(common.EscrowPoolDBPrefix[:]); err != nil {

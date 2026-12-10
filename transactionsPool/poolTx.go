@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"sort"
 	"sync"
@@ -32,7 +33,8 @@ type Item struct {
 	// reveal marks a recovery reveal of the main pool whose bind height was
 	// read at admission (bindHeight); protected marks one of the protectCap
 	// oldest-bind lane-eligible reveals, which eviction by price passes over (audit
-	// 2026-12-05 KEYS-12). rIndex is its position in the protected heap.
+	// 2026-12-05 KEYS-12). rIndex is its position in the protected heap, or
+	// in the promotable heap for an eligible reveal without a place.
 	reveal     bool
 	protected  bool
 	bindHeight int64
@@ -53,22 +55,37 @@ func NewItem(tx transactionsDefinition.Transaction, priority int64) *Item {
 	}
 }
 
-type stakeSlot struct {
-	sender    [common.AddressLength]byte
-	delegated int
-}
 type approvalSlot struct {
 	main   common.Hash
 	signer [common.AddressLength]byte
 }
 
+// positionSlot is one staking position of a sender: an own stake, unstake
+// or lock in delegated account n (1..255), or a reward withdrawal from
+// reward account n (256..511) - Transaction.StakePosition.
+type positionSlot struct {
+	sender [common.AddressLength]byte
+	n      int
+}
+
+// positionHold is the transaction holding a position and our tip height
+// when it entered the pool (review F8: the producer filter evicts a paced
+// operation only when an operation of its position landed above that tip).
+type positionHold struct {
+	hash [common.HashLength]byte
+	tip  int64
+}
+
 type TransactionPool struct {
-	seenBinds map[[common.AddressLength]byte]seenBind
-	bindOrder []seenBind
-	nextBind  int
 	// Number of entries per approval. Only main-pool admission enforces uniqueness.
-	ownStakes    map[stakeSlot]bool
-	approvals    map[approvalSlot]int
+	approvals map[approvalSlot]int
+	// positions: the hash of the main pool's one transaction per staking
+	// position (fix plan 01 C2). A block carries one own operation per
+	// position and the next is paced, so a second one pooled could only wait
+	// - a release costs no pending spend, so an empty entry pooled them
+	// without bound (R4-POOL-01). Main pool only; kept in step by
+	// addPendingLocked/subPendingLocked and Clear.
+	positions    map[positionSlot]positionHold
 	transactions map[[common.HashLength]byte]transactionsDefinition.Transaction
 	// items maps a transaction hash to its live heap entry. The heap keeps
 	// every Item's index field current through PriorityQueue.Swap/Push/Pop
@@ -97,19 +114,21 @@ type TransactionPool struct {
 	// add / evict / remove.
 	pendingBySender map[[common.AddressLength]byte]int64
 	// Recovery reveals (KEYS-12, revealProtection.go): one per identity
-	// (revealOf), the oldest binds protected from eviction by price.
+	// (revealOf), the oldest binds protected from eviction by price, the
+	// other eligible ones waiting for a place (promotable).
 	revealOf   map[[common.AddressLength]byte]*Item
 	protectedQ revealWorstFirst
+	promotable revealBestFirst
 	// released holds the hashes of main-pool entries that left the pool
 	// without being included (evicted, dropped, flushed). Their D0 bodies are
 	// deleted by SweepReleasedBodies (audit 2026-12-04, D0 leak).
 	released map[[common.HashLength]byte]struct{}
 	// solicited holds, per body stored for a block being applied (an st
 	// answer), the time until which the sweep keeps it (KeepSolicitedBody).
-	solicited        map[[common.HashLength]byte]solicitedBody
-	fallbackCharges  map[[common.HashLength]byte]fallbackCharge
-	fallbackBySource map[[4]byte]int
-	fallbackTotal    int
+	solicited       map[[common.HashLength]byte]solicitedBody
+	fallbackCharges map[[common.HashLength]byte]fallbackCharge
+	fallbackByPayer map[int]int
+	fallbackTotal   int
 
 	// held holds, per body a live block held until its second lists, its
 	// hold record (HoldBodies).
@@ -154,31 +173,30 @@ func TxSpend(tx transactionsDefinition.Transaction) (int64, bool) {
 // pool contents. Both assume tp.rwmutex is already held.
 func (tp *TransactionPool) addPendingLocked(tx transactionsDefinition.Transaction) {
 	sk := tx.GetSenderAddress()
-	if tp.typePool == 0 {
-		if n := tx.OwnStakeID(); n != 0 {
-			tp.ownStakes[stakeSlot{sk.ByteValue, n}] = true
-		}
-	}
 	tp.pendingBySender[sk.ByteValue] += txSpend(tx)
 	if tx.IsApproval() {
 		tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, sk.ByteValue}]++
+	}
+	if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
+		tp.positions[positionSlot{sk.ByteValue, n}] = positionHold{[common.HashLength]byte(tx.GetHash().GetBytes()), common.GetHeight()}
 	}
 }
 
 func (tp *TransactionPool) subPendingLocked(tx transactionsDefinition.Transaction) {
 	sk := tx.GetSenderAddress()
 	k := sk.ByteValue
-	if tp.typePool == 0 {
-		if n := tx.OwnStakeID(); n != 0 {
-			delete(tp.ownStakes, stakeSlot{k, n})
-		}
-	}
 	if tx.IsApproval() {
 		slot := approvalSlot{tx.TxParam.MultiSignTx, k}
 		if tp.approvals[slot] <= 1 {
 			delete(tp.approvals, slot)
 		} else {
 			tp.approvals[slot]--
+		}
+	}
+	if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
+		slot := positionSlot{k, n}
+		if tp.positions[slot].hash == [common.HashLength]byte(tx.GetHash().GetBytes()) {
+			delete(tp.positions, slot)
 		}
 	}
 	tp.pendingBySender[k] -= txSpend(tx)
@@ -194,6 +212,31 @@ func (tp *TransactionPool) HasApproval(main common.Hash, signer common.Address) 
 	return tp.approvals[approvalSlot{main, signer.ByteValue}] > 0
 }
 
+// HasStakePosition reports whether the main pool holds a transaction on
+// sender's staking position n (Transaction.StakePosition).
+func (tp *TransactionPool) HasStakePosition(sender common.Address, n int) bool {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	_, ok := tp.positions[positionSlot{sender.ByteValue, n}]
+	return ok
+}
+
+// StakePositionTip is our tip height when tx entered the main pool on its
+// staking position; false when the position does not hold tx.
+func (tp *TransactionPool) StakePositionTip(tx transactionsDefinition.Transaction) (int64, bool) {
+	n, ok := tx.StakePosition()
+	if !ok {
+		return 0, false
+	}
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	h, held := tp.positions[positionSlot{tx.GetSenderAddress().ByteValue, n}]
+	if !held || h.hash != [common.HashLength]byte(tx.GetHash().GetBytes()) {
+		return 0, false
+	}
+	return h.tip, true
+}
+
 // PendingSpend returns the total (fee+amount) of a sender's pooled transactions.
 // Admission adds the candidate's cost to this and rejects if the sum exceeds the
 // sender's confirmed balance, so no sender can pool more than it can pay for.
@@ -205,26 +248,10 @@ func (tp *TransactionPool) PendingSpend(sender []byte) int64 {
 	return tp.pendingBySender[k]
 }
 
-// PendingSpendForAdmission accounts for the reveal that a valid replacement
-// would remove from this sender's pending spend.
-func (tp *TransactionPool) PendingSpendForAdmission(tx transactionsDefinition.Transaction) int64 {
-	id := tx.TxParam.Sender.ByteValue
-	tp.rwmutex.RLock()
-	defer tp.rwmutex.RUnlock()
-	spend := tp.pendingBySender[id]
-	if tx.IsRecoveryReveal() {
-		if prev := tp.revealOf[id]; prev != nil {
-			spend -= txSpend(prev.Transaction)
-		}
-	}
-	return spend
-}
-
 func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 	return &TransactionPool{
-		seenBinds:          make(map[[common.AddressLength]byte]seenBind),
-		ownStakes:          make(map[stakeSlot]bool),
 		approvals:          make(map[approvalSlot]int),
+		positions:          make(map[positionSlot]positionHold),
 		transactions:       make(map[[common.HashLength]byte]transactionsDefinition.Transaction),
 		bannedTransactions: make(map[[common.HashLength]byte]int),
 		priorityQueue:      make(PriorityQueue, 0),
@@ -234,7 +261,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		revealOf:           make(map[[common.AddressLength]byte]*Item),
 		released:           make(map[[common.HashLength]byte]struct{}),
 		fallbackCharges:    make(map[[common.HashLength]byte]fallbackCharge),
-		fallbackBySource:   make(map[[4]byte]int),
+		fallbackByPayer:    make(map[int]int),
 		solicited:          make(map[[common.HashLength]byte]solicitedBody),
 		held:               make(map[[common.HashLength]byte]heldBody),
 		provisional:        make(map[[common.HashLength]byte]provisionalMark),
@@ -257,17 +284,14 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	var evicted []byte
 	copy(hash[:], tx.GetHash().GetBytes())
 	// A reveal's bind height, read before the lock: it reads account state.
-	var revealHeight int64
-	bindHeight, isReveal, eligible := int64(0), false, false
+	var reveal *Item
 	if tp.typePool == 0 && tx.IsRecoveryReveal() {
-		bh, err := RevealBindHeightOf(tx)
+		bh, err := RevealBindHeightOf(tx, pubkeys.NoHeightLimit)
 		if errors.Is(err, transactionsDefinition.ErrRevealKeyLimit) {
 			return false, nil
 		}
 		if err == nil {
-			revealHeight = common.GetHeight()
-			bindHeight, isReveal = bh, true
-			eligible = transactionsDefinition.RevealLaneEligible(tx)
+			reveal = revealItem(tx, bh)
 		}
 	}
 	tp.rwmutex.Lock()
@@ -290,48 +314,45 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 		}
 	}
 	if _, exists := tp.transactions[hash]; !exists {
-		if tp.typePool == 0 && tp.ownStakes[stakeSlot{tx.TxParam.Sender.ByteValue, tx.OwnStakeID()}] {
-			tp.rwmutex.Unlock()
-			return false, nil
-		}
 		if tp.typePool == 0 && tx.IsApproval() {
 			if _, occupied := tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, tx.TxParam.Sender.ByteValue}]; occupied {
 				tp.rwmutex.Unlock()
 				return false, nil
 			}
 		}
-		if isReveal {
-			// One reveal per identity, the oldest bind (KEYS-12).
-			id := tx.TxParam.Sender.ByteValue
-			if tp.youngerSeen(id, bindHeight, revealHeight) {
+		// One transaction per staking position (fix plan 01 C2): the next
+		// one is admitted once this one is included or leaves the pool.
+		if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
+			if _, occupied := tp.positions[positionSlot{tx.GetSenderAddress().ByteValue, n}]; occupied {
 				tp.rwmutex.Unlock()
-				return true, hash[:]
+				return false, nil
 			}
-			tp.rememberBind(id, bindHeight, revealHeight)
-			cand := &Item{value: hash, priority: tx.GetGasPrice(), bindHeight: bindHeight, eligible: eligible}
-			cur := tp.revealOf[tx.GetSenderAddress().ByteValue]
-			if cur == nil && !tp.wouldProtect(cand) && !tp.admitsPriorityLocked(tx.GetGasPrice()) {
+		}
+		protect := false
+		if reveal != nil {
+			// One reveal per identity, the preferred one (KEYS-12, fix plan
+			// 02): a replacement drops the identity's pooled reveal first.
+			if errors.Is(tp.revealRoomLocked(reveal), ErrRevealSuperseded) {
 				tp.rwmutex.Unlock()
-				return true, hash[:]
+				return true, hash[:] // superseded: not pooled
 			}
-			if cur != nil {
-				if !revealPreferred(cand, cur) {
-					tp.rwmutex.Unlock()
-					return true, hash[:] // superseded: not pooled
-				}
+			if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
 				evicted = append([]byte(nil), cur.value[:]...)
 				tp.dropItemLocked(cur)
 			}
-
+			// A protected place, demoting the worst holder to a priced entry.
+			if protect = tp.wouldProtect(reveal); protect && len(tp.protectedQ) == tp.protectCap() {
+				tp.demoteLocked()
+			}
 		}
 		tp.transactions[hash] = tx
 		tp.addPendingLocked(tx)
 		item := &Item{}
 		if tp.typePool == uint8(0) {
 			item = NewItem(tx, tx.GetGasPrice())
-			if isReveal {
-				item.reveal, item.bindHeight, item.eligible = true, bindHeight, eligible
-				tp.addRevealLocked(item)
+			if reveal != nil {
+				item = reveal
+				tp.addRevealLocked(item, protect)
 			}
 		} else if tp.typePool == uint8(1) {
 			item = NewItem(tx, tx.GetHeight()+tx.TxData.EscrowTransactionsDelay)
@@ -403,16 +424,14 @@ func (tp *TransactionPool) Clear() int {
 	}
 	tp.transactions = make(map[[common.HashLength]byte]transactionsDefinition.Transaction)
 	clear(tp.approvals)
-	clear(tp.ownStakes)
-	clear(tp.seenBinds)
-	tp.bindOrder = nil
-	tp.nextBind = 0
+	clear(tp.positions) // review F3: Clear bypasses subPendingLocked
 	tp.items = map[[common.HashLength]byte]*Item{}
 	tp.priorityQueue = make(PriorityQueue, 0)
 	tp.minQueue = make(minQueue, 0)
 	tp.pendingBySender = make(map[[common.AddressLength]byte]int64)
 	tp.revealOf = make(map[[common.AddressLength]byte]*Item)
 	tp.protectedQ = nil
+	tp.promotable = revealBestFirst{}
 	return n
 }
 

@@ -353,7 +353,7 @@ func slotHeader(hashes []common.Hash) common.Hash {
 
 func expectSlot(peer [4]byte, hashes []common.Hash) bool {
 	slotTestTip++
-	return ExpectFallbackBodies(peer, slotHeader(hashes), tipAt(slotTestTip), hashes)
+	return ExpectFallbackBodies(peer, slotHeader(hashes), tipAt(slotTestTip), 1, hashes)
 }
 
 // Fix round 3: on an unchanged tip, a source's slot takes a DIFFERENT header
@@ -363,21 +363,21 @@ func TestEarlyDifferentFallbackHeaderIsIgnored(t *testing.T) {
 	withConnectedPeers(t, map[[4]byte]bool{a: true})
 	now := withBodyClocks(t)
 	first, second := fallbackHashes(0x41, 2), fallbackHashes(0x42, 2)
-	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first) {
+	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), 1, first) {
 		t.Fatal("an empty slot refused its first header")
 	}
 	*now = now.Add(5 * time.Second)
-	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first) {
+	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), 1, first) {
 		t.Fatal("the same header re-sent was refused")
 	}
-	if ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
+	if ExpectFallbackBodies(a, slotHeader(second), tipAt(60), 1, second) {
 		t.Fatal("a different header replaced the slot within the interval on an unchanged tip")
 	}
 	if !BodyExpected(first[0].GetBytes()) || BodyExpected(second[0].GetBytes()) {
 		t.Fatal("an ignored header changed the slot's expectations")
 	}
 	*now = now.Add(fallbackReplaceInterval)
-	if !ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
+	if !ExpectFallbackBodies(a, slotHeader(second), tipAt(60), 1, second) {
 		t.Fatal("a different header was refused after the interval")
 	}
 	if BodyExpected(first[0].GetBytes()) || !BodyExpected(second[0].GetBytes()) {
@@ -392,8 +392,8 @@ func TestTipChangeReplacesFallbackSlotAtOnce(t *testing.T) {
 	withConnectedPeers(t, map[[4]byte]bool{a: true})
 	withBodyClocks(t) // time stands still
 	h61, h62 := fallbackHashes(0x43, 1), fallbackHashes(0x44, 1)
-	ExpectFallbackBodies(a, slotHeader(h61), tipAt(60), h61)
-	if !ExpectFallbackBodies(a, slotHeader(h62), tipAt(61), h62) {
+	ExpectFallbackBodies(a, slotHeader(h61), tipAt(60), 1, h61)
+	if !ExpectFallbackBodies(a, slotHeader(h62), tipAt(61), 1, h62) {
 		t.Fatal("the next h+1 after our tip advanced was held back")
 	}
 }
@@ -439,7 +439,7 @@ func TestFallbackFloodStaysWithinTheBound(t *testing.T) {
 			n++
 			bodies, hs = append(bodies, tx), append(hs, tx.Hash)
 		}
-		ExpectFallbackBodies(a, slotHeader(hs), tipAt(60), hs)
+		ExpectFallbackBodies(a, slotHeader(hs), tipAt(60), 1, hs)
 		OnMessage([4]byte{198, 51, 100, 24}, bxMessage(bodies...))
 		all = append(all, bodies...)
 		*now = now.Add(time.Second)
@@ -480,7 +480,7 @@ func TestReconnectDoesNotResetTheReplaceClock(t *testing.T) {
 	withConnectedPeers(t, connected)
 	now := withBodyClocks(t)
 	first, second := fallbackHashes(0x51, 2), fallbackHashes(0x52, 2)
-	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first) {
+	if !ExpectFallbackBodies(a, slotHeader(first), tipAt(60), 1, first) {
 		t.Fatal("an empty slot refused its first header")
 	}
 	connected[a] = false
@@ -489,11 +489,11 @@ func TestReconnectDoesNotResetTheReplaceClock(t *testing.T) {
 	}
 	connected[a] = true
 	*now = now.Add(5 * time.Second)
-	if ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
+	if ExpectFallbackBodies(a, slotHeader(second), tipAt(60), 1, second) {
 		t.Fatal("a reconnect let a different header in within the interval on an unchanged tip")
 	}
 	*now = now.Add(fallbackReplaceInterval)
-	if !ExpectFallbackBodies(a, slotHeader(second), tipAt(60), second) {
+	if !ExpectFallbackBodies(a, slotHeader(second), tipAt(60), 1, second) {
 		t.Fatal("a different header was refused after the interval")
 	}
 }
@@ -505,13 +505,13 @@ func TestEqualHeightDifferentTipHashReplacesAtOnce(t *testing.T) {
 	withConnectedPeers(t, map[[4]byte]bool{a: true})
 	withBodyClocks(t)
 	first, second := fallbackHashes(0x53, 1), fallbackHashes(0x54, 1)
-	ExpectFallbackBodies(a, slotHeader(first), tipAt(60), first)
+	ExpectFallbackBodies(a, slotHeader(first), tipAt(60), 1, first)
 	other := tipAt(60)
 	other.Hash[31] = 0x01
-	if !ExpectFallbackBodies(a, slotHeader(second), other, second) {
+	if !ExpectFallbackBodies(a, slotHeader(second), other, 1, second) {
 		t.Fatal("a new tip of ours at the same height did not let the next header in")
 	}
-	if ExpectFallbackBodies(a, slotHeader(first), other, first) {
+	if ExpectFallbackBodies(a, slotHeader(first), other, 1, first) {
 		t.Fatal("a different header was taken early on the unchanged (same-hash) tip")
 	}
 }
@@ -528,7 +528,7 @@ func TestFallbackReplaceClocksAreBounded(t *testing.T) {
 		connected[p] = true
 		hs := fallbackHashes(0x55, 1)
 		hs[0][5], hs[0][6] = byte(i>>8), byte(i)
-		if !ExpectFallbackBodies(p, slotHeader(hs), tipAt(60), hs) {
+		if !ExpectFallbackBodies(p, slotHeader(hs), tipAt(60), 1, hs) {
 			t.Fatalf("source %d refused below the cap", i)
 		}
 		connected[p] = false // leaves: its slot goes, its record stays
@@ -536,14 +536,14 @@ func TestFallbackReplaceClocksAreBounded(t *testing.T) {
 	extra := [4]byte{10, 2, 0, 1}
 	connected[extra] = true
 	hs := fallbackHashes(0x56, 1)
-	if ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), hs) {
+	if ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), 1, hs) {
 		t.Fatal("a source beyond the record cap took a slot")
 	}
 	if n := fallbackClockCount(); n > maxFallbackClocks() {
 		t.Fatalf("%d replacement records, cap %d", n, maxFallbackClocks())
 	}
 	*now = now.Add(fallbackReplaceInterval)
-	if !ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), hs) {
+	if !ExpectFallbackBodies(extra, slotHeader(hs), tipAt(60), 1, hs) {
 		t.Fatal("expired records were not pruned")
 	}
 	if n := fallbackClockCount(); n != 1 {
@@ -566,7 +566,7 @@ func TestOperatorChosenSourceBypassesTheRecordCap(t *testing.T) {
 		connected[p] = true
 		hs := fallbackHashes(0x57, 1)
 		hs[0][5], hs[0][6] = byte(i>>8), byte(i)
-		if !ExpectFallbackBodies(p, slotHeader(hs), tipAt(60), hs) {
+		if !ExpectFallbackBodies(p, slotHeader(hs), tipAt(60), 1, hs) {
 			t.Fatalf("source %d refused below the cap", i)
 		}
 		connected[p] = false
@@ -575,10 +575,10 @@ func TestOperatorChosenSourceBypassesTheRecordCap(t *testing.T) {
 	connected[stranger], connected[operatorPeer] = true, true
 	chosen[operatorPeer] = true
 	hs := fallbackHashes(0x58, 1)
-	if got := RegisterFallbackBodies(stranger, slotHeader(hs), tipAt(60), hs); got != FallbackRecordsFull {
+	if got := RegisterFallbackBodies(stranger, slotHeader(hs), tipAt(60), 1, hs); got != FallbackRecordsFull {
 		t.Fatalf("a new source with the cap full: %v, want FallbackRecordsFull", got)
 	}
-	if !ExpectFallbackBodies(operatorPeer, slotHeader(hs), tipAt(60), hs) {
+	if !ExpectFallbackBodies(operatorPeer, slotHeader(hs), tipAt(60), 1, hs) {
 		t.Fatal("an operator-chosen source was refused by the record cap")
 	}
 }
@@ -599,12 +599,12 @@ func TestLiveExpectationsFollowCandidateAndTip(t *testing.T) {
 	oldHeight := common.GetHeight()
 	t.Cleanup(func() { clearLiveExpected(); common.SetHeight(oldHeight) })
 	a, b := common.Hash{1}, common.Hash{2}
-	TrackLiveCandidate(a, [4]byte{1}, [][]byte{a[:]})
+	TrackLiveCandidate(1, a)
 	expectLiveBodies([][]byte{a[:]})
-	TrackLiveCandidate(b, [4]byte{2}, [][]byte{b[:]})
+	TrackLiveCandidate(1, b) // the same producer's variant replaces its entry
 	expectLiveBodies([][]byte{b[:]})
-	if !liveExpected(a[:]) || !liveExpected(b[:]) {
-		t.Fatal("competing candidate forgotten")
+	if liveExpected(a[:]) || !liveExpected(b[:]) {
+		t.Fatal("superseded candidate retained")
 	}
 	DiscardLiveCandidate(a)
 	if !liveExpected(b[:]) {
@@ -623,18 +623,18 @@ func TestFallbackWindowEndsOnUnchangedHeader(t *testing.T) {
 	hashes := []common.Hash{{1}}
 	head := slotHeader(hashes)
 	tip := tipAt(60)
-	if !ExpectFallbackBodies(ip, head, tip, hashes) {
+	if !ExpectFallbackBodies(ip, head, tip, 1, hashes) {
 		t.Fatal("first request refused")
 	}
 	*now = now.Add(expectedBodyForget / 2)
-	if !ExpectFallbackBodies(ip, head, tip, hashes) {
+	if !ExpectFallbackBodies(ip, head, tip, 1, hashes) {
 		t.Fatal("slot lost in its window")
 	}
 	*now = now.Add(expectedBodyForget/2 + time.Second)
-	if BodyExpected(hashes[0][:]) || RegisterFallbackBodies(ip, head, tip, hashes) != FallbackWindowExpired {
+	if BodyExpected(hashes[0][:]) || RegisterFallbackBodies(ip, head, tip, 1, hashes) != FallbackWindowExpired {
 		t.Fatal("unchanged header renewed an expired slot")
 	}
-	if !ExpectFallbackBodies(ip, head, tipAt(61), hashes) {
+	if !ExpectFallbackBodies(ip, head, tipAt(61), 1, hashes) {
 		t.Fatal("progress did not open a new window")
 	}
 }
@@ -655,7 +655,7 @@ func TestFallbackRetentionAcrossThirtyMinutes(t *testing.T) {
 		for i, tx := range bodies {
 			ip := [4]byte{127, 0, 0, byte(i + 1)}
 			list := []common.Hash{tx.Hash}
-			RegisterFallbackBodies(ip, slotHeader(list), tipAt(60), list)
+			RegisterFallbackBodies(ip, slotHeader(list), tipAt(60), 1, list)
 			OnMessage(ip, bxMessage(tx))
 		}
 		transactionsPool.PoolsTx.SweepReleasedBodies()

@@ -99,7 +99,7 @@ func TestArgon2idKDF(t *testing.T) {
 		t.Fatal("same password + different salt produced the same key")
 	}
 	// Deterministic for a fixed salt.
-	if !bytes.Equal(w1.passwordBytes, argon2Key("same-password", w1.KdfSalt)) {
+	if !bytes.Equal(w1.passwordBytes, argon2Key([]byte("same-password"), w1.KdfSalt)) {
 		t.Fatal("Argon2id derivation is not deterministic for a fixed salt")
 	}
 }

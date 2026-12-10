@@ -568,13 +568,21 @@ func writeEncodedFrame(conn net.Conn, message []byte) error {
 	// must complete within writeStallTimeout (stallConn, sender.go): the
 	// encrypted connection carries a stallConn under its records; a plain
 	// connection is wrapped here for the write.
-	deadline := 4*time.Second + time.Duration(len(message)/(64*1024))*time.Second
-	if _, encrypted := conn.(*encryptedConn); !encrypted {
-		if _, sliced := conn.(*stallConn); !sliced {
-			conn = &stallConn{Conn: conn}
-		}
+	// The frame must also keep the average rate that finishes it by that
+	// deadline (frameMinRate, R3-NETWORK-05), so a trickling reader gives its
+	// cap of the topic budget back about writeRateGrace in.
+	sc, sliced := conn.(*stallConn)
+	if ec, encrypted := conn.(*encryptedConn); encrypted {
+		sc, sliced = ec.raw.(*stallConn)
+	} else if !sliced {
+		sc, sliced = &stallConn{Conn: conn}, true
+		conn = sc
 	}
-	conn.SetWriteDeadline(time.Now().Add(deadline))
+	if sliced {
+		sc.beginFrame(len(message))
+	} else {
+		conn.SetWriteDeadline(time.Now().Add(frameWriteDeadline(len(message))))
+	}
 
 	_, err := conn.Write(message)
 	if err != nil {

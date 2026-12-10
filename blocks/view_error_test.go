@@ -17,7 +17,7 @@ func TestViewCallReportsRevert(t *testing.T) {
 	if _, _, err := implicitView(addr, []byte{1, 2, 3, 4}, bl); err == nil {
 		t.Fatal("a reverting implicit view returned no error")
 	}
-	if _, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, []byte{1, 2, 3, 4}, bl); err == nil {
+	if _, _, _, _, _, err := viewForRPC(addr, []byte{1, 2, 3, 4}, bl); err == nil {
 		t.Fatal("a reverting RPC view returned no error")
 	}
 }

@@ -77,22 +77,6 @@ func (md Transaction) GetLockedAmount() int64 {
 	return md.TxData.LockedAmount
 }
 
-// OwnStakeID identifies an operation paced on the sender's own staking position.
-func (tx Transaction) OwnStakeID() int {
-	target := tx.TxData.Recipient
-	if tx.GetLockedAmount() > 0 {
-		if target != tx.GetSenderAddress() {
-			return 0
-		}
-		target = tx.TxData.DelegatedAccountForLocking
-	}
-	n, err := account.IntDelegatedAccountFromAddress(target)
-	if err != nil || n < 1 || n > 255 {
-		return 0
-	}
-	return n
-}
-
 // StakeReleaseID returns the delegated account paying for an unstake or
 // reward withdrawal. Other transactions require an existing native sender.
 func (tx Transaction) StakeReleaseID() int {
@@ -104,6 +88,36 @@ func (tx Transaction) StakeReleaseID() int {
 		return 0
 	}
 	return n % 256
+}
+
+// StakePosition is the staking position tx operates on as its sender's own
+// operation (fix plan 01 C2): n 1..255 for the sender's own stake, unstake
+// or lock in delegated account n - the operations Stake/Unstake pace per
+// entry, of which a block carries one per position (blocks.ownStakeOp) -
+// and n 256..511 for a reward withdrawal (negative amount, no lock) from
+// reward account n. A lock paid into someone else's stake has none. The main
+// pool holds one transaction per position.
+func (tx Transaction) StakePosition() (int, bool) {
+	if tx.GetLockedAmount() > 0 {
+		if !bytes.Equal(tx.TxData.Recipient.GetBytes(), tx.TxParam.Sender.GetBytes()) {
+			return 0, false // a third-party lock
+		}
+		n, err := account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
+		if err != nil || n < 1 || n > 255 {
+			return 0, false
+		}
+		return n, true
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+	switch {
+	case err != nil:
+		return 0, false
+	case n >= 1 && n <= 255:
+		return n, true
+	case n >= 256 && n <= 511 && tx.TxData.Amount < 0:
+		return n, true
+	}
+	return 0, false
 }
 
 func (md Transaction) GetReleasePerBlock() int64 {

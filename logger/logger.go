@@ -2,12 +2,11 @@ package logger
 
 import (
 	"bufio"
-	"errors"
-	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -15,15 +14,20 @@ import (
 
 var DefaultLogsHomePath = "/.qwid/logs/"
 
-// LoggingEnabled controls whether logging is active (set to false to disable all logs)
-var LoggingEnabled = true
-
 var (
-	logFile *os.File
 	mw      *MultiWriter
+	part    *partLog
+	logsDir string
 	logger  *Logger
 	async   *asyncWriter
 	once    sync.Once
+)
+
+// Parts of the logs (R4-SWEEP-01); variables only so a test can shrink them.
+// 16 parts of 16 MiB bound the logs at 256 MiB, about 7 busy days of a node.
+var (
+	maxPartBytes int64 = 16 << 20
+	maxParts           = 16
 )
 
 type MultiWriter struct {
@@ -38,6 +42,7 @@ func (t *MultiWriter) setWriter(i int, w io.Writer) {
 }
 
 func (t *MultiWriter) Write(p []byte) (n int, err error) {
+	remember(p)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, w := range t.writers {
@@ -53,119 +58,141 @@ func (t *MultiWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-const maxLogFileBytes = 16 << 20
-
-// MultiWriter serializes writes to this file. Restart the daily log at the
-// size boundary so a later diagnostic is still recorded after a busy period.
-type cappedLog struct {
-	f    *os.File
-	size int64
+// recent holds the last lines written, newest kept, for the record Stop
+// leaves in stops.log. Its own lock: Stop reads it while the drain may hold
+// the MultiWriter's lock on a stalled stdout.
+var recent struct {
+	sync.Mutex
+	lines [][]byte
+	bytes int
 }
 
-func newCappedLog(f *os.File) *cappedLog {
-	w := &cappedLog{f: f}
-	if info, err := f.Stat(); err == nil {
-		w.size = info.Size()
+const (
+	recentLines = 200
+	recentBytes = 64 << 10
+)
+
+func remember(p []byte) {
+	recent.Lock()
+	defer recent.Unlock()
+	recent.lines = append(recent.lines, append([]byte(nil), p...))
+	recent.bytes += len(p)
+	for len(recent.lines) > recentLines || recent.bytes > recentBytes {
+		recent.bytes -= len(recent.lines[0])
+		recent.lines = recent.lines[1:]
 	}
-	return w
 }
 
-// Keep three previous segments. Snapshot via a temporary file before
-// truncating the active inode, which is also owned by the daily log writer.
-func (w *cappedLog) archive() error {
-	path := w.f.Name()
-	src, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".log-segment-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = io.CopyN(tmp, src, w.size)
-	closeErr := tmp.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	segment := func(i int) string { return fmt.Sprintf("%s.%d.log", strings.TrimSuffix(path, ".log"), i) }
-	for i := 3; i > 1; i-- {
-		if err := os.Rename(segment(i-1), segment(i)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return os.Rename(tmp.Name(), segment(1))
+// partLog writes the logs in parts (R4-SWEEP-01): a day's first part is
+// mining-YYYY-MM-DD.log, later ones mining-YYYY-MM-DDTHHMMSS.mmm.log by start
+// time, so names sort in time order. Nothing is renamed or truncated, since
+// every QWID process appends to the same files, and the size judged is the
+// file's, not this process's count. Its own lock: Stop writes here while the
+// drain may hold the MultiWriter's lock on a stalled stdout.
+type partLog struct {
+	mu  sync.Mutex
+	dir string
+	f   *os.File
 }
 
-func (w *cappedLog) Write(p []byte) (int, error) {
-	original := len(p)
-	if w.size+int64(original) > maxLogFileBytes {
-		if w.size > 0 {
-			if err := w.archive(); err != nil {
-				return 0, err
-			}
-		}
-		if err := w.f.Truncate(0); err != nil {
-			return 0, err
-		}
-		w.size = 0
-		if original > maxLogFileBytes {
-			p = p[original-maxLogFileBytes:]
-		}
+func (w *partLog) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if fi, err := w.f.Stat(); err == nil && fi.Size() > 0 && fi.Size()+int64(len(p)) > maxPartBytes {
+		w.next(int64(len(p)))
 	}
 	n, err := w.f.Write(p)
-	w.size += int64(n)
-	if err != nil {
-		return n, err
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
 	}
-	if n != len(p) {
-		return n, io.ErrShortWrite
-	}
-	return original, nil
+	return n, err
 }
 
+// next moves to today's newest part if it has room for n bytes, else to a new
+// part named by the current millisecond, and deletes the oldest parts beyond
+// maxParts. A failure keeps the current file.
+func (w *partLog) next(n int64) {
+	now := time.Now()
+	name := filepath.Join(w.dir, "mining-"+now.Format("2006-01-02T150405.000")+".log")
+	if today, _ := filepath.Glob(filepath.Join(w.dir, "mining-"+now.Format("2006-01-02")+"*.log")); len(today) > 0 {
+		if fi, err := os.Stat(today[len(today)-1]); err == nil && fi.Size()+n <= maxPartBytes {
+			name = today[len(today)-1]
+		}
+	}
+	f, err := openPart(name)
+	if err != nil {
+		return
+	}
+	w.f.Close()
+	w.f = f
+	files, _ := filepath.Glob(filepath.Join(w.dir, "mining-*.log")) // sorted: oldest first
+	for len(files) > maxParts {
+		_ = os.Remove(files[0])
+		files = files[1:]
+	}
+}
+
+func (w *partLog) swap(f *os.File) {
+	w.mu.Lock()
+	old := w.f
+	w.f = f
+	w.mu.Unlock()
+	old.Close()
+}
+
+// InitLogger starts the logs in ~/.qwid/logs. Logging is always on
+// (DEVNET-04): a node that discarded its log would discard its FATAL lines.
 func InitLogger() {
 	once.Do(func() {
-		// If logging is disabled, use discard writer
-		if !LoggingEnabled {
-			mw = &MultiWriter{
-				writers: []io.Writer{io.Discard},
-			}
-			logger = &Logger{l: log.New(io.Discard, "", 0)}
-			log.SetOutput(io.Discard)
-			return
-		}
-
 		homePath, err := os.UserHomeDir()
 		if err != nil {
 			log.Fatal(err)
 		}
-		logsDir := filepath.Join(homePath, DefaultLogsHomePath)
-		// Assign the package-level logFile (S9-05): ":=" here declared a local
-		// one, so CloseLogger and the first rotation never closed the file.
-		logFile, err = openLogFile(logsDir, time.Now())
-		if err != nil {
+		dir := filepath.Join(homePath, DefaultLogsHomePath)
+		if err := start(dir); err != nil {
 			log.Fatal(err)
 		}
-		mw = &MultiWriter{
-			writers: []io.Writer{
-				os.Stdout,
-				newCappedLog(logFile),
-			},
-		}
-		// Everything below writes through the async queue, so no log call can
-		// put file or terminal latency into the node's network path.
-		async = newAsyncWriter(mw)
-		logger = &Logger{l: log.New(async, "", log.LstdFlags), w: async}
-		log.SetOutput(async)
-		log.SetFlags(log.LstdFlags)
-		// Start cleanup routine
-		go cleanupOldLogs(logsDir)
+		go cleanupOldLogs(dir)
 	})
+}
+
+func start(dir string) error {
+	f, err := openLogFile(dir, time.Now())
+	if err != nil {
+		return err
+	}
+	logsDir = dir
+	part = &partLog{dir: dir, f: f}
+	mw = &MultiWriter{
+		writers: []io.Writer{
+			os.Stdout,
+			part,
+		},
+	}
+	// Everything below writes through the async queue, so no log call can
+	// put file or terminal latency into the node's network path.
+	async = newAsyncWriter(mw)
+	logger = &Logger{l: log.New(async, "", log.LstdFlags), w: async}
+	log.SetOutput(async)
+	log.SetFlags(log.LstdFlags)
+	crashOutputToStops(dir)
+	return nil
+}
+
+// crashOutputToStops sends the trace of an unrecovered panic to stops.log
+// as well as stderr, moving a stops.log above maxStopsBytes to stops.log.1
+// first.
+func crashOutputToStops(dir string) {
+	path := filepath.Join(dir, stopsName)
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxStopsBytes {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close() // SetCrashOutput keeps its own descriptor
+	_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 }
 
 func GetLogger() *Logger {
@@ -179,8 +206,10 @@ func CloseLogger() {
 	if async != nil {
 		async.Flush()
 	}
-	if logFile != nil {
-		logFile.Close()
+	if part != nil {
+		part.mu.Lock()
+		part.f.Close()
+		part.mu.Unlock()
 	}
 }
 
@@ -192,7 +221,10 @@ func openLogFile(logsDir string, now time.Time) (*os.File, error) {
 		return nil, err
 	}
 	_ = os.Chmod(logsDir, 0o700)
-	path := filepath.Join(logsDir, "mining-"+now.Format("2006-01-02")+".log")
+	return openPart(filepath.Join(logsDir, "mining-"+now.Format("2006-01-02")+".log"))
+}
+
+func openPart(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
@@ -242,12 +274,7 @@ func rotateLogFile(logsDir string) {
 		log.Printf("cannot rotate log file: %v", err)
 		return
 	}
-	old := logFile
-	mw.setWriter(1, newCappedLog(f)) // the old file is closed only once nothing writes to it
-	logFile = f
-	if old != nil {
-		old.Close()
-	}
+	part.swap(f)
 }
 
 // GetHomePath returns the user's home directory

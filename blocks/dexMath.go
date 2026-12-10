@@ -264,15 +264,11 @@ func dexSpotPrice(p account.Pool, tokenDecimals uint8) int64 {
 	return num.Int64()
 }
 
-// DexViewOf reads the registered token decimals and the pool's recorded
-// reserves. An anonymous request carries no provider balances.
+// DexViewOf reads the registered token decimals (persisted, without
+// StateMutex - R4-STATE-02) and the pool's recorded reserves. An anonymous
+// request carries no provider balances.
 func DexViewOf(token common.Address, provider *[20]byte) (account.DexView, error) {
-	StateMutex.Lock()
-	ti, ok, err := State.TokenOf(token)
-	if cleanupErr := State.DropCleanReads(); err == nil {
-		err = cleanupErr
-	}
-	StateMutex.Unlock()
+	ti, ok, err := PersistedToken(token)
 	if err != nil || !ok {
 		return account.DexView{}, err
 	}

@@ -21,8 +21,9 @@ Reference measurements from the public testnet reset on 2026-11-27:
 
 - **Disk growth:** the database reached about 27 GB in the first three days
   of this testnet (stress tests included). Plan for several GB a day and watch
-  `~/.qwid/db`. Logs (`-log`) add roughly 1 GB a day in `~/.qwid/logs`; delete
-  old ones or run without `-log`.
+  `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
+  16 MiB, kept 7 days); every stop is recorded in `~/.qwid/logs/stops.log`
+  with the 200 lines before it.
 - **Inbound TCP ports (open them):** 19023 (transactions), 18023 (nonce),
   17023 (self-nonce), 16023 (sync).
 - **Keep closed:** 19009 (wallet <-> node RPC), bound to 127.0.0.1 by
@@ -166,7 +167,7 @@ by the network operators.
 It prints the `chain tag` and the `protocol digest` of the binary it was built
 from: compare both with the other operators using the SAME release build - a
 different tag means a different file or a different build. The node logs the
-same `chain tag` at start-up (run it with `-log`), and so
+same `chain tag` at start-up, and so
 does every other node of the network; a node with another config is refused in
 the sync handshake. Start on an empty database (`~/.qwid/db`): a node whose
 stored block 0 came from another config refuses to start.
@@ -186,16 +187,16 @@ Copy env file and change accordingly.
 
 Edit ~/.qwid/.env
 
-    DELEGATED_ACCOUNT= any larger rather than 5 but less than 255
-    REWARD_PERCENTAGE= any value 0 <= x <= 500    500 ==> means 50% reward to operator
+    DELEGATED_ACCOUNT= the delegated account this node produces for, an integer in 1..255 (1 for the genesis node); the node refuses to start otherwise
+    REWARD_PERCENTAGE= an integer 0 <= x <= 500    500 ==> means 50% reward to operator; the node refuses to start otherwise
     NODE_IP= your external IP
     WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer.
-    HEIGHT_OF_NETWORK= current height of network, to speed up syncing. Can be any > 1 but less than blockchain number of mined blocks
+    HEIGHT_OF_NETWORK= sync target while the local chain is below it. Set it at or above the true network height: a value that is too low lets the node declare itself synced early and fork
 
 Optional node settings (leave unset for the secure defaults):
 
     RPC_BIND_ADDRESS= host the internal wallet<->node RPC binds to. Defaults to 127.0.0.1 (loopback only). Only set this if you deliberately run the wallet/UI on a different host than the node, and understand it exposes unauthenticated RPC operations (e.g. TRAN) to that network.
-    NODE_IP_SELF_NONCE= IP used for the self-nonce connection; leave unset for the default local behaviour.
+    NODE_IP_SELF_NONCE= IP the node uses to connect to itself on the self-nonce topic (port 17023). Unset does NOT mean loopback: it falls back to NODE_IP, which works only behind a router with hairpin NAT. Set 127.0.0.1 on any host that cannot reach its own public address (CGNAT, mobile internet), or the node never receives its own nonces and blocks.
 
 
 In the case you are the first who run blockchain and generate genesis block you need to set in .env: DELEGATED_ACCOUNT=1. In other case if you join to other node which is running you can choose unique DELEGATED_ACCOUNT > 1 and < 255.
@@ -302,7 +303,16 @@ To create account and manage wallet:
 
 Run Node:
 
-    go run cmd/mining/main.go 178.182.254.9
+    go run ./cmd/mining 178.182.254.9
+
+It asks for wallet 0's password on the terminal. To run it unattended - started
+at boot and restarted after a stop - use `docs/systemd/qwid-node.service`: it
+passes `-password-file=<path>` to the node, which reads the password from that
+file and refuses one that anyone but its owner may read or write (`chmod 600`).
+The unit reads it from `/etc/qwid/wallet-password`, owned by the node's user
+`qwid` with mode 600; root can read it, as root can read the node's memory
+anyway. The node writes no core file and is not
+dumpable (Linux), and the unit keeps it out of swap (`MemorySwapMax=0`).
  
 Run GUI (requires Qt5):
 
@@ -340,7 +350,9 @@ Run Public Wallet Website (multi-user):
 
 Examples:
 
-    go run cmd/website/main.go 127.0.0.1 9090 0
+    go run cmd/website/main.go 127.0.0.1 9090 1
+
+`<wallet_num>` is a dedicated wallet funded with the faucet budget, never the node's (wallet 0): the website refuses to start with the node's own wallet or an operator's. It listens on 127.0.0.1 for a TLS reverse proxy; set `BIND_ADDRESS=0.0.0.0` to serve the network directly. Operations (account recovery, trusted-device cookies): `docs/website-runbook.md`.
 
 Then open http://localhost:9090 in a web browser. Users register with username+password and each gets their own wallet.
 
@@ -360,7 +372,7 @@ Public website deployment (security)
 
 When running `cmd/website` on a public host, terminate TLS at a reverse proxy and set:
 
-    BIND_ADDRESS=127.0.0.1                  # bind the HTTP listener to loopback so plaintext HTTP is never exposed directly (put TLS on the proxy). Default: all interfaces.
+    BIND_ADDRESS=127.0.0.1                  # the HTTP listener's host; the website's default since LEDGER-24, so plaintext HTTP is never exposed directly (put TLS on the proxy). Serving the network directly needs BIND_ADDRESS=0.0.0.0.
     TRUST_PROXY=true                        # trust the X-Forwarded-For client IP — ONLY set this when actually behind a trusted proxy, otherwise clients can spoof their IP to evade rate limits.
     CORS_ALLOWED_ORIGINS=https://your.site  # comma-separated allowlist; only these origins are reflected in CORS responses. Default: none.
     COOKIE_INSECURE=true                    # ONLY for local HTTP development. Leave unset in production so the session cookie is marked Secure.
@@ -570,7 +582,11 @@ Continuous integration (`.github/workflows/ci.yml`) runs `go build`, `go vet`
 and `go test` on every push and pull request to `main` and `dev`. It builds
 RocksDB v10.4.2 (static) and liboqs 0.13.0 (shared) from source into a cached
 prefix, sets the matching `CGO_CFLAGS`/`CGO_LDFLAGS`/`PKG_CONFIG_PATH`, and
-excludes the Qt commands.
+excludes the Qt commands. It installs solc 0.8.24, so the test that compiles
+`smartContracts/contract.sol` runs there (under `CI` a missing solc fails it;
+locally it skips). A second job scans every pushed range of commits for
+secrets with gitleaks (`.gitleaks.toml`: the default rules, less the public
+test vectors).
 
 ## Key recovery after a signature-scheme change
 
@@ -694,7 +710,13 @@ recovery secret never leave the machine running the web UI.
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:
 
-       go run cmd/recoverKey/main.go reveal -wallet <N>
+       go run cmd/recoverKey/main.go reveal -wallet <N> [-gas-price P] [-max-gas-price M]
+
+   Keep it running until it reports the key registered. While the reveal
+   waits, the tool signs it again at double the gas price every 3 blocks, from
+   `P` (default 100) up to `M` (default 100,000) and what your account's
+   balance pays - your account pays the fee, so fund it first with the amount
+   `prepare` prints. The web UI does the same while you stay logged in.
 
 5. **Register any further key** in the web UI as in Case 1; it is now signed
    by the key you just recovered.
@@ -730,7 +752,13 @@ working scheme and sets both commitments, so it can send at once.
 
 All commands accept `-node <ip>` (default `127.0.0.1`) and ask for the wallet
 password. Someone who copies your revealed secret from the network cannot
-redirect the recovery: only the first bind counts, and it names your new key.
+redirect the recovery to a key of theirs: your bind names your new key and
+next commitment, and a reveal counts only with a bind of exactly its own
+content. They can bind their own content beside yours - binds are kept per
+account, secret and content, not "first one wins" - but theirs is 360 blocks
+from usable, and nodes prefer the reveal with the older bind, so your reveal
+goes first as long as you send it once your bind has matured and keep the
+tool running.
 
 ### Restoring a wallet from its phrase
 
@@ -764,8 +792,9 @@ There are exactly five ways a key can be attached to an account:
    another partner opens another address.
 3. **Recovery** (`recoverKey`), which needs all four of these:
    - a secret `S` whose hash equals your matured commitment;
-   - a bind for exactly that `S`, at least 360 blocks old (only the first bind
-     for a given `S` counts);
+   - a bind for exactly that `S`, at least 360 blocks old (several binds for
+     one `S` may stand, each with its own content; the reveal uses the one
+     with exactly its own);
    - that bind naming exactly this new key and the next commitment;
    - the reveal signed by the new key itself.
 4. **The committed spare**: exactly the key whose address the account

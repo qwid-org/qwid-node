@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestRegisterDoesNotDiscloseUsernameExists verifies WH-H3: registering an
@@ -22,7 +21,7 @@ func TestRegisterDoesNotDiscloseUsernameExists(t *testing.T) {
 	// Seed a registry with an existing username (direct map write; no file I/O).
 	Users = &UserRegistry{users: map[string]*UserEntry{"taken@example.com": {Email: "taken@example.com"}}}
 	// Fresh limiter so a single request is never throttled.
-	registerLimiter = &rateLimiter{entries: make(map[string][]time.Time)}
+	registerLimiter = newRateLimiter()
 
 	body := strings.NewReader(`{"email":"taken@example.com","password":"password123"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/register", body)

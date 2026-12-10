@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"strconv"
-	"sync"
-	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -534,9 +532,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		pk, err := common.PubKeyInSlots(tx.TxData.Pubkey, sigName, sigName2)
 		if err != nil {
 			sender := tx.GetSenderAddress()
-			if ok, skipped := shouldLogVerifyFailure(sender); ok {
-				logger.GetLogger().Printf("Verify: sender %s enclosed a key: %v%s", sender.GetHex(), err, suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: sender %s enclosed a key: %v", sender.GetHex(), err)
 			return false
 		}
 		cp := *tx
@@ -554,7 +550,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			return false
 		}
 		if serr := nonceShapeError(*tx); serr != nil {
-			logger.GetLogger().Println("Verify: nonce:", serr)
+			logger.Limited().Println("Verify: nonce:", serr)
 			return false
 		}
 		_, second, err := splitNonceOptData(tx.TxData.OptData)
@@ -574,23 +570,23 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	}
 	// EIP-3860 (stage 3E): initcode beyond the limit, whatever the kind.
 	if err := InitCodeSizeRefusal(*tx); err != nil {
-		logger.GetLogger().Println("Verify:", err)
+		logger.Limited().Println("Verify:", err)
 		return false
 	}
 	// AC-H3: reject transactions carrying a foreign chain ID to prevent
 	// cross-chain replay (e.g. testnet txs replayed on mainnet). No exemption:
 	// genesis transactions carry the chain id too.
 	if tx.TxParam.ChainID != common.GetChainID() {
-		logger.GetLogger().Println("transaction chain ID mismatch: expected", common.GetChainID(), "got", tx.TxParam.ChainID)
+		logger.Limited().Println("transaction chain ID mismatch: expected", common.GetChainID(), "got", tx.TxParam.ChainID)
 		return false
 	}
 	if kind == txKindRegular {
 		if tx.GasPrice <= 0 {
-			logger.GetLogger().Println("transaction gas price must be greater than 0")
+			logger.Limited().Println("transaction gas price must be greater than 0")
 			return false
 		}
 		if tx.GasUsage < tx.MinGasUsage() {
-			logger.GetLogger().Println("transaction gas usage must be at least ", tx.MinGasUsage())
+			logger.Limited().Println("transaction gas usage must be at least ", tx.MinGasUsage())
 			return false
 		}
 		// Upper bounds too (QWID-2026-11). MaxGasUsage/MaxGasPrice existed as
@@ -599,11 +595,11 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// could request billions of gas and every validator would execute it —
 		// the fee only prices the gas, it does not bound the computation.
 		if tx.GasUsage > common.MaxGasUsage {
-			logger.GetLogger().Printf("transaction gas usage %d exceeds the protocol maximum %d", tx.GasUsage, common.MaxGasUsage)
+			logger.Limited().Printf("transaction gas usage %d exceeds the protocol maximum %d", tx.GasUsage, common.MaxGasUsage)
 			return false
 		}
 		if tx.GasPrice > common.MaxGasPrice {
-			logger.GetLogger().Printf("transaction gas price %d exceeds the protocol maximum %d", tx.GasPrice, common.MaxGasPrice)
+			logger.Limited().Printf("transaction gas price %d exceeds the protocol maximum %d", tx.GasPrice, common.MaxGasPrice)
 			return false
 		}
 	}
@@ -613,7 +609,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// the sender, hiding transfers the sender could not pay (audit 2026-11-12
 	// F-TX-03).
 	if tx.GetData().Amount < 0 && !(err == nil && n > 0 && n < 512) {
-		logger.GetLogger().Println("transaction amount has to be larger or equal 0")
+		logger.Limited().Println("transaction amount has to be larger or equal 0")
 		return false
 	}
 	// |Amount| <= MaxTotalSupply, and the same for the locking fields
@@ -625,7 +621,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// MaxGasPrice*MaxGasUsage, no such sum can wrap.
 	if AmountOutOfRange(tx.GetData().Amount) || AmountOutOfRange(tx.GetLockedAmount()) ||
 		AmountOutOfRange(tx.GetReleasePerBlock()) {
-		logger.GetLogger().Println("transaction amount is beyond the total supply")
+		logger.Limited().Println("transaction amount is beyond the total supply")
 		return false
 	}
 	// If operator staking transaction, verify both pubkeys are registered
@@ -633,7 +629,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf)
 		RaiseRegistryFault(err)
 		if err != nil || !has {
-			logger.GetLogger().Println("operator must have both primary and secondary pubkeys registered: Verify")
+			logger.Limited().Println("operator must have both primary and secondary pubkeys registered: Verify")
 			return false
 		}
 	}
@@ -647,34 +643,32 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// surface for nothing).
 	if sender := tx.GetSenderAddress(); kind == txKindRegular && !tx.IsKeyRegistration() && !tx.IsRecoveryReveal() &&
 		!hasSpareCover(sender, asOf) {
-		if ok, skipped := shouldLogVerifyFailure(sender); ok {
-			logger.GetLogger().Printf("Verify: sender %s has no spare: it must commit to its spare key's address "+
-				"(the Recipient of a key registration) before sending anything else%s",
-				sender.GetHex(), suppressedNote(skipped))
-		}
+		logger.Limited().Printf("Verify: sender %s has no spare: it must commit to its spare key's address "+
+			"(the Recipient of a key registration) before sending anything else",
+			sender.GetHex())
 		return false
 	}
 	// Every lock releases in full within MaxLockBlocks, and a release needs
 	// a lock (stage 2C, from genesis).
 	if err := LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
-		logger.GetLogger().Println("transaction lock:", err)
+		logger.Limited().Println("transaction lock:", err)
 		return false
 	}
 	if tx.GetLockedAmount() > 0 {
 		n, err := account.IntDelegatedAccountFromAddress(tx.GetDelegatedAccountForLocking())
 
 		if n < 0 || n > 256 || err != nil {
-			logger.GetLogger().Println("transaction locking must have delegated account properly set")
+			logger.Limited().Println("transaction locking must have delegated account properly set")
 			return false
 		}
 		if tx.GetLockedAmount() > tx.GetData().Amount {
-			logger.GetLogger().Println("transaction locked amount has to be less or equal amount")
+			logger.Limited().Println("transaction locked amount has to be less or equal amount")
 			return false
 		}
 	}
 
 	if err := tx.policyRefusal(kind); err != nil {
-		logger.GetLogger().Println("transaction policy:", err)
+		logger.Limited().Println("transaction policy:", err)
 		return false
 	}
 
@@ -687,13 +681,13 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// them (QWID-2026-13).
 	if n, derr := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); derr == nil && n > 512 {
 		if _, _, _, err := DexShapeRefusal(tx.TxData.OptData, n-512, tx.TxData.Amount); err != nil {
-			logger.GetLogger().Println(err)
+			logger.Limited().Println(err)
 			return false
 		}
 	}
 	if tx.IsRecoveryBind() {
 		if err := tx.verifyRecoveryBindShape(); err != nil {
-			logger.GetLogger().Println("Verify:", err)
+			logger.Limited().Println("Verify:", err)
 			return false
 		}
 	}
@@ -703,7 +697,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	if bytes.Equal(tx.TxData.Recipient.GetBytes(), common.RecoveryCommitAddress.GetBytes()) &&
 		bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), make([]byte, common.HashLength)) {
 		if err := tx.verifyCommitmentShape(); err != nil {
-			logger.GetLogger().Println("Verify:", err)
+			logger.Limited().Println("Verify:", err)
 			return false
 		}
 	}
@@ -711,7 +705,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// They are never held, so no approval names one.
 	if tx.sentToKeyRegister() {
 		if err := tx.verifyVouchedShape(); err != nil {
-			logger.GetLogger().Println("Verify:", err)
+			logger.Limited().Println("Verify:", err)
 			return false
 		}
 	}
@@ -720,9 +714,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	if err != nil {
 		return false
 	}
-	// logger.GetLogger().Println("transaction hash: ", tx.GetHash().GetHex())
+	// logger.Limited().Println("transaction hash: ", tx.GetHash().GetHex())
 	if !bytes.Equal(b, tx.GetHash().GetBytes()) {
-		logger.GetLogger().Println("check transaction hash fails")
+		logger.Limited().Println("check transaction hash fails")
 		return false
 	}
 	// What the signature signs: SigningMessage of the caller's role (stage
@@ -736,7 +730,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			role = common.KindNonce
 		}
 		if msg, err = common.SigningMessage(role, b); err != nil {
-			logger.GetLogger().Println("Verify:", err)
+			logger.Limited().Println("Verify:", err)
 			return false
 		}
 	}
@@ -745,9 +739,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			return false
 		}
 		if err := tx.verifyRecoveryReveal(msg, sigName, sigName2, asOf); err != nil {
-			if ok, skipped := shouldLogVerifyFailure(tx.GetSenderAddress()); ok {
-				logger.GetLogger().Printf("Verify: recovery reveal refused: %v%s", err, suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: recovery reveal refused: %v", err)
 			return false
 		}
 		return true
@@ -790,9 +782,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			pkp, err = pubkeys.LoadPubKeyWithPrimaryAsOf(senderAddr, primary, asOf)
 			RaiseRegistryFault(err)
 			if err != nil {
-				logger.GetLogger().Println("Verify: cannot load sender pubkey from DB:", err)
-				logger.GetLogger().Println("  Sender address:", senderAddr.GetHex())
-				logger.GetLogger().Println("  Primary flag:", primary)
+				logger.Limited().Println("Verify: cannot load sender pubkey from DB:", err)
+				logger.Limited().Println("  Sender address:", senderAddr.GetHex())
+				logger.Limited().Println("  Primary flag:", primary)
 				return false
 			}
 		} else {
@@ -812,12 +804,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 				// only when the operator sends a transaction carrying the
 				// pubkey, and until then nothing this account signs can be
 				// verified by anyone.
-				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-					logger.GetLogger().Printf("Verify: sender %s has no registered %s key (%d bytes) in the %s slot; "+
-						"the key for the current scheme must be registered by sending a transaction that carries the pubkey: %v%s",
-						senderAddr.GetHex(), schemeName, expLen, map[bool]string{true: "primary", false: "secondary"}[primary], err,
-						suppressedNote(skipped))
-				}
+				logger.Limited().Printf("Verify: sender %s has no registered %s key (%d bytes) in the %s slot; "+
+					"the key for the current scheme must be registered by sending a transaction that carries the pubkey: %v",
+					senderAddr.GetHex(), schemeName, expLen, map[bool]string{true: "primary", false: "secondary"}[primary], err)
 				return false
 			}
 		}
@@ -836,10 +825,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		pkPrimary := pk.Primary
 		pkAddr, err := common.PubKeyToAddress(pkb, pkPrimary)
 		if err != nil {
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: sender %s enclosed a key whose address cannot be derived: %v%s",
-					senderAddr.GetHex(), err, suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: sender %s enclosed a key whose address cannot be derived: %v",
+				senderAddr.GetHex(), err)
 			return false
 		}
 
@@ -875,10 +862,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		bound, berr := keyBoundElsewhere(pkAddr, senderAddr, asOf)
 		RaiseRegistryFault(berr)
 		if berr != nil || bound {
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: key %s enclosed by %s is bound to another identity%s",
-					pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: key %s enclosed by %s is bound to another identity",
+				pkAddr.GetHex(), senderAddr.GetHex())
 			return false
 		}
 		// The per-identity key limit, here and not only when the block is
@@ -888,10 +873,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			held, herr := pubkeys.LoadAddressesAsOf(senderAddr, asOf)
 			RaiseRegistryFault(herr)
 			if herr == nil && len(held) >= common.MaxKeysPerIdentity {
-				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-					logger.GetLogger().Printf("Verify: sender %s already holds the maximum %d keys%s",
-						senderAddr.GetHex(), common.MaxKeysPerIdentity, suppressedNote(skipped))
-				}
+				logger.Limited().Printf("Verify: sender %s already holds the maximum %d keys",
+					senderAddr.GetHex(), common.MaxKeysPerIdentity)
 				return false
 			}
 		}
@@ -904,16 +887,14 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// signature is the enclosed key's own. A paused key also needs
 		// the live partner to sign the same opening.
 		opening := tx.IsCommitmentRegistration() && IdentityUnopened(senderAddr, asOf)
-		hasProof := tx.IsCommitmentRegistration() && len(tx.TxData.OptData) > 2*common.AddressLength
+		hasProof := tx.carriesPartnerWitness()
 		if hasProof && (!opening || !tx.partnerProofValid(primary, sigName, sigName2, isPausedTmp, isPaused2Tmp)) {
 			return false
 		}
 		if opening {
 			if err := tx.openingRefusal(senderAddr, pkAddr, primary, pkPrimary,
 				!hasProof && ((primary && isPausedTmp) || (!primary && isPaused2Tmp)), asOf); err != nil {
-				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-					logger.GetLogger().Printf("Verify: opening of %s refused: %v%s", senderAddr.GetHex(), err, suppressedNote(skipped))
-				}
+				logger.Limited().Printf("Verify: opening of %s refused: %v", senderAddr.GetHex(), err)
 				return false
 			}
 			addressMatch = true
@@ -921,10 +902,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		} else if tx.IsCommitmentRegistration() && !resolvedFromRegistry {
 			// A commitment change carries a key already registered to the
 			// sender; a new key never rides on one.
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: commitment change of %s encloses key %s, which is not registered to it%s",
-					senderAddr.GetHex(), pkAddr.GetHex(), suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: commitment change of %s encloses key %s, which is not registered to it",
+				senderAddr.GetHex(), pkAddr.GetHex())
 			return false
 		}
 		// Committed spare: a pure registration of exactly the key whose
@@ -944,18 +923,14 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// effect, vouched for by the sender's signature alone.
 		vouched := tx.IsVouchedRegistration()
 		if !opening && !tx.IsCommitmentRegistration() && !spareReveal && !vouched {
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: sender %s enclosed key %s in a transaction that is no key registration%s",
-					senderAddr.GetHex(), pkAddr.GetHex(), suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: sender %s enclosed key %s in a transaction that is no key registration",
+				senderAddr.GetHex(), pkAddr.GetHex())
 			return false
 		}
 		if vouched {
 			if err := tx.vouchedRefusal(senderAddr, pkAddr, resolvedFromRegistry, sigName, sigName2, asOf); err != nil {
-				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-					logger.GetLogger().Printf("Verify: vouched registration of key %s by %s refused: %v%s",
-						pkAddr.GetHex(), senderAddr.GetHex(), err, suppressedNote(skipped))
-				}
+				logger.Limited().Printf("Verify: vouched registration of key %s by %s refused: %v",
+					pkAddr.GetHex(), senderAddr.GetHex(), err)
 				return false
 			}
 		}
@@ -1011,11 +986,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 				// pure self-registration of a key the address hashed to is gone
 				// (stage 2B): it proved one key, not the pair the address
 				// commits to.
-				if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-					logger.GetLogger().Printf("Verify: key %s cannot be registered by %s: no key of the identity in the signing slot "+
-						"vouches for it, and a first key opens an account only through an opening registration%s",
-						pkAddr.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
-				}
+				logger.Limited().Printf("Verify: key %s cannot be registered by %s: no key of the identity in the signing slot "+
+					"vouches for it, and a first key opens an account only through an opening registration",
+					pkAddr.GetHex(), senderAddr.GetHex())
 				return false
 			}
 		}
@@ -1028,18 +1001,14 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// recorded against them, which is the same account takeover by a
 		// different route.
 		if addressMatch && !keyNamesSender(pk.MainAddress, senderAddr) {
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: rejected a key naming identity %s while sent by %s%s",
-					pk.MainAddress.GetHex(), senderAddr.GetHex(), suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: rejected a key naming identity %s while sent by %s",
+				pk.MainAddress.GetHex(), senderAddr.GetHex())
 			return false
 		}
 
 		if !addressMatch {
-			if ok, skipped := shouldLogVerifyFailure(senderAddr); ok {
-				logger.GetLogger().Printf("Verify: key %s does not belong to sender %s (key names %s)%s",
-					pkAddr.GetHex(), senderAddr.GetHex(), pk.MainAddress.GetHex(), suppressedNote(skipped))
-			}
+			logger.Limited().Printf("Verify: key %s does not belong to sender %s (key names %s)",
+				pkAddr.GetHex(), senderAddr.GetHex(), pk.MainAddress.GetHex())
 			return false
 		}
 
@@ -1057,19 +1026,19 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			signer, serr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(senderAddr, primary, expLen, asOf)
 			RaiseRegistryFault(serr)
 			if serr != nil {
-				logger.GetLogger().Printf("  cannot verify: the transaction is signed with %s but sender %s has no registered %s key (%d bytes): %v",
+				logger.Limited().Printf("  cannot verify: the transaction is signed with %s but sender %s has no registered %s key (%d bytes): %v",
 					signingSchemeName(primary, sigName, sigName2), senderAddr.GetHex(),
 					signingSchemeName(primary, sigName, sigName2), expLen, serr)
 				return false
 			}
-			logger.GetLogger().Printf("  enclosed key is the one being registered; verifying the signature against the sender's registered %s key",
+			logger.Limited().Printf("  enclosed key is the one being registered; verifying the signature against the sender's registered %s key",
 				signingSchemeName(primary, sigName, sigName2))
 			pkb = signer.GetBytes()
 		}
 		// Store pubkey immediately so it's available for nonce verification
 		// storePubKeyImmediately(pk, senderAddr)
 	}
-	//logger.GetLogger().Println(sigName, sigName2, isPausedTmp, isPaused2Tmp)
+	//logger.Limited().Println(sigName, sigName2, isPausedTmp, isPaused2Tmp)
 	if kind == txKindGenesis {
 		return verifyGenesisLegacySignature(b, signature.GetBytes(), pkb, sigName, sigName2, effPaused, effPaused2)
 	}
@@ -1293,68 +1262,6 @@ func keyNamesSender(pkMainAddress, senderAddr common.Address) bool {
 // signingSchemeName returns the scheme a signature was made under, chosen by
 // the flag the signature carries rather than by anything the transaction body
 // claims.
-// Verification failures are reachable from untrusted network input: anyone can
-// send transactions this node cannot verify, and every one of them used to
-// produce a burst of log lines. That turns one cheap forged transaction into
-// many expensive writes — an amplifier an attacker controls, which is the
-// shape of a denial of service even when the logger itself no longer blocks.
-//
-// Failures are therefore reported at most once per sender per interval, with
-// the number suppressed meanwhile, so a flood costs a constant trickle of log
-// and the first occurrence is still seen immediately.
-var (
-	verifyLogMutex    sync.Mutex
-	verifyLogTimes    = map[[common.AddressLength]byte]time.Time{}
-	verifyLogSkipped  = map[[common.AddressLength]byte]int{}
-	verifyLogInterval = 30 * time.Second
-	// Suppressed reports whose per-sender entry aged out before being read.
-	verifyLogFolded int
-)
-
-// shouldLogVerifyFailure reports whether to log now, and how many reports were
-// suppressed since the last one.
-func suppressedNote(skipped int) string {
-	if skipped == 0 {
-		return ""
-	}
-	// Not attributed to one sender: the tally includes failures whose own
-	// bookkeeping expired, and claiming otherwise would misreport their origin.
-	return fmt.Sprintf(" (%d further verification failure(s) suppressed)", skipped)
-}
-
-func shouldLogVerifyFailure(sender common.Address) (bool, int) {
-	var key [common.AddressLength]byte
-	copy(key[:], sender.GetBytes())
-
-	now := time.Now()
-	verifyLogMutex.Lock()
-	defer verifyLogMutex.Unlock()
-
-	// Bound the maps: a flood from forged senders must not grow them without
-	// limit, which would make the throttle its own memory exhaustion. What an
-	// expiring entry must NOT take with it is its suppressed count — dropping
-	// that reported a silent gap as no gap at all, which is worse than the
-	// noise being throttled. Carry it into a shared tally instead, so the
-	// figure survives without the bookkeeping surviving with it.
-	for a, t := range verifyLogTimes {
-		if now.Sub(t) > verifyLogInterval {
-			verifyLogFolded += verifyLogSkipped[a]
-			delete(verifyLogTimes, a)
-			delete(verifyLogSkipped, a)
-		}
-	}
-
-	if last, ok := verifyLogTimes[key]; ok && now.Sub(last) < verifyLogInterval {
-		verifyLogSkipped[key]++
-		return false, 0
-	}
-	verifyLogTimes[key] = now
-	n := verifyLogSkipped[key] + verifyLogFolded
-	verifyLogSkipped[key] = 0
-	verifyLogFolded = 0
-	return true, n
-}
-
 func signingSchemeName(primary bool, sigName, sigName2 string) string {
 	if primary {
 		return sigName

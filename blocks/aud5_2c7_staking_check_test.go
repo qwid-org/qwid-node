@@ -100,9 +100,9 @@ func TestStakesIntoTwoDelegatedAccountsInOneBlock(t *testing.T) {
 }
 
 // A second own operation of one sender on ONE delegated account always fails
-// when applied (pacing): the check refuses it, and the producer filter holds
-// it back (pooled, not evicted) instead of building a block the check
-// refuses.
+// when applied (pacing): the check refuses it, the main pool does not take it
+// while the first is pooled (fix plan 01 C2), and the producer filter, given
+// both, holds the second back instead of building a block the check refuses.
 func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
 	defer account.TakeWriterForTest()()
 
@@ -119,7 +119,7 @@ func TestSecondOwnStakingOperationOnOneDelegatedAccount(t *testing.T) {
 		t.Fatalf("the producer filter kept %d transactions, want only the first stake", len(kept))
 	}
 	if transactionsPool.PoolsTx.HasTransaction(b2.Hash.GetBytes()) {
-		t.Error("the main pool admitted a second operation on the same position")
+		t.Error("the pool holds two own operations on one staking position")
 	}
 	applyAll(t, a)
 	if err := ProcessTransaction(b2, 100, 1); err == nil {
@@ -162,12 +162,6 @@ func TestOperatorUnstakeRemainderJudgedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	tooMuch := stakeTx(t, k2, 1, -(common.MinStakingUser - common.MinStakingForAttester + 1), 2)
-	if err := PoolStateRefusal(tooMuch, 100); err == nil {
-		t.Fatal("pool admitted a below-minimum remainder")
-	}
-	if got := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{tooMuch}, 100); len(got) != 0 {
-		t.Fatal("producer kept a below-minimum remainder")
-	}
 	if _, _, err := CheckBlockTransfers(attestedChild(last2, tooMuch), last2, nil, true, NoAttestationSettlement(last2)); err == nil {
 		t.Fatal("an unstake leaving less than the attester minimum passed the check")
 	}

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net"
@@ -20,6 +22,7 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/website/handlers"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/tcpip"
@@ -40,6 +43,11 @@ func main() {
 	walletNum, err := strconv.Atoi(os.Args[3])
 	if err != nil || walletNum < 0 || walletNum > 255 {
 		fmt.Println("Invalid wallet number (0-255)")
+		os.Exit(1)
+	}
+	// COORD-04: every welcome payment is signed at this price (default 10).
+	if err := handlers.SetWelcomeGasPrice(os.Getenv("WELCOME_GAS_PRICE")); err != nil {
+		fmt.Println(err)
 		os.Exit(1)
 	}
 
@@ -123,6 +131,14 @@ func main() {
 		fmt.Println("Failed to load node wallet:", err)
 		os.Exit(1)
 	}
+	if nodeWallet != nil {
+		if err := refuseNodeWallet(nodeWallet, func(line []byte) []byte {
+			return clientrpc.Call(clientrpc.SignRequest(nodeWallet, line))
+		}); err != nil {
+			fmt.Println("Refusing to start:", err)
+			os.Exit(1)
+		}
+	}
 	// A wallet file from before identity addresses moves on this load: say so
 	// once, with the address it had and the copy kept of the file.
 	if nodeWallet != nil {
@@ -177,6 +193,7 @@ func main() {
 	mux.HandleFunc("/api/register", handlers.CorsMiddleware(handlers.Register))
 	mux.HandleFunc("/api/login", handlers.CorsMiddleware(handlers.Login))
 	mux.HandleFunc("/api/verify-email", handlers.CorsMiddleware(handlers.VerifyEmail))
+	mux.HandleFunc("/api/release-email", handlers.CorsMiddleware(handlers.ReleaseEmail))
 	mux.HandleFunc("/api/email/resend", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.ResendVerification)))
 
 	// Authenticated routes
@@ -189,14 +206,15 @@ func main() {
 	mux.HandleFunc("/api/send", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.SendTransaction))))
 	mux.HandleFunc("/api/register-key", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.RegisterKey))))
 	mux.HandleFunc("/api/set-recovery-commitment", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.SetRecoveryCommitment))))
-	mux.HandleFunc("/api/history", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetHistory)))
-	mux.HandleFunc("/api/pending", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.GetPending)))
 	mux.HandleFunc("/api/staking/execute", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.ExecuteStaking))))
-	mux.HandleFunc("/api/dex/tokens", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.DexViewRateLimit(handlers.GetTokens))))
-	mux.HandleFunc("/api/dex/info", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.DexViewRateLimit(handlers.GetDexInfo))))
 	mux.HandleFunc("/api/dex/trade", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.TradeDex))))
 	mux.HandleFunc("/api/dex/execute", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.ExecuteDex))))
 	mux.HandleFunc("/api/token/create", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.FinancialRateLimit(handlers.CreateToken))))
+	// WEB-06, R2-WEB-03: history, pending and the DEX views, behind an
+	// established account and their limits.
+	for path, h := range handlers.NodeViewRoutes() {
+		mux.HandleFunc(path, h)
+	}
 	// SALE-8: Buy QWD (config, and KYC vouchers while SALE_VOUCHER_KEY_FILE is set).
 	for path, h := range handlers.SaleRoutes() {
 		mux.HandleFunc(path, h)
@@ -211,14 +229,19 @@ func main() {
 	fmt.Printf("===========================================\n")
 	fmt.Printf("  Node IP: %s\n", ipStr.String())
 	fmt.Printf("  Node Account: %d\n", handlers.DelegatedAccount)
-	fmt.Printf("  Website: http://0.0.0.0:%s\n", port)
+	fmt.Printf("  Website: http://%s\n", net.JoinHostPort(websiteBindHost(), port))
 	fmt.Printf("  Press Ctrl+C to stop\n")
 	fmt.Printf("===========================================\n\n")
 
 	// WH-M6: bind address is configurable. Public deployments should terminate
 	// TLS at a reverse proxy and set BIND_ADDRESS=127.0.0.1 so plaintext HTTP is
 	// never exposed directly on the network.
-	bindHost := os.Getenv("BIND_ADDRESS")
+	bindHost := websiteBindHost()
+	// Final review WEB-4: whatever the bind - the default loopback one sits
+	// behind a TLS proxy too.
+	if handlers.PublicOrigin() == "" {
+		fmt.Println("WARNING: WEBSITE_PUBLIC_URL is not set: behind a TLS proxy every form POST is refused as cross-origin (WEB-09) unless TRUST_PROXY=true and the proxy sets X-Forwarded-Proto; set WEBSITE_PUBLIC_URL to the site's public https URL")
+	}
 	server := &http.Server{
 		Addr:    bindHost + ":" + port,
 		Handler: mux,
@@ -261,6 +284,9 @@ func main() {
 func staticSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		if strings.HasPrefix(handlers.PublicOrigin(), "https://") {
+			h.Set("Strict-Transport-Security", "max-age=31536000") // LEDGER-11
+		}
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; "+
 				"script-src 'self' 'unsafe-inline'; "+
@@ -277,6 +303,16 @@ func staticSecurityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// websiteBindHost is the listener's host: BIND_ADDRESS, by default 127.0.0.1
+// (LEDGER-24) - a public site sits behind a TLS reverse proxy; serving the
+// network directly needs BIND_ADDRESS=0.0.0.0.
+func websiteBindHost() string {
+	if h := os.Getenv("BIND_ADDRESS"); h != "" {
+		return h
+	}
+	return "127.0.0.1"
 }
 
 // startMode is how the website runs (stage 3E section 6).
@@ -311,6 +347,38 @@ func websiteStartMode(nodeSig1, nodeSig2 string) (startMode, error) {
 		return startNormal, fmt.Errorf("the node did not answer its signature schemes (ENCR) - start the node first")
 	}
 	return startNormal, nil
+}
+
+// refuseNodeWallet (HOSTSUPPLY-12): the website faces the internet, so its
+// paying wallet must be neither the node's own (WALL: the wallet that
+// produces and stakes) nor the operator, current or recorded, of any
+// delegated account (VALS). call sends one signed request to the node; a
+// node that does not answer both refuses the start, as a silent ENCR does.
+func refuseNodeWallet(w *wallet.Wallet, call func(line []byte) []byte) error {
+	// Final review WEB-5: a node that read its wallet directory before this
+	// wallet was made verifies the unnamed WALL only once a request naming
+	// the wallet's address has made it read the directory again
+	// (serverrpc.walletKeysHoldingAddress); the reply does not matter.
+	call(append([]byte("ACCT"), w.MainAddress.GetBytes()...))
+	var node wallet.PublicWalletView
+	if reply := call([]byte("WALL")); json.Unmarshal(reply, &node) != nil {
+		return fmt.Errorf("the node did not answer which wallet it runs (WALL: %.80q) - start the node first (restart the node if wallet %d was created after it started)", reply, w.WalletNumber)
+	}
+	ops, err := keyactions.ParseVALS(call([]byte("VALS")))
+	if err != nil {
+		return fmt.Errorf("the node did not answer its validators: %v", err)
+	}
+	const fix = "create a dedicated wallet (go run cmd/generateNewWallet/main.go, another wallet number) and fund it with the faucet budget only"
+	if node.MainAddress.ByteValue == w.MainAddress.ByteValue {
+		return fmt.Errorf("wallet %d is the node's own wallet: %s", w.WalletNumber, fix)
+	}
+	me := hex.EncodeToString(w.MainAddress.GetBytes())
+	for id, op := range ops {
+		if strings.EqualFold(op.Operator, me) || strings.EqualFold(op.PendingOperator, me) {
+			return fmt.Errorf("wallet %d is an operator of delegated account %d: %s", w.WalletNumber, id, fix)
+		}
+	}
+	return nil
 }
 
 // loadPayingWallet loads the paying wallet under the node's schemes - or,

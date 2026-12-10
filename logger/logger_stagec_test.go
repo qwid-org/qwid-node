@@ -77,31 +77,3 @@ func TestReadLogFileWindow(t *testing.T) {
 		t.Fatalf("lines=%q", lines)
 	}
 }
-
-func TestDailyLogRetainsErrorsAtSizeBoundary(t *testing.T) {
-	f, err := openLogFile(t.TempDir(), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if err := f.Truncate(maxLogFileBytes - 1); err != nil {
-		t.Fatal(err)
-	}
-	w := newCappedLog(f)
-	msg := []byte("storage error\n")
-	if _, err := w.Write(msg); err != nil {
-		t.Fatal(err)
-	}
-	archives, _ := filepath.Glob(filepath.Join(filepath.Dir(f.Name()), "*.1.log"))
-	if len(archives) != 1 {
-		t.Fatal("missing archived log")
-	}
-	info, err := os.Stat(archives[0])
-	if err != nil || info.Size() != maxLogFileBytes-1 {
-		t.Fatal("incomplete log archive", err)
-	}
-	got, err := os.ReadFile(f.Name())
-	if err != nil || string(got) != string(msg) {
-		t.Fatalf("after size rollover: %q, %v", got, err)
-	}
-}

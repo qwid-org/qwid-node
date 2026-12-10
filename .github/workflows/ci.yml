@@ -76,6 +76,22 @@ jobs:
           go-version: '1.26.11'
           cache: true
 
+      - name: Install solc 0.8.24 (TestTokenSourceRefusesNegativeAmounts)
+        # LEDGER-05: the test compiles smartContracts/contract.sol and fails
+        # under CI without solc. The version is ethereum/sale's (foundry.toml).
+        # The official static linux-amd64 build; its file name and sha256 come
+        # from the official build list, and the download must match it.
+        run: |
+          set -euo pipefail
+          list=$(curl -fsSL https://binaries.soliditylang.org/linux-amd64/list.json)
+          file=$(jq -r '.releases["0.8.24"]' <<<"$list")
+          sha=$(jq -r --arg f "$file" '.builds[] | select(.path == $f) | .sha256' <<<"$list")
+          test -n "$file" && test "$file" != null && test -n "$sha" && test "$sha" != null
+          curl -fsSL -o "$RUNNER_TEMP/solc" "https://binaries.soliditylang.org/linux-amd64/$file"
+          echo "${sha#0x}  $RUNNER_TEMP/solc" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/solc" /usr/local/bin/solc
+          solc --version | grep -q 'Version: 0.8.24+'
+
       - name: Provision node config for tests
         # common.init-style config loader reads ~/.qwid/.env and calls
         # logger.Fatal if absent, so the wallet/voting tests need it present.
@@ -118,6 +134,45 @@ jobs:
           fi
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck $(cat ci-pkgs.txt)
+
+  secrets:
+    # HOSTSUPPLY-02: gitleaks over every pushed range (a pull request: its
+    # commits; a push: before..after; a manual run, or a push whose "before"
+    # is not in the history - a new branch, a force push: everything
+    # reachable). Pinned version, installed through the Go checksum database;
+    # the public test data is allowed in .gitleaks.toml. --redact keeps a
+    # finding's value out of the log.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Scan the pushed commits for secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          go install github.com/zricethezav/gitleaks/v8@v8.18.4
+          case "$EVENT" in
+            pull_request) range="$PR_BASE..$PR_HEAD" ;;
+            push)
+              if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                range="$BEFORE..$AFTER"
+              else
+                range="$AFTER"
+              fi ;;
+            *) range="$AFTER" ;;
+          esac
+          echo "scanning $range"
+          "$(go env GOPATH)/bin/gitleaks" detect --source . --log-opts="$range" --redact --no-banner --exit-code 1
 
   sale:
     runs-on: ubuntu-24.04

@@ -136,7 +136,7 @@ var (
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
 	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG")}
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG"), []byte("BHAT")}
 	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this
@@ -431,6 +431,26 @@ func CheckRetentionCoversRewinds() error {
 	return nil
 }
 
+// maxTotalSupplyBound is the bound the reward accumulator's arithmetic is
+// proved for (account/accumulator.go: every minted amount stays below 2^58).
+// Unexported: a load-time check of genesis.json, not a protocol constant.
+const maxTotalSupplyBound int64 = 1 << 58
+
+// MaxTotalSupplyRefusal refuses a genesis supply outside the accumulator's
+// bound (R2-SWEEP-01): max_total_supply must be in 1..2^58-1 and init_supply
+// in 0..max_total_supply. The node's start, genesisTool sign and the offline
+// tools (internal/chainparams) all judge genesis.json with it.
+func MaxTotalSupplyRefusal(maxSupply, initSupply int64) error {
+	if maxSupply <= 0 || maxSupply >= maxTotalSupplyBound {
+		return fmt.Errorf("max_total_supply %d must be in 1..%d (below 2^58, the reward accumulator's bound)",
+			maxSupply, maxTotalSupplyBound-1)
+	}
+	if initSupply < 0 || initSupply > maxSupply {
+		return fmt.Errorf("init_supply %d must be in 0..max_total_supply %d", initSupply, maxSupply)
+	}
+	return nil
+}
+
 func init() {
 	if err := CheckRetentionCoversRewinds(); err != nil {
 		panic(err)
@@ -498,6 +518,21 @@ func GetNodeSignPrimary(height int64) bool {
 	return true
 }
 
+// operatorEnv reads the node's DELEGATED_ACCOUNT (1..255) and
+// REWARD_PERCENTAGE (0..500, 500 = 50%) from .env, range-checked before the
+// int16 cast (HOSTSUPPLY-11): 65,736 wrapped to 200 and -1 was accepted.
+func operatorEnv(da, rp string) (int16, int16, error) {
+	d, err := strconv.Atoi(da)
+	if err != nil || d < 1 || d > 255 {
+		return 0, 0, fmt.Errorf("DELEGATED_ACCOUNT in ~/.qwid/.env must be an integer in 1..255, got %q", da)
+	}
+	r, err := strconv.Atoi(rp)
+	if err != nil || r < 0 || r > 500 {
+		return 0, 0, fmt.Errorf("REWARD_PERCENTAGE in ~/.qwid/.env must be an integer in 0..500 (500 = 50%%), got %q", rp)
+	}
+	return int16(d), int16(r), nil
+}
+
 func GetDelegatedAccount() Address {
 	return delegatedAccount
 }
@@ -529,21 +564,12 @@ func init() {
 	if err != nil {
 		logger.GetLogger().Fatal("Error loading .env file", err)
 	}
-	da, err := strconv.Atoi(os.Getenv("DELEGATED_ACCOUNT"))
+	da, rp, err := operatorEnv(os.Getenv("DELEGATED_ACCOUNT"), os.Getenv("REWARD_PERCENTAGE"))
 	if err != nil {
-		logger.GetLogger().Fatal("Error getting DELEGATED_ACCOUNT")
+		logger.GetLogger().Fatal(err)
 	}
-	delegatedAccount = GetDelegatedAccountAddress(int16(da))
-
-	//DefaultPercentageReward int16 = 500 // 50 %
-	v, err := strconv.Atoi(os.Getenv("REWARD_PERCENTAGE"))
-	if err != nil {
-		logger.GetLogger().Fatal("Error getting REWARD_PERCENTAGE")
-	}
-	rewardPercentage = int16(v)
-	if rewardPercentage > 500 {
-		logger.GetLogger().Fatal("reward for operational account has to be less than 50%")
-	}
+	delegatedAccount = GetDelegatedAccountAddress(da)
+	rewardPercentage = rp
 	ch, err := strconv.Atoi(os.Getenv("HEIGHT_OF_NETWORK"))
 	if err != nil {
 		logger.GetLogger().Panicln("Warning no declaration of HEIGHT_OF_NETWORK")

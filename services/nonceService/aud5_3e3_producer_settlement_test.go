@@ -11,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // AUD5-3E-3 (stage 3E section 1.5-1.6): the producer builds its candidate
@@ -93,6 +94,9 @@ func TestOwnCandidateCheckedWithItsSettlement(t *testing.T) {
 	for i := 0; i < 40; i++ { // past MinNumberOfBlocksInStake: the stake matured
 		c.store()
 	}
+	savedTree := transactionsPool.GlobalMerkleTree
+	transactionsPool.InitPermanentTrie() // the own-candidate check builds the block's tree
+	t.Cleanup(func() { transactionsPool.GlobalMerkleTree = savedTree })
 	tip := c.stored[len(c.stored)-1]
 	h := tip.GetHeader().Height + 1
 

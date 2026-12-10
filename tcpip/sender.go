@@ -49,10 +49,12 @@ import (
 // must complete within writeStallTimeout, which alone only guarantees one
 // record per 10 s (about 1.6 KiB/s). So, once writeRateGrace has passed since
 // the frame's first write, the frame must also have written at least
-// writeMinRate x elapsed bytes (ruling R19), else the write fails with
-// errWriteTooSlow. Either failure closes the connection as on any failed
-// write. The size-based deadline stays the overall bound, so a slow but
-// steady uplink (at least writeMinRate) is still served.
+// rate x elapsed bytes (ruling R19), else the write fails with
+// errWriteTooSlow; the rate is the average that finishes the frame by its
+// size-based deadline (frameWriteDeadline), at least writeMinRate
+// (R3-NETWORK-05: a peer reading a 16 MiB frame at 16 KiB/s held its cap of
+// the topic budget for the whole 260 s deadline, and the write failed
+// anyway). Either failure closes the connection as on any failed write.
 //
 // A frame that does not fit is dropped for that peer only, counted, and
 // logged at most once a minute per connection. The sender goroutine runs only
@@ -92,7 +94,21 @@ var (
 	writeMinRate int64 = 16 << 10
 )
 
-// errWriteTooSlow: a frame fell below writeMinRate after writeRateGrace.
+// frameWriteDeadline is the overall write deadline of a frame of n encoded
+// bytes: 4 s plus 1 s per 64 KiB (the 64 KiB/s a mobile uplink gives).
+func frameWriteDeadline(n int) time.Duration {
+	return 4*time.Second + time.Duration(n/(64*1024))*time.Second
+}
+
+// frameMinRate is the average rate (bytes per second) a frame of n encoded
+// bytes must keep from writeRateGrace on: the one that finishes it by
+// frameWriteDeadline(n), at least writeMinRate - about 63 KiB/s for a
+// 12-16 MiB frame, 51 KiB/s for 1 MiB, writeMinRate up to about 76 KiB.
+func frameMinRate(n int) int64 {
+	return max(writeMinRate, int64(float64(n)/frameWriteDeadline(n).Seconds()))
+}
+
+// errWriteTooSlow: a frame fell below its rate after writeRateGrace.
 var errWriteTooSlow = errors.New("write too slow: below the minimum send rate")
 
 // stallConn sits under the encrypted connection (newEncryptedConn wraps the
@@ -100,23 +116,37 @@ var errWriteTooSlow = errors.New("write too slow: below the minimum send rate")
 // counter are untouched, and the byte stream is the same as one unsliced
 // write. It cuts a write into slices of at most writeSliceBytes and gives
 // each the earliest of: writeStallTimeout from now, the frame's overall
-// deadline (SetWriteDeadline) and, for the rate check, the moment the frame
-// would fall below writeMinRate if this slice wrote nothing. The per-frame
-// state is reset by SetWriteDeadline, which writeEncodedFrame calls once per
-// frame.
+// deadline and, for the rate check, the moment the frame would fall below
+// its rate if this slice wrote nothing. The per-frame state is reset by
+// beginFrame, which writeEncodedFrame calls once per frame, or by
+// SetWriteDeadline (rate writeMinRate).
 type stallConn struct {
 	net.Conn
 	mu    sync.Mutex
 	total time.Time // the overall write deadline; zero: none
 	start time.Time // the frame's first raw write; zero: none yet
 	sent  int64     // bytes the frame has written
+	rate  int64     // the frame's rate (frameMinRate); 0: writeMinRate
 }
 
-// SetWriteDeadline records the overall deadline of a new frame and sets it
-// below.
+// stallNow is the clock of stallConn (a variable for tests).
+var stallNow = time.Now
+
+// beginFrame starts a frame of n encoded bytes: its overall deadline
+// frameWriteDeadline(n) from now and its rate frameMinRate(n).
+func (c *stallConn) beginFrame(n int) error {
+	c.mu.Lock()
+	c.total, c.start, c.sent, c.rate = stallNow().Add(frameWriteDeadline(n)), time.Time{}, 0, frameMinRate(n)
+	t := c.total
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+// SetWriteDeadline records the overall deadline of a new frame of unknown
+// length (rate writeMinRate) and sets it below.
 func (c *stallConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
-	c.total, c.start, c.sent = t, time.Time{}, 0
+	c.total, c.start, c.sent, c.rate = t, time.Time{}, 0, 0
 	c.mu.Unlock()
 	return c.Conn.SetWriteDeadline(t)
 }
@@ -124,15 +154,19 @@ func (c *stallConn) SetWriteDeadline(t time.Time) error {
 // SetDeadline is SetWriteDeadline plus the read deadline.
 func (c *stallConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
-	c.total, c.start, c.sent = t, time.Time{}, 0
+	c.total, c.start, c.sent, c.rate = t, time.Time{}, 0, 0
 	c.mu.Unlock()
 	return c.Conn.SetDeadline(t)
 }
 
-// rateDeadlineLocked is when the frame falls below writeMinRate if nothing
+// rateDeadlineLocked is when the frame falls below its rate if nothing
 // more is written: max(start + grace, start + sent/rate).
 func (c *stallConn) rateDeadlineLocked() time.Time {
-	behind := c.start.Add(time.Duration(float64(c.sent) / float64(writeMinRate) * float64(time.Second)))
+	rate := c.rate
+	if rate <= 0 {
+		rate = writeMinRate
+	}
+	behind := c.start.Add(time.Duration(float64(c.sent) / float64(rate) * float64(time.Second)))
 	if grace := c.start.Add(writeRateGrace); grace.After(behind) {
 		return grace
 	}
@@ -147,7 +181,7 @@ func (c *stallConn) Write(p []byte) (int, error) {
 			slice = slice[:writeSliceBytes]
 		}
 		c.mu.Lock()
-		now := time.Now()
+		now := stallNow()
 		if c.start.IsZero() {
 			c.start = now
 		}
@@ -172,7 +206,7 @@ func (c *stallConn) Write(p []byte) (int, error) {
 		written += n
 		c.mu.Lock()
 		c.sent += int64(n)
-		sent, elapsed := c.sent, time.Since(c.start)
+		sent, elapsed := c.sent, stallNow().Sub(c.start)
 		c.mu.Unlock()
 		if err != nil {
 			var ne net.Error
@@ -234,9 +268,8 @@ type connSender struct {
 	running bool // a sender goroutine owns the connection's writes
 	stopped bool // stopSender ran; nothing is enqueued any more
 	// drop accounting for the once-a-minute line.
-	dropped      int
-	healthyUntil time.Time
-	lastDropLog  time.Time
+	dropped     int
+	lastDropLog time.Time
 }
 
 var (
@@ -274,12 +307,8 @@ func enqueue(topic [2]byte, key [4]byte, conn net.Conn, f *sharedFrame) bool {
 	c := f.counted()
 	fits := s.frames < senderQueueFrames
 	if fits && c > 0 {
-		budget := topicByteBudget(topic)
-		if !time.Now().Before(s.healthyUntil) {
-			budget -= connByteBound(topic)
-		}
 		fits = s.bytes+c <= connByteBound(topic) &&
-			(f.refs.Load() > 0 || topicQueuedBytes[topic]+c <= budget)
+			(f.refs.Load() > 0 || topicQueuedBytes[topic]+c <= topicByteBudget(topic))
 	}
 	if !fits {
 		s.dropped++
@@ -347,13 +376,9 @@ func (s *connSender) run() {
 		key := s.key
 		senderMutex.Unlock()
 
-		started := time.Now()
 		err := writeEncodedFrame(s.conn, f.b)
 
 		senderMutex.Lock()
-		if len(f.b) >= 1<<20 && err == nil && time.Since(started).Seconds()*float64(writeMinRate) <= float64(len(f.b)) {
-			s.healthyUntil = time.Now().Add(time.Minute)
-		}
 		s.frames--
 		s.bytes -= f.counted()
 		releaseFrameLocked(s.topic, f)

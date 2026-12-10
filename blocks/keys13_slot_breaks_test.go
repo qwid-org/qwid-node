@@ -248,3 +248,31 @@ func TestRewindBelowARegistrationAndItsRevivalLeavesNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestPrimaryPauseAfterSpareReplacementVoidsPrimaryVouchedSpareKey pins
+// R3-KEYS-03 (CLAUDE.md "Known limits of stage 3E (4)"; the residual of
+// KEYS-10 and KEYS-13): in the week after a spare replacement an identity's
+// new spare key can only be vouched for by its primary, and a pause of that
+// primary voids it, while a key the live spare vouched for survives. Only a
+// matured recovery commitment gets such an identity out.
+func TestPrimaryPauseAfterSpareReplacementVoidsPrimaryVouchedSpareKey(t *testing.T) {
+	logger.InitLogger()
+	v := registeredStageBKey(t)
+	fund(v.addr)
+	replaceSpareAt(t, 99)
+	bySpare := rekeyed(t, v, false) // at 100
+	byPrimary := secondaryKey(t)
+	applyRegistration(t, vouchedBy(t, v.addr, byPrimary, false, v, true), 100)
+	if !bytes.Equal(secondaryAsOf(t, v.addr, 100), byPrimary.pub) {
+		t.Fatal("setup: the primary-vouched spare key is not the identity's newest")
+	}
+
+	pausePrimaryAt(t, 101)
+
+	if bytes.Equal(secondaryAsOf(t, v.addr, 101), byPrimary.pub) {
+		t.Fatal("the limit changed: a spare key the paused primary vouched for survived the pause")
+	}
+	if !bytes.Equal(primaryAsOf(t, v.addr, 101), bySpare.pub) {
+		t.Fatal("a pause of the primary voided a key the live spare vouched for")
+	}
+}

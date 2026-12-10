@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
@@ -69,6 +70,29 @@ func (tp *TransactionPool) DropTransactionByHash(hash []byte) {
 	delete(tp.transactions, h)
 	delete(tp.items, h)
 	tp.releaseLocked(h)
+}
+
+// PruneAged drops at most limit main-pool entries whose height aged says no
+// block can include any more, releasing their bodies as any drop does
+// (POOL-1, POOL-2: the producer filter drops them only on a producer).
+// Returns how many it dropped.
+// ponytail: walks the pool once per block (no reads); a height index if it shows.
+func (tp *TransactionPool) PruneAged(aged func(txHeight int64) bool, limit int) int {
+	var drop [][]byte
+	tp.rwmutex.RLock()
+	for h, tx := range tp.transactions {
+		if len(drop) == limit {
+			break
+		}
+		if aged(tx.GetHeight()) {
+			drop = append(drop, append([]byte(nil), h[:]...))
+		}
+	}
+	tp.rwmutex.RUnlock()
+	for _, h := range drop {
+		tp.DropTransactionByHash(h)
+	}
+	return len(drop)
 }
 
 // SweepReleasedBodies deletes the D0 records of the released entries and
@@ -345,14 +369,39 @@ type solicitedBody struct {
 	fromSlot        bool
 }
 
-// A fallback source may retain one maximum sync frame of canonical body data.
-const fallbackSourceBytes = 16 << 20
-const fallbackTotalBytes = 8 * fallbackSourceBytes
+// Fallback bodies are charged to the delegated account that produced the
+// header listing them (R4-NETWORK-01): at most one maximal block's bodies
+// each (FallbackPayerBytes), at most MaxActiveStakingNodes accounts' worth.
+//
+// fallbackTxOverheadBytes bounds a transaction's encoding without its
+// signature body and without the bytes MinGasUsage prices (OptData, the
+// key): TxParam with an approval hash, every optional TxData field, 255
+// multisig signers, the fixed fields, the contract address and the length
+// headers (TestFallbackCeilingCoversMaximalTransaction).
+const fallbackTxOverheadBytes = 6414
+
+// FallbackPayerBytes is one maximal block's bodies at the schemes in force:
+// MaxTransactionsPerBlock transactions of the overhead, the flag and the
+// longer signature, plus the bytes the block gas left after their 30,000
+// gas floor can price at 100 gas a byte (0 at the compiled constants).
+func FallbackPayerBytes() int {
+	n := int(common.MaxTransactionsPerBlock)
+	priced := max(0, int(common.MaxGasUsagePerBlock)-n*30_000) / 100
+	return n*(fallbackTxOverheadBytes+1+max(common.SignatureLength(), common.SignatureLength2())) + priced
+}
+
+func fallbackTotalBytes() int { return account.MaxActiveStakingNodes * FallbackPayerBytes() }
 
 type fallbackCharge struct {
-	source   [4]byte
-	bytes    int
-	reserved bool
+	payer int
+	bytes int
+}
+
+// FallbackPayer is a standing fallback slot listing a body: the delegated
+// account its header's producer operates and the slot's source IP.
+type FallbackPayer struct {
+	Payer int
+	Slot  [4]byte
 }
 
 func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
@@ -361,38 +410,37 @@ func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
 		return
 	}
 	tp.fallbackTotal -= c.bytes
-	tp.fallbackBySource[c.source] -= c.bytes
-	if tp.fallbackBySource[c.source] == 0 {
-		delete(tp.fallbackBySource, c.source)
+	tp.fallbackByPayer[c.payer] -= c.bytes
+	if tp.fallbackByPayer[c.payer] == 0 {
+		delete(tp.fallbackByPayer, c.payer)
 	}
 	delete(tp.fallbackCharges, h)
 }
 
 // setFallbackSizeLocked adjusts the reservation for a body, including a
-// verified replacement whose signature has a different encoded length.
-func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, source [4]byte, size int, reserved bool) bool {
-	old := tp.fallbackCharges[h]
-	if old.bytes > 0 {
-		source = old.source
-		reserved = old.reserved
+// verified replacement whose signature has a different encoded length; a
+// charged body keeps its payer. force charges past the bounds (a verified
+// copy, which is never refused).
+func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, payer int, size int, force bool) bool {
+	old, charged := tp.fallbackCharges[h]
+	if charged {
+		payer = old.payer
 	}
 	delta := size - old.bytes
-	limit := fallbackTotalBytes
-	if !reserved {
-		limit -= fallbackSourceBytes
-	}
-	if delta > 0 && (tp.fallbackTotal+delta > limit || tp.fallbackBySource[source]+delta > fallbackSourceBytes) {
+	if !force && (tp.fallbackTotal+delta > fallbackTotalBytes() || tp.fallbackByPayer[payer]+delta > FallbackPayerBytes()) {
 		return false
 	}
-	tp.fallbackCharges[h] = fallbackCharge{source, size, reserved}
+	tp.fallbackCharges[h] = fallbackCharge{payer, size}
 	tp.fallbackTotal += delta
-	tp.fallbackBySource[source] += delta
+	tp.fallbackByPayer[payer] += delta
 	return true
 }
 
 // StoreFallbackBody reserves before I/O, under the same body stripe used by the
-// sweeper. A failed or duplicate write returns its reservation.
-func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transaction, source [4]byte, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time, reserved bool) (bool, bool, error) {
+// sweeper, on the first of listing (the slots listing the body) whose payer
+// has room; full when none has. A failed or duplicate write returns its
+// reservation.
+func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transaction, listing []FallbackPayer, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
 	h := [common.HashLength]byte(t.Hash)
 	mu := bodyStripe(h[:])
 	mu.Lock()
@@ -404,12 +452,19 @@ func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transactio
 		}
 	}
 	size := len(t.GetBytes())
+	var source [4]byte
+	charged := false
 	tp.rwmutex.Lock()
-	if !tp.setFallbackSizeLocked(h, source, size, reserved) {
-		tp.rwmutex.Unlock()
-		return false, true, nil
+	for _, l := range listing {
+		if charged = tp.setFallbackSizeLocked(h, l.Payer, size, false); charged {
+			source = l.Slot
+			break
+		}
 	}
 	tp.rwmutex.Unlock()
+	if !charged {
+		return false, true, nil
+	}
 	var stored, full bool
 	var err error
 	if verified {
@@ -889,11 +944,14 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 	mu.Lock()
 	defer mu.Unlock()
 	h := [common.HashLength]byte(t.Hash)
+	// A charged body's verified copy is stored whatever its payer's room
+	// (R4-NETWORK-01): its charge becomes its own size, and the payer's
+	// later stores wait for the sweep. One hash is one signed body with a
+	// scheme-exact signature, so the overshoot is at most 1 + s bytes a body.
 	tp.rwmutex.Lock()
 	charge, charged := tp.fallbackCharges[h]
-	if charged && !tp.setFallbackSizeLocked(h, charge.source, max(charge.bytes, len(t.GetBytes())), charge.reserved) {
-		tp.rwmutex.Unlock()
-		return errors.New("fallback body exceeds the retention budget")
+	if charged {
+		tp.setFallbackSizeLocked(h, charge.payer, max(charge.bytes, len(t.GetBytes())), true)
 	}
 	tp.rwmutex.Unlock()
 	err := tp.storeVerifiedBodyLocked(t)
@@ -904,7 +962,7 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 		}
 		tp.rwmutex.Lock()
 		if _, ok := tp.fallbackCharges[h]; ok {
-			tp.setFallbackSizeLocked(h, charge.source, size, charge.reserved)
+			tp.setFallbackSizeLocked(h, charge.payer, size, true)
 		}
 		tp.rwmutex.Unlock()
 	}
@@ -981,7 +1039,14 @@ const PeriodicSweepInterval = time.Minute
 var (
 	periodicSweepMu   sync.Mutex
 	lastPeriodicSweep time.Time
+	// sweepWaiting is set while a due periodic sweep could not take
+	// common.BlockMutex; RPC views yield to it (R2-KEYSEVM-04).
+	sweepWaiting atomic.Bool
 )
+
+// SweepWaiting says a due periodic sweep is waiting for common.BlockMutex:
+// RPC views answer busy until it gets it.
+func SweepWaiting() bool { return sweepWaiting.Load() }
 
 // PeriodicSweep sweeps the main pool's released bodies if the last periodic
 // sweep is at least PeriodicSweepInterval old, the sweep can take
@@ -995,9 +1060,11 @@ func PeriodicSweep(now time.Time) (int, bool) {
 		return 0, false
 	}
 	if !common.BlockMutex.TryLock() {
+		sweepWaiting.Store(true)
 		return 0, false
 	}
 	defer common.BlockMutex.Unlock()
+	sweepWaiting.Store(false)
 	if blockBatchDepth.Load() > 0 {
 		return 0, false
 	}
@@ -1009,6 +1076,7 @@ func PeriodicSweep(now time.Time) (int, bool) {
 func ResetPeriodicSweepForTest() {
 	periodicSweepMu.Lock()
 	lastPeriodicSweep = time.Time{}
+	sweepWaiting.Store(false)
 	periodicSweepMu.Unlock()
 }
 

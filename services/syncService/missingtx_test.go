@@ -16,11 +16,15 @@ func withFreshMissingTx(t *testing.T) {
 	fallbackMissing = map[[4]byte]fallbackRequest{}
 	missingTxMutex.Unlock()
 	t.Cleanup(func() {
+		waitPacerIdle()
 		missingTxMutex.Lock()
 		missingTx, fallbackMissing = saved, savedFallback
 		missingTxMutex.Unlock()
 	})
 }
+
+// waitPacerIdle waits until every bt pacer has drained its queue.
+func waitPacerIdle() { bodyPacer.wg.Wait() }
 
 func txHash(b byte) []byte {
 	h := make([]byte, common.HashLength)

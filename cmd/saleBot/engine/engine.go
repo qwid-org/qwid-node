@@ -283,10 +283,6 @@ func (e *Engine) seen() error {
 	if len(recs) == 0 {
 		return nil
 	}
-	tokens, err := e.q.Tokens()
-	if err != nil {
-		return fmt.Errorf("tokens: %w", err)
-	}
 	now, err := e.chain.Now()
 	if err != nil {
 		return fmt.Errorf("ethereum time: %w", err)
@@ -329,7 +325,12 @@ func (e *Engine) seen() error {
 			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: contract status %d for an unaccepted purchase", r.ID, st))
 			continue
 		}
-		if reason := qwid.RecipientRefusal(qwidAddress(r.Qwid), e.cfg.HotAddress, tokens); reason != "" {
+		isToken, err := e.q.IsToken(qwidAddress(r.Qwid))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d token lookup: %w", r.ID, err))
+			continue // neither accepted nor rejected on no answer
+		}
+		if reason := qwid.RecipientRefusal(qwidAddress(r.Qwid), e.cfg.HotAddress, isToken); reason != "" {
 			if err := e.chain.Reject(r.ID); err != nil {
 				errs = append(errs, fmt.Errorf("purchase %d reject: %w", r.ID, err))
 				continue
@@ -483,10 +484,6 @@ func (e *Engine) accepted() error {
 	if err != nil {
 		return fmt.Errorf("ethereum time: %w", err)
 	}
-	tokens, err := e.q.Tokens()
-	if err != nil {
-		return fmt.Errorf("tokens: %w", err)
-	}
 	var errs []error
 	for _, r := range recs {
 		st, err := e.chain.Status(r.ID)
@@ -536,7 +533,12 @@ func (e *Engine) accepted() error {
 			continue
 		}
 		to := qwidAddress(r.Qwid)
-		if reason := qwid.RecipientRefusal(to, e.cfg.HotAddress, tokens); reason != "" {
+		isToken, err := e.q.IsToken(to)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d token lookup: %w", r.ID, err))
+			continue // no delivery on no answer
+		}
+		if reason := qwid.RecipientRefusal(to, e.cfg.HotAddress, isToken); reason != "" {
 			e.alertOnce(fmt.Sprintf("refused:%d", r.ID), fmt.Sprintf("purchase %d accepted but its recipient is now refused (%s); not delivering, needs ownerRefund", r.ID, reason))
 			continue
 		}

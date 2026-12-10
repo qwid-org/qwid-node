@@ -361,7 +361,6 @@ func (s *Store) CommitRewind(target int64, extraDeletes [][]byte) error {
 	}
 	s.meta = meta
 	s.revision++
-	tokenListGeneration.Add(1)
 	s.clearEVMOverlay()
 	if err := s.native.fold(nd); err != nil {
 		return s.breakWith(fmt.Errorf("rewind to %d: %w", target, err))
