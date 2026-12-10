@@ -531,8 +531,10 @@ precompiled contracts:
 For now every node submits a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000 in 8-decimal fixed point), so the oracle reads 0.1 until a market feed replaces it.
 
 Calling convention: input is ignored; the return value is one 32-byte word
-holding the value sealed in the block that contains YOUR transaction
-(deterministic on every node). A value of 0 means the oracle is not
+(deterministic on every node). The price oracle returns the price established
+by the PARENT of the block that contains YOUR transaction (that block's own
+price takes effect for the next one); the RAND oracle returns the value sealed
+in the block that contains your transaction. A value of 0 means the oracle is not
 established yet (e.g. the first blocks after genesis). A carried price looks
 the same as a fresh one: the precompile returns only the value, so a contract
 cannot tell how many blocks ago it was established. Each read costs a
