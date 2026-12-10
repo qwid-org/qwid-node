@@ -601,7 +601,11 @@ can still hold every slot. RPC `BHAT` (no wallet, in `ConnectionsWithoutVerifica
 gap G2, the saleBot's final-node cross-check): payload the height as 8 bytes
 little-endian (`common.GetByteInt64`), reply the 32-byte hash of the block this
 node stores at that height, or a text - always longer than 32 bytes - when none
-is stored, the read fails or the payload is not 8 bytes. The client takes a new
+is stored, the read fails or the payload is not 8 bytes. RPC `MINE` starts
+nothing (HOSTSUPPLY-03: `cmd/mining` starts the nonce service at start-up, and a
+second start bound the nonce ports again and panicked the node): it dials the
+nonce peer it is given (4 bytes, not all zero) and answers `mining runs from
+start-up`. The client takes a new
 connection only once the node has answered a HELO on it (`clientrpc.dialWorking`,
 5 s; R2-LEDGER-01: the node accepts every TCP connection before it refuses one
 over the cap) - at start, after an error, and before a call after 5 minutes idle,

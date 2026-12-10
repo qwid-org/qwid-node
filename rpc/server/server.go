@@ -695,45 +695,17 @@ func handleHELO(line []byte, reply *[]byte) {
 	}
 }
 
-// miningStarted makes MINE idempotent (S7-06): InitNonceService starts the
-// nonce listeners, and a second Listen on their bound ports panicked the node.
-var miningStarted atomic.Bool
-
-func startMiningOnce(start func()) bool {
-	if !miningStarted.CompareAndSwap(false, true) {
-		return false
-	}
-	start()
-	return true
-}
-
+// handleMINE (HOSTSUPPLY-03): cmd/mining starts the nonce service at
+// start-up, so MINE starts nothing - starting it again bound the nonce ports
+// a second time and panicked the node. It only dials the nonce peer it is
+// given (four bytes, not all zero).
 func handleMINE(line []byte, reply *[]byte) {
-	ip := [4]byte{0, 0, 0, 0}
-	if len(line) == 4 {
+	if len(line) == 4 && !bytes.Equal(line, []byte{0, 0, 0, 0}) {
+		var ip [4]byte
 		copy(ip[:], line)
+		go nonceServices.StartSubscribingNonceMsg(ip)
 	}
-	firstDel := common.GetDelegatedAccountAddress(1)
-	if firstDel.GetHex() != common.GetDelegatedAccount().Hex() {
-		started := startMiningOnce(func() {
-			nonceServices.InitNonceService()
-			go nonceServices.StartSubscribingNonceMsgSelf()
-			// Stage 3B: no nonce-topic dial to tcpip.MyIP - the
-			// handshake refuses this node's own key there. The node's
-			// own blocks come back to it over the self-nonce link
-			// (services.BroadcastBlock, ruling R18).
-		})
-		if bytes.Equal(ip[:], []byte{0, 0, 0, 0}) == false {
-			go nonceServices.StartSubscribingNonceMsg(ip)
-		}
-		if !started {
-			*reply = []byte("Mining already running")
-			return
-		}
-		*reply = []byte("Mining initiated")
-	} else {
-		*reply = []byte("First delegated account just automatically mines")
-	}
-
+	*reply = []byte("mining runs from start-up")
 }
 
 // handleVOTE records the node's vote on a signature-scheme change.
