@@ -495,35 +495,53 @@ func batchProducerOK(addr [4]byte, batch []blocks.Block, indices []int64, h int6
 		if index != h+1 {
 			continue
 		}
-		b := batch[i]
 		parent, err := blocks.LoadBlock(h)
-		if err != nil || b.GetHeader().PreviousHash != parent.BlockHash {
+		if err != nil || batch[i].GetHeader().PreviousHash != parent.BlockHash {
 			return false
 		}
-		var refusal, rootErr error
-		fault := blocks.GuardLocalFault(func() {
-			refusal = blocks.LiveProducerRefusal(&b, parent)
-			if refusal != nil && !errors.Is(refusal, blocks.ErrLiveHeaderSignature) && !errors.Is(refusal, blocks.ErrLocalStorage) {
-				rootErr = blocks.CheckParentStateRoot(b)
-			}
-		})
-		if fault != nil {
-			noteSyncLocalFault(fault)
-			return false
-		}
-		if errors.Is(refusal, blocks.ErrLocalStorage) {
-			noteSyncLocalFault(refusal)
-			return false
-		}
-		if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
-			noteSyncLocalFault(rootErr)
-		}
-		if refusal != nil && rootErr == nil {
-			penalizePeer(addr)
-		}
-		return refusal == nil
+		return judgeBatchBlock(addr, batch[i], parent)
 	}
 	return false
+}
+
+// judgeBatchBlock judges b's producer with blocks.LiveProducerRefusal on the
+// live state, which must be the state after parent - b's parent, our tip -
+// so the verdict is application's own (ruling R5): a block refused here is
+// one CheckBlockAndTransferFunds refuses on the same state, never the
+// reverse. In the sync batch the attestations were authenticated by the
+// verify pass on the registry from before the batch; LiveProducerRefusal only
+// settles them, and application authenticates them again before it settles
+// on the same view, so this still refuses nothing application accepts.
+// Charged (addr): a bad header signature always (ruling R16), another
+// refusal only when b declares our state root (ruling R15); a local fault
+// refuses and charges nobody. Runs with BlockMutex held. A variable so tests
+// whose fixture blocks are not real can stub it.
+var judgeBatchBlock = func(addr [4]byte, b, parent blocks.Block) bool {
+	var refusal, rootErr error
+	fault := blocks.GuardLocalFault(func() {
+		refusal = blocks.LiveProducerRefusal(&b, parent)
+		if refusal != nil && !errors.Is(refusal, blocks.ErrLiveHeaderSignature) && !errors.Is(refusal, blocks.ErrLocalStorage) {
+			rootErr = blocks.CheckParentStateRoot(b)
+		}
+	})
+	if fault != nil {
+		noteSyncLocalFault(fault)
+		return false
+	}
+	if errors.Is(refusal, blocks.ErrLocalStorage) {
+		noteSyncLocalFault(refusal)
+		return false
+	}
+	if rootErr != nil && !errors.Is(rootErr, blocks.ErrStateRootMismatch) {
+		noteSyncLocalFault(rootErr)
+	}
+	if refusal != nil {
+		logger.GetLogger().Printf("sync block %d refused before application: %v", b.GetHeader().Height, refusal)
+	}
+	if refusal != nil && rootErr == nil {
+		penalizePeer(addr)
+	}
+	return refusal == nil
 }
 
 // slowBlockThreshold is the per-block wall time above which the sync apply loop
@@ -1466,6 +1484,16 @@ func OnMessage(addr [4]byte, m []byte) {
 				was = true
 			}
 
+			// Every block above our height+1 (judged by batchProducerOK
+			// before IsSyncing was set) is judged on its parent state - the
+			// previous batch block, applied - before it is applied
+			// (R2-NETWORK-01): a refused producer stops the batch here, with
+			// no reset; the deferred persist keeps the blocks applied
+			// before it.
+			if index > h+1 && !judgeBatchBlock(addr, block, oldBlock) {
+				logger.GetLogger().Printf("stopping batch at block %d - its producer is refused; keeping the blocks applied before it", index)
+				break
+			}
 			blockStart := time.Now()
 			var fundsDur time.Duration
 			fundsErr, storeErr := timing.applyBlock(&block, oldBlock, func() error {
