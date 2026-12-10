@@ -1325,9 +1325,10 @@ The epoch narrows the copier's race; it does not close it. Not covered:
    the tag from the owner's pooled bind can start it at once. The wallets shorten the race (not the
    consensus rule): they re-price the bind until it is on chain, within a total spend the user sets
    first (`recoverKey bind -max-bind-spend`, the web UI's confirmed limit; every copy a block includes
-   pays its fee), and `recoverKey bind` keeps a signed
-   bind ready for the epoch boundary - only while it runs and its node is online (a copier's bind at
-   the boundary then shares the window with it). The web UI cannot hold a bind that long.
+   pays its fee), and `recoverKey bind` keeps a signed bind ready for the epoch boundary - only while
+   it runs, its node is online and the payer's signing scheme and balance stay as they were when the
+   copies were signed (else run it again); a copier's bind at the boundary then shares the window with
+   it. The web UI cannot hold a bind that long.
 2. The fork bound is per rewind (`forkTooDeep` judges the ancestor against the height at that rewind):
    a node that rewinds again from a lowered height, lags behind the tip where S became public, or
    rewinds at start-up can adopt a branch forked deeper, on which a copier's bind may lie in the window.
@@ -1347,10 +1348,13 @@ The epoch narrows the copier's race; it does not close it. Not covered:
 8. A bind included after its epoch's window closed is not stored (its fee is paid): the owner binds
    again once the epoch ran its course. A bind made while its commitment was still pending is stored,
    starts nothing and, once the commitment takes force, lies outside every window until it expires; a
-   bind of the same payload keeps its height meanwhile. Only the owner can make it (the tag of a pending
-   commitment is not public), and no wallet binds for a pending commitment: they refuse while it
-   matures and stamp a bind at the block after the tip, never at the tip, where a replacement block
-   could still find the commitment pending.
+   bind of the same payload keeps its height meanwhile. Its tag is public from then on, so anyone can
+   start the commitment's epoch with a junk bind timed to close its window as the stored bind is
+   pruned: every later bind of the payload is then a repeat or in the tail, and the owner's payload
+   counts again only after that epoch - about 2 x `RecoveryBindExpiryBlocks` (~28 days) in all. Only
+   the owner can make it (the tag of a pending commitment is not public), and no wallet binds for a
+   pending commitment: they refuse while it matures and stamp a bind at the block after the tip, never
+   at the tip, where a replacement block could still find the commitment pending.
 9. The epoch record survives a commitment change (F5): were an earlier commitment committed again
    within `RecoveryBindExpiryBlocks` of its old epoch, its binds in that old epoch's tail would not be
    stored until the tail ends. No wallet re-commits an earlier index, and a forger able to sign
