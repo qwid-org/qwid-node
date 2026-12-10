@@ -139,7 +139,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	if name, held := Users.EmailHolder(email); held != nil && unconfirmedSignup(held) {
 		msg := "This address has an earlier sign-up that was never confirmed. We sent a link to " + email +
 			": open it to discard that sign-up, then register again."
-		if err := sendReleaseMail(name, held.Email, held.CreatedAt); err != nil {
+		if err := sendReleaseMail(name, held.Email, held.CreatedAt, email); err != nil {
 			logger.GetLogger().Println("register: release mail for", name, "not sent:", err)
 			msg = "This address has an earlier sign-up that was never confirmed, and the mail that releases it " +
 				"could not be sent now. Try again later."
