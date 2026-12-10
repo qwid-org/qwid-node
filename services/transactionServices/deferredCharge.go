@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -86,5 +87,11 @@ func deferredChargeDue(src [4]byte) bool {
 	}
 	delete(deferredCharges.m, src)
 	deferredCharges.Unlock()
+	// A scheme change after its stamp (a pause, a spare replacement) may have
+	// voided the key that signed it while the relay was honest; an unreadable
+	// record decides nothing either: dropped uncharged (NET-1).
+	if c, err := pubkeys.LastSchemeChangeAsOf(common.GetHeight()); err != nil || c > d.tx.Height {
+		return false
+	}
 	return intrinsicVerifyFailure(d.tx)
 }

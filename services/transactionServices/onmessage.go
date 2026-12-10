@@ -920,6 +920,10 @@ func onOurChain(h []byte) bool {
 	return included
 }
 
+// beforePoolInsert lets a test store a block between admitVerified's
+// inclusion check and its insertion.
+var beforePoolInsert = func() {}
+
 // admitVerified is admitToPool after the full-pool guard and the signature
 // check: the pool rules and the insertion.
 func admitVerified(t transactionsDefinition.Transaction) admission {
@@ -954,7 +958,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	}
 	// The block check's shape rule for an approval (P01-2, fix plan 01 C3).
 	if err := blocks.ApprovalShapeRefusal(t); err != nil {
-		logger.GetLogger().Println("pool admission:", err)
+		logger.Limited().Println("pool admission:", err)
 		return refusedHeld
 	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
@@ -994,6 +998,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// transaction's verified body, which replaces it below.
 	provisional := transactionsPool.PoolsTx.IsProvisional(t.Hash.GetBytes())
 	hadBody := !provisional && transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
+	beforePoolInsert()
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
 	if !added {
 		if t.IsApproval() && transactionsPool.PoolsTx.HasApproval(t.TxParam.MultiSignTx, t.TxParam.Sender) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
@@ -1003,7 +1008,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		// plan 01 C2): not charged, the sender sends this one after that
 		// one is included.
 		if n, ok := t.StakePosition(); ok && transactionsPool.PoolsTx.HasStakePosition(senderAddr, n) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
-			logger.GetLogger().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
+			logger.Limited().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
 			return refusedState
 		}
 		return alreadyKnown
@@ -1031,6 +1036,17 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		}
 		logger.GetLogger().Println(err)
 		return refusedStore
+	}
+	// A block stored since the check above (POOL-1): StoreBlock's pool
+	// removal may have run before this insertion, so the entry and its
+	// body go here. A failed read keeps them: the transaction is pooled,
+	// so the answer stays admitted (the age-out bounds a stale entry).
+	if _, included, err := transactionsPool.LookupIncludedTxHeight(t.Hash.GetBytes()); err == nil && included {
+		transactionsPool.PoolsTx.RemoveTransactionByHash(t.Hash.GetBytes())
+		if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()); err != nil {
+			logger.GetLogger().Println(err)
+		}
+		return alreadyKnown
 	}
 	// Deliberately NOT broadcast here: the delta loop
 	// (broadcastTransactionsMsgInLoop) propagates new pool entries within a

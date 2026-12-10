@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/tcpip"
@@ -63,5 +64,53 @@ func TestGossipRefusalsLogBounded(t *testing.T) {
 		}
 		sort.Strings(hist)
 		t.Fatalf("one frame of %d refused transactions wrote %d log lines, want at most 61:\n%s", len(txs), len(lines), strings.Join(hist, "\n"))
+	}
+}
+
+// Final review POOL-3 (adapted from rev-pool's probe): the position and
+// approval-shape refusals, added after R4-SWEEP-01, go through the same
+// limiter - one frame writes at most 61 lines.
+func TestPositionAndApprovalRefusalLinesBounded(t *testing.T) {
+	k := m1NewKey(t)
+	m1Fund(t, []common.Address{k.addr})
+	k.register(t)
+	r4AtHeight(t, 100)
+	account.ResetStakingForTest()
+	account.SetStakingEntryForTest(3, account.StakingEntry{Staker: k.addr.ByteValue, Stake: 10 * common.MinStakingUser, LastStakeHeight: 1})
+
+	var unstakes, approvals []transactionsDefinition.Transaction
+	for i := 0; i < 300; i++ {
+		unstakes = append(unstakes, r4Unstake(t, k, 3, -common.MinStakingUser, int64(i+1), 16))
+		a := m1Transfer(k.addr, 1, int64(1000+i))
+		a.TxParam.MultiSignTx = common.Hash{0xAB, byte(i), byte(i >> 8)}
+		approvals = append(approvals, k.signed(t, a))
+	}
+	// The refusals are reached, not skipped for another reason.
+	if a := admitToPool(unstakes[0], nil); a != admitted {
+		t.Fatalf("setup: the first unstake answered %v", a)
+	}
+	if a := admitToPool(unstakes[1], nil); a != refusedState {
+		t.Fatalf("setup: the second unstake on the position answered %v, want the position refusal", a)
+	}
+	if a := admitToPool(approvals[0], nil); a != refusedHeld {
+		t.Fatalf("setup: an approval with an amount answered %v, want the approval-shape refusal", a)
+	}
+
+	for _, c := range []struct {
+		name, line string
+		txs        []transactionsDefinition.Transaction
+		peer       [4]byte
+	}{
+		{"position", "already has a pooled operation on staking position", unstakes[2:], [4]byte{203, 0, 113, 77}},
+		{"approval shape", "transaction which confirms in multi signature account", approvals[1:], [4]byte{203, 0, 113, 78}},
+	} {
+		m, _ := GenerateTransactionMsg(c.txs, []byte("tx"), tcpip.TransactionTopic)
+		var out lockedBuffer
+		end := logger.CaptureForTest(&out)
+		OnMessage(c.peer, m.GetBytes())
+		end()
+		if n := strings.Count(out.buf.String(), c.line); n > 61 {
+			t.Errorf("POOL-3: one frame of %d %s refusals wrote %d lines, want at most 61", len(c.txs), c.name, n)
+		}
 	}
 }

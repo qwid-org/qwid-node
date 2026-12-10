@@ -72,6 +72,29 @@ func (tp *TransactionPool) DropTransactionByHash(hash []byte) {
 	tp.releaseLocked(h)
 }
 
+// PruneAged drops at most limit main-pool entries whose height aged says no
+// block can include any more, releasing their bodies as any drop does
+// (POOL-1, POOL-2: the producer filter drops them only on a producer).
+// Returns how many it dropped.
+// ponytail: walks the pool once per block (no reads); a height index if it shows.
+func (tp *TransactionPool) PruneAged(aged func(txHeight int64) bool, limit int) int {
+	var drop [][]byte
+	tp.rwmutex.RLock()
+	for h, tx := range tp.transactions {
+		if len(drop) == limit {
+			break
+		}
+		if aged(tx.GetHeight()) {
+			drop = append(drop, append([]byte(nil), h[:]...))
+		}
+	}
+	tp.rwmutex.RUnlock()
+	for _, h := range drop {
+		tp.DropTransactionByHash(h)
+	}
+	return len(drop)
+}
+
 // SweepReleasedBodies deletes the D0 records of the released entries and
 // returns how many it deleted. A body is kept when a block references it (the
 // inclusion mark IX, or the confirmed copy TT), or when the transaction is

@@ -5,8 +5,10 @@ import (
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/tcpip"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // R4-NETWORK-02 (fix plan 06).
@@ -121,5 +123,64 @@ func TestDeferredChargesBounded(t *testing.T) {
 	deferredCharges.Unlock()
 	if n != maxDeferredChargeSources || !newest {
 		t.Fatalf("%d sources parked (bound %d), newest kept %v", n, maxDeferredChargeSources, newest)
+	}
+}
+
+// NET-1 (final review): a scheme change recorded after a parked
+// transaction's stamp may have voided the key that signed it - valid on every
+// node when it was relayed - so the parked transaction is dropped uncharged.
+// A change at the stamp itself, which the signer's node had applied, leaves
+// the charge; an unreadable change record charges nobody.
+func TestDeferredChargeDroppedAfterSchemeChange(t *testing.T) {
+	settledHeight(t)
+	withFreshDeferredCharges(t)
+	victim, forger := m1NewKey(t), m1NewKey(t)
+	m1Fund(t, []common.Address{victim.addr})
+	victim.register(t)
+	calls := countPenalties(t)
+	h := common.GetHeight()
+	forged := func(nonce, height int64) transactionsDefinition.Transaction {
+		tx := m1Transfer(victim.addr, 5_000_000, nonce)
+		tx.Height = height
+		forger.sign(t, &tx)
+		tx.Signature, _ = common.GetSignatureFromBytes(tx.Signature.GetBytes(), victim.addr)
+		return tx
+	}
+	gossip := func(src [4]byte, tx transactionsDefinition.Transaction) {
+		OnMessage(src, m1Gossip(t, tcpip.TransactionTopic, tx))
+	}
+	after, faulted, atStamp := [4]byte{10, 77, 3, 1}, [4]byte{10, 77, 3, 2}, [4]byte{10, 77, 3, 3}
+
+	// A change at the stamp itself: the charge stands.
+	gossip(atStamp, forged(41, h+1))
+	if err := pubkeys.RecordSchemeChange(h+1, pubkeys.SchemeChangePausePrimary); err != nil {
+		t.Fatal(err)
+	}
+	common.SetHeight(h + 1) // block h+1 applied: it paused the primary
+	gossip(atStamp, victim.signed(t, m1Transfer(victim.addr, 5_000_000, 44)))
+	if *calls != 1 {
+		t.Fatalf("a forgery stamped at the scheme change's own height charged %d time(s), want 1", *calls)
+	}
+
+	// A change above the stamp, or an unreadable change record: no charge.
+	gossip(after, forged(42, h+2))
+	gossip(faulted, forged(43, h+2))
+	if *calls != 1 {
+		t.Fatalf("setup: forgeries stamped above our height were charged: %d charge(s)", *calls)
+	}
+	if err := pubkeys.RecordSchemeChange(h+3, pubkeys.SchemeChangeReplaceSpare); err != nil {
+		t.Fatal(err)
+	}
+	common.SetHeight(h + 3) // block h+3 applied: it replaced the spare
+	honest := victim.signed(t, m1Transfer(victim.addr, 5_000_000, 45))
+	gossip(after, honest)
+	if *calls != 1 {
+		t.Fatalf("NET-1: a transaction stamped h+2 was charged after a scheme change at h+3: %d charge(s), want 1", *calls)
+	}
+	restore := database.FailReadsForTest(common.SchemeChangesDBPrefix)
+	gossip(faulted, honest)
+	restore()
+	if *calls != 1 {
+		t.Fatalf("NET-1: a parked transaction was charged while the scheme-change record was unreadable: %d charge(s), want 1", *calls)
 	}
 }
