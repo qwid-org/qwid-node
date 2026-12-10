@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -96,30 +97,58 @@ func ensureAccountOpen(wl *wallet.Wallet) (string, error) {
 	if err != nil || !accountNeedsOpening(keys) {
 		return "", nil
 	}
+	hash, err := openOnce(wl.MainAddress.ByteValue, func() (string, error) {
+		SetCurrentEncryptions()
+		raw := accountRecord(wl)
+		policy, err := keyactions.PolicyAccount(raw, wl.MainAddress)
+		if err != nil {
+			return "", err
+		}
+		act, err := keyactions.AccountOpening(wl, keys, policy, common.IsPaused(), common.IsPaused2())
+		if err != nil {
+			return "", err
+		}
+		return submitKeyAction(wl, act, keys, raw)
+	})
+	if err == nil && hash != "" {
+		logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)
+	}
+	return hash, err
+}
 
+// errOpeningInFlight: another request of the identity is sending its opening.
+var errOpeningInFlight = errors.New("its key registration is being sent now")
+
+// openOnce runs send for identity id unless an opening of it is being sent or
+// was sent within openingRetryAfter (then: that one's hash). WEB-13:
+// openingMu covers only the map - a placeholder marks the opening in flight -
+// so one identity's node calls never hold another's.
+func openOnce(id [common.AddressLength]byte, send func() (string, error)) (string, error) {
 	openingMu.Lock()
-	defer openingMu.Unlock()
-	if rec, ok := openingInFlight[wl.MainAddress.ByteValue]; ok && time.Since(rec.at) < openingRetryAfter {
+	if rec, ok := openingInFlight[id]; ok && time.Since(rec.at) < openingRetryAfter {
+		openingMu.Unlock()
+		if rec.hash == "" {
+			return "", errOpeningInFlight
+		}
 		return rec.hash, nil
 	}
-
-	SetCurrentEncryptions()
-	raw := accountRecord(wl)
-	policy, err := keyactions.PolicyAccount(raw, wl.MainAddress)
+	openingInFlight[id] = openingRecord{at: time.Now()}
+	openingMu.Unlock()
+	hash := ""
+	defer func() { // also on a panic: a failed send leaves no placeholder
+		openingMu.Lock()
+		if hash == "" {
+			delete(openingInFlight, id)
+		} else {
+			openingInFlight[id] = openingRecord{hash: hash, at: time.Now()}
+		}
+		openingMu.Unlock()
+	}()
+	hash, err := send()
 	if err != nil {
-		return "", err
+		hash = ""
 	}
-	act, err := keyactions.AccountOpening(wl, keys, policy, common.IsPaused(), common.IsPaused2())
-	if err != nil {
-		return "", err
-	}
-	hash, err := submitKeyAction(wl, act, keys, raw)
-	if err != nil {
-		return "", err
-	}
-	openingInFlight[wl.MainAddress.ByteValue] = openingRecord{hash: hash, at: time.Now()}
-	logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)
-	return hash, nil
+	return hash, err
 }
 
 // requireOpenAccount is the gate in front of every transaction a user sends:
@@ -130,6 +159,11 @@ func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet) bool {
 		return false
 	}
 	hash, err := ensureAccountOpen(wl)
+	if errors.Is(err, errOpeningInFlight) {
+		JsonError(w, "Your account's key registration is being sent. Wait about 20 seconds, then repeat this operation.",
+			http.StatusConflict)
+		return false
+	}
 	if err != nil {
 		JsonError(w, "Your account is not yet registered on the chain and could not be registered: "+err.Error(),
 			http.StatusBadRequest)

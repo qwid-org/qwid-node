@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -452,6 +453,32 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// WEB-06: one bare PEND per block interval for the whole site. The decoded
+// list is kept beside the cached reply; each request filters it by address.
+var (
+	pendingView    = keyactions.NewReplyCache(keyactions.BlockInterval, validPEND)
+	pendingMu      sync.Mutex
+	pendingDecoded []byte // the reply pendingTxs was decoded from
+	pendingTxs     []map[string]interface{}
+)
+
+func validPEND(r []byte) bool { return len(r) > 0 && r[0] == '[' && json.Valid(r) }
+
+// pendingList decodes reply, once per cached reply.
+func pendingList(reply []byte) ([]map[string]interface{}, error) {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	if len(pendingDecoded) == len(reply) && len(reply) > 0 && &pendingDecoded[0] == &reply[0] {
+		return pendingTxs, nil
+	}
+	var l []map[string]interface{}
+	if err := json.Unmarshal(reply, &l); err != nil {
+		return nil, err
+	}
+	pendingDecoded, pendingTxs = reply, l
+	return l, nil
+}
+
 func GetPending(w http.ResponseWriter, r *http.Request) {
 	sess := GetSession(r.Context())
 	if sess == nil || sess.Wallet == nil {
@@ -461,7 +488,7 @@ func GetPending(w http.ResponseWriter, r *http.Request) {
 	if !chainTagReady(w) {
 		return
 	}
-	reply := clientrpc.Call(SignMessage([]byte("PEND")))
+	reply := pendingView.Get(func() []byte { return clientrpc.Call(SignMessage([]byte("PEND"))) })
 	if bytes.Equal(reply, []byte("Timeout")) {
 		JsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
@@ -469,8 +496,7 @@ func GetPending(w http.ResponseWriter, r *http.Request) {
 
 	transactions := []map[string]interface{}{}
 	if len(reply) > 0 {
-		var txList []map[string]interface{}
-		if err := json.Unmarshal(reply, &txList); err == nil {
+		if txList, err := pendingList(reply); err == nil {
 			// The session's own traffic only (S7-07): the node returns the
 			// whole pool, escrow and multisig included. Filtered here because
 			// an address-scoped PEND must be signed by that account's key,

@@ -155,6 +155,67 @@ func AccountViewRateLimit(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// WEB-06: one /api/history request makes up to ~102 node calls (ACCT, 50+50
+// DETS, SHIS): historyPerMinute per account, historySiteWidePerMinute for the
+// whole site.
+const (
+	historyPerMinute         = 3
+	historySiteWidePerMinute = 300
+)
+
+var historyLimiter = newRateLimiter()
+
+func HistoryRateLimit(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		keys, limits := []string{"site"}, []int{historySiteWidePerMinute}
+		if sess := GetSession(r.Context()); sess != nil {
+			keys, limits = append(keys, accountKey(sess.Username)), append(limits, historyPerMinute)
+		}
+		v := historyLimiter.take(keys, limits, time.Minute)
+		if v != limitOK {
+			w.Header().Set("Retry-After", "60")
+		}
+		if refuseLimited(w, v, "Too many history views. Try again in a minute.") {
+			return
+		}
+		next(w, r)
+	}
+}
+
+// accountEstablished (R2-WEB-03): an account whose address is confirmed, or
+// one from before email registration (no address, never released). A sign-up
+// costs nothing, so the node-costly read routes wait for the confirmation.
+func accountEstablished(e *UserEntry) bool {
+	return e != nil && (e.EmailVerified || (e.Email == "" && e.ReleasedEmail == ""))
+}
+
+// EstablishedAccount refuses the session of an account that is not
+// established.
+func EstablishedAccount(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := GetSession(r.Context())
+		if sess == nil || !accountEstablished(Users.GetEntry(sess.Username)) {
+			JsonError(w, "Confirm your email address first: this view opens once it is confirmed.", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// NodeViewRoutes are the read routes that make the node work (WEB-06,
+// R2-WEB-03), each behind a session, an established account and its limits.
+func NodeViewRoutes() map[string]http.HandlerFunc {
+	gated := func(h http.HandlerFunc) http.HandlerFunc {
+		return CorsMiddleware(AuthMiddleware(EstablishedAccount(h)))
+	}
+	return map[string]http.HandlerFunc{
+		"/api/history":    gated(AccountViewRateLimit(HistoryRateLimit(GetHistory))),
+		"/api/pending":    gated(AccountViewRateLimit(GetPending)),
+		"/api/dex/tokens": gated(AccountViewRateLimit(GetTokens)),
+		"/api/dex/info":   gated(DexViewRateLimit(GetDexInfo)),
+	}
+}
+
 // sessionOrSourceTake charges a view to the session's account, or, without a
 // session, to the request's source keys.
 func sessionOrSourceTake(r *http.Request, rl *rateLimiter, perMinute int) limitVerdict {
