@@ -280,7 +280,31 @@ func OnMessage(addr [4]byte, m []byte) {
 				if ip, ok := tcpip.RealIPForHandle(addr); ok {
 					source = ip
 				}
-				merkleTrie, err := blocks.CheckBaseBlock(newBlock, lastBlock, true)
+				// The producer and the header signature, judged before
+				// anything is applied (AUD5-3A-6, COORD-02) and before
+				// CheckBaseBlock (R4-CONSENSUS-04): the lottery needs no
+				// stake, so anyone could otherwise make the node apply and
+				// reset for a block whose only fault is its producer, and a
+				// registered key that operates nothing could make it
+				// authenticate up to 255 proofs and 254 attestations per
+				// message. The live state is the parent's (the block builds
+				// on our tip, checked above), so the verdict is the one
+				// application would give. A held block comes back through
+				// OnMessage at its second and is judged then, on the state
+				// it is applied on.
+				var view *account.DelegatedView
+				var refusal error
+				if fault := blocks.GuardLocalFault(func() {
+					view, refusal = blocks.LiveProducerFacts(&newBlock, lastBlock)
+				}); fault != nil || errors.Is(refusal, blocks.ErrLocalStorage) {
+					noteNonceLocalFault(errors.Join(fault, refusal))
+					return
+				}
+				if refusal != nil {
+					refuseLiveBlock(addr, source, newBlock, lastBlock, refusal)
+					return
+				}
+				merkleTrie, err := checkLiveBase(newBlock, lastBlock, true)
 				defer merkleTrie.Destroy()
 				if errors.Is(err, blocks.ErrLocalStorage) {
 					// This node could not read its own storage (AUD5-3A-3):
@@ -295,68 +319,20 @@ func OnMessage(addr [4]byte, m []byte) {
 					penalizePeer(addr)
 					return
 				}
-				// The producer and the header signature, judged before
-				// anything is applied (AUD5-3A-6, COORD-02): the lottery
-				// needs no stake, so anyone could otherwise make the node
-				// apply and reset for a block whose only fault is its
-				// producer. The live state is the parent's (the block builds
-				// on our tip, checked above), so the verdict is the one
-				// application would give. Who is charged: a bad header
-				// signature always (ruling R16); a producer refusal only
-				// when the block commits to our state root (liveRefusalRoot,
-				// ruling R15). A held
-				// block comes back through OnMessage at its second and is
-				// judged then, on the state it is applied on.
-				var refusal error
+				// The exact lottery on the facts' view (stage 3E section
+				// 1.5), after CheckBaseBlock authenticated the attestations
+				// it settles.
 				if fault := blocks.GuardLocalFault(func() {
-					refusal = blocks.LiveProducerRefusal(&newBlock, lastBlock)
+					refusal = blocks.LiveLotteryRefusal(view, &newBlock, lastBlock)
 				}); fault != nil || errors.Is(refusal, blocks.ErrLocalStorage) {
-					if fault == nil {
-						fault = refusal
-					}
-					noteNonceLocalFault(fault)
+					noteNonceLocalFault(errors.Join(fault, refusal))
 					return
 				}
 				if refusal != nil {
-					transactionServices.DiscardLiveCandidate(newBlock.BlockHash)
-				}
-				if errors.Is(refusal, blocks.ErrLiveHeaderSignature) {
-					// The header signature, checked first against the key
-					// registry as of the parent - the same blocks as our tip,
-					// not staking state: the block's own failure, charged
-					// once without a state-root computation (ruling R16), so
-					// a forger without key or stake cannot make the node
-					// compute a root.
-					logger.GetLogger().Println("live block refused before application:", refusal)
-					penalizePeer(addr)
-					return
-				}
-				if refusal != nil {
-					// A producer refusal (eligibility, matured stake,
-					// operator) read OUR staking state. The block's fault
-					// only if it commits to exactly that state (ruling R15):
-					// a block declaring another state root may be an honest
-					// producer's on the network's state while ours diverged -
-					// charging it would ban the peers this node needs to
-					// resync. Which blocks are refused does not change; the
-					// root is computed for producer refusals only.
-					if recent := refusalCooldown[source]; recent.parent == lastBlock.BlockHash && time.Now().Before(recent.until) && recent.root != newBlock.GetHeader().StateRoot {
-						return
-					}
-					rootErr, fault := liveRefusalRoot(newBlock)
-					switch {
-					case fault != nil:
-						noteNonceLocalFault(fault)
-					case rootErr == nil:
-						logger.GetLogger().Println("live block refused before application:", refusal)
-						penalizePeer(addr)
-					default:
-						var mismatch *blocks.ParentStateMismatch
-						if errors.As(rootErr, &mismatch) {
-							recordLiveRefusal(source, lastBlock.BlockHash, mismatch.LocalRoot)
-						}
-						noteLiveRefusalOnOtherRoot(refusal, rootErr)
-					}
+					// CheckBaseBlock bound BlockHash to the block: only now
+					// may it name the candidate to drop.
+					discardLiveCandidate(newBlock.BlockHash)
+					refuseLiveBlock(addr, source, newBlock, lastBlock, refusal)
 					return
 				}
 				if wait > 0 {
@@ -369,7 +345,8 @@ func OnMessage(addr [4]byte, m []byte) {
 					holdLiveBlock(owned, wait, func() { OnMessage(addr, services.GenerateBlockMessage(owned).GetBytes()) })
 					return
 				}
-				transactionServices.TrackLiveCandidate(newBlock.BlockHash)
+				producer, _ := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
+				transactionServices.TrackLiveCandidate(producer, newBlock.BlockHash)
 				hashesMissing := liveMissingBodies(newBlock)
 				if len(hashesMissing) > 0 {
 					requestLiveBodies(addr, hashesMissing, "st")
@@ -400,6 +377,52 @@ func OnMessage(addr [4]byte, m []byte) {
 	}
 }
 
+// refuseLiveBlock handles a live block refused before application by
+// blocks.LiveProducerFacts or blocks.LiveLotteryRefusal. Who is charged: a
+// bad header signature always (ruling R16); a producer or lottery refusal
+// only when the block commits to our state root (liveRefusalRoot, ruling
+// R15). Called under BlockMutex.
+//
+// It does not drop the live candidate: before CheckBaseBlock the block's
+// BlockHash is the sender's claim, which could name another block's
+// candidate.
+func refuseLiveBlock(addr, source [4]byte, newBlock, lastBlock blocks.Block, refusal error) {
+	if errors.Is(refusal, blocks.ErrLiveHeaderSignature) {
+		// The header signature, checked first against the key registry as
+		// of the parent - the same blocks as our tip, not staking state:
+		// the block's own failure, charged once without a state-root
+		// computation (ruling R16), so a forger without key or stake cannot
+		// make the node compute a root.
+		logger.GetLogger().Println("live block refused before application:", refusal)
+		penalizePeer(addr)
+		return
+	}
+	// A producer refusal (eligibility, matured stake, operator) or the
+	// lottery read OUR staking state. The block's fault only if it commits
+	// to exactly that state (ruling R15): a block declaring another state
+	// root may be an honest producer's on the network's state while ours
+	// diverged - charging it would ban the peers this node needs to resync.
+	// Which blocks are refused does not change; the root is computed for
+	// these refusals only.
+	if recent := refusalCooldown[source]; recent.parent == lastBlock.BlockHash && time.Now().Before(recent.until) && recent.root != newBlock.GetHeader().StateRoot {
+		return
+	}
+	rootErr, fault := liveRefusalRoot(newBlock)
+	switch {
+	case fault != nil:
+		noteNonceLocalFault(fault)
+	case rootErr == nil:
+		logger.GetLogger().Println("live block refused before application:", refusal)
+		penalizePeer(addr)
+	default:
+		var mismatch *blocks.ParentStateMismatch
+		if errors.As(rootErr, &mismatch) {
+			recordLiveRefusal(source, lastBlock.BlockHash, mismatch.LocalRoot)
+		}
+		noteLiveRefusalOnOtherRoot(refusal, rootErr)
+	}
+}
+
 // penalizePeer charges a nonce-topic peer for a fault of its own message; a
 // variable so a test can count the charges.
 var penalizePeer = tcpip.ReduceAndCheckIfBanIP
@@ -418,6 +441,14 @@ func liveRefusalRoot(newBlock blocks.Block) (rootErr, fault error) {
 	}
 	return rootErr, nil
 }
+
+// checkLiveBase and discardLiveCandidate are the live handler's
+// blocks.CheckBaseBlock and transactionServices.DiscardLiveCandidate;
+// variables only so a test can count the calls.
+var (
+	checkLiveBase        = blocks.CheckBaseBlock
+	discardLiveCandidate = transactionServices.DiscardLiveCandidate
+)
 
 // verifyLiveStateRoot is liveRefusalRoot's root step (blocks.CheckParentStateRoot);
 // a variable only so a test can count the root computations.

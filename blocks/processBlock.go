@@ -220,20 +220,48 @@ func producerOperatorRefusal(newBlock Block) error {
 // parent, not against staking state, so the caller charges it without a
 // state-root comparison (ruling R16). The producer rules come after it; their
 // refusals read our staking state.
+//
+// It is LiveProducerFacts followed by LiveLotteryRefusal on the facts' view.
+// The live handler runs the two apart, the facts before CheckBaseBlock and
+// the lottery after it (R4-CONSENSUS-04): a key that operates nothing then
+// never makes the node authenticate a block's proofs and attestations.
 func LiveProducerRefusal(newBlock *Block, lastBlock Block) error {
+	view, err := LiveProducerFacts(newBlock, lastBlock)
+	if err != nil {
+		return err
+	}
+	return LiveLotteryRefusal(view, newBlock, lastBlock)
+}
+
+// LiveProducerFacts is LiveProducerRefusal's first part: the tip's scheme
+// configuration, the header signature, producerOperatorRefusal and
+// producerEligibilityRefusal - no proof, attestation or body is read, so it
+// may run before CheckBaseBlock. It returns the staking view the lottery is
+// settled on.
+func LiveProducerFacts(newBlock *Block, lastBlock Block) (*account.DelegatedView, error) {
 	if _, _, _, _, err := lastBlock.GetSigNames(); err != nil {
-		return fmt.Errorf("%w: the tip's scheme configuration: %w", ErrLocalStorage, err)
+		return nil, fmt.Errorf("%w: the tip's scheme configuration: %w", ErrLocalStorage, err)
 	}
 	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
-		return fmt.Errorf("%w: %w", ErrLiveHeaderSignature, err)
+		return nil, fmt.Errorf("%w: %w", ErrLiveHeaderSignature, err)
 	}
+	// The operator rule first: producerEligibilityRefusal relies on the
+	// delegated id it validates (mustDelegatedAccountID).
 	if err := producerOperatorRefusal(*newBlock); err != nil {
-		return err
+		return nil, err
 	}
 	view := account.LiveView(newBlock.GetHeader().Height)
 	if err := producerEligibilityRefusal(*newBlock, view); err != nil {
-		return err
+		return nil, err
 	}
+	return view, nil
+}
+
+// LiveLotteryRefusal is LiveProducerRefusal's second part, the exact lottery
+// on view (LiveProducerFacts'): SettleAttestations trusts the attestation
+// signatures, so on the live path it runs after CheckBaseBlock authenticated
+// them on this parent.
+func LiveLotteryRefusal(view *account.DelegatedView, newBlock *Block, lastBlock Block) error {
 	settlement, err := SettleAttestations(view, *newBlock, lastBlock)
 	if err != nil {
 		return err
@@ -1565,15 +1593,20 @@ func checkBlockAndTransferFunds(newBlock *Block, lastBlock Block, merkleTrie *tr
 	if err := verifyBlockHeaderSignature(newBlock, lastBlock); err != nil {
 		return fmt.Errorf("%v: CheckBlockAndTransferFunds", err)
 	}
-	// S3-05: the block must be built on the state we hold - checked before
-	// anything is applied, so a divergence is caught here, one block after it
-	// happened, instead of never.
-	if err := VerifyStateRoot(*newBlock); err != nil {
-		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
-	}
 	// The parent's staking state, read once for every stake-dependent check
 	// of this block (stage 3E section 2, DELTA-06), before anything changes.
 	view := account.LiveView(newBlock.GetHeader().Height)
+	// S3-05: the block must be built on the state we hold - checked before
+	// anything is applied, so a divergence is caught here, one block after it
+	// happened, instead of never. A mismatch is dumped only for a producer
+	// that passes the operator and eligibility rules on that view
+	// (R2-NETWORK-02); the operator rule first, producerEligibilityRefusal
+	// relies on its delegated id.
+	if err := verifyStateRoot(*newBlock, func() bool {
+		return producerOperatorRefusal(*newBlock) == nil && producerEligibilityRefusal(*newBlock, view) == nil
+	}); err != nil {
+		return fmt.Errorf("%w: CheckBlockAndTransferFunds", err)
+	}
 	// The attestations on that view - authenticated, A4, the counting set,
 	// the bonus and the pay (stage 3E section 1.5) - and the exact lottery
 	// with their bonus. CheckBaseBlock judged the lottery with the largest
