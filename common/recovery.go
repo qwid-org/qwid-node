@@ -48,8 +48,8 @@ const (
 	// by TestBindWindowBelowDelayMinusRewind; MaxForkRewindDepth is a var): the
 	// secret is public from tip bind+359 at the earliest, a fork the node
 	// adopts after that shares its blocks up to tip-128 (MaxForkRewindDepth),
-	// so a copier's bind lands at epoch+232 or later - one block past the
-	// window (review F7 b).
+	// so a copier's bind lands at epoch+232 or later: past the window's first
+	// outside height epoch+W, a block of margin (review F7 b).
 	RecoveryBindWindowBlocks    int64 = 231
 	RecoverySecretLength              = 32
 	RecoveryBindOptDataLength         = AddressLength + 32 + 32

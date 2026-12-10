@@ -108,16 +108,31 @@ func newRecoveryFixture(t *testing.T) recoveryFixture {
 }
 
 // bindFor records a bind of secret for newKey, `age` blocks old at the height
-// the next block is judged at.
+// the next block is judged at, as its apply does: the first bind for the
+// effective commitment starts its bind epoch (KEYS-12), so a fixture's binds
+// are made oldest first.
 func (f recoveryFixture) bindFor(t *testing.T, secret []byte, newKey common.Address, age int64) bool {
+	defer account.TakeWriterForTest()()
+
+	t.Helper()
+	return f.bindAt(t, secret, newKey, common.GetHeight()+1-age)
+}
+
+// bindAt records a bind of secret for newKey made at height h, with its
+// effect on the identity's bind epoch, as bind apply records both.
+func (f recoveryFixture) bindAt(t *testing.T, secret []byte, newKey common.Address, h int64) bool {
 	defer account.TakeWriterForTest()()
 
 	t.Helper()
 	tag, _ := common.RecoveryTag(secret)
 	payload, _ := common.RecoveryPayload(f.owner.addr, newKey, f.next, secret)
-	return account.AddRecoveryBind(common.RecoveryBindKey(f.owner.addr, tag, payload), account.RecoveryBind{
-		Identity: f.owner.addr.ByteValue, Payload: payload, Height: common.GetHeight() + 1 - age,
+	ok := account.AddRecoveryBind(common.RecoveryBindKey(f.owner.addr, tag, payload), account.RecoveryBind{
+		Identity: f.owner.addr.ByteValue, Payload: payload, Height: h,
 	})
+	if err := account.NoteRecoveryEpoch(f.owner.addr.ByteValue, tag, h); err != nil {
+		t.Fatal(err)
+	}
+	return ok
 }
 
 func (f recoveryFixture) reveal(t *testing.T, secret []byte, key, signer stageBKey) transactionsDefinition.Transaction {

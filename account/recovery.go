@@ -103,12 +103,59 @@ func OpenAccountCommitments(addr, spare, c [common.AddressLength]byte, height in
 
 // ConsumeRecoveryCommit: a reveal is authorised by S itself, so its next
 // recovery commitment needs no maturing. The spare commitment is untouched.
+// The consumed commitment's bind epoch ends with it (KEYS-12).
 func (a *Account) ConsumeRecoveryCommit(next [common.AddressLength]byte) {
 	a.RecoveryCommit = next
 	a.RecoveryPendingCommit = zeroCommit
 	if a.SparePendingCommit == zeroCommit {
 		a.RecoveryPendingHeight = 0
 	}
+	a.RecoveryEpochCommit, a.RecoveryEpochHeight = zeroCommit, 0
+}
+
+// The bind epoch (KEYS-12). The tag of a bind is public from the moment the
+// bind is in the mempool, and so is the secret S once its reveal is: a bind
+// made after that - a copier's - must not count. Consensus cannot tell when a
+// bind was made relative to the reveal, but it can tell when the FIRST bind
+// for the effective commitment C landed (C derives from the tag,
+// common.RecoveryCommitmentOfTag): that starts C's epoch, and a reveal of C
+// counts only with a bind of the epoch's first common.RecoveryBindWindowBlocks
+// blocks. Any bind in the window counts, so a front-runner's earlier bind
+// cannot exclude the owner's; S is public from bind+359 at the earliest and a
+// fork the node adopts afterwards keeps at least the blocks up to tip-128, so
+// a copier's bind lands past the window. The epoch lasts until every bind of
+// its window has expired; only then can a bind start a new one.
+
+// recoveryEpochStarts reports whether a bind applied at height whose tag
+// opens c starts c's bind epoch: c is the effective commitment there and no
+// epoch of c runs.
+func (a Account) recoveryEpochStarts(c [common.AddressLength]byte, height int64) bool {
+	return c != zeroCommit && c == a.EffectiveRecoveryCommit(height) &&
+		(a.RecoveryEpochCommit != c ||
+			height >= a.RecoveryEpochHeight+common.RecoveryBindWindowBlocks+common.RecoveryBindExpiryBlocks)
+}
+
+// InRecoveryEpoch reports whether a bind made at bindHeight lies in the
+// window of c's bind epoch - the only binds a reveal of c may use.
+func (a Account) InRecoveryEpoch(c [common.AddressLength]byte, bindHeight int64) bool {
+	return c != zeroCommit && a.RecoveryEpochCommit == c && a.RecoveryEpochHeight <= bindHeight &&
+		bindHeight < a.RecoveryEpochHeight+common.RecoveryBindWindowBlocks
+}
+
+// NoteRecoveryEpoch is a bind's effect on its identity, judged on the state
+// the block has built so far: a bind whose tag opens the identity's effective
+// commitment, with no epoch of it running, starts one at height. Any other
+// bind writes nothing to the account. It refuses no bind.
+func NoteRecoveryEpoch(identity [common.AddressLength]byte, tag [32]byte, height int64) error {
+	AssertWriterRole()
+	c := common.RecoveryCommitmentOfTag(tag).ByteValue
+	if !GetAccount(identity, height).recoveryEpochStarts(c, height) {
+		return nil
+	}
+	return UpdateAccount(identity, height, func(a *Account) error {
+		a.RecoveryEpochCommit, a.RecoveryEpochHeight = c, height
+		return nil
+	})
 }
 
 func SetAccountCommitments(addr, spare, c [common.AddressLength]byte, height int64, opening bool) error {
