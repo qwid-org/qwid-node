@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
@@ -130,5 +131,87 @@ func TestTrustedAttemptsBoundedPerSource(t *testing.T) {
 	}
 	if code := loginAt(names[0], "wrong guess", "198.51.100.61", deviceCookieIssued(names[0], now-100)).Code; code != http.StatusUnauthorized {
 		t.Fatalf("WEB-1: a trusted attempt from another source: %d, want 401", code)
+	}
+}
+
+// DELTA-1 (delta review, adopted from the rev-delta probe): a guess judged
+// against an earlier candidate stays a failure when a later candidate (a
+// released id) finds the request cancelled and answers 503 - trusted or not;
+// only an attempt nothing judged is refunded. A success on a released id
+// takes back its own advance failure and nothing of the owner's.
+func TestJudgedGuessStaysAFailure(t *testing.T) {
+	newLockoutEnv(t)
+	const name = "probe@example.com"
+	// Cost 12: the first candidate's bcrypt outlasts the 40 ms context.
+	hash, err := bcrypt.GenerateFromPassword([]byte(lockOwnerPw), bcryptCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Users.mu.Lock()
+	Users.users[name] = &UserEntry{PasswordHash: string(hash), CreatedAt: "gen"}
+	Users.users[name+"#1700000000"] = &UserEntry{PasswordHash: string(hash), CreatedAt: "old",
+		ReleasedName: name, ReleasedEmail: name}
+	Users.mu.Unlock()
+	cookie := deviceCookieIssued(name, uint64(time.Now().Unix()-5))
+	lock, _ := trustedDevice(requestWith(cookie), name)
+	const ip = "203.0.113.90"
+	for _, c := range []struct {
+		device  *http.Cookie
+		counted func() int
+	}{
+		{cookie, func() int { return deviceLockout.count(lock) }},
+		{nil, func() int { return loginLockout.count(lockoutKey(name, ip)) }},
+	} {
+		judged := 0
+		for i := 0; i < 3; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+			start := time.Now()
+			code := loginAtCtx(ctx, name, "wrong guess", ip, c.device).Code
+			if code == http.StatusServiceUnavailable && time.Since(start) > 120*time.Millisecond {
+				judged++ // the first candidate's bcrypt ran before the 503
+			}
+			cancel()
+		}
+		if judged == 0 || c.counted() != judged {
+			t.Fatalf("DELTA-1 (trusted %v): %d wrong guesses judged before a 503, %d failures counted",
+				c.device != nil, judged, c.counted())
+		}
+	}
+}
+
+// DELTA-1: a trusted login that succeeds on a released id refunds its own
+// advance failure and leaves the owner's failures as they were (AUD-M5).
+func TestTrustedReleasedLoginRefundsItsAdvanceFailure(t *testing.T) {
+	newLockoutEnv(t)
+	const addr = "vic@example.com"
+	m3Register(t, addr, "squatter-pw1")
+	releaseByMailbox(t, addr)
+	mustRegister(t, addr, "owner-pw-22")
+	t.Cleanup(func() { Sessions.DeleteByUsername(addr) })
+	w := loginAt(addr, "owner-pw-22", "198.51.100.40", nil)
+	var owner *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == deviceCookieName {
+			owner = c
+		}
+	}
+	if owner == nil {
+		t.Fatalf("owner login set no device cookie: %d %s", w.Code, w.Body.String())
+	}
+	lock, _ := trustedDevice(requestWith(owner), addr)
+	deviceLockout.recordFailure(lock)
+	deviceLockout.recordFailure(lock)
+	w = loginAt(addr, "squatter-pw1", "198.51.100.40", owner)
+	if w.Code != http.StatusOK {
+		t.Fatalf("released login with a trusted cookie: %d %s", w.Code, w.Body.String())
+	}
+	var s struct{ Username string }
+	_ = json.NewDecoder(w.Body).Decode(&s)
+	t.Cleanup(func() { Sessions.DeleteByUsername(s.Username) })
+	if s.Username == addr {
+		t.Fatal("the login did not match the released id")
+	}
+	if n := deviceLockout.count(lock); n != 2 {
+		t.Fatalf("DELTA-1: failures of the owner's cookie after a released-id success: %d, want 2", n)
 	}
 }

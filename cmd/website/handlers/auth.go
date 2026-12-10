@@ -340,6 +340,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		unlockCred func()
 		matchedID  string
 		releaseKDF func()
+		judged     bool // a candidate's password was checked
 	)
 	for _, cand := range append([]string{loginName}, Users.ReleasedIDs(loginName)...) {
 		unlock := credLock(cand)
@@ -347,12 +348,17 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		// trusted device may take the reserved one (WEB-04).
 		if releaseKDF = acquireKDF(r.Context(), trusted); releaseKDF == nil {
 			unlock()
-			if trusted { // not judged: no failure
+			// An earlier candidate refused the password: that guess was
+			// judged and counts (DELTA-1). Nothing judged: no failure.
+			if judged {
+				recordFailure()
+			} else if trusted {
 				deviceLockout.refund(deviceLock)
 			}
 			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 			return
 		}
+		judged = true
 		en, vp, aerr := Users.Authenticate(cand, req.Password)
 		if aerr != nil {
 			releaseKDF()
@@ -369,6 +375,17 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlockCred()
 	req.Username = matchedID
+	// A released account's login says nothing about the address's current
+	// owner: it must not reset the owner's failure counters (AUD-M5); it
+	// takes back only this attempt's advance failure (DELTA-1).
+	releasedOrClear := func() {
+		if matchedID == loginName {
+			clearFailures()
+			setDeviceCookie(w, loginName, entry.CreatedAt)
+		} else if trusted {
+			deviceLockout.refund(deviceLock)
+		}
+	}
 
 	// Load user's wallet
 	if loginBeforeLoadHook != nil {
@@ -387,10 +404,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	if keysIncomplete {
 		// Logged in without a wallet: the account's state can be seen,
 		// nothing can be sent (every sending handler needs the wallet).
-		if matchedID == loginName {
-			clearFailures()
-			setDeviceCookie(w, loginName, entry.CreatedAt)
-		}
+		releasedOrClear()
 		Sessions.DeleteByUsername(req.Username)
 		token, terr := Sessions.Create(req.Username, nil)
 		if terr != nil {
@@ -425,12 +439,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Your wallet could not be opened. Please try again later or contact support.", http.StatusInternalServerError)
 		return
 	}
-	// A released account's login says nothing about the address's current
-	// owner: it must not reset the owner's failure counters (AUD-M5).
-	if matchedID == loginName {
-		clearFailures()
-		setDeviceCookie(w, loginName, entry.CreatedAt)
-	}
+	releasedOrClear()
 
 	// Settle an interrupted rotation by the password that opened the wallet:
 	// the pending one means the wallet was re-encrypted (finish it), the old
