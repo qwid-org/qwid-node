@@ -580,7 +580,7 @@ func frameDeadline(size int64, known bool) time.Duration {
 		return partialHeaderDeadline
 	}
 	encoded := size + frameHeaderLen
-	sender := 4*time.Second + time.Duration(encoded/(64*1024))*time.Second
+	sender := frameWriteDeadline(int(encoded))
 	return sender + max(partialFrameSlack, sender/2)
 }
 
