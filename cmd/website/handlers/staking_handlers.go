@@ -49,7 +49,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !req.Quote && !requireOpenAccount(w, wl, price) {
+	if !openGate(w, wl, price, req.Quote) {
 		return
 	}
 

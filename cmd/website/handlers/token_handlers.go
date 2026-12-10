@@ -101,7 +101,7 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !req.Quote && !requireOpenAccount(w, sess.Wallet, price) {
+	if !openGate(w, sess.Wallet, price, req.Quote) {
 		return
 	}
 

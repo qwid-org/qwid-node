@@ -54,15 +54,20 @@ func nodeKeys(wl *wallet.Wallet) (wallet.RegisteredKeys, error) {
 	return wallet.ParsePUBA(clientrpc.Call(SignMessage(keyactions.PUBARequest(wl))))
 }
 
-// submitKeyAction builds act for wl (keyactions.Build: proof of possession,
-// gas, hold fee from the sender's public account record and keys), signs it
-// in act's slot and hands it to the node. It returns the transaction hash.
-func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (string, error) {
+// buildKeyAction builds act for wl (keyactions.Build: proof of possession,
+// gas, hold fee from the sender's public account record and keys), unsigned.
+func buildKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (transactionsDefinition.Transaction, error) {
 	height, err := nodeHeight()
 	if err != nil {
-		return "", fmt.Errorf("failed to get network stats")
+		return transactionsDefinition.Transaction{}, fmt.Errorf("failed to get network stats")
 	}
-	tx, err := keyactions.Build(wl, act, keys, height, acctRaw)
+	return keyactions.Build(wl, act, keys, height, acctRaw)
+}
+
+// submitKeyAction builds act (buildKeyAction), signs it in act's slot and
+// hands it to the node. It returns the transaction hash.
+func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (string, error) {
+	tx, err := buildKeyAction(wl, act, keys, acctRaw)
 	if err != nil {
 		return "", err
 	}
@@ -101,23 +106,61 @@ func ensureAccountOpen(wl *wallet.Wallet, price int64) (string, error) {
 		return "", nil
 	}
 	hash, err := openOnce(wl.MainAddress.ByteValue, func() (string, error) {
-		SetCurrentEncryptions()
-		raw := accountRecord(wl)
-		policy, err := keyactions.PolicyAccount(raw, wl.MainAddress)
+		act, raw, err := openingAction(wl, keys, price)
 		if err != nil {
 			return "", err
 		}
-		act, err := keyactions.AccountOpening(wl, keys, policy, common.IsPaused(), common.IsPaused2())
-		if err != nil {
-			return "", err
-		}
-		act.GasPrice = price
 		return submitKeyAction(wl, act, keys, raw)
 	})
 	if err == nil && hash != "" {
 		logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)
 	}
 	return hash, err
+}
+
+// openingAction plans the opening registration of wl at price
+// (keyactions.AccountOpening), with the sender's account record.
+func openingAction(wl *wallet.Wallet, keys wallet.RegisteredKeys, price int64) (keyactions.Action, []byte, error) {
+	SetCurrentEncryptions()
+	raw := accountRecord(wl)
+	policy, err := keyactions.PolicyAccount(raw, wl.MainAddress)
+	if err != nil {
+		return keyactions.Action{}, nil, err
+	}
+	act, err := keyactions.AccountOpening(wl, keys, policy, common.IsPaused(), common.IsPaused2())
+	act.GasPrice = price
+	return act, raw, err
+}
+
+// openGate is requireOpenAccount for a request that may be a quote
+// (COORD-04): a quote sends nothing, and for an account that still needs
+// opening it answers the opening's quote ("opening": true) - the registration
+// the real request sends first, at the same price.
+func openGate(w http.ResponseWriter, wl *wallet.Wallet, price int64, quote bool) bool {
+	if !quote {
+		return requireOpenAccount(w, wl, price)
+	}
+	if !chainTagReady(w) {
+		return false
+	}
+	keys, err := nodeKeys(wl)
+	if err != nil || !accountNeedsOpening(keys) {
+		return true
+	}
+	act, raw, err := openingAction(wl, keys, price)
+	var tx transactionsDefinition.Transaction
+	if err == nil {
+		tx, err = buildKeyAction(wl, act, keys, raw)
+	}
+	if err != nil {
+		JsonError(w, "Your account is not yet registered on the chain and could not be registered: "+err.Error(),
+			http.StatusBadRequest)
+		return false
+	}
+	q := keyactions.Quote(tx)
+	q["opening"] = true
+	JsonResponse(w, q)
+	return false
 }
 
 // errOpeningInFlight: another request of the identity is sending its opening.

@@ -28,7 +28,7 @@ func CancelPendingPolicy(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Load wallet first", http.StatusBadRequest)
 		return
 	}
-	price, ok := bodyGasPrice(w, r)
+	price, quote, ok := bodyGasPrice(w, r)
 	if !ok {
 		return
 	}
@@ -65,6 +65,10 @@ func CancelPendingPolicy(w http.ResponseWriter, r *http.Request) {
 	signPrimary := !common.IsPaused()
 	if refusal := sendRefusal(wl, &tx, signPrimary); refusal != "" {
 		jsonError(w, refusal, http.StatusBadRequest)
+		return
+	}
+	if quote {
+		jsonResponse(w, keyactions.Quote(tx))
 		return
 	}
 	if err := tx.SignTx(wl, signPrimary); err != nil {

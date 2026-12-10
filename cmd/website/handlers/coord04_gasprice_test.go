@@ -81,11 +81,37 @@ func TestWebsiteSendAtUserGasPrice(t *testing.T) {
 	}
 }
 
-// The opening a send triggers is signed at that send's gas price.
+// The opening a send triggers is signed at that send's gas price, and a quote
+// on an account that still needs opening answers the opening's fee, sending
+// nothing and leaving no in-flight record, on every form.
 func TestWebsiteOpeningAtRequestGasPrice(t *testing.T) {
 	wl := newOpeningTestWallet(t)
 	useNodeWallet(t, wl)
 	node := startKeyNode(t, pubaJSON(nil, ""))
+	savedDec := tokenDisplayFunc
+	tokenDisplayFunc = func(common.Address) (uint8, string, error) { return 8, "TEST", nil }
+	t.Cleanup(func() { tokenDisplayFunc = savedDec })
+	tok := `"tokenAddress":"` + strings.Repeat("00", 19) + `aa"`
+	for _, c := range []struct {
+		path, body string
+		h          http.HandlerFunc
+	}{
+		{"/api/send", `"recipient":"` + strings.Repeat("ab", 20) + `","amount":"1"`, SendTransaction},
+		{"/api/staking/execute", `"action":"stake","delegatedAccount":"1","amount":"1000"`, ExecuteStaking},
+		{"/api/dex/trade", tok + `,"action":"buy","amount":"1"`, TradeDex},
+		{"/api/dex/execute", tok + `,"operation":"addLiquidity","tokenAmount":"1","qwdAmount":"1"`, ExecuteDex},
+		{"/api/token/create", `"name":"Gas Test","symbol":"GT"`, CreateToken},
+	} {
+		rec := postAs(wl, c.path, `{`+c.body+`,"gasPrice":"700","quote":true}`, c.h)
+		var q map[string]interface{}
+		json.Unmarshal(rec.Body.Bytes(), &q)
+		if rec.Code != http.StatusOK || q["quote"] != true || q["opening"] != true || q["gasPrice"] != float64(700) {
+			t.Fatalf("%s quote on an unopened account: %d %s, want the opening's quote at 700", c.path, rec.Code, rec.Body.String())
+		}
+	}
+	if n := len(node.sent()); n != 0 {
+		t.Fatalf("a quote sent %d transactions", n)
+	}
 	rec := postAs(wl, "/api/send", `{"recipient":"`+strings.Repeat("ab", 20)+`","amount":"1","gasPrice":"700"}`, SendTransaction)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())

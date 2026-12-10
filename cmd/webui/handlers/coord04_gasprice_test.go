@@ -70,6 +70,13 @@ func TestWebUIKeyActionAtBodyGasPrice(t *testing.T) {
 	useWallet(t, wl)
 	node := startKeyNodeStub(t, pubaWith(nil, nil, nil))
 	rec := httptest.NewRecorder()
+	RegisterKey(rec, httptest.NewRequest("POST", "/api/register-key", strings.NewReader(`{"gasPrice":"700","quote":true}`)))
+	var q map[string]interface{}
+	json.Unmarshal(rec.Body.Bytes(), &q)
+	if rec.Code != 200 || q["quote"] != true || q["gasPrice"] != float64(700) || len(node.sent()) != 0 {
+		t.Fatalf("quote: %d %s, %d sent; want a quote at 700 and nothing sent", rec.Code, rec.Body.String(), len(node.sent()))
+	}
+	rec = httptest.NewRecorder()
 	RegisterKey(rec, httptest.NewRequest("POST", "/api/register-key", strings.NewReader(`{"gasPrice":"700"}`)))
 	if rec.Code != 200 {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())

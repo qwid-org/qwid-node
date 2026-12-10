@@ -1540,7 +1540,7 @@ func sendKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	if !chainTagReady(w) {
 		return
 	}
-	price, ok := bodyGasPrice(w, r)
+	price, quote, ok := bodyGasPrice(w, r)
 	if !ok {
 		return
 	}
@@ -1569,6 +1569,10 @@ func sendKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	tx, err := keyactions.Build(wl, act, p.keys, st.Height, p.acct)
 	if err != nil {
 		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if quote {
+		jsonResponse(w, keyactions.Quote(tx))
 		return
 	}
 	if err := tx.SignTx(wl, act.SignPrimary); err != nil {

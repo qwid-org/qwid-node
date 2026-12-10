@@ -623,7 +623,11 @@ async function sendSigned(url, body, priceId) {
     body.gasPrice = document.getElementById(priceId).value.trim();
     const post = b => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b)});
     const q = await post(Object.assign({}, body, {quote: true}));
-    if (!confirm('Fee: at most ' + q.fee + '. Sign and send?')) throw new Error('Not sent.');
+    if (!q.quote) return q;
+    const what = q.opening
+        ? 'Your account is not registered on the chain yet: its key registration is sent first (fee at most ' + q.fee + '); repeat this operation about 20 seconds later.'
+        : 'Fee: at most ' + q.fee + '.';
+    if (!confirm(what + ' Sign and send?')) throw new Error('Not sent.');
     return post(body);
 }
 

@@ -1177,7 +1177,7 @@ contract Coin {
         async function apiSigned(endpoint, body) {
             body.gasPrice = gasPrice();
             const q = await api(endpoint, 'POST', Object.assign({}, body, { quote: true }));
-            if (q.error) return q;
+            if (q.error || !q.quote) return q;
             if (!confirm('Fee: at most ' + q.fee + '. Sign and send?')) return { error: 'Not sent.' };
             return api(endpoint, 'POST', body);
         }
@@ -1610,7 +1610,7 @@ contract Coin {
 
         async function setRecoveryCommitment() {
             try {
-                const res = await api('/api/set-recovery-commitment', 'POST', { gasPrice: gasPrice() });
+                const res = await apiSigned('/api/set-recovery-commitment', {});
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1623,7 +1623,7 @@ contract Coin {
 
         async function registerKey() {
             try {
-                const res = await api('/api/register-key', 'POST', { gasPrice: gasPrice() });
+                const res = await apiSigned('/api/register-key', {});
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -2052,7 +2052,7 @@ contract Coin {
 
         async function cancelPendingPolicy() {
             try {
-                const res = await api('/api/escrow/cancel-pending', 'POST', { gasPrice: gasPrice() });
+                const res = await apiSigned('/api/escrow/cancel-pending', {});
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
