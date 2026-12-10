@@ -139,6 +139,15 @@ func (rl *rateLimiter) recordFailure(key string) {
 	rl.take([]string{key}, []int{math.MaxInt}, lockoutWindow)
 }
 
+// refund takes back one count of key that was charged in advance.
+func (rl *rateLimiter) refund(key string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if c, ok := rl.entries[key]; ok && c.cur > 0 {
+		c.cur--
+	}
+}
+
 func (rl *rateLimiter) clearFailures(key string) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()

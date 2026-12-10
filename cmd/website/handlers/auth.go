@@ -293,13 +293,14 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	// WEB-01: a browser that logged in to this account before skips the
 	// per-source limiter and the account-wide ceiling, and has its own
-	// lockout; every other source keeps both (WH-M11/S7-04): a source that
-	// hit the failed-attempt limit for this account, or the account's
-	// overall ceiling, is refused.
+	// bounds, charged here before credLock and the KDF (takeTrustedAttempt);
+	// every other source keeps both (WH-M11/S7-04): a source that hit the
+	// failed-attempt limit for this account, or the account's overall
+	// ceiling, is refused.
 	const lockedMsg = "Account temporarily locked due to failed login attempts. Try again later."
 	deviceLock, trusted := trustedDevice(r, loginName)
 	if trusted {
-		if refuseLimited(w, deviceLockout.lockout(deviceLock, maxFailedLogins), lockedMsg) {
+		if refuseLimited(w, takeTrustedAttempt(deviceLock, loginName), "Too many login attempts. Try again later.") {
 			return
 		}
 	} else {
@@ -311,9 +312,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	recordFailure := func() {
-		if trusted {
-			deviceLockout.recordFailure(deviceLock)
-		} else {
+		if !trusted { // a trusted attempt was counted as a failure in advance
 			recordLoginFailure(loginName, ip)
 		}
 	}
@@ -348,6 +347,9 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		// trusted device may take the reserved one (WEB-04).
 		if releaseKDF = acquireKDF(r.Context(), trusted); releaseKDF == nil {
 			unlock()
+			if trusted { // not judged: no failure
+				deviceLockout.refund(deviceLock)
+			}
 			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 			return
 		}
