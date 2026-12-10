@@ -736,7 +736,13 @@ working scheme and sets both commitments, so it can send at once.
 
 All commands accept `-node <ip>` (default `127.0.0.1`) and ask for the wallet
 password. Someone who copies your revealed secret from the network cannot
-redirect the recovery: only the first bind counts, and it names your new key.
+redirect the recovery to a key of theirs: your bind names your new key and
+next commitment, and a reveal counts only with a bind of exactly its own
+content. They can bind their own content beside yours - binds are kept per
+account, secret and content, not "first one wins" - but theirs is 360 blocks
+from usable, and nodes prefer the reveal with the older bind, so your reveal
+goes first as long as you send it once your bind has matured and keep the
+tool running.
 
 ### Restoring a wallet from its phrase
 
@@ -770,8 +776,9 @@ There are exactly five ways a key can be attached to an account:
    another partner opens another address.
 3. **Recovery** (`recoverKey`), which needs all four of these:
    - a secret `S` whose hash equals your matured commitment;
-   - a bind for exactly that `S`, at least 360 blocks old (only the first bind
-     for a given `S` counts);
+   - a bind for exactly that `S`, at least 360 blocks old (several binds for
+     one `S` may stand, each with its own content; the reveal uses the one
+     with exactly its own);
    - that bind naming exactly this new key and the next commitment;
    - the reveal signed by the new key itself.
 4. **The committed spare**: exactly the key whose address the account
