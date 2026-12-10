@@ -58,9 +58,24 @@ type approvalSlot struct {
 	signer [common.AddressLength]byte
 }
 
+// positionSlot is one staking position of a sender: an own stake, unstake
+// or lock in delegated account n (1..255), or a reward withdrawal from
+// reward account n (256..511) - Transaction.StakePosition.
+type positionSlot struct {
+	sender [common.AddressLength]byte
+	n      int
+}
+
 type TransactionPool struct {
 	// Number of entries per approval. Only main-pool admission enforces uniqueness.
-	approvals    map[approvalSlot]int
+	approvals map[approvalSlot]int
+	// positions: the hash of the main pool's one transaction per staking
+	// position (fix plan 01 C2). A block carries one own operation per
+	// position and the next is paced, so a second one pooled could only wait
+	// - a release costs no pending spend, so an empty entry pooled them
+	// without bound (R4-POOL-01). Main pool only; kept in step by
+	// addPendingLocked/subPendingLocked and Clear.
+	positions    map[positionSlot][common.HashLength]byte
 	transactions map[[common.HashLength]byte]transactionsDefinition.Transaction
 	// items maps a transaction hash to its live heap entry. The heap keeps
 	// every Item's index field current through PriorityQueue.Swap/Push/Pop
@@ -150,6 +165,9 @@ func (tp *TransactionPool) addPendingLocked(tx transactionsDefinition.Transactio
 	if tx.IsApproval() {
 		tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, sk.ByteValue}]++
 	}
+	if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
+		tp.positions[positionSlot{sk.ByteValue, n}] = [common.HashLength]byte(tx.GetHash().GetBytes())
+	}
 }
 
 func (tp *TransactionPool) subPendingLocked(tx transactionsDefinition.Transaction) {
@@ -163,6 +181,12 @@ func (tp *TransactionPool) subPendingLocked(tx transactionsDefinition.Transactio
 			tp.approvals[slot]--
 		}
 	}
+	if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
+		slot := positionSlot{k, n}
+		if tp.positions[slot] == [common.HashLength]byte(tx.GetHash().GetBytes()) {
+			delete(tp.positions, slot)
+		}
+	}
 	tp.pendingBySender[k] -= txSpend(tx)
 	if tp.pendingBySender[k] <= 0 {
 		delete(tp.pendingBySender, k)
@@ -174,6 +198,15 @@ func (tp *TransactionPool) HasApproval(main common.Hash, signer common.Address) 
 	tp.rwmutex.RLock()
 	defer tp.rwmutex.RUnlock()
 	return tp.approvals[approvalSlot{main, signer.ByteValue}] > 0
+}
+
+// HasStakePosition reports whether the main pool holds a transaction on
+// sender's staking position n (Transaction.StakePosition).
+func (tp *TransactionPool) HasStakePosition(sender common.Address, n int) bool {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	_, ok := tp.positions[positionSlot{sender.ByteValue, n}]
+	return ok
 }
 
 // PendingSpend returns the total (fee+amount) of a sender's pooled transactions.
@@ -190,6 +223,7 @@ func (tp *TransactionPool) PendingSpend(sender []byte) int64 {
 func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 	return &TransactionPool{
 		approvals:          make(map[approvalSlot]int),
+		positions:          make(map[positionSlot][common.HashLength]byte),
 		transactions:       make(map[[common.HashLength]byte]transactionsDefinition.Transaction),
 		bannedTransactions: make(map[[common.HashLength]byte]int),
 		priorityQueue:      make(PriorityQueue, 0),
@@ -255,6 +289,14 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	if _, exists := tp.transactions[hash]; !exists {
 		if tp.typePool == 0 && tx.IsApproval() {
 			if _, occupied := tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, tx.TxParam.Sender.ByteValue}]; occupied {
+				tp.rwmutex.Unlock()
+				return false, nil
+			}
+		}
+		// One transaction per staking position (fix plan 01 C2): the next
+		// one is admitted once this one is included or leaves the pool.
+		if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
+			if _, occupied := tp.positions[positionSlot{tx.GetSenderAddress().ByteValue, n}]; occupied {
 				tp.rwmutex.Unlock()
 				return false, nil
 			}
@@ -360,6 +402,7 @@ func (tp *TransactionPool) Clear() int {
 	}
 	tp.transactions = make(map[[common.HashLength]byte]transactionsDefinition.Transaction)
 	clear(tp.approvals)
+	clear(tp.positions) // review F3: Clear bypasses subPendingLocked
 	tp.items = map[[common.HashLength]byte]*Item{}
 	tp.priorityQueue = make(PriorityQueue, 0)
 	tp.minQueue = make(minQueue, 0)

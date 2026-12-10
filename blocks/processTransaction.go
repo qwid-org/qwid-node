@@ -748,7 +748,32 @@ func (m blockLockCounts) reserve(tx transactionsDefinition.Transaction, height i
 // is the sender's own stake, unstake or lock - the operations Stake/Unstake
 // pace per staking entry. A lock paid into someone else's stake is not one
 // (StakeLockedFor is not paced).
+// Its set is StakePosition's 1..255 (fix plan 01 C2).
 func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool) {
+	n, ok := tx.StakePosition()
+	if !ok || n > 255 {
+		return senderAndDelegated{}, false
+	}
+	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
+}
+
+// IsStakingTx: tx is a transaction the block check judges with
+// StakingRefusal - a lock, or one to a delegated account or its reward
+// account (1..511). A lock naming an account outside 1..255 is one too:
+// StakingRefusal refuses it, as the check does.
+func IsStakingTx(tx transactionsDefinition.Transaction) bool {
+	if tx.GetLockedAmount() > 0 {
+		return true
+	}
+	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
+	return err == nil && n < 512
+}
+
+// stakingEntryOf is the staking entry the block check reads for tx's staked
+// balance: the recipient's for a lock paid into someone else's stake, the
+// sender's otherwise; none (staked 0) for a reward withdrawal or a lock
+// naming no delegated account 1..255.
+func stakingEntryOf(tx transactionsDefinition.Transaction) (senderAndDelegated, bool) {
 	var n int
 	var err error
 	if tx.GetLockedAmount() > 0 {
@@ -756,20 +781,47 @@ func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool
 	} else {
 		n, err = account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
 	}
-	if err != nil || n <= 0 || n >= 256 || isThirdPartyLock(tx) {
+	if err != nil || n < 1 || n > 255 {
 		return senderAndDelegated{}, false
 	}
-	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
+	entry := senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}
+	if isThirdPartyLock(tx) {
+		entry.sender = tx.TxData.Recipient.ByteValue
+	}
+	return entry, true
+}
+
+// stakingRefusalAtTip is StakingRefusal for tx alone in a block at height on
+// the tip: the entry's stake and the sender's balance as the tip leaves
+// them. Pool admission and the producer filter judge with it (fix plan 01
+// C1, C3); the block check, which also counts the block's earlier
+// transactions, accepts every transaction it accepts in any block where
+// that entry changes only by third-party locks (each at least
+// MinStakingUser, so a balance it allows stays allowed) and the sender's
+// balance only by credits. It raises the registry fault: call it under
+// GuardLocalFault.
+func stakingRefusalAtTip(tx transactionsDefinition.Transaction, height int64) error {
+	staked := int64(0)
+	if entry, ok := stakingEntryOf(tx); ok {
+		staked = account.GetStakingEntry(entry.n, entry.sender).Stake
+	}
+	balance := account.GetAccount(tx.GetSenderAddress().ByteValue, height-1).Balance
+	return StakingRefusal(tx, staked, balance, height)
 }
 
 // PoolStateRefusal checks height-dependent execution conditions before a
 // verified transaction reserves main-pool space. They may change next block.
+// A staking transaction must pass the block check's own rule on the tip
+// (stakingRefusalAtTip, fix plan 01 C1): the pacing of an own stake change,
+// the minima, the rewards a withdrawal draws on - what admission judged
+// before, plus every other refusal of the check, which a transaction pooled
+// here used to meet only in a candidate. It raises the registry fault: call
+// it under GuardLocalFault (admitToPool does).
 func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error {
-	if op, ok := ownStakeOp(tx); ok {
-		return account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height)
-	}
-	if n, ok := isRewardWithdrawal(tx); ok && !(rewardWithdrawals{}).draw(tx.TxParam.Sender.ByteValue, n, tx.TxData.Amount) {
-		return fmt.Errorf("reward withdrawal exceeds available rewards")
+	if IsStakingTx(tx) {
+		if err := stakingRefusalAtTip(tx, height); err != nil {
+			return err
+		}
 	}
 	if _, ok := tx.CancellationTarget(); ok {
 		_, err := validateEscrowCancellation(tx, height)
@@ -789,13 +841,10 @@ func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error
 type rewardWithdrawals map[senderAndDelegated]int64
 
 // isRewardWithdrawal reports the delegated account (256..511) a reward
-// withdrawal draws from.
+// withdrawal draws from: StakePosition's 256..511 (fix plan 01 C2).
 func isRewardWithdrawal(tx transactionsDefinition.Transaction) (int, bool) {
-	if tx.GetLockedAmount() > 0 || tx.TxData.Amount >= 0 {
-		return 0, false
-	}
-	n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient)
-	if err != nil || n < 256 || n >= 512 {
+	n, ok := tx.StakePosition()
+	if !ok || n < 256 {
 		return 0, false
 	}
 	return n, true
