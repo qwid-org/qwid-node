@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"net/mail"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"golang.org/x/net/publicsuffix"
 )
 
 // Email verification. Registration takes an email address (one account per
@@ -33,9 +35,50 @@ const (
 	// maxVerificationMailsPerHour bounds the confirmation mails the site
 	// sends in all, so registration cannot be used to mail-bomb strangers.
 	maxVerificationMailsPerHour = 200
-	// maxVerificationMailsPerUser bounds the resends of one account per hour.
+	// maxRegistrationMailsPerHour is the registrations' share of it
+	// (DELTA-08): the other 50 an hour stay for resends and release links,
+	// so a registration flood never stops those.
+	maxRegistrationMailsPerHour = 150
+	// maxVerificationMailsPerUser bounds the resends of one account, and the
+	// release links of one mailbox, per hour.
 	maxVerificationMailsPerUser = 3
+	// maxWelcomePerDomainPerHour bounds the welcome payments to the accounts
+	// of one registrable domain (WEB-11): a catch-all domain confirms any
+	// number of mailboxes.
+	maxWelcomePerDomainPerHour = 10
 )
+
+// Token kinds: a confirmation link (the default, so the tokens of an older
+// email_verifications.json stay confirmations) and a release link (R2-WEB-01).
+const (
+	tokenConfirm = ""
+	tokenRelease = "release"
+)
+
+// takeMailBudget charges one confirmation or release mail to the global
+// hourly cap, and a registration's mail to the registrations' share too.
+func takeMailBudget(registration bool) bool {
+	if registration {
+		return verificationMailLimiter.take([]string{"register", "global"},
+			[]int{maxRegistrationMailsPerHour, maxVerificationMailsPerHour}, time.Hour) == limitOK
+	}
+	return verificationMailLimiter.allow("global", maxVerificationMailsPerHour, time.Hour)
+}
+
+// domainKey is the registrable domain of an address (WEB-11):
+// publicsuffix.EffectiveTLDPlusOne of its domain part, so a.x.com and b.x.com
+// share one and x.co.uk is one; an IP literal, or a domain it cannot judge,
+// is kept whole.
+func domainKey(email string) string {
+	d := email[strings.LastIndex(email, "@")+1:]
+	if net.ParseIP(d) != nil {
+		return d
+	}
+	if k, err := publicsuffix.EffectiveTLDPlusOne(d); err == nil {
+		return k
+	}
+	return d
+}
 
 var verificationMailLimiter = newRateLimiter()
 
@@ -126,6 +169,8 @@ type pendingVerification struct {
 	// of an expired signup never verifies the account that took its name.
 	Gen       string `json:"gen"`
 	ExpiresAt int64  `json:"expires_at"`
+	// Kind is tokenConfirm or tokenRelease; a token works only for its kind.
+	Kind string `json:"kind,omitempty"`
 }
 
 // EmailVerifications holds the outstanding confirmation tokens - by the
@@ -170,9 +215,9 @@ func tokenKey(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// issue creates a token for username's address, replacing its earlier ones
-// and dropping expired ones.
-func (v *EmailVerifications) issue(username, email, gen string) (string, error) {
+// issue creates a token of kind for username's address, replacing its earlier
+// ones of that kind and dropping expired ones.
+func (v *EmailVerifications) issue(kind, username, email, gen string) (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -182,27 +227,29 @@ func (v *EmailVerifications) issue(username, email, gen string) (string, error) 
 	defer v.mu.Unlock()
 	now := time.Now().Unix()
 	for k, p := range v.pending {
-		if p.Username == username || p.ExpiresAt < now {
+		if (p.Username == username && p.Kind == kind) || p.ExpiresAt < now {
 			delete(v.pending, k)
 		}
 	}
-	v.pending[tokenKey(token)] = pendingVerification{Username: username, Email: email, Gen: gen, ExpiresAt: time.Now().Add(verificationTTL).Unix()}
+	v.pending[tokenKey(token)] = pendingVerification{Username: username, Email: email, Gen: gen,
+		ExpiresAt: time.Now().Add(verificationTTL).Unix(), Kind: kind}
 	if err := v.saveLocked(); err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
-// take consumes a token: its verification if the token is known and not
-// expired. A token works once.
+// takeToken consumes a token of kind: its verification if the token is known,
+// of that kind and not expired. A token works once, and only for its kind: a
+// confirmation link releases nothing and a release link confirms nothing.
 // If the consumption cannot be persisted the token is kept (an error is
 // returned): otherwise a restart would resurrect an already used link.
-func (v *EmailVerifications) take(token string) (pendingVerification, bool, error) {
+func (v *EmailVerifications) takeToken(kind, token string) (pendingVerification, bool, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	k := tokenKey(token)
 	p, ok := v.pending[k]
-	if !ok {
+	if !ok || p.Kind != kind {
 		return pendingVerification{}, false, nil
 	}
 	delete(v.pending, k)
@@ -216,12 +263,12 @@ func (v *EmailVerifications) take(token string) (pendingVerification, bool, erro
 	return p, true, nil
 }
 
-// peek returns a token's verification without consuming it.
-func (v *EmailVerifications) peek(token string) (pendingVerification, bool) {
+// peekToken returns a token's verification, of kind, without consuming it.
+func (v *EmailVerifications) peekToken(kind, token string) (pendingVerification, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	p, ok := v.pending[tokenKey(token)]
-	if !ok || p.ExpiresAt < time.Now().Unix() {
+	if !ok || p.Kind != kind || p.ExpiresAt < time.Now().Unix() {
 		return pendingVerification{}, false
 	}
 	return p, true
@@ -247,20 +294,21 @@ func (v *EmailVerifications) dropUser(username string) error {
 	return nil
 }
 
-// sendVerificationMail issues a token and mails the link, off the request.
-func sendVerificationMail(username, email string) error {
+// sendVerificationMail issues a token and mails the link, off the request. A
+// registration's mail counts against the registrations' share (DELTA-08).
+func sendVerificationMail(username, email string, registration bool) error {
 	base := publicURLFunc()
 	if base == "" {
 		return fmt.Errorf("WEBSITE_PUBLIC_URL is not set; cannot build the confirmation link")
 	}
-	if !verificationMailLimiter.allow("global", maxVerificationMailsPerHour, time.Hour) {
+	if !takeMailBudget(registration) {
 		return fmt.Errorf("too many confirmation mails this hour")
 	}
 	ent := Users.GetEntry(username)
 	if ent == nil || ent.Email != email {
 		return fmt.Errorf("no such account")
 	}
-	token, err := Verifications.issue(username, email, ent.CreatedAt)
+	token, err := Verifications.issue(tokenConfirm, username, email, ent.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -274,6 +322,45 @@ func sendVerificationMail(username, email string) error {
 	runAsync(func() {
 		if err := sendMailFunc(email, "Confirm your email for QWID", body); err != nil {
 			logger.GetLogger().Println("verification mail to", username, "failed:", err)
+		}
+	})
+	return nil
+}
+
+// sendReleaseMail mails the mailbox of an unconfirmed sign-up (name, of
+// generation gen) a link that discards it (R2-WEB-01): a registration of an
+// address that such a sign-up holds asks the mailbox, never decides itself.
+// It counts against the per-mailbox cap (keyed by emailKey) and the global
+// cap, outside the registrations' share (DELTA-08).
+func sendReleaseMail(name, email, gen string) error {
+	base := publicURLFunc()
+	if base == "" {
+		return fmt.Errorf("WEBSITE_PUBLIC_URL is not set; cannot build the release link")
+	}
+	if !verificationMailLimiter.allow(accountKey("mailbox|"+emailKey(email)), maxVerificationMailsPerUser, time.Hour) {
+		return fmt.Errorf("too many release mails to this mailbox this hour")
+	}
+	if !takeMailBudget(false) {
+		return fmt.Errorf("too many mails this hour")
+	}
+	token, err := Verifications.issue(tokenRelease, name, email, gen)
+	if err != nil {
+		return err
+	}
+	date := gen
+	if t, err := time.Parse(time.RFC3339, gen); err == nil {
+		date = t.Format("2 January 2006, 15:04 UTC")
+	}
+	link := base + "/api/release-email?token=" + token
+	body := fmt.Sprintf("Hello,\n\n"+
+		"someone tried to register a QWID wallet with %s. This address is held by an earlier sign-up of %s that was never confirmed.\n\n"+
+		"If you want to register this address yourself, open this link and press the button. It discards that earlier sign-up of %s (its wallet is kept, under another name) and frees the address; then register again:\n\n%s\n\n"+
+		"The link is valid for 24 hours. If the earlier sign-up is yours, confirm it with the link of its own confirmation mail or ask for a new one after logging in.\n\n"+
+		"If you did not try to register, ignore this message: nothing changes.\n\n-- QWID\n",
+		email, date, date, link)
+	runAsync(func() {
+		if err := sendMailFunc(email, "Release your address on QWID", body); err != nil {
+			logger.GetLogger().Println("release mail for", name, "failed:", err)
 		}
 	})
 	return nil
@@ -363,8 +450,11 @@ func tryPayWelcome(username string) string {
 		logger.GetLogger().Println("welcome payment deferred for", username, "- the paying wallet is not ready")
 		return welcomeDeferredMessage
 	}
-	if !welcomeLimiter.allow("global", maxWelcomePerHour, time.Hour) {
-		logger.GetLogger().Println("welcome tx hourly cap reached; deferring", username)
+	// WEB-11: the hourly cap, and the share of one registrable domain;
+	// either defers the payment.
+	if welcomeLimiter.take([]string{"global", accountKey("domain|" + domainKey(e.Email))},
+		[]int{maxWelcomePerHour, maxWelcomePerDomainPerHour}, time.Hour) != limitOK {
+		logger.GetLogger().Println("welcome tx hourly cap (global or of its domain) reached; deferring", username)
 		return "Too many welcome payments this hour. Log in later and use \"Claim welcome QWD\"."
 	}
 	if !Faucet.reserve(welcomeAmountQWD) {
@@ -394,29 +484,42 @@ func tryPayWelcome(username string) string {
 	return fmt.Sprintf("%d QWD are on their way to your wallet. This service holds the demo wallet keys. Use Send to transfer your welcome funds to your own QWID testnet wallet. Leave enough for the network fee.", welcomeAmountQWD)
 }
 
-// VerifyEmail is the link in the confirmation mail (GET): it confirms the
-// address and pays the welcome QWD. It answers with a small page, since it is
-// opened from a mail client.
+// linkToken reads a mailed link's token (the query on a GET, the form on a
+// POST) and reports whether it has the shape of one.
+func linkToken(r *http.Request) (string, bool) {
+	token := r.FormValue("token")
+	if len(token) != 64 {
+		return "", false
+	}
+	_, err := hex.DecodeString(token)
+	return token, err == nil
+}
+
+// VerifyEmail is the link in the confirmation mail. A GET changes nothing
+// (DELTA-07): it serves a page whose button POSTs the token, so a mail
+// gateway that fetches links confirms nothing. The POST confirms the address
+// and pays the welcome QWD. It answers with a small page, since it is opened
+// from a mail client.
 func VerifyEmail(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	token := r.URL.Query().Get("token")
-	if len(token) != 64 {
-		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid.")
-		return
-	}
-	if _, err := hex.DecodeString(token); err != nil {
+	token, ok := linkToken(r)
+	if !ok {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid.")
 		return
 	}
 	// The token is consumed only once the confirmation has been saved
 	// (AUD-M5): a failed save leaves the link usable for a retry.
-	p, ok := Verifications.peek(token)
+	p, ok := Verifications.peekToken(tokenConfirm, token)
 	if !ok {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link is invalid, already used or expired. "+
 			"Log in and request a new one.")
+		return
+	}
+	if r.Method == http.MethodGet {
+		linkFormPage(w, "/api/verify-email", token, "Confirm your email address for your QWID wallet.", "Confirm my address")
 		return
 	}
 	e := Users.GetEntry(p.Username)
@@ -433,7 +536,7 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		verifyPage(w, http.StatusBadRequest, "This confirmation link no longer matches an account.")
 		return
 	}
-	if _, _, terr := Verifications.take(token); terr != nil {
+	if _, _, terr := Verifications.takeToken(tokenConfirm, token); terr != nil {
 		// Verified, but the token stays: a repeat click re-confirms, which is
 		// harmless (the welcome payment is claimed once).
 		logger.GetLogger().Println("email verification: token not consumed:", terr)
@@ -441,7 +544,63 @@ func VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	verifyPage(w, http.StatusOK, "Your email address is confirmed. "+tryPayWelcome(p.Username))
 }
 
+// ReleaseEmail is the link in the release mail (R2-WEB-01): a GET serves the
+// button, the POST discards the unconfirmed sign-up the link names, if it is
+// still unconfirmed and of the generation the link was issued for, judged
+// under the registry lock now. The entry keeps its credentials and wallet
+// under a released id; the address is free to register.
+func ReleaseEmail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		JsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token, ok := linkToken(r)
+	if !ok {
+		verifyPage(w, http.StatusBadRequest, "This link is invalid.")
+		return
+	}
+	p, ok := Verifications.peekToken(tokenRelease, token)
+	if !ok {
+		verifyPage(w, http.StatusBadRequest, "This link is invalid, already used or expired.")
+		return
+	}
+	if r.Method == http.MethodGet {
+		date := p.Gen
+		if t, err := time.Parse(time.RFC3339, p.Gen); err == nil {
+			date = t.Format("2 January 2006, 15:04 UTC")
+		}
+		linkFormPage(w, "/api/release-email", token, "Discard the unconfirmed sign-up of "+date+
+			" that holds "+p.Email+"? Its wallet is kept under another name; the address is then free to register.",
+			"Discard that sign-up")
+		return
+	}
+	released, err := Users.ReleaseUnconfirmed(p.Username, p.Email, p.Gen)
+	if err != nil {
+		logger.GetLogger().Println("release of", p.Username, "failed:", err)
+		verifyPage(w, http.StatusInternalServerError, "The sign-up could not be discarded. Try again later.")
+		return
+	}
+	if !released {
+		verifyPage(w, http.StatusBadRequest, "This link no longer matches an unconfirmed sign-up.")
+		return
+	}
+	verifyPage(w, http.StatusOK, "The earlier sign-up is discarded. You can now register "+p.Email+".")
+}
+
 func verifyPage(w http.ResponseWriter, status int, msg string) {
+	linkPage(w, status, msg, `<p><a href="/">Go to your wallet</a></p>`)
+}
+
+// linkFormPage is the page a GET of a mailed link serves: no script, one
+// button that POSTs the token back to action.
+func linkFormPage(w http.ResponseWriter, action, token, msg, button string) {
+	linkPage(w, http.StatusOK, msg, `<form method="post" action="`+action+`">`+
+		`<input type="hidden" name="token" value="`+html.EscapeString(token)+`">`+
+		`<button type="submit">`+html.EscapeString(button)+`</button></form>`)
+}
+
+// linkPage writes the small page of a mailed link; tail is trusted HTML.
+func linkPage(w http.ResponseWriter, status int, msg, tail string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
@@ -450,8 +609,8 @@ func verifyPage(w http.ResponseWriter, status int, msg string) {
 		`<style>body{font-family:system-ui,sans-serif;background:#1a1a2e;color:#e6e6f0;display:flex;`+
 		`align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}`+
 		`main{max-width:480px;text-align:center}a{color:#00d4ff}</style></head>`+
-		`<body><main><h1>QWID</h1><p>%s</p><p><a href="/">Go to your wallet</a></p></main></body></html>`,
-		html.EscapeString(msg))
+		`<body><main><h1>QWID</h1><p>%s</p>%s</main></body></html>`,
+		html.EscapeString(msg), tail)
 }
 
 // ResendVerification (POST, logged in): mails a new confirmation link to an
@@ -480,7 +639,7 @@ func ResendVerification(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Too many confirmation mails. Try again later.", http.StatusTooManyRequests)
 		return
 	}
-	if err := sendVerificationMail(sess.Username, e.Email); err != nil {
+	if err := sendVerificationMail(sess.Username, e.Email, false); err != nil {
 		logger.GetLogger().Println("resend verification:", err)
 		JsonError(w, "The confirmation mail could not be sent. Try again later.", http.StatusServiceUnavailable)
 		return

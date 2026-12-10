@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,10 +64,10 @@ func TestLongPasswordRefusedBeforeAnyWork(t *testing.T) {
 	}
 	c1, b1, d1 := probe("taken@example.com", "198.51.100.1")
 	c2, b2, d2 := probe("free@example.com", "198.51.100.2")
-	_, statErr := os.Stat(UserWalletDir(WebsiteBasePath, "free@example.com"))
-	if c1 != c2 || b1 != b2 || d2 > d1+20*time.Millisecond || !os.IsNotExist(statErr) {
-		t.Fatalf("WEB-10: taken %d %s in %v; free %d %s in %v; wallet directory left: %v",
-			c1, b1, d1, c2, b2, d2, statErr == nil)
+	left := walletDirsOf("free@example.com")
+	if c1 != c2 || b1 != b2 || d2 > d1+20*time.Millisecond || len(left) != 0 {
+		t.Fatalf("WEB-10: taken %d %s in %v; free %d %s in %v; wallet directories left: %v",
+			c1, b1, d1, c2, b2, d2, left)
 	}
 
 	var held []func()
@@ -97,7 +96,13 @@ func TestFailedRegistrationRemovesItsDirectory(t *testing.T) {
 	if w.Code == http.StatusOK {
 		t.Fatal("registration succeeded without a registry save")
 	}
-	if _, err := os.Stat(UserWalletDir(WebsiteBasePath, "new@example.com")); !os.IsNotExist(err) {
-		t.Fatalf("WEB-10: a failed registration left its wallet directory (%v)", err)
+	if left := walletDirsOf("new@example.com"); len(left) != 0 {
+		t.Fatalf("WEB-10: a failed registration left its wallet directory %v", left)
 	}
+}
+
+// walletDirsOf lists the wallet directories made for name (users/<name>#g...).
+func walletDirsOf(name string) []string {
+	m, _ := filepath.Glob(UserWalletDir(WebsiteBasePath, name) + "*")
+	return m
 }

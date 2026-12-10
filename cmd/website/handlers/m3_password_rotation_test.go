@@ -24,9 +24,9 @@ const (
 	m3New  = "new-password-2"
 )
 
-func newRotationEnv(t *testing.T) {
+func newRotationEnv(t *testing.T) *emailTestEnv {
 	t.Helper()
-	newEmailTestEnv(t)
+	env := newEmailTestEnv(t)
 	savedLogin, savedLock, savedGlobal, savedCP := loginLimiter, loginLockout, loginLockoutGlobal, changePasswordLimiter
 	savedStage, savedLoad := rotationStageHook, loginBeforeLoadHook
 	t.Cleanup(func() {
@@ -36,6 +36,7 @@ func newRotationEnv(t *testing.T) {
 	fresh := func() *rateLimiter { return newRateLimiter() }
 	loginLimiter, loginLockout, loginLockoutGlobal, changePasswordLimiter = fresh(), fresh(), fresh(), fresh()
 	rotationStageHook, loginBeforeLoadHook = nil, nil
+	return env
 }
 
 func m3Register(t *testing.T, email, password string) {
@@ -88,7 +89,7 @@ func m3Restart(t *testing.T) {
 
 func m3WalletOpens(t *testing.T, password string) bool {
 	t.Helper()
-	w, err := wallet.LoadJSONFromDir(UserWalletDir(WebsiteBasePath, m3User), 0, password, SigName, SigName2)
+	w, err := wallet.LoadJSONFromDir(Users.GetEntry(m3User).WalletDir, 0, password, SigName, SigName2)
 	if err != nil {
 		return false
 	}
@@ -328,7 +329,7 @@ func TestM3WalletStoreFailureLeavesAWorkingPassword(t *testing.T) {
 	newRotationEnv(t)
 	m3Register(t, m3User, m3Old)
 	_, sess := m3Login(t, m3User, m3Old)
-	dir := UserWalletDir(WebsiteBasePath, m3User)
+	dir := Users.GetEntry(m3User).WalletDir
 	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatal(err)
 	}

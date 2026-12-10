@@ -177,6 +177,7 @@ func main() {
 	mux.HandleFunc("/api/register", handlers.CorsMiddleware(handlers.Register))
 	mux.HandleFunc("/api/login", handlers.CorsMiddleware(handlers.Login))
 	mux.HandleFunc("/api/verify-email", handlers.CorsMiddleware(handlers.VerifyEmail))
+	mux.HandleFunc("/api/release-email", handlers.CorsMiddleware(handlers.ReleaseEmail))
 	mux.HandleFunc("/api/email/resend", handlers.CorsMiddleware(handlers.AuthMiddleware(handlers.ResendVerification)))
 
 	// Authenticated routes

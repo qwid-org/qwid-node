@@ -205,104 +205,71 @@ func (u *UserRegistry) EmailTaken(email string) bool {
 }
 
 func (u *UserRegistry) emailTakenLocked(email string) bool {
-	name, ok := u.emailIndex[emailKey(email)]
-	return ok && u.users[name] != nil && !staleUnverified(u.users[name])
+	_, ok := u.emailIndex[emailKey(email)]
+	return ok
 }
 
-// staleUnverified: a signup nobody confirmed within verificationTTL (AUD-M5).
-// Such an entry reserves its address no longer: its confirmation link has
-// expired, and holding the address forever let anyone who typed a stranger's
-// address lock them out - or own the account their confirmation then verified.
-// Verified and welcome-paid entries never go stale; an unreadable date is not
-// treated as old.
-func staleUnverified(e *UserEntry) bool {
-	if e.EmailVerified || e.WelcomePaid {
-		return false
-	}
-	t, err := time.Parse(time.RFC3339, e.CreatedAt)
-	return err == nil && time.Since(t) > verificationTTL
-}
-
-// ExpireStale retires the abandoned unconfirmed signups that hold username or
-// the mailbox of email (AUD-M5): the wallet directory moves to
-// users/_expired/<name>-<unix> (its ciphertext is kept, never deleted), the
-// registry entry and the account's confirmation tokens go. The caller holds
-// registrationLock(username); each retired account is taken under its
-// credLock, so it cannot race that account's login or password rotation.
-func (u *UserRegistry) ExpireStale(username, email string) error {
-	key := emailKey(email)
+// EmailHolder is the entry holding email's mailbox (emailKey) - its name and
+// a copy - or "" and nil.
+func (u *UserRegistry) EmailHolder(email string) (string, *UserEntry) {
 	u.mu.RLock()
-	var names []string
-	for name, e := range u.users {
-		if staleUnverified(e) && (name == username || (e.Email != "" && emailKey(e.Email) == key)) {
-			names = append(names, name)
-		}
+	defer u.mu.RUnlock()
+	name, ok := u.emailIndex[emailKey(email)]
+	if !ok || u.users[name] == nil {
+		return "", nil
 	}
-	u.mu.RUnlock()
-	for _, name := range names {
-		if err := u.expireOne(name); err != nil {
-			return err
-		}
-	}
-	return nil
+	c := *u.users[name]
+	return name, &c
+}
+
+// unconfirmedSignup: an entry that holds an address nobody confirmed. Only
+// its mailbox can release it (R2-WEB-01); a welcome-paid entry never is.
+func unconfirmedSignup(e *UserEntry) bool {
+	return e != nil && e.Email != "" && !e.EmailVerified && !e.WelcomePaid
 }
 
 // maxReleasedPerAddress bounds the login cost: a login by address tries only
-// the newest released entries (each costs a bcrypt). Registration is never
-// refused because of it - a cap that refused would let a squatter reserve an
-// address for good. Older released entries stay (their wallets may hold
+// the newest released entries (each costs a bcrypt). Release is never
+// refused because of it. Older released entries stay (their wallets may hold
 // coins) and log in under their exact released id, which tries one entry.
 const maxReleasedPerAddress = 3
 
-func (u *UserRegistry) expireOne(name string) error {
+// ReleaseUnconfirmed releases the unconfirmed sign-up name holds for email,
+// of generation gen (its CreatedAt), when its mailbox POSTs the release link
+// (R2-WEB-01) - judged under the registry lock at that moment, and under the
+// account's credLock so it cannot race its login or password rotation. The
+// entry keeps its credentials and its wallet directory (R2-WEB-06: nothing is
+// renamed, so the registry save is the one commit) under a new id,
+// <name>#<unix>, and holds no address any more; its sessions and links go.
+// It reports whether it released.
+func (u *UserRegistry) ReleaseUnconfirmed(name, email, gen string) (bool, error) {
 	unlock := credLock(name)
 	defer unlock()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e, ok := u.users[name]
-	if !ok || !staleUnverified(e) { // changed since the scan
-		return nil
+	if !ok || !unconfirmedSignup(e) || e.Email != email || e.CreatedAt != gen {
+		return false, nil
 	}
 	// '#' is in neither charset (normalizeEmail: a-z 0-9 . _ + - @; legacy
 	// usernames are never registered with it), so a released id collides with
 	// no address and no username.
 	newID := fmt.Sprintf("%s#%d", name, time.Now().Unix())
-	for i := 1; ; i++ {
-		_, taken := u.users[newID]
-		if !taken && e.WalletDir != "" {
-			if _, err := os.Lstat(filepath.Join(filepath.Dir(e.WalletDir), newID)); err == nil {
-				taken = true // never rename onto an existing directory
-			}
-		}
-		if !taken {
-			break
-		}
+	for i := 1; u.users[newID] != nil; i++ {
 		newID = fmt.Sprintf("%s#%d.%d", name, time.Now().Unix(), i)
 	}
 	moved := *e
 	moved.ReleasedEmail, moved.ReleasedName = e.Email, name
 	moved.Email, moved.EmailVerified, moved.WelcomePaid = "", false, false
-	oldDir := e.WalletDir
-	if oldDir != "" {
-		moved.WalletDir = filepath.Join(filepath.Dir(oldDir), newID)
-		if _, err := os.Stat(oldDir); err == nil {
-			if err := os.Rename(oldDir, moved.WalletDir); err != nil {
-				return err
-			}
-		}
-	}
 	delete(u.users, name)
 	u.users[newID] = &moved
 	if err := u.save(); err != nil {
 		delete(u.users, newID)
 		u.users[name] = e
-		if oldDir != "" {
-			_ = os.Rename(moved.WalletDir, oldDir)
-		}
-		return err
+		return false, err
 	}
 	u.indexEmailsLocked()
-	logger.GetLogger().Printf("AUD-M5: released the account of %s as %s (wallet %s); its owner logs in with that id as the username",
+	logger.GetLogger().Printf("R2-WEB-01: the mailbox of %s released its unconfirmed sign-up as %s (wallet %s); its owner logs in with that id as the username",
 		e.Email, newID, moved.WalletDir)
 	// The old account's sessions hold its wallet and name: left alive they
 	// would act on whatever account takes the name next.
@@ -311,10 +278,10 @@ func (u *UserRegistry) expireOne(name string) error {
 	}
 	if Verifications != nil {
 		if err := Verifications.dropUser(name); err != nil {
-			logger.GetLogger().Println("expire", name, ": tokens not dropped:", err)
+			logger.GetLogger().Println("release", name, ": tokens not dropped:", err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // ReleasedIDs lists the released entries login name x reaches - those whose
@@ -587,6 +554,28 @@ func (u *UserRegistry) GetEntry(username string) *UserEntry {
 
 func UserWalletDir(basePath, username string) string {
 	return filepath.Join(basePath, "users", username)
+}
+
+// newWalletDir makes a wallet directory that did not exist,
+// <base>#g<unix>[.n], and returns it.
+func newWalletDir(base string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(base), 0700); err != nil {
+		return "", err
+	}
+	now := time.Now().Unix()
+	for i := 0; ; i++ {
+		dir := fmt.Sprintf("%s#g%d", base, now)
+		if i > 0 {
+			dir = fmt.Sprintf("%s.%d", dir, i)
+		}
+		err := os.Mkdir(dir, 0700)
+		if err == nil {
+			return dir, nil
+		}
+		if !os.IsExist(err) {
+			return "", err
+		}
+	}
 }
 
 func bcryptHash(password string) (string, error) {

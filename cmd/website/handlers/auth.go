@@ -134,11 +134,18 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	rlk.Lock()
 	defer rlk.Unlock()
 
-	// AUD-M5: an abandoned signup (unconfirmed past the link's lifetime) no
-	// longer holds the name or the mailbox; its wallet is archived.
-	if err := Users.ExpireStale(username, email); err != nil {
-		logger.GetLogger().Println("register: expiring a stale signup failed:", err)
-		JsonError(w, "Registration could not be completed. Please try different details.", http.StatusInternalServerError)
+	// R2-WEB-01: an address held by a sign-up nobody confirmed, of any age,
+	// is released only by its mailbox: this registration creates nothing and
+	// mails that mailbox a link that discards the earlier sign-up.
+	if name, held := Users.EmailHolder(email); held != nil && unconfirmedSignup(held) {
+		msg := "This address has an earlier sign-up that was never confirmed. We sent a link to " + email +
+			": open it to discard that sign-up, then register again."
+		if err := sendReleaseMail(name, held.Email, held.CreatedAt); err != nil {
+			logger.GetLogger().Println("register: release mail for", name, "not sent:", err)
+			msg = "This address has an earlier sign-up that was never confirmed, and the mail that releases it " +
+				"could not be sent now. Try again later."
+		}
+		JsonResponse(w, map[string]interface{}{"success": true, "message": msg})
 		return
 	}
 
@@ -155,22 +162,20 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Create user wallet directory; a registration that fails after this
-	// removes the directory it made (WEB-10), never one that was there.
-	walletDir := UserWalletDir(WebsiteBasePath, username)
-	_, statErr := os.Stat(walletDir)
-	if err := os.MkdirAll(walletDir, 0700); err != nil {
+	// Create user wallet directory, a new one per registration (R2-WEB-06:
+	// a released entry keeps its directory, so the name's next account
+	// needs its own); a registration that fails after this removes it (WEB-10).
+	walletDir, err := newWalletDir(UserWalletDir(WebsiteBasePath, username))
+	if err != nil {
 		JsonError(w, "Failed to create wallet directory", http.StatusInternalServerError)
 		return
 	}
 	registered := false
-	if os.IsNotExist(statErr) {
-		defer func() {
-			if !registered {
-				_ = os.RemoveAll(walletDir)
-			}
-		}()
-	}
+	defer func() {
+		if !registered {
+			_ = os.RemoveAll(walletDir)
+		}
+	}()
 
 	// S7-03: key generation, Argon2id and bcrypt run in a bounded number of
 	// slots; registration never takes the reserved one (WEB-04).
@@ -227,7 +232,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// for a new link after logging in.
 	mailNote := "We sent a confirmation link to " + email + ". Confirm your address to receive " +
 		fmt.Sprint(welcomeAmountQWD) + " test QWD."
-	if err := sendVerificationMail(username, email); err != nil {
+	if err := sendVerificationMail(username, email, true); err != nil {
 		logger.GetLogger().Println("register: verification mail for", username, "not sent:", err)
 		mailNote = "The confirmation mail could not be sent now; log in and use \"Resend confirmation\" to receive " +
 			fmt.Sprint(welcomeAmountQWD) + " test QWD."
