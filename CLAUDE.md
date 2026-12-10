@@ -25,7 +25,8 @@ go get ./...
 go run cmd/generateNewWallet/main.go [-genesis | node_ip]
 
 # Run mining node (requires peer IP); logging is always on (-log is accepted and ignored; parts and stops.log in ~/.qwid/logs, README), -pprof starts
-# the loopback-only profiler on 127.0.0.1:6060
+# the loopback-only profiler on 127.0.0.1:6060; -password-file=<path> reads wallet 0's password from
+# an owner-only file instead of the terminal (unattended start, docs/systemd/qwid-node.service)
 go run cmd/mining/main.go <peer_ip>
 
 # Run GUI wallet (requires Qt5)

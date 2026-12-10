@@ -216,7 +216,8 @@ an earlier run is another network.
      also in `~/.qwid/logs/stops.log`. It then asks for the password of wallet 0 on the
      terminal (`Password:`, read without echo) before it loads anything else,
      so start it in a terminal (or a `tmux`/`screen` session), not detached
-     with its standard input closed.
+     with its standard input closed - or unattended with
+     `-password-file=<owner-only file>` (`docs/systemd/qwid-node.service`).
 1. Send the signed file to every operator. Each one installs it as
    `~/.qwid/genesis/config/genesis.json` and runs:
 
