@@ -1077,6 +1077,9 @@ contract Coin {
                 } else {
                     html += 'Bind: not sent yet';
                 }
+                if (res.fundingAdvice) {
+                    html += '<br>' + escapeHtml(res.fundingAdvice);
+                }
                 box.innerHTML = html;
                 document.getElementById('recoveryBindAddress').textContent = res.bindAddress;
                 document.getElementById('recoveryBindData').textContent = res.bindData;
@@ -1128,8 +1131,8 @@ contract Coin {
             try {
                 let res = await api('/api/recovery/reveal', 'POST', {});
                 while (res.pending) {
-                    document.getElementById('recoveryRevealInfo').textContent = res.message + '. Keep this tab open. ' + res.txHash;
-                    await new Promise(resolve => setTimeout(resolve, 10000));
+                    document.getElementById('recoveryRevealInfo').textContent = res.message + '. Keep this tab open and stay logged in: the reveal is signed again at a higher price while it waits. ' + res.txHash;
+                    await new Promise(resolve => setTimeout(resolve, 5000));
                     res = await api('/api/recovery/reveal?hash=' + encodeURIComponent(res.txHash), 'POST', {});
                 }
                 if (res.error) {

@@ -694,7 +694,13 @@ recovery secret never leave the machine running the web UI.
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:
 
-       go run cmd/recoverKey/main.go reveal -wallet <N>
+       go run cmd/recoverKey/main.go reveal -wallet <N> [-gas-price P] [-max-gas-price M]
+
+   Keep it running until it reports the key registered. While the reveal
+   waits, the tool signs it again at double the gas price every 3 blocks, from
+   `P` (default 100) up to `M` (default 100,000) and what your account's
+   balance pays - your account pays the fee, so fund it first with the amount
+   `prepare` prints. The web UI does the same while you stay logged in.
 
 5. **Register any further key** in the web UI as in Case 1; it is now signed
    by the key you just recovered.
