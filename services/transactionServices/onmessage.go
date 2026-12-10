@@ -1039,8 +1039,9 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	}
 	// A block stored since the check above (POOL-1): StoreBlock's pool
 	// removal may have run before this insertion, so the entry and its
-	// body go here.
-	if onOurChain(t.Hash.GetBytes()) {
+	// body go here. A failed read keeps them: the transaction is pooled,
+	// so the answer stays admitted (the age-out bounds a stale entry).
+	if _, included, err := transactionsPool.LookupIncludedTxHeight(t.Hash.GetBytes()); err == nil && included {
 		transactionsPool.PoolsTx.RemoveTransactionByHash(t.Hash.GetBytes())
 		if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()); err != nil {
 			logger.GetLogger().Println(err)

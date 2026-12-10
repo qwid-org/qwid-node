@@ -107,3 +107,27 @@ func TestIncludedCopyInsertedAfterStoreBlockLeaves(t *testing.T) {
 	}
 	fpGone(t, k, pay)
 }
+
+// A failed IX read after the insertion is no refusal: the transaction is
+// pooled, and a "refused" reply would make a wallet offer a second send.
+func TestIncludedCopyReReadFaultIsNoRefusal(t *testing.T) {
+	_, pay := fpApplied(t)
+	restore := func() {}
+	stored := false
+	beforePoolInsert = func() {
+		if !stored {
+			stored = true
+			fpStoreBlock(t, common.GetHeight()+1, pay.Hash)
+			restore = database.FailReadsForTest(common.IncludedTxDBPrefix)
+		}
+	}
+	t.Cleanup(func() { beforePoolInsert = func() {}; restore() })
+	a := admitToPool(pay, nil)
+	restore()
+	if !stored {
+		t.Fatal("setup: the block was not stored between the check and the insertion")
+	}
+	if a != admitted || !transactionsPool.PoolsTx.TransactionExists(pay.Hash.GetBytes()) {
+		t.Errorf("POOL-1: an unreadable IX after the insertion answered %v (pooled %v), want admitted", a, transactionsPool.PoolsTx.TransactionExists(pay.Hash.GetBytes()))
+	}
+}
