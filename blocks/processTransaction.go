@@ -940,6 +940,12 @@ func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error
 			return err
 		}
 	}
+	// The lock cap the block check and the producer filter count
+	// (blockLockCounts, account.LockCounts.CanAdd), on the position as the
+	// tip leaves it (R4-STATE-01).
+	if !(blockLockCounts{}).reserve(tx, height) {
+		return fmt.Errorf("active stake lock limit on position")
+	}
 	if _, ok := tx.CancellationTarget(); ok {
 		_, err := validateEscrowCancellation(tx, height)
 		return err

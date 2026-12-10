@@ -14,9 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Gas-full block of third-party locks. Each destination starts with 63 live
-// locks so this measures rewriting 64-lock records and their undo journal.
-func TestFullBlockAt64Locks(t *testing.T) {
+// Gas-full block of third-party locks. Each destination starts with
+// MaxActiveLocks-1 live locks so this measures rewriting records at the lock
+// cap and their undo journal.
+func TestFullBlockAtLockCap(t *testing.T) {
 	if !heavyTests() {
 		t.Skip("set QWID_HEAVY_TESTS=1 to measure the full block")
 	}
@@ -37,7 +38,7 @@ func TestFullBlockAt64Locks(t *testing.T) {
 	for i := range txs {
 		target := costAddress(i)
 		target[0] = 0x71
-		entry := account.StakingEntry{Staker: target, Stake: common.MinStakingUser, Locks: make([]account.Lock, 63)}
+		entry := account.StakingEntry{Staker: target, Stake: common.MinStakingUser, Locks: make([]account.Lock, common.MaxActiveLocks-1)}
 		for j := range entry.Locks {
 			entry.Locks[j] = account.Lock{Amount: 10000, Release: 1, InitBlock: int64(j + 1), Sender: target, Slots: 1}
 		}
@@ -86,7 +87,7 @@ func TestPositionLockLimits(t *testing.T) {
 	addr := common.Address{ByteValue: owner}
 	const height int64 = 100
 	entry := account.StakingEntry{Staker: owner, Stake: 10000000}
-	for i := 0; i < 62; i++ {
+	for i := 0; i < common.MaxForeignLocks-1; i++ {
 		entry.Locks = append(entry.Locks, account.Lock{Sender: payer.addr.ByteValue, Amount: 100, Release: 1, InitBlock: height})
 	}
 	account.SetStakingEntryForTest(1, entry)
@@ -100,7 +101,7 @@ func TestPositionLockLimits(t *testing.T) {
 	require.NoError(t, foreign(height))
 	require.Error(t, foreign(height))
 	require.NoError(t, account.StakeLocked(owner, 1, 100, 100, 1, height, height, false, 1))
-	require.Equal(t, account.LockCounts{Total: 64, Foreign: 63}, account.GetStakingEntry(1, owner).ActiveLocks(height))
+	require.Equal(t, account.LockCounts{Total: common.MaxActiveLocks, Foreign: common.MaxForeignLocks}, account.GetStakingEntry(1, owner).ActiveLocks(height))
 	require.Error(t, foreign(height+99))
 	require.NoError(t, foreign(height+100))
 	require.Len(t, account.GetStakingEntry(1, owner).Locks, 1)

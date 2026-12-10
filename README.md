@@ -230,7 +230,13 @@ In the case you are the first who run blockchain and generate genesis block you 
   permanent locks. A lock records who paid it. A lock made less than a week
   before a break of the signature scheme that signed it is undone: a lock paid
   by someone else returns its unreleased part to the payer (a genuine vesting
-  grant too), an own lock is simply unlocked.
+  grant too), an own lock is simply unlocked. A staking position (staker and
+  delegated account) holds at most 8 unreleased locks, at most 7 of them paid
+  by other addresses (`common.MaxActiveLocks`, `common.MaxForeignLocks`);
+  fully released locks do not count. An eighth grantor uses another delegated
+  account or waits until a lock releases. Filling a position's 7 foreign
+  slots costs 7 x 1,000 QWD paid into its owner's stake, and holds them at
+  most 15,768,000 blocks.
 - **One own staking operation per delegated account per block:** a second
   stake, unstake or own lock of the same sender on the same delegated account
   waits for the next block (a lock paid into someone else's stake is not

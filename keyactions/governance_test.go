@@ -179,7 +179,7 @@ func TestStakePositionsOperatorNoteOnlyFromVALSAndRangeChecked(t *testing.T) {
 // Fix round 1: the texts name the vouching scheme and do not promise a
 // full day where the spec does not.
 func TestStage2CTextWording(t *testing.T) {
-	for _, want := range []string{"or one vouching for its signing key", "60480 blocks (~1 week)"} {
+	for _, want := range []string{"or one vouching for its signing key", "60480 blocks (~1 week)", "At most 7 locks from other addresses per position"} {
 		if !strings.Contains(ThirdPartyLockNote, want) {
 			t.Errorf("ThirdPartyLockNote lacks %q: %s", want, ThirdPartyLockNote)
 		}
