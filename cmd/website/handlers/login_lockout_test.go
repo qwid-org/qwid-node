@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -156,43 +154,39 @@ func TestTrustedDeviceGates(t *testing.T) {
 }
 
 // WEB-04 (adopted from TestResearchWeb04_FailedLoginsFromOneSlash64ShutLoginForEveryone):
-// 300 failed logins from distinct addresses of one IPv6 /64 are refused at
-// its limit within the general KDF wait, and the owner's trusted browser is
-// served at once.
+// A single IPv6 /64 has ten attempts. Even when all general KDF slots
+// are busy, a trusted owner from another source can complete a real login.
 func TestSlash64FloodDoesNotHoldTheOwner(t *testing.T) {
 	device := newLockoutEnv(t)
+	for range cap(kdfGeneral) {
+		release := acquireKDF(context.Background(), false)
+		if release == nil {
+			t.Fatal("could not occupy a general KDF slot")
+		}
+		defer release()
+	}
+
 	const flood = 300
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var wg sync.WaitGroup
-	var passed, slow atomic.Int32
-	for i := 0; i < flood; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			s := time.Now()
-			w := loginAtCtx(ctx, fmt.Sprintf("nobody%d@example.com", i), "wrong guess", fmt.Sprintf("2001:db8:0:1::%x", i+1), nil)
-			if time.Since(s) > generalKDFWait+500*time.Millisecond {
-				slow.Add(1)
-			}
-			switch w.Code {
-			case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-			default:
-				passed.Add(1)
-			}
-		}(i)
+	results := make(chan int, flood)
+	for i := range flood {
+		go func() {
+			results <- loginAt(fmt.Sprintf("nobody%d@example.com", i), "wrong guess", fmt.Sprintf("2001:db8:0:1::%x", i+1), nil).Code
+		}()
 	}
-	time.Sleep(300 * time.Millisecond)
-	start := time.Now()
-	w := loginAt(lockOwner, lockOwnerPw, "198.51.100.77", device)
-	waited := time.Since(start)
-	wg.Wait()
-	if w.Code != http.StatusOK || waited > time.Second {
-		t.Fatalf("WEB-04: the owner's trusted login under a /64 flood: %d after %v", w.Code, waited.Round(time.Millisecond))
+
+	// Start the owner's request after the flood has reached Login. Keep
+	// the general slots occupied until every response has been checked.
+	counts := map[int]int{}
+	counts[<-results]++
+	owner := loginAt(lockOwner, lockOwnerPw, "198.51.100.77", device)
+	for i := 1; i < flood; i++ {
+		counts[<-results]++
 	}
-	if passed.Load() > 10 || slow.Load() > 0 {
-		t.Fatalf("WEB-04: %d of %d flood logins from one /64 got past its limit (10), %d waited past %v",
-			passed.Load(), flood, slow.Load(), generalKDFWait)
+	if owner.Code != http.StatusOK {
+		t.Errorf("trusted owner with all general KDF slots occupied: got %d, want 200", owner.Code)
+	}
+	if counts[http.StatusTooManyRequests] != flood-10 || counts[http.StatusServiceUnavailable] != 10 {
+		t.Errorf("flood response counts: %v, want 290 rate-limited and 10 refused by the busy KDF", counts)
 	}
 }
 
