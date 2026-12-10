@@ -389,7 +389,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		// nothing can be sent (every sending handler needs the wallet).
 		if matchedID == loginName {
 			clearFailures()
-			setDeviceCookie(w, loginName)
+			setDeviceCookie(w, loginName, entry.CreatedAt)
 		}
 		Sessions.DeleteByUsername(req.Username)
 		token, terr := Sessions.Create(req.Username, nil)
@@ -429,7 +429,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	// owner: it must not reset the owner's failure counters (AUD-M5).
 	if matchedID == loginName {
 		clearFailures()
-		setDeviceCookie(w, loginName)
+		setDeviceCookie(w, loginName, entry.CreatedAt)
 	}
 
 	// Settle an interrupted rotation by the password that opened the wallet:

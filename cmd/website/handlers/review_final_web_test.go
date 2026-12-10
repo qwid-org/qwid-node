@@ -17,7 +17,7 @@ import (
 func deviceCookieIssued(name string, issued uint64) *http.Cookie {
 	v := binary.BigEndian.AppendUint64(nil, issued)
 	return &http.Cookie{Name: deviceCookieName,
-		Value: base64.RawURLEncoding.EncodeToString(append(v, deviceMAC(name, issued)...))}
+		Value: base64.RawURLEncoding.EncodeToString(append(v, deviceMAC(name, Users.GetEntry(name).CreatedAt, issued)...))}
 }
 
 // WEB-1: every login carrying a trusted-device cookie is charged before

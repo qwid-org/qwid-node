@@ -195,3 +195,42 @@ func TestSlash64FloodDoesNotHoldTheOwner(t *testing.T) {
 			passed.Load(), flood, slow.Load(), generalKDFWait)
 	}
 }
+
+// WEB-2 (final review, adopted from the rev-web probe): a device cookie belongs to the account generation it was issued
+// for: a squatter's cookies are void for the owner's account registered
+// after the release, and do not reach past its account-wide ceiling.
+func TestSquatterCookieVoidedByRelease(t *testing.T) {
+	newRotationEnv(t)
+	saved := deviceLockout
+	t.Cleanup(func() { deviceLockout = saved })
+	deviceLockout = newRateLimiter()
+	const addr = "vic@example.com"
+	m3Register(t, addr, "squatter-pw1")
+	// The squatter's sign-up is older than the owner's registration.
+	ageEntry(t, addr, time.Hour)
+	w := loginAt(addr, "squatter-pw1", "198.51.100.90", nil)
+	var squat *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == deviceCookieName {
+			squat = c
+		}
+	}
+	if squat == nil {
+		t.Fatalf("squatter login set no device cookie: %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := trustedDevice(requestWith(squat), addr); !ok {
+		t.Fatal("a cookie is not trusted for the account it was issued for")
+	}
+	releaseByMailbox(t, addr)
+	mustRegister(t, addr, "owner-pw-22")
+	t.Cleanup(func() { Sessions.DeleteByUsername(addr) })
+	if _, ok := trustedDevice(requestWith(squat), addr); ok {
+		t.Fatal("WEB-2: the squatter's cookie is trusted for the owner's new account")
+	}
+	for i := 0; i < maxFailedLoginsGlobal; i++ {
+		loginLockoutGlobal.recordFailure(accountKey(addr))
+	}
+	if code := loginAt(addr, "a guess 123", "198.51.100.92", squat).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("WEB-2: the squatter's guess under the owner's full ceiling: %d, want 429", code)
+	}
+}
