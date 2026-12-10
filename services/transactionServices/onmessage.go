@@ -958,7 +958,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	}
 	// The block check's shape rule for an approval (P01-2, fix plan 01 C3).
 	if err := blocks.ApprovalShapeRefusal(t); err != nil {
-		logger.GetLogger().Println("pool admission:", err)
+		logger.Limited().Println("pool admission:", err)
 		return refusedHeld
 	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
@@ -1008,7 +1008,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		// plan 01 C2): not charged, the sender sends this one after that
 		// one is included.
 		if n, ok := t.StakePosition(); ok && transactionsPool.PoolsTx.HasStakePosition(senderAddr, n) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
-			logger.GetLogger().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
+			logger.Limited().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
 			return refusedState
 		}
 		return alreadyKnown
