@@ -740,11 +740,10 @@ Your phrase and the recovery secret never leave the machine running the web UI.
    and can never be revealed: every node refuses the reveal, and your secret
    stays private. Bind again once that window has run its course (231 +
    120,960 blocks, about 14 days after it opened) - the same bind data counts
-   then; `bind` waits for that block. Never bind while your commitment is
-   still maturing: such a bind can never be revealed and blocks that bind
-   data until it expires, about 14 days - up to about 28 if someone who saw
-   its tag starts your commitment's bind epoch just before then (`prepare`,
-   `bind` and the web UI refuse to plan it).
+   then; `bind` waits for that block. A bind made while your commitment is
+   still maturing is not stored (its fee is paid) and counts for nothing:
+   bind once the commitment is in force (`prepare`, `bind` and the web UI
+   refuse to plan it before then).
 
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:

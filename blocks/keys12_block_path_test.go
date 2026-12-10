@@ -321,8 +321,8 @@ func TestKeys12SchemeBreakOnBlockPath(t *testing.T) {
 	if acc.RecoveryPendingCommit != ([common.AddressLength]byte{}) {
 		t.Fatal("the break did not void the pending commitment")
 	}
-	if !keys12BindStored(f, s2, key2.addr) {
-		t.Fatal("a bind of the pending commitment was not stored")
+	if keys12BindStored(f, s2, key2.addr) {
+		t.Fatal("a bind of the pending commitment was stored (delta review M1)")
 	}
 	if ce, h := epochOf(f.owner.addr); ce != commitOf(t, f.secret).ByteValue || h != a {
 		t.Fatalf("epoch (%x, %d) after the break, want the commitment in force's at %d", ce, h, a)
@@ -368,8 +368,8 @@ func TestKeys12MaturityAtBlockOnBlockPath(t *testing.T) {
 	if ce, eh := epochOf(f.owner.addr); ce != commitOf(t, f.secret).ByteValue || eh != a {
 		t.Fatalf("setup: epoch (%x, %d), want the old commitment's at %d", ce, eh, a)
 	}
-	if !keys12BindStored(f, s2, early.addr) {
-		t.Fatal("setup: the bind made while the commitment was pending was not stored")
+	if keys12BindStored(f, s2, early.addr) {
+		t.Fatal("the bind made while the commitment was pending was stored (delta review M1)")
 	}
 
 	c.at(t, h)

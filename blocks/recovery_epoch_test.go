@@ -524,7 +524,8 @@ func TestEpochOnApplyMatchesCheck(t *testing.T) {
 		payer := fundedPayer(t)
 		h := common.GetHeight() + 1
 		c := commitOf(t, f.secret)
-		// The commitment matured after the owner's bind, which started nothing.
+		// The commitment matured after the owner's bind, which was not stored
+		// and started nothing (delta review M1).
 		acc := account.GetAccount(f.owner.addr.ByteValue, 0)
 		acc.RecoveryCommit = [common.AddressLength]byte{}
 		account.SetAccountForTest(acc)
@@ -546,14 +547,19 @@ func TestEpochOnApplyMatchesCheck(t *testing.T) {
 		if cc, eh := epochOf(f.owner.addr); cc != c.ByteValue || eh != h {
 			t.Fatalf("epoch (%x, %d), want the block's first bind", cc, eh)
 		}
-		// The owner's old bind stays outside for good; a bind of the new
-		// window - not the same payload again, whose first height stands - counts.
+		// The owner's bind made while pending left nothing, so the same
+		// payload bound again in the new window counts, as does the block's.
 		atTip(t, h+epochD-1)
-		mustOutsideEpoch(t, revealVerdict(t, reveal), "the bind made before the epoch")
-		f.bindAt(t, f.secret, f.newKey.addr, h+1)
-		mustOutsideEpoch(t, revealVerdict(t, reveal), "the same payload bound again")
+		mustFindNoBind(t, revealVerdict(t, reveal), "the bind made while its commitment was pending")
 		if err := revealVerdict(t, f.reveal(t, f.secret, k1, k1)); err != nil {
 			t.Fatalf("a bind of the block's own epoch: %v", err)
+		}
+		if !f.bindAt(t, f.secret, f.newKey.addr, h+1) {
+			t.Fatal("the payload bound again in the window was not stored")
+		}
+		atTip(t, h+epochD)
+		if err := revealVerdict(t, reveal); err != nil {
+			t.Fatalf("the payload bound again in the window: %v", err)
 		}
 	})
 }

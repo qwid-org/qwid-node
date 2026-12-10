@@ -159,13 +159,18 @@ func (a Account) inRecoveryEpochTail(c [common.AddressLength]byte, height int64)
 //     use it (past this window, below the next epoch's start), and a stored
 //     copy would turn the owner's later bind of the same payload into a repeat
 //     outside every window (review F1);
+//   - so is a bind whose tag opens the identity's still-pending commitment: it
+//     starts no epoch, lies outside every window of that commitment once in
+//     force, and a stored copy would hold the payload for one to two expiry
+//     periods (delta review M1);
 //   - otherwise the first bind per (identity, tag, payload) is stored
 //     (AddRecoveryBind), and only a stored bind may start the commitment's
 //     epoch - a repeat starts nothing (review F2).
 func ApplyRecoveryBind(identity common.Address, tag, payload [32]byte, height int64) (bool, error) {
 	AssertWriterRole()
 	c := common.RecoveryCommitmentOfTag(tag).ByteValue
-	if GetAccount(identity.ByteValue, height).inRecoveryEpochTail(c, height) {
+	a := GetAccount(identity.ByteValue, height) // normalised: a pending commitment here has not matured
+	if a.inRecoveryEpochTail(c, height) || (c == a.RecoveryPendingCommit && c != a.EffectiveRecoveryCommit(height)) {
 		return false, nil
 	}
 	if !AddRecoveryBind(common.RecoveryBindKey(identity, tag, payload),
