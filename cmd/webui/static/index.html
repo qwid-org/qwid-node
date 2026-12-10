@@ -777,7 +777,7 @@ contract Coin {
                 <div class="form-group">
                     <label>Most the bind may cost in total (QWD)</label>
                     <input type="text" id="recoveryBindSpend" inputmode="decimal" placeholder="e.g. 0.1">
-                    <small style="color:#888;">Each copy a block includes pays its fee. You see what the copies can cost and confirm before any is sent.</small>
+                    <small style="color:#888;">Each copy a block includes pays its fee: without a limit the copies, doubling in price, could cost up to about 63 QWD together. You see what they cost within your limit and confirm before any is sent; a second "Send bind" signs new copies, and copies already sent may still be included.</small>
                 </div>
                 <button class="btn-primary" onclick="recoveryBind()">Send bind</button>
                 <details style="margin-top:15px;color:#888;">
@@ -1097,7 +1097,7 @@ contract Coin {
                 }
                 if (res.verdict === 'hold') {
                     html += '<br>The web UI cannot keep a bind waiting that long. On this machine run<br>' +
-                        'go run ./cmd/recoverKey bind -wallet &lt;paying wallet&gt; -data ' + escapeHtml(res.bindData) +
+                        'go run ./cmd/recoverKey bind -wallet &lt;paying wallet&gt; -max-bind-spend &lt;QWD&gt; -data ' + escapeHtml(res.bindData) +
                         '<br>and keep it running until the bind is on chain.';
                 }
                 if (res.fundingAdvice) {

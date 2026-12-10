@@ -717,9 +717,10 @@ Your phrase and the recovery secret never leave the machine running the web UI.
        go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1> -max-bind-spend <QWD> [-max-gas-price M]
 
    It signs the bind in advance at gas prices doubling from 10 up to `M`
-   (default 100,000) while all copies together cost at most `-max-bind-spend`
-   QWD and `<P>`'s balance pays them: each copy is its own transaction, and
-   every copy a block includes pays its fee. Without `-max-bind-spend` it
+   (default 100,000) while all copies of this run together cost at most
+   `-max-bind-spend` QWD and `<P>`'s balance pays them: each copy is its own
+   transaction, and every copy a block includes pays its fee - copies of an
+   earlier run still waiting in the pool too. Without `-max-bind-spend` it
    signs nothing and prints what the copies could cost (up to about 63 QWD).
    It prints what they cost within your limit and the last block by which the
    bind must be included, and sends it until a block includes it: at double
@@ -779,7 +780,7 @@ account would hold only a key that cannot sign - and points here. Run the
 same three steps:
 
     go run cmd/recoverKey/main.go prepare -wallet <N>
-    go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare>
+    go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare> -max-bind-spend <QWD>
     # wait at least 360 blocks
     go run cmd/recoverKey/main.go reveal -wallet <N>
 
