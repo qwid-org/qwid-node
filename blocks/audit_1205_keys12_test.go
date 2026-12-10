@@ -217,7 +217,9 @@ func TestRevealLaneGasShare(t *testing.T) {
 	heavy.GasUsage = common.MaxGasUsage // a reveal runs no EVM
 	signIn(t, &heavy, f.newKey, true)
 	freshMainPool(t)
-	account.SetBalance(testAddress(0xA0).ByteValue, 1_000_000_000)
+	// Funds for all twelve: the producer filter evicts a transfer its
+	// sender cannot pay (fix plan 01 C3, D6).
+	account.SetBalance(testAddress(0xA0).ByteValue, 100_000_000_000)
 	big := common.MaxGasUsagePerBlock / 12
 	var txs []transactionsDefinition.Transaction
 	for i := 0; i < 12; i++ {

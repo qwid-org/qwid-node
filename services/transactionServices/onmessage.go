@@ -932,6 +932,11 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if total, ok := common.AddInt64Checked(transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes()), cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
 	}
+	// The block check's shape rule for an approval (P01-2, fix plan 01 C3).
+	if err := blocks.ApprovalShapeRefusal(t); err != nil {
+		logger.GetLogger().Println("pool admission:", err)
+		return refusedHeld
+	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
 	// holds nothing a block must refuse.
 	if err := blocks.HeldTxRefusal(t, nil); err != nil {

@@ -231,6 +231,12 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// commitment change.
 	registering := map[[common.AddressLength]byte]common.Address{}
 	openedWith := map[[common.AddressLength]byte][common.AddressLength]byte{}
+	// What the kept transactions commit from each sender
+	// (transactionsPool.TxSpend: no credit for a release), against its
+	// balance at the tip (fix plan 01 C3, D6). The block check debits the
+	// same transactions and credits releases, so it accepts a candidate
+	// within this.
+	spent := map[[common.AddressLength]byte]int64{}
 	// The per-identity key limit as the block check counts it: keys held as
 	// of the parent plus the candidate's new keys of the sender.
 	newKeys := map[[common.AddressLength]byte]int{}
@@ -264,6 +270,35 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				return
 			}
 			if !account.SenderKnown(tx.TxParam.Sender.ByteValue, tx.StakeReleaseID()) {
+				return
+			}
+			// A transaction its sender's balance no longer covers on its own
+			// (the balance fell after admission, P01-4) is refused by the
+			// block check: evict it. One that only does not fit beside the
+			// sender's other kept transactions waits pooled (review F9): a
+			// later cut of the candidate may drop those.
+			sender := tx.GetSenderAddress().ByteValue
+			txSpend, spendOK := transactionsPool.TxSpend(tx)
+			balance := account.GetAccount(sender, height-1).Balance
+			if !spendOK || txSpend > balance {
+				logger.GetLogger().Printf("dropping transaction %s from pool: fee+amount %d exceeds its sender's balance %d", tx.Hash.GetHex(), txSpend, balance)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// keep reserves tx's spend as it joins the candidate, or holds it
+			// back pooled when the sender's kept spend leaves too little.
+			keep := func() bool {
+				if spent[sender]+txSpend > balance {
+					return false
+				}
+				spent[sender] += txSpend
+				return true
+			}
+			// The block check refuses an approval carrying anything but its
+			// approval, whatever the state (P01-2): evict it.
+			if err := ApprovalShapeRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping approval %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
 			// A held transaction that does not pay for its slot is refused by every
@@ -332,6 +367,25 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			// A staking transaction the block check refuses on the tip is
+			// evicted (fix plan 01 C3): dust-left unstakes, stakes and locks
+			// below their minima, a lock naming no delegated account,
+			// withdrawals over the rewards, a pacing a landed operation set.
+			// Judged alone on the tip entry: a kept third-party lock into the
+			// same entry may still be cut after this filter (revealsFirst,
+			// fitCandidate). An own operation paced only by a fork rewind
+			// waits (review F8).
+			op, isOwnOp := ownStakeOp(tx)
+			if IsStakingTx(tx) {
+				if isOwnOp && pacedByRewind(tx, op, height) {
+					return
+				}
+				if err := stakingRefusalAtTip(tx, height); err != nil {
+					logger.GetLogger().Printf("dropping staking transaction %s from pool: %v", tx.Hash.GetHex(), err)
+					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+					return
+				}
+			}
 			if n, isWithdrawal := isRewardWithdrawal(tx); isWithdrawal {
 				if !withdrawn.draw(tx.GetSenderAddress().ByteValue, n, tx.TxData.Amount) {
 					return
@@ -350,10 +404,9 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			// One own staking operation per sender and delegated account (the
 			// block check refuses a second; pacing fails it when applied): a
-			// later one waits pooled. Held, it will still be refused by pacing
-			// in the next blocks, until the first one's pacing period ends.
-			op, isOwnOp := ownStakeOp(tx)
-			if isOwnOp && (ownStakeOps[op] || account.StakeChangeRefusal(op.sender, op.n, tx.TxData.Amount, height) != nil) {
+			// later one waits pooled. The main pool holds one per position
+			// (fix plan 01 C2), so this guards a caller passing more.
+			if isOwnOp && ownStakeOps[op] {
 				return
 			}
 			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
@@ -367,6 +420,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			target, isCancellation := tx.CancellationTarget()
 			if !isCancellation {
+				if !keep() {
+					if drew {
+						withdrawn.undraw(sender, drewN, tx.TxData.Amount)
+						drew = false
+					}
+					return
+				}
 				if pool != heldNone {
 					held.note(tx, pool)
 					room[pool]--
@@ -376,7 +436,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			_, err := validateEscrowCancellation(tx, height)
 			if err == nil {
-				if cancelled[target] {
+				if cancelled[target] || !keep() {
 					return
 				}
 				cancelled[target] = true
@@ -755,6 +815,41 @@ func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool
 		return senderAndDelegated{}, false
 	}
 	return senderAndDelegated{sender: tx.GetSenderAddress().ByteValue, n: n}, true
+}
+
+// ApprovalShapeRefusal is the block check's shape rule for a transaction
+// naming a multisig main transaction (P01-2): it carries no positive amount,
+// no OptData, no lock and no signer count. Pool admission and the producer
+// filter call it too (fix plan 01 C3).
+func ApprovalShapeRefusal(tx transactionsDefinition.Transaction) error {
+	if bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
+		return nil
+	}
+	if tx.TxData.Amount > 0 || len(tx.TxData.OptData) > 0 || tx.TxData.LockedAmount > 0 || tx.TxData.MultiSignNumber > 0 {
+		return fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
+	}
+	return nil
+}
+
+// pacedByRewind: tx, an own stake operation, is paced at height while no
+// operation of its position landed above our tip when tx entered the pool
+// (review F8). Admission refused a paced operation, so the tip has fallen
+// since (a fork rewind) and the pacing lapses within
+// MinNumberOfBlocksInStake blocks: the filter holds tx back. An operation
+// of the position that landed above that tip makes tx stale: it is judged
+// and evicted. A tx the main pool does not hold on its position is taken
+// as admitted at its own stamp less one (a wallet stamps at most the
+// height after its node's tip).
+func pacedByRewind(tx transactionsDefinition.Transaction, op senderAndDelegated, height int64) bool {
+	last := account.GetStakingEntry(op.n, op.sender).LastStakeHeight
+	if height >= last+common.MinNumberOfBlocksInStake {
+		return false
+	}
+	tip, ok := transactionsPool.PoolsTx.StakePositionTip(tx)
+	if !ok {
+		tip = tx.GetHeight() - 1
+	}
+	return last <= tip
 }
 
 // IsStakingTx: tx is a transaction the block check judges with

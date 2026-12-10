@@ -66,6 +66,14 @@ type positionSlot struct {
 	n      int
 }
 
+// positionHold is the transaction holding a position and our tip height
+// when it entered the pool (review F8: the producer filter evicts a paced
+// operation only when an operation of its position landed above that tip).
+type positionHold struct {
+	hash [common.HashLength]byte
+	tip  int64
+}
+
 type TransactionPool struct {
 	// Number of entries per approval. Only main-pool admission enforces uniqueness.
 	approvals map[approvalSlot]int
@@ -75,7 +83,7 @@ type TransactionPool struct {
 	// - a release costs no pending spend, so an empty entry pooled them
 	// without bound (R4-POOL-01). Main pool only; kept in step by
 	// addPendingLocked/subPendingLocked and Clear.
-	positions    map[positionSlot][common.HashLength]byte
+	positions    map[positionSlot]positionHold
 	transactions map[[common.HashLength]byte]transactionsDefinition.Transaction
 	// items maps a transaction hash to its live heap entry. The heap keeps
 	// every Item's index field current through PriorityQueue.Swap/Push/Pop
@@ -166,7 +174,7 @@ func (tp *TransactionPool) addPendingLocked(tx transactionsDefinition.Transactio
 		tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, sk.ByteValue}]++
 	}
 	if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
-		tp.positions[positionSlot{sk.ByteValue, n}] = [common.HashLength]byte(tx.GetHash().GetBytes())
+		tp.positions[positionSlot{sk.ByteValue, n}] = positionHold{[common.HashLength]byte(tx.GetHash().GetBytes()), common.GetHeight()}
 	}
 }
 
@@ -183,7 +191,7 @@ func (tp *TransactionPool) subPendingLocked(tx transactionsDefinition.Transactio
 	}
 	if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
 		slot := positionSlot{k, n}
-		if tp.positions[slot] == [common.HashLength]byte(tx.GetHash().GetBytes()) {
+		if tp.positions[slot].hash == [common.HashLength]byte(tx.GetHash().GetBytes()) {
 			delete(tp.positions, slot)
 		}
 	}
@@ -209,6 +217,22 @@ func (tp *TransactionPool) HasStakePosition(sender common.Address, n int) bool {
 	return ok
 }
 
+// StakePositionTip is our tip height when tx entered the main pool on its
+// staking position; false when the position does not hold tx.
+func (tp *TransactionPool) StakePositionTip(tx transactionsDefinition.Transaction) (int64, bool) {
+	n, ok := tx.StakePosition()
+	if !ok {
+		return 0, false
+	}
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	h, held := tp.positions[positionSlot{tx.GetSenderAddress().ByteValue, n}]
+	if !held || h.hash != [common.HashLength]byte(tx.GetHash().GetBytes()) {
+		return 0, false
+	}
+	return h.tip, true
+}
+
 // PendingSpend returns the total (fee+amount) of a sender's pooled transactions.
 // Admission adds the candidate's cost to this and rejects if the sum exceeds the
 // sender's confirmed balance, so no sender can pool more than it can pay for.
@@ -223,7 +247,7 @@ func (tp *TransactionPool) PendingSpend(sender []byte) int64 {
 func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 	return &TransactionPool{
 		approvals:          make(map[approvalSlot]int),
-		positions:          make(map[positionSlot][common.HashLength]byte),
+		positions:          make(map[positionSlot]positionHold),
 		transactions:       make(map[[common.HashLength]byte]transactionsDefinition.Transaction),
 		bannedTransactions: make(map[[common.HashLength]byte]int),
 		priorityQueue:      make(PriorityQueue, 0),

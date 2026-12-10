@@ -1129,10 +1129,10 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			}
 			continue
 		}
-		if bytes.Equal(poolTx.TxParam.MultiSignTx.GetBytes(), ZerosHash) == false && (poolTx.TxData.Amount > 0 || len(poolTx.TxData.OptData) > 0 || poolTx.TxData.LockedAmount > 0 || poolTx.TxData.MultiSignNumber > 0) {
+		if err := ApprovalShapeRefusal(poolTx); err != nil {
 			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
-				badTxErr = fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
+				badTxErr = err
 			}
 			continue
 		}
