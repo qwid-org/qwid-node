@@ -300,7 +300,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	const lockedMsg = "Account temporarily locked due to failed login attempts. Try again later."
 	deviceLock, trusted := trustedDevice(r, loginName)
 	if trusted {
-		if refuseLimited(w, takeTrustedAttempt(deviceLock, loginName), "Too many login attempts. Try again later.") {
+		if refuseLimited(w, takeTrustedAttempt(deviceLock, loginName, ip), "Too many login attempts. Try again later.") {
 			return
 		}
 	} else {

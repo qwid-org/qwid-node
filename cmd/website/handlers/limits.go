@@ -230,10 +230,11 @@ func sessionOrSourceTake(r *http.Request, rl *rateLimiter, perMinute int) limitV
 // account-wide failure ceiling (which strangers can fill with wrong
 // passwords) and may wait for the reserved KDF slot; it has its own lockout,
 // maxFailedLogins per lockoutWindow per (account, cookie), and every attempt
-// counts against maxTrustedAttempts per cookie and
-// maxTrustedAttemptsPerAccount per account in that window. The cookie is
-// base64url(issued u64 BE || first 16 bytes of HMAC-SHA256(deviceKey,
-// "qwid-device-v2" || accountKey || CreatedAt || issued)); deviceKey is 32
+// counts against maxTrustedAttempts per cookie, maxTrustedAttemptsPerAccount
+// per account and maxTrustedAttemptsPerSource per source in that window. The
+// cookie is base64url(issued u64 BE || first 16 bytes of
+// HMAC-SHA256(deviceKey, "qwid-device-v2" || accountKey || CreatedAt ||
+// issued)); deviceKey is 32
 // random bytes in <basePath>/device_key, made at start - deleting the file
 // revokes every cookie. CreatedAt is the account generation (final review
 // WEB-2): a release or a new registration under the name voids every older
@@ -327,20 +328,28 @@ func trustedDevice(r *http.Request, loginName string) (string, bool) {
 	return "d:" + accountKey(loginName + "|" + c.Value)[2:], true
 }
 
-// takeTrustedAttempt charges a trusted login before credLock and the KDF
-// (final review WEB-1), in one take: the cookie's failure count - counted as
-// a failure in advance and cleared by a success, so a concurrent burst cannot
-// run past the lockout -, the cookie's attempts and the account's trusted
-// attempts, successes included, so neither repeated logins nor many cookies
-// of one account escape a bound.
+// takeTrustedAttempt charges a trusted login from ip before credLock and the
+// KDF (final review WEB-1), in one take: the cookie's failure count - counted
+// as a failure in advance and cleared by a success, so a concurrent burst
+// cannot run past the lockout -, the cookie's attempts, the account's trusted
+// attempts and the source's (its /64 or IPv4 address, its /48 at four times
+// that), successes included, so neither repeated logins nor many cookies of
+// one account, nor the cookies of many accounts from one source, escape a
+// bound.
 const (
 	maxTrustedAttempts           = 10
 	maxTrustedAttemptsPerAccount = 20
+	maxTrustedAttemptsPerSource  = 60
 )
 
-func takeTrustedAttempt(deviceLock, loginName string) limitVerdict {
-	return deviceLockout.take([]string{deviceLock, "t" + deviceLock, "t" + accountKey(loginName)},
-		[]int{maxFailedLogins, maxTrustedAttempts, maxTrustedAttemptsPerAccount}, lockoutWindow)
+func takeTrustedAttempt(deviceLock, loginName, ip string) limitVerdict {
+	keys := []string{deviceLock, "t" + deviceLock, "t" + accountKey(loginName)}
+	limits := []int{maxFailedLogins, maxTrustedAttempts, maxTrustedAttemptsPerAccount}
+	sk, sl := sourceLimits(ip, maxTrustedAttemptsPerSource)
+	for i, k := range sk {
+		keys, limits = append(keys, "ts:"+k), append(limits, sl[i])
+	}
+	return deviceLockout.take(keys, limits, lockoutWindow)
 }
 
 // maxPasswordBytes is bcrypt's input bound (WEB-10).

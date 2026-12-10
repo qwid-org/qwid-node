@@ -52,8 +52,9 @@ issue time under the 32 random bytes in
 `~/.qwid/website/device_key`, which the website makes at its first start (mode 0600). A login carrying
 a valid cookie for its account skips the per-source login limiter and the account-wide failure ceiling
 (50 failures per 15 minutes, which strangers can fill with wrong passwords) and has its own bounds: 5
-failures per 15 minutes per account and cookie, and 10 login attempts per cookie and 20 per account in
-that window, successful ones included (each is charged before the password is checked).
+failures per 15 minutes per account and cookie, and 10 login attempts per cookie, 20 per account and 60
+per source address (IPv6: per /64, 240 per /48) in that window, successful ones included (each is
+charged before the password is checked).
 
 - **Revoke every cookie** (key leaked, server copied, or as routine): stop the website, delete
   `device_key`, start it. A new key is made; every browser falls back to the untrusted limits until

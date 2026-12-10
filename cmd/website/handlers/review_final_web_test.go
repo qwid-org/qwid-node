@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // Final review (2026-12-09-731543a) WEB-1, adopted from the rev-web probe.
@@ -91,5 +94,41 @@ func TestTrustedLoginAttemptsCharged(t *testing.T) {
 	lock, _ := trustedDevice(requestWith(device), lockOwner)
 	if n := deviceLockout.count(lock); code != http.StatusServiceUnavailable || n != 0 {
 		t.Fatalf("WEB-1: a trusted login refused as busy: %d, %d failures counted", code, n)
+	}
+}
+
+// WEB-1 follow-up: trusted attempts are charged per source too
+// (clientip.Keys, as the untrusted limiter keys it), so the cookies of many
+// accounts from one address stop at maxTrustedAttemptsPerSource; another
+// address is not held.
+func TestTrustedAttemptsBoundedPerSource(t *testing.T) {
+	newLockoutEnv(t)
+	// Cheap hashes: the bound is under test, not bcrypt.
+	hash, err := bcrypt.GenerateFromPassword([]byte(lockOwnerPw), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	Users.mu.Lock()
+	for i := 0; i < 4; i++ {
+		n := fmt.Sprintf("src%d@example.com", i)
+		Users.users[n] = &UserEntry{PasswordHash: string(hash), CreatedAt: "gen"}
+		names = append(names, n)
+	}
+	Users.mu.Unlock()
+	const ip = "203.0.113.61"
+	now := uint64(time.Now().Unix())
+	ran := 0
+	for i := 0; i < maxTrustedAttemptsPerSource+10; i++ {
+		n := names[i%len(names)] // under every per-account bound
+		if loginAt(n, "wrong guess", ip, deviceCookieIssued(n, now-uint64(i))).Code == http.StatusUnauthorized {
+			ran++
+		}
+	}
+	if ran != maxTrustedAttemptsPerSource {
+		t.Fatalf("WEB-1: %d trusted attempts of %d accounts ran from one source (bound %d)", ran, len(names), maxTrustedAttemptsPerSource)
+	}
+	if code := loginAt(names[0], "wrong guess", "198.51.100.61", deviceCookieIssued(names[0], now-100)).Code; code != http.StatusUnauthorized {
+		t.Fatalf("WEB-1: a trusted attempt from another source: %d, want 401", code)
 	}
 }
