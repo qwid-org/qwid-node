@@ -176,11 +176,13 @@ func newR4Producer(t *testing.T) *r4Producer {
 // the producer holds a winning second and a block comes back on the
 // self-nonce link, and returns that block and the wall time of the
 // successful produceCandidate call. The tip never moves (the block is not
-// applied), so every slot produces at the same height.
+// applied), so every slot produces at the same height: the record of the
+// last broadcast (one candidate per height, review F2) is cleared first.
 func (p *r4Producer) slot(t *testing.T) (blocks.Block, time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
+		forgetBroadcast(p.tip.BlockHash)
 		start := time.Now()
 		produceCandidate(p.nonce, p.tip, p.tip.GetHeader().Height+1)
 		took := time.Since(start)

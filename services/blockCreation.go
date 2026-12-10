@@ -37,6 +37,10 @@ var (
 // nodes (liveAdoption), so older tickets are of no use.
 const producerLookbackSeconds = 5
 
+// ProducerLookbackSeconds is producerLookbackSeconds for the nonce service's
+// re-select deadline (fix plan 01 C4).
+const ProducerLookbackSeconds = producerLookbackSeconds
+
 // ProducerMayTry reports whether this node holds a winning ticket for height
 // now - the cheap check before a candidate block is assembled. Never while a
 // fork rewind holds own production (ProductionHeld, AUD5-3A-4).

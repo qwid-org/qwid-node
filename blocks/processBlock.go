@@ -8,6 +8,7 @@ import (
 
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -550,10 +551,10 @@ func checkOneRevealPerIdentity(txs []transactionsDefinition.Transaction) error {
 		}
 		s := tx.GetSenderAddress()
 		if tx.IsAddressReveal() && registrants[s.ByteValue] {
-			return fmt.Errorf("address reveal of %s after its commitment registration in the same block", s.GetHex())
+			return refusedTx(tx.Hash.GetBytes(), false, fmt.Errorf("address reveal of %s after its commitment registration in the same block", s.GetHex()))
 		}
 		if seen[s.ByteValue] {
-			return fmt.Errorf("block carries more than one recovery reveal of %s", s.GetHex())
+			return refusedTx(tx.Hash.GetBytes(), false, fmt.Errorf("block carries more than one recovery reveal of %s", s.GetHex()))
 		}
 		seen[s.ByteValue] = true
 	}
@@ -879,13 +880,13 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	for i, tx := range txs {
 		hash := tx.GetBytes()
 		if err := checkUnincluded(hash, tree); err != nil {
-			return 0, 0, err
+			return 0, 0, refusedTx(hash, false, err)
 		}
 		poolTx, isProvisional, err := transactionsPool.PoolsTx.LoadBody(hash)
 		if err != nil {
 			poolTx, isProvisional, err = recoverBodyUnderStripe(hash, i, lastBlock, tree)
 			if err != nil {
-				return 0, 0, err
+				return 0, 0, refusedTx(hash, false, err)
 			}
 		}
 		loaded = append(loaded, poolTx)
@@ -960,15 +961,15 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		if transactionsDefinition.OpensAccount(poolTx, lastBlock.GetHeader().Height) {
 			sender := poolTx.GetSenderAddress()
 			if opening[sender.ByteValue] {
-				return 0, 0, fmt.Errorf("transaction %x is a second opening of %s in block %d",
-					hash[:8], sender.GetHex(), block.GetHeader().Height)
+				return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x is a second opening of %s in block %d",
+					hash[:8], sender.GetHex(), block.GetHeader().Height))
 			}
 			opening[sender.ByteValue] = true
 		}
 		if keyID, ok := poolTx.RegisteredKeyID(lastBlock.GetHeader().Height); ok {
 			if registering[keyID.ByteValue] {
-				return 0, 0, fmt.Errorf("transaction %x registers key %s, which an earlier transaction of block %d registers",
-					hash[:8], keyID.GetHex(), block.GetHeader().Height)
+				return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x registers key %s, which an earlier transaction of block %d registers",
+					hash[:8], keyID.GetHex(), block.GetHeader().Height))
 			}
 			registering[keyID.ByteValue] = true
 		}
@@ -1010,12 +1011,12 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 
 		fee, feeErr := poolTx.CalcFee()
 		if feeErr != nil {
-			return 0, 0, feeErr
+			return 0, 0, refusedTx(hash, false, feeErr)
 		}
 		totalFee += fee
 		totalGas, err = addBlockGas(totalGas, poolTx.GasUsage, block.GetHeader().Height, poolTx.Hash)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, refusedTx(hash, false, err)
 		}
 		amount := poolTx.TxData.Amount
 		address := poolTx.GetSenderAddress()
@@ -1033,10 +1034,10 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		recipientAddress := poolTx.TxData.Recipient
 		if target, isCancellation := poolTx.CancellationTarget(); isCancellation {
 			if _, err := validateEscrowCancellation(poolTx, block.GetHeader().Height); err != nil {
-				return 0, 0, fmt.Errorf("invalid escrow cancellation: %w", err)
+				return 0, 0, refusedTx(hash, false, fmt.Errorf("invalid escrow cancellation: %w", err))
 			}
 			if cancelled[target] {
-				return 0, 0, fmt.Errorf("invalid escrow cancellation: escrow transaction %x already cancelled in this block", target.GetBytes()[:8])
+				return 0, 0, refusedTx(hash, false, fmt.Errorf("invalid escrow cancellation: escrow transaction %x already cancelled in this block", target.GetBytes()[:8]))
 			}
 			cancelled[target] = true
 		}
@@ -1044,13 +1045,13 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		// multisig account, so accepting one would charge the fee for a
 		// transaction that provably does nothing.
 		if err := ValidateContractDeployment(poolTx); err != nil {
-			return 0, 0, err
+			return 0, 0, refusedTx(hash, true, err)
 		}
 		var n int
 		if poolTx.GetLockedAmount() > 0 {
 			n, err = account.IntDelegatedAccountFromAddress(poolTx.TxData.DelegatedAccountForLocking)
 			if n <= 0 || n >= 256 || err != nil {
-				return 0, 0, fmt.Errorf("DelegatedAccountForLocking must be a delegated account less than 256: CheckBlockTransfers")
+				return 0, 0, refusedTx(hash, true, fmt.Errorf("DelegatedAccountForLocking must be a delegated account less than 256: CheckBlockTransfers"))
 			}
 		} else {
 			n, err = account.IntDelegatedAccountFromAddress(recipientAddress)
@@ -1098,7 +1099,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				continue
 			}
 			if !lockCounts.reserve(poolTx, block.GetHeader().Height) {
-				return 0, 0, fmt.Errorf("active stake lock limit on position")
+				return 0, 0, refusedTx(hash, false, fmt.Errorf("active stake lock limit on position"))
 			}
 			if isStaking {
 				after, ok := common.AddInt64Checked(staked, amount)
@@ -1163,7 +1164,9 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// single pass, so the next production attempt builds a clean block instead of
 	// re-selecting the same flood (stall incident 2026-09-08).
 	if badTxErr != nil {
-		return 0, 0, badTxErr
+		// Named for the producer (fix plan 01 C4): every transaction taken
+		// out above, so it leaves all of them out of its next selection.
+		return 0, 0, &TxRefusal{Hashes: append(slices.Clone(*bad), *dropProvisional...), Err: badTxErr}
 	}
 	// The block mints what its attestation settlement says - the producer's
 	// share plus the counting attestations' pay (stage 3E section 1.4); the

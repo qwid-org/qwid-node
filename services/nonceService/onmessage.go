@@ -647,11 +647,16 @@ func firstNonce(nonces map[[2]byte]transactionsDefinition.Transaction) transacti
 	return transaction
 }
 
-// readCandidate uses the next block's height for all admission windows.
+// readCandidate uses the next block's height for all admission windows. A
+// transaction the own check named lately is left out (excluded, fix plan 01
+// C4).
 func readCandidate(height int64, limit int) ([]transactionsDefinition.Transaction, error) {
 	raw := poolCandidates(transactionsPool.PoolsTx, limit)
 	available := raw[:0]
 	for _, tx := range raw {
+		if excluded(tx.Hash.GetBytes(), height) {
+			continue
+		}
 		_, included, err := transactionsPool.LookupIncludedTxHeight(tx.Hash.GetBytes())
 		if err != nil {
 			return nil, err
@@ -662,8 +667,16 @@ func readCandidate(height int64, limit int) ([]transactionsDefinition.Transactio
 		}
 		available = append(available, tx)
 	}
-	return blocks.AssembleCandidate(available, height), nil
+	txs := blocks.AssembleCandidate(available, height)
+	if candidateSeamForTest != nil {
+		txs = candidateSeamForTest(height, txs)
+	}
+	return txs, nil
 }
+
+// candidateSeamForTest, when set, changes the selection after the filter -
+// a test's stand-in for a transaction the filter keeps and the check refuses.
+var candidateSeamForTest func(height int64, txs []transactionsDefinition.Transaction) []transactionsDefinition.Transaction
 
 func producerTransactions(height int64, limit int) ([]transactionsDefinition.Transaction, error) {
 	initialSize := transactionsPool.PoolsTx.NumberOfTransactions()
@@ -683,15 +696,45 @@ func producerTransactions(height int64, limit int) ([]transactionsDefinition.Tra
 	return readCandidate(height, common.MaxTransactionInPool)
 }
 
+// produceCandidate builds this node's block at height on parent and
+// broadcasts it once CheckOwnCandidate accepts it (fix plan 01 C4/C5). A
+// candidate the check refuses by naming transactions (blocks.TxRefusal) is
+// built again without them: one re-selection always, more while the lookback
+// window leaves room, then one attempt without transactions; nothing is sent
+// unchecked.
+//
+// Timing (review F4). Every attempt is stamped with the earliest winning
+// second in [now - L, now], L = services.ProducerLookbackSeconds (5 s), so
+// the first candidate's second s is found by every attempt that starts before
+// s + L + 1 (the deadline; seconds are whole). An attempt without
+// transactions does the work of a transaction attempt but the transactions,
+// so the time the last transaction attempt took bounds it: a further
+// transaction attempt starts only while it and the empty one still fit before
+// the deadline (now + 2 x the last attempt's time), after the first
+// re-selection, which runs whatever the time, as it always did. An attempt
+// that runs past the window ends in ErrNoWinningSecond: no block, nothing
+// invalid sent. The loop ends: every failed transaction attempt leaves at
+// least one transaction out of the next selection (purged, blocked or
+// excluded), and after the first re-selection the deadline is fixed.
 func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Block, height int64) {
-	// First proposal, one fresh selection after validation prunes the pool,
-	// then a fully validated empty proposal if transactions still prevent it.
+	// Every nonce receive loop - one per peer connection, and the self loop
+	// - reaches here and they run in parallel (P01-6): one builds, the others
+	// return.
+	if !producing.TryLock() {
+		return
+	}
+	defer producing.Unlock()
+	if alreadyBroadcast(height, parent.BlockHash) {
+		return
+	}
 	create := services.CreateBlockFromNonceMessage
-	bareRebuilt := false
-	for attempt := 0; attempt < 3; attempt++ {
+	bareRebuilt, reselected, empty := false, false, false
+	var deadline time.Time
+	for {
+		started := time.Now()
 		var txs []transactionsDefinition.Transaction
 		var err error
-		if attempt < 2 {
+		if !empty {
 			txs, err = producerTransactions(height, int(common.MaxTransactionsPerBlock))
 			if err != nil {
 				noteNonceLocalFault(err)
@@ -717,34 +760,174 @@ func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Bl
 			}
 			return
 		}
+		if deadline.IsZero() {
+			deadline = time.Unix(bl.GetBlockTimeStamp()+services.ProducerLookbackSeconds+1, 0)
+		}
 		err = services.CheckOwnCandidate(bl, parent, tree, settlement)
 		tree.Destroy()
 		if err == nil {
 			services.BroadcastBlock(bl)
+			recordBroadcast(height, parent.BlockHash, bl.BlockHash)
 			return
 		}
+		// First: a local fault wraps ErrLocalStorage and may also carry a
+		// TxRefusal (review F5).
 		if errors.Is(err, blocks.ErrLocalStorage) {
 			noteNonceLocalFault(err)
 			return
 		}
 		logger.GetLogger().Println("new block is not valid:", err)
-		if errors.Is(err, services.ErrCandidateBody) && attempt < 2 {
+		if errors.Is(err, services.ErrCandidateBody) {
 			// An embedded item our selection kept and the validators'
-			// check refuses (fix plan 01 F7): rebuild once without oracle
-			// proofs and attestations - checked like any candidate - rather
-			// than lose the slot. The rebuild uses no transaction attempt.
+			// check refuses (review F7): rebuild once without oracle proofs
+			// and attestations - checked like any candidate - rather than
+			// lose the slot.
 			if bareRebuilt {
 				return
 			}
 			bareRebuilt = true
 			create = services.CreateBareBlockFromNonceMessage
-			attempt--
 			continue
 		}
-		if len(txs) == 0 || !errors.Is(err, services.ErrCandidateTransfers) {
+		var refusal *blocks.TxRefusal
+		if empty || !errors.Is(err, services.ErrCandidateTransfers) || !errors.As(err, &refusal) {
+			// Stale, or a refusal naming nothing (the supply line - our own
+			// settlement): no block this round.
 			return
 		}
+		settleRefusal(refusal, txs, height)
+		if !reselected || time.Now().Add(2*time.Since(started)).Before(deadline) {
+			reselected = true
+			continue
+		}
+		empty = true
 	}
+}
+
+// Production state (fix plan 01 C4), node-local and in memory.
+var (
+	// producing: one candidate is built at a time (P01-6).
+	producing sync.Mutex
+
+	// lastBroadcast is the block this node last broadcast (review F2):
+	// produceCandidate builds nothing more on its parent at its height
+	// until the block fails application (forgetBroadcast) or broadcastLapse
+	// passes - our block comes back on the self-nonce link and is applied,
+	// moving the tip, within moments, and liveAdoption leaves a block stamped
+	// more than MaxBlockForwardInTime ago to sync.
+	lastBroadcastMu sync.Mutex
+	lastBroadcast   struct {
+		height        int64
+		parent, block common.Hash
+		at            time.Time
+	}
+	// A variable only so a test can shorten it.
+	broadcastLapse = time.Duration(common.MaxBlockForwardInTime) * time.Second
+)
+
+func alreadyBroadcast(height int64, parent common.Hash) bool {
+	lastBroadcastMu.Lock()
+	defer lastBroadcastMu.Unlock()
+	return lastBroadcast.height == height && lastBroadcast.parent == parent && time.Since(lastBroadcast.at) < broadcastLapse
+}
+
+func recordBroadcast(height int64, parent, block common.Hash) {
+	lastBroadcastMu.Lock()
+	defer lastBroadcastMu.Unlock()
+	lastBroadcast.height, lastBroadcast.parent, lastBroadcast.block, lastBroadcast.at = height, parent, block, time.Now()
+}
+
+// forgetBroadcast: a live block on parent failed application and the state
+// was reset to parent (applyLiveBlock). If it was ours, the next trigger
+// builds again at that height - without the transaction that broke it,
+// which application blocked (removeFailedTransaction); a lone validator
+// would otherwise wait broadcastLapse at every such height.
+func forgetBroadcast(parent common.Hash) {
+	lastBroadcastMu.Lock()
+	defer lastBroadcastMu.Unlock()
+	if lastBroadcast.parent == parent {
+		lastBroadcast.height = 0
+	}
+}
+
+const (
+	// exclusionHeights: a transaction the own check named and did not find
+	// invalid on its own is left out of the selection at this height and the
+	// next two (review F5): an in-block conflict (a second opening of an
+	// identity, a key registered twice, a lock past its position's limit) is
+	// usually gone once its partner landed, and a transaction the check took
+	// out of the pools may come back by gossip before then. A recovery reveal
+	// is left out of this height only.
+	exclusionHeights = 3
+	// maxExclusions: one refusal names at most a block's transactions.
+	maxExclusions = 4 * int(common.MaxTransactionsPerBlock)
+)
+
+// exclusions maps a hash the own check named to the last height it is left
+// out at; entries stay as the memory of refusals that recur.
+var exclusions = struct {
+	sync.Mutex
+	until map[string]int64
+}{until: map[string]int64{}}
+
+// excluded reports whether hash is left out of the selection at height; an
+// exclusion reaching further than exclusionHeights above it (a rewind lowered
+// the tip) has lapsed.
+func excluded(hash []byte, height int64) bool {
+	exclusions.Lock()
+	defer exclusions.Unlock()
+	until, ok := exclusions.until[string(hash)]
+	return ok && until >= height && until-height < exclusionHeights
+}
+
+// settleRefusal acts on the transactions refusal names in the candidate txs
+// at height: one invalid on its own is blocked, as a transaction that breaks
+// our own block is (removeFailedTransaction); every one is left out of the
+// next selections. A recovery reveal is never blocked and is left out of
+// this height only: nobody else can make the check name the owner's reveal,
+// and the reveal lane must try it again at the next height.
+func settleRefusal(refusal *blocks.TxRefusal, txs []transactionsDefinition.Transaction, height int64) {
+	reveals := map[string]bool{}
+	for i := range txs {
+		if txs[i].IsRecoveryReveal() {
+			reveals[string(txs[i].Hash.GetBytes())] = true
+		}
+	}
+	exclusions.Lock()
+	defer exclusions.Unlock()
+	if len(exclusions.until)+len(refusal.Hashes) > maxExclusions {
+		// ponytail: forgets every exclusion and refusal memory at once; a
+		// named transaction may then cost one more attempt.
+		clear(exclusions.until)
+	}
+	for _, hash := range refusal.Hashes {
+		heights := int64(exclusionHeights)
+		if reveals[string(hash)] {
+			heights = 1
+		} else if refusal.Alone {
+			transactionsPool.RemoveBlockBreakingTransactionByHash(hash, height)
+		}
+		if until, ok := exclusions.until[string(hash)]; ok && until < height {
+			noteRecurringRefusal(hash, refusal.Err)
+		}
+		exclusions.until[string(hash)] = height + heights - 1
+	}
+}
+
+// lastRecurringRefusalLog is when noteRecurringRefusal last logged (unix
+// nanoseconds).
+var lastRecurringRefusalLog atomic.Int64
+
+// noteRecurringRefusal logs, at most once a minute, a transaction the own
+// check refuses again at a later height: the producer's selection and the
+// block check disagree on a rule nobody knows of yet.
+func noteRecurringRefusal(hash []byte, why error) {
+	now := time.Now().UnixNano()
+	last := lastRecurringRefusalLog.Load()
+	if now-last < int64(time.Minute) || !lastRecurringRefusalLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.GetLogger().Printf("WARNING: the own block check refused transaction %x again at a later height (%v): the producer's selection and the block check disagree", hash[:min(8, len(hash))], why)
 }
 
 // poolCandidates is what the producer reads from pool p: the best-paying
@@ -816,6 +999,7 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		// reset after a state change stops the node (AUD5-3A-4).
 		logger.GetLogger().Println("check transfer transactions in block fails", err)
 		resetToParent(lastBlock.GetHeader().Height, err)
+		forgetBroadcast(lastBlock.BlockHash)
 		return false
 	}
 	// The production commit of a live block (shared with the wired test
@@ -826,6 +1010,7 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		logger.GetLogger().Println("cannot store block")
 		// The block was applied: always a state change.
 		resetToParent(lastBlock.GetHeader().Height, fmt.Errorf("committing the block: %w", err))
+		forgetBroadcast(lastBlock.BlockHash)
 		return false
 	}
 	common.SetHeight(h + 1)

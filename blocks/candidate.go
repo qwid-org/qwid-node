@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -78,4 +79,28 @@ func CheckCandidate(bl, lastBlock Block, tree *transactionsPool.MerkleTree, s At
 		return fmt.Errorf("%w: application settles %+v, the candidate was built with %+v", ErrCandidateStale, bound, s)
 	}
 	return nil
+}
+
+// TxRefusal is a refusal of CheckBlockTransfers that names its transactions
+// (fix plan 01 C4): Error and Unwrap are Err's, so the text every caller logs
+// and its errors.Is/As (ErrLocalStorage, *TxSignatureError) are unchanged.
+// Alone marks a transaction invalid on its own - a deployment from a policy
+// account, a lock into no delegated account -, which the producer blocks;
+// every other named transaction is refused beside the rest of the block (a
+// second opening of an identity, a key registered twice, a lock past the
+// position's limit) or was already taken out of the pools (the bad ones,
+// checkBlockTransfers), and the producer only leaves it out for a few
+// heights. Nothing here changes which blocks are valid.
+type TxRefusal struct {
+	Hashes [][]byte
+	Err    error
+	Alone  bool
+}
+
+func (r *TxRefusal) Error() string { return r.Err.Error() }
+func (r *TxRefusal) Unwrap() error { return r.Err }
+
+// refusedTx is err naming the transaction hash.
+func refusedTx(hash []byte, alone bool, err error) error {
+	return &TxRefusal{Hashes: [][]byte{bytes.Clone(hash)}, Err: err, Alone: alone}
 }
