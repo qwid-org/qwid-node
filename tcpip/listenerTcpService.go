@@ -199,11 +199,17 @@ func closeAndRemovePeerTopicLocked(topic [2]byte, ip [4]byte) [][]byte {
 	return deletedIP
 }
 
+// listenerFatal stops the node when a topic's port cannot be bound; a
+// variable so a test can catch it.
+var listenerFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
+
 func StartNewListener(topic [2]byte) {
 
-	conn, err := Listen([4]byte{0, 0, 0, 0}, portOf(topic))
+	port := portOf(topic)
+	conn, err := Listen([4]byte{0, 0, 0, 0}, port)
 	if err != nil {
-		panic(err)
+		listenerFatal(fmt.Sprintf("FATAL: cannot listen on TCP port %d (topic %c%c): %v - is another node running, or is the port taken?", port, topic[0], topic[1], err))
+		return
 	}
 	defer conn.Close()
 	defer closeTopicConnections(topic)
