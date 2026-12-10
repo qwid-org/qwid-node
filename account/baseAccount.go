@@ -40,7 +40,7 @@ type Account struct {
 	SparePendingCommit [common.AddressLength]byte `json:"sparePendingCommit,omitempty"`
 	// Bind epoch of the recovery commitment (KEYS-12): the commitment and the
 	// height of the first bind whose tag opened it while it was effective
-	// (NoteRecoveryEpoch). A commitment reveal counts only with a bind made
+	// (ApplyRecoveryBind). A commitment reveal counts only with a bind made
 	// in the epoch's first common.RecoveryBindWindowBlocks blocks
 	// (InRecoveryEpoch). Both zero while no epoch ran; a reveal clears them.
 	RecoveryEpochCommit [common.AddressLength]byte `json:"recoveryEpochCommit,omitempty"`

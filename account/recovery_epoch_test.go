@@ -74,17 +74,17 @@ func TestRecoveryEpochRules(t *testing.T) {
 	// A tag that opens nothing of the identity's writes nothing.
 	other, _ := epochTag(2)
 	before, records := WritesForTest(), NativeRecordsForTest()
-	if err := NoteRecoveryEpoch(id, other, 100); err != nil {
+	if err := noteRecoveryEpoch(id, other, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := NoteRecoveryEpoch(c(0x42), tag, 100); err != nil { // no such account
+	if err := noteRecoveryEpoch(c(0x42), tag, 100); err != nil { // no such account
 		t.Fatal(err)
 	}
 	if WritesForTest() != before || !bytes.Equal(NativeRecordsForTest(), records) {
 		t.Fatal("a bind that starts no epoch wrote to the state")
 	}
 
-	if err := NoteRecoveryEpoch(id, tag, 100); err != nil {
+	if err := noteRecoveryEpoch(id, tag, 100); err != nil {
 		t.Fatal(err)
 	}
 	a := GetAccount(id, 100)
@@ -95,7 +95,7 @@ func TestRecoveryEpochRules(t *testing.T) {
 	// binds start none and write nothing.
 	before = WritesForTest()
 	for _, h := range []int64{101, 100 + W, 100 + W + X - 1} {
-		if err := NoteRecoveryEpoch(id, tag, h); err != nil {
+		if err := noteRecoveryEpoch(id, tag, h); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -106,7 +106,7 @@ func TestRecoveryEpochRules(t *testing.T) {
 		a.InRecoveryEpoch(commit, 99) || a.InRecoveryEpoch(commit, 100+W) || a.InRecoveryEpoch(other2(t), 100) {
 		t.Fatal("window is not [epoch, epoch+W) of its own commitment")
 	}
-	if err := NoteRecoveryEpoch(id, tag, 100+W+X); err != nil {
+	if err := noteRecoveryEpoch(id, tag, 100+W+X); err != nil {
 		t.Fatal(err)
 	}
 	if a := GetAccount(id, 0); a.RecoveryEpochHeight != 100+W+X {
@@ -118,13 +118,13 @@ func TestRecoveryEpochRules(t *testing.T) {
 	if err := SetAccountCommitments(id, z(), commit3, 1000, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := NoteRecoveryEpoch(id, tag3, 1000+D-1); err != nil {
+	if err := noteRecoveryEpoch(id, tag3, 1000+D-1); err != nil {
 		t.Fatal(err)
 	}
 	if a := GetAccount(id, 0); a.RecoveryEpochCommit == commit3 {
 		t.Fatal("a pending commitment started an epoch")
 	}
-	if err := NoteRecoveryEpoch(id, tag3, 1000+D); err != nil {
+	if err := noteRecoveryEpoch(id, tag3, 1000+D); err != nil {
 		t.Fatal(err)
 	}
 	if a := GetAccount(id, 0); a.RecoveryEpochCommit != commit3 || a.RecoveryEpochHeight != 1000+D {

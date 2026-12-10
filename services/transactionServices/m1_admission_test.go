@@ -245,9 +245,8 @@ func TestM1RecoveryRevealIsAdmitted(t *testing.T) {
 	payload, _ := common.RecoveryPayload(owner.addr, newKey.addr, next, secret)
 	bindKey := common.RecoveryBindKey(owner.addr, tag, payload)
 	bindHeight := common.GetHeight() + 1 - common.RecoveryBindDelayBlocks
-	account.AddRecoveryBind(bindKey, account.RecoveryBind{Identity: owner.addr.ByteValue, Payload: payload, Height: bindHeight})
 	// As bind apply: the bind starts its commitment's epoch (KEYS-12).
-	if err := account.NoteRecoveryEpoch(owner.addr.ByteValue, tag, bindHeight); err != nil {
+	if _, err := account.ApplyRecoveryBind(owner.addr, tag, payload, bindHeight); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

@@ -10,6 +10,7 @@ package blocks
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -47,6 +48,15 @@ func mustOutsideEpoch(t *testing.T, err error, what string) {
 	t.Helper()
 	if !errors.Is(err, transactionsDefinition.ErrRevealBindOutsideEpoch) || !transactionsDefinition.RevealCanNeverApply(err) {
 		t.Fatalf("%s: %v, want a never-apply ErrRevealBindOutsideEpoch", what, err)
+	}
+}
+
+// mustFindNoBind: a bind of the effective commitment in its epoch's tail is
+// not stored (review F1), so a reveal of its payload finds no bind.
+func mustFindNoBind(t *testing.T, err error, what string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "no recovery bind") {
+		t.Fatalf("%s: %v, want no recovery bind", what, err)
 	}
 }
 
@@ -97,8 +107,8 @@ func (f recoveryFixture) fixtureBindTx(t *testing.T, payer stageBKey, secret []b
 }
 
 // The copier binds with S read from the owner's reveal: its bind is D blocks
-// after the owner's, past the window. Its matured reveal is refused by Verify,
-// by RevealBindHeight (never-apply) and by the block check; the owner's is not.
+// after the owner's, in the epoch's tail, and is not stored. Its reveal finds
+// no bind and the block check refuses it; the owner's is not refused.
 func TestCopierBindOutsideEpochRefused(t *testing.T) {
 	defer account.TakeWriterForTest()()
 
@@ -107,10 +117,12 @@ func TestCopierBindOutsideEpochRefused(t *testing.T) {
 	o := tip + 1 - 2*epochD
 	f.bindAt(t, f.secret, f.newKey.addr, o)
 	copier := freshPrimaryKey(t)
-	f.bindAt(t, f.secret, copier.addr, o+epochD)
+	if f.bindAt(t, f.secret, copier.addr, o+epochD) {
+		t.Fatal("the copier's bind in the epoch's tail was stored")
+	}
 
 	theft := f.reveal(t, f.secret, copier, copier)
-	mustOutsideEpoch(t, revealVerdict(t, theft), "the copier's reveal")
+	mustFindNoBind(t, revealVerdict(t, theft), "the copier's reveal")
 	freshMainPool(t)
 	last := parentAt(t, tip)
 	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, theft)...), last, nil, true, NoAttestationSettlement(last)); err == nil {
@@ -121,7 +133,8 @@ func TestCopierBindOutsideEpochRefused(t *testing.T) {
 	}
 }
 
-// The window is [e, e+W): a bind at e+W-1 counts, one at e+W does not.
+// The window is [e, e+W): a bind at e+W-1 counts; one at e+W lies in the
+// epoch's tail and is not stored.
 func TestWindowBoundary(t *testing.T) {
 	defer account.TakeWriterForTest()()
 
@@ -130,14 +143,16 @@ func TestWindowBoundary(t *testing.T) {
 	f.bindAt(t, f.secret, f.newKey.addr, e)
 	last, past := freshPrimaryKey(t), freshPrimaryKey(t)
 	f.bindAt(t, f.secret, last.addr, e+epochW-1)
-	f.bindAt(t, f.secret, past.addr, e+epochW)
+	if f.bindAt(t, f.secret, past.addr, e+epochW) {
+		t.Fatal("a bind at e+W was stored")
+	}
 	if c, h := epochOf(f.owner.addr); c != commitOf(t, f.secret).ByteValue || h != e {
 		t.Fatalf("epoch (%x, %d), want the first bind's height %d", c, h, e)
 	}
 	if err := revealVerdict(t, f.reveal(t, f.secret, last, last)); err != nil {
 		t.Fatalf("a bind at e+W-1 = e+%d was refused: %v", epochW-1, err)
 	}
-	mustOutsideEpoch(t, revealVerdict(t, f.reveal(t, f.secret, past, past)), "a bind at e+W")
+	mustFindNoBind(t, revealVerdict(t, f.reveal(t, f.secret, past, past)), "a bind at e+W")
 }
 
 // Review F7 (b), the exact boundary. The owner's reveal is public from the
@@ -165,9 +180,11 @@ func TestCopierBindOnForkOutsideWindow(t *testing.T) {
 	}
 	first := public - common.MaxForkRewindDepth + 1 // the fork's first block
 	copier := freshPrimaryKey(t)
-	f.bindAt(t, f.secret, copier.addr, first)
+	if f.bindAt(t, f.secret, copier.addr, first) {
+		t.Fatal("the copier's bind on the fork, past the window, was stored")
+	}
 	atTip(t, first+epochD-1)
-	mustOutsideEpoch(t, revealVerdict(t, f.reveal(t, f.secret, copier, copier)), "the copier's reveal on the fork")
+	mustFindNoBind(t, revealVerdict(t, f.reveal(t, f.secret, copier, copier)), "the copier's reveal on the fork")
 	if first != o+epochW+1 {
 		t.Fatalf("first height on the fork %d = e+%d, want e+W+1 (one block of margin)", first, first-o)
 	}
@@ -202,7 +219,8 @@ func TestFrontRunBindKeepsOwnerInWindow(t *testing.T) {
 }
 
 // The epoch outlives every bind of its window: a bind at e+W-1 is usable up
-// to e+W-1+X, and only a bind at e+W+X or later starts the next epoch.
+// to e+W-1+X, a bind in the tail before e+W+X is not stored, and only a bind
+// at e+W+X or later starts the next epoch.
 func TestEpochEndsAfterBindExpiry(t *testing.T) {
 	defer account.TakeWriterForTest()()
 
@@ -216,7 +234,9 @@ func TestEpochEndsAfterBindExpiry(t *testing.T) {
 		t.Fatalf("the window's last bind at its expiry: %v", err)
 	}
 	again := freshPrimaryKey(t)
-	f.bindAt(t, f.secret, again.addr, e+epochW+epochX-1)
+	if f.bindAt(t, f.secret, again.addr, e+epochW+epochX-1) {
+		t.Fatal("a bind in the epoch's tail was stored")
+	}
 	if _, h := epochOf(f.owner.addr); h != e {
 		t.Fatalf("a bind before the epoch's end restarted it at %d", h)
 	}
@@ -229,7 +249,7 @@ func TestEpochEndsAfterBindExpiry(t *testing.T) {
 	if err := revealVerdict(t, f.reveal(t, f.secret, next, next)); err != nil {
 		t.Fatalf("a bind of the new epoch: %v", err)
 	}
-	mustOutsideEpoch(t, revealVerdict(t, f.reveal(t, f.secret, again, again)), "a bind made in the old epoch past its window")
+	mustFindNoBind(t, revealVerdict(t, f.reveal(t, f.secret, again, again)), "a bind made in the old epoch past its window")
 }
 
 // A bind whose tag opens nothing of the identity - not the effective
@@ -263,11 +283,8 @@ func TestAddressRevealBindsUnchanged(t *testing.T) {
 
 	o := newAddressOpening(t)
 	other := secondaryKey(t)
-	tag, _ := common.RecoveryTag(o.old.pub)
-	o.bind(t, o.old.pub, other.addr, epochD+epochW+500)
-	o.bind(t, o.old.pub, o.newKey.addr, epochD)
-	if err := account.NoteRecoveryEpoch(o.id.ByteValue, tag, common.GetHeight()+1-epochD); err != nil {
-		t.Fatal(err)
+	if !o.bind(t, o.old.pub, other.addr, epochD+epochW+500) || !o.bind(t, o.old.pub, o.newKey.addr, epochD) {
+		t.Fatal("an address reveal's bind was not stored")
 	}
 	if c, h := epochOf(o.id); c != ([common.AddressLength]byte{}) || h != 0 {
 		t.Fatalf("an address reveal's bind started an epoch (%x, %d)", c, h)
@@ -473,9 +490,8 @@ func TestEpochOnApplyMatchesCheck(t *testing.T) {
 		if got := account.GetAccount(f.owner.addr.ByteValue, matured).EffectiveRecoveryCommit(matured); got != commitOf(t, f.secret).ByteValue {
 			t.Fatal("setup: the break did not void the pending commitment")
 		}
-		tag2, _ := common.RecoveryTag(s2)
-		if err := account.NoteRecoveryEpoch(f.owner.addr.ByteValue, tag2, matured); err != nil {
-			t.Fatal(err)
+		if !f.bindAt(t, s2, freshPrimaryKey(t).addr, matured) {
+			t.Fatal("setup: a bind of the voided commitment was not stored")
 		}
 		if c, _ := epochOf(f.owner.addr); c == commitOf(t, s2).ByteValue {
 			t.Fatal("a voided commitment started an epoch")
@@ -624,7 +640,7 @@ func TestRewindAcrossRecoveryEpoch(t *testing.T) {
 		t.Fatalf("the copier's bind moved the epoch to %d", h)
 	}
 	atTip(t, fork+epochD)
-	mustOutsideEpoch(t, revealVerdict(t, f.reveal(t, f.secret, copier, copier)), "the copier's reveal on the adopted branch")
+	mustFindNoBind(t, revealVerdict(t, f.reveal(t, f.secret, copier, copier)), "the copier's reveal on the adopted branch")
 
 	// Across the epoch's start, then the removed blocks applied again.
 	if err := RewindState(o - 1); err != nil {

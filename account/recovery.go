@@ -142,11 +142,43 @@ func (a Account) InRecoveryEpoch(c [common.AddressLength]byte, bindHeight int64)
 		bindHeight < a.RecoveryEpochHeight+common.RecoveryBindWindowBlocks
 }
 
-// NoteRecoveryEpoch is a bind's effect on its identity, judged on the state
-// the block has built so far: a bind whose tag opens the identity's effective
-// commitment, with no epoch of it running, starts one at height. Any other
-// bind writes nothing to the account. It refuses no bind.
-func NoteRecoveryEpoch(identity [common.AddressLength]byte, tag [32]byte, height int64) error {
+// inRecoveryEpochTail reports whether a bind applied at height whose tag
+// opens c lies in the tail of c's running epoch: c is the effective
+// commitment, past the epoch's window and before a new epoch can start.
+func (a Account) inRecoveryEpochTail(c [common.AddressLength]byte, height int64) bool {
+	e := a.RecoveryEpochHeight + common.RecoveryBindWindowBlocks
+	return c != zeroCommit && c == a.EffectiveRecoveryCommit(height) && a.RecoveryEpochCommit == c &&
+		e <= height && height < e+common.RecoveryBindExpiryBlocks
+}
+
+// ApplyRecoveryBind is a bind's effect at height (KEYS-12), judged on the
+// state the block has built so far. It refuses no bind - the caller takes the
+// fee either way - and reports whether the bind was stored:
+//   - a bind whose tag opens the identity's effective commitment, in the tail
+//     of that commitment's running epoch, is not stored: no reveal could ever
+//     use it (past this window, below the next epoch's start), and a stored
+//     copy would turn the owner's later bind of the same payload into a repeat
+//     outside every window (review F1);
+//   - otherwise the first bind per (identity, tag, payload) is stored
+//     (AddRecoveryBind), and only a stored bind may start the commitment's
+//     epoch - a repeat starts nothing (review F2).
+func ApplyRecoveryBind(identity common.Address, tag, payload [32]byte, height int64) (bool, error) {
+	AssertWriterRole()
+	c := common.RecoveryCommitmentOfTag(tag).ByteValue
+	if GetAccount(identity.ByteValue, height).inRecoveryEpochTail(c, height) {
+		return false, nil
+	}
+	if !AddRecoveryBind(common.RecoveryBindKey(identity, tag, payload),
+		RecoveryBind{Identity: identity.ByteValue, Payload: payload, Height: height}) {
+		return false, nil
+	}
+	return true, noteRecoveryEpoch(identity.ByteValue, tag, height)
+}
+
+// noteRecoveryEpoch is a stored bind's effect on its identity: a bind whose
+// tag opens the identity's effective commitment, with no epoch of it running,
+// starts one at height. Any other bind writes nothing to the account.
+func noteRecoveryEpoch(identity [common.AddressLength]byte, tag [32]byte, height int64) error {
 	AssertWriterRole()
 	c := common.RecoveryCommitmentOfTag(tag).ByteValue
 	if !GetAccount(identity, height).recoveryEpochStarts(c, height) {

@@ -52,12 +52,9 @@ func planReveal(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan) transaction
 		t.Fatal("the plan's bind key is not where its bind is stored")
 	}
 	h := common.GetHeight() + 1 - common.RecoveryBindDelayBlocks
-	if !account.AddRecoveryBind(p.BindKey, account.RecoveryBind{Identity: identity.ByteValue, Payload: payload, Height: h}) {
-		t.Fatal("setup: the bind was not stored")
-	}
 	// As bind apply: a commitment bind starts its epoch (KEYS-12).
-	if err := account.NoteRecoveryEpoch(identity.ByteValue, tag, h); err != nil {
-		t.Fatal(err)
+	if ok, err := account.ApplyRecoveryBind(identity, tag, payload, h); !ok || err != nil {
+		t.Fatalf("setup: the bind was not stored (%v)", err)
 	}
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: w.MainAddress,
