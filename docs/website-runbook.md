@@ -15,13 +15,19 @@ Operating the multi-user public wallet website. Environment variables are listed
   ("Refusing to start: wallet N is the node's own wallet ..." / "... an operator of delegated account
   D ..."). A node that does not answer both also stops the start. The paying wallet stays in the node's
   wallet directory (`~/.qwid/wallet/<n>/`): the node verifies the website's signed requests against its
-  local wallet files.
+  local wallet files. The website first sends a request naming its wallet's address, which makes a node
+  that listed its wallets before this one was made list them again; if the start still stops with
+  `the node did not answer which wallet it runs (WALL: "Invalid signature")` while the node runs,
+  restart the node (wallet made after it started).
 - Welcome payments are signed at gas price `WELCOME_GAS_PRICE` (empty: 10; a whole number from 1
   to 100000, anything else stops the start). Raise it when the node's pool is full of transactions
   paying more: the paying wallet must then hold the welcome amount plus that larger fee.
 - The website listens on 127.0.0.1 and expects a TLS reverse proxy in front (`TRUST_PROXY=true`
-  there). To serve the network directly set `BIND_ADDRESS=0.0.0.0` and `WEBSITE_PUBLIC_URL`
-  (start-up warns when the bind is not loopback and the URL is unset).
+  there). Set `WEBSITE_PUBLIC_URL` to the site's public https URL, or have the proxy set
+  `X-Forwarded-Proto` and pass the public Host (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`
+  and `proxy_set_header Host $host;`): without either, every form POST (login, registration, sends)
+  is refused as cross-origin. To serve the network directly set `BIND_ADDRESS=0.0.0.0` and
+  `WEBSITE_PUBLIC_URL`. Start-up warns whenever `WEBSITE_PUBLIC_URL` is unset.
 
 ## Files
 
@@ -41,17 +47,23 @@ cannot open them and holds no recovery phrase for them.
 ## Trusted-device cookies (`device_key`)
 
 A browser that logged in to an account successfully gets the `qwid_device` cookie (180 days, HttpOnly,
-SameSite=Strict). It is an HMAC of the account and the issue time under the 32 random bytes in
+SameSite=Strict). It is an HMAC of the account, the account's generation (its creation time) and the
+issue time under the 32 random bytes in
 `~/.qwid/website/device_key`, which the website makes at its first start (mode 0600). A login carrying
 a valid cookie for its account skips the per-source login limiter and the account-wide failure ceiling
-(50 failures per 15 minutes, which strangers can fill with wrong passwords) and has its own lockout of 5
-failures per 15 minutes per account and cookie.
+(50 failures per 15 minutes, which strangers can fill with wrong passwords) and has its own bounds: 5
+failures per 15 minutes per account and cookie, and 10 login attempts per cookie, 20 per account and 60
+per source address (IPv6: per /64, 240 per /48) in that window, successful ones included (each is
+charged before the password is checked).
 
 - **Revoke every cookie** (key leaked, server copied, or as routine): stop the website, delete
   `device_key`, start it. A new key is made; every browser falls back to the untrusted limits until
   its next successful login.
 - A `device_key` that is not exactly 32 bytes stops the start with a message saying to delete it.
-- There is no per-account revocation: a password change does not revoke the account's cookies.
+- There is no per-account revocation: a password change does not revoke the account's cookies. A
+  released unconfirmed sign-up's cookies are void for the account registered after it under the same
+  address (another generation). Cookies issued before this rule (version 1) are void: each browser
+  falls back to the untrusted limits until its next successful login.
   A cookie only relaxes rate limits; it is no credential - every login still needs the password.
 
 ## Recovering a website account

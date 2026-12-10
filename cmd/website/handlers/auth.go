@@ -139,7 +139,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	if name, held := Users.EmailHolder(email); held != nil && unconfirmedSignup(held) {
 		msg := "This address has an earlier sign-up that was never confirmed. We sent a link to " + email +
 			": open it to discard that sign-up, then register again."
-		if err := sendReleaseMail(name, held.Email, held.CreatedAt); err != nil {
+		if err := sendReleaseMail(name, held.Email, held.CreatedAt, email); err != nil {
 			logger.GetLogger().Println("register: release mail for", name, "not sent:", err)
 			msg = "This address has an earlier sign-up that was never confirmed, and the mail that releases it " +
 				"could not be sent now. Try again later."
@@ -293,13 +293,14 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	// WEB-01: a browser that logged in to this account before skips the
 	// per-source limiter and the account-wide ceiling, and has its own
-	// lockout; every other source keeps both (WH-M11/S7-04): a source that
-	// hit the failed-attempt limit for this account, or the account's
-	// overall ceiling, is refused.
+	// bounds, charged here before credLock and the KDF (takeTrustedAttempt);
+	// every other source keeps both (WH-M11/S7-04): a source that hit the
+	// failed-attempt limit for this account, or the account's overall
+	// ceiling, is refused.
 	const lockedMsg = "Account temporarily locked due to failed login attempts. Try again later."
 	deviceLock, trusted := trustedDevice(r, loginName)
 	if trusted {
-		if refuseLimited(w, deviceLockout.lockout(deviceLock, maxFailedLogins), lockedMsg) {
+		if refuseLimited(w, takeTrustedAttempt(deviceLock, loginName, ip), "Too many login attempts. Try again later.") {
 			return
 		}
 	} else {
@@ -311,9 +312,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	recordFailure := func() {
-		if trusted {
-			deviceLockout.recordFailure(deviceLock)
-		} else {
+		if !trusted { // a trusted attempt was counted as a failure in advance
 			recordLoginFailure(loginName, ip)
 		}
 	}
@@ -348,6 +347,9 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		// trusted device may take the reserved one (WEB-04).
 		if releaseKDF = acquireKDF(r.Context(), trusted); releaseKDF == nil {
 			unlock()
+			if trusted { // not judged: no failure
+				deviceLockout.refund(deviceLock)
+			}
 			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 			return
 		}
@@ -387,7 +389,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		// nothing can be sent (every sending handler needs the wallet).
 		if matchedID == loginName {
 			clearFailures()
-			setDeviceCookie(w, loginName)
+			setDeviceCookie(w, loginName, entry.CreatedAt)
 		}
 		Sessions.DeleteByUsername(req.Username)
 		token, terr := Sessions.Create(req.Username, nil)
@@ -427,7 +429,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	// owner: it must not reset the owner's failure counters (AUD-M5).
 	if matchedID == loginName {
 		clearFailures()
-		setDeviceCookie(w, loginName)
+		setDeviceCookie(w, loginName, entry.CreatedAt)
 	}
 
 	// Settle an interrupted rotation by the password that opened the wallet:

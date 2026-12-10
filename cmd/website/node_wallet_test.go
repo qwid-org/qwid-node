@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -51,6 +52,9 @@ func TestRefuseNodeWallet(t *testing.T) {
 			case "VALS":
 				return []byte(c.vals)
 			}
+			if bytes.Equal(line, append([]byte("ACCT"), site.MainAddress.GetBytes()...)) {
+				return []byte("{}") // WEB-5: the named request first, its reply unused
+			}
 			t.Fatalf("%s: unexpected request %q", c.name, line)
 			return nil
 		})
@@ -63,5 +67,47 @@ func TestRefuseNodeWallet(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want an error naming %q", c.name, err, c.want)
 		}
+	}
+}
+
+// WEB-5 (final review): a node whose wallet-key cache predates the paying
+// wallet answers the unnamed WALL "Invalid signature" until a request naming
+// the wallet's address makes it read its wallet directory again
+// (serverrpc.walletKeysHoldingAddress). The website names its address first;
+// when WALL still fails, the error says to restart the node.
+func TestRefuseNodeWalletRefreshesTheNodesWalletList(t *testing.T) {
+	site := &wallet.Wallet{WalletNumber: 1}
+	site.MainAddress.ByteValue[0] = 0x11
+	var node wallet.PublicWalletView
+	node.MainAddress.ByteValue[0] = 0x22
+	wall, _ := json.Marshal(node)
+	named := append([]byte("ACCT"), site.MainAddress.GetBytes()...)
+	known := false
+	err := refuseNodeWallet(site, func(line []byte) []byte {
+		switch {
+		case bytes.Equal(line, named):
+			known = true
+			return []byte("{}")
+		case string(line) == "WALL" && known:
+			return wall
+		case string(line) == "WALL":
+			return []byte("Invalid signature")
+		case string(line) == "VALS":
+			return []byte(`{"validators":[]}`)
+		}
+		t.Fatalf("unexpected request %q", line)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WEB-5: a dedicated wallet made after the node started is refused: %v", err)
+	}
+	err = refuseNodeWallet(site, func(line []byte) []byte {
+		if string(line) == "WALL" {
+			return []byte("Invalid signature")
+		}
+		return []byte(`{"validators":[]}`)
+	})
+	if err == nil || !strings.Contains(err.Error(), "restart the node") {
+		t.Fatalf("WEB-5: a WALL refusal does not say to restart the node: %v", err)
 	}
 }

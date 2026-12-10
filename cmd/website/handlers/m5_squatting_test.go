@@ -207,7 +207,8 @@ func TestM5AliasHolderReleasedByItsMailbox(t *testing.T) {
 	env := newEmailTestEnv(t)
 	mustRegister(t, "vic+x@example.com", "squatter-pw1")
 	releaseByMailbox(t, "vic@example.com")
-	if m := env.lastMail(t); m.to != "vic+x@example.com" || !strings.Contains(m.body, "/api/release-email?token=") {
+	// WEB-3 (final review): the link goes to the address being registered.
+	if m := env.lastMail(t); m.to != "vic@example.com" || !strings.Contains(m.body, "/api/release-email?token=") {
 		t.Fatalf("release mail: %+v", m)
 	}
 	if Users.Exists("vic+x@example.com") || len(Users.ReleasedIDs("vic+x@example.com")) != 1 {
@@ -416,4 +417,37 @@ func TestFinalM2MarkVerifiedOnlyForItsGeneration(t *testing.T) {
 	if ok, _ := Users.MarkEmailVerifiedIfGen("nobody@example.com", cur); ok {
 		t.Fatal("unknown user marked")
 	}
+}
+
+// WEB-3 (final review, adopted from the rev-web probe): the release link goes to the address being registered, the one the
+// reply names: an alias whose mail is never delivered no longer locks its
+// mailbox out.
+func TestAliasHolderDoesNotLockOutMailbox(t *testing.T) {
+	env := newEmailTestEnv(t)
+	mustRegister(t, "vic+x@example.com", "squatter-pw1")
+	ageEntry(t, "vic+x@example.com", 10*verificationTTL)
+	before := len(env.mails)
+	rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a link to vic@example.com") {
+		t.Fatalf("registration of a held mailbox: %d %s", rr.Code, rr.Body.String())
+	}
+	tok := ""
+	for _, m := range env.mails[before:] {
+		if m.to != "vic@example.com" {
+			continue // the provider never delivers vic+x@
+		}
+		if mm := releaseInLink.FindStringSubmatch(m.body); mm != nil {
+			tok = mm[1]
+		}
+	}
+	if tok == "" {
+		t.Fatalf("WEB-3: no release link mailed to the address the reply names: %+v", env.mails[before:])
+	}
+	if rr := release(t, tok); rr.Code != http.StatusOK {
+		t.Fatalf("release: %d %s", rr.Code, rr.Body.String())
+	}
+	if Users.Exists("vic+x@example.com") || len(Users.ReleasedIDs("vic+x@example.com")) != 1 {
+		t.Fatal("alias entry not released")
+	}
+	mustRegister(t, "vic@example.com", "owner-pw-22")
 }

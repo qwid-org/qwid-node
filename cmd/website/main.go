@@ -237,8 +237,10 @@ func main() {
 	// TLS at a reverse proxy and set BIND_ADDRESS=127.0.0.1 so plaintext HTTP is
 	// never exposed directly on the network.
 	bindHost := websiteBindHost()
-	if handlers.PublicOrigin() == "" && !loopbackBind(bindHost) {
-		fmt.Printf("WARNING: WEBSITE_PUBLIC_URL is not set and the website listens on %q: behind a TLS proxy every form POST is refused as cross-origin (WEB-09); set WEBSITE_PUBLIC_URL to the site's public https URL\n", bindHost+":"+port)
+	// Final review WEB-4: whatever the bind - the default loopback one sits
+	// behind a TLS proxy too.
+	if handlers.PublicOrigin() == "" {
+		fmt.Println("WARNING: WEBSITE_PUBLIC_URL is not set: behind a TLS proxy every form POST is refused as cross-origin (WEB-09) unless TRUST_PROXY=true and the proxy sets X-Forwarded-Proto; set WEBSITE_PUBLIC_URL to the site's public https URL")
 	}
 	server := &http.Server{
 		Addr:    bindHost + ":" + port,
@@ -313,15 +315,6 @@ func websiteBindHost() string {
 	return "127.0.0.1"
 }
 
-// loopbackBind reports whether the listener's host is a loopback address.
-func loopbackBind(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // startMode is how the website runs (stage 3E section 6).
 type startMode int
 
@@ -362,9 +355,14 @@ func websiteStartMode(nodeSig1, nodeSig2 string) (startMode, error) {
 // delegated account (VALS). call sends one signed request to the node; a
 // node that does not answer both refuses the start, as a silent ENCR does.
 func refuseNodeWallet(w *wallet.Wallet, call func(line []byte) []byte) error {
+	// Final review WEB-5: a node that read its wallet directory before this
+	// wallet was made verifies the unnamed WALL only once a request naming
+	// the wallet's address has made it read the directory again
+	// (serverrpc.walletKeysHoldingAddress); the reply does not matter.
+	call(append([]byte("ACCT"), w.MainAddress.GetBytes()...))
 	var node wallet.PublicWalletView
 	if reply := call([]byte("WALL")); json.Unmarshal(reply, &node) != nil {
-		return fmt.Errorf("the node did not answer which wallet it runs (WALL: %.80q) - start the node first", reply)
+		return fmt.Errorf("the node did not answer which wallet it runs (WALL: %.80q) - start the node first (restart the node if wallet %d was created after it started)", reply, w.WalletNumber)
 	}
 	ops, err := keyactions.ParseVALS(call([]byte("VALS")))
 	if err != nil {

@@ -327,12 +327,16 @@ func sendVerificationMail(username, email string, registration bool) error {
 	return nil
 }
 
-// sendReleaseMail mails the mailbox of an unconfirmed sign-up (name, of
-// generation gen) a link that discards it (R2-WEB-01): a registration of an
-// address that such a sign-up holds asks the mailbox, never decides itself.
-// It counts against the per-mailbox cap (keyed by emailKey) and the global
-// cap, outside the registrations' share (DELTA-08).
-func sendReleaseMail(name, email, gen string) error {
+// sendReleaseMail mails to, the address being registered, a link that
+// discards the unconfirmed sign-up (name, of address email and generation gen)
+// holding its mailbox (R2-WEB-01): a registration of an address that such a
+// sign-up holds asks the mailbox, never decides itself. The link goes to the
+// address typed, not to the sign-up's (final review WEB-3): both are of one
+// mailbox (emailKey), but a provider that drops a +tag would never deliver
+// the sign-up's alias. The token stays bound to the sign-up's name, address
+// and generation. It counts against the per-mailbox cap (keyed by emailKey)
+// and the global cap, outside the registrations' share (DELTA-08).
+func sendReleaseMail(name, email, gen, to string) error {
 	base := publicURLFunc()
 	if base == "" {
 		return fmt.Errorf("WEBSITE_PUBLIC_URL is not set; cannot build the release link")
@@ -353,13 +357,13 @@ func sendReleaseMail(name, email, gen string) error {
 	}
 	link := base + "/api/release-email?token=" + token
 	body := fmt.Sprintf("Hello,\n\n"+
-		"someone tried to register a QWID wallet with %s. This address is held by an earlier sign-up of %s that was never confirmed.\n\n"+
-		"If you want to register this address yourself, open this link and press the button. It discards that earlier sign-up of %s (its wallet is kept, under another name) and frees the address; then register again:\n\n%s\n\n"+
+		"someone tried to register a QWID wallet with %s. This mailbox is held by an earlier sign-up of %s, under %s, that was never confirmed.\n\n"+
+		"If you want to register this address yourself, open this link and press the button. It discards that earlier sign-up of %s (its wallet is kept, under another name) and frees the mailbox; then register again:\n\n%s\n\n"+
 		"The link is valid for 24 hours. If the earlier sign-up is yours, confirm it with the link of its own confirmation mail or ask for a new one after logging in.\n\n"+
 		"If you did not try to register, ignore this message: nothing changes.\n\n-- QWID\n",
-		email, date, date, link)
+		to, date, email, date, link)
 	runAsync(func() {
-		if err := sendMailFunc(email, "Release your address on QWID", body); err != nil {
+		if err := sendMailFunc(to, "Release your address on QWID", body); err != nil {
 			logger.GetLogger().Println("release mail for", name, "failed:", err)
 		}
 	})
@@ -588,7 +592,7 @@ func ReleaseEmail(w http.ResponseWriter, r *http.Request) {
 		verifyPage(w, http.StatusBadRequest, "This link no longer matches an unconfirmed sign-up.")
 		return
 	}
-	verifyPage(w, http.StatusOK, "The earlier sign-up is discarded. You can now register "+p.Email+".")
+	verifyPage(w, http.StatusOK, "The earlier sign-up is discarded. You can now register your address.")
 }
 
 func verifyPage(w http.ResponseWriter, status int, msg string) {

@@ -159,15 +159,19 @@ func isSameOriginRequest(r *http.Request) bool {
 }
 
 // ownOrigin is the site's origin: WEBSITE_PUBLIC_URL's when it is set,
-// otherwise the scheme this request arrived on - https only on a TLS
-// connection to this process, so behind a TLS proxy without the variable a
-// state-changing request is refused (fails closed) - and its Host.
+// otherwise the scheme this request arrived on - https on a TLS connection to
+// this process or, under TRUST_PROXY, when the proxy in front says so (its
+// X-Forwarded-Proto, the last element over every line, as clientip reads
+// X-Forwarded-For; final review WEB-4) - and its Host. Behind a TLS proxy
+// that is not trusted and without the variable a state-changing request is
+// refused (fails closed).
 func ownOrigin(r *http.Request) string {
 	if o := PublicOrigin(); o != "" {
 		return o
 	}
 	scheme := "http"
-	if r.TLS != nil {
+	proto := strings.Split(strings.Join(r.Header.Values("X-Forwarded-Proto"), ","), ",")
+	if r.TLS != nil || (os.Getenv("TRUST_PROXY") == "true" && strings.EqualFold(strings.TrimSpace(proto[len(proto)-1]), "https")) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
