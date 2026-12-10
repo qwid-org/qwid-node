@@ -285,15 +285,6 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
-			// keep reserves tx's spend as it joins the candidate, or holds it
-			// back pooled when the sender's kept spend leaves too little.
-			keep := func() bool {
-				if spent[sender]+txSpend > balance {
-					return false
-				}
-				spent[sender] += txSpend
-				return true
-			}
 			// The block check refuses an approval carrying anything but its
 			// approval, whatever the state (P01-2): evict it.
 			if err := ApprovalShapeRefusal(tx); err != nil {
@@ -409,6 +400,16 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			if isOwnOp && ownStakeOps[op] {
 				return
 			}
+			// Held back pooled, before any mark below, when the sender's
+			// kept spend leaves too little (its spend is reserved where it
+			// joins the candidate).
+			if spent[sender]+txSpend > balance {
+				if drew {
+					withdrawn.undraw(sender, drewN, tx.TxData.Amount)
+					drew = false
+				}
+				return
+			}
 			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
 				return
 			}
@@ -420,13 +421,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			target, isCancellation := tx.CancellationTarget()
 			if !isCancellation {
-				if !keep() {
-					if drew {
-						withdrawn.undraw(sender, drewN, tx.TxData.Amount)
-						drew = false
-					}
-					return
-				}
+				spent[sender] += txSpend
 				if pool != heldNone {
 					held.note(tx, pool)
 					room[pool]--
@@ -436,10 +431,11 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			_, err := validateEscrowCancellation(tx, height)
 			if err == nil {
-				if cancelled[target] || !keep() {
+				if cancelled[target] {
 					return
 				}
 				cancelled[target] = true
+				spent[sender] += txSpend
 				kept = append(kept, tx)
 				return
 			}

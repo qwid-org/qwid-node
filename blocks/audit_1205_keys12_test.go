@@ -50,7 +50,9 @@ func TestCandidateTakesRevealsBeforePricedTransactions(t *testing.T) {
 	reveal.GasUsage = reveal.MinGasUsage()              // what the tools declare
 	signIn(t, &reveal, f.newKey, true)
 	freshMainPool(t)
-	account.SetBalance(testAddress(0xA0).ByteValue, 1_000_000_000)
+	// Funds for all twenty: the producer filter evicts a transfer its sender
+	// cannot pay (fix plan 01 C3, D6), which would leave nothing to skip.
+	account.SetBalance(testAddress(0xA0).ByteValue, 100_000_000_000)
 
 	// Better-paying transfers that alone fill the block's gas budget, best
 	// first, as the pool serves them; the reveal comes last.
