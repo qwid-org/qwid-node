@@ -115,10 +115,10 @@ func OnMessage(addr [4]byte, m []byte) {
 					noteNonceLocalFault(perr)
 					return
 				}
-				logger.GetLogger().Println("nonce from sender with unregistered pubkey, ignoring (not banning)")
+				logger.Limited().Println("nonce from sender with unregistered pubkey, ignoring (not banning)")
 				return
 			}
-			logger.GetLogger().Println("nonce signature is invalid")
+			logger.Limited().Println("nonce signature is invalid")
 			penalizePeer(addr)
 			return
 		}
@@ -192,7 +192,7 @@ func OnMessage(addr [4]byte, m []byte) {
 		// cannot panic the node. Need the 8-byte + hash header, plus 8 bytes for
 		// price, 8 for rand.
 		if len(transaction.TxData.OptData) < 8+common.HashLength+16 {
-			logger.GetLogger().Println("nonce tx OptData too short for oracle/voting data")
+			logger.Limited().Println("nonce tx OptData too short for oracle/voting data")
 			return
 		}
 		if role == roleAttester {

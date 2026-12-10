@@ -21,8 +21,9 @@ Reference measurements from the public testnet reset on 2026-11-27:
 
 - **Disk growth:** the database reached about 27 GB in the first three days
   of this testnet (stress tests included). Plan for several GB a day and watch
-  `~/.qwid/db`. Logs (`-log`) add roughly 1 GB a day in `~/.qwid/logs`; delete
-  old ones or run without `-log`.
+  `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
+  16 MiB, kept 7 days); every stop is recorded in `~/.qwid/logs/stops.log`
+  with the 200 lines before it.
 - **Inbound TCP ports (open them):** 19023 (transactions), 18023 (nonce),
   17023 (self-nonce), 16023 (sync).
 - **Keep closed:** 19009 (wallet <-> node RPC), bound to 127.0.0.1 by
@@ -166,7 +167,7 @@ by the network operators.
 It prints the `chain tag` and the `protocol digest` of the binary it was built
 from: compare both with the other operators using the SAME release build - a
 different tag means a different file or a different build. The node logs the
-same `chain tag` at start-up (run it with `-log`), and so
+same `chain tag` at start-up, and so
 does every other node of the network; a node with another config is refused in
 the sync handshake. Start on an empty database (`~/.qwid/db`): a node whose
 stored block 0 came from another config refuses to start.
@@ -186,16 +187,16 @@ Copy env file and change accordingly.
 
 Edit ~/.qwid/.env
 
-    DELEGATED_ACCOUNT= any larger rather than 5 but less than 255
-    REWARD_PERCENTAGE= any value 0 <= x <= 500    500 ==> means 50% reward to operator
+    DELEGATED_ACCOUNT= the delegated account this node produces for, an integer in 1..255 (1 for the genesis node); the node refuses to start otherwise
+    REWARD_PERCENTAGE= an integer 0 <= x <= 500    500 ==> means 50% reward to operator; the node refuses to start otherwise
     NODE_IP= your external IP
     WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer.
-    HEIGHT_OF_NETWORK= current height of network, to speed up syncing. Can be any > 1 but less than blockchain number of mined blocks
+    HEIGHT_OF_NETWORK= sync target while the local chain is below it. Set it at or above the true network height: a value that is too low lets the node declare itself synced early and fork
 
 Optional node settings (leave unset for the secure defaults):
 
     RPC_BIND_ADDRESS= host the internal wallet<->node RPC binds to. Defaults to 127.0.0.1 (loopback only). Only set this if you deliberately run the wallet/UI on a different host than the node, and understand it exposes unauthenticated RPC operations (e.g. TRAN) to that network.
-    NODE_IP_SELF_NONCE= IP used for the self-nonce connection; leave unset for the default local behaviour.
+    NODE_IP_SELF_NONCE= IP the node uses to connect to itself on the self-nonce topic (port 17023). Unset does NOT mean loopback: it falls back to NODE_IP, which works only behind a router with hairpin NAT. Set 127.0.0.1 on any host that cannot reach its own public address (CGNAT, mobile internet), or the node never receives its own nonces and blocks.
 
 
 In the case you are the first who run blockchain and generate genesis block you need to set in .env: DELEGATED_ACCOUNT=1. In other case if you join to other node which is running you can choose unique DELEGATED_ACCOUNT > 1 and < 255.
@@ -303,6 +304,15 @@ To create account and manage wallet:
 Run Node:
 
     go run cmd/mining/main.go 178.182.254.9
+
+It asks for wallet 0's password on the terminal. To run it unattended - started
+at boot and restarted after a stop - use `docs/systemd/qwid-node.service`: it
+passes `-password-file=<path>` to the node, which reads the password from that
+file and refuses one that anyone but its owner may read or write (`chmod 600`).
+The unit reads it from `/etc/qwid/wallet-password`, owned by the node's user
+`qwid` with mode 600; root can read it, as root can read the node's memory
+anyway. The node writes no core file and is not
+dumpable (Linux), and the unit keeps it out of swap (`MemorySwapMax=0`).
  
 Run GUI (requires Qt5):
 
@@ -570,7 +580,11 @@ Continuous integration (`.github/workflows/ci.yml`) runs `go build`, `go vet`
 and `go test` on every push and pull request to `main` and `dev`. It builds
 RocksDB v10.4.2 (static) and liboqs 0.13.0 (shared) from source into a cached
 prefix, sets the matching `CGO_CFLAGS`/`CGO_LDFLAGS`/`PKG_CONFIG_PATH`, and
-excludes the Qt commands.
+excludes the Qt commands. It installs solc 0.8.24, so the test that compiles
+`smartContracts/contract.sol` runs there (under `CI` a missing solc fails it;
+locally it skips). A second job scans every pushed range of commits for
+secrets with gitleaks (`.gitleaks.toml`: the default rules, less the public
+test vectors).
 
 ## Key recovery after a signature-scheme change
 

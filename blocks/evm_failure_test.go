@@ -81,19 +81,14 @@ func TestEvaluateSCRevertingCreateIsExecutionError(t *testing.T) {
 
 // TestEvaluateSCForBlockNotRejectedOnRevert asserts that a block containing a
 // reverting contract tx is NOT rejected (ok==true) and that the failed tx
-// registers no contract. It is DB-gated and t.Skip's without RocksDB, so it
-// does not run in the CI sandbox; the branch's correctness where this test
-// can't run was verified manually in the Phase 3b whole-branch review
-// (persisted OutputLogs are non-consensus; fee charged once; value reverted;
-// non-execution errors stay block-fatal). The always-running coverage is
-// TestIsEVMExecutionError + TestEvaluateSCRevertingCreateIsExecutionError.
+// registers no contract, on a temporary database.
 func TestEvaluateSCForBlockNotRejectedOnRevert(t *testing.T) {
 	defer account.TakeWriterForTest()()
 
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	account.ResetStateForTest()
-	InitStateDB()
+	switchDB(t) // a temporary database: without one the test skipped (LEDGER-05)
 
 	var sender common.Address
 	sender.ByteValue[0] = 0x91
@@ -110,11 +105,13 @@ func TestEvaluateSCForBlockNotRejectedOnRevert(t *testing.T) {
 	// transaction.go GetBytesWithoutSignature to see which fields are required
 	// (e.g. Pubkey/GasPrice/Height/Nonce); set them to valid non-nil minimums.
 	tx.GasPrice = 1
+	// A signature of the right length, so the stored body decodes again.
+	tx.Signature, _ = common.GetSignatureFromBytes(make([]byte, common.SignatureLength()+1), common.EmptyAddress())
 	if err := tx.CalcHashAndSet(); err != nil {
-		t.Skipf("cannot hash tx (harness): %v", err)
+		t.Fatalf("cannot hash tx (harness): %v", err)
 	}
 	if err := tx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
-		t.Skipf("DB not available: %v", err)
+		t.Fatalf("DB not available: %v", err)
 	}
 
 	var bl Block

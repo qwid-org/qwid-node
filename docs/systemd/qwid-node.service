@@ -1,0 +1,37 @@
+# QWID node under systemd: unattended start and restart (HOSTSUPPLY-15),
+# no core dumps and no swap (HOSTSUPPLY-16). README, "Run Node".
+#
+#   go build -o /opt/qwid/mining ./cmd/mining        (with README's CGO flags)
+#   install -d -m 700 -o qwid -g qwid /etc/qwid
+#   install -m 600 -o qwid -g qwid /dev/null /etc/qwid/wallet-password
+#   (write wallet 0's password into it, one line)
+#   cp docs/systemd/qwid-node.service /etc/systemd/system/
+#   (set the peer address in ExecStart)
+#   systemctl daemon-reload && systemctl enable --now qwid-node
+#
+# The node runs as user qwid, with its wallets, .env and database in
+# ~qwid/.qwid, and refuses a password file anyone but its owner may read or
+# write. root can read the file - as it can read the node's memory anyway.
+# (Not LoadCredential=: systemd can hand a credential to the service user
+# through an ACL, which stat shows as group read - a mode the node refuses.)
+
+[Unit]
+Description=QWID node
+Wants=network-online.target
+After=network-online.target
+# A node that keeps stopping (its reason is in ~/.qwid/logs/stops.log) is
+# left stopped after 5 starts in 10 minutes.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+User=qwid
+Group=qwid
+ExecStart=/opt/qwid/mining -password-file=/etc/qwid/wallet-password <peer_ip>
+Restart=on-failure
+RestartSec=10
+LimitCORE=0
+MemorySwapMax=0
+
+[Install]
+WantedBy=multi-user.target

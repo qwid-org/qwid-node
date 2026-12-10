@@ -951,21 +951,21 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		if errors.Is(err, blocks.ErrLocalStorage) {
 			return refusedLocalFault
 		}
-		logger.GetLogger().Println("pool admission:", err)
+		logger.Limited().Println("pool admission:", err)
 		return refusedHeld
 	}
 	if err := blocks.PoolStateRefusal(t, common.GetHeight()+1); err != nil {
-		logger.GetLogger().Println("pool admission:", err)
+		logger.Limited().Println("pool admission:", err)
 		return refusedState
 	}
 	if err := blocks.LockRefusal(t); err != nil {
-		logger.GetLogger().Println("pool admission:", err)
+		logger.Limited().Println("pool admission:", err)
 		return refusedLock
 	}
 	// Execution skips such an order without calling the contract (audit
 	// 2026-12-05 EVM-05); the pool does not hold it.
 	if err := blocks.DexOrderRefusal(t); err != nil {
-		logger.GetLogger().Println("pool admission:", err)
+		logger.Limited().Println("pool admission:", err)
 		if errors.Is(err, blocks.ErrLocalStorage) {
 			return refusedLocalFault // this node's storage: the source is not charged
 		}

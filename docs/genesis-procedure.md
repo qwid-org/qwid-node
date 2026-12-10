@@ -210,13 +210,14 @@ an earlier run is another network.
      chain retired - stops the node ("this liboqs does not implement <scheme>
      as the pinned release does - install liboqs 0.13.0 and restart"); a
      scheme without a vector only warns.
-   - The node is started with `-log`, e.g. `go run cmd/mining/main.go -log
-     <peer_ip>`: without it the `GENESIS KEYS` printout, the `chain tag` line,
-     the operator warning below and the reason of a refused start are not
-     written anywhere. It then asks for the password of wallet 0 on the
+   - The node is started as `go run cmd/mining/main.go <peer_ip>`; it always
+     logs to `~/.qwid/logs` (the `GENESIS KEYS` printout, the `chain tag`
+     line, the operator warning below), and the reason of a refused start is
+     also in `~/.qwid/logs/stops.log`. It then asks for the password of wallet 0 on the
      terminal (`Password:`, read without echo) before it loads anything else,
      so start it in a terminal (or a `tmux`/`screen` session), not detached
-     with its standard input closed.
+     with its standard input closed - or unattended with
+     `-password-file=<owner-only file>` (`docs/systemd/qwid-node.service`).
 1. Send the signed file to every operator. Each one installs it as
    `~/.qwid/genesis/config/genesis.json` and runs:
 

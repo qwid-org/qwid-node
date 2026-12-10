@@ -51,6 +51,9 @@ func identityConfig(op keyPair, others ...keyPair) Genesis {
 	// pinnedGenesis keeps its pinned digest; a config that loads declares a
 	// difficulty within the stage 3E bounds (500..12800).
 	g.Difficulty = 820
+	// ... and a supply below 2^58 (R2-SWEEP-01); the pinned config's 2.3e18
+	// is refused when a config is applied (SignConfig, the node's start).
+	g.MaxTotalSupply, g.InitSupply = 230000000000000000, 23000000000000000
 	g.OperatorPubKey, g.OperatorPubKey2 = op.first, op.second
 	g.StakedBalances = []GenesisStaking{{
 		Account: op.id.GetHex(), Amount: 5, DelegatedAccount: 1, OperationalAccount: true,

@@ -1142,6 +1142,12 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateDifficultyParams(genesisConfig); err != nil {
 		return err
 	}
+	if err := common.MaxTotalSupplyRefusal(genesisConfig.MaxTotalSupply, genesisConfig.InitSupply); err != nil {
+		return err
+	}
+	if err := validateRequiredParams(genesisConfig); err != nil {
+		return err
+	}
 	common.SetHeight(0)
 	common.SetChainID(genesisConfig.ChainID)
 	common.RewardRatio = genesisConfig.RewardRatio
@@ -1254,6 +1260,35 @@ func validateWireParams(g Genesis) error {
 	if !bytes.Equal(g.MessageInitialization, common.GetByteInt32(g.MaxMessageSizeBytes)) {
 		return fmt.Errorf("message_initialization %v does not encode max_message_size_bytes %d (want %v)",
 			g.MessageInitialization, g.MaxMessageSizeBytes, common.GetByteInt32(g.MaxMessageSizeBytes))
+	}
+	return nil
+}
+
+// validateRequiredParams refuses a config missing a consensus parameter that
+// genesis sets with no compiled fallback (DOCS-02): an absent key decodes as
+// 0, and the node used to run with it. The fields with their own rule
+// (difficulty, block_time_interval, reward_ratio, oracles_height_distance,
+// the supply, the attestation fields) are judged there.
+func validateRequiredParams(g Genesis) error {
+	for _, p := range []struct {
+		key string
+		v   int64
+	}{
+		{"chain_id", int64(g.ChainID)},
+		{"max_gas_usage", g.MaxGasUsage},
+		{"max_gas_price", g.MaxGasPrice},
+		{"max_peers_connected", int64(g.MaxPeersConnected)},
+		{"number_of_hashes_in_bucket", g.NumberOfHashesInBucket},
+		{"number_of_blocks_in_bucket", g.NumberOfBlocksInBucket},
+		{"min_staking_for_node", g.MinStakingForNode},
+		{"min_staking_user", g.MinStakingUser},
+		{"voting_height_distance", g.VotingHeightDistance},
+		{"max_transaction_delay", g.MaxTransactionDelay},
+		{"max_transaction_in_multi_sig_pool", g.MaxTransactionInMultiSigPool},
+	} {
+		if p.v <= 0 {
+			return fmt.Errorf("%s %d must be positive (a missing key reads as 0)", p.key, p.v)
+		}
 	}
 	return nil
 }

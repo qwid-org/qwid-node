@@ -10,12 +10,15 @@ import (
 
 func newMemDB(t *testing.T) *BlockchainDB {
 	t.Helper()
+	// A temporary directory, not InitInMemory: RocksDB 10.4.2's in-memory
+	// env lacks GetAbsolutePath, which made these tests skip (LEDGER-05).
+	// RocksDB is a build requirement, so a failed open is a failure.
 	db := &BlockchainDB{}
-	mem, err := db.InitInMemory()
+	pdb, err := db.InitPermanent(t.TempDir())
 	if err != nil {
-		t.Skipf("in-memory RocksDB unavailable: %v", err)
+		t.Fatalf("RocksDB unavailable: %v", err)
 	}
-	return mem
+	return pdb
 }
 
 func TestCloseIdempotentNoDeadlock(t *testing.T) {
@@ -100,7 +103,7 @@ func TestInitPermanentNoLockRemovalAndSecondOpenFails(t *testing.T) {
 	a := &BlockchainDB{}
 	first, err := a.InitPermanent(dir)
 	if err != nil {
-		t.Skipf("RocksDB unavailable: %v", err)
+		t.Fatalf("RocksDB unavailable: %v", err)
 	}
 	defer first.Close()
 	// LOCK file must still exist (we no longer delete it)
