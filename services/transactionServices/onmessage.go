@@ -718,7 +718,6 @@ const (
 	refusedDexToken
 	refusedRevealSuperseded
 	refusedRevealCapacity
-	refusedRevealQueueFull
 	refusedLocalFault
 	// refusedVerifyBudget: the gossip source spent its verification
 	// budget (LEDGER-08, AUD5-3A-10); nothing was verified or charged.
@@ -734,9 +733,9 @@ var poolAdmitsPriority = func(priority int64) bool {
 
 // poolAdmits is the full-pool guard for t: its price outbids the cheapest
 // entry not protected, or it is a recovery reveal the pool would keep - one
-// replacing its identity's reveal with an older bind, or one among the
-// oldest-bind reveals protected from eviction by price (audit 2026-12-05
-// KEYS-12, transactionsPool.AdmitsReveal). A reveal passing the guard of a
+// replacing its identity's worse reveal, or one among the oldest-bind
+// reveals protected from eviction by price (audit 2026-12-05 KEYS-12, fix
+// plan 02; transactionsPool.AdmitsReveal). A reveal passing the guard of a
 // full pool costs Verify only its state checks unless a matured bind with its
 // exact payload exists - a bind paid for and RecoveryBindDelayBlocks old.
 func poolAdmits(t transactionsDefinition.Transaction) bool {
@@ -802,10 +801,8 @@ func (a admission) String() string {
 		return "the node could not read its own state to check the transaction; try again later"
 	case refusedRevealCapacity:
 		return transactionsDefinition.ErrRevealKeyLimit.Error()
-	case refusedRevealQueueFull:
-		return transactionsPool.ErrRevealQueueFull.Error()
 	case refusedRevealSuperseded:
-		return "a recovery reveal of this identity whose bind is older is already pooled"
+		return "a preferred recovery reveal of this identity is already pooled (an older bind, or the same bind paying more or signed later)"
 	case refusedStore:
 		return "the node could not store the transaction"
 	case refusedVerifyBudget:
@@ -860,15 +857,13 @@ func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) 
 	// (count >= capacity) takes only a transaction that outbids its cheapest
 	// entry, or a recovery reveal while a priced entry is left (KEYS-12). One already pooled or confirmed answers "already known", as
 	// below.
-	// One reveal per identity in the pool (KEYS-12): the oldest bind stays.
+	// One reveal per identity in the pool (KEYS-12): the preferred one stays.
 	reason := admitted
 	if t.IsRecoveryReveal() {
 		switch transactionsPool.PoolsTx.RevealAdmission(t) {
 		case nil:
 		case transactionsPool.ErrRevealSuperseded:
 			reason = refusedRevealSuperseded
-		case transactionsPool.ErrRevealQueueFull:
-			reason = refusedRevealQueueFull
 		case transactionsDefinition.ErrRevealKeyLimit:
 			reason = refusedRevealCapacity
 		default:
@@ -929,7 +924,13 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if !costOK || !account.SenderKnown(senderAddr.ByteValue, t.StakeReleaseID()) {
 		return refusedUnpayable
 	}
-	if total, ok := common.AddInt64Checked(transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes()), cost); !ok || total > sacc.Balance {
+	// A reveal replaces its identity's pooled one: that one's spend is not
+	// counted (fix plan 02, R4-KEYS-01).
+	pending := transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes())
+	if t.IsRecoveryReveal() {
+		pending = transactionsPool.PoolsTx.PendingSpendReplacingReveal(t)
+	}
+	if total, ok := common.AddInt64Checked(pending, cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
 	}
 	// The block check's shape rule for an approval (P01-2, fix plan 01 C3).

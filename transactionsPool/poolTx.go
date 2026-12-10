@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"sort"
 	"sync"
@@ -32,7 +33,8 @@ type Item struct {
 	// reveal marks a recovery reveal of the main pool whose bind height was
 	// read at admission (bindHeight); protected marks one of the protectCap
 	// oldest-bind lane-eligible reveals, which eviction by price passes over (audit
-	// 2026-12-05 KEYS-12). rIndex is its position in the protected heap.
+	// 2026-12-05 KEYS-12). rIndex is its position in the protected heap, or
+	// in the promotable heap for an eligible reveal without a place.
 	reveal     bool
 	protected  bool
 	bindHeight int64
@@ -112,9 +114,11 @@ type TransactionPool struct {
 	// add / evict / remove.
 	pendingBySender map[[common.AddressLength]byte]int64
 	// Recovery reveals (KEYS-12, revealProtection.go): one per identity
-	// (revealOf), the oldest binds protected from eviction by price.
+	// (revealOf), the oldest binds protected from eviction by price, the
+	// other eligible ones waiting for a place (promotable).
 	revealOf   map[[common.AddressLength]byte]*Item
 	protectedQ revealWorstFirst
+	promotable revealBestFirst
 	// released holds the hashes of main-pool entries that left the pool
 	// without being included (evicted, dropped, flushed). Their D0 bodies are
 	// deleted by SweepReleasedBodies (audit 2026-12-04, D0 leak).
@@ -280,15 +284,14 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	var evicted []byte
 	copy(hash[:], tx.GetHash().GetBytes())
 	// A reveal's bind height, read before the lock: it reads account state.
-	bindHeight, isReveal, eligible := int64(0), false, false
+	var reveal *Item
 	if tp.typePool == 0 && tx.IsRecoveryReveal() {
-		bh, err := RevealBindHeightOf(tx)
+		bh, err := RevealBindHeightOf(tx, pubkeys.NoHeightLimit)
 		if errors.Is(err, transactionsDefinition.ErrRevealKeyLimit) {
 			return false, nil
 		}
 		if err == nil {
-			bindHeight, isReveal = bh, true
-			eligible = transactionsDefinition.RevealLaneEligible(tx)
+			reveal = revealItem(tx, bh)
 		}
 	}
 	tp.rwmutex.Lock()
@@ -325,26 +328,21 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 				return false, nil
 			}
 		}
-		if isReveal {
-			// One reveal per identity, the oldest bind (KEYS-12).
-			cand := &Item{value: hash, bindHeight: bindHeight, eligible: eligible}
-			cur := tp.revealOf[tx.GetSenderAddress().ByteValue]
-			if eligible && (cur == nil || !cur.protected) && !tp.wouldProtect(cand) {
+		protect := false
+		if reveal != nil {
+			// One reveal per identity, the preferred one (KEYS-12, fix plan
+			// 02): a replacement drops the identity's pooled reveal first.
+			if errors.Is(tp.revealRoomLocked(reveal), ErrRevealSuperseded) {
 				tp.rwmutex.Unlock()
-				return true, hash[:]
+				return true, hash[:] // superseded: not pooled
 			}
-			if cur != nil {
-				if !revealPreferred(cand, cur) {
-					tp.rwmutex.Unlock()
-					return true, hash[:] // superseded: not pooled
-				}
+			if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
 				evicted = append([]byte(nil), cur.value[:]...)
 				tp.dropItemLocked(cur)
 			}
-			if eligible && len(tp.protectedQ) == tp.protectCap() {
-				worst := tp.protectedQ[0]
-				evicted = append([]byte(nil), worst.value[:]...)
-				tp.dropItemLocked(worst)
+			// A protected place, demoting the worst holder to a priced entry.
+			if protect = tp.wouldProtect(reveal); protect && len(tp.protectedQ) == tp.protectCap() {
+				tp.demoteLocked()
 			}
 		}
 		tp.transactions[hash] = tx
@@ -352,9 +350,9 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 		item := &Item{}
 		if tp.typePool == uint8(0) {
 			item = NewItem(tx, tx.GetGasPrice())
-			if isReveal {
-				item.reveal, item.bindHeight, item.eligible = true, bindHeight, eligible
-				tp.addRevealLocked(item)
+			if reveal != nil {
+				item = reveal
+				tp.addRevealLocked(item, protect)
 			}
 		} else if tp.typePool == uint8(1) {
 			item = NewItem(tx, tx.GetHeight()+tx.TxData.EscrowTransactionsDelay)
@@ -433,6 +431,7 @@ func (tp *TransactionPool) Clear() int {
 	tp.pendingBySender = make(map[[common.AddressLength]byte]int64)
 	tp.revealOf = make(map[[common.AddressLength]byte]*Item)
 	tp.protectedQ = nil
+	tp.promotable = revealBestFirst{}
 	return n
 }
 

@@ -285,7 +285,7 @@ func TestProtectedRevealsAreLaneEligible(t *testing.T) {
 	binds := map[common.Hash]int64{}
 	saved := transactionsPool.RevealBindHeightOf
 	t.Cleanup(func() { transactionsPool.RevealBindHeightOf = saved })
-	transactionsPool.RevealBindHeightOf = func(tx transactionsDefinition.Transaction) (int64, error) {
+	transactionsPool.RevealBindHeightOf = func(tx transactionsDefinition.Transaction, _ int64) (int64, error) {
 		return binds[tx.Hash], nil
 	}
 	pool := transactionsPool.NewTransactionPool(40, 0) // protects 20

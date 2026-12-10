@@ -338,6 +338,39 @@ func RevealLaneEligible(tx Transaction) bool {
 	return tx.IsRecoveryReveal() && tx.GasUsage <= tx.GasUsageEstimate()
 }
 
+// RevealRank is what decides between two reveals of ONE identity (fix plan
+// 02, R4-KEYS-01; pool and producer policy, no validity rule).
+type RevealRank struct {
+	BindHeight, GasPrice, Height int64
+	Eligible                     bool
+	Hash                         common.Hash
+}
+
+// RankOfReveal is tx's rank on a bind of the given height.
+func RankOfReveal(tx Transaction, bindHeight int64) RevealRank {
+	return RevealRank{BindHeight: bindHeight, GasPrice: tx.GasPrice, Height: tx.Height, Eligible: RevealLaneEligible(tx), Hash: tx.Hash}
+}
+
+// RevealPreferred reports whether a beats b: the older bind; at an equal bind
+// - only the owner's own copies share one, a copier binds after the secret is
+// public - the lane-eligible one, the higher gas price, the later transaction
+// height (a copy re-signed for its age), then the smaller hash. The pool
+// (transactionsPool) and the producer (blocks.chooseReveals) both decide with
+// it.
+func RevealPreferred(a, b RevealRank) bool {
+	switch {
+	case a.BindHeight != b.BindHeight:
+		return a.BindHeight < b.BindHeight
+	case a.Eligible != b.Eligible:
+		return a.Eligible
+	case a.GasPrice != b.GasPrice:
+		return a.GasPrice > b.GasPrice
+	case a.Height != b.Height:
+		return a.Height > b.Height
+	}
+	return bytes.Compare(a.Hash.GetBytes(), b.Hash.GetBytes()) < 0
+}
+
 // ErrRevealNoAccount: the reveal's sender has no account (yet).
 var ErrRevealKeyLimit = fmt.Errorf("identity already holds the maximum of %d active keys", common.MaxKeysPerIdentity)
 

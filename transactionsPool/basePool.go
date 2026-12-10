@@ -32,7 +32,9 @@ func (pq *PriorityQueue) Pop() interface{} {
 // 50 000 pooled, one gossip message of 5 000 transactions used to cost ~250M
 // comparisons under the pool's write lock. Protected recovery reveals of the
 // main pool (at most protectCap of them, audit 2026-12-05 KEYS-12) come after
-// every other entry, so eviction by price passes over them.
+// every other entry, so eviction by price passes over them; at an equal price
+// any other entry goes before a reveal (fix plan 02, R4-KEYS-01: heap order
+// decided, so a reveal at the cap price could be the one evicted).
 type minQueue []*Item
 
 func (q minQueue) Len() int { return len(q) }
@@ -40,7 +42,10 @@ func (q minQueue) Less(i, j int) bool {
 	if q[i].protected != q[j].protected {
 		return !q[i].protected
 	}
-	return q[i].priority < q[j].priority
+	if q[i].priority != q[j].priority {
+		return q[i].priority < q[j].priority
+	}
+	return !q[i].reveal && q[j].reveal
 }
 func (q minQueue) Swap(i, j int) {
 	q[i], q[j] = q[j], q[i]

@@ -16,7 +16,7 @@ func TestFullPoolGuardAdmitsReveal(t *testing.T) {
 	transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(2, 0) // protects 1
 	savedBind := transactionsPool.RevealBindHeightOf
 	t.Cleanup(func() { transactionsPool.RevealBindHeightOf = savedBind })
-	transactionsPool.RevealBindHeightOf = func(transactionsDefinition.Transaction) (int64, error) { return 1, nil }
+	transactionsPool.RevealBindHeightOf = func(transactionsDefinition.Transaction, int64) (int64, error) { return 1, nil }
 	mk := func(marker byte, recipient common.Address) transactionsDefinition.Transaction {
 		tx := transactionsDefinition.Transaction{GasPrice: 1, TxData: transactionsDefinition.TxData{Recipient: recipient}}
 		b := make([]byte, common.HashLength)

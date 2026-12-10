@@ -209,7 +209,6 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 // The chosen reveal of an identity may still be left out by a later rule
 // (height window, say); that identity then waits for the next attempt.
 func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
-	kept := txs[:0]
 	held := newHeldBlockState()
 	room := map[int]int{heldEscrow: transactionsPool.PoolTxEscrow.FreeSlots(), heldMultiSig: transactionsPool.PoolTxMultiSign.FreeSlots()}
 	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
@@ -245,7 +244,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// candidate, kept pooled, marked nothing - and the others are judged.
 	heldBack := 0
 	var fault error
-	for _, tx := range txs {
+	// The chosen reveals are judged first, so a transaction of the same
+	// identity - a forger's transfer, a registration filling its key limit -
+	// is the one held back where both do not fit (fix plan 02); the candidate
+	// keeps the given order.
+	keep := make([]bool, len(txs))
+	for _, i := range revealsJudgedFirst(txs, reveals) {
+		tx := txs[i]
 		// A withdrawal's draw on the staker's rewards, once taken, is
 		// returned if the judge then holds the transaction back for a local
 		// fault (AUD5-3B-9, m-7): the draw would otherwise stay reserved and
@@ -426,7 +431,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 					held.note(tx, pool)
 					room[pool]--
 				}
-				kept = append(kept, tx)
+				keep[i] = true
 				return
 			}
 			_, err := validateEscrowCancellation(tx, height)
@@ -436,7 +441,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				}
 				cancelled[target] = true
 				spent[sender] += txSpend
-				kept = append(kept, tx)
+				keep[i] = true
 				return
 			}
 			if errors.Is(err, ErrEscrowAlreadyMatured) {
@@ -461,7 +466,27 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 		}
 	}
 	noteProducerFilterFault(heldBack, "transaction(s)", fault)
+	kept := txs[:0]
+	for i, tx := range txs {
+		if keep[i] {
+			kept = append(kept, tx)
+		}
+	}
 	return withoutRevealsOfRegistrants(kept)
+}
+
+// revealsJudgedFirst is the order filterUnbuildable judges txs in: the chosen
+// reveals, then the rest, each in the given order.
+func revealsJudgedFirst(txs []transactionsDefinition.Transaction, reveals map[common.Hash]int64) []int {
+	order := make([]int, 0, len(txs))
+	for pass := 0; pass < 2; pass++ {
+		for i, tx := range txs {
+			if _, chosen := reveals[tx.Hash]; chosen == (pass == 0) {
+				order = append(order, i)
+			}
+		}
+	}
+	return order
 }
 
 // admitKeyRegistration reports whether tx may join the candidate under the

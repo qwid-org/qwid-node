@@ -17,8 +17,8 @@ import (
 // transfers keep a gas-price-1 reveal out for all of them, after which the
 // copier's reveal took the identity. Producers therefore place usable reveals
 // first - at most MaxRevealsPerBlock and RevealLaneGasShare, one per
-// identity, the oldest bind of each identity winning - and fill the rest by
-// price.
+// identity, chosen as the pool keeps it (transactionsDefinition.RevealPreferred,
+// the oldest bind first) - and fill the rest by price.
 //
 // Producer POLICY only: no validity rule changes, so a block ordering or
 // omitting reveals otherwise stays valid, and the head start holds only while
@@ -31,19 +31,16 @@ import (
 const MaxRevealsPerBlock = 100
 
 // chooseReveals picks, per identity, the reveal a block at height may carry:
-// the one whose bind is oldest, ties broken by the smaller transaction hash
-// so every producer chooses alike. It returns the chosen hashes with their
-// bind heights. A reveal that cannot apply yet (its bind has not matured)
+// the preferred one (transactionsDefinition.RevealPreferred, the pool's
+// rule: the oldest bind, then lane-eligible, the higher price, the later
+// height, the smaller hash; fix plan 02), so every producer and pool choose
+// alike. It returns the chosen hashes with their bind heights. A reveal that cannot apply yet (its bind has not matured)
 // stays pooled; one that never can on this chain - its commitment consumed
 // or changed, its bind gone or expired, its account opened, its key
 // registered - is dropped from the pool, so dead reveals do not sit in it,
 // shielded from eviction by price, until they age out.
 func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[common.Hash]int64 {
-	type pick struct {
-		hash   common.Hash
-		height int64
-	}
-	best := map[[common.AddressLength]byte]pick{}
+	best := map[[common.AddressLength]byte]transactionsDefinition.RevealRank{}
 	heldBack := 0
 	var fault error
 	for _, tx := range txs {
@@ -68,15 +65,15 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 			}
 			continue
 		}
-		cur, ok := best[s]
-		if !ok || bh < cur.height || (bh == cur.height && bytes.Compare(tx.Hash.GetBytes(), cur.hash.GetBytes()) < 0) {
-			best[s] = pick{tx.Hash, bh}
+		r := transactionsDefinition.RankOfReveal(tx, bh)
+		if cur, ok := best[s]; !ok || transactionsDefinition.RevealPreferred(r, cur) {
+			best[s] = r
 		}
 	}
 	noteProducerFilterFault(heldBack, "recovery reveal(s)", fault)
 	chosen := make(map[common.Hash]int64, len(best))
-	for _, p := range best {
-		chosen[p.hash] = p.height
+	for _, r := range best {
+		chosen[r.Hash] = r.BindHeight
 	}
 	return chosen
 }
@@ -179,8 +176,10 @@ func fitCandidate(txs []transactionsDefinition.Transaction, gasLimit int64) []tr
 }
 
 // afterBlockPoolCleanup is the pool maintenance every node runs after
-// applying block height: pooled recovery reveals that can no longer apply
-// leave (KEYS-12, at most MaxProtectedReveals checked per block), so do key
+// applying block height: pooled recovery reveals that can no longer apply,
+// or whose identity no longer holds their fee and amount, leave (KEYS-12,
+// R4-KEYS-03; at most MaxProtectedReveals protected and as many unprotected
+// ones checked per block), so do key
 // registrations that can never verify again (final review I1, as many), then
 // the released D0 bodies are swept. The caller holds common.BlockMutex.
 //
