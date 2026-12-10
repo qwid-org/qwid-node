@@ -923,6 +923,22 @@ func voidedState(hash []byte) string {
 	return common.VoidedReason(record)
 }
 
+// genesisTransaction: block 0 lists h. Genesis stores its transactions'
+// bodies in TT but writes no IX (StoreBlock marks heights above 0), so DETS
+// reads block 0's list. Display only: admission never consults it.
+func genesisTransaction(h []byte) (bool, error) {
+	bl, found, err := blocks.LoadBlockOptional(0)
+	if err != nil || !found {
+		return false, err
+	}
+	for _, g := range bl.TransactionsHashes {
+		if bytes.Equal(g.GetBytes(), h) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func txLocation(inConfirmed, inPoolDB, inMain, inEscrow, inMultisig bool, voided string) string {
 	// Being voided outranks every other state. The transaction is on the chain
 	// and it has left its pool, so the checks below would call it confirmed —
@@ -940,11 +956,14 @@ func txLocation(inConfirmed, inPoolDB, inMain, inEscrow, inMultisig bool, voided
 		}
 		return "confirmed_db"
 	}
+	// A pooled transaction also has its D0 body: it is waiting in the main
+	// pool (R2-WEB-02). pool_db is a D0 body in no pool - held for a block,
+	// solicited, or released and not yet swept.
 	switch {
-	case inPoolDB:
-		return "pool_db"
 	case inMain:
 		return "memory_main"
+	case inPoolDB:
+		return "pool_db"
 	case inEscrow:
 		return "memory_escrow"
 	case inMultisig:
@@ -970,19 +989,28 @@ func handleDETS(line []byte, reply *[]byte) {
 		*reply = append([]byte("AC"), am...)
 		break
 	case common.HashLength:
-		var tx transactionsDefinition.Transaction
-		var err error
+		// Confirmed = a block of our stored chain carried it: its inclusion
+		// mark IX, or block 0's list (genesis writes no IX). The TT body
+		// archive outlives a rewind, so a body there whose block was rewound
+		// is no confirmation (R2-COORD-01); TT is read for the bytes only.
+		_, inConfirmed, err := transactionsPool.LookupIncludedTxHeight(line)
+		tx, ttErr := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], line)
+		if err == nil && !inConfirmed && ttErr == nil {
+			inConfirmed, err = genesisTransaction(line)
+		}
+		if err != nil {
+			// Never a "TX" reply: a bare one reads as "unknown", which
+			// would make the website and the saleBot pay again.
+			logger.GetLogger().Println("DETS: cannot read the transaction index:", err)
+			*reply = []byte("the node could not read its transaction index - try again")
+			return
+		}
 
-		// Check confirmed DB (TT)
-		tx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], line)
-		inConfirmed := err == nil
-
-		// Check pool DB (D0). Only needed for the transaction bytes when the
-		// confirmed DB did not have them.
-		inPoolDB := false
-		if !inConfirmed {
-			tx, err = transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], line)
-			inPoolDB = err == nil
+		// Check pool DB (D0); its body when TT has none.
+		d0, d0Err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], line)
+		inPoolDB := d0Err == nil
+		if ttErr != nil {
+			tx = d0
 		}
 
 		// Pool membership is checked unconditionally: a confirmed transaction

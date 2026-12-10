@@ -95,8 +95,9 @@ func samePool(a, b map[[common.HashLength]byte][]byte) bool {
 
 // heldTransfer is an escrow or multisig transfer signed at signedHeight and
 // included in the block at includedAt: its signed original is stored where
-// the block commit puts it (TT), then it is applied, which holds it with its
-// Height reset to includedAt.
+// the block commit puts it (TT, and the block's IX mark: its block is on our
+// chain, R2-COORD-01), then it is applied, which holds it with its Height
+// reset to includedAt.
 type heldTransfer struct {
 	tx         transactionsDefinition.Transaction
 	includedAt int64
@@ -110,6 +111,7 @@ func holdAll(t *testing.T, held []heldTransfer) {
 		if err := h.tx.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
 			t.Fatal(err)
 		}
+		transactionsPool.MarkTxIncluded(h.tx.Hash.GetBytes(), h.includedAt)
 		if err := ProcessTransaction(h.tx, h.includedAt, h.includedAt*10); err != nil {
 			t.Fatalf("holding %x at %d: %v", h.tx.Hash.GetBytes()[:8], h.includedAt, err)
 		}
@@ -262,6 +264,7 @@ func TestMultisigPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		if err := approvalA.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
 			t.Fatal(err)
 		}
+		transactionsPool.MarkTxIncluded(approvalA.Hash.GetBytes(), 101)
 		if err := ProcessTransaction(approvalA, 101, 1010); err != nil {
 			t.Fatal(err)
 		}

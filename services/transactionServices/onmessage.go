@@ -882,8 +882,7 @@ func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) 
 		reason = refusedPoolFull
 	}
 	if reason != admitted {
-		if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
-			transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
+		if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) || onOurChain(t.Hash.GetBytes()) {
 			return alreadyKnown
 		}
 		return reason
@@ -896,8 +895,7 @@ func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) 
 	// signature is outside the hash) used to be refusedSignature; it changes
 	// nothing either way. A body under a known hash that is not its own goes
 	// on to Verify, which refuses it as before.
-	if t.HashMatchesBody() && (transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
-		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes())) {
+	if t.HashMatchesBody() && (transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) || onOurChain(t.Hash.GetBytes())) {
 		return alreadyKnown
 	}
 	if spend != nil && !spend() {
@@ -909,11 +907,23 @@ func admitToPoolJudged(t transactionsDefinition.Transaction, spend func() bool) 
 	return admitVerified(t)
 }
 
+// onOurChain: a block of our stored chain carried the transaction - its
+// inclusion mark IX, which a rewind removes (R2-COORD-01). The TT body
+// archive is kept across a rewind, so it says "body available", never
+// "confirmed". A failed read is a local fault: the caller's GuardLocalFault
+// turns it into refusedLocalFault.
+func onOurChain(h []byte) bool {
+	_, included, err := transactionsPool.LookupIncludedTxHeight(h)
+	if err != nil {
+		panic(common.StorageError{Err: err})
+	}
+	return included
+}
+
 // admitVerified is admitToPool after the full-pool guard and the signature
 // check: the pool rules and the insertion.
 func admitVerified(t transactionsDefinition.Transaction) admission {
-	if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) ||
-		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], t.Hash.GetBytes()) {
+	if transactionsPool.PoolsTx.TransactionExists(t.Hash.GetBytes()) || onOurChain(t.Hash.GetBytes()) {
 		return alreadyKnown
 	}
 	// DDoS defense: reject an unpayable transaction at pool ADMISSION so a
