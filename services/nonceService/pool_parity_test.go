@@ -7,6 +7,9 @@ package nonceServices
 // conflict, held back) by the filter.
 
 import (
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -35,12 +38,16 @@ func (k *r4Key) custom(t *testing.T, recipient common.Address, amount, nonce int
 }
 
 // checkBlockOf is the block check (CheckBlockTransfers) of a block on p's tip
-// listing txs, their bodies pooled.
+// listing txs, pooled where the pool takes them and their bodies stored
+// (a second operation on one position reaches a candidate past the pool).
 func checkBlockOf(t *testing.T, p *r4Producer, txs ...transactionsDefinition.Transaction) error {
 	t.Helper()
 	poolDirect(txs)
 	hashes := make([]common.Hash, 0, len(txs))
 	for _, tx := range txs {
+		if err := tx.StoreToDBPoolTx(common.TransactionPoolHashesDBPrefix[:]); err != nil {
+			t.Fatal(err)
+		}
 		hashes = append(hashes, tx.Hash)
 	}
 	supply := p.tip.GetBlockSupply()
@@ -63,7 +70,8 @@ func TestPoolFilterCheckParity(t *testing.T) {
 		// poolDirect).
 		build                          func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction))
 		admitted, kept, evicted, check bool
-		checkKnown                     bool // the block of all the row's transactions has a fixed verdict
+		checkKnown                     bool   // the block of all the row's transactions has a fixed verdict
+		reason                         string // in the check's refusal of the row
 	}
 	entry := func(n int, k *r4Key, e account.StakingEntry) {
 		e.Staker = k.addr.ByteValue
@@ -76,7 +84,7 @@ func TestPoolFilterCheckParity(t *testing.T) {
 		return []transactionsDefinition.Transaction{tx}, nil
 	}
 	rows := []row{
-		{name: "1 dust-left unstake", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "1 dust-left unstake", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 0)
 			entry(3, k, account.StakingEntry{Stake: min})
 			return one(k.unstake(t, 3, -r4FeeAt(t, 16), 1, 16))
@@ -91,15 +99,15 @@ func TestPoolFilterCheckParity(t *testing.T) {
 			entry(3, k, account.StakingEntry{Stake: 3 * min})
 			return one(k.unstake(t, 3, -min, 1, 16))
 		}},
-		{name: "4 stake below MinOwnStake", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "4 stake below MinOwnStake", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 10*min)
 			return one(k.unstake(t, 3, min/2, 1, 16))
 		}},
-		{name: "5 own lock below MinStakingUser", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "5 own lock below MinStakingUser", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 10*min)
 			return one(k.lock(t, k.addr, 3, 1, 1, 1, 16))
 		}},
-		{name: "6 third-party lock below MinStakingUser", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "6 third-party lock below MinStakingUser", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 10*min)
 			return one(k.lock(t, r4NewSender(t, 0).addr, 3, 1, 1, 1, 16))
 		}},
@@ -107,19 +115,19 @@ func TestPoolFilterCheckParity(t *testing.T) {
 			k := r4NewSender(t, 10*min)
 			return one(k.lock(t, k.addr, 3, min, min/1000, 1, 16))
 		}},
-		{name: "8 second op on a pooled position", checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "8 second op on a pooled position", reason: "second staking operation", checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 0)
 			entry(3, k, account.StakingEntry{Stake: 3 * min})
 			return []transactionsDefinition.Transaction{k.unstake(t, 3, -min, 1, 16), k.unstake(t, 3, -min, 2, 16)}, nil
 		}},
-		{name: "9 paced op", checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "9 paced op", reason: "staking transactions checking fails", checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			// Paced already when pooled: the filter cannot tell it from
 			// one paced by a rewind (review F8) and holds it back.
 			k := r4NewSender(t, 0)
 			entry(3, k, account.StakingEntry{Stake: 3 * min, LastStakeHeight: p.tip.GetHeader().Height})
 			return one(k.unstake(t, 3, -min, 1, 16))
 		}},
-		{name: "10 pooled op paced afterwards by another op landing", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "10 pooled op paced afterwards by another op landing", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 0)
 			tip := p.tip.GetHeader().Height
 			entry(3, k, account.StakingEntry{Stake: 3 * min, LastStakeHeight: tip})
@@ -130,37 +138,57 @@ func TestPoolFilterCheckParity(t *testing.T) {
 				poolDirect(txs)
 			}
 		}},
-		{name: "11 operational stake without operator keys", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		// Verify carries the operator-key rule StakingRefusal carries, on the
+		// same registry: Verify refuses first, and no shape reaches the
+		// staking rule's copy.
+		{name: "11 operational stake without operator keys", reason: "fails signature verification", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 10*min)
 			return one(k.custom(t, common.GetDelegatedAccountAddress(3), min, 1, func(tx *transactionsDefinition.Transaction) { tx.TxData.OptData = []byte{1} }))
 		}},
-		{name: "12 withdrawal over rewards", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "12 withdrawal over rewards", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 0)
 			fee := r4FeeAt(t, 16)
 			entry(4, k, account.StakingEntry{Stake: min, Rewards: fee})
 			return one(k.withdrawReward(t, 4, -2*fee, 1, 16))
 		}},
-		{name: "13 second withdrawal on one reward account", checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "13 second withdrawal on one reward account", reason: "exceed its rewards in one block", checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 0)
 			fee := r4FeeAt(t, 16)
 			entry(4, k, account.StakingEntry{Stake: min, Rewards: 3 * fee})
 			return []transactionsDefinition.Transaction{k.withdrawReward(t, 4, -2*fee, 1, 16), k.withdrawReward(t, 4, -2*fee, 2, 16)}, nil
 		}},
-		{name: "14 positive amount to a reward account", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "14 positive amount to a reward account", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 10*min)
 			return one(k.custom(t, common.GetDelegatedAccountAddress(260), 5, 1, nil))
 		}},
-		{name: "15 lock naming account 256", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "14b zero amount to a reward account", reason: "staking transactions checking fails", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+			k := r4NewSender(t, 10*min)
+			return one(k.custom(t, common.GetDelegatedAccountAddress(260), 0, 1, nil))
+		}},
+		{name: "15 lock naming account 256", reason: "DelegatedAccountForLocking", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 10*min)
 			return one(k.lock(t, k.addr, 256, min, min/1000, 1, 16))
 		}},
-		{name: "16 malformed approval", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
-			k := r4NewSender(t, 10*min)
-			return one(k.custom(t, r4NewSender(t, 0).addr, 5, 1, func(tx *transactionsDefinition.Transaction) {
-				tx.TxParam.MultiSignTx = common.BytesToHash(append(make([]byte, 31), 9))
+		{name: "16 malformed approval", reason: "should have amount == 0", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+			// An approval by a signer of a pending multisig transaction,
+			// repeating its recipient - all the hold rule asks - and
+			// carrying an amount: only the shape rule refuses it (P01-2).
+			signer := r4NewSender(t, 10*min)
+			owner := r4NewSender(t, 10*min)
+			account.SetAccountForTest(account.Account{Address: owner.addr.ByteValue, Balance: 10 * min, SpareCommit: [common.AddressLength]byte{0xEE, 0x01},
+				MultiSignNumber: 1, MultiSignAddresses: [][common.AddressLength]byte{signer.addr.ByteValue}})
+			main := owner.transfer(t, 5, 1, 16)
+			saved := transactionsPool.PoolTxMultiSign
+			transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
+			t.Cleanup(func() { transactionsPool.PoolTxMultiSign = saved })
+			if !transactionsPool.PoolTxMultiSign.AddTransaction(main, main.Hash) {
+				t.Fatal("setup: the multisig pool did not take the main transaction")
+			}
+			return one(signer.custom(t, main.TxData.Recipient, 5, 1, func(tx *transactionsDefinition.Transaction) {
+				tx.TxParam.MultiSignTx = main.Hash
 			}))
 		}},
-		{name: "17 pooled spend whose balance then fell", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
+		{name: "17 pooled spend whose balance then fell", reason: "not enough funds", evicted: true, checkKnown: true, build: func(t *testing.T, p *r4Producer) ([]transactionsDefinition.Transaction, func([]transactionsDefinition.Transaction)) {
 			k := r4NewSender(t, 10*min)
 			tx := k.transfer(t, 5*min, 1, 16)
 			account.SetAccountForTest(account.Account{Address: k.addr.ByteValue, Balance: min, SpareCommit: [common.AddressLength]byte{0xEE, 0x01}})
@@ -230,6 +258,17 @@ func TestPoolFilterCheckParity(t *testing.T) {
 			}
 			if r.checkKnown && (checkErr == nil) != r.check {
 				t.Errorf("block check of the row: %v, want accepted = %v", checkErr, r.check)
+			}
+			if checkErr != nil && r.checkKnown {
+				if !strings.Contains(checkErr.Error(), r.reason) {
+					t.Errorf("the check refuses the row for another reason: %v, want %q", checkErr, r.reason)
+				}
+				// Named for the producer (C4): its next selection leaves
+				// the subject out.
+				var refusal *blocks.TxRefusal
+				if !errors.As(checkErr, &refusal) || !slices.ContainsFunc(refusal.Hashes, func(h []byte) bool { return string(h) == string(subject.Hash.GetBytes()) }) {
+					t.Errorf("the check's refusal does not name the subject: %#v", checkErr)
+				}
 			}
 			if checkErr != nil && r.checkKnown && admitted {
 				t.Error("the check refuses the row but admission admitted the subject")

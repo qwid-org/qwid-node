@@ -182,7 +182,7 @@ func (p *r4Producer) slot(t *testing.T) (blocks.Block, time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
-		forgetBroadcast(p.tip.BlockHash)
+		resetBroadcastForTest()
 		start := time.Now()
 		produceCandidate(p.nonce, p.tip, p.tip.GetHeader().Height+1)
 		took := time.Since(start)

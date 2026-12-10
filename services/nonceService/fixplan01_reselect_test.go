@@ -4,6 +4,7 @@ package nonceServices
 // one candidate per height, and re-production after its own block failed.
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -92,10 +93,11 @@ func TestReselectAfterCheckRefusal(t *testing.T) {
 		if r4Lists(bl, dust.Hash) {
 			t.Error("the slot's block carries the dust unstake")
 		}
-		// Purged once, then left out: not re-selected until gossip's copy
-		// is ban-counted away (F5).
-		if *carried != 1 || transactionsPool.PoolsTx.BanCount(dust.Hash.GetBytes()) != 1 {
-			t.Errorf("the dust unstake was selected %d time(s) and ban-counted %d time(s), want once each", *carried, transactionsPool.PoolsTx.BanCount(dust.Hash.GetBytes()))
+		// Purged once, then left out (F5): gossip's copy is not selected
+		// and ban-counted again in the slot's next attempts. (Selections
+		// before the producer holds a winning second reach no check.)
+		if c := transactionsPool.PoolsTx.BanCount(dust.Hash.GetBytes()); c != 1 {
+			t.Errorf("the dust unstake was ban-counted %d time(s), want once", c)
 		}
 	})
 
@@ -189,7 +191,7 @@ func TestReselectAfterCheckRefusal(t *testing.T) {
 		lookback := time.Duration(services.ProducerLookbackSeconds+1) * time.Second
 		until := time.Now().Add(2 * time.Minute)
 		for time.Now().Before(until) {
-			forgetBroadcast(p.tip.BlockHash)
+			resetBroadcastForTest()
 			mu.Lock()
 			before := injected
 			mu.Unlock()
@@ -232,6 +234,37 @@ func TestReselectAfterCheckRefusal(t *testing.T) {
 		}
 		t.Fatal("the producer broadcast no block for two minutes")
 	})
+}
+
+// A refusal that names no transaction - a check site no TxRefusal covers,
+// today or after a later change - still ends in the attempt without
+// transactions, as at 731543a, never in no block while the transaction
+// stays pooled.
+func TestUnnamedRefusalStillProducesABlock(t *testing.T) {
+	p := newR4Producer(t)
+	clearExclusions(t)
+	withHonestTransfer(t)
+	attacker := r4NewSender(t, 0)
+	account.SetStakingEntryForTest(3, account.StakingEntry{Staker: attacker.addr.ByteValue, Stake: common.MinStakingUser, LastStakeHeight: 1})
+	dust := attacker.unstake(t, 3, -r4FeeAt(t, 16), 1, 16)
+	injectAfterFilter(t, dust)
+	unnamed := 0
+	checkOwnCandidate = func(bl blocks.Block, parent blocks.Block, tree *transactionsPool.MerkleTree, s blocks.AttestationSettlement) error {
+		err := services.CheckOwnCandidate(bl, parent, tree, s)
+		var refusal *blocks.TxRefusal
+		if errors.As(err, &refusal) {
+			unnamed++
+			return fmt.Errorf("%w: %s", services.ErrCandidateTransfers, err.Error())
+		}
+		return err
+	}
+	t.Cleanup(func() { checkOwnCandidate = services.CheckOwnCandidate })
+
+	bl, _ := p.slot(t)
+	t.Logf("block of %d tx(s) after %d unnamed refusal(s)", len(bl.TransactionsHashes), unnamed)
+	if len(bl.TransactionsHashes) != 0 || unnamed == 0 {
+		t.Errorf("the slot's block carries %d tx(s) after %d unnamed refusal(s), want the attempt without transactions", len(bl.TransactionsHashes), unnamed)
+	}
 }
 
 // unsignedUnstake and sign are unstake and signed without a *testing.T, for
@@ -294,7 +327,7 @@ func TestOneCandidatePerHeight(t *testing.T) {
 		if time.Now().After(until) {
 			t.Fatal("the producer broadcast no block for two minutes")
 		}
-		forgetBroadcast(p.tip.BlockHash)
+		resetBroadcastForTest()
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		for i := 0; i < 2; i++ {
@@ -330,6 +363,28 @@ func TestOneCandidatePerHeight(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	t.Fatal("no block was built again after the record lapsed")
+}
+
+func resetBroadcastForTest() {
+	lastBroadcastMu.Lock()
+	lastBroadcast.height = 0
+	lastBroadcastMu.Unlock()
+}
+
+// Review F2: only our own block failing clears the record; another node's
+// block failing on the same parent does not.
+func TestForgetBroadcastOnlyOwnBlock(t *testing.T) {
+	t.Cleanup(resetBroadcastForTest)
+	parent, own, other := common.Hash{1}, common.Hash{2}, common.Hash{3}
+	recordBroadcast(7, parent, own)
+	forgetBroadcast(other)
+	if !alreadyBroadcast(7, parent) {
+		t.Fatal("another block failing on our parent cleared the record")
+	}
+	forgetBroadcast(own)
+	if alreadyBroadcast(7, parent) {
+		t.Fatal("our own block failing did not clear the record")
+	}
 }
 
 // Review F2: the own block fails application on a transaction (which

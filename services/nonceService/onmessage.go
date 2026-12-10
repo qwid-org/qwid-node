@@ -674,6 +674,9 @@ func readCandidate(height int64, limit int) ([]transactionsDefinition.Transactio
 	return txs, nil
 }
 
+// checkOwnCandidate is services.CheckOwnCandidate; tests replace it.
+var checkOwnCandidate = services.CheckOwnCandidate
+
 // candidateSeamForTest, when set, changes the selection after the filter -
 // a test's stand-in for a transaction the filter keeps and the check refuses.
 var candidateSeamForTest func(height int64, txs []transactionsDefinition.Transaction) []transactionsDefinition.Transaction
@@ -763,7 +766,7 @@ func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Bl
 		if deadline.IsZero() {
 			deadline = time.Unix(bl.GetBlockTimeStamp()+services.ProducerLookbackSeconds+1, 0)
 		}
-		err = services.CheckOwnCandidate(bl, parent, tree, settlement)
+		err = checkOwnCandidate(bl, parent, tree, settlement)
 		tree.Destroy()
 		if err == nil {
 			services.BroadcastBlock(bl)
@@ -789,11 +792,18 @@ func produceCandidate(nonce transactionsDefinition.Transaction, parent blocks.Bl
 			create = services.CreateBareBlockFromNonceMessage
 			continue
 		}
+		if empty || !errors.Is(err, services.ErrCandidateTransfers) {
+			return // stale, or the attempt without transactions refused
+		}
 		var refusal *blocks.TxRefusal
-		if empty || !errors.Is(err, services.ErrCandidateTransfers) || !errors.As(err, &refusal) {
-			// Stale, or a refusal naming nothing (the supply line - our own
-			// settlement): no block this round.
-			return
+		if !errors.As(err, &refusal) {
+			// A refusal naming no transaction - a rule the selection and
+			// the check disagree on that nobody knows of yet: one attempt
+			// without transactions, as at 731543a, never no block for as
+			// long as the transaction stays pooled.
+			noteProducerDisagreement(fmt.Sprintf("the own block check refused a candidate naming no transaction (%v)", err))
+			empty = true
+			continue
 		}
 		settleRefusal(refusal, txs, height)
 		if !reselected || time.Now().Add(2*time.Since(started)).Before(deadline) {
@@ -837,15 +847,16 @@ func recordBroadcast(height int64, parent, block common.Hash) {
 	lastBroadcast.height, lastBroadcast.parent, lastBroadcast.block, lastBroadcast.at = height, parent, block, time.Now()
 }
 
-// forgetBroadcast: a live block on parent failed application and the state
-// was reset to parent (applyLiveBlock). If it was ours, the next trigger
-// builds again at that height - without the transaction that broke it,
-// which application blocked (removeFailedTransaction); a lone validator
-// would otherwise wait broadcastLapse at every such height.
-func forgetBroadcast(parent common.Hash) {
+// forgetBroadcast: live block failed application and the state was reset to
+// its parent (applyLiveBlock). If it was our last broadcast, the next
+// trigger builds again at that height - without the transaction that broke
+// it, which application blocked (removeFailedTransaction); a lone validator
+// would otherwise wait broadcastLapse at every such height. Another node's
+// block failing on the same parent leaves the record: we have a block there.
+func forgetBroadcast(block common.Hash) {
 	lastBroadcastMu.Lock()
 	defer lastBroadcastMu.Unlock()
-	if lastBroadcast.parent == parent {
+	if lastBroadcast.block == block {
 		lastBroadcast.height = 0
 	}
 }
@@ -914,7 +925,7 @@ func settleRefusal(refusal *blocks.TxRefusal, txs []transactionsDefinition.Trans
 	}
 }
 
-// lastRecurringRefusalLog is when noteRecurringRefusal last logged (unix
+// lastRecurringRefusalLog is when noteProducerDisagreement last logged (unix
 // nanoseconds).
 var lastRecurringRefusalLog atomic.Int64
 
@@ -922,12 +933,18 @@ var lastRecurringRefusalLog atomic.Int64
 // check refuses again at a later height: the producer's selection and the
 // block check disagree on a rule nobody knows of yet.
 func noteRecurringRefusal(hash []byte, why error) {
+	noteProducerDisagreement(fmt.Sprintf("the own block check refused transaction %x again at a later height (%v)", hash[:min(8, len(hash))], why))
+}
+
+// noteProducerDisagreement logs what at most once a minute: the producer's
+// selection and the block check disagree.
+func noteProducerDisagreement(what string) {
 	now := time.Now().UnixNano()
 	last := lastRecurringRefusalLog.Load()
 	if now-last < int64(time.Minute) || !lastRecurringRefusalLog.CompareAndSwap(last, now) {
 		return
 	}
-	logger.GetLogger().Printf("WARNING: the own block check refused transaction %x again at a later height (%v): the producer's selection and the block check disagree", hash[:min(8, len(hash))], why)
+	logger.GetLogger().Printf("WARNING: %s: the producer's selection and the block check disagree", what)
 }
 
 // poolCandidates is what the producer reads from pool p: the best-paying
@@ -999,7 +1016,7 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		// reset after a state change stops the node (AUD5-3A-4).
 		logger.GetLogger().Println("check transfer transactions in block fails", err)
 		resetToParent(lastBlock.GetHeader().Height, err)
-		forgetBroadcast(lastBlock.BlockHash)
+		forgetBroadcast(newBlock.BlockHash)
 		return false
 	}
 	// The production commit of a live block (shared with the wired test
@@ -1010,7 +1027,7 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		logger.GetLogger().Println("cannot store block")
 		// The block was applied: always a state change.
 		resetToParent(lastBlock.GetHeader().Height, fmt.Errorf("committing the block: %w", err))
-		forgetBroadcast(lastBlock.BlockHash)
+		forgetBroadcast(newBlock.BlockHash)
 		return false
 	}
 	common.SetHeight(h + 1)
