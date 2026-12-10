@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -75,8 +75,10 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name   string `json:"name"`
-		Symbol string `json:"symbol"`
+		GasPrice string `json:"gasPrice"`
+		Quote    bool   `json:"quote"`
+		Name     string `json:"name"`
+		Symbol   string `json:"symbol"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -95,7 +97,11 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !requireOpenAccount(w, sess.Wallet) {
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
+		return
+	}
+	if !req.Quote && !requireOpenAccount(w, sess.Wallet, price) {
 		return
 	}
 
@@ -185,7 +191,7 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  price,
 		GasUsage:  0,
 	}
 
@@ -215,6 +221,11 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		JsonResponse(w, keyactions.Quote(tx))
+		return
+	}
+
 	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, "Failed to sign transaction", http.StatusInternalServerError)
 		return
@@ -227,7 +238,7 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		JsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 

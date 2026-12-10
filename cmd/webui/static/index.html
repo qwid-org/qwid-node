@@ -293,6 +293,10 @@
             <div class="card" id="walletInfoCard" style="display:none;">
                 <h3>Wallet Information</h3>
                 <div id="walletDetails"></div>
+                <div class="form-group">
+                    <label for="gasPrice">Gas price of every transaction (empty: 10; 1 to 100000) - each fee is shown before signing</label>
+                    <input type="text" id="gasPrice" placeholder="10" inputmode="numeric">
+                </div>
             </div>
 
             <div class="card">
@@ -1165,6 +1169,19 @@ contract Coin {
             return res.json();
         }
 
+        // COORD-04: a transaction is quoted first (its gas price, declared gas
+        // and fee; nothing signed or sent) and signed only once the user
+        // accepts the fee. A failed send says itself whether sending it again
+        // is safe.
+        function gasPrice() { return document.getElementById('gasPrice').value.trim(); }
+        async function apiSigned(endpoint, body) {
+            body.gasPrice = gasPrice();
+            const q = await api(endpoint, 'POST', Object.assign({}, body, { quote: true }));
+            if (q.error) return q;
+            if (!confirm('Fee: at most ' + q.fee + '. Sign and send?')) return { error: 'Not sent.' };
+            return api(endpoint, 'POST', body);
+        }
+
         // Load wallet
         async function loadWallet() {
             const walletNumber = parseInt(document.getElementById('walletNumber').value) || 0;
@@ -1593,7 +1610,7 @@ contract Coin {
 
         async function setRecoveryCommitment() {
             try {
-                const res = await api('/api/set-recovery-commitment', 'POST', {});
+                const res = await api('/api/set-recovery-commitment', 'POST', { gasPrice: gasPrice() });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1606,7 +1623,7 @@ contract Coin {
 
         async function registerKey() {
             try {
-                const res = await api('/api/register-key', 'POST', {});
+                const res = await api('/api/register-key', 'POST', { gasPrice: gasPrice() });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1642,7 +1659,7 @@ contract Coin {
             }
 
             try {
-                const res = await api('/api/send', 'POST', {
+                const res = await apiSigned('/api/send', {
                     recipient,
                     amount,
                     lockedAmount,
@@ -1676,7 +1693,7 @@ contract Coin {
             }
 
             try {
-                const res = await api('/api/cancel', 'POST', { txHash });
+                const res = await apiSigned('/api/cancel', { txHash });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1701,7 +1718,7 @@ contract Coin {
             }
 
             try {
-                const res = await api('/api/staking/execute', 'POST', {
+                const res = await apiSigned('/api/staking/execute', {
                     action,
                     delegatedAccount,
                     amount,
@@ -2018,7 +2035,7 @@ contract Coin {
             const multiSigAddresses = document.getElementById('multiSigAddresses').value;
 
             try {
-                const res = await api('/api/escrow/modify', 'POST', {
+                const res = await apiSigned('/api/escrow/modify', {
                     escrowDelay,
                     multiSigNumber,
                     multiSigAddresses
@@ -2035,7 +2052,7 @@ contract Coin {
 
         async function cancelPendingPolicy() {
             try {
-                const res = await api('/api/escrow/cancel-pending', 'POST', {});
+                const res = await api('/api/escrow/cancel-pending', 'POST', { gasPrice: gasPrice() });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -2314,7 +2331,7 @@ function setLiquidityInputs(op) {
                 const args = operation === 'withdrawShares'
                     ? { shares: await liquidityShares(tokenAddr, document.getElementById('dex-shares').value) }
                     : { tokenAmount, qwdAmount };
-                const res = await api('/api/dex/execute', 'POST', { tokenAddress: tokenAddr, operation, ...args });
+                const res = await apiSigned('/api/dex/execute', { tokenAddress: tokenAddr, operation, ...args });
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -2337,7 +2354,7 @@ function setLiquidityInputs(op) {
             }
 
             try {
-                const res = await api('/api/dex/trade', 'POST', {
+                const res = await apiSigned('/api/dex/trade', {
                     tokenAddress: tokenAddr,
                     action: 'buy',
                     amount: tokenAmount,
@@ -2365,7 +2382,7 @@ function setLiquidityInputs(op) {
             }
 
             try {
-                const res = await api('/api/dex/trade', 'POST', {
+                const res = await apiSigned('/api/dex/trade', {
                     tokenAddress: tokenAddr,
                     action: 'sell',
                     amount: tokenAmount,

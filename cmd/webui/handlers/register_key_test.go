@@ -56,6 +56,8 @@ type keyNodeStub struct {
 	puba  string
 	calls map[string]int // requests per operation
 	tran  []transactionsDefinition.Transaction
+	// tranReply, when set, answers every TRAN and records nothing.
+	tranReply []byte
 }
 
 func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
@@ -116,6 +118,13 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 					}
 					n.mu.Unlock()
 				case "TRAN":
+					n.mu.Lock()
+					override := n.tranReply
+					n.mu.Unlock()
+					if override != nil {
+						reply = override
+						break
+					}
 					reply = []byte("transaction rejected: undecodable")
 					if ok, amsg := message.CheckValidMessage(line[4:]); ok {
 						if tm, ok := amsg.(message.TransactionsMessage); ok {

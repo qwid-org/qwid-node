@@ -16,6 +16,9 @@ Operating the multi-user public wallet website. Environment variables are listed
   D ..."). A node that does not answer both also stops the start. The paying wallet stays in the node's
   wallet directory (`~/.qwid/wallet/<n>/`): the node verifies the website's signed requests against its
   local wallet files.
+- Welcome payments are signed at gas price `WELCOME_GAS_PRICE` (empty: 10; a whole number from 1
+  to 100000, anything else stops the start). Raise it when the node's pool is full of transactions
+  paying more: the paying wallet must then hold the welcome amount plus that larger fee.
 - The website listens on 127.0.0.1 and expects a TLS reverse proxy in front (`TRUST_PROXY=true`
   there). To serve the network directly set `BIND_ADDRESS=0.0.0.0` and `WEBSITE_PUBLIC_URL`
   (start-up warns when the bind is not loopback and the URL is unset).

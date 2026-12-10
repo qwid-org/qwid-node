@@ -12,7 +12,7 @@ func TestGasPrice(t *testing.T) {
 			t.Fatalf("GasPrice(%q) = %d, %v; want %d", text, got, err, want)
 		}
 	}
-	for _, text := range []string{"0", "-1", "100001", "1.5", "x"} {
+	for _, text := range []string{"0", "-1", "100001", "1.5", "1e3", "x"} {
 		if _, err := GasPrice(text); err == nil {
 			t.Fatalf("GasPrice(%q) accepted", text)
 		}

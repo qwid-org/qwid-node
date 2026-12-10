@@ -45,6 +45,11 @@ func main() {
 		fmt.Println("Invalid wallet number (0-255)")
 		os.Exit(1)
 	}
+	// COORD-04: every welcome payment is signed at this price (default 10).
+	if err := handlers.SetWelcomeGasPrice(os.Getenv("WELCOME_GAS_PRICE")); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
 
 	fmt.Print("Enter wallet password: ")
 	var walletPassword string

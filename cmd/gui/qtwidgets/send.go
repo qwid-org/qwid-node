@@ -266,7 +266,7 @@ func ShowSendPage() *widgets.QTabWidget {
 			Hash:      common.Hash{},
 			Signature: common.Signature{},
 			Height:    0,
-			GasPrice:  int64(rand.Intn(0x0000000f)),
+			GasPrice:  keyactions.DefaultGasPrice,
 			GasUsage:  0,
 		}
 		clientrpc.InRPC <- SignMessage([]byte("STAT"))
@@ -316,7 +316,7 @@ func ShowSendPage() *widgets.QTabWidget {
 		clientrpc.InRPC <- SignMessage(append([]byte("TRAN"), tmm...))
 		// The node's answer as is: its refusal names the rule (stage 2C).
 		if err := clientrpc.TransactionAccepted(<-clientrpc.OutRPC); err != nil {
-			v = "Transaction rejected by node: " + err.Error()
+			v, _ = keyactions.SubmitFailure(err) // whether sending again is safe (COORD-04)
 			info = &v
 			return
 		}
@@ -408,7 +408,7 @@ func sendKeyActionGUI(build func(*wallet.Wallet, func([]byte) []byte, bool, bool
 		return
 	}
 	if err := clientrpc.TransactionAccepted(nodeCall(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		v = "Key registration rejected by node: " + err.Error()
+		v, _ = keyactions.SubmitFailure(err) // whether sending again is safe (COORD-04)
 		return
 	}
 	v = act.Note + "\nRecipient: " + act.Recipient.GetHex() + "\nTx Hash: " + tx.Hash.GetHex()

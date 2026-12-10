@@ -178,7 +178,7 @@ func policyCancelTransaction(w *wallet.Wallet, call func([]byte) []byte) (transa
 	if err := common.Unmarshal(call([]byte("STAT")), common.StatDBPrefix, &st); err != nil {
 		return transactionsDefinition.Transaction{}, nil, fmt.Errorf("can not unmarshal statistics: %w", err)
 	}
-	tx, err := keyactions.PolicyCancel(w.MainAddress, st.Height)
+	tx, err := keyactions.PolicyCancel(w.MainAddress, st.Height, keyactions.DefaultGasPrice)
 	if err != nil {
 		return transactionsDefinition.Transaction{}, nil, err
 	}
@@ -228,7 +228,8 @@ func submitSignedGUI(tx *transactionsDefinition.Transaction, primary bool, ok st
 		return fmt.Sprint(err)
 	}
 	if err := clientrpc.TransactionAccepted(nodeCall(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		return "Transaction rejected by node: " + err.Error()
+		text, _ := keyactions.SubmitFailure(err) // whether sending again is safe (COORD-04)
+		return text
 	}
 	return ok + "\nTx Hash: " + tx.Hash.GetHex()
 }

@@ -30,7 +30,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
-	"math/rand"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -88,6 +87,8 @@ type Action struct {
 	OptData []byte
 	// Note says, for the user, what the transaction does.
 	Note string
+	// GasPrice is the price Build signs at; 0 is DefaultGasPrice (COORD-04).
+	GasPrice int64
 }
 
 // PUBARequest is the PUBA request line for w's identity that also asks the
@@ -409,7 +410,7 @@ func Build(w *wallet.Wallet, a Action, keys wallet.RegisteredKeys, height int64,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       common.RandomNonce(),
 		},
-		GasPrice: int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice: priceOrDefault(a.GasPrice),
 	}
 	if err := transactionsDefinition.PrepareKeyRegistration(&tx, w, a.SignPrimary); err != nil {
 		return transactionsDefinition.Transaction{}, err

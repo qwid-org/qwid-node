@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"os"
 	"os/exec"
@@ -545,6 +544,8 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		GasPrice                   string             `json:"gasPrice"`
+		Quote                      bool               `json:"quote"`
 		Recipient                  string             `json:"recipient"`
 		Amount                     common.DecimalText `json:"amount"`
 		LockedAmount               common.DecimalText `json:"lockedAmount"`
@@ -555,6 +556,10 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
 		return
 	}
 
@@ -701,7 +706,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  price,
 		GasUsage:  0,
 	}
 
@@ -733,6 +738,10 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		jsonResponse(w, keyactions.Quote(tx))
+		return
+	}
 	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
@@ -746,7 +755,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 
 	tmm := msg.GetBytes()
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
-		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 
@@ -773,10 +782,16 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		TxHash string `json:"txHash"`
+		GasPrice string `json:"gasPrice"`
+		Quote    bool   `json:"quote"`
+		TxHash   string `json:"txHash"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
 		return
 	}
 
@@ -810,7 +825,7 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       common.RandomNonce(),
 		},
-		GasPrice: int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice: price,
 	}
 	statsReply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	stats := statistics.GetStatsManager().Stats
@@ -830,6 +845,10 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	// scheme the node has since paused, and every such transaction is rejected.
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
+	if req.Quote {
+		jsonResponse(w, keyactions.Quote(tx))
+		return
+	}
 	if err := tx.SignTx(wl, primary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign cancellation: %v", err), http.StatusInternalServerError)
 		return
@@ -840,7 +859,7 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 
@@ -879,6 +898,8 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		GasPrice         string             `json:"gasPrice"`
+		Quote            bool               `json:"quote"`
 		Action           string             `json:"action"` // stake, unstake, withdraw
 		DelegatedAccount string             `json:"delegatedAccount"`
 		Amount           common.DecimalText `json:"amount"`
@@ -887,6 +908,10 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
 		return
 	}
 
@@ -1004,7 +1029,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  price,
 		GasUsage:  0,
 	}
 
@@ -1025,6 +1050,10 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		jsonResponse(w, keyactions.Quote(tx))
+		return
+	}
 	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
@@ -1038,7 +1067,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 
 	tmm := msg.GetBytes()
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
-		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 
@@ -1511,12 +1540,17 @@ func sendKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	if !chainTagReady(w) {
 		return
 	}
+	price, ok := bodyGasPrice(w, r)
+	if !ok {
+		return
+	}
 	p, err := planKeyAction(wl, recovery)
 	if err != nil {
 		jsonError(w, "Not sent: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	act := p.act
+	act.GasPrice = price
 	if act.Kind == keyactions.Opening {
 		openingMu.Lock()
 		defer openingMu.Unlock()
@@ -1547,7 +1581,7 @@ func sendKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 		return
 	}
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		jsonError(w, "Key registration rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 	if act.Kind == keyactions.Opening {
@@ -1738,12 +1772,18 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		GasPrice          string `json:"gasPrice"`
+		Quote             bool   `json:"quote"`
 		EscrowDelay       int64  `json:"escrowDelay"`
 		MultiSigNumber    int    `json:"multiSigNumber"`
 		MultiSigAddresses string `json:"multiSigAddresses"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
 		return
 	}
 
@@ -1809,7 +1849,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  price,
 		GasUsage:  0,
 	}
 
@@ -1834,6 +1874,10 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		jsonResponse(w, keyactions.Quote(tx))
+		return
+	}
 	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
@@ -1847,7 +1891,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 
 	tmm := msg.GetBytes()
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
-		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 
@@ -2227,6 +2271,8 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		GasPrice             string             `json:"gasPrice"`
+		Quote                bool               `json:"quote"`
 		TokenAddress         string             `json:"tokenAddress"`
 		Operation            string             `json:"operation"`
 		Shares               json.Number        `json:"shares"`
@@ -2236,6 +2282,10 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
 		return
 	}
 
@@ -2322,7 +2372,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		Hash:            common.Hash{},
 		Signature:       common.Signature{},
 		Height:          0,
-		GasPrice:        int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:        price,
 		GasUsage:        0,
 		ContractAddress: coinAddr,
 	}
@@ -2350,6 +2400,10 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		jsonResponse(w, keyactions.Quote(tx))
+		return
+	}
 	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
@@ -2363,7 +2417,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 
 	tmm := msg.GetBytes()
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
-		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 
@@ -2390,6 +2444,8 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		GasPrice             string             `json:"gasPrice"`
+		Quote                bool               `json:"quote"`
 		TokenAddress         string             `json:"tokenAddress"`
 		Action               string             `json:"action"` // buy or sell
 		Amount               common.DecimalText `json:"amount"`
@@ -2400,6 +2456,10 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
 		return
 	}
 
@@ -2466,7 +2526,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		Hash:            common.Hash{},
 		Signature:       common.Signature{},
 		Height:          0,
-		GasPrice:        int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:        price,
 		GasUsage:        0,
 		ContractAddress: coinAddr,
 	}
@@ -2488,6 +2548,10 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		jsonResponse(w, keyactions.Quote(tx))
+		return
+	}
 	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
@@ -2501,7 +2565,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 
 	tmm := msg.GetBytes()
 	if err := clientrpc.SubmitTransaction(SignMessage(wl, append([]byte("TRAN"), tmm...))); err != nil {
-		jsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 

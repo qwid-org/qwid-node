@@ -296,6 +296,10 @@
                         <input type="checkbox" id="send-primary" checked>
                         <label for="send-primary">Use primary encryption</label>
                     </div>
+                    <div class="form-group">
+                        <label for="send-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
+                        <input type="text" id="send-gasprice" placeholder="10" inputmode="numeric">
+                    </div>
                     <button class="btn-primary" onclick="sendTransaction()">Send Transaction</button>
                 </div>
                 <div class="card">
@@ -345,6 +349,10 @@
                     <div class="checkbox-group">
                         <input type="checkbox" id="stk-primary" checked>
                         <label for="stk-primary">Use primary encryption</label>
+                    </div>
+                    <div class="form-group">
+                        <label for="stk-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
+                        <input type="text" id="stk-gasprice" placeholder="10" inputmode="numeric">
                     </div>
                     <button class="btn-primary" onclick="executeStaking()">Execute</button>
                 </div>
@@ -406,6 +414,10 @@
                         <label>Price limit in QWD (optional): most to pay when buying, least to receive when selling</label>
                         <input type="number" id="dex-limit" placeholder="no limit" step="0.00000001" min="0">
                     </div>
+                    <div class="form-group">
+                        <label for="dex-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
+                        <input type="text" id="dex-gasprice" placeholder="10" inputmode="numeric">
+                    </div>
                     <button class="btn-primary" onclick="tradeDex()">Execute Trade</button>
                 </div>
                 <div class="card">
@@ -434,6 +446,10 @@
                         <label for="dex-liq-qwd">QWD amount (maximum for adding liquidity)</label>
                         <input type="number" id="dex-liq-qwd" placeholder="0.00" step="0.00000001" min="0">
                     </div>
+                    <div class="form-group">
+                        <label for="dex-liq-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
+                        <input type="text" id="dex-liq-gasprice" placeholder="10" inputmode="numeric">
+                    </div>
                     <button class="btn-primary" onclick="executeDex()">Execute</button>
                 </div>
             </div>
@@ -451,6 +467,10 @@
                     <div class="form-group">
                         <label>Token Symbol (Ticker)</label>
                         <input type="text" id="token-symbol" placeholder="e.g. MTK" maxlength="10" style="text-transform:uppercase">
+                    </div>
+                    <div class="form-group">
+                        <label for="token-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
+                        <input type="text" id="token-gasprice" placeholder="10" inputmode="numeric">
                     </div>
                     <button class="btn-primary" onclick="createToken()">Create Token</button>
                 </div>
@@ -594,6 +614,17 @@ async function api(url, opts) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Request failed');
     return data;
+}
+
+// COORD-04: a transaction is quoted first (its gas price, declared gas and
+// fee; nothing signed or sent) and signed only once the user accepts the fee.
+// A failed send says itself whether sending it again is safe.
+async function sendSigned(url, body, priceId) {
+    body.gasPrice = document.getElementById(priceId).value.trim();
+    const post = b => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b)});
+    const q = await post(Object.assign({}, body, {quote: true}));
+    if (!confirm('Fee: at most ' + q.fee + '. Sign and send?')) throw new Error('Not sent.');
+    return post(body);
 }
 
 function truncAddr(addr) {
@@ -840,11 +871,7 @@ async function sendTransaction() {
     setAlert('send-alert', '');
 
     try {
-        const data = await api('/api/send', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({recipient, amount, usePrimaryEncryption: usePrimary})
-        });
+        const data = await sendSigned('/api/send', {recipient, amount, usePrimaryEncryption: usePrimary}, 'send-gasprice');
         setAlert('send-alert', (data.message || 'Transaction sent!') + ' Hash: ' + data.txHash, false);
         document.getElementById('send-amount').value = '';
         loadAccount();
@@ -875,11 +902,7 @@ async function executeStaking() {
     setAlert('staking-alert', '');
 
     try {
-        const data = await api('/api/staking/execute', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({action, delegatedAccount, amount, usePrimaryEncryption: usePrimary})
-        });
+        const data = await sendSigned('/api/staking/execute', {action, delegatedAccount, amount, usePrimaryEncryption: usePrimary}, 'stk-gasprice');
         setAlert('staking-alert', 'Staking tx sent! Hash: ' + data.txHash, false);
         loadAccount();
     } catch(e) {
@@ -1002,11 +1025,7 @@ async function tradeDex() {
     if (!amount || !(Number(amount) > 0)) { setAlert('dex-alert', 'Enter valid amount', true); return; }
     setAlert('dex-alert', '');
     try {
-        const data = await api('/api/dex/trade', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({tokenAddress, action, amount, limit, usePrimaryEncryption: true})
-        });
+        const data = await sendSigned('/api/dex/trade', {tokenAddress, action, amount, limit, usePrimaryEncryption: true}, 'dex-gasprice');
         setAlert('dex-alert', 'Trade executed! Hash: ' + data.txHash, false);
     } catch(e) {
         setAlert('dex-alert', e.message, true);
@@ -1036,11 +1055,7 @@ async function executeDex() {
     setAlert('dex-liq-alert', '');
     try {
         const args = operation === 'withdrawShares' ? {shares: await liquidityShares(tokenAddress, document.getElementById('dex-shares').value)} : {tokenAmount, qwdAmount};
-        const data = await api('/api/dex/execute', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({tokenAddress, operation, ...args, usePrimaryEncryption: true})
-        });
+        const data = await sendSigned('/api/dex/execute', {tokenAddress, operation, ...args, usePrimaryEncryption: true}, 'dex-liq-gasprice');
         setAlert('dex-liq-alert', 'DEX operation completed! Hash: ' + data.txHash, false);
     } catch(e) {
         setAlert('dex-liq-alert', e.message, true);
@@ -1057,11 +1072,7 @@ async function createToken() {
     if (symbol.length > 10) { setAlert('token-alert', 'Token symbol max 10 characters', true); return; }
     setAlert('token-alert', 'Compiling and deploying token...', false);
     try {
-        const data = await api('/api/token/create', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({name, symbol})
-        });
+        const data = await sendSigned('/api/token/create', {name, symbol}, 'token-gasprice');
         setAlert('token-alert', data.message, false);
         const el = document.getElementById('token-result');
         const prev = el.innerHTML;

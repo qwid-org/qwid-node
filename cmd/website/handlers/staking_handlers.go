@@ -5,12 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"strconv"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -30,11 +30,10 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wl := sess.Wallet
-	if !requireOpenAccount(w, wl) {
-		return
-	}
 
 	var req struct {
+		GasPrice             string             `json:"gasPrice"`
+		Quote                bool               `json:"quote"`
 		Action               string             `json:"action"`
 		DelegatedAccount     string             `json:"delegatedAccount"`
 		Amount               common.DecimalText `json:"amount"`
@@ -44,6 +43,13 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	price, ok := requestGasPrice(w, req.GasPrice)
+	if !ok {
+		return
+	}
+	if !req.Quote && !requireOpenAccount(w, wl, price) {
 		return
 	}
 
@@ -150,7 +156,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		Hash:      common.Hash{},
 		Signature: common.Signature{},
 		Height:    0,
-		GasPrice:  int64(rand.Intn(0x0000000f)) + 1,
+		GasPrice:  price,
 		GasUsage:  0,
 	}
 
@@ -174,6 +180,11 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Quote {
+		JsonResponse(w, keyactions.Quote(tx))
+		return
+	}
+
 	if err := tx.SignTx(wl, primary); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
@@ -187,7 +198,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 
 	tmm := msg.GetBytes()
 	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), tmm...))); err != nil {
-		JsonError(w, "Transaction rejected by node: "+err.Error(), http.StatusBadGateway)
+		submitFailed(w, err)
 		return
 	}
 

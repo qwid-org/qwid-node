@@ -72,7 +72,7 @@ func TestPendingPolicyOf(t *testing.T) {
 func TestPolicyCancelIsAPolicyCancel(t *testing.T) {
 	var me common.Address
 	me.ByteValue[3] = 9
-	tx, err := PolicyCancel(me, 77)
+	tx, err := PolicyCancel(me, 77, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
