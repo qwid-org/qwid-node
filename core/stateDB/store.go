@@ -34,7 +34,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync/atomic"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
@@ -299,18 +298,6 @@ func (s *Store) DropCleanReads() error {
 	return nil
 }
 
-// tokenListGeneration changes whenever the token list a Store answers may
-// have changed: a token set, the overlay dropped or cleared (persist,
-// rewind, discard, open). Process-wide: a change of any Store counts.
-var tokenListGeneration atomic.Uint64
-
-// TokenListGeneration is a number that changes whenever the token list of
-// a Store (Tokens) may have changed. Readers cache what they built from
-// Tokens under the number they read together with it (both under the
-// caller's lock): an equal number later means an equal list. It may change
-// without the list changing (every persist point changes it).
-func TokenListGeneration() uint64 { return tokenListGeneration.Load() }
-
 // clearOverlay drops the EVM overlay and the native one (Discard, a
 // prepared rewind, OpenStore).
 func (s *Store) clearOverlay() {
@@ -323,7 +310,6 @@ func (s *Store) clearOverlay() {
 // clearEVMOverlay drops the EVM overlay and a prepared rewind; the native
 // space is left to its caller (Persist and CommitRewind fold it).
 func (s *Store) clearEVMOverlay() {
-	tokenListGeneration.Add(1)
 	s.contract = s.meta.contract
 	s.contractNodes = map[string]nodeEntry{}
 	s.addrs = map[[20]byte]*addrEntry{}
@@ -789,6 +775,71 @@ func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
 	return out, nil
 }
 
+// AddrToken is one token of a page of PersistedTokensAfter.
+type AddrToken struct {
+	Address [20]byte
+	Token   TokenRecord
+}
+
+// maxPersistedTokenPage bounds a page of PersistedTokensAfter.
+const maxPersistedTokenPage = 256
+
+// PersistedToken reads the token registration of a at the last persist
+// point straight from b: one ER read, no Store and no lock (R4-STATE-02).
+// Persist and CommitRewind write ER and ET in one batch, and both backends
+// allow concurrent reads. Found exactly when the record holds a token.
+func PersistedToken(b Backend, a [20]byte) (TokenRecord, bool, error) {
+	key := recordKey(a)
+	v, found, err := b.GetOptional(key)
+	if err != nil {
+		return TokenRecord{}, false, fmt.Errorf("evm store: reading %x: %w", key, err)
+	}
+	if !found {
+		return TokenRecord{}, false, nil
+	}
+	f, _, err := decodeRecord(v)
+	if err != nil {
+		return TokenRecord{}, false, fmt.Errorf("evm store: key %x: %w", key, err)
+	}
+	if f.token == nil {
+		return TokenRecord{}, false, nil
+	}
+	return *copyToken(f.token), true, nil
+}
+
+// PersistedTokensAfter returns up to limit (1..256) persisted tokens whose
+// addresses sort after *after (from the first when nil), ascending: one ET
+// listing and one ER read per key. An index key whose record holds no token
+// - a rewind landing between the two reads - is skipped.
+func PersistedTokensAfter(b Backend, after *[20]byte, limit int) ([]AddrToken, error) {
+	if limit < 1 || limit > maxPersistedTokenPage {
+		return nil, fmt.Errorf("evm store: token page of %d, want 1..%d", limit, maxPersistedTokenPage)
+	}
+	var from []byte
+	if after != nil {
+		from = tokenKey(*after)
+	}
+	keys, err := b.KeysAfter(common.EVMTokenIndexDBPrefix[:], from, limit)
+	if err != nil {
+		return nil, fmt.Errorf("evm store: listing %x: %w", common.EVMTokenIndexDBPrefix[:], err)
+	}
+	out := make([]AddrToken, 0, len(keys))
+	for _, k := range keys {
+		if len(k) != 22 {
+			return nil, fmt.Errorf("evm store: malformed token index key %x", k)
+		}
+		a := [20]byte(k[2:])
+		t, found, err := PersistedToken(b, a)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			out = append(out, AddrToken{Address: a, Token: t})
+		}
+	}
+	return out, nil
+}
+
 // ---- writes (overlay only) ----
 
 var errRewindPending = errors.New("evm store: a prepared rewind is pending (CommitRewind or Discard first)")
@@ -883,7 +934,6 @@ func (s *Store) SetToken(addr [20]byte, t *TokenRecord) error {
 		return err
 	}
 	e.cur.token = copyToken(t)
-	tokenListGeneration.Add(1)
 	return nil
 }
 

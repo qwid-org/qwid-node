@@ -176,6 +176,7 @@ func InitStateDB() {
 		return
 	}
 	State = st
+	persistedBackend.Store(&backendRef{b})
 }
 
 // ErrDexLimitExceeded marks a DEX order whose signed price limit the trade
@@ -869,8 +870,8 @@ var rpcViewSlots = make(chan struct{}, common.RPCViewConcurrency)
 // RPCViewsInFlight is the number of RPC views running or waiting for the state.
 func RPCViewsInFlight() int { return len(rpcViewSlots) }
 
-// GetViewFunctionReturnsRPC runs a contract view for a wallet (RPC GTBL,
-// VIEW), never for block application, which uses implicitView (audit
+// viewForRPC runs a contract view for a wallet (RPC GTBL, VIEW, through
+// RPCViewAt only - R2-KEYSEVM-04), never for block application, which uses implicitView (audit
 // 2026-12-05 WEB-05, EVM-01; stage 2D EVM-02). Like it, everything the run
 // journals - accounts it touched (a zero-value CALL creates the callee,
 // EVM-01), storage, balances, logs, access list - is reverted, and the
@@ -882,7 +883,7 @@ func RPCViewsInFlight() int { return len(rpcViewSlots) }
 //
 // Like the implicit view it holds StateMutex exclusively, so it never runs
 // in the middle of an EVM execution of block application.
-func GetViewFunctionReturnsRPC(contractAddr common.Address, OptData []byte, bl Block) (outputs string, logs string, ret []byte, address common.Address, leftOverGas uint64, err error) {
+func viewForRPC(contractAddr common.Address, OptData []byte, bl Block) (outputs string, logs string, ret []byte, address common.Address, leftOverGas uint64, err error) {
 	select {
 	case rpcViewSlots <- struct{}{}:
 	default:

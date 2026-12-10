@@ -119,6 +119,7 @@ type fakeQwid struct {
 	broadcastPanic bool
 	pending        []qwid.PendingTx
 	tokens         map[common.Address]bool
+	tokensErr      error
 	refreshes      int
 	refreshErr     error
 	cannotSign     bool
@@ -182,12 +183,16 @@ func (q *fakeQwid) Broadcast(b []byte) error {
 	return q.broadcastErr
 }
 func (q *fakeQwid) PendingFrom(common.Address) ([]qwid.PendingTx, error) { return q.pending, nil }
-func (q *fakeQwid) Tokens() (map[common.Address]bool, error) {
-	out := map[common.Address]bool{}
-	for k, v := range q.tokens {
-		out[k] = v
+func (q *fakeQwid) IsToken(a common.Address) (bool, error) {
+	if q.tokensErr != nil {
+		return false, q.tokensErr
 	}
-	return out, nil
+	for k, v := range q.tokens {
+		if v && k.ByteValue == a.ByteValue {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type builder struct {
@@ -458,6 +463,37 @@ func TestRecipientCheckedAgainBeforeBuilding(t *testing.T) {
 	}
 	if h.al.count("purchase 1") != 1 {
 		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+}
+
+// TestTokenLookupErrorRefusesDelivery: a token lookup the node does not
+// answer neither accepts, rejects nor delivers (R4-STATE-02: one LTKN ‖
+// recipient per purchase).
+func TestTokenLookupErrorRefusesDelivery(t *testing.T) {
+	h := newHarness(t)
+	h.q.tokensErr = errors.New("LTKN: Timeout")
+	h.purchase(1, 1e8)
+	if err := h.e.Step(); err == nil || !strings.Contains(err.Error(), "token lookup") {
+		t.Fatalf("Step without a token answer: %v", err)
+	}
+	if r := h.rec(1); r.State != store.StateSeen || len(h.chain.accepted) != 0 || len(h.chain.rejected) != 0 {
+		t.Fatalf("purchase decided without a token answer: %+v", r)
+	}
+	h.q.tokensErr = nil
+	h.step() // accepted
+	h.q.tokensErr = errors.New("LTKN: Timeout")
+	for i := 0; i < 2; i++ {
+		if err := h.e.Step(); err == nil {
+			t.Fatal("Step without a token answer reported nothing")
+		}
+	}
+	if h.b.calls != 0 || h.rec(1).State != store.StateAccepted {
+		t.Fatal("built a delivery without a token answer")
+	}
+	h.q.tokensErr = nil
+	h.step()
+	if h.b.calls != 1 {
+		t.Fatalf("delivery not built once the node answers: %d builds", h.b.calls)
 	}
 }
 

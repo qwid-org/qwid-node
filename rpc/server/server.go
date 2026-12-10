@@ -719,70 +719,60 @@ func handleGTBL(byt []byte, reply *[]byte) {
 	}
 }
 
-// ltknCache is the LTKN reply built from the token records, with the
-// stateDB.TokenListGeneration it was built at (audit stage 2D, Task 5 review
-// M5): reading the registry takes one record read per token under the
-// EXCLUSIVE StateMutex, so a client polling LTKN would hold up block
-// application O(tokens) reads per call. The reply is rebuilt only when the
-// generation moved - a block persisted, a rewind, a discard, a token
-// registered (also in the open overlay of a sync batch) - and StateMutex is
-// held only while rebuilding. Concurrent callers wait on mu for one rebuild.
-var ltknCache struct {
-	mu    sync.Mutex
-	valid bool
-	gen   uint64
-	reply []byte // nil: no token registered (the reply is left as it is)
-}
+// ltknUsage answers an LTKN request of another shape.
+const ltknUsage = "LTKN needs a 20-byte token address or a page request ('P', limit 1-256, optional cursor)"
 
-// ltknRebuilds counts the rebuilds of the LTKN reply (tests).
-var ltknRebuilds atomic.Int64
-
+// handleLTKN answers one token (payload: its 20-byte address) or a page of
+// tokens ('P' ‖ uint16 BE limit 1..256 ‖ optional 20-byte cursor: the
+// tokens above the cursor, ascending) from the records of the last persist
+// point, read with neither BlockMutex nor StateMutex (R4-STATE-02). The
+// reply is a JSON object keyed by hex address (encoding/json sorts the
+// keys), or nil when nothing matches; a read fault is an error text.
 func handleLTKN(line []byte, reply *[]byte) {
-	ltknCache.mu.Lock()
-	defer ltknCache.mu.Unlock()
-	if !ltknCache.valid || ltknCache.gen != stateDB.TokenListGeneration() {
-		r, gen, err := buildLTKN()
+	var tokens []stateDB.AddrToken
+	switch {
+	case len(line) == 20:
+		t, found, err := blocks.PersistedToken(common.Address{ByteValue: [20]byte(line)})
 		if err != nil {
-			*reply = []byte(fmt.Sprint(err))
+			*reply = []byte(fmt.Sprintf("cannot read the token registry: %v", err))
 			return
 		}
-		ltknCache.valid, ltknCache.gen, ltknCache.reply = true, gen, r
-	}
-	if ltknCache.reply != nil {
-		*reply = append([]byte(nil), ltknCache.reply...)
-	}
-}
-
-// buildLTKN reads the token registry (records persisted and in the open
-// overlay) and encodes it: a JSON object keyed by the hex address, keys in
-// sorted order, so equal states give equal bytes. It returns the
-// generation read together with the registry, under the same lock.
-func buildLTKN() ([]byte, uint64, error) {
-	ltknRebuilds.Add(1)
-	// Exclusively: every store call needs it, reads included (stage 2D); the
-	// records read stay out of the overlay.
-	blocks.StateMutex.Lock()
-	gen := stateDB.TokenListGeneration()
-	tokens, err := blocks.State.GetAllRegisteredTokens()
-	if derr := blocks.State.DropCleanReads(); err == nil {
-		err = derr
-	}
-	blocks.StateMutex.Unlock()
-	if err != nil {
-		return nil, 0, fmt.Errorf("cannot read the token registry: %w", err)
+		if found {
+			tokens = []stateDB.AddrToken{{Address: [20]byte(line), Token: t}}
+		}
+	case (len(line) == 3 || len(line) == 23) && line[0] == 'P':
+		limit := int(binary.BigEndian.Uint16(line[1:3]))
+		if limit < 1 || limit > 256 {
+			*reply = []byte(ltknUsage)
+			return
+		}
+		var after *[20]byte
+		if len(line) == 23 {
+			after = (*[20]byte)(line[3:23])
+		}
+		page, err := blocks.PersistedTokenPage(after, limit)
+		if err != nil {
+			*reply = []byte(fmt.Sprintf("cannot read the token registry: %v", err))
+			return
+		}
+		tokens = page
+	default:
+		*reply = []byte(ltknUsage)
+		return
 	}
 	if len(tokens) == 0 {
-		return nil, gen, nil
+		return
 	}
-	newAccs := make(map[string]stateDB.TokenInfo, len(tokens))
-	for k, v := range tokens {
-		newAccs[hex.EncodeToString(k[:])] = v
+	m := make(map[string]stateDB.TokenInfo, len(tokens))
+	for _, t := range tokens {
+		m[hex.EncodeToString(t.Address[:])] = stateDB.TokenInfoOf(t.Token)
 	}
-	am, err := json.Marshal(newAccs) // map keys are written sorted
+	am, err := json.Marshal(m)
 	if err != nil {
-		return nil, 0, err
+		*reply = []byte(fmt.Sprintf("cannot encode the token list: %v", err))
+		return
 	}
-	return am, gen, nil
+	*reply = am
 }
 
 func handleADEX(byt []byte, reply *[]byte) {
@@ -1221,9 +1211,12 @@ func handleCNCL(byt []byte, reply *[]byte) {
 func handleSTAT(byt []byte, reply *[]byte) {
 	sm := statistics.GetStatsManager()
 	// Copy the statistics under their lock so another refresh cannot change the reply during marshaling.
-	sm.Mu.Lock()
-	replyStats := *sm.Stats
-	sm.Mu.Unlock()
+	// Unlocked by defer, so a panic (nil Stats) cannot leave it held (HOSTSUPPLY-13).
+	replyStats := func() statistics.Stats {
+		sm.Mu.Lock()
+		defer sm.Mu.Unlock()
+		return *sm.Stats
+	}()
 	replyStats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
 	replyStats.Height = common.GetHeight()
 	replyStats.HeightMax = common.GetHeightMax()

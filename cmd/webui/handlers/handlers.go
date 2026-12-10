@@ -1378,8 +1378,13 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wl := currentWallet()
-	reply := clientrpc.Call(SignMessage(wl, []byte("LTKN")))
-	if bytes.Equal(reply, []byte("Timeout")) {
+	timedOut := false
+	reply, _ := transactionsDefinition.WalkLTKN(func(p []byte) []byte {
+		r := clientrpc.Call(SignMessage(wl, append([]byte("LTKN"), p...)))
+		timedOut = timedOut || bytes.Equal(r, []byte("Timeout"))
+		return r
+	})
+	if timedOut {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
 	}
@@ -1396,7 +1401,7 @@ func GetTokens(w http.ResponseWriter, r *http.Request) {
 // token list (LTKN). Token amounts are scaled by them, never by the coin's 8
 // decimals. A variable so tests can stand in for the node.
 var tokenDisplayFunc = func(wl *wallet.Wallet, token common.Address) (uint8, string, error) {
-	reply := clientrpc.Call(SignMessage(wl, []byte("LTKN")))
+	reply := clientrpc.Call(SignMessage(wl, append([]byte("LTKN"), token.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		return 0, "", fmt.Errorf("the node did not answer the token list request")
 	}

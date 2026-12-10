@@ -48,7 +48,7 @@ func TestRPCViewGasCapped(t *testing.T) {
 		t.Fatalf("an implicit view of a 2.1M-gas loop: used %d, %v; want out of gas at ImplicitViewGas", used, err)
 	}
 
-	_, _, _, _, left, err = GetViewFunctionReturnsRPC(addr, nil, bl)
+	_, _, _, _, left, err = viewForRPC(addr, nil, bl)
 	if !errors.Is(err, vm.ErrOutOfGas) {
 		t.Fatalf("an RPC view of a 2.1M-gas loop returned %v, want out of gas at RPCViewGasLimit", err)
 	}
@@ -58,7 +58,7 @@ func TestRPCViewGasCapped(t *testing.T) {
 
 	// An endless loop stops at the RPC limit too.
 	loop := evm05Deploy(t, sender, []byte{0x5b, 0x60, 0x00, 0x56}, 2) // JUMPDEST PUSH1 0 JUMP
-	if _, _, _, _, _, err = GetViewFunctionReturnsRPC(loop, nil, bl); !errors.Is(err, vm.ErrOutOfGas) {
+	if _, _, _, _, _, err = viewForRPC(loop, nil, bl); !errors.Is(err, vm.ErrOutOfGas) {
 		t.Fatalf("an RPC view of an endless loop returned %v, want out of gas", err)
 	}
 }
@@ -142,7 +142,7 @@ func TestRPCViewLeavesStateRootUnchanged(t *testing.T) {
 			t.Fatalf("%s left transient state: logs %d refund %d warm %v journal %d", what, logs, refund, warm, journal)
 		}
 	}
-	if _, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, nil, bl); err != nil {
+	if _, _, _, _, _, err := viewForRPC(addr, nil, bl); err != nil {
 		t.Fatalf("the RPC view failed: %v", err)
 	}
 	check("an RPC view")
@@ -171,7 +171,7 @@ func TestRPCViewRefusesWhenBusy(t *testing.T) {
 	waiting := make(chan error, common.RPCViewConcurrency)
 	for i := 0; i < common.RPCViewConcurrency; i++ {
 		go func() {
-			_, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, nil, bl)
+			_, _, _, _, _, err := viewForRPC(addr, nil, bl)
 			waiting <- err
 		}()
 	}
@@ -186,7 +186,7 @@ func TestRPCViewRefusesWhenBusy(t *testing.T) {
 	// One more is refused at once, without waiting for the state.
 	refused := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, nil, bl)
+		_, _, _, _, _, err := viewForRPC(addr, nil, bl)
 		refused <- err
 	}()
 	select {
@@ -208,7 +208,7 @@ func TestRPCViewRefusesWhenBusy(t *testing.T) {
 	if n := RPCViewsInFlight(); n != 0 {
 		t.Fatalf("%d view slots still taken after the views ended", n)
 	}
-	if _, _, _, _, _, err := GetViewFunctionReturnsRPC(addr, nil, bl); err != nil {
+	if _, _, _, _, _, err := viewForRPC(addr, nil, bl); err != nil {
 		t.Fatalf("a view after the others ended failed: %v", err)
 	}
 }
@@ -250,7 +250,7 @@ func TestTokenTemplateViewsFitRPCGasLimit(t *testing.T) {
 		"minter":    common.Hex2Bytes("07546172"),
 	}
 	for name, input := range views {
-		_, _, ret, _, left, err := GetViewFunctionReturnsRPC(token, input, bl)
+		_, _, ret, _, left, err := viewForRPC(token, input, bl)
 		if err != nil {
 			t.Fatalf("%s failed under the RPC gas limit: %v", name, err)
 		}

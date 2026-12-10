@@ -20,6 +20,6 @@ func RPCViewAt(contract common.Address, data []byte, height *int64) (string, err
 	if err != nil {
 		return "", err
 	}
-	out, _, _, _, _, err := GetViewFunctionReturnsRPC(contract, data, bl)
+	out, _, _, _, _, err := viewForRPC(contract, data, bl)
 	return out, err
 }

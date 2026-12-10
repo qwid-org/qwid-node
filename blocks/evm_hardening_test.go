@@ -58,7 +58,7 @@ func TestViewCallReturnsContractOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	out, _, ret, _, _, err := GetViewFunctionReturnsRPC(addr, []byte{1}, bl)
+	out, _, ret, _, _, err := viewForRPC(addr, []byte{1}, bl)
 	want := common.LeftPadBytes([]byte{42}, 32)
 	if err != nil || !bytes.Equal(ret, want) || out != hex.EncodeToString(want) {
 		t.Fatalf("view returned out=%q ret=%x err=%v, want %x", out, ret, err, want)

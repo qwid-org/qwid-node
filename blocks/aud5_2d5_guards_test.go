@@ -440,7 +440,7 @@ func TestExtCodeHashMergeRule(t *testing.T) {
 	} {
 		arg := make([]byte, 32)
 		copy(arg[12:], c.addr.GetBytes())
-		_, _, ret, _, _, err := GetViewFunctionReturnsRPC(probe, arg, bl)
+		_, _, ret, _, _, err := viewForRPC(probe, arg, bl)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
