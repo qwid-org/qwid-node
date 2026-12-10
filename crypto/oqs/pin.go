@@ -114,9 +114,6 @@ func checkSchemesWith(out io.Writer, ensure func(...string) error, schemes []str
 	return nil
 }
 
-// exitProcess stops the process; a variable only so a test can watch it.
-var exitProcess = os.Exit
-
 // RequireLibraryVersion runs CheckLibraryVersion on standard error and stops
 // the process with one FATAL line below the pin.
 func RequireLibraryVersion() {
@@ -147,6 +144,5 @@ func StopForLibrary(err error) {
 	}
 	msg += "; the process stops"
 	fmt.Fprintln(os.Stderr, msg)
-	logger.GetLogger().Println(msg)
-	exitProcess(1)
+	logger.Stop(msg) // the log and stops.log, then exit status 1
 }

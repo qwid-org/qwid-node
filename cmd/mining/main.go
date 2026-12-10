@@ -36,14 +36,7 @@ import (
 
 func main() {
 	var err error
-	// Check for -log flag to enable logging
-	logger.LoggingEnabled = false
-	for _, arg := range os.Args[1:] {
-		if arg == "-log" || arg == "--log" {
-			logger.LoggingEnabled = true
-			break
-		}
-	}
+	// Logging is always on (DEVNET-04); -log is accepted and ignored.
 	logger.InitLogger()
 	defer logger.CloseLogger()
 	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
