@@ -15,16 +15,19 @@ Operating the multi-user public wallet website. Environment variables are listed
   ("Refusing to start: wallet N is the node's own wallet ..." / "... an operator of delegated account
   D ..."). A node that does not answer both also stops the start. The paying wallet stays in the node's
   wallet directory (`~/.qwid/wallet/<n>/`): the node verifies the website's signed requests against its
-  local wallet files.
+  local wallet files. The website first sends a request naming its wallet's address, which makes a node
+  that listed its wallets before this one was made list them again; if the start still stops with
+  `the node did not answer which wallet it runs (WALL: "Invalid signature")` while the node runs,
+  restart the node (wallet made after it started).
 - Welcome payments are signed at gas price `WELCOME_GAS_PRICE` (empty: 10; a whole number from 1
   to 100000, anything else stops the start). Raise it when the node's pool is full of transactions
   paying more: the paying wallet must then hold the welcome amount plus that larger fee.
 - The website listens on 127.0.0.1 and expects a TLS reverse proxy in front (`TRUST_PROXY=true`
   there). Set `WEBSITE_PUBLIC_URL` to the site's public https URL, or have the proxy set
-  `X-Forwarded-Proto` (e.g. nginx `proxy_set_header X-Forwarded-Proto $scheme;`): without either,
-  every form POST (login, registration, sends) is refused as cross-origin. To serve the network
-  directly set `BIND_ADDRESS=0.0.0.0` and `WEBSITE_PUBLIC_URL`. Start-up warns whenever
-  `WEBSITE_PUBLIC_URL` is unset.
+  `X-Forwarded-Proto` and pass the public Host (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`
+  and `proxy_set_header Host $host;`): without either, every form POST (login, registration, sends)
+  is refused as cross-origin. To serve the network directly set `BIND_ADDRESS=0.0.0.0` and
+  `WEBSITE_PUBLIC_URL`. Start-up warns whenever `WEBSITE_PUBLIC_URL` is unset.
 
 ## Files
 
