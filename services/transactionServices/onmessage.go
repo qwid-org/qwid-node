@@ -920,6 +920,10 @@ func onOurChain(h []byte) bool {
 	return included
 }
 
+// beforePoolInsert lets a test store a block between admitVerified's
+// inclusion check and its insertion.
+var beforePoolInsert = func() {}
+
 // admitVerified is admitToPool after the full-pool guard and the signature
 // check: the pool rules and the insertion.
 func admitVerified(t transactionsDefinition.Transaction) admission {
@@ -994,6 +998,7 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// transaction's verified body, which replaces it below.
 	provisional := transactionsPool.PoolsTx.IsProvisional(t.Hash.GetBytes())
 	hadBody := !provisional && transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
+	beforePoolInsert()
 	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
 	if !added {
 		if t.IsApproval() && transactionsPool.PoolsTx.HasApproval(t.TxParam.MultiSignTx, t.TxParam.Sender) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
@@ -1031,6 +1036,16 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		}
 		logger.GetLogger().Println(err)
 		return refusedStore
+	}
+	// A block stored since the check above (POOL-1): StoreBlock's pool
+	// removal may have run before this insertion, so the entry and its
+	// body go here.
+	if onOurChain(t.Hash.GetBytes()) {
+		transactionsPool.PoolsTx.RemoveTransactionByHash(t.Hash.GetBytes())
+		if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes()); err != nil {
+			logger.GetLogger().Println(err)
+		}
+		return alreadyKnown
 	}
 	// Deliberately NOT broadcast here: the delta loop
 	// (broadcastTransactionsMsgInLoop) propagates new pool entries within a

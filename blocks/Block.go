@@ -180,6 +180,12 @@ func (bl Block) StoreBlock() error {
 	if err := database.MainDB.CommitBatch(batch); err != nil {
 		return fmt.Errorf("%w: storing block %d: %w", ErrLocalStorage, height, err)
 	}
+	if height > 0 {
+		// Admission refuses a hash only once IX holds it: a gossip copy
+		// pooled between application's pool removal and this batch
+		// leaves now, with its D0 body (POOL-1).
+		RemoveAllTransactionsRelatedToBlock(bl)
+	}
 	return nil
 }
 
