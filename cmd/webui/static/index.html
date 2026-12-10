@@ -762,7 +762,9 @@ contract Coin {
                 <p style="color:#888;margin-bottom:15px;">
                     The bind fixes in advance which new key your account receives, without revealing your secret.
                     Your own account usually cannot pay for it, so another wallet on this machine that can still
-                    send pays the small fee. That wallet is opened only to sign and is not kept loaded.
+                    send pays the small fee. That wallet is opened only to sign the bind, in advance at doubling
+                    gas prices, and is not kept loaded. Only a bind included in the first 231 blocks (about 38
+                    minutes) of your commitment's bind epoch counts: keep this tab open until the bind is on chain.
                 </p>
                 <div class="form-group">
                     <label>Paying wallet number (0-255)</label>
@@ -776,7 +778,8 @@ contract Coin {
                 <details style="margin-top:15px;color:#888;">
                     <summary style="cursor:pointer;">Or send it from another device</summary>
                     <p style="margin-top:8px;">Send a transaction with amount 0 to the address below, with this data as
-                    Smart Contract Data, from any account that can still send:</p>
+                    Smart Contract Data, from any account that can still send. It counts only if a block includes it
+                    within the bind window shown above; raise its gas price if it waits:</p>
                     <p style="font-family:monospace;word-break:break-all;">Recipient: <span id="recoveryBindAddress"></span></p>
                     <p style="font-family:monospace;word-break:break-all;">Data: <span id="recoveryBindData"></span></p>
                 </details>
@@ -1077,11 +1080,20 @@ contract Coin {
                 html += 'New key: ' + escapeHtml(res.newKey) + ' (' + escapeHtml(res.newKeyScheme) + ')<br>';
                 html += 'Current block: ' + escapeHtml(res.height) + '<br>';
                 const b = res.bind || {};
+                const counts = res.verdict === 'counts';
                 if (b.exists) {
                     html += 'Bind: on chain since block ' + b.height + ', reveal possible from block ' + b.readyAt +
                         ', expires after block ' + b.expiresAt;
                 } else {
                     html += 'Bind: not sent yet';
+                }
+                if (res.bindNote) {
+                    html += '<br>Bind window: ' + escapeHtml(res.bindNote);
+                }
+                if (res.verdict === 'hold') {
+                    html += '<br>The web UI cannot keep a bind waiting that long. On this machine run<br>' +
+                        'go run ./cmd/recoverKey bind -wallet &lt;paying wallet&gt; -data ' + escapeHtml(res.bindData) +
+                        '<br>and keep it running until the bind is on chain.';
                 }
                 if (res.fundingAdvice) {
                     html += '<br>' + escapeHtml(res.fundingAdvice);
@@ -1089,11 +1101,11 @@ contract Coin {
                 box.innerHTML = html;
                 document.getElementById('recoveryBindAddress').textContent = res.bindAddress;
                 document.getElementById('recoveryBindData').textContent = res.bindData;
-                bindCard.style.display = b.exists ? 'none' : 'block';
-                revealCard.style.display = b.exists ? 'block' : 'none';
+                bindCard.style.display = res.verdict === 'send' ? 'block' : 'none';
+                revealCard.style.display = counts ? 'block' : 'none';
                 const info = document.getElementById('recoveryRevealInfo');
                 const btn = document.getElementById('recoveryRevealButton');
-                if (b.exists) {
+                if (counts) {
                     const left = b.readyAt - (res.height + 1);
                     if (left > 0) {
                         info.textContent = left + ' more block(s) until the reveal is possible (about ' +
@@ -1117,16 +1129,22 @@ contract Coin {
                 return;
             }
             try {
-                const res = await api('/api/recovery/bind', 'POST', { payerWallet, payerPassword });
+                let res = await api('/api/recovery/bind', 'POST', { payerWallet, payerPassword });
                 document.getElementById('recoveryPayerPassword').value = '';
+                const plan = res.plan || '';
+                while (!res.error && res.pending) {
+                    showMessage(res.message + '. ' + plan);
+                    await new Promise(resolve => setTimeout(resolve, 5000));
+                    res = await api('/api/recovery/bind?poll=1', 'POST', {});
+                }
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
-                    showMessage(res.message + ' Hash: ' + res.txHash);
-                    loadRecovery();
+                    showMessage(res.message);
                 }
+                loadRecovery();
             } catch (e) {
-                showMessage('Failed to send the bind: ' + e.message, 'error');
+                showMessage('Bind tracking interrupted: ' + e.message + '. Open Recovery and check whether the bind is on chain.', 'error');
             }
         }
 

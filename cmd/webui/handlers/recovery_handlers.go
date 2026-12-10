@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
@@ -36,9 +37,17 @@ func pubaKeys(wl *wallet.Wallet, addr common.Address, keyIDs ...common.Address) 
 	return wallet.ParsePUBA(clientrpc.Call(SignMessage(wl, append([]byte("PUBA"), wallet.PUBAPayload(addr, keyIDs...)...))))
 }
 
+// recoveryCall asks the node as the loaded wallet.
+func recoveryCall(wl *wallet.Wallet) func(string, []byte) []byte {
+	return func(op string, data []byte) []byte {
+		return clientrpc.Call(SignMessage(wl, append([]byte(op), data...)))
+	}
+}
+
 // planForMainWallet plans the loaded wallet's recovery under the chain's
-// current schemes.
-func planForMainWallet(wl *wallet.Wallet) (recoveryplan.Plan, error) {
+// current schemes and picks its bind attempt (recoveryplan.Prepare): st is
+// where that bind stands, next the node's next block.
+func planForMainWallet(wl *wallet.Wallet) (p recoveryplan.Plan, st recoveryplan.BindState, next int64, err error) {
 	SetCurrentEncryptions()
 	// The wallet's key ids and identity keys too: a reveal into (or, for an
 	// address reveal, with) one bound elsewhere could never apply, and
@@ -46,22 +55,14 @@ func planForMainWallet(wl *wallet.Wallet) (recoveryplan.Plan, error) {
 	keys, err := pubaKeys(wl, wl.MainAddress, wl.Account1.PublicKey.Address, wl.Account2.PublicKey.Address,
 		wl.IdentityKeys[0], wl.IdentityKeys[1])
 	if err != nil {
-		return recoveryplan.Plan{}, fmt.Errorf("cannot ask the node about this identity: %v", err)
+		return p, st, 0, fmt.Errorf("cannot ask the node about this identity: %v", err)
 	}
-	return recoveryplan.Make(wl, keys, common.IsPaused(), defaultRecoverySchemes)
-}
-
-type bindStatus struct {
-	Exists    bool  `json:"exists"`
-	Height    int64 `json:"height,omitempty"`
-	ReadyAt   int64 `json:"readyAt,omitempty"`
-	ExpiresAt int64 `json:"expiresAt,omitempty"`
-}
-
-func bindOnChain(wl *wallet.Wallet, key [32]byte) bindStatus {
-	var b bindStatus
-	_ = json.Unmarshal(clientrpc.Call(SignMessage(wl, append([]byte("RBND"), key[:]...))), &b)
-	return b
+	h, err := chainHeight(wl)
+	if err != nil {
+		return p, st, 0, fmt.Errorf("cannot read the chain height: %v", err)
+	}
+	p, st, err = recoveryplan.Prepare(wl, keys, common.IsPaused(), defaultRecoverySchemes, recoveryCall(wl), h+1)
+	return p, st, h + 1, err
 }
 
 func chainHeight(wl *wallet.Wallet) (int64, error) {
@@ -91,13 +92,14 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 	if h, err := chainHeight(wl); err == nil {
 		resp["height"] = h
 	}
-	p, err := planForMainWallet(wl)
+	p, st, next, err := planForMainWallet(wl)
 	if err != nil {
 		resp["mode"] = "none"
 		resp["reason"] = err.Error()
 		jsonResponse(w, resp)
 		return
 	}
+	v := st.Verdict(p.Commit, next)
 	resp["mode"] = map[bool]string{true: "address", false: "commitment"}[p.AddressMode]
 	resp["newKey"] = p.NewKey.Address.GetHex()
 	resp["newKeyScheme"] = map[bool]string{true: common.SigName(), false: common.SigName2()}[p.SlotPrimary]
@@ -105,7 +107,10 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 		resp["oldScheme"] = p.OldScheme
 	}
 	resp["bindData"] = hex.EncodeToString(p.BindData)
-	resp["bind"] = bindOnChain(wl, p.BindKey)
+	resp["bind"] = st
+	resp["verdict"] = v.String()
+	resp["bindNote"] = st.Describe(v, p.Commit, next)
+	resp["attempt"] = p.Attempt
 	gas := (&transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: common.RecoveryRevealAddress,
 		OptData: p.RevealOptData(), Pubkey: p.NewKey}}).GasUsageEstimate()
 	resp["fundingAdvice"] = recoveryplan.FundingAdvice(wl.MainAddress, gas, common.RecoveryRevealGasPrice, common.MaxGasPrice)
@@ -148,40 +153,39 @@ func signedRecoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byt
 	return tx, msg.GetBytes(), nil
 }
 
-// recoveryTx builds, signs with signer's key in slot primary and submits a
-// recovery transaction. A reveal (bind set) is handed to activeRecovery,
-// which sends it and signs it again at a higher price while it waits (fix
-// plan 02) - for as long as this session holds the wallet: logout, idle
-// expiry or another session clears it (clearRecoverySubmission).
-func recoveryTx(signer *wallet.Wallet, recipient common.Address, opt []byte, pk common.PubKey, primary bool, bind *[32]byte, price int64) (string, error) {
-	h, err := chainHeight(signer)
+// startReveal signs plan p's reveal with the loaded wallet's new key and hands
+// it to activeRecovery, which sends it and signs it again at a higher price
+// while it waits (fix plan 02) - for as long as this session holds the
+// wallet: logout, idle expiry or another session clears it
+// (clearRecoverySubmission).
+func startReveal(wl *wallet.Wallet, p recoveryplan.Plan, price int64) error {
+	h, err := chainHeight(wl)
 	if err != nil {
-		return "", fmt.Errorf("cannot read the chain height: %v", err)
+		return fmt.Errorf("cannot read the chain height: %v", err)
 	}
-	tx, msg, err := signedRecoveryTx(signer, recipient, opt, pk, primary, price, h)
+	opt, pk, primary := p.RevealOptData(), p.NewKey, p.SlotPrimary
+	recipient := common.RecoveryRevealAddress
+	tx, msg, err := signedRecoveryTx(wl, recipient, opt, pk, primary, price, h)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if bind != nil {
-		clear(activeRecovery.submission.Message)
-		activeRecovery.submission = recoveryplan.Submission{Identity: signer.MainAddress, Key: pk.Address, Primary: primary, Bind: *bind,
-			Height: h, Hash: tx.Hash.GetHex(), Message: msg, Price: tx.GasPrice, GasUsage: tx.GasUsage, MaxPrice: common.MaxGasPrice,
-			Resign: func(price, height int64) (string, []byte, error) {
-				t, m, err := signedRecoveryTx(signer, recipient, opt, pk, primary, price, height)
-				return t.Hash.GetHex(), m, err
-			}}
-		return tx.Hash.GetHex(), nil
-	}
-	if err := clientrpc.SubmitTransaction(SignMessage(signer, append([]byte("TRAN"), msg...))); err != nil {
-		return "", err
-	}
-	return tx.Hash.GetHex(), nil
+	clear(activeRecovery.submission.Message)
+	activeRecovery.submission = recoveryplan.Submission{Identity: wl.MainAddress, Key: pk.Address, Primary: primary, Bind: p.BindKey,
+		Commit: p.Commit, Height: h, Hash: tx.Hash.GetHex(), Message: msg, Price: tx.GasPrice, GasUsage: tx.GasUsage, MaxPrice: common.MaxGasPrice,
+		Resign: func(price, height int64) (string, []byte, error) {
+			t, m, err := signedRecoveryTx(wl, recipient, opt, pk, primary, price, height)
+			return t.Hash.GetHex(), m, err
+		}}
+	return nil
 }
 
 // RecoveryBind sends phase 1 - the bind - paid and signed by another wallet
 // on this machine that can still send (the account being recovered usually
-// cannot). That wallet is loaded only to sign and is wiped right after; the
-// wallet loaded in the session is untouched.
+// cannot). That wallet is loaded only to sign the bind in advance at doubling
+// gas prices (recoveryplan.BindLadder, KEYS-12) and is wiped right after; the
+// page then polls with ?poll=1 while the copies are sent, until the bind is on
+// chain. A bind that would have to wait for a new bind epoch (~14 days) is
+// left to cmd/recoverKey, which can stay running that long.
 func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	wl := currentWallet()
 	if r.Method != http.MethodPost {
@@ -195,6 +199,25 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 	if !chainTagReady(w) {
 		return
 	}
+	activeRecovery.Lock()
+	defer activeRecovery.Unlock()
+	if r.URL.Query().Get("poll") != "" {
+		l := activeRecovery.bind
+		if l == nil || l.Identity != wl.MainAddress {
+			jsonError(w, "No bind is being sent in this wallet session", http.StatusConflict)
+			return
+		}
+		pending, status, err := l.Poll(recoveryCall(wl))
+		if !pending {
+			activeRecovery.bind = nil
+		}
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusConflict)
+			return
+		}
+		jsonResponse(w, map[string]interface{}{"pending": pending, "message": status})
+		return
+	}
 	var req struct {
 		PayerWallet   int    `json:"payerWallet"`
 		PayerPassword string `json:"payerPassword"`
@@ -203,13 +226,22 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Give the number (0-255) and password of the wallet that pays for the bind", http.StatusBadRequest)
 		return
 	}
-	p, err := planForMainWallet(wl)
+	p, st, next, err := planForMainWallet(wl)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if b := bindOnChain(wl, p.BindKey); b.Exists {
-		jsonError(w, fmt.Sprintf("the bind is already on chain (block %d); the reveal is possible from block %d", b.Height, b.ReadyAt), http.StatusConflict)
+	switch v := st.Verdict(p.Commit, next); v {
+	case recoveryplan.BindCounts:
+		jsonError(w, "The bind is already on chain: "+st.Describe(v, p.Commit, next), http.StatusConflict)
+		return
+	case recoveryplan.BindHold:
+		jsonError(w, "Nothing sent: "+st.Describe(v, p.Commit, next)+". The web UI cannot keep a bind waiting that long: on this machine run "+
+			"go run ./cmd/recoverKey bind -wallet <paying wallet> -data "+hex.EncodeToString(p.BindData)+
+			" - it signs the bind now and sends it at that block - and keep it running until the bind is on chain.", http.StatusConflict)
+		return
+	case recoveryplan.BindBurned, recoveryplan.BindNotInForce:
+		jsonError(w, "Nothing sent: "+st.Describe(v, p.Commit, next), http.StatusBadRequest)
 		return
 	}
 	payer := wl
@@ -240,18 +272,42 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "The paying wallet is this same identity; choose a wallet that can still send", http.StatusBadRequest)
 		return
 	}
-	txHash, err := recoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, !common.IsPaused(), nil, recoveryGasPrice(common.RecoveryBindAddress))
+	var acc account.Account
+	if err := acc.ReadReply(recoveryCall(wl)("ACCT", payer.MainAddress.GetBytes())); err != nil {
+		jsonError(w, "Cannot read the paying account: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	primary := !common.IsPaused()
+	probe := transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: common.RecoveryBindAddress, OptData: p.BindData}}
+	l, err := recoveryplan.SignBindLadder(wl.MainAddress, p.Commit, p.BindKey, next-1, probe.GasUsageEstimate(),
+		recoveryGasPrice(common.RecoveryBindAddress), common.MaxGasPrice, acc.Balance,
+		func(price, height int64) ([]byte, error) {
+			_, msg, err := signedRecoveryTx(payer, common.RecoveryBindAddress, p.BindData, common.PubKey{}, primary, price, height)
+			return msg, err
+		})
 	if err != nil {
-		msg := "The bind was refused: " + err.Error()
+		msg := "The bind was not signed: " + err.Error()
 		if payerNotice != "" {
 			msg += "\n" + payerNotice
 		}
-		jsonError(w, msg, http.StatusBadGateway)
+		jsonError(w, msg, http.StatusBadRequest)
+		return
+	}
+	if activeRecovery.bind != nil {
+		activeRecovery.bind.Wipe()
+	}
+	activeRecovery.bind = l
+	pending, status, err := l.Poll(recoveryCall(wl))
+	if !pending {
+		activeRecovery.bind = nil
+	}
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusConflict)
 		return
 	}
 	resp := map[string]interface{}{
-		"success": true, "txHash": txHash, "payer": payer.MainAddress.GetHex(),
-		"message": fmt.Sprintf("Bind sent. The reveal becomes possible %d blocks after it is included.", common.RecoveryBindDelayBlocks),
+		"success": true, "pending": pending, "payer": payer.MainAddress.GetHex(), "message": status,
+		"plan": l.Plan(st, next) + " Keep this tab open and stay logged in.",
 	}
 	if payerNotice != "" {
 		resp["migrationNotice"] = payerNotice
@@ -264,12 +320,17 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 var activeRecovery struct {
 	sync.Mutex
 	submission recoveryplan.Submission
+	bind       *recoveryplan.BindLadder // the bind's signed copies, while they are sent
 }
 
 // Called while holding the exclusive wallet lock, outside all handlers.
 func clearRecoverySubmission() {
 	clear(activeRecovery.submission.Message)
 	activeRecovery.submission = recoveryplan.Submission{}
+	if activeRecovery.bind != nil {
+		activeRecovery.bind.Wipe()
+		activeRecovery.bind = nil
+	}
 }
 
 // RecoveryReveal sends phase 2 - the reveal - from the account itself,
@@ -306,12 +367,17 @@ func RecoveryReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	bump := r.URL.Query().Has("gasPrice") && hash != "" && price > s.Price
 	if bump || (hash == "" && (s.Hash == "" || s.Identity != wl.MainAddress)) {
-		p, err := planForMainWallet(wl)
+		p, st, next, err := planForMainWallet(wl)
 		if err != nil {
 			jsonError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if _, err := recoveryTx(wl, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey, p.SlotPrimary, &p.BindKey, price); err != nil {
+		// KEYS-12: no reveal is signed for a bind that cannot count.
+		if v := st.Verdict(p.Commit, next); v != recoveryplan.BindCounts {
+			jsonError(w, "The reveal was not signed: "+st.Describe(v, p.Commit, next), http.StatusConflict)
+			return
+		}
+		if err := startReveal(wl, p, price); err != nil {
 			jsonError(w, err.Error(), http.StatusBadGateway)
 			return
 		}
