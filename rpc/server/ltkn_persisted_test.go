@@ -197,10 +197,15 @@ func TestLTKNDoesNotDelayApplication(t *testing.T) {
 		t.Fatalf("the walk lists %d tokens, want %d", n, T)
 	}
 	next := T
-	work := func() time.Duration {
+	// work returns the block's time and how long it waited for StateMutex:
+	// the wait is what a reader holding the lock costs it, without the CPU
+	// contention of a concurrent test package.
+	work := func() (total, wait time.Duration) {
 		start := time.Now()
 		for i := 0; i < 1000; i++ {
+			w := time.Now()
 			blocks.StateMutex.Lock()
+			wait += time.Since(w)
 			for s := time.Now(); time.Since(s) < time.Millisecond; {
 			}
 			if i%100 == 0 {
@@ -209,9 +214,9 @@ func TestLTKNDoesNotDelayApplication(t *testing.T) {
 			}
 			blocks.StateMutex.Unlock()
 		}
-		return time.Since(start)
+		return time.Since(start), wait
 	}
-	alone := work()
+	alone, aloneWait := work()
 	var stop atomic.Bool
 	var walks atomic.Int64
 	var wg sync.WaitGroup
@@ -227,11 +232,12 @@ func TestLTKNDoesNotDelayApplication(t *testing.T) {
 		}
 	}()
 	time.Sleep(20 * time.Millisecond)
-	polled := work()
+	polled, polledWait := work()
 	stop.Store(true)
 	wg.Wait()
-	t.Logf("%d tokens: a block of 1,000 StateMutex holds of 1 ms alone %v, with an LTKN poller %v (%d walks)", T, alone, polled, walks.Load())
-	if limit := alone*6/5 + 50*time.Millisecond; polled > limit {
-		t.Fatalf("an LTKN poller delayed the block from %v to %v (limit %v)", alone, polled, limit)
+	t.Logf("%d tokens: a block of 1,000 StateMutex holds of 1 ms alone %v (waited %v), with an LTKN poller %v (waited %v, %d walks)",
+		T, alone, aloneWait, polled, polledWait, walks.Load())
+	if limit := aloneWait + 50*time.Millisecond; polledWait > limit {
+		t.Fatalf("an LTKN poller made the block wait %v for StateMutex (alone %v, limit %v)", polledWait, aloneWait, limit)
 	}
 }
