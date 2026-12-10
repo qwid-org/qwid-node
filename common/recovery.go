@@ -41,9 +41,10 @@ const (
 	SecondFactorKeyAgeBlocks int64 = 60480
 	RecoveryBindDelayBlocks  int64 = 360    // ~1 h: minimum age of a bind before its reveal
 	RecoveryBindExpiryBlocks int64 = 120960 // ~2 weeks: binds older than this are pruned
-	// RecoveryBindWindowBlocks W: a commitment reveal counts only with a bind
-	// made in the first W blocks of its commitment's bind epoch (KEYS-12; the
-	// epoch starts at the first bind whose tag opens the effective
+	// RecoveryBindWindowBlocks W: under consensus_rules v2 a commitment
+	// reveal counts only with a bind made in the first W blocks of its
+	// commitment's bind epoch (KEYS-12; listed in the v2 protocol constants
+	// only; the epoch starts at the first bind whose tag opens the effective
 	// commitment). W = RecoveryBindDelayBlocks - MaxForkRewindDepth - 1 (pinned
 	// by TestBindWindowBelowDelayMinusRewind; MaxForkRewindDepth is a var): the
 	// secret is public from tip bind+359 at the earliest, a fork the node
@@ -133,7 +134,8 @@ const keyPossessionDomain = "QWID-key-pop-v1"
 
 // The domains of the recovery and address-opening hashes (recoveryHash).
 const (
-	recoveryCommitDomain     = "qwid-recovery-commit-v2"
+	recoveryCommitDomain     = "qwid-recovery-commit"
+	recoveryCommitDomainV2   = "qwid-recovery-commit-v2" // KEYS-12, consensus_rules v2 only
 	recoveryTagDomain        = "qwid-recovery-tag"
 	recoveryPayloadDomain    = "qwid-recovery-payload"
 	recoveryBindKeyDomain    = "qwid-recovery-bind-key"
@@ -153,6 +155,11 @@ func HashDomains() []string {
 		addressOpenDomain, addressOpenPayloadDomain, ProtocolConstantsKind}
 }
 
+// HashDomainsV2 are the domains only consensus_rules v2 uses (KEYS-12): they
+// enter the v2 protocol constants alone (genesis.protocolConstantsV2), so a
+// legacy chain's ChainTag is unchanged.
+func HashDomainsV2() []string { return []string{recoveryCommitDomainV2} }
+
 func recoveryHash(size int, domain string, parts ...[]byte) ([]byte, error) {
 	var h hash.Hash
 	var err error
@@ -171,25 +178,39 @@ func recoveryHash(size int, domain string, parts ...[]byte) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// RecoveryCommitment is C = RecoveryCommitmentOfTag(RecoveryTag(S)), carried
-// in a commitment registration's OptData.
+// RecoveryCommitment is C, carried in a commitment registration's OptData:
+// H160( LB("qwid-recovery-commit") || LB(S) ) on a legacy chain, and under
+// consensus_rules v2 RecoveryCommitmentOfTag(RecoveryTag(S)) (KEYS-12). A
+// wallet derives it only once it knows its chain's rule set
+// (wallet.RecoveryCommitmentAddress).
 func RecoveryCommitment(secret []byte) (Address, error) {
 	if len(secret) != RecoverySecretLength {
 		return Address{}, fmt.Errorf("recovery secret must be %d bytes, got %d", RecoverySecretLength, len(secret))
 	}
-	tag, err := RecoveryTag(secret)
+	if ConsensusRules == ConsensusRulesV2 {
+		tag, err := RecoveryTag(secret)
+		if err != nil {
+			return Address{}, err
+		}
+		return RecoveryCommitmentOfTag(tag), nil
+	}
+	b, err := recoveryHash(20, recoveryCommitDomain, secret)
 	if err != nil {
 		return Address{}, err
 	}
-	return RecoveryCommitmentOfTag(tag), nil
+	var a Address
+	copy(a.ByteValue[:], b)
+	a.Primary = true
+	return a, nil
 }
 
 // RecoveryCommitmentOfTag is C = H160( LB("qwid-recovery-commit-v2") ||
-// LB(tag) ): the commitment a bind's tag opens (KEYS-12). Derived from the
-// tag, so consensus can tell, when a bind is applied, whether it is a bind
-// for the identity's effective commitment and start its bind epoch.
+// LB(tag) ): the commitment a bind's tag opens under consensus_rules v2
+// (KEYS-12). Derived from the tag, so consensus can tell, when a bind is
+// applied, whether it is a bind for the identity's effective commitment and
+// start its bind epoch.
 func RecoveryCommitmentOfTag(tag [32]byte) Address {
-	b, _ := recoveryHash(20, recoveryCommitDomain, tag[:])
+	b, _ := recoveryHash(20, recoveryCommitDomainV2, tag[:])
 	var a Address
 	copy(a.ByteValue[:], b)
 	a.Primary = true

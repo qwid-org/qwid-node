@@ -92,6 +92,7 @@ func TestAddressOpenMessageBoundToTag(t *testing.T) {
 // bind's apply whether its tag opens the identity's commitment. Pinned: a
 // change of the derivation or its domain is a consensus change.
 func TestRecoveryCommitmentOfTagMatches(t *testing.T) {
+	SetConsensusRulesForTest(t, ConsensusRulesV2) // KEYS-12 is a v2 rule
 	s := secretOf(1)
 	c, err := RecoveryCommitment(s)
 	if err != nil {

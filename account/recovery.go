@@ -151,9 +151,11 @@ func (a Account) inRecoveryEpochTail(c [common.AddressLength]byte, height int64)
 		e <= height && height < e+common.RecoveryBindExpiryBlocks
 }
 
-// ApplyRecoveryBind is a bind's effect at height (KEYS-12), judged on the
-// state the block has built so far. It refuses no bind - the caller takes the
-// fee either way - and reports whether the bind was stored:
+// ApplyRecoveryBind is a bind's effect at height, judged on the state the
+// block has built so far. It refuses no bind - the caller takes the fee
+// either way - and reports whether the bind was stored. On a legacy chain the
+// first bind per (identity, tag, payload) is stored and nothing else happens
+// (AddRecoveryBind). Under consensus_rules v2 (KEYS-12):
 //   - a bind whose tag opens the identity's effective commitment, in the tail
 //     of that commitment's running epoch, is not stored: no reveal could ever
 //     use it (past this window, below the next epoch's start), and a stored
@@ -164,12 +166,16 @@ func (a Account) inRecoveryEpochTail(c [common.AddressLength]byte, height int64)
 //     epoch - a repeat starts nothing (review F2).
 func ApplyRecoveryBind(identity common.Address, tag, payload [32]byte, height int64) (bool, error) {
 	AssertWriterRole()
+	key := common.RecoveryBindKey(identity, tag, payload)
+	bind := RecoveryBind{Identity: identity.ByteValue, Payload: payload, Height: height}
+	if common.ConsensusRules != common.ConsensusRulesV2 {
+		return AddRecoveryBind(key, bind), nil
+	}
 	c := common.RecoveryCommitmentOfTag(tag).ByteValue
 	if GetAccount(identity.ByteValue, height).inRecoveryEpochTail(c, height) {
 		return false, nil
 	}
-	if !AddRecoveryBind(common.RecoveryBindKey(identity, tag, payload),
-		RecoveryBind{Identity: identity.ByteValue, Payload: payload, Height: height}) {
+	if !AddRecoveryBind(key, bind) {
 		return false, nil
 	}
 	return true, noteRecoveryEpoch(identity.ByteValue, tag, height)

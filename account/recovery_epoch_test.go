@@ -20,6 +20,7 @@ func epochTag(b byte) ([32]byte, [common.AddressLength]byte) {
 // after every older group. An account that never started an epoch encodes as
 // before (the frozen native vectors keep their bytes).
 func TestRecoveryEpochGroupEncoding(t *testing.T) {
+	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	a := Account{Balance: 1, RecoveryCommit: c(1), RecoveryEpochCommit: c(1), RecoveryEpochHeight: 7}
 	const pinned = "22" + "0100000000000000" + "0100000000000000000000000000000000000000" +
 		"0100000000000000000000000000000000000000" + "0700000000000000"
@@ -49,6 +50,7 @@ func TestRecoveryEpochGroupEncoding(t *testing.T) {
 // ACCT/DETS reply (the explorer, saleBot, wallets and scanChain decode it with
 // DecodeAccountReply / ReadReply) and the checkState record check.
 func TestRecordReadersFollowRecoveryEpoch(t *testing.T) {
+	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	a := Account{Address: [20]byte{9}, Balance: 5, RecoveryCommit: c(2), RecoveryEpochCommit: c(2), RecoveryEpochHeight: 11}
 	var got Account
 	if err := got.ReadReply(EncodeAccountReply(a.Address, a, 3, 4)); err != nil {
@@ -63,6 +65,7 @@ func TestRecordReadersFollowRecoveryEpoch(t *testing.T) {
 }
 
 func TestRecoveryEpochRules(t *testing.T) {
+	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer TakeWriterForTest()()
 
 	ResetStateForTest()

@@ -1164,7 +1164,9 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateRequiredParams(genesisConfig); err != nil {
 		return err
 	}
-	common.ConsensusRules = genesisConfig.ConsensusRules
+	if err := common.SetConsensusRules(genesisConfig.ConsensusRules); err != nil {
+		return err
+	}
 	common.SetHeight(0)
 	common.SetChainID(genesisConfig.ChainID)
 	common.RewardRatio = genesisConfig.RewardRatio

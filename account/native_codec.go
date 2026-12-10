@@ -75,7 +75,8 @@ func NativeTypeNames() map[byte]string {
 var maxMaturityItems = int(common.MinNumberOfBlocksInStake) + 1
 
 // Account record mask bits (design 2.2; bit 5, the recovery bind epoch,
-// KEYS-12); bits 6-7 are zero.
+// KEYS-12: written only under consensus_rules v2, decoded whatever the rule
+// set, so offline readers need not know it); bits 6-7 are zero.
 const (
 	accountPolicy        byte = 1 << 0
 	accountRecovery      byte = 1 << 1

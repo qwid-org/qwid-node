@@ -51,10 +51,10 @@ func planReveal(t *testing.T, w *wallet.Wallet, p recoveryplan.Plan) transaction
 	if p.BindKey != common.RecoveryBindKey(identity, tag, payload) {
 		t.Fatal("the plan's bind key is not where its bind is stored")
 	}
-	h := common.GetHeight() + 1 - common.RecoveryBindDelayBlocks
-	// As bind apply: a commitment bind starts its epoch (KEYS-12).
-	if ok, err := account.ApplyRecoveryBind(identity, tag, payload, h); !ok || err != nil {
-		t.Fatalf("setup: the bind was not stored (%v)", err)
+	if !account.AddRecoveryBind(p.BindKey, account.RecoveryBind{
+		Identity: identity.ByteValue, Payload: payload, Height: common.GetHeight() + 1 - common.RecoveryBindDelayBlocks,
+	}) {
+		t.Fatal("setup: the bind was not stored")
 	}
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: w.MainAddress,
@@ -176,41 +176,6 @@ func TestPlannedRecoveryAppliesInABlock(t *testing.T) {
 	p, err := recoveryplan.Make(w, keys, true, nil)
 	if err != nil || p.AddressMode || p.SlotPrimary {
 		t.Fatalf("no recovery of the spare slot planned: %+v %v", p, err)
-	}
-	tx := planReveal(t, w, p)
-	requireRevealApplied(t, w, p, tx, true)
-}
-
-// KEYS-12 point 4: a second bind attempt - another next commitment, so
-// another payload, after the first landed outside its window - gives a reveal
-// that consensus accepts and applies, installing C_2.
-func TestPlannedSecondBindAttemptAppliesInABlock(t *testing.T) {
-	logger.InitLogger()
-	freshKeyRegistry(t)
-	w := identityAddressWallet(t)
-	fund(w.MainAddress)
-	primary := w.Account1.PublicKey
-	primary.MainAddress = w.MainAddress
-	registerKey(t, primary)
-	c0, err := w.RecoveryCommitmentAddress(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acc := account.GetAccount(w.MainAddress.ByteValue, 0)
-	acc.RecoveryCommit = c0.ByteValue
-	account.SetAccountForTest(acc)
-
-	p, err := recoveryplan.Make(w, wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, RecoveryCommit: c0}, true, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := p.BindKey
-	if err := p.SetAttempt(w, 2); err != nil {
-		t.Fatal(err)
-	}
-	c2, _ := w.RecoveryCommitmentAddress(2)
-	if p.BindKey == first || p.Next != c2 {
-		t.Fatal("the second attempt keeps the first one's payload")
 	}
 	tx := planReveal(t, w, p)
 	requireRevealApplied(t, w, p, tx, true)

@@ -15,6 +15,7 @@ import (
 // relayed or stored - whether it comes by RPC TRAN or by gossip. The same
 // reveal with its bind inside the window is admitted.
 func TestRevealOutsideItsBindWindowIsNeverPooled(t *testing.T) {
+	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	for _, inside := range []bool{false, true} {
 		k := m1NewKey(t)
 		id := admitAddr(0x51)

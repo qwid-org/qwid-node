@@ -175,7 +175,6 @@ func protocolConstantTable() []protocolConstant {
 		{"SecondFactorKeyAgeBlocks", itoa(common.SecondFactorKeyAgeBlocks), []string{"common.SecondFactorKeyAgeBlocks"}},
 		{"RecoveryBindDelayBlocks", itoa(common.RecoveryBindDelayBlocks), []string{"common.RecoveryBindDelayBlocks"}},
 		{"RecoveryBindExpiryBlocks", itoa(common.RecoveryBindExpiryBlocks), []string{"common.RecoveryBindExpiryBlocks"}},
-		{"RecoveryBindWindowBlocks", itoa(common.RecoveryBindWindowBlocks), []string{"common.RecoveryBindWindowBlocks"}},
 		{"SchemeChangeSpacingBlocks", itoa(common.SchemeChangeSpacingBlocks), []string{"common.SchemeChangeSpacingBlocks"}},
 		{"MaxPrimaryPubKeyHandshakeBytes", itoa(common.MaxPrimaryPubKeyHandshakeBytes), []string{"common.MaxPrimaryPubKeyHandshakeBytes"}},
 		{"MaxPrimarySchemeHandshakeBytes", itoa(common.MaxPrimarySchemeHandshakeBytes), []string{"common.MaxPrimarySchemeHandshakeBytes"}},
@@ -265,6 +264,9 @@ func protocolConstantsV2() []protocolConstant {
 	return append(protocolConstantTable(),
 		protocolConstant{"ConsensusRules", common.ConsensusRulesV2, []string{"common.ConsensusRulesV2"}},
 		protocolConstant{"MinimumAttesterFloor", itoa(common.MinAttesterStakeV2), []string{"common.MinAttesterStakeV2"}},
+		// KEYS-12: the bind window and the commitment's domain (C from the tag).
+		protocolConstant{"RecoveryBindWindowBlocks", itoa(common.RecoveryBindWindowBlocks), []string{"common.RecoveryBindWindowBlocks"}},
+		protocolConstant{"SigningDomainsV2", sortedJoin(common.HashDomainsV2()), nil},
 	)
 }
 

@@ -384,7 +384,7 @@ var ErrRevealKeyLimit = fmt.Errorf("identity already holds the maximum of %d act
 var ErrRevealNoAccount = errors.New("no account for")
 
 // ErrRevealBindOutsideEpoch: a commitment reveal's bind lies outside the
-// window of its commitment's bind epoch (KEYS-12) - made before the epoch
+// window of its commitment's bind epoch (KEYS-12, consensus_rules v2 only) - made before the epoch
 // started, too late in it, or for a commitment with no epoch. Any epoch that
 // starts later starts above the bind, so the reveal can never apply.
 var ErrRevealBindOutsideEpoch = errors.New("recovery bind lies outside its commitment's bind window")
@@ -476,12 +476,12 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 	if !ok || bind.Identity != sender.ByteValue || bind.Payload != payload {
 		return account.RecoveryBind{}, fmt.Errorf("no recovery bind for this secret, key and next commitment")
 	}
-	// KEYS-12: a commitment reveal counts only with a bind of its epoch's
-	// window. Checked before maturity: a bind outside it never counts, so
-	// such a reveal leaves the pool at once. Address reveals keep the old
-	// rule (their tag is a public key's hash; CLAUDE.md "Recovery
-	// commitment").
-	if !tx.IsAddressReveal() && !acc.InRecoveryEpoch(commit, bind.Height) {
+	// KEYS-12 (consensus_rules v2 only): a commitment reveal counts only
+	// with a bind of its epoch's window. Checked before maturity: a bind
+	// outside it never counts, so such a reveal leaves the pool at once.
+	// Address reveals keep the old rule (their tag is a public key's hash;
+	// CLAUDE.md "Recovery commitment").
+	if common.ConsensusRules == common.ConsensusRulesV2 && !tx.IsAddressReveal() && !acc.InRecoveryEpoch(commit, bind.Height) {
 		return account.RecoveryBind{}, fmt.Errorf("%w: bind from height %d, epoch of the commitment from %d",
 			ErrRevealBindOutsideEpoch, bind.Height, acc.RecoveryEpochHeight)
 	}

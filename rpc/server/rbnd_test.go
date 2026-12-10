@@ -48,6 +48,7 @@ func TestRBNDReportsABind(t *testing.T) {
 // epoch - for the bind's identity, or the identity named after the key when
 // no bind is stored - so the wallet can decide whether a bind can still count.
 func TestRBNDReportsTheBindEpoch(t *testing.T) {
+	common.SetConsensusRulesForTest(t, common.ConsensusRulesV2) // KEYS-12 is a v2 rule
 	defer account.TakeWriterForTest()()
 
 	logger.InitLogger()
@@ -102,5 +103,34 @@ func TestRBNDReportsTheBindEpoch(t *testing.T) {
 	}
 	if got := ask(make([]byte, 32)); got != (rbnd{}) {
 		t.Fatalf("no bind, no identity: %+v", got)
+	}
+}
+
+// On a legacy chain RBND answers what it answered before KEYS-12, byte for
+// byte: the four fields of the bind, nothing about epochs.
+func TestRBNDLegacyAnswerUnchanged(t *testing.T) {
+	common.SetConsensusRulesForTest(t, "")
+	defer account.TakeWriterForTest()()
+
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	initTestAccountsRPC()
+	key := [32]byte{9}
+	account.AddRecoveryBind(key, account.RecoveryBind{Identity: rpcAddress(1).ByteValue, Height: 120})
+	t.Cleanup(func() {
+		defer account.TakeWriterForTest()()
+		account.DeleteRecoveryBind(key)
+	})
+	var reply []byte
+	id := rpcAddress(1)
+	handleRBND(append(key[:], id.GetBytes()...), &reply)
+	want, _ := json.Marshal(struct {
+		Exists    bool  `json:"exists"`
+		Height    int64 `json:"height,omitempty"`
+		ReadyAt   int64 `json:"readyAt,omitempty"`
+		ExpiresAt int64 `json:"expiresAt,omitempty"`
+	}{true, 120, 120 + common.RecoveryBindDelayBlocks, 120 + common.RecoveryBindExpiryBlocks})
+	if string(reply) != string(want) {
+		t.Fatalf("legacy RBND answered %s, want %s", reply, want)
 	}
 }

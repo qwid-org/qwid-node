@@ -79,7 +79,7 @@ func TestProtocolConstantsValues(t *testing.T) {
 		return hex.EncodeToString(b)
 	}
 	want := map[string]string{
-		"ProtocolVersion":                "3F-3",
+		"ProtocolVersion":                "3F-2",
 		"EVMRules":                       "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails",
 		"MaxBlockTimeInterval":           "2000",
 		"MaxBlockForwardInTime":          "15",
@@ -130,7 +130,6 @@ func TestProtocolConstantsValues(t *testing.T) {
 		"SecondFactorKeyAgeBlocks":       "60480",
 		"RecoveryBindDelayBlocks":        "360",
 		"RecoveryBindExpiryBlocks":       "120960",
-		"RecoveryBindWindowBlocks":       "231",
 		"SchemeChangeSpacingBlocks":      "60480",
 		"MaxPrimaryPubKeyHandshakeBytes": "15131",
 		"MaxPrimarySchemeHandshakeBytes": "15251",
