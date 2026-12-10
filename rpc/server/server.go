@@ -66,14 +66,22 @@ func releaseRPCSlot() { atomic.AddInt64(&rpcConnCount, -1) }
 // client may connect long before it first calls. A var so tests need not wait.
 var rpcReadIdleTimeout = 10 * time.Minute
 
-// idleDeadlineConn arms a fresh read deadline before every Read.
+// idleDeadlineConn arms a read deadline before every Read: the request's
+// own deadline while one is being read (until, set by the codec; R4-RPC-02),
+// else a fresh idle deadline - a client trickling one request can no longer
+// re-arm it forever.
 type idleDeadlineConn struct {
 	net.Conn
-	idle time.Duration
+	idle  time.Duration
+	until atomic.Int64 // unix nanoseconds; 0: between requests
 }
 
-func (c idleDeadlineConn) Read(b []byte) (int, error) {
-	_ = c.Conn.SetReadDeadline(time.Now().Add(c.idle))
+func (c *idleDeadlineConn) Read(b []byte) (int, error) {
+	d := time.Now().Add(c.idle)
+	if u := c.until.Load(); u != 0 {
+		d = time.Unix(0, u)
+	}
+	_ = c.Conn.SetReadDeadline(d)
 	return c.Conn.Read(b)
 }
 
@@ -83,7 +91,7 @@ func serveRPCConn(c net.Conn, ip string) {
 	defer c.Close()
 	srv := rpc.NewServer()
 	srv.Register(&Listener{remoteIP: ip})
-	srv.ServeCodec(newLimitedCodec(idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout}))
+	srv.ServeCodec(newLimitedCodec(&idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout}))
 }
 
 func ListenRPC() {
@@ -352,7 +360,7 @@ func everyLocalWalletKey(primary bool) [][]byte {
 }
 
 func (l *Listener) Send(lineBeg []byte, reply *[]byte) error {
-	if len(lineBeg) > maxRPCPayload {
+	if len(lineBeg) > int(common.MaxMsgSizeRPC) {
 		return errors.New("RPC request too large")
 	}
 	if len(lineBeg) < 4 {

@@ -7,10 +7,24 @@ import (
 	"io"
 	"net"
 	"net/rpc"
+	"time"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
-// A request can carry a full transaction message plus its RPC envelope.
-const maxRPCPayload = 16 << 20
+// Per-connection bounds (R4-RPC-01, R4-RPC-02, HOSTSUPPLY-05). A request is
+// at most common.MaxMsgSizeRPC (plus a header allowance) and must arrive
+// whole within rpcRequestDeadline of its first byte; at most rpcMaxInFlight
+// requests of one connection are read or handled at once - the next one
+// waits unread, so a client that pipelines requests is held by TCP, not by
+// goroutines; a reply must be written within rpcReplyWriteDeadline, or the
+// connection is closed. Vars so tests need not wait.
+var (
+	rpcRequestDeadline    = 30 * time.Second
+	rpcReplyWriteDeadline = 30 * time.Second
+)
+
+const rpcMaxInFlight = 4
 
 // gobReader preserves the standard net/rpc wire format. Decode reads one
 // length-prefixed gob message at a time. Implementing ReadByte prevents
@@ -41,29 +55,75 @@ func (r *gobReader) Read(p []byte) (int, error) {
 
 type limitedCodec struct {
 	conn   net.Conn
+	dl     *idleDeadlineConn // nil when conn is not one (tests over net.Pipe)
 	input  *gobReader
 	dec    *gob.Decoder
 	enc    *gob.Encoder
 	output *bufio.Writer
+	// slots holds one token per request being read or handled: taken once
+	// a request's first byte arrived, released by its reply (or by a
+	// header that did not decode, which gets none).
+	slots chan struct{}
 }
 
 func newLimitedCodec(conn net.Conn) *limitedCodec {
 	input := &gobReader{Reader: bufio.NewReader(conn)}
 	output := bufio.NewWriter(conn)
-	return &limitedCodec{conn, input, gob.NewDecoder(input), gob.NewEncoder(output), output}
+	dl, _ := conn.(*idleDeadlineConn)
+	return &limitedCodec{conn: conn, dl: dl, input: input, dec: gob.NewDecoder(input), enc: gob.NewEncoder(output), output: output,
+		slots: make(chan struct{}, rpcMaxInFlight)}
 }
+
+// setUntil sets the read deadline of the request being read; zero returns
+// to the idle deadline between requests.
+func (c *limitedCodec) setUntil(t time.Time) {
+	if c.dl == nil {
+		return
+	}
+	if t.IsZero() {
+		c.dl.until.Store(0)
+		return
+	}
+	c.dl.until.Store(t.UnixNano())
+}
+
 func (c *limitedCodec) ReadRequestHeader(h *rpc.Request) error {
-	c.input.left = maxRPCPayload + 65536
-	return c.dec.Decode(h)
+	// Wait for the next request under the idle deadline, holding no slot:
+	// an idle connection has no request in flight.
+	if _, err := c.input.Reader.Peek(1); err != nil {
+		return err
+	}
+	c.slots <- struct{}{}
+	c.setUntil(time.Now().Add(rpcRequestDeadline))
+	c.input.left = int64(common.MaxMsgSizeRPC) + 65536
+	if err := c.dec.Decode(h); err != nil {
+		// net/rpc sends no reply for a header it could not read.
+		c.setUntil(time.Time{})
+		<-c.slots
+		return err
+	}
+	return nil
 }
 func (c *limitedCodec) ReadRequestBody(body any) error {
+	defer c.setUntil(time.Time{})
 	err := c.dec.Decode(body)
 	if err != nil {
 		c.conn.Close()
 	}
 	return err
 }
-func (c *limitedCodec) WriteResponse(h *rpc.Response, body any) error {
+
+// WriteResponse is called exactly once per request whose header was read
+// (net/rpc answers an unknown method and a body it could not decode too),
+// under net/rpc's send lock.
+func (c *limitedCodec) WriteResponse(h *rpc.Response, body any) (err error) {
+	defer func() { <-c.slots }()
+	defer func() {
+		if err != nil {
+			c.conn.Close() // the replies queued behind it fail at once
+		}
+	}()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(rpcReplyWriteDeadline))
 	if err := c.enc.Encode(h); err != nil {
 		return err
 	}
