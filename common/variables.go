@@ -107,7 +107,36 @@ const MaxSolicitedBodyLifetime = 3 * SolicitedBodyWindow
 func maxVerifiedAheadBodies() int { return MaxBatchBodies() }
 
 var heightMutex sync.RWMutex
-var BlockMutex lockrank.BlockMutex
+
+// BlockMutex serializes block work and tip views. A view may finish if it
+// already holds the mutex when a blocking caller arrives.
+var BlockMutex blockMutex
+
+type blockMutex struct {
+	lockrank.BlockMutex
+	waiting atomic.Int64
+}
+
+func (m *blockMutex) Lock() {
+	m.waiting.Add(1)
+	defer m.waiting.Add(-1)
+	m.BlockMutex.Lock()
+}
+
+// TryLockForView prevents new RPC views from overtaking a queued Lock.
+// Check again after taking the mutex: another view could have finished and
+// a writer arrived since the first check.
+func (m *blockMutex) TryLockForView() bool {
+	if m.waiting.Load() != 0 || !m.TryLock() {
+		return false
+	}
+	if m.waiting.Load() != 0 {
+		m.Unlock()
+		return false
+	}
+	return true
+}
+
 var NonceMutex sync.Mutex
 var IsSyncing = atomic.Bool{}
 
