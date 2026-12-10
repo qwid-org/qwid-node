@@ -54,7 +54,11 @@ func startTestRPC(t *testing.T) {
 	}
 }
 
-func rpcSlotsInUse() int64 { return atomic.LoadInt64(&rpcConnCount) }
+func rpcSlotsInUse() int64 {
+	rpcTableMu.Lock()
+	defer rpcTableMu.Unlock()
+	return int64(len(rpcTable))
+}
 
 func waitSlots(want int64, d time.Duration) bool {
 	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {

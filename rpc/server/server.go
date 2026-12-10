@@ -46,19 +46,57 @@ func extractRemoteIP(addr string) string {
 	return host
 }
 
-var rpcConnCount int64 // NP-H6: current in-flight RPC connections
+// The RPC slot table (NP-H6, HOSTSUPPLY-04): at most
+// common.MaxConcurrentRPCConnections connections, keyed by their codec, with
+// the time each was accepted. A connection's slot is freed by identity, so an
+// evicted connection's own exit frees nothing.
+var (
+	rpcTableMu sync.Mutex
+	rpcTable   = map[*limitedCodec]time.Time{}
+)
 
-// tryAcquireRPCSlot atomically reserves a connection slot if under the cap,
-// returning true on success (a rejected acquire rolls the counter back). NP-H6.
-func tryAcquireRPCSlot() bool {
-	if atomic.AddInt64(&rpcConnCount, 1) > int64(common.MaxConcurrentRPCConnections) {
-		atomic.AddInt64(&rpcConnCount, -1)
-		return false
+// A connection at the cap may be evicted for a new one once it has no request
+// read or in flight and was never used within rpcEvictUnusedAfter of accept
+// (twice the client's 5 s probe) or has been idle rpcEvictIdleAfter since its
+// last reply (the client's own idleRedialAfter: no client sends on a
+// connection idle that long). Vars so tests need not wait.
+var (
+	rpcEvictUnusedAfter = 10 * time.Second
+	rpcEvictIdleAfter   = 5 * time.Minute
+)
+
+// admitRPCConn takes a slot for c. At the cap it evicts the longest-idle
+// evictable connection, handing its slot to c under the table lock;
+// with none evictable c is refused.
+func admitRPCConn(c *limitedCodec, now time.Time) bool {
+	rpcTableMu.Lock()
+	var victim *limitedCodec
+	if len(rpcTable) >= common.MaxConcurrentRPCConnections {
+		var since time.Time
+		for o, accepted := range rpcTable {
+			if t, ok := o.evictableSince(accepted, now); ok && (victim == nil || t.Before(since)) {
+				victim, since = o, t
+			}
+		}
+		if victim == nil {
+			rpcTableMu.Unlock()
+			return false
+		}
+		delete(rpcTable, victim)
+	}
+	rpcTable[c] = now
+	rpcTableMu.Unlock()
+	if victim != nil {
+		victim.conn.Close()
 	}
 	return true
 }
 
-func releaseRPCSlot() { atomic.AddInt64(&rpcConnCount, -1) }
+func releaseRPCSlot(c *limitedCodec) {
+	rpcTableMu.Lock()
+	delete(rpcTable, c)
+	rpcTableMu.Unlock()
+}
 
 // rpcReadIdleTimeout (AUD-M8): how long a connection may sit without sending a
 // byte before the server closes it and frees its slot. Idle clients would
@@ -85,13 +123,14 @@ func (c *idleDeadlineConn) Read(b []byte) (int, error) {
 	return c.Conn.Read(b)
 }
 
-// serveRPCConn serves one connection and always closes it and frees its slot.
-func serveRPCConn(c net.Conn, ip string) {
-	defer releaseRPCSlot()
+// serveRPCConn serves one admitted connection and always closes it and frees
+// its slot.
+func serveRPCConn(c *limitedCodec, ip string) {
+	defer releaseRPCSlot(c)
 	defer c.Close()
 	srv := rpc.NewServer()
 	srv.Register(&Listener{remoteIP: ip})
-	srv.ServeCodec(newLimitedCodec(&idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout}))
+	srv.ServeCodec(c)
 }
 
 func ListenRPC() {
@@ -120,14 +159,15 @@ func ListenRPC() {
 			logger.GetLogger().Printf("RPC accept error: %v", err)
 			continue
 		}
-		// NP-H6: bound concurrent RPC connections.
-		if !tryAcquireRPCSlot() {
+		// NP-H6, HOSTSUPPLY-04: bound concurrent RPC connections.
+		cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout})
+		if !admitRPCConn(cc, time.Now()) {
 			logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
 			conn.Close()
 			continue
 		}
 		remoteIP := extractRemoteIP(conn.RemoteAddr().String())
-		go serveRPCConn(conn, remoteIP)
+		go serveRPCConn(cc, remoteIP)
 	}
 }
 

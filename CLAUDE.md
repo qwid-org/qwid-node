@@ -590,7 +590,14 @@ TRAN at the largest scheme pair, is about 290 KB) and must arrive whole within
 30 s of its first byte; a connection may sit idle for at most 10 minutes
 between requests; at most 4 requests of one connection are read or handled at
 once - the next waits unread; a reply must be written within 30 s, else the
-connection is closed. RPC `BHAT` (no wallet, in `ConnectionsWithoutVerification`;
+connection is closed. At the cap of 64 connections (`common.MaxConcurrentRPCConnections`,
+a slot table freed by connection identity; HOSTSUPPLY-04) a new connection evicts
+the longest-idle one that has no request read or in flight and was either never
+used within 10 s of its accept or has been idle 5 minutes since its last reply
+(the client's own redial age, so no client sends on it); otherwise it is
+refused. Limit: a local process that sends a request on every connection more
+often than every 5 minutes, or keeps re-opening connections younger than 10 s,
+can still hold every slot. RPC `BHAT` (no wallet, in `ConnectionsWithoutVerification`;
 gap G2, the saleBot's final-node cross-check): payload the height as 8 bytes
 little-endian (`common.GetByteInt64`), reply the 32-byte hash of the block this
 node stores at that height, or a text - always longer than 32 bytes - when none

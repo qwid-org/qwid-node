@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/rpc"
+	"sync/atomic"
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -64,6 +65,26 @@ type limitedCodec struct {
 	// a request's first byte arrived, released by its reply (or by a
 	// header that did not decode, which gets none).
 	slots chan struct{}
+	// lastReply is when the last reply was written (unix nanoseconds; 0:
+	// none yet), for the slot table's eviction (HOSTSUPPLY-04).
+	lastReply atomic.Int64
+}
+
+// evictableSince says whether the connection may be evicted at now, and
+// since when it has been idle: no request read or in flight, and never used
+// for rpcEvictUnusedAfter after accepted, or idle rpcEvictIdleAfter since its
+// last reply. ponytail: a request whose first byte is in flight while the
+// server decides is lost with the connection; only a client idle that long
+// would send it.
+func (c *limitedCodec) evictableSince(accepted, now time.Time) (time.Time, bool) {
+	if len(c.slots) > 0 {
+		return time.Time{}, false
+	}
+	if r := c.lastReply.Load(); r != 0 {
+		t := time.Unix(0, r)
+		return t, now.Sub(t) >= rpcEvictIdleAfter
+	}
+	return accepted, now.Sub(accepted) >= rpcEvictUnusedAfter
 }
 
 func newLimitedCodec(conn net.Conn) *limitedCodec {
@@ -117,7 +138,10 @@ func (c *limitedCodec) ReadRequestBody(body any) error {
 // (net/rpc answers an unknown method and a body it could not decode too),
 // under net/rpc's send lock.
 func (c *limitedCodec) WriteResponse(h *rpc.Response, body any) (err error) {
-	defer func() { <-c.slots }()
+	defer func() {
+		c.lastReply.Store(time.Now().UnixNano())
+		<-c.slots
+	}()
 	defer func() {
 		if err != nil {
 			c.conn.Close() // the replies queued behind it fail at once
