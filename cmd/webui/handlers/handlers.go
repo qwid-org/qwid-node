@@ -1347,45 +1347,40 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// tokenList: one LTKN walk per block interval, shared by the token list view
+// and every token-scale lookup (R4-STATE-02).
+var tokenList = keyactions.NewTokenList(keyactions.BlockInterval)
+
+func ltknCall(wl *wallet.Wallet) func([]byte) []byte {
+	return func(p []byte) []byte { return clientrpc.Call(SignMessage(wl, append([]byte("LTKN"), p...))) }
+}
+
 func GetTokens(w http.ResponseWriter, r *http.Request) {
 	// Open route (not under RequireAuth): LTKN is signed by the published
 	// wallet if there is one, so hold the read lock against its wipe while
-	// signing. With no wallet the request goes unsigned and the node's answer
-	// (no tokens) is shown.
+	// signing. With no wallet the request goes unsigned, the node refuses it
+	// and no tokens are shown (a refusal is never cached).
 	walletMu.RLock()
 	defer walletMu.RUnlock()
 	if !chainTagReady(w) {
 		return
 	}
-	wl := currentWallet()
-	timedOut := false
-	reply, _ := transactionsDefinition.WalkLTKN(func(p []byte) []byte {
-		r := clientrpc.Call(SignMessage(wl, append([]byte("LTKN"), p...)))
-		timedOut = timedOut || bytes.Equal(r, []byte("Timeout"))
-		return r
-	})
-	if timedOut {
+	tokens, err := tokenList.List(ltknCall(currentWallet()))
+	if errors.Is(err, keyactions.ErrTokenListTimeout) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
 	}
-
-	var tokens map[string]interface{}
-	if err := json.Unmarshal(reply, &tokens); err != nil {
-		jsonResponse(w, map[string]interface{}{"tokens": map[string]interface{}{}})
-		return
+	if err != nil {
+		tokens = []byte("{}")
 	}
-	jsonResponse(w, map[string]interface{}{"tokens": tokens})
+	jsonResponse(w, map[string]interface{}{"tokens": json.RawMessage(tokens)})
 }
 
 // tokenDisplayFunc returns a DEX token's decimals and symbol from the node's registered
 // token list (LTKN). Token amounts are scaled by them, never by the coin's 8
 // decimals. A variable so tests can stand in for the node.
 var tokenDisplayFunc = func(wl *wallet.Wallet, token common.Address) (uint8, string, error) {
-	reply := clientrpc.Call(SignMessage(wl, append([]byte("LTKN"), token.GetBytes()...)))
-	if bytes.Equal(reply, []byte("Timeout")) {
-		return 0, "", fmt.Errorf("the node did not answer the token list request")
-	}
-	return transactionsDefinition.TokenDisplayFromLTKN(reply, token)
+	return tokenList.Display(ltknCall(wl), token)
 }
 
 func GetPools(w http.ResponseWriter, r *http.Request) {

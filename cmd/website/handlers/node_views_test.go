@@ -20,12 +20,14 @@ import (
 )
 
 // viewNode answers the website's node calls and counts them by operation:
-// DETS of an address with acct, PEND with pend, anything else "NO".
+// DETS of an address with acct, PEND with pend, LTKN with ltkn (when set,
+// before the first call), anything else "NO".
 type viewNode struct {
 	mu    sync.Mutex
 	calls map[string]int
 	stop  chan struct{}
 	once  sync.Once
+	ltkn  func(payload []byte) []byte
 }
 
 func newViewNode(t *testing.T, acc account.Account, pend []byte) *viewNode {
@@ -51,6 +53,8 @@ func newViewNode(t *testing.T, acc account.Account, pend []byte) *viewNode {
 					clientrpc.OutRPC <- acct
 				case op == "PEND" && pend != nil:
 					clientrpc.OutRPC <- pend
+				case op == "LTKN" && n.ltkn != nil:
+					clientrpc.OutRPC <- n.ltkn(line[4:])
 				default:
 					clientrpc.OutRPC <- []byte("NO")
 				}
@@ -99,9 +103,11 @@ func freshViewLimits(t *testing.T) {
 	t.Cleanup(func() {
 		historyLimiter, accountViewLimiter, dexViewLimiter = savedH, savedA, savedD
 		pendingView.Reset()
+		tokenList.Reset()
 	})
 	historyLimiter, accountViewLimiter, dexViewLimiter = newRateLimiter(), newRateLimiter(), newRateLimiter()
 	pendingView.Reset()
+	tokenList.Reset()
 }
 
 func viewGet(h http.HandlerFunc, path, token string) *httptest.ResponseRecorder {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -17,38 +18,32 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
+// tokenList: one LTKN walk per block interval for the whole site, shared by
+// the token list view and every token-scale lookup (R4-STATE-02).
+var tokenList = keyactions.NewTokenList(keyactions.BlockInterval)
+
+func ltknCall(p []byte) []byte { return clientrpc.Call(SignMessage(append([]byte("LTKN"), p...))) }
+
 func GetTokens(w http.ResponseWriter, r *http.Request) {
 	if !chainTagReady(w) {
 		return
 	}
-	timedOut := false
-	reply, _ := transactionsDefinition.WalkLTKN(func(p []byte) []byte {
-		r := clientrpc.Call(SignMessage(append([]byte("LTKN"), p...)))
-		timedOut = timedOut || bytes.Equal(r, []byte("Timeout"))
-		return r
-	})
-	if timedOut {
+	tokens, err := tokenList.List(ltknCall)
+	if errors.Is(err, keyactions.ErrTokenListTimeout) {
 		JsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return
 	}
-
-	var tokens map[string]interface{}
-	if err := json.Unmarshal(reply, &tokens); err != nil {
-		JsonResponse(w, map[string]interface{}{"tokens": map[string]interface{}{}})
-		return
+	if err != nil {
+		tokens = []byte("{}")
 	}
-	JsonResponse(w, map[string]interface{}{"tokens": tokens})
+	JsonResponse(w, map[string]interface{}{"tokens": json.RawMessage(tokens)})
 }
 
 // tokenDisplayFunc returns a DEX token's decimals and symbol from the node's registered
 // token list (LTKN). Token amounts are scaled by them, never by the coin's 8
 // decimals. A variable so tests can stand in for the node.
 var tokenDisplayFunc = func(token common.Address) (uint8, string, error) {
-	reply := clientrpc.Call(SignMessage(append([]byte("LTKN"), token.GetBytes()...)))
-	if bytes.Equal(reply, []byte("Timeout")) {
-		return 0, "", fmt.Errorf("the node did not answer the token list request")
-	}
-	return transactionsDefinition.TokenDisplayFromLTKN(reply, token)
+	return tokenList.Display(ltknCall, token)
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {

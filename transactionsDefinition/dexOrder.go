@@ -128,8 +128,9 @@ func TokenDisplayFromLTKN(reply []byte, token common.Address) (uint8, string, er
 const ltknPageSize = 256
 
 // maxLTKNPages bounds one walk of the token list.
-// ponytail: wallets list at most 256 x 256 tokens; plan 07's LTKN cache and
-// rate limit decide the real bound.
+// ponytail: wallets list at most 256 x 256 tokens; the web front ends walk at
+// most once per block interval (keyactions.TokenList) and look a token past
+// the cap up alone.
 const maxLTKNPages = 256
 
 // LTKNPage is the payload (after "LTKN") of a page request: 'P', the page
