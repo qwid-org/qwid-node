@@ -1,7 +1,12 @@
 // recoverKey runs hash-only key recovery (CLAUDE.md "Recovery commitment"):
 //
 //	recoverKey prepare -wallet N [-node IP]          print bind data for identity wallet N
-//	recoverKey bind -wallet P -data HEX [-node IP]   send the bind from payer wallet P
+//	recoverKey bind -wallet P -data HEX [-node IP] [-max-gas-price M]
+//	                                                 send the bind from payer wallet P: signed
+//	                                                 in advance at doubling prices up to M,
+//	                                                 sent until it is on chain - held until a
+//	                                                 new bind epoch can start when the window
+//	                                                 of the commitment's epoch closed (KEYS-12)
 //	recoverKey reveal -wallet N [-node IP] [-gas-price P] [-max-gas-price M]
 //	                                                 send the reveal (after the bind matured);
 //	                                                 while it waits it is signed again at a
@@ -17,12 +22,14 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
@@ -54,7 +61,7 @@ func main() {
 	data := fs.String("data", "", "bind data hex (bind only)")
 	node := fs.String("node", "127.0.0.1", "node IP")
 	gasPrice := fs.Int64("gas-price", common.RecoveryRevealGasPrice, "starting gas price of the reveal (reveal only)")
-	maxGasPrice := fs.Int64("max-gas-price", common.MaxGasPrice, "highest gas price the reveal is signed again at (reveal only)")
+	maxGasPrice := fs.Int64("max-gas-price", common.MaxGasPrice, "highest gas price the bind and the reveal are signed at")
 	genesisPath := fs.String("genesis", defaultGenesisPath(), "genesis.json to take the network tag from when the node does not answer")
 	_ = fs.Parse(os.Args[2:])
 	if *num < 0 || *num > 255 {
@@ -85,7 +92,11 @@ func main() {
 	case "prepare":
 		err = prepare(w, *gasPrice, *maxGasPrice)
 	case "bind":
-		err = bind(w, *data)
+		var l *recoveryplan.BindLadder
+		if l, err = signBind(w, *data, *maxGasPrice); err == nil && l != nil {
+			w.Wipe() // the copies are signed: no key stays in memory while they wait
+			err = sendBind(l)
+		}
 	case "reveal":
 		err = reveal(w, *gasPrice, *maxGasPrice)
 	default:
@@ -198,30 +209,132 @@ func prepare(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 	if err != nil {
 		return err
 	}
-	p, err := recoveryplan.Make(w, keys, common.IsPaused(), defaultSchemes)
+	next, err := nextBlock(noWallet)
 	if err != nil {
 		return err
 	}
+	p, st, err := recoveryplan.Prepare(w, keys, common.IsPaused(), defaultSchemes, noWallet, next)
+	if err != nil {
+		return err
+	}
+	v := st.Verdict(p.Commit, next)
 	fmt.Println("identity:", w.MainAddress.GetHex())
+	fmt.Println("bind:", st.Describe(v, p.Commit, next))
+	switch v {
+	case recoveryplan.BindNotInForce, recoveryplan.BindBurned:
+		return errors.New("nothing to bind now")
+	case recoveryplan.BindCounts:
+		fmt.Println("run 'reveal' (from that block on)")
+		return nil
+	}
+	if p.Attempt > 1 {
+		fmt.Printf("bind attempt %d: an earlier bind of this commitment landed outside its window, so this one names another next commitment\n", p.Attempt)
+	}
 	fmt.Println("bind data (pass to 'bind' with a funded payer wallet):")
 	fmt.Println(hex.EncodeToString(p.BindData))
+	if v == recoveryplan.BindHold {
+		fmt.Printf("'bind' signs it now and holds it until block %d; keep it running until the bind is on chain\n", st.NextEpochAt)
+	}
 	fmt.Printf("then wait %d blocks after the bind is included and run 'reveal'\n", common.RecoveryBindDelayBlocks)
 	tx := newTx(w.MainAddress, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey)
 	fmt.Println(recoveryplan.FundingAdvice(w.MainAddress, tx.GasUsageEstimate(), gasPrice, maxGasPrice))
 	return nil
 }
 
-func bind(payer *wallet.Wallet, dataHex string) error {
+// nextBlock is the height of the node's next block.
+func nextBlock(call func(string, []byte) []byte) (int64, error) {
+	st := &statistics.Stats{} // only the node's reply is read; no stats manager runs here
+	if err := common.Unmarshal(call("STAT", nil), common.StatDBPrefix, &st); err != nil {
+		return 0, fmt.Errorf("cannot read node height: %w", err)
+	}
+	return st.Height + 1, nil
+}
+
+// signBind signs the bind of dataHex, paid by payer, in advance at doubling
+// gas prices up to maxGasPrice (recoveryplan.BindLadder, KEYS-12): stamped at
+// the tip when a bind counts now, at the block a new bind epoch can start
+// when the window of the commitment's epoch has closed. It signs nothing for
+// a bind already on chain (nil ladder) or one that cannot count.
+func signBind(payer *wallet.Wallet, dataHex string, maxGasPrice int64) (*recoveryplan.BindLadder, error) {
+	if err := clientrpc.EnsureChainTag(); err != nil {
+		return nil, fmt.Errorf("nothing sent: %w", err)
+	}
+	return planBind(payer, dataHex, maxGasPrice, noWallet)
+}
+
+// planBind is signBind once the node's tag is confirmed, asking the node
+// through call.
+func planBind(payer *wallet.Wallet, dataHex string, maxGasPrice int64, call func(string, []byte) []byte) (*recoveryplan.BindLadder, error) {
 	opt, err := hex.DecodeString(dataHex)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if _, _, _, err := transactionsDefinition.ParseRecoveryBind(opt); err != nil {
-		return err
+	identity, tag, payload, err := transactionsDefinition.ParseRecoveryBind(opt)
+	if err != nil {
+		return nil, err
 	}
-	tx := newTx(payer.MainAddress, common.RecoveryBindAddress, opt, common.PubKey{})
-	tx.GasPrice, _ = keyactions.GasPrice("") // the wallets' default, as the web UI's bind (G7)
-	return signAndSend(payer, &tx, !common.IsPaused(), nil)
+	next, err := nextBlock(call)
+	if err != nil {
+		return nil, err
+	}
+	key := common.RecoveryBindKey(identity, tag, payload)
+	st, err := recoveryplan.ReadBind(call, key, identity)
+	if err != nil {
+		return nil, err
+	}
+	// An identity with no commitment, in force or pending, opens by an
+	// address reveal, whose bind has no window.
+	var c common.Address
+	if st.Commit != "" || st.PendingAt != 0 || st.EpochCommit != "" {
+		c = common.RecoveryCommitmentOfTag(tag)
+	}
+	v := st.Verdict(c, next)
+	from := next - 1
+	switch v {
+	case recoveryplan.BindCounts:
+		fmt.Println("already on chain:", st.Describe(v, c, next))
+		return nil, nil
+	case recoveryplan.BindBurned, recoveryplan.BindNotInForce:
+		return nil, fmt.Errorf("nothing sent: %s", st.Describe(v, c, next))
+	case recoveryplan.BindHold:
+		from = st.NextEpochAt
+	}
+	var acc account.Account
+	if err := acc.ReadReply(call("ACCT", payer.MainAddress.GetBytes())); err != nil {
+		return nil, fmt.Errorf("cannot read the paying account: %w", err)
+	}
+	start, _ := keyactions.GasPrice("") // the wallets' default, as the web UI's bind (G7)
+	primary := !common.IsPaused()
+	probe := newTx(payer.MainAddress, common.RecoveryBindAddress, opt, common.PubKey{})
+	gas := probe.GasUsageEstimate()
+	l, err := recoveryplan.SignBindLadder(identity, c, key, from, gas, start, maxGasPrice, acc.Balance,
+		func(price, height int64) ([]byte, error) {
+			tx := newTx(payer.MainAddress, common.RecoveryBindAddress, opt, common.PubKey{})
+			tx.GasPrice = price
+			return signed(payer, &tx, primary, height)
+		})
+	if err != nil {
+		return nil, err
+	}
+	fmt.Println("bind:", st.Describe(v, c, next))
+	fmt.Println(l.Plan(st, next))
+	return l, nil
+}
+
+// sendBind sends the ladder's copies until the bind is on chain or can no
+// longer count, polling every 5 s (at least once per block).
+func sendBind(l *recoveryplan.BindLadder) error {
+	for {
+		pending, status, err := l.Poll(noWallet)
+		if err != nil {
+			return err
+		}
+		fmt.Println(status)
+		if !pending {
+			return nil
+		}
+		time.Sleep(5 * time.Second)
+	}
 }
 
 // checkGasPrice refuses a gas price no node admits.
@@ -237,9 +350,18 @@ func reveal(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 	if err != nil {
 		return err
 	}
-	p, err := recoveryplan.Make(w, keys, common.IsPaused(), defaultSchemes)
+	next, err := nextBlock(noWallet)
 	if err != nil {
 		return err
+	}
+	p, st, err := recoveryplan.Prepare(w, keys, common.IsPaused(), defaultSchemes, noWallet, next)
+	if err != nil {
+		return err
+	}
+	// KEYS-12: no reveal is signed for a bind that cannot count; one whose
+	// bind is not on chain yet waits for it (Submission.Poll checks again).
+	if v := st.Verdict(p.Commit, next); v == recoveryplan.BindNotInForce || v == recoveryplan.BindBurned {
+		return fmt.Errorf("the reveal was not signed: %s", st.Describe(v, p.Commit, next))
 	}
 	if p.AddressMode {
 		fmt.Printf("opening an account that never registered a key, with its old %s key\n", p.OldScheme)
@@ -250,7 +372,7 @@ func reveal(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 	// the account cannot pay the fee.
 	tx.GasPrice = gasPrice
 	track := &recoveryplan.Submission{Identity: w.MainAddress, Key: p.NewKey.Address, Primary: p.SlotPrimary, Bind: p.BindKey,
-		MaxPrice: maxGasPrice,
+		Commit: p.Commit, MaxPrice: maxGasPrice,
 		Resign: func(price, height int64) (string, []byte, error) {
 			t := newTx(w.MainAddress, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey)
 			t.GasPrice = price
