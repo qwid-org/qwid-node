@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net"
@@ -20,6 +22,7 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/website/handlers"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/tcpip"
@@ -122,6 +125,14 @@ func main() {
 	if err != nil {
 		fmt.Println("Failed to load node wallet:", err)
 		os.Exit(1)
+	}
+	if nodeWallet != nil {
+		if err := refuseNodeWallet(nodeWallet, func(line []byte) []byte {
+			return clientrpc.Call(clientrpc.SignRequest(nodeWallet, line))
+		}); err != nil {
+			fmt.Println("Refusing to start:", err)
+			os.Exit(1)
+		}
 	}
 	// A wallet file from before identity addresses moves on this load: say so
 	// once, with the address it had and the copy kept of the file.
@@ -338,6 +349,33 @@ func websiteStartMode(nodeSig1, nodeSig2 string) (startMode, error) {
 		return startNormal, fmt.Errorf("the node did not answer its signature schemes (ENCR) - start the node first")
 	}
 	return startNormal, nil
+}
+
+// refuseNodeWallet (HOSTSUPPLY-12): the website faces the internet, so its
+// paying wallet must be neither the node's own (WALL: the wallet that
+// produces and stakes) nor the operator, current or recorded, of any
+// delegated account (VALS). call sends one signed request to the node; a
+// node that does not answer both refuses the start, as a silent ENCR does.
+func refuseNodeWallet(w *wallet.Wallet, call func(line []byte) []byte) error {
+	var node wallet.PublicWalletView
+	if reply := call([]byte("WALL")); json.Unmarshal(reply, &node) != nil {
+		return fmt.Errorf("the node did not answer which wallet it runs (WALL: %.80q) - start the node first", reply)
+	}
+	ops, err := keyactions.ParseVALS(call([]byte("VALS")))
+	if err != nil {
+		return fmt.Errorf("the node did not answer its validators: %v", err)
+	}
+	const fix = "create a dedicated wallet (go run cmd/generateNewWallet/main.go, another wallet number) and fund it with the faucet budget only"
+	if node.MainAddress.ByteValue == w.MainAddress.ByteValue {
+		return fmt.Errorf("wallet %d is the node's own wallet: %s", w.WalletNumber, fix)
+	}
+	me := hex.EncodeToString(w.MainAddress.GetBytes())
+	for id, op := range ops {
+		if strings.EqualFold(op.Operator, me) || strings.EqualFold(op.PendingOperator, me) {
+			return fmt.Errorf("wallet %d is an operator of delegated account %d: %s", w.WalletNumber, id, fix)
+		}
+	}
+	return nil
 }
 
 // loadPayingWallet loads the paying wallet under the node's schemes - or,

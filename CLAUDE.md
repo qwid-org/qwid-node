@@ -36,9 +36,13 @@ go run cmd/webui/main.go                    # localhost:8080
 go run cmd/webui/main.go <node_ip>          # custom node IP
 go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 
-# Run Public Wallet Website (multi-user, prompts for password)
+# Run Public Wallet Website (multi-user, prompts for password). <wallet_num> is a
+# dedicated wallet funded with the faucet budget, never the node's (wallet 0):
+# the website refuses the node's wallet and any operator's (HOSTSUPPLY-12).
+# Binds 127.0.0.1 (behind a TLS proxy); BIND_ADDRESS=0.0.0.0 to serve directly.
+# Operations: docs/website-runbook.md
 go run cmd/website/main.go <node_ip> <port> <wallet_num>
-go run cmd/website/main.go 127.0.0.1 9090 0
+go run cmd/website/main.go 127.0.0.1 9090 1
 
 # New genesis config (docs/genesis-procedure.md): an operator's identity and keys,
 # signing a config with the operator's wallet, a config's ChainTag

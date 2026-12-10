@@ -340,7 +340,9 @@ Run Public Wallet Website (multi-user):
 
 Examples:
 
-    go run cmd/website/main.go 127.0.0.1 9090 0
+    go run cmd/website/main.go 127.0.0.1 9090 1
+
+`<wallet_num>` is a dedicated wallet funded with the faucet budget, never the node's (wallet 0): the website refuses to start with the node's own wallet or an operator's. It listens on 127.0.0.1 for a TLS reverse proxy; set `BIND_ADDRESS=0.0.0.0` to serve the network directly. Operations (account recovery, trusted-device cookies): `docs/website-runbook.md`.
 
 Then open http://localhost:9090 in a web browser. Users register with username+password and each gets their own wallet.
 
