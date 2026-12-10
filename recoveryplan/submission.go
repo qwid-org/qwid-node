@@ -97,8 +97,8 @@ func (s *Submission) poll(call func(string, []byte) []byte) (pending bool, messa
 	if keys.KeyBoundElsewhere(s.Key.ByteValue) {
 		return false, "", errors.New("The identity cannot register the recovery key")
 	}
-	refused := ""
-	if price, due := s.resignDue(next, call); due {
+	price, due, refused := s.resignDue(next, call)
+	if due {
 		hash, msg, err := s.Resign(price, *st.Height)
 		if err == nil {
 			if err = clientrpc.TransactionAccepted(call("TRAN", msg)); err == nil {
@@ -108,7 +108,7 @@ func (s *Submission) poll(call func(string, []byte) []byte) (pending bool, messa
 			}
 			clear(msg)
 		}
-		refused = fmt.Sprintf("signing again at gas price %d failed: %v; ", price, err)
+		refused += fmt.Sprintf("signing again at gas price %d failed: %v; ", price, err)
 	}
 	if s.PricedAt == 0 {
 		s.PricedAt = next
@@ -122,25 +122,31 @@ func (s *Submission) poll(call func(string, []byte) []byte) (pending bool, messa
 // resignDue says whether the current body is signed again before this send,
 // and at which price: it is about to age out, or it waited escalateBlocks
 // since PricedAt below MaxPrice and the identity pays more.
-func (s *Submission) resignDue(next int64, call func(string, []byte) []byte) (int64, bool) {
+//
+// note, when not empty, says why the price was not raised.
+func (s *Submission) resignDue(next int64, call func(string, []byte) []byte) (price int64, due bool, note string) {
 	if s.Resign == nil {
-		return 0, false
+		return 0, false, ""
 	}
-	price := s.Price
+	price = s.Price
 	if s.PricedAt > 0 && next-s.PricedAt >= escalateBlocks && s.Price < s.MaxPrice && s.GasUsage > 0 {
 		var acc account.Account
-		if acc.ReadReply(call("ACCT", s.Identity.GetBytes())) == nil {
+		if err := acc.ReadReply(call("ACCT", s.Identity.GetBytes())); err != nil {
+			note = fmt.Sprintf("gas price kept at %d: the node did not answer the account's balance; ", s.Price)
+		} else {
 			price = max(s.Price, min(2*s.Price, s.MaxPrice, acc.Balance/s.GasUsage))
 		}
 	}
-	return price, price > s.Price || next-s.Height >= common.MaxTransactionAgeBlocks-resignMargin
+	return price, price > s.Price || next-s.Height >= common.MaxTransactionAgeBlocks-resignMargin, note
 }
 
-// FundingAdvice says what a reveal declaring gas may cost at maxPrice: the
-// identity pays it, and the wallet signs it again at a doubling price up to
-// maxPrice while it waits (fix plan 02, review F4 e).
-func FundingAdvice(identity common.Address, gas, maxPrice int64) string {
-	fee := float64(gas) * float64(maxPrice) / math.Pow10(int(common.Decimals))
-	return fmt.Sprintf("Fund the identity %s with at least %.8f QWD before the bind matures: it pays the reveal's fee, "+
-		"and while the reveal waits it is signed again at a doubling gas price, up to %d (%d gas).", identity.GetHex(), fee, maxPrice, gas)
+// FundingAdvice says what a reveal declaring gas costs the identity, which
+// pays it: its fee at startPrice, and at most its fee at maxPrice, up to
+// which the wallet signs it again at a doubling price while it waits (fix
+// plan 02, review F4 e).
+func FundingAdvice(identity common.Address, gas, startPrice, maxPrice int64) string {
+	qwd := func(price int64) float64 { return float64(gas) * float64(price) / math.Pow10(int(common.Decimals)) }
+	return fmt.Sprintf("The identity %s pays the reveal's fee: %.8f QWD at gas price %d. While the reveal waits it is signed "+
+		"again at a doubling price, up to %d and what the balance pays (at most %.8f QWD): fund the identity before the bind matures.",
+		identity.GetHex(), qwd(startPrice), startPrice, maxPrice, qwd(maxPrice))
 }

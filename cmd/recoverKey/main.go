@@ -83,7 +83,7 @@ func main() {
 	w := loadWallet(uint8(*num))
 	switch os.Args[1] {
 	case "prepare":
-		err = prepare(w, *maxGasPrice)
+		err = prepare(w, *gasPrice, *maxGasPrice)
 	case "bind":
 		err = bind(w, *data)
 	case "reveal":
@@ -194,7 +194,7 @@ func keysOf(w *wallet.Wallet) (wallet.RegisteredKeys, error) {
 		w.IdentityKeys[0], w.IdentityKeys[1])))
 }
 
-func prepare(w *wallet.Wallet, maxGasPrice int64) error {
+func prepare(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 	keys, err := keysOf(w)
 	if err != nil {
 		return err
@@ -208,7 +208,7 @@ func prepare(w *wallet.Wallet, maxGasPrice int64) error {
 	fmt.Println(hex.EncodeToString(p.BindData))
 	fmt.Printf("then wait %d blocks after the bind is included and run 'reveal'\n", common.RecoveryBindDelayBlocks)
 	tx := newTx(w.MainAddress, common.RecoveryRevealAddress, p.RevealOptData(), p.NewKey)
-	fmt.Println(recoveryplan.FundingAdvice(w.MainAddress, tx.GasUsageEstimate(), maxGasPrice))
+	fmt.Println(recoveryplan.FundingAdvice(w.MainAddress, tx.GasUsageEstimate(), gasPrice, maxGasPrice))
 	return nil
 }
 

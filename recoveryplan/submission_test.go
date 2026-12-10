@@ -3,6 +3,7 @@ package recoveryplan
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -66,6 +67,7 @@ type resignHarness struct {
 	sent         []string
 	identity     common.Address
 	resigns      int
+	unreadable   bool // ACCT answers nothing readable
 }
 
 func (h *resignHarness) call(op string, data []byte) []byte {
@@ -78,6 +80,9 @@ func (h *resignHarness) call(op string, data []byte) []byte {
 	case "PUBA":
 		return []byte(`{"addresses":[]}`)
 	case "ACCT":
+		if h.unreadable {
+			return []byte("Timeout")
+		}
 		return account.Account{Address: h.identity.ByteValue, Balance: h.balance}.ReplyBytes()
 	case "TRAN":
 		if h.refuse != nil && h.refuse(string(data)) {
@@ -184,5 +189,20 @@ func TestRefusedResignKeepsAcceptedBody(t *testing.T) {
 		if b != "body 100 100" {
 			t.Fatalf("sent %q", b)
 		}
+	}
+}
+
+// TestUnreadableBalanceKeepsPriceAndSaysSo (advisor, review F4): a node that
+// does not answer ACCT leaves the price where it is, and the status says why
+// - escalation never stops silently.
+func TestUnreadableBalanceKeepsPriceAndSaysSo(t *testing.T) {
+	h := &resignHarness{t: t, tip: 100, readyAt: 101, balance: 1 << 50, unreadable: true}
+	s := h.submission(100, common.MaxGasPrice)
+	var msg string
+	for ; h.tip < 110; h.tip++ {
+		_, msg, _ = s.poll(h.call)
+	}
+	if s.Price != 100 || h.resigns != 0 || !strings.Contains(msg, "did not answer the account's balance") {
+		t.Fatalf("price %d, %d re-signs, status %q", s.Price, h.resigns, msg)
 	}
 }
