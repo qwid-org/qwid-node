@@ -69,7 +69,7 @@ func TestProtocolVersionAndEVMRules(t *testing.T) {
 	if ProtocolVersion != "3F-3" {
 		t.Errorf("ProtocolVersion %q", ProtocolVersion)
 	}
-	if EVMRules != "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails" {
+	if EVMRules != "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11" {
 		t.Errorf("EVMRules %q", EVMRules)
 	}
 	if strings.Contains(EVMRules, "eip2565") {
