@@ -431,6 +431,26 @@ func CheckRetentionCoversRewinds() error {
 	return nil
 }
 
+// maxTotalSupplyBound is the bound the reward accumulator's arithmetic is
+// proved for (account/accumulator.go: every minted amount stays below 2^58).
+// Unexported: a load-time check of genesis.json, not a protocol constant.
+const maxTotalSupplyBound int64 = 1 << 58
+
+// MaxTotalSupplyRefusal refuses a genesis supply outside the accumulator's
+// bound (R2-SWEEP-01): max_total_supply must be in 1..2^58-1 and init_supply
+// in 0..max_total_supply. The node's start, genesisTool sign and the offline
+// tools (internal/chainparams) all judge genesis.json with it.
+func MaxTotalSupplyRefusal(maxSupply, initSupply int64) error {
+	if maxSupply <= 0 || maxSupply >= maxTotalSupplyBound {
+		return fmt.Errorf("max_total_supply %d must be in 1..%d (below 2^58, the reward accumulator's bound)",
+			maxSupply, maxTotalSupplyBound-1)
+	}
+	if initSupply < 0 || initSupply > maxSupply {
+		return fmt.Errorf("init_supply %d must be in 0..max_total_supply %d", initSupply, maxSupply)
+	}
+	return nil
+}
+
 func init() {
 	if err := CheckRetentionCoversRewinds(); err != nil {
 		panic(err)

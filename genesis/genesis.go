@@ -1142,6 +1142,9 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateDifficultyParams(genesisConfig); err != nil {
 		return err
 	}
+	if err := common.MaxTotalSupplyRefusal(genesisConfig.MaxTotalSupply, genesisConfig.InitSupply); err != nil {
+		return err
+	}
 	common.SetHeight(0)
 	common.SetChainID(genesisConfig.ChainID)
 	common.RewardRatio = genesisConfig.RewardRatio
