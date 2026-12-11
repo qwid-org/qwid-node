@@ -55,7 +55,7 @@ func TestEscrowSettlesLaterEntriesAfterAnImmatureOne(t *testing.T) {
 		t.Fatalf("ProcessTransaction(slow): %v", err)
 	}
 
-	_ = ProcessTransactionsEscrow(120, nil)
+	_ = ProcessTransactionsEscrow(120, 0, nil)
 
 	if got := balanceOf(t, dueRecipient); got != amount {
 		t.Errorf("a matured transfer did not settle: recipient = %d, want %d — "+

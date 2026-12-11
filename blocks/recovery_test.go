@@ -481,11 +481,11 @@ func TestEscrowCommitmentAppliesWhenTheDelayEnds(t *testing.T) {
 	if !transactionsPool.PoolTxEscrow.HasTransaction(reg.Hash.GetBytes()) {
 		t.Fatal("the commitment change is not held in escrow")
 	}
-	_ = ProcessTransactionsEscrow(109, nil)
+	_ = ProcessTransactionsEscrow(109, 0, nil)
 	if p := spareCommitAt(owner.addr, 1<<40); p != ([common.AddressLength]byte{}) {
 		t.Fatal("the commitment applied before the escrow delay ended")
 	}
-	_ = ProcessTransactionsEscrow(110, nil)
+	_ = ProcessTransactionsEscrow(110, 0, nil)
 	if p := spareCommitAt(owner.addr, 110+common.RecoveryCommitMaturityBlocks-1); p != ([common.AddressLength]byte{}) {
 		t.Fatal("a settled escrow commitment applied before maturing")
 	}
@@ -512,7 +512,7 @@ func TestCancelledEscrowCommitmentNeverApplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	transactionsPool.RemoveEscrowTransaction(reg.Hash.GetBytes())
-	_ = ProcessTransactionsEscrow(200, nil)
+	_ = ProcessTransactionsEscrow(200, 0, nil)
 	if p := spareCommitAt(owner.addr, 1<<40); p != ([common.AddressLength]byte{}) {
 		t.Fatal("a cancelled commitment change applied")
 	}
@@ -936,7 +936,7 @@ func TestBreakVoidsCommitmentHeldInEscrow(t *testing.T) {
 	if transactionsPool.PoolTxEscrow.HasTransaction(reg.Hash.GetBytes()) {
 		t.Fatal("a commitment change held in escrow outlived the scheme break")
 	}
-	_ = ProcessTransactionsEscrow(110, nil)
+	_ = ProcessTransactionsEscrow(110, 0, nil)
 	if p := spareCommitAt(owner.addr, 1<<40); p != ([common.AddressLength]byte{}) {
 		t.Fatal("a commitment change held in escrow settled after the scheme break")
 	}

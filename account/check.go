@@ -49,7 +49,7 @@ func recordError(typ byte, key []byte, err error) error {
 }
 
 var nativeKeySizes = map[byte]int{
-	TypeAccount: 20, TypeRecoveryBind: 32, TypeDelegated: 1, TypeStakingEntry: 21, TypeDexPool: 20, TypeDexShare: 40, TypeSupplyTotals: 0, TypeSchemeBreaks: 0, TypeHistoryCounters: 20,
+	TypeAccount: 20, TypeRecoveryBind: 32, TypeDelegated: 1, TypeStakingEntry: 21, TypeDexPool: 20, TypeDexShare: 40, TypeSupplyTotals: 0, TypeSchemeBreaks: 0, TypeHistoryCounters: 20, TypeEscrowCredit: 32,
 	TypePolicyDueIndex: 28, TypeBindExpiryIndex: 40, TypeYoungLockIndex: 29, TypeOperatorCandidateIndex: 37, TypePacingExpiryIndex: 29, TypeLockExpiryIndex: 29,
 }
 
@@ -148,6 +148,9 @@ func (c *NativeChecker) CheckRecord(typ byte, key, raw []byte) error {
 		return err
 	case TypeHistoryCounters:
 		_, err := canonicalRecord(raw, DecodeCounters, EncodeCounters)
+		return err
+	case TypeEscrowCredit:
+		_, err := canonicalRecord(raw, DecodeEscrowCredit, EncodeEscrowCredit)
 		return err
 	default:
 		if !bytes.Equal(raw, IndexValue()) {

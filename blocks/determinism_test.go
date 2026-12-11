@@ -95,7 +95,7 @@ func TestStateDeterminismAcrossReplay(t *testing.T) {
 			}
 		}
 		// Settle the escrow at a later height.
-		return ProcessTransactionsEscrow(120, nil)
+		return ProcessTransactionsEscrow(120, 0, nil)
 	}
 
 	first := canonicalState()
