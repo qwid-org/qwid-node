@@ -723,9 +723,10 @@ func handleVOID(line []byte, reply *[]byte) {
 // persist point: "CR" and 32 bytes - the height of the block that credited
 // its recipient, that block's time, the height of the block that included it
 // and that block's time, 8 bytes little-endian each - once it is credited;
-// "CR" alone when the node holds no record or only the inclusion; a text
-// starting "CRED:", always longer than a record reply, for a payload that is
-// not 32 bytes or a failed read. It reads the persisted backend under no
+// "CR" alone when the node holds no record or only the inclusion; any other
+// reply is a non-answer: a text starting "CRED:", always longer than a record
+// reply, for a payload that is not 32 bytes or a failed read, or safeDispatch's
+// generic "internal error in CRED" after a panic. It reads the persisted backend under no
 // block or state mutex. An attester approves a delivery only from this reply
 // (saleBot attest); no reply is a refusal.
 func handleCRED(line []byte, reply *[]byte) {

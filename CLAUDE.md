@@ -652,10 +652,15 @@ mutex. Node and saleBot upgrade together: the bot moves a delivery to settled, a
 transaction hash, reply `CR` alone when the node's last persist point holds no
 settled escrow credit for it, `CR` and four 8-byte little-endian values - the
 crediting (settling) block's height and time, the including block's height and
-time - when it does, or a text starting `CRED:` (always longer than 34 bytes) for
-a bad payload or a failed read. The record is the local native type 0x41
+time - when it does; every other reply is a non-answer: a text starting `CRED:`
+(always longer than 34 bytes) for a bad payload or a failed read, or the
+dispatcher's generic `internal error in CRED` after a handler panic. The record is the local native type 0x41
 (`account.EscrowCredit`, `blocks.PersistedEscrowCredit`), journalled and outside
-the state root; its times are those of the blocks that wrote it. RPC `MINE` starts
+the state root; its times are those of the blocks that wrote it. A settled record
+is never pruned: 67 bytes (35-byte key, 32-byte value) per settled escrow transfer
+on every node, removed only by a rewind. CRED carries no amount, recipient or
+shape (a held self transfer of nothing or one with OptData is credited too): a
+consumer binds those through `DETS`, as `saleBot attest` does. RPC `MINE` starts
 nothing (HOSTSUPPLY-03: `cmd/mining` starts the nonce service at start-up, and a
 second start bound the nonce ports again and panicked the node): it dials the
 nonce peer it is given (4 bytes, not all zero) and answers `mining runs from

@@ -9,6 +9,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 )
 
@@ -92,4 +93,28 @@ func TestCRED(t *testing.T) {
 	if got := rpcUnsigned(t, "CRED", credited[:]); !bytes.Equal(got, want) {
 		t.Fatalf("after the fault: %x", got)
 	}
+}
+
+type panicOnEscrowCredit struct{ stateDB.Backend }
+
+func (p panicOnEscrowCredit) GetOptional(key []byte) ([]byte, bool, error) {
+	if len(key) >= 3 && key[0] == 'N' && key[1] == 'V' && key[2] == account.TypeEscrowCredit {
+		panic("injected backend panic")
+	}
+	return p.Backend.GetOptional(key)
+}
+
+// A panic in the handler is answered by safeDispatch's generic text (adopted
+// from the independent review of R3-WEB-02, finding 1): 22 bytes, neither
+// "CR" nor a 34-byte record, so a non-answer as the handler documents.
+func TestRevAttestedNodeCREDPanicReply(t *testing.T) {
+	credState(t)
+	restore := blocks.WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { return panicOnEscrowCredit{b} })
+	t.Cleanup(restore)
+	blocks.InitStateDB()
+	got := rpcUnsigned(t, "CRED", make([]byte, 32))
+	if string(got) != "internal error in CRED" {
+		t.Fatalf("reply %q", got)
+	}
+	t.Logf("panic reply %q, %d bytes", got, len(got))
 }
