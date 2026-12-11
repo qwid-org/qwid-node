@@ -72,7 +72,8 @@
     const proofGrace = 7n * 86400n;
     // The attested bridge (QwidAttestedBridge): 2 of 3 fixed attesters approve a delivery.
     const ATTESTED_ABI = ['function THRESHOLD() view returns (uint8)', 'function attester0() view returns (address)',
-        'function attester1() view returns (address)', 'function attester2() view returns (address)'];
+        'function attester1() view returns (address)', 'function attester2() view returns (address)',
+        'function client() view returns (address)'];
 
     const $ = (id) => document.getElementById(id);
 
@@ -481,15 +482,16 @@
     }
 
     // attestedTerms names the attesters a buyer trusts when the sale's bridge is
-    // the attested one; a bridge without THRESHOLD() is the light-client one. A
-    // read that fails otherwise stops the quote, so nobody buys untold.
+    // the attested one. Only a bridge that answers client() (the light-client
+    // QwidDeliveryBridge) goes untold; any other failed read stops the quote, so
+    // nobody buys untold.
     async function attestedTerms(sale) {
         const bridge = new ethers.Contract(await sale.deliveryBridge(), ATTESTED_ABI, provider());
         let threshold;
         try {
             threshold = await bridge.THRESHOLD();
         } catch (e) {
-            if (e && e.code === 'CALL_EXCEPTION') return '';
+            if (e && e.code === 'CALL_EXCEPTION' && await bridge.client() !== ethers.ZeroAddress) return '';
             throw e;
         }
         const names = await Promise.all([bridge.attester0(), bridge.attester1(), bridge.attester2()]);

@@ -214,6 +214,14 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	if !bytes.Equal(tx.Hash.GetBytes(), hash[:]) || !tx.HashMatchesBody() {
 		t.Error("returned hash does not match the bytes")
 	}
+	// saleBot attest approves exactly this transaction as the node shows it.
+	loc, shown, err := ParseDETSTx(detsReply("confirmed_db", txBytes))
+	if err != nil || loc != LocSettled {
+		t.Fatalf("DETS of the delivery: %v %v", loc, err)
+	}
+	if r := DeliveryRefusal(shown, hash, w.MainAddress.ByteValue, 42, to.ByteValue, 123456789); r != "" {
+		t.Errorf("an attester refuses the bot's own delivery: %s", r)
+	}
 	fee, err := tx.CalcFee()
 	if err != nil {
 		t.Fatal(err)
