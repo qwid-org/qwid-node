@@ -495,6 +495,14 @@ The paid deployment script requires an independently reviewed campaign artifact 
 
 For the funded deployment set `VOUCHER_SIGNER`, `BRIDGE_CODEHASH`, `CLIENT_CODEHASH`, `VERIFIER_CODEHASH`, `PROOF_BACKEND_CODEHASH`, `QWID_GENESIS_PROGRAM`, `QWID_BLOCK_PROGRAM`, `QWID_BATCH_PROGRAM`, `QWID_SETTLEMENT_PROGRAM`, `QWID_GENESIS`, `QWID_GENESIS_CONTEXT`, `QWID_CONFIRMATIONS`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT` from the reviewed campaign artifacts. A funded deployment requires recipient vouchers for the life of the contract. The sale bot reads an approved JSON file containing `ChainGenesis` (Ethereum genesis block hash), `SaleCode`, `BridgeCode`, `ClientCode`, `VerifierCode`, `ProofBackendCode` (Keccak-256 hashes of the deployed runtimes including immutables), `Bridge`, `Client`, `Verifier`, `ProofBackend` (addresses), and the durations `DeliveryBudgetSeconds` and `ProvingAndRelaySeconds`. Measure proof generation, relay and mining time for the campaign. The total budget must also cover the 720-block escrow, bridge confirmation depth and client contest interval. The second Ethereum endpoint must have an independent operator. The bot checks its finalized order and the client's liveness before signing a delivery.
 
+The website signs vouchers only within `SALE_USER_BUDGET_USD`, a budget per KYC-approved website account in USD base units (8 decimals: `200000000000` is 2,000 USD).
+- While `SALE_VOUCHER_KEY_FILE` is set and the budget is unset, zero or malformed, no voucher is signed (503).
+- Each voucher's `maxUsd` is charged to the account's `sale_voucher_usd` in `users.json` and saved before the voucher is returned. The page asks for the quoted price plus 2%. A request above what is left is refused, with the amount left.
+- The website never gives budget back. A voucher that expired or was never used, and a cancelled or refunded purchase, all stay charged.
+- Because of the 2% headroom, about the last 2% of a budget cannot be spent.
+- To grant more: stop the website, lower or delete the account's `sale_voucher_usd` (or raise `SALE_USER_BUDGET_USD` for every account), then start it again.
+- The budget bounds the vouchers of one website account. It does not bound one person with several approved accounts, so approve one account per person.
+
 To cancel before day 14 call `cancelPurchase(id)` from the buying wallet. From day 15 call `refund(id)` for an unconfirmed purchase. The caller pays Ethereum gas. Check `refundDue(id)` after the receipt. A positive value is the original asset still owed to the buyer. From that same wallet call `claimRefund(id, receivingAddress)` directly on Ethereum to collect it. The receiving address must be able to receive the original ETH or USDC. Neither a backend nor a treasury signature is needed.
 
 ## Restore a hosted welcome wallet
