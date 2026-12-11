@@ -140,6 +140,9 @@ type Engine struct {
 	build   BuildFunc
 	al      Alerter
 	alerted map[string]bool
+	// confirmWait is the QWID height at which storeConfirmed first found the
+	// witness not reading a purchase Confirmed (memory only).
+	confirmWait map[uint64]int64
 	// canSign is this pass's qwid.Client.CanSign answer (false on error).
 	canSign bool
 	// hotClean is this pass's restored-store guard answer (hotGuard): every
@@ -155,7 +158,7 @@ func New(cfg Config, st *store.Store, chain eth.Chain, q qwid.Client, build Buil
 	if al == nil {
 		al = LogAlerter{}
 	}
-	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight}
+	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, confirmWait: map[uint64]int64{}, stamp: qwid.StampHeight}
 }
 
 // alertOnce raises msg once per key for the life of this Engine.
@@ -725,7 +728,7 @@ func (e *Engine) settled() error {
 			continue
 		case eth.StatusConfirmed:
 			// confirm() was mined (in an earlier pass, or before a stop).
-			if err := e.storeConfirmed(r); err != nil {
+			if err := e.storeConfirmed(r, height); err != nil {
 				if IsFatal(err) {
 					return err
 				}
@@ -775,7 +778,7 @@ func (e *Engine) settled() error {
 			errs = append(errs, fmt.Errorf("purchase %d confirm: %w", r.ID, err))
 			continue
 		}
-		if err := e.storeConfirmed(r); err != nil {
+		if err := e.storeConfirmed(r, height); err != nil {
 			if IsFatal(err) {
 				return err
 			}
@@ -785,23 +788,38 @@ func (e *Engine) settled() error {
 	return errors.Join(errs...)
 }
 
+// witnessFinalityAlertBlocks is how long (QWID blocks, about an hour) the
+// witness may read a purchase Accepted after the primary reads confirm()
+// mined before storeConfirmed alerts: four times Ethereum's finality.
+const witnessFinalityAlertBlocks = 360
+
 // storeConfirmed stores r as Confirmed (terminal) once confirm() is mined. With
 // a witness it waits until the witness reads Confirmed at its finalized block
 // (R2-SALE-06): the primary's status or receipt alone may be made up, and a
 // record stored Confirmed is never confirmed again while the buyer refunds the
 // purchase at day 15. Until then r stays settled; a later pass asks again.
-func (e *Engine) storeConfirmed(r store.Record) error {
+// The wait is silent while the witness reads Accepted (Ethereum finality,
+// about 15 minutes) for less than witnessFinalityAlertBlocks QWID blocks, a
+// clock the Ethereum primary cannot fake; then, or at once for any other
+// status, it alerts once.
+func (e *Engine) storeConfirmed(r store.Record, height int64) error {
 	if e.cfg.WitnessFinalizedStatus != nil {
 		st, err := e.cfg.WitnessFinalizedStatus(r.ID)
 		if err != nil {
 			return fmt.Errorf("purchase %d confirmation witness: %w", r.ID, err)
 		}
 		if st != eth.StatusConfirmed {
-			if st != eth.StatusAccepted { // Accepted: not final yet, about 15 minutes
-				e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness reads status %d at its finalized block; not stored as confirmed", r.ID, st))
+			first, ok := e.confirmWait[r.ID]
+			if !ok {
+				first = height
+				e.confirmWait[r.ID] = height
+			}
+			if st != eth.StatusAccepted || height-first >= witnessFinalityAlertBlocks {
+				e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness reads status %d at its finalized block %d QWID blocks later; not stored as confirmed", r.ID, st, height-first))
 			}
 			return nil
 		}
+		delete(e.confirmWait, r.ID)
 	}
 	r.State = store.StateConfirmed
 	return e.put(r)

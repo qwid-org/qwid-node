@@ -122,6 +122,18 @@ func TestResearchR4WebConfirmTrustsPrimary(t *testing.T) {
 		r = h.rec(1)
 		t.Logf("%s: stored %s; confirm() sent %d; witness hook calls during confirm %d; true chain status %d",
 			mode, r.State, lying.confirm, hookCalls-before, lying.truth[1])
+		// The witness never reads it Confirmed: one alert long before day 15.
+		h.q.height += witnessFinalityAlertBlocks - 1
+		h.step()
+		if n := h.al.count("witness reads status"); n != 0 {
+			t.Errorf("%s: alerted within Ethereum finality: %q", mode, h.al.msgs)
+		}
+		h.q.height++
+		h.step()
+		h.step()
+		if n := h.al.count("witness reads status"); n != 1 {
+			t.Errorf("%s: %d witness alerts after an hour of disagreement, want 1: %q", mode, n, h.al.msgs)
+		}
 		// Day 15: the buyer refunds the still-Accepted purchase on the true chain.
 		h.chain.now = created + int64(RefundTimeout/time.Second)
 		h.chain.status[1] = eth.StatusRefunded
