@@ -115,44 +115,83 @@ contract QwidAttestedBridgeTest is Test {
         assertFalse(_settled(1));
     }
 
-    function test_txHashBoundPerAttester() public {
-        _approve(a0, 1, AMOUNT);
-        bytes32 s1 = bridge.statementOf(1, h, r, AMOUNT, E, D);
-        vm.prank(a0);
-        vm.expectRevert(abi.encodeWithSelector(QwidAttestedBridge.TxHashApprovedElsewhere.selector, h, s1));
-        bridge.approve(2, h, r, AMOUNT, E, D);
-        assertEq(bridge.approvedFor(a0, h), s1);
+    /// The statement's exact encoding, domain string included: the attester tool and the sale ask for this hash.
+    function test_statementEncoding() public view {
+        assertEq(
+            bridge.statementOf(1, h, r, AMOUNT, E, D),
+            keccak256(abi.encode("QwidSale/attested/v1", block.chainid, sale, TAG, HOT, uint256(1), h, r, AMOUNT, E, D))
+        );
     }
 
-    /// Attester 1 binds a junk statement first; attesters 2 and 3 still settle the honest one. Two statements
-    /// of one transaction cannot both reach 2 of 3: that takes 4 approvals from 3 attesters.
-    function test_junkBindingDoesNotBlockHonest() public {
-        _approve(a0, 1, 999);
-        _approve(a1, 1, AMOUNT);
-        _approve(a2, 1, AMOUNT);
-        assertTrue(_settled(1));
-        assertFalse(bridge.isSettled(sale, 1, h, r, 999, E, D));
-        vm.prank(a1);
-        vm.expectRevert();
-        bridge.approve(1, h, r, 999, E, D);
-        vm.prank(a2);
-        vm.expectRevert();
-        bridge.approve(1, h, r, 999, E, D);
-        assertFalse(bridge.isSettled(sale, 1, h, r, 999, E, D));
+    /// A bridge bound to a fresh sale, and that sale (no voucher), with one ETH purchase accepted at day 14.
+    function _boundSaleWithPurchase() internal returns (QwidAttestedBridge b, QwidSale s, uint256 id, uint64 t0) {
+        address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
+        b = new QwidAttestedBridge([a0, a1, a2], TAG, HOT, predicted);
+        s = _newSale(b, address(0));
+        s.setLimits(10e8, 1_000_000e8);
+        s.setRemainingQwd(10_000_000e8);
+        id = _buy(s);
+        t0 = uint64(block.timestamp);
+        vm.warp(t0 + 14 days);
+        vm.prank(address(0xC0FFEE));
+        s.accept(id);
     }
 
-    function test_twoStatementsOfOneTxNeverBothSettle() public {
-        _approve(a0, 1, AMOUNT);
-        _approve(a1, 1, AMOUNT);
-        _approve(a2, 2, AMOUNT);
-        vm.prank(a0);
-        vm.expectRevert();
-        bridge.approve(2, h, r, AMOUNT, E, D);
+    function _buy(QwidSale s) internal returns (uint256) {
+        address buyer = address(0xB0B);
+        vm.deal(buyer, 1 ether);
+        vm.prank(buyer);
+        return s.buyWithETH{value: 1 ether}(r, 0, "");
+    }
+
+    /// An approval is never withdrawn: a mistaken one (a purchase id that does not exist, which `approve`
+    /// does not check) stays. It does not bind the attester, who still approves the right statement, and the
+    /// delivery confirms (review rev-attested-a L-3).
+    function test_mistakenFirstApprovalIsPermanent() public {
+        (QwidAttestedBridge b, QwidSale s, uint256 id, uint64 t0) = _boundSaleWithPurchase();
+        uint64 amount = s.purchases(id).qwdAmount;
         vm.prank(a1);
-        vm.expectRevert();
-        bridge.approve(2, h, r, AMOUNT, E, D);
-        assertTrue(_settled(1));
-        assertFalse(_settled(2));
+        b.approve(999, h, r, amount, t0 + 14 days, t0 + 15 days);
+        bytes32 wrong = b.statementOf(999, h, r, amount, t0 + 14 days, t0 + 15 days);
+        assertTrue(b.approved(wrong, a1));
+        assertEq(b.approvals(wrong), 1);
+        vm.prank(a1);
+        b.approve(id, h, r, amount, t0 + 14 days, t0 + 15 days);
+        vm.prank(a0);
+        b.approve(id, h, r, amount, t0 + 14 days, t0 + 15 days);
+        assertTrue(b.approved(wrong, a1));
+        vm.warp(t0 + 20 days);
+        vm.prank(address(0xC0FFEE));
+        s.confirm(id, h);
+        assertEq(uint8(s.purchases(id).status), uint8(QwidSale.Status.Confirmed));
+        assertEq(address(0x7EA5).balance, 1 ether);
+    }
+
+    /// One QWID transaction confirms one order: both statements of one transaction may reach 2 of 3, and the
+    /// sale refuses the reused hash before it asks the bridge.
+    function test_oneTxConfirmsOneOrderThroughTheSale() public {
+        (QwidAttestedBridge b, QwidSale s, uint256 id1, uint64 t0) = _boundSaleWithPurchase();
+        vm.warp(t0);
+        uint256 id2 = _buy(s);
+        vm.warp(t0 + 14 days);
+        vm.prank(address(0xC0FFEE));
+        s.accept(id2);
+        uint64 amount = s.purchases(id1).qwdAmount;
+        assertEq(s.purchases(id2).qwdAmount, amount);
+        for (uint256 i = 0; i < 2; i++) {
+            uint256 id = i == 0 ? id1 : id2;
+            vm.prank(a0);
+            b.approve(id, h, r, amount, t0 + 14 days, t0 + 15 days);
+            vm.prank(a1);
+            b.approve(id, h, r, amount, t0 + 14 days, t0 + 15 days);
+            assertTrue(b.isSettled(address(s), id, h, r, amount, t0 + 14 days, t0 + 15 days));
+        }
+        vm.prank(address(0xC0FFEE));
+        s.confirm(id1, h);
+        vm.prank(address(0xC0FFEE));
+        vm.expectRevert(abi.encodeWithSelector(QwidSale.QwidTxReused.selector, h));
+        s.confirm(id2, h);
+        assertEq(uint8(s.purchases(id2).status), uint8(QwidSale.Status.Accepted));
     }
 
     function test_constructorRefuses() public {

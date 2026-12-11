@@ -22,14 +22,11 @@ contract QwidAttestedBridge is IQwidDeliveryBridge {
     /// @notice Distinct attesters that approved a statement.
     mapping(bytes32 => uint8) public approvals;
     mapping(bytes32 => mapping(address => bool)) public approved;
-    /// @notice The one statement an attester approved for a QWID transaction.
-    mapping(address => mapping(bytes32 => bytes32)) public approvedFor;
 
     error InvalidBridge();
     error NotAttester();
     error InvalidStatement();
     error AlreadyApproved();
-    error TxHashApprovedElsewhere(bytes32 txHash, bytes32 statement);
 
     event Approved(
         bytes32 indexed statement, address indexed attester, uint256 indexed id, bytes32 txHash, uint8 approvals
@@ -92,13 +89,9 @@ contract QwidAttestedBridge is IQwidDeliveryBridge {
         }
         bytes32 s = statementOf(id, txHash, recipient, amount, earliestDelivery, settleDeadline);
         if (approved[s][msg.sender]) revert AlreadyApproved();
-        // One delivery settles one order: each attester approves one statement per transaction. The
-        // binding is per attester, not global, so a single attester (the seller's, say) cannot block the
-        // honest statement by approving a junk one first; and two statements of one transaction can never
-        // both reach 2 of 3, since that takes 4 approvals from 3 attesters.
-        bytes32 bound = approvedFor[msg.sender][txHash];
-        if (bound != 0) revert TxHashApprovedElsewhere(txHash, bound);
-        approvedFor[msg.sender][txHash] = s;
+        // An approval is never withdrawn, and a mistaken one does not stop the attester from approving the
+        // right statement. One transaction confirms one order: QwidSale refuses a reused hash (usedQwidTx)
+        // before it asks the bridge.
         approved[s][msg.sender] = true;
         uint8 n = approvals[s] + 1;
         approvals[s] = n;
