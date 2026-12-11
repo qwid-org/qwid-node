@@ -14,23 +14,16 @@ contract DeployAttestedTest is Test {
         vm.setEnv("QWID_HOT_ACCOUNT", vm.toString(address(5)));
     }
 
-    function test_refusesZeroAttester() public {
-        _env(address(0xA0), address(0), address(0xA2));
+    /// One test: vm.setEnv writes the process environment, which forge's parallel tests would share.
+    function test_refusesBadSetsAndUnapprovedSet() public {
         DeployAttested d = new DeployAttested();
+        _env(address(0xA0), address(0), address(0xA2));
         vm.expectRevert(bytes("zero attester"));
         d.run();
-    }
-
-    function test_refusesDuplicateAttester() public {
         _env(address(0xA0), address(0xA1), address(0xA0));
-        DeployAttested d = new DeployAttested();
         vm.expectRevert(bytes("duplicate attester"));
         d.run();
-    }
-
-    function test_refusesUntilApproved() public {
         _env(address(0xA0), address(0xA1), address(0xA2));
-        DeployAttested d = new DeployAttested();
         vm.expectRevert(bytes("attested deployment awaits the owner's approval"));
         d.run();
     }
