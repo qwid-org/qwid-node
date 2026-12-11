@@ -39,6 +39,12 @@ func runVoidStatus(args []string, out io.Writer, connect func(node string) voidR
 	var hash [32]byte
 	copy(hash[:], b)
 	q := connect(*node)
+	// The height first: judged against a later void block it can only make
+	// the void look younger (R2-SALE-02 follow-up N6).
+	height, err := q.Height()
+	if err != nil {
+		return err
+	}
 	loc, err := q.Location(hash)
 	if err != nil {
 		return err
@@ -47,9 +53,10 @@ func runVoidStatus(args []string, out io.Writer, connect func(node string) voidR
 	if err != nil {
 		return err
 	}
-	height, err := q.Height()
-	if err != nil {
-		return err
+	if voided {
+		if err := qwid.VoidBlockRefusal(c, height); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(out, "delivery %x\nlocation: %s\nnode height: %d\n", hash, loc, height)
 	switch {

@@ -66,6 +66,12 @@ var allowed = map[State]map[State]bool{
 	StateSettled: {StateConfirmed: true, StateHalted: true},
 }
 
+// VoidBlockUnknown is Record.VoidedHeight for a delivery that read voided
+// (DETS) while the node did not say in which block (RPC VOID failed): nothing
+// is halted on it, but a settlement that follows is confirmed only as deep as
+// after a known void (R2-SALE-02 follow-up N1).
+const VoidBlockUnknown = -1
+
 // Record is one purchase.
 type Record struct {
 	ID                 uint64
@@ -80,7 +86,8 @@ type Record struct {
 	ReleasedByOperator bool
 	SettledHeight      int64
 	// VoidedHeight is the height of the QWID block that voided the delivery,
-	// as the node last reported it (RPC VOID; 0: never read voided). A rewind
+	// as the node last reported it (RPC VOID; 0: never read voided;
+	// VoidBlockUnknown: read voided while VOID gave no answer). A rewind
 	// can undo the void until it is final (qwid.VoidFinal); the field stays
 	// when it does, so a settlement that follows is confirmed only as deep as
 	// the void would have to be (R2-SALE-02).

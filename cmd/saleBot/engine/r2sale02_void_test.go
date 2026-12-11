@@ -159,7 +159,8 @@ func TestRevSale02AnchorSurvivesRestart(t *testing.T) {
 
 // A node that cannot say which block voided the delivery (an older node, a
 // read fault, DETS and VOID disagreeing) halts nothing, however long, and the
-// bot alerts once. Guard: the err check before the anchor.
+// bot alerts once. Guard: the err check before the anchor. The record keeps
+// VoidBlockUnknown, never a block (R2-SALE-02 follow-up N1).
 func TestVoidBlockUnknownNeverHalts(t *testing.T) {
 	h := newHarness(t)
 	h.purchase(1, 1e8)
@@ -171,7 +172,7 @@ func TestVoidBlockUnknownNeverHalts(t *testing.T) {
 	_ = h.e.Step()
 	h.q.height += 10 * common.MaxForkRewindDepth
 	_ = h.e.Step()
-	if got := h.rec(1); got.State != store.StateSigned || got.VoidedHeight != 0 {
+	if got := h.rec(1); got.State != store.StateSigned || got.VoidedHeight != store.VoidBlockUnknown {
 		t.Fatalf("decided on an unknown void block: %v at %d", got.State, got.VoidedHeight)
 	}
 	if n := h.al.count("does not say in which block"); n != 1 {

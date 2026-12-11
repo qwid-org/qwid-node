@@ -74,16 +74,29 @@ func SettledNotBefore(loc Location, stamped, height int64) Location {
 // start-up rewind to a consistent tip removes at most
 // common.MaxForkRewindDepth blocks below the tip (R2-SALE-02). It is no bound
 // on chained fork rewinds or on start-up's fallback below that depth, and it
-// trusts this one node's chain (docs/sale-runbook.md).
+// trusts this one node's chain (docs/sale-runbook.md). Written as a
+// difference: a void block near MaxInt64 cannot wrap it (follow-up N2).
 func VoidFinal(voidBlock, height int64) bool {
-	return height > voidBlock+common.MaxForkRewindDepth
+	return height-voidBlock > common.MaxForkRewindDepth
+}
+
+// VoidBlockRefusal refuses a void block above the node's height + 1, read
+// before it (a block being applied can show its void record before it is
+// stored): a sane node never reports one, so it is no answer (R2-SALE-02
+// follow-up N2).
+func VoidBlockRefusal(voidBlock, height int64) error {
+	if voidBlock-1 > height {
+		return fmt.Errorf("VOID names block %d, above the node's tip %d", voidBlock, height)
+	}
+	return nil
 }
 
 // ParseVOID reads the node's VOID reply (rpc/server handleVOID): "CX" alone
 // when no void record is stored, "CX" and the 9-byte record (the voiding
 // block's height, 8 bytes little-endian, then the reason) when one is.
-// Anything else - "Invalid operation" from an older node, a "VOID:" text, a
-// timeout - is an error, never "not voided".
+// Anything else - an older node's "Invalid signature with length 0" (from
+// loopback; "Private operations only allowed from localhost" from another
+// host), a "VOID:" text, a timeout - is an error, never "not voided".
 func ParseVOID(reply []byte) (height int64, voided bool, err error) {
 	switch {
 	case string(reply) == "CX":

@@ -134,10 +134,25 @@ type fakeQwid struct {
 	// Unset for a delivery that reads voided is an error, never a default:
 	// a default of the current height would hide R2-SALE-02 review F3.
 	voidAt map[[32]byte]int64
+	// voidErr fails every VOID read (a fault, an older node); voidLeft is a
+	// void record VOID still holds while DETS reads otherwise; onVoid runs
+	// at each VOID read (blocks applied meanwhile).
+	voidErr  error
+	voidLeft map[[32]byte]int64
+	onVoid   func()
 }
 
 func (q *fakeQwid) VoidHeight(h [32]byte) (int64, bool, error) {
+	if q.onVoid != nil {
+		q.onVoid()
+	}
+	if q.voidErr != nil {
+		return 0, false, q.voidErr
+	}
 	if q.loc[h] != qwid.LocVoided {
+		if c, ok := q.voidLeft[h]; ok {
+			return c, true, nil
+		}
 		return 0, false, nil
 	}
 	c, ok := q.voidAt[h]
@@ -1059,9 +1074,9 @@ func TestExpiredUnincludedDeliveryHalts(t *testing.T) {
 		}
 		h.q.loc[signed.QwidTxHash] = loc
 
-		// At the threshold (stamp + 8640 + 10) it could in principle still be
-		// included: keep re-broadcasting.
-		h.q.height = stamp + common.MaxTransactionAgeBlocks + ExpiryMarginBlocks
+		// At the threshold (stamp + 8640 + 128) a rewind could in principle
+		// still bring back a block that included it: keep re-broadcasting.
+		h.q.height = stamp + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth
 		before := len(h.q.broadcasts)
 		h.step()
 		if r := h.rec(1); r.State != store.StateSigned {

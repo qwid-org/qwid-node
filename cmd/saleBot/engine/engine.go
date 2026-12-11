@@ -10,8 +10,9 @@
 //     so a second signature could pay a buyer twice. Broadcast failures only
 //     lead to re-broadcasting the same bytes;
 //   - a delivery still not on chain once the QWID height is past its stamp +
-//     8640 + ExpiryMarginBlocks can never be included: it is Halted ("safe to
-//     ownerRefund") with an alert, never re-signed;
+//     8640 + common.MaxForkRewindDepth can never be included, not even by a
+//     block a fork rewind brings back: it is Halted ("safe to ownerRefund")
+//     with an alert, never re-signed;
 //   - a delivery's state comes from Location(hash) alone, never from amounts
 //     or the (truncated) pending list;
 //   - a delivery is built only once accept() is final (the purchase reads
@@ -27,7 +28,9 @@
 //     the restored-store guard (hotGuard) finds a hot-account transaction
 //     this store does not know;
 //   - confirm() only after the delivery left escrow as a completed transfer,
-//     plus SettleConfirmations blocks;
+//     plus SettleConfirmations blocks (129 once it ever read voided); a
+//     delivery moves to Settled, and confirm() is sent, only after RPC VOID
+//     answers that the node holds no void record for it (noVoidRecord);
 //   - every store write error is fatal (IsFatal): the caller must stop.
 //
 // Ruling on purchases refunded on Ethereum while the bot was down (or at any
@@ -60,11 +63,6 @@ import (
 // below the guard's checked index that is taken for a reorg (the index
 // follows it down). A larger fall blocks deliveries until the node catches up.
 const MaxHotSentReorgDrop = 3
-
-// ExpiryMarginBlocks is added to common.MaxTransactionAgeBlocks before an
-// unincluded delivery is declared expired, so a block being applied at the
-// edge of the window cannot still include it.
-const ExpiryMarginBlocks = common.ExpiryMarginBlocks
 
 // RefundTimeout is QwidSale.REFUND_TIMEOUT.
 const WithdrawalPeriod = 14 * 24 * time.Hour
@@ -609,7 +607,11 @@ func (e *Engine) signed() error {
 		if loc != qwid.LocVoided && r.VoidedHeight != 0 {
 			// A rewind undid the void (R2-SALE-02). VoidedHeight stays: its
 			// settlement is confirmed only as deep as the void had to be.
-			e.alertOnce(fmt.Sprintf("unvoided:%d:%d", r.ID, r.VoidedHeight), fmt.Sprintf("purchase %d: delivery %s is %s again after reading voided in QWID block %d; carrying on - it settles unless cancelled again before it matures", r.ID, h, loc, r.VoidedHeight))
+			where := fmt.Sprintf("in QWID block %d", r.VoidedHeight)
+			if r.VoidedHeight == store.VoidBlockUnknown {
+				where = "(the node did not say in which block)"
+			}
+			e.alertOnce(fmt.Sprintf("unvoided:%d:%d", r.ID, r.VoidedHeight), fmt.Sprintf("purchase %d: delivery %s is %s again after reading voided %s; carrying on - it settles unless cancelled again before it matures", r.ID, h, loc, where))
 		}
 		if loc == qwid.LocPending || loc == qwid.LocUnknown || loc == qwid.LocSettled {
 			stamped, err := e.stamp(r.QwidTxBytes)
@@ -629,7 +631,10 @@ func (e *Engine) signed() error {
 				if loc == qwid.LocSettled {
 					// Never settled before stamp + the escrow delay (M6).
 					loc = qwid.SettledNotBefore(loc, stamped, height)
-				} else if height > stamped+common.MaxTransactionAgeBlocks+ExpiryMarginBlocks {
+				} else if height > stamped+common.MaxTransactionAgeBlocks+common.MaxForkRewindDepth {
+					// No block above stamp + 8640 includes it, and a fork
+					// rewind brings back no block that deep (R2-SALE-02
+					// follow-up N3, qwid.VoidFinal's margin).
 					r.State, r.Note = store.StateHalted, "delivery expired unincluded - safe to ownerRefund"
 					if err := e.put(r); err != nil {
 						return err
@@ -688,6 +693,10 @@ func (e *Engine) signed() error {
 				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s settled but the purchase was refunded on Ethereum; halted", r.ID, h))
 				continue
 			}
+			if err := e.noVoidRecord(r, "moving it to settled"); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 			// height was read above, for the escrow-delay check.
 			if r.VoidedHeight != 0 {
 				// The pass's height can lie below the fork that undid the
@@ -705,22 +714,33 @@ func (e *Engine) signed() error {
 		case qwid.LocVoided:
 			// The depth counts from the block that voided it, as the node
 			// holds it now: a void undone and redone higher up while the bot
-			// was not looking starts again (R2-SALE-02 review F2, F3).
+			// was not looking starts again (R2-SALE-02 review F2, F3). The
+			// height is read first: judged against a later void block it
+			// can only make the void look younger (follow-up N6).
+			if height, err = e.q.Height(); err != nil {
+				errs = append(errs, fmt.Errorf("height: %w", err))
+				continue
+			}
+			haveHeight = true
 			c, voided, err := e.q.VoidHeight(r.QwidTxHash)
 			if err == nil && !voided {
 				err = errors.New("DETS reads it voided, VOID finds no void record")
 			}
+			if err == nil {
+				err = qwid.VoidBlockRefusal(c, height)
+			}
 			if err != nil {
-				e.alertOnce(fmt.Sprintf("void-block:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s reads voided but the node does not say in which block (%v); not halting - upgrade the node if it does not know VOID", r.ID, h, err))
+				if r.VoidedHeight == 0 {
+					// It read voided: a settlement that follows a rewind
+					// waits as deep as after a known void (follow-up N1).
+					r.VoidedHeight = store.VoidBlockUnknown
+					if err := e.put(r); err != nil {
+						return err
+					}
+				}
+				e.alertOnce(fmt.Sprintf("void-block:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s reads voided but the node does not say in which block (%v); not halting, and a later settlement is confirmed only %d blocks after it - upgrade the node if it does not know VOID", r.ID, h, err, common.MaxForkRewindDepth+1))
 				errs = append(errs, fmt.Errorf("purchase %d void block: %w", r.ID, err))
 				continue
-			}
-			if !haveHeight {
-				if height, err = e.q.Height(); err != nil {
-					errs = append(errs, fmt.Errorf("height: %w", err))
-					continue
-				}
-				haveHeight = true
 			}
 			if r.VoidedHeight != c {
 				r.VoidedHeight = c
@@ -848,6 +868,10 @@ func (e *Engine) settled() error {
 		}
 		if loc != qwid.LocSettled {
 			e.alertOnce(fmt.Sprintf("unsettled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x was settled, now %s; not confirming", r.ID, r.QwidTxHash, loc))
+			continue
+		}
+		if err := e.noVoidRecord(r, "confirming"); err != nil {
+			errs = append(errs, err)
 			continue
 		}
 		now, err := e.chain.Now()
@@ -1034,6 +1058,25 @@ func (e *Engine) confirmCheckFailed(r *store.Record, err error) error {
 		}
 	}
 	return err
+}
+
+// noVoidRecord requires the node's clean "no void record" answer (RPC VOID)
+// for a delivery DETS reads settled, before it is moved to Settled and again
+// before confirm() is sent: a VOID fault, an older node's reply, anything
+// unparseable, or a void record DETS did not show (a rewind between the two
+// reads; DETS reads an unreadable void record as none) moves nothing and
+// confirms nothing (R2-SALE-02 follow-up N1, F5(b)).
+func (e *Engine) noVoidRecord(r store.Record, step string) error {
+	c, voided, err := e.q.VoidHeight(r.QwidTxHash)
+	if err == nil && voided {
+		err = fmt.Errorf("VOID holds a void record in block %d", c)
+	}
+	if err != nil {
+		// One key per step: a settle-time alert must not hide the confirm-time one.
+		e.alertOnce(fmt.Sprintf("void-check:%d:%s", r.ID, step), fmt.Sprintf("purchase %d: delivery %x reads settled but the node gives no clean \"no void record\" answer (%v); not %s - upgrade the node if it does not know VOID, otherwise check its disk (runbook)", r.ID, r.QwidTxHash, err, step))
+		return fmt.Errorf("purchase %d void check: %w", r.ID, err)
+	}
+	return nil
 }
 
 // refundFinal reports whether purchase id, which the primary reads

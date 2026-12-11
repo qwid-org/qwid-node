@@ -58,10 +58,12 @@ cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
    never signs a second delivery for a purchase; it only re-broadcasts the
    same bytes. A QWID block includes a transaction only while its stamped
    height is at most 8640 blocks (~1 day) below the block (S4-01,
-   `common.MaxTransactionAgeBlocks`): a delivery still not on chain once the
-   QWID height passes stamp + 8640 + 10 can never be included, and the bot
-   marks it `halted` ("delivery expired unincluded - safe to ownerRefund")
-   and alerts. It never re-signs it automatically.
+   `common.MaxTransactionAgeBlocks`), and a fork rewind of up to 128 blocks
+   can still bring back a block that included it on a branch this node does
+   not follow: a delivery still not on chain once the QWID height passes
+   stamp + 8640 + 128 can never be included, and the bot then marks it
+   `halted` ("delivery expired unincluded - safe to ownerRefund") and
+   alerts. It never re-signs it automatically.
 4. The delivery enters the escrow pool and **settles about 2 hours later**
    (720 blocks). The buyer gets the QWD only then; the website says so.
    The bot never counts a delivery as settled before the QWID height reaches
@@ -69,7 +71,12 @@ cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
 5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
    `confirm(id, deliveryHash)`. A delivery the bot ever read voided (a
    cancellation a rewind undid) waits 129 blocks after settlement instead:
-   a rewind back to the cancellation's branch voids it again. Treasury is paid only once a permissionless relayer has published a verified receipt on Ethereum and the bridge still recognizes its anchor. Confirmation must be mined strictly before creation + 15 × 24 hours.
+   a rewind back to the cancellation's branch voids it again. This holds
+   also when the node did not say in which block it was voided. The bot
+   moves a delivery to `settled`, and sends `confirm`, only after the
+   node's RPC `VOID` answers that it holds no void record for it; any other
+   answer (a read fault, an older node) moves and confirms nothing and
+   alerts. Treasury is paid only once a permissionless relayer has published a verified receipt on Ethereum and the bridge still recognizes its anchor. Confirmation must be mined strictly before creation + 15 × 24 hours.
    The store says `confirmed` only once the `-eth-witness-rpc` endpoint reads the purchase Confirmed at its finalized block, about 15 minutes after `confirm` is mined. Until then the record stays `settled`. The primary endpoint's status or receipt alone never makes it `confirmed`.
    - If the primary reads `confirm` mined but the witness does not see it, even at its latest block, the bot alerts and sends `confirm` again through the witness checks. This applies to a purchase that reads Confirmed on the primary, and to a receipt the witness has not seen 2 minutes after the bot's first `confirm` (or after a `confirm` it sends again because a reorg dropped one the witness had seen).
    - The bot halts a delivered purchase, or stops re-broadcasting its delivery, as refunded only when the witness reads it Refunded at its finalized block too. When only the primary reads Refunded it alerts once and keeps the record.
@@ -90,9 +97,13 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
   node's machine, and `PEND` only for one signed with the hot key itself.
 - **Upgrade the QWID node together with the bot.** The bot reads the block
   that voided a delivery through RPC `VOID`, which an older node does not
-  answer ("Invalid operation"): the bot then halts no voided delivery and
-  alerts once per purchase (`reads voided but the node does not say in
-  which block`), and `saleBot void-status` fails.
+  answer: it replies `Invalid signature with length 0` to the bot on its
+  host (`Private operations only allowed from localhost` to a request from
+  another host). The bot then halts no voided delivery, moves no delivery
+  to `settled` and confirms nothing, and alerts once per purchase (`reads
+  voided but the node does not say in which block`, `reads settled but the
+  node gives no clean "no void record" answer`), and `saleBot void-status`
+  fails.
 - **The bot trusts its one QWID node** for every QWID fact: a delivery's
   location, the block that voided it and the height. A node on a minority
   branch can show a cancellation the rest of the network never saw. Before
@@ -240,8 +251,9 @@ already signed a delivery for it.
    (`purchases(id).qwid`) for the purchase's `qwdAmount` since the purchase
    time, on the explorer **and** on a second, independent node (a pending or
    escrowed delivery is a delivery). Remember a broadcast delivery can still
-   be included until its stamped height + 8640: if the lost store may have
-   signed one in the last day, wait a day and look again.
+   be included until its stamped height + 8640, and a rewind can bring such
+   a block back for 128 blocks more: if the lost store may have signed one
+   in the last day, wait a day and look again.
    - **A delivery exists**: leave the record `foreign`. Once that delivery
      has settled, `confirm(id, thatHash)` by hand with the confirmer key
      (bot stopped); if it was cancelled, `ownerRefund(id)` from the Safe
@@ -275,8 +287,9 @@ again.
 | `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it. Raised only when the witness reads the purchase Refunded at its finalized block too | Should not happen if the refund procedure below was followed (it refunds only after a cancel or an expiry). Cancel the delivery now if it is in escrow; if it is not on chain it expires by itself |
 | `purchase N: delivery ... expired unincluded ...; halted, safe to ownerRefund` | The delivery can never be included; record `halted` | Refund: case "signed but never included" below |
 | `purchase N: delivery ... reads voided in QWID block C (tip T)` | The delivery was cancelled or expired in block C, and a rewind can still undo that. Raised again when the node reports another block C (the void was undone and redone): the count starts again from it | While the bot runs: do not refund yet; it halts the record at height C + 129 if it stays voided (`saleBot void-status -hash H` prints the same numbers). In the manual refund below the bot is stopped until `ownerRefund` is mined, so this alert and the `halted` one come after the refund: nothing to do |
-| `purchase N: delivery ... is ... again after reading voided in QWID block C` | A rewind undid the void; the delivery is back and can settle | If you still mean to refund: the cancellation is gone from the chain and no node sends it again by itself, so send a new escrow cancellation before the delivery leaves escrow, then wait as below. Otherwise nothing: if it settles, the bot confirms it 129 blocks after settlement, not `-confirmations` |
-| `purchase N: delivery ... reads voided but the node does not say in which block` | The node does not answer RPC `VOID` (it is older than the bot), cannot read its void record, or its two answers disagree. Nothing is halted | Upgrade the node together with the bot; otherwise check the node's disk. The bot retries every poll |
+| `purchase N: delivery ... is ... again after reading voided in QWID block C` | A rewind undid the void; the delivery is back and can settle | If you still mean to refund: the cancellation is gone from the chain and no node sends it again by itself, so send a new escrow cancellation before the delivery leaves escrow, then wait as below. The new cancellation is a hot-account transaction the store does not know: the guard pauses new accepts and deliveries until you stop the bot, `ack-hot-tx` it and restart. Otherwise nothing: if it settles, the bot confirms it 129 blocks after settlement, not `-confirmations` |
+| `purchase N: delivery ... reads voided but the node does not say in which block` | The node does not answer RPC `VOID` (it is older than the bot), cannot read its void record, names a block above its tip, or its two answers disagree. Nothing is halted; the bot remembers that the delivery read voided, so a settlement that follows is confirmed only 129 blocks after it | Upgrade the node together with the bot; otherwise check the node's disk. The bot retries every poll |
+| `purchase N: delivery ... reads settled but the node gives no clean "no void record" answer` | The node does not answer RPC `VOID` (it is older than the bot), cannot read its void record, or holds a void record its `DETS` answer did not show. The delivery is not moved to `settled`, or `confirm` is not sent. The record stays `signed` (or `settled`) although the delivery may already have settled on QWID | Upgrade the node together with the bot; otherwise check the node's disk (`saleBot void-status -hash H`). The bot retries every poll. Do not cancel or refund on the deadline alert that follows (`signed but not settled on QWID`): check the delivery's location on the explorer and fix the node's `VOID` |
 | `purchase N: delivery ... was voided in QWID block C (tip T); halted` | The void is final on this node (the tip is more than 128 blocks above C) | Expected after a cancel below; otherwise investigate, then owner refund |
 | `purchase N: the primary Ethereum RPC reads confirm() mined, the witness does not` | The witness does not see a `confirm` the primary reports. Raised at once for a purchase that reads Confirmed on the primary, or 2 minutes after the bot's own `confirm` (counted again from a `confirm` sent after a reorg dropped one the witness had seen). Raised once per purchase; the other witness alerts of the purchase do not hide it. The bot sends `confirm` again through the witness checks, every pass, and the record stays `settled` | Check the purchase on a block explorer. Not Confirmed there: the primary endpoint is faulty or dishonest, so replace it before day 15. Confirmed there: the witness is faulty, so replace it. The record stays `settled` until a witness reads it Confirmed at its finalized block |
 | `purchase N: the witness Ethereum RPC reads confirm() at its head but not at its finalized block, M minutes on` | One hour after the bot's `confirm`, measured on the bot's own clock, which is kept in the store across restarts. Ethereum finality has stalled, or the witness's `finalized` block is stale. Funds are safe: `confirm` is mined | Check finality on an explorer. If Ethereum finalizes normally, replace the witness |
@@ -391,9 +404,10 @@ the web UI or explorer history.
   "escrow cancellation transaction required", and then builds, signs and sends
   the escrow cancellation transaction (a transaction from the hot account to
   itself whose OptData names the delivery). Then run
-  `go run ./cmd/saleBot void-status -hash <delivery hash> [-node IP]` (it
-  reads the node's RPCs `VOID`, `DETS` and `STAT` only - unsigned, no
-  wallet -, runs beside the bot and opens no store): it prints
+  `go run ./cmd/saleBot void-status -hash <delivery hash> [-node IP]` (pass
+  the bot's own `-node` when the bot runs with one; it reads the node's RPCs
+  `STAT`, `DETS` and `VOID` only - unsigned, no wallet -, runs beside the bot
+  and opens no store): it prints
   the block c the node holds the cancellation in, the node's height and the
   earliest safe refund height c + 129 (about 22 minutes after c). The
   explorer's "height" of the delivery is its signing height, not c. Refund
@@ -417,10 +431,12 @@ the web UI or explorer history.
   not restored), or the guard stops new accepts and deliveries until you do.
 - **Delivery signed but never included** (the node does not have it on chain:
   unknown, or only in the pending pool): until it expires anyone holding the
-  bytes can still get it included. Wait until the QWID height is above its
-  stamped height + 8640 (the bot's "expired unincluded" alert gives both
-  numbers; it fires at + 8640 + 10), confirm with `DETS` that the hash is not
-  on chain, then `ownerRefund(id)`. No balance sweep is needed. The record is
+  bytes can still get it included, and a fork rewind of up to 128 blocks can
+  bring back a block that included it. Wait until the QWID height is above
+  its stamped height + 8640 + 128 (the bot's "expired unincluded" alert
+  gives both numbers; it fires at + 8640 + 129), confirm with `DETS` on this
+  node and a second, independent node that the hash is not on chain, then
+  `ownerRefund(id)`. No balance sweep is needed. The record is
   `halted` (or becomes so after the restart).
 - **Delivery settled**: the buyer has the QWD. No refund.
 
