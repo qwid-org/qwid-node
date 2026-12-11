@@ -748,8 +748,10 @@ func (e *Engine) signed() error {
 			if err == nil && !voided {
 				err = errors.New("DETS reads it voided, VOID finds no void record")
 			}
+			refused := false
 			if err == nil {
 				err = qwid.VoidBlockRefusal(c, height)
+				refused = err != nil
 			}
 			if err != nil {
 				if r.VoidedHeight == 0 {
@@ -760,7 +762,14 @@ func (e *Engine) signed() error {
 						return err
 					}
 				}
-				e.alertOnce(fmt.Sprintf("void-block:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s reads voided but the node does not say in which block (%v); not halting, and a later settlement is confirmed only %d blocks after it - upgrade the node if it does not know VOID", r.ID, h, err, common.MaxForkRewindDepth+1))
+				if refused {
+					// A sync batch can apply block c and more between the
+					// height read and VOID, so an honest c is refused once;
+					// keyed by c, a later refusal alerts again.
+					e.alertOnce(fmt.Sprintf("void-block:%d:%d", r.ID, c), fmt.Sprintf("purchase %d: delivery %s reads voided, but %v; not halting - the node may still be syncing (read again every poll) or have a bug; a later settlement is confirmed only %d blocks after it", r.ID, h, err, common.MaxForkRewindDepth+1))
+				} else {
+					e.alertOnce(fmt.Sprintf("void-block:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s reads voided but the node does not say in which block (%v); not halting, and a later settlement is confirmed only %d blocks after it - upgrade the node if it does not know VOID", r.ID, h, err, common.MaxForkRewindDepth+1))
+				}
 				errs = append(errs, fmt.Errorf("purchase %d void block: %w", r.ID, err))
 				continue
 			}

@@ -270,3 +270,33 @@ func TestVoidJudgedOnHeightReadBefore(t *testing.T) {
 		t.Fatalf("void in block 1000 judged final on a height read after it (%d)", h.q.height)
 	}
 }
+
+// Verification of a6cd1457, Info: a sync batch can apply the voiding block
+// and more between the bot's height read and VOID, so an honest void block is
+// refused once. The alert says the node may still be syncing, not "upgrade
+// the node", and is keyed by the void block: a later refusal of another block
+// alerts again. Once the height catches up the void block is stored.
+func TestVoidBlockAboveTipWhileSyncing(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.void(r.QwidTxHash, 1002)
+	h.q.height = 1000
+	_ = h.e.Step()
+	_ = h.e.Step()
+	if n := h.al.count("may still be syncing"); n != 1 || h.al.count("upgrade the node") != 0 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+	h.void(r.QwidTxHash, 1003)
+	_ = h.e.Step()
+	if n := h.al.count("VOID names block 1003, above the node's tip 1000"); n != 1 {
+		t.Fatalf("a refusal of another block did not alert: %q", h.al.msgs)
+	}
+	h.q.height = 1003
+	_ = h.e.Step()
+	if got := h.rec(1); got.State != store.StateSigned || got.VoidedHeight != 1003 {
+		t.Fatalf("after catching up: %v at %d", got.State, got.VoidedHeight)
+	}
+}
